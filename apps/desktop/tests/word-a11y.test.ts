@@ -1,3 +1,4 @@
+import { choose } from './word-hand';
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils';
 import { nextTick } from 'vue';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -80,7 +81,7 @@ it('restores focus and announces via editor.message after Accept, Refuse, and Re
   expect((document.activeElement as HTMLElement)?.id).toBe('word-comment');
 });
 
-it('closes WordPages on Escape and restores focus to Show pages toggle in WordReview', async () => {
+it('closes WordPages on Escape and restores focus to PDF preview toggle in WordReview', async () => {
   const review: Review = {
     revision: 'r1',
     comments: true,
@@ -103,7 +104,7 @@ it('closes WordPages on Escape and restores focus to Show pages toggle in WordRe
   await pagesOnly.get('aside[aria-label="PDF layout"]').trigger('keydown', { key: 'Escape' });
   expect(pagesOnly.emitted('close')).toHaveLength(1);
 
-  // Full WordReview toggle -> Esc -> focus restored to Show pages button
+  // Full WordReview toggle -> Esc -> focus restored to PDF preview button
   const wrapper = mount(WordReview, {
     props: { id: 'words-pages-test', file },
     attachTo: document.body,
@@ -111,7 +112,7 @@ it('closes WordPages on Escape and restores focus to Show pages toggle in WordRe
   });
   await flushPromises();
 
-  const toggle = wrapper.get('button[aria-label="Show pages"]');
+  const toggle = wrapper.get('button[aria-label="PDF preview"]');
   await toggle.trigger('click');
   await flushPromises();
   const panel = wrapper.get('aside[aria-label="PDF layout"]');
@@ -136,11 +137,7 @@ it('wires role="alert", aria-describedby, and aria-invalid on the WordReview Lin
   await flushPromises();
 
   // Select text in paragraph 1 so Link annotation can open
-  const textarea = wrapper.get('textarea[aria-label="Paragraph 1"]').element as HTMLTextAreaElement;
-  textarea.focus();
-  textarea.setSelectionRange(0, 5);
-  textarea.dispatchEvent(new Event('select', { bubbles: true }));
-  await nextTick();
+  await choose(wrapper.get('[aria-label="Paragraph 1"]'), 0, 5);
 
   const bar = wrapper.findComponent({ name: 'SelectionBar' });
   bar.vm.$emit('link');

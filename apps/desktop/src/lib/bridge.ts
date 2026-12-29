@@ -663,6 +663,11 @@ export async function featureRequest(id?: import('./features').Feature, action?:
   return invoke<import('./features').FeatureStatus>('manage_features', { id, action });
 }
 
+export async function rewriteOffline(text: string, action: 'rewrite' | 'shorten') {
+  const { invoke } = await import('@tauri-apps/api/core');
+  return invoke<string>('rewrite_offline', { text, action });
+}
+
 export async function openBrowser() {
   const { invoke } = await import('@tauri-apps/api/core');
   const theme = typeof document !== 'undefined' ? document.documentElement.dataset.theme : undefined;

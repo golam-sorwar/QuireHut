@@ -230,10 +230,60 @@ fn line_through_raised_words_and_indents_keep_the_rest_in_the_order_of_word() {
     for bad in [
         serde_json::json!({"position":"\"/>"}),
         serde_json::json!({"indent":60000}),
+        serde_json::json!({"right":60000}),
+        serde_json::json!({"first":-6000}),
         serde_json::json!({"after":2000}),
     ] {
         state.blocks[0].format = Some(serde_json::from_value(bad).unwrap());
         assert!(write(Some(&file), &state, true).is_err());
+    }
+}
+#[test]
+fn the_room_between_letters_is_read_from_the_file() {
+    let file = with_body(
+        r#"<w:p><w:r><w:rPr><w:spacing w:val="30"/><w:kern w:val="28"/><w:sz w:val="28"/></w:rPr><w:t>One</w:t></w:r><w:r><w:rPr><w:kern w:val="NaN"/><w:spacing w:val="9999999"/></w:rPr><w:t> two</w:t></w:r></w:p><w:sectPr/>"#,
+    );
+    let state = read(Some(&file)).unwrap();
+    let styles = state.styles.as_ref().unwrap();
+    let runs = &styles.blocks[0].as_ref().unwrap().runs;
+    let look = |n: usize| &runs[&state.blocks[0].runs[n].origin.unwrap()];
+    assert_eq!((look(0).kern_pt, look(0).spacing_pt), (Some(14.0), Some(1.5)));
+    assert_eq!((look(1).kern_pt, look(1).spacing_pt), (Some(0.0), None));
+}
+#[test]
+fn each_indent_of_a_paragraph_changes_by_itself() {
+    let file = with_body(
+        r#"<w:p><w:pPr><w:ind w:start="720" w:end="300" w:hanging="360"/></w:pPr><w:r><w:t>One</w:t></w:r></w:p><w:sectPr/>"#,
+    );
+    let state = read(Some(&file)).unwrap();
+    let look = state.blocks[0].format.clone().unwrap();
+    assert_eq!(
+        (look.indent, look.right, look.first),
+        (Some(720), Some(300), Some(-360))
+    );
+    for (indent, right, first, wanted) in [
+        (
+            Some(720),
+            Some(600),
+            Some(-360),
+            r#"<w:ind w:start="720" w:hanging="360" w:right="600"/>"#,
+        ),
+        (
+            Some(720),
+            Some(300),
+            Some(240),
+            r#"<w:ind w:start="720" w:end="300" w:firstLine="240"/>"#,
+        ),
+        (None, Some(300), None, r#"<w:ind w:end="300"/>"#),
+        (None, None, None, "<w:p><w:r>"),
+    ] {
+        let mut now = read(Some(&file)).unwrap();
+        let look = now.blocks[0].format.get_or_insert_with(Default::default);
+        (look.indent, look.right, look.first) = (indent, right, first);
+        let saved = write(Some(&file), &now, true).unwrap();
+        assert!(main_of(&saved).contains(wanted), "{}", main_of(&saved));
+        let look = read(Some(&saved)).unwrap().blocks[0].format.clone().unwrap_or_default();
+        assert_eq!((look.indent, look.right, look.first), (indent, right, first));
     }
 }
 #[test]
@@ -1287,4 +1337,90 @@ fn a_link_goes_with_the_last_of_its_words() {
             words
         );
     }
+}
+#[test]
+fn a_page_break_of_its_own_can_go_and_one_beside_other_things_stays() {
+    let turn = r#"<w:r><w:br w:type="page"/></w:r>"#;
+    let words = |s: &str| format!("<w:p><w:r><w:t>{s}</w:t></w:r></w:p>");
+    let middle = |inner: &str| with_body(&format!("{}<w:p>{inner}</w:p>{}", words("One"), words("Two")));
+    let look = |file: &[u8]| {
+        let looks = read(Some(file)).unwrap().styles.unwrap().blocks;
+        looks[1].as_ref().map(|b| (b.turns, b.alone))
+    };
+    let file = middle(&format!("<w:pPr><w:keepNext/></w:pPr>{turn}"));
+    assert_eq!(look(&file), Some((true, true)));
+    let mut state = read(Some(&file)).unwrap();
+    state.blocks.remove(1);
+    let saved = write(Some(&file), &state, true).unwrap();
+    assert!(!main_of(&saved).contains("w:br"));
+    let texts: Vec<_> = read(Some(&saved)).unwrap().blocks.into_iter().map(|b| b.text).collect();
+    assert_eq!(texts, ["One", "Two"]);
+
+    let mark = r#"<w:bookmarkStart w:id="3" w:name="here"/><w:bookmarkEnd w:id="3"/>"#;
+    let sign = r#"<w:r><w:sym w:font="Wingdings" w:char="F04A"/></w:r>"#;
+    let section = "<w:pPr><w:sectPr/></w:pPr>";
+    for more in ["<w:r><w:t>Words</w:t></w:r>", mark, sign, section] {
+        let file = middle(&format!("{more}{turn}"));
+        assert_eq!(look(&file), Some((true, false)), "{more}");
+        let mut state = read(Some(&file)).unwrap();
+        state.blocks.remove(1);
+        assert!(write(Some(&file), &state, true).is_err(), "{more}");
+    }
+}
+#[test]
+fn the_rules_for_page_ends_are_read_from_the_file() {
+    let rules = r#"<w:keepNext/><w:keepLines/><w:widowControl w:val="0"/><w:spacing w:line="300" w:lineRule="atLeast"/><w:contextualSpacing/>"#;
+    let file = with_body(&format!(
+        "<w:p><w:pPr>{rules}</w:pPr><w:r><w:t>One</w:t></w:r></w:p><w:p><w:r><w:t>Two</w:t></w:r></w:p>"
+    ));
+    let styles = read(Some(&file)).unwrap().styles.unwrap();
+    assert!(!styles.added);
+    let look = styles.blocks[0].as_ref().unwrap().para.clone().unwrap();
+    assert_eq!(
+        (
+            look.keep_next,
+            look.keep_lines,
+            look.widow,
+            look.line_least,
+            look.contextual
+        ),
+        (Some(true), Some(true), Some(false), Some(true), Some(true))
+    );
+    let mut parts = unpack(&file).unwrap();
+    let rule = "<w:compat><w:doNotUseHTMLParagraphAutoSpacing/></w:compat>";
+    set(
+        &mut parts,
+        "word/settings.xml",
+        format!("{HEAD}<w:settings xmlns:w=\"{W}\">{rule}</w:settings>"),
+    );
+    assert!(read(Some(&package(&parts).unwrap())).unwrap().styles.unwrap().added);
+}
+#[test]
+fn a_table_style_stands_below_the_styles_of_its_paragraphs() {
+    let room =
+        |after: u32| format!("<w:pPr><w:spacing w:after=\"{after}\" w:line=\"240\" w:lineRule=\"auto\"/></w:pPr>");
+    let cell = |ppr: &str| format!("<w:tr><w:tc><w:p>{ppr}<w:r><w:t>Cell</w:t></w:r></w:p></w:tc></w:tr>");
+    let body = format!(
+        "<w:tbl><w:tblPr><w:tblStyle w:val=\"G\"/></w:tblPr>{}{}</w:tbl>",
+        cell(""),
+        cell("<w:pPr><w:pStyle w:val=\"Own\"/></w:pPr>")
+    );
+    let after = |usual: &str| {
+        let mut parts = unpack(&with_body(&body)).unwrap();
+        let styles = format!(
+            "{HEAD}<w:styles xmlns:w=\"{W}\"><w:docDefaults><w:pPrDefault>{}</w:pPrDefault></w:docDefaults><w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"N\">{usual}</w:style><w:style w:type=\"paragraph\" w:styleId=\"Own\">{}</w:style><w:style w:type=\"table\" w:styleId=\"G\">{}</w:style></w:styles>",
+            room(400),
+            room(400),
+            room(0)
+        );
+        set(&mut parts, "word/styles.xml", styles);
+        let looks = read(Some(&package(&parts).unwrap())).unwrap().styles.unwrap().blocks;
+        let table = looks[0].as_ref().unwrap().table.as_ref().unwrap();
+        let of = |i: usize| table.cells[i][0].text.as_ref().and_then(|l| l.space_after_pt);
+        assert_eq!(table.cells[0][0].padding_pt, Some([0.0, 5.4, 0.0, 5.4]));
+        (of(0), of(1))
+    };
+    assert_eq!(after(""), (Some(0.0), Some(20.0)));
+    assert_eq!(after(&room(400)), (Some(0.0), Some(20.0)));
+    assert_eq!(after(&room(200)), (Some(10.0), Some(20.0)));
 }

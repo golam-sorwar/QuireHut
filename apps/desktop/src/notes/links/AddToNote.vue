@@ -45,6 +45,9 @@ const options = computed(() => {
     .filter((n) => !match || nameOf(n).toLowerCase().includes(match) || n.text.toLowerCase().includes(match))
     .slice(0, 100);
 });
+// Capture text at the user's action. A newer selection must never replace it during a save.
+type Copy = { current: () => boolean; text: string | undefined };
+let copy: Copy | undefined;
 let source: string;
 let session: Session | undefined;
 let rows: string[][] | undefined;
@@ -54,7 +57,7 @@ function close() {
   request++;
   target.value = undefined;
   book.value = undefined;
-  session = rows = undefined;
+  session = rows = copy = undefined;
 }
 async function load(choose = false) {
   const mine = ++request;
@@ -74,7 +77,8 @@ async function load(choose = false) {
     if (mine === request) loading.value = false;
   }
 }
-function start(name?: string) {
+function start(name?: string, selection?: Copy) {
+  copy = selection;
   includeTable.value = false;
   source = props.file?.handle ?? '';
   target.value = {
@@ -113,10 +117,11 @@ async function submit() {
       return;
     }
     const file = props.file;
-    if (source !== (file?.handle ?? '')) throw new Error('The active file changed.');
+    const current = () => source === (props.file?.handle ?? '') && (!copy || copy.current());
+    if (!current()) throw new Error('The active selection changed.');
     const reading = includeTable.value ? props.reading : undefined;
     const table = includeTable.value && file ? await readTable(file, where.sheet, where.cells, false, reading) : undefined;
-    const extra = !table && props.body ? await props.body() : '';
+    const extra = copy?.text ?? (!table && props.body ? await props.body() : '');
     const raw = file
       ? JSON.stringify({
           version: 1,
@@ -129,7 +134,7 @@ async function submit() {
         })
       : '';
     const link = decodeLink(raw);
-    if ((file && !link) || (!file && !extra)) {
+    if (!current() || (file && !link) || (!file && !extra)) {
       error.value = 'Couldn’t add this selection. Check the source and try again.';
       return;
     }

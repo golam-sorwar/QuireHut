@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { root } from '../app.mjs';
 
-export default async function linkedPlaces({ page:p,home,post,answer,crash,shot,view }) {
+export default async function linkedPlaces({ page:p,home,post,openWord,answer,crash,shot,view }) {
   const k=p.keyboard;
   const enter=async (name,where=view())=> where.getByRole('button',{name,exact:true}).filter({visible:true}).first().press('Enter');
   const folder=join(home,'Notes');
@@ -12,7 +12,7 @@ export default async function linkedPlaces({ page:p,home,post,answer,crash,shot,
   execFileSync('python3',['-I',join(root,'tests/fixtures/features/make.py'),home]);
   const source=join(home,'letter.docx'),before=readFileSync(source);
   await p.setViewportSize({width:900,height:600});
-  await post('/open',[source]);
+  await openWord(source);
   // A Word file opens ready to write in. Its original pages are one step away.
   await view().locator('[data-title="View"]').click();
   await view().locator('.functions').getByRole('button', { name: 'Original pages', exact: true }).click();

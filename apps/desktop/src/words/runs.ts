@@ -1,6 +1,6 @@
 import { clipboardLooks } from './clipboard';
 import { heading, paragraph, parts, tableBlock, type Appearance, type Picture } from './layout';
-import { words } from './clean';
+import { incomingLines } from './clean';
 import type { Block } from './review';
 
 export interface Piece {
@@ -216,10 +216,8 @@ export function rangeStyle(blocks: Block[], s: Span, style: Mark): Block[] | und
   return next;
 }
 export function pasteBlocks(text: string, html = ''): Block[] {
-  if (text.length > 2_000_000) return [];
-  const rows = text.replace(/\r\n?/g, '\n').split('\n').map(words);
-  if (rows.length > 1 && rows.at(-1) === '') rows.pop();
-  if (rows.length > 10000) return [];
+  const rows = incomingLines(text, 'clipboard');
+  if (!rows.length) return [];
   if (rows[0]?.includes('\t') && rows.length <= 100) {
     const cells = rows.map((s) => s.split('\t')),
       width = cells[0]!.length;

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { tableText, destinations, checkedTable, picturePayload } from '@/lib/sendTo';
+import { literalNote, tableText, destinations, checkedTable, picturePayload } from '@/lib/sendTo';
 
 describe('Send to', () => {
   it('shows only compatible destinations and keeps unsupported selections inert', () => {
@@ -69,6 +69,57 @@ function originate() {
   tabs.push({ id: 's', kind: 'tool', title: 'Tickets.csv', tool: 'data-studio', files: [sourceFile] });
   activeId.value = 's';
 }
+async function sendSelection(literalText: () => string, destination: string) {
+  originate();
+  const view = mount(SendTo, {
+    props: { title: 'Selection', literalText },
+    global: { stubs: { teleport: true } },
+  });
+  await view.get('button[aria-label="Send to"]').trigger('click');
+  await view
+    .findAll('button')
+    .find((b) => b.text().startsWith(destination))!
+    .trigger('click');
+  await flushPromises();
+  return view;
+}
+it('checks escaped UTF-8 bytes before adding text to a note', () => {
+  expect(literalNote('==mark== $x$ &copy;')).toBe('\\=\\=mark\\=\\= \\$x\\$ \\&copy;');
+  expect(literalNote('한'.repeat(700_000))).toBeUndefined();
+  expect(literalNote('\n'.repeat(2_097_153))).toBeUndefined();
+});
+it('keeps literal markup, tabs and empty paragraphs in the document copy of a selection', async () => {
+  const lines = ['', '  order_id\t[link](item)  ', '# Title', '', '', '**bold**', '- list', 'a\\b', ''];
+  await sendSelection(() => lines.join('\r\n'), 'Document Studio');
+  expect(incoming.get(activeId.value)).toEqual({
+    name: 'Selection',
+    blocks: lines.map((text) => ({ text, locked: false })),
+  });
+});
+it('escapes only the captured words when adding literal text to a note', async () => {
+  const saved: string[] = [];
+  vi.spyOn(bridge, 'call').mockImplementation(async (_, args) => {
+    const { ask } = args as { ask: { act: string; note: { text: string } } };
+    if (ask.act === 'list') return { notes: [], deleted: [] } as never;
+    if (ask.act === 'save') {
+      saved.push(ask.note.text);
+      return { ...ask.note, id: 'new', revision: 'r' } as never;
+    }
+    throw Error();
+  });
+  let text = '  order_id\r\n# Title\n\n\n[image](item)\n';
+  const view = await sendSelection(() => text, 'Notes & Reminders');
+  text = 'Different selection';
+  await view.get('form').trigger('submit');
+  await flushPromises();
+  expect(saved).toEqual(['  order\\_id\n\\# Title\n\n\n\\[image\\](item)\n']);
+});
+it('refuses oversized selections instead of opening a partial document', async () => {
+  const view = await sendSelection(() => 'row\n'.repeat(10_000), 'Document Studio');
+  expect(view.get('[role="alert"]').text()).toContain('shorter passage');
+  expect(activeId.value).toBe('s');
+  expect(incoming.size).toBe(0);
+});
 it('preserves selected values, uses a fresh Word tab, and returns to the original tab', async () => {
   originate();
   const w = mount(SendTo, {
@@ -88,6 +139,27 @@ it('preserves selected values, uses a fresh Word tab, and returns to the origina
   expect(activeId.value).toBe('s');
   expect(returns.size).toBe(0);
 });
+it('leaves other tabs alone when a delayed selection finishes after switching away', async () => {
+  originate();
+  let resolve!: (value: string[][]) => void;
+  const rows = new Promise<string[][]>((accept) => (resolve = accept));
+  const w = mount(SendTo, {
+    props: { file: sourceFile, cells: 'B7:C7', rows: () => rows },
+    global: { stubs: { teleport: true } },
+  });
+  await w.get('button[aria-label="Send to"]').trigger('click');
+  await w
+    .findAll('button')
+    .find((b) => b.text().startsWith('Document Studio'))!
+    .trigger('click');
+  activeId.value = 'home';
+  resolve([['draft', 'pending']]);
+  await flushPromises();
+  expect(activeId.value).toBe('home');
+  expect(incoming.size).toBe(0);
+  expect(returns.size).toBe(0);
+});
+
 it('stores only a link identifier and selected cells when a table is refreshable', async () => {
   originate();
   const call = vi.spyOn(bridge, 'call').mockImplementation((async (name: string, args: any) => {

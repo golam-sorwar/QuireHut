@@ -1,6 +1,7 @@
 import type { CSSProperties } from 'vue';
 import type { Place } from '@/notes/links/place';
 import type { WordInput } from './inbox';
+import { lineCss } from './metrics';
 import type { Block, Look, Book, BorderLook, PageLook, Paper } from './review';
 
 export interface Appearance {
@@ -18,10 +19,13 @@ export interface Appearance {
   position?: 'superscript' | 'subscript';
   /** Twentieths of a point, as Word writes them. */
   indent?: number;
+  right?: number;
+  /** The first line begins this much further in, or further out. */
+  first?: number;
   before?: number;
   after?: number;
 }
-const whole = ['align', 'spacing', 'pageBreak', 'indent', 'before', 'after'] as const;
+const whole = ['align', 'spacing', 'pageBreak', 'indent', 'right', 'first', 'before', 'after'] as const;
 /** What belongs to the whole paragraph, and what belongs to its words. A name stays when its value is taken away. */
 export function parts(format: Appearance = {}): [paragraph: Appearance, words: Appearance] {
   const all = Object.entries(format),
@@ -169,10 +173,17 @@ export function directToLook(f?: Appearance): Look {
   if (f.strike !== undefined) out.strike = f.strike;
   if (f.position) out.vertAlign = f.position === 'superscript' ? 'super' : 'sub';
   if (f.indent !== undefined) out.indentLeftPt = f.indent / 20;
+  if (f.right !== undefined) out.indentRightPt = f.right / 20;
+  if (f.first !== undefined) out.indentFirstPt = f.first / 20;
   if (f.before !== undefined) out.spaceBeforePt = f.before / 20;
   if (f.after !== undefined) out.spaceAfterPt = f.after / 20;
   return out;
 }
+/** Browsers move pairs of letters together by themselves. A Word document says from which size on, and without it never. */
+export const kernCss = (f: Look): CSSProperties => {
+  const on = !!f.kernPt && (f.sizePt ?? 10) >= f.kernPt;
+  return { fontKerning: on ? 'normal' : 'none', fontVariantLigatures: on ? 'normal' : 'no-common-ligatures' };
+};
 export function lookCss(look?: Look, mode: 'block' | 'inline' = 'inline'): CSSProperties {
   const f = look ?? {};
   const result: CSSProperties = {};
@@ -184,7 +195,9 @@ export function lookCss(look?: Look, mode: 'block' | 'inline' = 'inline'): CSSPr
   if (lines.length) result.textDecoration = lines.join(' ');
   else if (f.underline === false && f.strike === false) result.textDecoration = 'none';
   if (f.caps) result.textTransform = 'uppercase';
-  if (f.smallCaps) result.fontVariant = 'small-caps';
+  if (f.smallCaps) result.fontVariantCaps = 'small-caps';
+  if (f.spacingPt !== undefined) result.letterSpacing = f.spacingPt + 'pt';
+  if (f.kernPt !== undefined) Object.assign(result, kernCss(f));
   if (f.vertAlign === 'super' || f.vertAlign === 'sub') {
     result.verticalAlign = f.vertAlign;
     result.fontSize = f.sizePt ? f.sizePt * 0.72 + 'pt' : '0.72em';
@@ -202,7 +215,10 @@ export function lookCss(look?: Look, mode: 'block' | 'inline' = 'inline'): CSSPr
     if (!ink) result.color = contrastInk(bg);
   }
   if (f.align) result.textAlign = f.align === 'both' ? 'justify' : (f.align as CSSProperties['textAlign']);
-  if (f.lineHeight) result.lineHeight = f.lineHeight;
+  if (f.lineHeight || f.font) {
+    const line = lineCss(f, fontStack(f.font ?? 'Calibri'));
+    if (line) result.lineHeight = line;
+  }
   if (mode === 'block') {
     if (f.spaceBeforePt !== undefined) result.marginTop = f.spaceBeforePt + 'pt';
     if (f.spaceAfterPt !== undefined) result.marginBottom = f.spaceAfterPt + 'pt';
@@ -274,8 +290,21 @@ export function pageStyle(page?: PageLook, setup?: Paper, normal?: Look, book?: 
   };
   if (normal?.font) css.fontFamily = fontStack(normal.font);
   if (normal?.sizePt) css.fontSize = normal.sizePt + 'pt';
-  if (normal?.lineHeight) css.lineHeight = normal.lineHeight;
+  Object.assign(css, kernCss(normal ?? {}));
+  const line = lineCss(normal ?? {}, fontStack(normal?.font ?? 'Calibri'));
+  if (line) css.lineHeight = line;
   return css;
+}
+/** The room above and below a paragraph, in points. Paragraphs of one kind can waive it between them. */
+export function spaces(b: Block, look?: Look, before?: [Block, Look | undefined], next?: [Block, Look | undefined]) {
+  const own = mergeLook(look, directToLook(b.format));
+  const plain = !look || !Object.keys(look).length;
+  const waived = (other?: [Block, Look | undefined]) =>
+    !!own.contextual && !!other?.[1]?.contextual && other[0].heading === b.heading && !other[0].list === !b.list;
+  return {
+    before: waived(before) ? 0 : (own.spaceBeforePt ?? (plain && b.heading ? 14 : 0)),
+    after: waived(next) ? 0 : (own.spaceAfterPt ?? (plain ? 8 : 0)),
+  };
 }
 /** The border around the page, at the place where Word draws it. */
 export function frame(paper?: Paper): CSSProperties {

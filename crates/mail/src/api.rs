@@ -599,18 +599,14 @@ fn serve_request(
             &serde_json::to_value(&project.simulations).unwrap_or(json!([])),
         ),
         ("PUT", ["api", "simulations"]) => match serde_json::from_slice::<Vec<MailSimulationRule>>(&body) {
-            Ok(rules) => {
-                let mut updated = project.clone();
-                updated.simulations = rules;
-                match service.update_project(updated) {
-                    Ok(view) => json_reply(
-                        &mut writer,
-                        200,
-                        &serde_json::to_value(&view.project.simulations).unwrap_or(json!([])),
-                    ),
-                    Err(e) => error_reply(&mut writer, 400, &e),
-                }
-            }
+            Ok(rules) => match service.edit_simulations(&project.id, |current| *current = rules) {
+                Ok(view) => json_reply(
+                    &mut writer,
+                    200,
+                    &serde_json::to_value(&view.project.simulations).unwrap_or(json!([])),
+                ),
+                Err(e) => error_reply(&mut writer, 400, &e),
+            },
             Err(e) => json_reply(&mut writer, 400, &json!({"error": format!("invalid simulations: {e}")})),
         },
         ("POST", ["api", "simulations", "disable"]) => match service.disable_simulations(&project.id) {

@@ -1,4 +1,5 @@
 /** Local Email Sandbox helpers: safe copyable setup examples and isolated email previews. */
+import { previewPolicy } from './previewPolicy';
 import type { MailProject } from '@/bindings/MailProject';
 import type { MailLink } from '@/bindings/MailLink';
 import { sanitizeInertMarkup } from '@/lib/devtools';
@@ -48,9 +49,6 @@ export const MAX_EMAIL_HTML_SOURCE = 128_000;
 const MAX_INLINE_EXPANSIONS = 50;
 const MAX_EXPANDED_IMAGE_CHARS = 14_000_000;
 const SAFE_DATA_IMAGE = /^data:image\/(?:png|jpeg|gif|webp|bmp);base64,[A-Za-z0-9+/=]+$/i;
-const EMAIL_PREVIEW_CSP =
-  "default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:; form-action 'none'; base-uri 'none'";
-
 export const emailDevices = [
   { id: 'desktop', label: 'Desktop', width: 1024 },
   { id: 'tablet', label: 'Tablet', width: 768 },
@@ -615,7 +613,7 @@ export function emailPreviewResult(html: string, text: string, options: PreviewO
       : 'html{color-scheme:light;background:#fff;color:#111}body{background:#fff;color:#111}'
   }</style>`;
 
-  const doc = `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${EMAIL_PREVIEW_CSP}">${style}</head><body>${truncationBanner}${resolved}</body></html>`;
+  const doc = `<!doctype html><html><head><meta charset="utf-8">${previewPolicy}${style}</head><body>${truncationBanner}${resolved}</body></html>`;
 
   return {
     html: doc,

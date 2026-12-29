@@ -2,6 +2,8 @@
 /** Redesigned Design & Web Helpers workspace: Color, alpha WCAG Contrast, Multi-stop Gradient, CSS Units and isolated HTML/CSS preview. */
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import AppIcon from '@/components/AppIcon.vue';
+import OfflineFrame from '@/components/OfflineFrame.vue';
+import { previewPolicy } from '@/lib/previewPolicy';
 import ModeBar from './ModeBar.vue';
 import type { ModeTabSpec } from '@/lib/devtools/navigation';
 import {
@@ -202,7 +204,7 @@ const previewDoc = computed(() => {
       ? 'html{color-scheme:dark;background:#111;color:#eee}body{background:#111;color:#eee}a{color:#8ab4f8}'
       : 'html{color-scheme:light;background:#fff;color:#111}body{background:#fff;color:#111}'
   }${safeCss.value.css}</style>`;
-  return doc.replace(/(<head\b[^>]*>)/i, (head) => head + style);
+  return doc.replace(previewPolicy, () => previewPolicy + style);
 });
 const htmlText = computed(() => htmlTextContent(inert.value.html));
 const checkReport = computed(() => htmlCheckReport(emailSource.value.body));
@@ -601,31 +603,29 @@ defineExpose({ mode, loadExample, clear, copyOutput, saveOutput });
               >
             </div>
             <div ref="stageEl" class="stage" data-testid="html-preview-stage">
-              <iframe
+              <OfflineFrame
                 v-if="!compareWidths"
                 class="inert-frame"
                 data-testid="html-preview"
                 title="Rendered HTML preview"
-                sandbox=""
                 :style="{
                   width: previewPx + 'px',
                   height: Math.max(160, stageH / scaleFor(previewPx, 1)) + 'px',
                   transform: `scale(${scaleFor(previewPx, 1)})`,
                 }"
-                :srcdoc="previewDoc"
+                :html="previewDoc"
               />
               <div v-else class="cmp-row">
                 <div v-for="(w, i) in [previewPx, secondPx]" :key="i" class="cmp-cell">
-                  <iframe
+                  <OfflineFrame
                     class="inert-frame"
                     :title="`HTML comparison ${i + 1} at ${w} px`"
-                    sandbox=""
                     :style="{
                       width: w + 'px',
                       height: Math.max(160, stageH / scaleFor(w, 2)) + 'px',
                       transform: `scale(${scaleFor(w, 2)})`,
                     }"
-                    :srcdoc="previewDoc"
+                    :html="previewDoc"
                   />
                 </div>
               </div>

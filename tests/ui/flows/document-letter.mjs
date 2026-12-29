@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { lineEnd, lineStart } from '../keys.mjs';
 
-export default async function documentLetter({ page, tool, view, answer, post, out, crash, shot, menu }) {
+export default async function documentLetter({ page, tool, view, answer, post, openWord, out, crash, shot, menu }) {
   const button = (name, root = view()) => root.getByRole('button', { name, exact: true });
   const enter = (name, root) => button(name, root).press('Enter');
   const field = (name) => view().getByLabel(name, { exact: true });
@@ -21,7 +21,7 @@ export default async function documentLetter({ page, tool, view, answer, post, o
   await line(2).pressSequentially('Thank you for visiting the library.');
   await line(2).press(lineStart);
   await line(2).press('Backspace');
-  assert.equal(await line(1).inputValue(), 'Dear colleagues,Thank you for visiting the library.');
+  assert.equal(await line(1).innerText(), 'Dear colleagues,Thank you for visiting the library.');
   await enter('Undo');
   await line(2).press(lineEnd);
   await k.press('Enter');
@@ -34,6 +34,8 @@ export default async function documentLetter({ page, tool, view, answer, post, o
   await menu('File', 'Page setup');
   const dialog = page.getByRole('dialog', { name: 'Page setup' });
   await dialog.getByLabel('Paper size').selectOption('A5');
+  // The default header and footer offsets consume the full Narrow margins. Both must still open.
+  await dialog.getByRole('combobox', { name: /^Margins/ }).selectOption('Narrow');
   await enter('Apply', dialog);
   const band = (name) => view().getByRole('group', { name, exact: true });
   await band('Header').dblclick();
@@ -61,7 +63,7 @@ export default async function documentLetter({ page, tool, view, answer, post, o
   await view()
     .getByText(/Recovered your changes/)
     .waitFor();
-  assert.equal(await view().locator('.marker').count(), 2);
+  assert.equal(await view().locator('.para[data-mark]').count(), 2);
   const first = join(out, 'Letter.docx');
   await answer(first);
   await enter('Save copy');
@@ -69,7 +71,7 @@ export default async function documentLetter({ page, tool, view, answer, post, o
     .getByText(/Word copy saved/)
     .waitFor();
   const original = readFileSync(first);
-  await post('/open', [first]);
+  await openWord(first);
   await line(1).waitFor();
   assert.equal((await band('Header').innerText()).trim(), 'School library');
   assert.match(await band('Footer').innerText(), /Library visits\s+1/);
@@ -97,6 +99,7 @@ doc=Document(sys.argv[2])
 assert [p.text for p in doc.paragraphs]==['Dear colleagues,','Thank you for visiting the library.','Please bring a library card.','Ask at the front desk.']
 assert doc.sections[0].header.paragraphs[0].text=='County library'
 assert doc.sections[0].page_width.mm<149
+assert doc.sections[0].top_margin.twips==doc.sections[0].bottom_margin.twips==720
 assert 'PAGE' in doc.sections[0].footer.paragraphs[0]._p.xml
 with ZipFile(sys.argv[1]) as a, ZipFile(sys.argv[2]) as b:
  for name in a.namelist():

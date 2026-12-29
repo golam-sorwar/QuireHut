@@ -23,10 +23,18 @@ export function asWritten(rows: string[][]) {
   };
 }
 /** Opens a table as a new workbook that can be edited at once. A very long one opens to read and to save as a copy. */
-export async function openAsNewSheet(table: DataTable) {
+export async function openAsNewSheet(table: DataTable, current: () => boolean = () => true) {
   const cells = [table.headers, ...table.rows.map((row) => row.cells)];
-  if (cells.length * table.headers.length > 10_000) return openReviewedTable(table, undefined, true);
+  if (cells.length * table.headers.length > 10_000) {
+    openReviewedTable(table, undefined, true);
+    return true;
+  }
   const file = (await call('runTool', { kind: 'sheet.new', handles: [], params: {} })) as OpenedFile;
+  if (!current()) {
+    await call('forget', { handles: [file.handle] });
+    return false;
+  }
   starting.set(file.handle, cells);
   openTool('data-studio', [file]);
+  return true;
 }

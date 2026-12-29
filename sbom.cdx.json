@@ -7023,13 +7023,13 @@
   {
    "type": "library",
    "name": "zbus",
-   "version": "5.19.0",
+   "version": "5.19.1",
    "licenses": [
     {
      "expression": "MIT"
     }
    ],
-   "purl": "pkg:cargo/zbus@5.19.0"
+   "purl": "pkg:cargo/zbus@5.19.1"
   },
   {
    "type": "library",

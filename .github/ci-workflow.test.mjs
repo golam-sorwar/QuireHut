@@ -709,6 +709,30 @@ test('each PR route requires all its jobs and production can never use a narrow 
   }
 });
 
+test('a pause stops privileged work before credentials are used, including retries of individual jobs', () => {
+  for (const [file, names] of [
+    ['owner-merge', ['merge']],
+    ['prepare-release', ['prepare', 'website']],
+    ['release', ['plan', 'draft', 'publish']],
+    ['recover', ['recover']],
+  ]) {
+    const source = readFileSync('.github/workflows/' + file + '.yml', 'utf8');
+    ok(!source.includes('QUIREHUT_SERVICE_IDENTITY'));
+    const jobs = jobsOf(source);
+    for (const name of names) {
+      const first = stepsOf(jobs[name])[0];
+      strictEqual(valueOf(first, 'PAUSED'), '${{ vars.QUIREHUT_AUTOMATION_PAUSED }}', file + '/' + name);
+      strictEqual(valueOf(first, 'if'), undefined);
+      strictEqual(valueOf(first, 'continue-on-error'), undefined);
+      const script = first.split('run: |\n')[1];
+      for (const PAUSED of ['', 'false', 'true', '0', 'false ', 'unknown', '$(exit 0)']) {
+        const { status } = spawnSync('bash', ['-euc', script], { env: { PAUSED } });
+        strictEqual(status, !PAUSED || PAUSED === 'false' ? 0 : 1, file + '/' + name + '/' + PAUSED);
+      }
+    }
+  }
+});
+
 test('only a manual dispatch can request publication and promotion has no build or upload steps', () => {
   for (const name of ['prepare-release', 'release', 'owner-merge']) {
     const source = readFileSync('.github/workflows/' + name + '.yml', 'utf8');
@@ -773,6 +797,12 @@ test('a pull request gets the quick checks under their own name', () => {
     ok(jobs.checks.includes(part), part);
   // A skipped required check counts as passed on GitHub, so this job has no condition.
   strictEqual(valueOf(jobs.checks, 'if'), undefined);
+  for (const [job, first] of [[jobs.checks, 'node scripts/rules.mjs'], [jobsOf(workflow).scope, 'Select checks']]) {
+    const title = job.indexOf('node .github/owner-merge.mjs --title');
+    ok(title >= 0 && title < job.indexOf(first));
+    ok(job.includes('PR_TITLE: ${{ github.event.pull_request.title }}'));
+    ok(job.includes('PR_NUMBER: ${{ github.event.pull_request.number }}'));
+  }
   for (const title of ['fix: Read pages', 'Read pages.', 'a'.repeat(73), ' ']) {
     const checked = spawnSync(process.execPath, ['.github/owner-merge.mjs', '--title'], {
       env: { ...process.env, PR_TITLE: title, PR_NUMBER: '7' },
@@ -807,6 +837,7 @@ test('pull requests start CI only when ci:run is applied to a ready change', () 
   );
   strictEqual(valueOf(jobs.result, 'if'), 'always()');
   match(valueOf(jobs.result, 'needs'), /\bunlabel\b/);
+  strictEqual(valueOf(jobs.unlabel, 'needs'), 'scope');
   match(jobs.unlabel, /pull-requests: write/);
   match(jobs.unlabel, /labels\/ci%3Arun/);
   match(workflow, /^permissions:\n  contents: read\n/m);

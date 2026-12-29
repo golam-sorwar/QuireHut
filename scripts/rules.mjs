@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { trace } from '../.github/owner-merge.mjs';
+import { isAttribution, subjectErrors } from '../.github/owner-merge.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const read = (f) => readFileSync(join(root, f), 'utf8');
@@ -16,11 +16,7 @@ function checkMessage(text) {
   const [subject, second] = text.split('\n');
   // Git writes these itself.
   if (/^(Merge|Revert|fixup!|squash!) ?/.test(subject)) return;
-  const plain = subject.replace(/ \[skip ci\]$/, '');
-  if (!plain.trim()) wrong.push('The commit needs a subject.');
-  if (plain.length > 72) wrong.push(`The subject has ${plain.length} characters; at most 72 fit.`);
-  if (/\.$/.test(plain)) wrong.push('The subject ends with a full stop.');
-  if (/^[a-z]+(\([^)]*\))?!?: /.test(plain)) wrong.push('The subject has a prefix. Start with a verb, as in "Read very dense pages faster".');
+  wrong.push(...subjectErrors(subject));
   if (second?.trim()) wrong.push('An empty line must follow the subject.');
 }
 
@@ -28,12 +24,10 @@ if (process.argv[2] === '--message') {
   const file = process.argv[3];
   // Git leaves out lines starting with # and everything below the cut line of `git commit -v`.
   const typed = readFileSync(file, 'utf8').split(/^# -+ >8 -+$/m)[0];
-  const lines = typed.split(/\r?\n/).filter((l) => !l.startsWith('#') && !trace.test(l));
+  const lines = typed.split(/\r\n|[\r\n]/).filter((l) => !l.startsWith('#') && !isAttribution(l));
   const text = `${lines.join('\n').trim()}\n`;
-  if (text.trim()) {
-    writeFileSync(file, text);
-    checkMessage(text);
-  }
+  checkMessage(text);
+  if (text.trim()) writeFileSync(file, text);
 } else {
   const tracked = git('ls-files', '-z').split('\0').filter(Boolean);
   const privateReport = /^(?:\.private(?:\/|$)|docs\/(?:coverage|(?:[^/]+-)?progress)\.md$)/i;
@@ -41,7 +35,7 @@ if (process.argv[2] === '--message') {
 
   const last = git('log', '-1', '--format=%B').trim();
   checkMessage(last);
-  for (const l of last.split('\n')) if (trace.test(l)) wrong.push(`The last commit names a tool: ${l}`);
+  for (const l of last.split(/\r\n|[\r\n]/)) if (isAttribution(l)) wrong.push(`The last commit names a tool: ${l}`);
 
   for (const { name: c } of readdirSync(join(root, 'crates'), { withFileTypes: true }).filter((entry) => entry.isDirectory()))
     if (!agents.includes(`\`crates/${c}\``)) wrong.push(`AGENTS.md does not say what crates/${c} is for.`);

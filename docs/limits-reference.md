@@ -85,6 +85,7 @@ The [everyday page](limits.md) lists the limits people meet. This one names ever
 | Up to 10,000 runs per rewritten paragraph | safety measure | `crates/convert/src/words/rich.rs` `block.runs.len() > 10000` | Split the paragraph |
 | Links up to 2,048 bytes and footnotes up to 4,096 bytes | safety measure | `crates/convert/src/words/rich.rs` `s.len() > 2048` and `text.len() > 4096` | Shorten the target or note |
 | Nine list levels | format limit | `crates/convert/src/words/lists.rs` `list.level > 8` | Reduce nesting |
+| Paragraph indents up to 4 inches on the ruler | format limit | `crates/convert/src/words/format.rs` `0..=5760` and `apps/desktop/src/words/ruler.ts` `MOST = 5760` | The ruler reserves space for text on narrow pages. Wider paper can make more of the four-inch range available. |
 | Paper from 13 to 558 mm, with 20 mm of room for text | format limit: Word opens no other size | `crates/convert/src/words/page.rs` `LEAST` | Choose smaller margins or a larger paper |
 | 8,000 letters per picture and 5,000 pictures for the search in notes | safety measure | `crates/broker/src/notebook/seen.rs` `LETTERS`, `PICTURES` | The oldest pictures are forgotten first. Open the note again to have them read |
 | 12 lines and 2,000 letters in a header or footer | safety measure | `crates/convert/src/words/edges.rs` `LINES`, `LETTERS` | Shorten the text. A longer one in a file is kept as it is |

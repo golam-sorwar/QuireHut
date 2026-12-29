@@ -44,6 +44,10 @@ Because isolation is not verified on every system, importing from a web address 
 
 LibreOffice, Tesseract and veraPDF run only from fixed install locations, inside the worker's limits, with a clean environment and a private folder.
 
+## Dependency checks
+
+The Linux desktop uses `zbus` 5.19.1 to handle unknown D-Bus headers safely (RUSTSEC-2026-0724). Check the locked tree with `cargo audit` and the desktop with `pnpm audit` in `apps/desktop`. Regenerate the notices and software bill of materials with `node scripts/notices.mjs` after changing dependencies.
+
 ## Accepted risks
 
 - RSA signing uses a pure Rust implementation. Timing attacks on it need precise local measurement, and keys are used only on this computer for a moment. See the [architecture](architecture.md).

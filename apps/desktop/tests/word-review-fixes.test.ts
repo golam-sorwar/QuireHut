@@ -9,6 +9,7 @@ import { blockStyle, heading } from '@/words/layout';
 import { LOOKS, refill } from '@/words/older';
 import { rowKeys } from '@/words/rows';
 import { dragSelection } from '@/words/drag';
+import { place } from '@/words/selection';
 import { cut, markers, pasteBlocks, pasteLines, split } from '@/words/runs';
 import type { Block, Review } from '@/words/review';
 
@@ -25,12 +26,13 @@ function start(blocks: Block[], styles?: Review['styles']) {
   e.saved.value = blocks;
   const keys = wordKeys(e, () => {});
   const press = (key: string, more: KeyboardEventInit = {}) => {
-    const el = document.createElement('textarea');
+    const el = document.createElement('div');
+    el.setAttribute('contenteditable', 'true');
     el.dataset.at = String(e.index.value);
-    el.value = e.selected.value!.text;
+    el.textContent = e.selected.value!.text;
     page.replaceChildren(el);
     const s = e.current();
-    if (s.start === s.end) el.setSelectionRange(s.from, s.to);
+    if (s.start === s.end) place(el, s.from, s.to);
     const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...more });
     Object.defineProperty(event, 'target', { value: el });
     keys(event);
@@ -262,6 +264,14 @@ it('accepts a recovery copy in which an imported suggestion was refused', () => 
   expect(LOOKS).toBeGreaterThan(1);
 });
 
+it('takes only the looks from the file again that the window of an unsaved copy did not know', () => {
+  const file = [line('One', { source: 0, format: { indent: 720, right: 300, first: -360 } })];
+  const old = [line('One', { source: 0, format: {} })];
+  expect(refill(old, file, 2)![0]!.format).toEqual({ right: 300, first: -360 });
+  expect(refill(old, file)![0]!.format).toEqual({ indent: 720, right: 300, first: -360 });
+  expect(refill(old, file, LOOKS)![0]!.format).toEqual({});
+});
+
 it('gives paragraphs lasting names, so a new one does not draw the others again', () => {
   const [a, b, c] = [line('a'), line('b'), line('c')];
   const blocks = ref<Block[]>([]) as unknown as { value: Block[] };
@@ -279,7 +289,10 @@ it('gives paragraphs lasting names, so a new one does not draw the others again'
 });
 
 it('tells a screen reader which choice of the "/" list is meant', async () => {
-  const field = document.createElement('textarea');
+  const field = document.createElement('div');
+  field.setAttribute('contenteditable', 'true');
+  field.setAttribute('role', 'textbox');
+  field.tabIndex = 0;
   document.body.append(field);
   field.focus();
   const items = [
@@ -302,9 +315,9 @@ it('hides the tools beside selected words together with their tab', async () => 
   const { default: SelectionBar } = await import('@/words/SelectionBar.vue');
   const e = start([line('Some words')]);
   const page = document.createElement('div');
-  page.innerHTML = '<textarea data-at="0">Some words</textarea>';
+  page.innerHTML = '<div data-at="0" contenteditable="true" tabindex="0">Some words</div>';
   document.body.append(page);
-  page.querySelector('textarea')!.focus();
+  page.querySelector<HTMLElement>('[data-at]')!.focus();
   const shown = ref(true);
   const Host = defineComponent({
     setup() {

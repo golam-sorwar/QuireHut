@@ -645,7 +645,7 @@ The installers include Tesseract and its language data. QuireHut can use LibreOf
 | [xmlwriter](https://github.com/RazrFalcon/xmlwriter) | 0.1.0 | MIT |
 | [y4m](https://github.com/image-rs/y4m.git) | 0.8.0 | MIT |
 | [yoke](https://github.com/unicode-org/icu4x) | 0.8.4 | Unicode-3.0 |
-| [zbus](https://github.com/z-galaxy/zbus/) | 5.19.0 | MIT |
+| [zbus](https://github.com/z-galaxy/zbus/) | 5.19.1 | MIT |
 | [zbus](https://github.com/z-galaxy/zbus/) | 6.9.0 | MIT |
 | [zbus_names](https://github.com/z-galaxy/zbus/) | 4.3.5 | MIT |
 | [zbus_utils](https://github.com/z-galaxy/zbus/) | 6.2.0 | MIT |
@@ -21232,7 +21232,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~
 
-### zbus 5.19.0, zbus 6.9.0, zbus_names 4.3.5, zbus_utils 6.2.0, zvariant 5.15.1
+### zbus 5.19.1, zbus 6.9.0, zbus_names 4.3.5, zbus_utils 6.2.0, zvariant 5.15.1
 
 ~~~text
 Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors

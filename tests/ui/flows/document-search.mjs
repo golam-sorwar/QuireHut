@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { root } from '../app.mjs';
 
-export default async function documentSearch({ page, home, post, shot, view }) {
+export default async function documentSearch({ page, home, openWord, shot, view }) {
   execFileSync('python3', ['-I', join(root, 'tests/fixtures/features/make.py'), home]);
   await page.setViewportSize({ width: 900, height: 600 });
   const source = join(home, 'letter.docx');
@@ -15,7 +15,7 @@ export default async function documentSearch({ page, home, post, shot, view }) {
   });
 
   // Simulate opening the file from its folder. All interaction in the reader uses the keyboard.
-  await post('/open', [source]);
+  await openWord(source);
   // A Word file opens ready to write in. Its original pages are one step away.
   await view().locator('[data-title="View"]').click();
   await view().locator('.functions').getByRole('button', { name: 'Original pages', exact: true }).click();

@@ -20,6 +20,9 @@ pub struct Visuals {
     pub headings: BTreeMap<u8, Look>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub blocks: Vec<Option<BlockLook>>,
+    /// The rooms below and above two paragraphs are added. Usually only the larger one counts.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub added: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -61,6 +64,12 @@ pub struct Look {
     pub font: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub size_pt: Option<f32>,
+    /// Pairs of letters move together from this size on, and never at 0.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kern_pt: Option<f32>,
+    /// Room added between letters.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spacing_pt: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -74,6 +83,20 @@ pub struct Look {
     pub rtl: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub line_height: Option<String>,
+    /// The height of a line is the least one. Large letters get more.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line_least: Option<bool>,
+    /// What decides where a page ends: the paragraph stays with the next one, its lines stay together, or its first
+    /// and last line may stand alone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep_next: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep_lines: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub widow: Option<bool>,
+    /// No room between paragraphs of this style.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub contextual: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub space_before_pt: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -105,6 +128,12 @@ pub struct BlockLook {
     pub runs: BTreeMap<usize, Look>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub table: Option<TableLook>,
+    /// A page break stands in this paragraph, so the page ends with it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub turns: bool,
+    /// The paragraph holds nothing else, so it can go away with its page break.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub alone: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -154,12 +183,19 @@ impl Look {
             vert_align,
             font,
             size_pt,
+            kern_pt,
+            spacing_pt,
             color,
             highlight,
             shading,
             align,
             rtl,
             line_height,
+            line_least,
+            keep_next,
+            keep_lines,
+            widow,
+            contextual,
             space_before_pt,
             space_after_pt,
             indent_left_pt,
@@ -454,6 +490,11 @@ fn read_rpr(n: Option<Node<'_, '_>>, theme: &Theme) -> Look {
                     .filter(|v| (2.0..=400.0).contains(v))
                     .map(|v| (v / 2.0 * 10.0).round() / 10.0);
             }
+            "kern" => {
+                let half = val.and_then(|v| v.parse::<f32>().ok()).filter(|v| v.is_finite());
+                look.kern_pt = Some(half.map_or(0.0, |v| (v / 2.0).clamp(0.0, 200.0)));
+            }
+            "spacing" => look.spacing_pt = val.and_then(twips_pt).map(|v| v.clamp(-50.0, 200.0)),
             "color" => {
                 if let Some(hex) = theme.tint(c, "val", "themeColor") {
                     look.color = Some(hex);
@@ -492,6 +533,10 @@ fn read_ppr(n: Option<Node<'_, '_>>, theme: &Theme) -> Look {
                 }
             }
             "bidi" => look.rtl = Some(enabled(c.attribute((W, "val")))),
+            "keepNext" => look.keep_next = Some(enabled(c.attribute((W, "val")))),
+            "keepLines" => look.keep_lines = Some(enabled(c.attribute((W, "val")))),
+            "widowControl" => look.widow = Some(enabled(c.attribute((W, "val")))),
+            "contextualSpacing" => look.contextual = Some(enabled(c.attribute((W, "val")))),
             "spacing" => {
                 if let Some(v) = c.attribute((W, "before")).and_then(twips_pt) {
                     look.space_before_pt = Some(v.clamp(0.0, 200.0));
@@ -509,6 +554,7 @@ fn read_ppr(n: Option<Node<'_, '_>>, theme: &Theme) -> Look {
                             let pt = ((line / 20.0 * 100.0).round() / 100.0).clamp(6.0, 180.0);
                             look.line_height = Some(format!("{pt:.1}pt"));
                         }
+                        look.line_least = Some(rule == "atLeast");
                     }
                 }
             }
@@ -705,6 +751,35 @@ impl Sheet {
         }
         look
     }
+    /// A table's style stands below the styles of its paragraphs. The usual one counts only where it says something
+    /// else than the defaults.
+    fn in_table(&self, table: &Look) -> Look {
+        let own = self.resolve_para(None);
+        let mut look = own.clone();
+        look.over(table);
+        let differs = |a: Option<f32>, b: Option<f32>| a.is_some_and(|v| (v - b.unwrap_or(0.0)).abs() > 0.01);
+        if differs(own.space_before_pt, self.defaults.space_before_pt) {
+            look.space_before_pt = own.space_before_pt;
+        }
+        if differs(own.space_after_pt, self.defaults.space_after_pt) {
+            look.space_after_pt = own.space_after_pt;
+        }
+        if own.line_height != self.defaults.line_height {
+            (look.line_height, look.line_least) = (own.line_height, own.line_least);
+        }
+        look
+    }
+    fn styled(&self, table: &Look, id: Option<&str>) -> Look {
+        let Some(id) = id.filter(|id| Some(*id) != self.default_para.as_deref()) else {
+            return self.in_table(table);
+        };
+        let mut look = self.defaults.clone();
+        look.over(table);
+        for st in self.chain(id) {
+            look.over(&st.look);
+        }
+        look
+    }
     fn resolve_run(&self, base: &Look, rstyle: Option<&str>) -> Look {
         let mut look = base.clone();
         if let Some(target) = rstyle {
@@ -781,7 +856,8 @@ fn table_look(tbl: Node<'_, '_>, sheet: &Sheet, theme: &Theme, hidden: &Hidden) 
         .and_then(|s| s.attribute((W, "val")))
         .or(sheet.default_table.as_deref());
     let mut borders = Borders::default();
-    let mut default_pad = [Some(3.0), Some(5.4), Some(3.0), Some(5.4)];
+    let mut default_pad = [Some(0.0), Some(5.4), Some(0.0), Some(5.4)];
+    let mut table_look = Look::default();
     let mut default_shade = None;
     let mut first_row_look = Look::default();
     let mut first_row_shade = None;
@@ -797,6 +873,7 @@ fn table_look(tbl: Node<'_, '_>, sheet: &Sheet, theme: &Theme, hidden: &Hidden) 
             if st.cell_shading.is_some() {
                 default_shade.clone_from(&st.cell_shading);
             }
+            table_look.over(&st.look);
             first_row_look.over(&st.first_row_look);
             if st.first_row_shading.is_some() {
                 first_row_shade.clone_from(&st.first_row_shading);
@@ -904,10 +981,11 @@ fn table_look(tbl: Node<'_, '_>, sheet: &Sheet, theme: &Theme, hidden: &Hidden) 
                         _ => None,
                     });
             }
-            let mut text_look = sheet.resolve_para(None);
+            let mut beneath = table_look.clone();
             if is_header {
-                text_look.over(&first_row_look);
+                beneath.over(&first_row_look);
             }
+            let mut text_look = sheet.in_table(&beneath);
             if !hidden.contains(*tc) {
                 if let Some(p) = tc.children().find(|c| c.has_tag_name((W, "p"))) {
                     if let Some(ppr) = p.children().find(|c| c.has_tag_name((W, "pPr"))) {
@@ -916,7 +994,7 @@ fn table_look(tbl: Node<'_, '_>, sheet: &Sheet, theme: &Theme, hidden: &Hidden) 
                             .find(|c| c.has_tag_name((W, "pStyle")))
                             .and_then(|c| c.attribute((W, "val")));
                         if pstyle.is_some() {
-                            text_look.over(&sheet.resolve_para(pstyle));
+                            text_look = sheet.styled(&beneath, pstyle);
                         }
                         text_look.over(&read_ppr(Some(ppr), theme));
                     }
@@ -943,9 +1021,9 @@ fn table_look(tbl: Node<'_, '_>, sheet: &Sheet, theme: &Theme, hidden: &Hidden) 
                 border_bottom: cb.edges[2].clone().flatten(),
                 border_left: cb.edges[3].clone().flatten(),
                 padding_pt: Some([
-                    pad[0].unwrap_or(3.0),
+                    pad[0].unwrap_or(0.0),
                     pad[1].unwrap_or(5.4),
-                    pad[2].unwrap_or(3.0),
+                    pad[2].unwrap_or(0.0),
                     pad[3].unwrap_or(5.4),
                 ]),
                 valign,
@@ -1018,9 +1096,42 @@ fn block_look(n: Node<'_, '_>, sheet: &Sheet, theme: &Theme, hidden: &Hidden) ->
         para: para.opt(),
         runs,
         table: None,
+        turns: n.descendants().any(|b| turns(b) && !hidden.contains(b)),
+        alone: only_turns(n),
     })
 }
 
+fn turns(n: Node<'_, '_>) -> bool {
+    n.has_tag_name((W, "br")) && n.attribute((W, "type")) == Some("page")
+}
+/// A paragraph that holds a page break and nothing else. It can go away without the loss of a word.
+pub(super) fn only_turns(n: Node<'_, '_>) -> bool {
+    let known = |c: Node<'_, '_>| {
+        turns(c)
+            || ["pPr", "r", "lastRenderedPageBreak"]
+                .iter()
+                .any(|name| c.has_tag_name((W, *name)))
+            || c.ancestors()
+                .any(|a| a.has_tag_name((W, "rPr")) || a.has_tag_name((W, "pPr")))
+    };
+    n.has_tag_name((W, "p"))
+        && n.descendants().any(turns)
+        && n.descendants().skip(1).filter(Node::is_element).all(known)
+        && !n.descendants().any(|c| c.has_tag_name((W, "sectPr")))
+}
+fn added(parts: &Parts) -> bool {
+    let name = "word/settings.xml";
+    let Some(raw) = has(parts, name).then(|| xml(parts, name).ok()).flatten() else {
+        return false;
+    };
+    let Some(doc) = (raw.len() <= 1 << 20).then(|| tree(raw).ok()).flatten() else {
+        return false;
+    };
+    let found = doc
+        .descendants()
+        .find(|n| n.has_tag_name((W, "doNotUseHTMLParagraphAutoSpacing")));
+    found.is_some_and(|n| enabled(n.attribute((W, "val"))))
+}
 pub(super) fn read(parts: &Parts, body: Node<'_, '_>, doc_root: Node<'_, '_>, hidden: &Hidden) -> Visuals {
     let theme = Theme::read(parts);
     let sheet = Sheet::read(parts, &theme);
@@ -1044,5 +1155,6 @@ pub(super) fn read(parts: &Parts, body: Node<'_, '_>, doc_root: Node<'_, '_>, hi
         normal,
         headings,
         blocks,
+        added: added(parts),
     }
 }

@@ -174,6 +174,10 @@ impl Form {
         }
     }
 }
+/// Whether a style sets a room that the document's defaults do not already give.
+fn differs(own: Option<f64>, usual: Option<f64>) -> bool {
+    own.is_some_and(|v| (v - usual.unwrap_or(0.0)).abs() > 0.01)
+}
 #[derive(Debug, Clone, Default)]
 struct Box4 {
     /// Top, right, bottom, left, inside across, inside down. None inside means no line.
@@ -1211,10 +1215,20 @@ impl<'b> Reader<'_, 'b> {
             own_letters.over(&s.letters);
         }
         let usual = id == self.usual[0];
-        // What a table style sets wins over the document's usual paragraph style, which only repeats defaults.
+        // What a table style sets wins over the document's usual paragraph style where that only repeats defaults.
         if usual && place.depth > 0 {
             let mut f = own.clone();
             f.over(&place.form);
+            let usual = &self.form;
+            if differs(own.before, usual.before) {
+                f.before = own.before;
+            }
+            if differs(own.after, usual.after) {
+                f.after = own.after;
+            }
+            if own.line.is_some() && own.line != usual.line {
+                f.line = own.line;
+            }
             form.over(&f);
             let mut l = own_letters.clone();
             l.over(&place.letters);

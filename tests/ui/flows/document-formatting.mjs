@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-export default async function documentFormatting({ home, out, post, answer, view, shot, page, tool, menu }) {
+export default async function documentFormatting({ home, out, openWord, answer, view, shot, page, tool, menu }) {
   const source = join(home, 'Visit.docx'),
     picture = join(home, 'Map.png'),
     copy = join(out, 'Formatted.docx'),
@@ -26,7 +26,7 @@ export default async function documentFormatting({ home, out, post, answer, view
   ]);
   const original = readFileSync(source),
     pixels = readFileSync(picture);
-  await post('/open', [source]);
+  await openWord(source);
   const enter = async (name) => view().getByRole('button', { name, exact: true }).press('Enter');
   const editor = view().getByRole('region', { name: 'Word copy' });
   await editor.getByLabel('Paragraph 1', { exact: true }).waitFor();
@@ -48,7 +48,7 @@ export default async function documentFormatting({ home, out, post, answer, view
   await answer(picture);
   await enter('Insert picture');
   await editor.getByText(/Added a reduced PNG/).waitFor();
-  await enter('Show pages');
+  await enter('PDF preview');
   await editor.getByText('1 of 2', { exact: true }).waitFor({ timeout: 30000 });
   await enter('Next');
   await editor.getByText('2 of 2', { exact: true }).waitFor();
@@ -81,7 +81,7 @@ export default async function documentFormatting({ home, out, post, answer, view
     pdf,
     source,
   ]);
-  await post('/open', [copy]);
+  await openWord(copy);
   await cell(2, 2).waitFor();
   assert.equal(await cell(2, 2).inputValue(), '0004');
   assert.equal(await cell(3, 2).count(), 0);
@@ -145,7 +145,7 @@ export default async function documentFormatting({ home, out, post, answer, view
   await dialog.getByLabel('Left (mm)', { exact: true }).fill('250');
   await dialog
     .getByRole('alert')
-    .getByText(/less than 20 mm/)
+    .filter({ hasText: /less than 20 mm/ })
     .waitFor();
   await dialog.getByLabel('Left (mm)', { exact: true }).fill('30');
   await shot('document-page-setup');
@@ -155,8 +155,8 @@ export default async function documentFormatting({ home, out, post, answer, view
   await shot('document-page-look');
   await dialog.getByRole('button', { name: 'Apply', exact: true }).press('Enter');
   // The header is written where it is printed. Its tools are those of the text.
-  const header = editor.getByRole('group', { name: 'Header', exact: true }),
-    footer = editor.getByRole('group', { name: 'Footer', exact: true });
+  const header = editor.getByRole('group', { name: 'Header', exact: true }).first(),
+    footer = editor.getByRole('group', { name: 'Footer', exact: true }).first();
   await header.dblclick();
   await header.getByRole('textbox', { name: 'Header, left' }).pressSequentially('Library & Museum');
   await page.keyboard.press('ControlOrMeta+b');
@@ -174,7 +174,7 @@ export default async function documentFormatting({ home, out, post, answer, view
   await numbers.getByLabel('Look').selectOption('Page 1 of 5');
   await numbers.getByRole('button', { name: 'Add numbers' }).click();
   await shot('document-numbers');
-  await enter('Show pages');
+  await enter('PDF preview');
   await editor.getByText('1 of 2', { exact: true }).waitFor({ timeout: 30000 });
   await shot('document-paper');
   const paper = join(out, 'Letter.docx'),

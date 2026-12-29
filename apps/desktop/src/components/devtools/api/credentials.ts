@@ -9,8 +9,24 @@ export function sensitive(name: string): boolean {
 export const template = /^\s*(?:(?:Bearer|Basic|Token|Api-?Key)\s+)?\{\{[^{}\r\n]+\}\}\s*$/i;
 export const auth = /^(?:bearer|basic|token|api-?key|digest|negotiate|hmac|oauth)\s+\S/i;
 
+// Forms and queries often repeat a name. Keep only the last name for this scan, never its value.
+function repeatedNames() {
+  let previous: string | undefined;
+  let hidden = false;
+  return (name: string) => {
+    if (name !== previous) {
+      previous = name;
+      hidden = sensitive(name);
+    }
+    return hidden;
+  };
+}
+
+function isLiteral(name: string, value: string, check: typeof sensitive) {
+  return !!value && !template.test(value) && (check(name) || auth.test(value.trim()));
+}
 export function literal(name: string, value: string) {
-  return !!value && !template.test(value) && (sensitive(name) || auth.test(value.trim()));
+  return isLiteral(name, value, sensitive);
 }
 
 // Keep every occurrence of a key. JSON.parse alone discards earlier duplicates.
@@ -31,6 +47,7 @@ export function jsonCredential(node: JsonNode, hidden = false): boolean {
 
 /** Whether a text gives a value to a name that stands for a secret, such as `password=…` or `"token": …`. */
 export function assigned(raw: string): boolean {
+  const check = repeatedNames();
   const assignment = /(?:^|[\s{[,;&?])("(?:[^"\\]|\\.)*"|'[^'\r\n]*'|[\w.-]+)\s*[:=]\s*/g;
   for (const match of raw.matchAll(assignment)) {
     let name = match[1]!;
@@ -41,7 +58,7 @@ export function assigned(raw: string): boolean {
         name = name.slice(1, -1);
       }
     } else if (name.startsWith("'")) name = name.slice(1, -1);
-    if (!sensitive(name)) continue;
+    if (!check(name)) continue;
     const rest = raw.slice(match.index! + match[0].length);
     if (
       rest &&
@@ -66,8 +83,11 @@ export function pasted(text: string): boolean {
 }
 
 export function params(raw: string) {
-  for (const [name, value] of new URLSearchParams(raw)) {
-    if (literal(name, value)) return true;
+  const check = repeatedNames();
+  // Decode consecutive, identical pairs in batches. Bound the repetition so a long run cannot exhaust the stack.
+  const distinct = raw.replace(/(&[^&]*)(?:\1){1,256}(?=&|$)/g, '$1');
+  for (const [name, value] of new URLSearchParams(distinct)) {
+    if (isLiteral(name, value, check)) return true;
   }
   return false;
 }

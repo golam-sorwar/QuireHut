@@ -17,11 +17,10 @@ import AppIcon from '@/components/AppIcon.vue';
 import Letters from './Letters.vue';
 import type { WordInput } from './inbox';
 import {
-  blockStyle,
-  display,
+  directToLook,
   fromInput,
-  fromRight,
   frame,
+  fromRight,
   mergeLook,
   pageStyle,
   paragraph,
@@ -31,10 +30,12 @@ import {
 } from './layout';
 import { clean } from './clean';
 import { rowKeys } from './rows';
-import WordTable from './WordTable.vue';
-import ContentsList from './ContentsList.vue';
+import WordBlock from './WordBlock.vue';
+import PageFlow from './PageFlow.vue';
+import PageRuler from './PageRuler.vue';
+import { pageStack } from './stack';
+import { GAP, px } from './sheets';
 import { pageCount } from './pageCount';
-import WordPicture from './WordPicture.vue';
 import WordFormat from './WordFormat.vue';
 import WordPages from './WordPages.vue';
 import PageSetup from './PageSetup.vue';
@@ -57,7 +58,6 @@ import { LOOKS, refill } from './older';
 import { wordEditor } from './editor';
 import { wordKeys } from './keys';
 import { pieceAt, markers, spliceText } from './runs';
-import WordLine from './WordLine.vue';
 import OutlinePanel from './OutlinePanel.vue';
 import ReviewMargin from './ReviewMargin.vue';
 import { wordMenus } from './menus';
@@ -100,6 +100,15 @@ function widest() {
 function fitWidth() {
   zoom.value = widest() ?? zoom.value;
 }
+/** The page at the middle of the window, from its upper to its lower edge. */
+function fitPage() {
+  const room = canvas.value?.clientHeight,
+    p = allPages.value[pageNow.value];
+  if (!room || !p) return;
+  const high = px(papers.value[p.section]!.height);
+  zoom.value = Math.max(50, Math.min(widest() ?? 200, Math.floor(((room - (ruler.value ? 40 : 16)) * 100) / high)));
+  void nextTick(() => stack.show(p, true));
+}
 let resized: ResizeObserver | undefined;
 onMounted(() => {
   if (typeof ResizeObserver === 'undefined' || !canvas.value) return;
@@ -130,8 +139,8 @@ const editor = wordEditor({
 });
 const { blocks, saved, loaded, index, span, message, busy, draft, mode, back, forward } = editor;
 const { selected, ready, canFormat, activeFormat } = editor;
-const { change, replace, input, undo, focus, append, capture, activeRange, mark, format, listStyle, indent, clear } = editor;
-const { choose, insertItems, clipboard, paste, looks, typeInto, settle, pageBreak, untracked } = editor;
+const { change, replace, undo, focus, append, activeRange, mark, format, listStyle, indent, clear } = editor;
+const { insertItems, clipboard, looks, settle, pageBreak, untracked } = editor;
 const visible = useVisible(),
   keyOf = rowKeys(blocks);
 const typeKeys = wordKeys(editor, () => openAnnotation('Link'));
@@ -168,12 +177,6 @@ watch(
   },
   { flush: 'post' },
 );
-watch(several, async (on) => {
-  // A plain paragraph changes into one that can show part of itself as selected. The keyboard stays with it.
-  if (!on) return;
-  await nextTick();
-  page.value?.querySelector<HTMLElement>('[data-at="' + index.value + '"]')?.focus({ preventScroll: true });
-});
 const slashItems = computed<WorkAction[]>(() => {
   const style = (level: number, label: string): WorkAction => ({ label, icon: 'heading', run: () => format(level) });
   return [
@@ -210,7 +213,6 @@ function wordsIn(b: Block) {
   return n;
 }
 const words = computed(() => blocks.value.reduce((sum, b) => sum + wordsIn(b), 0));
-const pagesIn = pageCount(props, loaded, blocks, busy);
 const paragraphs = computed(() => blocks.value.filter((b) => !b.table && !b.picture && !b.contents).length);
 const dirty = computed(() => blocks.value !== saved.value || !!draft.value.trim());
 const { available, issue, resume, discard } = useWordRecovery<{
@@ -227,7 +229,7 @@ const { available, issue, resume, discard } = useWordRecovery<{
       : null,
   (value) => {
     const file = value.revision === loaded.value?.revision ? loaded.value.blocks : undefined;
-    const older = file && (value.looks === LOOKS ? value.blocks : refill(value.blocks, file));
+    const older = file && (value.looks === LOOKS ? value.blocks : refill(value.blocks, file, value.looks));
     const next = older && modernBlocks(older, loaded.value?.setup);
     if (!next?.length) {
       message.value = 'This file has changed. Its recovery copy cannot be applied safely.';
@@ -291,16 +293,40 @@ const bullet = computed(() => markers(blocks.value));
 const normalLook = computed<Look | undefined>(() => loaded.value?.styles?.normal);
 const sheets = pagesOf(editor, title);
 const { begins, here, papers, open: openEdge, watermark } = sheets;
+/** Pages as they will be printed, or one long sheet to write a draft on. */
+const paged = remembered<boolean>('document.pages', true),
+  ruler = remembered<boolean>('document.ruler', true);
+const pagesIn = pageCount(props, loaded, blocks, busy, paged);
+const stack = pageStack({
+  editor,
+  sheets,
+  on: paged,
+  canvas,
+  page,
+  zoom,
+  normal: normalLook,
+  looks: { of: looks.of, para: paraLookOf },
+});
+const { flows, all: allPages, now: pageNow } = stack;
 /** The paper as wide as the section at the cursor. */
 const paper = computed(() => papers.value[here.value] ?? papers.value.at(-1));
 const paperStyle = computed(() => ({
-  ...pageStyle(loaded.value?.styles?.page, paper.value, normalLook.value, blocks.value[0]?.book ?? loaded.value?.book),
-  ...frame(paper.value),
+  ...pageStyle(loaded.value?.styles?.page, paper.value, normalLook.value, sheets.book.value),
+  ...(paged.value ? { width: stack.width.value + 'px', padding: '0', backgroundColor: 'transparent' } : {}),
 }));
-const above = computed(() => Math.max(0, Math.abs(paper.value?.top ?? 0) - (paper.value?.head ?? 0)) / 20 + 'pt'),
-  below = computed(() => Math.max(0, Math.abs(paper.value?.bottom ?? 0) - (paper.value?.foot ?? 0)) / 20 + 'pt');
-const top = useTemplateRef<InstanceType<typeof EdgeBand>>('top'),
-  bottom = useTemplateRef<InstanceType<typeof EdgeBand>>('bottom');
+const paperColor = computed(
+  () => pageStyle(loaded.value?.styles?.page, paper.value, normalLook.value, sheets.book.value).backgroundColor!,
+);
+/** What the ruler shows of the paragraph at the cursor. A list has the indents of its level. */
+const indents = computed(() => {
+  const b = selected.value;
+  if (!paragraph(b) || b.list || openEdge.value) return;
+  const look = mergeLook(paraLookOf(b), directToLook(b.format)),
+    twips = (n = 0) => Math.round(n * 20);
+  return { indent: twips(look.indentLeftPt), right: twips(look.indentRightPt), first: twips(look.indentFirstPt) };
+});
+/** The header or footer that is open, on its page. */
+const band = ref<InstanceType<typeof EdgeBand>>();
 const edgeBlock = computed(() => (openEdge.value ? sheets.look.value : undefined));
 /** Text tools work on the header or footer while it is open. */
 function markHere(look: Appearance) {
@@ -310,11 +336,11 @@ function markHere(look: Appearance) {
 }
 function backToEdge() {
   const { line, side } = sheets.at.value;
-  (openEdge.value?.part === 'headers' ? top : bottom).value?.go(line, side);
+  band.value?.go(line, side);
 }
 const edgeEvents = {
   done: sheets.done,
-  kind: (kind: EdgeKind) => openEdge.value && sheets.start(openEdge.value.part, openEdge.value.section, kind),
+  kind: (kind: EdgeKind) => openEdge.value && openBand(openEdge.value.part, kind),
   change: sheets.put,
   insert: sheets.insert,
   picture: () =>
@@ -336,8 +362,13 @@ function setPages(section?: number) {
   if (section !== undefined && section !== here.value + 1) focus([...begins.value].find(([, n]) => n === section)?.[0] ?? 0);
   settingPaper.value = canSetPaper.value;
 }
-function openBand(part: Part) {
-  if (canSetPaper.value) sheets.start(part, here.value);
+/** Opens the header or footer on the nearest page that shows it. */
+function openBand(part: Part, kind?: EdgeKind) {
+  if (!canSetPaper.value) return;
+  paged.value = true;
+  const found = stack.nearest(here.value, kind);
+  sheets.start(part, here.value, kind ?? found?.kind, found?.at);
+  if (found) void nextTick(() => stack.show(found));
 }
 /** The keys that mean the same in a header as in the text. */
 function edgeKeys(e: KeyboardEvent): boolean {
@@ -377,6 +408,38 @@ function contents() {
 function goTo(i: number) {
   focus(i);
   void nextTick(() => page.value?.querySelector(`[data-at="${i}"]`)?.scrollIntoView({ block: 'center' }));
+}
+const isChosen = (i: number) => {
+  const s = span.value;
+  return !exact.value && !!s && s.start !== s.end && i >= s.start && i <= s.end;
+};
+/** Everything a paragraph is drawn from. One that has the same as before is passed over, as a long document has thousands. */
+const drawnBy = (b: Block, i: number, inFlow: number) => [
+  b,
+  i,
+  index.value === i,
+  busy.value,
+  b.list && bullet.value[i],
+  isChosen(i),
+  looks.of(b),
+  normalLook.value,
+  loaded.value,
+  stack.above(i),
+  stack.gaps.value[i]!.after,
+  paged.value,
+  begins.value.get(i),
+  !inFlow,
+];
+function reason(b: Block, i: number) {
+  if (b.before !== undefined) return 'Tracked paragraph · Accept or refuse in Review';
+  return loaded.value?.blocks[b.source ?? i]?.before !== undefined ? 'Resolved · Read only' : 'Kept as it is';
+}
+function noBreak(i: number) {
+  // Word also keeps a break as a paragraph with nothing else in it.
+  if (looks.of(blocks.value[i]!)?.alone) return drop(i);
+  const b = blocks.value[i]!,
+    { pageBreak: _, ...format } = b.format ?? {};
+  replace(i, { ...b, format });
 }
 function drop(i: number) {
   if (untracked()) return;
@@ -446,9 +509,6 @@ function showPages(on: boolean) {
 function find() {
   rail.value = true;
   void nextTick(() => shell.value?.querySelector<HTMLInputElement>('input[type=search]')?.focus());
-}
-function tableFocus(i: number) {
-  if (!draft.value.trim()) index.value = i;
 }
 async function older() {
   if (!ready.value) return;
@@ -598,6 +658,8 @@ const menus = wordMenus(
     showPages,
     toggleReview,
     quiet,
+    paged,
+    ruler,
     setPaper: () => setPages(),
     edge: openBand,
     numbers: () => (numbering.value = true),
@@ -692,8 +754,8 @@ function toggleReview() {
             <ToolButton name="Find and replace" icon="search" combo="Mod+F" @click="find" />
             <ToolButton
               ref="showPagesButton"
-              name="Show pages"
-              hint="Preview the current PDF layout"
+              name="PDF preview"
+              hint="The pages as they are saved as a PDF"
               icon="book"
               :on="pages"
               :disabled="!ready"
@@ -737,9 +799,21 @@ function toggleReview() {
     <div class="desk">
       <OutlinePanel v-if="rail && !quiet" :editor="editor" />
       <div ref="canvas" class="canvas scroll">
+        <PageRuler
+          v-if="ruler && paged && loaded && paper && !quiet"
+          class="over"
+          :paper="paper"
+          :zoom="zoom"
+          :indents="indents"
+          :rtl="!!selected && fromRight(selected, looks.of(selected)?.para)"
+          :margins="canSetPaper"
+          :disabled="busy"
+          @margin="sheets.margin"
+          @indent="mark"
+        />
         <article
           ref="page"
-          :class="['paper-sheet', { several }]"
+          :class="['paper-sheet', { several, paged }]"
           :style="[paperStyle, { zoom: zoom / 100 }]"
           @copy="clipboard"
           @cut="clipboard"
@@ -748,149 +822,134 @@ function toggleReview() {
           @mousemove="drag.move"
           @mouseup="drag.up"
         >
-          <div v-if="watermark" class="watermark" aria-hidden="true">
-            <span>{{ watermark }}</span>
-          </div>
-          <EdgeBand
-            v-if="loaded && canSetPaper"
-            ref="top"
-            part="headers"
-            v-bind="sheets.header.value"
-            :style="{ minHeight: above }"
-            :open="sheets.isOpen('headers')"
-            :disabled="busy"
-            :sections="papers.length"
-            :normal="normalLook"
-            :sample="sheets.sample"
-            @open="sheets.start('headers')"
-            v-on="edgeEvents"
-          />
           <p v-if="!loaded" class="paper-status">
             {{ busy ? 'Opening the copy…' : 'Return to the preview to read this document.' }}
           </p>
-          <div
-            v-for="(b, i) of blocks"
-            :key="keyOf[i]"
-            class="block"
-            :class="{
-              heading: b.heading,
-              'heading-fallback': b.heading && !paraLookOf(b).sizePt && !b.format?.size,
-              proposed: b.before !== undefined,
-              multiselected: !exact && span && span.start !== span.end && i >= span.start && i <= span.end,
-            }"
-            :style="b.table || b.picture || b.contents ? undefined : blockStyle(b, paraLookOf(b))"
-          >
-            <div v-if="begins.has(i)" class="break section" contenteditable="false">
-              <span>Section {{ begins.get(i) }}</span>
-              <button type="button" class="btn quiet" :disabled="busy" @click="setPages(begins.get(i))">Page setup</button>
-              <button type="button" class="btn quiet" :disabled="busy" @click="sheets.unite(i)">Join with the one before</button>
+          <template v-else>
+            <div
+              v-for="b of stack.edges.value"
+              :key="b.key"
+              :ref="(el) => stack.weigh(b.key, el)"
+              class="weighed"
+              inert
+              :style="b.style"
+            >
+              <EdgeBand
+                :part="b.part"
+                :edge="b.edge"
+                copy
+                :open="false"
+                disabled
+                :kinds="[]"
+                :kind="b.kind"
+                :section="1"
+                :sections="1"
+                :follows="false"
+                :normal="normalLook"
+                :sample="sheets.sample"
+              />
             </div>
-            <span v-if="b.list" class="marker">{{ bullet[i] }}</span>
-            <div v-if="b.format?.pageBreak" class="break"><span>Page break</span></div>
-            <WordTable
-              v-if="b.table"
-              :name="'Table ' + (i + 1)"
-              :grid="b.table"
-              :locked="b.locked"
-              :table-look="blockLookOf(b)?.table"
-              :normal="normalLook"
-              :data-at="i"
-              :disabled="busy || !!draft.trim()"
-              :active="index === i"
-              @select="tableFocus(i)"
-              @change="(next, typed) => (typed ? typeInto(i, next, typed.before, typed.after, typed.place) : replace(i, next))"
-            />
-            <WordPicture
-              v-else-if="b.picture"
-              :picture="b.picture"
-              :data-at="i"
-              :disabled="busy"
-              @change="
-                (picture, typed) =>
-                  typed ? typeInto(i, { ...b, picture }, typed.before, typed.after, typed.place) : replace(i, { ...b, picture })
-              "
-            />
-            <ContentsList
-              v-else-if="b.contents"
-              :block="b"
-              :blocks="blocks"
-              :data-at="i"
-              :disabled="busy"
-              @select="tableFocus(i)"
-              @change="(next) => replace(i, next)"
-              @go="goTo"
-              @remove="drop(i)"
-            />
-            <div v-else-if="b.locked" tabindex="0" :data-at="i" class="locked">
-              <small>{{
-                b.before !== undefined
-                  ? 'Tracked paragraph · Accept or refuse in Review'
-                  : loaded?.blocks[b.source ?? i]?.before !== undefined
-                    ? 'Resolved · Read only'
-                    : 'Kept as it is'
-              }}</small>
-              <div :style="display(b, paraLookOf(b))">{{ b.text }}</div>
-            </div>
-            <textarea
-              v-else-if="index === i && !b.runs?.length && !several"
-              :data-at="i"
-              :readonly="busy"
-              :value="b.text"
-              :style="display(b, paraLookOf(b))"
-              :dir="fromRight(b, paraLookOf(b)) ? 'rtl' : 'ltr'"
-              spellcheck="true"
-              :rows="
-                Math.min(
-                  22,
-                  b.text.split('\n').reduce((n, s) => n + Math.max(1, Math.ceil(s.length / 62)), 0),
-                )
-              "
-              :aria-label="'Paragraph ' + (i + 1)"
-              placeholder="Write here…"
-              @input="
-                input(($event.target as HTMLTextAreaElement).value);
-                capture($event);
-              "
-              @focus="capture"
-              @mouseup="capture"
-              @select="capture"
-              @keyup="(!span || span.start === span.end) && capture($event)"
-              @paste="paste"
-            />
-            <WordLine
-              v-else
-              :index="i"
-              :block="b"
-              :block-look="blockLookOf(b)"
-              :normal="normalLook"
-              :active="index === i"
-              :disabled="busy"
-              @type="input"
-              @range="
-                (s) => {
-                  if (!span || span.start === span.end) span = s;
-                }
-              "
-              @choose="choose(i, $event)"
-              @paste="paste"
-            />
-            <small v-for="(r, j) of b.runs?.filter((r) => !!r.footnote)" :key="j" class="footnote">* {{ r.footnote }}</small>
-          </div>
-          <EdgeBand
-            v-if="loaded && canSetPaper"
-            ref="bottom"
-            part="footers"
-            class="bottom"
-            v-bind="sheets.footer.value"
-            :style="{ minHeight: below }"
-            :open="sheets.isOpen('footers')"
-            :disabled="busy"
-            :sections="papers.length"
-            :normal="normalLook"
-            :sample="sheets.sample"
-            @open="sheets.start('footers')"
-            v-on="edgeEvents"
-          />
+            <PageFlow
+              v-for="(f, n) of flows"
+              :key="n"
+              :on="paged"
+              :blocks="f.blocks"
+              :about="f.about"
+              :paper="papers[f.section]!"
+              :mirrored="sheets.book.value.mirrored"
+              :pages="f.pages"
+              :room="stack.room.value"
+              :color="paperColor"
+              :border="frame(papers[f.section])"
+              :from="f.from"
+              :to="f.to"
+              :editing="f.editing"
+              :fresh="stack.fresh.value"
+              :larger="stack.larger.value"
+              :style="paged && n ? { marginTop: GAP + 'px' } : undefined"
+              @laid="stack.laid(n, $event)"
+            >
+              <template #behind="{ page: p }">
+                <div v-if="stack.mark(p)" class="watermark" aria-hidden="true">
+                  <span>{{ stack.mark(p) }}</span>
+                </div>
+              </template>
+              <template #edge="{ part, page: p }">
+                <div v-if="part === 'headers' && stack.cause(p)" class="turn" contenteditable="false">
+                  <template v-if="stack.cause(p)!.section">
+                    <span>Section {{ p.section + 1 }}</span>
+                    <button type="button" class="btn quiet" :disabled="busy" @click="setPages(p.section + 1)">Page setup</button>
+                    <button type="button" class="btn quiet" :disabled="busy" @click="sheets.unite(stack.cause(p)!.at)">
+                      Join with the one before
+                    </button>
+                  </template>
+                  <template v-else>
+                    <span>Page break</span>
+                    <button
+                      v-if="!stack.cause(p)!.kept"
+                      type="button"
+                      class="btn quiet"
+                      :disabled="busy"
+                      @click="noBreak(stack.cause(p)!.at)"
+                    >
+                      Remove
+                    </button>
+                  </template>
+                </div>
+                <EdgeBand
+                  v-if="canSetPaper"
+                  :ref="(el) => sheets.isOpen(part, p.at) && (band = el as typeof band)"
+                  :part="part"
+                  v-bind="sheets.view(part, p)"
+                  :open="sheets.isOpen(part, p.at)"
+                  :disabled="busy"
+                  :sections="papers.length"
+                  :normal="normalLook"
+                  :sample="stack.sample(p)"
+                  @open="sheets.start(part, p.section, p.kind, p.at)"
+                  v-on="edgeEvents"
+                />
+              </template>
+              <WordBlock
+                v-for="(b, j) of f.blocks"
+                :key="keyOf[f.first + j]"
+                v-memo="drawnBy(b, f.first + j, j)"
+                :editor="editor"
+                :block="b"
+                :index="f.first + j"
+                :active="index === f.first + j"
+                :disabled="busy"
+                :mark="b.list ? bullet[f.first + j] : undefined"
+                :chosen="isChosen(f.first + j)"
+                :look="paraLookOf(b)"
+                :block-look="looks.of(b)"
+                :normal="normalLook"
+                :before="stack.above(f.first + j)"
+                :after="stack.gaps.value[f.first + j]!.after"
+                :reason="b.locked ? reason(b, f.first + j) : ''"
+                @go="goTo"
+                @drop="drop(f.first + j)"
+              >
+                <div
+                  v-if="begins.has(f.first + j) && (!paged || j)"
+                  :class="['break', 'section', { thin: paged }]"
+                  contenteditable="false"
+                >
+                  <span>Section {{ begins.get(f.first + j) }}</span>
+                  <button type="button" class="btn quiet" :disabled="busy" @click="setPages(begins.get(f.first + j))">
+                    Page setup
+                  </button>
+                  <button type="button" class="btn quiet" :disabled="busy" @click="sheets.unite(f.first + j)">
+                    Join with the one before
+                  </button>
+                </div>
+                <div v-if="!paged && b.format?.pageBreak" class="break section" contenteditable="false">
+                  <span>Page break</span>
+                  <button type="button" class="btn quiet" :disabled="busy" @click="noBreak(f.first + j)">Remove</button>
+                </div>
+              </WordBlock>
+            </PageFlow>
+          </template>
         </article>
       </div>
       <WordPages
@@ -903,9 +962,18 @@ function toggleReview() {
       />
       <ReviewMargin v-if="panel && !pages && !quiet" :editor="editor" />
     </div>
-    <StatusBar v-model:zoom="zoom" :fit="fitWidth">
+    <StatusBar v-model:zoom="zoom" :fit="fitWidth" :whole="paged ? fitPage : undefined">
       <button
-        v-if="pagesIn.count.value"
+        v-if="paged"
+        type="button"
+        class="btn quiet"
+        title="Pages on screen. Word can end a page elsewhere"
+        @click="stack.toCaret"
+      >
+        Page {{ (pageNow + 1).toLocaleString() }} of {{ allPages.length.toLocaleString() }}
+      </button>
+      <button
+        v-else-if="pagesIn.count.value"
         type="button"
         class="btn quiet"
         :title="pagesIn.old.value ? 'The document has changed. Count again' : 'Pages of the PDF. Word may break them elsewhere'"
@@ -1046,9 +1114,6 @@ function toggleReview() {
   --green: #116b48;
   --red: #a63843;
 }
-textarea {
-  resize: none;
-}
 [data-theme='dark'] .writer {
   --blue: #a5c1ff;
   --green: #86dbac;
@@ -1078,10 +1143,17 @@ small {
   overflow: auto;
   padding: 24px;
 }
+.canvas > .over {
+  position: sticky;
+  z-index: 6;
+  top: -1px;
+  margin: -16px auto 8px;
+}
+.canvas:has(> .over) {
+  scroll-padding-top: 32px;
+}
 article.paper-sheet {
   position: relative;
-  display: flex;
-  flex-direction: column;
   min-height: 100%;
   margin: auto;
   box-sizing: border-box;
@@ -1100,8 +1172,35 @@ article.paper-sheet {
 [data-theme='contrast'] article.paper-sheet {
   border-color: #000000;
 }
-.bottom {
-  margin-top: auto;
+article.paged {
+  min-height: 0;
+  border: 0;
+  box-shadow: none;
+}
+/* Shown nowhere. How high a header is decides where the text begins. */
+.weighed {
+  position: absolute;
+  visibility: hidden;
+}
+/* In the gap before the page. */
+.turn {
+  position: absolute;
+  top: -30px;
+  left: 0;
+  right: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 28px;
+  font: 12px var(--font);
+  color: var(--muted);
+}
+.turn .btn {
+  height: 24px;
+  padding: 0 8px;
+  font-size: 12px;
+  color: var(--ink);
 }
 .watermark {
   position: absolute;
@@ -1111,7 +1210,7 @@ article.paper-sheet {
 }
 .watermark span {
   position: absolute;
-  top: min(50%, 420px);
+  top: 50%;
   left: 50%;
   font-size: 72pt;
   line-height: 1;
@@ -1133,28 +1232,10 @@ article.paper-sheet {
 .paper-status {
   color: #5c6675;
 }
-.block {
-  position: relative;
-  margin-bottom: 8pt;
-}
 @container (max-width: 720px) {
   .wide {
     display: none;
   }
-}
-.marker {
-  position: absolute;
-  inset-inline-end: 100%;
-  top: 0;
-  padding: 2px 0 0;
-  padding-inline-end: 8px;
-  font-variant-numeric: tabular-nums;
-}
-.footnote {
-  padding: 4px 2px;
-  color: #4a5568;
-  border-top: 1px solid #d4dce3;
-  overflow-wrap: anywhere;
 }
 .quiet :deep(.commands),
 .quiet :deep(.menu) {
@@ -1164,70 +1245,17 @@ article.paper-sheet {
 .several :deep(::selection) {
   background: transparent;
 }
-.multiselected {
-  background: rgb(5 99 193 / 14%);
-}
 .annotation .input {
   display: block;
   width: 100%;
   margin: 12px 0;
 }
-.heading-fallback {
-  font-weight: 600;
-  font-size: 16pt;
-  line-height: 1.25;
-  margin-top: 14pt;
-}
-.heading-fallback:first-child {
-  font-size: 20pt;
-  margin-top: 0;
-  letter-spacing: -0.3px;
-}
 .para,
 .block textarea,
-.locked {
-  font: inherit;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  display: block;
-  width: 100%;
-  text-align: start;
-  background: none;
-  color: inherit;
-  padding: 2px 4px;
-  border: 1px solid transparent;
-}
-.para:hover,
-.para:focus,
-.block textarea:focus {
-  border-color: #cbd5e1;
-  border-radius: 3px;
-}
-.block textarea {
-  field-sizing: content;
-  min-height: 1lh;
-  max-height: 24lh;
-  caret-color: #0563c1;
-}
-.proposed .para,
-.proposed textarea,
-.proposed .locked div {
-  color: #116b48;
-  text-decoration: underline;
-  text-underline-offset: 0.25em;
-}
-.block textarea:focus-visible {
-  outline: 2px solid #0563c1;
-  outline-offset: 2px;
-}
-
 .locked {
   border: 1px dashed #cbd5e1;
   max-height: 230px;
   overflow: auto;
-}
-.locked small {
-  color: #4a5568;
 }
 .status {
   padding: 8px 16px;
@@ -1261,6 +1289,22 @@ article.paper-sheet {
 /* Only as wide as the chosen word, so that more tools fit in the row. */
 .mode {
   field-sizing: content;
+}
+/* A section that goes on in the middle of a page takes no room there, as on paper. */
+.break.thin {
+  position: absolute;
+  z-index: 2;
+  top: 0;
+  right: 0;
+  margin: 0;
+  padding: 0 8px;
+  border: 0;
+  background: rgb(255 255 255 / 80%);
+  opacity: 0.6;
+}
+.break.thin:hover,
+.break.thin:focus-within {
+  opacity: 1;
 }
 .break {
   border-top: 1px dashed #94a3b8;

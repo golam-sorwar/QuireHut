@@ -1006,3 +1006,38 @@ z.writestr('content.xml',f'<office:document-content {ns}><office:body><office:sp
     let r = Pages::new(&b, "ods", &Default::default());
     assert_eq!(r.note("formulas-empty"), Some("“Budget” B1"));
 }
+
+#[test]
+fn rows_have_the_room_of_the_usual_style_only_where_it_is_no_repeated_default() {
+    let row = |t: &str| {
+        format!(
+            "<w:tr><w:tc><w:tcPr><w:tcW w:w=\"3000\" w:type=\"dxa\"/></w:tcPr>{}</w:tc></w:tr>",
+            p(t)
+        )
+    };
+    let body = format!(
+        "<w:tbl><w:tblPr><w:tblStyle w:val=\"G\"/></w:tblPr><w:tblGrid><w:gridCol w:w=\"3000\"/></w:tblGrid>{}{}</w:tbl>{}",
+        row("One"),
+        row("Two"),
+        p("")
+    );
+    let room =
+        |after: u32| format!("<w:pPr><w:spacing w:after=\"{after}\" w:line=\"240\" w:lineRule=\"auto\"/></w:pPr>");
+    let step = |usual: &str| {
+        let styles = format!(
+            "<w:styles {W}><w:docDefaults><w:pPrDefault>{}</w:pPrDefault></w:docDefaults><w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"N\">{usual}</w:style><w:style w:type=\"table\" w:styleId=\"G\">{}</w:style></w:styles>",
+            room(400),
+            room(0)
+        );
+        let v = Pages::new(
+            &word(&body, &[("styles", "styles.xml", &styles)]),
+            "docx",
+            &Default::default(),
+        );
+        v.word(0, "Two").area.y - v.word(0, "One").area.y
+    };
+    let low = step("");
+    assert!(low < 20.0, "{low}");
+    near(step(&room(400)), low, 0.1);
+    near(step(&room(200)), low + 10.0, 0.1);
+}

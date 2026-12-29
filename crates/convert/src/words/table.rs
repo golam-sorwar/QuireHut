@@ -87,7 +87,8 @@ impl Grid {
                 if heading {
                     out.push_str("<w:shd w:val=\"clear\" w:fill=\"E8EFFF\"/>")
                 }
-                out.push_str("</w:tcPr><w:p>");
+                // The room after a paragraph of the text would stand below the words of every cell.
+                out.push_str("</w:tcPr><w:p><w:pPr><w:spacing w:before=\"60\" w:after=\"60\" w:line=\"240\" w:lineRule=\"auto\"/></w:pPr>");
                 out.push_str(&run(text, if heading { "<w:rPr><w:b/></w:rPr>" } else { "" }, false));
                 out.push_str("</w:p></w:tc>");
             }

@@ -62,7 +62,36 @@ impl Drop for LargeTurn {
     }
 }
 
+/// A command takes one snapshot. A rule change can then apply to the next command,
+/// even on an authenticated connection, without changing its credentials.
+#[derive(Clone)]
+pub(crate) struct LiveProject(Arc<Mutex<Arc<MailProject>>>);
+
+impl LiveProject {
+    pub(crate) fn new(project: MailProject) -> Self {
+        Self(Arc::new(Mutex::new(Arc::new(project))))
+    }
+
+    pub(crate) fn set_simulations(&self, rules: &[MailSimulationRule]) {
+        let mut current = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        Arc::make_mut(&mut current).simulations = rules.to_vec();
+    }
+
+    fn snapshot(&self) -> Arc<MailProject> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
 pub fn serve(listener: TcpListener, service: Arc<MailService>, project: MailProject, stop: Arc<AtomicBool>) {
+    serve_live(listener, service, LiveProject::new(project), stop);
+}
+
+pub(crate) fn serve_live(
+    listener: TcpListener,
+    service: Arc<MailService>,
+    project: LiveProject,
+    stop: Arc<AtomicBool>,
+) {
     if listener.set_nonblocking(true).is_err() {
         return;
     }
@@ -388,7 +417,7 @@ fn handle_client(
     stream: TcpStream,
     remote_addr: String,
     service: Arc<MailService>,
-    project: MailProject,
+    current: LiveProject,
     stop: Arc<AtomicBool>,
 ) -> std::io::Result<()> {
     let _ = stream.set_nonblocking(false);
@@ -431,6 +460,7 @@ fn handle_client(
         let mut split = trimmed.splitn(2, char::is_whitespace);
         let cmd = split.next().unwrap_or("").to_ascii_uppercase();
         let arg = split.next().unwrap_or("").trim().to_string();
+        let project = current.snapshot();
         match cmd.as_str() {
             "EHLO" => {
                 sess.greet(&arg);

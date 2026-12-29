@@ -22,6 +22,9 @@ interface Actions {
   showPages: (on: boolean) => void;
   toggleReview: () => void;
   quiet: Ref<boolean>;
+  /** The text stands on pages, and not on one long sheet. */
+  paged: Ref<boolean>;
+  ruler: Ref<boolean>;
   setPaper: () => void;
   edge: (part: 'headers' | 'footers') => void;
   numbers: () => void;
@@ -100,7 +103,27 @@ export function wordMenus(editor: WordEditor, a: Actions) {
       ],
       View: [
         { label: 'Outline', icon: 'sidebar', checked: rail.value, run: () => (rail.value = !rail.value) },
-        { label: 'Show pages', icon: 'book', checked: pages.value, run: () => a.showPages(!pages.value), disabled: !ready.value },
+        {
+          label: 'Draft without pages',
+          icon: 'edit-text',
+          checked: !a.paged.value,
+          run: () => (a.paged.value = !a.paged.value),
+          disabled: !ready.value,
+        },
+        {
+          label: 'Ruler',
+          icon: 'ruler',
+          checked: a.ruler.value && a.paged.value,
+          run: () => (a.ruler.value = !a.ruler.value),
+          disabled: !ready.value || !a.paged.value,
+        },
+        {
+          label: 'PDF preview',
+          icon: 'book',
+          checked: pages.value,
+          run: () => a.showPages(!pages.value),
+          disabled: !ready.value,
+        },
         { label: 'Review', icon: 'note', checked: panel.value && !pages.value, run: a.toggleReview },
         { label: 'Focus on writing', icon: 'edit-text', checked: a.quiet.value, run: () => (a.quiet.value = !a.quiet.value) },
         ...(a.file ? [{ label: 'Original pages', icon: 'doc' as const, divide: true, run: a.close, disabled: busy.value }] : []),

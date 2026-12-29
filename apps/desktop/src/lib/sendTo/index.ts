@@ -1,3 +1,4 @@
+import { escaped } from '@/lib/markdown/inline';
 import type { OpenedFile } from '@/bindings/OpenedFile';
 import type { Session } from '@/bindings/Session';
 import type { Place } from '@/notes/links/place';
@@ -18,6 +19,8 @@ export interface Transfer {
   rows?: Rows;
   table?: Rows;
   text?: () => string;
+  /** Selected source text. Escape it only for a note, never for a Word paragraph. */
+  literalText?: () => string;
   markdown?: () => string;
   picture?: () => Promise<string>;
   records?: () => DataTable | Promise<DataTable>;
@@ -102,6 +105,18 @@ export const plainText = (text: string) =>
     .join('\n\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
+
+// Same UTF-8 body boundary as crates/broker/src/notebook.rs. Reject before
+// escaping a whole message, and recheck after inserting Markdown escapes.
+export function literalNote(text: string): string | undefined {
+  const maxBytes = 2 * 1024 * 1024;
+  if (text.length > maxBytes) return;
+  const body = escaped(text.replace(/\r\n?/g, '\n'))
+    .replace(/[>&]/g, '\\$&')
+    .replace(/^([ \t]*)([-+#]|\d+[.)])/gm, (_, room: string, sign: string) => room + sign.slice(0, -1) + '\\' + sign.at(-1));
+  if (body.length <= maxBytes && new TextEncoder().encode(body).length <= maxBytes) return body;
+}
+
 export function picturePayload(value: string) {
   const header = 'data:image/png;base64,';
   if (!value.startsWith(header + 'iVBORw0KGgo') || value.length > header.length + 4 * Math.ceil(1048576 / 3)) return;

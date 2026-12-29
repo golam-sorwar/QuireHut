@@ -38,7 +38,7 @@ You can open JFIF pictures as JPEGs. Icons can contain several sizes. QuireHut o
 
 ## Documents
 
-[Document Studio](help.md#document-studio) can edit selected words in a DOCX copy, including words with different fonts or colours in the same paragraph. Add links, footnotes, nested lists, tables and pictures. You can edit regular Word tables and change the page settings, headers and footers of every section. A contents list follows the headings and is saved as a Word field with page numbers.
+[Document Studio](help.md#document-studio) can edit selected words in a DOCX copy, including words with different fonts or colours in the same paragraph. Add links, footnotes, nested lists, tables and pictures. You can edit regular Word tables and change the page settings, headers and footers of every section. In [page view](help.md#writing-across-pages), use the ruler to set margins and paragraph indents. The contents list updates its page numbers as you type. The Word copy saves the list as a field. Check columns and final page breaks in **PDF preview**.
 
 Paste from Word or a web page to keep simple bold, italic and underlined text and supported links. If the formatting cannot be matched to the copied words, QuireHut uses plain text. Paste a block of spreadsheet cells to make a table.
 

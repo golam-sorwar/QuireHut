@@ -1,3 +1,4 @@
+import { words, write } from './word-hand';
 import { flushPromises, mount } from '@vue/test-utils';
 import { expect, it, vi } from 'vitest';
 import WordReview from '@/words/WordReview.vue';
@@ -5,6 +6,7 @@ import { incoming } from '@/words/inbox';
 import DocumentStudio from '@/views/DocumentStudio.vue';
 import { unsaved, savers } from '@/lib/store';
 import { emptyEdge, emptyLine, plainPaper } from '@/words/paper';
+import { kernCss, lookCss } from '@/words/layout';
 import type { Line } from '@/words/review';
 
 const edge = (line: Partial<Line>) => ({ ...emptyEdge(), lines: [{ ...emptyLine(), ...line }] });
@@ -29,7 +31,7 @@ it('formats a heading, applies a page break, previews the current snapshot and k
   await ui.get('button[aria-label="Italic"]').trigger('click');
   await ui.get('[data-title=Insert]').trigger('click');
   await ui.get('button[aria-label="Page break before"]').trigger('click');
-  await ui.get('button[aria-label="Show pages"]').trigger('click');
+  await ui.get('button[aria-label="PDF preview"]').trigger('click');
   await flushPromises();
   expect(ui.text()).toContain('1 of 3');
   expect(unsaved.get('words')?.()).toBe(true);
@@ -82,15 +84,15 @@ it('saves table edits as exact text, merges cells with both values and restores 
   expect(await savers.get('words')?.()).toBe(true);
   ui.unmount();
 });
-it('keeps 100 native textarea edits reversible in both directions', async () => {
+it('keeps 100 edits reversible in both directions', async () => {
   const ui = setup();
   await flushPromises();
-  const edit = ui.get('textarea[aria-label="Paragraph 1"]');
-  for (let i = 0; i < 100; i++) await edit.setValue('বই · 日本語 · العربية · 中文 · ' + i);
+  const edit = ui.get('[aria-label="Paragraph 1"]');
+  for (let i = 0; i < 100; i++) await write(edit, 'বই · 日本語 · العربية · 中文 · ' + i);
   for (let i = 0; i < 100; i++) await ui.get('[aria-label="Undo"]').trigger('click');
-  expect((edit.element as HTMLTextAreaElement).value).toBe('One');
+  expect(words(edit)).toBe('One');
   for (let i = 0; i < 100; i++) await ui.get('[aria-label="Redo"]').trigger('click');
-  expect((edit.element as HTMLTextAreaElement).value).toBe('বই · 日本語 · العربية · 中文 · 99');
+  expect(words(edit)).toBe('বই · 日本語 · العربية · 中文 · 99');
   ui.unmount();
 });
 
@@ -108,7 +110,7 @@ it('applies new page settings as one undoable change shared by PDF preview and D
   await ui.get('button[aria-label="Undo"]').trigger('click');
   expect(unsaved.get('words')?.()).toBe(false);
   await ui.get('button[aria-label="Redo"]').trigger('click');
-  await ui.get('button[aria-label="Show pages"]').trigger('click');
+  await ui.get('button[aria-label="PDF preview"]').trigger('click');
   await flushPromises();
   expect(await savers.get('words')?.()).toBe(true);
   for (const kind of ['words.pages', 'words.save']) {
@@ -221,7 +223,7 @@ it('renders document fonts, sizes, colours, spacing, header, footer, nested list
   await flushPromises();
 
   const paper = ui.get('article.paper-sheet');
-  expect(paper.attributes('style')).toMatch(/background-color:\s*(#ffffff|rgb\(255,\s*255,\s*255\))/i);
+  expect(ui.get('.sheet').attributes('style')).toMatch(/background(-color)?:\s*(#ffffff|rgb\(255,\s*255,\s*255\))/i);
   expect(paper.attributes('style')).toContain('Calibri');
   expect(ui.get('[aria-label=Header]').text()).toBe('Annual Report');
   expect(ui.get('[aria-label=Footer]').text()).toContain('Draft');
@@ -239,10 +241,11 @@ it('renders document fonts, sizes, colours, spacing, header, footer, nested list
   expect(spans[2]!.attributes('style')).toMatch(/background-color:\s*(#ffff00|rgb\(255,\s*255,\s*0\))/i);
 
   const blockEls = ui.findAll('.block');
-  expect(blockEls[1]!.attributes('style')).toContain('margin-bottom: 8pt');
-  expect(blockEls[1]!.attributes('style')).toContain('text-indent: 9pt');
-  expect(blockEls[2]!.attributes('style')).toContain('margin-inline-start: 1.6em');
-  expect(blockEls[3]!.attributes('style')).toContain('margin-inline-start: 3.2em');
+  expect(blockEls[1]!.attributes('style')).toContain('padding-bottom: 8pt');
+  const lines = (i: number) => blockEls[i]!.get('[data-lines]').attributes('style');
+  expect(lines(1)).toContain('text-indent: 9pt');
+  expect(lines(2)).toContain('margin-inline-start: 1.6em');
+  expect(lines(3)).toContain('margin-inline-start: 3.2em');
 
   const firstHeaderCell = ui.get('table th');
   expect(firstHeaderCell.attributes('style')).toMatch(/background-color:\s*(#e8efff|rgb\(232,\s*239,\s*255\))/i);
@@ -251,4 +254,12 @@ it('renders document fonts, sizes, colours, spacing, header, footer, nested list
   const linkSpan = ui.get('[data-at="5"] span.linked');
   expect(linkSpan.attributes('title')).toBe('https://example.org/docs');
   ui.unmount();
+});
+
+it('moves pairs of letters together only from the size on that the file says', () => {
+  expect(kernCss({ sizePt: 11 }).fontKerning).toBe('none');
+  expect(kernCss({ kernPt: 14, sizePt: 11 }).fontKerning).toBe('none');
+  expect(kernCss({ kernPt: 14, sizePt: 14 }).fontKerning).toBe('normal');
+  expect(kernCss({ kernPt: 1 }).fontKerning).toBe('normal');
+  expect(lookCss({ spacingPt: 1.5 }).letterSpacing).toBe('1.5pt');
 });

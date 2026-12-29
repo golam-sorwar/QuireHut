@@ -21,7 +21,7 @@ import {
 } from 'node:fs';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { launch, root } from './app.mjs';
 
@@ -43,6 +43,14 @@ const helpers = (app) => {
   return {
     ...app,
     view,
+    /** Opening a file is queued. Wait for this copy, not the previous tab or a still-loading toolbar. */
+    openWord: async (file) => {
+      await app.post('/open', [file]);
+      const writer = view()
+        .getByRole('region', { name: 'Word copy' })
+        .filter({ has: page.getByRole('heading', { name: basename(file), exact: true }) });
+      await writer.getByRole('button', { name: 'Save copy', exact: true, disabled: false }).waitFor({ timeout: 60000 });
+    },
     shot: async (name) => shots && page.screenshot({ path: join(shots, `${name}.png`) }),
     /** The start page of Markdown Studio, or its next tab. */
     studio: async () => {
@@ -5857,7 +5865,7 @@ const expected = `
   languages models review reviewing comparing printing assembling tables webpage markdown write outside grids
   studio drawings papers device profiles jam clips access tool-bars small-window json-studio system-care developer-tools text-base64 developer-files data-studio updates reviewed-ledger email-sandbox
   studio-budget workbook-edit workbook-fill workbook-layout workbook-live-layout workbook-million sheet-window spreadsheet-calculate spreadsheet-compare spreadsheet-print spreadsheet-repeat spreadsheet-rules spreadsheet-summary spreadsheet-tidy spreadsheet-visible
-  document-formatting document-letter document-letters document-random document-review document-runs document-search document-writing linked-places linked-table notes-finished notes-import notes-order notes-share old-profile quick-note reminder-restart send-to studio-design studio-starts studios-together weekly-plan workspace-opening
+  document-formatting document-real-pages document-letter document-letters document-random document-review document-runs document-search document-writing linked-places linked-table notes-finished notes-import notes-order notes-share old-profile quick-note reminder-restart send-to studio-design studio-starts studios-together weekly-plan workspace-opening
   feature-fixtures api-keyboard answer-sheet api-answers api-first api-project api-run api-full-run api-workflow workspace-keys
   document-sections note-files spreadsheet-ticks spreadsheet-groups spreadsheet-pages spreadsheet-pictures spreadsheet-table spreadsheet-views spreadsheet-slicers spreadsheet-number spreadsheet-settings
 `

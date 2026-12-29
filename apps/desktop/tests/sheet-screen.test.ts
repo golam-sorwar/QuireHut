@@ -116,7 +116,11 @@ async function screen() {
   const grid = w.get('[role=grid]');
   const go = async (...keys: string[]) => {
     for (const key of keys) await grid.trigger('keydown', { key: key.replace('Shift+', ''), shiftKey: key.startsWith('Shift+') });
-    await vi.waitFor(() => expect(call.mock.calls.at(-1)?.[1].kind).toMatch(/^table\.(cell|selection|window)$/));
+    // A recovery checkpoint can arrive while a key is being handled.
+    await vi.waitFor(() => {
+      const latest = call.mock.calls.findLast(([, p]) => p?.kind !== 'table.draft');
+      expect(latest?.[1].kind).toMatch(/^table\.(cell|selection|window)$/);
+    });
     await new Promise((resolve) => setTimeout(resolve, 100));
     await flushPromises();
   };

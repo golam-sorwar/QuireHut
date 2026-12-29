@@ -1,4 +1,5 @@
 // Read only GitHub metadata. Never check out a proposed change with a write token.
+import { requireActive } from './automation.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -149,31 +150,55 @@ export function eligible(pr, sha, base, decision, run, jobs) {
   );
 }
 
+// Commit hooks and both PR checks must agree on the subject that production CI reads.
+export function subjectErrors(subject) {
+  const wrong = [];
+  const plain = subject.replace(/ \[skip ci\]$/, '');
+  if (!plain.trim()) wrong.push('The commit needs a subject.');
+  if (plain.length > 72) wrong.push(`The subject has ${plain.length} characters; at most 72 fit.`);
+  if (/\.$/.test(plain)) wrong.push('The subject ends with a full stop.');
+  if (/^[a-z]+(\([^)]*\))?!?: /.test(plain)) wrong.push('The subject has a prefix. Start with a verb, as in "Read very dense pages faster".');
+  return wrong;
+}
+
 // GitHub normally appends the PR number after the checked subject. Supply
 // the final title ourselves so production CI sees a subject that still fits.
 export function squashTitle(title, number) {
   assert(Number.isSafeInteger(number) && number > 0);
   assert(typeof title === 'string' && !/[\r\n]/.test(title));
   const subject = title.trim();
-  assert(subject && subject.length <= 72 && !subject.endsWith('.') && !/^[a-z]+(\([^)]*\))?!?: /.test(subject),
+  assert(subject.length <= 72 && !isAttribution(subject) && !subjectErrors(subject).length,
     'Choose a plain PR title of at most 72 characters before merging.');
   const suffix = ' (#' + number + ')';
   return subject.endsWith(suffix) || subject.length + suffix.length > 72 ? subject : subject + suffix;
 }
 
 /** Lines that tools add about themselves. */
-export const trace =
-  /^\s*(co-authored-by:|[a-z-]+-(session|thread-id):|.*generated (with|by) \[?(claude|copilot|cursor|codex|gemini|chatgpt|aider)\b).*$/i;
+export function isAttribution(line) {
+  return (
+    /^\s*(?:co-authored-by|[a-z-]+-(?:session|thread-id)|generated-(?:with|by)|assisted-by|made-with)\s*:/i.test(line) ||
+    /\bgenerated\s+(?:with|by)\s+\[?(?:claude|(?:github )?copilot|cursor|codex|gemini|chatgpt|aider)\b/i.test(line) ||
+    /\bhttps?:\/\/(?:www\.)?(?:cursor\.com\/(?:agents|background-agent|assets\/images\/open-in-)|chatgpt\.com\/codex\/tasks\/|claude\.ai\/code\/session)/i.test(line) ||
+    /<!--\s*cursor_agent_pr_body_(?:begin|end)\s*-->/i.test(line)
+  );
+}
 
 // GitHub would otherwise join the messages of all commits as they are, with such lines.
 export function squashMessage(messages) {
   assert(Array.isArray(messages) && messages.length > 0 && messages.every((m) => typeof m === 'string' && m.trim()));
   const clean = messages.map((message) => {
-    const lines = message.split(/\r?\n/).filter((line) => !trace.test(line));
-    return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+    const lines = message.split(/\r\n|[\r\n]/);
+    if (messages.length === 1) lines.shift();
+    return lines.filter((line) => !isAttribution(line)).join('\n').replace(/\n{3,}/g, '\n\n').trim();
   });
-  if (clean.length === 1) return clean[0].split('\n').slice(1).join('\n').trim();
+  if (clean.length === 1) return clean[0];
   return clean.filter(Boolean).map((message) => '* ' + message).join('\n\n');
+}
+
+// An edit to the title starts fresh checks even when the branch commit is unchanged.
+export function squashDetails(pr, latest, messages) {
+  assert.equal(latest.title, pr.title, 'The pull request title changed. Wait for the new checks.');
+  return { commit_title: squashTitle(latest.title, pr.number), commit_message: squashMessage(messages) };
 }
 
 function workflowRuns(workflow) {
@@ -239,11 +264,18 @@ export async function merge(number, sha, base, auto = true, polls = 120, options
     const latest = api(path);
     assert.equal(latest.head.sha, sha);
     assert.equal(latest.base.sha, base);
-    const commit_title = squashTitle(pr.title, pr.number);
-    const commit_message = squashMessage(commits.map((c) => c.commit.message));
-    const result = api(path + '/merge', { sha, merge_method: 'squash', commit_title, commit_message }, 'PUT');
+    const details = squashDetails(pr, latest, commits.map((c) => c.commit.message));
+    // An override can skip the release freeze, never an explicit workflow stop.
+    if (options.allowReleaseRunId) requireActive('prepare-release', api('actions/workflows/prepare-release.yml'));
+    requireActive('owner-merge', api('actions/workflows/owner-merge.yml'));
+    const result = api(path + '/merge', { sha, merge_method: 'squash', ...details }, 'PUT');
     assert.equal(result.merged, true);
     assert.equal(api(path).merge_commit_sha, result.sha);
+    // Keep an audit record in the protected run without sending a comment or exposing free-form input.
+    console.log(JSON.stringify({
+      action: 'squash', number: pr.number, actor: options.actor, head: sha, base, merged: result.sha,
+      checks: run.id, attempt: run.run_attempt, freezeOverride: override,
+    }));
     return result.sha;
   }
   throw new Error('Waiting for review, required checks or merge of PR #' + number + '. No rule was bypassed.');
@@ -275,7 +307,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     )
   ) {
     await sleep(15000);
-    if (!api('actions/workflows/pages.yml/runs?head_sha=' + sha).total_count && api('commits/main').sha === sha)
+    if (!api('actions/workflows/pages.yml/runs?head_sha=' + sha).total_count && api('commits/main').sha === sha) {
+      requireActive('owner-merge', api('actions/workflows/owner-merge.yml'));
       api('actions/workflows/pages.yml/dispatches', { ref: 'main' });
+    }
   }
 }

@@ -24,17 +24,26 @@ export interface StudioProvider {
   load: () => Promise<readonly StudioEntry[]>;
 }
 
-const providers = new Map<string, StudioProvider>();
-const loaded = new Map<string, Promise<readonly StudioEntry[]>>();
+interface Registration {
+  id: string;
+  load: StudioProvider['load'];
+  pending?: Promise<readonly StudioEntry[]>;
+  cancel?: () => void;
+}
+
+const providers = new Map<string, Registration>();
 
 /** Adds a studio provider. Registering the same id again replaces the earlier one. Returns a function that removes it. */
 export function registerStudioProvider(provider: StudioProvider): () => void {
-  providers.set(provider.id, provider);
-  loaded.delete(provider.id);
+  const { id } = provider;
+  // Each registration has its own lifetime, even when the same object is registered again.
+  const current: Registration = { id, load: () => provider.load() };
+  providers.get(id)?.cancel?.();
+  providers.set(id, current);
   return () => {
-    if (providers.get(provider.id) !== provider) return;
-    providers.delete(provider.id);
-    loaded.delete(provider.id);
+    if (providers.get(id) !== current) return;
+    current.cancel?.();
+    providers.delete(id);
   };
 }
 
@@ -42,17 +51,18 @@ export function studioProviderIds(): string[] {
   return [...providers.keys()];
 }
 
-function entriesOf(provider: StudioProvider): Promise<readonly StudioEntry[]> {
-  let pending = loaded.get(provider.id);
-  if (!pending) {
-    pending = provider.load().catch(() => {
-      // A studio that failed to load is tried again on the next search.
-      loaded.delete(provider.id);
-      return [];
-    });
-    loaded.set(provider.id, pending);
-  }
-  return pending;
+function entriesOf(provider: Registration): Promise<readonly StudioEntry[]> {
+  if (provider.pending) return provider.pending;
+  provider.pending = new Promise<readonly StudioEntry[]>((resolve) => {
+    provider.cancel = () => resolve([]);
+    Promise.resolve()
+      .then(() => (providers.get(provider.id) === provider ? provider.load() : []))
+      .then(resolve, () => {
+        delete provider.pending;
+        resolve([]);
+      });
+  });
+  return provider.pending;
 }
 
 const words = (s: string) => s.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
@@ -70,18 +80,27 @@ function matches(entry: StudioEntry, asked: string[]): boolean {
 export async function searchStudios(query: string, signal?: AbortSignal): Promise<StudioEntry[]> {
   const asked = words(query);
   if (!asked.length || signal?.aborted) return [];
-  const lists = [...providers.values()].map(entriesOf);
+  const current = [...providers.values()];
+  const lists = Promise.all(current.map(entriesOf));
+  let cancel: () => void;
   const aborted = new Promise<null>((resolve) => {
-    if (signal) signal.addEventListener('abort', () => resolve(null), { once: true });
+    cancel = () => resolve(null);
+    signal?.addEventListener('abort', cancel, { once: true });
   });
-  const all = await Promise.race([Promise.all(lists), aborted]);
+  const all = await Promise.race([lists, aborted]).finally(() => signal?.removeEventListener('abort', cancel));
   if (!all || signal?.aborted) return [];
   const seen = new Set<string>();
-  return all.flat().filter((entry) => {
-    if (seen.has(entry.id) || !matches(entry, asked)) return false;
-    seen.add(entry.id);
-    return true;
-  });
+  return all
+    .flatMap((entries, i) => {
+      const source = current[i]!;
+      return providers.get(source.id) === source ? entries : [];
+    })
+    .filter((entry) => {
+      // The palette only indexes local tools. Never pass a phrase to web search.
+      if (entry.tool === 'browser' || entry.tool === 'web-search' || seen.has(entry.id) || !matches(entry, asked)) return false;
+      seen.add(entry.id);
+      return true;
+    });
 }
 
 /** Studios that ship with the app. The list is plain data and loads on the first palette search. */

@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { lineEnd, lineStart } from '../keys.mjs';
 
-export default async function documentRuns({ page, home, out, post, answer, view, shot }) {
+export default async function documentRuns({ page, home, out, openWord, answer, view, shot }) {
   const source = join(home, 'Field trip.docx'),
     copy = join(out, 'Itinerary.docx'),
     pdf = join(out, 'Itinerary.pdf');
@@ -42,7 +42,7 @@ doc.save(sys.argv[1])
     source,
   ]);
   const original = readFileSync(source);
-  await post('/open', [source]);
+  await openWord(source);
   const button = (name) => view().getByRole('button', { name, exact: true });
   const enter = async (name) => button(name).press('Enter');
   const editor = view().getByRole('region', { name: 'Word copy' });
@@ -55,7 +55,7 @@ doc.save(sys.argv[1])
   await page.keyboard.insertText(' বাংলা');
   await page.keyboard.insertText(' العربية');
   assert.match(await line.innerText(), /বাংলা.*العربية/);
-  assert.equal(await editor.locator('.marker').count(), 2);
+  assert.equal(await editor.locator('.para[data-mark]').count(), 2);
   const cell = editor.getByLabel('Row 2, column 2', { exact: true });
   await cell.fill('West entrance');
   await enter('Edit paragraph 2');

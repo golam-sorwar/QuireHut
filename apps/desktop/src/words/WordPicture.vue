@@ -77,15 +77,18 @@ function cancel() {
 </template>
 <style scoped>
 figure {
-  margin: 12px 0;
+  position: relative;
+  margin: 0;
 }
 img {
+  display: block;
   max-width: 100%;
   height: auto;
 }
 .frame {
   position: relative;
-  display: inline-block;
+  display: block;
+  width: fit-content;
   max-width: 100%;
 }
 .grip {
@@ -100,6 +103,25 @@ img {
   cursor: nwse-resize;
   opacity: 0;
   touch-action: none;
+}
+/* Below the picture and over the words that follow, so that the picture keeps its height on the page. */
+details {
+  position: absolute;
+  z-index: 3;
+  top: 100%;
+  inset-inline-start: 0;
+  visibility: hidden;
+  padding: 4px 8px;
+  font: 12px var(--font);
+  color: #1a1d24;
+  background: #ffffff;
+  border: 1px solid #d5dce3;
+  border-radius: 8px;
+  box-shadow: 0 4px 16px rgb(21 40 33 / 14%);
+}
+figure:focus-within details,
+details[open] {
+  visibility: visible;
 }
 figure:hover .grip,
 figure:focus-within .grip {

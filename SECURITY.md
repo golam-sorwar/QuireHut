@@ -74,6 +74,8 @@ Word review preserves unedited parts of a document, including hidden text. A sav
 
 ## Developer Tools
 
+Email Sandbox and the design preview share a sandboxed frame and an offline content policy. Only the mail viewer can measure its rendered document for keyboard link controls. Neither preview can run scripts or submit forms. Sending a test message to a note or document copies the plain-text part, which can include sensitive information. The user must choose the destination.
+
 Email Sandbox limits concurrent connections, recipients and large messages. It checks attachment names and content types again before serving a download, including attachments saved by an earlier version. Captured messages stay local.
 
 API Studio's local HTTP client and command line connect only to loopback. Other local programs can contact a running mock server or webhook inbox. Use synthetic records. The project and recovery formats keep only the names of secret slots. Treat ordinary request data, response downloads and chosen files as sensitive.
@@ -100,7 +102,11 @@ The maintainer reviews the private report, may ask for more detail and coordinat
 
 Publication requires an explicit owner dispatch on the current main commit. The controller checks the draft identity and signed updater payloads independently. The final publication job checks the release again before making it public. Failure recovery reads GitHub metadata and logs from the trusted workflow without running proposed code or retrying publication. A designated merge requires clean checks and any reviews required by the repository rules. Keep the metadata PR credential separate from the signing keys and limit it to this repository.
 
+Follow the [automation pause procedure](docs/signing.md#pause-automation) to stop queued or running work. The workflow state checks use existing Actions access. They grant no additional merge, draft or publication authority.
+
 ## Browser preview
+
+The main window can request offline writing rules only while the feature is enabled. The native command accepts no model, URL or custom prompt. Browser retains its separate reviewed local-model action. A failed request never selects another provider.
 
 The owner-approved web exception is limited to deliberate browsing and reviewed local writing requests. The main window, file broker and document workers keep their existing restrictions. Reader Mode rebuilds inert text. Interactive browsing in the optional Linux preview uses separate sandboxed WebKitGTK sessions and authenticated per-tab proxies. It does not expose Tauri IPC. An explicitly shared attachment becomes visible to a public page. Local projects have no file picker. The Linux preview can save direct HTTPS attachments after an explicit link click and native destination choice. Report unexpected prompts, file replacement or exposure of a local path to web content.
 

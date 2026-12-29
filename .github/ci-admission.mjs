@@ -87,6 +87,33 @@ async function readBlockers(body, env, fetcher) {
   return blockers;
 }
 
+// An unrelated label asks only whether there is already a green result to keep.
+// The job also runs on drafts, so a skipped scope alone cannot identify that case.
+function preservationOnly(run, jobs) {
+  const scope = jobs.filter((job) => job.name === 'scope');
+  const gates = jobs.filter((job) => job.name === 'CI result');
+  if (scope.length !== 1 || gates.length !== 1 || !['success', 'failure'].includes(run.conclusion)) return false;
+  const [gate] = gates;
+  if (gate.conclusion !== run.conclusion || !Array.isArray(gate.steps)) return false;
+  const preserved = gate.steps.filter((step) => step.name === 'Keep a previous green CI result when another label is added');
+  const required = gate.steps.filter((step) => step.name === 'Require every selected check to succeed');
+  return (
+    preserved.length === 1 &&
+    preserved[0].conclusion === gate.conclusion &&
+    required.length === 1 &&
+    required[0].conclusion === 'skipped' &&
+    gate.steps.every((step) => step === preserved[0] || ['success', 'skipped'].includes(step.conclusion)) &&
+    jobs.every(
+      (job) =>
+        job.run_id === run.id &&
+        job.run_attempt === run.run_attempt &&
+        job.head_sha === run.head_sha &&
+        job.status === 'completed' &&
+        (job === gate || job.conclusion === 'skipped'),
+    )
+  );
+}
+
 /**
  * The newest earlier real CI result for the same pull request head and base. Completed runs are read from
  * newest to oldest, passing over admission refusals and cancelled runs, until a run that decided something.
@@ -119,12 +146,19 @@ export async function readPrevious(event, env, fetcher = fetch) {
       if (run.conclusion === 'cancelled') continue;
       const page = await api(`/actions/runs/${run.id}/attempts/${run.run_attempt ?? 1}/jobs?per_page=100`, env, fetcher);
       const jobs = page.jobs;
-      if (!Array.isArray(jobs)) return 'unreadable';
+      if (!Array.isArray(jobs) || jobs.length !== page.total_count) return 'unreadable';
+      if (jobs.some((job) => job.name === 'scope' && job.conclusion === 'skipped')) {
+        if (run.head_sha !== head || !preservationOnly(run, jobs)) return 'unreadable';
+        continue;
+      }
       const admissionRefused = jobs.some(
         (job) =>
           job.name === 'scope' &&
           (job.steps ?? []).some(
-            (step) => step.conclusion === 'failure' && String(step.name).startsWith(`${stepPrefix} (declined_`),
+            (step) =>
+              step.conclusion === 'failure' &&
+              (step.name === 'Check the title before selecting expensive checks' ||
+                String(step.name).startsWith(`${stepPrefix} (declined_`)),
           ),
       );
       if (admissionRefused) continue;

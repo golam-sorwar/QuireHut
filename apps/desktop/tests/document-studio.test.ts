@@ -1,3 +1,4 @@
+import { words as shown, write } from './word-hand';
 import { flushPromises, mount } from '@vue/test-utils';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { activeId, openFiles, tabs, reopen, closing, openTool, several, batchFiles, settings } from '@/lib/store';
@@ -123,7 +124,7 @@ it('opens a Word file ready to write in, and keeps the words while the original 
   await vi.dynamicImportSettled();
   await flushPromises();
   expect(call).not.toHaveBeenCalledWith('officePreview', expect.anything());
-  await ui.get('[aria-label="Paragraph 1"]').setValue('Dear reader, hello');
+  await write(ui.get('[aria-label="Paragraph 1"]'), 'Dear reader, hello');
   const menu = async (title: string, name: string) => {
     await ui.get('[data-title="' + title + '"]').trigger('click');
     await ui
@@ -137,7 +138,7 @@ it('opens a Word file ready to write in, and keeps the words while the original 
   expect(ui.text()).toContain('Letter.docx Preview');
   expect(ui.find('[role="dialog"]').exists()).toBe(false);
   await ui.get('.write').trigger('click');
-  expect((ui.get('[aria-label="Paragraph 1"]').element as HTMLTextAreaElement).value).toBe('Dear reader, hello');
+  expect(shown(ui.get('[aria-label="Paragraph 1"]'))).toBe('Dear reader, hello');
   ui.unmount();
 });
 it('shows the pages of a Word file that cannot be edited here, and says why', async () => {

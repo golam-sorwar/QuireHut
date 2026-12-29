@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ApiField } from '@/bindings/ApiField';
 import { answerTable } from '@/components/devtools/api/answerTable';
 import type { Reply } from '@/components/devtools/api/checks';
+import { params } from '@/components/devtools/api/credentials';
 import { safeMessage } from '@/components/devtools/api/live';
 import { mock } from '@/components/devtools/api/mock';
 import MockServer from '@/components/devtools/api/MockServer.vue';
@@ -61,6 +62,15 @@ it('edits a small project whose variables stand for a very long text, and does n
   project.requests[9]!.address = 'http://127.0.0.1/{{a}}';
   project.requests[9]!.body = 'password={{word}}';
   quick(() => expect(projectProblem(project)).toContain('Look at request 10'));
+});
+it('decodes an identical run of query pairs once and checks a different last value', () => {
+  const decoded = vi.spyOn(URLSearchParams.prototype, Symbol.iterator);
+  const repeated = '?first=1' + '&item=Bearer'.repeat(100);
+  expect(params(repeated + '&item=Bearer+last')).toBe(true);
+  expect(decoded.mock.contexts[0]).toHaveProperty('size', 3);
+  expect(params(repeated + '&item=Bearer')).toBe(false);
+  expect(params(repeated + '&item=Bearer&%74oken=last')).toBe(true);
+  expect(params('&'.repeat(4 << 20) + '&password=last')).toBe(true);
 });
 it('refuses a project that is too large to be checked, and does not save it as if it were', () => {
   const project = blankProject();

@@ -33,7 +33,7 @@ mod resources;
 mod selection;
 mod session;
 mod site_prefs;
-mod writing;
+pub(crate) mod writing;
 use navigation::{Navigation, Request};
 use std::borrow::Cow;
 use std::io::{BufRead, Read};
@@ -144,7 +144,8 @@ enum Action {
     ResetSitePrefs(String),
     ClearSitePrefs,
     ToggleDarken,
-    SendStudio(Option<String>),
+    SendArticle(u64, u64),
+    SendDraft(String),
     ChromeHeight(u32),
     Edited(Page, bool),
     KeepDraft,
@@ -177,7 +178,6 @@ fn command(s: &str) -> Option<Action> {
         "unload" if cfg!(feature = "browser-fixtures") => Action::Unload,
         "toggle-darken" => Action::ToggleDarken,
         "clear-site-prefs" => Action::ClearSitePrefs,
-        "send-studio" => Action::SendStudio(None),
         _ if s.starts_with("chrome-height:") => Action::ChromeHeight(parse_chrome_height(s)?),
         "Admin" if cfg!(feature = "browser-fixtures") => Action::Open(Page::Admin),
         "Student" if cfg!(feature = "browser-fixtures") => Action::Open(Page::Student),
@@ -201,8 +201,12 @@ fn command(s: &str) -> Option<Action> {
             if let Some(host) = s.strip_prefix("reset-site-prefs:") {
                 return Some(Action::ResetSitePrefs(host.to_owned()));
             }
+            if let Some(source) = s.strip_prefix("send-studio:") {
+                let (tab, document) = source.split_once(':')?;
+                return Some(Action::SendArticle(tab.parse().ok()?, document.parse().ok()?));
+            }
             if let Some(text) = s.strip_prefix("send-draft-studio:") {
-                return Some(Action::SendStudio(Some(text.to_owned())));
+                return Some(Action::SendDraft(text.to_owned()));
             }
             return editor::command(s)
                 .map(Action::Writing)
@@ -241,6 +245,20 @@ impl<V> Default for Tabs<V> {
 }
 
 impl<V> Tabs<V> {
+    // A queued toolbar click refers only to the actual article the person saw.
+    fn studio_source(&self) -> Option<(u64, u64)> {
+        let tab = self.readers.active();
+        (self.selected == Some(Page::Web)
+            && !self.dialog
+            && !self.resources
+            && !self.library_open
+            && !tab.private
+            && tab.view.is_some()
+            && tab.project.is_none()
+            && tab.markdown.is_some())
+        .then_some((tab.id, tab.document))
+    }
+
     fn prompt(&self, action: &Action) -> Option<&'static str> {
         match action {
             Action::Reader(readers::Command::Tab("reset-tab", id)) if self.can_reset_session(*id) => {
@@ -1235,15 +1253,17 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                 }
             }
             // A private page must not end up in the recovery files of the Studio.
-            Action::SendStudio(_) if tabs.private() => {}
-            Action::SendStudio(draft) => {
-                let frame = if let Some(text) = draft {
-                    crate::browser_process::encode_studio_handoff("Browser draft", &text)
-                } else {
-                    let tab = tabs.readers.active();
-                    let fallback = tab.url().and_then(|u| u.host_str()).unwrap_or("Reader article");
-                    let markdown = tab.markdown.as_deref().unwrap_or_default();
-                    crate::browser_process::encode_studio_handoff(&reader::studio_title(markdown, fallback), markdown)
+            Action::SendDraft(_) | Action::SendArticle(_, _) if tabs.private() => {}
+            action @ (Action::SendDraft(_) | Action::SendArticle(_, _)) => {
+                let frame = match action {
+                    Action::SendDraft(text) => crate::browser_process::encode_studio_handoff("Browser draft", &text),
+                    Action::SendArticle(id, document) if tabs.studio_source() == Some((id, document)) => {
+                        let tab = tabs.readers.active();
+                        let fallback = tab.url().and_then(|u| u.host_str()).unwrap_or("Reader article");
+                        let markdown = tab.markdown.as_deref().unwrap_or_default();
+                        crate::browser_process::encode_studio_handoff(&reader::studio_title(markdown, fallback), markdown)
+                    }
+                    _ => Err("The article changed. Choose Send to Studio again."),
                 };
                 studio_notice = Some(match frame {
                     Ok(frame) => {
@@ -1316,8 +1336,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
         snapshot["session"] = session_store.snapshot(tabs.private());
         snapshot["split"] = tabs.readers.split_tab().map(|t| t.id.to_string()).into();
         snapshot["splitLeft"] = tabs.readers.panes().map(|(left, _)| left.id.to_string()).into();
-        snapshot["canSendStudio"] =
-            (tabs.selected == Some(Page::Web) && !tabs.private() && tabs.readers.active().markdown.is_some()).into();
+        snapshot["studioSource"] = tabs.studio_source().map(|(id, document)| format!("{id}:{document}")).into();
         if let Some(note) = studio_notice.take() {
             snapshot["studioNotice"] = note.into();
         }
@@ -1387,6 +1406,26 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
 mod tests {
     use super::*;
     use std::rc::Rc;
+
+    #[test]
+    fn only_the_current_public_reader_revision_can_be_sent_to_studio() {
+        let mut tabs = Tabs::default();
+        let tab = tabs.readers.active_mut();
+        let id = tab.id;
+        tab.commit((), 8, tauri::Url::parse("https://example.org/guide").unwrap(), None);
+        tab.markdown = Some("Reader text".into());
+        tabs.reveal();
+        assert_eq!(tabs.studio_source(), Some((id, 8)));
+        tabs.readers.active_mut().document += 1;
+        assert_ne!(tabs.studio_source(), Some((id, 8)));
+        tabs.resources = true;
+        assert_eq!(tabs.studio_source(), None);
+        tabs.resources = false;
+        tabs.readers.active_mut().private = true;
+        assert_eq!(tabs.studio_source(), None);
+        tabs.selected = Some(Page::Guide);
+        assert_eq!(tabs.studio_source(), None);
+    }
 
     #[test]
     fn closing_or_reloading_checks_the_right_draft() {
@@ -1521,10 +1560,12 @@ mod slice3_command_tests {
             Some(Action::AlwaysExternal(h, false)) if h == "mail.google.com"
         ));
         assert!(matches!(command("toggle-darken"), Some(Action::ToggleDarken)));
-        assert!(matches!(command("send-studio"), Some(Action::SendStudio(None))));
+        assert!(command("send-studio").is_none());
+        assert!(command("send-studio:7:stale").is_none());
+        assert!(matches!(command("send-studio:7:19"), Some(Action::SendArticle(7, 19))));
         assert!(matches!(
             command("send-draft-studio:hello world"),
-            Some(Action::SendStudio(Some(t))) if t == "hello world"
+            Some(Action::SendDraft(t)) if t == "hello world"
         ));
         assert!(matches!(command("chrome-height:168"), Some(Action::ChromeHeight(168))));
         assert!(matches!(command("chrome-height:20"), Some(Action::ChromeHeight(112))));

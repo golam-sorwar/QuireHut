@@ -271,6 +271,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             browser_process::manage_features,
+            browser_process::rewrite_offline,
             browser_process::open_browser,
             start_quiet::quiet_start,
             quick::quick_key,

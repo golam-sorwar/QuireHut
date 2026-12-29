@@ -1,4 +1,5 @@
 // Treat run metadata, annotations and logs as data only. No PR files or artifacts enter this job.
+import { requireActive } from './automation.mjs';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -56,6 +57,20 @@ const action = /^Run (?:actions\/(?:checkout|setup-node|setup-python|upload-arti
 const interrupted =
   /(?:ECONNRESET|ETIMEDOUT|EAI_AGAIN|Connection (?:timed out|reset by peer)|Temporary failure (?:in name resolution|resolving)|curl: \((?:6|7|28|52|56)\)|(?:HTTP(?:\/\S+)?|status(?: code)?|error|response|returned)[: ]+(?:429|50[0234])\b|502 Bad Gateway|503 Service Unavailable|504 Gateway Timeout)/i;
 
+const acquired = 'The job was not acquired by Runner of type hosted even after multiple attempts';
+
+// The recovery decision and its report need the same evidence, including when the final gate failed.
+function confirmedCapacity(notes) {
+  const failures = notes.filter((a) => a.annotation_level === 'failure' && a.path === '.github' && a.message === acquired);
+  return (
+    notes.length < 100 &&
+    failures.length === 1 &&
+    notes.every((a) =>
+      a === failures[0] || (a.annotation_level === 'notice' && /^Due to capacity constraints,/.test(a.message)),
+    )
+  );
+}
+
 async function cause(job, get, cancelled) {
   const annotations = await get(`check-runs/${job.id}/annotations?per_page=100`);
   if (!Array.isArray(annotations) || annotations.length >= 100 || annotations.some((a) => unsafe(a.message) || unsafe(a.title)))
@@ -67,19 +82,9 @@ async function cause(job, get, cancelled) {
     steps = steps.filter((step) => step.name !== 'Wait for the checkers' || step.conclusion !== 'failure');
   // A capacity notice on its own can also accompany a manual cancellation.
   const unassigned = !job.steps.length && job.runner_id === 0 && !job.runner_name;
-  const capacity = failures.find(
-    (a) => a.message === 'The job was not acquired by Runner of type hosted even after multiple attempts',
-  );
-  if (
-    cancelled &&
-    (job.conclusion !== 'cancelled' ||
-      !capacity ||
-      !unassigned ||
-      annotations.some(
-        (a) => a !== capacity && !(a.annotation_level === 'notice' && /^Due to capacity constraints,/.test(a.message)),
-      ))
-  )
-    return null;
+  const capacity = confirmedCapacity(annotations);
+  if (!capacity && failures.some((a) => a.message === acquired)) return null;
+  if (cancelled && (job.conclusion !== 'cancelled' || !capacity || !unassigned)) return null;
   if (unassigned && capacity) return noRunner;
   if (!steps.length && failures.some((a) => runnerFailure.test(a.message))) return 'runner or service interruption';
   if (job.conclusion !== 'failure' || steps.length !== 1 || steps[0].conclusion !== 'failure') return null;
@@ -248,7 +253,8 @@ export async function planRetry(run, jobs, get) {
     )
   )
     return null;
-  if (new Set(jobs.map((j) => j.name)).size !== jobs.length) return null;
+  if (new Set(jobs.map((j) => j.name)).size !== jobs.length || new Set(jobs.map((j) => j.id)).size !== jobs.length)
+    return null;
 
   if (run.path === release) {
     if (run.event !== 'workflow_dispatch' || (run.head_branch !== 'main' && !trial(run))) return null;
@@ -278,7 +284,6 @@ export async function planRetry(run, jobs, get) {
       errors?.length !== 1 ||
       errors[0].name !== 'Require every selected check to succeed' ||
       errors[0].conclusion !== 'failure' ||
-      new Set(jobs.map((j) => j.id)).size !== jobs.length ||
       !targets.every((j) => j.conclusion === 'cancelled' && /^(?:lint|frontend|test) \(/.test(j.name))
     )
       return null;
@@ -308,7 +313,7 @@ export async function classifyFailure(run, jobs, get) {
   if (classification === 'mixed') return 'mixed';
   const plan = await planRetry(run, jobs, get);
   if (plan) return 'infra';
-  if (classification === 'acquisition_timeout' || classification === 'cancelled_queued') return 'infra';
+  if (['acquisition_timeout', 'cancelled_queued', 'cancelled_running'].includes(classification)) return 'infra';
   const failedSteps = failed.some(
     (j) => j.name !== 'CI result' && j.steps?.some((step) => ['failure', 'cancelled'].includes(step.conclusion)),
   );
@@ -441,21 +446,22 @@ async function annotationsOf(job, get) {
   }
 }
 
-const acquired = 'The job was not acquired by Runner of type hosted even after multiple attempts';
-
 function classify(run, jobs, notes) {
   const failed = (jobs ?? []).filter((j) => !cleanup.test(j.name) && !['skipped', 'success'].includes(j.conclusion));
   const targets = failed.filter((j) => !(run.path === ci && j.name === 'CI result' && failed.length > 1));
   const unassigned = (j) => !j.steps?.length && j.runner_id === 0 && !j.runner_name;
   const text = notes.map((a) => `${a.title ?? ''} ${a.message ?? ''}`).join('\n');
-  const timeout = notes.some((a) => a.path === '.github' && a.message === acquired);
+  const timeout = confirmedCapacity(notes);
+  const cancelled = targets.some((j) => j.conclusion === 'cancelled');
+  if (cancelled && targets.some((j) => j.steps?.some((step) => step.conclusion === 'failure'))) return 'mixed';
   if (/higher priority waiting request|superseded/i.test(text)) return 'superseded';
   const infra = targets.filter((j) => j.conclusion === 'cancelled' && unassigned(j));
   const code = targets.filter((j) => !(j.conclusion === 'cancelled' && unassigned(j)));
   if (infra.length && code.length) return 'mixed';
   if (timeout && targets.length && targets.every((j) => unassigned(j))) return 'acquisition_timeout';
-  if (targets.some((j) => j.conclusion === 'cancelled' && unassigned(j))) return 'cancelled_queued';
-  if (run.conclusion === 'cancelled' || targets.some((j) => j.conclusion === 'cancelled')) return 'cancelled_queued';
+  if (targets.some((j) => j.conclusion === 'cancelled' && (id(j.runner_id) || j.runner_name || j.steps?.length)))
+    return 'cancelled_running';
+  if (run.conclusion === 'cancelled' || cancelled) return 'cancelled_queued';
   if (targets.some((j) => j.steps?.some((step) => ['failure', 'cancelled'].includes(step.conclusion)))) return 'test_failure';
   return 'infra_flake';
 }
@@ -464,6 +470,7 @@ function declineReason(run, jobs, classification, limit) {
   if (run.run_attempt > limit) return 'attempt_budget_exhausted';
   if (classification === 'mixed') return 'mixed_code_failure';
   if (classification === 'superseded') return 'superseded';
+  if (classification === 'cancelled_running') return 'cancelled_after_assignment';
   if (classification === 'cancelled_queued') return 'cancelled_without_acquisition_timeout';
   if (classification === 'test_failure') return 'code_failure';
   return 'not_a_confirmed_infrastructure_interruption';
@@ -571,7 +578,8 @@ export async function recover(trigger, { get, retry, retryFailed, wait = sleep, 
   let seen = { run: trigger, jobs: [] };
   async function inspect(attempt) {
     const run = await get(url);
-    seen.run = run;
+    // A previous attempt's job cannot explain the outcome of this one.
+    seen = { run, jobs: [] };
     if (run.run_attempt !== attempt || !interruptedRun(run)) return null;
     if (attempt === trigger.run_attempt && run.conclusion !== trigger.conclusion) return null;
     if (trigger.path === release) {
@@ -639,16 +647,26 @@ export async function recover(trigger, { get, retry, retryFailed, wait = sleep, 
       await declined(attempt, 'evidence_changed_during_backoff');
       return decisions;
     }
-    await finish('retried', plan.reason, plan.reason === noRunner || plan.reason === 'hosted runners unavailable' ? 'acquisition_timeout' : 'infra_flake', {
-      run: seen.run,
-      job,
-      attempt,
-      backoff_s: backoff,
-      rerun_scope: scope,
-    });
+    const classification = plan.reason === noRunner || plan.reason === 'hosted runners unavailable' ? 'acquisition_timeout' : 'infra_flake';
+    const evidence = { run: seen.run, job, attempt, backoff_s: backoff, rerun_scope: scope };
+    // A stop during backoff is a declined retry, never an ambiguous POST.
+    try {
+      requireActive('recover', await get('actions/workflows/recover.yml'));
+      const target = trigger.path === ci ? 'ci' : 'release';
+      requireActive(target, await get('actions/workflows/' + target + '.yml'));
+    } catch {
+      await finish('declined', 'workflow_disabled_or_unreadable', classification, evidence);
+      return decisions;
+    }
     // The job endpoint also reruns dependents. Never repeat a POST on an ambiguous response.
-    if (plan.jobIds) await retryFailed(trigger.id);
-    else await retry(plan.jobId);
+    try {
+      if (plan.jobIds) await retryFailed(trigger.id);
+      else await retry(plan.jobId);
+    } catch (error) {
+      await finish('unconfirmed', 'retry_request_unconfirmed', classification, evidence);
+      throw error;
+    }
+    await finish('retried', plan.reason, classification, evidence);
     if (attempt === limit) return decisions;
     // Do not depend on a second workflow_run delivery for an action triggered by GITHUB_TOKEN.
     for (let polls = 0; polls < 180; polls++) {
@@ -659,7 +677,10 @@ export async function recover(trigger, { get, retry, retryFailed, wait = sleep, 
         await declined(attempt, 'next_attempt_not_observed');
         return decisions;
       }
-      if (next.status === 'completed') break;
+      if (next.status === 'completed') {
+        if (next.conclusion === 'success') return decisions;
+        break;
+      }
     }
   }
   return decisions;

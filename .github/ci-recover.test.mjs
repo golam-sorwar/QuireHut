@@ -1,7 +1,8 @@
 import { deepStrictEqual, doesNotMatch, fail, match, ok, rejects, strictEqual } from 'node:assert';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { backoffSeconds, planRetry, recover } from './ci-recover.mjs';
+import { decide } from './ci-admission.mjs';
+import { backoffSeconds, classifyFailure, planRetry, recover } from './ci-recover.mjs';
 
 const repo = { full_name: 'golam-sorwar/QuireHut' };
 const run = {
@@ -53,6 +54,8 @@ test('an unassigned runner requires a confirmed failure, even with a capacity no
     [{ ...capacity, path: 'file.txt' }],
     [{ ...capacity, message: 'Due to capacity constraints, jobs may experience longer queue times.' }],
     [capacity, { message: 'The operation was canceled by a user' }],
+    [capacity, { ...capacity, message: 'A required check failed' }],
+    [capacity, capacity],
   ])
     strictEqual(await planRetry(run, jobs, () => annotations), null);
   strictEqual(await planRetry(run, [{ ...job, runner_id: 15 }], unavailable), null);
@@ -127,6 +130,7 @@ test('a mixed attempt, parallel failure or incomplete job cannot trigger recover
   ])
     strictEqual(await planRetry(run, [job, { ...passed, ...change }], fail), null);
   strictEqual(await planRetry(run, [job, job], fail), null);
+  strictEqual(await planRetry(run, [job, { ...passed, id: job.id }], unavailable), null);
   strictEqual(await planRetry({ ...run, run_attempt: 4 }, [{ ...job, run_attempt: 4 }], fail), null);
 });
 
@@ -287,6 +291,8 @@ function fixture(pr = false) {
     },
     parents: [{ sha: base.sha }, { sha: run.head_sha }],
     get(path) {
+      if (path === 'actions/workflows/recover.yml' || path === 'actions/workflows/ci.yml')
+        return { path: path.replace('actions/', '.github/'), state: 'active' };
       const n = state.next.run_attempt;
       if (path === 'actions/runs/101') return { ...state.next };
       if (path === 'actions/runs/101/attempts/' + n + '/jobs?per_page=100') {
@@ -433,9 +439,9 @@ test('wrong or ambiguous PR titles cannot replace run associations', async () =>
   }
 });
 
-test('a fresh success or an ambiguous API response never leads to a second request', async () => {
+test('a successful retry ends recovery without recording a second failure', async () => {
   const state = fixture();
-  await recover(run, {
+  const decisions = await recover(run, {
     ...state,
     retry(id) {
       state.retry(id);
@@ -443,18 +449,27 @@ test('a fresh success or an ambiguous API response never leads to a second reque
     },
   });
   deepStrictEqual(state.posts, [101]);
-  const other = fixture();
+  deepStrictEqual(decisions.map(({ attempt, action }) => [attempt, action]), [[1, 'retried']]);
+});
+
+test('a timeout on the retry request never claims that the fallback was used', async () => {
+  const state = fixture();
+  const summary = [];
   await rejects(
     recover(run, {
-      ...other,
+      ...state,
+      summary,
       retry(id) {
-        other.posts.push(id);
+        state.posts.push(id);
         throw Error('timeout');
       },
     }),
     /timeout/,
   );
-  deepStrictEqual(other.posts, [101]);
+  deepStrictEqual(state.posts, [101]);
+  const decision = recorded(summary);
+  strictEqual(decision.action, 'unconfirmed');
+  strictEqual(decision.fallback_used, false);
 });
 
 test('a changed commit, duplicate run, partial response or cancellation during backoff stops recovery', async () => {
@@ -537,6 +552,8 @@ function trial(branch = 'work/fix-mac-release-bundle') {
     artifacts,
     annotations: unavailable(),
     get(path) {
+      if (path === 'actions/workflows/recover.yml' || path === 'actions/workflows/release.yml')
+        return { path: path.replace('actions/', '.github/'), state: 'active' };
       if (path === 'actions/runs/101') return { ...state.next };
       if (path === 'actions/runs/101/attempts/1/jobs?per_page=100') return { jobs, total_count: jobs.length };
       if (path === 'actions/runs/101/artifacts?per_page=100') return { artifacts, total_count: artifacts.length + state.partial };
@@ -562,8 +579,11 @@ function trial(branch = 'work/fix-mac-release-bundle') {
 test('an owner trial can recover an unassigned installer job on the current work branch or main', async () => {
   for (const branch of ['work/fix-mac-release-bundle', 'main']) {
     const s = trial(branch);
-    await recover(s.trigger, s);
+    const decision = recorded(await recover(s.trigger, s));
     deepStrictEqual(s.posts, [10]);
+    strictEqual(decision.from_runner, 'macos-15');
+    strictEqual(decision.to_runner, 'macos-15');
+    strictEqual(decision.fallback_used, false);
   }
   const windows = trial();
   [windows.jobs[0].name, windows.jobs[4].name] = [windows.jobs[4].name, windows.jobs[0].name];
@@ -839,9 +859,32 @@ test('a mixed code and infrastructure failure is declined with a structured reas
   strictEqual(decision.classification, 'mixed');
 });
 
+test('cancelling a running Mac job cannot hide a Linux test failure from admission or recovery', async () => {
+  const state = fixture(true);
+  const mac = { ...job, runner_id: 17, steps: [{ name: 'Rust tests', conclusion: 'cancelled' }] };
+  const linux = { ...transfer('Rust tests'), id: 43, name: 'test (ubuntu-24.04, true, linux-x64)', runner_id: 8 };
+  const gate = { ...result, steps: [{ name: 'Require every selected check to succeed', conclusion: 'failure' }] };
+  for (const jobs of [[mac, linux, gate], [linux, mac, gate]]) {
+    const get = (path) => {
+      if (path.endsWith('/jobs?per_page=100')) return { jobs, total_count: jobs.length };
+      if (path.includes('/annotations?')) return [];
+      return state.get(path);
+    };
+    const kind = await classifyFailure(state.trigger, jobs, get);
+    const status = decide({ pull: { mergeable: true }, previous: { kind } });
+    const decision = recorded(await recover(state.trigger, { ...state, get, retry: fail, retryFailed: fail }));
+    deepStrictEqual({ kind, status }, { kind: 'mixed', status: 'declined_same_sha_code_fail' });
+    strictEqual(decision.action, 'declined');
+    strictEqual(decision.classification, 'mixed');
+    strictEqual(decision.reason, 'mixed_code_failure');
+  }
+});
+
 test('a user cancellation and a superseded run are declined with a structured reason', async () => {
   for (const [annotations, classification] of [
     [[{ ...capacity, message: 'The operation was canceled.' }], 'cancelled_queued'],
+    [[capacity, { ...capacity, message: 'The operation was canceled.' }], 'cancelled_queued'],
+    [[{ ...capacity, annotation_level: 'notice' }], 'cancelled_queued'],
     [[{ annotation_level: 'failure', path: '.github', message: 'The run was canceled because a higher priority waiting request exists' }], 'superseded'],
   ]) {
     const state = fixture();
@@ -863,6 +906,27 @@ test('a user cancellation and a superseded run are declined with a structured re
     strictEqual(decision.classification, classification);
     ok(decision.reason);
   }
+});
+
+test('a cancellation during a running Mac test is distinct from a queue timeout', async () => {
+  const state = fixture();
+  state.next.conclusion = 'cancelled';
+  const decisions = await recover({ ...run, conclusion: 'cancelled' }, {
+    ...state,
+    get(path) {
+      if (path.endsWith('/jobs?per_page=100')) {
+        const step = { name: 'Viewer memory and restart after 600 open and close cycles', conclusion: 'cancelled' };
+        return { jobs: [{ ...job, runner_id: 17, steps: [step] }], total_count: 1 };
+      }
+      if (path.includes('/annotations?')) return [{ ...capacity, message: 'The operation was canceled.' }];
+      return state.get(path);
+    },
+    retry: fail,
+  });
+  const decision = recorded(decisions);
+  strictEqual(decision.action, 'declined');
+  strictEqual(decision.classification, 'cancelled_running');
+  strictEqual(decision.fallback_used, false);
 });
 
 test('a cancelled run is not retried for an internal server error annotation', async () => {
@@ -1128,4 +1192,20 @@ test('the combined Linux build step fails closed unless the failed task itself e
     null,
     'prefixed status line',
   );
+});
+
+test('disabling recovery or its target during backoff stops the retry before a POST', async () => {
+  for (const name of ['ci', 'recover']) {
+    const s = fixture();
+    const decisions = await recover(s.trigger, {
+      ...s,
+      get(path) {
+        if (s.delays.length && path === 'actions/workflows/' + name + '.yml')
+          return { path: '.github/workflows/' + name + '.yml', state: 'disabled_manually' };
+        return s.get(path);
+      },
+    });
+    deepStrictEqual(s.posts, []);
+    strictEqual(decisions.at(-1).reason, 'workflow_disabled_or_unreadable');
+  }
 });

@@ -7,7 +7,7 @@ const { call } = vi.hoisted(() => ({ call: vi.fn() }));
 import { openReviewedTable } from '@/lib/store';
 
 vi.mock('@/lib/bridge', () => ({ call }));
-vi.mock('@/lib/store', () => ({ openReviewedTable: vi.fn() }));
+vi.mock('@/lib/store', async (real) => ({ ...(await real<typeof import('@/lib/store')>()), openReviewedTable: vi.fn() }));
 
 afterEach(() => vi.resetAllMocks());
 

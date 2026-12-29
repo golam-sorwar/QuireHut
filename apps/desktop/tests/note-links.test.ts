@@ -101,6 +101,20 @@ it('waits for confirmation, saves a capped quote by code point, and opens the ne
   expect(changed).toHaveBeenCalledWith(list, expect.objectContaining({ id: 'created' }));
   expect(openReminder).toHaveBeenCalledWith('created');
 });
+it('uses only the reviewed text and refuses a transfer when its source is no longer active', async () => {
+  const wrapper = add({ file: undefined, page: undefined, title: 'Review', body: async () => 'Changed' });
+  wrapper.vm.start(undefined, { text: 'Selected words', current: () => true });
+  await flushPromises();
+  await wrapper.get('form').trigger('submit');
+  await flushPromises();
+  expect(written.map((n) => n.text)).toEqual(['Selected words']);
+  wrapper.vm.start(undefined, { text: 'Do not write', current: () => false });
+  await flushPromises();
+  await wrapper.get('form').trigger('submit');
+  await flushPromises();
+  expect(written).toHaveLength(1);
+});
+
 it('adds a cell range to the full saved body, preserves other links and refreshes the open notebook', async () => {
   const save = vi.fn().mockResolvedValue(true);
   register(save);

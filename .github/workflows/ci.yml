@@ -43,6 +43,7 @@ env:
 # pull request takes no space from the entries that main and the releases need.
 jobs:
   unlabel:
+    needs: scope
     if: github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name == 'ci:run' && github.event.pull_request.draft == false
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -89,6 +90,13 @@ jobs:
           persist-credentials: false
           # A pull request checkout is the merge commit and its two parents.
           fetch-depth: 2
+      - name: Check the title before selecting expensive checks
+        id: title
+        if: github.event_name == 'pull_request'
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: node .github/owner-merge.mjs --title
       - name: Select checks from the complete merge diff
         id: paths
         env:
@@ -167,7 +175,7 @@ jobs:
           ROUTE: ${{ steps.paths.outputs.route }}
           OS_TARGETS: ${{ steps.paths.outputs.os_targets }}
           PACKAGES: ${{ steps.paths.outputs.packages }}
-          ADMISSION: ${{ steps.admission.outputs.admission_status }}
+          ADMISSION: ${{ steps.title.outcome == 'failure' && 'declined_title' || steps.admission.outputs.admission_status }}
         run: |
           count=0
           case "$PACKAGES" in all | none | '') count=0 ;; *) read -r -a names <<< "$PACKAGES"; count=${#names[@]} ;; esac
@@ -318,16 +326,14 @@ jobs:
       # Without an exact match the Rust action takes the newest entry that differs only in the last part of the key. It
       # adds every file of this name to that part, and Cargo never reads this one. So after a change to the settings of
       # the workspace a run still finds the libraries that stayed the same, and main stores a new entry.
-      - &rust-settings
-        name: Add the settings of the workspace to the key of the Rust libraries
+      - name: Add the settings of the workspace to the key of the Rust libraries
         env:
           SETTINGS: ${{ needs.scope.outputs.profile }}
         run: mkdir -p target/settings/.cargo && echo "# $SETTINGS" > target/settings/.cargo/config.toml
       # Cargo 1.100 groups artifacts by package. Keep the third-party ff crate while
       # excluding workspace packages that the cache action could mistake for ff-<hash>.
       # The lints and tests of a system share an entry. The hash stands for the linkers, which every library depends on.
-      - &rust-cache
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         id: rust
         with:
           shared-key: ci-test-ubuntu-24.04-${{ env.ImageOS || 'ubuntu-24.04' }}-heif-${{ hashFiles('.github/ci-profile.toml') }}
@@ -338,8 +344,7 @@ jobs:
             !target/debug/build/ff-*
             !target/debug/build/quirehut-desktop
           save-if: ${{ github.job == 'test' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
-      - &found
-        name: Look for restored Rust libraries
+      - name: Look for restored Rust libraries
         id: found
         run: |
           # The list above leaves our own packages out by name. Should one be stored all the same,
@@ -411,7 +416,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: vendor/ffmpeg
-          key: &media-intel media-macos-intel-macos15-${{ hashFiles('packaging/engines.json', 'scripts/ffmpeg-recipe.txt') }}
+          key: media-macos-intel-macos15-${{ hashFiles('packaging/engines.json', 'scripts/ffmpeg-recipe.txt') }}
       - name: Keep the OCR engine for Linux in use
         if: runner.os == 'Linux' && github.ref == 'refs/heads/main' && !cancelled()
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -426,13 +431,13 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: *ocr-files
-          key: &ocr-mac ocr-macos-15-macos15-${{ needs.scope.outputs.ocr }}-${{ hashFiles('scripts/tesseract.mjs') }}
+          key: ocr-macos-15-macos15-${{ needs.scope.outputs.ocr }}-${{ hashFiles('scripts/tesseract.mjs') }}
       - name: Keep the OCR engine for Intel Macs in use
         if: runner.os == 'Linux' && github.ref == 'refs/heads/main' && !cancelled()
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: *ocr-files
-          key: &ocr-intel ocr-macos-15-intel-macos15-${{ needs.scope.outputs.ocr }}-${{ hashFiles('scripts/tesseract.mjs') }}
+          key: ocr-macos-15-intel-macos15-${{ needs.scope.outputs.ocr }}-${{ hashFiles('scripts/tesseract.mjs') }}
       - name: Keep the OCR engine for Windows in use
         if: runner.os == 'Windows' && github.ref == 'refs/heads/main' && !cancelled()
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -454,7 +459,7 @@ jobs:
         with:
           # The folder on the Mac, because the path is a part of what identifies the entry.
           path: /Users/runner/work/_temp/quirehut-tools/bin
-          key: &tools mac-tools-macos-15-intel-macos15-${{ hashFiles('scripts/mac-build-tools.sh') }}
+          key: mac-tools-macos-15-intel-macos15-${{ hashFiles('scripts/mac-build-tools.sh') }}
       - &times
         name: Write build times
         if: always()

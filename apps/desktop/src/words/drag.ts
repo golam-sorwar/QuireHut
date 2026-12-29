@@ -4,13 +4,13 @@ import { valid, type Span } from './runs';
 
 /** The letter under the pointer, counted from the start of its paragraph. */
 export function letterAt(el: HTMLElement, x: number, y: number): number {
-  const length = el instanceof HTMLTextAreaElement ? el.value.length : (el.textContent?.length ?? 0);
+  const length = el.textContent?.length ?? 0;
   const doc = el.ownerDocument as Document & { caretRangeFromPoint?: (x: number, y: number) => Range | null };
   const position = doc.caretPositionFromPoint?.(x, y);
   const old = position ? undefined : doc.caretRangeFromPoint?.(x, y);
   const node = position?.offsetNode ?? old?.startContainer,
     offset = position?.offset ?? old?.startOffset ?? 0;
-  if (node === el) return el instanceof HTMLTextAreaElement ? Math.min(offset, length) : offset ? length : 0;
+  if (node === el) return offset ? length : 0;
   if (!node || !el.contains(node)) {
     const box = el.getBoundingClientRect();
     return y < box.top || (y < box.bottom && x < box.left + box.width / 2) ? 0 : length;

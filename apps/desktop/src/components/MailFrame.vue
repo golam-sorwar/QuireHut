@@ -4,6 +4,7 @@
  * the page lies over each link. It says where the link goes and works from the keyboard.
  */
 import { computed, nextTick, onUnmounted, ref, useTemplateRef, watch } from 'vue';
+import OfflineFrame from './OfflineFrame.vue';
 import type { MailLink } from '@/bindings/MailLink';
 import { linkAddress } from '@/lib/emailSandbox';
 
@@ -19,7 +20,8 @@ interface Spot {
   first: boolean;
   box: { x: number; y: number; width: number; height: number };
 }
-const frame = useTemplateRef<HTMLIFrameElement>('frame');
+const preview = useTemplateRef<InstanceType<typeof OfflineFrame>>('preview');
+const frame = computed(() => preview.value?.frame);
 const spots = ref<Spot[]>([]);
 const height = ref(0);
 const TALLEST = 100_000;
@@ -109,15 +111,14 @@ const place = (b: Spot['box']) => ({
 
 <template>
   <div class="mail-page" :style="stage">
-    <iframe
-      ref="frame"
+    <OfflineFrame
+      ref="preview"
       class="mail-frame"
       data-testid="mail-preview-frame"
       :title="label"
-      sandbox="allow-same-origin"
-      tabindex="-1"
+      measure-mail
       :style="{ width: width + 'px', '--zoom': zoom }"
-      :srcdoc="html"
+      :html="html"
       @load="measure"
     />
     <span ref="target" class="mail-target" :style="{ top: targetTop + 'px' }" />
