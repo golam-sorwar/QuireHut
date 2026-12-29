@@ -155,7 +155,7 @@ A split keeps two tab identifiers and which of them is on the left. Selecting ei
 
 ### Native Linux preview
 
-The optional project-preview build uses one sandboxed, temporary WebKitGTK context per interactive tab. The trusted address display follows the committed origin. Native loading and Find events update the relevant controls. Closing a tab drops its view and cancels its relay. The helper owns no persistent background service.
+`scripts/package.mjs` never turns on the `project-preview` feature, so no installer contains this code. A project-preview build on Linux uses one sandboxed, temporary WebKitGTK context per interactive tab. The trusted address display follows the committed origin. Native loading and Find events update the relevant controls. Closing a tab drops its view and cancels its relay. The helper owns no persistent background service.
 
 An address submitted from a live HTTPS tab can reuse that tab’s ephemeral WebKit context after review. The pending action is tied to the tab ID and review serial. Choosing a fresh session creates another context. A local project cannot become a public session. Reset retires the tab ID after confirmation, drops the entire view and store, and leaves a blank tab. The replacement keeps its position, zoom and tab preferences. Late callbacks cannot address it by the old ID.
 

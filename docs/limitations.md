@@ -136,7 +136,7 @@ The standard Browser shows text and links in Reader Mode. Switching tabs can can
 
 Reader Mode cannot open every site. Some, such as Wikipedia, refuse it. **Open in default browser** still works there. Reading pages on Windows still needs a check on a real computer. On Windows, Browser shortcuts work only after you click the toolbar. On a Mac and on Windows, a click in the other pane of a split does not select it. Choose its tab instead.
 
-The Linux preview opens some interactive sites. Each tab starts a temporary session. Closing it clears that session. Save drafts first. A site can warn you before navigation, but some sites never do. Calls, camera, microphone and notifications are blocked. Only simple file controls on public pages can open the system picker. A site may receive a file as soon as you select it. Only direct attachment links in **Browse** support [saving a download](help.md#save-a-download-in-the-linux-preview).
+The Linux preview is not in the installers. Developers can build it from source. It opens some interactive sites. Each tab starts a temporary session. Closing it clears that session. Save drafts first. A site can warn you before navigation, but some sites never do. Calls, camera, microphone and notifications are blocked. Only simple file controls on public pages can open the system picker. A site may receive a file as soon as you select it. Only direct attachment links in **Browse** support [saving a download](help.md#save-a-download-in-the-linux-preview).
 
 In the Linux preview, opening a link in a new tab starts a separate sign-in. If the link needs your current account, use the original tab. Some private and encoded addresses are unavailable in the new-tab menu.
 

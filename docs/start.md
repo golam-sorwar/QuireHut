@@ -14,7 +14,7 @@ Stop immediately if a checksum does not match, the file came from an unfamiliar 
 
 ## Install on Windows
 
-1. Choose an installer. Both contain the same app. **Standard** is listed from version 1.2.0.
+1. Choose an installer. Both contain the same app. **Standard** is listed from version 1.3.0.
 
    | Installer | Choose it when | Filename |
    | --- | --- | --- |
@@ -84,7 +84,7 @@ To try another task, press **Ctrl+K** or **⌘K** and search for a tool such as 
 
 Save unfinished work. Open **Settings → Updates → Check for updates**. Automatic checks and background downloads start off. Review the release notes before choosing **Install and restart**. You can also [download a new installer](#install-quirehut).
 
-If two copies appear, [check which version you opened](troubleshooting.md). See the [update guide](help.md#updates). These guides follow development and may describe changes that are still awaiting release.
+If two copies appear, [check which version you opened](troubleshooting.md). See the [update guide](help.md#updates). These guides describe the latest version. If a tool is missing, check for an update.
 
 ## Send feedback (no GitHub account needed)
 

@@ -17,8 +17,8 @@ titleTemplate: false
 Yes. The [Apache 2.0 licence](https://github.com/golam-sorwar/QuireHut/blob/main/LICENSE) allows commercial use. There is no subscription, account or usage quota. Some operations have [file size limits](limits.md).
 :::
 
-::: details What’s new on the development branch?
-[Find a row and save a filtered spreadsheet](tools.md#data-studio), [read a document](help.md#document-studio) or [set a reminder for a note](help.md#notes-and-reminders). Developers can [test a local server](developer-tools.md#api-studio). Check the [release notes](https://github.com/golam-sorwar/QuireHut/releases) for your version.
+::: details What’s new in version 1.3.0?
+[Find a row and save a filtered spreadsheet](tools.md#data-studio), [write a Word document](help.md#document-studio) or [set a reminder for a note](help.md#notes-and-reminders). Developers can [test a local server](developer-tools.md#api-studio). If your version is older, some of these tools are missing. See the [release notes](https://github.com/golam-sorwar/QuireHut/releases).
 :::
 
 ::: details Will my original change?

@@ -14,7 +14,7 @@ The broker checks the opened file identity and matches its canonical path and SH
 
 Reading records are local application data and may contain sensitive text and file paths. They are separate from PDF annotations. Clear private notes removes the stored records. Turning off file history also disables persistence. Both actions require confirmation if there are notes. The broker rechecks the counts and revision under the same lock used for deletion. Damaged records are never replaced by a new note, and are deleted only after a separate confirmation that matches the content reviewed. If the records are locked or access is denied, nothing is deleted. Neither case shows their content or location. The viewer excludes working copies from this store.
 
-## Opening files from the desktop in the next release
+## Opening files from the desktop
 
 The desktop accepts native paths and local file URLs. It rejects URLs with remote hosts and never downloads a document. Only file URLs are decoded. The broker still gives the page handles and sends documents to a worker for reading.
 
@@ -108,7 +108,7 @@ Follow the [automation pause procedure](docs/signing.md#pause-automation) to sto
 
 The main window can request offline writing rules only while the feature is enabled. The native command accepts no model, URL or custom prompt. Browser retains its separate reviewed local-model action. A failed request never selects another provider.
 
-The owner-approved web exception is limited to deliberate browsing and reviewed local writing requests. The main window, file broker and document workers keep their existing restrictions. Reader Mode rebuilds inert text. Interactive browsing in the optional Linux preview uses separate sandboxed WebKitGTK sessions and authenticated per-tab proxies. It does not expose Tauri IPC. An explicitly shared attachment becomes visible to a public page. Local projects have no file picker. The Linux preview can save direct HTTPS attachments after an explicit link click and native destination choice. Report unexpected prompts, file replacement or exposure of a local path to web content.
+The owner-approved web exception is limited to deliberate browsing and reviewed local writing requests. The main window, file broker and document workers keep their existing restrictions. Reader Mode rebuilds inert text. The installers contain only Reader Mode. Interactive browsing needs the Linux preview, which is not published and uses separate sandboxed WebKitGTK sessions and authenticated per-tab proxies. It does not expose Tauri IPC. An explicitly shared attachment becomes visible to a public page. Local projects have no file picker. The Linux preview can save direct HTTPS attachments after an explicit link click and native destination choice. Report unexpected prompts, file replacement or exposure of a local path to web content.
 
 In the Linux preview, opening a website link in another tab requires a user gesture and a separate destination review. The new session receives no cookies from the original. Report any link that skips review, silently leaves private browsing or opens a privileged address.
 

@@ -2,7 +2,7 @@
 
 Document processing happens on this computer. See [Privacy and local storage](privacy.md) for optional connections. Results are new files unless you choose Replace.
 
-This guide follows the development branch. Check the [release notes](https://github.com/golam-sorwar/QuireHut/releases) for your version.
+This guide describes version 1.3.0. If yours is older, some tools are missing or look different. Check the [release notes](https://github.com/golam-sorwar/QuireHut/releases) for your version.
 
 [Step-by-step guides](tools.md) · [Edit a PDF](#edit-a-pdf) · [Fill and sign](tools.md#fill-and-sign-a-pdf) · [Compress a PDF](#compress-a-pdf) · [Scans](#recognise-text-in-scans) · [Bank statements](#bank-statements-to-excel) · [Markdown](#markdown-studio) · [Pictures](#compress-a-picture) · [Video and sound](#convert-video-or-extract-audio) · [Print](#print) · [Many files](#many-files) · [Problems](#when-something-is-missing)
 
@@ -491,6 +491,8 @@ Select words with the mouse or with **Shift** and the arrow keys, also across pa
 
 Choose **Insert → Contents list** for a list of the headings. In page view, the headings and their page numbers update as you write. Choose a heading in the list to jump to it. **Draft without pages** hides the numbers. A contents list that Word made stays as it is. Font differences can move a line onto another page when you open the copy in Word.
 
+![A garden report with a table and a numbered list on a page in Document Studio](screenshots/document-studio.webp)
+
 #### Writing across pages
 
 Pages appear as you type. The status line follows the page as you scroll. Use **Zoom** to fit the width or see a whole page. **View → Focus on writing** hides the tools. Press **Escape** to bring them back.
@@ -527,6 +529,8 @@ Choose **Edit as PDF** to work on a PDF copy. **Export text** saves the text of 
 
 Choose a folder for your notebook. Use **New note** on Home or in search and start typing. The first line becomes the title until you write one. A note without a word is not kept. QuireHut saves after a pause. Wait for **Saved** before quitting. If another program changed the note, compare both versions and choose one, or keep both as two notes. Deleted notes can be restored from **Deleted**.
 
+![A garden plan with ticked tasks and a table beside the list of notes](screenshots/notes.webp)
+
 You write in the finished look. Click a tick, a table cell or a heading and change it. From the keyboard, **Ctrl+Enter** (**⌘Enter** on Mac) ticks the task in the current line. **View → Show source** shows the Markdown signs instead. Type **/** at the start of a line or list item to insert something, or **[[** to link another note. Choose some words to see the tools for them. To move a paragraph, drag the handle beside it.
 
 Drop pictures and other files on the open note, or choose **Insert → File**. A picture is copied into the notebook. A picture that is too large comes in as a smaller copy, and your file stays as it is. For a Word, Excel, PowerPoint, web or text file you choose: put its content in the note, or keep it as an attached file. Several files can become a note each. **Settings → General** keeps your answer. A PDF becomes a card with its first page. An attached file is linked, so keep it where it is.
@@ -560,6 +564,8 @@ QuireHut reminds you while it is running. Missed reminders appear when you open 
 Search for **Data Studio** to open Spreadsheet Studio. Choose **Compare two files** for a new comparison. Your saved steps and mappings still work.
 
 Choose **New spreadsheet** for a blank grid or **Open spreadsheet** for a CSV, TSV, XLSX, XLSM or ODS file. Only these files can be chosen. Larger files show their first rows while the rest load. Wait for the row count before editing. Use **Add to note** to link a selection to a note.
+
+![A garden budget with totals and a chart in Spreadsheet Studio](screenshots/spreadsheet-studio.webp)
 
 Type to replace a value, or press **F2** to change it. Press **Enter** to apply or **Escape** to cancel. Begin a formula with `=`, for example `=SUM(B2:B10)`. Start with a single quote to enter literal text. Normal paste keeps formulas as text. Use **Edit → Paste formulas** only for formulas you trust. Select a range and choose **Edit → Fill down** to repeat the first row.
 
@@ -693,7 +699,7 @@ Wait for the recording to finish saving before closing the tab. Cancelling disca
 
 ## Your data
 
-Temporary results use a private folder. Recovery copies can outlive a session, depending on the tool and your settings. **Settings** can clear them now. If QuireHut closes unexpectedly, review decisions you had not saved in Data Studio are offered on Home; opening them compares the same data again and applies them. Saving an Excel or JSON report, closing the tab or turning off **Keep unfinished work** removes them. **History** lists the files you opened and saved, including spreadsheets, Word documents, videos and recordings. Developer Tools adds ordinary files such as text and JSON, and leaves out settings files such as .env. You can open them again, remove one, clear the list, or turn it off under **Settings**, **Privacy**. Clearing does not securely erase a disk or backups.
+Temporary results use a private folder. Recovery copies can outlive a session, depending on the tool and your settings. **Settings** can clear them now. If QuireHut closes unexpectedly, unsaved decisions from comparing two tables are offered on Home; opening them compares the same data again and applies them. Saving an Excel or JSON report, closing the tab or turning off **Keep unfinished work** removes them. **History** lists the files you opened and saved, including spreadsheets, Word documents, videos and recordings. Developer Tools adds ordinary files such as text and JSON, and leaves out settings files such as .env. You can open them again, remove one, clear the list, or turn it off under **Settings**, **Privacy**. Clearing does not securely erase a disk or backups.
 
 ### Recovery and sync safety
 
@@ -707,17 +713,19 @@ For ambiguous reconciliation dates, choose the date order for each table. Check 
 
 ## Browser and Writing Assistant
 
-Open **Browser** from Home or All tools. The separate window starts on a local new tab. Enter an address or search in the middle of the page or the address bar. Choose a search engine beside the address bar. Typing sends nothing. A completion comes from your bookmarks or session history. Click it or press the right arrow at the end of your text to accept it.
+Search for **Browser** on Home or open it from **All tools**. The separate window starts on a local new tab. Enter an address or search in the middle of the page or the address bar. Choose a search engine beside the address bar. Typing sends nothing. A completion comes from your bookmarks or session history. Click it or press the right arrow at the end of your text to accept it.
 
 Press Enter and check the destination. Remove private details before continuing.
 
 - **Reader Mode** shows text and links from public HTTPS pages without site scripts, cookies or external images. A link to another place on the same page shows as plain text. A link to a place on another page opens that page from the top.
 - **Open in default browser** uses that browser’s own sign-ins and privacy settings. QuireHut does not transfer your cookies. Use this option for unsupported downloads, meetings, sign-ins and complex attachment forms.
-- **Browse** appears for eligible HTTPS sites in the optional Linux preview. It runs JavaScript and uses temporary cookies and site storage in a separate session for each tab. Sites may contact other services. Interactive browsing on macOS and Windows, real account sign-ins and website compatibility remain unverified.
+- **Browse** is missing from the installers on every system. It appears only in the Linux preview, which developers [build themselves](#test-a-local-project-on-linux). It is offered for eligible HTTPS sites. It runs JavaScript and uses temporary cookies and site storage in a separate session for each tab. Sites may contact other services. Interactive browsing on macOS and Windows, real account sign-ins and website compatibility remain unverified.
 
 In the Linux preview, a simple file input on a public page can open a system picker. Confirm the site before choosing **Share with site**. A page may send the file immediately. Embedded forms and local project pages cannot use this picker. QuireHut does not submit a message for you.
 
 ### Save a download in the Linux preview
+
+This needs the Linux preview, which is not in the installers.
 
 In **Browse**, click a direct link that the site sends as an attachment. Check the site in the save dialog, choose a new name in a local folder and select **Save copy**. An existing file is never replaced. Saved copies stay on disk even after you close a private tab.
 
@@ -790,7 +798,7 @@ Only inactive Reader Mode pages with safe reload addresses can unload automatica
 
 ### Test a local project on Linux
 
-This developer preview is off in standard builds. It requires the **project-preview** build option, WebKitGTK 2.40 or later with sandbox support, Bubblewrap and xdg-dbus-proxy. If you only see **Open in default browser**, use that option for your project.
+This developer preview is not in any installer, including the Linux ones. To try it, build QuireHut from source on Linux. It requires the **project-preview** build option, WebKitGTK 2.40 or later with sandbox support, Bubblewrap and xdg-dbus-proxy. If you only see **Open in default browser**, use that option for your project.
 
 1. Run a trusted local HTTP project. Its first page must be HTML and each response must include the header `QuireHut-Project: allow`. To try the included development fixture, run `python3 scripts/browser-fixture.py` from the source folder.
 2. Enter the printed address in a normal Browser tab. Check the project and port before choosing **Open isolated session**. This sends the first request. The page can run scripts and make requests to that project.
@@ -807,6 +815,6 @@ Use fictional accounts. The project header cannot prove the identity of a local 
 4. Choose **Generate**. Check names, amounts, links and dates. Edit the suggestion, choose **Regenerate** for another attempt or **Cancel** to keep your text.
 5. Choose **Replace** to change the selection. Use **Undo** to restore it. **Copy** lets you use the suggestion elsewhere. You decide when to send your reply.
 
-The Linux preview adds experimental right-click rewriting in supported plain website inputs and text areas, including local projects. Native replacement and Undo still need verification. Private tabs and sensitive fields are excluded. If the selection has changed or the editor is unsupported, use **Copy** or work in the temporary draft. In Markdown Studio, select plain text in the source view and choose **Rewrite** for offline edits.
+The Linux preview, which is not in the installers, adds experimental right-click rewriting in supported plain website inputs and text areas, including local projects. Native replacement and Undo still need verification. Private tabs and sensitive fields are excluded. If the selection has changed or the editor is unsupported, use **Copy** or work in the temporary draft. In Markdown Studio, select plain text in the source view and choose **Rewrite** for offline edits.
 
 Copy any important draft before closing Browser or disabling it. **Manage Features** can disable either tool independently. Only the local copy of the **Browser guide** can be removed and reinstalled offline. Its original stays in the application.

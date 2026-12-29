@@ -2,7 +2,7 @@
 
 [Report a suspected vulnerability privately](https://github.com/golam-sorwar/QuireHut/security/advisories/new). For storage choices and update preferences, see [Privacy](privacy.md).
 
-These safeguards describe the development branch. They depend on the platform and cannot guarantee safe handling of every file. Work on a copy and verify sensitive results independently.
+These safeguards describe version 1.3.0. They depend on the platform and cannot guarantee safe handling of every file. Work on a copy and verify sensitive results independently.
 
 ## What the application protects against
 
@@ -57,7 +57,7 @@ The Linux desktop uses `zbus` 5.19.1 to handle unknown D-Bus headers safely (RUS
 
 A blank tab and typing are local. Reader Mode uses a fresh HTTPS client with public DNS answers pinned to port 443. It excludes proxies, cookies, automatic redirects and secondary resources. Pages are reconstructed from inert text with approved formatting. Links carry a document revision. The helper ignores navigation from inactive or replaced views. The main window keeps its local content policy.
 
-The optional Linux preview gives each interactive tab a separate ephemeral WebKitGTK store and a dedicated authenticated loopback proxy. A random password is supplied only in response to that proxy's challenge. Proxy credentials do not go to websites. Public sessions tunnel HTTPS to public names on port 443. The proxy checks all returned addresses and connects directly to the approved set. WebKit validates certificates. Websites can run JavaScript, store cookies temporarily and contact other public sites. Pop-ups, automatic downloads, privileged protocols, capture, WebRTC and script clipboard access remain blocked.
+Published installers contain only Reader Mode. Interactive tabs need a Linux build with the `project-preview` feature. This preview gives each interactive tab a separate ephemeral WebKitGTK store and a dedicated authenticated loopback proxy. A random password is supplied only in response to that proxy's challenge. Proxy credentials do not go to websites. Public sessions tunnel HTTPS to public names on port 443. The proxy checks all returned addresses and connects directly to the approved set. WebKit validates certificates. Websites can run JavaScript, store cookies temporarily and contact other public sites. Pop-ups, automatic downloads, privileged protocols, capture, WebRTC and script clipboard access remain blocked.
 
 In an interactive public tab, the native link menu or a modified mouse click can propose a new tab. The helper checks the public HTTPS address and rejects credentials, fragments, sensitive query fields and opaque paths. A review can still contain ordinary query parameters. Check the destination before continuing. The helper cancels the original modified navigation. On approval it opens the displayed address in an independent session without copying request headers or sign-in cookies. No script can approve a link, create an opener or obtain a reference to the new tab.
 

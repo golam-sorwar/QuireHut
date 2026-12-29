@@ -1,6 +1,6 @@
 # Technical gaps and platform details
 
-The [everyday page](limitations.md) says the same in plain words. These notes follow the development branch. Check the [published release notes](https://github.com/golam-sorwar/QuireHut/releases) for your version.
+The [everyday page](limitations.md) says the same in plain words. These notes describe version 1.3.0. Check the [published release notes](https://github.com/golam-sorwar/QuireHut/releases) for your version.
 
 ## Not built
 
@@ -188,7 +188,7 @@ Native behaviour across macOS, Windows and Linux still needs verification on rea
 
 ## Browser and writing preview
 
-The standard build uses Reader Mode and reviewed external opening. Reader navigation has one pending request. Switching tabs can cancel it. The Linux project-preview build additionally supports independent live WebKitGTK tabs. These retain cookies, local storage and IndexedDB only for the life of each session. The session name and sign-ins are temporary. Reset applies to the whole tab, including all sites visited there. There is no single-site clearing within a tab, persistent login profile, password vault or site permission manager. Open Reader tabs can be offered again after a normal close or a crash when the person opts in. Live tabs, their sign-ins and unsaved text are never restored. A private tab suppresses the local library and writing actions.
+The published installers on every system use Reader Mode and reviewed external opening. Reader navigation has one pending request. Switching tabs can cancel it. A Linux build with the `project-preview` feature, which is not published, additionally supports independent live WebKitGTK tabs. These retain cookies, local storage and IndexedDB only for the life of each session. The session name and sign-ins are temporary. Reset applies to the whole tab, including all sites visited there. There is no single-site clearing within a tab, persistent login profile, password vault or site permission manager. Open Reader tabs can be offered again after a normal close or a crash when the person opts in. Live tabs, their sign-ins and unsaved text are never restored. A private tab suppresses the local library and writing actions.
 
 | Workflow | Current evidence and restrictions |
 | --- | --- |
