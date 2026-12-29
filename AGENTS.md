@@ -17,10 +17,21 @@ QuireHut is a desktop application for PDFs and pictures. Three promises decide e
 
 - Choose a result a person can see and a check that proves it. Reproduce a defect before fixing it. Take a change through its interface, processing, saved file and an independent check.
 - Read only what you need. Keep long logs outside the repository and report the first error that can be acted on, the time taken, verified results and what is left.
-- When several people or agents work at once, divide by files. One of them joins shared types, generated bindings and documents, and compares every claim with the change itself.
+- Add agents only when that helps, never to repeat an investigation. When several people or agents work at once, divide by files. One of them joins shared types, generated bindings and documents, and compares every claim with the change itself.
 - One builder for each target folder, with the same toolchain, profile and features throughout. Never hard-link target folders, remove locks or run `cargo clean` to get past waiting. Look at processor, memory and logs before trying a slow build again.
 - Collect changes to `ff-core` before building; everything depends on it. Use `cargo check --locked -p <crate>` for types, or one `cargo test --locked -p <crate> --test <suite> <filter>`, not both. `node scripts/test-cli.mjs` builds the real worker and tests the command line. A filtered run is no evidence for a release; [ci.yml](.github/workflows/ci.yml) (`.github/workflows/ci.yml`) shows the complete set.
 - The full workflow belongs to a release. Do not start it for a branch, a pull request or a merge. See [From a change to a release](#from-a-change-to-a-release).
+
+## Choose skills by need
+
+Project skills are in `.agents/skills`. Silently load the fewest that the request's intent, complexity, uncertainty, impact and risk call for, judging each separately. Never wait to be asked, or go by a keyword alone.
+
+- **None:** questions, status, small edits and plain fixes.
+- `design-principles`: a meaningful choice about design, workflow or structure.
+- `project-goals`: an optimisation, substantial feature or regression to measure.
+- `empirical-research`: an unknown cause, feasibility or best option.
+
+Major features and architecture take every skill that applies. Load any skill the person names. Decide again when the work changes size. Skills never replace the rules here.
 
 ## Where things belong
 
