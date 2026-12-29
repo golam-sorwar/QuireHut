@@ -97,7 +97,9 @@ test('stronger Linux and Mac repacking preserves contents byte for byte', () => 
   assert.match(pkg, /'-all-root'/);
   assert.equal(pkg.match(/'--no-dereference'/g)?.length, 2);
   assert.doesNotMatch(pkg, /repackMacDmg\(process.env.APPLE_SIGNING_IDENTITY\)/);
-  assert.match(pkg, /'-comp', 'xz'/);
+  // The runtime inside an AppImage can't read xz, so the new file has to unpack itself.
+  assert.match(pkg, /'-comp', 'zstd'/);
+  assert.match(pkg, /execFileSync\(repacked, \['--appimage-extract'\]/);
   assert.match(pkg, /diff', \['-qr'/);
 
   if (process.platform === 'darwin') {

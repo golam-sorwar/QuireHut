@@ -947,6 +947,12 @@ jobs:
       - name: Build the tests
         if: runner.os != 'Linux' && needs.scope.outputs.packages != 'none'
         run: node .github/ci-report.mjs run "Build the tests" -- cargo test --config .github/ci-profile.toml --locked --workspace --no-run $FEATURES
+      # The Rust cache is saved at the end of a job that succeeds, or when this variable is set. From here
+      # on the libraries are complete, so a failing test does not cost them and the next run need not
+      # compile them again. An unfinished build is not saved: an entry is never replaced under the same key.
+      - name: Keep the compiled libraries even if a test fails
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+        run: echo "CACHE_ON_FAILURE=true" >> "$GITHUB_ENV"
       # Fails if an installation failed. It always runs, and has nothing to wait for on Linux.
       - name: Wait for the checkers
         wait-all:
