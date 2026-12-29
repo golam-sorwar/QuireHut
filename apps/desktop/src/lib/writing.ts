@@ -1,3 +1,5 @@
+import { native, rewriteOffline } from './bridge';
+
 /** Only this request crosses the writing adapter boundary. The editor keeps its own selection. */
 export type RewriteRequest = { text: string; action: 'rewrite' | 'shorten' };
 export interface WritingSelection {
@@ -22,8 +24,17 @@ export function reviewIssue(text: string): string {
 
 /** Basic edits run without a model or network access. Preserve paragraph separators. */
 export function previewRewrite({ text, action }: RewriteRequest, signal: AbortSignal): Promise<string> {
+  if (signal.aborted || reviewIssue(text)) return Promise.reject(new Error('Choose a different selection.'));
+  if (native) {
+    return rewriteOffline(text, action).then((result) => {
+      if (signal.aborted) throw new DOMException('Cancelled', 'AbortError');
+      if (!result.trim() || result.length > resultLimit) throw new Error('Invalid suggestion.');
+      return result;
+    });
+  }
+  // The development page has no native host. A failed native request never retries here.
+  if (!import.meta.env.DEV) return Promise.reject(new Error('Writing Assistant is unavailable.'));
   return new Promise((resolve, reject) => {
-    if (signal.aborted || reviewIssue(text)) return reject(new Error('Choose a different selection.'));
     const cancel = () => {
       clearTimeout(timer);
       reject(new DOMException('Cancelled', 'AbortError'));

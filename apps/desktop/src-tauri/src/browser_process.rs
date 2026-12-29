@@ -355,6 +355,19 @@ pub async fn manage_features(
         .map_err(|_| STOP_ERROR)?
 }
 #[tauri::command]
+pub async fn rewrite_offline(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<DesktopFeatures>>,
+    text: String,
+    action: String,
+) -> Result<String, String> {
+    if window.label() != "main" || !state.registry.writing_ready() {
+        return Err("Writing Assistant is unavailable.".into());
+    }
+    crate::browser::writing::offline(text, action).map_err(str::to_owned)
+}
+
+#[tauri::command]
 pub async fn open_browser(
     app: tauri::AppHandle,
     state: tauri::State<'_, std::sync::Arc<DesktopFeatures>>,

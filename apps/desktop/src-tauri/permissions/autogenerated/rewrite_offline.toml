@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-rewrite-offline"
+description = "Enables the rewrite_offline command without any pre-configured scope."
+commands.allow = ["rewrite_offline"]
+
+[[permission]]
+identifier = "deny-rewrite-offline"
+description = "Denies the rewrite_offline command without any pre-configured scope."
+commands.deny = ["rewrite_offline"]

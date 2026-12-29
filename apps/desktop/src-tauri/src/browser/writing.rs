@@ -258,6 +258,15 @@ fn transport(error: reqwest::Error) -> &'static str {
     }
 }
 
+/// The desktop can request rules only. It has no model, URL or instruction field.
+pub(crate) fn offline(text: String, action: String) -> Result<String, &'static str> {
+    if text.len() > SELECTION * 4 || !matches!(action.as_str(), "rewrite" | "shorten") {
+        return Err(INVALID);
+    }
+    let raw = serde_json::json!({"text": text, "action": action, "model": ""}).to_string();
+    basic_edit(&selection(&raw)?)
+}
+
 pub async fn generate(raw: String) -> Result<String, &'static str> {
     let input = selection(&raw)?;
     drop(raw);
@@ -320,6 +329,20 @@ mod tests {
 
     fn input(text: &str, action: &str, model: &str) -> String {
         json!({"text": text, "action": action, "model": model}).to_string()
+    }
+
+    #[tokio::test]
+    async fn desktop_rules_match_browser_rules_and_cannot_select_a_model() {
+        for action in ["rewrite", "shorten"] {
+            let text = "can you please review this by friday";
+            assert_eq!(
+                offline(text.into(), action.into()),
+                generate(input(text, action, "")).await
+            );
+        }
+        assert_eq!(offline("Sample".into(), "custom".into()), Err(INVALID));
+        assert_eq!(offline("password: sample".into(), "rewrite".into()), Err(PRIVATE));
+        assert_eq!(offline("a".repeat(SELECTION + 1), "rewrite".into()), Err(INVALID));
     }
 
     #[tokio::test]

@@ -33,7 +33,7 @@ mod resources;
 mod selection;
 mod session;
 mod site_prefs;
-mod writing;
+pub(crate) mod writing;
 use navigation::{Navigation, Request};
 use std::borrow::Cow;
 use std::io::{BufRead, Read};
