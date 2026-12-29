@@ -101,39 +101,53 @@ function textParts(text: string): Spec[] {
 }
 
 const long = (text: string) => (text.length > 2 * near ? text.slice(0, near) + '…' + text.slice(-near) : text);
-/** The same names in a text whose length no longer matters. */
-const brief = (text: string) =>
-  pieces(text)
-    .map((piece, i) => (i % 2 ? '{{' + piece + '}}' : long(piece)))
-    .join('');
+/** Keep just the edges around the names. No names means there is nothing to fill in. */
+function brief(text: string) {
+  const found = places(text);
+  if (!found.length) return;
+  let result = '',
+    from = 0;
+  for (const place of found) {
+    result += long(text.slice(from, place.from)) + '{{' + place.name + '}}';
+    from = place.to;
+  }
+  return result + long(text.slice(from));
+}
 
 function jsonLook(raw: string): Look | undefined {
   if (mark.test(raw)) return;
-  // A name outside quotation marks stands for a whole value.
+  const found = places(raw);
+  if (found[0]?.from === 0) return;
+  // A name outside quotation marks stands for a whole value. Keep the original text until one needs replacing.
   let marked = '',
     from = 0,
-    quoted = false,
-    bare = false;
-  const found = places(raw);
+    copied = 0,
+    quoted = false;
+  const quotes = /\\[^]|"/g;
   for (const [i, place] of found.entries()) {
     const text = raw.slice(from, place.from);
-    for (const [token] of text.matchAll(/\\[^]|"/g)) if (token === '"') quoted = !quoted;
-    marked += text + (quoted ? raw.slice(place.from, place.to) : '"\uE000' + i + '"');
-    bare ||= !quoted;
+    let token;
+    while ((token = quotes.exec(text))) if (token[0] === '"') quoted = !quoted;
+    if (!quoted) {
+      marked += raw.slice(copied, place.from) + '"\uE000' + i + '"';
+      copied = place.to;
+    }
     from = place.to;
   }
-  const doc = readJson(marked + raw.slice(from));
+  const bare = copied !== 0;
+  const doc = readJson(bare ? marked + raw.slice(copied) : raw);
   if (!doc.ok) return;
   const parts: Spec[] = [];
   let fixed = false;
   function walk(node: JsonNode, hidden: boolean, before: string, after: string) {
     if (node.kind === 'object') {
       for (const [name, child] of node.entries) {
-        if (!uses(name)) {
+        const key = brief(name);
+        if (key === undefined) {
           walk(child, hidden || sensitive(name), before, after);
           continue;
         }
-        const start = before + '{' + JSON.stringify(brief(name)) + ':';
+        const start = before + '{' + JSON.stringify(key) + ':';
         const value = !hidden && jsonCredential(child, true) ? '1' : 'null';
         parts.push({ kind: 'json', texts: [start + value + '}' + after] });
         walk(child, hidden, start, '}' + after);
@@ -141,11 +155,11 @@ function jsonLook(raw: string): Look | undefined {
     } else if (node.kind === 'array') for (const item of node.items) walk(item, hidden, before, after);
     else {
       const name = node.kind === 'string' && node.value[0] === '\uE000' ? found[Number(node.value.slice(1))]!.name : undefined;
-      if (name === undefined && !(node.kind === 'string' && uses(node.value))) {
+      const text = name !== undefined ? '{{' + name + '}}' : node.kind === 'string' ? brief(node.value) : undefined;
+      if (text === undefined) {
         fixed ||= jsonCredential(node, hidden);
         return;
       }
-      const text = name === undefined ? brief((node as { value: string }).value) : '{{' + name + '}}';
       if (name === undefined && !before) parts.push({ kind: hidden ? 'password' : 'string', texts: [text] });
       else {
         const value = (hidden ? '{"password":' : '{"value":') + (name === undefined ? JSON.stringify(text) : text) + '}';
@@ -164,7 +178,7 @@ function jsonLook(raw: string): Look | undefined {
 }
 function look(text: string): Look {
   const raw = text.trim();
-  if (/^[{[]/.test(raw) && places(raw)[0]?.from !== 0) {
+  if (/^[{[]/.test(raw)) {
     const json = jsonLook(raw);
     if (json) return json;
   }
@@ -183,8 +197,8 @@ function formLook(text: string): Look {
       while (to >= 0 && next < named.length && named[next]!.to <= to) next++;
       if (to >= 0 && next < named.length && named[next]!.from < to) to = text.indexOf('&', named[next]!.to);
       if (to < 0) to = text.length;
-      const pair = text.slice(from, to);
-      if (uses(pair)) parts.push({ kind: 'pair', texts: [brief(pair)] });
+      const pair = brief(text.slice(from, to));
+      if (pair !== undefined) parts.push({ kind: 'pair', texts: [pair] });
       from = to + 1;
     }
   }

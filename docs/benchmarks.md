@@ -18,6 +18,17 @@ The `answer-sheet` workflow with `FF_MILLION_ROWS=1` served a JSON array with a 
 
 With workbook editing, Word formatting and the response transfer included, the built page and three debug executables totalled 291,304,682 bytes or 76,061,930 bytes after compressing each file separately. The preceding build measured 288,466,486 bytes and 75,516,029 compressed bytes. The median of five warm Home reloads was 36 ms, compared with 44.8 ms in the preceding run. These measurements exclude the installer. Load on the machine varied.
 
+## API project checks on Linux
+
+Five paired runs measured user and system CPU time for `projectProblem` in Node 24.22.3 on a shared Linux machine during other builds. The order alternated. The synthetic projects followed `api-secrets.test.ts`. One had 500 requests and 20 environments, each with a variable containing 15,000 copies of the same query parameter. The other had 150,000 quoted variable references in one JSON body and 50 environments.
+
+| Project | Median CPU time before | Median CPU time after |
+| --- | ---: | ---: |
+| Repeated parameter | 6,032 ms | 737 ms |
+| JSON body | 4,559 ms | 3,005 ms |
+
+Every run stopped at the first request with the same warning that the project could not be fully checked. The JSON scan now locates names in the whole body once instead of twice. Its CPU time varied from 2,898 to 6,966 ms before and 2,221 to 4,487 ms afterwards. These measurements exclude project creation and the interface.
+
 ## API Studio on macOS
 
 With history enabled, a debug build received a 104,857,600-byte binary response over loopback in 44, 130 and 199 ms. The timer covered the private file write and serialising the first 64 KiB for the page. Other builds ran during this test. It used synthetic data without secret patterns and did not time durable storage or a separate download.

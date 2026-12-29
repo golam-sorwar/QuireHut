@@ -7,14 +7,17 @@ import type { ApiField } from '@/bindings/ApiField';
 import { answerText } from '@/components/devtools/api/answerText';
 import { readReply, type Reply } from '@/components/devtools/api/checks';
 import { coverDoc, hides } from '@/components/devtools/api/cover';
+import { assigned, params } from '@/components/devtools/api/credentials';
 import { projectFile } from '@/components/devtools/api/project';
 import { blankProject, blankRequest, prepare, projectProblem } from '@/components/devtools/api/request';
 import SendRequest from '@/components/devtools/api/SendRequest.vue';
 import { createSending } from '@/components/devtools/api/sending';
 import { createSession } from '@/components/devtools/api/session';
 import { coverSecrets, holdsSecret } from '@/components/devtools/api/spelling';
+import * as variables from '@/components/devtools/api/variables';
 import SendTo from '@/components/work/SendTo.vue';
 import * as bridge from '@/lib/bridge';
+import * as devtools from '@/lib/devtools';
 import { readJson } from '@/lib/exact_json';
 import * as store from '@/lib/store';
 
@@ -95,6 +98,31 @@ it('opens large ordinary projects at once, and still finds a password in their l
     project.requests.at(-1)!.body = body(length).slice(0, -1) + ',"in":{"token":["{{id}}"]}}';
     expect(projectProblem(project)).toContain('Look at request ' + requests);
   }
+});
+it('checks a repeated parameter name once per run and still inspects every value', () => {
+  const keys = vi.spyOn(devtools, 'isSecretEnvKey');
+  const repeated = 'item=1&'.repeat(100);
+  for (const check of [assigned, params]) {
+    keys.mockClear();
+    expect(check(repeated + 'token={{key}}&token=last')).toBe(true);
+    expect(keys.mock.calls.length).toBe(2);
+    expect(check(repeated + 'token={{key}}&item=last')).toBe(false);
+  }
+  expect(params(repeated + 'item=Bearer+last')).toBe(true);
+});
+it('locates the names in a JSON body once and distinguishes quoted and bare values', () => {
+  const found = vi.spyOn(variables, 'places');
+  const body = String.raw`{"label":"say \"{{v}}\"","items":[{{v}},"{{v}}"],"password":{{field}}}`;
+  const project = large(
+    1,
+    () => [plain('v', '1'), plain('field', 'null')],
+    1,
+    () => ({ body }),
+  );
+  expect(projectProblem(project)).toBe('');
+  expect(found.mock.calls.filter(([text]) => text === body)).toHaveLength(1);
+  project.environments[0]!.variables[1] = plain('field', '42');
+  expect(projectProblem(project)).toContain('Look at request 1');
 });
 it('answers in about a second for a small file that asks for too much, and never takes it as checked', () => {
   const lists = '[' + '[1],'.repeat(16000) + '1]';
