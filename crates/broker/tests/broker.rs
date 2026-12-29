@@ -84,6 +84,20 @@ fn start(shell: Arc<Fake>, dir: &Path) -> Arc<Broker> {
     };
     Broker::new(shell, places).unwrap()
 }
+#[test]
+fn recovery_copies_that_cannot_be_cleared_do_not_stop_the_start() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("config")).unwrap();
+    for folder in ["word-drafts", "sheet-drafts"] {
+        std::fs::write(dir.path().join("config").join(folder), "in the way").unwrap();
+    }
+    let app = app_in(dir);
+    assert_eq!(
+        std::fs::read_to_string(app.dir.path().join("config/word-drafts")).unwrap(),
+        "in the way"
+    );
+}
+
 fn app() -> App {
     app_in(tempfile::tempdir().unwrap())
 }

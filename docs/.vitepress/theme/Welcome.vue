@@ -78,7 +78,7 @@ const tasks = [
   ['Fill and sign a PDF', 'Complete a form without printing a page.', 'fill-and-sign-a-pdf', 'sign'],
   ['Resize an image', 'The exact dimensions an application asks for.', 'resize-an-image', 'image'],
   ['Convert Markdown to PDF', 'Reports with tables and diagrams.', 'convert-markdown-to-pdf', 'text'],
-  ['Compare spreadsheets', 'Match orders to payments and review missing or changed rows.', 'compare-spreadsheets-offline', 'table', data, 'Data Studio showing totals and changed rows', 2466, 1290],
+  ['Compare spreadsheets', 'Match orders to payments and review missing or changed rows.', 'compare-spreadsheets-offline', 'table', data, 'Spreadsheet Studio comparing orders and payments, with totals and changed rows', 2466, 1290],
   ['Make a scan searchable', 'Find names and numbers in scanned letters or receipts.', 'make-a-scan-searchable', 'scan', scan, 'Corner handles around a photographed page', 2560, 1600],
   ['Record your screen', 'Show a colleague how something is done.', 'capture-and-media', 'media'],
   ['PDF table to Excel', 'Pull a table out and check uncertain cells.', 'convert-a-pdf-table-to-excel', 'table']

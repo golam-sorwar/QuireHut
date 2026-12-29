@@ -139,7 +139,7 @@ Developers and IT can read about [video encoders on each system](limitations-ref
 
 ## Browser preview
 
-Reader Mode accepts public HTTPS pages and plain text in UTF-8. It displays text and links without running site scripts. The [Linux development preview](help.md#test-a-local-project-on-linux) also opens interactive HTTPS pages and local web projects that allow access.
+Reader Mode accepts public HTTPS pages and plain text in UTF-8. It displays text and links without running site scripts. The [Linux development preview](help.md#test-a-local-project-on-linux) also opens interactive HTTPS pages and local web projects that allow access. It is not in the installers.
 
 In interactive HTTPS tabs on Linux, the new-tab menu accepts ordinary public HTTPS links. You can review the destination and open it with a separate sign-in or in Reader Mode.
 

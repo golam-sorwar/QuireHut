@@ -15,7 +15,7 @@
 
 <a id="install"></a>
 
-### On the development branch
+### New in version 1.3.0
 
 Open CSV, TSV, XLSX, XLSM and ODS files in [Spreadsheet Studio](docs/help.md#data-studio). Edit a budget, calculate formulas, group filtered rows and save editable Excel charts. Send a selection to a note or a Word document. [Document Studio](docs/help.md#document-studio) shows page breaks as you write. Adjust margins and paragraph indents on the ruler, insert pictures and tables, create letters from a list or edit a PDF copy. Check the final layout in **PDF preview**. [Notes & Reminders](docs/help.md#notes-and-reminders) keeps notes, tasks, versions and linked tables in your folder. [API Studio](docs/developer-tools.md#api-studio) tests requests on this computer and can contact other servers with your permission. The [command line](docs/cli.md#run-a-local-api-project) runs saved local requests once per table row.
 
@@ -32,7 +32,7 @@ Open CSV, TSV, XLSX, XLSM and ODS files in [Spreadsheet Studio](docs/help.md#dat
 | **Linux** · Other recent versions · x64 | [AppImage](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-linux-x64.AppImage) | 243 MB |
 | **Linux** · Guided install · x64 | [Setup (.tar.gz)](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-linux-x64-setup.tar.gz) | 243 MB |
 
-**Which Windows installer?** From version 1.2.0 there are two for the same app. **Standard** is smaller and needs Microsoft WebView2, which Windows 11 includes. **Full offline** brings everything along. If you aren’t sure, choose **Full offline**. The [download page](https://quirehut.golamsorwar.com/start.html#install-on-windows) lists each one once it is published.
+**Which Windows installer?** From version 1.3.0 there are two for the same app. **Standard** is smaller and needs Microsoft WebView2, which Windows 11 includes. **Full offline** brings everything along. If you aren’t sure, choose **Full offline**. The [download page](https://quirehut.golamsorwar.com/start.html#install-on-windows) lists each one once it is published.
 
 <a id="opening-it-on-a-mac"></a>
 
@@ -74,17 +74,41 @@ Choose the Debian package for Ubuntu 24.04 or Debian 13 and later. On other rece
       Explore hidden storage in Computer Care. Review changes first and undo eligible moves in Safety Net.
     </td>
   </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <strong><a href="docs/help.md#document-studio">Write a Word document</a></strong><br>
+      <img src="docs/screenshots/document-studio.webp" alt="A garden report with a table and a numbered list on a page in Document Studio"><br>
+      See page breaks as you write. A Word file you open stays as it is, and your changes go to a copy.
+    </td>
+    <td width="50%" valign="top">
+      <strong><a href="docs/help.md#data-studio">Work on a spreadsheet</a></strong><br>
+      <img src="docs/screenshots/spreadsheet-studio.webp" alt="A garden budget with totals and a chart in Spreadsheet Studio"><br>
+      Edit cells, formulas and charts in an Excel file. Check the pages before you print.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <strong><a href="docs/help.md#notes-and-reminders">Keep notes and tasks</a></strong><br>
+      <img src="docs/screenshots/notes.webp" alt="A garden plan with ticked tasks and a table in Notes and Reminders"><br>
+      Notes are Markdown files in a folder you choose. Reminders arrive while QuireHut is running.
+    </td>
+    <td width="50%" valign="top">
+      <strong><a href="docs/developer-tools.md">Test an API or an email</a></strong><br>
+      <img src="docs/screenshots/json-studio.png" alt="Developer Tools with nine tools in the list and an order formatted in JSON Studio"><br>
+      Nine Developer Tools, including API Studio, JSON Studio and Email Sandbox.
+    </td>
+  </tr>
 </table>
 
 **Working with many files?** Preview them, then [try a batch on one file](docs/tools.md#files-and-automation) before you run the rest.
 
 [Resize photos and scan pages](docs/tools.md#pictures-and-scans) · [Edit video and audio](docs/tools.md#capture-and-media) · [Process a folder](docs/tools.md#files-and-automation) · [Explore hidden space](docs/help.md#understand-hidden-space)
 
-### Browser and selection rewriting on the development branch
+### Browser and Writing Assistant
 
-Open [Browser](docs/help.md#browser-and-writing-assistant) from Home to search, bookmark a page or read public HTTPS content in **Reader Mode**. The window starts locally. Review a destination before connecting. For interactive sites, use **Open in default browser**. The optional [Linux preview](docs/help.md#test-a-local-project-on-linux) also offers **Browse** for supported HTTPS sites and separate temporary sessions for local projects.
+Search for [Browser](docs/help.md#browser-and-writing-assistant) on Home to find something on the web, bookmark a page or read public HTTPS content in **Reader Mode**. The window starts locally. Review a destination before connecting. For sign-ins and interactive sites, use **Open in default browser**. The downloads on every system work this way. Interactive pages are a [preview for developers](docs/help.md#test-a-local-project-on-linux) who build QuireHut on Linux themselves.
 
-Enable **Writing Assistant** in Settings to review selected text in a Browser draft or Markdown Studio. Basic edits work offline. In Browser, you can choose your own running Ollama service. Direct rewriting in website fields is experimental.
+Enable **Writing Assistant** in Settings to review selected text in a Browser draft or Markdown Studio. Basic edits work offline. In Browser, you can choose your own running Ollama service.
 
 ## First steps
 
@@ -100,7 +124,7 @@ Some PDFs can’t reach that size. [See your options](docs/tools.md#compress-a-p
 
 ## For developers and IT
 
-**Try the built-in tools.** Open **All tools → Developer Tools**. Choose **Load example** in [JSON Studio](https://quirehut.golamsorwar.com/developer-tools.html#json-studio) to explore two orders, or [test email locally](https://quirehut.golamsorwar.com/developer-tools.html#test-emails-locally) in Email Sandbox without delivering it. [Explore all eight tools](docs/developer-tools.md).
+**Try the built-in tools.** Open **All tools → Developer Tools**. Choose **Load example** in [JSON Studio](https://quirehut.golamsorwar.com/developer-tools.html#json-studio) to explore two orders, or [test email locally](https://quirehut.golamsorwar.com/developer-tools.html#test-emails-locally) in Email Sandbox without delivering it. [Explore all nine tools](docs/developer-tools.md).
 
 ### Command line
 

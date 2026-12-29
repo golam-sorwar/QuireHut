@@ -10,7 +10,7 @@ const pages = {
     ['pdf', 'Edit a PDF', 'Change text, pages and pictures', '/help#edit-a-pdf'],
     ['image', 'Compress a picture', 'Smaller files with a preview', '/help#compress-a-picture'],
     ['text', 'Markdown Studio', 'Write, preview and export', '/help#markdown-studio'],
-    ['table', 'Data Studio', 'Find what changed', '/help#data-studio']
+    ['table', 'Spreadsheet Studio', 'Edit a table or find what changed', '/help#data-studio']
   ],
   tools: [
     ['pdf', 'Compress to 500 KB', 'For portals with an upload limit', '/tools#compress-a-pdf-to-500-kb'],

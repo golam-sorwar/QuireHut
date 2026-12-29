@@ -18,7 +18,7 @@ JSON Studio combines **Structured Data** and **Code from JSON**. Choose **Load e
 
 In **Table**, select **Open in Spreadsheet Studio** to pass the filtered rows and visible columns into a new tab. Text such as `00042` and long numeric identifiers retain their digits. **Create sample data** makes five rows using the table shape. Select **Email Sandbox**, choose a running local project and use **Send sample email** for a generated address. **Show original data** returns to the source.
 
-![JSON Studio with the eight tools in the sidebar and an order formatted beside its source](screenshots/json-studio.png)
+![JSON Studio with the nine tools in the sidebar and an order formatted beside its source](screenshots/json-studio.png)
 
 ### Format and check JSON
 

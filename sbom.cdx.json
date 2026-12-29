@@ -6,7 +6,7 @@
   "component": {
    "type": "application",
    "name": "QuireHut",
-   "version": "1.2.0"
+   "version": "1.3.0"
   }
  },
  "components": [
@@ -595,24 +595,24 @@
   {
    "type": "library",
    "name": "bitflags",
-   "version": "2.13.2",
+   "version": "2.13.3",
    "licenses": [
     {
      "expression": "MIT OR Apache-2.0"
     }
    ],
-   "purl": "pkg:cargo/bitflags@2.13.2"
+   "purl": "pkg:cargo/bitflags@2.13.3"
   },
   {
    "type": "library",
    "name": "bitstream-io",
-   "version": "4.10.0",
+   "version": "4.11.0",
    "licenses": [
     {
      "expression": "MIT OR Apache-2.0"
     }
    ],
-   "purl": "pkg:cargo/bitstream-io@4.10.0"
+   "purl": "pkg:cargo/bitstream-io@4.11.0"
   },
   {
    "type": "library",
@@ -1276,13 +1276,13 @@
   {
    "type": "library",
    "name": "data-encoding",
-   "version": "2.11.1",
+   "version": "2.12.0",
    "licenses": [
     {
      "expression": "MIT"
     }
    ],
-   "purl": "pkg:cargo/data-encoding@2.11.1"
+   "purl": "pkg:cargo/data-encoding@2.12.0"
   },
   {
    "type": "library",
@@ -2561,13 +2561,13 @@
   {
    "type": "library",
    "name": "hyper-util",
-   "version": "0.1.22",
+   "version": "0.1.23",
    "licenses": [
     {
      "expression": "MIT"
     }
    ],
-   "purl": "pkg:cargo/hyper-util@0.1.22"
+   "purl": "pkg:cargo/hyper-util@0.1.23"
   },
   {
    "type": "library",
@@ -4211,13 +4211,13 @@
   {
    "type": "library",
    "name": "plist",
-   "version": "1.11.0",
+   "version": "1.11.1",
    "licenses": [
     {
      "expression": "MIT"
     }
    ],
-   "purl": "pkg:cargo/plist@1.11.0"
+   "purl": "pkg:cargo/plist@1.11.1"
   },
   {
    "type": "library",
@@ -4398,13 +4398,13 @@
   {
    "type": "library",
    "name": "pxfm",
-   "version": "0.2.4",
+   "version": "0.2.5",
    "licenses": [
     {
      "expression": "BSD-3-Clause OR Apache-2.0"
     }
    ],
-   "purl": "pkg:cargo/pxfm@0.2.4"
+   "purl": "pkg:cargo/pxfm@0.2.5"
   },
   {
    "type": "library",
@@ -4431,13 +4431,13 @@
   {
    "type": "library",
    "name": "quick-xml",
-   "version": "0.42.0",
+   "version": "0.43.0",
    "licenses": [
     {
      "expression": "MIT"
     }
    ],
-   "purl": "pkg:cargo/quick-xml@0.42.0"
+   "purl": "pkg:cargo/quick-xml@0.43.0"
   },
   {
    "type": "library",
@@ -4672,13 +4672,13 @@
   {
    "type": "library",
    "name": "reqwest",
-   "version": "0.13.5",
+   "version": "0.13.6",
    "licenses": [
     {
      "expression": "MIT OR Apache-2.0"
     }
    ],
-   "purl": "pkg:cargo/reqwest@0.13.5"
+   "purl": "pkg:cargo/reqwest@0.13.6"
   },
   {
    "type": "library",
@@ -5496,13 +5496,13 @@
   {
    "type": "library",
    "name": "syn",
-   "version": "3.0.11",
+   "version": "3.0.12",
    "licenses": [
     {
      "expression": "MIT OR Apache-2.0"
     }
    ],
-   "purl": "pkg:cargo/syn@3.0.11"
+   "purl": "pkg:cargo/syn@3.0.12"
   },
   {
    "type": "library",
@@ -5770,13 +5770,13 @@
   {
    "type": "library",
    "name": "thiserror",
-   "version": "2.0.24",
+   "version": "2.0.27",
    "licenses": [
     {
      "expression": "MIT OR Apache-2.0"
     }
    ],
-   "purl": "pkg:cargo/thiserror@2.0.24"
+   "purl": "pkg:cargo/thiserror@2.0.27"
   },
   {
    "type": "library",
@@ -5979,13 +5979,13 @@
   {
    "type": "library",
    "name": "tower-http",
-   "version": "0.6.11",
+   "version": "0.7.1",
    "licenses": [
     {
      "expression": "MIT"
     }
    ],
-   "purl": "pkg:cargo/tower-http@0.6.11"
+   "purl": "pkg:cargo/tower-http@0.7.1"
   },
   {
    "type": "library",
@@ -7023,24 +7023,24 @@
   {
    "type": "library",
    "name": "zbus",
-   "version": "5.19.1",
+   "version": "5.19.2",
    "licenses": [
     {
      "expression": "MIT"
     }
    ],
-   "purl": "pkg:cargo/zbus@5.19.1"
+   "purl": "pkg:cargo/zbus@5.19.2"
   },
   {
    "type": "library",
    "name": "zbus",
-   "version": "6.9.0",
+   "version": "6.10.0",
    "licenses": [
     {
      "expression": "MIT"
     }
    ],
-   "purl": "pkg:cargo/zbus@6.9.0"
+   "purl": "pkg:cargo/zbus@6.10.0"
   },
   {
    "type": "library",
@@ -7056,13 +7056,13 @@
   {
    "type": "library",
    "name": "zbus_utils",
-   "version": "6.2.0",
+   "version": "6.2.1",
    "licenses": [
     {
      "expression": "MIT"
     }
    ],
-   "purl": "pkg:cargo/zbus_utils@6.2.0"
+   "purl": "pkg:cargo/zbus_utils@6.2.1"
   },
   {
    "type": "library",
@@ -7187,24 +7187,35 @@
   {
    "type": "library",
    "name": "zocket",
-   "version": "0.2.2",
+   "version": "0.2.3",
    "licenses": [
     {
      "expression": "MIT"
     }
    ],
-   "purl": "pkg:cargo/zocket@0.2.2"
+   "purl": "pkg:cargo/zocket@0.2.3"
+  },
+  {
+   "type": "library",
+   "name": "zocket",
+   "version": "0.3.0",
+   "licenses": [
+    {
+     "expression": "MIT"
+    }
+   ],
+   "purl": "pkg:cargo/zocket@0.3.0"
   },
   {
    "type": "library",
    "name": "zruntime",
-   "version": "0.2.5",
+   "version": "0.3.1",
    "licenses": [
     {
      "expression": "MIT"
     }
    ],
-   "purl": "pkg:cargo/zruntime@0.2.5"
+   "purl": "pkg:cargo/zruntime@0.3.1"
   },
   {
    "type": "library",
@@ -7231,24 +7242,24 @@
   {
    "type": "library",
    "name": "zvariant",
-   "version": "5.15.1",
+   "version": "5.15.2",
    "licenses": [
     {
      "expression": "MIT"
     }
    ],
-   "purl": "pkg:cargo/zvariant@5.15.1"
+   "purl": "pkg:cargo/zvariant@5.15.2"
   },
   {
    "type": "library",
    "name": "zvariant_utils",
-   "version": "4.2.0",
+   "version": "4.2.1",
    "licenses": [
     {
      "expression": "MIT"
     }
    ],
-   "purl": "pkg:cargo/zvariant_utils@4.2.0"
+   "purl": "pkg:cargo/zvariant_utils@4.2.1"
   }
  ]
 }
