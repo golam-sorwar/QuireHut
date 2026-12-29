@@ -8,7 +8,15 @@ Operating system publisher checks are separate from Tauri updater signatures.
 
 Set the repository Actions variable `QUIREHUT_AUTOMATION_PAUSED` to `true` to block new owner merges, automatic recovery and release work. Only an unset or empty value or the exact value `false` lets these jobs proceed. The switch grants no permissions. Only the owner can authorise publication.
 
-GitHub reads the variable when it queues a workflow. Changing it later has no effect on that run. Check and cancel any queued or running work separately before relying on a pause. Before resuming, check the frozen commit, active runs and any existing draft or public release to avoid a duplicate. The switch does not turn off ordinary pull request checks.
+GitHub reads the variable when it queues a workflow. To stop work already in progress, open **Actions**, select the relevant workflow and choose **Disable workflow** from its menu. Cancel queued and running jobs too. A write that has already started can still finish.
+
+- Disable `owner-merge.yml` to stop a pending merge, including one with a release freeze override.
+- Disable `recover.yml` to stop automatic retries. Recovery also checks that the workflow it would retry is enabled.
+- Disable both `prepare-release.yml` and `release.yml` to stop preparation, draft creation, publication and download page updates. A manual release uses `release.yml` directly.
+
+These checks read the current workflow state before the relevant writes. If GitHub cannot confirm the expected workflow is active, the write stops. The controller can still cancel a failed build. Ordinary pull request checks are independent.
+
+Before resuming, inspect the frozen commit, active runs, draft, public release and tag. If a publication request may have reached GitHub, verify its outcome before taking any further action. Re-enable only the workflows you disabled and clear the pause variable when it is safe to resume.
 
 ## Prepare and Publish Release
 

@@ -1,4 +1,5 @@
 // Treat run metadata, annotations and logs as data only. No PR files or artifacts enter this job.
+import { requireActive } from './automation.mjs';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -648,6 +649,15 @@ export async function recover(trigger, { get, retry, retryFailed, wait = sleep, 
     }
     const classification = plan.reason === noRunner || plan.reason === 'hosted runners unavailable' ? 'acquisition_timeout' : 'infra_flake';
     const evidence = { run: seen.run, job, attempt, backoff_s: backoff, rerun_scope: scope };
+    // A stop during backoff is a declined retry, never an ambiguous POST.
+    try {
+      requireActive('recover', await get('actions/workflows/recover.yml'));
+      const target = trigger.path === ci ? 'ci' : 'release';
+      requireActive(target, await get('actions/workflows/' + target + '.yml'));
+    } catch {
+      await finish('declined', 'workflow_disabled_or_unreadable', classification, evidence);
+      return decisions;
+    }
     // The job endpoint also reruns dependents. Never repeat a POST on an ambiguous response.
     try {
       if (plan.jobIds) await retryFailed(trigger.id);

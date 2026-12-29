@@ -47,6 +47,7 @@ jobs:
           sparse-checkout: |
             .github/ci-recover.mjs
             .github/job-log.mjs
+            .github/automation.mjs
           sparse-checkout-cone-mode: false
       - name: Retry a confirmed infrastructure interruption
         env:

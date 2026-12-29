@@ -291,6 +291,8 @@ function fixture(pr = false) {
     },
     parents: [{ sha: base.sha }, { sha: run.head_sha }],
     get(path) {
+      if (path === 'actions/workflows/recover.yml' || path === 'actions/workflows/ci.yml')
+        return { path: path.replace('actions/', '.github/'), state: 'active' };
       const n = state.next.run_attempt;
       if (path === 'actions/runs/101') return { ...state.next };
       if (path === 'actions/runs/101/attempts/' + n + '/jobs?per_page=100') {
@@ -550,6 +552,8 @@ function trial(branch = 'work/fix-mac-release-bundle') {
     artifacts,
     annotations: unavailable(),
     get(path) {
+      if (path === 'actions/workflows/recover.yml' || path === 'actions/workflows/release.yml')
+        return { path: path.replace('actions/', '.github/'), state: 'active' };
       if (path === 'actions/runs/101') return { ...state.next };
       if (path === 'actions/runs/101/attempts/1/jobs?per_page=100') return { jobs, total_count: jobs.length };
       if (path === 'actions/runs/101/artifacts?per_page=100') return { artifacts, total_count: artifacts.length + state.partial };
@@ -1188,4 +1192,20 @@ test('the combined Linux build step fails closed unless the failed task itself e
     null,
     'prefixed status line',
   );
+});
+
+test('disabling recovery or its target during backoff stops the retry before a POST', async () => {
+  for (const name of ['ci', 'recover']) {
+    const s = fixture();
+    const decisions = await recover(s.trigger, {
+      ...s,
+      get(path) {
+        if (s.delays.length && path === 'actions/workflows/' + name + '.yml')
+          return { path: '.github/workflows/' + name + '.yml', state: 'disabled_manually' };
+        return s.get(path);
+      },
+    });
+    deepStrictEqual(s.posts, []);
+    strictEqual(decisions.at(-1).reason, 'workflow_disabled_or_unreadable');
+  }
 });

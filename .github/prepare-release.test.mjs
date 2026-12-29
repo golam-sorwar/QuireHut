@@ -71,6 +71,10 @@ function fixture() {
     state.observe?.(path, timeout);
     if (path === 'commits/main') return { sha: state.sha };
     if (path.startsWith('releases?')) return state.release ? [state.release] : [];
+    if (path === 'actions/workflows/ci.yml' || path === 'actions/workflows/release.yml')
+      return { path: path.replace('actions/', '.github/'), state: state.targetState ?? 'active' };
+    if (path === 'actions/workflows/prepare-release.yml')
+      return { path: '.github/workflows/prepare-release.yml', state: state.controllerState ?? 'active' };
     if (path.startsWith('actions/workflows/')) {
       const workflow_runs = runs.filter((r) => path.includes(r.path.split('/').pop()));
       return { workflow_runs, total_count: workflow_runs.length };
@@ -1150,6 +1154,10 @@ test('the step that writes a draft looks at CI immediately before and writes not
     join(cwd, '.github/release-authority.mjs'),
     "import { appendFileSync } from 'node:fs'; appendFileSync('log', 'authority\\n'); if (process.env.BAD === 'authority') process.exit(1);",
   );
+  writeFileSync(
+    join(cwd, '.github/automation.mjs'),
+    "import { appendFileSync } from 'node:fs'; appendFileSync('log', 'guard\\n'); if (process.env.BAD === 'guard') process.exit(1);",
+  );
   const record = (name) => '#!/usr/bin/env bash\necho "' + name + ' $*" >> log\n';
   writeFileSync(join(cwd, 'scripts/publish.sh'), record('check') + '[[ "$1" != "$BAD" ]]\n', { mode: 0o755 });
   writeFileSync(join(cwd, 'bin/gh'), record('gh') + 'if [[ "$2" == view ]]; then echo 5; fi\n', { mode: 0o755 });
@@ -1175,7 +1183,10 @@ test('the step that writes a draft looks at CI immediately before and writes not
   const good = steps('99', '');
   equal(good.status, 0, good.stderr);
   deepEqual(good.log.slice(-3), ['check --check-ci', 'gh release create', 'gh release view']);
-  for (const bad of ['authority', '--check-draft', '--check-ci']) {
+  equal(good.log.at(-4), 'guard');
+  const disabled = steps('', 'guard');
+  ok(disabled.status !== 0 && !disabled.log.includes('gh release create'));
+  for (const bad of ['authority', '--check-draft', '--check-ci', 'guard']) {
     const { status, log } = steps('99', bad);
     ok(status !== 0, bad);
     ok(!log.includes('gh release create'), bad);
@@ -1399,4 +1410,19 @@ test('repeated reads cannot use up the requests that the token has in an hour', 
   for (let n = 0; n < 100; n++) await c.get('commits/main');
   await rejects(async () => c.get('commits/main'), /Command failed/);
   equal(c.calls.length, 201);
+});
+
+test('the controller must still be enabled after accepting the draft and before promotion', async () => {
+  for (const [field, reason] of [
+    ['controllerState', /prepare-release.yml is enabled/],
+    ['targetState', /that release.yml is enabled/],
+  ]) {
+    const f = fixture();
+    f.proof = () => {
+      f[field] = 'disabled_manually';
+      return evidence;
+    };
+    await rejects(f.execute(), reason);
+    deepEqual(f.calls.map((call) => call.path), dispatches);
+  }
 });

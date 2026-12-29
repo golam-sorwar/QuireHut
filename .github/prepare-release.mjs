@@ -1,4 +1,5 @@
 // Manual owner workflow only. Signing and publication stay in the protected release workflow.
+import { requireActive } from './automation.mjs';
 import { AssertionError, ok } from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, readFileSync } from 'node:fs';
@@ -147,7 +148,7 @@ export async function prepare(env, { get, post, verify, checkDraft, wait, planRe
     await wait(ms);
     ok(!stopped, 'The release has stopped');
   }
-  async function beforeWrite() {
+  async function beforeWrite(workflow) {
     ok(!stopped, 'The release has stopped');
     if (production) {
       const latest = (await runs('ci'))[0];
@@ -161,9 +162,12 @@ export async function prepare(env, { get, post, verify, checkDraft, wait, planRe
     }
     await activeOwner();
     await frozen();
+    requireActive(workflow, await get('actions/workflows/' + workflow + '.yml'));
+    requireActive('prepare-release', await get('actions/workflows/prepare-release.yml'));
+    ok(!stopped, 'The release has stopped');
   }
   async function start(workflow, inputs) {
-    await beforeWrite();
+    await beforeWrite(workflow);
     // Require GitHub's exact dispatch result. Never infer identity from the newest run or replay a POST.
     if (workflow === 'release') inputs.controller = env.GITHUB_RUN_ID;
     const response = await post('actions/workflows/' + workflow + '.yml/dispatches', { ref: 'main', inputs });
@@ -251,7 +255,7 @@ export async function prepare(env, { get, post, verify, checkDraft, wait, planRe
         assertNoCollision(list, jobId, complete(page, 'artifacts'), r.run_attempt);
         ok(!(await release()), 'A release appeared before recovery');
         ok((await runs(workflow))[0]?.id === id, 'A newer release run exists');
-        await beforeWrite();
+        await beforeWrite(workflow);
         await post('actions/jobs/' + jobId + '/rerun', {});
       }
       // CI recovery is owned by its workflow_run listener. Never race it with a second request.

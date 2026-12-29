@@ -305,6 +305,7 @@ gh api "$ci_url" | jq -e '.workflow_runs[0]' | same_attempt "$run_id" "$ci_attem
   stop "CI evidence changed during verification."
 if [[ -n "${CONTROLLER:-}" ]]; then node .github/release-authority.mjs; fi
 
+node .github/automation.mjs || stop "The release workflow is disabled or unreadable. The draft stays private."
 gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$PROMOTE_DRAFT_ID" -F draft=false -f make_latest=true >/dev/null
 
 # Say it is published only after looking at what is public.

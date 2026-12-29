@@ -718,6 +718,7 @@ jobs:
           title="QuireHut ${tag#v}"
           states=$(gh release list --limit 100 --json tagName --jq ".[] | select(.tagName == \"$tag\") | .tagName")
           [[ -z "$states" ]] || { echo "::error::A release for $tag already exists."; exit 1; }
+          node .github/automation.mjs
           # CI may have been repeated since the wait ended. Nothing may stand between this look and the write.
           if [[ -n "$CONTROLLER" ]]; then scripts/publish.sh --check-ci; fi
           gh release create "$tag" --draft --target "$GITHUB_SHA" --title "$title" --notes-file docs/release-notes.md all/*

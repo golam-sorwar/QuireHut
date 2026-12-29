@@ -102,6 +102,8 @@ The maintainer reviews the private report, may ask for more detail and coordinat
 
 Publication requires an explicit owner dispatch on the current main commit. The controller checks the draft identity and signed updater payloads independently. The final publication job checks the release again before making it public. Failure recovery reads GitHub metadata and logs from the trusted workflow without running proposed code or retrying publication. A designated merge requires clean checks and any reviews required by the repository rules. Keep the metadata PR credential separate from the signing keys and limit it to this repository.
 
+Follow the [automation pause procedure](docs/signing.md#pause-automation) to stop queued or running work. The workflow state checks use existing Actions access. They grant no additional merge, draft or publication authority.
+
 ## Browser preview
 
 The main window can request offline writing rules only while the feature is enabled. The native command accepts no model, URL or custom prompt. Browser retains its separate reviewed local-model action. A failed request never selects another provider.

@@ -1,4 +1,5 @@
 // Write only the two files derived from the verified public release. Never push to main.
+import { requireActive } from './automation.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
@@ -69,8 +70,12 @@ export function checkManifest(release, version, sha, manifest, notes) {
 }
 
 async function updateMetadata(main, ref, { sha, version, data, author, manifest, report }) {
+  function write(path, body) {
+    requireActive('prepare-release', api('actions/workflows/prepare-release.yml'));
+    return api(path, body);
+  }
   const title = 'Show download sizes for QuireHut ' + version;
-  const tree = api('git/trees', {
+  const tree = write('git/trees', {
     base_tree: main.commit.tree.sha,
     tree: Object.entries(data).map(([path, content]) => ({ path, content, type: 'blob', mode: '100644' })),
   });
@@ -85,14 +90,14 @@ async function updateMetadata(main, ref, { sha, version, data, author, manifest,
       [sha],
     );
   } else {
-    head = api('git/commits', { tree: tree.sha, parents: [sha], message: title, author, committer: author });
-    api('git/refs', { ref: 'refs/heads/' + ref, sha: head.sha });
+    head = write('git/commits', { tree: tree.sha, parents: [sha], message: title, author, committer: author });
+    write('git/refs', { ref: 'refs/heads/' + ref, sha: head.sha });
   }
   const prs = api('pulls?state=all&base=main&head=' + owner + ':' + ref);
   assert(prs.length <= 1);
   const pr =
     prs[0] ??
-    api('pulls', {
+    write('pulls', {
       base: 'main',
       head: ref,
       title,

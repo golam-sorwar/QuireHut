@@ -1,4 +1,5 @@
 // Read only GitHub metadata. Never check out a proposed change with a write token.
+import { requireActive } from './automation.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -264,6 +265,9 @@ export async function merge(number, sha, base, auto = true, polls = 120, options
     assert.equal(latest.head.sha, sha);
     assert.equal(latest.base.sha, base);
     const details = squashDetails(pr, latest, commits.map((c) => c.commit.message));
+    // An override can skip the release freeze, never an explicit workflow stop.
+    if (options.allowReleaseRunId) requireActive('prepare-release', api('actions/workflows/prepare-release.yml'));
+    requireActive('owner-merge', api('actions/workflows/owner-merge.yml'));
     const result = api(path + '/merge', { sha, merge_method: 'squash', ...details }, 'PUT');
     assert.equal(result.merged, true);
     assert.equal(api(path).merge_commit_sha, result.sha);
@@ -303,7 +307,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     )
   ) {
     await sleep(15000);
-    if (!api('actions/workflows/pages.yml/runs?head_sha=' + sha).total_count && api('commits/main').sha === sha)
+    if (!api('actions/workflows/pages.yml/runs?head_sha=' + sha).total_count && api('commits/main').sha === sha) {
+      requireActive('owner-merge', api('actions/workflows/owner-merge.yml'));
       api('actions/workflows/pages.yml/dispatches', { ref: 'main' });
+    }
   }
 }

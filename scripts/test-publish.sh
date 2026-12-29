@@ -7,7 +7,7 @@ TEST_DIR=$(mktemp -d)
 trap 'rm -rf "$TEST_DIR"' EXIT
 cp scripts/publish.sh "$TEST_DIR/"
 mkdir -p "$TEST_DIR/.github" "$TEST_DIR/scripts"
-cp .github/download-asset.mjs .github/release-authority.mjs "$TEST_DIR/.github/"
+cp .github/automation.mjs .github/download-asset.mjs .github/release-authority.mjs "$TEST_DIR/.github/"
 cp scripts/download.mjs "$TEST_DIR/scripts/"
 cd "$TEST_DIR"
 mkdir -p apps/desktop docs all bin
@@ -130,6 +130,14 @@ case "$1 $2" in
     if [[ $CASE == public ]]; then echo '[{"tagName":"v1.2.3","isDraft":false}]'
     elif [[ $CASE == duplicate_drafts ]]; then echo '[{"tagName":"v1.2.3","isDraft":true},{"tagName":"v1.2.3","isDraft":true}]'
     else echo '[]'; fi ;;
+  'api repos/golam-sorwar/QuireHut/actions/workflows/release.yml')
+    [[ $CASE != unreadable_workflow ]] || exit 1
+    state=active
+    if [[ $CASE == late_pause ]]; then
+      [[ -s download_reads ]] || exit 1
+      state=disabled_manually
+    fi
+    printf '{"path":".github/workflows/release.yml","state":"%s"}\n' "$state" ;;
   'api repos/golam-sorwar/QuireHut/commits/main')
     echo x >> main_reads
     if [[ $CASE == stale_main || ( $CASE == main_moves_late && $(wc -l < main_reads) -gt 1 ) ]]; then
@@ -314,6 +322,9 @@ CASE=reset_download bash publish.sh all >log 2>&1 || { cat log; exit 1; }
 [[ $(wc -l < download_reads) -eq 2 && $(sort -u download_reads | wc -l) -eq 2 ]]
 [[ $(cat edits) == reset_download ]]
 rm edits
+reject late_pause all 'draft stays private'
+[[ -s download_reads ]]
+reject unreadable_workflow all 'draft stays private'
 reject missing_download all 'GitHub download failed'
 [[ $(wc -l < download_reads) -eq 1 ]]
 rm -f ./*_reads

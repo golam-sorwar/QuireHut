@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import subprocess, { spawnSync } from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,6 +11,7 @@ import {
   currentCiResult,
   eligible,
   emergencyOverride,
+  merge,
   metadataBranch,
   newestCiRun,
   releaseFrozen,
@@ -19,7 +21,7 @@ import {
   squashMessage,
   squashTitle,
 } from './owner-merge.mjs';
-import { onSite, sizes } from './release-site.mjs';
+import { metadataRevision, onSite, sizes } from './release-site.mjs';
 
 const sha = 'a'.repeat(40);
 const base = 'b'.repeat(40);
@@ -186,7 +188,7 @@ test('an active release freezes merges unless the owner records an emergency rea
   assert.match(workflow, /group: merge-main-serial/);
   assert.match(workflow, /emergency_override:/);
   assert.match(workflow, /override_reason:/);
-  assert.match(workflow, /sparse-checkout: \.github\/owner-merge\.mjs/);
+  assert.match(workflow, /sparse-checkout:\s*\|\s*\.github\/owner-merge\.mjs\s+\.github\/automation\.mjs\s+sparse-checkout-cone-mode: false/);
 });
 
 test('a truncated freeze page or a full release list stops the merge', () => {
@@ -360,4 +362,43 @@ test('the squash subject fits the repository limit including any pull request nu
   for (const bad of ['', ' ', 'a'.repeat(73), 'Fix\nbody', 'Fix\rbody', 'Fix the reader.', 'fix: read']) {
     assert.throws(() => squashTitle(bad, 19));
   }
+});
+
+test('a live stop blocks a verified owner merge even with a freeze override and stops later metadata writes', async (t) => {
+  const writes = [];
+  let reads = 0;
+  const mock = t.mock.method(subprocess, 'execFileSync', (command, args) => {
+    assert.equal(command, 'gh');
+    if (args[1] === 'graphql') return JSON.stringify({ data: { repository: { pullRequest: decision } } });
+    const path = args[1].slice(('repos/' + repo + '/').length);
+    if (args[3] !== 'GET') writes.push(path);
+    if (path === 'pulls/7') return JSON.stringify({ ...pr, mergeable: true, commits: 1, title: 'Update the download page' });
+    if (path.startsWith('actions/workflows/pull-request.yml/runs?')) return JSON.stringify({ workflow_runs: [run] });
+    if (path.includes('/jobs?')) return JSON.stringify({ total_count: 1, jobs: [check] });
+    if (path.includes('/check-runs?')) return JSON.stringify({ check_runs: [check] });
+    if (path.includes('/commits?')) return JSON.stringify([{ author: { login: owner }, commit: { message: 'Update sizes' } }]);
+    if (path === 'commits/main') return JSON.stringify({ sha: base, commit: { tree: { sha } } });
+    if (path === 'actions/workflows/owner-merge.yml')
+      return JSON.stringify({ path: '.github/workflows/owner-merge.yml', state: 'disabled_manually' });
+    if (path === 'actions/workflows/prepare-release.yml')
+      return JSON.stringify({ path: '.github/workflows/prepare-release.yml', state: ++reads === 1 ? 'active' : 'disabled_manually' });
+    if (path === 'git/trees') return JSON.stringify({ sha: 'c'.repeat(40) });
+    if (path.startsWith('git/matching-refs/')) return '[]';
+    assert.fail('Unexpected request ' + path);
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  });
+  await assert.rejects(
+    merge(7, sha, base, true, 1, { actor: owner, triggering: owner, override: true, reason: 'Release interrupted' }),
+    /owner-merge.yml is enabled/,
+  );
+  assert.deepEqual(writes, []);
+  await assert.rejects(
+    metadataRevision({ sha: base, version: '1.2.3', data: { 'README.md': 'Sizes' } }),
+    /prepare-release.yml is enabled/,
+  );
+  assert.deepEqual(writes, ['git/trees']);
 });
