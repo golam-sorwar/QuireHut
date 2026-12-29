@@ -110,3 +110,53 @@ describe('a file with words', () => {
     expect(done).toBeUndefined();
   });
 });
+
+describe('a note that takes one thing at a time', () => {
+  const put = vi.fn(),
+    link = vi.fn<(raw: string) => boolean>(() => true),
+    said = vi.fn();
+  let scope: ReturnType<typeof effectScope>, files: ReturnType<typeof Dropped>, busy: boolean, kept: () => void;
+  // As the Notes view does it: what comes while something else runs is not begun.
+  const run = async (act: () => Promise<void>) => {
+    if (busy) return;
+    busy = true;
+    await act().finally(() => (busy = false));
+  };
+  const settled = async () => {
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+  };
+  beforeEach(() => {
+    for (const f of [put, link, said]) f.mockClear();
+    busy = false;
+    scope = effectScope();
+    files = scope.run(() => useDropped(ref(true), { open: () => true, run, put, block: put, link, said, apart: vi.fn() }))!;
+    call.mockImplementation((name: string) =>
+      name === 'notebook'
+        ? new Promise((done) => (kept = () => done('assets/a.png')))
+        : Promise.resolve(name === 'linkFile' ? 'id' : null),
+    );
+  });
+  afterEach(() => scope.stop());
+
+  it('keeps an answer that comes while the pictures of the same drop are still added', async () => {
+    dropped.value!([file('Bed.png'), file('Seeds.csv')]);
+    expect(files.asking.value).toHaveLength(1);
+    files.pick('attach', false);
+    await settled();
+    expect(link).not.toHaveBeenCalled();
+    kept();
+    await settled();
+    expect(put.mock.calls).toEqual([['![Bed](assets/a.png)']]);
+    expect(JSON.parse(link.mock.calls[0]![0])).toMatchObject({ id: 'id', name: 'Seeds.csv' });
+    expect(said).not.toHaveBeenCalled();
+  });
+  it('says so when the note could not take the files, and gives them back', async () => {
+    busy = true;
+    usualWay().value = 'attach';
+    dropped.value!([file('Seeds.csv'), file('Plan.pdf')]);
+    await settled();
+    expect(link).not.toHaveBeenCalled();
+    expect(said.mock.calls).toEqual([['Not added: Seeds.csv, Plan.pdf. The note was not ready. Add again.']]);
+    expect(call).toHaveBeenCalledWith('forget', { handles: ['Seeds.csv', 'Plan.pdf'] });
+  });
+});
