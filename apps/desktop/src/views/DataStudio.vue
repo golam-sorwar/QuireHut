@@ -461,6 +461,13 @@ const visibleMappings = computed(() =>
     index: mappingWindow.value.start + at,
   })),
 );
+// A wide sheet can have thousands of columns. Keep one full native menu while the user chooses.
+const openColumn = ref('');
+function columnChoices(headers: string[] | undefined, current: string, key: string) {
+  if (!headers) return [];
+  if (headers.length <= 64 || openColumn.value === key) return headers;
+  return current && headers.includes(current) ? [current] : [];
+}
 const mappingBottomSpacer = computed(() =>
   Math.max(0, mappingWindow.value.totalHeight - mappingWindow.value.offsetY - visibleMappings.value.length * MAPPING_HEIGHT),
 );
@@ -1687,13 +1694,17 @@ const statusLabels = computed<Record<MatchStatus | 'all', string>>(() => ({
               <label class="field">
                 <span class="label">Identifies a row in {{ names.left }}</span>
                 <select v-model="draftTransform.leftKey" class="select">
-                  <option v-for="h in leftTable?.headers ?? []" :key="h" :value="h">{{ h }}</option>
+                  <option v-for="h in leftTable?.headers ?? []" :key="h" :value="h">
+                    {{ h }}
+                  </option>
                 </select>
               </label>
               <label class="field">
                 <span class="label">Identifies a row in {{ names.right }}</span>
                 <select v-model="draftTransform.rightKey" class="select">
-                  <option v-for="h in rightTable?.headers ?? []" :key="h" :value="h">{{ h }}</option>
+                  <option v-for="h in rightTable?.headers ?? []" :key="h" :value="h">
+                    {{ h }}
+                  </option>
                 </select>
               </label>
               <label class="field">
@@ -1823,10 +1834,15 @@ const statusLabels = computed<Record<MatchStatus | 'all', string>>(() => ({
                     class="select"
                     :aria-label="`${names.left} column for row ${idx + 1}`"
                     :value="mapping.left"
+                    @pointerdown="openColumn = 'left' + idx"
+                    @focus="openColumn = 'left' + idx"
+                    @blur="openColumn = ''"
                     @change="updateMapping(idx, { left: ($event.target as HTMLSelectElement).value })"
                   >
                     <option value="">Choose column</option>
-                    <option v-for="h in leftTable?.headers ?? []" :key="h" :value="h">{{ h }}</option>
+                    <option v-for="h in columnChoices(leftTable?.headers, mapping.left, 'left' + idx)" :key="h" :value="h">
+                      {{ h }}
+                    </option>
                   </select>
                 </td>
                 <td>
@@ -1834,10 +1850,15 @@ const statusLabels = computed<Record<MatchStatus | 'all', string>>(() => ({
                     class="select"
                     :aria-label="`${names.right} column for row ${idx + 1}`"
                     :value="mapping.right"
+                    @pointerdown="openColumn = 'right' + idx"
+                    @focus="openColumn = 'right' + idx"
+                    @blur="openColumn = ''"
                     @change="updateMapping(idx, { right: ($event.target as HTMLSelectElement).value })"
                   >
                     <option value="">Choose column</option>
-                    <option v-for="h in rightTable?.headers ?? []" :key="h" :value="h">{{ h }}</option>
+                    <option v-for="h in columnChoices(rightTable?.headers, mapping.right, 'right' + idx)" :key="h" :value="h">
+                      {{ h }}
+                    </option>
                   </select>
                 </td>
                 <td class="center">

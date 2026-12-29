@@ -684,6 +684,19 @@ describe('DataStudio component', () => {
     const matchTab = wrapper.findAll('button[role="tab"]').find((b) => b.text().includes('2. Match columns'));
     await matchTab!.trigger('click');
     expect(wrapper.findAll('table.mapping-table tbody tr:not(.spacer-row)').length).toBeLessThanOrEqual(15);
+    const choices = wrapper.findAll<HTMLSelectElement>('table.mapping-table select');
+    expect(choices.length).toBeGreaterThan(1);
+    expect(choices.every((el) => el.element.options.length <= 2)).toBe(true);
+    const first = choices[0]!;
+    await first.trigger('focus');
+    expect(first.element.options.length).toBe(601);
+    await first.setValue('Column_600');
+    await first.trigger('blur');
+    expect(first.element.value).toBe('Column_600');
+    expect(first.element.options.length).toBe(2);
+    await choices[1]!.trigger('pointerdown');
+    expect(choices[1]!.element.options.length).toBe(601);
+    expect(first.element.value).toBe('Column_600');
     wrapper.unmount();
     // 600 columns take a few seconds to lay out, more while other suites run beside it.
   }, 20_000);

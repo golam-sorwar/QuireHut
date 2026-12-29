@@ -1,4 +1,4 @@
-import { describe, expect, it, vi, afterEach } from 'vitest';
+import { describe, expect, it, vi, afterEach, onTestFinished } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
 import { sheetView } from '@/spreadsheet/view';
 import { createEditor } from '@/spreadsheet/edit';
@@ -9,6 +9,12 @@ const call = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/bridge', async (real) => ({ ...(await real<typeof import('@/lib/bridge')>()), call }));
 const file = { handle: 'file', revision: 'one', name: book.name, bytes: 1024, info: null, error: null };
 const view = () => sheetView('test-sheet', file, book, book.sheets[0]!, sheet);
+// The recovery checkpoint shares the bridge with the save picker. Keep its tick
+// out of the picker interaction, then exercise it explicitly after each outcome.
+function controlDraftClock() {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  onTestFinished(() => void vi.useRealTimers());
+}
 describe('Workbook changes', () => {
   it('keeps codes as text and pasted formulas inert, and undoes one block at a time', () => {
     const v = view(),
@@ -66,6 +72,7 @@ describe('Workbook keyboard and saving', () => {
     call.mockReset();
   });
   it('starts on F2, cancels and commits changes with Enter and Tab, retaining them after picker cancellation', async () => {
+    controlDraftClock();
     const v = view();
     const w = mount(WorkbookScreen, { props: { view: v }, attachTo: document.body });
     try {
@@ -109,6 +116,9 @@ describe('Workbook keyboard and saving', () => {
         }),
       );
       expect(unsaved.get(v.id)?.()).toBe(false);
+      call.mockClear();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(call).not.toHaveBeenCalledWith('runTool', expect.objectContaining({ kind: 'sheet.draft' }));
     } finally {
       w.unmount();
     }
@@ -139,6 +149,7 @@ describe('Workbook fill and replacement', () => {
     expect(v.cell(4, 1)).toMatchObject({ formula: null, raw: '=A2', kind: 'text' });
   });
   it('requires an extra confirmation for replacement and keeps changes when the grant is denied', async () => {
+    controlDraftClock();
     call.mockReset();
     const v = view();
     const w = mount(WorkbookScreen, { props: { view: v }, attachTo: document.body });
@@ -173,6 +184,12 @@ describe('Workbook fill and replacement', () => {
       expect(unsaved.get(v.id)?.()).toBe(true);
       expect(v.text(2, 1)).toBe('5');
       expect(w.text()).toContain('Choose the original file.');
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(call).toHaveBeenLastCalledWith('runTool', {
+        kind: 'sheet.draft',
+        handles: ['file'],
+        params: { act: 'save', sheet: 'Orders', edits: [{ row: 2, column: 1, kind: 'number', value: '5' }] },
+      });
     } finally {
       w.unmount();
     }
