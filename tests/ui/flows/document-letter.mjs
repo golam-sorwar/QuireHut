@@ -34,6 +34,8 @@ export default async function documentLetter({ page, tool, view, answer, post, o
   await menu('File', 'Page setup');
   const dialog = page.getByRole('dialog', { name: 'Page setup' });
   await dialog.getByLabel('Paper size').selectOption('A5');
+  // The default header and footer offsets consume the full Narrow margins. Both must still open.
+  await dialog.getByRole('combobox', { name: /^Margins/ }).selectOption('Narrow');
   await enter('Apply', dialog);
   const band = (name) => view().getByRole('group', { name, exact: true });
   await band('Header').dblclick();
@@ -97,6 +99,7 @@ doc=Document(sys.argv[2])
 assert [p.text for p in doc.paragraphs]==['Dear colleagues,','Thank you for visiting the library.','Please bring a library card.','Ask at the front desk.']
 assert doc.sections[0].header.paragraphs[0].text=='County library'
 assert doc.sections[0].page_width.mm<149
+assert doc.sections[0].top_margin.twips==doc.sections[0].bottom_margin.twips==720
 assert 'PAGE' in doc.sections[0].footer.paragraphs[0]._p.xml
 with ZipFile(sys.argv[1]) as a, ZipFile(sys.argv[2]) as b:
  for name in a.namelist():

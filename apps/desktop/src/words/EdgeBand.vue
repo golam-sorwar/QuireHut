@@ -232,7 +232,7 @@ defineExpose({ go });
 <template>
   <div
     ref="box"
-    :class="['edge', part, { open, ruled: edge?.rule, empty: !open && !edge?.lines.length && !edge?.kept }]"
+    :class="['edge', part, { open, ruled: edge?.rule, empty: !copy && !open && !edge?.lines.length && !edge?.kept }]"
     :role="copy ? undefined : 'group'"
     :aria-label="copy ? undefined : name"
     :title="open || copy ? undefined : 'Double-click to write the ' + name.toLowerCase()"
@@ -314,9 +314,10 @@ defineExpose({ go });
 .footers {
   justify-content: flex-end;
 }
-/* An unused edge has no lines. Its double-click target is the available space in the page margin. */
+/* Use the whole margin for double-clicks, even when the edge offset fills it on Narrow pages. */
 .edge.empty {
-  height: 100%;
+  position: absolute;
+  inset: 0;
   cursor: text;
 }
 .empty:hover {
