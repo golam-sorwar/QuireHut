@@ -88,6 +88,27 @@ it('preserves selected values, uses a fresh Word tab, and returns to the origina
   expect(activeId.value).toBe('s');
   expect(returns.size).toBe(0);
 });
+it('leaves other tabs alone when a delayed selection finishes after switching away', async () => {
+  originate();
+  let resolve!: (value: string[][]) => void;
+  const rows = new Promise<string[][]>((accept) => (resolve = accept));
+  const w = mount(SendTo, {
+    props: { file: sourceFile, cells: 'B7:C7', rows: () => rows },
+    global: { stubs: { teleport: true } },
+  });
+  await w.get('button[aria-label="Send to"]').trigger('click');
+  await w
+    .findAll('button')
+    .find((b) => b.text().startsWith('Document Studio'))!
+    .trigger('click');
+  activeId.value = 'home';
+  resolve([['draft', 'pending']]);
+  await flushPromises();
+  expect(activeId.value).toBe('home');
+  expect(incoming.size).toBe(0);
+  expect(returns.size).toBe(0);
+});
+
 it('stores only a link identifier and selected cells when a table is refreshable', async () => {
   originate();
   const call = vi.spyOn(bridge, 'call').mockImplementation((async (name: string, args: any) => {

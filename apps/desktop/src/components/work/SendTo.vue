@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, shallowRef, useTemplateRef } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useTemplateRef, watch } from 'vue';
 import type { NoteFile } from '@/bindings/NoteFile';
 import AppIcon from '@/components/AppIcon.vue';
 import ModalDialog from '@/components/ModalDialog.vue';
@@ -58,6 +58,13 @@ const title = computed(
     (props.file ? label({ name: props.file.name, page: props.page, sheet: props.sheet, cells: props.cells }) : 'Selection'),
 );
 let owner = '';
+let revision = 0;
+function invalidate() {
+  revision++;
+  shown.value = false;
+}
+watch(activeId, invalidate, { flush: 'sync' });
+onBeforeUnmount(invalidate);
 let remind = false,
   task: string | undefined;
 function origin() {
@@ -128,24 +135,50 @@ async function run(target: Destination) {
   if (busy.value || !options.value.includes(target) || owner !== activeId.value) return;
   error.value = '';
   const from = origin();
-  if (target === 'note' || target === 'reminder') {
-    remind = target === 'reminder';
-    const name = (task = remind ? await taskName() : undefined);
-    shown.value = false;
-    await nextTick();
-    add.value?.start(name);
-    return;
-  }
+  const here = revision;
+  const source = props.file?.handle,
+    fileRevision = props.file?.revision,
+    page = props.page,
+    cells = props.cells,
+    sheet = props.sheet;
+  const current = () =>
+    revision === here &&
+    owner === activeId.value &&
+    source === props.file?.handle &&
+    fileRevision === props.file?.revision &&
+    page === props.page &&
+    cells === props.cells &&
+    sheet === props.sheet;
   busy.value = true;
   try {
+    if (target === 'note' || target === 'reminder') {
+      remind = target === 'reminder';
+      const text = props.picture || hasTable.value ? undefined : props.text?.();
+      const name = (task = remind ? await taskName() : undefined);
+      shown.value = false;
+      await nextTick();
+      if (current()) add.value?.start(name, { current, text });
+      return;
+    }
     if (target === 'api' && props.file) {
       openTool('developer-tools', [], { utility: 'api', routeSerial: Date.now() });
       if (activeId.value === owner) throw Error();
       apiInput.value = { file: props.file, sheet: props.sheet, reading: props.reading };
     } else if (target === 'spreadsheet') {
-      if (props.openSheet) openTool('data-studio', [await props.openSheet()]);
-      else if (found.value) await openAsNewSheet(found.value);
-      else openReviewedTable(await props.records!(), undefined, true);
+      if (props.openSheet) {
+        const file = await props.openSheet();
+        if (!current()) {
+          await call('forget', { handles: [file.handle] });
+          return;
+        }
+        openTool('data-studio', [file]);
+      } else if (found.value) {
+        if (!(await openAsNewSheet(found.value, current))) return;
+      } else {
+        const table = await props.records!();
+        if (!current()) return;
+        openReviewedTable(table, undefined, true);
+      }
     } else if (target === 'mock') {
       props.mock?.();
     } else {
@@ -154,15 +187,23 @@ async function run(target: Destination) {
       else if (target === 'linked' && props.file) {
         const { file, cells, sheet, reading } = props;
         const rows = await selected(true);
+        if (!current()) return;
         const id = await call('linkFile', { handle: file.handle });
         const place = decodeLink(
           JSON.stringify({ version: 1, key: crypto.randomUUID(), id, name: file.name, cells, sheet, table: rows, reading }),
         );
+        if (!current()) return;
         if (!place) throw Error();
         toWord({ name, rows, place });
-      } else if (props.picture) toWord({ name, picture: await chart(), markdown: name });
-      else if (hasTable.value) toWord({ name, rows: await selected() });
-      else toWord({ name, markdown: props.markdown?.() ?? props.text?.() ?? '' });
+      } else {
+        const content = props.picture
+          ? { picture: await chart(), markdown: name }
+          : hasTable.value
+            ? { rows: await selected() }
+            : { markdown: props.markdown?.() ?? props.text?.() ?? '' };
+        if (!current()) return;
+        toWord({ name, ...content });
+      }
     }
     rememberOrigin(from);
     shown.value = false;
