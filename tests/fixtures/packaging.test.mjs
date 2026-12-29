@@ -180,3 +180,14 @@ test('no script hands its arguments to a shell', () => {
     for (const file of readdirSync(join(root, dir)).filter((f) => f.endsWith('.mjs') && !f.endsWith('.test.mjs')))
       assert.doesNotMatch(readFileSync(join(root, dir, file), 'utf8'), /\bshell:(?!\s*false)/, join(dir, file));
 });
+
+test('the Windows installers and the Linux setup offer QuireHut for every file type of the app', () => {
+  const read = (path) => readFileSync(join(root, path), 'utf8');
+  const associations = JSON.parse(read('apps/desktop/src-tauri/tauri.conf.json')).bundle.fileAssociations;
+  const registered = [...read('apps/desktop/src-tauri/installer-common.nsh').matchAll(/SupportedTypes" "\.([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(registered.sort(), associations.flatMap((t) => t.ext).sort());
+  const types = associations.map((t) => t.mimeType);
+  const list = read('packaging/install.py').match(/"MimeType": \(([^)]+)\)/)[1];
+  const offered = [...list.matchAll(/"([^"]*)"/g)].flatMap((m) => m[1].split(';')).filter(Boolean);
+  assert.deepEqual(offered.sort(), types.sort());
+});

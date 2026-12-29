@@ -160,6 +160,7 @@ Interactive websites are not in the installers. These changes need a build from 
 
 ### Reliability, privacy and installation
 
+- **Open with** also offers QuireHut for TSV files on Windows and after the Linux setup wizard.
 - An old recovery copy of a document or spreadsheet that can’t be removed no longer stops QuireHut from opening.
 - On Windows, choose between two installers for the same app. **Standard** is smaller and uses the WebView2 already on the computer. It changes nothing if that is missing. **Full offline** brings it along, and earlier versions keep updating with it.
 - Keep links inside offline mail and design previews from navigating away. Update the Linux desktop bus library to handle unknown headers safely.
