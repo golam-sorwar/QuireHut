@@ -305,6 +305,7 @@ function endOf(row: number) {
   const { firstRow, lastRow } = range.value;
   return Number(rowLabel(row)) || (row === firstRow && detail.value?.source) || (row === lastRow && lastSource.value) || 0;
 }
+const unread = 'The selected rows are still being read. Try again in a moment.';
 function currentLayoutCoords() {
   const r = endOf(range.value.firstRow);
   const c = meta.value?.sourceColumns[range.value.firstColumn - 1] ?? 0;
@@ -430,7 +431,11 @@ async function insertFunction(name: string) {
       return;
     }
   }
-  const at = (r: number, column: number) => labels.value[column - 1]! + (rowLabel(r) || endOf(r) || r);
+  if (from <= to && !(endOf(from) && endOf(to))) {
+    error.value = unread;
+    return;
+  }
+  const at = (r: number, column: number) => labels.value[column - 1]! + endOf(r);
   const text = '=' + name + '(' + (from <= to ? at(from, c) + ':' + at(to, lastColumn) + ')' : '');
   grid.value?.select(row, c);
   await nextTick();
@@ -1362,7 +1367,7 @@ const areaStep = () => {
 function changeArea(step: Record<string, unknown>) {
   const area = areaStep();
   if (area.firstRow && area.lastRow) return void editor.layout({ ...area, ...step });
-  error.value = 'The selected rows are still being read. Try again in a moment.';
+  error.value = unread;
 }
 const hasRule = computed(() => {
   const { r, c, lastR, lastC } = currentLayoutCoords();
