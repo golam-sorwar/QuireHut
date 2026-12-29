@@ -28,7 +28,7 @@ export default async function noteFiles({ page, view, home, fx, answer, drop, sh
   };
   const field = view().getByRole('textbox', { name: 'Note text' });
   const question = page.getByRole('dialog', { name: /^Add / });
-  await page.keyboard.press('Control+k');
+  await page.keyboard.press('ControlOrMeta+k');
   await page.getByRole('combobox', { name: 'Search tools' }).fill('Notes & Reminders');
   await page.waitForTimeout(300);
   await page.keyboard.press('Enter');
@@ -60,12 +60,12 @@ export default async function noteFiles({ page, view, home, fx, answer, drop, sh
   await until(() => read().length > before + 200, 'the text of the PDF is in the note');
 
   // Pictures: a large one as a smaller copy, and two side by side with a width and a caption.
-  await page.keyboard.press('Control+End');
+  await page.keyboard.press('ControlOrMeta+End');
   await drop(join(home, 'Large.png'));
   await view().getByText('Added as a smaller copy: Large.png').waitFor({ timeout: 60000 });
   assert.deepEqual(readFileSync(join(home, 'Large.png')), large, 'the picture itself stays as it was');
   for (const f of readdirSync(join(folder, 'assets'))) assert.ok(statSync(join(folder, 'assets', f)).size <= 8 * 1024 * 1024);
-  await page.keyboard.press('Control+End');
+  await page.keyboard.press('ControlOrMeta+End');
   await page.keyboard.press('Enter');
   await page.keyboard.press('Enter');
   await drop(join(home, 'Boat.png'));
