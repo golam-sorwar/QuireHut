@@ -29,7 +29,8 @@ b.save(sys.argv[1])`,
   const press = async (...keys) => {
     for (const key of keys) await grid.press(key);
   };
-  const button = (name) => grid.getByRole('button', { name, exact: true });
+  // A button works once the change is finished and its rows are read again. Until then keys find no group.
+  const button = (name) => grid.getByRole('button', { name, exact: true, disabled: false });
   const shown = async (rows) => {
     const names = grid.getByRole('rowheader');
     const now = async () => (await names.allInnerTexts()).map((t) => t.trim()).join(' ');
