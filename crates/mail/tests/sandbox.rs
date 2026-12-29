@@ -2224,3 +2224,18 @@ fn a_full_api_says_so_and_a_large_request_is_refused() {
     }
     service.stop_all();
 }
+
+#[test]
+fn repeated_headless_start_keeps_both_handles_and_releases_both_ports() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = MailService::new(dir.path(), Arc::new(|_| {})).unwrap();
+    let first = service.start_headless("default", 0, true, 0).unwrap();
+    let second = service.start_headless("default", 0, true, 0).unwrap();
+    service.stop_project("default").unwrap();
+    assert_eq!(first.smtp_port_bound, second.smtp_port_bound);
+    assert_eq!(first.api_port_bound, second.api_port_bound);
+    for port in [first.smtp_port_bound, first.api_port_bound] {
+        let listener = TcpListener::bind(("127.0.0.1", port.unwrap())).unwrap();
+        drop(listener);
+    }
+}
