@@ -57,7 +57,7 @@ function toggle(name: string, event: Event) {
   if (active.value === name) close();
   else open(name, event.currentTarget as HTMLElement);
 }
-/** Where the pointer last moved over the titles. */
+/** Where the pointer last moved in this header, also beside the titles and in an open menu. */
 let moved = '';
 const spot = (event: Event) => (event as MouseEvent).clientX + ',' + (event as MouseEvent).clientY;
 function slide(name: string, event: Event) {
@@ -65,11 +65,11 @@ function slide(name: string, event: Event) {
   // A file that is still being opened gets more menus. A title that came under a pointer at rest takes nothing over.
   if (active.value && active.value !== name && spot(event) !== moved) open(name, event.currentTarget as HTMLElement);
 }
-// The open menu stays below its title when the titles before it change.
+// What is open stays below its title or below the search button when the titles before it change.
 watch(
   () => available.value.map(([title]) => title).join(),
   () => {
-    if (active.value && owner?.isConnected) left.value = owner.offsetLeft + 'px';
+    if ((active.value || searching.value) && owner?.isConnected) left.value = owner.offsetLeft + 'px';
   },
   { flush: 'post' },
 );
@@ -106,7 +106,7 @@ function down(event: Event) {
 }
 </script>
 <template>
-  <header class="studio-head" :data-studio="kind">
+  <header class="studio-head" :data-studio="kind" @pointermove="moved = spot($event)">
     <div class="identity">
       <div class="tile"><AppIcon :name="tiles[kind]" /></div>
       <div class="caption">
@@ -121,7 +121,6 @@ function down(event: Event) {
             class="titles"
             role="group"
             :aria-label="name + ' menus'"
-            @pointermove="moved = spot($event)"
             @keydown.left.prevent="step(-1)"
             @keydown.right.prevent="step(1)"
             @keydown.down.prevent="down"

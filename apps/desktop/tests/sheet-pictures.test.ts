@@ -165,6 +165,38 @@ it('reads pictures one after another, larger ones again, and gives up after thre
   expect(store.of('a')).toBeUndefined();
 });
 
+it('does not give a picture up when edits overtake its reads, and forgets failures once it is read', async () => {
+  let revision = 0,
+    fails = 0;
+  // An overtaken read gives nothing, as the workbook answers it.
+  const ask = vi.fn(async () => {
+    if (fails) return void (fails--, revision++);
+    return { data: 'pixels' };
+  });
+  const store = pixels(ask as never, () => ({ revision }));
+  fails = 4;
+  for (let i = 0; i < 5; i++) {
+    store.want('a', 100);
+    await flushPromises();
+  }
+  expect(ask).toHaveBeenCalledTimes(5);
+  expect(store.of('a')).toBe('pixels');
+  // Two real failures, a larger read that works, and two more failures: the picture is still asked for.
+  const answers = [undefined, undefined, { data: 'large' }, undefined, undefined, { data: 'largest' }];
+  ask.mockReset().mockImplementation(async () => answers.shift() as never);
+  for (let i = 0; i < 3; i++) {
+    store.want('a', 700);
+    await flushPromises();
+  }
+  expect(store.of('a')).toBe('large');
+  for (let i = 0; i < 3; i++) {
+    store.want('a', 1500);
+    await flushPromises();
+  }
+  expect(ask).toHaveBeenCalledTimes(6);
+  expect(store.of('a')).toBe('largest');
+});
+
 it('a chosen picture goes into the selected cell by its handle and can be described', async () => {
   let pictures: unknown[] = [],
     revision = 0;

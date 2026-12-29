@@ -90,3 +90,42 @@ it('keeps the open menu when a new title comes under a pointer at rest', async (
   expect(w.find('[aria-label="Wrap text"]').exists()).toBe(true);
   w.unmount();
 });
+
+it('keeps the open menu when a title comes under a pointer that rests beside the titles', async () => {
+  const run = () => {};
+  const menus = { File: [{ label: 'Print', run }], Data: [{ label: 'Clean', run }] };
+  const w = mount(StudioHeader, {
+    attachTo: document.body,
+    props: { kind: 'sheet', name: 'Visits', state: 'Opening…', menus },
+  });
+  const data = w.get('[data-title=Data]');
+  await data.trigger('pointermove', { clientX: 150, clientY: 30 });
+  await data.trigger('click', { clientX: 150, clientY: 30 });
+  // The pointer goes to the right of the titles and stays there.
+  const rest = { clientX: 300, clientY: 30 };
+  await w.get('.name').trigger('pointermove', rest);
+  await w.setProps({ state: 'Saved', menus: { File: menus.File, Format: [{ label: 'Wrap text', run }], Data: menus.Data } });
+  await w.get('[data-title=Format]').trigger('pointerenter', rest);
+  expect(data.attributes('aria-expanded')).toBe('true');
+  expect(w.find('[aria-label=Clean]').exists()).toBe(true);
+  w.unmount();
+});
+
+it('keeps the search for a function below its button when a file gets more menus', async () => {
+  const run = () => {};
+  const menus = { File: [{ label: 'Print', run }], Data: [{ label: 'Clean', run }] };
+  const w = mount(StudioHeader, {
+    attachTo: document.body,
+    props: { kind: 'sheet', name: 'Visits', state: 'Opening…', menus },
+  });
+  const button = w.get('[aria-label="Find a function"]');
+  let at = 80;
+  Object.defineProperty(button.element, 'offsetLeft', { configurable: true, get: () => at });
+  await button.trigger('click');
+  expect(w.get('.finder').attributes('style')).toContain('left: 80px');
+  at = 130;
+  await w.setProps({ state: 'Saved', menus: { File: menus.File, Format: [{ label: 'Wrap text', run }], Data: menus.Data } });
+  await flushPromises();
+  expect(w.get('.finder').attributes('style')).toContain('left: 130px');
+  w.unmount();
+});

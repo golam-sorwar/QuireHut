@@ -156,7 +156,9 @@ onUnmounted(() => {
 });
 const warnings = computed(() => made.output.value?.facts.warnings ?? []),
   places = computed(() => spilled(warnings.value)),
-  said = computed(() => [...new Set(warnings.value.filter((w) => w.code !== 'md-overflow' || !places.value.length).map(note))]);
+  // What is over the margin is told in words until the links to its pages are on the screen.
+  linked = computed(() => !!places.value.length && !!shown.value),
+  said = computed(() => [...new Set(warnings.value.filter((w) => w.code !== 'md-overflow' || !linked.value).map(note))]);
 const turnTo = (page: number) =>
   root.value?.querySelectorAll('.sheet')[page - 1]?.scrollIntoView({ block: 'start', behavior: 'instant' });
 const failed = computed(() => (made.error.value ? explain(made.error.value) : null));
@@ -231,7 +233,7 @@ defineExpose({ save });
     <p v-if="failed" class="note bad" role="alert">{{ failed.title }}. {{ failed.next }}</p>
     <p v-else-if="said.length" class="note">{{ said.join('. ') }}.</p>
     <!-- A link to a page works once the pages are on the screen. -->
-    <div v-if="!failed && places.length && shown" class="note over" role="group" aria-label="Over the margin">
+    <div v-if="!failed && linked" class="note over" role="group" aria-label="Over the margin">
       <span>Over the margin:</span>
       <span v-for="(p, i) in places" :key="i"
         >{{ p.what }} on <button type="button" class="link" @click="turnTo(p.page)">page {{ p.page }}</button

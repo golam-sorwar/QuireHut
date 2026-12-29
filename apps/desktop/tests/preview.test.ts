@@ -316,3 +316,31 @@ it('links to a page over the margin only when the pages are on the screen', asyn
     turned.mockRestore();
   }
 });
+
+it('tells in words what is over the margin when the pages cannot be shown', async () => {
+  const { default: PrintPreview } = await import('@/markdown/PrintPreview.vue');
+  const { Desk } = await import('@/lib/markdown/desk');
+  const d = { ...draft(), output: ref<OutputFile | null>(null), make: vi.fn(), job: vi.fn(() => 'job') };
+  mocks.candidate.mockReturnValue(d);
+  const normal = mocks.call.getMockImplementation()!;
+  mocks.call.mockImplementation(async (op, arg) => {
+    if (op === 'open') throw Error('The pages could not be opened.');
+    return normal(op, arg);
+  });
+  const state = { version: 1, guessed: false, undo: false, redo: false };
+  const frame = { parts: [], headings: [], diagnostics: [], meta: [], state };
+  const desk = new Desk({ session: 's', name: 'a.md', folder: null, saved: true, text: '# Wide', frame } as never);
+  const w = shallowMount(PrintPreview, { props: { desk, visible: true } });
+  try {
+    await flushPromises();
+    const made = output('pages');
+    made.facts.warnings = [{ code: 'md-overflow', detail: 'page 2: text (line 14)' }];
+    d.output.value = made;
+    await flushPromises();
+    // No page is on the screen, so there is no link to one. The words say it instead.
+    expect(w.find('[aria-label="Over the margin"]').exists()).toBe(false);
+    expect(w.get('.note').text()).toContain('Something reaches over the margin of a page');
+  } finally {
+    w.unmount();
+  }
+});

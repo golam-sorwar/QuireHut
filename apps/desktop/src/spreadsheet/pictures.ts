@@ -103,8 +103,11 @@ export const visibleIn = (p: PlacedPicture, { pane, fixed }: Paper) =>
 
 const HELD = 60;
 type Ask = <T>(name: string, params?: Record<string, unknown>) => Promise<T | undefined>;
-/** The pixels of the pictures in view. They are read one after another, as the workbook is read by one worker. */
-export function pixels(ask: Ask) {
+/**
+ * The pixels of the pictures in view. They are read one after another, as the workbook is read by one worker.
+ * `edits` tells how far the edits of the workbook are: an answer that an edit overtook is no failure.
+ */
+export function pixels(ask: Ask, edits: () => { revision?: number; changing?: boolean } = () => ({})) {
   const known = shallowReactive(new Map<string, { data: string | null; side: number }>());
   const tries = new Map<string, number>();
   let waiting: { key: string; side: number }[] = [],
@@ -115,7 +118,8 @@ export function pixels(ask: Ask) {
     busy = true;
     while (waiting.length) {
       const { key, side } = waiting.shift()!,
-        now = turn;
+        now = turn,
+        before = edits().revision;
       let data: string | null | undefined;
       try {
         data = (await ask<{ data: string | null }>('picture', { key, side }))?.data;
@@ -124,11 +128,15 @@ export function pixels(ask: Ask) {
       }
       if (now !== turn) continue;
       if (data === undefined) {
+        // An edit during the read made its answer useless. The picture is as good as never asked for.
+        const after = edits();
+        if (after.changing || after.revision !== before) continue;
         const n = (tries.get(key) ?? 0) + 1;
         tries.set(key, n);
         if (n >= 3) known.set(key, { data: known.get(key)?.data ?? null, side: Infinity });
         continue;
       }
+      tries.delete(key);
       known.set(key, { data, side: data === null ? Infinity : side });
       if (known.size > HELD) known.delete(known.keys().next().value!);
     }
@@ -172,7 +180,7 @@ export function sheetPictures(o: Options) {
     /** Goes up when the places are new, so that a picture that was dragged lets go of the pointer's place. */
     settled = ref(0),
     describing = ref<{ id: number; text: string }>();
-  const shown = pixels(o.ask);
+  const shown = pixels(o.ask, () => ({ revision: o.editor.state.value?.revision, changing: o.editor.changing.value }));
   const placed = computed(() => list.value.filter((p): p is PlacedPicture => p.row !== undefined && p.column !== undefined));
   const note = computed(() => {
     const n = more.value;
