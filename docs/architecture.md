@@ -67,6 +67,14 @@ Spreadsheet Studio, Document Studio, Notes & Reminders and API Studio look and w
 - **Motion** takes 120 to 180 ms and follows the setting for reduced motion.
 - The stored layout holds sizes and open panels only, never a name or content.
 
+### Shared studio actions
+
+Document Studio, Email Sandbox, the media preview and Markdown Studio use `SendTo.vue` and its existing `AddToNote.vue` dialog. Only the trusted Browser controls can send a public article or draft to Markdown Studio. From there the user can choose the words to copy. No website receives a desktop command. Local search providers get no query or browsing history. Replacing a provider invalidates outstanding results. Markdown conversion, batch settings and Studio publishing share `lib/markdown/publish.ts`. Copying words into a note is a text transfer, not a document export.
+
+**Web-source link plan.** Keep version 1 for local file links. A future version 2 would use a separate web-source variant with a display title and a reviewed public HTTPS address. Do not mix it with a file handle or page number. Exclude private and local pages, credentials and session information. Opening a note must never contact the site. Require a separate action and destination review to open the link. Retain the original metadata for unknown versions without activating them. Until both reader and writer support this format, copied text stays plain and file links use version 1.
+
+Desktop and command-line mail sessions use the same listener registry, startup and status handling. Headless overrides are process-local. Browser proxies remain in the Browser child process. The native editors and Browser use the same Rust writing rules. The desktop command accepts only the selection and offline action. Only Browser can reach a user-selected local model.
+
 ## Engines
 
 | Need | Choice | Why |

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Send selected Markdown text or the plain text of a test email to a note or document. Link an audio or video file to a note or reminder.
+- Starting the same Email Sandbox project twice from the command line keeps its active listeners so stopping the project can release both ports.
+
 - Email Sandbox queues large messages when several senders connect at once. It also reads more international names and keeps incomplete messages out of the inbox.
 - Open Browser with a customizable new tab, local suggestions, private tabs and keyboard navigation. Resources can release inactive Reader Mode pages while keeping interactive work loaded.
 - Try interactive HTTPS pages and isolated local projects in the Linux development preview. Search inside a page, mute a site or test a live update without reloading the project.

@@ -95,6 +95,7 @@ Search for **Capture and record**. Try *screenshot*, *screen recorder*, *scrolli
 
 Open **All tools → Video Tools → Convert and compress video** or **All tools → Audio Tools → Convert and extract audio**. Choose a file, output format and any trim settings. Nothing else needs to be installed. To save the soundtrack, select a video in the audio tool.
 
+- **Keep a link to the original.** Choose **Send to** above the preview to link the selected file to a note or reminder. If you have several files open, check the name in the list first.
 - **See what happens first.** Below the settings, every track is listed as copied, converted or left out. **Try 5 seconds** makes a short sample and estimates the size.
 - **Cut.** Drag **Start** and **End**, or type a time such as `1:05.5`. **Remove this range** takes the marked range out, and you can mark the next one.
 - **If the player stays empty**, choose **Prepare a preview**. It makes a small copy for looking only. The result always comes from the original.
@@ -656,6 +657,8 @@ In JSON Studio, switch to **Table** and choose **Open in Spreadsheet Studio** to
 
 [Text & Encoding](developer-tools.md#text-encoding) shares tabs with [Dev Utilities](developer-tools.md#dev-utilities). Under **Options**, choose how to read or save older text files. Use **Save input as…** to change the encoding alone. [Logs & .env Compare](developer-tools.md#logs-env-compare) and [HAR & JWT Inspector](developer-tools.md#har-jwt-inspector) share another row. Open a large log in sections, then choose **Save all matches…** to include the whole file in the search. Check sensitive details before sharing a result.
 
+To copy a test email into a note or document, open the message and choose **Dev tools → Send to**. This option copies the entire plain text, including any codes or private details in it. Check the text before saving. Attachments and message headers stay behind. The option appears only when the email has plain text.
+
 To [preview a test email](developer-tools.md#test-emails-locally), open **Email Sandbox**. To [make a QR code](developer-tools.md#qr-barcodes), choose **QR & Barcodes**. Use **Check image** to read a saved code from a picture. For [printable labels](developer-tools.md#plan-a-batch), choose **Batch**, review the layout and choose **Export PDF…**. [Browse all Developer Tools](developer-tools.md).
 
 ## Capture
@@ -747,6 +750,8 @@ Choose the moon to darken the current site. Browser remembers the choice for tha
 ### Continue in Markdown Studio
 
 In Reader Mode, choose **Send to Studio** to open the whole article as a new Markdown document in the main window, with its address at the top. Browser says so if the article is too long to send. You can also send a draft from Writing Assistant. Private tabs cannot send anything.
+
+In Markdown Studio, select words in the source and choose **Send to** on the bottom bar. Choose **Notes & Reminders** or **Document Studio** to copy just those words. You can use this with an article from Reader Mode too.
 
 ### Keyboard shortcuts in Browser
 
