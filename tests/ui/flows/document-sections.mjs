@@ -29,6 +29,7 @@ export default async function documentSections({ out, fx, answer, view, shot, pa
   await menu('Insert', 'Page break before');
   await go(3);
   await menu('Insert', 'Section break');
+  await view().locator('.paper-sheet [data-at="2"]').scrollIntoViewIfNeeded();
   await view().getByText('Section 2', { exact: false }).first().waitFor();
 
   // The second section lies wide and has two columns. The first one stays upright.

@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 
 /** Pages, margins and indents while writing are those of the saved PDF, also in a long document. */
@@ -14,6 +16,15 @@ export default async function documentRealPages({ home, out, post, answer, view,
         'from docx.shared import Pt',
         'doc=Document(); r=random.Random(int(sys.argv[3])); n=int(sys.argv[2])',
         'doc.styles["Normal"].font.name="Liberation Sans"',
+        'if int(sys.argv[3]) == 10:',
+        '  from docx.oxml import OxmlElement',
+        '  doc.settings.element.append(OxmlElement("w:mirrorMargins"))',
+        '  section=doc.sections[0]',
+        '  section.left_margin=Pt(96); section.right_margin=Pt(84)',
+        '  section.different_first_page_header_footer=True',
+        '  section.first_page_header.paragraphs[0].text="Opening"',
+        '  section.header.paragraphs[0].text="Running"',
+        '  section.footer.paragraphs[0].text="Foot"',
         'words="river stone garden window letter morning paper bridge yellow small".split()',
         'for i in range(n):',
         '  p=doc.add_paragraph(f"No{i} "+" ".join(r.choice(words) for _ in range(r.randint(3,160))))',
@@ -56,19 +67,39 @@ export default async function documentRealPages({ home, out, post, answer, view,
       }
       return first;
     });
+  const digest = (path) => createHash('sha256').update(readFileSync(path)).digest('hex');
   for (const seed of [10, 14, 16]) {
     const source = join(home, `Long${seed}.docx`),
       pdf = join(out, `Long${seed}.pdf`);
     make(source, 60, seed);
+    const original = digest(source);
     await open(source);
     const screen = await onScreen();
+    if (seed === 10) {
+      const flow = editor().locator('.flow'),
+        headers = flow.getByRole('group', { name: 'Header', exact: true }),
+        footer = flow.getByRole('group', { name: 'Footer', exact: true }).nth(1);
+      assert.equal((await headers.nth(0).innerText()).trim(), 'Opening');
+      assert.equal((await headers.nth(1).innerText()).trim(), 'Running');
+      assert.equal((await footer.innerText()).trim(), 'Foot');
+      const body = await flow.locator(':scope > .text').boundingBox(),
+        sheets = flow.locator('.sheet');
+      assert.ok((await sheets.nth(1).boundingBox()).x > (await sheets.nth(0).boundingBox()).x, 'the binding changes sides');
+      for (const edge of [headers.nth(0), headers.nth(1), footer]) {
+        const box = await edge.boundingBox();
+        assert.ok(Math.abs(box.x - body.x) < 1 && Math.abs(box.width - body.width) < 1, 'page edges align with the text');
+      }
+    }
     await answer(pdf);
     await editor().getByRole('button', { name: 'Save as PDF', exact: true }).click();
     await editor().getByText(/Exported PDF/).waitFor({ timeout: 60000 });
-    const saved = execFileSync('pdftotext', [pdf, '-'], { encoding: 'utf8' })
+    assert.equal(digest(source), original, 'export kept the original Word file');
+    const pages = execFileSync('pdftotext', [pdf, '-'], { encoding: 'utf8' })
       .split('\f')
-      .slice(0, -1)
-      .map((text) => /\bNo\d+/.exec(text)?.[0] ?? '');
+      .slice(0, -1);
+    if (seed === 10)
+      pages.forEach((text, i) => assert.deepEqual(text.match(/\b(?:Opening|Running)\b/g), [i ? 'Running' : 'Opening']));
+    const saved = pages.map((text) => /\bNo\d+/.exec(text)?.[0] ?? '');
     assert.deepEqual(screen, saved, 'seed ' + seed);
     await editor().getByLabel('Zoom', { exact: true }).selectOption('80');
     await page.waitForTimeout(300);
@@ -103,18 +134,21 @@ export default async function documentRealPages({ home, out, post, answer, view,
   const long = join(home, 'Book.docx');
   make(long, 1200, 9);
   await open(long);
-  const time = await editor().evaluate(async (el) => {
-    el.querySelectorAll('.para')[600].click();
+  const middle = editor().locator('.para').nth(600);
+  await middle.click();
+  const beforeTyping = await middle.textContent();
+  const time = await middle.evaluate(async (el) => {
     await new Promise((done) => setTimeout(done, 1000));
     const times = [];
     for (let i = 0; i < 25; i++) {
       const start = performance.now();
-      document.execCommand('insertText', false, 'a');
+      if (!el.contains(document.activeElement) || !document.execCommand('insertText', false, 'a')) throw new Error('Insertion failed');
       await new Promise((done) => requestAnimationFrame(() => setTimeout(done)));
       times.push(performance.now() - start);
     }
     return times.sort((a, b) => a - b)[12];
   });
+  assert.equal((await middle.textContent()).length, beforeTyping.length + 25, 'all 25 keystrokes reached the middle paragraph');
   const count = (await pageText().textContent()).trim();
   console.log(`     a letter in the middle of ${/\d+$/.exec(count)[0]} pages: ${Math.round(time)} ms`);
 }

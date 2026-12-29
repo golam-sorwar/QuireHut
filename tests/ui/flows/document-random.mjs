@@ -156,8 +156,11 @@ d.save(sys.argv[1])`,
         area.textContent = b?.text ?? '';
         select(Math.min(x, y), Math.max(x, y));
       };
-      const press = (key, more = {}) =>
-        keys({ key, target: area, isComposing: false, preventDefault() {}, stopPropagation() {}, ...more });
+      const press = (key, more = {}) => {
+        let handled = false;
+        keys({ key, target: area, isComposing: false, preventDefault: () => (handled = true), stopPropagation() {}, ...more });
+        if (key === 'Enter') assert.ok(handled, 'the editor must handle paragraph breaks');
+      };
       const log = [];
       const steps = {
         type: () => {

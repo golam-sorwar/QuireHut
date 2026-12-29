@@ -171,6 +171,11 @@ onBeforeUnmount(() => watching?.disconnect());
 const drawn = computed(() => props.pages.filter((p) => p.n === props.editing || (p.n >= props.from && p.n <= props.to)));
 /** Pages of a book have the wider margin on the inner side. The words stay where they are and the paper moves. */
 const shift = (p: Page) => (props.mirrored && !(p.number % 2) ? inner.value - outer.value : 0);
+/** The covers move with the paper, but their words stay aligned with the body. */
+function edgeStyle(p: Page): CSSProperties {
+  const offset = shift(p);
+  return { left: offset + 'px', paddingLeft: inner.value - offset + 'px', paddingRight: outer.value + offset + 'px' };
+}
 /** Something taller than a page goes on over its end. */
 const over = (p: Page) => laid.value.filled[p.n]! > props.room(p).height + 1;
 </script>
@@ -203,9 +208,9 @@ const over = (p: Page) => laid.value.filled[p.n]! > props.room(p).height + 1;
           class="cover"
           :style="{
             top: p.n * step + 'px',
-            left: shift(p) + 'px',
+            ...edgeStyle(p),
             height: room(p).top + 'px',
-            padding: `${px(paper.head)}px ${outer}px 0 ${inner}px`,
+            paddingTop: px(paper.head) + 'px',
           }"
         >
           <slot name="edge" part="headers" :page="p" />
@@ -214,9 +219,9 @@ const over = (p: Page) => laid.value.filled[p.n]! > props.room(p).height + 1;
           class="cover foot"
           :style="{
             top: p.n * step + height - room(p).bottom + 'px',
-            left: shift(p) + 'px',
+            ...edgeStyle(p),
             height: room(p).bottom + 'px',
-            padding: `0 ${outer}px ${px(paper.foot)}px ${inner}px`,
+            paddingBottom: px(paper.foot) + 'px',
             background: over(p) ? 'none' : undefined,
           }"
         >

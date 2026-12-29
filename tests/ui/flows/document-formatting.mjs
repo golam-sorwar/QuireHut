@@ -145,7 +145,7 @@ export default async function documentFormatting({ home, out, post, answer, view
   await dialog.getByLabel('Left (mm)', { exact: true }).fill('250');
   await dialog
     .getByRole('alert')
-    .getByText(/less than 20 mm/)
+    .filter({ hasText: /less than 20 mm/ })
     .waitFor();
   await dialog.getByLabel('Left (mm)', { exact: true }).fill('30');
   await shot('document-page-setup');
