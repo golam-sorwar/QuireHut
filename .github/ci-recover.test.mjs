@@ -942,9 +942,16 @@ test('a cancelled run is not retried for an internal server error annotation', a
 });
 
 test('a queued and an assigned cancellation do not lock the commit as broken or permit an automatic retry', async () => {
-  const running = { ...job, id: 32, runner_id: 17, steps: [{ name: 'Rust tests', conclusion: 'cancelled' }] };
-  const jobs = [job, running, result];
-  const get = () => [];
+  const running = {
+    ...job,
+    id: 32,
+    name: 'test (ubuntu-24.04, true, linux-x64)',
+    runner_id: 17,
+    steps: [{ name: 'Rust tests', conclusion: 'cancelled' }],
+  };
+  const gate = { ...result, steps: [{ name: 'Require every selected check to succeed', conclusion: 'failure' }] };
+  const jobs = [job, running, gate];
+  const get = (path) => path.startsWith('check-runs/10/annotations?') ? unavailable() : [];
   strictEqual(await classifyFailure(run, jobs, get), 'infra');
   strictEqual(await planRetry(run, jobs, get), null);
 });
