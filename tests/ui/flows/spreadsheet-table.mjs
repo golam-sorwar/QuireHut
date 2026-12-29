@@ -85,6 +85,8 @@ b.save(sys.argv[1])`,
   await head('Customer').click();
   await menu('Insert', 'Insert column right');
   await head('Column1').waitFor();
+  // The sheet is read again after a new column. The table is known once all of it is here.
+  await side.getByRole('button', { name: 'Make ordinary cells' }).waitFor();
   await calm();
   assert.equal(await side.locator('legend').innerText(), 'A2:E6');
   await answer(dest);
