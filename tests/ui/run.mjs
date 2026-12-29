@@ -68,11 +68,18 @@ const helpers = (app) => {
       await page.locator('.tool-item .card').filter({ hasText: 'Batch and recipes' }).click();
       await view().getByRole('heading', { level: 1, name: 'Batch' }).waitFor();
     },
+    /** Ends when the chooser has given its files. While one is open the application opens no second one. */
     choose: async (...files) => {
       await app.answer(...files);
-      await view()
-        .getByRole('button', { name: /^Choose (files|a file)$/ })
-        .click();
+      const [closed] = await Promise.all([
+        page.waitForResponse(
+          (r) => new URL(r.url()).pathname === '/call' && (r.request().postData() ?? '').startsWith('{"do":"pick'),
+        ),
+        view()
+          .getByRole('button', { name: /^Choose (files|a file)$/ })
+          .click(),
+      ]);
+      await closed.finished();
     },
     press: (name) => view().getByRole('button', { name, exact: true }).click(),
     /** Chooses from the menus above a document or spreadsheet: the title, any submenu, then the entry. */
@@ -4687,11 +4694,21 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     // At once, before the outline can have been renewed: the same section goes back.
     await page.keyboard.press('Alt+ArrowUp');
     await until(async () => (await value()) === calm, 'and moved back');
-    for (const k of ['Alt+ArrowDown', 'Alt+ArrowUp', 'Alt+ArrowDown', 'Alt+ArrowUp']) await page.keyboard.press(k);
-    await page.waitForTimeout(500);
+    // Every move is written to the engine by itself. When the outline is as before, the two above are answered.
+    const follows = async () => (await outline.locator('.name').allTextContents()).at(-1).trim() === 'B';
+    await until(follows, 'the outline is as before');
+    // The next four are done when the fourth is answered, however long an answer takes.
+    let written = 0;
+    const [last] = await Promise.all([
+      page.waitForResponse((r) => (r.request().postData() ?? '').includes('"ask":"steps"') && ++written === 4),
+      (async () => {
+        for (const k of ['Alt+ArrowDown', 'Alt+ArrowUp', 'Alt+ArrowDown', 'Alt+ArrowUp']) await page.keyboard.press(k);
+      })(),
+    ]);
+    await last.finished();
     assert.equal(await value(), calm, 'quick keys move the same section');
 
-    await until(async () => (await outline.locator('.name').allTextContents()).at(-1).trim() === 'B', 'the outline follows');
+    await until(follows, 'the outline follows');
 
     // Going to a place, back and forward.
     await outline.getByRole('button', { name: 'B', exact: true }).click();

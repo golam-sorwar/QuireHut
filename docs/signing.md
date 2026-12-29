@@ -27,6 +27,7 @@ The workflow checks the owner and frozen commit and requests one private draft i
 CI and the installers run at the same time:
 
 - The workflow uses a manual **ci** run that exists for the commit, also while it is still running. Otherwise it starts one. A finished run is judged first.
+- A release never accepts a **ci** run that kept earlier results, which its title shows by ending with `with reused results`: the workflow stops before it builds anything when such a run is the newest one for the commit, publication refuses it, and the owner starts a full **ci** run on `main` first.
 - No draft is written before that run is green. The job `wait-for-ci` waits for it, at most four hours, and the job `draft` looks once more directly before it writes.
 - A real failure in **ci** stops the installers. A real failure of an installer leaves **ci** running, so that the next start for the same commit can use it.
 - If `main` moves, the workflow stops the installers and a **ci** run that it started itself. It never stops one that the owner started by hand.

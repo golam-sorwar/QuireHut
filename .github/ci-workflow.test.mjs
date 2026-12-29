@@ -8,6 +8,8 @@ import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { readWorkspace } from './ci-packages.mjs';
 import { priorGreenCi } from './ci-preserve.mjs';
+import { describe, outputs as reuseOutputs, plan as reusePlan, reusedSuffix, title as fullTitle } from './ci-reuse.mjs';
+import { requiredJobs } from './prepare-release.mjs';
 
 const workflow = readFileSync('.github/workflows/ci.yml', 'utf8');
 const parallel = readFileSync('.github/ci-parallel-runner.mjs', 'utf8');
@@ -1206,7 +1208,12 @@ test('ci, release and recovery pin every action to a full commit', () => {
 test('scope selects only the changes of a pull request when main advances', (t) => {
   const steps = stepsOf(jobsOf(workflow).scope);
   const checkout = steps.find((step) => step.includes('actions/checkout@'));
-  strictEqual(valueOf(checkout, 'fetch-depth'), '2');
+  // Two commits, as before, for every run but a manual one that asked to keep earlier results.
+  const depth = valueOf(checkout, 'fetch-depth');
+  strictEqual(depth, "${{ inputs.reuse && '200' || '2' }}");
+  const depthFor = (inputs) => new Function('inputs', `return (${depth.replace(/^\$\{\{|\}\}$/g, '')})`)(inputs);
+  for (const inputs of [{}, { reuse: false }, { reuse: '' }, { expected_sha: 'a'.repeat(40) }]) strictEqual(depthFor(inputs), '2');
+  strictEqual(depthFor({ reuse: true }), '200');
   ok(!/ref:/.test(checkout));
   const step = steps.find((step) => step.includes('- name: Select checks from the complete merge diff'));
   const script = step
@@ -1541,7 +1548,16 @@ test('the split lint jobs keep the names the publication gate requires', () => {
   ]) {
     strictEqual(valueOf(jobs[job], 'runs-on'), os);
     ok(!/strategy:|matrix\./.test(jobs[job].split('    steps:\n')[0]), job);
-    strictEqual(valueOf(jobs[job], 'if'), "needs.scope.outputs.route == 'full' && needs.scope.outputs.app == 'true'");
+    const kept = `needs.scope.outputs.reuse_${job.replace('-', '_')}`;
+    const condition = valueOf(jobs[job], 'if');
+    strictEqual(condition, `needs.scope.outputs.route == 'full' && needs.scope.outputs.app == 'true' && ${kept} != 'reuse'`);
+    // Only the word that the job scope writes for a kept result skips the lint. No output at all runs it.
+    const runs = (outputs) => Boolean(new Function('needs', `return (${condition})`)({ scope: { outputs } }));
+    for (const value of [undefined, '', 'run', 'true', 'REUSE'])
+      strictEqual(runs({ route: 'full', app: 'true', [`reuse_${job.replace('-', '_')}`]: value }), true, String(value));
+    strictEqual(runs({ route: 'full', app: 'true', [`reuse_${job.replace('-', '_')}`]: 'reuse' }), false);
+    strictEqual(runs({ route: 'frontend', app: 'true' }), false);
+    strictEqual(runs({ route: 'full', app: 'false' }), false);
     strictEqual(valueOf(jobs[job], 'needs'), '[scope, preflight]');
   }
   ok(names.includes(valueOf(jobs['lint-linux'], 'name')));
@@ -1635,10 +1651,15 @@ test('a failed lint on Linux or Windows fails CI result', () => {
 
 test('a change to the page alone is also tested on macOS and Windows', () => {
   const jobs = jobsOf(workflow);
+  // The third case is a manual run that keeps the Mac or Windows tests after a change to the page.
   strictEqual(
     valueOf(jobs.frontend, 'if'),
-    "needs.scope.outputs.route == 'frontend' || needs.scope.outputs.route == 'frontend-tests'",
+    "needs.scope.outputs.route == 'frontend' || needs.scope.outputs.route == 'frontend-tests' || needs.scope.outputs.reuse_page == 'true'",
   );
+  const pages = (outputs) => Boolean(new Function('needs', `return (${valueOf(jobs.frontend, 'if')})`)({ scope: { outputs } }));
+  for (const route of ['frontend', 'frontend-tests']) strictEqual(pages({ route }), true, route);
+  for (const reuse_page of [undefined, '', 'false', 'reuse']) strictEqual(pages({ route: 'full', reuse_page }), false);
+  strictEqual(pages({ route: 'full', reuse_page: 'true' }), true);
   deepStrictEqual([...jobs.frontend.matchAll(/\{ os: ([\w.-]+),/g)].map((m) => m[1]), ['macos-15', 'windows-2022']);
   match(jobs.frontend, /pnpm build && pnpm test\n/);
   ok(!/continue-on-error/.test(jobs.frontend));
@@ -2037,6 +2058,10 @@ test('a push, an update or a merge of a pull request starts nothing in the full 
       '        description: Frozen main commit supplied by the release controller',
       '        type: string',
       "        default: ''",
+      '      reuse:',
+      '        description: Keep earlier results that this commit cannot change. Such a run never validates a release',
+      '        type: boolean',
+      '        default: false',
     ].join('\n'),
   );
   ok(!/^  (?:push|schedule|pull_request_target|workflow_run|merge_group|workflow_call|release|create):/m.test(workflow));
@@ -2069,9 +2094,11 @@ test('CI result names the first failure with the rights it already has and witho
   ok(!/: write/.test(jobs.result));
   const steps = stepsOf(jobs.result);
   const gate = steps.findIndex((step) => step.includes('jq -e --arg event'));
-  const fetch = steps.findIndex((step) => step.includes('sparse-checkout: .github/ci-result.mjs'));
+  // One checkout fetches the two scripts of this job, and nothing else of the repository.
+  const fetch = steps.findIndex((step) => step.includes('.github/ci-result.mjs\n') && step.includes('sparse-checkout'));
   const says = steps.findIndex((step) => step.includes('run: node .github/ci-result.mjs\n'));
   ok(gate >= 0 && gate < fetch && fetch < says);
+  match(steps[fetch], /\n          sparse-checkout: \|\n            \.github\/ci-result\.mjs\n            \.github\/ci-reuse\.mjs\n          sparse-checkout-cone-mode: false\n/);
   // Both run after a failed verdict as well, and only where the verdict itself runs.
   const when = "always() && (github.event_name != 'pull_request' || github.event.label.name == 'ci:run')";
   for (const at of [fetch, says]) {
@@ -2084,10 +2111,323 @@ test('CI result names the first failure with the rights it already has and witho
   ok(!/\bref:/.test(steps[fetch]));
   strictEqual(valueOf(steps[says], 'GH_TOKEN'), '${{ github.token }}');
   strictEqual(valueOf(steps[says], 'CHECKS'), '${{ toJSON(needs) }}');
-  strictEqual(valueOf(steps[says], 'GATE'), '${{ steps.gate.outcome }}');
+  // The summary may say "passed" only when the step that decides passed, and the step that confirms kept results
+  // did not fail. That step is skipped in every run that did not ask to keep results.
+  const verdict = valueOf(steps[says], 'GATE');
+  strictEqual(verdict, "${{ steps.gate.outcome == 'success' && steps.kept.outcome != 'failure' && 'success' || 'failure' }}");
+  const said = (gate, kept) =>
+    new Function('steps', `return (${verdict.replace(/^\$\{\{|\}\}$/g, '')})`)({ gate: { outcome: gate }, kept: { outcome: kept } });
+  for (const kept of ['success', 'skipped', undefined, '']) strictEqual(said('success', kept), 'success', String(kept));
+  strictEqual(said('success', 'failure'), 'failure');
+  for (const gate of ['failure', 'cancelled', 'skipped', undefined])
+    for (const kept of ['success', 'skipped', 'failure']) strictEqual(said(gate, kept), 'failure', `${gate} ${kept}`);
   strictEqual(valueOf(steps[says], 'EVENT'), '${{ github.event_name }}');
   // The script reads and writes a summary. It has no request that changes anything.
   const script = readFileSync('.github/ci-result.mjs', 'utf8');
   ok(!/--method|DELETE|POST|PATCH|PUT|::error/.test(script));
   ok(!/process\.exit\((?!0\))|process\.exitCode/.test(script));
+});
+
+/** The checks that a manual run may keep from an earlier one, as the workflow lists them for ci-reuse.mjs. */
+const reuseJobs = () => describe(workflow.match(/^  REUSE_JOBS: >-\n((?: {4}.*\n)+)/m)[1]);
+/** A job name as GitHub writes it for one entry of the matrix. */
+const named = (template, matrix) =>
+  template.replace(/\$\{\{(.*?)\}\}/g, (_, expression) =>
+    String(new Function('matrix', 'format', `return (${expression})`)(matrix, (text, value) => text.replace('{0}', value))),
+  );
+
+test('the list of checks for kept results holds every check a release requires, under the name its job has', () => {
+  const jobs = jobsOf(workflow);
+  const listed = reuseJobs();
+  const names = listed.map((job) => job.name);
+  // A check that the release requires and this list forgets could be skipped without anyone proving it.
+  for (const name of requiredJobs('ci')) ok(names.includes(name), name);
+  for (const name of ['scope', 'website / verify']) ok(names.includes(name), name);
+  // The checks that are quick or decide the rest always run, and only CI result itself is the last one.
+  const kind = (name) => listed.find((job) => job.name === name).kind;
+  for (const name of ['scope', 'preflight', 'website / verify']) strictEqual(kind(name), 'always', name);
+  strictEqual(kind('CI result'), 'self');
+  ok('scope' in jobs && 'preflight' in jobs && !/^    name:/m.test(jobs.scope + jobs.preflight));
+  match(jobs.website, /^    uses: \.\/\.github\/workflows\/site\.yml$/m);
+  match(readFileSync('.github/workflows/site.yml', 'utf8'), /\njobs:\n  verify:\n/);
+  strictEqual(valueOf(jobs.result, 'name'), 'CI result');
+
+  // The entries of the test matrix are the complete matrix of a full run, in its order and with every field,
+  // so a run that keeps nothing starts exactly the jobs of a full run.
+  const matrix = valueOf(jobs.test, 'include').replace(/^\$\{\{|\}\}$/g, '');
+  const started = (outputs) =>
+    new Function('fromJSON', 'needs', `return (${matrix})`)((text) => JSON.parse(text), { scope: { outputs } });
+  const full = started({ route: 'full', os_targets: 'all' });
+  const legs = listed.filter((job) => job.matrix);
+  deepStrictEqual(
+    legs.map((job) => job.leg),
+    full,
+  );
+  strictEqual(full.length, 3);
+  // Each entry builds its name through the template of the job, so a changed template cannot leave an old name here.
+  const template = valueOf(jobs.test, 'name');
+  for (const job of legs) strictEqual(named(template, job.leg), job.name);
+  for (const job of legs) strictEqual(job.matrix, 'reuse_test_matrix');
+  deepStrictEqual(
+    legs.map((job) => job.system),
+    ['linux', 'macos', 'windows'],
+  );
+  for (const [job, os] of legs.map((job) => [job, job.leg.os]))
+    match(os, { linux: /^ubuntu-/, macos: /^macos-/, windows: /^windows-/ }[job.system]);
+
+  // Without an answer about kept results the matrix is the one each route had before.
+  const os = (outputs) => started(outputs).map((leg) => leg.os);
+  deepStrictEqual(os({ route: 'mac', os_targets: 'all' }), ['macos-15']);
+  deepStrictEqual(os({ route: 'frontend', os_targets: 'all' }), ['ubuntu-24.04']);
+  deepStrictEqual(os({ route: 'full', os_targets: 'linux' }), ['ubuntu-24.04']);
+  deepStrictEqual(os({ route: 'full', os_targets: 'all', reuse_test_matrix: '' }), ['ubuntu-24.04', 'macos-15', 'windows-2022']);
+  // With an answer, exactly the entries that still run.
+  deepStrictEqual(os({ route: 'full', os_targets: 'all', reuse_test_matrix: JSON.stringify([legs[0].leg]) }), ['ubuntu-24.04']);
+
+  // The tests of the page that stand in for kept Mac and Windows tests are jobs of this workflow.
+  const pages = [...jobs.frontend.matchAll(/\{ os: ([\w.-]+),/g)].map((m) => named(valueOf(jobs.frontend, 'name'), { os: m[1] }));
+  for (const job of listed.filter((job) => job.page)) ok(pages.includes(job.page), job.page);
+  deepStrictEqual(
+    listed.filter((job) => job.page).map((job) => job.system),
+    ['macos', 'windows'],
+  );
+  // Linux has no such stand-in: its tests run after every change to the page.
+  ok(listed.filter((job) => job.system === 'linux').every((job) => job.page === undefined));
+});
+
+test('a check is skipped for a kept result only by the answer that the job scope gives for that check', () => {
+  const jobs = jobsOf(workflow);
+  const listed = reuseJobs();
+  const declared = jobs.scope.split('    outputs:\n')[1].split('    steps:\n')[0];
+  const reads = (key) => declared.match(new RegExp(`^      ${key}: \\$\\{\\{ steps\\.reuse\\.outputs\\.${key} \\}\\}$`, 'm'));
+  const byName = (name) => Object.values(jobs).filter((job) => valueOf(job, 'name') === name);
+  const single = listed.filter((job) => job.output);
+  deepStrictEqual(single.map((job) => job.output).sort(), ['reuse_browser', 'reuse_lint_linux', 'reuse_lint_windows']);
+  strictEqual(new Set(single.map((job) => job.output)).size, single.length);
+  for (const { name, output } of single) {
+    ok(reads(output), output);
+    const found = byName(name);
+    strictEqual(found.length, 1, name);
+    // The job with this name reads this answer, and no other job does.
+    const condition = valueOf(found[0], 'if');
+    ok(condition.includes(`needs.scope.outputs.${output} != 'reuse'`), name);
+    strictEqual(Object.values(jobs).filter((job) => (valueOf(job, 'if') ?? '').includes(`outputs.${output} `)).length, 1, output);
+    match(valueOf(found[0], 'needs'), /\bscope\b/);
+  }
+  ok(reads('reuse_test_matrix'));
+  const condition = valueOf(jobs.test, 'if').replace(/^\$\{\{|\}\}$/g, '');
+  ok(condition.includes("needs.scope.outputs.reuse_test_matrix != '[]'"));
+  const runs = (outputs) =>
+    Boolean(
+      new Function('cancelled', 'needs', `return (${condition})`)(() => false, {
+        scope: { result: 'success', outputs: { app: 'true', route: 'full', ...outputs } },
+        preflight: { result: 'success' },
+      }),
+    );
+  // Only the empty list skips the tests. No answer, or one that names a system, starts them.
+  for (const reuse_test_matrix of [undefined, '', '[{"os":"windows-2022"}]', '[ ]', 'reuse'])
+    strictEqual(runs({ reuse_test_matrix }), true, String(reuse_test_matrix));
+  strictEqual(runs({ reuse_test_matrix: '[]' }), false);
+  strictEqual(runs({ reuse_test_matrix: '[]', app: 'false' }), false);
+  const browser = valueOf(jobs.browser, 'if').replace(/^\$\{\{|\}\}$/g, '');
+  const browses = (outputs) =>
+    Boolean(
+      new Function('cancelled', 'needs', `return (${browser})`)(() => false, {
+        scope: { result: 'success', outputs: { app: 'true', route: 'full', heavy: 'run', ...outputs } },
+        preflight: { result: 'success' },
+      }),
+    );
+  for (const reuse_browser of [undefined, '', 'run', 'true'])
+    strictEqual(browses({ reuse_browser }), true, String(reuse_browser));
+  strictEqual(browses({ reuse_browser: 'reuse' }), false);
+  for (const more of [{ heavy: 'skip' }, { route: 'mac' }, { route: 'frontend-tests' }]) strictEqual(browses(more), false);
+  for (const key of ['reuse', 'reuse_plan', 'reuse_page']) ok(reads(key), key);
+  // The script writes exactly the answers that the job hands on, and no step but the one of the script writes them.
+  const all = listed.filter((job) => job.output || job.matrix);
+  const head = 'a'.repeat(40);
+  const written = reuseOutputs(reusePlan({ head, required: listed, stop: 'off' }), listed).map((line) => line.split('=')[0]);
+  const handed = [...declared.matchAll(/^      (\w+): \$\{\{ steps\.reuse\.outputs\.(\w+) \}\}$/gm)];
+  for (const [, key, from] of handed) strictEqual(key, from);
+  deepStrictEqual(written.toSorted(), handed.map((m) => m[1]).toSorted());
+  strictEqual(all.length, 6);
+  strictEqual(workflow.split('steps.reuse.outputs.').length - 1, handed.length);
+  // A plan that keeps nothing starts every job: each single answer says "run" and the matrix is the full one.
+  const lines = Object.fromEntries(
+    reuseOutputs(reusePlan({ head, required: listed, stop: 'off' }), listed).map((line) => [
+      line.split('=')[0],
+      line.slice(line.indexOf('=') + 1),
+    ]),
+  );
+  strictEqual(lines.reuse, 'false');
+  strictEqual(lines.reuse_page, 'false');
+  for (const { output } of single) strictEqual(lines[output], 'run');
+  deepStrictEqual(
+    JSON.parse(lines.reuse_test_matrix),
+    listed.filter((job) => job.matrix).map((job) => job.leg),
+  );
+});
+
+test('only a manual run that asks for it keeps earlier results, and its title says so', () => {
+  const jobs = jobsOf(workflow);
+  const input = workflow.split('\non:\n')[1].split('\npermissions:')[0].split('      reuse:\n')[1];
+  // Off unless a person turns it on. The release controller starts CI without it.
+  match(input, /^        type: boolean\n        default: false$/m);
+  const controller = readFileSync('.github/prepare-release.mjs', 'utf8');
+  deepStrictEqual(
+    [...controller.matchAll(/\bstart\('ci', (.*?)\)/g)].map((m) => m[1]),
+    ['{ expected_sha: sha }'],
+  );
+  const steps = stepsOf(jobs.scope);
+  const plans = steps.filter((step) => step.includes('ci-reuse.mjs'));
+  strictEqual(plans.length, 1);
+  const [step] = plans;
+  match(step, /^        id: reuse\n/m);
+  match(step, /^        run: node \.github\/ci-reuse\.mjs plan\n/m);
+  const condition = valueOf(step, 'if');
+  strictEqual(condition, "github.event_name == 'workflow_dispatch' && inputs.reuse");
+  const plansFor = (github, inputs) => Boolean(new Function('github', 'inputs', `return (${condition})`)(github, inputs));
+  strictEqual(plansFor({ event_name: 'workflow_dispatch' }, { reuse: true }), true);
+  for (const reuse of [false, undefined, '']) strictEqual(plansFor({ event_name: 'workflow_dispatch' }, { reuse }), false);
+  // A labelled pull request has no inputs, and no value of one could turn the step on for it.
+  strictEqual(plansFor({ event_name: 'pull_request' }, {}), false);
+  strictEqual(plansFor({ event_name: 'pull_request' }, { reuse: true }), false);
+  // The step runs after the selection it builds on, reads with the token of the job, and gets no other secret.
+  ok(steps.indexOf(step) > steps.findIndex((item) => /^        id: paths$/m.test(item)));
+  ok(!/continue-on-error|secrets\./.test(step));
+  deepStrictEqual(
+    [...step.matchAll(/^          (\w+): (.*)$/gm)].map((m) => m.slice(1)),
+    [
+      ['GH_TOKEN', '${{ github.token }}'],
+      ['REUSE', '${{ inputs.reuse }}'],
+      ['EXPECTED_SHA', '${{ inputs.expected_sha }}'],
+    ],
+  );
+  // The job keeps the rights it had: it reads, and it writes nothing.
+  deepStrictEqual(
+    [...jobs.scope.split('    outputs:\n')[0].matchAll(/^      ([\w-]+): (\w+)$/gm)].map((m) => m.slice(1)),
+    [
+      ['contents', 'read'],
+      ['actions', 'read'],
+      ['pull-requests', 'read'],
+    ],
+  );
+
+  // The title of a full run is the one the release looks for. Only the input adds the words that the release refuses.
+  const name = workflow.match(/^run-name: >-\n  \$\{\{(.*)\}\}\n/m)[1];
+  const titled = (github, inputs) =>
+    new Function('github', 'inputs', 'format', `return (${name})`)(github, inputs, (text, ...values) =>
+      text.replace(/\{(\d)\}/g, (_, i) => values[Number(i)]),
+    );
+  const sha = 'b'.repeat(40);
+  const manual = { event_name: 'workflow_dispatch', sha };
+  for (const inputs of [{}, { reuse: false }, { reuse: '' }, { expected_sha: sha }])
+    strictEqual(titled(manual, inputs), fullTitle(sha));
+  strictEqual(titled(manual, { reuse: true }), fullTitle(sha) + reusedSuffix);
+  strictEqual(reusedSuffix, ' with reused results');
+  strictEqual(workflow.split("' with reused results'").length, 2);
+  const pull = { event_name: 'pull_request', sha, event: { pull_request: { number: 7, base: { sha: 'c'.repeat(40) } } } };
+  for (const inputs of [{}, { reuse: true }]) strictEqual(titled(pull, inputs), `PR #7 against ${'c'.repeat(40)}`);
+  // The release and the publication refuse that ending by the same words.
+  ok(readFileSync('.github/prepare-release.mjs', 'utf8').includes("endsWith(' with reused results')"));
+  ok(readFileSync('scripts/publish.sh', 'utf8').includes('endswith(" with reused results")'));
+});
+
+test('a kept result turns CI result green only after the step that proves it, and nothing forgives that step', () => {
+  const jobs = jobsOf(workflow);
+  const steps = stepsOf(jobs.result);
+  const at = (text) => steps.findIndex((step) => step.includes(text));
+  const kept = at('        id: kept\n');
+  const [gate, fetch, says] = [
+    at('jq -e --arg event'),
+    at('            .github/ci-reuse.mjs\n'),
+    at('run: node .github/ci-result.mjs\n'),
+  ];
+  ok(gate >= 0 && gate < fetch && fetch < kept && kept < says);
+  match(steps[kept], /^        run: node \.github\/ci-reuse\.mjs verify\n/m);
+  // A failure of this step fails the job, like a failure of the step "gate". The two steps beside it only report.
+  ok(!/continue-on-error/.test(steps[kept]));
+  ok(!/continue-on-error/.test(jobs.result.split('    steps:\n')[0]));
+  const condition = valueOf(steps[kept], 'if');
+  strictEqual(condition, "always() && github.event_name == 'workflow_dispatch' && inputs.reuse");
+  const proves = (github, inputs) =>
+    Boolean(new Function('always', 'github', 'inputs', `return (${condition})`)(() => true, github, inputs));
+  // In every manual run that asked for it, also after the step "gate" or the checkout failed. Never elsewhere.
+  strictEqual(proves({ event_name: 'workflow_dispatch' }, { reuse: true }), true);
+  for (const reuse of [false, undefined, '']) strictEqual(proves({ event_name: 'workflow_dispatch' }, { reuse }), false);
+  strictEqual(proves({ event_name: 'pull_request' }, { reuse: true }), false);
+  deepStrictEqual(
+    [...steps[kept].matchAll(/^          (\w+): (.*)$/gm)].map((m) => m.slice(1)),
+    [
+      ['GH_TOKEN', '${{ github.token }}'],
+      ['REUSE_PLAN', '${{ needs.scope.outputs.reuse_plan }}'],
+    ],
+  );
+  // Both uses of the script are a step of their own, so a wrong argument can never read as a passed check.
+  strictEqual(workflow.split('ci-reuse.mjs plan').length, 2);
+  strictEqual(workflow.split('ci-reuse.mjs verify').length, 2);
+  deepStrictEqual(
+    [...jobs.result.split('    steps:\n')[0].matchAll(/^      ([\w-]+): (\w+)$/gm)].map((m) => m.slice(1)),
+    [
+      ['contents', 'read'],
+      ['actions', 'read'],
+      ['checks', 'read'],
+    ],
+  );
+
+  // The step "gate" accepts a skipped check only in a manual run, only when the job scope said that results are
+  // kept, and only for the check that scope named. Everything else is as strict as in a full run.
+  const outputs = { app: 'true', site: 'true', route: 'full', packages: 'all', heavy: 'run' };
+  const needs = (more, results = {}) => {
+    const all = { scope: { result: 'success', outputs: { ...outputs, ...more } }, frontend: { result: 'skipped' } };
+    for (const job of ['website', 'preflight', 'lint-linux', 'lint-windows', 'test', 'browser']) all[job] = { result: 'success' };
+    for (const [job, result] of Object.entries(results)) all[job] = { result };
+    return all;
+  };
+  const answers = {
+    'lint-linux': ['reuse_lint_linux', 'reuse'],
+    'lint-windows': ['reuse_lint_windows', 'reuse'],
+    test: ['reuse_test_matrix', '[]'],
+    browser: ['reuse_browser', 'reuse'],
+  };
+  for (const [job, [key, value]] of Object.entries(answers)) {
+    const skipped = { [job]: 'skipped' };
+    ok(passed(needs({ reuse: 'true', [key]: value }, skipped), 'workflow_dispatch'), job);
+    // The same answer never forgives a check that ran and failed, or one that was stopped.
+    for (const result of ['failure', 'cancelled', 'timed_out', 'neutral', '', null])
+      ok(!passed(needs({ reuse: 'true', [key]: value }, { [job]: result }), 'workflow_dispatch'), `${job} ${result}`);
+    // Without the word of scope that results are kept, or with another answer, a skipped check fails the run.
+    for (const reuse of ['false', '', undefined, 'TRUE', true])
+      ok(!passed(needs({ reuse, [key]: value }, skipped), 'workflow_dispatch'), `${job} reuse ${reuse}`);
+    for (const other of ['run', '', undefined, 'true', '[ ]'])
+      ok(!passed(needs({ reuse: 'true', [key]: other }, skipped), 'workflow_dispatch'), `${job} ${other}`);
+    // The answer for one check never covers another one.
+    for (const else_ of Object.keys(answers).filter((name) => name !== job))
+      ok(!passed(needs({ reuse: 'true', [key]: value }, { [else_]: 'skipped' }), 'workflow_dispatch'), `${job} for ${else_}`);
+    // A pull request never keeps a result, whatever the outputs say.
+    ok(!passed(needs({ reuse: 'true', [key]: value }, skipped)), `${job} in a pull request`);
+  }
+  // Scope, preflight and the website always run. No answer skips them.
+  const every = {
+    reuse: 'true',
+    reuse_lint_linux: 'reuse',
+    reuse_lint_windows: 'reuse',
+    reuse_test_matrix: '[]',
+    reuse_browser: 'reuse',
+  };
+  const none = { 'lint-linux': 'skipped', 'lint-windows': 'skipped', test: 'skipped', browser: 'skipped' };
+  ok(passed(needs(every, none), 'workflow_dispatch'));
+  for (const job of ['preflight', 'website']) ok(!passed(needs(every, { ...none, [job]: 'skipped' }), 'workflow_dispatch'), job);
+  ok(!passed({ ...needs(every, none), scope: { result: 'skipped', outputs: { ...outputs, ...every } } }, 'workflow_dispatch'));
+  // A check that ran although scope said it is kept still passes: a fresh result is never worse than a kept one.
+  ok(passed(needs(every, { ...none, test: 'success' }), 'workflow_dispatch'));
+  // When scope asks for the tests of the page on the other systems, they must have run and passed.
+  const page = { ...every, reuse_page: 'true' };
+  ok(passed(needs(page, { ...none, frontend: 'success' }), 'workflow_dispatch'));
+  for (const result of ['skipped', 'failure', 'cancelled'])
+    ok(!passed(needs(page, { ...none, frontend: result }), 'workflow_dispatch'), result);
+  // And without that answer they must not have run, as in every full run.
+  ok(!passed(needs(every, { ...none, frontend: 'success' }), 'workflow_dispatch'));
+  // The narrower routes of a pull request stay closed to a manual run that keeps results.
+  for (const route of ['frontend', 'mac', 'frontend-tests'])
+    ok(!passed(needs({ ...every, route }, none), 'workflow_dispatch'), route);
 });

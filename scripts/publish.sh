@@ -58,6 +58,7 @@ accept_ci() {
     elif .head_sha != $sha then "wrong commit (\(.head_sha))"
     elif .status != "completed" then "status is \(.status)"
     elif .conclusion != "success" then "conclusion is \(.conclusion)"
+    elif ((.display_title // "") | endswith(" with reused results")) then "it kept results of earlier runs"
     else "ok"
     end' <<< "$runs")
   [ "$ci_check" = ok ] || stop "CI run on $ci_sha rejected: $ci_check."

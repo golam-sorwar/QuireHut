@@ -5,7 +5,7 @@
 # used by the release controller.
 name: ci
 run-name: >-
-  ${{ github.event_name == 'pull_request' && format('PR #{0} against {1}', github.event.pull_request.number, github.event.pull_request.base.sha) || format('Production CI at {0}', github.sha) }}
+  ${{ github.event_name == 'pull_request' && format('PR #{0} against {1}', github.event.pull_request.number, github.event.pull_request.base.sha) || format('Production CI at {0}{1}', github.sha, inputs.reuse && ' with reused results' || '') }}
 on:
   pull_request:
     types: [labeled]
@@ -15,6 +15,10 @@ on:
         description: Frozen main commit supplied by the release controller
         type: string
         default: ''
+      reuse:
+        description: Keep earlier results that this commit cannot change. Such a run never validates a release
+        type: boolean
+        default: false
 permissions:
   contents: read
 # Production CI, pull-request CI and ignored label events never share a queue.
@@ -39,6 +43,22 @@ env:
   CARGO_INCREMENTAL: "0"
   # The app supports macOS 12.0 (minimumSystemVersion). A newer runner image must not raise that floor.
   MACOSX_DEPLOYMENT_TARGET: "12.0"
+  # The required checks of a manual run, for ci-reuse.mjs. `kind` says which changes reach a check, `output` and
+  # `matrix` name the output of the job scope that its job reads, `leg` is its entry in the matrix of the tests,
+  # and `page` is the job that tests the page on the same system. The names are those of scripts/publish.sh.
+  REUSE_JOBS: >-
+    [
+    {"name": "CI result", "kind": "self"},
+    {"name": "scope", "kind": "always"},
+    {"name": "preflight", "kind": "always"},
+    {"name": "website / verify", "kind": "always"},
+    {"name": "lint (ubuntu-24.04, --features ff-worker/heif)", "kind": "lint", "system": "linux", "output": "reuse_lint_linux"},
+    {"name": "lint (windows-2022)", "kind": "lint", "system": "windows", "output": "reuse_lint_windows"},
+    {"name": "test (ubuntu-24.04, true, linux-x64)", "kind": "test", "system": "linux", "matrix": "reuse_test_matrix", "leg": {"os": "ubuntu-24.04", "fallback_os": "ubuntu-24.04", "heif": true, "media": "linux-x64"}},
+    {"name": "browser (ubuntu-24.04)", "kind": "browser", "system": "linux", "output": "reuse_browser"},
+    {"name": "test (macos-15, false, macos-apple-silicon)", "kind": "test", "system": "macos", "matrix": "reuse_test_matrix", "leg": {"os": "macos-15", "fallback_os": "macos-26", "heif": false, "media": "macos-apple-silicon"}, "page": "frontend (macos-15)"},
+    {"name": "test (windows-2022, false)", "kind": "test", "system": "windows", "matrix": "reuse_test_matrix", "leg": {"os": "windows-2022", "fallback_os": "windows-2022", "heif": false}, "page": "frontend (windows-2022)"}
+    ]
 # Only a run started by hand on main saves caches. Everything else reads them, so a
 # pull request takes no space from the entries that main and the releases need.
 jobs:
@@ -84,12 +104,21 @@ jobs:
       packages: ${{ steps.paths.outputs.packages }}
       os_targets: ${{ steps.paths.outputs.os_targets }}
       heavy: ${{ steps.paths.outputs.heavy }}
+      # Empty unless a manual run asked to keep earlier results. See ci-reuse.mjs.
+      reuse: ${{ steps.reuse.outputs.reuse }}
+      reuse_plan: ${{ steps.reuse.outputs.reuse_plan }}
+      reuse_page: ${{ steps.reuse.outputs.reuse_page }}
+      reuse_lint_linux: ${{ steps.reuse.outputs.reuse_lint_linux }}
+      reuse_lint_windows: ${{ steps.reuse.outputs.reuse_lint_windows }}
+      reuse_browser: ${{ steps.reuse.outputs.reuse_browser }}
+      reuse_test_matrix: ${{ steps.reuse.outputs.reuse_test_matrix }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # A pull request checkout is the merge commit and its two parents.
-          fetch-depth: 2
+          # A pull request checkout is the merge commit and its two parents. A run that keeps earlier results
+          # compares its commit with the commits of those runs, and looks no further back than 200 commits.
+          fetch-depth: ${{ inputs.reuse && '200' || '2' }}
       - name: Check the title before selecting expensive checks
         id: title
         if: github.event_name == 'pull_request'
@@ -138,6 +167,16 @@ jobs:
           else
             printf 'app=true\nsite=true\npackages=all\nroute=full\nos_targets=all\nheavy=run\n' >> "$GITHUB_OUTPUT"
           fi
+      # Only a manual run on main that asked for it, and never the validation of a release. The step reads earlier
+      # runs and this checkout, and writes nothing but its outputs and the summary. Whatever it cannot prove runs.
+      - name: Keep earlier results that this commit cannot change
+        id: reuse
+        if: github.event_name == 'workflow_dispatch' && inputs.reuse
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REUSE: ${{ inputs.reuse }}
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: node .github/ci-reuse.mjs plan
       # Admission control reads the pull request and earlier runs. It writes nothing, and the scope job keeps
       # its read-only access to the contents. Only a first attempt requested by the label ci:run can be refused.
       - name: Decide pull request admission
@@ -297,7 +336,7 @@ jobs:
   # fails, and waiting would add the whole Linux lint to every run. Preflight has refused wrong formatting before
   # either starts, and CI result needs every lint, so a lint that fails still fails the run.
   lint-linux:
-    if: needs.scope.outputs.route == 'full' && needs.scope.outputs.app == 'true'
+    if: needs.scope.outputs.route == 'full' && needs.scope.outputs.app == 'true' && needs.scope.outputs.reuse_lint_linux != 'reuse'
     needs: [scope, preflight]
     # The name stays the one the publication gate requires.
     name: lint (ubuntu-24.04, --features ff-worker/heif)
@@ -471,7 +510,7 @@ jobs:
           CACHE_FOUND: ${{ steps.found.outputs.libraries }}
         run: node .github/ci-report.mjs summary
   lint-windows:
-    if: needs.scope.outputs.route == 'full' && needs.scope.outputs.app == 'true'
+    if: needs.scope.outputs.route == 'full' && needs.scope.outputs.app == 'true' && needs.scope.outputs.reuse_lint_windows != 'reuse'
     needs: [scope, preflight]
     # The name stays the one the publication gate requires.
     name: lint (windows-2022)
@@ -612,7 +651,8 @@ jobs:
   # Windows, so its tests run there as well. The full route already runs them inside its test jobs.
   frontend:
     needs: [scope, preflight]
-    if: needs.scope.outputs.route == 'frontend' || needs.scope.outputs.route == 'frontend-tests'
+    # Also in a manual run that keeps the Mac or Windows tests after a change to the page.
+    if: needs.scope.outputs.route == 'frontend' || needs.scope.outputs.route == 'frontend-tests' || needs.scope.outputs.reuse_page == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -653,18 +693,21 @@ jobs:
     needs: [scope, preflight]
     if: >-
       ${{ !cancelled() && needs.scope.result == 'success' && needs.preflight.result == 'success' &&
-        needs.scope.outputs.app == 'true' && needs.scope.outputs.route != 'frontend-tests' }}
+        needs.scope.outputs.app == 'true' && needs.scope.outputs.route != 'frontend-tests' &&
+        needs.scope.outputs.reuse_test_matrix != '[]' }}
     # Keep production matrix field order stable. The publication gate checks the complete job names.
+    # A manual run that keeps earlier results names the systems that still run. An empty list skips the job above.
     strategy:
       fail-fast: false
       matrix:
         include: >-
           ${{ fromJSON(
-            needs.scope.outputs.route == 'mac' &&
+            needs.scope.outputs.reuse_test_matrix ||
+            (needs.scope.outputs.route == 'mac' &&
               '[{"os":"macos-15","fallback_os":"macos-26","heif":false,"media":"macos-apple-silicon"}]' ||
             (needs.scope.outputs.route == 'frontend' || needs.scope.outputs.os_targets == 'linux') &&
               '[{"os":"ubuntu-24.04","fallback_os":"ubuntu-24.04","heif":true,"media":"linux-x64"}]' ||
-              '[{"os":"ubuntu-24.04","fallback_os":"ubuntu-24.04","heif":true,"media":"linux-x64"},{"os":"macos-15","fallback_os":"macos-26","heif":false,"media":"macos-apple-silicon"},{"os":"windows-2022","fallback_os":"windows-2022","heif":false}]'
+              '[{"os":"ubuntu-24.04","fallback_os":"ubuntu-24.04","heif":true,"media":"linux-x64"},{"os":"macos-15","fallback_os":"macos-26","heif":false,"media":"macos-apple-silicon"},{"os":"windows-2022","fallback_os":"windows-2022","heif":false}]')
           ) }}
     name: test (${{ matrix.os }}, ${{ matrix.heif }}${{ matrix.media && format(', {0}', matrix.media) || '' }})
     runs-on: ${{ github.run_attempt == '1' && matrix.os || matrix.fallback_os }}
@@ -1003,7 +1046,8 @@ jobs:
     if: >-
       ${{ !cancelled() && needs.scope.result == 'success' && needs.preflight.result == 'success' &&
         needs.scope.outputs.app == 'true' && needs.scope.outputs.route != 'frontend-tests' &&
-        needs.scope.outputs.route != 'mac' && needs.scope.outputs.heavy != 'skip' }}
+        needs.scope.outputs.route != 'mac' && needs.scope.outputs.heavy != 'skip' &&
+        needs.scope.outputs.reuse_browser != 'reuse' }}
     name: browser (ubuntu-24.04)
     runs-on: ubuntu-24.04
     env:
@@ -1131,6 +1175,8 @@ jobs:
           DRAFT: ${{ github.event.pull_request.draft }}
           LABEL: ${{ github.event.label.name }}
         run: node .github/ci-preserve.mjs
+      # In a manual run that keeps earlier results, a check that the job scope decided to keep is skipped here.
+      # This step accepts that. The step "Confirm the kept results" then proves each of them, by name.
       - name: Require every selected check to succeed
         id: gate
         if: github.event_name != 'pull_request' || github.event.label.name == 'ci:run'
@@ -1146,6 +1192,7 @@ jobs:
             ($s.app == "true") as $app |
             ($s.site == "true") as $site |
             def required($enabled): if $enabled then .result == "success" else .result == "skipped" end;
+            def kept($decided): $event == "workflow_dispatch" and $s.reuse == "true" and $decided and .result == "skipped";
             ($event != "pull_request" or ($action == "labeled" and $label == "ci:run" and $draft == "false")) and
             .scope.result == "success" and
             ($app or $s.app == "false") and ($site or $s.site == "false") and ($app or $site) and
@@ -1154,11 +1201,11 @@ jobs:
             ($event == "pull_request" or ($app and $site and $s.route == "full" and $s.packages == "all" and $s.heavy == "run")) and
             (.unlabel | required($event == "pull_request")) and
             (.website | required($site)) and (.preflight | required($app)) and
-            (.["lint-linux"] | required($app and $s.route == "full")) and
-            (.["lint-windows"] | required($app and $s.route == "full")) and
-            (.frontend | required($s.route == "frontend" or $s.route == "frontend-tests")) and
-            (.test | required($app and $s.route != "frontend-tests")) and
-            (.browser | required($app and $s.route != "frontend-tests" and $s.route != "mac" and $s.heavy != "skip"))
+            (.["lint-linux"] | required($app and $s.route == "full") or kept($s.reuse_lint_linux == "reuse")) and
+            (.["lint-windows"] | required($app and $s.route == "full") or kept($s.reuse_lint_windows == "reuse")) and
+            (.frontend | required($s.route == "frontend" or $s.route == "frontend-tests" or $s.reuse_page == "true")) and
+            (.test | required($app and $s.route != "frontend-tests") or kept($s.reuse_test_matrix == "[]")) and
+            (.browser | required($app and $s.route != "frontend-tests" and $s.route != "mac" and $s.heavy != "skip") or kept($s.reuse_browser == "reuse"))
           ' <<< "$CHECKS"
       # The step above has decided. These two only say what failed first and what to do next, so a person need
       # not open every job. They read the jobs of this run and write nothing but the summary.
@@ -1168,15 +1215,26 @@ jobs:
         continue-on-error: true
         with:
           persist-credentials: false
-          sparse-checkout: .github/ci-result.mjs
+          sparse-checkout: |
+            .github/ci-result.mjs
+            .github/ci-reuse.mjs
           sparse-checkout-cone-mode: false
+      # A skipped check is green only when the earlier run that the job scope named still proves it. This step
+      # reads those runs again and the jobs of this run. It decides together with the step "gate" above.
+      - name: Confirm the kept results
+        id: kept
+        if: always() && github.event_name == 'workflow_dispatch' && inputs.reuse
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REUSE_PLAN: ${{ needs.scope.outputs.reuse_plan }}
+        run: node .github/ci-reuse.mjs verify
       - name: Name the first failure and the next step
         if: always() && (github.event_name != 'pull_request' || github.event.label.name == 'ci:run')
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
           CHECKS: ${{ toJSON(needs) }}
-          GATE: ${{ steps.gate.outcome }}
+          GATE: ${{ steps.gate.outcome == 'success' && steps.kept.outcome != 'failure' && 'success' || 'failure' }}
           EVENT: ${{ github.event_name }}
         run: node .github/ci-result.mjs
       - name: Report job queues separately from execution

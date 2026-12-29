@@ -62,6 +62,10 @@ export default async function apiRun({ page, view, tool, press, shot, answer, ou
     assert.ok(!(await view().innerText()).includes(imported));
     assert.equal(visited.size, 0);
     await press('Import requests');
+    // The new project takes the place of the old one a moment later, and its editor starts at the first section.
+    await view()
+      .getByText(/Imported 1 requests/)
+      .waitFor();
     await press('Sign-in');
     await field('Apply sign-in to').selectOption({ label: 'Campus' });
     await field('Sign-in method').selectOption('bearer');

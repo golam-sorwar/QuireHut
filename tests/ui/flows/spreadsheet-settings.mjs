@@ -73,16 +73,25 @@ export default async function spreadsheetSettings({ page, home, out, post, press
   await cell('03.05.2024').waitFor();
   await cell('310,25').click();
   await page.keyboard.press('F2');
+  // The cell opens for typing once it was read. Before that the line only shows its value, and Escape closes nothing.
+  const apply = pane.getByRole('button', { name: 'Apply', exact: true });
+  await apply.waitFor();
   // The line shows the value of the selected cell too. It has the focus once the cell is being changed.
   await page.waitForFunction((el) => el === document.activeElement && el.value === '310,25', await line.elementHandle());
   await page.keyboard.press('Escape');
+  await apply.waitFor({ state: 'detached' });
 
   // Now the workbook waits for its calculation.
   await press('File');
   await press('Settings of this file…');
   await dialog.getByLabel('Only with Calculate now').check();
-  await dialog.getByRole('button', { name: 'Save settings' }).click();
+  // The way of calculating is written a moment after the dialog has gone. The grid takes keys again when that is done.
+  await Promise.all([
+    page.waitForRequest((r) => (r.postData() ?? '').includes('"op":"calcMode"')),
+    dialog.getByRole('button', { name: 'Save settings' }).click(),
+  ]);
   await dialog.waitFor({ state: 'detached' });
+  await pane.locator('[role=grid]:not([inert])').waitFor();
   await cell('1544,81').waitFor();
   await type('310,25', '1000');
   await pane.getByRole('button', { name: '1 formula to calculate' }).waitFor();

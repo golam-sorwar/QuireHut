@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, useTemplateRef } from 'vue';
+import { computed, nextTick, ref, useTemplateRef, watch } from 'vue';
 import { flatten, type MenuEntry } from './action';
 import { useDismiss } from './dismiss';
 import AppIcon from '@/components/AppIcon.vue';
@@ -57,10 +57,22 @@ function toggle(name: string, event: Event) {
   if (active.value === name) close();
   else open(name, event.currentTarget as HTMLElement);
 }
+/** Where the pointer last moved in this header, also beside the titles and in an open menu. */
+let moved = '';
+const spot = (event: Event) => (event as MouseEvent).clientX + ',' + (event as MouseEvent).clientY;
 function slide(name: string, event: Event) {
   // Moving along the row follows the pointer once a menu is open, as in other programs.
-  if (active.value && active.value !== name) open(name, event.currentTarget as HTMLElement);
+  // A file that is still being opened gets more menus. A title that came under a pointer at rest takes nothing over.
+  if (active.value && active.value !== name && spot(event) !== moved) open(name, event.currentTarget as HTMLElement);
 }
+// What is open stays below its title or below the search button when the titles before it change.
+watch(
+  () => available.value.map(([title]) => title).join(),
+  () => {
+    if ((active.value || searching.value) && owner?.isConnected) left.value = owner.offsetLeft + 'px';
+  },
+  { flush: 'post' },
+);
 function search(event: Event) {
   if (searching.value) {
     close();
@@ -94,7 +106,7 @@ function down(event: Event) {
 }
 </script>
 <template>
-  <header class="studio-head" :data-studio="kind">
+  <header class="studio-head" :data-studio="kind" @pointermove="moved = spot($event)">
     <div class="identity">
       <div class="tile"><AppIcon :name="tiles[kind]" /></div>
       <div class="caption">
