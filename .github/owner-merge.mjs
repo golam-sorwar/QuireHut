@@ -166,24 +166,31 @@ export function squashTitle(title, number) {
   assert(Number.isSafeInteger(number) && number > 0);
   assert(typeof title === 'string' && !/[\r\n]/.test(title));
   const subject = title.trim();
-  assert(subject.length <= 72 && !trace.test(subject) && !subjectErrors(subject).length,
+  assert(subject.length <= 72 && !isAttribution(subject) && !subjectErrors(subject).length,
     'Choose a plain PR title of at most 72 characters before merging.');
   const suffix = ' (#' + number + ')';
   return subject.endsWith(suffix) || subject.length + suffix.length > 72 ? subject : subject + suffix;
 }
 
 /** Lines that tools add about themselves. */
-export const trace =
-  /^\s*(co-authored-by:|[a-z-]+-(session|thread-id):|.*generated (with|by) \[?(claude|copilot|cursor|codex|gemini|chatgpt|aider)\b).*$/i;
+export function isAttribution(line) {
+  return (
+    /^\s*(?:co-authored-by|[a-z-]+-(?:session|thread-id)|generated-(?:with|by)|assisted-by|made-with)\s*:/i.test(line) ||
+    /\bgenerated\s+(?:with|by)\s+\[?(?:claude|(?:github )?copilot|cursor|codex|gemini|chatgpt|aider)\b/i.test(line) ||
+    /\bhttps?:\/\/(?:www\.)?(?:cursor\.com\/(?:agents|background-agent|assets\/images\/open-in-)|chatgpt\.com\/codex\/tasks\/|claude\.ai\/code\/session)/i.test(line) ||
+    /<!--\s*cursor_agent_pr_body_(?:begin|end)\s*-->/i.test(line)
+  );
+}
 
 // GitHub would otherwise join the messages of all commits as they are, with such lines.
 export function squashMessage(messages) {
   assert(Array.isArray(messages) && messages.length > 0 && messages.every((m) => typeof m === 'string' && m.trim()));
   const clean = messages.map((message) => {
-    const lines = message.split(/\r\n|[\r\n]/).filter((line) => !trace.test(line));
-    return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+    const lines = message.split(/\r\n|[\r\n]/);
+    if (messages.length === 1) lines.shift();
+    return lines.filter((line) => !isAttribution(line)).join('\n').replace(/\n{3,}/g, '\n\n').trim();
   });
-  if (clean.length === 1) return clean[0].split('\n').slice(1).join('\n').trim();
+  if (clean.length === 1) return clean[0];
   return clean.filter(Boolean).map((message) => '* ' + message).join('\n\n');
 }
 
