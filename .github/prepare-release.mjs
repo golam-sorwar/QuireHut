@@ -16,6 +16,10 @@ const controllerActor = (run) => run.actor?.login === 'github-actions[bot]' && r
 // Only this workflow starts CI with the token of a workflow. Such a run keeps that actor in every attempt.
 const startedByToken = (run) => run.actor?.login === 'github-actions[bot]';
 const positive = (n) => Number.isSafeInteger(n) && n > 0;
+// A manual CI run can keep results of earlier runs, and then its title says so. See ci-reuse.mjs.
+// Only a run with the title of a full run validates a release.
+const fullCi = (run, sha) => run.display_title === 'Production CI at ' + sha;
+const keptCi = (run) => typeof run.display_title === 'string' && run.display_title.endsWith(' with reused results');
 const read = (file) => readFileSync(file, 'utf8');
 const number = '(0|[1-9][0-9]*)';
 const stable = new RegExp('^' + [number, number, number].join('\\.') + '$');
@@ -331,6 +335,7 @@ export async function prepare(
   }
 
   async function acceptCi(ci) {
+    ok(fullCi(ci.run, sha), 'This CI run kept earlier results or has an unknown title. A release needs a full CI run');
     ok(
       [...requiredJobs('ci'), 'scope', 'website / verify'].every((name) => passed(ci.list, name)),
       'Missing mandatory production job',
@@ -432,6 +437,8 @@ export async function prepare(
     if (r && publish) await noPriorPromotion(r.id);
     await checkDraft();
     const latest = (await runs('ci'))[0];
+    // Said before anything is built. The owner starts CI on main again, without kept results.
+    ok(!latest || !keptCi(latest), 'The newest CI run of this commit kept earlier results. A release needs a full CI run');
     const id = latest ? latest.id : await start('ci', { expected_sha: sha });
     // A finished run is judged first, so that a known failure never starts a build.
     const early = !r && latest?.status !== 'completed';

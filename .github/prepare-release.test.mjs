@@ -52,7 +52,7 @@ function fixture() {
       head_repository: { full_name: repo },
       actor: { login: 'github-actions[bot]' },
       triggering_actor: { login: 'github-actions[bot]' },
-      display_title: id === 1 ? 'ci' : id === 2 ? 'Prepare private draft' : 'Promote draft 4',
+      display_title: id === 1 ? 'Production CI at ' + sha : id === 2 ? 'Prepare private draft' : 'Promote draft 4',
     };
     runs.unshift(run);
     if (id === 2)
@@ -919,6 +919,68 @@ test('a missing required CI job stops the release even when CI calls itself gree
     await rejects(f.execute(), /Missing mandatory production job/);
     deepEqual(f.paths(), dispatches);
   }
+});
+
+// A manual CI run can keep results of earlier runs. Its title then ends with these words. See ci-reuse.mjs.
+const keptTitle = 'Production CI at ' + sha + ' with reused results';
+
+test('a CI run that kept earlier results, or whose title is not the one of a full run, never validates a release', async () => {
+  const other = 'Production CI at ' + sha.replace(/.$/, (last) => (last === '0' ? '1' : '0'));
+  for (const title of [
+    keptTitle,
+    'ci',
+    '',
+    null,
+    undefined,
+    other,
+    'Production CI at ' + sha + ' ',
+    'production ci at ' + sha,
+    'PR #7 against ' + sha,
+  ]) {
+    // Every required job of the run passed. Only its title differs.
+    const f = live({ 20: installed, 30: (f) => Object.assign(green(f), { display_title: title }) });
+    await rejects(
+      f.execute(),
+      /This CI run kept earlier results or has an unknown title\. A release needs a full CI run/,
+      String(title),
+    );
+    // No draft and no promotion follow, and CI is not started a second time.
+    deepEqual(f.paths(), dispatches);
+    equal(f.checks.length, 0);
+  }
+  // The same run with the title of a full run is accepted.
+  const f = live({ 20: installed, 30: (f) => Object.assign(green(f), { display_title: 'Production CI at ' + sha }) });
+  equal((await f.execute()).public, false);
+});
+
+test('the release stops before any build when the newest CI run of its commit kept earlier results', async () => {
+  for (const state of [
+    { status: 'completed', conclusion: 'success' },
+    { status: 'completed', conclusion: 'failure' },
+    { status: 'in_progress', conclusion: null },
+    { status: 'queued', conclusion: null },
+  ]) {
+    const f = fixture();
+    Object.assign(f.add(1), state, { display_title: keptTitle });
+    // The answer comes at once. The controller does not wait for such a run to end.
+    f.wait = () => fail('The release waited for a CI run with kept results');
+    await rejects(f.execute(), /The newest CI run of this commit kept earlier results\. A release needs a full CI run/);
+    // Nothing was started, stopped or repeated.
+    deepEqual(f.calls, []);
+    equal(f.checks.length, 0);
+  }
+  // An earlier full run that passed does not help while a run with kept results is the newest one.
+  const behind = fixture();
+  behind.add(1);
+  behind.runs.unshift({ ...behind.runs[0], id: 7, display_title: keptTitle });
+  await rejects(behind.execute(), /The newest CI run of this commit kept earlier results/);
+  deepEqual(behind.calls, []);
+  // After the owner has run the full CI again, the release uses that run and the older one no longer matters.
+  const again = fixture();
+  again.runs.push({ ...again.add(1), id: 7, display_title: keptTitle });
+  equal((await again.execute()).public, true);
+  equal(again.calls[0].inputs.ci_run, '1');
+  ok(again.calls.every((call) => !call.path.includes('ci.yml')));
 });
 
 const release = readFileSync('.github/workflows/release.yml', 'utf8');

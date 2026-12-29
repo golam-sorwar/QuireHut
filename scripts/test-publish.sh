@@ -119,10 +119,11 @@ if [[ $CASE == wait:* ]]; then
         cut) echo '{"total_count":1,"workflow_runs":[{"id":42,'; exit ;;
         none) echo '{"total_count":0,"workflow_runs":[]}'; exit ;;
       esac
-      jq -n --arg sha "$good_sha" --arg state "$state" --argjson id "$newest" '
+      jq -n --arg sha "$good_sha" --arg state "$state" --argjson id "$newest" --arg title "${CI_TITLE:-}" '
         {total_count: 1, workflow_runs: [{id: $id, run_attempt: 1, path: ".github/workflows/ci.yml", event: "workflow_dispatch",
           head_branch: "main", head_sha: $sha, status: (if $state == "pending" then "in_progress" else "completed" end),
-          conclusion: (if $state == "pending" then null else $state end)}]}'
+          conclusion: (if $state == "pending" then null else $state end)} +
+          (if $title == "" then {} else {display_title: $title} end)]}'
       exit ;;
   esac
 fi
@@ -240,6 +241,10 @@ case "$1 $2" in
           printf '{"total_count":1,"workflow_runs":[{"id":42,"run_attempt":1,"path":"%s","event":"%s","head_branch":"%s","head_sha":"%s","status":"in_progress","conclusion":null}]}\n' "$ci_path" "$ci_event" "$ci_branch" "$ci_sha"
         fi ;;
       pending) printf '{"total_count":1,"workflow_runs":[{"id":42,"run_attempt":1,"path":"%s","event":"%s","head_branch":"%s","head_sha":"%s","status":"in_progress","conclusion":null}]}\n' "$ci_path" "$ci_event" "$ci_branch" "$ci_sha" ;;
+      # A green run with every job green. Only the title tells a run that kept earlier results from a full one.
+      kept_ci | full_ci)
+        [[ $CASE == full_ci ]] && kept='' || kept=' with reused results'
+        printf '{"total_count":1,"workflow_runs":[{"id":42,"run_attempt":1,"path":"%s","event":"%s","head_branch":"%s","head_sha":"%s","status":"completed","conclusion":"success","display_title":"Production CI at %s%s"}]}\n' "$ci_path" "$ci_event" "$ci_branch" "$ci_sha" "$ci_sha" "$kept" ;;
       *) printf '{"total_count":1,"workflow_runs":[{"id":42,"run_attempt":1,"path":"%s","event":"%s","head_branch":"%s","head_sha":"%s","status":"completed","conclusion":"success"}]}\n' "$ci_path" "$ci_event" "$ci_branch" "$ci_sha" ;;
     esac ;;
   'api repos/golam-sorwar/QuireHut/actions/runs/42/attempts/1/jobs?per_page=100')
@@ -394,6 +399,11 @@ reject wrong_ci_sha all 'wrong commit'
 reject many_ci_jobs all 'more than 100 jobs'
 reject cut_ci_jobs all 'incomplete job list'
 reject pending all 'CI is still running'
+# A run that kept results of earlier runs never validates a publication, although every job in it is green.
+reject kept_ci all 'it kept results of earlier runs'
+reject kept_ci --check-publish 'it kept results of earlier runs'
+CASE=full_ci bash publish.sh --check-publish >log 2>&1 || { echo 'Unexpected failure for full_ci'; cat log; exit 1; }
+[[ ! -e edits ]]
 ci_names=('CI result' preflight 'lint (ubuntu-24.04, --features ff-worker/heif)' 'lint (windows-2022)'
   'test (ubuntu-24.04, true, linux-x64)' 'browser (ubuntu-24.04)' 'test (macos-15, false, macos-apple-silicon)'
   'test (windows-2022, false)')
@@ -445,6 +455,12 @@ reject failed_result all 'is failure'
     JOBS="drop_ci_job:$name" reject 'wait:success' --check-ci "'$name' on $GOOD_SHA is missing"
   done
   JOBS=skipped_job reject 'wait:success' --wait-ci 'is skipped'
+  # The draft of the controller refuses a run that kept earlier results, and accepts the title of a full run.
+  for mode in --check-ci --wait-ci; do
+    CI_TITLE="Production CI at $GOOD_SHA with reused results" reject 'wait:success' "$mode" 'it kept results of earlier runs'
+  done
+  CI_TITLE="Production CI at $GOOD_SHA" pass 'wait:success' --wait-ci 1
+  CI_TITLE="Production CI at $GOOD_SHA" pass 'wait:success' --check-ci 1
   JOBS=cut_ci_jobs reject 'wait:success' --wait-ci 'incomplete job list'
   CI_RUN='' reject 'wait:success' --wait-ci 'CI_RUN'
   CI_RUN='42 or 43' reject 'wait:success' --check-ci 'CI_RUN'
