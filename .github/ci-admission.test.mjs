@@ -146,7 +146,8 @@ function history(runs, jobsByRun, options = {}) {
     if (url.endsWith('/logs')) return { ok: true, text: async () => '2026-01-01T12:00:01.1234567Z ECONNRESET' };
     const id = Number(url.match(/runs\/(\d+)\//)[1]);
     if (options.jobsFail === id) return { ok: false, status: 500 };
-    return { ok: true, json: async () => ({ jobs: jobsByRun[id] ?? [] }) };
+    const jobs = jobsByRun[id] ?? [];
+    return { ok: true, json: async () => ({ jobs, total_count: options.total ?? jobs.length }) };
   };
 }
 
@@ -218,6 +219,38 @@ test('correcting a title can retry the same commit but cannot erase a previous t
   strictEqual((await outcome([denied], { 2: [title] })).status, 'admitted');
   const earlier = await outcome([run(1, 'failure'), denied], { 1: codeJobs(1), 2: [title] });
   strictEqual(earlier.status, 'declined_same_sha_code_fail');
+});
+
+test('adding an unrelated label neither locks the commit nor hides an earlier code failure', async () => {
+  const jobs = [
+    baseJob(2, 20, 'scope', 'skipped'),
+    baseJob(2, 21, 'CI result', 'failure', {
+      steps: [
+        { name: 'Keep a previous green CI result when another label is added', conclusion: 'failure' },
+        { name: 'Require every selected check to succeed', conclusion: 'skipped' },
+      ],
+    }),
+  ];
+  const label = run(2, 'failure');
+  strictEqual((await outcome([label], { 2: jobs })).status, 'admitted');
+  strictEqual((await outcome([run(1, 'failure'), label], { 1: codeJobs(1), 2: jobs })).status, 'declined_same_sha_code_fail');
+  const kept = {
+    ...jobs[1],
+    conclusion: 'success',
+    steps: [{ ...jobs[1].steps[0], conclusion: 'success' }, jobs[1].steps[1]],
+  };
+  const previous = await outcome([run(1, 'failure'), run(2, 'success')], { 1: codeJobs(1), 2: [jobs[0], kept] });
+  strictEqual(previous.status, 'declined_same_sha_code_fail');
+  for (const ambiguous of [
+    [jobs[0]],
+    [jobs[0], { ...jobs[1], steps: [] }],
+    [jobs[0], { ...jobs[1], run_attempt: 2 }],
+    [jobs[0], { ...jobs[1], steps: [...jobs[1].steps, { name: 'Checkout', conclusion: 'failure' }] }],
+    [jobs[0], { ...jobs[1], steps: [jobs[1].steps[0], ...codeJobs(2)[1].steps] }],
+    [...jobs, baseJob(2, 22, 'scope', 'skipped')],
+    [...jobs, baseJob(2, 23, 'test', 'failure')],
+  ]) strictEqual((await outcome([label], { 2: ambiguous })).status, 'declined_history_unreadable');
+  strictEqual((await outcome([label], { 2: jobs }, { total: 3 })).status, 'declined_history_unreadable');
 });
 
 test('a code failure stays declined behind a later admission refusal', async () => {
