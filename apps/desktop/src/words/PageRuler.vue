@@ -194,7 +194,7 @@ function key(e: KeyboardEvent, mark: Mark) {
   top: 6px;
   width: 30px;
   height: 10px;
-  margin-left: -15px;
+  transform: translateX(-50%);
   text-align: center;
   background: none;
 }
@@ -203,7 +203,7 @@ function key(e: KeyboardEvent, mark: Mark) {
   position: absolute;
   width: 14px;
   height: 11px;
-  margin-left: -7px;
+  transform: translateX(-50%);
   padding: 0;
   border: 0;
   background: none;
@@ -249,10 +249,10 @@ function key(e: KeyboardEvent, mark: Mark) {
   top: 0;
   height: 22px;
   width: 10px;
-  margin-left: -17px;
+  transform: translateX(calc(-100% - 7px));
 }
 .rightMargin {
-  margin-left: 7px;
+  transform: translateX(7px);
 }
 .leftMargin::before,
 .rightMargin::before {
@@ -263,7 +263,7 @@ function key(e: KeyboardEvent, mark: Mark) {
   position: absolute;
   z-index: 1;
   top: 26px;
-  padding: 4px 6px;
+  padding: 4px 8px;
   transform: translateX(-50%);
   white-space: nowrap;
   font-size: 12px;

@@ -17,6 +17,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   window.dispatchEvent(new Event('afterprint'));
+  vi.useRealTimers();
   vi.restoreAllMocks();
   handoff.mockReset();
 });
@@ -44,6 +45,9 @@ it('rejects cancelled preparation and concurrent submissions before opening the 
   expect(handoff).toHaveBeenCalledTimes(1);
 });
 it('stops between files and records dialog handoff without claiming print success', async () => {
+  // The automatic preview uses the same bridge as print preparation.
+  // Stop the queue before that debounce fires, even on a busy machine.
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   const { flushPromises, shallowMount } = await import('@vue/test-utils');
   const { default: PrintDialog } = await import('@/editor/PrintDialog.vue');
   const info = { pages: [{ width: 24, height: 24 }] } as import('@/bindings/PdfInfo').PdfInfo;

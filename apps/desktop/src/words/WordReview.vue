@@ -1147,7 +1147,7 @@ small {
   position: sticky;
   z-index: 6;
   top: -1px;
-  margin: -20px auto 10px;
+  margin: -16px auto 8px;
 }
 .canvas:has(> .over) {
   scroll-padding-top: 32px;
