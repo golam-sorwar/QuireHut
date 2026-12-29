@@ -332,13 +332,15 @@ impl Broker {
         let saved = history.clone();
         queue.on_saved(move |p| saved.add(p, Visit::Saved));
         let viewer = |s: &Path| Viewer::new(program.clone(), s.to_path_buf());
-        crate::word_draft::prune(&places.config, !settings.keep_unsaved)?;
+        // A recovery copy that is locked or can't be removed must not stop the start. Each use of a recovery copy
+        // clears them again and reports what went wrong.
+        let _ = crate::word_draft::prune(&places.config, !settings.keep_unsaved);
+        let _ = crate::sheet::draft::prune(&places.config, !settings.keep_unsaved);
         let recovery = Recovery::new(&places.cache, &run);
         if !settings.keep_unsaved {
             recovery.clear_inactive(&work)?;
             crate::api_studio::clear_draft(&places.config)?;
         }
-        crate::sheet::draft::prune(&places.config, !settings.keep_unsaved)?;
         let b = Arc::new(Self {
             history,
             reading,

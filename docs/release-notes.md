@@ -53,7 +53,7 @@ Write documents, work in spreadsheets and keep notes in the same offline app as 
 
 **Browser and Writing Assistant**
 
-- Read public web pages in **Reader Mode**, without site scripts or cookies. Use private tabs, bookmarks and two tabs side by side. Open sign-ins and interactive sites in your usual browser.
+- Read public web pages in **Reader Mode**, without site scripts or cookies. Use private tabs, bookmarks and two tabs side by side. Reading pages on Windows still needs a check on a real computer. Open sign-ins and interactive sites in your usual browser.
 - Rephrase selected text with simple offline edits, or choose a local Ollama model you installed. You check every suggestion first.
 
 **PDFs, pictures and batches**

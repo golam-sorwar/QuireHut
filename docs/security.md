@@ -46,7 +46,7 @@ LibreOffice, Tesseract and veraPDF run only from fixed install locations, inside
 
 ## Dependency checks
 
-The Linux desktop uses `zbus` 5.19.1 to handle unknown D-Bus headers safely (RUSTSEC-2026-0724). Check the locked tree with `cargo audit` and the desktop with `pnpm audit` in `apps/desktop`. Regenerate the notices and software bill of materials with `node scripts/notices.mjs` after changing dependencies.
+The Linux desktop uses `zbus` 5.19.2 to handle unknown D-Bus headers safely (RUSTSEC-2026-0724). Check the locked tree with `cargo audit` and the desktop with `pnpm audit` in `apps/desktop`. Regenerate the notices and software bill of materials with `node scripts/notices.mjs` after changing dependencies.
 
 ## Accepted risks
 
