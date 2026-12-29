@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- See page breaks, headers and footers while writing in Document Studio. Adjust margins and indents with the mouse or keyboard. Switch to a continuous draft or check the PDF before saving.
+- Ignore outdated studio search results when a tab closes. Use the same offline writing rules in the desktop editors and Browser.
+- Keep links inside offline mail and design previews from navigating away. Update the Linux desktop bus library to handle unknown headers safely.
+- Check pull request titles before starting expensive jobs. Distinguish cancellations in the queue from those after runner assignment. Maintainers can pause new owner merges, recovery and release runs. Only the owner can authorise publication.
+
 - Send selected Markdown text or the plain text of a test email to a note or document. Link an audio or video file to a note or reminder.
 - Starting the same Email Sandbox project twice from the command line keeps its active listeners so stopping the project can release both ports.
 

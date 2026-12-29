@@ -487,9 +487,19 @@ Open a document to read or change it. Press **Ctrl+F** (**⌘F** on Mac) to find
 
 A DOCX file opens ready to write in. Your changes go to a copy, and the original stays as it is. Choose **View → Original pages** to see the file as it was, to add page notes or to print it. For something new, choose **New document** or a ready start such as **Letter** or **Invoice**. Words in square brackets are there to be replaced. Change a paragraph directly or use **Suggesting**. Review the old and new words before choosing **Accept** or **Refuse**. **Tools → Compare with earlier DOCX** works best when the two copies have the same paragraphs in the same order. Save a Word copy to keep comments and suggestions. A PDF uses the proposed wording. Check a printed page before sending a long document.
 
-Select words with the mouse or with **Shift** and the arrow keys, also across paragraphs. Change their font, size, colour, highlight or link from the toolbar, or use the small one beside the selection. The toolbar also has indents, **Clear formatting** and lists for alignment and spacing. Superscript and subscript are under **Format → Text**. Type **/** at the start of a word to insert a heading, list, table, picture, page break or date without leaving the keyboard. Other commands are in the menus. Use **Insert → Page break before** to start a paragraph on a new page. Choose **Find a function**, the magnifier beside the menus, to look for a command by name. Press **Enter** to split a paragraph or **Backspace** at the start to join it to the previous one. While **Suggesting** is on, changes stay inside one paragraph. Use **Insert table** or insert a picture at the cursor. Drag the corner of a picture to resize it. Click inside a supported Word table to change the text in a cell. The tools of a table appear while you work in it. Choose **Show pages** to check the layout.
+Select words with the mouse or with **Shift** and the arrow keys, also across paragraphs. Change their font, size, colour, highlight or link from the toolbar, or use the small one beside the selection. The toolbar also has indents, **Clear formatting** and lists for alignment and spacing. Superscript and subscript are under **Format → Text**. Type **/** at the start of a word to insert a heading, list, table, picture, page break or date without leaving the keyboard. Other commands are in the menus. Use **Insert → Page break before** to start a paragraph on a new page. Choose **Find a function**, the magnifier beside the menus, to look for a command by name. Press **Enter** to split a paragraph or **Backspace** at the start to join it to the previous one. While **Suggesting** is on, changes stay inside one paragraph. Use **Insert table** or insert a picture at the cursor. Drag the corner of a picture to resize it. Click inside a supported Word table to change the text in a cell. The tools of a table appear while you work in it. Choose **View → PDF preview** to check the layout before saving.
 
-Choose **Insert → Contents list** for a list of the headings. It follows them while you write and gets its page numbers when you save. A contents list that Word made stays as it is. The status line shows the number of pages of the PDF. Word may break them at other places. **View → Focus on writing** hides the tools. Press **Escape** to bring them back.
+Choose **Insert → Contents list** for a list of the headings. In page view, the headings and their page numbers update as you write. Choose a heading in the list to jump to it. **Draft without pages** hides the numbers. A contents list that Word made stays as it is. Font differences can move a line onto another page when you open the copy in Word.
+
+#### Writing across pages
+
+Pages appear as you type. The status line follows the page as you scroll. Use **Zoom** to fit the width or see a whole page. **View → Focus on writing** hides the tools. Press **Escape** to bring them back.
+
+Choose **View → Draft without pages** to work on one continuous sheet. Choose it again to see the paper, headers and footers. QuireHut remembers this choice.
+
+In page view, **View → Ruler** shows or hides the ruler. Drag a margin mark to change the margins of the current section. To indent a paragraph, put the cursor in it and move its **Left indent**, **Right indent** or **First line** mark. For a hanging indent, move **Left indent** in, then move **First line** back towards the margin. Release the mark to apply the change or press **Escape** while dragging to cancel. With the keyboard, press **Tab** to reach a mark, use the arrow keys to move it, or press **Home** or **End** to reach its limits. Use **Undo** to reverse the change.
+
+Use **PDF preview** to check columns, long tables, tall pictures and where the printed pages end. **Original pages** shows the file before your changes.
 
 #### Paper, margins and sections
 
@@ -749,7 +759,7 @@ Choose the moon to darken the current site. Browser remembers the choice for tha
 
 ### Continue in Markdown Studio
 
-In Reader Mode, choose **Send to Studio** to open the whole article as a new Markdown document in the main window, with its address at the top. Browser says so if the article is too long to send. You can also send a draft from Writing Assistant. Private tabs cannot send anything.
+In Reader Mode, choose **Send to Studio** to open the whole article as a new Markdown document in the main window. The draft includes a source address only when safe to save, without the query or fragment. Browser says so if the article is too long to send. You can also send a draft from Writing Assistant. Private tabs cannot send anything.
 
 In Markdown Studio, select words in the source and choose **Send to** on the bottom bar. Choose **Notes & Reminders** or **Document Studio** to copy just those words. You can use this with an article from Reader Mode too.
 

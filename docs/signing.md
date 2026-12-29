@@ -4,6 +4,12 @@ This page is for maintainers preparing releases. If you are downloading QuireHut
 
 Operating system publisher checks are separate from Tauri updater signatures.
 
+## Pause automation
+
+Set the repository Actions variable `QUIREHUT_AUTOMATION_PAUSED` to `true` to block new owner merges, automatic recovery and release work. Only an unset or empty value or the exact value `false` lets these jobs proceed. The switch grants no permissions. Only the owner can authorise publication.
+
+GitHub reads the variable when it queues a workflow. Changing it later has no effect on that run. Check and cancel any queued or running work separately before relying on a pause. Before resuming, check the frozen commit, active runs and any existing draft or public release to avoid a duplicate. The switch does not turn off ordinary pull request checks.
+
 ## Prepare and Publish Release
 
 On `main`, check the version in the manifests, changelog and release notes. Complete the [installer checklist](#installer-checklist) or record the outstanding manual risks before authorising publication. In **Actions → Prepare and Publish Release → Run workflow**, select `main` and enter the version without a leading `v`. Leave publication off for a verified private draft. Select publication only to authorise making that exact version public after verification.
