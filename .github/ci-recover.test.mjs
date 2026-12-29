@@ -1261,3 +1261,148 @@ test('disabling recovery or its target during backoff stops the retry before a P
     strictEqual(decisions.at(-1).reason, 'workflow_disabled_or_unreadable');
   }
 });
+
+// What a Windows machine printed when the PDF engine could not be fetched: curl once, then the download script.
+const offline =
+  'curl: (35) schannel: next InitializeSecurityContext failed: CRYPT_E_REVOCATION_OFFLINE (0x80092013) - ' +
+  'The revocation function was unable to check revocation because the revocation server was offline.';
+const refused = (answer = offline, status = 35) =>
+  [
+    'Downloading https://github.com/bblanchon/pdfium-binaries/releases/download/chromium%2F8218/pdfium-win-x64.tgz',
+    answer,
+    'node:internal/errors:999',
+    '  const err = new Error(message);',
+    'Error: Command failed: curl -q --proto =https --proto-redir =https -fsSL --write-out %{http_code} -o vendor\\pdfium-win-x64.tgz.part',
+    answer,
+    '    at curl (file:///D:/a/QuireHut/QuireHut/scripts/download.mjs:44:22)',
+    '    at download (file:///D:/a/QuireHut/QuireHut/scripts/setup.mjs:20:3)',
+    `  status: ${status},`,
+    '  signal: null,',
+    ...Array(40).fill('       99, 117, 114, 108,  58,  32,  40,  51,  53,  41,  32, 115,'),
+    '}',
+    'Node.js v26.15.1',
+    '##[error]Process completed with exit code 1.',
+  ].join('\n');
+const files = 'Prepare PDF, OCR and model files';
+
+test('a download that Windows refused because the revocation server did not answer is repeated', async () => {
+  const windows = { ...transfer(files), name: 'test (windows-2022, false)' };
+  deepStrictEqual(await planRetry(run, [windows], stamp(refused())), {
+    jobId: job.id,
+    delaySeconds: 120,
+    reason: 'temporary download or transfer failure',
+  });
+  // The download script tried three more times and got the same answer each time.
+  const tried = [offline, 'Interrupted download. Retrying in 1s (1 of 3).', offline, 'Interrupted download. Retrying in 2s (2 of 3).'];
+  strictEqual((await planRetry(run, [windows], stamp(tried.join('\n') + '\n' + refused()))).jobId, job.id);
+  // A step that runs curl itself ends with the exit code of curl.
+  const direct = offline + '\n##[error]Process completed with exit code 35.';
+  strictEqual((await planRetry(run, [transfer('Windows checkers')], stamp(direct))).jobId, job.id);
+  // The installer build of a draft fetches the same file in a step of the same name.
+  const draft = { ...run, path: '.github/workflows/release.yml' };
+  const jobs = [
+    { ...transfer(files), name: 'build-windows (windows-2022, windows-x64)' },
+    { ...passed, id: 70, name: 'draft', conclusion: 'skipped' },
+    { ...passed, id: 71, name: 'publish', conclusion: 'skipped' },
+  ];
+  strictEqual((await planRetry(draft, jobs, stamp(refused()))).reason, 'temporary download or transfer failure');
+});
+
+test('any other answer about a certificate stays final, and so does the same answer in any other place', async () => {
+  const step = transfer(files);
+  const answer = (code, text) => 'curl: (' + code + ') ' + text;
+  for (const [name, text] of [
+    ['a withdrawn certificate', refused(offline.replace('CRYPT_E_REVOCATION_OFFLINE (0x80092013)', 'CRYPT_E_REVOKED (0x80092010)'))],
+    ['the certificate is revoked', refused(answer(35, 'schannel: next InitializeSecurityContext failed: CRYPT_E_REVOKED (0x80092010) - The certificate is revoked.'))],
+    ['an untrusted issuer', refused(answer(35, 'schannel: next InitializeSecurityContext failed: SEC_E_UNTRUSTED_ROOT (0x80090325) - The certificate chain was issued by an authority that is not trusted.'))],
+    ['an invalid certificate', refused(answer(60, 'SSL certificate problem: unable to get local issuer certificate'), 60)],
+    ['a wrong host name', refused(answer(60, 'schannel: SNI or certificate check failed: SEC_E_WRONG_PRINCIPAL (0x80090322)'), 60)],
+    ['another failed handshake', refused(answer(35, 'schannel: next InitializeSecurityContext failed: SEC_E_ILLEGAL_MESSAGE (0x80090326)'))],
+    ['words after the answer', refused(offline + ' Repeat this job.')],
+    ['words before the answer', refused('warning: ' + offline)],
+    ['another exit code', refused(offline, 22)],
+    ['a second answer of another kind', answer(22, 'The requested URL returned error: 404') + '\n' + refused()],
+    ['a mismatch in the same step', refused() .replace('Node.js v26.15.1', 'checksum mismatch')],
+    ['the word certificate in the same step', 'The certificate of the server was not checked\n' + refused()],
+    ['no exit of the step', refused().replace('##[error]Process completed with exit code 1.', '')],
+    ['the answer after the exit', refused() + '\n' + offline],
+    ['an exit code of curl that is not 35', offline + '\n##[error]Process completed with exit code 60.'],
+    ['two exits', refused() + '\n##[error]Process completed with exit code 35.'],
+  ])
+    strictEqual(await planRetry(run, [step], stamp(text)), null, name);
+
+  // The same answer says nothing in a step that compiles, tests, signs or uses an action.
+  for (const name of ['Rust tests', 'Build the tests', 'Clippy', 'Sign the Tauri updater package', 'Run actions/checkout@v7', 'Complete workflows in a browser'])
+    strictEqual(await planRetry(run, [transfer(name)], stamp(refused())), null, name);
+  // Nor when another step failed too, when the job was cancelled or when an annotation names a real fault.
+  const second = { ...step, steps: [...step.steps, { ...step.steps[0], name: 'Rust tests' }] };
+  strictEqual(await planRetry(run, [second], stamp(refused())), null);
+  strictEqual(await planRetry({ ...run, conclusion: 'cancelled' }, [{ ...step, conclusion: 'cancelled' }], stamp(refused())), null);
+  const fault = (path) => (path.endsWith('/logs') ? stamp(refused())(path) : [{ annotation_level: 'failure', path: '.github', message: 'invalid signature' }]);
+  strictEqual(await planRetry(run, [step], fault), null);
+});
+
+const bot = { login: 'github-actions[bot]' };
+const person = { login: 'golam-sorwar' };
+
+test('the listener leaves alone an attempt that the release controller started and repeats itself', async () => {
+  const decisions = await recover(
+    { ...run, actor: bot, triggering_actor: bot },
+    { get: () => fail('Nothing is read'), retry: () => fail('Nothing is repeated'), retryFailed: () => fail('Nothing is repeated'), wait: fail },
+  );
+  deepStrictEqual(
+    decisions.map((d) => [d.action, d.reason, d.run_id, d.attempt]),
+    [['declined', 'owned_by_release_controller', 101, 1]],
+  );
+  // The same holds for a later attempt, whether the controller or the owner asked for it.
+  for (const triggering_actor of [bot, person]) {
+    const later = await recover({ ...run, run_attempt: 2, actor: bot, triggering_actor }, { get: fail, retry: fail, retryFailed: fail, wait: fail });
+    strictEqual(later[0].reason, 'owned_by_release_controller');
+  }
+});
+
+test('a run that a person started still belongs to the listener in every attempt', async () => {
+  for (const [actor, triggering_actor] of [
+    [person, person],
+    // The listener's own request for the next attempt of the owner's run.
+    [person, bot],
+    [undefined, undefined],
+  ]) {
+    const state = fixture();
+    const trigger = { ...state.trigger, actor, triggering_actor };
+    state.next = { ...trigger };
+    const decisions = await recover(trigger, state);
+    deepStrictEqual(state.posts, [101, 102]);
+    ok(decisions.every((d) => d.reason !== 'owned_by_release_controller'));
+  }
+  // A pull request is never the controller's, whoever is named.
+  const state = fixture(true);
+  const trigger = { ...state.trigger, actor: bot, triggering_actor: bot };
+  state.next = { ...trigger };
+  await recover(trigger, state);
+  deepStrictEqual(state.posts, [101, 102]);
+});
+
+test('recovery never repeats a draft or a promotion, whoever started it and whatever the controller does', async () => {
+  const release = { ...run, path: '.github/workflows/release.yml' };
+  for (const title of ['Prepare private draft', 'Promote draft 4']) {
+    for (const [actor, triggering_actor] of [
+      [bot, bot],
+      [person, person],
+      [person, bot],
+    ]) {
+      const decisions = await recover(
+        { ...release, display_title: title, actor, triggering_actor },
+        { get: () => fail('Nothing is read'), retry: () => fail('Nothing is repeated'), retryFailed: () => fail('Nothing is repeated'), wait: fail },
+      );
+      deepStrictEqual(decisions.map((d) => [d.action, d.reason]), [['declined', 'not_a_recoverable_run']]);
+    }
+  }
+  const workflow = readFileSync('.github/workflows/recover.yml', 'utf8');
+  match(workflow, /github\.event\.workflow_run\.display_title == 'Try installers'/);
+  match(workflow, /github\.event\.workflow_run\.actor\.login == github\.repository_owner/);
+  // It cannot cancel a run or start one. Its two requests repeat jobs of the run that the event names.
+  const script = readFileSync('.github/ci-recover.mjs', 'utf8');
+  deepStrictEqual([...script.matchAll(/'POST'\)|\/(?:cancel|dispatches)\b/g)].map((m) => m[0]), ["'POST')", "'POST')"]);
+  deepStrictEqual([...script.matchAll(/api\(`actions\/(?:jobs|runs)\/\$\{(?:job|run)\}\/([a-z-]+)`, 'POST'\)/g)].map((m) => m[1]), ['rerun', 'rerun-failed-jobs']);
+});

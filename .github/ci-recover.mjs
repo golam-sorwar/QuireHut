@@ -24,6 +24,8 @@ export function backoffSeconds(seconds, random = Math.random) {
   return Math.round(seconds * (1 + Math.max(-jitter, Math.min(jitter, spread))));
 }
 const noRunner = 'hosted runner unavailable';
+// A run keeps the actor that started it in every later attempt.
+const byWorkflowToken = (run) => run.actor?.login === 'github-actions[bot]';
 // Jobs that delete old caches change neither a verdict nor an installer, and no other job may need them.
 const cleanup = /^caches(?:$|[ -])/;
 const id = (n) => Number.isSafeInteger(n) && n > 0;
@@ -58,6 +60,23 @@ const interrupted =
   /(?:ECONNRESET|ETIMEDOUT|EAI_AGAIN|Connection (?:timed out|reset by peer)|Temporary failure (?:in name resolution|resolving)|curl: \((?:6|7|28|52|56)\)|(?:HTTP(?:\/\S+)?|status(?: code)?|error|response|returned)[: ]+(?:429|50[0234])\b|502 Bad Gateway|503 Service Unavailable|504 Gateway Timeout)/i;
 
 const acquired = 'The job was not acquired by Runner of type hosted even after multiple attempts';
+
+// Windows could not reach the server that says whether a certificate was withdrawn, so curl refused the
+// connection and received nothing. The check stays on and a later attempt asks again. Only this exact answer
+// with exit code 35 counts. A withdrawn, expired or untrusted certificate is reported in other words and stays final.
+const revocationOffline =
+  'curl: (35) schannel: next InitializeSecurityContext failed: CRYPT_E_REVOCATION_OFFLINE (0x80092013) - ' +
+  'The revocation function was unable to check revocation because the revocation server was offline.';
+function revocationUnanswered(lines) {
+  const text = lines.map((line) => line.replace(/^\S+ /, ''));
+  const answers = text.filter((line) => /^curl: \(\d+\)/.test(line));
+  if (!answers.length || answers.some((line) => line !== revocationOffline)) return false;
+  // Either the step ran curl itself, or the download script reports the exit code of its last try.
+  const last = text.lastIndexOf(revocationOffline);
+  const exits = text.filter((line) => /^##\[error\]Process completed with exit code \d+\.$/.test(line));
+  if (exits.length !== 1 || text.indexOf(exits[0]) < last) return false;
+  return exits[0] === '##[error]Process completed with exit code 35.' || text.slice(last + 1).includes('  status: 35,');
+}
 
 // The recovery decision and its report need the same evidence, including when the final gate failed.
 function confirmedCapacity(notes) {
@@ -120,6 +139,7 @@ async function cause(job, get, cancelled) {
     )
       return 'temporary language download failure';
   }
+  if (transfer.has(step.name) && revocationUnanswered(lines)) return 'temporary download or transfer failure';
   const tail = lines.slice(-16).join('\n');
   const cargoDownload = /error: failed to (?:download|fetch)|failed to get .* as a dependency/i;
   if (step.name === 'Build the programs and prepare the browser') {
@@ -284,7 +304,7 @@ export async function planRetry(run, jobs, get) {
       errors?.length !== 1 ||
       errors[0].name !== 'Require every selected check to succeed' ||
       errors[0].conclusion !== 'failure' ||
-      !targets.every((j) => j.conclusion === 'cancelled' && /^(?:lint|frontend|test) \(/.test(j.name))
+      !targets.every((j) => j.conclusion === 'cancelled' && /^(?:lint|frontend|test|browser) \(/.test(j.name))
     )
       return null;
     for (const j of targets) if ((await cause(j, get, true)) !== noRunner) return null;
@@ -605,6 +625,13 @@ export async function recover(trigger, { get, retry, retryFailed, wait = sleep, 
   ) {
     if (trigger && id(trigger.id))
       await finish('declined', 'not_a_recoverable_run', 'infra_flake', { attempt: trigger.run_attempt ?? null });
+    return decisions;
+  }
+  // The release controller starts its CI run with the token of its workflow and repeats that run itself.
+  // GitHub sends no event for it. Should one arrive all the same, this listener leaves every attempt of the
+  // run alone, so that two requests for the same attempt can never meet.
+  if (trigger.path === ci && trigger.event === 'workflow_dispatch' && byWorkflowToken(trigger)) {
+    await finish('declined', 'owned_by_release_controller', 'infra_flake', { attempt: trigger.run_attempt });
     return decisions;
   }
 

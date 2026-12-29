@@ -31,7 +31,9 @@ CI and the installers run at the same time:
 - A real failure in **ci** stops the installers. A real failure of an installer leaves **ci** running, so that the next start for the same commit can use it.
 - If `main` moves, the workflow stops the installers and a **ci** run that it started itself. It never stops one that the owner started by hand.
 - A cancelled **ci** run is not repeated. Start **ci** by hand before the next release of the same commit.
+- GitHub sends no completion event for a **ci** run that the workflow started itself, so **Recover interrupted CI** never sees it. After a confirmed interruption the workflow repeats such a run itself, at most twice and under the same checks. **Recover interrupted CI** leaves every attempt of such a run alone. A run that the owner started stays with **Recover interrupted CI**.
 - After a lost connection it reads from GitHub again, up to three times in all. It never repeats a start or a publication.
+- GitHub may name a new run before it can show it. The workflow then reads that same run again, for up to one minute. A run that stays missing, and any other missing run, ends the release.
 
 The Linux and Windows installers are built in one job and tried in another, `try-linux` and `try-windows`, on a fresh machine and with exactly the files that were built. A Mac builds and tries in one job. If only the try failed in a trial run, choose **Re-run failed jobs**. Nothing is built again. `scripts/publish.sh` lists the required jobs, 7 of **ci** and 10 of **release**. A test compares the lists with the workflows.
 
@@ -42,6 +44,8 @@ Before the first automated release, set up the download metadata PR once.
 1. In **Settings → Environments**, create `release-metadata`. Under **Deployment branches and tags**, select **Selected branches and tags** and allow only the branch `main`.
 2. Create a fine-grained personal access token for the repository owner. Limit access to QuireHut. Grant **Actions** read access and **Contents** and **Pull requests** read and write access. Keep the existing review rules. When code-owner review is required, a second eligible code owner must review the PR. Its author cannot approve it.
 3. Save the token as the environment secret `RELEASE_PR_TOKEN` in `release-metadata`. Keep it out of repository and organisation secrets. The website job needs this credential to open the PR under the owner’s identity.
+
+Every run ends with the job `report`. Its first lines say that the version is public, with a link, or that it is not. After a failure they name the first failure, the affected job with a link and the next action. The controller writes the same verdict at the top of its own summary and reads the release once more for it, also after a failure. The job `report` holds no permission. It uses what the controller found and looks once at the public address of the checksum list, so it also answers after a cancelled run. A run can be marked as failed although its version is public, for example when the owner published by hand afterwards. The report then says that the version is public. A promotion in **release** ends with the same statement.
 
 Publication and the website have separate results in the report. Without the token, the website step stops before writing a branch. The metadata PR changes the README sizes and the download index, follows the normal checks and independent approval rules and waits for Pages. After a timeout, use **Re-run failed jobs** on the original release run. If the metadata PR is already merged and its commit is still at the tip of `main`, the website job verifies the files and Pages without writing anything. A later unrelated commit stops this check.
 

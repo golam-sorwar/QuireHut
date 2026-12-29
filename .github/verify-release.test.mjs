@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { generateKeyPairSync, sign } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { delimiter, join } from 'node:path';
 import { test } from 'node:test';
 import { authorize } from './release-authority.mjs';
 import { files, loggedManifest, checkAssets, checkJobs, checkSignature } from './verify-release.mjs';
@@ -197,4 +201,105 @@ test('installer trials must be requested by the owner on the current main or a w
     { CI_RUN: '23' },
   ]) assert.throws(() => authorize({ ...env, ...change }, version, get));
   authorize({ ...env, GITHUB_TRIGGERING_ACTOR: 'github-actions[bot]', GITHUB_RUN_ATTEMPT: '2' }, version, get);
+});
+
+const controllerRun = {
+  id: 9,
+  path: '.github/workflows/prepare-release.yml',
+  actor: { login: owner },
+  triggering_actor: { login: owner },
+  event: 'workflow_dispatch',
+  run_attempt: 1,
+  head_branch: 'main',
+  head_sha: sha,
+  status: 'in_progress',
+  repository: { full_name: repo },
+  head_repository: { full_name: repo },
+  display_title: 'Prepare v1.0.0 / publish true',
+};
+const byController = {
+  GITHUB_SHA: sha,
+  GITHUB_REF: 'refs/heads/main',
+  GITHUB_REPOSITORY: repo,
+  GITHUB_ACTOR: 'github-actions[bot]',
+  GITHUB_TRIGGERING_ACTOR: 'github-actions[bot]',
+  CONTROLLER: '9',
+};
+const draftOf = { ...byController, DRAFT: 'true', PUBLISH: 'false', EXPECTED_SHA: sha, CI_RUN: '4' };
+const promotionOf = { ...byController, DRAFT: 'false', PUBLISH: 'true' };
+
+test('a draft and a promotion go on only while their own controller is in progress', () => {
+  const answers = (run) => (path) => ({ 'commits/main': { sha }, 'actions/runs/9': run, 'releases?per_page=100': [] })[path];
+  for (const env of [draftOf, promotionOf]) {
+    authorize(env, version, answers(controllerRun));
+    // A controller that has ended, was cancelled, waits for its turn or has not started gives no authority.
+    for (const status of ['completed', 'queued', 'pending', 'waiting', 'requested', 'action_required', undefined, null, '']) {
+      assert.throws(
+        () => authorize(env, version, answers({ ...controllerRun, status, conclusion: status === 'completed' ? 'cancelled' : null })),
+        /^AssertionError \[ERR_ASSERTION\]: Release controller run 9 is not in progress \([a-z_]+\)\. What it started may not go on\. Start Prepare and Publish Release again(?:\n|$)/,
+        String(status),
+      );
+    }
+    assert.throws(() => authorize(env, version, answers({ ...controllerRun, run_attempt: 2 })), /Release controller run 9 was repeated/);
+    assert.throws(() => authorize(env, version, answers({ ...controllerRun, head_sha: 'b'.repeat(40) })), /belongs to another commit/);
+    // The run that is named decides. Another controller at work for the same version changes nothing.
+    const other = (path) => (path === 'actions/runs/10' ? { ...controllerRun, id: 10 } : answers({ ...controllerRun, status: 'completed' })(path));
+    assert.throws(() => authorize(env, version, other), /Release controller run 9 is not in progress \(completed\)/);
+    assert.throws(() => authorize({ ...env, CONTROLLER: '10' }, version, answers(controllerRun)));
+    for (const controller of ['9 ', '09', '9,10', '-9', 'latest']) assert.throws(() => authorize({ ...env, CONTROLLER: controller }, version, answers(controllerRun)));
+    // Whatever a status holds, the refusal stays one plain line.
+    assert.throws(
+      () => authorize(env, version, answers({ ...controllerRun, status: 'done\n::error::x' })),
+      /Release controller run 9 is not in progress \(unknown\)/,
+    );
+  }
+  // Every other property of the controller counts as before.
+  for (const change of [
+    { id: 10 },
+    { path: '.github/workflows/release.yml' },
+    { event: 'push' },
+    { head_branch: 'work/x' },
+    { actor: { login: 'github-actions[bot]' } },
+    { triggering_actor: { login: 'github-actions[bot]' } },
+    { repository: { full_name: 'other/QuireHut' } },
+    { head_repository: { full_name: 'other/QuireHut' } },
+    { display_title: 'Prepare v1.0.1 / publish true' },
+  ]) {
+    assert.throws(() => authorize(draftOf, version, answers({ ...controllerRun, ...change })), JSON.stringify(change));
+    assert.throws(() => authorize(promotionOf, version, answers({ ...controllerRun, ...change })), JSON.stringify(change));
+  }
+  // A draft may come from a run that asked for publication or not. A promotion needs the request.
+  authorize(draftOf, version, answers({ ...controllerRun, display_title: 'Prepare v1.0.0 / publish false' }));
+  assert.throws(() => authorize(promotionOf, version, answers({ ...controllerRun, display_title: 'Prepare v1.0.0 / publish false' })));
+});
+
+test('a refused draft says in one line at the top of its run why it may not go on', (t) => {
+  const bin = mkdtempSync(join(tmpdir(), 'authority-'));
+  t.after(() => rmSync(bin, { recursive: true, force: true }));
+  const current = JSON.parse(readFileSync('apps/desktop/package.json', 'utf8')).version;
+  const answers = (status) => ({
+    'commits/main': { sha },
+    'releases?per_page=100': [],
+    'actions/runs/9': { ...controllerRun, status, display_title: 'Prepare v' + current + ' / publish true' },
+  });
+  // The stand-in answers reads only. A write would find no answer and fail.
+  writeFileSync(
+    join(bin, 'gh'),
+    '#!/usr/bin/env bash\n[[ "$1" == api && $# == 2 ]] || exit 9\njq -ce --arg path "${2#repos/golam-sorwar/QuireHut/}" \'.[$path] // empty\' <<< "$ANSWERS"\n',
+    { mode: 0o755 },
+  );
+  const run = (status) =>
+    spawnSync(process.execPath, ['.github/release-authority.mjs'], {
+      encoding: 'utf8',
+      env: { ...draftOf, PATH: bin + delimiter + process.env.PATH, ANSWERS: JSON.stringify(answers(status)) },
+    });
+  const allowed = run('in_progress');
+  assert.equal(allowed.status, 0, allowed.stderr);
+  assert.equal(allowed.stdout, '');
+  const refused = run('completed');
+  assert.notEqual(refused.status, 0);
+  assert.equal(
+    refused.stdout,
+    '::error::Release controller run 9 is not in progress (completed). What it started may not go on. Start Prepare and Publish Release again.\n',
+  );
 });
