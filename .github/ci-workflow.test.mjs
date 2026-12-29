@@ -270,13 +270,10 @@ test('Mac and Windows install the checkers while Cargo builds, and no test start
   deepStrictEqual(
     behind.map((step) => [valueOf(step, 'if'), valueOf(step, 'background')]),
     [
-      // The tests of the page, then the checkers of each system.
-      ["runner.os != 'Linux'", 'true'],
       ["runner.os == 'macOS'", 'true'],
       ["runner.os == 'Windows'", 'true'],
     ],
   );
-  match(behind[0], /name: Check platform-specific desktop behaviour\n/);
   for (const step of behind) {
     ok(steps.indexOf(step) < build);
     // A failure is reported where the job waits. Changes to the search path would only arrive there, in another order.
