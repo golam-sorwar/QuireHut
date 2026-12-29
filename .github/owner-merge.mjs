@@ -155,7 +155,7 @@ export function squashTitle(title, number) {
   assert(Number.isSafeInteger(number) && number > 0);
   assert(typeof title === 'string' && !/[\r\n]/.test(title));
   const subject = title.trim();
-  assert(subject && subject.length <= 72 && !subject.endsWith('.') && !/^[a-z]+(\([^)]*\))?!?: /.test(subject),
+  assert(subject && !trace.test(subject) && subject.length <= 72 && !subject.endsWith('.') && !/^[a-z]+(\([^)]*\))?!?: /.test(subject),
     'Choose a plain PR title of at most 72 characters before merging.');
   const suffix = ' (#' + number + ')';
   return subject.endsWith(suffix) || subject.length + suffix.length > 72 ? subject : subject + suffix;
@@ -169,11 +169,17 @@ export const trace =
 export function squashMessage(messages) {
   assert(Array.isArray(messages) && messages.length > 0 && messages.every((m) => typeof m === 'string' && m.trim()));
   const clean = messages.map((message) => {
-    const lines = message.split(/\r?\n/).filter((line) => !trace.test(line));
+    const lines = message.split(/\r\n|[\r\n]/).filter((line) => !trace.test(line));
     return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
   });
   if (clean.length === 1) return clean[0].split('\n').slice(1).join('\n').trim();
   return clean.filter(Boolean).map((message) => '* ' + message).join('\n\n');
+}
+
+// An edit to the title starts fresh checks even when the branch commit is unchanged.
+export function squashDetails(pr, latest, messages) {
+  assert.equal(latest.title, pr.title, 'The pull request title changed. Wait for the new checks.');
+  return { commit_title: squashTitle(latest.title, pr.number), commit_message: squashMessage(messages) };
 }
 
 function workflowRuns(workflow) {
@@ -239,9 +245,8 @@ export async function merge(number, sha, base, auto = true, polls = 120, options
     const latest = api(path);
     assert.equal(latest.head.sha, sha);
     assert.equal(latest.base.sha, base);
-    const commit_title = squashTitle(pr.title, pr.number);
-    const commit_message = squashMessage(commits.map((c) => c.commit.message));
-    const result = api(path + '/merge', { sha, merge_method: 'squash', commit_title, commit_message }, 'PUT');
+    const details = squashDetails(pr, latest, commits.map((c) => c.commit.message));
+    const result = api(path + '/merge', { sha, merge_method: 'squash', ...details }, 'PUT');
     assert.equal(result.merged, true);
     assert.equal(api(path).merge_commit_sha, result.sha);
     return result.sha;

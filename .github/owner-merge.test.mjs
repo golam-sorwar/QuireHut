@@ -12,6 +12,7 @@ import {
   releaseFrozen,
   repo,
   owner,
+  squashDetails,
   squashMessage,
   squashTitle,
 } from './owner-merge.mjs';
@@ -96,12 +97,25 @@ test('the newest run for the exact head and base decides the merge', () => {
   assert.equal(newestCiRun([], sha, base, 7), undefined);
 });
 
+test('a renamed pull request cannot reuse the title checked before the edit', () => {
+  const pr = { title: 'Improve local previews', number: 7 };
+  const messages = ['Fix previews\n\nKeep this explanation.\nWork-Session: example'];
+  assert.deepEqual(squashDetails(pr, pr, messages), {
+    commit_title: 'Improve local previews (#7)',
+    commit_message: 'Keep this explanation.',
+  });
+  assert.throws(() => squashDetails(pr, { ...pr, title: 'Choose a different title' }, messages), /title changed/);
+});
+
 test('the merged commit keeps every message without the lines that tools add', () => {
   const traces = '\n\nSome-Thread-ID: https://example.com/1\nCo-Authored-By: A <a@example.com>\n';
   assert.equal(squashMessage(['Read pages faster\n\nThe session: opened once.' + traces]), 'The session: opened once.');
   assert.equal(squashMessage(['Read pages faster' + traces]), '');
   assert.equal(squashMessage(['One' + traces, 'Two\n\nWhy two.\n']), '* One\n\n* Two\n\nWhy two.');
   assert.throws(() => squashMessage([]));
+  assert.equal(squashMessage(['Fix layout\r\rKeep this\rCo-Authored-By: A <a@example.com>']), 'Keep this');
+  assert.throws(() => squashTitle('Co-Authored-By: A <a@example.com>', 7));
+  assert.throws(() => squashTitle('Work-Thread-ID: 8', 7));
 });
 
 test('a skipped, pending or missing check never counts as a successful required check', () => {

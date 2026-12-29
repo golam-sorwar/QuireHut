@@ -773,6 +773,12 @@ test('a pull request gets the quick checks under their own name', () => {
     ok(jobs.checks.includes(part), part);
   // A skipped required check counts as passed on GitHub, so this job has no condition.
   strictEqual(valueOf(jobs.checks, 'if'), undefined);
+  for (const [job, first] of [[jobs.checks, 'node scripts/rules.mjs'], [jobsOf(workflow).scope, 'Select checks']]) {
+    const title = job.indexOf('node .github/owner-merge.mjs --title');
+    ok(title >= 0 && title < job.indexOf(first));
+    ok(job.includes('PR_TITLE: ${{ github.event.pull_request.title }}'));
+    ok(job.includes('PR_NUMBER: ${{ github.event.pull_request.number }}'));
+  }
   for (const title of ['fix: Read pages', 'Read pages.', 'a'.repeat(73), ' ']) {
     const checked = spawnSync(process.execPath, ['.github/owner-merge.mjs', '--title'], {
       env: { ...process.env, PR_TITLE: title, PR_NUMBER: '7' },
