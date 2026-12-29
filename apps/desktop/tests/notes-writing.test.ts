@@ -88,9 +88,15 @@ afterEach(async () => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
+async function ready() {
+  await vi.waitFor(() => {
+    expect(app.get('.regions').attributes('aria-busy')).not.toBe('true');
+    expect(app.find('[aria-label="Note text"]').exists()).toBe(true);
+  });
+}
 async function open(extra = {}) {
   app = mount(NotesView, { props: { id: 'notes', ...extra }, attachTo: document.body });
-  await flushPromises();
+  await ready();
 }
 const page = () => app.get<HTMLElement>('[aria-label="Note text"]');
 /** Writes at the end of the note. */
@@ -101,16 +107,25 @@ function type(data: string) {
   el.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertText', data, bubbles: true, cancelable: true }));
 }
 const title = () => app.get<HTMLInputElement>('input[aria-label="Title"]');
-const save = async () => {
+const save = async (done = true) => {
   window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true, cancelable: true }));
   await flushPromises();
+  if (!done) return;
+  await vi.waitFor(() => {
+    const said = app.text();
+    expect(
+      unsaved.get('notes')?.() === false ||
+        said.includes('Your draft is still here') ||
+        said.includes('This note was changed in another program'),
+    ).toBe(true);
+  });
 };
 const go = async (name: string) => {
   const row = app
     .findAll('button, [role="option"]')
     .find((b) => b.text().startsWith(name) && b.text().length > 3 && !b.attributes('data-title'));
   await row!.trigger('click');
-  await flushPromises();
+  await ready();
 };
 const file = (id: string) => files.get(id.repeat(32))!;
 
@@ -163,7 +178,7 @@ describe('writing in the finished look', () => {
       return result;
     });
     type('1');
-    await save();
+    await save(false);
     type('2');
     send.mockImplementation(before);
     finish();
@@ -299,6 +314,7 @@ describe('the keyboard in the finished look', () => {
   it('gives a task that repeats its next date when its box is clicked', async () => {
     text('- [ ] Bins 2099-01-05 @weekly\n- [ ] x');
     await open();
+    await vi.waitFor(() => expect(app.get('.task input').element.isConnected).toBe(true));
     await app.get('.task input').trigger('click');
     await save();
     expect(file('a').text).toBe('- [x] Bins 2099-01-05 @weekly\n- [ ] Bins 2099-01-12 @weekly\n- [ ] x');
@@ -382,15 +398,14 @@ describe('links after a new title', () => {
     await rename('Uno');
     expect(relinks).toEqual([]);
     await title().trigger('change');
-    await flushPromises();
-    expect(relinks).toEqual([{ id: 'a'.repeat(32), from: 'One', to: 'Uno' }]);
+    await vi.waitFor(() => expect(relinks).toEqual([{ id: 'a'.repeat(32), from: 'One', to: 'Uno' }]));
     expect(file('a')).toMatchObject({ title: 'Uno', text: 'First [[Two]] and [[Uno]].\n' });
   });
   it('follow with Ctrl+S while the cursor is still in the title', async () => {
     await open();
     await rename('Uno');
     await save();
-    expect(relinks).toEqual([{ id: 'a'.repeat(32), from: 'One', to: 'Uno' }]);
+    await vi.waitFor(() => expect(relinks).toEqual([{ id: 'a'.repeat(32), from: 'One', to: 'Uno' }]));
     await title().trigger('change');
     await flushPromises();
     expect(relinks).toHaveLength(1);
@@ -418,7 +433,7 @@ describe('links after a new title', () => {
     relinks.length = 0;
     localStorage.setItem('notes.relink', kept);
     await open();
-    expect(relinks).toEqual([{ id: 'a'.repeat(32), from: 'One', to: 'Uno' }]);
+    await vi.waitFor(() => expect(relinks).toEqual([{ id: 'a'.repeat(32), from: 'One', to: 'Uno' }]));
     expect(file('a').text).toContain('[[Uno]]');
     expect(localStorage.getItem('notes.relink')).toBeNull();
   });
