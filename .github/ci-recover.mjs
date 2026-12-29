@@ -70,16 +70,15 @@ async function cause(job, get, cancelled) {
   const capacity = failures.find(
     (a) => a.message === 'The job was not acquired by Runner of type hosted even after multiple attempts',
   );
-  if (
-    cancelled &&
-    (job.conclusion !== 'cancelled' ||
-      !capacity ||
-      !unassigned ||
-      annotations.some(
-        (a) => a !== capacity && !(a.annotation_level === 'notice' && /^Due to capacity constraints,/.test(a.message)),
-      ))
-  )
-    return null;
+  // A cancelled job can also leave the whole run marked as failed by the final gate.
+  // Never treat conflicting annotations as proof of a queue timeout.
+  if (capacity) {
+    const conflicting = annotations.some(
+      (a) => a !== capacity && !(a.annotation_level === 'notice' && /^Due to capacity constraints,/.test(a.message)),
+    );
+    if (failures.length !== 1 || conflicting) return null;
+  }
+  if (cancelled && (job.conclusion !== 'cancelled' || !capacity || !unassigned)) return null;
   if (unassigned && capacity) return noRunner;
   if (!steps.length && failures.some((a) => runnerFailure.test(a.message))) return 'runner or service interruption';
   if (job.conclusion !== 'failure' || steps.length !== 1 || steps[0].conclusion !== 'failure') return null;

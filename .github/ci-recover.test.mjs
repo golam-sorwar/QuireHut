@@ -53,6 +53,8 @@ test('an unassigned runner requires a confirmed failure, even with a capacity no
     [{ ...capacity, path: 'file.txt' }],
     [{ ...capacity, message: 'Due to capacity constraints, jobs may experience longer queue times.' }],
     [capacity, { message: 'The operation was canceled by a user' }],
+    [capacity, { ...capacity, message: 'A required check failed' }],
+    [capacity, capacity],
   ])
     strictEqual(await planRetry(run, jobs, () => annotations), null);
   strictEqual(await planRetry(run, [{ ...job, runner_id: 15 }], unavailable), null);
