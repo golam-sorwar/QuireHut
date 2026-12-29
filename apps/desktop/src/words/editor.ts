@@ -3,6 +3,7 @@ import { settings } from '@/lib/store';
 import { STEP } from './formatting';
 import { fromRight, heading, headingSize, paragraph, turned } from './layout';
 import { clean } from './clean';
+import { joined } from './paper';
 import { styleLooks } from './looks';
 import { cut, pasteAt, pasteBlocks, pasteLines, pieceAt, rangeStyle, split, valid, type Mark, type Span } from './runs';
 import { place, selection } from './selection';
@@ -66,12 +67,12 @@ export function wordEditor(o: Options) {
     if (next[0] !== blocks.value[0] && next[0]) {
       const first = blocks.value[0];
       if (first?.paper && !next[0].paper) next[0] = { ...next[0], paper: first.paper };
-      if (first?.section && !next[0].section) next[0] = { ...next[0], section: first.section };
+      if (first?.book && !next[0].book) next[0] = { ...next[0], book: first.book };
     }
     if (!join) back.value = [...back.value.slice(-199), historyEntry()];
     typing = undefined;
     forward.value = [];
-    blocks.value = next;
+    blocks.value = loaded.value?.setup ? joined(blocks.value, next, loaded.value.setup) : next;
     message.value = '';
   }
   function replace(i: number, b: Block, join = false) {

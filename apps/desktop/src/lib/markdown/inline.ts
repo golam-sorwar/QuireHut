@@ -4,7 +4,7 @@
  * What this reader does not know stays visible as it is written, so nothing is ever hidden that is not understood.
  * `serialize(parse(s))` is always `s`: only what an edit touches is written anew.
  */
-export type Look = 'strong' | 'em' | 'strike' | 'mark' | 'under' | 'code' | 'link';
+export type Look = 'strong' | 'em' | 'strike' | 'mark' | 'under' | 'sup' | 'sub' | 'code' | 'link';
 /** Signs around words. Two leaves are inside the same pair when they hold the same object. */
 export interface Mark {
   look: Look;
@@ -29,6 +29,9 @@ export interface Leaf {
   at: number;
   /** The address of a picture or the name of a note. */
   to?: string;
+  /** A picture: the words below it, and its width in percent of the line. */
+  caption?: string;
+  width?: number;
   /** Written as an address, which is read as a link but has no signs of its own. */
   address?: boolean;
 }
@@ -36,14 +39,20 @@ export interface Leaf {
 const LONG = 20_000;
 
 const code = /(`+)(?!`)([\s\S]*?[^`])\1(?!`)/y,
-  picture =
-    /!\[((?:[^\]\\[]|\\.)*)\]\(\s*(<[^<>\n]*>|[^\s()<>]*(?:\([^\s()]*\)[^\s()<>]*)*)(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\s*\)/y,
+  picture = /!\[((?:[^\]\\[]|\\.)*)\]\(\s*(<[^<>\n]*>|[^\s()<>]*(?:\([^\s()]*\)[^\s()<>]*)*)(?:\s+("[^"\n]*"|'[^'\n]*'))?\s*\)/y,
+  sized = /\{(?:[^{}\n]*\s)?width="?(\d{1,3})%"?(?:\s[^{}\n]*)?\}/y,
   target = /\]\(\s*(<[^<>\n]*>|[^\s()<>]*(?:\([^\s()]*\)[^\s()<>]*)*)(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\s*\)/y,
   wiki = /\[\[([^[\]|\r\n]{1,240})(?:\|([^[\]\r\n]{1,240}))?\]\]/y,
   angle = /<((?:https?|mailto):[^<>\s]+)>/y,
   address = /(?:https?:\/\/|mailto:)[^\s<>"'`|\\]+/y,
   formula = /\$\$?(?=[^\s$])[^$\n]*?[^\s$\\]\$\$?/y,
   html = /<(?:!--.*?-->|\/?[a-zA-Z][^<>\n]*>)/y;
+/** Tags that are read as a look when both ends are there. */
+const tags: [string, Look][] = [
+  ['u', 'under'],
+  ['sup', 'sup'],
+  ['sub', 'sub'],
+];
 const sign = /[!-/:-@[-`{-~]/;
 const at = (re: RegExp, s: string, i: number) => {
   re.lastIndex = i;
@@ -107,7 +116,8 @@ function brackets(s: string): (i: number) => number {
 function read(s: string, from: number, cell: boolean, deep: number): Leaf[] {
   const parts: Part[] = [];
   const closing = brackets(s),
-    lastUnder = s.lastIndexOf('</u>');
+    // A line full of opening tags is not searched again for each of them.
+    pairs = tags.map(([tag, look]) => ({ look, open: `<${tag}>`, close: `</${tag}>`, last: s.lastIndexOf(`</${tag}>`) }));
   const add = (src: string, i: number, more: Partial<Part> = {}) =>
     parts.push({ src, text: src, kind: 'text', marks: [], at: from + i, ...more });
   /** Parts between two signs, read on their own. */
@@ -128,7 +138,7 @@ function read(s: string, from: number, cell: boolean, deep: number): Leaf[] {
   };
   while (i < s.length) {
     const c = s[i]!;
-    let m: RegExpExecArray | null;
+    let m: RegExpExecArray | null, pair: (typeof pairs)[number] | undefined;
     if (c === '\\' && i + 1 < s.length && sign.test(s[i + 1]!)) {
       flush();
       add(s.slice(i, i + 2), i, { text: s[i + 1]!, kind: 'sign' });
@@ -158,8 +168,17 @@ function read(s: string, from: number, cell: boolean, deep: number): Leaf[] {
       past(m[0].length);
     } else if (c === '!' && s[i + 1] === '[' && (m = at(picture, s, i))) {
       flush();
-      add(m[0], i, { kind: 'picture', text: m[1]!.replace(/\\(.)/g, '$1'), to: bare(m[2]!) });
-      past(m[0].length);
+      const size = at(sized, s, i + m[0].length),
+        width = Number(size?.[1]),
+        src = m[0] + (width >= 1 && width <= 100 ? size![0] : '');
+      add(src, i, {
+        kind: 'picture',
+        text: m[1]!.replace(/\\(.)/g, '$1'),
+        to: bare(m[2]!),
+        ...(m[3] && m[3].length > 2 ? { caption: m[3].slice(1, -1).replace(/\\(.)/g, '$1') } : {}),
+        ...(src === m[0] ? {} : { width }),
+      });
+      past(src.length);
     } else if (c === '[' && s[i + 1] === '[' && s[i - 1] !== '!' && (m = at(wiki, s, i))) {
       flush();
       add(m[0], i, { kind: 'note', text: m[2] ?? m[1]!, to: m[1]! });
@@ -181,10 +200,15 @@ function read(s: string, from: number, cell: boolean, deep: number): Leaf[] {
         flush();
         add(m[0], i, { kind: 'break', text: '\n' });
         past(m[0].length);
-      } else if (lastUnder > i + 3 && deep <= 6 && s.startsWith('<u>', i) && s.indexOf('</u>', i) > i + 3) {
-        const end = s.indexOf('</u>', i);
+      } else if (
+        deep <= 6 &&
+        (pair = pairs.find((p) => p.last > i + p.open.length && s.startsWith(p.open, i))) &&
+        s.indexOf(pair.close, i) > i + pair.open.length
+      ) {
+        const { look, open, close } = pair,
+          end = s.indexOf(close, i);
         flush();
-        if (inside(i + 3, end, { look: 'under', open: '<u>', close: '</u>' })) past(end - i + 4);
+        if (inside(i + open.length, end, { look, open, close })) past(end - i + close.length);
         else i++;
       } else if ((m = at(html, s, i))) i += m[0].length;
       else i++;

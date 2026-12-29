@@ -1,4 +1,4 @@
-import { onBeforeUnmount, ref, watch, type Ref } from 'vue';
+import { computed, onBeforeUnmount, ref, watch, type Ref } from 'vue';
 import type { ApiProject } from '@/bindings/ApiProject';
 import { call } from '@/lib/bridge';
 import { notify, settings, refreshHistory } from '@/lib/store';
@@ -19,15 +19,15 @@ export function projectFile(
   status: Ref<string>,
   recoverable: boolean,
 ) {
-  let handle = '',
-    timer: ReturnType<typeof setTimeout> | undefined,
+  const handle = ref('');
+  let timer: ReturnType<typeof setTimeout> | undefined,
     ready = false,
     closed = false;
   const recovery = ref<ApiProject>(),
     changed = ref(false);
   function closeFile() {
-    if (handle) void call('apiStudio', { ask: { act: 'closeProject', handle } }).catch(() => {});
-    handle = '';
+    if (handle.value) void call('apiStudio', { ask: { act: 'closeProject', handle: handle.value } }).catch(() => {});
+    handle.value = '';
   }
   function draft(snapshot: ApiProject | null) {
     clearTimeout(timer);
@@ -94,7 +94,7 @@ export function projectFile(
   });
   function selectFile(next = '') {
     closeFile();
-    handle = next;
+    handle.value = next;
     changed.value = false;
     ready = recoverable;
     recovery.value = undefined;
@@ -131,8 +131,8 @@ export function projectFile(
       const snapshot = file.value,
         data: ApiProject = { ...JSON.parse(snapshot), format: 2 };
       let result: Saved;
-      if (handle && !copy && !another) {
-        result = (await call('apiStudio', { ask: { act: 'update', handle, project: data } })) as Saved;
+      if (handle.value && !copy && !another) {
+        result = (await call('apiStudio', { ask: { act: 'update', handle: handle.value, project: data } })) as Saved;
         if (result.changed) {
           changed.value = true;
           return;
@@ -148,7 +148,7 @@ export function projectFile(
         result = (await call('apiStudio', { ask: { act: 'save', grant: grant.grant, copy, project: data } })) as Saved;
         if (!copy) {
           closeFile();
-          handle = result?.handle ?? '';
+          handle.value = result?.handle ?? '';
         }
       }
       if (!copy) {
@@ -170,5 +170,7 @@ export function projectFile(
       if (more) void save();
     }
   }
-  return { changed, recovery, start, recover, save, selectFile };
+  /** Whether the file already holds everything. A project without a file can always be saved. */
+  const clean = computed(() => !!handle.value && file.value === baseline.value);
+  return { changed, recovery, clean, start, recover, save, selectFile };
 }

@@ -1,6 +1,6 @@
 import { windowDo } from '@/lib/bridge';
 import { columnName } from '@/components/grid/grid';
-import { homePaper, papers, type Page } from './aside';
+import { homePaper, papers, plainPage, type Page } from './aside';
 
 /** One millimetre in the pixels of a page. */
 const MM = 96 / 25.4;
@@ -20,6 +20,8 @@ export interface PrintData {
   most: number;
   file: string;
   sheet: string;
+  /** The comments of these cells. */
+  remarks?: { at: string; text: string }[];
 }
 export interface Plan {
   /** Positions in the data for every page, the repeated ones first. */
@@ -59,8 +61,28 @@ export function split(sizes: number[], room: number, titles: number[], ends: Rea
   close();
   return out;
 }
-export const HEAD_ROW = 20,
+export const HEAD_ROW = 21,
   HEAD_COLUMN = 44;
+/** The rows and columns after which the breaks of the page stand, by their places in the data. */
+export function endsOf(data: PrintData, page: Page) {
+  const after = (breaks: number[], titles: number[], items: { source: number }[]) => {
+    const rising = items.every((item, i) => !i || item.source > items[i - 1]!.source);
+    const ends = new Map(items.map((item, i) => [item.source, i]));
+    return new Set(
+      breaks.flatMap((mark) => {
+        // The row itself can be hidden. Then the page ends with the one before it.
+        const at = ends.get(mark) ?? (rising ? items.findLastIndex((item) => item.source < mark) : -1);
+        // A heading that is only repeated here does not get a page of its own.
+        const alone = titles.includes(at) && items[at + 1] && items[at + 1]!.source > mark + 1;
+        return at < 0 || at === items.length - 1 || alone ? [] : [at];
+      }),
+    );
+  };
+  return {
+    rows: after(page.breaks, data.titleRows, data.rows),
+    columns: after(page.columnBreaks, data.titleColumns, data.columns),
+  };
+}
 /** Decides what stands on which page. */
 export function plan(data: PrintData, page: Page, heights: number[]): Plan {
   const [paperWidth, paperHeight] = paperOf(page);
@@ -69,18 +91,7 @@ export function plan(data: PrintData, page: Page, heights: number[]): Plan {
   const wide = Math.max(40, (paperWidth - left - right) * MM),
     high = Math.max(40, (paperHeight - top - bottom) * MM);
   const widths = data.columns.map((c) => c.width);
-  const after = (list: number[], sources: number[]) => {
-    const marks = new Set(list);
-    return new Set(sources.flatMap((s, i) => (marks.has(s) ? [i] : [])));
-  };
-  const rowEnds = after(
-      page.breaks,
-      data.rows.map((r) => r.source),
-    ),
-    columnEnds = after(
-      page.columnBreaks,
-      data.columns.map((c) => c.source),
-    );
+  const { rows: rowEnds, columns: columnEnds } = endsOf(data, page);
   // A page that is fitted has no breaks of its own in that direction. Otherwise the text would only get smaller.
   const none = new Set<number>();
   const [fitAcross, fitDown] = page.fit ?? [0, 0];
@@ -124,7 +135,7 @@ export function words(text: string, at: { page: number; pages: number; sheet: st
   };
   return text.replace(/\{(page|pages|sheet|file|date|time)\}/g, (_, name: string) => values[name]!);
 }
-function table(data: PrintData, page: Page, columns: number[], rows: number[], heights?: number[]) {
+export function table(data: PrintData, page: Page, columns: number[], rows: number[], heights?: number[]) {
   const grid = document.createElement('table');
   if (page.grid) grid.className = 'lines';
   const sizes = grid.appendChild(document.createElement('colgroup'));
@@ -161,8 +172,77 @@ function table(data: PrintData, page: Page, columns: number[], rows: number[], h
   }
   return grid;
 }
+/** A sheet, or the list of its comments, with its pages. */
+export interface Part {
+  data: PrintData;
+  page: Page;
+  plan: Plan;
+  /** It goes on with the sheet before it. */
+  goesOn?: boolean;
+}
+/** Where a page stands among all that are printed. */
+export interface Spot {
+  number: number;
+  total: number;
+  /** The first page of its sheet. */
+  start: boolean;
+  now?: Date;
+}
+export function pagesOf(parts: Part[]): { part: Part; index: number; spot: Spot }[] {
+  const total = parts.reduce((n, p) => n + p.plan.pages.length, 0);
+  let number = 0;
+  return parts.flatMap((part) => {
+    if (part.page.first !== null && !part.goesOn) number = part.page.first - 1;
+    return part.plan.pages.map((_, index) => ({ part, index, spot: { number: ++number, total, start: !index && !part.goesOn } }));
+  });
+}
+/** The comments as a list that is printed after the cells. */
+export function remarkPart(data: PrintData, from: Page): Part | undefined {
+  if (from.notes !== 'end' || !data.remarks?.length) return;
+  const page: Page = {
+    ...from,
+    grid: false,
+    headings: false,
+    breaks: [],
+    columnBreaks: [],
+    fit: null,
+    scale: 100,
+    across: false,
+  };
+  const wide = (paperOf(page)[0] - page.margins[1] - page.margins[3]) * MM;
+  const list: PrintData = {
+    ...data,
+    remarks: [],
+    most: 0,
+    titleRows: [],
+    titleColumns: [],
+    columns: [72, Math.max(80, Math.floor(wide) - 72)].map((width, i) => ({ source: i + 1, width })),
+    rows: data.remarks.map(({ at, text }, i) => ({
+      source: i + 1,
+      cells: [at, text].map((t) => ({
+        text: t,
+        style: { textAlign: 'left', verticalAlign: 'top', fontWeight: t === at ? '600' : '' },
+      })),
+    })),
+  };
+  return { data: list, page, plan: plan(list, page, measure(list, page)), goesOn: true };
+}
+/** The page to start with. Columns go on one page when the file asks for nothing else and the text stays readable. */
+export function startingPage(data: PrintData, saved: Page | null | undefined, heights: number[]): Page {
+  if (saved) return saved;
+  const page = plainPage();
+  if (new Set(plan(data, page, heights).pages.map((p) => p.columns[0])).size < 2) return page;
+  const fitted: Page = { ...page, fit: [1, 0] };
+  return plan(data, fitted, heights).scale < 0.5 ? page : fitted;
+}
+/** The texts above and below a page. */
+export function textsOf(page: Page, { number, start }: Spot) {
+  if (page.own[0] && start) return { header: page.firstHeader, footer: page.firstFooter };
+  if (page.own[1] && number % 2 === 0) return { header: page.evenHeader, footer: page.evenFooter };
+  return { header: page.header, footer: page.footer };
+}
 /** One page of paper in its real size. */
-export function sheetPage(data: PrintData, page: Page, plan: Plan, index: number, now?: Date): HTMLElement {
+export function sheetPage({ data, page, plan }: Part, index: number, spot: Spot): HTMLElement {
   const [width, height] = paperOf(page);
   const [top, right, bottom, left] = page.margins;
   const { rows, columns } = plan.pages[index]!;
@@ -188,16 +268,13 @@ export function sheetPage(data: PrintData, page: Page, plan: Plan, index: number
   const grid = box.appendChild(table(data, page, columns, rows, plan.heights));
   if (plan.scale !== 1) Object.assign(grid.style, { transform: `scale(${plan.scale})`, transformOrigin: '0 0' });
   const at = {
-    page: (page.first ?? 1) + index,
-    pages: plan.pages.length,
+    page: spot.number,
+    pages: spot.total,
     sheet: data.sheet,
     file: data.file,
-    ...(now ? { now } : {}),
+    ...(spot.now ? { now: spot.now } : {}),
   };
-  for (const [name, texts] of [
-    ['header', page.header],
-    ['footer', page.footer],
-  ] as const) {
+  for (const [name, texts] of Object.entries(textsOf(page, spot))) {
     if (!texts?.some(Boolean)) continue;
     const line = paper.appendChild(document.createElement(name));
     Object.assign(line.style, { left: left + 'mm', right: right + 'mm' });
@@ -205,13 +282,14 @@ export function sheetPage(data: PrintData, page: Page, plan: Plan, index: number
   }
   return paper;
 }
-/** How high each row is when long texts are wrapped. Without a layout, as in a test, rows have one line. */
+/** How high each row is when long texts are wrapped. Lines between the cells take room, so they are always counted.
+ * Without a layout, as in a test, rows have one line. */
 export function measure(data: PrintData, page: Page): number[] {
   const host = document.createElement('div');
   host.className = 'sheet-page measuring';
   host.setAttribute('aria-hidden', 'true');
   const all = data.columns.map((_, i) => i);
-  const plain = { ...page, headings: false };
+  const plain = { ...page, headings: false, grid: true };
   const grid = host.appendChild(
     table(
       data,
@@ -227,17 +305,39 @@ export function measure(data: PrintData, page: Page): number[] {
     host.remove();
   }
 }
+/** A page on the paper of the first one. A page in the other direction is turned, as a printer does it. */
+function onPaper(page: HTMLElement, own: [number, number], paper: [number, number]) {
+  if (own[0] === paper[0] && own[1] === paper[1]) return page;
+  const turned = own[0] > own[1] !== paper[0] > paper[1];
+  const [w, h] = turned ? [own[1], own[0]] : own;
+  const scale = Math.min(1, paper[0] / w, paper[1] / h);
+  const sheet = document.createElement('section');
+  sheet.className = 'sheet-page';
+  Object.assign(sheet.style, { width: paper[0] + 'mm', height: paper[1] + 'mm' });
+  Object.assign(page.style, {
+    position: 'absolute',
+    transformOrigin: '0 0',
+    transform: (turned ? `translateX(${w * scale}mm) ` : '') + `scale(${scale})` + (turned ? ' rotate(90deg)' : ''),
+  });
+  sheet.append(page);
+  return sheet;
+}
 /** Shows the dialog of the system for all pages. */
-export async function printSheet(data: PrintData, page: Page, plan: Plan) {
+export async function printSheet(parts: Part[]) {
   if (document.getElementById('sheets')) throw new Error('Another document is being prepared.');
-  if (plan.pages.length > 1000) throw new Error('Choose fewer cells. Up to 1,000 pages can be printed at once.');
+  const pages = pagesOf(parts);
+  if (pages.length > 1000) throw new Error('Choose fewer cells. Up to 1,000 pages can be printed at once.');
   const host = document.createElement('div'),
     paper = document.createElement('style');
   const now = new Date();
   host.id = 'sheets';
-  const [w, h] = paperOf(page);
+  const size = paperOf(parts[0]!.page),
+    [w, h] = size;
   paper.textContent = `@page { size: ${w}mm ${h}mm; margin: 0 }`;
-  host.append(paper, ...plan.pages.map((_, i) => sheetPage(data, page, plan, i, now)));
+  host.append(
+    paper,
+    ...pages.map(({ part, index, spot }) => onPaper(sheetPage(part, index, { ...spot, now }), paperOf(part.page), size)),
+  );
   let timer: ReturnType<typeof setTimeout>;
   function done() {
     clearTimeout(timer);

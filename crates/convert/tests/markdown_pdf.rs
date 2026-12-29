@@ -146,6 +146,27 @@ fn a_picture_and_its_words_stand_where_the_document_says() {
 }
 
 #[test]
+fn pictures_with_a_width_stand_side_by_side_and_other_braces_stay_words() {
+    let side = "![](my%20mark.png){width=30%} ![](my%20mark.png){width=30%} ![](my%20mark.png){width=30%}\n";
+    let (b, t, _) = make("beside", side.as_bytes(), &MarkdownOptions::default());
+    assert!(!t.contains("width"), "{t}");
+    let pdf = Pdfium::get().unwrap().open(b, None).unwrap();
+    let page = pdf.render(0, 72.0).unwrap();
+    // Going over the page from the left, the blue ground begins once for each picture.
+    let row = (0..page.height()).max_by_key(|y| (0..page.width()).filter(|x| page.get_pixel(*x, *y)[0] < 240).count());
+    let ink: Vec<bool> = (0..page.width())
+        .map(|x| page.get_pixel(x, row.unwrap())[0] < 240)
+        .collect();
+    assert_eq!(ink.windows(2).filter(|w| !w[0] && w[1]).count(), 3);
+
+    for words in ["{width=0%}", "{width=30%", "{height=30%}", "{.small}", "{width=2cm}"] {
+        let src = format!("Look at ![](my%20mark.png){words} here\n");
+        let (_, t, _) = make("braces", src.as_bytes(), &MarkdownOptions::default());
+        assert!(t.contains(words), "{words}: {t}");
+    }
+}
+
+#[test]
 fn a_long_table_repeats_its_heading_and_keeps_every_cell() {
     let mut src = String::from("| No | Name | Address |\n|--:|:--|---|\n");
     for i in 0..200 {

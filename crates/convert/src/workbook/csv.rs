@@ -63,6 +63,7 @@ pub(super) fn read(
         valign: "bottom".into(),
         wrap: false,
         turn: 0,
+        tick: false,
         edges: Default::default(),
     });
     if !warnings.is_empty() {

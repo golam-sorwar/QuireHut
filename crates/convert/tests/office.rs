@@ -193,6 +193,26 @@ d.save(sys.argv[1])
 }
 
 #[test]
+fn the_pages_of_a_book_have_their_larger_margin_at_the_binding() {
+    let body = p("odd")
+        + "<w:p><w:r><w:br w:type=\"page\"/><w:t>even</w:t></w:r></w:p><w:p><w:r><w:br w:type=\"page\"/><w:t>third</w:t></w:r></w:p>"
+        + r#"<w:sectPr><w:headerReference w:type="default" r:id="r1"/><w:pgSz w:w="12000" w:h="16000"/><w:pgMar w:top="1440" w:right="800" w:bottom="1440" w:left="2000" w:header="720" w:footer="720" w:gutter="400"/></w:sectPr>"#;
+    let head = format!("<w:hdr @>{}</w:hdr>", p("Top"));
+    let set = |on: &str| format!("<w:settings @>{on}</w:settings>");
+    for (on, left) in [("<w:mirrorMargins/>", [120.0, 40.0, 120.0]), ("", [120.0; 3])] {
+        let b = word(
+            &body,
+            &[("settings", "settings.xml", &set(on)), ("header", "header1.xml", &head)],
+        );
+        let r = Pages::new(&b, "docx", &Default::default());
+        for (i, (name, x)) in ["odd", "even", "third"].into_iter().zip(left).enumerate() {
+            near(r.word(i, name).area.x, x, 1.5);
+            near(r.word(i, "Top").area.x, x, 1.5);
+        }
+    }
+}
+
+#[test]
 fn notes_links_fields_and_changes_are_shown_and_losses_are_named() {
     let note = "<w:footnotes @><w:footnote w:id=\"7\"><w:p><w:r><w:footnoteRef/><w:t xml:space=\"preserve\"> Below the text</w:t></w:r></w:p></w:footnote></w:footnotes>";
     let body = format!(

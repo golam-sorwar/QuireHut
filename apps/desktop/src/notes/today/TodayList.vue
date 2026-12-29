@@ -129,7 +129,7 @@ watch(
 .agenda {
   background: var(--panel);
   height: 100%;
-  padding: 20px;
+  padding: 24px;
   flex: 1;
 }
 section {
@@ -148,7 +148,7 @@ section {
 h2 {
   display: flex;
   align-items: center;
-  font-size: 17px;
+  font-size: 16px;
   gap: 8px;
   margin: 0 0 12px;
 }

@@ -1,5 +1,5 @@
 //! SQLite persistence for projects, captured messages, attachments and SMTP attempts.
-use crate::mime::{split_headers, ParsedMail};
+use crate::mime::{safe_filename, split_headers, ParsedMail};
 use crate::validate::{
     activation_links, envelope_only_recipients, extract_codes, inspect_links, reset_links, validate_mail,
 };
@@ -50,7 +50,8 @@ pub fn sniff_mime(bytes: &[u8], declared: &str) -> &'static str {
     if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
         return "image/webp";
     }
-    if bytes.len() >= 2 && bytes.starts_with(b"BM") {
+    // Ordinary words can start with the same two letters, so the reserved bytes must be empty too.
+    if bytes.len() >= 26 && bytes.starts_with(b"BM") && bytes[6..10] == [0; 4] {
         return "image/bmp";
     }
     if bytes.len() >= 5 && bytes.starts_with(b"%PDF-") {
@@ -58,7 +59,10 @@ pub fn sniff_mime(bytes: &[u8], declared: &str) -> &'static str {
     }
     let decl = declared.trim().to_ascii_lowercase();
     let sample = &bytes[..bytes.len().min(4096)];
-    let looks_text = !sample.contains(&0) && std::str::from_utf8(sample).is_ok();
+    // The sample can end inside a letter. That is not an error in the text.
+    let cut = sample.len() < bytes.len();
+    let valid = std::str::from_utf8(sample).map_or_else(|e| cut && e.error_len().is_none(), |_| true);
+    let looks_text = valid && !sample.contains(&0);
     if looks_text {
         let without_bom = sample.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(sample);
         let trimmed = without_bom.trim_ascii_start();
@@ -164,6 +168,10 @@ pub fn raw_image_dimensions(bytes: &[u8], mime: &str) -> Option<(u32, u32)> {
                     continue;
                 }
                 let marker = bytes[i + 1];
+                if marker == 0xFF {
+                    i += 1;
+                    continue;
+                }
                 if marker == 0xD8 || marker == 0xD9 || marker == 0x01 || (0xD0..=0xD7).contains(&marker) {
                     i += 2;
                     continue;
@@ -963,10 +971,11 @@ impl Store {
     pub(crate) fn insert_attempt(&self, project_id: &str, attempt: &NewAttempt<'_>) -> Result<i64> {
         let at_ms = now_ms();
         let at = iso_ms(at_ms);
+        // A client can still be connected after its project was deleted.
         self.conn
             .execute(
                 "INSERT INTO attempts (project_id, at, at_ms, envelope_from, recipients_json, subject, outcome, code, reason, rule_id, message_id, size)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
+                 SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12 WHERE EXISTS (SELECT 1 FROM projects WHERE id = ?1)",
                 params![
                     project_id,
                     at,
@@ -1063,6 +1072,9 @@ impl Store {
         raw: &[u8],
         envelope: &MailEnvelope,
     ) -> Result<(MailMessage, Vec<MailValidation>)> {
+        if self.project(&project.id)?.is_none() {
+            return Err(FfError::invalid("that email sandbox project no longer exists"));
+        }
         let at_ms = now_ms();
         let received_at = iso_ms(at_ms);
         let existing: Option<i64> = self
@@ -1202,10 +1214,18 @@ impl Store {
             )
             .map_err(db_err)?;
         }
+        let message = tx
+            .query_row(
+                &format!("SELECT {SUMMARY_COLS} FROM messages WHERE id = ?1"),
+                [id],
+                row_message,
+            )
+            .map_err(db_err)?;
         tx.commit().map_err(db_err)?;
-        let detail = self.message_with_options(&project.id, id, false, false)?;
-        self.cleanup(project)?;
-        Ok((detail.message, validation))
+        // The message is stored now. An error from here on would make the sender deliver it again,
+        // and the next message or start cleans up as well.
+        let _ = self.cleanup(project);
+        Ok((message, validation))
     }
 
     pub fn message(&self, project_id: &str, id: i64, mark_read: bool) -> Result<MailMessageDetail> {
@@ -1326,22 +1346,23 @@ impl Store {
         id: i64,
         include_inline_data: bool,
     ) -> Result<Vec<MailAttachment>> {
-        let sql = if include_inline_data {
-            "SELECT a.idx, a.filename, a.content_type, a.size, a.content_id, a.inline, a.data
+        // Files that are not embedded are not read at all.
+        let sql = "SELECT a.idx, a.filename, a.content_type, a.size, a.content_id, a.inline,
+                    CASE WHEN a.inline != 0 AND length(a.data) <= ?3 THEN a.data ELSE X'' END
              FROM attachments a JOIN messages m ON m.id = a.message_id
-             WHERE m.project_id = ?1 AND a.message_id = ?2 ORDER BY a.idx"
+             WHERE m.project_id = ?1 AND a.message_id = ?2 ORDER BY a.idx";
+        let largest = if include_inline_data {
+            MAX_INLINE_IMAGE_BYTES as i64
         } else {
-            "SELECT a.idx, a.filename, a.content_type, a.size, a.content_id, a.inline, X''
-             FROM attachments a JOIN messages m ON m.id = a.message_id
-             WHERE m.project_id = ?1 AND a.message_id = ?2 ORDER BY a.idx"
+            -1
         };
         let mut stmt = self.conn.prepare(sql).map_err(db_err)?;
         let mut total_inline = 0usize;
         let mut count_inline = 0usize;
         let rows = stmt
-            .query_map(params![project_id, id], |row| {
+            .query_map(params![project_id, id, largest], |row| {
                 let idx: i64 = row.get(0)?;
-                let filename: String = row.get(1)?;
+                let filename = safe_filename(&row.get::<_, String>(1)?);
                 let content_type: String = row.get(2)?;
                 let size: i64 = row.get(3)?;
                 let content_id: String = row.get(4)?;
@@ -1470,6 +1491,7 @@ impl Store {
             .optional()
             .map_err(db_err)?
             .ok_or_else(|| FfError::invalid("that attachment is no longer available"))?;
+        let filename = safe_filename(&filename);
         let detected = sniff_mime(&data, &content_type);
         let size = data.len() as u64;
         if detected == "image/svg+xml" {
@@ -1667,7 +1689,7 @@ impl Store {
                 "SELECT a.filename, a.content_type, a.data FROM attachments a JOIN messages m ON m.id = a.message_id
                  WHERE m.project_id = ?1 AND a.message_id = ?2 AND a.idx = ?3",
                 params![project_id, id, index as i64],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                |row| Ok((safe_filename(&row.get::<_, String>(0)?), row.get(1)?, row.get(2)?)),
             )
             .optional()
             .map_err(db_err)?
@@ -2046,70 +2068,44 @@ impl Store {
 
     /// Stream a stable snapshot of a project's messages into an mbox writer without buffering all bodies in memory.
     pub fn export_mbox_to_writer(&self, project_id: &str, writer: &mut impl Write) -> Result<u32> {
-        let snapshot_max_id: i64 = self
+        let ids: Vec<i64> = self
             .conn
-            .query_row(
-                "SELECT COALESCE(MAX(id), 0) FROM messages WHERE project_id = ?1",
-                [project_id],
-                |r| r.get(0),
-            )
+            .prepare("SELECT id FROM messages WHERE project_id = ?1 ORDER BY id ASC")
+            .map_err(db_err)?
+            .query_map([project_id], |r| r.get(0))
+            .map_err(db_err)?
+            .collect::<std::result::Result<_, _>>()
             .map_err(db_err)?;
-        let mut cursor = 0i64;
+        let mut stmt = self
+            .conn
+            .prepare("SELECT envelope_from, received_at, at_ms, raw FROM messages WHERE id = ?1")
+            .map_err(db_err)?;
         let mut written = 0u32;
-        loop {
-            let batch: Vec<(i64, String, String, i64, Vec<u8>)> = {
-                let mut stmt = self
-                    .conn
-                    .prepare(
-                        "SELECT id, envelope_from, received_at, at_ms, raw FROM messages
-                         WHERE project_id = ?1 AND id > ?2 AND id <= ?3
-                         ORDER BY id ASC LIMIT 200",
-                    )
-                    .map_err(db_err)?;
-                let rows = stmt
-                    .query_map(params![project_id, cursor, snapshot_max_id], |r| {
-                        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
-                    })
-                    .map_err(db_err)?;
-                let mut list = Vec::new();
-                for r in rows {
-                    list.push(r.map_err(db_err)?);
-                }
-                list
+        // One message at a time, because each can take 50 MiB.
+        for id in ids {
+            let (env_from, received_at, at_ms, raw): (String, String, i64, Vec<u8>) = stmt
+                .query_row([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                .map_err(db_err)?;
+            // Blanks separate the parts of this line, so the address cannot hold any.
+            let from_token = match env_from.split_whitespace().collect::<Vec<_>>().join("_") {
+                from if from.is_empty() => "MAILER-DAEMON".to_string(),
+                from => from,
             };
-            if batch.is_empty() {
-                break;
-            }
-            for (id, env_from, received_at, at_ms, raw) in batch {
-                cursor = id;
-                let from_token = if env_from.trim().is_empty() {
-                    "MAILER-DAEMON"
-                } else {
-                    env_from.trim()
-                };
-                let mbox_date = format_mbox_date(&received_at, at_ms);
-                writer.write_all(b"From ")?;
-                writer.write_all(from_token.as_bytes())?;
-                writer.write_all(b" ")?;
-                writer.write_all(mbox_date.as_bytes())?;
-                writer.write_all(b"\r\n")?;
-                for line in raw.split_inclusive(|b| *b == b'\n') {
-                    // RFC 4155 / mboxrd-compatible escaping for lines starting with "From " or ">*From ".
-                    let mut p = 0;
-                    while p < line.len() && line[p] == b'>' {
-                        p += 1;
-                    }
-                    if line[p..].starts_with(b"From ") {
-                        writer.write_all(b">")?;
-                    }
-                    writer.write_all(line)?;
+            let mbox_date = format_mbox_date(&received_at, at_ms);
+            write!(writer, "From {from_token} {mbox_date}\r\n")?;
+            for line in raw.split_inclusive(|b| *b == b'\n') {
+                // RFC 4155 / mboxrd-compatible escaping for lines starting with "From " or ">*From ".
+                let quotes = line.iter().take_while(|b| **b == b'>').count();
+                if line[quotes..].starts_with(b"From ") {
+                    writer.write_all(b">")?;
                 }
-                if !raw.ends_with(b"\n") {
-                    writer.write_all(b"\r\n")?;
-                }
-                writer.write_all(b"\r\n")?;
-                written += 1;
+                writer.write_all(line)?;
             }
+            if !raw.ends_with(b"\n") {
+                writer.write_all(b"\r\n")?;
+            }
+            writer.write_all(b"\r\n")?;
+            written += 1;
         }
         writer.flush()?;
         Ok(written)
@@ -2123,6 +2119,9 @@ impl Store {
         max_bytes: u64,
         protect_starred: bool,
     ) -> Result<(Vec<i64>, u64, u32)> {
+        if retention_days == 0 && max_messages == 0 && max_bytes == 0 {
+            return Ok((vec![], 0, 0));
+        }
         let mut stmt = self
             .conn
             .prepare(

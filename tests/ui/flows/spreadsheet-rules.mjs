@@ -110,19 +110,21 @@ b.save(sys.argv[1])`,
   await page.mouse.up();
   await settled();
 
-  // The page as it will be printed, kept with the workbook.
+  // The page as it will be printed, kept with the workbook. The two frozen rows are its headings.
   await grid.press('ControlOrMeta+p');
   const print = page.getByRole('dialog', { name: 'Print' });
   await print.getByLabel(/^Print /).selectOption('sheet');
   await print.getByLabel('Paper').selectOption('a5');
   await print.getByLabel(/^Size /).selectOption('width');
-  await print.getByLabel('Repeat the heading row on every page').check();
-  await print.getByText('Header, footer and rows per page').click();
+  await print.getByLabel('Repeat the heading rows on every page').check();
+  await print.getByText('Header and footer', { exact: true }).click();
   await print.getByLabel('Footer, middle').fill('{page} of {pages}');
   await print.getByRole('button', { name: 'Next page' }).click();
   await print.locator('.sheet-page footer', { hasText: /^2 of [2-9]$/ }).waitFor();
   await shot('spreadsheet-print-preview');
   await print.getByRole('button', { name: 'Keep with the workbook' }).click();
+  await print.getByRole('button', { name: 'Kept with the workbook' }).waitFor();
+  await print.getByRole('button', { name: 'Cancel', exact: true }).click();
   await settled();
   await grid.press('ControlOrMeta+p');
   assert.equal(await print.getByLabel('Paper').inputValue(), 'a5');
@@ -191,10 +193,9 @@ print(json.dumps(dict(rules=sorted(r.type for g in s.conditional_formatting for 
     open: [false, true],
     paper: 11,
     fit: [true, 1, 0],
-    titles: '$1:$1',
+    titles: '$1:$2',
     footer: '&P of &N',
-    freeze: read.freeze,
+    freeze: 'A3',
     values: ['Second', 25, '=SUM(Amounts)', 30, '=B5*2'],
   });
-  assert.match(read.freeze, /^A[2-4]$/);
 }

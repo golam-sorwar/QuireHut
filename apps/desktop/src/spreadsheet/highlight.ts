@@ -125,6 +125,7 @@ export function fromFile(look: SheetLook): Style {
   const style: Style = {};
   if (look.wrap) style.wrap = true;
   if (look.turn) style.turn = look.turn;
+  if (look.tick) style.tick = true;
   sides.forEach((side, i) => {
     const line = look.edges?.[i];
     if (line) style[`border${side}`] = line;

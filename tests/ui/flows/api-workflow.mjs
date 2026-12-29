@@ -30,7 +30,8 @@ export default async function apiWorkflow({ page, view, tool, press, shot }) {
   await press('Create linked tables');
   await press('Generate rows');
   await view().getByRole('strong').filter({ hasText: 'customers · 50 rows' }).waitFor();
-  await field('Sample table').selectOption({ label: 'orders · 80 rows' });
+  await field('Search tables').fill('amount');
+  await field('Sample tables').getByRole('button', { name: /^orders/ }).click();
   assert.equal(await field('Field 2 reference').inputValue(), 'customers.id');
   const first = await field('Generated rows').locator('tbody tr').first().getByRole('cell').allTextContents();
   assert.equal(first.length, 3);

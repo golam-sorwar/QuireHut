@@ -1,3 +1,4 @@
+import { reactive } from 'vue';
 import { call } from '@/lib/bridge';
 import type { SheetView } from './view';
 
@@ -35,6 +36,18 @@ export interface Aggregate {
   skipped: number;
   count: number;
 }
+
+export interface ChartState {
+  custom: string;
+  style: string;
+  palette: number;
+  labels: boolean;
+  /** The group of the large number and the one it is compared with: “=” and its name, or nothing for everything. */
+  group: string;
+  against: string;
+}
+export const plainChart = (): ChartState =>
+  reactive({ custom: '', style: 'Auto', palette: 0, labels: true, group: '', against: '' });
 
 export const calcs: { id: Calc; label: string }[] = [
   { id: 'sum', label: 'Sum' },

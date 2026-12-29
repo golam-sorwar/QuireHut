@@ -41,6 +41,23 @@ struct Batch {
     notes: Vec<Draft>,
     skipped: Vec<String>,
 }
+impl Batch {
+    fn check(&self) -> Result<()> {
+        if self.notes.len() > 2_000
+            || self.skipped.len() > 10_000
+            || self.notes.iter().any(|d| {
+                !d.valid_pictures()
+                    || d.targets.len() > 100
+                    || d.text.len() > BODY
+                    || d.tags.len() > 100
+                    || d.title.chars().count() > 240
+            })
+        {
+            return Err(FfError::WorkerCrashed);
+        }
+        Ok(())
+    }
+}
 
 pub(super) struct Preview {
     token: String,
@@ -53,6 +70,13 @@ pub(super) struct Undo {
 
 impl Broker {
     pub(super) fn preview_notes(&self, book: &mut Book, handles: Vec<String>) -> Result<Reply> {
+        book.preview(self.drafts(handles)?)
+    }
+    /// The text of one file for the note that is open. Its pictures go to the notebook, and no note is made.
+    pub(super) fn contents(&self, book: &Book, handle: String) -> Result<Reply> {
+        book.contents(self.drafts(vec![handle])?)
+    }
+    fn drafts(&self, handles: Vec<String>) -> Result<Batch> {
         if handles.is_empty() || handles.len() > 2_000 {
             return Err(FfError::invalid("Choose up to 2,000 files."));
         }
@@ -77,25 +101,13 @@ impl Broker {
         for f in &files {
             f.identity.check(&f.path)?;
         }
-        let batch: Batch = serde_json::from_value(data).map_err(|_| FfError::WorkerCrashed)?;
-        book.preview(batch)
+        serde_json::from_value(data).map_err(|_| FfError::WorkerCrashed)
     }
 }
 
 impl Book {
     fn preview(&mut self, batch: Batch) -> Result<Reply> {
-        if batch.notes.len() > 2_000
-            || batch.skipped.len() > 10_000
-            || batch.notes.iter().any(|d| {
-                !d.valid_pictures()
-                    || d.targets.len() > 100
-                    || d.text.len() > BODY
-                    || d.tags.len() > 100
-                    || d.title.chars().count() > 240
-            })
-        {
-            return Err(FfError::WorkerCrashed);
-        }
+        batch.check()?;
         let token = ff_jobs::id();
         let summaries = batch
             .notes
@@ -109,6 +121,40 @@ impl Book {
         let result = json!({"notes":summaries,"skipped":batch.skipped,"token":token});
         self.preview = Some(Preview { token, batch });
         Ok(Reply::Json(result))
+    }
+
+    /// Stores the pictures of a draft and puts their places in the text.
+    fn keep_pictures(&self, text: &mut String, pictures: &[String], offsets: &[usize]) -> Result<()> {
+        // Work backwards so replacing one marker cannot shift another offset.
+        for (i, (picture, at)) in pictures.iter().zip(offsets).enumerate().rev() {
+            let path = asset(&self.folder, picture)?;
+            let end = at + format!("import-picture-{i}").len();
+            text.replace_range(*at..end, &path);
+        }
+        Ok(())
+    }
+
+    fn contents(&self, mut batch: Batch) -> Result<Reply> {
+        batch.check()?;
+        let Some(mut draft) = batch.notes.pop() else {
+            let why = batch.skipped.into_iter().find(|s| s.contains(": "));
+            return Err(FfError::invalid(
+                why.unwrap_or_else(|| "This file could not be read as a note.".into()),
+            ));
+        };
+        if !batch.notes.is_empty() {
+            return Err(FfError::invalid(
+                "This file has several notes. Use Import notes for it.",
+            ));
+        }
+        // Reserve room for the generated asset names before writing any picture.
+        if draft.text.len() + draft.pictures.len() * 64 > BODY {
+            return Err(FfError::invalid(
+                "This file has more text than a note can hold. Split it into smaller files first.",
+            ));
+        }
+        self.keep_pictures(&mut draft.text, &draft.pictures, &draft.picture_offsets)?;
+        Ok(Reply::Json(json!({"text":draft.text,"leftOut":batch.skipped})))
     }
 
     pub(super) fn import(&mut self, token: &str) -> Result<Reply> {
@@ -169,12 +215,7 @@ impl Book {
         };
         for (mut note, _, pictures, offsets) in notes {
             let result = (|| -> Result<NoteFile> {
-                // Work backwards so replacing one marker cannot shift another offset.
-                for (i, (picture, at)) in pictures.iter().zip(offsets).enumerate().rev() {
-                    let path = asset(&self.folder, picture)?;
-                    let end = at + format!("import-picture-{i}").len();
-                    note.text.replace_range(at..end, &path);
-                }
+                self.keep_pictures(&mut note.text, &pictures, &offsets)?;
                 let when = (note.modified != 0 && note.modified <= 253402300799999)
                     .then(|| UNIX_EPOCH + Duration::from_millis(note.modified));
                 let path = write_at(&self.folder, &note_name(&note.title), &encoded(&note)?, None, when)?;
@@ -276,6 +317,53 @@ mod tests {
             image_data(&b.folder, asset).unwrap(),
             "data:image/png;base64,iVBORw0KGgo="
         );
+    }
+
+    #[test]
+    fn the_contents_of_a_file_bring_their_pictures_and_make_no_note() {
+        let t = tempfile::tempdir().unwrap();
+        let mut b = Book::new(t.path().canonicalize().unwrap());
+        let draft = |text: &str, offsets: Vec<usize>| Draft {
+            title: "Sample".into(),
+            text: text.into(),
+            pictures: offsets
+                .iter()
+                .map(|_| "data:image/png;base64,iVBORw0KGgo=".into())
+                .collect(),
+            picture_offsets: offsets,
+            modified: 0,
+            pinned: false,
+            targets: vec![],
+            tags: vec![],
+            links: 0,
+        };
+        let batch = |notes, skipped: &[&str]| Batch {
+            notes,
+            skipped: skipped.iter().map(|s| (*s).to_owned()).collect(),
+        };
+        let token = preview(&mut b);
+        let two = draft("![a](import-picture-0) ![b](import-picture-1)", vec![5, 28]);
+        let Reply::Json(got) = b.contents(batch(vec![two], &["a.docx: Left out charts."])).unwrap() else {
+            unreachable!()
+        };
+        assert_eq!(got["leftOut"], json!(["a.docx: Left out charts."]));
+        let text = got["text"].as_str().unwrap();
+        let names: Vec<&str> = text.split(['(', ')']).filter(|s| s.starts_with("assets/")).collect();
+        assert_eq!(names.len(), 2);
+        assert_ne!(names[0], names[1]);
+        assert!(names.iter().all(|n| image_data(&b.folder, n).is_ok()));
+        assert!(b.list("").unwrap().notes.is_empty());
+        // An import that waits for its answer isn't disturbed.
+        assert!(b.import(&token).is_ok());
+
+        let said = |r: Result<Reply>| match r {
+            Err(FfError::InvalidRequest { detail }) => detail,
+            _ => unreachable!(),
+        };
+        assert_eq!(said(b.contents(batch(vec![], &["a.pdf: Why."]))), "a.pdf: Why.");
+        let several = batch(vec![draft("a", vec![]), draft("b", vec![])], &[]);
+        assert!(said(b.contents(several)).contains("Import notes"));
+        assert!(b.contents(batch(vec![draft("a", vec![0])], &[])).is_err());
     }
 
     #[test]

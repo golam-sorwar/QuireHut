@@ -463,13 +463,13 @@ ol {
 }
 li {
   font-size: 13px;
-  gap: 6px;
+  gap: 8px;
   border-bottom: 1px solid var(--line);
-  padding: 5px 0;
+  padding: 4px 0;
 }
 li .btn {
   min-height: 26px;
-  padding: 0 6px;
+  padding: 0 8px;
   font-size: 13px;
 }
 [role='alert'] {

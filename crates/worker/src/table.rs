@@ -2,9 +2,17 @@
 //! sheet and view description so that a cold viewer can rebuild the same order.
 mod calculated;
 mod changes;
+mod figures;
+mod held;
 mod scan;
 mod shape;
-use ff_convert::workbook::{store::Store, summary};
+mod slices;
+mod views;
+use ff_convert::workbook::{
+    store::Store,
+    summary,
+    views::{word, Filter, FILTERS, SORTS, VALUES},
+};
 use ff_core::{protocol::Input, DataImportOptions, FfError, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -40,6 +48,8 @@ struct Active {
     heading: usize,
     /// The colours of the rules, for one revision of the workbook.
     tones: std::sync::Mutex<Option<(u64, Tones)>>,
+    /// The revision that this file was read at. The page tells its pictures apart by it.
+    base: u64,
 }
 type Tones = BTreeMap<(usize, usize), ff_convert::workbook::Tone>;
 #[derive(Default, Deserialize, PartialEq)]
@@ -49,17 +59,11 @@ struct Query {
     sort: Vec<Sort>,
 }
 #[derive(Deserialize, PartialEq)]
-struct Filter {
-    col: usize,
-    op: String,
-    #[serde(default)]
-    value: String,
-}
-#[derive(Deserialize, PartialEq)]
 struct Sort {
     col: usize,
+    /// By the numbers and not by the texts. Without an answer the cells decide.
     #[serde(default)]
-    number: bool,
+    number: Option<bool>,
     #[serde(default)]
     desc: bool,
 }
@@ -93,6 +97,17 @@ fn contains(text: &str, needle: &str) -> bool {
 }
 impl Window {
     pub(crate) fn run(&mut self, kind: &str, input: &Input, p: &Value, out: Option<&Path>) -> Result<Value> {
+        self.run_with(kind, input, &[], p, out)
+    }
+    /// `pictures` are the files of new pictures: a chosen one, or those of a recovery copy.
+    pub(crate) fn run_with(
+        &mut self,
+        kind: &str,
+        input: &Input,
+        pictures: &[Input],
+        p: &Value,
+        out: Option<&Path>,
+    ) -> Result<Value> {
         let preview = kind == "table.preview" || p["preview"] == true;
         let sheet = p["sheet"].as_str().unwrap_or_default();
         let options: DataImportOptions = if p["options"].is_null() {
@@ -104,6 +119,13 @@ impl Window {
             self.0 = None;
             self.1 = changes::Book::default();
             self.2.clone_from(&input.path);
+        }
+        if let (true, Some(out)) = (kind == "table.picture", out) {
+            return self.1.keep(p["keep"].as_str().ok_or_else(bad)?, out);
+        }
+        let restoring = kind == "table.history" && p["act"] == "restore";
+        if restoring {
+            self.1.take(p, pictures)?;
         }
         // Edits come after a new sheet, so everything reads the working copy that has it.
         let input = &self.1.input(input);
@@ -133,6 +155,7 @@ impl Window {
                 query: None,
                 heading: 0,
                 tones: Default::default(),
+                base: self.1.revision(),
             });
             if let Err(err) = self.1.load(self.0.as_mut().ok_or_else(bad)?, input) {
                 self.0 = None;
@@ -148,6 +171,17 @@ impl Window {
         if a.query.as_ref() != Some(&query) {
             a.update(query)?;
         }
+        let (wished, photo);
+        let p = if kind == "table.change" && p["step"]["op"] == "picture" {
+            (wished, photo) = self.1.wished(a, p, pictures)?;
+            &wished
+        } else {
+            if !pictures.is_empty() && !restoring {
+                return Err(bad());
+            }
+            photo = Value::Null;
+            p
+        };
         let mut reply = if matches!(kind, "table.change" | "table.history" | "table.save" | "table.draft") {
             self.1.handle(kind, a, input, p, out)?
         } else {
@@ -163,6 +197,9 @@ impl Window {
         // A draft keeps the names in the file, because it is restored before the sheets are renamed again.
         if kind != "table.draft" {
             self.1.show_names(&mut reply);
+        }
+        if !photo.is_null() {
+            reply["photo"] = photo;
         }
         reply["version"] = json!(p["version"].as_u64().unwrap_or(0));
         bounded(reply)
@@ -185,81 +222,27 @@ fn used_rows(s: &Store, order: &[u32], cols: &[usize], heading: usize) -> usize 
 }
 impl Active {
     fn update(&mut self, q: Query) -> Result<()> {
-        if q.filters.len() > 32
-            || q.sort.len() > 5
+        let text = |f: &Filter| f.values.iter().chain(&f.days).map(String::len).sum::<usize>() + f.value.len();
+        if q.filters.len() > FILTERS
+            || q.sort.len() > SORTS
             || q.filters
                 .iter()
                 .any(|f| f.col == 0 || f.col > self.cols.len() || f.value.len() > 4096)
+            || q.filters.iter().any(|f| f.values.len() + f.days.len() > VALUES)
+            || q.filters.iter().map(text).sum::<usize>() > 512 * 1024
             || q.sort.iter().any(|s| s.col == 0 || s.col > self.cols.len())
         {
             return Err(bad());
         }
         let s = &self.store;
-        let hide: HashSet<_> = s.hidden_rows().iter().copied().collect();
-        let mut order: Vec<u32> = (0..s.rows() as u32)
-            .filter(|r| hide.is_empty() || !hide.contains(&s.source_row(*r as usize)))
-            .collect();
+        let mut order = self.unhidden();
         let head = heading_rows(&order, s.heading());
         for f in &q.filters {
-            let c = self.cols[f.col - 1];
-            let val = f.value.as_str();
-            let needle = lower(val);
-            let test = number(val);
-            let mut repeated = HashSet::new();
-            if f.op == "duplicate" {
-                let mut seen = HashSet::new();
-                for r in &order[head..] {
-                    let raw = s.raw(*r as usize, c);
-                    if !seen.insert(raw) {
-                        repeated.insert(raw);
-                    }
-                }
-            }
-            if !matches!(
-                f.op.as_str(),
-                "equals"
-                    | "contains"
-                    | "empty"
-                    | "filled"
-                    | "greater"
-                    | "less"
-                    | "duplicate"
-                    | "before"
-                    | "after"
-                    | "colour"
-                    | "display"
-                    | "month"
-                    | "quarter"
-                    | "year"
-            ) {
-                return Err(bad());
-            }
-            order.retain(|&r| {
-                let row = r as usize;
-                if row <= s.heading() {
-                    return true;
-                }
-                let text = s.raw(row, c);
-                match f.op.as_str() {
-                    "equals" => text == val,
-                    "contains" => val.is_empty() || contains(text, &needle),
-                    "empty" => text.is_empty(),
-                    "filled" => !text.is_empty(),
-                    "greater" => number(text).zip(test).is_some_and(|(x, y)| x > y),
-                    "less" => number(text).zip(test).is_some_and(|(x, y)| x < y),
-                    "before" => s.value(row, c).as_ref() < val,
-                    "after" => s.value(row, c).as_ref() > val,
-                    "display" | "month" | "quarter" | "year" => {
-                        summary::group(s.value(row, c), &f.op, &s.sheet().date_convention) == val
-                    }
-                    "colour" => s.looks().get(s.details(row, c).look).and_then(|l| l.fill.as_deref()) == Some(val),
-                    _ => repeated.contains(text),
-                }
-            });
+            self.keep(&mut order, head, f)?;
         }
         for sort in q.sort.iter().rev() {
             let c = self.cols[sort.col - 1];
-            if sort.number {
+            if self.numeric(sort, &order[head..]) {
                 let values: Vec<_> = (0..s.rows()).map(|r| number(s.raw(r, c))).collect();
                 order[head..].sort_by(|&a, &b| {
                     let (x, y) = (values[a as usize], values[b as usize]);
@@ -284,6 +267,82 @@ impl Active {
         self.order = order;
         self.heading = head;
         self.query = Some(q);
+        Ok(())
+    }
+    /// The rows of the store that the file does not hide.
+    fn unhidden(&self) -> Vec<u32> {
+        let s = &self.store;
+        let hide: HashSet<_> = s.hidden_rows().iter().copied().collect();
+        (0..s.rows() as u32)
+            .filter(|r| hide.is_empty() || !hide.contains(&s.source_row(*r as usize)))
+            .collect()
+    }
+    /// Leaves the rows of `order` that one filter lets through.
+    fn keep(&self, order: &mut Vec<u32>, head: usize, f: &Filter) -> Result<()> {
+        let s = &self.store;
+        let c = self.cols[f.col - 1];
+        let val = f.value.as_str();
+        let needle = lower(val);
+        let test = number(val);
+        let mut repeated = HashSet::new();
+        if f.op == "duplicate" {
+            let mut seen = HashSet::new();
+            for r in &order[head..] {
+                let raw = s.raw(*r as usize, c);
+                if !seen.insert(raw) {
+                    repeated.insert(raw);
+                }
+            }
+        }
+        let words: HashSet<_> = f.values.iter().map(|v| word(v)).collect();
+        if !matches!(
+            f.op.as_str(),
+            "any"
+                | "equals"
+                | "contains"
+                | "empty"
+                | "filled"
+                | "greater"
+                | "less"
+                | "duplicate"
+                | "before"
+                | "after"
+                | "colour"
+                | "display"
+                | "month"
+                | "quarter"
+                | "year"
+        ) {
+            return Err(bad());
+        }
+        order.retain(|&r| {
+            let row = r as usize;
+            if row <= s.heading() {
+                return true;
+            }
+            let text = s.raw(row, c);
+            match f.op.as_str() {
+                "any" => {
+                    words.contains(&word(&s.value(row, c)))
+                        || !f.days.is_empty()
+                            && s.day(row, c)
+                                .is_some_and(|day| f.days.iter().any(|d| day.starts_with(d.as_str())))
+                }
+                "equals" => text == val,
+                "contains" => val.is_empty() || contains(text, &needle),
+                "empty" => text.is_empty(),
+                "filled" => !text.is_empty(),
+                "greater" => number(text).zip(test).is_some_and(|(x, y)| x > y),
+                "less" => number(text).zip(test).is_some_and(|(x, y)| x < y),
+                "before" => s.value(row, c).as_ref() < val,
+                "after" => s.value(row, c).as_ref() > val,
+                "display" | "month" | "quarter" | "year" => {
+                    summary::group(self.dated(row, c, &f.op), &f.op, &s.sheet().date_convention) == val
+                }
+                "colour" => s.looks().get(s.details(row, c).look).and_then(|l| l.fill.as_deref()) == Some(val),
+                _ => repeated.contains(text),
+            }
+        });
         Ok(())
     }
     fn answer(&self, kind: &str, p: &Value, out: Option<&Path>, book: &changes::Book) -> Result<Value> {
@@ -372,9 +431,10 @@ impl Active {
                     return Ok(result);
                 }
                 let values = col(field("values")?)?;
+                let period = config["period"].as_str().unwrap_or("display");
                 let records = self.order[heading..].iter().filter_map(|&r| {
                     let i = r as usize;
-                    let key_val = keys.map_or(Cow::Borrowed("All rows"), |c| s.value(i, c));
+                    let key_val = keys.map_or(Cow::Borrowed("All rows"), |c| self.dated(i, c, period));
                     let cross_val = cross.map_or(Cow::Borrowed(""), |c| s.value(i, c));
                     let metric = s.raw(i, values);
                     let row_empty = !self.cols.iter().any(|&c| !s.raw(i, c).trim().is_empty());
@@ -398,6 +458,9 @@ impl Active {
                 }
                 Ok(json!({"choices":values}))
             }
+            "table.view" if p["say"] == true => Ok(self.say()),
+            "table.view" if !p["slices"].is_null() => self.slices(&p["slices"]),
+            "table.view" if !p["figures"].is_null() => self.figures(&p["figures"], &p["place"]),
             "table.view" => {
                 let used = used_rows(s, &self.order, &self.cols, heading);
                 Ok(json!({"rows":rows,"usedRows":used,"heading":heading}))
@@ -457,11 +520,13 @@ impl Active {
                 for i in rr {
                     let r = row(i)?;
                     let mut toned = BTreeMap::new();
+                    let mut under = BTreeMap::new();
                     let mut cells = vec![];
                     let mut values = Vec::with_capacity(cc.len());
                     let mut styles = Vec::with_capacity(cc.len());
                     let mut extra = BTreeMap::new();
                     let mut notes = Vec::new();
+                    let mut remarks = BTreeMap::new();
                     for &j in &cc {
                         let c = col(j)?;
                         let cell = s.details(r, c);
@@ -486,16 +551,20 @@ impl Active {
                         if let Some(tone) = tones.get(&(r, c)) {
                             toned.insert(j, tone);
                         }
-                        if book
-                            .attached(s, "note", r, c)
-                            .or(s.comment(r, c))
-                            .is_some_and(|t| !t.is_empty())
-                        {
+                        if let Some(tone) = s.table_tone(r, c) {
+                            under.insert(j, tone);
+                        }
+                        let note = book.attached(s, "note", r, c).or(s.comment(r, c));
+                        if let Some(text) = note.filter(|t| !t.is_empty()) {
                             notes.push(j);
+                            if p["remarks"] == true {
+                                bytes += text.len();
+                                remarks.insert(j, text);
+                            }
                         }
                         styles.push((cell.kind, cell.look, cell.doubtful && cell.formula.is_some()));
                     }
-                    data.push(json!({"row":i,"source":s.source_row(r),"values":values,"styles":styles,"extra":extra,"notes":notes,"tones":toned,"cells":cells}));
+                    data.push(json!({"row":i,"source":s.source_row(r),"values":values,"styles":styles,"extra":extra,"notes":notes,"remarks":remarks,"tones":toned,"under":under,"cells":cells}));
                 }
                 let mut reply = json!({"data":data});
                 if !p["suggest"].is_null() {
@@ -503,9 +572,12 @@ impl Active {
                 }
                 if p["charts"] == true {
                     reply["charts"] = book.charts(self)?;
+                    reply["pictures"] = book.pictures(self)?;
+                    reply["morePictures"] = json!(s.pictures().1);
                 }
                 Ok(reply)
             }
+            "table.picture" => book.thumb(self, p),
             "table.cell" => {
                 let r = row(index("row")?)?;
                 let c = col(index("column")?)?;

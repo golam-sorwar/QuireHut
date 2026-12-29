@@ -122,7 +122,7 @@ describe('the notebook', () => {
     await wrapper.get('textarea').setValue('The forms arrived.');
     expect(unsaved.get('notes')?.()).toBe(true);
     await vi.waitFor(() => expect(saves).toHaveLength(1));
-    expect(saves[0]).toMatchObject({ title: '', text: 'The forms arrived.', id: '', revision: '' });
+    expect(saves[0]).toMatchObject({ title: 'The forms arrived.', text: 'The forms arrived.', id: '', revision: '' });
     expect(unsaved.get('notes')?.()).toBe(false);
   });
   it('opens a new note with one click and flushes before changing routes', async () => {

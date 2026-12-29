@@ -15,19 +15,23 @@ use std::{
     path::Path,
 };
 use zip::{write::SimpleFileOptions, ZipArchive, ZipWriter};
-mod attach;
+pub(crate) mod attach;
 pub use attach::checked as link_checked;
 pub use metadata::Count as StepCount;
 pub(crate) use metadata::{put_merges, put_rules, rule_fills};
 mod calculate;
 mod chart;
 mod figure;
+mod levels;
 pub use chart::chart;
 pub(crate) use figure::listed as charts_of;
 pub use figure::{chart_checked, Figure, POINTS, SERIES};
 mod metadata;
 mod page;
 pub use page::name_checked;
+mod picture;
+pub(crate) use picture::pictures_of;
+pub use picture::{units, Frame, How, Media, MOST as PICTURES, WORDS};
 mod rename;
 pub use rename::rename_sheets;
 mod rules;
@@ -42,11 +46,19 @@ mod advanced_tests;
 #[cfg(test)]
 mod foreign_tests;
 #[cfg(test)]
+mod picture_tests;
+#[cfg(test)]
 mod rules_tests;
 mod statistics;
 pub(crate) mod styles;
+mod tables;
+#[cfg(test)]
+mod tables_tests;
 #[cfg(test)]
 mod tests;
+mod views;
+#[cfg(test)]
+mod views_tests;
 type Coord = (usize, usize);
 type Entries = BTreeMap<Coord, Value>;
 /// A sheet with its edits and the results expected in the saved copy.
@@ -454,6 +466,7 @@ fn write_checked(
     path: &Path,
     changed: &HashMap<String, String>,
     removed: &HashSet<String>,
+    made: &[(String, std::sync::Arc<Vec<u8>>)],
 ) -> Result<()> {
     let mut orig = ZipArchive::new(Cursor::new(bytes)).map_err(|_| missing())?;
     let mut writer = ZipWriter::new(File::create(path)?);
@@ -488,23 +501,33 @@ fn write_checked(
             extra.push(name);
         }
     }
+    for (name, data) in made {
+        if names.contains(&name.to_lowercase()) {
+            return Err(unsupported());
+        }
+        // Pictures are packed already.
+        let plain = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        writer.start_file(name, plain).map_err(|_| missing())?;
+        writer.write_all(data)?;
+    }
     writer.finish().map_err(|_| missing())?.sync_all()?;
     let mut check = ZipArchive::new(File::open(path)?).map_err(|_| missing())?;
-    if orig.len() + extra.len() != check.len() + removed.len()
+    if orig.len() + extra.len() + made.len() != check.len() + removed.len()
         || removed.iter().any(|n| check.by_name(n).is_ok())
         || !changed.keys().all(|n| check.by_name(n).is_ok())
     {
         return Err(unsupported());
     }
-    for name in extra {
+    let extra = extra.into_iter().map(|name| (name, changed[name].as_bytes()));
+    for (name, wanted) in extra.chain(made.iter().map(|(name, data)| (name, data.as_slice()))) {
         let mut bytes = Vec::new();
         check
             .by_name(name)
             .map_err(|_| unsupported())?
             .take((SIZE + 1) as u64)
             .read_to_end(&mut bytes)?;
-        if bytes != changed[name].as_bytes() {
-            return Err(FfError::verify("A new worksheet did not match."));
+        if bytes != wanted {
+            return Err(FfError::verify("A new part of the workbook did not match."));
         }
     }
     let mut a = [0u8; 16384];
@@ -618,6 +641,16 @@ fn prepare(
     block: Option<BTreeMap<Coord, Edit>>,
     out: Option<&Path>,
 ) -> Result<Value> {
+    prepare_with(bytes, name, params, block, Media::default(), out)
+}
+fn prepare_with(
+    bytes: &[u8],
+    name: &str,
+    params: &Value,
+    block: Option<BTreeMap<Coord, Edit>>,
+    media: Media,
+    out: Option<&Path>,
+) -> Result<Value> {
     let kind = super::kind(bytes, name)?;
     let parse_edits = |item: &Value| {
         if (out.is_none() || params["sheets"].is_array() || item["steps"].as_array().is_some_and(|s| !s.is_empty()))
@@ -664,6 +697,7 @@ fn prepare(
         (generated.as_slice(), "Data")
     };
     let mut book = Book::open(bytes)?;
+    (book.media, book.trial) = (media, out.is_none());
     if book
         .pack
         .names()
@@ -723,11 +757,28 @@ fn prepare(
     } else {
         style_src.unwrap_or_default()
     };
+    let mut bag = styles::Bag::beside(&main);
+    if let Some(r) = book
+        .rels
+        .values()
+        .find(|r| !r.outside && r.kind == "FeaturePropertyBag")
+    {
+        bag.path.clone_from(&r.target);
+        bag.old = Some(match changed.get(&bag.path) {
+            Some(text) => text.clone(),
+            None => read_text(&mut book, &bag.path)?,
+        });
+    }
     let mut styles = if restyled {
-        styles::Styles::new(style_src.as_deref())?
+        styles::Styles::new(style_src.as_deref())?.with(bag.old.as_deref())
     } else {
         styles::Styles::known(style_src.as_deref())
     };
+    for (sheet, edits) in &mut sheets {
+        if let Some((_, path)) = book.sheets.iter().find(|(s, _)| !s.hidden && s.name == *sheet).cloned() {
+            tables::typed(&mut book, &mut changed, &path, edits)?;
+        }
+    }
     let mut reply = Value::Null;
     let mut replies = Vec::new();
     let mut expected_saved: Vec<SavedSheet> = Vec::new();
@@ -796,6 +847,15 @@ fn prepare(
             replies.push(json!({"sheet":sheet,"result":reply}));
         }
     }
+    if let Some(text) = styles.additions() {
+        let names = [bag.path.clone(), "[Content_Types].xml".into(), attach::beside(&main)?];
+        let mut now = |name: &String| match changed.get(name) {
+            Some(text) => Ok(text.clone()),
+            None => read_text(&mut book, name),
+        };
+        let (kinds, rels) = (now(&names[1])?, now(&names[2])?);
+        changed.extend(names.into_iter().zip(bag.parts(text, &kinds, &rels)?));
+    }
     if let (Some(path), Some(text)) = (style_path, styles.finish()?) {
         changed.insert(path, text);
     }
@@ -804,7 +864,11 @@ fn prepare(
     }
     removed.extend(metadata::apply(&mut book, &mut changed, overlays)?.0);
     if let Some(path) = out {
-        write_checked(bytes, path, &changed, &removed)?;
+        let made = book
+            .made
+            .iter()
+            .map(|(name, source)| (name.clone(), book.media[source].clone()));
+        write_checked(bytes, path, &changed, &removed, &made.collect::<Vec<_>>())?;
         if live {
             verify_saved_cells(path, name, &expected_saved)?;
         }
@@ -813,12 +877,16 @@ fn prepare(
     Ok(reply)
 }
 pub fn run(source: &Path, name: &str, params: &Value, out: Option<&Path>) -> Result<Value> {
+    run_with(source, name, params, Media::default(), out)
+}
+/// The same for changes with new pictures, whose bytes are in `media`.
+pub fn run_with(source: &Path, name: &str, params: &Value, media: Media, out: Option<&Path>) -> Result<Value> {
     let mut data = vec![];
     File::open(source)?.take((SIZE + 1) as u64).read_to_end(&mut data)?;
     if data.len() > SIZE || serde_json::to_vec(params).map_err(|_| invalid())?.len() > 900_000 {
         return Err(large());
     }
-    prepare(&data, name, params, None, out)
+    prepare_with(&data, name, params, None, media, out)
 }
 /// Writes the cells of a large pasted block into a copy of an Excel file. They were read by `store::block`.
 pub fn paste(
@@ -1193,6 +1261,13 @@ pub fn shift_overlay_step(overlay: &Value, step: &Value, sheet: &str) -> Result<
                 }
             }
         }
+        Some("group" | "fold") if overlay["rows"] == json!(ch.row) => {
+            let at = |key: &str| overlay[key].as_u64().map(|n| n as usize).ok_or_else(invalid);
+            let Some((first, last)) = ch.remap_range(at("first")?, at("last")?)? else {
+                return Ok(None);
+            };
+            (next["first"], next["last"]) = (json!(first), json!(last));
+        }
         Some("merge" | "unmerge" | "choiceList" | "colourRule" | "dataCheck" | "clearRules" | "link" | "note") => {
             let (k1, k2) = if ch.row {
                 ("firstRow", "lastRow")
@@ -1222,6 +1297,7 @@ pub fn shift_overlay_step(overlay: &Value, step: &Value, sheet: &str) -> Result<
             }
         }
         Some("chart") => return figure::follow(overlay, ch),
+        Some("picture") => return picture::follow(overlay, ch),
         Some("freeze") => {
             let key = if ch.row { "rows" } else { "columns" };
             let count = overlay[key].as_u64().unwrap_or(0) as usize;

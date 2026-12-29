@@ -20,6 +20,7 @@ import { label } from '@/lib/shortcuts';
 import { copyToClipboard } from '@/lib/devtools';
 import { apiInput, apiLink, chooseServer, type RunInput } from '@/lib/sendTo/route';
 import { refreshHistory, settings } from '@/lib/store';
+import ApiConsole from './ApiConsole.vue';
 import ApiHistory from './ApiHistory.vue';
 import ExchangeDialog from './ExchangeDialog.vue';
 import EnvironmentEditor from './EnvironmentEditor.vue';
@@ -30,10 +31,11 @@ import ProjectDialogs from './ProjectDialogs.vue';
 import RequestEditor from './RequestEditor.vue';
 import ProjectBar from './ProjectBar.vue';
 import RequestList from './RequestList.vue';
+import SaveButton from './SaveButton.vue';
 import SplitLine from './SplitLine.vue';
 import type { Collection } from './collection';
 import { rememberMethods } from './covers';
-import { configure, displayTarget } from './dispatch';
+import { away, configure, displayTarget, enabled, reach } from './dispatch';
 import { exampleProject } from './example';
 import { mock, start } from './mock';
 import { projectFile } from './project';
@@ -51,6 +53,7 @@ const {
   tab,
   project,
   generation,
+  log,
   credentials,
   known,
   selected,
@@ -75,6 +78,7 @@ const {
   checks,
   inbox,
   addRequest,
+  addEnvironment,
   removeRequest,
   removed,
   restoreRequest,
@@ -98,6 +102,7 @@ watch(dirty, (value) => emit('dirty', value));
 const {
   changed,
   recovery,
+  clean,
   start: begin,
   recover,
   save,
@@ -129,6 +134,12 @@ async function saveNow(copy = false) {
   if (asking()) return;
   finishField();
   await save(copy);
+}
+function saveFromButton() {
+  if (clean.value && !asking()) {
+    failure.value = '';
+    status.value = 'Nothing to save. The project has not changed.';
+  } else void saveNow();
 }
 function sendNow() {
   if (area.value !== 'requests' || asking()) return;
@@ -214,6 +225,7 @@ async function apply(action: Change, recent?: OpenedFile) {
     captures.value.clear();
 
     answer.reset();
+    log.clear();
     selectFile(nextHandle);
     project.value = next;
     if (action === 'example') await startExample();
@@ -310,6 +322,13 @@ watch(
   { flush: 'post' },
 );
 onBeforeUnmount(() => watcher?.disconnect());
+// Below this width the list lies over the work, as parts of the style say too.
+const narrow = ref(window.innerWidth < 960);
+const measure = () => (narrow.value = window.innerWidth < 960);
+window.addEventListener('resize', measure);
+onBeforeUnmount(() => window.removeEventListener('resize', measure));
+/** Whether the list beside the slim bar can be seen. */
+const listed = computed(() => (narrow.value ? sidebar.value : list.value));
 const percent = () => ((below.value ? workspace.value?.clientHeight : workspace.value?.clientWidth) || 100) / 100;
 const liveDestination = ref('Sends to this computer');
 const destination = computed(() =>
@@ -319,12 +338,28 @@ const destination = computed(() =>
       ? liveDestination.value
       : displayTarget(ready.value.preview.address),
 );
+/** Said on the last line, because it holds for every request and not only for the next one. */
+const reaches = computed(() => (sending.value ? destination.value : reach(destination.value, enabled.value)));
+const showConsole = remembered<boolean>('api.console', false);
+const consoleView = useTemplateRef<InstanceType<typeof ApiConsole>>('consoleView'),
+  consoleButton = useTemplateRef<HTMLButtonElement>('consoleButton');
+async function toggleConsole() {
+  showConsole.value = !showConsole.value;
+  await nextTick();
+  if (showConsole.value) consoleView.value?.focus();
+  else consoleButton.value?.focus();
+}
+/** Whether the last request went wrong, so that the way to the reason stands out. */
+const trouble = computed(() => {
+  const line = log.lines.value.at(-1);
+  return !!line && (!!line.problem || (line.status ?? 0) >= 400);
+});
 const curl = computed(() => (ready.value.blocked ? '' : snippets(ready.value.preview).cURL));
 const menus = computed(() => ({
   File: [
     { label: 'New project', run: () => replace('new') },
     { label: 'Open project', run: () => replace('open') },
-    { label: 'Save project', run: () => saveNow() },
+    { label: 'Save project', keys: label('Mod+S'), run: () => saveNow() },
     { label: 'Export project', run: () => saveNow(true) },
     { label: 'Import requests', run: () => (exchange.value = 'import') },
     { label: 'Try an example', run: () => replace('example') },
@@ -342,6 +377,7 @@ const menus = computed(() => ({
   View: [
     { label: 'Find requests', run: find },
     { label: 'Show requests', run: openList },
+    { label: 'Show list', checked: listed.value, disabled: area.value === 'run', run: toggleList },
     {
       label: 'Response below the request',
       checked: below.value,
@@ -349,16 +385,19 @@ const menus = computed(() => ({
       run: () => (preferBelow.value = !preferBelow.value),
     },
     { label: 'History', run: () => (area.value = 'history') },
+    { label: 'Console', checked: showConsole.value, run: toggleConsole },
   ],
   Request: [
     { label: 'New request', run: addRequest },
     ...sections.map((name) => ({ label: name, run: () => section(name) })),
     { label: 'Variables', run: () => (area.value = 'environments') },
+    { label: 'Add environment', run: addEnvironment },
   ],
   Run: [
     { label: 'Run folder', run: () => (area.value = 'run') },
     {
       label: 'Send request',
+      keys: label('Mod+Enter'),
       run: send,
       disabled: area.value !== 'requests' || !!ready.value.missing.length || !!ready.value.problems.length,
     },
@@ -415,65 +454,22 @@ onBeforeUnmount(() => {
         ><input
           class="project-name"
           v-model="project.name"
-          :style="{ width: Math.max(7, project.name.length + 1) + 'ch' }"
+          :style="{ '--room': Math.max(7, project.name.length + 1) + 'ch' }"
           aria-label="Project name"
           autocomplete="off"
           placeholder="Untitled"
       /></template>
       <template #actions>
-        <button
-          class="btn quiet"
-          type="button"
-          aria-label="New project"
-          title="New project"
-          :disabled="busy"
-          @click="replace('new')"
-        >
-          <AppIcon name="page" :size="17" /><span class="sr">New project</span>
-        </button>
-        <button
-          class="btn quiet"
-          type="button"
-          aria-label="Open project"
-          title="Open project"
-          :disabled="busy"
-          @click="replace('open')"
-        >
-          <AppIcon name="open" :size="17" /><span class="sr">Open project</span>
-        </button>
-        <button
-          class="btn quiet"
-          type="button"
-          aria-label="Save project"
-          :title="'Save project · ' + label('Mod+S')"
-          :disabled="busy"
-          @click="saveNow()"
-        >
-          <AppIcon name="save" :size="17" /><span class="long">Save project</span>
-        </button>
-        <button
-          class="btn"
-          type="button"
-          aria-label="Export project"
-          title="Export project"
-          :disabled="busy"
-          @click="saveNow(true)"
-        >
-          <AppIcon name="extract" :size="17" /><span class="long">Export<span class="sr"> project</span></span>
-        </button>
+        <SaveButton v-if="area !== 'requests'" :clean="clean" @save="saveFromButton" />
         <EnvironmentPeek />
       </template>
       <template #toolbar>
         <ToolRow>
-          <ToolButton
-            v-if="area === 'requests'"
-            name="Show request list"
-            icon="sidebar"
-            :on="sidebar || list"
-            @click="toggleList"
-          />
-          <ToolGroup :line="area === 'requests'">
-            <ToolButton name="New request" icon="plus" @click="addRequest">New request</ToolButton>
+          <ToolButton v-if="area !== 'run'" name="Show list" icon="sidebar" :on="listed" @click="toggleList" />
+          <ToolGroup :line="area !== 'run'">
+            <ToolButton v-if="area === 'requests' && !listed" name="New request" icon="plus" @click="addRequest"
+              >New request</ToolButton
+            >
             <ToolButton name="Import" hint="Import requests" icon="import" @click="exchange = 'import'">Import</ToolButton>
           </ToolGroup>
           <ToolGroup>
@@ -487,8 +483,7 @@ onBeforeUnmount(() => {
             >
           </ToolGroup>
           <ToolGroup :rank="1">
-            <ToolButton name="Find requests" icon="search" @click="find" />
-            <ToolButton name="Duplicate request" icon="copy" @click="duplicate()" />
+            <ToolButton v-if="area === 'requests'" name="Duplicate request" icon="copy" @click="duplicate()" />
             <ToolButton name="API guide" hint="Write a guide to these requests" icon="book" @click="exchange = 'guide'" />
           </ToolGroup>
           <span class="grow" />
@@ -522,81 +517,86 @@ onBeforeUnmount(() => {
     </div>
     <div :key="generation" class="surface">
       <ProjectBar :inert="running" />
-      <RequestList v-if="area === 'requests'" />
-      <div
-        v-show="area === 'requests'"
-        class="workspace"
-        :class="{ below, idle }"
-        ref="workspace"
-        :style="{ '--split': split + '%' }"
-      >
-        <RequestEditor
-          v-model:format="pendingFormat"
-          :blocked="blocked"
-          :cancelled="cancelled"
-          :destination="destination"
-          @send="send"
-          @cancel="cancel"
-        />
-        <SplitLine
-          v-if="!idle"
-          v-model="split"
-          :label="below ? 'Request height' : 'Request width'"
-          :flat="below"
-          :least="25"
-          :most="75"
-          :start="below ? 42 : 50"
-          :unit="percent"
-        />
-        <aside class="result" aria-label="Send and check">
-          <slot
-            name="send"
-            :try-example="untouched ? () => replace('example') : undefined"
-            :create-mock="candidate ? makeRoute : undefined"
-            :open-sheet="canOpenAnswer ? sheetAnswer : undefined"
-            :key="selected"
-            :response="response"
-            :environment="environmentId"
-            :previous="previous"
-            :others="others"
-            :problem="problem"
-            :busy="sending"
-            :checks="checks"
-            :curl="curl"
-            :secrets="known"
+      <div class="area">
+        <RequestList v-if="area === 'requests'" />
+        <div
+          v-show="area === 'requests'"
+          class="workspace"
+          :class="{ below, idle }"
+          ref="workspace"
+          :style="{ '--split': split + '%' }"
+        >
+          <RequestEditor
+            v-model:format="pendingFormat"
+            :blocked="blocked"
+            :cancelled="cancelled"
+            :destination="reaches"
+            :clean="clean"
+            @send="send"
+            @cancel="cancel"
+            @save="saveFromButton"
           />
-        </aside>
+          <SplitLine
+            v-if="!idle"
+            v-model="split"
+            :label="below ? 'Request height' : 'Request width'"
+            :flat="below"
+            :least="25"
+            :most="75"
+            :start="below ? 42 : 50"
+            :unit="percent"
+          />
+          <aside class="result" aria-label="Send and check">
+            <slot
+              name="send"
+              :try-example="untouched ? () => replace('example') : undefined"
+              :create-mock="candidate ? makeRoute : undefined"
+              :open-sheet="canOpenAnswer ? sheetAnswer : undefined"
+              :key="selected"
+              :response="response"
+              :environment="environmentId"
+              :previous="previous"
+              :others="others"
+              :problem="problem"
+              :busy="sending"
+              :checks="checks"
+              :curl="curl"
+              :secrets="known"
+            />
+          </aside>
+        </div>
+        <EnvironmentEditor v-if="area === 'environments'" />
+        <section v-if="slots.samples" v-show="area === 'samples'" class="sub" aria-label="Sample data">
+          <slot name="samples" :project="project" />
+        </section>
+        <section v-if="slots.server" v-show="area === 'server'" class="sub" aria-label="Mock server">
+          <slot name="server" :key="serverRevision" :project="project" />
+        </section>
+        <FolderRun
+          v-if="area === 'run'"
+          :input="runInput"
+          :project="project"
+          :selected="selected"
+          :environment="environment"
+          :environment-id="environmentId"
+          :secrets="credentials"
+          @running="running = $event"
+          @open="openResult"
+        />
+        <ApiHistory v-if="area === 'history'" />
+        <Live
+          v-if="native && area === 'live'"
+          :key="String(inbox)"
+          :initial-inbox="inbox"
+          :environment="active"
+          :environment-id="environmentId"
+          :credentials="credentials"
+          @target="liveDestination = $event"
+          @replay="replay"
+        />
       </div>
-      <EnvironmentEditor v-if="area === 'environments'" />
-      <section v-if="slots.samples" v-show="area === 'samples'" class="sub scroll" aria-label="Sample data">
-        <slot name="samples" :project="project" />
-      </section>
-      <section v-if="slots.server" v-show="area === 'server'" class="sub scroll" aria-label="Mock server">
-        <slot name="server" :key="serverRevision" :project="project" />
-      </section>
-      <FolderRun
-        v-if="area === 'run'"
-        :input="runInput"
-        :project="project"
-        :selected="selected"
-        :environment="environment"
-        :environment-id="environmentId"
-        :secrets="credentials"
-        @running="running = $event"
-        @open="openResult"
-      />
-      <ApiHistory v-if="area === 'history'" class="sub scroll" />
-      <Live
-        v-if="native && area === 'live'"
-        :key="String(inbox)"
-        :initial-inbox="inbox"
-        :environment="active"
-        :environment-id="environmentId"
-        :credentials="credentials"
-        @target="liveDestination = $event"
-        @replay="replay"
-      />
     </div>
+    <ApiConsole v-if="showConsole" ref="consoleView" @close="toggleConsole" />
     <StatusBar class="room">
       <span class="dot" :class="{ on: mock.port }"></span>
       <span v-if="mock.port" class="running">Mock server running</span>
@@ -612,8 +612,19 @@ onBeforeUnmount(() => {
         <AppIcon name="copy" :size="15" />
       </button>
       <template #right>
-        <span class="local" :class="{ outside: destination !== 'Sends to this computer' }" :title="destination"
-          ><AppIcon name="shield" :size="16" /><span>{{ destination }}</span></span
+        <button
+          ref="consoleButton"
+          type="button"
+          class="btn quiet console-button"
+          :title="trouble ? 'Console · The last request went wrong' : 'Console · The last requests of this session'"
+          aria-label="Console"
+          :aria-expanded="showConsole"
+          @click="toggleConsole"
+        >
+          <AppIcon name="bullets" :size="16" /><span>Console</span><i v-if="trouble" class="trouble" />
+        </button>
+        <span class="local" :class="{ outside: away(destination) }" :title="reaches"
+          ><AppIcon name="shield" :size="16" /><span>{{ reaches }}</span></span
         >
       </template>
     </StatusBar>
@@ -672,29 +683,34 @@ onBeforeUnmount(() => {
 }
 .api-studio .btn {
   font-size: 13px;
-  gap: 6px;
+  gap: 8px;
   min-height: 32px;
 }
 .project-name {
-  font-size: 17px;
+  font-size: 16px;
   font-weight: 600;
   line-height: 24px;
   color: var(--ink);
   background: transparent;
+  width: var(--room);
   min-width: 5ch;
   max-width: 70%;
   border: none;
   padding: 0;
   letter-spacing: -0.35px;
 }
+/* As wide as the name itself, where the system can do that. */
+@supports (field-sizing: content) {
+  .project-name {
+    width: auto;
+    field-sizing: content;
+  }
+}
 .local {
   display: flex;
   align-items: center;
   min-width: 0;
   gap: 8px;
-}
-.api-studio :deep(.main-actions) .quiet {
-  padding-inline: 6px;
 }
 /* The sidebar icon on its side: a part at the bottom. */
 .bottom :deep(svg) {
@@ -707,12 +723,13 @@ onBeforeUnmount(() => {
 }
 .problem,
 .api-studio :deep(.problem) {
-  padding: 6px 12px;
+  padding: 4px 12px;
   font-size: 13px;
   color: var(--warn);
   background: var(--warn-tint);
 }
-.surface {
+.surface,
+.area {
   display: flex;
   position: relative;
   flex: 1;
@@ -743,9 +760,10 @@ onBeforeUnmount(() => {
   min-height: 0;
 }
 .sub {
-  padding: 16px;
+  display: flex;
   flex: 1;
   min-width: 0;
+  min-height: 0;
 }
 /* The full screen button of Developer Tools lies over this corner. */
 .room {
@@ -766,6 +784,12 @@ onBeforeUnmount(() => {
   .running {
     display: none;
   }
+  .console-button span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+  }
 }
 @container api (max-width: 560px) {
   .room :deep(.facts) {
@@ -779,7 +803,19 @@ onBeforeUnmount(() => {
     clip-path: inset(50%);
   }
 }
+.console-button[aria-expanded='true'] {
+  color: var(--api-ink);
+  background: var(--api-soft);
+}
+.trouble {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  background: var(--danger);
+  border-radius: 50%;
+}
 .dot {
+  flex: none;
   width: 8px;
   height: 8px;
   border-radius: 50%;
@@ -791,11 +827,6 @@ onBeforeUnmount(() => {
 }
 .local {
   margin-left: auto;
-}
-@media (max-width: 1099px) {
-  .long {
-    display: none;
-  }
 }
 .outside {
   color: var(--warn);

@@ -115,6 +115,19 @@ impl Lists {
     fn counted(&self, id: u32) -> u32 {
         self.shared.get(&id).copied().unwrap_or(id)
     }
+    pub(super) fn entry(&self, id: u32, level: u8) -> List {
+        let kind = self
+            .definitions
+            .get(&id)
+            .and_then(|key| self.types.get(&(*key, level)))
+            .cloned()
+            .unwrap_or_else(|| "number".into());
+        List {
+            kind,
+            level,
+            id: Some(self.counted(id)),
+        }
+    }
     pub(super) fn get(&self, n: Node<'_, '_>) -> Option<List> {
         let p = n.children().find(|c| c.has_tag_name((W, "pPr")))?;
         if let Some(num) = p.children().find(|c| c.has_tag_name((W, "numPr"))) {
@@ -126,17 +139,7 @@ impl Lists {
                 .and_then(|s| s.parse::<u8>().ok())
                 .unwrap_or_default()
                 .min(8);
-            let kind = self
-                .definitions
-                .get(&id)
-                .and_then(|key| self.types.get(&(*key, level)))
-                .cloned()
-                .unwrap_or_else(|| "number".into());
-            return Some(List {
-                kind,
-                level,
-                id: Some(self.counted(id)),
-            });
+            return Some(self.entry(id, level));
         }
         let name = val(p, "pStyle")?;
         for (prefix, kind) in [("ListBullet", "bullet"), ("ListNumber", "number")] {

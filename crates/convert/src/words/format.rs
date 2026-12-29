@@ -197,7 +197,7 @@ pub(super) fn read(p: Node<'_, '_>) -> Option<Appearance> {
     (look != Appearance::default()).then_some(look)
 }
 
-fn rewrite(src: &str, old: Option<Node<'_, '_>>, name: &str, mut changes: Vec<(&str, String)>) -> String {
+pub(super) fn rewrite(src: &str, old: Option<Node<'_, '_>>, name: &str, mut changes: Vec<(&str, String)>) -> String {
     if changes.is_empty() {
         return old.map(|n| src[n.range()].to_owned()).unwrap_or_default();
     }
@@ -238,7 +238,7 @@ fn rewrite(src: &str, old: Option<Node<'_, '_>>, name: &str, mut changes: Vec<(&
     format!("<w:{name}>{inside}</w:{name}>")
 }
 /// An element that keeps every attribute except the ones that were changed.
-fn attributes(para: Option<Node<'_, '_>>, name: &str, gone: &[&str], added: &str) -> String {
+pub(super) fn attributes(para: Option<Node<'_, '_>>, name: &str, gone: &[&str], added: &str) -> String {
     let mut out = String::new();
     if let Some(old) = para.and_then(|p| p.children().find(|n| n.has_tag_name((W, name)))) {
         for a in old

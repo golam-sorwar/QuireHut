@@ -225,6 +225,14 @@ describe('lines and blocks', () => {
       ],
       add,
     );
+    // The content of a dropped file is no part of the words around it, and a table stays one.
+    examples(
+      [
+        ['one‸ two\nend', 'one two\n\n# Tea\n\nGreen‸\n\nend'],
+        ['| a‸ |\n| - |\n| b |', '| a |\n| - |\n| b |\n\n# Tea\n\nGreen‸\n\n'],
+      ],
+      (n) => run(n, (t, s) => block(t, s.end, '# Tea\n\nGreen')),
+    );
   });
   it('Tab goes to the next cell and makes a new row behind the last one', () => {
     const next = (n: Note) => run(n, (t, s) => tab(t, s, 1) ?? null);

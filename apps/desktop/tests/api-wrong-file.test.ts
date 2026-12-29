@@ -1,9 +1,10 @@
-import { flushPromises, mount } from '@vue/test-utils';
+import { mount } from '@vue/test-utils';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { FfError } from '@/bindings/FfError';
 import ApiStudio from '@/components/devtools/api/ApiWorkspace.vue';
 import { blankProject, projectProblem } from '@/components/devtools/api/request';
 import * as bridge from '@/lib/bridge';
+import { fromMenu } from './api-menu';
 
 afterEach(() => vi.restoreAllMocks());
 it('says which line or field of a project file is wrong', async () => {
@@ -15,11 +16,7 @@ it('says which line or field of a project file is wrong', async () => {
       if (name === 'pickFiles') return [{ name: 'Orders.json', handle: 'a' }];
       return input?.ask?.act === 'open' ? answer() : {};
     }) as never);
-    await w
-      .findAll('button')
-      .find((b) => b.text().trim() === 'Open project')!
-      .trigger('click');
-    await flushPromises();
+    await fromMenu(w, 'File', 'Open project');
     return w.get('[role="alert"]').text();
   };
   const refuse = (info: FfError) => () => {

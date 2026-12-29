@@ -2,9 +2,12 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { NoteFile } from '@/bindings/NoteFile';
 import NotesView from '@/views/NotesView.vue';
+import type { OpenedFile } from '@/bindings/OpenedFile';
+import { dropped } from '@/lib/store';
 import { today } from '@/notes/board/tasks';
 import { note } from './workspace-examples';
 const call = vi.hoisted(() => vi.fn());
+import { AppError } from '@/lib/bridge';
 vi.mock('@/lib/bridge', async (original) => ({ ...(await original<typeof import('@/lib/bridge')>()), call }));
 let notes: NoteFile[];
 let wrapper: VueWrapper;
@@ -112,8 +115,14 @@ it('filters board tasks by the tags and groups of the originating notes', async 
 });
 it('previews imported notes, skipped items and pictures, then asks explicitly before import and before undo', async () => {
   const real = call.getMockImplementation()!;
+  const inside: { name: string; handle: string }[] = [];
   call.mockImplementation(async (name, args) => {
     if (name === 'pickFiles') return [{ name: 'Notes.zip', handle: 'opaque' }];
+    if (name === 'pickInputFolder') {
+      expect(args.only).toEqual(expect.arrayContaining(['docx', 'enex', 'json', 'zip']));
+      if (!inside.length) throw new AppError({ code: 'unsupportedFormat', what: '' });
+      return inside;
+    }
     const act = args?.ask?.act;
     if (act === 'previewImport')
       return {
@@ -128,8 +137,18 @@ it('previews imported notes, skipped items and pictures, then asks explicitly be
   await setup();
   await press('File');
   await press('Import notes…');
-  await press('Choose exports');
+  for (const kind of ['Word', 'Excel', 'PowerPoint', 'PDF', 'HTML', 'text', 'CSV', 'Markdown', 'Notion', 'Keep', 'ENEX', 'ZIP'])
+    expect(wrapper.get('[role="dialog"]').text()).toContain(kind);
+  await press('Choose files');
   expect(wrapper.get('[role="dialog"]').text()).toContain('Project');
+  await press('Cancel');
+  await press('File');
+  await press('Import notes…');
+  await press('Choose a folder');
+  expect(wrapper.get('[role="alert"]').text()).toContain('no files that can become notes');
+  inside.push({ name: 'Tea.DOCX', handle: 'tea' });
+  await press('Choose a folder');
+  expect(call).toHaveBeenCalledWith('notebook', { ask: { act: 'previewImport', handles: ['tea'] } });
   expect(wrapper.get('[role="dialog"]').text()).toContain('Broken note');
   expect(wrapper.get('[role="dialog"]').text()).toContain('2 pictures');
   expect(call).not.toHaveBeenCalledWith('notebook', { ask: { act: 'import', token: 'preview' } });
@@ -139,6 +158,35 @@ it('previews imported notes, skipped items and pictures, then asks explicitly be
   expect(call).not.toHaveBeenCalledWith('notebook', { ask: { act: 'undoImport', token: 'batch' } });
   await press('Remove imported notes');
   expect(call).toHaveBeenCalledWith('notebook', { ask: { act: 'undoImport', token: 'batch' } });
+});
+it('says what was left out when dropped files become notes of their own', async () => {
+  const real = call.getMockImplementation()!;
+  let made = 1;
+  call.mockImplementation(async (name, args) => {
+    const act = args?.ask?.act;
+    if (act === 'previewImport')
+      return { token: 't', notes: Array(made).fill({ title: 'Tea' }), skipped: ['Old.docx: This file is damaged.', 'x.bin'] };
+    if (act === 'import') return { token: 'batch', count: made };
+    return real(name, args);
+  });
+  await setup();
+  const drop = async () => {
+    dropped.value!(['Tea.txt', 'Old.docx'].map((n) => ({ name: n, handle: n, bytes: 1 }) as unknown as OpenedFile));
+    await flushPromises();
+    const each = [...document.querySelectorAll<HTMLElement>('[role="dialog"] button')].find((b) =>
+      b.textContent!.startsWith('One note for each file'),
+    )!;
+    each.click();
+    await flushPromises();
+  };
+  await drop();
+  expect(wrapper.text()).toContain('Added 1 note.');
+  expect(wrapper.text()).toContain('Left out: Old.docx: This file is damaged. x.bin.');
+  made = 0;
+  call.mockClear();
+  await drop();
+  expect(wrapper.text()).toContain('No note was added. Old.docx: This file is damaged. x.bin.');
+  expect(call).not.toHaveBeenCalledWith('notebook', { ask: { act: 'import', token: 't' } });
 });
 it('previews history without writing and restores an older body using the live revision', async () => {
   const real = call.getMockImplementation()!;

@@ -6,6 +6,10 @@ export type SheetLook = { font: string, size: number, bold: boolean, italic: boo
  */
 turn: number, 
 /**
+ * Whether a yes or no is shown as a tick box.
+ */
+tick: boolean, 
+/**
  * The lines at the top, right, bottom and left, such as `thin #000000`.
  */
 edges: [string | null, string | null, string | null, string | null], };

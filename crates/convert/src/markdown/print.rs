@@ -1132,7 +1132,10 @@ impl Writer<'_> {
                     }
                     None => self.parts(list, i + 1, next),
                 },
-                Kind::Image { .. } => self.picture(list, i, ""),
+                Kind::Image { width, .. } => {
+                    let size = width.map_or(String::new(), |w| format!("width:{w}%"));
+                    self.picture(list, i, &size)
+                }
                 Kind::Maths { display } => match self.formula(&n.text, *display, n.range) {
                     Some(d) => self.out += &d,
                     None => {

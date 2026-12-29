@@ -2587,6 +2587,19 @@ fn names_and_collisions_are_known_before_anything_runs() {
         std::fs::write(a.path(n), photo(60, 40)).unwrap();
     }
     *a.shell.folder.lock().unwrap() = Some(a.path("in"));
+    // Other endings are only taken when a screen asks for them.
+    std::fs::write(a.path("in/Keep.JSON"), "{}").unwrap();
+    std::fs::write(a.path("in/film.xyz"), "x").unwrap();
+    let some = a
+        .call(json!({"do":"pickInputFolder","recursive":true,"only":["json"]}))
+        .unwrap();
+    assert_eq!(
+        (some.as_array().unwrap().len(), &some[0]["name"]),
+        (1, &json!("Keep.JSON"))
+    );
+    for bad in [json!([]), json!(["*"]), json!(["enex"])] {
+        assert!(a.call(json!({"do":"pickInputFolder","only":bad})).is_err());
+    }
     let list = a.call(json!({"do":"pickInputFolder","recursive":true})).unwrap();
     let inputs: Vec<_> = list
         .as_array()

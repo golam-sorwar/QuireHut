@@ -112,7 +112,7 @@ summary {
 label {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   margin-block: 8px;
   flex-wrap: wrap;
 }

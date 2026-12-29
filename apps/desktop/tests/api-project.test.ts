@@ -42,10 +42,7 @@ it('uses the first destination again and offers a copy if an outside edit interv
   const w = mount(ApiStudio, { props: { recoverable: true }, attachTo: document.body });
   try {
     const save = async () => {
-      await w
-        .findAll('button')
-        .find((b) => b.text().trim() === 'Save project')!
-        .trigger('click');
+      await w.get('[aria-label="Save project"]').trigger('click');
       await flushPromises();
     };
     await flushPromises();

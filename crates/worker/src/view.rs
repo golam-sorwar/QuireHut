@@ -1078,10 +1078,22 @@ impl Viewer {
                         out.as_deref(),
                     )?));
                 }
-                let [input] = inputs.as_slice() else {
-                    return Err(FfError::invalid("Choose one workbook."));
+                // Only a new picture and a recovery copy with pictures bring more files along.
+                let (input, pictures) = match inputs.split_first() {
+                    Some((input, more))
+                        if more.is_empty() || matches!(kind.as_str(), "table.change" | "table.history") =>
+                    {
+                        (input, more)
+                    }
+                    _ => return Err(FfError::invalid("Choose one workbook.")),
                 };
-                just(Answer::Tool(self.table.run(&kind, input, &params, out.as_deref())?))
+                just(Answer::Tool(self.table.run_with(
+                    &kind,
+                    input,
+                    pictures,
+                    &params,
+                    out.as_deref(),
+                )?))
             }
             Ask::RunTool {
                 kind,

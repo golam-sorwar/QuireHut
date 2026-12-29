@@ -38,7 +38,7 @@ You can open JFIF pictures as JPEGs. Icons can contain several sizes. QuireHut o
 
 ## Documents
 
-[Document Studio](help.md#document-studio) can edit selected words in a DOCX copy, including words with different fonts or colours in the same paragraph. Add links, footnotes, nested lists, tables and pictures. You can edit regular Word tables and change page settings in documents with one simple section. A contents list follows the headings and is saved as a Word field with page numbers.
+[Document Studio](help.md#document-studio) can edit selected words in a DOCX copy, including words with different fonts or colours in the same paragraph. Add links, footnotes, nested lists, tables and pictures. You can edit regular Word tables and change the page settings, headers and footers of every section. A contents list follows the headings and is saved as a Word field with page numbers.
 
 Paste from Word or a web page to keep simple bold, italic and underlined text and supported links. If the formatting cannot be matched to the copied words, QuireHut uses plain text. Paste a block of spreadsheet cells to make a table.
 
@@ -50,7 +50,7 @@ Create letters from a CSV, TSV or XLSX list. Review comments and suggestions tra
 
 [Document Studio](help.md#document-studio) previews DOCX, PPTX, ODT, RTF, plain text and local HTML. Older Word, PowerPoint and Excel files and ODP presentations need LibreOffice. Save a PDF copy or export plain text or Markdown.
 
-[Notes & Reminders](help.md#notes-and-reminders) uses Markdown files and a separate folder for pictures. A note can be saved as PDF, Word, a web page or Markdown. Import accepts Markdown, Evernote ENEX, Google Keep JSON and ZIP exports of Keep or Notion Markdown. Dated tasks can use calendar files ending in .ics. [The request editor](developer-tools.md#api-studio) uses JSON project files. It can import cURL, Postman 2.1, Insomnia, OpenAPI 3 in JSON or YAML, and HAR. Review skipped items before replacing a project. Sample rows can be saved as JSON, JSON Lines, CSV, Excel or SQL text.
+[Notes & Reminders](help.md#notes-and-reminders) uses Markdown files and a separate folder for pictures. A note can be saved as PDF, Word, a web page or Markdown. Import accepts Word (.docx), Excel (.xlsx, .xlsm), OpenDocument sheets (.ods), CSV, TSV, PowerPoint (.pptx), PDF, HTML, plain text and Markdown files, also inside a ZIP file. It also accepts Evernote ENEX, Google Keep JSON and ZIP exports of Keep or Notion Markdown. Dated tasks can use calendar files ending in .ics. [The request editor](developer-tools.md#api-studio) uses JSON project files. It can import cURL, Postman 2.1, Insomnia, OpenAPI 3 in JSON or YAML, and HAR. Review skipped items before replacing a project. Sample rows can be saved as JSON, JSON Lines, CSV, Excel or SQL text.
 
 A local request test can use rows from a CSV, TSV or XLSX file. Save the results as a JUnit report in XML. The report lists each row and request by number and leaves out addresses and message contents.
 

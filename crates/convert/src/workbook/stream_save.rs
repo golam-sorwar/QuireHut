@@ -1,7 +1,7 @@
 //! Patch only addressed rows of large Excel worksheets, leaving other rows
 //! byte-identical. Bound every row before parsing it and fail closed on
 //! protection, ambiguous XML or a non-standard worksheet namespace.
-use super::{edit, store::Store};
+use super::{edit, outline::Levels, store::Store};
 use crate::builtin::pack::{tree, El, Step};
 use crate::ooxml::{column, x};
 use ff_core::{FfError, Result};
@@ -263,6 +263,7 @@ struct RowLayout {
     merges: Option<Vec<[usize; 4]>>,
     /// Dropdown lists and colour rules.
     rules: Vec<Value>,
+    levels: Levels,
 }
 
 impl RowLayout {
@@ -356,7 +357,14 @@ impl RowLayout {
         } else {
             None
         };
+        let mut levels = store.levels[0].clone();
+        if store.layout_steps().is_empty() {
+            for &change in &row_shifts {
+                levels.follow(change);
+            }
+        }
         Ok(Self {
+            levels,
             row_shifts,
             hidden_changes,
             all_shown,
@@ -395,17 +403,19 @@ impl Rows<'_> {
         styles: &mut edit::styles::Styles,
     ) -> Result<()> {
         let footer = "</sheetData></worksheet>";
+        // A new row between two of a group belongs to it.
+        let grouped = match self.layout.levels.at(row_num) {
+            0 => String::new(),
+            level => format!(r#" outlineLevel="{level}""#),
+        };
         let Some(items) = self.edits.remove(&row_num) else {
             let hidden = self.layout.hides(row_num);
-            if hidden == Some(true) {
-                write!(out, r#"<row r="{row_num}" hidden="1"/>"#)?;
-            } else {
-                write!(out, r#"<row r="{row_num}"/>"#)?;
-            }
+            let hidden = if hidden == Some(true) { r#" hidden="1""# } else { "" };
+            write!(out, r#"<row r="{row_num}"{grouped}{hidden}/>"#)?;
             return Ok(());
         };
         let hidden = self.layout.hides(row_num);
-        let xml = format!(r#"{header}<row r="{row_num}"></row>{footer}"#);
+        let xml = format!(r#"{header}<row r="{row_num}"{grouped}></row>{footer}"#);
         let patched = edit::update_rows(&xml, &Value::Array(items), self.store, styles)?;
         let inner = patched
             .strip_prefix(header)
@@ -893,7 +903,12 @@ pub fn export_sheets(
         }
         None => (None, vec![].into_iter()),
     };
-    let mut styles = edit::styles::Styles::new(style_source.as_deref())?;
+    let mut bag = edit::styles::Bag::beside(&layout.workbook_path);
+    if let Some(path) = &layout.bag_path {
+        bag.path.clone_from(path);
+        bag.old = Some(small(&mut zip, path)?);
+    }
+    let mut styles = edit::styles::Styles::new(style_source.as_deref())?.with(bag.old.as_deref());
     let file = BufWriter::new(File::create(path)?);
     let mut writer = ZipWriter::new(file);
     let options = SimpleFileOptions::default()
@@ -941,6 +956,16 @@ pub fn export_sheets(
         }
     }
     let mut extra = HashMap::from([(layout.workbook_path.clone(), main)]);
+    let added = bag.old.is_none() && styles.additions().is_some();
+    if let Some(text) = styles.additions() {
+        let names = [
+            bag.path.clone(),
+            "[Content_Types].xml".into(),
+            edit::attach::beside(&layout.workbook_path)?,
+        ];
+        let (kinds, rels) = (small(&mut zip, &names[1])?, small(&mut zip, &names[2])?);
+        extra.extend(names.into_iter().zip(bag.parts(text, &kinds, &rels)?));
+    }
     if let Some(xml) = styles.finish()? {
         extra.insert(layout.style_path.clone().ok_or_else(unsupported)?, xml);
     }
@@ -957,6 +982,11 @@ pub fn export_sheets(
         } else {
             writer.raw_copy_file(f).map_err(|_| unsupported())?;
         }
+    }
+    if let Some(xml) = extra.remove(&bag.path).filter(|_| added) {
+        writer.start_file(&bag.path, options).map_err(|_| unsupported())?;
+        writer.write_all(xml.as_bytes())?;
+        expected.insert(bag.path, (xml.len() as u64, crc32fast::hash(xml.as_bytes())));
     }
     if !extra.is_empty() {
         return Err(unsupported());

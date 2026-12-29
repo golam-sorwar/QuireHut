@@ -282,6 +282,8 @@ pub enum MdInlineKind {
         title: String,
         asset: u32,
         form: MdLinkForm,
+        /// Percent of the line, for a picture that shares it with others. One on its own has it in the attributes.
+        width: Option<u8>,
     },
     Maths {
         display: bool,

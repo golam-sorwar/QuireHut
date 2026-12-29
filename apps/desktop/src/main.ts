@@ -3,18 +3,22 @@ import { typing } from './lib/shortcuts';
 import { startUpdates } from './lib/updates';
 import App from './App.vue';
 import CaptureController from './views/CaptureController.vue';
+import QuickNoteWindow from './views/QuickNoteWindow.vue';
 import { report, start } from './lib/store';
 import './styles/base.css';
 
-const controllerWindow = new URLSearchParams(location.search).get('window') === 'capture-controller';
+const query = new URLSearchParams(location.search),
+  /** The recording bar and the quick note are windows of their own, without the rest of the application. */
+  small = { 'capture-controller': CaptureController, 'quick-note': QuickNoteWindow }[query.get('window') ?? ''];
+if (small && query.get('theme')) document.documentElement.dataset.theme = query.get('theme')!;
 
-const app = createApp(controllerWindow ? CaptureController : App);
+const app = createApp(small ?? App);
 app.config.errorHandler = (e) => {
   if (import.meta.env.DEV) console.error(e);
-  if (!controllerWindow) report(e);
+  if (!small) report(e);
 };
 app.mount('#app');
-if (!controllerWindow) {
+if (!small) {
   void start().then(startUpdates).catch(report);
 }
 

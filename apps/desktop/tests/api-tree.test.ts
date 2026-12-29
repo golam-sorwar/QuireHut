@@ -12,6 +12,7 @@ const check = (kind: string, field = '', value = '') => ({ kind, field, value })
 import { flushPromises, mount } from '@vue/test-utils';
 import ApiStudio from '@/components/devtools/api/ApiWorkspace.vue';
 import * as bridge from '@/lib/bridge';
+import { fromMenu } from './api-menu';
 it('creates nested folders and captures a response for the next local request without saving it', async () => {
   const calls: any[] = [];
   const spy = vi.spyOn(bridge, 'call').mockImplementation((async (name: string, args: any) => {
@@ -96,7 +97,8 @@ it('sends from the keyboard, resizes and finds or duplicates a request by name',
     await flushPromises();
     await w.get('[aria-label="Request name"]').setValue('Students');
     await w.get('[aria-label="Request name"]').trigger('keydown', { key: 'Enter' });
-    await w.get('[aria-label="Find requests"]').trigger('click');
+    await fromMenu(w, 'View', 'Find requests');
+    expect(document.activeElement).toBe(w.get('[aria-label="Search requests"]').element);
     await w.get('[aria-label="Search requests"]').setValue('stud');
     const row = w.get('[data-request="0"]');
     await row.trigger('keydown', { key: 'd', ctrlKey: true });

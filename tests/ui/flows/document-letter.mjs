@@ -33,21 +33,28 @@ export default async function documentLetter({ page, tool, view, answer, post, o
   await line(4).pressSequentially('Ask at the front desk.');
   await menu('File', 'Page setup');
   const dialog = page.getByRole('dialog', { name: 'Page setup' });
-  await dialog.getByLabel('Header', { exact: true }).pressSequentially('School library');
-  await dialog.getByLabel('Footer', { exact: true }).pressSequentially('Library visits');
-  await dialog.getByLabel('Add page numbers to the footer').press('Space');
-  await enter('Apply page setup', dialog);
+  await dialog.getByLabel('Paper size').selectOption('A5');
+  await enter('Apply', dialog);
+  const band = (name) => view().getByRole('group', { name, exact: true });
+  await band('Header').dblclick();
+  await k.type('School library');
+  await k.press('Escape');
+  await band('Footer').dblclick();
+  await k.type('Library visits');
+  await k.press('Escape');
+  await menu('Insert', 'Page numbers');
+  await enter('Add numbers', page.getByRole('dialog', { name: 'Page numbers' }));
   const checkpoint = () => post('/call', { do: 'runTool', kind: 'words.draft', handles: [], params: { act: 'read' } });
   let checkpointed = false;
   for (let i = 0; i < 150; i++) {
-    if ((await checkpoint())?.blocks?.[0]?.paper?.numbers) {
+    if ((await checkpoint())?.blocks?.[0]?.paper?.footers?.usual?.lines?.[0]?.middle?.length) {
       checkpointed = true;
       break;
     }
     await page.waitForTimeout(100);
   }
   assert.ok(checkpointed, 'page setup checkpoint was not saved before restart');
-  assert.equal((await checkpoint()).blocks[0].paper.header, 'School library');
+  assert.equal((await checkpoint()).blocks[0].paper.headers.usual.lines[0].left[0].text, 'School library');
   await crash();
   await open();
   await enter('Recover changes', page);
@@ -64,14 +71,13 @@ export default async function documentLetter({ page, tool, view, answer, post, o
   const original = readFileSync(first);
   await post('/open', [first]);
   await line(1).waitFor();
-  await menu('File', 'Page setup');
-  const header = dialog.getByLabel('Header', { exact: true });
-  assert.equal(await header.inputValue(), 'School library');
-  assert.equal(await dialog.getByLabel('Footer', { exact: true }).inputValue(), 'Library visits');
-  await header.press('ControlOrMeta+a');
+  assert.equal((await band('Header').innerText()).trim(), 'School library');
+  assert.match(await band('Footer').innerText(), /Library visits\s+1/);
+  await band('Header').dblclick();
+  await k.press('ControlOrMeta+a');
   await k.type('County library');
   await shot('word-letter');
-  await enter('Apply page setup', dialog);
+  await k.press('Escape');
   const copy = join(out, 'Letter with header.docx');
   await answer(copy);
   await enter('Save copy');
@@ -90,7 +96,8 @@ import sys
 doc=Document(sys.argv[2])
 assert [p.text for p in doc.paragraphs]==['Dear colleagues,','Thank you for visiting the library.','Please bring a library card.','Ask at the front desk.']
 assert doc.sections[0].header.paragraphs[0].text=='County library'
-assert ' PAGE ' in doc.sections[0].footer.paragraphs[0]._p.xml
+assert doc.sections[0].page_width.mm<149
+assert 'PAGE' in doc.sections[0].footer.paragraphs[0]._p.xml
 with ZipFile(sys.argv[1]) as a, ZipFile(sys.argv[2]) as b:
  for name in a.namelist():
   if name!='word/header1.xml': assert a.read(name)==b.read(name),name

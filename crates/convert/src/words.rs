@@ -13,13 +13,19 @@ use std::{
     io::{Cursor, Read},
 };
 
+pub mod book;
 pub mod contents;
+pub mod edges;
+pub(crate) mod flow;
 pub mod format;
+pub(crate) mod gather;
 #[cfg(test)]
 mod letter_tests;
 pub mod letters;
 pub mod lists;
 pub mod page;
+#[cfg(test)]
+mod page_tests;
 pub mod picture;
 mod privacy;
 mod review;
@@ -49,8 +55,9 @@ pub struct Block {
     pub runs: Vec<rich::Piece>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub list: Option<lists::List>,
+    /// A section of the document ends with this paragraph. These are its pages.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub section: Option<page::Paper>,
+    pub ends: Option<page::Paper>,
 
     pub text: String,
     #[serde(default)]
@@ -68,7 +75,12 @@ pub struct Block {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub contents: Option<contents::Contents>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// The pages of the last section, which is the only one in most documents. The first block holds it, so that
+    /// a change of the pages is one step like every other change.
     pub paper: Option<page::Paper>,
+    /// What holds for all pages. The first block holds it too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub book: Option<book::Book>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub before: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -82,6 +94,8 @@ pub struct Block {
 pub struct Review {
     #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub setup: Option<page::Paper>,
+    #[serde(skip_deserializing)]
+    pub book: book::Book,
     pub revision: String,
     pub blocks: Vec<Block>,
     pub comments: bool,
@@ -231,6 +245,7 @@ fn scan(n: Node<'_, '_>, src: &str, hidden: &privacy::Hidden, extras: &rich::Ext
             b.text.push('\n');
         }
     }
+    b.ends = page::of(n).and_then(|s| extras.sections.get(&s.range().start).cloned());
     if !b.hidden && n.lookup_namespace_uri(Some("w")) == Some(W) {
         if let Some((table, editable)) = table::read(n, src) {
             b.text = table::plain(&table.rows);
@@ -269,8 +284,17 @@ pub fn read(source: Option<&[u8]>) -> Result<Review> {
     let doc = tree(src)?;
     let styles = privacy::Styles::read(&parts)?;
     let hidden = styles.hidden(doc.root_element());
-    let extras = rich::Extras::read(&parts, &styles)?;
+    let mut extras = rich::Extras::read(&parts, &styles)?;
     extras.check_budget(body(&doc)?)?;
+    let sections = page::sections(body(&doc)?);
+    let papers = page::all(&sections, &edges::Desk::open(&parts, &sections, &styles)?);
+    let last = sections.last().filter(|n| page::is_last(**n));
+    let setup = match (last, papers.last()) {
+        (Some(_), Some(p)) => p.1.clone(),
+        _ if source.is_none() => page::Paper::default(),
+        _ => page::unsaid(),
+    };
+    extras.sections = papers.into_iter().collect();
     let blocks: Vec<_> = body(&doc)?
         .children()
         .filter(paragraph)
@@ -292,7 +316,8 @@ pub fn read(source: Option<&[u8]>) -> Result<Review> {
         visuals.blocks.clear();
     }
     Ok(Review {
-        setup: page::read(&parts, root_body, &styles),
+        setup: Some(setup),
+        book: book::read(&parts, doc.root_element())?,
         revision: identify(source),
         blocks,
         notes: review::notes(&parts, root_body, &styles)?,
@@ -498,6 +523,34 @@ fn compose(source: Option<&[u8]>, review: &Review, track: bool, pages: Option<&[
     };
     let places = contents::Places::read(body, id + 2 * review.blocks.len() as u64 + 3)?;
     writer.extras.check_budget(body)?;
+    let sections = page::sections(body);
+    let mut desk = edges::Desk::open(&parts, &sections, &styles)?;
+    let papers = page::all(&sections, &desk);
+    let section = sections.last().copied().filter(|n| page::is_last(*n));
+    let setup = match (section, papers.last()) {
+        (Some(_), Some(p)) => p.1.clone(),
+        _ if source.is_none() => page::Paper::default(),
+        _ => page::unsaid(),
+    };
+    writer.extras.sections = papers.into_iter().collect();
+    // The first block holds the pages of the whole document.
+    let (paper, book) = review.blocks.first().map(|b| (&b.paper, &b.book)).unzip();
+    let paper = paper.and_then(Option::as_ref).unwrap_or(&setup);
+    let papers = review.blocks.iter().filter_map(|b| b.ends.as_ref());
+    desk.count(papers.chain([paper]), body, &sections);
+    let root = &src[doc.root_element().range()];
+    let root = &root[..=root.find('>').ok_or_else(bad)?];
+    // A new part of the text can end a section, or take an end over from the text it was split off.
+    let mut seat = |text: String, b: &Block, old: Option<&Block>| -> Result<String> {
+        if old.map_or(b.ends.is_none() && !text.contains("sectPr"), |o| o.ends == b.ends) {
+            return Ok(text);
+        }
+        let end = match &b.ends {
+            Some(p) => Some(page::write(p, &sections, src, &mut desk)?),
+            None => None,
+        };
+        page::seat(root, &text, end.as_deref())
+    };
     let original: Vec<_> = body
         .children()
         .filter(paragraph)
@@ -513,7 +566,6 @@ fn compose(source: Option<&[u8]>, review: &Review, track: bool, pages: Option<&[
             (n, original)
         })
         .collect();
-    let section = body.children().find(|n| n.has_tag_name((W, "sectPr")));
     let pos = section
         .map(|n| n.range().start)
         .or_else(|| src[body.range()].rfind("</").map(|offset| body.range().start + offset))
@@ -556,7 +608,7 @@ fn compose(source: Option<&[u8]>, review: &Review, track: bool, pages: Option<&[
             .blocks
             .iter()
             .skip(1)
-            .any(|b| b.section.is_some() || b.paper.is_some())
+            .any(|b| b.paper.is_some() || b.book.is_some())
         || review.blocks.iter().map(|b| b.text.len()).sum::<usize>() > 2 << 20
         || review.blocks.iter().map(|b| b.runs.len()).sum::<usize>() > 100000
     {
@@ -585,7 +637,7 @@ fn compose(source: Option<&[u8]>, review: &Review, track: bool, pages: Option<&[
             return Err(bad());
         }
         let Some(i) = b.source else {
-            if b.locked || b.hidden {
+            if b.locked || b.hidden || b.ends.is_some() && (b.picture.is_some() || b.contents.is_some()) {
                 return Err(bad());
             }
             let insert = original.get(next).map_or(pos, |(n, _)| n.range().start);
@@ -604,7 +656,7 @@ fn compose(source: Option<&[u8]>, review: &Review, track: bool, pages: Option<&[
                 writer.extras.lists.pass(None);
                 slot = Some(output.len());
             } else {
-                output.push_str(&render(b, None, src, &mut writer)?);
+                output.push_str(&seat(render(b, None, src, &mut writer)?, b, None)?);
             }
             continue;
         };
@@ -621,7 +673,9 @@ fn compose(source: Option<&[u8]>, review: &Review, track: bool, pages: Option<&[
         output.push_str(&mark);
         at = n.range().end;
         let mut requested = b.clone();
-        requested.section = None;
+        requested.paper = None;
+        requested.book = None;
+        requested.ends.clone_from(&current.ends);
         if current.locked && current.before.is_some() && (!track || *current != requested) {
             if (track && requested.before.is_some())
                 || !requested.locked
@@ -631,7 +685,8 @@ fn compose(source: Option<&[u8]>, review: &Review, track: bool, pages: Option<&[
                 return Err(bad());
             }
             writer.extras.lists.pass(b.list.as_ref());
-            output.push_str(&review::resolve(*n, src, requested.text == current.text)?);
+            let text = review::resolve(*n, src, requested.text == current.text)?;
+            output.push_str(&seat(text, b, Some(current))?);
         } else if requested.contents.is_some() && !fresh {
             if current.locked || current.table.is_some() {
                 return Err(bad());
@@ -640,7 +695,7 @@ fn compose(source: Option<&[u8]>, review: &Review, track: bool, pages: Option<&[
             slot = Some(output.len());
         } else if *current == requested {
             writer.extras.lists.pass(b.list.as_ref());
-            output.push_str(&src[n.range()]);
+            output.push_str(&seat(src[n.range()].to_owned(), b, Some(current))?);
         } else {
             if current.locked
                 || requested.locked
@@ -651,7 +706,8 @@ fn compose(source: Option<&[u8]>, review: &Review, track: bool, pages: Option<&[
             {
                 return Err(bad());
             }
-            output.push_str(&render(&requested, Some((*n, current)), src, &mut writer)?);
+            let text = render(&requested, Some((*n, current)), src, &mut writer)?;
+            output.push_str(&seat(text, b, Some(current))?);
         }
     }
     for (n, block) in &original[next..] {
@@ -662,31 +718,35 @@ fn compose(source: Option<&[u8]>, review: &Review, track: bool, pages: Option<&[
         at = n.range().end;
     }
     output.push_str(&between(at, pos)?);
-    let first = &review.blocks[0];
-    let mut after = pos;
-    let mut width = contents::room(section);
-    if let Some(paper) = &first.paper {
-        if source.is_some() || first.section.is_some() {
-            return Err(bad());
-        }
-        width = page::room(paper)?;
-        output.push_str(&page::render(&mut parts, paper)?);
+    let after = section.map_or(pos, |s| s.range().end);
+    // Other programs take another paper than this one when a new document says nothing.
+    if source.is_none() || *paper != setup {
+        output.push_str(&page::write(paper, &sections, src, &mut desk)?);
+    } else {
+        output.push_str(&src[pos..after]);
     }
-    if let Some(paper) = &first.section {
-        let old = page::read(&parts, body, &styles).ok_or_else(bad)?;
-        output.push_str(&page::update(&mut parts, paper, &old, section, src)?);
-        after = section.map_or(pos, |s| s.range().end);
-        if (paper.margin, paper.landscape, &paper.size) != (old.margin, old.landscape, &old.size) {
-            width = page::room(paper)?;
-        }
-    }
+    let width = list
+        .and_then(|l| {
+            review
+                .blocks
+                .iter()
+                .skip_while(|b| !std::ptr::eq(*b, l))
+                .find_map(|b| b.ends.as_ref())
+        })
+        .unwrap_or(paper)
+        .room()
+        .clamp(1440, 31680) as u32;
     if let Some((at, list)) = slot.zip(list.and_then(|b| b.contents.as_ref())) {
         output.insert_str(at, &contents::write(list, &headings, width, pages, &places)?);
     }
     output.push_str(&src[after..]);
     let comments = writer.comments;
     writer.extras.finish(&mut parts)?;
-    if let Some(original) = source.filter(|_| track && output == src && first.section.is_none()) {
+    if let Some(book) = book.and_then(Option::as_ref) {
+        output = book::write(&mut parts, output, book)?;
+    }
+    let changed = desk.finish(&mut parts, &output)? || book.is_some_and(Option::is_some);
+    if let Some(original) = source.filter(|_| track && output == src && !changed) {
         return Ok(original.to_vec());
     }
     if output.len() > 12 << 20 {
@@ -703,11 +763,11 @@ fn compose(source: Option<&[u8]>, review: &Review, track: bool, pages: Option<&[
     let copy = package(&parts)?;
     let reopened = read(Some(&copy))?;
     if reopened.blocks.len() != review.blocks.len()
-        || reopened
-            .blocks
-            .iter()
-            .zip(&review.blocks)
-            .any(|(a, b)| a.text != b.text)
+        || reopened.blocks.iter().zip(&review.blocks).any(|(a, b)| {
+            let pages = a.ends.as_ref().zip(b.ends.as_ref());
+            a.text != b.text || a.ends.is_some() != b.ends.is_some() || pages.is_some_and(|(a, b)| !a.alike(b))
+        })
+        || reopened.setup.is_none_or(|p| !p.alike(paper))
     {
         return Err(bad());
     }
@@ -744,7 +804,7 @@ fn plain_words(text: &str) -> String {
 }
 /// The words of a paragraph with the marks that a web page or Markdown has for them.
 fn marked(b: &Block, format: &str, notes: &mut Vec<String>) -> String {
-    let (html, md) = (format == "html", format == "md");
+    let (html, md) = (format == "html", matches!(format, "md" | "note"));
     // What reads the same is one piece, or Markdown would end and start a mark in the middle of a word.
     let mut pieces: Vec<rich::Piece> = vec![];
     let whole = rich::Piece {
@@ -784,6 +844,7 @@ fn marked(b: &Block, format: &str, notes: &mut Vec<String>) -> String {
         let say = |s: &str| match format {
             "html" => page_words(s),
             "md" => plain_words(s),
+            "note" => crate::text::quiet(s),
             _ => s.to_owned(),
         };
         if inside.is_empty() || !(html || md) {
@@ -836,7 +897,7 @@ fn marked(b: &Block, format: &str, notes: &mut Vec<String>) -> String {
             let n = notes.len();
             out.push_str(&match format {
                 "html" => format!("<sup><a id=\"from{n}\" href=\"#note{n}\">{n}</a></sup>"),
-                "md" => format!("[^{n}]"),
+                "md" | "note" => format!("[^{n}]"),
                 _ => format!("[{n}]"),
             });
         }
@@ -853,6 +914,7 @@ fn footnotes(notes: &[String], format: &str) -> String {
                 page_words(note)
             ),
             "md" => format!("[^{n}]: {}\n", plain_words(note).replace('\n', " ")),
+            "note" => format!("[^{n}]: {}\n", crate::text::quiet(note).replace('\n', " ")),
             _ => format!("[{n}] {note}\n"),
         }
     });
@@ -919,15 +981,20 @@ fn shut(out: &mut String, open: &mut Vec<String>, want: Option<&(String, usize)>
     }
 }
 pub fn text(review: &Review, format: &str) -> Result<String> {
+    written(&review.blocks, format)
+}
+/// `note` is the Markdown of a file that nobody checked: only what was a link before is one.
+fn written(blocks: &[Block], format: &str) -> Result<String> {
     let mut out = String::new();
     let mut open: Vec<String> = vec![];
     let mut notes: Vec<String> = vec![];
-    let counts = lists::numbers(&review.blocks);
-    let following = |i: usize| review.blocks.get(i + 1);
+    let counts = lists::numbers(blocks);
+    let mut deep = 0;
+    let following = |i: usize| blocks.get(i + 1);
     if format == "html" {
         out.push_str("<!doctype html><meta charset=\"utf-8\"><title>Document</title><article>")
     }
-    for (i, b) in review.blocks.iter().enumerate() {
+    for (i, b) in blocks.iter().enumerate() {
         if b.contents.is_some() || b.table.is_some() || b.picture.is_some() {
             shut(&mut out, &mut open, None, 1);
         }
@@ -936,7 +1003,7 @@ pub fn text(review: &Review, format: &str) -> Result<String> {
             continue;
         }
         if let Some(list) = &b.contents {
-            out.push_str(&contents::text(list, &review.blocks, format));
+            out.push_str(&contents::text(list, blocks, format));
             continue;
         }
         if let Some(grid) = &b.table {
@@ -972,7 +1039,12 @@ pub fn text(review: &Review, format: &str) -> Result<String> {
             }
         }
         let words = marked(b, format, &mut notes);
-        let level = b.list.as_ref().map_or(0, |l| usize::from(l.level.min(8)));
+        let mut level = b.list.as_ref().map_or(0, |l| usize::from(l.level.min(8)));
+        if format == "note" {
+            // An item that stands deeper than one step below the last one would be read as code.
+            level = level.min(deep);
+            deep = b.list.as_ref().map_or(0, |_| level + 1);
+        }
         match format {
             "html" => {
                 let tag = b.heading.map_or_else(|| "p".to_owned(), |h| format!("h{}", h.min(6)));
@@ -985,7 +1057,7 @@ pub fn text(review: &Review, format: &str) -> Result<String> {
                     out.push_str(&format!("<{tag}>{words}</{tag}>\n"));
                 }
             }
-            "md" => {
+            "md" | "note" => {
                 if let Some(h) = b.heading {
                     out.push_str(&format!(
                         "{} {}\n\n",
@@ -1008,7 +1080,9 @@ pub fn text(review: &Review, format: &str) -> Result<String> {
                     }
                 } else {
                     // Four spaces at the start would turn the words into code.
-                    out.push_str(&words.trim_start().replace('\n', "  \n"));
+                    let lines: Vec<_> = words.trim_start().split('\n').collect();
+                    let lines = lines.iter().map(|l| if format == "note" { l.trim_start() } else { l });
+                    out.push_str(&lines.collect::<Vec<_>>().join("  \n"));
                     out.push_str("\n\n")
                 }
             }

@@ -1,11 +1,23 @@
 <script setup lang="ts">
-import { onMounted, useTemplateRef } from 'vue';
+import { computed, onMounted, ref, useTemplateRef } from 'vue';
 import AppIcon from '@/components/AppIcon.vue';
 import ApiAccess from './ApiAccess.vue';
+import AreaList from './AreaList.vue';
 import FieldList from './FieldList.vue';
 import { useSession } from './session';
 /** The environments with their variables, and which servers may be contacted. */
 const { project, active, environment, credentials, captures, wanted, addEnvironment, removeEnvironment } = useSession();
+const query = ref('');
+const found = computed(() => {
+  const words = query.value.trim().toLowerCase();
+  return project.value.environments
+    .map((item, index) => ({ item, index }))
+    .filter(({ item }) => [item.name, ...item.variables.map((v) => v.name)].join(' ').toLowerCase().includes(words));
+});
+function add() {
+  query.value = '';
+  addEnvironment();
+}
 const details = useTemplateRef<HTMLElement>('details');
 onMounted(() => {
   if (wanted.value >= 0) details.value?.querySelectorAll('.field-pair')[wanted.value]?.querySelectorAll('input')[1]?.focus();
@@ -14,15 +26,20 @@ onMounted(() => {
 </script>
 <template>
   <section class="environments" aria-label="Environments">
-    <aside class="names scroll" aria-label="Environment list">
-      <div class="line top">
-        <strong class="grow clip">Environments</strong>
-        <button class="btn quiet" type="button" title="Add environment" aria-label="Add environment" @click="addEnvironment">
-          <AppIcon name="plus" :size="18" />
-        </button>
-      </div>
+    <AreaList
+      v-model:query="query"
+      title="Environments"
+      label="Environment list"
+      search="Search environments"
+      add="Add environment"
+      empty="No environments yet"
+      :total="project.environments.length"
+      :found="found.length"
+      :chosen="environment"
+      @add="add"
+    >
       <button
-        v-for="(item, index) in project.environments"
+        v-for="{ item, index } in found"
         :key="index"
         type="button"
         class="branch"
@@ -32,7 +49,7 @@ onMounted(() => {
         <AppIcon :name="item.protected ? 'lock' : 'braces'" :size="16" /><span class="clip">{{ item.name || 'Untitled' }}</span
         ><span class="count">{{ item.variables.length }}</span>
       </button>
-    </aside>
+    </AreaList>
     <div ref="details" class="details scroll">
       <div class="line">
         <input v-model="active.name" class="input grow" aria-label="Environment name" autocomplete="off" />
@@ -69,14 +86,6 @@ onMounted(() => {
   min-width: 0;
   container: editor / inline-size;
 }
-.names {
-  flex: 0 0 236px;
-  padding: 8px;
-  border-right: 1px solid var(--line);
-}
-.top {
-  padding: 0 0 4px 8px;
-}
 .details {
   display: flex;
   flex: 1;
@@ -95,16 +104,5 @@ h3 {
 }
 .line > input[type='checkbox'] {
   flex: none;
-}
-@container editor (max-width: 620px) {
-  .names {
-    flex-basis: 168px;
-  }
-}
-@container editor (max-width: 440px) {
-  .names {
-    flex-basis: 144px;
-    padding: 8px 4px;
-  }
 }
 </style>

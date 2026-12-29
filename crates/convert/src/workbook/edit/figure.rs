@@ -4,12 +4,12 @@ use super::{attach, metadata::part, structure::Change, *};
 use crate::builtin::pack::{Rel, Rels};
 use crate::ooxml::{HEAD, REL};
 
-const A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
+pub(super) const A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
 const C: &str = "http://schemas.openxmlformats.org/drawingml/2006/chart";
-const D: &str = "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing";
-const TYPES: &str = "[Content_Types].xml";
+pub(super) const D: &str = "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing";
+pub(super) const TYPES: &str = "[Content_Types].xml";
 /// Drawings measure in units of which a point of the screen has this many.
-const EMU: f64 = 9525.;
+pub(super) const EMU: f64 = 9525.;
 /// What one chart may show, so it stays readable and quick to draw.
 pub const SERIES: usize = 8;
 pub const POINTS: usize = 1000;
@@ -502,7 +502,7 @@ fn corner(node: El) -> Option<[f64; 4]> {
     Some([n("row")?, n("rowOff")? / EMU, n("col")?, n("colOff")? / EMU])
 }
 /// The highest number that a chart can have here.
-const LAST: u64 = u32::MAX as u64 / 2;
+pub(super) const LAST: u64 = u32::MAX as u64 / 2;
 /// The charts of a sheet, written as the steps that would make them, and the highest number that is taken. `chart` gives
 /// the text of a part, `width` that of a column counted from 0, and `high` that of all rows from one to before another.
 pub(crate) fn listed(
@@ -601,7 +601,12 @@ pub fn chart_checked(step: &Value) -> Result<()> {
 }
 
 /// The drawing of a sheet and the parts it leads to. A sheet without one gets an empty drawing when `make` is set.
-fn drawing(book: &mut Book, changed: &mut HashMap<String, String>, sheet: &str, make: bool) -> Result<Option<String>> {
+pub(super) fn drawing(
+    book: &mut Book,
+    changed: &mut HashMap<String, String>,
+    sheet: &str,
+    make: bool,
+) -> Result<Option<String>> {
     let (path, rels) = attach::beside_sheet(book, changed, sheet)?;
     let doc = tree(&rels)?;
     let mut found = doc
@@ -636,7 +641,7 @@ fn drawing(book: &mut Book, changed: &mut HashMap<String, String>, sheet: &str, 
     declare(book, changed, &name, "drawing")?;
     Ok(Some(name))
 }
-fn free(book: &Book, changed: &HashMap<String, String>, start: &str) -> Result<String> {
+pub(super) fn free(book: &Book, changed: &HashMap<String, String>, start: &str) -> Result<String> {
     let names: HashSet<String> = book
         .pack
         .names()
@@ -837,7 +842,17 @@ pub(super) fn shift(book: &mut Book, changed: &mut HashMap<String, String>, path
     let doc = tree(&src)?;
     let key = if change.row { "row" } else { "col" };
     let mut changes = Vec::new();
+    let mut done = HashSet::new();
+    for anchor in doc.root_element().children().filter(|n| n.is_element()) {
+        if super::picture::shifted(&src, anchor, change, &mut changes)? {
+            done.insert(anchor.id());
+        }
+    }
     for node in doc.descendants().filter(|n| n.is(key)) {
+        // Pictures of a known form have followed already.
+        if node.ancestors().nth(2).is_some_and(|a| done.contains(&a.id())) {
+            continue;
+        }
         let known = node.parent().is_some_and(|p| p.is("from") || p.is("to"));
         let at: usize = node.words().trim().parse().map_err(|_| unsupported())?;
         if !known {

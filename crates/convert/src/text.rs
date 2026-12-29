@@ -1,7 +1,7 @@
 //! Plain text, Markdown, HTML and CSV from a page layout.
 use crate::{
     layout::{Block, PageLayout, Span},
-    scene::Media,
+    scene::{Media, Placed},
     word::Fixed,
 };
 
@@ -25,6 +25,63 @@ pub(crate) fn md(s: &str) -> String {
     }
     if o.starts_with(['#', '+', '-']) {
         o.insert(0, '\\');
+    }
+    o
+}
+/// Words of a file that nobody checked, for a note. They look as they are and never become a link, a picture, a
+/// formula or HTML, also with the signs that notes know beyond standard Markdown. Each piece may start a line.
+pub(crate) fn quiet(s: &str) -> String {
+    let mut o = String::with_capacity(s.len() + 8);
+    for (i, line) in s.split('\n').enumerate() {
+        if i > 0 {
+            o.push('\n');
+        }
+        let words = line.trim_start_matches([' ', '\t']);
+        o.push_str(&line[..line.len() - words.len()]);
+        let digits = words.len() - words.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        let end = words.trim_end().len();
+        for (at, c) in words.char_indices() {
+            let (before, after) = (&words[..at], &words[at + c.len_utf8()..]);
+            let sign = match c {
+                '\\' | '`' | '*' | '_' | '[' | ']' | '<' | '>' | '|' | '~' | '$' | '^' | '{' | '}' => true,
+                '&' => after.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '#'),
+                '=' => at == 0 || before.ends_with('=') || after.starts_with('='),
+                '#' => at == 0 || at + 1 == end,
+                // A number may be below zero, but a list or a line across the page is none.
+                '+' | '-' => at == 0 && !after.starts_with(|c: char| c.is_ascii_digit()),
+                // The name of a source, as in papers.
+                '@' => after.starts_with(char::is_alphanumeric) && !before.ends_with(char::is_alphanumeric),
+                // The last sign before a link would make a picture of it.
+                '!' => after.is_empty(),
+                ':' => at == 0 || after.starts_with("//"),
+                '.' | ')' if digits > 0 && at == digits => after.is_empty() || after.starts_with(char::is_whitespace),
+                '.' => before.ends_with("www"),
+                _ => false,
+            };
+            if sign {
+                o.push('\\');
+            }
+            o.push(c);
+        }
+    }
+    o
+}
+/// Rows of cells whose words are Markdown already. All rows get the width of the widest one.
+pub(crate) fn grid(rows: &[Vec<String>]) -> String {
+    let wide = rows.iter().map(Vec::len).max().unwrap_or(0);
+    let mut o = String::new();
+    for (i, row) in rows.iter().enumerate().filter(|_| wide > 0) {
+        o.push('|');
+        for c in 0..wide {
+            let cell = row.get(c).map_or("", |c| c.trim());
+            o.push(' ');
+            o.extend(cell.chars().map(|c| if c == '\n' { ' ' } else { c }));
+            o.push_str(" |");
+        }
+        o.push('\n');
+        if i == 0 {
+            o.push_str(&format!("|{}\n", " --- |".repeat(wide)));
+        }
     }
     o
 }
@@ -117,6 +174,14 @@ pub fn plain(p: &[PageLayout]) -> String {
 }
 
 pub fn markdown(p: &[PageLayout]) -> String {
+    written(p, &md, &mut |n, m| format!("![Picture {n}]({})", inline(&m.media)))
+}
+/// The same with a way of its own to write words and pictures, which are counted from 1.
+pub(crate) fn written(
+    p: &[PageLayout],
+    words: &dyn Fn(&str) -> String,
+    shown: &mut dyn FnMut(usize, &Placed) -> String,
+) -> String {
     let mut o = String::new();
     let mut n = 0;
     let mut list = false;
@@ -135,9 +200,9 @@ pub fn markdown(p: &[PageLayout]) -> String {
                         ..s.clone()
                     })
                     .collect();
-                format!("{} {}\n\n", "#".repeat(*level as usize), styled(&plain, md, false))
+                format!("{} {}\n\n", "#".repeat(*level as usize), styled(&plain, words, false))
             }
-            Block::Paragraph { spans, .. } => styled(spans, md, false) + "\n\n",
+            Block::Paragraph { spans, .. } => styled(spans, words, false) + "\n\n",
             Block::Item {
                 spans,
                 level,
@@ -145,26 +210,26 @@ pub fn markdown(p: &[PageLayout]) -> String {
                 ordered,
                 ..
             } => {
-                let text = styled(spans, md, false);
+                let text = styled(spans, words, false);
                 let gap = "    ".repeat(*level as usize);
                 let digits: String = marker.chars().filter(char::is_ascii_digit).collect();
                 match (ordered, digits.is_empty()) {
                     (true, false) => format!("{gap}{digits}. {text}\n"),
                     // Markdown has no lists with letters, so the letter stays in the text.
-                    (true, true) => format!("{gap}- {} {text}\n", md(marker)),
+                    (true, true) => format!("{gap}- {} {text}\n", words(marker)),
                     _ => format!("{gap}- {text}\n"),
                 }
             }
             Block::Table { rows, .. } => {
                 let line =
-                    |r: &Vec<String>| format!("| {} |\n", r.iter().map(|c| md(c)).collect::<Vec<_>>().join(" | "));
+                    |r: &Vec<String>| format!("| {} |\n", r.iter().map(|c| words(c)).collect::<Vec<_>>().join(" | "));
                 let mut t = line(&rows[0]) + &format!("|{}\n", " --- |".repeat(rows[0].len()));
                 rows[1..].iter().for_each(|r| t += &line(r));
                 t + "\n"
             }
             Block::Picture { picture, .. } => {
                 n += 1;
-                format!("![Picture {n}]({})\n\n", inline(&picture.media))
+                shown(n, picture) + "\n\n"
             }
         };
     }

@@ -102,7 +102,7 @@ const swatches = props.only ?? [
 .swatches {
   display: grid;
   grid-template-columns: repeat(5, 26px);
-  gap: 6px;
+  gap: 8px;
 }
 .swatch {
   width: 26px;
@@ -120,8 +120,8 @@ const swatches = props.only ?? [
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  margin-top: 10px;
+  gap: 8px;
+  margin-top: 8px;
 }
 .own input {
   width: 40px;

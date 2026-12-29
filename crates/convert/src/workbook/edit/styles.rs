@@ -1,5 +1,6 @@
 //! Extend the original style tables without reassigning existing indices.
 use super::*;
+use crate::ooxml::HEAD;
 #[derive(Debug, Default, Clone, PartialEq, Eq, Hash, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(crate) struct Style {
@@ -20,6 +21,8 @@ pub(crate) struct Style {
     border_left: Option<String>,
     /// Degrees from -90 to 90, or 255 for letters under one another.
     turn: Option<i32>,
+    /// Whether a yes or no is shown as a tick box.
+    tick: Option<bool>,
     underline: Option<bool>,
     strike: Option<bool>,
     valign: Option<String>,
@@ -89,9 +92,97 @@ impl List {
         )))
     }
 }
+const BAGS: &str = "http://schemas.microsoft.com/office/spreadsheetml/2022/featurepropertybag";
+const TICK: &str = "{C7286773-470A-42A8-94C5-96B5CB345126}";
+/// The part that says what the additions to formats are, with a tick box among them, and the number of that addition.
+fn ticked(old: Option<&str>) -> Result<(String, usize)> {
+    let fresh = format!(r#"{HEAD}<FeaturePropertyBags xmlns="{BAGS}"></FeaturePropertyBags>"#);
+    let src = old.unwrap_or(&fresh);
+    let doc = tree(src)?;
+    let root = doc.root_element();
+    if root.lookup_namespace_uri(None) != Some(BAGS) || !root.is("FeaturePropertyBags") {
+        return Err(unsupported());
+    }
+    let known = crate::builtin::xlsx::ticks(root);
+    if let Some(i) = known.iter().position(|t| *t) {
+        return Ok((src.to_owned(), i));
+    }
+    let n = root.kids("bag").count();
+    let mut extra = format!(
+        r#"<bag type="Checkbox"/><bag type="XFControls"><bagId k="CellControl">{n}</bagId></bag><bag type="XFComplement"><bagId k="XFControls">{}</bagId></bag>"#,
+        n + 1
+    );
+    let mut changes = vec![];
+    let list = root.kids("bag").find(|b| b.at("type") == Some("XFComplements"));
+    if let Some(list) = list {
+        let list = list
+            .kids("a")
+            .find(|a| a.at("k") == Some("MappedFeaturePropertyBags"))
+            .ok_or_else(unsupported)?;
+        let end = list.range().end;
+        let end = src[..end]
+            .rfind("</")
+            .filter(|at| *at > list.range().start)
+            .ok_or_else(unsupported)?;
+        changes.push((end..end, format!("<bagId>{}</bagId>", n + 2)));
+    } else {
+        extra.push_str(&format!(
+            r#"<bag type="XFComplements" extRef="XFComplementsMapperExtRef"><a k="MappedFeaturePropertyBags"><bagId>{}</bagId></a></bag>"#,
+            n + 2
+        ));
+    }
+    let end = src[..root.range().end].rfind("</").ok_or_else(unsupported)?;
+    changes.push((end..end, extra));
+    Ok((patch(src, changes)?, known.len()))
+}
+/// What a workbook has besides its formats when cells of it are tick boxes.
+pub(crate) struct Bag {
+    /// Where the part is, or will be.
+    pub path: String,
+    /// The part as it is in the file.
+    pub old: Option<String>,
+}
+impl Bag {
+    pub fn beside(workbook: &str) -> Self {
+        let folder = workbook.rfind('/').map_or("", |i| &workbook[..=i]);
+        Self {
+            path: format!("{folder}featurePropertyBag/featurePropertyBag.xml"),
+            old: None,
+        }
+    }
+    /// The parts to write, after the list of kinds and the relations of the workbook were given.
+    pub fn parts(&self, text: String, kinds: &str, rels: &str) -> Result<Vec<String>> {
+        if self.old.is_some() {
+            return Ok(vec![text]);
+        }
+        let doc = tree(kinds)?;
+        let root = doc.root_element();
+        let item = format!(
+            r#"<Override PartName="/{}" ContentType="application/vnd.ms-excel.featurepropertybag+xml"/>"#,
+            self.path
+        );
+        let kinds = patch(kinds, vec![(root.range(), append_to(kinds, root, &item, &[])?)])?;
+        let doc = tree(rels)?;
+        let root = doc.root_element();
+        let taken = |id: &str| root.kids("Relationship").any(|r| r.at("Id") == Some(id));
+        let id = (1..)
+            .map(|n| format!("rQh{n}"))
+            .find(|id| !taken(id))
+            .ok_or_else(unsupported)?;
+        let item = format!(
+            r#"<Relationship Id="{id}" Type="http://schemas.microsoft.com/office/2022/11/relationships/FeaturePropertyBag" Target="/{}"/>"#,
+            self.path
+        );
+        let rels = patch(rels, vec![(root.range(), append_to(rels, root, &item, &[])?)])?;
+        Ok(vec![text, kinds, rels])
+    }
+}
 #[derive(Default)]
 pub(crate) struct Styles<'a> {
     src: Option<&'a str>,
+    /// What the workbook says about additions to formats, and the number of the one for tick boxes once it is used.
+    additions: Option<String>,
+    tick: Option<usize>,
     fonts: List,
     fills: List,
     borders: List,
@@ -126,6 +217,8 @@ impl<'a> Styles<'a> {
         }
         Ok(Self {
             src,
+            additions: None,
+            tick: None,
             codes: vec![],
             next_code: last + 1,
             fonts: List::new(s, root, "fonts", "font")?,
@@ -134,6 +227,23 @@ impl<'a> Styles<'a> {
             xf: List::new(s, root, "cellXfs", "xf")?,
             made: HashMap::new(),
         })
+    }
+    /// Tells what the file says about additions to formats.
+    pub fn with(mut self, additions: Option<&str>) -> Self {
+        self.additions = additions.map(str::to_owned);
+        self
+    }
+    /// The part about additions when a tick box was used.
+    pub fn additions(&self) -> Option<String> {
+        self.tick.and(self.additions.clone())
+    }
+    fn tick(&mut self) -> Result<usize> {
+        if let Some(i) = self.tick {
+            return Ok(i);
+        }
+        let (text, i) = ticked(self.additions.as_deref())?;
+        self.additions = Some(text);
+        Ok(*self.tick.insert(i))
     }
     fn font(&mut self, base: usize, style: &Style) -> Result<String> {
         let orig = self.fonts.original.get(base).ok_or_else(unsupported)?;
@@ -362,8 +472,29 @@ impl<'a> Styles<'a> {
             body.push_str(&format!(r#"<protection locked="{}"{hidden}/>"#, u8::from(locked)));
         }
         for n in root.children().filter(roxmltree::Node::is_element) {
-            if !((alignment || s.locked.is_some()) && n.is("alignment") || s.locked.is_some() && n.is("protection")) {
+            if !((alignment || s.locked.is_some()) && n.is("alignment")
+                || s.locked.is_some() && n.is("protection")
+                || s.tick.is_some() && n.is("extLst"))
+            {
                 body.push_str(&text[n.range()]);
+            }
+        }
+        if let Some(on) = s.tick {
+            // The other additions stay as they are.
+            let mut list = String::new();
+            for e in root.kids("extLst").flat_map(|l| l.kids("ext")) {
+                if e.at("uri") != Some(TICK) {
+                    list.push_str(&text[e.range()]);
+                }
+            }
+            if on {
+                let i = self.tick()?;
+                list.push_str(&format!(
+                    r#"<ext uri="{TICK}" xmlns:xfpb="{BAGS}"><xfpb:xfComplement i="{i}"/></ext>"#
+                ));
+            }
+            if !list.is_empty() {
+                body.push_str(&format!("<extLst>{list}</extLst>"));
             }
         }
         let id = self.xf.original.len() + self.xf.extra.len();

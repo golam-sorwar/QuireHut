@@ -16,7 +16,19 @@ import ModalDialog from '@/components/ModalDialog.vue';
 import AppIcon from '@/components/AppIcon.vue';
 import Letters from './Letters.vue';
 import type { WordInput } from './inbox';
-import { blockStyle, display, fromInput, fromRight, mergeLook, pageStyle, paragraph, tableBlock, type Picture } from './layout';
+import {
+  blockStyle,
+  display,
+  fromInput,
+  fromRight,
+  frame,
+  mergeLook,
+  pageStyle,
+  paragraph,
+  tableBlock,
+  type Appearance,
+  type Picture,
+} from './layout';
 import { clean } from './clean';
 import { rowKeys } from './rows';
 import WordTable from './WordTable.vue';
@@ -25,7 +37,12 @@ import { pageCount } from './pageCount';
 import WordPicture from './WordPicture.vue';
 import WordFormat from './WordFormat.vue';
 import WordPages from './WordPages.vue';
-import WordPaper from './WordPaper.vue';
+import PageSetup from './PageSetup.vue';
+import PageNumbers from './PageNumbers.vue';
+import EdgeBand from './EdgeBand.vue';
+import { modernBlocks, standardPaper } from './paper';
+import { pagesOf } from './pagesOf';
+import type { Part } from './edges';
 import InsertMenu from '@/components/work/InsertMenu.vue';
 import type { WorkAction } from '@/components/work/action';
 import SendTo from '@/components/work/SendTo.vue';
@@ -45,12 +62,13 @@ import OutlinePanel from './OutlinePanel.vue';
 import ReviewMargin from './ReviewMargin.vue';
 import { wordMenus } from './menus';
 import { allowedLink } from './clipboard';
-import { compare, edit, resolve, type Block, type Look, type Review } from './review';
+import { compare, edit, resolve, type Block, type EdgeKind, type Look, type Review } from './review';
 
 const props = defineProps<{ id: string; file?: OpenedFile; input?: WordInput }>();
 const emit = defineEmits<{ close: []; refuse: [reason: string] }>();
 const letters = ref(false),
-  settingPaper = ref(false);
+  settingPaper = ref(false),
+  numbering = ref(false);
 const title = computed(
   () => props.file?.name ?? (props.input?.name ? props.input.name.replace(/\.docx$/i, '') + '.docx' : 'Untitled.docx'),
 );
@@ -129,7 +147,7 @@ function keys(e: KeyboardEvent) {
     e.stopPropagation();
     return;
   }
-  typeKeys(e);
+  if (!edgeKeys(e)) typeKeys(e);
 }
 const quiet = ref(false);
 /** The way back has to work wherever the keyboard is, also right after the menu closed. */
@@ -209,7 +227,8 @@ const { available, issue, resume, discard } = useWordRecovery<{
       : null,
   (value) => {
     const file = value.revision === loaded.value?.revision ? loaded.value.blocks : undefined;
-    const next = file && (value.looks === LOOKS ? value.blocks : refill(value.blocks, file));
+    const older = file && (value.looks === LOOKS ? value.blocks : refill(value.blocks, file));
+    const next = older && modernBlocks(older, loaded.value?.setup);
     if (!next?.length) {
       message.value = 'This file has changed. Its recovery copy cannot be applied safely.';
       return;
@@ -246,6 +265,11 @@ onMounted(async () => {
     const doc = await read(props.file);
     if (!alive) return;
     if (props.file) void refreshHistory();
+    else if (doc.setup) {
+      const standard = standardPaper();
+      if (standard) Object.assign(doc.setup, standard);
+      if (standard && doc.blocks[0]) doc.blocks[0].paper = doc.setup;
+    }
     loaded.value = doc;
     saved.value = doc.blocks;
     // The margin opens by itself only for a file that has something in it.
@@ -264,9 +288,72 @@ onMounted(async () => {
   }
 });
 const bullet = computed(() => markers(blocks.value));
-const currentSetup = computed(() => blocks.value[0]?.section ?? blocks.value[0]?.paper ?? loaded.value?.setup);
 const normalLook = computed<Look | undefined>(() => loaded.value?.styles?.normal);
-const paperStyle = computed(() => pageStyle(loaded.value?.styles?.page, currentSetup.value, normalLook.value));
+const sheets = pagesOf(editor, title);
+const { begins, here, papers, open: openEdge, watermark } = sheets;
+/** The paper as wide as the section at the cursor. */
+const paper = computed(() => papers.value[here.value] ?? papers.value.at(-1));
+const paperStyle = computed(() => ({
+  ...pageStyle(loaded.value?.styles?.page, paper.value, normalLook.value, blocks.value[0]?.book ?? loaded.value?.book),
+  ...frame(paper.value),
+}));
+const above = computed(() => Math.max(0, Math.abs(paper.value?.top ?? 0) - (paper.value?.head ?? 0)) / 20 + 'pt'),
+  below = computed(() => Math.max(0, Math.abs(paper.value?.bottom ?? 0) - (paper.value?.foot ?? 0)) / 20 + 'pt');
+const top = useTemplateRef<InstanceType<typeof EdgeBand>>('top'),
+  bottom = useTemplateRef<InstanceType<typeof EdgeBand>>('bottom');
+const edgeBlock = computed(() => (openEdge.value ? sheets.look.value : undefined));
+/** Text tools work on the header or footer while it is open. */
+function markHere(look: Appearance) {
+  if (!openEdge.value) return mark(look);
+  sheets.mark(look);
+  backToEdge();
+}
+function backToEdge() {
+  const { line, side } = sheets.at.value;
+  (openEdge.value?.part === 'headers' ? top : bottom).value?.go(line, side);
+}
+const edgeEvents = {
+  done: sheets.done,
+  kind: (kind: EdgeKind) => openEdge.value && sheets.start(openEdge.value.part, openEdge.value.section, kind),
+  change: sheets.put,
+  insert: sheets.insert,
+  picture: () =>
+    void insertPicture((picture) => {
+      sheets.addPicture(picture);
+      void nextTick(backToEdge);
+    }),
+  numbers: () => (numbering.value = true),
+  choice: sheets.choice,
+  remove: sheets.remove,
+  at: (place: typeof sheets.at.value) => (sheets.at.value = place),
+};
+/** A press into the text leaves the header. */
+function leaveEdge(e: FocusEvent) {
+  if (openEdge.value && !(e.target as HTMLElement).closest('.edge')) openEdge.value = undefined;
+}
+function setPages(section?: number) {
+  // The settings are those of the section at the cursor.
+  if (section !== undefined && section !== here.value + 1) focus([...begins.value].find(([, n]) => n === section)?.[0] ?? 0);
+  settingPaper.value = canSetPaper.value;
+}
+function openBand(part: Part) {
+  if (canSetPaper.value) sheets.start(part, here.value);
+}
+/** The keys that mean the same in a header as in the text. */
+function edgeKeys(e: KeyboardEvent): boolean {
+  if (!openEdge.value || !(e.target instanceof HTMLElement) || !e.target.closest('.edge')) return false;
+  const key = e.key.toLowerCase();
+  if (!(e.ctrlKey || e.metaKey)) return true;
+  const style = ({ b: 'bold', i: 'italic', u: 'underline' } as const)[key];
+  if (style) markHere({ [style]: !edgeBlock.value?.format?.[style] });
+  else if (key === 'z' || key === 'y') {
+    undo(key === 'y' || e.shiftKey);
+    backToEdge();
+  } else return true;
+  e.preventDefault();
+  e.stopPropagation();
+  return true;
+}
 /** Another paper can be wider than the one before. */
 watch(() => String(paperStyle.value.width), narrow, { flush: 'post' });
 const blockLookOf = looks.of;
@@ -328,7 +415,7 @@ async function closeAnnotation(then = settle) {
 function insertTable() {
   object(tableBlock({ header: true, rows: Array.from({ length: 3 }, () => ['', '', '']) }));
 }
-async function insertPicture() {
+async function insertPicture(into = (picture: Picture) => object({ text: '', locked: false, picture })) {
   if (!ready.value || draft.value.trim()) return;
   busy.value = true;
   try {
@@ -337,7 +424,7 @@ async function insertPicture() {
     const picture = (await call('runTool', { kind: 'words.picture', handles: [file.handle], params: {} })) as Picture;
     if (!alive) return;
     busy.value = false;
-    object({ text: '', locked: false, picture });
+    into(picture);
     message.value = 'Added a reduced PNG without camera metadata. The original picture is unchanged.';
   } catch (e) {
     error(e);
@@ -490,32 +577,42 @@ const quote = computed(() => {
   const text = span.value && props.file ? chosen() : '';
   return text.length <= 200 ? text : '';
 });
-const menus = wordMenus(editor, {
-  file: !!props.file,
-  pending,
-  rail,
-  pages,
-  panel,
-  canInsert,
-  canSetPaper,
-  canWriteLetters,
-  save,
-  close,
-  find,
-  showPages,
-  toggleReview,
-  quiet,
-  setPaper: () => (settingPaper.value = true),
-  picture: insertPicture,
-  table: insertTable,
-  note: openAnnotation,
-  contents,
-  letters: () => (letters.value = true),
-  older,
-  sendTo: () => sendTo.value?.start(),
-  remind: () => void sendTo.value?.remindMe(),
-  resolveAll: (accept) => change(blocks.value.map((b) => (b.before !== undefined ? resolve(b, accept) : b))),
-});
+/** Lists, links and the like belong to the text, so they wait while a header is open. */
+const canText = computed(() => canFormat.value && !openEdge.value),
+  canInsertHere = computed(() => canInsert.value && !openEdge.value);
+const menus = wordMenus(
+  { ...editor, mark: markHere, canFormat: canText, activeFormat: computed(() => edgeBlock.value ?? activeFormat.value) },
+  {
+    inEdge: computed(() => !!openEdge.value),
+    file: !!props.file,
+    pending,
+    rail,
+    pages,
+    panel,
+    canInsert: canInsertHere,
+    canSetPaper,
+    canWriteLetters,
+    save,
+    close,
+    find,
+    showPages,
+    toggleReview,
+    quiet,
+    setPaper: () => setPages(),
+    edge: openBand,
+    numbers: () => (numbering.value = true),
+    divide: sheets.divide,
+    picture: () => insertPicture(),
+    table: insertTable,
+    note: openAnnotation,
+    contents,
+    letters: () => (letters.value = true),
+    older,
+    sendTo: () => sendTo.value?.start(),
+    remind: () => void sendTo.value?.remindMe(),
+    resolveAll: (accept) => change(blocks.value.map((b) => (b.before !== undefined ? resolve(b, accept) : b))),
+  },
+);
 function toggleReview() {
   panel.value = pages.value || !panel.value;
   pages.value = false;
@@ -535,14 +632,21 @@ function toggleReview() {
             <ToolButton name="Undo" icon="undo" combo="Mod+Z" :disabled="busy || !back.length" @click="undo()" />
             <ToolButton name="Redo" icon="redo" combo="Mod+Shift+Z" :disabled="busy || !forward.length" @click="undo(true)" />
           </ToolGroup>
-          <WordFormat v-if="activeFormat" :block="activeFormat" :disabled="!canFormat" @change="format" @apply="mark" />
+          <WordFormat
+            v-if="edgeBlock ?? activeFormat"
+            :block="(edgeBlock ?? activeFormat)!"
+            :disabled="!edgeBlock && !canFormat"
+            :edge="!!edgeBlock"
+            @change="format"
+            @apply="markHere"
+          />
           <ToolGroup :rank="2" :line="false">
             <ToolButton
               name="Bulleted list"
               hint="Bulleted list · Tab to nest"
               icon="bullets"
               :on="selected?.list?.kind === 'bullet'"
-              :disabled="!canFormat"
+              :disabled="!canText"
               @click="listStyle('bullet')"
             />
             <ToolButton
@@ -550,28 +654,37 @@ function toggleReview() {
               hint="Numbered list · Tab to nest"
               icon="numbers"
               :on="selected?.list?.kind === 'number'"
-              :disabled="!canFormat"
+              :disabled="!canText"
               @click="listStyle('number')"
             />
-            <ToolButton name="Indent less" icon="indent-less" :disabled="!canFormat" @click="indent(-1)" />
-            <ToolButton name="Indent more" icon="indent-more" :disabled="!canFormat" @click="indent(1)" />
-            <ToolButton name="Clear formatting" icon="clear-format" :disabled="!canFormat" @click="clear" />
+            <ToolButton name="Indent less" icon="indent-less" :disabled="!canText" @click="indent(-1)" />
+            <ToolButton name="Indent more" icon="indent-more" :disabled="!canText" @click="indent(1)" />
           </ToolGroup>
           <ToolGroup :rank="3">
-            <ToolButton name="Insert link" icon="link" combo="Mod+K" :disabled="!canFormat" @click="openAnnotation('Link')" />
+            <ToolButton name="Insert link" icon="link" combo="Mod+K" :disabled="!canText" @click="openAnnotation('Link')" />
             <ToolButton
               name="Insert picture"
               hint="Insert a reduced PNG or JPEG copy without camera metadata"
               icon="image"
-              :disabled="!canInsert"
-              @click="insertPicture"
+              :disabled="!canInsertHere"
+              @click="insertPicture()"
             />
             <ToolButton
               name="Insert table"
               hint="Insert table at the cursor"
               icon="table"
-              :disabled="!canInsert"
+              :disabled="!canInsertHere"
               @click="insertTable"
+            />
+          </ToolGroup>
+          <ToolGroup :rank="4">
+            <ToolButton name="Clear formatting" icon="clear-format" :disabled="!canText" @click="clear" />
+            <ToolButton
+              name="Page setup"
+              hint="Paper, margins, columns and look of the pages"
+              icon="page"
+              :disabled="!ready || !canSetPaper"
+              @click="setPages()"
             />
           </ToolGroup>
           <div class="grow" />
@@ -588,7 +701,7 @@ function toggleReview() {
             />
           </ToolGroup>
           <ToolGroup :line="false">
-            <select v-model="mode" aria-label="Writing mode">
+            <select v-model="mode" class="mode" aria-label="Writing mode">
               <option value="edit">Editing</option>
               <option value="suggest">Suggesting</option>
             </select>
@@ -609,7 +722,8 @@ function toggleReview() {
               :aria-pressed="panel && !pages"
               @click="toggleReview"
             >
-              <AppIcon name="note" :size="18" /><span class="wide">Review</span> ({{ remarks }})
+              <AppIcon name="note" :size="18" /><span class="wide">Review</span
+              ><template v-if="remarks">&nbsp;({{ remarks }})</template>
             </button>
           </ToolGroup>
         </ToolRow>
@@ -629,19 +743,28 @@ function toggleReview() {
           :style="[paperStyle, { zoom: zoom / 100 }]"
           @copy="clipboard"
           @cut="clipboard"
+          @focusin="leaveEdge"
           @mousedown="drag.down"
           @mousemove="drag.move"
           @mouseup="drag.up"
         >
-          <header
-            v-if="currentSetup?.header"
-            class="paper-header"
-            aria-label="Document header"
-            title="Double-click to change"
-            @dblclick="settingPaper = canSetPaper"
-          >
-            {{ currentSetup.header }}
-          </header>
+          <div v-if="watermark" class="watermark" aria-hidden="true">
+            <span>{{ watermark }}</span>
+          </div>
+          <EdgeBand
+            v-if="loaded && canSetPaper"
+            ref="top"
+            part="headers"
+            v-bind="sheets.header.value"
+            :style="{ minHeight: above }"
+            :open="sheets.isOpen('headers')"
+            :disabled="busy"
+            :sections="papers.length"
+            :normal="normalLook"
+            :sample="sheets.sample"
+            @open="sheets.start('headers')"
+            v-on="edgeEvents"
+          />
           <p v-if="!loaded" class="paper-status">
             {{ busy ? 'Opening the copy…' : 'Return to the preview to read this document.' }}
           </p>
@@ -657,6 +780,11 @@ function toggleReview() {
             }"
             :style="b.table || b.picture || b.contents ? undefined : blockStyle(b, paraLookOf(b))"
           >
+            <div v-if="begins.has(i)" class="break section" contenteditable="false">
+              <span>Section {{ begins.get(i) }}</span>
+              <button type="button" class="btn quiet" :disabled="busy" @click="setPages(begins.get(i))">Page setup</button>
+              <button type="button" class="btn quiet" :disabled="busy" @click="sheets.unite(i)">Join with the one before</button>
+            </div>
             <span v-if="b.list" class="marker">{{ bullet[i] }}</span>
             <div v-if="b.format?.pageBreak" class="break"><span>Page break</span></div>
             <WordTable
@@ -748,16 +876,21 @@ function toggleReview() {
             />
             <small v-for="(r, j) of b.runs?.filter((r) => !!r.footnote)" :key="j" class="footnote">* {{ r.footnote }}</small>
           </div>
-          <div
-            v-if="currentSetup?.footer || currentSetup?.numbers"
-            class="paper-footer"
-            aria-label="Document footer"
-            title="Double-click to change"
-            @dblclick="settingPaper = canSetPaper"
-          >
-            <span>{{ currentSetup?.footer }}</span>
-            <span v-if="currentSetup?.numbers" class="paper-page-num">1</span>
-          </div>
+          <EdgeBand
+            v-if="loaded && canSetPaper"
+            ref="bottom"
+            part="footers"
+            class="bottom"
+            v-bind="sheets.footer.value"
+            :style="{ minHeight: below }"
+            :open="sheets.isOpen('footers')"
+            :disabled="busy"
+            :sections="papers.length"
+            :normal="normalLook"
+            :sample="sheets.sample"
+            @open="sheets.start('footers')"
+            v-on="edgeEvents"
+          />
         </article>
       </div>
       <WordPages
@@ -835,16 +968,35 @@ function toggleReview() {
         </div>
       </form>
     </ModalDialog>
-    <WordPaper
-      v-if="settingPaper && blocks[0]"
-      :paper="blocks[0].section ?? blocks[0].paper ?? loaded?.setup"
+    <PageSetup
+      v-if="settingPaper && blocks[0] && paper"
+      :paper="paper"
+      :book="sheets.book.value"
+      :watermark="watermark"
+      :sections="papers.length"
+      :section="here + 1"
+      :divides="sheets.divides.value"
       @close="settingPaper = false"
       @apply="
-        (paper) => {
-          replace(0, { ...blocks[0]!, ...(file ? { section: paper } : { paper }) });
+        (...now) => {
           settingPaper = false;
-          message = 'Page setup applied. Check the layout with Show pages.';
+          sheets.apply(...now);
         }
+      "
+    />
+    <PageNumbers
+      v-if="numbering && blocks[0]"
+      :now="sheets.numbers.value"
+      @close="numbering = false"
+      @apply="
+        (now) => {
+          numbering = false;
+          sheets.number(now);
+        }
+      "
+      @remove="
+        numbering = false;
+        sheets.noNumbers();
       "
     />
     <Letters
@@ -948,29 +1100,35 @@ article.paper-sheet {
 [data-theme='contrast'] article.paper-sheet {
   border-color: #000000;
 }
-.paper-header,
-.paper-footer {
-  font-size: 9pt;
-  color: #5c6675;
-  overflow-wrap: anywhere;
-}
-.paper-header {
-  border-bottom: 1px solid #e4e9ee;
-  padding-bottom: 6pt;
-  margin-bottom: 12pt;
-}
-.paper-footer {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 12pt;
+.bottom {
   margin-top: auto;
-  padding-top: 12pt;
-  border-top: 1px solid #e4e9ee;
 }
-.paper-page-num {
-  margin-left: auto;
-  font-variant-numeric: tabular-nums;
+.watermark {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.watermark span {
+  position: absolute;
+  top: min(50%, 420px);
+  left: 50%;
+  font-size: 72pt;
+  line-height: 1;
+  color: #7f8b97;
+  opacity: 0.28;
+  white-space: nowrap;
+  transform: translate(-50%, -50%) rotate(-45deg);
+}
+.section {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--font);
+}
+.section .btn {
+  font-size: 12px;
+  color: #0563c1;
 }
 .paper-status {
   color: #5c6675;
@@ -989,7 +1147,7 @@ article.paper-sheet {
   inset-inline-end: 100%;
   top: 0;
   padding: 2px 0 0;
-  padding-inline-end: 6px;
+  padding-inline-end: 8px;
   font-variant-numeric: tabular-nums;
 }
 .footnote {
@@ -1036,7 +1194,7 @@ article.paper-sheet {
   text-align: start;
   background: none;
   color: inherit;
-  padding: 2px 3px;
+  padding: 2px 4px;
   border: 1px solid transparent;
 }
 .para:hover,
@@ -1081,7 +1239,7 @@ article.paper-sheet {
 }
 @container (max-width:980px) {
   .canvas {
-    padding: 10px;
+    padding: 12px;
   }
 }
 @container (max-width:740px) {
@@ -1100,10 +1258,14 @@ article.paper-sheet {
     height: 100%;
   }
 }
+/* Only as wide as the chosen word, so that more tools fit in the row. */
+.mode {
+  field-sizing: content;
+}
 .break {
   border-top: 1px dashed #94a3b8;
-  font-size: 11px;
+  font-size: 12px;
   color: #5c6675;
-  margin: 14px 0;
+  margin: 12px 0;
 }
 </style>

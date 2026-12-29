@@ -21,7 +21,7 @@ const schema = {
 };
 
 /** Reads answers in every form, uses variables and names what is wrong in a file. Every server is on this computer. */
-export default async function apiAnswers({ page, view, tool, press, shot, answer, out }) {
+export default async function apiAnswers({ page, view, tool, press, menu, shot, answer, out }) {
   let stock = 4;
   const asked = [];
   const server = createServer((request, reply) => {
@@ -169,13 +169,13 @@ export default async function apiAnswers({ page, view, tool, press, shot, answer
     delete project.requests[0].address;
     writeFileSync(file, JSON.stringify(project, null, 2));
     await answer(file);
-    await press('Open project');
+    await menu('File', 'Open project');
     await view().getByText('In request 1, “address” is missing. Look at line', { exact: false }).waitFor();
     project.requests[0].address = 'http://127.0.0.1/';
     project.requests[0].headers = [{ kind: 'plain', name: 'Cookie', value: 'synthetic-in-a-file' }];
     writeFileSync(file, JSON.stringify(project));
     await answer(file);
-    await press('Open project');
+    await menu('File', 'Open project');
     await view().getByText('Remove credentials from request 1, header 1', { exact: false }).waitFor();
     assert.ok(!(await page.locator('body').innerText()).includes('synthetic-in-a-file'));
   } finally {

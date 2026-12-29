@@ -3,9 +3,18 @@ import { computed, ref, watch } from 'vue';
 import AppIcon from '@/components/AppIcon.vue';
 import SidePanel from '@/components/work/SidePanel.vue';
 import type { Check } from './aside';
+import { fills } from './fills';
+import { contrast } from './highlight';
 /** Decides what may be typed into the selected cells, and what is said when something else is typed. */
-const props = defineProps<{ address: string; busy: boolean; check?: Check | null | undefined; newer?: boolean | undefined }>();
-const emit = defineEmits<{ close: []; check: [step: Record<string, string>]; clear: [] }>();
+const props = defineProps<{
+  address: string;
+  busy: boolean;
+  check?: Check | null | undefined;
+  newer?: boolean | undefined;
+  /** Whether a list of words is what the person asked for. */
+  list?: boolean | undefined;
+}>();
+const emit = defineEmits<{ close: []; check: [step: Record<string, string | string[]>]; clear: [] }>();
 const kinds = [
   ['words', 'A value from a list'],
   ['list', 'A value from other cells'],
@@ -31,15 +40,39 @@ const kind = ref<string>('words'),
   from = ref(''),
   to = ref(''),
   message = ref('');
+/** The colour of each word. A word keeps its colour while others are added or moved. */
+const colours = ref<Record<string, string>>({});
+const items = computed(() => [
+  ...new Set(
+    words.value
+      .split(/\r?\n/)
+      .map((w) => w.trim())
+      .filter(Boolean),
+  ),
+]);
+/** The colour that a word has, also one from another program. */
+const paint = (word: string) => colours.value[word] ?? '';
+const known = (colour: string) => fills.some(([, fill]) => fill === colour);
 /** The cells that were selected when the person last changed something here. Nothing of it was sent yet. */
 let typedAt: string | undefined;
 const touch = () => (typedAt = props.address);
+function colourAll() {
+  touch();
+  items.value.forEach((word, i) => (colours.value[word] ||= fills[i % fills.length]![1]));
+}
 watch(
-  () => props.check,
-  (now) => {
+  () => [props.check, props.list] as const,
+  ([now, list], before) => {
     // What is known about the cells can arrive late. It never takes away what was typed for them meanwhile.
-    if (!now || typedAt === props.address) return;
+    if (typedAt !== undefined && list === before?.[1] && (!now || typedAt === props.address)) return;
     typedAt = undefined;
+    colours.value = Object.fromEntries((now?.choices ?? []).flatMap((c) => (c.fill ? [[c.text, c.fill]] : [])));
+    if (props.list && now?.kind !== 'list') {
+      kind.value = 'words';
+      words.value = '';
+      return;
+    }
+    if (!now) return;
     const listed = /^"(.*)"$/.exec(now.from);
     kind.value = now.kind === 'list' && listed ? 'words' : kinds.some(([k]) => k === now.kind) ? now.kind : 'words';
     how.value = ways.some(([w]) => w === now.how) ? now.how : 'between';
@@ -55,10 +88,12 @@ watch(
 const two = computed(() => how.value === 'between' || how.value === 'notBetween');
 const type = computed(() => (kind.value === 'date' ? 'date' : 'number'));
 function apply() {
-  const bounds: Record<string, string> =
-    kind.value === 'words' || kind.value === 'list'
-      ? { from: kind.value === 'words' ? words.value : cells.value.trim() }
-      : { how: how.value, from: String(from.value), ...(two.value ? { to: String(to.value) } : {}) };
+  const bounds: Record<string, string | string[]> =
+    kind.value === 'words'
+      ? { from: items.value.join('\n'), ...(items.value.some(paint) ? { colours: items.value.map(paint) } : {}) }
+      : kind.value === 'list'
+        ? { from: cells.value.trim() }
+        : { how: how.value, from: String(from.value), ...(two.value ? { to: String(to.value) } : {}) };
   typedAt = undefined;
   emit('check', { kind: kind.value, ...bounds, message: message.value.trim() });
 }
@@ -76,7 +111,28 @@ function apply() {
       <label v-if="kind === 'words'" class="stack"
         >Values, one on each line<textarea class="input" rows="5" maxlength="255" required v-model="words" />
       </label>
-      <label v-else-if="kind === 'list'" class="stack"
+      <fieldset v-if="kind === 'words' && items.length" class="stack">
+        <legend>Colours</legend>
+        <label v-for="word in items" :key="word" class="row word">
+          <span class="chip clip" :style="paint(word) && { background: paint(word), color: contrast(paint(word)) }">{{
+            word
+          }}</span>
+          <select
+            class="select"
+            :aria-label="'Colour of ' + word"
+            :value="paint(word)"
+            @change="colours[word] = ($event.target as HTMLSelectElement).value"
+          >
+            <option value="">None</option>
+            <option v-for="[name, fill] in fills" :key="fill" :value="fill">{{ name }}</option>
+            <option v-if="paint(word) && !known(paint(word))" :value="paint(word)">Own colour</option>
+          </select>
+        </label>
+        <button type="button" class="btn" :disabled="items.every(paint)" @click="colourAll">
+          <AppIcon name="fill-colour" :size="16" />Give each value a colour
+        </button>
+      </fieldset>
+      <label v-if="kind === 'list'" class="stack"
         >Cells with the values<input
           class="input"
           required
@@ -85,7 +141,7 @@ function apply() {
           v-model="cells"
         />
       </label>
-      <template v-else>
+      <template v-else-if="kind !== 'words'">
         <select class="select" v-model="how" aria-label="Comparison">
           <option v-for="[id, name] in ways" :key="id" :value="id">{{ name }}</option>
         </select>
@@ -117,3 +173,27 @@ function apply() {
     </form>
   </SidePanel>
 </template>
+<style scoped>
+fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+legend {
+  margin-bottom: 4px;
+}
+.word {
+  justify-content: space-between;
+}
+.word .select {
+  flex: none;
+  width: 116px;
+}
+.chip {
+  min-width: 0;
+  padding: 2px 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+}
+</style>

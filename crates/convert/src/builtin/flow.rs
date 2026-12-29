@@ -182,6 +182,8 @@ pub struct Story {
     pub notes: Vec<Vec<Block>>,
     /// Even pages have headers of their own.
     pub mirrored: bool,
+    /// Left and right margins change sides on even pages.
+    pub bound: bool,
     /// Of two distances between paragraphs only the larger counts.
     pub collapse: bool,
 }
@@ -335,6 +337,12 @@ struct Body {
     cap: Option<(usize, f64)>,
     divided: bool,
 }
+impl Body {
+    /// The number of the page that is being filled.
+    fn number(&self) -> i64 {
+        self.pages.last().map_or(1, |p| p.number)
+    }
+}
 
 impl Body {
     /// Height of more footnotes, with the line above them when they are the first ones.
@@ -376,6 +384,7 @@ pub struct Press<'a> {
     notes: &'a [Vec<Block>],
     sections: &'a [Section],
     mirrored: bool,
+    bound: bool,
     collapse: bool,
     env: Env,
     depth: usize,
@@ -395,12 +404,10 @@ struct Paper {
     margin: [f64; 4],
 }
 impl Paper {
-    fn of(s: &Section) -> Self {
-        Self {
-            w: s.w,
-            h: s.h,
-            margin: s.margin.map(f64::abs),
-        }
+    fn of(s: &Section, number: i64, bound: bool) -> Self {
+        let mut margin = s.margin.map(f64::abs);
+        (margin[3], margin[1]) = sides(s, number, bound);
+        Self { w: s.w, h: s.h, margin }
     }
 }
 
@@ -411,6 +418,7 @@ impl<'a> Press<'a> {
             notes: &[],
             sections: &[],
             mirrored: false,
+            bound: false,
             collapse: false,
             env: Env::default(),
             depth: 0,
@@ -685,7 +693,7 @@ impl<'a> Press<'a> {
             if from == 0 && !floats.is_empty() {
                 let paper = body
                     .as_deref()
-                    .map(|b| Paper::of(&self.sections[b.section]))
+                    .map(|b| Paper::of(&self.sections[b.section], b.number(), self.bound))
                     .or(self.paper);
                 for f in &floats {
                     self.hang(f, area, y, paper);
@@ -1092,7 +1100,7 @@ impl<'a> Press<'a> {
         b.floor = floor;
         b.low = top;
         b.column = 0;
-        b.columns = columns(s);
+        b.columns = columns(s, n, self.bound);
         let (x, w) = b.columns[0];
         b.divided = s.divided;
         *area = Area::new(x, top, w, b.end());
@@ -1613,6 +1621,7 @@ impl<'a> Press<'a> {
         me.notes = &story.notes;
         me.sections = &story.sections;
         me.mirrored = story.mirrored;
+        me.bound = story.bound;
         me.collapse = story.collapse;
         me.env.pages = "1".into();
         let least = |t: f64, s: &Section| t.min((s.h - s.margin[0].abs() - s.margin[2].abs()) / 4.0);
@@ -1662,7 +1671,7 @@ impl<'a> Press<'a> {
                 && old.is_some_and(|o| (o.w - s.w).abs() < 1.0 && (o.h - s.h).abs() < 1.0);
             b.section = i;
             if same {
-                let next = columns(s);
+                let next = columns(s, b.number(), self.bound);
                 let kept = (b.columns == next && next.len() == 1).then(|| (std::mem::take(&mut b.notes), b.noted));
                 let taken = b.noted;
                 let after = area.after;
@@ -1791,8 +1800,8 @@ impl<'a> Press<'a> {
             }
             self.env.page = numbered(d.number, &s.format);
             let which = variant(s, d.first, d.number, story.mirrored);
-            let (x, w) = (s.margin[3], s.w - s.margin[1] - s.margin[3]);
-            let paper = Paper::of(s);
+            let paper = Paper::of(s, d.number, story.bound);
+            let (x, w) = (paper.margin[3], s.w - s.margin[1] - s.margin[3]);
             for (b, top) in [(&s.headers[which], true), (&s.footers[which], false)] {
                 let Some(b) = b else { continue };
                 let h = if top { 0.0 } else { self.boxed(b, w)?.1 };
@@ -1885,8 +1894,17 @@ fn start(fresh: &mut Option<Vec<Open>>, open: &mut Vec<Open>, y: f64) {
         open.push(o);
     }
 }
-fn columns(s: &Section) -> Vec<(f64, f64)> {
-    let (x, w) = (s.margin[3], (s.w - s.margin[1] - s.margin[3]).max(12.0));
+/// The left and the right margin of a page with this number. The larger one follows the binding.
+fn sides(s: &Section, number: i64, bound: bool) -> (f64, f64) {
+    let (left, right) = (s.margin[3], s.margin[1]);
+    if bound && number % 2 == 0 {
+        (right, left)
+    } else {
+        (left, right)
+    }
+}
+fn columns(s: &Section, number: i64, bound: bool) -> Vec<(f64, f64)> {
+    let (x, w) = (sides(s, number, bound).0, (s.w - s.margin[1] - s.margin[3]).max(12.0));
     if s.columns.len() < 2 {
         return vec![(x, w)];
     }

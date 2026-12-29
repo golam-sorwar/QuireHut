@@ -8,7 +8,11 @@ import { label as keys } from '@/lib/shortcuts';
 import type { Appearance } from './layout';
 import type { Block } from './review';
 import { alignItems, fonts, gapItems, shades, spacingItems, styleItems, textStyles, type Formatting } from './formatting';
-const props = defineProps<{ block: Block; disabled: boolean }>();
+const props = defineProps<{
+  block: Block;
+  disabled: boolean;
+  /** The tools work on a header or footer, which has no styles or lines of its own. */ edge?: boolean;
+}>();
 const emit = defineEmits<{ change: [level: number]; apply: [updates: Appearance] }>();
 const look = computed(() => props.block.format ?? {});
 const names = computed(() => [...new Set([...fonts, ...(look.value.font ? [look.value.font] : [])])]);
@@ -38,7 +42,7 @@ const side = computed(
 </script>
 <template>
   <ToolGroup>
-    <DropMenu label="Paragraph style" :disabled="disabled" :items="styleItems(formatting)">
+    <DropMenu label="Paragraph style" :disabled="disabled || edge" :items="styleItems(formatting)">
       <template #trigger
         ><span class="style">{{ block.heading ? 'Heading ' + block.heading : 'Normal' }}</span></template
       >
@@ -111,11 +115,11 @@ const side = computed(
     />
   </ToolGroup>
   <ToolGroup :rank="2">
-    <DropMenu label="Alignment" :icon="side" :disabled="disabled" :items="alignItems(formatting)" />
+    <DropMenu label="Alignment" :icon="side" :disabled="disabled || edge" :items="alignItems(formatting)" />
     <DropMenu
       label="Line spacing"
       icon="line-space"
-      :disabled="disabled"
+      :disabled="disabled || edge"
       :items="[...spacingItems(formatting), ...gapItems(formatting)]"
     />
   </ToolGroup>

@@ -3,7 +3,7 @@ import type { ApiProject } from '@/bindings/ApiProject';
 import type { ApiRequest } from '@/bindings/ApiRequest';
 import { checkedReply, evaluate, withCaptured, type Reply } from './checks';
 import { sendApi } from './dispatch';
-import { pastedField, prepare, readyRequest, projectProblem, sensitive, type Secrets } from './request';
+import { pastedField, prepare, readyRequest, projectProblem, sensitive, type Secrets, type VisibleRequest } from './request';
 import { basicSignIns, readerOf } from './variables';
 
 export function rearrange(project: ApiProject, from: number, to?: number) {
@@ -109,7 +109,7 @@ export function reviewRun(project: ApiProject, environment: number, indices: num
   return { hosts: [...hosts].sort(), changes: [...changes] };
 }
 
-type Send = (request: ApiRequest, secrets: string[]) => Promise<Reply>;
+type Send = (request: ApiRequest, secrets: string[], preview: VisibleRequest) => Promise<Reply>;
 type Settings = { stopOnFailure?: boolean; hosts?: string[]; stop?: () => void };
 export async function runRows(
   project: ApiProject,
@@ -150,7 +150,7 @@ export async function runRows(
             if (options.hosts && !options.hosts.includes(destination(input.request.address)))
               result.problem = 'Server changed. Review the run again.';
             else {
-              reply = await send(input.request, input.secrets);
+              reply = await send(input.request, input.secrets, input.preview);
               result.status = reply.status;
               result.elapsed = reply.elapsed;
               const answer = await checkedReply(reply, rules, done);

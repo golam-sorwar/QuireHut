@@ -3,7 +3,7 @@ use super::aside::{print_names, Aside, Kept};
 use super::store::{
     limit, Row, Span, Store, BOOLEAN, DATE, ERROR, MAX_CELL, MAX_COLUMNS, MAX_SPANS, MISSING, NUMBER, PREVIEW, TEXT,
 };
-use super::{look, missing, Book};
+use super::{look, missing, views, Book};
 use crate::{
     builtin::{
         ink::Ink,
@@ -51,29 +51,47 @@ fn find<T>(runs: &[Run<T>], row: usize) -> Option<&Run<T>> {
         .filter(|r| r.first <= row)
 }
 /// How high rows are in pixels, where the file says it.
-struct Heights {
+pub(super) struct Heights {
     usual: f64,
     runs: Vec<Run<f64>>,
+    /// How high hidden rows are when they are shown again.
+    folded: Vec<Run<f64>>,
 }
 impl Default for Heights {
     fn default() -> Self {
         Self {
             usual: 20.,
             runs: vec![],
+            folded: vec![],
         }
     }
 }
 impl Heights {
     /// Rows come in their order. Equal ones beside each other are kept once.
     fn add(&mut self, row: usize, height: f64) {
-        match self.runs.last_mut().filter(|r| r.last + 1 == row && r.item == height) {
+        Self::extend(&mut self.runs, row, height)
+    }
+    fn extend(runs: &mut Vec<Run<f64>>, row: usize, height: f64) {
+        match runs.last_mut().filter(|r| r.last + 1 == row && r.item == height) {
             Some(run) => run.last = row,
-            None => self.runs.push(Run {
+            None => runs.push(Run {
                 first: row,
                 last: row,
                 item: height,
             }),
         }
+    }
+    /// The usual height, and that of one row when it is not hidden, counted from 0.
+    pub fn usual(&self) -> f64 {
+        self.usual
+    }
+    /// How many rows until the last one with a height of its own.
+    pub fn end(&self) -> usize {
+        self.runs.last().map_or(0, |r| r.last + 1)
+    }
+    pub fn of(&self, row: usize) -> f64 {
+        let own = find(&self.runs, row).filter(|r| r.item > 0.);
+        own.or_else(|| find(&self.folded, row)).map_or(self.usual, |r| r.item)
     }
     /// The rows from one to before another together, counted from 0.
     fn between(&self, from: usize, to: usize) -> f64 {
@@ -90,6 +108,8 @@ pub(super) struct Layout {
     pub path: String,
     pub workbook_path: String,
     pub style_path: Option<String>,
+    /// Where the additions to formats are, such as tick boxes.
+    pub bag_path: Option<String>,
     pub stream_save: bool,
     /// The sheet has parts besides its cells, rules and page that would have to follow a row.
     pub more: bool,
@@ -101,8 +121,18 @@ pub(super) struct Layout {
     pub charts: Vec<serde_json::Value>,
     /// The highest number in the drawing of the sheet, also of what is not shown. A new chart gets the next one.
     pub drawn: u64,
-    heights: Heights,
+    pub pictures: Vec<serde_json::Value>,
+    /// Pictures that are too many to be listed.
+    pub unlisted: usize,
+    pub heights: Heights,
+    /// The width of a column that says nothing about it.
+    pub usual_width: f64,
+    /// How wide hidden columns are when they are shown again, by their place in the file.
+    pub folded: HashMap<usize, f64>,
+    /// The widths of the file, also past the last column that is used.
+    pub widths: Vec<f64>,
     pub aside: super::aside::Aside,
+    pub tables: super::tables::Tables,
     /// The web address behind each link's name in the file.
     web: HashMap<String, String>,
     formats: Vec<Style>,
@@ -352,6 +382,11 @@ pub(super) fn read(mut input: impl Read + Seek, name: &str, kind: &str, sheet: &
             .values()
             .find(|r| r.kind == "styles" && !r.outside)
             .map(|r| r.target.clone()),
+        bag_path: book
+            .rels
+            .values()
+            .find(|r| r.kind == "FeaturePropertyBag" && !r.outside)
+            .map(|r| r.target.clone()),
         late: book.late,
         zeros: true,
         closed: names
@@ -360,6 +395,7 @@ pub(super) fn read(mut input: impl Read + Seek, name: &str, kind: &str, sheet: &
             .then_some(
             "This workbook is signed, and a change would break the signature. Save the visible rows as CSV instead.",
         ),
+        usual_width: 64.,
         ..Default::default()
     };
     if let Some((_, bytes)) = parts.iter().find(|(name, _)| name == &main) {
@@ -369,6 +405,8 @@ pub(super) fn read(mut input: impl Read + Seek, name: &str, kind: &str, sheet: &
                 "The structure of this workbook is protected. Take the protection off in Excel, or save the visible rows as CSV.",
             );
         }
+        let calc = workbook.root_element().kid("calcPr");
+        layout.aside.manual = calc.and_then(|c| c.at("calcMode")) == Some("manual");
         if let Some(names) = workbook.root_element().kid("definedNames") {
             let here = book.sheets.iter().position(|(info, _)| info.name == s.sheet.name);
             if let Some(here) = here {
@@ -399,6 +437,14 @@ pub(super) fn read(mut input: impl Read + Seek, name: &str, kind: &str, sheet: &
             metadata.push((rel.target.clone(), small(&mut zip, &rel.target)?))
         }
     }
+    // Without this part the cells show their values, so a damaged one is no reason to refuse the file.
+    if let Some((path, bytes)) = layout
+        .bag_path
+        .as_ref()
+        .and_then(|p| Some((p, small(&mut zip, p).ok()?)))
+    {
+        metadata.push((path.clone(), bytes));
+    }
     let package = ooxml::package(&metadata)?;
     let mut pack = Pack::open(&package)?;
     if let Some(rel) = pack
@@ -419,6 +465,18 @@ pub(super) fn read(mut input: impl Read + Seek, name: &str, kind: &str, sheet: &
             layout.web.insert(id, rel.target);
         }
     }
+    let views = pack
+        .rels(path)
+        .into_values()
+        .filter(|r| r.kind == "namedSheetView" && !r.outside);
+    for (i, rel) in views.enumerate() {
+        let text = small(&mut zip, &rel.target)
+            .ok()
+            .and_then(|b| String::from_utf8(b).ok());
+        let (list, more) = views::read(text.as_deref().filter(|_| i == 0).unwrap_or(""));
+        layout.aside.views.list.extend(list);
+        layout.aside.views.more += more;
+    }
     // A drawing that can't be read stays in the file and is only not shown.
     let drawing = pack
         .rels(path)
@@ -432,6 +490,14 @@ pub(super) fn read(mut input: impl Read + Seek, name: &str, kind: &str, sheet: &
             let rels = Pack::open(&package).ok()?.rels(&r.target);
             Some((String::from_utf8(src).ok()?, rels))
         });
+    // The same with a table. Its cells are shown as they are.
+    let tables: Vec<String> = pack
+        .rels(path)
+        .into_values()
+        .filter(|r| r.kind == "table" && !r.outside)
+        .take(if preview { 0 } else { 500 })
+        .filter_map(|r| String::from_utf8(small(&mut zip, &r.target).ok()?).ok())
+        .collect();
     let mut ink = Ink::new();
     let formats = xlsx::formats(&mut pack, &book.rels, &mut ink)?;
     let mut looks = HashMap::new();
@@ -513,11 +579,22 @@ pub(super) fn read(mut input: impl Read + Seek, name: &str, kind: &str, sheet: &
         let width = |c: usize| s.sheet.widths.get(c).copied().filter(|w| *w > 0.).unwrap_or(64.);
         let high = |from, to| layout.heights.between(from, to);
         (layout.charts, layout.drawn) = super::edit::charts_of(&src, &rels, &s.sheet.name, chart, width, high);
+        (layout.pictures, layout.unlisted) = super::edit::pictures_of(&src, &rels);
+        if !layout.pictures.is_empty() && (s.rows.is_empty() || s.columns == 0) {
+            // A sheet with nothing but pictures still needs a cell to be shown.
+            let rows = s.rows.len().max(1);
+            fill_rows(&mut s, rows);
+            s.columns = s.columns.max(1);
+            s.sheet.widths = layout.widths.iter().take(s.columns).copied().collect();
+        }
     }
     if !preview {
+        layout.tables = super::tables::Tables::read(tables.iter().map(String::as_str), &formats);
         let styles = layout.style_path.as_deref().and_then(|p| pack.text(p));
         let names = std::mem::take(&mut layout.aside.names);
+        let (views, manual) = (std::mem::take(&mut layout.aside.views), layout.aside.manual);
         layout.aside = Aside::read(std::mem::take(&mut layout.kept), &formats, styles.as_deref(), names);
+        (layout.aside.views, layout.aside.manual) = (views, manual);
     }
     s.excel = Some(layout);
     Ok(s)
@@ -750,6 +827,10 @@ fn fields(tag: &str) -> Result<(Option<&str>, Option<&str>, usize)> {
     Ok((reference, kind, style))
 }
 
+/// How deep a row or a column is grouped. What is no number is no group.
+fn level(said: Option<&str>) -> usize {
+    said.and_then(|v| v.trim().parse().ok()).unwrap_or(0)
+}
 fn worksheet(input: impl Read, s: &mut Store, layout: &mut Layout, strings: &[Span], preview: bool) -> Result<()> {
     let mut kept = Kept::default();
     let mut sheet = false;
@@ -787,6 +868,15 @@ fn worksheet(input: impl Read, s: &mut Store, layout: &mut Layout, strings: &[Sp
                 if let Some(points) = points.filter(|h| (0. ..=409.5).contains(h)) {
                     layout.heights.usual = points * 96. / 72.;
                 }
+                let digits = at("defaultColWidth").and_then(|v| v.parse::<f64>().ok());
+                if let Some(digits) = digits.filter(|w| (1. ..=255.).contains(w)) {
+                    layout.usual_width = (digits * 7.).round();
+                }
+            }
+            ("outlinePr", true) => {
+                let before = |key| at(key).is_some_and(|v| !on(v));
+                s.levels[0].before = before("summaryBelow");
+                s.levels[1].before = before("summaryRight");
             }
             ("pane", true) if matches!(at("state"), Some("frozen" | "frozenSplit")) => {
                 s.sheet.frozen_rows = integer("ySplit")?.unwrap_or_default().min(EXCEL_ROWS);
@@ -802,15 +892,19 @@ fn worksheet(input: impl Read, s: &mut Store, layout: &mut Layout, strings: &[Sp
                 if width_work > 5_000_000 {
                     return Err(limit());
                 }
-                let width = if at("hidden").is_some_and(on) {
-                    0.
-                } else {
-                    at("width")
-                        .and_then(|v| v.parse::<f64>().ok())
-                        .filter(|w| w.is_finite())
-                        .map_or(-1., |w| (w.clamp(0., 255.) * 7.).round())
-                };
+                let mut width = at("width")
+                    .and_then(|v| v.parse::<f64>().ok())
+                    .filter(|w| w.is_finite())
+                    .map_or(-1., |w| (w.clamp(0., 255.) * 7.).round());
+                if at("hidden").is_some_and(on) {
+                    if width > 0. {
+                        layout.folded.extend((from - 1..to).map(|c| (c, width)));
+                    }
+                    width = 0.;
+                }
                 widths[from - 1..to].fill(width);
+                let level = level(at("outlineLevel"));
+                s.levels[1].read(from, to, level, at("collapsed").is_some_and(on));
             }
             ("mergeCell", true) => {
                 let range = at("ref").and_then(xlsx::area).ok_or_else(damaged)?;
@@ -836,6 +930,15 @@ fn worksheet(input: impl Read, s: &mut Store, layout: &mut Layout, strings: &[Sp
                     }
                 }
             }
+            ("autoFilter", true) => {
+                layout.aside.views.filter = at("ref").and_then(xlsx::area).map(|a| (a.map(|n| n + 1), false));
+            }
+            ("filterColumn" | "sortState", true) => {
+                if let Some(own) = &mut layout.aside.views.filter {
+                    own.1 = true;
+                }
+            }
+            ("tablePart", true) => layout.aside.views.tables = true,
             ("sheetData", flag) => data = flag,
             ("row", true) if data => {
                 if in_row {
@@ -857,9 +960,14 @@ fn worksheet(input: impl Read, s: &mut Store, layout: &mut Layout, strings: &[Sp
                 if at("hidden").is_some_and(on) || high == Some(0.) {
                     s.sheet.hidden_rows.push(row);
                     layout.heights.add(row - 1, 0.);
+                    if let Some(points) = high.filter(|h| *h > 0. && *h <= 409.5) {
+                        Heights::extend(&mut layout.heights.folded, row - 1, points * 96. / 72.);
+                    }
                 } else if let Some(points) = high.filter(|h| (0. ..=409.5).contains(h)) {
                     layout.heights.add(row - 1, points * 96. / 72.);
                 }
+                let level = level(at("outlineLevel"));
+                s.levels[0].read(row, row, level, at("collapsed").is_some_and(on));
                 fill_rows(s, row);
             }
             ("row", false) if data => {
@@ -996,6 +1104,7 @@ fn worksheet(input: impl Read, s: &mut Store, layout: &mut Layout, strings: &[Sp
         .enumerate()
         .filter_map(|(i, w)| (*w == 0.).then_some(i + 1))
         .collect();
+    layout.widths.clone_from(&widths);
     widths.truncate(s.columns);
     s.sheet.widths = widths;
     if no_result > 0 {

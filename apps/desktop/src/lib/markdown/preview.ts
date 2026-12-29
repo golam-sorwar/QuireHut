@@ -224,6 +224,7 @@ class Builder {
           add(box);
           let alt = '';
           for (let j = i + 1; j < n.next; j++) alt += list[j]!.text;
+          if (k.width) box.style.width = k.width + '%';
           if (asset) this.s.picture(box, asset, alt);
           i = n.next - 1;
           break;

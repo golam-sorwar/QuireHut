@@ -184,11 +184,11 @@ function down(event: Event) {
 .main-actions {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
 }
 .identity {
   min-height: 62px;
-  padding: 5px 16px;
+  padding: 4px 16px;
 }
 .tile {
   display: grid;
@@ -216,7 +216,7 @@ function down(event: Event) {
 }
 .menu {
   gap: 1px;
-  margin-left: -5px;
+  margin-left: -4px;
   position: relative;
 }
 .titles {
@@ -226,7 +226,7 @@ function down(event: Event) {
 .titles button {
   background: none;
   color: inherit;
-  padding: 2px 7px;
+  padding: 2px 8px;
   border-radius: var(--r-s);
   line-height: 18px;
   border: 0;
@@ -249,7 +249,7 @@ function down(event: Event) {
 }
 .finder {
   display: grid;
-  gap: 6px;
+  gap: 8px;
   width: 340px;
   padding: 8px;
   background: var(--panel);
@@ -266,7 +266,7 @@ function down(event: Event) {
   box-shadow: none;
 }
 .finder p {
-  margin: 4px 6px;
+  margin: 4px 8px;
 }
 .main-actions {
   margin-left: auto;
@@ -299,7 +299,7 @@ function down(event: Event) {
   flex: none;
   width: 1px;
   background: var(--line);
-  margin: 0 5px;
+  margin: 0 4px;
 }
 @container (max-width:980px) {
   .name span {
@@ -307,17 +307,17 @@ function down(event: Event) {
     max-width: 46%;
   }
   .identity {
-    padding-inline: 10px;
-    gap: 6px;
+    padding-inline: 12px;
+    gap: 8px;
   }
   .commands {
     margin-inline: 8px;
   }
   .main-actions {
-    gap: 5px;
+    gap: 4px;
   }
   .titles button {
-    padding-inline: 5px;
+    padding-inline: 4px;
   }
 }
 @container (max-width:640px) {

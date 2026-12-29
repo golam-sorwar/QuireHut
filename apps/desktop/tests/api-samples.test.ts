@@ -50,7 +50,7 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 async function press(w: VueWrapper<any>, text: string) {
-  const b = w.findAll('button').find((b) => b.text().trim() === text);
+  const b = w.findAll('button').find((b) => b.text().trim() === text || b.attributes('aria-label') === text);
   expect(b, text).toBeDefined();
   await b!.trigger('click');
   await flushPromises();

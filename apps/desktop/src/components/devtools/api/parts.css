@@ -1,6 +1,6 @@
 /* Shared by the parts of API Studio. */
 .api-studio .btn:where(:not(.drop)) {
-  gap: 6px;
+  gap: 8px;
   min-height: 32px;
   font-size: 13px;
 }
@@ -19,7 +19,7 @@
   min-width: 0;
 }
 .api-studio .problem {
-  padding: 6px 12px;
+  padding: 4px 12px;
   font-size: 13px;
   color: var(--warn);
   background: var(--warn-tint);
@@ -53,7 +53,7 @@
 }
 .api-studio code {
   font: 13px/1.5 var(--mono);
-  padding: 2px 6px;
+  padding: 2px 8px;
   background: var(--api-soft);
   color: var(--api-ink);
   border-radius: 5px;
@@ -64,12 +64,12 @@
   flex: none;
   flex-wrap: wrap;
   gap: 0 12px;
-  padding: 0 14px;
+  padding: 0 16px;
   border-bottom: 1px solid var(--line);
 }
 .api-studio .section-tabs .btn {
   flex: none;
-  padding: 6px 1px 9px;
+  padding: 4px 1px 8px;
   border: 0;
   border-bottom: 2px solid transparent;
   border-radius: 0;
@@ -86,10 +86,10 @@
   color: var(--ink);
 }
 .api-studio .section-tabs .btn[data-count]::after {
-  margin-left: -3px;
+  margin-left: -4px;
   color: var(--api-ink);
   content: attr(data-count);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   translate: 0 -4px;
 }

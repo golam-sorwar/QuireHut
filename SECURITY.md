@@ -68,11 +68,13 @@ For editable spreadsheets, the worker accepts a bounded list of cell changes and
 
 Worker processes read documents and create temporary preview PDFs. A preview is read-only. Exports check the input identity before publication. Linked notes use local file references checked by the broker. Private comments stay separate from the source file. Spreadsheet workers read data without executing macros. The windowed reader exports visible rows as CSV. For CSV and TSV input, a new Excel copy can include a calculation entered by the user. Source text stays data. The worker limits formulas to a restricted arithmetic grammar and checks the new workbook before publication. The notebook keeps Markdown and pictures under a selected folder. It checks revisions before saving edits and keeps deleted notes in that folder. Reminder notifications contain a generic message. Local recovery, version history and reminder files may contain sensitive text.
 
-Workers parse notebook imports before the user approves them. Import writes new notes. Undo checks their revisions before moving them to Deleted. A linked table stores a copy of the selected values in the note. Refresh requires a separate action.
+Workers parse notebook imports before the user approves them. Office files, PDFs and web pages are read as data: no script runs, no address is opened, and a picture comes only from the file itself or from the same ZIP file. Text in them is escaped, so it can't become a link, a picture or HTML in a note. Import writes new notes. Undo checks their revisions before moving them to Deleted. A linked table stores a copy of the selected values in the note. Refresh requires a separate action. Words that text recognition found in the pictures of notes are stored unencrypted with the settings, in `note-pictures.json`. They are removed when the notebook is opened after the picture was deleted or replaced.
 
 Word review preserves unedited parts of a document, including hidden text. A saved Word copy is not a redacted document. Letters omit a whole paragraph if it contains hidden runs. Check documents for private information before sharing.
 
 ## Developer Tools
+
+Email Sandbox limits concurrent connections, recipients and large messages. It checks attachment names and content types again before serving a download, including attachments saved by an earlier version. Captured messages stay local.
 
 API Studio's local HTTP client and command line connect only to loopback. Other local programs can contact a running mock server or webhook inbox. Use synthetic records. The project and recovery formats keep only the names of secret slots. Treat ordinary request data, response downloads and chosen files as sensitive.
 

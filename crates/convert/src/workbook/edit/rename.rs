@@ -90,7 +90,7 @@ fn swap(src: &str, name_of: &dyn Fn(&str) -> Option<String>) -> Result<String> {
     Ok(out)
 }
 /// The place after a quoted part. A doubled mark inside stands for the mark itself.
-fn closing(b: &[u8], start: usize) -> Result<usize> {
+pub(super) fn closing(b: &[u8], start: usize) -> Result<usize> {
     let mut i = start + 1;
     while i < b.len() {
         if b[i] == b[start] {
@@ -103,7 +103,7 @@ fn closing(b: &[u8], start: usize) -> Result<usize> {
     }
     Err(unsupported())
 }
-fn bracket(b: &[u8], start: usize) -> Result<usize> {
+pub(super) fn bracket(b: &[u8], start: usize) -> Result<usize> {
     let (mut i, mut depth) = (start, 0usize);
     while i < b.len() {
         match b[i] {

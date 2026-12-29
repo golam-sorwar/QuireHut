@@ -393,7 +393,7 @@ if (source.value && !comparing.value && !linked.value) void load(source.value);
   color: white;
   text-decoration: underline;
   text-underline-offset: 4px;
-  padding-block: 10px;
+  padding-block: 8px;
   background: transparent;
   border: none;
   cursor: pointer;
@@ -401,7 +401,7 @@ if (source.value && !comparing.value && !linked.value) void load(source.value);
 }
 .sample {
   display: grid;
-  font-size: 10px;
+  font-size: 12px;
   width: 144px;
   background: var(--panel);
   color: var(--ink);
@@ -416,7 +416,7 @@ if (source.value && !comparing.value && !linked.value) void load(source.value);
   flex: 1;
   min-width: 0;
   border: 1px solid var(--line);
-  padding: 1px 3px;
+  padding: 1px 4px;
 }
 .sample > span:first-child {
   background: var(--tint);

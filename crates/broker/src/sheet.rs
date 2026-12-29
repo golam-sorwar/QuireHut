@@ -1,6 +1,8 @@
 //! Keep one worker per open workbook. A new request includes the full view
 //! description so the usual viewer retry can reopen a stopped worker.
 pub(crate) mod draft;
+pub(crate) mod kept;
+pub(crate) mod pictures;
 use crate::{
     store::{Allowed, FileRef},
     Broker,
@@ -47,7 +49,7 @@ pub(crate) fn validate_job(kind: &str, grant: Option<&Allowed>) -> Result<()> {
         (
             "table.open" | "table.preview" | "table.view" | "table.window" | "table.cell" | "table.position"
             | "table.find" | "table.change" | "table.history" | "table.draft" | "table.selection" | "table.summary"
-            | "table.link",
+            | "table.link" | "table.picture",
             None,
         ) => Ok(()),
         _ => Err(FfError::invalid(
@@ -70,6 +72,16 @@ fn room(file: &FileRef, factor: u64) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The workbook of an action. Extra files are limited to picture insertion and combining tables.
+pub(crate) fn workbook<'a>(kind: &str, handles: &'a [String], params: &serde_json::Value) -> Option<&'a String> {
+    match handles {
+        [one] => Some(one),
+        [one, _] if kind == "table.change" && params["step"]["op"] == "picture" => Some(one),
+        [one, ..] if kind == "table.shape" && handles.len() <= 65 => Some(one),
+        _ => None,
+    }
 }
 
 impl Broker {
@@ -117,6 +129,24 @@ mod tests {
             assert!(validate_job(command, None).is_ok());
             assert!(validate_job(command, Some(&csv)).is_err());
         }
+    }
+    #[test]
+    fn only_a_new_picture_brings_a_second_file_to_a_table_change() {
+        let two = ["a".to_owned(), "b".to_owned()];
+        let picture = serde_json::json!({"operation":"layout","step":{"op":"picture"}});
+        assert!(workbook("table.change", &two, &picture).is_some());
+        assert!(workbook("table.history", &two, &picture).is_none());
+        assert!(workbook("table.change", &two, &serde_json::json!({"step":{"op":"chart"}})).is_none());
+        assert!(workbook("table.open", &two[..1], &serde_json::json!({})).is_some());
+    }
+    #[test]
+    fn combining_tables_still_accepts_up_to_sixty_four_additional_files() {
+        let handles: Vec<_> = (0..66).map(|id| id.to_string()).collect();
+        let params = serde_json::json!({});
+        assert_eq!(workbook("table.shape", &handles[..65], &params), handles.first());
+        assert!(workbook("table.shape", &handles, &params).is_none());
+        assert!(workbook("table.shape", &[], &params).is_none());
+        assert!(workbook("table.picture", &handles[..2], &params).is_none());
     }
     #[test]
     fn table_permissions_match_the_workbook_readers() {
@@ -257,6 +287,7 @@ impl Broker {
             };
             publish(tmp, dir, name, conflict, &guards)?;
             self.history.add(std::slice::from_ref(to), Visit::Saved);
+            self.sheet_kept_follow(&file.path, to);
             if replace {
                 val["file"] = serde_json::json!(self.add(vec![to.clone()]).pop());
             }

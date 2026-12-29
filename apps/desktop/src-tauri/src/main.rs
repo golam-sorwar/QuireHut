@@ -6,6 +6,7 @@ mod browser_process;
 mod capture;
 mod features;
 mod preview;
+mod quick;
 mod shell;
 mod start_quiet;
 mod tray;
@@ -103,8 +104,10 @@ async fn ready(app: App<'_>, waiting: State<'_, Waiting>, window: WebviewWindow)
 }
 /// The person agreed to close, or nothing was unsaved.
 #[tauri::command]
-fn leave(app: tauri::AppHandle) {
-    app.exit(0);
+async fn leave(app: tauri::AppHandle) {
+    if quick::finish(&app).await {
+        app.exit(0);
+    }
 }
 /// The interface is asking the person first. Answers whether work could go on without the window.
 #[tauri::command]
@@ -230,9 +233,16 @@ fn main() {
             };
             app.manage(Broker::new(Arc::new(Desktop(app.handle().clone())), places)?);
             tray::start(app.handle());
+            quick::start(app.handle());
             Ok(())
         })
         .on_window_event(|w, e| match e {
+            // The small window keeps its words before it goes, and takes no files.
+            WindowEvent::CloseRequested { api, .. } if w.label() == quick::LABEL => {
+                api.prevent_close();
+                let _ = w.emit_to(quick::LABEL, "quick-close", ());
+            }
+            WindowEvent::DragDrop(_) if w.label() == quick::LABEL => {}
             WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) => {
                 let b = w.state::<Arc<Broker>>().inner().clone();
                 let files = paths.clone();
@@ -263,6 +273,8 @@ fn main() {
             browser_process::manage_features,
             browser_process::open_browser,
             start_quiet::quiet_start,
+            quick::quick_key,
+            quick::quick_note,
             api_send::oauth::api_sign_in,
             api_send::live::api_live,
             api_send::api_settings,
@@ -319,7 +331,7 @@ fn main() {
 mod tests {
     /// The tests in a browser reach the commands without the window, so they can't see one that is refused there.
     #[test]
-    fn the_window_may_use_every_command() {
+    fn the_windows_may_use_every_command() {
         let listed = |text: &str, from: &str| -> Vec<String> {
             let list = text.split_once(from).unwrap().1.split_once(']').unwrap().0;
             let words = list.split(',').map(|w| w.trim().trim_matches('"'));
@@ -328,13 +340,18 @@ mod tests {
         let main = include_str!("main.rs");
         let commands = listed(main, "tauri::generate_handler![");
         let built = listed(include_str!("../build.rs"), ".commands(&[");
-        let allowed = listed(include_str!("../capabilities/main.json"), "\"permissions\": [");
+        // The small window for a quick note has a list of its own.
+        let windows = [
+            include_str!("../capabilities/main.json"),
+            include_str!("../capabilities/quick-note.json"),
+        ];
+        let allowed = windows.map(|w| listed(w, "\"permissions\": [")).concat();
         assert!(commands.len() > 20);
         for command in commands {
             let name = command.rsplit("::").next().unwrap();
             assert!(built.iter().any(|b| b == name), "{name} is missing in build.rs");
             let allow = format!("allow-{}", name.replace('_', "-"));
-            assert!(allowed.contains(&allow), "{allow} is missing in capabilities/main.json");
+            assert!(allowed.contains(&allow), "{allow} is missing in capabilities");
         }
     }
 

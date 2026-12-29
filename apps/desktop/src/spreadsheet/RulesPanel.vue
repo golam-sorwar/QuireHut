@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue';
 import AppIcon from '@/components/AppIcon.vue';
 import SidePanel from '@/components/work/SidePanel.vue';
+import { fills } from './fills';
 import { contrast } from './highlight';
 /** Colour rules that follow the values. Every choice is written into the workbook at once and can be undone. */
 defineProps<{ address: string; busy: boolean; /** Whether the selected cells have a rule already. */ has: boolean }>();
@@ -18,13 +19,6 @@ const kinds = [
   ['above', 'Above the average'],
   ['below', 'Below the average'],
 ] as const;
-const fills = [
-  ['Red', '#f8c9c4'],
-  ['Amber', '#fbe3a6'],
-  ['Green', '#c4e7cd'],
-  ['Blue', '#c5daf7'],
-  ['Violet', '#e0d0f5'],
-] as const;
 const scales = [
   ['Red to green', ['#f28b82', '#fff2b3', '#81c995']],
   ['Green to red', ['#81c995', '#fff2b3', '#f28b82']],
@@ -36,6 +30,12 @@ const bars = [
   ['Green', '#74c08a'],
   ['Orange', '#f3a64f'],
   ['Violet', '#b08be0'],
+] as const;
+const stripes = [
+  ['Grey', '#f0f1f3'],
+  ['Blue', '#e6eefb'],
+  ['Green', '#e5f4ea'],
+  ['Amber', '#fdf3d8'],
 ] as const;
 const kind = ref<(typeof kinds)[number][0]>('greater'),
   value = ref(''),
@@ -82,6 +82,19 @@ function add() {
           @click="emit('rule', { kind: 'bars', fill: colour })"
         >
           <i :style="{ background: `linear-gradient(to right, ${colour} 65%, transparent 65%)` }" />{{ name }}
+        </button>
+      </div>
+      <h3>Stripes</h3>
+      <div class="tiles">
+        <button
+          v-for="[name, colour] in stripes"
+          :key="name"
+          type="button"
+          class="btn tile"
+          :aria-label="name + ' stripes on every second row'"
+          @click="emit('rule', { kind: 'stripes', fill: colour })"
+        >
+          <i class="rows" :style="{ '--stripe': colour }" />{{ name }}
         </button>
       </div>
       <form class="stack" @submit.prevent="add">
@@ -150,7 +163,7 @@ h3 {
 .tile {
   flex-direction: column;
   align-items: stretch;
-  gap: 6px;
+  gap: 8px;
   padding: 8px;
   height: auto;
   font-size: 13px;
@@ -159,6 +172,10 @@ h3 {
   height: 14px;
   border: 1px solid var(--line);
   border-radius: 3px;
+}
+.tile .rows {
+  height: 24px;
+  background: repeating-linear-gradient(#ffffff 0 6px, var(--stripe) 6px 12px);
 }
 .fills label {
   position: relative;

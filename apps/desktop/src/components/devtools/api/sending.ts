@@ -83,14 +83,17 @@ export function createSending(session: Session, waiting: () => boolean) {
     keep(response.value);
     response.value = null;
     problem.value = '';
+    const line = session.log.add(input.preview, input.secrets);
     try {
       const sent = await sendApi(input.request, input.secrets, operation.value, scope, {
         protected: session.active.value.protected,
         uploads: session.uploads.value,
       });
+      line.answered(sent);
       const reply = await checkedReply(sent, rules, () => cancelled.value).catch(() => sent);
       if (!project.value.requests.includes(target) || scope !== environmentId.value || cancelled.value) {
         void releaseReply(reply);
+        if (cancelled.value) line.failed('Cancelled');
         if (cancelled.value) problem.value = 'Request cancelled. Send again when ready.';
         return;
       }
@@ -102,15 +105,14 @@ export function createSending(session: Session, waiting: () => boolean) {
       response.value = reply;
       answered = clock.format(new Date());
       const { captured, results } = evaluate(reply, rules);
-      if (
-        results.some((result) => !result.ok) ||
-        (!rules.some((rule) => rule.kind !== 'capture') && (reply.status < 200 || reply.status >= 300))
-      )
-        return;
+      const missed = results.filter((result) => !result.ok).length;
+      if (missed) line.failed(missed + ' of ' + results.length + (results.length === 1 ? ' check' : ' checks') + ' failed');
+      if (missed || (!rules.some((rule) => rule.kind !== 'capture') && (reply.status < 200 || reply.status >= 300))) return;
 
       // A new list, so that everything that was worked out from the old one is worked out again.
       captures.value.set(env, new Map([...values, ...captured]));
     } catch (e) {
+      line.failed(cancelled.value ? 'Cancelled' : explain(asError(e)).title);
       if (target === request.value && scope === environmentId.value)
         problem.value = cancelled.value ? 'Request cancelled. Send again when ready.' : explain(asError(e)).title;
     } finally {

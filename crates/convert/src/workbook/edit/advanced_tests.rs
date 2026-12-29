@@ -1274,3 +1274,69 @@ fn a_chart_of_another_program_can_be_moved_and_removed_but_not_written_again() {
         0
     );
 }
+
+#[test]
+fn a_tick_box_joins_what_the_workbook_says_about_its_cells() {
+    let source = from_text(b"Task,Done\nA,\nB,\n", "csv", &Default::default()).unwrap();
+    let tick = |bytes: &[u8], row: usize| {
+        let edit = json!([{"row":row,"column":2,"kind":"boolean","value":"TRUE","style":{"tick":true}}]);
+        super::tests::save(bytes, "a.xlsx", "Data", edit).unwrap().1
+    };
+    let part = "xl/featurePropertyBag/featurePropertyBag.xml";
+    let first = tick(&source, 2);
+    let files = parts_of(&first);
+    // This is what Excel and other programs write.
+    assert!(files[part].ends_with(concat!(
+        r#"<bag type="Checkbox"/><bag type="XFControls"><bagId k="CellControl">0</bagId></bag>"#,
+        r#"<bag type="XFComplement"><bagId k="XFControls">1</bagId></bag>"#,
+        r#"<bag type="XFComplements" extRef="XFComplementsMapperExtRef"><a k="MappedFeaturePropertyBags"><bagId>2</bagId></a></bag>"#,
+        "</FeaturePropertyBags>"
+    )));
+    assert!(files["[Content_Types].xml"].contains(
+        r#"<Override PartName="/xl/featurePropertyBag/featurePropertyBag.xml" ContentType="application/vnd.ms-excel.featurepropertybag+xml"/>"#
+    ));
+    assert_eq!(
+        files["xl/_rels/workbook.xml.rels"]
+            .matches("FeaturePropertyBag\"")
+            .count(),
+        1
+    );
+    // A second box uses the same words.
+    let again = parts_of(&tick(&first, 3));
+    assert_eq!(again[part], files[part]);
+    assert_eq!(again["[Content_Types].xml"], files["[Content_Types].xml"]);
+    // Something else that a newer Excel keeps there stays, and the box is added behind it.
+    let other = files[part].replace(r#"type="Checkbox""#, r#"type="Newer""#);
+    let mut zip = zip::ZipWriter::new(Cursor::new(vec![]));
+    for (name, text) in &files {
+        zip.start_file(name.as_str(), zip::write::SimpleFileOptions::default())
+            .unwrap();
+        std::io::Write::write_all(&mut zip, if name == part { &other } else { text }.as_bytes()).unwrap();
+    }
+    let foreign = zip.finish().unwrap().into_inner();
+    let look = |bytes: &[u8], row: usize| {
+        let store =
+            super::super::store::Store::open(Cursor::new(bytes.to_vec()), "a.xlsx", "Data", &Default::default());
+        let store = store.unwrap();
+        store.looks()[store.details(row, 1).look].tick
+    };
+    assert!(!look(&foreign, 1));
+    let made = tick(&foreign, 3);
+    let text = &parts_of(&made)[part];
+    assert!(text.starts_with(other.split(r#"<bagId>2</bagId>"#).next().unwrap()));
+    assert!(text.contains(r#"<bagId>2</bagId><bagId>6</bagId></a>"#), "{text}");
+    assert_eq!((look(&made, 1), look(&made, 2)), (false, true));
+}
+#[test]
+fn the_way_of_calculating_changes_only_one_attribute() {
+    let source = from_text(b"City,Amount\nRome,10\n", "csv", &Default::default()).unwrap();
+    let made = steps(&source, "Data", json!([{"op":"calcMode","manual":true}])).unwrap();
+    let main = "xl/workbook.xml";
+    let of = |bytes: &[u8]| parts_of(bytes)[main].split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(of(&made).contains(r#"calcMode="manual""#), "{}", of(&made));
+    let back = steps(&made, "Data", json!([{"op":"calcMode","manual":false}])).unwrap();
+    assert_eq!(of(&back), of(&made).replace("manual", "auto"));
+    let (before, after) = (parts_of(&source), parts_of(&made));
+    assert_eq!(before.len(), after.len());
+    assert!(before.iter().all(|(name, text)| name == main || after[name] == *text));
+}

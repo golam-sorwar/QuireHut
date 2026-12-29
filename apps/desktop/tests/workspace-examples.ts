@@ -64,6 +64,7 @@ export const sheet: SheetContent = {
       valign: 'bottom',
       wrap: false,
       turn: 0,
+      tick: false,
       edges: [null, null, null, null],
     },
   ],

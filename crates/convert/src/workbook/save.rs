@@ -278,7 +278,7 @@ fn export_inner(
         .compression_level(Some(1))
         .last_modified_time(zip::DateTime::default());
     let failed = |_| FfError::invalid("Could not write the Excel copy. Check free space and try again.");
-    for (name, body) in changes.map_or_else(parts, Changes::files) {
+    for (name, body) in changes.map_or_else(|| parts().to_vec(), Changes::files) {
         writer.start_file(name, opt).map_err(failed)?;
         writer.write_all(body.as_bytes())?;
     }
@@ -315,7 +315,7 @@ fn verify_inner(
 ) -> Result<()> {
     let numeric = check(store, order, heading, calculated, changes.is_some())?;
     let mut zip = ZipArchive::new(input).map_err(|_| mismatch())?;
-    let metadata = changes.map_or_else(parts, Changes::files);
+    let metadata = changes.map_or_else(|| parts().to_vec(), Changes::files);
     if zip.len() != metadata.len() + 1 {
         return Err(mismatch());
     }

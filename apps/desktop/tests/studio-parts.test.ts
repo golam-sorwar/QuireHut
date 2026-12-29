@@ -7,6 +7,8 @@ import EmptyScreen from '@/components/work/EmptyScreen.vue';
 import SidePanel from '@/components/work/SidePanel.vue';
 import StatusBar from '@/components/work/StatusBar.vue';
 import ToolButton from '@/components/work/ToolButton.vue';
+import ToolGroup from '@/components/work/ToolGroup.vue';
+import ToolRow from '@/components/work/ToolRow.vue';
 import { oneOnly, remembered, usePanels } from '@/components/work/panels';
 import { fitting } from '@/components/work/tools';
 
@@ -26,6 +28,33 @@ it('takes the least important tools out of a narrow row first, a whole rank at a
   expect([...fitting(row, 410)]).toEqual([3]);
   expect([...fitting(row, 400)]).toEqual([3, 2]);
   expect([...fitting(row, 10)]).toEqual([3, 2, 1]);
+});
+
+it('stays open when the opened row has a little more room without its lines', async () => {
+  const open = (el: Element) => !!el.closest('.tool-row.all');
+  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(225);
+  vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(function (this: HTMLElement) {
+    if (this.style.display === 'none') return 0;
+    if (this.matches('.separator')) return open(this) ? 0 : 1;
+    return this.matches('.tool-group') ? 110 - (open(this) ? 10 : 0) : 0;
+  });
+  const frame = async () => {
+    await new Promise((done) => requestAnimationFrame(done));
+    await nextTick();
+  };
+  const w = mount(ToolRow, {
+    slots: { default: () => [h(ToolGroup, { rank: 1 }), h('span', { class: 'separator' }), h(ToolGroup, { rank: 2 })] },
+    attachTo: document.body,
+  });
+  for (let i = 0; i < 4; i++) await frame();
+  const seen = new Set<boolean>();
+  await w.get('button').trigger('click');
+  for (let i = 0; i < 12; i++) {
+    await frame();
+    seen.add(w.classes('all') && w.find('button').exists());
+  }
+  vi.restoreAllMocks();
+  expect([...seen]).toEqual([true]);
 });
 
 it('names a tool by its icon and puts the shortcut in the tooltip', () => {

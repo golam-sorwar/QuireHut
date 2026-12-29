@@ -38,7 +38,7 @@ function alike(a: readonly Leaf[], b: readonly Leaf[]): boolean {
   const [x, y] = [letters(a), letters(b)];
   return x.length === y.length && x.every((c, i) => c === y[i]);
 }
-const soft = (m: Mark) => m.look !== 'code' && m.look !== 'link' && m.look !== 'under';
+const soft = (m: Mark) => !['code', 'link', 'under', 'sup', 'sub'].includes(m.look);
 interface Draft {
   list: Leaf[];
   /** How many leaves stand before the cursor. */
@@ -723,6 +723,8 @@ const kinds: Record<Look, [string, string]> = {
   strike: ['~~', '~~'],
   mark: ['==', '=='],
   under: ['<u>', '</u>'],
+  sup: ['<sup>', '</sup>'],
+  sub: ['<sub>', '</sub>'],
   code: ['`', '`'],
   link: ['[', ']()'],
 };

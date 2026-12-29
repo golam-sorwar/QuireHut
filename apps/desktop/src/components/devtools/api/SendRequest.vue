@@ -16,7 +16,7 @@ import AnswerText from './AnswerText.vue';
 import { answerText, fitsNote } from './answerText';
 import { coverDoc } from './cover';
 import AnswerTree from './AnswerTree.vue';
-import { asTable, checkField, stillPage, tableColumns, type Other } from './response';
+import { asTable, checkField, statusWords, stillPage, tableColumns, type Other } from './response';
 import { evaluate, readReply, wholeReply, type Reply } from './checks';
 const props = defineProps<{
   response: Reply | null;
@@ -134,48 +134,6 @@ const timing = computed(() =>
 // A long answer goes to a sheet as a file, because all its rows at once are too much for the page.
 const openWhole = computed(() => ((!listed.value || props.response?.more) && props.openSheet ? sheetCopy : undefined));
 const searchable = computed(() => (tab.value === 'Body' && !!doc.value) || tab.value === 'Raw');
-const words: Record<number, string> = {
-  100: 'Continue',
-  101: 'Switching protocols',
-  203: 'Non-authoritative information',
-  205: 'Reset content',
-  206: 'Partial content',
-  207: 'Multi-status',
-  300: 'Multiple choices',
-  303: 'See other',
-  307: 'Temporary redirect',
-  308: 'Permanent redirect',
-  402: 'Payment required',
-  406: 'Not acceptable',
-  408: 'Request timeout',
-  410: 'Gone',
-  412: 'Precondition failed',
-  413: 'Content too large',
-  415: 'Unsupported media type',
-  418: "I'm a teapot",
-  423: 'Locked',
-  501: 'Not implemented',
-  504: 'Gateway timeout',
-  505: 'HTTP version not supported',
-  200: 'OK',
-  201: 'Created',
-  202: 'Accepted',
-  204: 'No content',
-  301: 'Moved',
-  302: 'Found',
-  304: 'Unchanged',
-  400: 'Bad request',
-  401: 'Unauthorized',
-  403: 'Forbidden',
-  404: 'Not found',
-  405: 'Method not allowed',
-  409: 'Conflict',
-  422: 'Unprocessable',
-  429: 'Too many requests',
-  500: 'Server error',
-  502: 'Bad gateway',
-  503: 'Unavailable',
-};
 const headers = computed(
   () => response.value?.headers.filter(([name]) => tab.value !== 'Cookies' || name.toLowerCase() === 'set-cookie') ?? [],
 );
@@ -230,7 +188,7 @@ async function copy(text: string) {
     <div v-if="response" class="headline">
       <strong>Response</strong>
       <strong class="status" :data-code="Math.floor(response.status / 100)"
-        >{{ response.status }} {{ words[response.status] }}</strong
+        >{{ response.status }} {{ statusWords[response.status] }}</strong
       >
       <span class="hint">{{ response.elapsed }} ms · {{ bytes(response.bytes) }}</span>
       <div class="uses">
@@ -452,12 +410,12 @@ async function copy(text: string) {
   margin-left: 4px;
 }
 .headline > strong:first-child {
-  font-size: 15px;
+  font-size: 14px;
 }
 .headline .btn {
   min-width: 28px;
   min-height: 32px;
-  padding: 0 5px;
+  padding: 0 4px;
 }
 .timing {
   display: flex;
@@ -517,17 +475,17 @@ async function copy(text: string) {
 .body {
   min-height: 90px;
   flex: 1;
-  padding: 10px 12px;
+  padding: 8px 12px;
 }
 .summary {
   border-top: 1px solid var(--line);
-  padding: 6px 12px;
+  padding: 4px 12px;
 }
 .summary .tools {
   gap: 4px 12px;
 }
 .outcome {
-  gap: 3px;
+  gap: 4px;
   font-size: 12px;
 }
 pre,
@@ -545,7 +503,7 @@ pre,
   gap: 4px;
 }
 .views .btn {
-  padding: 0 6px;
+  padding: 0 8px;
   border-radius: var(--r-s);
 }
 .page {
@@ -582,7 +540,7 @@ th,
 td {
   text-align: left;
   white-space: nowrap;
-  padding: 6px 10px;
+  padding: 4px 12px;
   border: 1px solid var(--line);
 }
 th {
@@ -612,9 +570,9 @@ pre,
 }
 ol {
   list-style-type: decimal;
-  padding-left: 28px;
+  padding-left: 24px;
 }
 li {
-  padding-block: 3px;
+  padding-block: 4px;
 }
 </style>

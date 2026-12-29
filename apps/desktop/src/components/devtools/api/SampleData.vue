@@ -7,6 +7,8 @@ import type { SampleTable } from '@/bindings/SampleTable';
 import type { SampleField } from '@/bindings/SampleField';
 import type { SampleKind } from '@/bindings/SampleKind';
 import AppIcon from '@/components/AppIcon.vue';
+import EmptyScreen from '@/components/work/EmptyScreen.vue';
+import AreaList from './AreaList.vue';
 import { asError, call } from '@/lib/bridge';
 import { explain } from '@/lib/format';
 import { mock } from './mock';
@@ -19,6 +21,13 @@ const definition = computed(() => props.project.samples);
 const tables = computed(() => definition.value.tables);
 const selected = ref(0);
 const table = computed(() => tables.value[selected.value]);
+const query = ref('');
+const found = computed(() => {
+  const words = query.value.trim().toLowerCase();
+  return tables.value
+    .map((item, index) => ({ item, index }))
+    .filter(({ item }) => [item.name, ...item.fields.map((f) => f.name)].join(' ').toLowerCase().includes(words));
+});
 const formats = { json: 'JSON', jsonl: 'JSON Lines', csv: 'CSV', xlsx: 'Excel', sql: 'SQL' };
 const format = ref<keyof typeof formats>('json');
 const single = computed(() => !['json', 'sql'].includes(format.value));
@@ -50,6 +59,7 @@ const loading = ref(false),
   notice = ref(''),
   warning = ref('');
 const busy = computed(() => !!job.value || loading.value);
+const reading = ref(false);
 const links = computed(() =>
   tables.value.flatMap((t) =>
     t === table.value
@@ -91,6 +101,7 @@ function addTable(
   for (let n = 2; tables.value.some((t) => t.name === item.name); n++) item.name = base + n;
   tables.value.push(item);
   selected.value = tables.value.length - 1;
+  query.value = '';
 }
 function remove() {
   tables.value.splice(selected.value, 1);
@@ -146,6 +157,7 @@ async function shape() {
   try {
     const [picked] = await call('pickFiles', { many: false, kinds: ['file'], any: true });
     if (!picked) return;
+    reading.value = true;
     const headings = csvHeadings.value;
     csvHeadings.value = false;
     const sample = (await call('runTool', {
@@ -157,7 +169,7 @@ async function shape() {
   } catch (e) {
     warning.value = explain(asError(e)).title;
   } finally {
-    loading.value = false;
+    loading.value = reading.value = false;
   }
 }
 async function generate(exporting = false) {
@@ -239,184 +251,219 @@ onBeforeUnmount(() => void cancel());
 </script>
 <template>
   <div class="samples">
-    <div class="line">
-      <strong>Sample data</strong>
-      <button v-if="!tables.length" class="btn primary" type="button" :disabled="busy" @click="linked">
-        Create linked tables
+    <AreaList
+      v-model:query="query"
+      title="Tables"
+      label="Sample tables"
+      search="Search tables"
+      add="Add table"
+      :full="busy"
+      empty="No tables yet"
+      detail="A table holds made-up records for tests."
+      :loading="reading && !tables.length ? 'Reading the file…' : undefined"
+      :total="tables.length"
+      :found="found.length"
+      :chosen="selected"
+      @add="addTable()"
+    >
+      <button
+        v-for="{ item, index } in found"
+        :key="index"
+        type="button"
+        class="branch"
+        :title="item.name"
+        :aria-pressed="selected === index"
+        :disabled="busy"
+        @click="selected = index"
+      >
+        <AppIcon name="table" :size="16" /><span class="clip">{{ item.name || 'Untitled' }}</span
+        ><span class="count">{{ Number(item.rows).toLocaleString() }} {{ item.rows === 1 ? 'row' : 'rows' }}</span>
       </button>
-      <button type="button" class="btn" :disabled="busy" @click="addTable()"><AppIcon name="plus" :size="16" />Add table</button>
-      <button type="button" class="btn" :disabled="busy" @click="shape">Use file structure</button>
-      <label class="inline">
-        <input type="checkbox" v-model="csvHeadings" aria-label="Use first row as CSV headings" :disabled="busy" />
-        Use first row as CSV headings
-      </label>
-      <label class="inline"
-        >Start number<input
-          type="number"
-          aria-label="Start number"
-          min="0"
-          max="4294967295"
-          class="input num"
-          v-model.number="definition.seed"
-          :disabled="busy"
-      /></label>
-    </div>
-    <div v-if="!table" class="panel">
-      <h3>Try 50 customers and 80 orders</h3>
-      <p>Each order links to a customer. Keep the same start number to generate the same rows again.</p>
-      <p class="hint">
-        Use a JSON or CSV file to start from its field types. CSV columns are numbered unless you choose to use headings.
-      </p>
-    </div>
-    <template v-else>
-      <fieldset class="panel" :disabled="busy">
-        <div class="line">
-          <select class="select grow" aria-label="Sample table" v-model="selected">
-            <option v-for="(t, i) in tables" :key="i" :value="i">{{ t.name || 'Untitled' }} · {{ t.rows }} rows</option>
-          </select>
-          <label class="inline grow"
-            >Name
-            <input
-              class="input"
-              aria-label="Table name"
-              :value="table.name"
-              @input="renameTable(($event.target as HTMLInputElement).value)"
-          /></label>
-          <label class="inline"
-            >Rows <input class="input num" type="number" min="1" max="100000" aria-label="Rows" v-model.number="table.rows"
-          /></label>
-          <button class="btn quiet" type="button" aria-label="Remove table" title="Remove table" @click="remove">
-            <AppIcon name="trash" :size="16" />
-          </button>
-        </div>
-        <div v-for="(f, i) in table.fields" :key="i" class="sample-field">
+    </AreaList>
+    <div class="details scroll">
+      <div class="line">
+        <button type="button" class="btn" title="Take the fields from a JSON or CSV file" :disabled="busy" @click="shape">
+          Use file structure
+        </button>
+        <label class="inline">
+          <input type="checkbox" v-model="csvHeadings" aria-label="Use first row as CSV headings" :disabled="busy" />
+          Use first row as CSV headings
+        </label>
+        <label class="inline" title="The same number gives the same rows again"
+          >Start number<input
+            type="number"
+            aria-label="Start number"
+            min="0"
+            max="4294967295"
+            class="input num"
+            v-model.number="definition.seed"
+            :disabled="busy"
+        /></label>
+      </div>
+      <EmptyScreen
+        v-if="!table"
+        sentence="Try 50 customers and 80 orders"
+        detail="Each order belongs to a customer. The same start number gives the same rows again."
+        :primary="{ label: 'Create linked tables', run: linked, disabled: busy }"
+      />
+      <template v-else>
+        <fieldset class="panel" :disabled="busy">
           <div class="line">
-            <input
-              class="input grow"
-              :aria-label="'Field ' + (i + 1) + ' name'"
-              :value="f.name"
-              placeholder="Field name"
-              @input="renameField(f, ($event.target as HTMLInputElement).value)"
-            />
-            <select
-              class="select grow"
-              :aria-label="'Field ' + (i + 1) + ' type'"
-              :value="f.kind"
-              @change="type(f, i, ($event.target as HTMLSelectElement).value as SampleKind)"
-            >
-              <option v-for="(label, kind) in kinds" :key="kind" :value="kind">{{ label }}</option>
-            </select>
-            <label class="inline"
-              >Empty %
+            <label class="inline grow"
+              >Name
               <input
-                class="input percent"
-                type="number"
-                min="0"
-                max="100"
-                v-model.number="f.empty"
-                :aria-label="'Field ' + (i + 1) + ' percent empty'"
+                class="input"
+                aria-label="Table name"
+                :value="table.name"
+                @input="renameTable(($event.target as HTMLInputElement).value)"
             /></label>
             <label class="inline"
-              ><input type="checkbox" v-model="f.unique" :aria-label="'Field ' + (i + 1) + ' unique'" /> Unique</label
-            >
-            <button class="btn quiet" type="button" :aria-label="'Remove field ' + (i + 1)" @click="table.fields.splice(i, 1)">
+              >Rows <input class="input num" type="number" min="1" max="100000" aria-label="Rows" v-model.number="table.rows"
+            /></label>
+            <button class="btn quiet" type="button" aria-label="Remove table" title="Remove table" @click="remove">
               <AppIcon name="trash" :size="16" />
             </button>
           </div>
-          <div v-if="f.kind === 'link' || f.kind === 'after'" class="line">
-            <select class="select grow" :aria-label="'Field ' + (i + 1) + ' reference'" v-model="f.reference">
-              <option :value="null">Choose a field</option>
-              <option v-for="target in f.kind === 'link' ? links : dates(i).map((d) => d.name)" :key="target">
-                {{ target }}
-              </option>
-            </select>
-            <span class="hint">{{
-              f.kind === 'link'
-                ? 'Choose a populated, unique field in another table.'
-                : 'Choose an earlier date field. Set a range in days.'
-            }}</span>
-          </div>
-          <div v-if="['sequence', 'integer', 'decimal', 'price', 'code', 'date', 'after'].includes(f.kind)" class="line">
-            <label class="inline" v-for="key in ['min', 'max'] as const" :key="key">
-              {{ key === 'min' ? 'Minimum' : 'Maximum' }}
+          <div v-for="(f, i) in table.fields" :key="i" class="sample-field">
+            <div class="line">
               <input
-                class="input bound"
-                :type="f.kind === 'date' ? 'date' : 'number'"
-                :step="['decimal', 'price'].includes(f.kind) ? 0.01 : 1"
-                placeholder="Auto"
-                :aria-label="'Field ' + (i + 1) + (key === 'min' ? ' minimum' : ' maximum')"
-                :value="boundValue(f, f[key])"
-                @input="bound(f, key, $event)"
-              />
-            </label>
-          </div>
-          <template v-if="f.kind === 'choice'">
-            <div v-for="(choice, n) in f.choices" :key="n" class="line">
-              <input
-                v-model="choice.value"
                 class="input grow"
-                :aria-label="'Choice ' + (n + 1) + ' value'"
-                placeholder="Choice"
+                :aria-label="'Field ' + (i + 1) + ' name'"
+                :value="f.name"
+                placeholder="Field name"
+                @input="renameField(f, ($event.target as HTMLInputElement).value)"
               />
+              <select
+                class="select grow"
+                :aria-label="'Field ' + (i + 1) + ' type'"
+                :value="f.kind"
+                @change="type(f, i, ($event.target as HTMLSelectElement).value as SampleKind)"
+              >
+                <option v-for="(label, kind) in kinds" :key="kind" :value="kind">{{ label }}</option>
+              </select>
               <label class="inline"
-                >Weight<input
-                  class="input num"
-                  v-model.number="choice.weight"
+                >Empty %
+                <input
+                  class="input percent"
                   type="number"
-                  min="1"
-                  :aria-label="'Choice ' + (n + 1) + ' weight'"
+                  min="0"
+                  max="100"
+                  v-model.number="f.empty"
+                  :aria-label="'Field ' + (i + 1) + ' percent empty'"
               /></label>
-              <button type="button" class="btn quiet" @click="f.choices.splice(n, 1)">Remove</button>
+              <label class="inline"
+                ><input type="checkbox" v-model="f.unique" :aria-label="'Field ' + (i + 1) + ' unique'" /> Unique</label
+              >
+              <button class="btn quiet" type="button" :aria-label="'Remove field ' + (i + 1)" @click="table.fields.splice(i, 1)">
+                <AppIcon name="trash" :size="16" />
+              </button>
             </div>
-            <button type="button" class="btn" @click="f.choices.push({ value: '', weight: 1 })">Add choice</button>
-          </template>
+            <div v-if="f.kind === 'link' || f.kind === 'after'" class="line">
+              <select class="select grow" :aria-label="'Field ' + (i + 1) + ' reference'" v-model="f.reference">
+                <option :value="null">Choose a field</option>
+                <option v-for="target in f.kind === 'link' ? links : dates(i).map((d) => d.name)" :key="target">
+                  {{ target }}
+                </option>
+              </select>
+              <span class="hint">{{
+                f.kind === 'link'
+                  ? 'Choose a populated, unique field in another table.'
+                  : 'Choose an earlier date field. Set a range in days.'
+              }}</span>
+            </div>
+            <div v-if="['sequence', 'integer', 'decimal', 'price', 'code', 'date', 'after'].includes(f.kind)" class="line">
+              <label class="inline" v-for="key in ['min', 'max'] as const" :key="key">
+                {{ key === 'min' ? 'Minimum' : 'Maximum' }}
+                <input
+                  class="input bound"
+                  :type="f.kind === 'date' ? 'date' : 'number'"
+                  :step="['decimal', 'price'].includes(f.kind) ? 0.01 : 1"
+                  placeholder="Auto"
+                  :aria-label="'Field ' + (i + 1) + (key === 'min' ? ' minimum' : ' maximum')"
+                  :value="boundValue(f, f[key])"
+                  @input="bound(f, key, $event)"
+                />
+              </label>
+            </div>
+            <template v-if="f.kind === 'choice'">
+              <div v-for="(choice, n) in f.choices" :key="n" class="line">
+                <input
+                  v-model="choice.value"
+                  class="input grow"
+                  :aria-label="'Choice ' + (n + 1) + ' value'"
+                  placeholder="Choice"
+                />
+                <label class="inline"
+                  >Weight<input
+                    class="input num"
+                    v-model.number="choice.weight"
+                    type="number"
+                    min="1"
+                    :aria-label="'Choice ' + (n + 1) + ' weight'"
+                /></label>
+                <button type="button" class="btn quiet" @click="f.choices.splice(n, 1)">Remove</button>
+              </div>
+              <button type="button" class="btn" @click="f.choices.push({ value: '', weight: 1 })">Add choice</button>
+            </template>
+          </div>
+          <button class="btn" type="button" @click="table.fields.push(field(''))">Add field</button>
+        </fieldset>
+        <div class="line">
+          <button v-if="!busy" class="btn primary" type="button" @click="generate()">Generate rows</button>
+          <button v-else-if="job" type="button" class="btn" @click="cancel">Cancel</button>
+          <select class="select format" v-model="format" aria-label="Export format" :disabled="busy">
+            <option v-for="(label, ext) in formats" :key="ext" :value="ext">{{ label }}</option>
+          </select>
+          <button type="button" class="btn" @click="generate(true)" :disabled="busy">Export data</button>
+          <span class="hint">{{ single ? 'Only ' + table.name : 'All tables' }}</span>
         </div>
-        <button class="btn" type="button" @click="table.fields.push(field(''))">Add field</button>
-      </fieldset>
-      <div class="line">
-        <button v-if="!busy" class="btn primary" type="button" @click="generate()">Generate rows</button>
-        <button v-else-if="job" type="button" class="btn" @click="cancel">Cancel</button>
-        <select class="select format" v-model="format" aria-label="Export format" :disabled="busy">
-          <option v-for="(label, ext) in formats" :key="ext" :value="ext">{{ label }}</option>
-        </select>
-        <button type="button" class="btn" @click="generate(true)" :disabled="busy">Export data</button>
-        <span class="hint">{{ single ? 'Only ' + table.name : 'All tables' }}</span>
-      </div>
-      <p v-if="mock.port" class="hint">Restart the server to use changed sample data.</p>
-    </template>
-    <span v-if="busy || notice" role="status" class="hint">{{ busy ? 'Working…' : notice }}</span>
-    <p v-if="warning" role="alert" class="warning">{{ warning }}</p>
-    <section v-if="table && result" class="panel">
-      <SendTo
-        :title="table.name"
-        :records="table.rows * table.fields.length <= 1000000 ? sheet : undefined"
-        :mock="!mock.port && !mock.busy ? toServer : undefined"
-      />
-      <strong>{{ table.name }} · {{ result.count.toLocaleString() }} {{ result.count === 1 ? 'row' : 'rows' }}</strong>
-      <p v-if="result.count > 40" class="hint">Showing the first 40 rows. Export data for the full table.</p>
-      <div class="preview scroll selectable" role="region" aria-label="Generated rows" tabindex="0">
-        <table>
-          <thead>
-            <tr>
-              <th v-for="f in table.fields" :key="f.name">{{ f.name }}</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="(row, i) in result.rows" :key="i">
-              <td v-for="f in table.fields" :key="f.name">{{ row[f.name] }}</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </section>
+        <p v-if="mock.port" class="hint">Restart the server to use changed sample data.</p>
+      </template>
+      <span v-if="busy || notice" role="status" class="hint">{{ busy ? 'Working…' : notice }}</span>
+      <p v-if="warning" role="alert" class="warning">{{ warning }}</p>
+      <section v-if="table && result" class="panel">
+        <SendTo
+          :title="table.name"
+          :records="table.rows * table.fields.length <= 1000000 ? sheet : undefined"
+          :mock="!mock.port && !mock.busy ? toServer : undefined"
+        />
+        <strong>{{ table.name }} · {{ result.count.toLocaleString() }} {{ result.count === 1 ? 'row' : 'rows' }}</strong>
+        <p v-if="result.count > 40" class="hint">Showing the first 40 rows. Export data for the full table.</p>
+        <div class="preview scroll selectable" role="region" aria-label="Generated rows" tabindex="0">
+          <table>
+            <thead>
+              <tr>
+                <th v-for="f in table.fields" :key="f.name">{{ f.name }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="(row, i) in result.rows" :key="i">
+                <td v-for="f in table.fields" :key="f.name">{{ row[f.name] }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
   </div>
 </template>
 <style scoped>
-.samples,
+.samples {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+.details {
+  flex: 1;
+  padding: 16px;
+}
+.details,
 .panel,
 .sample-field {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
+  align-content: start;
   gap: 12px;
   min-width: 0;
 }

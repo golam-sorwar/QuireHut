@@ -198,6 +198,9 @@ fn only_generated_picture_references_work() {
     assert!(reference.as_str().unwrap().starts_with("assets/"));
     assert!(app.folder.join(reference.as_str().unwrap()).is_file());
     assert_eq!(app.ask(json!({"act":"image","reference":reference})).unwrap(), pixel);
+    let opened = app.ask(json!({"act":"openPicture","reference":reference})).unwrap();
+    assert!(opened["handle"].is_string(), "{opened}");
+    assert!(opened["error"].is_null(), "{opened}");
     for input in [
         "assets/../Cart.md",
         "../secret",
@@ -205,6 +208,7 @@ fn only_generated_picture_references_work() {
         "assets/other.png",
     ] {
         assert!(app.ask(json!({"act":"image","reference":input})).is_err());
+        assert!(app.ask(json!({"act":"openPicture","reference":input})).is_err());
     }
     assert!(app
         .ask(json!({"act":"asset","data":"data:image/png;base64,SGVsbG8="}))
@@ -214,6 +218,69 @@ fn only_generated_picture_references_work() {
     let note = app.save(&draft("../Outside")).unwrap();
     assert!(app.read(&note).is_ok());
     assert!(!dir.path().join("Outside.md").exists());
+}
+
+#[test]
+fn a_note_is_found_by_the_words_in_its_pictures() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = Book::new(dir.path());
+    app.choose();
+    let pixel="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    let reference = app.ask(json!({"act":"asset","data":pixel})).unwrap();
+    let mut note = draft("Harbour");
+    note["text"] = json!(format!("Our day out\n\n![Boat]({})\n", reference.as_str().unwrap()));
+    let note = app.save(&note).unwrap();
+    let words = |words: Option<&str>| {
+        let mut ask = json!({"act":"pictureWords","reference":reference});
+        if let Some(words) = words {
+            ask["words"] = json!(words);
+        }
+        app.ask(ask).unwrap()
+    };
+    assert_eq!(words(None), false);
+    assert_eq!(words(Some("  Ticket office\nFerry to Doolin 9:30  ")), true);
+    let found = |app: &Book, query: &str| app.ask(json!({"act":"search","query":query})).unwrap();
+    let list = found(&app, "doolin");
+    assert_eq!(list["notes"].as_array().unwrap().len(), 1);
+    let id = list["notes"][0]["id"].as_str().unwrap();
+    assert_eq!(list["facts"][id]["hit"], "In a picture: Ferry to Doolin 9:30");
+    assert!(found(&app, "galway")["notes"].as_array().unwrap().is_empty());
+    // The words of the note itself come first, and the folder of the notes holds nothing new.
+    assert_eq!(found(&app, "day out")["facts"][id]["hit"], "Our day out");
+    assert_eq!(std::fs::read_dir(app.folder.join("assets")).unwrap().count(), 1);
+    assert_eq!(app.read(&note).unwrap()["text"], note["text"]);
+    // They are there after the application was closed.
+    let app = Book::new(dir.path());
+    assert_eq!(found(&app, "doolin")["notes"].as_array().unwrap().len(), 1);
+    // A picture that was replaced or deleted takes its words with it.
+    let count = |app: &Book| found(app, "doolin")["notes"].as_array().unwrap().len();
+    let picture = app.folder.join(reference.as_str().unwrap());
+    let bytes = fs::read(&picture).unwrap();
+    let aside = dir.path().join("aside");
+    fs::rename(&app.folder, &aside).unwrap();
+    let away = Book::new(dir.path());
+    fs::remove_dir(&app.folder).unwrap();
+    assert!(away.ask(json!({"act":"list"})).is_err());
+    fs::rename(&aside, &app.folder).unwrap();
+    assert_eq!(count(&Book::new(dir.path())), 1, "a drive that was not connected");
+    fs::write(&picture, [&bytes[..], b"other"].concat()).unwrap();
+    let app = Book::new(dir.path());
+    assert_eq!(count(&app), 0);
+    let ask = |more: Value| {
+        let mut ask = json!({"act":"pictureWords","reference":reference});
+        ask.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        ask
+    };
+    assert_eq!(app.ask(ask(json!({}))).unwrap(), false);
+    app.ask(ask(json!({"words":"Doolin"}))).unwrap();
+    let stored = dir.path().join("settings/note-pictures.json");
+    assert!(fs::read_to_string(&stored).unwrap().contains("Doolin"));
+    fs::remove_file(&picture).unwrap();
+    let app = Book::new(dir.path());
+    found(&app, "x");
+    assert!(!fs::read_to_string(&stored).unwrap().contains("Doolin"));
+    let outside = json!({"act":"pictureWords","reference":"assets/../Cart.md","words":"x"});
+    assert!(app.ask(outside).is_err());
 }
 
 #[test]

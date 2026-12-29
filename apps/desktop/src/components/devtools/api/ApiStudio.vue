@@ -72,7 +72,7 @@ watch(
 .recent-projects {
   display: flex;
   gap: 12px;
-  margin-top: 18px;
+  margin-top: 16px;
 }
 .recent-projects button {
   border: 1px solid #ffffff50;
@@ -80,20 +80,20 @@ watch(
   font-size: 12px;
   text-align: left;
   max-width: 31%;
-  padding: 10px;
+  padding: 12px;
   border-radius: 10px;
   color: white;
   cursor: pointer;
 }
 .methods {
   display: grid;
-  font-size: 10px;
+  font-size: 12px;
   line-height: 1.55;
   gap: 2px;
   min-width: 100px;
 }
 .methods:not(:empty) {
-  margin-bottom: 5px;
+  margin-bottom: 4px;
 }
 .methods span {
   display: flex;

@@ -113,8 +113,27 @@ impl Sheet {
             }
         }
     }
+    /// Forgets everything but a few names, for a reader that asks for nothing else.
+    pub fn only(&mut self, names: &[&str]) {
+        for rule in &mut self.rules {
+            let some = rule
+                .1
+                .iter()
+                .filter(|d| names.contains(&d.0.as_str()) && d.1.len() < 100);
+            rule.1 = Rc::new(some.cloned().collect());
+        }
+        let rules = &self.rules;
+        self.index.retain(|_, list| {
+            list.retain(|i| !rules[*i].1.is_empty());
+            !list.is_empty()
+        });
+    }
     /// What applies to an element, the strongest last.
     pub fn of(&self, t: &impl Tree, n: usize) -> Vec<(String, String, bool)> {
+        self.within(t, n, &mut { usize::MAX })
+    }
+    /// The same with a number of steps that a whole page may take. None are left when it needed more.
+    pub fn within(&self, t: &impl Tree, n: usize, left: &mut usize) -> Vec<(String, String, bool)> {
         let mut keys = vec![String::new(), t.tag(n).to_owned()];
         keys.extend(t.attr(n, "id").map(|i| format!("#{i}")));
         let classes = t.attr(n, "class").unwrap_or("").split_ascii_whitespace();
@@ -122,9 +141,12 @@ impl Sheet {
         let mut found: Vec<(u32, usize)> = vec![];
         for i in keys.iter().filter_map(|k| self.index.get(k)).flatten() {
             let s = &self.rules[*i].0;
-            if matches(t, n, &s.parts, &mut 2_000) {
+            let most = 2_000.min(*left);
+            let mut steps = most;
+            if matches(t, n, &s.parts, &mut steps) {
                 found.push((s.weight, *i));
             }
+            *left -= most - steps;
         }
         found.sort_unstable();
         found.dedup();

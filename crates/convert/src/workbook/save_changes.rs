@@ -1,5 +1,5 @@
 use super::*;
-use crate::workbook::edit::styles::{Style, Styles};
+use crate::workbook::edit::styles::{Bag, Style, Styles};
 use ff_core::{SheetCell, SheetKind};
 use serde_json::Value;
 use std::{collections::HashMap, fs::File, path::Path};
@@ -9,6 +9,7 @@ pub(super) struct Changes {
     styles: HashMap<(usize, usize), usize>,
     pub(super) formulas: HashMap<(usize, usize), String>,
     xml: Option<String>,
+    ticks: Option<[String; 3]>,
 }
 impl Changes {
     pub(super) fn write(
@@ -73,10 +74,15 @@ impl Changes {
         buf.extend_from_slice(b"</c>");
         Ok(())
     }
-    pub(super) fn files(&self) -> [(&'static str, String); 5] {
-        let mut files = parts();
+    pub(super) fn files(&self) -> Vec<(&'static str, String)> {
+        let mut files = parts().to_vec();
         if let Some(xml) = &self.xml {
             files[4].1.clone_from(xml)
+        }
+        if let Some([bag, kinds, rels]) = &self.ticks {
+            files[0].1.clone_from(kinds);
+            files[3].1.clone_from(rels);
+            files.push(("xl/featurePropertyBag/featurePropertyBag.xml", bag.clone()));
         }
         files
     }
@@ -115,6 +121,10 @@ pub fn edited(path: &Path, store: &Store, edits: &Value) -> Result<()> {
             let style: Style = serde_json::from_value(raw.clone()).map_err(|_| mismatch())?;
             changes.styles.insert((r, c), styles.add(0, &style)?);
         }
+    }
+    if let Some(text) = styles.additions() {
+        let made = Bag::beside(files[2].0).parts(text, &files[0].1, &files[3].1)?;
+        changes.ticks = Some(made.try_into().map_err(|_| mismatch())?);
     }
     changes.xml = styles.finish()?;
     let order: Vec<u32> = (0..store.rows() as u32).collect();

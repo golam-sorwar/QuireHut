@@ -112,7 +112,7 @@ async function add() {
 .rule {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   flex-wrap: wrap;
 }
 .input,
@@ -140,7 +140,7 @@ textarea.input {
   gap: 2px;
   color: var(--api-ink);
   background: var(--api-soft);
-  padding: 5px 7px;
+  padding: 4px 8px;
   border: 1px solid var(--line);
 }
 .variable input {

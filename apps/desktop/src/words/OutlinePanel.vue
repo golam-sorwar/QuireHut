@@ -65,17 +65,17 @@ function replaceAll() {
 .outline {
   flex: none;
   width: 176px;
-  padding: 16px 10px;
+  padding: 16px 12px;
   overflow: auto;
   border-right: 1px solid var(--line);
   background: color-mix(in srgb, var(--sunken) 25%, var(--panel));
 }
 h2 {
   font-size: 14px;
-  padding: 6px 9px;
+  padding: 4px 8px;
   border-radius: 7px;
   background: var(--sunken);
-  margin: 0 0 9px;
+  margin: 0 0 8px;
 }
 small {
   font-size: 12px;
@@ -94,7 +94,7 @@ small {
   text-align: left;
   background: none;
   border: 0;
-  padding: 8px 10px;
+  padding: 8px 12px;
   max-width: 100%;
   font-weight: 600;
 }

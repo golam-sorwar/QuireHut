@@ -18,6 +18,8 @@ import LineHandle from './LineHandle.vue';
 import { useInsertMenu } from './insertMenu';
 import { linkedNote } from '../links/follow';
 import { figure } from '../pictures';
+import PictureTools from './PictureTools.vue';
+import { useSeenPictures } from './seen';
 import SelectionTools from './SelectionTools.vue';
 import type { Writing } from './writing';
 /** The open note: its title, its tags, the text and what it is linked with. */
@@ -31,7 +33,10 @@ const props = defineProps<{
 const emit = defineEmits<{
   open: [id: string];
   leave: [];
+  /** Asks for the words of a linked file. */
+  text: [handle: string];
   picture: [];
+  file: [];
   place: [];
   remind: [];
   due: [ids: string[]];
@@ -57,13 +62,16 @@ const {
   insertBlock,
   drawing,
 } = props.writing;
-const heading = useTemplateRef<HTMLInputElement>('heading');
 const links = ref<InstanceType<typeof NoteLinks> | null>(null);
 const reminder = ref<InstanceType<typeof NoteReminder> | null>(null);
 const source = (el: unknown) => (field.value = el as InstanceType<typeof SourceEditor> | null);
 const finished = shallowRef<InstanceType<typeof FinishedText> | null>(null);
 const page = (el: unknown) => (field.value = finished.value = el as InstanceType<typeof FinishedText> | null);
 const pictures = computed(() => (desk.value ? figure() : undefined));
+useSeenPictures(
+  () => desk.value,
+  () => desk.value?.lines.all(),
+);
 
 // ---- what "/" and "[[" offer ----
 const offers = (): WorkAction[] => [
@@ -77,6 +85,7 @@ const offers = (): WorkAction[] => [
   { label: 'Checklist', icon: 'checklist', run: checklist },
   { label: 'Table', icon: 'table', run: insertTable },
   { label: 'Picture', icon: 'image', run: () => emit('picture') },
+  { label: 'File', icon: 'doc', run: () => emit('file') },
   { label: 'Drawing', icon: 'pen', run: () => (drawing.value = true) },
   { label: 'Code', icon: 'code', run: () => insertBlock('```\n\n```', 4) },
   { label: 'Line across the page', icon: 'minus', run: () => insertBlock('---\n\n') },
@@ -98,7 +107,8 @@ const {
   linked: (n) => links.value?.pick(n),
 });
 const insertMenu = useTemplateRef<InstanceType<typeof InsertMenu>>('insertMenu'),
-  tools = useTemplateRef<InstanceType<typeof SelectionTools>>('tools');
+  tools = useTemplateRef<InstanceType<typeof SelectionTools>>('tools'),
+  photo = useTemplateRef<InstanceType<typeof PictureTools>>('photo');
 /** Opens another note. Addresses are never followed out of a notebook. */
 function follow(leaf: Leaf) {
   const to = leaf.kind === 'note' && note.value ? linkedNote(leaf.to ?? '', note.value, props.notes) : undefined;
@@ -109,7 +119,7 @@ function key(e: KeyboardEvent) {
   if (!e.isComposing && pressed(e) === 'Mod+Enter' && tick()) e.preventDefault();
   else if (raw.value) links.value?.key(e);
   else if (menu.value && !e.isComposing && insertMenu.value?.key(e)) e.preventDefault();
-  else if (e.key === 'Escape' && !e.isComposing && (close() || tools.value?.close())) e.preventDefault();
+  else if (e.key === 'Escape' && !e.isComposing && (close() || tools.value?.close() || photo.value?.close())) e.preventDefault();
   else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k' && desk.value) {
     const s = desk.value.selection.value;
     if (s.end > s.start && tools.value) {
@@ -124,7 +134,7 @@ function key(e: KeyboardEvent) {
     emit('leave');
   }
 }
-defineExpose({ title: () => heading.value?.focus(), reminder });
+defineExpose({ reminder });
 </script>
 <template>
   <article :inert="busy" :aria-label="name" data-scroll :class="{ raw }">
@@ -149,7 +159,6 @@ defineExpose({ title: () => heading.value?.focus(), reminder });
         :action="{ label: 'Dismiss', run: () => (pasteError = '') }"
       />
       <input
-        ref="heading"
         class="title"
         :value="note.title"
         aria-label="Title"
@@ -180,6 +189,7 @@ defineExpose({ title: () => heading.value?.focus(), reminder });
           @pasted="paste"
           @key="key"
           @follow="follow"
+          @full="photo?.look()"
         />
         <LineHandle v-if="finished" :key="desk.session" :field="finished" />
         <SelectionTools
@@ -189,6 +199,14 @@ defineExpose({ title: () => heading.value?.focus(), reminder });
           :selection="desk.selection.value"
           :off="!!menu"
           @follow="follow"
+        />
+        <PictureTools
+          v-if="finished"
+          ref="photo"
+          :field="finished"
+          :selection="desk.selection.value"
+          :off="!!menu"
+          :locked="desk.locked"
         />
         <InsertMenu v-if="menu" ref="insertMenu" :items="list" :query="query" :place="menu.place" @pick="pick" />
       </template>
@@ -226,6 +244,7 @@ defineExpose({ title: () => heading.value?.focus(), reminder });
       @open="emit('open', $event)"
       @focus="focus()"
       @links="change({ links: $event })"
+      @text="emit('text', $event)"
     />
   </article>
 </template>
@@ -253,7 +272,7 @@ article {
   border: 0;
 }
 .title {
-  margin-top: 28px;
+  margin-top: 24px;
   font: 600 27px/1.3 var(--display);
 }
 .tags {
@@ -300,7 +319,7 @@ article > :deep(.finished) {
   flex: 1 0 auto;
   min-height: 160px;
   margin: 8px 24px 0;
-  font-size: 15px;
+  font-size: 14px;
   line-height: 1.65;
 }
 article > :deep(.source) {

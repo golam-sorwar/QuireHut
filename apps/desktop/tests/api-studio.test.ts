@@ -1,6 +1,7 @@
 import { flushPromises, mount } from '@vue/test-utils';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as bridge from '@/lib/bridge';
+import { fromMenu } from './api-menu';
 import type { ApiProject } from '@/bindings/ApiProject';
 import ApiStudio from '@/components/devtools/api/ApiWorkspace.vue';
 import { blankProject, prepare, snippets, serializable, type Secrets } from '@/components/devtools/api/request';
@@ -91,7 +92,7 @@ it('round trips the project without sending or retaining a secret and protects u
   }) as typeof bridge.call);
   const w = mount(ApiStudio, { attachTo: document.body });
   const press = async (text: string) => {
-    const b = w.findAll('button').find((b) => b.text().trim() === text);
+    const b = w.findAll('button').find((b) => b.text().trim() === text || b.attributes('aria-label') === text);
     expect(b, text).toBeDefined();
     await b!.trigger('click');
     await flushPromises();
@@ -108,16 +109,16 @@ it('round trips the project without sending or retaining a secret and protects u
   expect(w.text()).not.toContain(value);
   expect(w.emitted('dirty')?.at(-1)).toEqual([true]);
   await press('Save project');
-  await press('Export project');
+  await fromMenu(w, 'File', 'Export project');
   expect(saved).toHaveLength(2);
   expect(saved[0]?.requests[0]?.headers).toEqual([secret('Authorization')]);
   expect(saved[1]).toEqual(saved[0]);
   expect(w.emitted('dirty')?.at(-1)).toEqual([false]);
   await w.get('[aria-label="Project name"]').setValue('Edited');
-  await press('New project');
+  await fromMenu(w, 'File', 'New project');
   expect(document.body.textContent).toContain('Discard');
   await press('Keep editing');
-  await press('Open project');
+  await fromMenu(w, 'File', 'Open project');
   await press('Discard changes');
   expect(w.get<HTMLInputElement>('[aria-label="Project name"]').element.value).toBe('Recipes');
   await press('Headers');
@@ -226,7 +227,7 @@ describe('pasted credentials', () => {
     const press = async (name: string) => {
       await w
         .findAll('button')
-        .find((b) => b.text().trim() === name)!
+        .find((b) => b.text().trim() === name || b.attributes('aria-label') === name)!
         .trigger('click');
       await flushPromises();
     };
@@ -240,7 +241,8 @@ describe('pasted credentials', () => {
           .attributes('disabled'),
       ).toBeDefined();
       for (const action of ['Save project', 'Export project']) {
-        await press(action);
+        if (action === 'Export project') await fromMenu(w, 'File', action);
+        else await press(action);
         expect(w.get('[role="alert"]').text()).toContain('secret variable');
       }
       expect(call).not.toHaveBeenCalled();
@@ -301,7 +303,8 @@ describe('credentials in templates and mock routes', () => {
     await w.get('[aria-label="Variable 1 value"]').setValue(value);
     await press('Add environment');
     for (const action of ['Export project', 'Save project']) {
-      await press(action);
+      if (action === 'Export project') await fromMenu(w, 'File', action);
+      else await press(action);
       expect(call).not.toHaveBeenCalled();
       expect(w.get('[role="alert"]').text()).toContain('secret variable');
     }
@@ -324,11 +327,7 @@ describe('credentials in templates and mock routes', () => {
       if (args.ask.act === 'open') return source;
     }) as typeof bridge.call);
     const w = mount(ApiStudio);
-    await w
-      .findAll('button')
-      .find((b) => b.text().trim() === 'Open project')!
-      .trigger('click');
-    await flushPromises();
+    await fromMenu(w, 'File', 'Open project');
     expect(w.get('[role="alert"]').text()).toMatch(/secret/i);
     expect(w.text()).not.toContain(value);
     w.unmount();

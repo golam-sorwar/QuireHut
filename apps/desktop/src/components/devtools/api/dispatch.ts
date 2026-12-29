@@ -25,11 +25,22 @@ function address(input: string) {
 function local(url: URL) {
   return /^(localhost|127(?:\.\d+){3}|\[::1\])$/.test(url.hostname);
 }
+const here = 'Sends to this computer',
+  unknown = 'Check the server address';
 export function displayTarget(input: string) {
   const url = address(input);
-  if (!url) return 'Check the server address';
-  if (local(url)) return 'Sends to this computer';
+  if (!url) return unknown;
+  if (local(url)) return here;
   return 'Sends to ' + url.host + (url.protocol === 'http:' ? ' · Not encrypted' : '');
+}
+/** Whether a destination is a server that is not on this computer. */
+export const away = (destination: string) => destination !== here && destination !== unknown;
+/** Where requests may go, and what that means for the destination a request has now. */
+export function reach(destination: string, allowed: boolean) {
+  if (allowed)
+    return away(destination) ? destination : destination === here ? here + ' · Other servers allowed' : 'Other servers allowed';
+  const [host] = destination.replace('Sends to ', '').split(' · ');
+  return 'This computer only' + (away(destination) ? ' · ' + host + ' is not allowed' : '');
 }
 
 type Setting = { act: 'clear' | 'enable' | 'identity' | 'authority' } | { act: 'proxy'; address: string };

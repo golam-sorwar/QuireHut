@@ -243,6 +243,11 @@ impl Change {
                 i += 1;
                 continue;
             }
+            // A column of a table can have a name that looks like a cell.
+            if c == b'[' && !quote {
+                i = rename::bracket(bytes, i)?;
+                continue;
+            }
             if quote
                 || !(c.is_ascii_alphabetic() || c == b'$' || (self.row && c.is_ascii_digit()))
                 || (i > 0 && (bytes[i - 1].is_ascii_alphanumeric() || matches!(bytes[i - 1], b'.' | b'_')))
@@ -638,6 +643,9 @@ fn shift_cols(src: &str, cols: El, change: Change) -> Result<String> {
         return Ok(src[cols.range()].to_owned());
     }
     let mut out = opening(src, cols, &[])?;
+    let mut items = vec![];
+    let mut list = vec![];
+    let mut previous = 0;
     for col in cols.kids("col") {
         let min = col
             .at("min")
@@ -647,15 +655,60 @@ fn shift_cols(src: &str, cols: El, change: Change) -> Result<String> {
             .at("max")
             .and_then(|s| s.parse::<usize>().ok())
             .ok_or_else(unsupported)?;
-        if let Some((nmin, nmax)) = change.remap_range(min, max)? {
-            out.push_str(&append_to(
-                src,
-                col,
-                "",
-                &[("min", Some(nmin.to_string())), ("max", Some(nmax.to_string()))],
-            )?);
+        if min <= previous || max < min || max > 16_384 {
+            return Err(unsupported());
+        }
+        previous = max;
+        list.push((min, max, col));
+        let ends = |a: usize, b: usize| {
+            let ends = [("min", Some(a.to_string())), ("max", Some(b.to_string()))];
+            append_to(src, col, "", &ends)
+        };
+        if change.to.is_none() {
+            if let Some((a, b)) = change.remap_range(min, max)? {
+                items.push((a, ends(a, b)?));
+            }
+            continue;
+        }
+        // The columns of one item can go to different places.
+        let mut now = vec![];
+        for n in min..=max {
+            now.extend(change.remap(n)?);
+        }
+        now.sort_unstable();
+        for part in now.chunk_by(|a, b| a + 1 == *b) {
+            if let [a, ..] = part {
+                items.push((*a, ends(*a, a + part.len() - 1)?));
+            }
         }
     }
+    if !change.delete && change.to.is_none() && change.at > 1 {
+        // Inside of one item it was made longer. Between two of a group the new column belongs to it too.
+        let at = |n: usize| list.iter().find(|(a, b, _)| (*a..=*b).contains(&n));
+        if let (Some(left), Some(right)) = (at(change.at - 1), at(change.at)) {
+            let level = levels::between(Some(left.2), Some(right.2));
+            if left.0 != right.0 && level > 0 {
+                let ends = |c: El| {
+                    let n = Some(change.at.to_string());
+                    append_to(
+                        src,
+                        c,
+                        "",
+                        &[
+                            ("min", n.clone()),
+                            ("max", n),
+                            ("collapsed", None),
+                            ("hidden", None),
+                            ("outlineLevel", Some(level.to_string())),
+                        ],
+                    )
+                };
+                items.push((change.at, ends(left.2)?));
+            }
+        }
+    }
+    items.sort_by_key(|i| i.0);
+    out.extend(items.into_iter().map(|i| i.1));
     out.push_str("</cols>");
     Ok(out)
 }
@@ -874,8 +927,8 @@ pub(super) fn shift(src: &str, change: Change, sheet: &str) -> Result<(String, H
                 changes.push((child.range(), shift_cf(src, child, change, sheet)?));
             }
             "hyperlinks" => changes.push((child.range(), shift_links(src, child, change, sheet)?)),
-            // Comments, pictures and charts move in their own parts.
-            "legacyDrawing" | "drawing" | "headerFooter" => {}
+            // Comments, pictures, charts and tables move in their own parts.
+            "legacyDrawing" | "drawing" | "headerFooter" | "tableParts" => {}
             // It is off here and only says what it allows when it is on.
             "sheetProtection" => {}
             // A page ends after the same row or column as before.
@@ -893,12 +946,8 @@ pub(super) fn shift(src: &str, change: Change, sheet: &str) -> Result<(String, H
                 }
             }
             "autoFilter" => {
-                if let Some(area) = child.at("ref") {
-                    if let Some(next) = shift_area(area, change)? {
-                        changes.push((child.range(), append_to(src, child, "", &[("ref", Some(next))])?));
-                    } else {
-                        changes.push((child.range(), String::new()));
-                    }
+                if child.at("ref").is_some() {
+                    changes.push((child.range(), views::moved_filter(src, child, change)?));
                 }
             }
             _ => return Err(unsupported()),
@@ -968,6 +1017,23 @@ pub(super) fn shift(src: &str, change: Change, sheet: &str) -> Result<(String, H
             .is_some()
         {
             return Err(unsupported());
+        }
+    }
+    if change.row && !change.delete && change.to.is_none() && change.at > 1 {
+        // A new row between two of a group belongs to it too.
+        let (mut above, mut below, mut n) = (None, None, 0);
+        for row in data.kids("row") {
+            n = row_number(row, n)?;
+            if n + 1 == change.at {
+                above = Some(row);
+            } else if n == change.at {
+                below = Some(row);
+            }
+        }
+        let level = levels::between(above, below);
+        if level > 0 {
+            let row = format!(r#"<row r="{}" outlineLevel="{level}"/>"#, change.at);
+            rows.entry(change.at).or_insert(row);
         }
     }
     if let Some(dim) = root.kid("dimension") {

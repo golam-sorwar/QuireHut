@@ -1,7 +1,7 @@
 import type { OpenedFile } from '@/bindings/OpenedFile';
 import type { SheetContent } from '@/bindings/SheetContent';
 import type { WorkbookSummary } from '@/bindings/WorkbookSummary';
-import { asError, call } from '@/lib/bridge';
+import { AppError, asError, call } from '@/lib/bridge';
 import { defaultImportOptions, type DataTable, type DataImportOptions } from '@/lib/data';
 import { explain } from '@/lib/format';
 import { plainSheet } from './view';
@@ -37,6 +37,11 @@ export async function content(file: OpenedFile, sheet: string, options: DataImpo
   }
 }
 
+/** Why a change was not made, in the words of whoever refused it. */
+export function reason(e: unknown) {
+  if (e instanceof AppError) return 'detail' in e.info ? e.info.detail : readFailure(e);
+  return e instanceof Error ? e.message : readFailure(e);
+}
 export function readFailure(e: unknown) {
   const error = asError(e);
   if (

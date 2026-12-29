@@ -20,6 +20,8 @@ export const commands = {
   delete: ['Delete selection', 'Delete'],
   jobs: ['What’s running', 'Mod+J'],
   settings: ['Settings', 'Mod+,'],
+  /** Works over other programs too, so it has no keys until someone chooses them. */
+  'quick-note': ['Quick note from any program', ''],
   'md-view': ['Markdown: next view', 'Alt+Shift+V'],
   'md-side': ['Markdown: outline', 'Mod+Shift+L'],
   'md-switch': ['Markdown: go to a document', 'Mod+Shift+O'],

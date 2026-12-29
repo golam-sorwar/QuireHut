@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 /** From an empty studio to a first answer, a chained run and a pasted command, all on this computer. */
-export default async function apiFirst({ page, view, tool, press, shot }) {
+export default async function apiFirst({ page, view, tool, press, menu, shot, answer, out }) {
   const local = new URL(page.url()).origin;
   await page.route(/^https?:/, (route) => (new URL(route.request().url()).origin === local ? route.continue() : route.abort()));
   const field = (name) => view().getByLabel(name, { exact: true });
@@ -18,6 +20,41 @@ export default async function apiFirst({ page, view, tool, press, shot }) {
   assert.ok(Date.now() - began < 30000, 'A first answer within half a minute');
   await view().getByText('2 of 2 checks passed').waitFor();
   await shot('api-first');
+
+  // Every area has its list in the same place, with a search and one way to add.
+  const areas = [
+    ['Requests', 'Request list', 'Search requests', 'New request'],
+    ['Environments', 'Environment list', 'Search environments', 'Add environment'],
+    ['Mock server', 'Routes', 'Search routes', 'Add route'],
+    ['Sample data', 'Sample tables', 'Search tables', 'Add table'],
+    ['History', 'Recent requests', 'Search history', ''],
+  ];
+  const places = new Set();
+  for (const [area, list, search, add] of areas) {
+    await view().getByRole('tab', { name: area, exact: true }).click();
+    const { x, y, width } = await field(list).boundingBox();
+    places.add([x, y, width].map(Math.round).join());
+    if (add) assert.equal(await view().getByRole('button', { name: add, exact: true }).count(), 1, add);
+    await field(search).fill('zebra');
+    await field(list).getByText(area === 'Sample data' ? 'No tables yet' : 'Nothing found', { exact: true }).waitFor();
+    await field(search).press('Escape');
+    assert.equal(await field(search).inputValue(), '');
+  }
+  assert.equal(places.size, 1, 'The lists share one place: ' + [...places].join(' '));
+  await view().getByRole('tab', { name: 'Requests', exact: true }).click();
+
+  // Save sits beside Send and says when there is nothing left to save.
+  const file = join(out, 'Shop.api.json');
+  await answer(file);
+  const save = view().locator('.address').getByRole('button', { name: 'Save project', exact: true });
+  await save.click();
+  await view().getByText('Project saved without secret values.').waitFor();
+  assert.ok(existsSync(file));
+  await save.and(view().locator('[title="Nothing to save"]')).waitFor();
+  const written = readFileSync(file, 'utf8');
+  await save.click({ force: true });
+  await view().getByText('Nothing to save. The project has not changed.').waitFor();
+  assert.equal(readFileSync(file, 'utf8'), written);
 
   await press('Run folder');
   const runner = view().getByRole('region', { name: 'Run folder' });
@@ -45,6 +82,32 @@ export default async function apiFirst({ page, view, tool, press, shot }) {
   await field('Header 1 value').fill('synthetic-entered');
   await press('Send request');
   await field('Response body').getByText('Ruler').waitFor();
+
+  // The console lists what was sent, newest last, and never a secret.
+  await field('Address').fill(server + '/products/synthetic-entered');
+  await press('Send request');
+  await view().getByRole('group', { name: 'Response sections' }).waitFor();
+  await field('Address').fill('http://192.0.2.1/x');
+  await view().getByText('This computer only · 192.0.2.1 is not allowed').waitFor();
+  await press('Send request');
+  await view().getByText('QuireHut sends requests only to this computer.').first().waitFor();
+  await view().locator('.status-bar').getByRole('button', { name: 'Console', exact: true }).click();
+  const sent = field('Sent requests').locator('tbody tr');
+  // One request, a run of three, the pasted one and the last two.
+  assert.equal(await sent.count(), 7);
+  assert.match(await sent.first().innerText(), /GET[^]*\/products[^]*200 OK[^]* ms[^]* B/);
+  assert.match(await sent.last().innerText(), /192\.0\.2\.1\/x[^]*only to this computer[^]*No answer/);
+  assert.ok(!(await field('Sent requests').innerText()).includes('synthetic'), 'No secret in the console');
+  await shot('api-console');
+  await page.keyboard.press('Escape');
+  await sent.first().waitFor({ state: 'detached' });
+  await view().getByText('This computer only', { exact: false }).first().waitFor();
+  await menu('View', 'Console');
+  await sent.first().waitFor();
+  await press('Clear console');
+  await field('Sent requests').getByText('No requests yet', { exact: false }).waitFor();
+  await press('Close console');
+  await field('Address').fill(server + '/products');
 
   // With a mark on every section they still share one line, and the narrowest window keeps "Stop server" in reach.
   await section('Query');

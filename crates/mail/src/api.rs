@@ -1,6 +1,7 @@
 //! Loopback REST API for the Email Sandbox, used by automated tests and the CLI.
+use crate::mime::{safe_content_type, safe_filename};
 use crate::service::MailService;
-use crate::store::now_ms;
+use crate::smtp::{wait_for_client, wait_for_clients};
 use crate::*;
 use ff_core::FfError;
 use serde_json::{json, Value};
@@ -9,7 +10,12 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+const MAX_CONNECTIONS: usize = 128;
+/// Only the rules for simulated failures are sent here, and they are small.
+const MAX_BODY_BYTES: usize = 1 << 20;
+const READ_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub fn serve(listener: TcpListener, service: Arc<MailService>, project: MailProject, stop: Arc<AtomicBool>) {
     if listener.set_nonblocking(true).is_err() {
@@ -19,16 +25,24 @@ pub fn serve(listener: TcpListener, service: Arc<MailService>, project: MailProj
     while !stop.load(Ordering::Relaxed) {
         match listener.accept() {
             Ok((stream, peer)) => {
-                if !peer.ip().is_loopback() || Arc::strong_count(&connections) > 128 {
+                if !peer.ip().is_loopback() {
+                    continue;
+                }
+                if Arc::strong_count(&connections) > MAX_CONNECTIONS {
+                    let mut stream = stream;
+                    let _ = stream.set_nonblocking(false);
+                    let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
+                    let busy = json!({"error": "too many connections, try again"});
+                    json_reply(&mut stream, 503, &busy);
                     continue;
                 }
                 let slot = connections.clone();
                 let svc = service.clone();
                 let proj = project.clone();
                 let flag = stop.clone();
-                std::thread::spawn(move || {
+                let _ = std::thread::Builder::new().spawn(move || {
+                    let _slot = slot;
                     let _ = serve_request(stream, svc, proj, flag);
-                    drop(slot);
                 });
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -37,6 +51,7 @@ pub fn serve(listener: TcpListener, service: Arc<MailService>, project: MailProj
             Err(_) => std::thread::sleep(Duration::from_millis(100)),
         }
     }
+    wait_for_clients(&connections);
 }
 
 fn percent_decode(s: &str) -> String {
@@ -187,6 +202,7 @@ fn reason(code: u16) -> &'static str {
         405 => "Method Not Allowed",
         408 => "Request Timeout",
         500 => "Internal Server Error",
+        503 => "Service Unavailable",
         _ => "OK",
     }
 }
@@ -216,6 +232,21 @@ pub(crate) fn respond(stream: &mut TcpStream, code: u16, kind: &str, body: &[u8]
     let _ = stream.write_all(head.as_bytes());
     let _ = stream.write_all(body);
     let _ = stream.flush();
+}
+
+/// The name for programs that only read ASCII, and the full name beside it (RFC 6266).
+fn disposition(name: &str) -> String {
+    let name = safe_filename(name);
+    let plain: String = name.chars().map(|c| if c.is_ascii() { c } else { '_' }).collect();
+    let mut full = String::with_capacity(name.len());
+    for b in name.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+            full.push(b as char);
+        } else {
+            full.push_str(&format!("%{b:02X}"));
+        }
+    }
+    format!("Content-Disposition: attachment; filename=\"{plain}\"; filename*=UTF-8''{full}\r\n")
 }
 
 fn json_reply(stream: &mut TcpStream, code: u16, value: &Value) {
@@ -273,10 +304,14 @@ fn serve_request(
     stop: Arc<AtomicBool>,
 ) -> std::io::Result<()> {
     let _ = stream.set_nonblocking(false);
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
+    let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
+    let _ = stream.set_nodelay(true);
     let mut writer = stream.try_clone()?;
     let mut reader = BufReader::new(stream);
+    if !wait_for_client(&mut reader, &stop, READ_TIMEOUT)? {
+        return Ok(());
+    }
     let Some(line) = read_http_line(&mut reader, 16 << 10)? else {
         return Ok(());
     };
@@ -345,7 +380,7 @@ fn serve_request(
         return Ok(());
     }
     let length = length.unwrap_or_default();
-    if length > 32 << 20 {
+    if length > MAX_BODY_BYTES {
         json_reply(&mut writer, 400, &json!({"error": "request body too large"}));
         return Ok(());
     }
@@ -394,7 +429,7 @@ fn serve_request(
                 .and_then(|v| v.parse::<u64>().ok())
                 .unwrap_or(10_000)
                 .min(120_000);
-            let deadline = now_ms() + timeout as i64;
+            let deadline = Instant::now() + Duration::from_millis(timeout);
             let subject = query.get("subject").cloned().unwrap_or_default();
             let from = query.get("from").cloned().unwrap_or_default();
             let to = query.get("to").cloned().unwrap_or_default();
@@ -441,7 +476,7 @@ fn serve_request(
                         return Ok(());
                     }
                 }
-                if now_ms() >= deadline || stop.load(Ordering::Relaxed) {
+                if Instant::now() >= deadline || stop.load(Ordering::Relaxed) {
                     json_reply(
                         &mut writer,
                         404,
@@ -486,24 +521,8 @@ fn serve_request(
         ("GET", ["api", "messages", id, "attachments", index]) => match (id.parse::<i64>(), index.parse::<u32>()) {
             (Ok(id), Ok(index)) => match service.attachment_bytes(&project.id, id, index) {
                 Ok((name, kind, bytes)) => {
-                    let safe_name: String = name
-                        .chars()
-                        .map(|c| {
-                            if c.is_control() || matches!(c, '"' | '\\' | '/' | ';') {
-                                '_'
-                            } else {
-                                c
-                            }
-                        })
-                        .collect();
-                    let safe_kind = safe_attachment_content_type(&kind);
-                    respond(
-                        &mut writer,
-                        200,
-                        &safe_kind,
-                        &bytes,
-                        &format!("Content-Disposition: attachment; filename=\"{safe_name}\"\r\n"),
-                    );
+                    let kind = safe_attachment_content_type(&safe_content_type(&kind));
+                    respond(&mut writer, 200, &kind, &bytes, &disposition(&name));
                 }
                 Err(e) => error_reply(&mut writer, 404, &e),
             },

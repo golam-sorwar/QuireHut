@@ -1,8 +1,18 @@
-import { onBeforeUnmount, watch, type Ref } from 'vue';
+import { onBeforeUnmount, shallowRef, watch, type Ref } from 'vue';
 import type { OpenedFile } from '@/bindings/OpenedFile';
+import { remembered } from '@/components/work/panels';
 import { call } from '@/lib/bridge';
 import { dropped, openFiles } from '@/lib/store';
-import { notebook } from '../notebook';
+import { firstPage } from '../links/firstPage';
+import { notebook, problem } from '../notebook';
+import { keepFile } from '../pictures';
+
+/** What becomes of a file that holds words: its content in the note, a card that opens it, or a note of its own. */
+export type Way = 'content' | 'attach' | 'notes';
+/** The answer that a person gave for all files, or `ask`. */
+export const usualWay = () => remembered<string>('notes.files', 'ask');
+const pictures = /\.(?:png|jpe?g|webp|heic|heif|avif|tiff?|bmp|gif)$/i;
+const words = /\.(?:docx|xlsx|xlsm|ods|csv|tsv|pptx|html?|txt|md)$/i;
 
 interface Target {
   /** Whether a note is open that can take something. */
@@ -10,40 +20,102 @@ interface Target {
   run: (action: () => Promise<void>, focus?: boolean) => Promise<void>;
   /** Puts words where the cursor is. */
   put: (words: string) => void;
+  /** Puts the content of a file below the line with the cursor, apart from the words around it. */
+  block: (words: string) => void;
   link: (raw: string) => boolean;
   said: (message: string) => void;
+  /** Makes a note of each file. */
+  apart: (handles: string[]) => Promise<void>;
 }
-/** Files dropped on the window while a note is open: pictures come into the text, others are linked from the note. */
+/** The content of a file as the Markdown of a note. Its pictures are in the notebook then. */
+export async function contents(handle: string) {
+  return notebook<{ text: string; leftOut: string[] }>({ act: 'contents', handle });
+}
+/** Files dropped on the window while a note is open: pictures come into the text, a PDF becomes a card, and a person says
+ * what becomes of the others. */
 export function useDropped(visible: Ref<boolean>, to: Target) {
+  /** Files that wait for an answer. */
+  const asking = shallowRef<OpenedFile[]>();
+  const forget = (files: OpenedFile[]) => {
+    const handles = files.map((f) => f.handle).filter(Boolean);
+    if (handles.length) void call('forget', { handles }).catch(() => undefined);
+  };
   function take(files: OpenedFile[]) {
     if (!to.open()) return void openFiles(files);
+    const usual = usualWay().value,
+      open = files.filter((f) => f.handle && words.test(f.name));
+    if (!open.length || usual === 'attach' || usual === 'content') return add(files, usual === 'content' ? 'content' : 'attach');
+    dismiss();
+    asking.value = open;
+    const rest = files.filter((f) => !open.includes(f));
+    if (rest.length) add(rest, 'attach');
+  }
+  function pick(way: Way, always: boolean) {
+    const files = asking.value ?? [];
+    asking.value = undefined;
+    if (always) usualWay().value = way;
+    add(files, way);
+  }
+  function dismiss() {
+    forget(asking.value ?? []);
+    asking.value = undefined;
+  }
+  function add(files: OpenedFile[], way: Way) {
     void to.run(async () => {
-      const refused: string[] = [];
-      for (const file of files) {
-        if (!file.handle) refused.push(file.name);
-        else if (/\.(?:png|jpe?g|webp)$/i.test(file.name)) {
+      const refused: string[] = [],
+        left: string[] = [],
+        shrunk: string[] = [];
+      let unclear = false;
+      try {
+        if (way === 'notes') return await to.apart(files.map((f) => f.handle));
+        for (const file of files) {
           try {
-            const reference = await notebook<string>({ act: 'keepPicture', handle: file.handle });
-            const words = file.name.replace(/\.\w+$/, '').replace(/[\\[\]<>`*_|\s]+/g, ' ');
-            to.put('![' + words.trim() + '](' + reference + ')');
-          } catch {
-            refused.push(file.name);
+            if (!file.handle) throw new Error();
+            if (pictures.test(file.name)) {
+              const { reference, smaller } = await keepFile(file.handle, file.name, file.bytes);
+              if (smaller) shrunk.push(file.name);
+              const name = file.name.replace(/\.\w+$/, '').replace(/[\\[\]<>`*_|\s]+/g, ' ');
+              to.put('![' + name.trim() + '](' + reference + ')');
+            } else if (way === 'content' && words.test(file.name)) {
+              const { text, leftOut } = await contents(file.handle);
+              to.block(text.trim());
+              left.push(...leftOut);
+            } else {
+              const id = await call('linkFile', { handle: file.handle });
+              const look = /\.pdf$/i.test(file.name) ? await firstPage(file.handle) : {};
+              if (!to.link(JSON.stringify({ version: 1, key: crypto.randomUUID(), id, name: file.name, ...look })))
+                throw new Error();
+            }
+          } catch (e) {
+            // The reason can begin with the name of the file.
+            if (way === 'content' && words.test(file.name))
+              refused.push(
+                file.name +
+                  ' (' +
+                  problem(e)
+                    .replace(/^[^:]*\.\w+: /, '')
+                    .replace(/\.$/, '') +
+                  ')',
+              );
+            else {
+              refused.push(file.name);
+              unclear = true;
+            }
           }
-        } else {
-          const id = await call('linkFile', { handle: file.handle }).catch(() => undefined);
-          if (!id || !to.link(JSON.stringify({ version: 1, key: crypto.randomUUID(), id, name: file.name })))
-            refused.push(file.name);
         }
+      } finally {
+        forget(files);
       }
-      const handles = files.map((f) => f.handle).filter(Boolean);
-      void call('forget', { handles }).catch(() => undefined);
+      const several = (list: string[]) =>
+        list.slice(0, 3).join(', ') + (list.length > 3 ? ' and ' + (list.length - 3) + ' more' : '');
       if (refused.length)
         to.said(
           'Not added: ' +
-            refused.slice(0, 3).join(', ') +
-            (refused.length > 3 ? ' and ' + (refused.length - 3) + ' more' : '') +
-            '. Use PNG, JPEG or WebP pictures up to 8 MB, and at most 100 links in a note.',
+            several(refused) +
+            (unclear ? '. Check that the file opens in QuireHut. A note can have up to 100 links.' : '.'),
         );
+      else if (left.length) to.said('Left out: ' + several(left));
+      else if (shrunk.length) to.said('Added as a smaller copy: ' + several(shrunk) + '. The file stays as it is.');
     }, true);
   }
   watch(
@@ -55,6 +127,8 @@ export function useDropped(visible: Ref<boolean>, to: Target) {
     { immediate: true },
   );
   onBeforeUnmount(() => {
+    dismiss();
     if (dropped.value === take) dropped.value = null;
   });
+  return { asking, take, pick, dismiss };
 }

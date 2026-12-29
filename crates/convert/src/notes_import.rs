@@ -1,4 +1,4 @@
-//! Read note exports as data. Archive names are only keys in memory. An import
+//! Read note exports and other files as data. Archive names are only keys in memory. An import
 //! cannot fetch an attachment, follow a link on disk or pick an output name.
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use ff_core::{FfError, Result};
@@ -11,6 +11,15 @@ use std::{
     io::{Cursor, Read},
     sync::LazyLock,
 };
+
+mod files;
+#[cfg(test)]
+mod made;
+mod page;
+mod pdf;
+mod pictures;
+mod sheets;
+mod slides;
 
 const MAX: usize = 32 << 20;
 const BODY: usize = 2 << 20;
@@ -53,6 +62,12 @@ pub struct Batch {
     skipped: Vec<String>,
     #[serde(skip)]
     used: usize,
+    /// What the Office files so far came to when they were unpacked.
+    #[serde(skip)]
+    unpacked: u64,
+    /// Points of the pictures that were written again.
+    #[serde(skip)]
+    points: u64,
 }
 
 fn date(raw: &str) -> Option<u64> {
@@ -94,6 +109,19 @@ fn title(name: &str) -> String {
         .filter(|(_, s)| s.len() == 32 && s.bytes().all(|c| c.is_ascii_hexdigit()))
         .map_or(stem, |v| v.0)
         .to_owned()
+}
+
+fn ending(name: &str) -> String {
+    name.rsplit('.').next().unwrap_or("").to_ascii_lowercase()
+}
+/// Takeout adds a page of its own for each Keep note and one to browse them.
+fn is_copy(key: &str, all: &[String]) -> bool {
+    let Some((stem, _)) = key.rsplit_once('.').filter(|_| ending(key) == "html") else {
+        return false;
+    };
+    let note = |k: &&String| ending(k) == "json";
+    let browser = label(key) == "archive_browser.html";
+    all.iter().filter(note).any(|k| browser || k[..k.len() - 5] == *stem)
 }
 
 fn safe(key: &str) -> bool {
@@ -160,10 +188,14 @@ impl Batch {
         if d.title.trim().is_empty() {
             d.title = title(name);
         }
-        if d.text.len() > BODY
-            || d.title.chars().count() > 240
-            || d.tags.len() > 100
-            || d.tags.iter().map(String::len).sum::<usize>() > 32768
+        if d.text.len() > BODY {
+            self.skip_because(
+                name,
+                "This file has more text than a note can hold. Split it into smaller files first.",
+            );
+            return Ok(());
+        }
+        if d.title.chars().count() > 240 || d.tags.len() > 100 || d.tags.iter().map(String::len).sum::<usize>() > 32768
         {
             self.skip(name);
             return Ok(());
@@ -245,6 +277,10 @@ impl Batch {
         };
         if !v["textContent"].is_string() && !v["listContent"].is_array() && !v["attachments"].is_array() {
             self.skip(name);
+            return Ok(());
+        }
+        if v["isTrashed"] == true {
+            self.skip_because(name, "This note was in the bin.");
             return Ok(());
         }
         let mut d = Draft {
@@ -342,7 +378,7 @@ impl Batch {
                 self.skip(&d.title);
                 continue;
             };
-            en_text(body.root_element(), &mut d.text);
+            en_text(body.root_element(), &mut d.text, true);
             for r in n.children().filter(|n| n.has_tag_name("resource")) {
                 let Some(raw) = r.children().find(|c| c.has_tag_name("data")).and_then(|c| c.text()) else {
                     self.skip(&d.title);
@@ -363,12 +399,16 @@ impl Batch {
     }
 
     fn one(&mut self, name: &str, data: &[u8], modified: u64, files: &Files) -> Result<()> {
+        let kind = ending(name);
+        if files::KINDS.contains(&&*kind) {
+            return self.file(name, &kind, data, modified, files);
+        }
         let Ok(raw) = std::str::from_utf8(data) else {
             self.skip(name);
             return Ok(());
         };
         let raw = raw.trim_start_matches('\u{feff}');
-        match name.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
+        match &*kind {
             "enex" => self.evernote(raw, name),
             "json" => self.keep(name, raw, files),
             "md" => self.markdown(name, raw, modified, files),
@@ -379,6 +419,28 @@ impl Batch {
         }
     }
 
+    /// Reads files that were chosen together, so that notes of one folder find each other.
+    pub fn add_all(&mut self, inputs: &[(String, Vec<u8>, u64)]) -> Result<()> {
+        let mut beside = Files::new();
+        for (name, bytes, modified) in inputs.iter().filter(|i| ending(&i.0) == "md") {
+            beside.insert(name.clone(), (bytes.clone(), *modified));
+        }
+        // Two files with one name can come from different folders. Then nobody can say which one is meant.
+        let mut names = std::collections::HashSet::new();
+        for (name, ..) in inputs {
+            if !names.insert(name) {
+                beside.remove(name);
+            }
+        }
+        for (name, bytes, modified) in inputs {
+            if ending(name) == "zip" {
+                self.add(name, bytes, *modified)?;
+            } else {
+                self.one(name, bytes, *modified, &beside)?;
+            }
+        }
+        Ok(())
+    }
     pub fn add(&mut self, name: &str, bytes: &[u8], modified: u64) -> Result<()> {
         if bytes.len() > MAX {
             return Err(large());
@@ -436,10 +498,10 @@ impl Batch {
                 self.skip(&key);
                 continue;
             }
-            match key.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
+            match &*ending(&key) {
                 "md" | "enex" | "json" => keys.push(key.clone()),
-                "jpeg" | "jpg" | "png" | "webp" => {}
-                "html" if zip.len() > 1 => continue, // Takeout also includes an HTML copy.
+                kind if files::KINDS.contains(&kind) => keys.push(key.clone()),
+                "jpeg" | "jpg" | "png" | "webp" | "gif" | "bmp" | "tif" | "tiff" => {}
                 _ => {
                     self.skip(&key);
                     continue;
@@ -450,9 +512,9 @@ impl Batch {
         if keys.is_empty() {
             self.skip(name);
         }
-        for key in keys {
-            let (bytes, modified) = &files[&key];
-            self.one(&key, bytes, *modified, &files)?;
+        for key in keys.iter().filter(|k| !is_copy(k, &keys)) {
+            let (bytes, modified) = &files[key];
+            self.one(key, bytes, *modified, &files)?;
         }
         Ok(())
     }
@@ -466,10 +528,55 @@ impl Batch {
     }
 }
 
-fn en_text(root: Node<'_, '_>, out: &mut String) {
+/// The rows of a table as Markdown. A table inside of a cell becomes words of the cell.
+fn en_table(table: Node<'_, '_>, out: &mut String) {
+    let mut rows: Vec<Vec<String>> = vec![];
+    let mut pending = vec![table];
+    while let Some(n) = pending.pop() {
+        match n.tag_name().name() {
+            "tr" => {
+                let cells = n.children().filter(|c| matches!(c.tag_name().name(), "td" | "th"));
+                let words = |c| {
+                    let mut text = String::new();
+                    en_text(c, &mut text, false);
+                    text.split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                        .replace('|', "\\|")
+                };
+                rows.push(cells.map(words).collect());
+            }
+            _ => pending.extend(n.children().filter(Node::is_element).rev()),
+        }
+    }
+    let wide = rows.iter().map(Vec::len).max().unwrap_or(0);
+    // One long row among many short ones would become far more text than the file has.
+    if wide == 0 || rows.len() * wide > 200_000 {
+        for row in rows {
+            out.push('\n');
+            out.push_str(&row.join(" | "));
+        }
+        out.push('\n');
+        return;
+    }
+    out.push_str("\n\n");
+    for (i, mut row) in rows.into_iter().enumerate() {
+        row.resize(wide, String::new());
+        out.push_str(&format!("| {} |\n", row.join(" | ")));
+        if i == 0 {
+            out.push_str(&format!("|{}\n", " --- |".repeat(wide)));
+        }
+    }
+    out.push('\n');
+}
+fn en_text(root: Node<'_, '_>, out: &mut String, tables: bool) {
     let mut pending = vec![(false, root)];
     while let Some((close, n)) = pending.pop() {
         if !close {
+            if tables && n.has_tag_name("table") {
+                en_table(n, out);
+                continue;
+            }
             pending.push((true, n));
             pending.extend(n.children().rev().map(|child| (false, child)));
         }
@@ -488,7 +595,7 @@ fn en_text(root: Node<'_, '_>, out: &mut String) {
                     out.push_str(&format!(" [Link]({s})"));
                 }
             }
-            true if matches!(n.tag_name().name(), "div" | "p" | "br" | "li") => out.push('\n'),
+            true if matches!(n.tag_name().name(), "div" | "p" | "br" | "li" | "td" | "th") => out.push('\n'),
             _ => {}
         }
     }
@@ -498,7 +605,7 @@ mod tests {
     use super::*;
     use std::io::Write;
     const PHOTO: &[u8] = b"\x89PNG\r\n\x1a\n";
-    fn archive(files: &[(&str, &[u8])]) -> Vec<u8> {
+    pub(super) fn archive(files: &[(&str, &[u8])]) -> Vec<u8> {
         let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
         for (name, data) in files {
             zip.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
@@ -553,6 +660,56 @@ mod tests {
             let at = n.text.find(&format!("![{title}](import-picture-0)")).unwrap() + title.len() + 4;
             assert_eq!(n.picture_offsets, [at]);
         }
+    }
+
+    #[test]
+    fn notes_that_were_chosen_together_find_each_other() {
+        let mut batch = Batch::default();
+        let file = |name: &str, text: &str| (name.to_owned(), text.as_bytes().to_vec(), 0);
+        let mut files = vec![
+            file("A.md", "# First\nSee [b](B.md)."),
+            file("B.md", "Back to [a](A.md) and [none](C.md)."),
+        ];
+        batch.add_all(&files).unwrap();
+        assert_eq!(batch.notes[0].text, "# First\nSee [[B]].");
+        assert_eq!(batch.notes[1].text, "Back to [[First]] and [none](C.md).");
+        assert_eq!(batch.skipped, ["C.md"]);
+        // Nobody can say which of two files with one name is meant.
+        files.push(file("B.md", "Another"));
+        let mut batch = Batch::default();
+        batch.add_all(&files).unwrap();
+        assert_eq!(batch.notes.len(), 3);
+        assert_eq!(batch.notes[0].text, "# First\nSee [b](B.md).");
+    }
+
+    #[test]
+    fn a_table_from_evernote_stays_a_table_and_a_note_from_the_bin_stays_there() {
+        let body = |inner: &str| {
+            format!("<en-export><note><title>T</title><content><![CDATA[<en-note>{inner}</en-note>]]></content></note></en-export>")
+        };
+        let mut batch = Batch::default();
+        let table = "<div>Prices</div><table><tbody><tr><td><div>1</div></td><td>2|3</td></tr><tr><td>Tea <table><tr><td>in</td><td>side</td></tr></table></td></tr></tbody></table><div>End</div>";
+        batch.add("a.enex", body(table).as_bytes(), 0).unwrap();
+        assert_eq!(
+            batch.notes[0].text.trim(),
+            "Prices\n\n\n| 1 | 2\\|3 |\n| --- | --- |\n| Tea in side |  |\n\nEnd"
+        );
+        // A wide row and many short ones do not become a table of all their cells.
+        let hostile = format!(
+            "<table><tr>{}</tr>{}</table>",
+            "<td/>".repeat(20_000),
+            "<tr><td>1</td></tr>".repeat(20_000)
+        );
+        let mut batch = Batch::default();
+        batch.add("a.enex", body(&hostile).as_bytes(), 0).unwrap();
+        assert!(batch.notes.iter().all(|n| n.text.len() < 200_000));
+
+        let mut batch = Batch::default();
+        batch
+            .add("Old.json", br#"{"textContent":"Gone","isTrashed":true}"#, 0)
+            .unwrap();
+        assert!(batch.notes.is_empty());
+        assert_eq!(batch.skipped, ["Old.json: This note was in the bin."]);
     }
 
     #[test]

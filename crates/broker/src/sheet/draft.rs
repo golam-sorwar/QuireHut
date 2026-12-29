@@ -1,5 +1,6 @@
 //! Recovery for small, explicitly opened spreadsheets. Store changes rather
 //! than a copy of the workbook. A different file revision has a different key.
+use super::pictures;
 use crate::{settings, store::revision, Broker, Reply};
 use ff_core::{FfError, Result};
 use serde_json::{json, Value};
@@ -10,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-fn blank_key(scratch: &Path, file: &Path) -> Option<String> {
+pub(super) fn blank_key(scratch: &Path, file: &Path) -> Option<String> {
     let relative = file.strip_prefix(scratch).ok()?;
     let slot = relative.parent()?.to_str()?;
     slot.strip_prefix("new-sheet-")?.parse::<u32>().ok()?;
@@ -47,6 +48,11 @@ fn files(config: &Path) -> Result<Vec<PathBuf>> {
     Ok(paths)
 }
 pub(crate) fn prune(config: &Path, clear: bool) -> Result<usize> {
+    let kept = prune_drafts(config, clear)?;
+    pictures::prune(config, &files(config)?)?;
+    Ok(kept)
+}
+fn prune_drafts(config: &Path, clear: bool) -> Result<usize> {
     let mut kept = 0;
     for file in files(config)? {
         if clear
@@ -69,7 +75,7 @@ fn request(config: &Path, rev: &str, params: &Value, keep: bool) -> Result<Value
         .filter(|s| !s.is_empty() && s.len() <= 1024)
         .ok_or(FfError::PermissionDenied)?;
     let limit = if rev.starts_with("word:") { 8 << 20 } else { 1 << 20 };
-    let count = prune(config, !keep)?;
+    let count = prune_drafts(config, !keep)?;
     let path = config.join("sheet-drafts").join(key(rev, sheet));
     let exists = path.try_exists()?;
     if exists && !path.symlink_metadata()?.is_file() {
@@ -156,13 +162,21 @@ impl Broker {
         if params["act"] != "clear" {
             file.identity.check(&file.path)?;
         }
+        let keep = self.keeps_unsaved();
+        let new = if keep && params["act"] == "save" {
+            self.pictures_to_keep(handle, &params["steps"])?
+        } else {
+            vec![]
+        };
         let _draft = self.api_draft.lock().unwrap_or_else(|e| e.into_inner());
-        Ok(Reply::Json(request(
-            self.config(),
-            &blank.unwrap_or_else(|| revision(&file.identity)),
-            params,
-            self.keeps_unsaved(),
-        )?))
+        pictures::keep(self.config(), &new)?;
+        let rev = blank.unwrap_or_else(|| revision(&file.identity));
+        let reply = request(self.config(), &rev, params, keep);
+        // Reading leaves everything as it is.
+        if params["act"] != "read" {
+            pictures::prune(self.config(), &files(self.config())?)?;
+        }
+        Ok(Reply::Json(reply?))
     }
 }
 #[cfg(test)]

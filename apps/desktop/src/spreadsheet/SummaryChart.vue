@@ -1,17 +1,27 @@
 <script setup lang="ts">
 import SendTo from '@/components/work/SendTo.vue';
-import { computed, ref } from 'vue';
+import { computed, ref, toRefs } from 'vue';
 import { call } from '@/lib/bridge';
 import { readFailure } from './read';
-import type { Aggregate, Config } from './summary';
+import { percent, plainChart, type ChartState, type Aggregate, type Config } from './summary';
+import NumberTile from './NumberTile.vue';
+import { large } from './bigNumber';
 
-const props = defineProps<{ data: Aggregate; config: Config; title: string; edit: boolean; handle?: string; name?: string }>();
+const props = defineProps<{
+  data: Aggregate;
+  config: Config;
+  title: string;
+  /** What the numbers are, such as “Sum of Amount”. */
+  what?: string;
+  edit: boolean;
+  /** What was chosen here. The panel keeps it while its numbers are read again. */
+  state?: ChartState;
+  handle?: string;
+  name?: string;
+}>();
 const chart = ref<SVGSVGElement>(),
-  custom = ref(''),
-  message = ref(''),
-  style = ref('Auto'),
-  palette = ref(0),
-  labels = ref(true);
+  message = ref('');
+const { custom, style, palette, labels, group, against } = toRefs(props.state ?? plainChart());
 const colours = computed(() =>
   palette.value === 0
     ? ['#12704d', '#d89627', '#bb5447', '#497db8', '#8454a7', '#258997']
@@ -19,11 +29,15 @@ const colours = computed(() =>
 );
 const tone = (i: number) => colours.value[i % colours.value.length]!;
 const rows = computed(() => props.data.rows.filter((r) => r.total != null).slice(0, 12));
-const kind = computed(() => (style.value === 'Auto' ? (props.config.period === 'display' ? 'Bar' : 'Line') : style.value));
 const x = computed(() => rows.value.map((r) => Number(r.label)));
 const scatter = computed(() => x.value.every(Number.isFinite) && rows.value.every((r) => !!r.label.trim()));
 const y = computed(() => rows.value.map((r) => r.total!));
 const pie = computed(() => y.value.every((n) => n >= 0) && y.value.some((n) => n > 0));
+const kind = computed(() => {
+  // A filter can leave numbers that the chosen kind can't show.
+  const possible = style.value !== 'Auto' && (style.value !== 'Pie' || pie.value) && (style.value !== 'Scatter' || scatter.value);
+  return possible ? style.value : props.config.period === 'display' ? 'Bar' : 'Line';
+});
 const stacked = computed(
   () =>
     props.config.columns &&
@@ -57,17 +71,37 @@ const slices = computed(() => {
     return part;
   });
 });
+const groups = computed(() => props.data.rows.flatMap((r) => (r.total == null ? [] : [{ ...r, id: '=' + r.label }])));
+const groupOf = (id: string) => groups.value.find((g) => g.id === id);
+const figure = computed(() => {
+  const g = groupOf(group.value),
+    value = g ? g.total! : props.data.total,
+    other = percent(props.config.calc) ? undefined : groupOf(against.value);
+  return {
+    name: custom.value || [props.what ?? props.title, g && (g.label || '(Empty)')].filter(Boolean).join(', '),
+    value,
+    ...(percent(props.config.calc) && value != null ? { text: large(value) + '%' } : {}),
+    ...(other ? { other: { name: other.label || '(Empty)', value: other.total } } : {}),
+  };
+});
+const tile = ref<InstanceType<typeof NumberTile>>();
+const drawing = () => (kind.value === 'Number' ? (tile.value?.$el as SVGSVGElement | undefined) : chart.value);
 const height = computed(() =>
-  kind.value === 'Bar'
-    ? rows.value.length * 36 + 34 + (stacked.value ? Math.ceil(props.data.columns.length / 3) * 20 : 0)
-    : kind.value === 'Pie'
-      ? Math.max(188, rows.value.length * 18 + 40)
-      : 212,
+  kind.value === 'Number'
+    ? figure.value.other
+      ? 148
+      : 104
+    : kind.value === 'Bar'
+      ? rows.value.length * 36 + 34 + (stacked.value ? Math.ceil(props.data.columns.length / 3) * 20 : 0)
+      : kind.value === 'Pie'
+        ? Math.max(188, rows.value.length * 18 + 40)
+        : 212,
 );
 const caption = computed(() => custom.value || props.title);
 async function picture() {
-  if (!chart.value) throw Error();
-  const node = chart.value.cloneNode(true) as SVGSVGElement;
+  const now = drawing();
+  if (!now) throw Error();
+  const node = now.cloneNode(true) as SVGSVGElement;
   node.setAttribute('color', '#17273a');
   const png = document.createElement('canvas');
   png.width = 960;
@@ -82,7 +116,7 @@ async function picture() {
   pen.drawImage(image, 0, 0, png.width, png.height);
   return png.toDataURL('image/png');
 }
-const types = ['Bar', 'Column', 'Area', 'Line', 'Pie', 'Scatter'];
+const types = ['Bar', 'Column', 'Area', 'Line', 'Pie', 'Scatter', 'Number'];
 const miniature = computed(() =>
   y.value.map((n, i) => ({
     x: 6 + (i / (y.value.length - 1 || 1)) * 62,
@@ -125,8 +159,9 @@ async function saveExcel() {
 async function save() {
   message.value = '';
   try {
-    if (!chart.value) return;
-    const output = chart.value.cloneNode(true) as SVGSVGElement;
+    const now = drawing();
+    if (!now) return;
+    const output = now.cloneNode(true) as SVGSVGElement;
     output.setAttribute('color', '#17273a');
     const content = new XMLSerializer().serializeToString(output);
     const choice = await call('pickSave', { name: (props.name ?? 'Summary').replace(/\.[^.]+$/, '') + '-chart.svg' });
@@ -199,6 +234,7 @@ async function save() {
           <template v-else-if="name === 'Scatter' && scatter">
             <circle v-for="(pt, i) in miniature" :key="i" :cx="pt.scatter" :cy="pt.y" r="2.5" />
           </template>
+          <text v-else-if="name === 'Number'" x="37" y="29" text-anchor="middle" font-size="22" font-weight="600">42</text>
           <polyline
             v-else-if="name === 'Area' || name === 'Line'"
             :stroke="tone(0)"
@@ -221,10 +257,27 @@ async function save() {
         <option>Area</option>
         <option v-if="pie">Pie</option>
         <option v-if="scatter">Scatter</option>
+        <option value="Number">Large number</option>
       </select></label
     >
-    <label>Title<input class="input" v-model="custom" maxlength="80" :placeholder="title" /></label>
-    <div class="row">
+    <template v-if="kind === 'Number'">
+      <label
+        >Number<select class="select" v-model="group" aria-label="Number of">
+          <option value="">Everything</option>
+          <option v-for="g in groups" :key="g.id" :value="g.id">{{ g.label || '(Empty)' }}</option>
+        </select></label
+      >
+      <label v-if="!percent(config.calc)"
+        >Compare with<select class="select" v-model="against">
+          <option value="">Nothing</option>
+          <option v-for="g in groups" :key="g.id" :value="g.id" :disabled="g.id === group">{{ g.label || '(Empty)' }}</option>
+        </select></label
+      >
+    </template>
+    <label
+      >Title<input class="input" v-model="custom" maxlength="80" :placeholder="kind === 'Number' ? figure.name : title"
+    /></label>
+    <div v-if="kind !== 'Number'" class="row">
       <label
         >Colours<select class="select" v-model="palette">
           <option :value="0">Green</option>
@@ -233,7 +286,9 @@ async function save() {
       ><label><input type="checkbox" v-model="labels" /> Labels</label>
     </div>
   </div>
+  <NumberTile v-if="kind === 'Number'" ref="tile" v-bind="figure" :accent="tone(0)" />
   <svg
+    v-else
     ref="chart"
     role="img"
     :aria-label="caption"
@@ -337,18 +392,31 @@ async function save() {
       <text x="310" y="202" text-anchor="end">{{ kind === 'Scatter' ? Math.max(...x) : rows.at(-1)?.label.slice(0, 18) }}</text>
     </g>
   </svg>
-  <p v-if="data.rows.length > 12" class="muted">Chart shows up to the first 12 groups with values.</p>
+  <p v-if="data.rows.length > 12 && kind !== 'Number'" class="muted">Chart shows up to the first 12 groups with values.</p>
   <button v-if="edit" class="btn" @click="save">Save chart as SVG</button
-  ><button class="btn" type="button" v-if="edit && handle" :disabled="saving || !rows.length" @click="saveExcel">
+  ><button
+    class="btn"
+    type="button"
+    v-if="edit && handle && kind !== 'Number'"
+    :disabled="saving || !rows.length"
+    @click="saveExcel"
+  >
     Save chart in Excel</button
   ><span role="status">{{ message }}</span>
-  <SendTo v-if="edit && rows.length" :title="[caption, name].filter(Boolean).join(' · ')" :picture="picture" />
+  <p v-if="edit && kind === 'Number'" class="muted">
+    Excel has no chart of this kind. Save it as a picture, or choose Insert → Large number… for cells that follow the sheet.
+  </p>
+  <SendTo
+    v-if="edit && rows.length"
+    :title="[kind === 'Number' ? figure.name : caption, name].filter(Boolean).join(' · ')"
+    :picture="picture"
+  />
 </template>
 <style scoped>
 .chart-previews {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 5px;
+  gap: 4px;
 }
 .chart-previews button {
   height: auto;
@@ -379,7 +447,7 @@ svg {
 }
 label {
   display: flex;
-  gap: 6px;
+  gap: 8px;
   align-items: center;
 }
 .select,

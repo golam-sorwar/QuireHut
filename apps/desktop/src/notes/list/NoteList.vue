@@ -251,7 +251,7 @@ h3:first-child {
   font-size: 13px;
 }
 .chip {
-  padding: 0 6px;
+  padding: 0 8px;
   font-size: 12px;
   color: var(--muted);
   background: var(--sunken);

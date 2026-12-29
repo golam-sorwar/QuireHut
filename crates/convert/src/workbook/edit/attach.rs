@@ -4,7 +4,7 @@ use crate::ooxml::{HEAD, REL};
 
 const TYPES: &str = "[Content_Types].xml";
 /// The order in which a worksheet lists its parts. A file in another order is refused by Excel.
-const ORDER: [&str; 34] = [
+const ORDER: [&str; 37] = [
     "sheetPr",
     "dimension",
     "sheetViews",
@@ -39,6 +39,9 @@ const ORDER: [&str; 34] = [
     "legacyDrawingHF",
     "picture",
     "oleObjects",
+    "controls",
+    "webPublishItems",
+    "tableParts",
 ];
 /// Puts a part of a worksheet in place of the one it has, or where the format wants it. An empty text removes it.
 pub(super) fn place(src: &str, root: El, name: &str, xml: String) -> Result<String> {
@@ -64,7 +67,7 @@ struct Parts {
     comments: Option<String>,
     drawing: Option<String>,
 }
-pub(super) fn beside(sheet: &str) -> Result<String> {
+pub(crate) fn beside(sheet: &str) -> Result<String> {
     let (dir, file) = sheet.rsplit_once('/').ok_or_else(unsupported)?;
     Ok(format!("{dir}/_rels/{file}.rels"))
 }
@@ -85,7 +88,10 @@ pub(super) fn beside_sheet(
     sheet: &str,
 ) -> Result<(String, String)> {
     let path = beside(sheet)?;
-    let known = changed.contains_key(&path) || book.pack.names().contains(&path);
+    // The names of a package may have capital letters, and a changed part takes the place of the one with its name.
+    let own = book.pack.written(&path);
+    let known = changed.contains_key(&path) || own.is_some();
+    let path = own.unwrap_or(path);
     let rels = if known {
         part(book, changed, &path)?
     } else {
@@ -121,13 +127,17 @@ fn parts(book: &mut Book, changed: &HashMap<String, String>, sheet: &str) -> Res
     found.rels = rels;
     Ok(found)
 }
-/// Every part beside a sheet that may move with its rows and columns: links, comments, pictures and charts, nothing else.
+/// Every part beside a sheet that may move with its rows and columns: links, comments, pictures, charts, tables and
+/// saved views, nothing else.
 pub(super) fn movable(book: &mut Book, changed: &HashMap<String, String>, sheet: &str) -> Result<bool> {
     let found = parts(book, changed, sheet)?;
     let doc = tree(&found.rels)?;
     let known = doc.root_element().kids("Relationship").all(|rel| {
         let kind = rel.at("Type").and_then(|t| t.rsplit('/').next());
-        matches!(kind, Some("hyperlink" | "comments" | "vmlDrawing" | "drawing"))
+        matches!(
+            kind,
+            Some("hyperlink" | "comments" | "vmlDrawing" | "drawing" | "table" | views::KIND)
+        )
     });
     Ok(known && found.comments.is_some() == found.drawing.is_some())
 }
@@ -139,8 +149,13 @@ pub(super) fn relate(rels: &str, kind: &str, target: &str, outside: bool) -> Res
         .find(|id| !root.kids("Relationship").any(|r| r.at("Id") == Some(id)))
         .ok_or_else(unsupported)?;
     let mode = if outside { r#" TargetMode="External""# } else { "" };
+    // Newer parts have a kind with an address of its own.
+    let kind = match kind.contains("://") {
+        true => kind.to_owned(),
+        false => format!("{REL}/{kind}"),
+    };
     let item = format!(
-        r#"<Relationship Id="{id}" Type="{REL}/{kind}" Target="{}"{mode}/>"#,
+        r#"<Relationship Id="{id}" Type="{kind}" Target="{}"{mode}/>"#,
         x(target)
     );
     Ok((
@@ -382,9 +397,10 @@ pub(super) fn note(
     Ok(())
 }
 
-/// Moves links, comments, pictures and charts along with the rows and columns of their sheet.
+/// Moves links, comments, pictures, charts and saved views along with the rows and columns of their sheet.
 pub(super) fn shift(book: &mut Book, changed: &mut HashMap<String, String>, sheet: &str, change: Change) -> Result<()> {
     super::figure::shift(book, changed, sheet, change)?;
+    views::shift(book, changed, sheet, change)?;
     let found = parts(book, changed, sheet)?;
     let (Some(list), Some(drawing)) = (found.comments, found.drawing) else {
         return Ok(());

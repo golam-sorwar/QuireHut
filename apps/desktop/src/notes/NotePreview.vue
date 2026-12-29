@@ -106,8 +106,8 @@ onMounted(show);
   flex: none;
   min-height: 0;
   overflow: visible;
-  padding: 14px 24px 6px;
-  font-size: 15px;
+  padding: 12px 24px 4px;
+  font-size: 14px;
   line-height: 1.6;
 }
 .live :deep(img) {
@@ -115,7 +115,7 @@ onMounted(show);
   height: auto;
 }
 .live :deep(li.task) {
-  margin-block: 10px;
+  margin-block: 8px;
 }
 .live :deep(li.task > input[type='checkbox']) {
   width: 19px;

@@ -1832,3 +1832,395 @@ Content-Transfer-Encoding: base64\r\n\
 
     service.stop_all();
 }
+
+struct Client {
+    w: TcpStream,
+    r: BufReader<TcpStream>,
+}
+
+impl Client {
+    fn new(port: u16) -> Self {
+        let stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        stream.set_write_timeout(Some(Duration::from_secs(20))).unwrap();
+        let mut client = Self {
+            w: stream.try_clone().unwrap(),
+            r: BufReader::new(stream),
+        };
+        assert_eq!(read_reply(&mut client.r).0, 220);
+        client
+    }
+    fn say(&mut self, text: &str) -> u16 {
+        self.w.write_all(format!("{text}\r\n").as_bytes()).unwrap();
+        read_reply(&mut self.r).0
+    }
+    fn start(&mut self) {
+        assert_eq!(self.say("MAIL FROM:<a@example.test>"), 250);
+        assert_eq!(self.say("RCPT TO:<b@example.test>"), 250);
+        assert_eq!(self.say("DATA"), 354);
+    }
+    fn send(&mut self, subject: &str) -> u16 {
+        self.start();
+        self.say(&format!(
+            "From: a@example.test\r\nTo: b@example.test\r\nSubject: {subject}\r\n\r\nHello\r\n."
+        ))
+    }
+}
+
+fn rule(kind: MailFailureKind, after_messages: u32, fail_times: Option<u32>) -> MailSimulationRule {
+    MailSimulationRule {
+        id: "rule".into(),
+        kind,
+        enabled: true,
+        match_sender: String::new(),
+        match_recipient: String::new(),
+        match_subject: String::new(),
+        after_messages,
+        fail_times,
+        delay_ms: 0,
+    }
+}
+
+/// Sends one message from each of many clients at the same moment and returns the answers.
+fn send_together(port: u16, count: usize) -> Vec<u16> {
+    let gate = Arc::new(std::sync::Barrier::new(count));
+    let clients: Vec<_> = (0..count)
+        .map(|n| {
+            let gate = gate.clone();
+            std::thread::spawn(move || {
+                let mut client = Client::new(port);
+                client.start();
+                gate.wait();
+                client.say(&format!(
+                    "From: a@example.test\r\nSubject: Together {n}\r\n\r\nHello\r\n."
+                ))
+            })
+        })
+        .collect();
+    clients.into_iter().map(|c| c.join().unwrap()).collect()
+}
+
+fn count(codes: &[u16], code: u16) -> usize {
+    codes.iter().filter(|c| **c == code).count()
+}
+
+#[test]
+fn many_clients_at_once_deliver_every_message_exactly_once() {
+    let (_dir, service, project, _) = start_service();
+    let port = project.smtp_port;
+    let clients: Vec<_> = (0..40)
+        .map(|n| {
+            std::thread::spawn(move || {
+                let mut client = Client::new(port);
+                for m in 0..5 {
+                    assert_eq!(client.send(&format!("Mail {n}-{m}.")), 250);
+                }
+                assert_eq!(client.say("QUIT"), 221);
+            })
+        })
+        .collect();
+    for c in clients {
+        c.join().unwrap();
+    }
+    let page = service.inbox("default", MailInboxQuery::default()).unwrap();
+    let mut subjects: Vec<_> = page.messages.iter().map(|m| m.subject.clone()).collect();
+    subjects.sort();
+    subjects.dedup();
+    assert_eq!((page.total, subjects.len()), (200, 200));
+    assert_eq!(service.workspace().unwrap().overview.accepted_attempts, 200);
+    service.stop_all();
+}
+
+#[test]
+fn a_rule_fails_the_chosen_number_of_messages_even_when_they_arrive_together() {
+    let (_dir, service, mut project, _) = start_service();
+    for (kind, code, after, times, failed) in [
+        (MailFailureKind::RetryThenSuccess, 451, 0, Some(3), 3),
+        (MailFailureKind::PermanentRejection, 554, 0, Some(2), 2),
+        // Five messages in a minute are fine, and the others are too many.
+        (MailFailureKind::RateLimit, 452, 5, None, 19),
+    ] {
+        service.clear_attempts("default").unwrap();
+        project.simulations = vec![rule(kind, after, times)];
+        project = service.update_project(project).unwrap().project;
+        let codes = send_together(project.smtp_port, 24);
+        assert_eq!(
+            (count(&codes, code), count(&codes, 250)),
+            (failed, 24 - failed),
+            "{kind:?}"
+        );
+    }
+    service.stop_all();
+}
+
+#[test]
+fn an_idle_client_does_not_keep_a_stopped_mailbox_open() {
+    let (dir, service, project, _) = start_service();
+    let mut idle = Client::new(project.smtp_port);
+    assert_eq!(idle.say("NOOP"), 250);
+    let web = TcpStream::connect(("127.0.0.1", project.api_port)).unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    service.stop_all();
+    drop(service);
+    let again = MailService::new(dir.path(), Arc::new(|_| {}));
+    assert!(again.is_ok(), "{:?}", again.err());
+    assert_eq!(read_reply(&mut idle.r).0, 421);
+    drop(web);
+}
+
+#[test]
+fn a_message_that_is_being_sent_survives_a_change_of_settings() {
+    let (_dir, service, mut project, _) = start_service();
+    let mut client = Client::new(project.smtp_port);
+    client.start();
+    client.w.write_all(b"Subject: Half").unwrap();
+    project.color = "#123456".into();
+    service.update_project(project).unwrap();
+    assert_eq!(client.say("way\r\n\r\nHello\r\n."), 250);
+    let page = service.inbox("default", MailInboxQuery::default()).unwrap();
+    assert_eq!(page.messages[0].subject, "Halfway");
+    service.stop_all();
+}
+
+#[test]
+fn a_message_for_a_project_that_was_deleted_leaves_nothing_behind() {
+    let (dir, service, _, _) = start_service();
+    let mut other = service.new_project("Other".into(), None).unwrap().project;
+    other.smtp_port = free_port();
+    other.api_enabled = false;
+    service.update_project(other.clone()).unwrap();
+    assert!(service.start_project(&other.id).unwrap().smtp_running);
+    let mut client = Client::new(other.smtp_port);
+    client.start();
+    service.delete_project(&other.id).unwrap();
+    assert_eq!(client.say("Subject: Late\r\n\r\nPrivate\r\n."), 451);
+    let conn = rusqlite::Connection::open(dir.path().join("email-sandbox.sqlite")).unwrap();
+    for table in ["messages", "attempts"] {
+        let left: i64 = conn
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(left, 0, "{table}");
+    }
+    service.stop_all();
+}
+
+#[test]
+fn a_stored_message_is_confirmed_even_when_the_clean_up_after_it_fails() {
+    let (dir, service, mut project, _) = start_service();
+    project.max_messages = 1;
+    service.update_project(project.clone()).unwrap();
+    let conn = rusqlite::Connection::open(dir.path().join("email-sandbox.sqlite")).unwrap();
+    conn.execute_batch("CREATE TRIGGER hold BEFORE DELETE ON messages BEGIN SELECT RAISE(ABORT, 'held'); END;")
+        .unwrap();
+    let mut client = Client::new(project.smtp_port);
+    // Another answer would make the sender try again, and the message would arrive twice.
+    assert_eq!(client.send("One"), 250);
+    assert_eq!(client.send("Two"), 250);
+    assert_eq!(service.inbox("default", MailInboxQuery::default()).unwrap().total, 2);
+    service.stop_all();
+}
+
+#[test]
+fn a_connection_that_ends_before_the_closing_line_delivers_nothing() {
+    let (_dir, service, project, _) = start_service();
+    for end in ["Hello\r\n.", "Hello\r\n", "Hel"] {
+        let mut client = Client::new(project.smtp_port);
+        client.start();
+        client
+            .w
+            .write_all(format!("Subject: Cut\r\n\r\n{end}").as_bytes())
+            .unwrap();
+        client.w.shutdown(std::net::Shutdown::Write).unwrap();
+        assert_eq!(read_reply(&mut client.r).0, 0, "{end:?}");
+    }
+    assert_eq!(service.inbox("default", MailInboxQuery::default()).unwrap().total, 0);
+    service.stop_all();
+}
+
+#[test]
+fn answers_arrive_without_a_pause_between_them() {
+    let (_dir, service, project, _) = start_service();
+    let mut client = Client::new(project.smtp_port);
+    let started = Instant::now();
+    for _ in 0..200 {
+        assert_eq!(client.say("NOOP"), 250);
+    }
+    // Two small packets for each answer cost up to 40 ms every time.
+    assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+    service.stop_all();
+}
+
+#[test]
+fn recipients_are_limited_and_a_new_greeting_starts_over() {
+    let (_dir, service, project, _) = start_service();
+    let mut client = Client::new(project.smtp_port);
+    assert_eq!(client.say("MAIL FROM:<a@example.test>"), 250);
+    for n in 0..1000 {
+        assert_eq!(client.say(&format!("RCPT TO:<{n}@example.test>")), 250);
+    }
+    assert_eq!(client.say("RCPT TO:<one-more@example.test>"), 452);
+    // One that is known already takes no more room.
+    assert_eq!(client.say("RCPT TO:<7@example.test>"), 250);
+    assert_eq!(client.say("DATA"), 354);
+    assert_eq!(client.say("Subject: Many\r\n\r\nHello\r\n."), 250);
+    let page = service.inbox("default", MailInboxQuery::default()).unwrap();
+    assert_eq!(page.messages[0].envelope_to.len(), 1000);
+
+    assert_eq!(client.say("MAIL FROM:<a@example.test>"), 250);
+    assert_eq!(client.say("RCPT TO:<b@example.test>"), 250);
+    assert_eq!(client.say("EHLO again.test"), 250);
+    assert_eq!(client.say("DATA"), 503);
+    service.stop_all();
+}
+
+#[test]
+fn many_large_messages_at_once_wait_for_each_other_and_all_arrive() {
+    let (_dir, service, project, _) = start_service();
+    let port = project.smtp_port;
+    let clients: Vec<_> = (0..10)
+        .map(|n| {
+            std::thread::spawn(move || {
+                let mut client = Client::new(port);
+                client.start();
+                let line = format!("{}\r\n", "x".repeat(998));
+                client
+                    .w
+                    .write_all(format!("Subject: Large {n}\r\n\r\n{}", line.repeat(3000)).as_bytes())
+                    .unwrap();
+                client.say(".")
+            })
+        })
+        .collect();
+    for c in clients {
+        assert_eq!(c.join().unwrap(), 250);
+    }
+    assert_eq!(service.inbox("default", MailInboxQuery::default()).unwrap().total, 10);
+    service.stop_all();
+}
+
+fn attachment_mail(kind: &str, name: &str, data: &[u8]) -> String {
+    format!(
+        "From: a@example.test\r\nTo: b@example.test\r\nSubject: File\r\nContent-Type: {kind}\r\nContent-Disposition: attachment; filename=\"{name}\"\r\nContent-Transfer-Encoding: base64\r\n\r\n{}\r\n",
+        STANDARD.encode(data)
+    )
+}
+
+#[test]
+fn names_and_types_kept_by_an_older_version_are_made_safe_when_they_are_read() {
+    let (dir, service, project, _) = start_service();
+    let raw = attachment_mail("application/pdf", "a.pdf", b"%PDF-1.4");
+    let id = service.import_eml("default", raw.as_bytes(), "test").unwrap().id;
+    let conn = rusqlite::Connection::open(dir.path().join("email-sandbox.sqlite")).unwrap();
+    conn.execute(
+        "UPDATE attachments SET filename = ?1, content_type = ?2",
+        ["../../é\"\\\r\nX-Evil: 1.pdf", "text/html\r\nX-Evil: 1"],
+    )
+    .unwrap();
+    let safe = ".._.._é____X-Evil_ 1.pdf";
+    assert_eq!(service.attachment_bytes("default", id, 0).unwrap().0, safe);
+    assert_eq!(service.attachment_preview("default", id, 0).unwrap().filename, safe);
+    assert_eq!(
+        service.message("default", id, false).unwrap().attachments[0].filename,
+        safe
+    );
+
+    let mut stream = TcpStream::connect(("127.0.0.1", project.api_port)).unwrap();
+    write!(
+        stream,
+        "GET /api/messages/{id}/attachments/0 HTTP/1.1\r\nHost: localhost\r\n\r\n"
+    )
+    .unwrap();
+    let mut reply = String::new();
+    stream.read_to_string(&mut reply).unwrap();
+    let (head, body) = reply.split_once("\r\n\r\n").unwrap();
+    assert_eq!(body, "%PDF-1.4");
+    assert!(!head.to_ascii_lowercase().contains("\nx-evil"), "{head}");
+    assert!(head.is_ascii(), "{head}");
+    assert!(head.contains("Content-Type: application/octet-stream"), "{head}");
+    assert!(
+        head.contains("filename=\".._..______X-Evil_ 1.pdf\"; filename*=UTF-8''.._.._%C3%A9____X-Evil_%201.pdf"),
+        "{head}"
+    );
+    service.stop_all();
+}
+
+#[test]
+fn previews_recognise_long_foreign_text_and_do_not_take_words_for_a_picture() {
+    let (_dir, service, _project, _) = start_service();
+    let preview = |kind: &str, data: &[u8]| {
+        let raw = attachment_mail(kind, "a", data);
+        let id = service.import_eml("default", raw.as_bytes(), "test").unwrap().id;
+        service.attachment_preview("default", id, 0).unwrap()
+    };
+    // The check reads the first 4096 bytes, and that can end inside a letter.
+    for shift in 0..3 {
+        let text = format!("{}{}", "a".repeat(shift), "নিশ্চিত".repeat(400));
+        let p = preview("text/plain", text.as_bytes());
+        assert_eq!(p.preview_kind, "text", "{shift}");
+        assert!(p.text_preview == Some(text), "{shift}");
+    }
+    assert_eq!(
+        preview("text/plain", b"BMW and other makes of car, 2026").preview_kind,
+        "text"
+    );
+    let mut bmp = b"BM\x46\0\0\0\0\0\0\0\x36\0\0\0\x28\0\0\0".to_vec();
+    bmp.extend_from_slice(&[2, 0, 0, 0, 3, 0, 0, 0, 1, 0, 24, 0]);
+    let p = preview("image/bmp", &bmp);
+    assert_eq!(
+        (p.preview_kind.as_str(), p.width, p.height),
+        ("image", Some(2), Some(3))
+    );
+    // Fill bytes before a marker must not hide the size of a picture.
+    let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xFF, 0xFF, 0xC0, 0, 17, 8];
+    jpeg.extend_from_slice(&[0xEA, 0x60, 0xEA, 0x60, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    let p = preview("image/jpeg", &jpeg);
+    assert_eq!(p.preview_kind, "none");
+    assert!(p.reason.unwrap().contains("60000×60000"));
+}
+
+#[test]
+fn a_sender_with_blanks_keeps_the_mailbox_file_readable() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = MailService::new(dir.path(), Arc::new(|_| {})).unwrap();
+    service
+        .import_eml("default", b"From: Jane Doe\r\nSubject: Odd\r\n\r\nHello\r\n", "test")
+        .unwrap();
+    let mbox = String::from_utf8(service.export_mbox("default").unwrap()).unwrap();
+    let first = mbox.lines().next().unwrap();
+    assert!(first.starts_with("From Jane_Doe "), "{first}");
+    assert_eq!(first.split_whitespace().count(), 7, "{first}");
+}
+
+#[test]
+fn a_full_api_says_so_and_a_large_request_is_refused() {
+    let (_dir, service, project, _) = start_service();
+    let ask = |head: &str| {
+        let mut stream = TcpStream::connect(("127.0.0.1", project.api_port)).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        write!(stream, "{head}\r\nHost: localhost\r\n\r\n").unwrap();
+        let mut reply = String::new();
+        let _ = stream.read_to_string(&mut reply);
+        reply
+    };
+    let large = ask("PUT /api/simulations HTTP/1.1\r\nContent-Length: 1048577");
+    assert!(
+        large.starts_with("HTTP/1.1 400") && large.contains("too large"),
+        "{large}"
+    );
+    let idle: Vec<_> = (0..128)
+        .map(|_| TcpStream::connect(("127.0.0.1", project.api_port)).unwrap())
+        .collect();
+    std::thread::sleep(Duration::from_millis(500));
+    let full = TcpStream::connect(("127.0.0.1", project.api_port)).unwrap();
+    full.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let mut reply = String::new();
+    let _ = BufReader::new(full).read_to_string(&mut reply);
+    assert!(reply.starts_with("HTTP/1.1 503"), "{reply}");
+    drop(idle);
+    let until = Instant::now() + Duration::from_secs(5);
+    while !ask("GET /api/health HTTP/1.1").starts_with("HTTP/1.1 200") {
+        assert!(Instant::now() < until);
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    service.stop_all();
+}

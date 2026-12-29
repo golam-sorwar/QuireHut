@@ -212,7 +212,7 @@ watch(
 .viewer {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 10px;
+  gap: 8px;
   font-size: 13px;
   overflow-wrap: anywhere;
 }

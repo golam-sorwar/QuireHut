@@ -273,18 +273,18 @@ textarea {
 }
 details {
   font-size: 12px;
-  margin: 6px 0;
+  margin: 4px 0;
 }
 summary {
   cursor: pointer;
   color: #0563c1;
 }
 fieldset {
-  padding: 10px 0;
+  padding: 8px 0;
   border: none;
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 8px;
   align-items: center;
 }
 input[type='number'] {

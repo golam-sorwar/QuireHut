@@ -56,6 +56,9 @@ pub(super) enum Operation {
         title: String,
         #[serde(default)]
         message: String,
+        /// A colour for each word of a list, or nothing for a word without one.
+        #[serde(default)]
+        colours: Vec<String>,
     },
     /// Takes the colour rules and the checks of these cells away.
     ClearRules {
@@ -106,6 +109,70 @@ pub(super) enum Operation {
         place: Option<figure::Place>,
         #[serde(default)]
         look: Option<Box<figure::Figure>>,
+    },
+    /// Without a source it changes a picture of the file.
+    Picture {
+        id: usize,
+        #[serde(default)]
+        place: Option<picture::Frame>,
+        #[serde(default)]
+        text: Option<String>,
+        #[serde(default)]
+        gone: bool,
+        #[serde(default)]
+        source: Option<String>,
+    },
+    /// Makes a table of these cells. `shown` is what a person sees in its first row.
+    Table {
+        first_row: usize,
+        last_row: usize,
+        first_column: usize,
+        last_column: usize,
+        #[serde(default)]
+        wish: tables::Wish,
+        #[serde(default)]
+        shown: Vec<String>,
+    },
+    /// Gives a table another name, look or place.
+    ChangeTable {
+        table: String,
+        #[serde(default)]
+        wish: tables::Wish,
+        #[serde(default)]
+        area: Option<[usize; 4]>,
+        #[serde(default)]
+        shown: Vec<String>,
+    },
+    /// Makes ordinary cells of a table.
+    DropTable {
+        table: String,
+    },
+    /// Without a view it only gets another name, and without a name as well the view goes.
+    View {
+        id: String,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        view: Option<Box<crate::workbook::views::View>>,
+    },
+    /// Whether formulas are calculated only when a person asks for it. It counts for the whole workbook.
+    CalcMode {
+        manual: bool,
+    },
+    /// Puts rows or columns into a group, or takes them out of one.
+    Group {
+        rows: bool,
+        first: usize,
+        last: usize,
+        #[serde(default)]
+        off: bool,
+    },
+    /// Folds a group away or shows it again.
+    Fold {
+        rows: bool,
+        first: usize,
+        last: usize,
+        closed: bool,
     },
     Freeze {
         rows: usize,
@@ -278,7 +345,20 @@ fn rebase(actions: &mut [Operation]) -> Result<()> {
                         return Err(ambiguous());
                     }
                 }
-                Chart { .. } | Name { .. } | PageSetup { .. } | ColumnWidths { .. } => return Err(ambiguous()),
+                Group { rows, first, last, .. } | Fold { rows, first, last, .. } if *rows == shift.row => {
+                    match shift.remap_range(*first, *last)? {
+                        Some((a, b)) => (*first, *last) = (a, b),
+                        None => return Err(ambiguous()),
+                    }
+                }
+                Chart { .. }
+                | Picture { .. }
+                | Name { .. }
+                | Table { .. }
+                | ChangeTable { .. }
+                | PageSetup { .. }
+                | View { .. }
+                | ColumnWidths { .. } => return Err(ambiguous()),
                 _ => {}
             }
         }
@@ -380,7 +460,7 @@ pub struct Count {
 }
 impl Count {
     pub fn add(&mut self, step: &Value) -> Result<()> {
-        let (seen, most) = if matches!(step["op"].as_str(), Some("link" | "note")) {
+        let (seen, most) = if matches!(step["op"].as_str(), Some("link" | "note" | "picture")) {
             (&mut self.small, 512)
         } else {
             (&mut self.other, 128)
@@ -814,6 +894,19 @@ fn layout(src: &str, op: &Operation, sheet: &str) -> Result<Option<(String, Hash
     }
     let result = match *op {
         Freeze { rows, columns } => (freeze(src, root, rows, columns)?, HashSet::new()),
+        Group { rows, first, last, off } => {
+            let what = if off { levels::Do::Ungroup } else { levels::Do::Group };
+            (levels::change(src, root, rows, first, last, &what)?, HashSet::new())
+        }
+        Fold {
+            rows,
+            first,
+            last,
+            closed,
+        } => (
+            levels::change(src, root, rows, first, last, &levels::Do::Fold(closed))?,
+            HashSet::new(),
+        ),
         Unfreeze => (freeze(src, root, 0, 0)?, HashSet::new()),
         HideRow { at } => (hide_row(src, root, at)?, HashSet::new()),
         UnhideRow { at } => (unhide_row(src, root, at)?, HashSet::new()),
@@ -873,6 +966,11 @@ fn available(name: &str, tabs: &[Tab]) -> Result<()> {
 }
 pub(super) fn part(book: &mut Book, changed: &HashMap<String, String>, path: &str) -> Result<String> {
     changed.get(path).cloned().map_or_else(|| read_text(book, path), Ok)
+}
+/// The part that holds the looks of this workbook.
+fn styles_of(book: &Book) -> Result<String> {
+    let mut parts = book.rels.values().filter(|r| !r.outside && r.kind == "styles");
+    Ok(parts.next().ok_or_else(unsupported)?.target.clone())
 }
 pub(super) fn add_item(src: &str, element: &str) -> Result<String> {
     let d = tree(src)?;
@@ -999,6 +1097,7 @@ pub(super) fn apply(
     let mut checked = false;
     let mut reorder = false;
     let mut defined: Vec<(String, String, bool, Option<String>)> = Vec::new();
+    let mut calculated: Option<bool> = None;
     let mut names = Vec::new();
     for node in root.kid("definedNames").into_iter().flat_map(|n| n.kids("definedName")) {
         names.push((node, node.words()));
@@ -1029,11 +1128,7 @@ pub(super) fn apply(
             if structure && expand_links {
                 if files.iter().any(|s| {
                     // Only the usual kind of chart says where its cells are in a way that is known here.
-                    s.contains("chartex")
-                        || s.starts_with("xl/pivot")
-                        || s.starts_with("xl/tables/")
-                        || s.ends_with(".bin")
-                        || s == "xl/calcchain.xml"
+                    s.contains("chartex") || s.starts_with("xl/pivot") || s.ends_with(".bin") || s == "xl/calcchain.xml"
                 }) {
                     return Err(unsupported());
                 }
@@ -1065,10 +1160,22 @@ pub(super) fn apply(
             {
                 return Err(unsupported());
             }
+            if let Merge {
+                first_row,
+                last_row,
+                first_column,
+                last_column,
+            } = action
+            {
+                if tables::meets(book, changed, &path, [first_row, first_column, last_row, last_column])? {
+                    return Err(FfError::invalid("The cells of a table can't be merged."));
+                }
+            }
             if let Some((result, coords)) = layout(&src, &action, &sheet)? {
                 changed.insert(path.clone(), result);
                 if let Some(ch) = movement(&action)? {
                     attach::shift(book, changed, &path, ch)?;
+                    tables::shift(book, changed, (&sheet, &path), ch)?;
                     if let Some(existing) = rewritten.remove(&sheet) {
                         let mut remapped = HashSet::new();
                         for (r, c) in existing {
@@ -1113,12 +1220,58 @@ pub(super) fn apply(
                     attach::note(book, changed, &path, (*first_row, *first_column), text)?;
                     continue;
                 }
+                Table {
+                    first_row,
+                    last_row,
+                    first_column,
+                    last_column,
+                    wish,
+                    shown,
+                } => {
+                    let area = [*first_row, *first_column, *last_row, *last_column];
+                    tables::create(book, changed, &path, area, wish, shown)?;
+                    files.insert("xl/tables/".into());
+                    continue;
+                }
+                ChangeTable {
+                    table,
+                    wish,
+                    area,
+                    shown,
+                } => {
+                    tables::change(book, changed, &path, table, wish, *area, shown)?;
+                    continue;
+                }
+                DropTable { table } => {
+                    removed.extend(tables::remove(book, changed, &path, table)?);
+                    continue;
+                }
                 Chart { id, place, look } => {
                     let gone = figure::put(book, changed, (&sheet, &path), *id, place.as_ref(), look.as_deref())?;
                     removed.extend(gone);
                     if look.is_some() {
                         files.insert("xl/charts/".into());
                     }
+                    continue;
+                }
+                Picture {
+                    id,
+                    place,
+                    text,
+                    gone,
+                    source,
+                } => {
+                    let wanted = picture::Wanted {
+                        place: place.as_ref(),
+                        text: text.as_deref(),
+                        gone: *gone,
+                        source: source.as_deref(),
+                    };
+                    removed.extend(picture::put(book, changed, &path, *id, &wanted)?);
+                    continue;
+                }
+                View { id, name, view } => {
+                    removed.extend(views::put(book, changed, &path, id, name.as_deref(), view.as_deref())?);
                     continue;
                 }
                 ChoiceList {
@@ -1148,13 +1301,7 @@ pub(super) fn apply(
                         changed.insert(path.clone(), rules::graded(&src, &range, &scale)?);
                         continue;
                     }
-                    let key = book
-                        .rels
-                        .values()
-                        .find(|r| !r.outside && r.kind == "styles")
-                        .ok_or_else(unsupported)?
-                        .target
-                        .clone();
+                    let key = styles_of(book)?;
                     let (styles, id) = rules::differential(&part(book, changed, &key)?, fill)?;
                     changed.insert(key, styles);
                     changed.insert(path.clone(), rules::colour(&src, &range, kind, [value, other], id)?);
@@ -1171,6 +1318,7 @@ pub(super) fn apply(
                     to,
                     title,
                     message,
+                    colours,
                 } => {
                     let check = rules::Check {
                         kind,
@@ -1181,8 +1329,39 @@ pub(super) fn apply(
                         message,
                     };
                     let range = rules::range((*first_row, *first_column), (*last_row, *last_column))?;
-                    let clean = rules::without(&src, &range, false, true)?;
-                    changed.insert(path.clone(), rules::checked(&clean, &range, &check, book.late)?);
+                    let (clean, before) = rules::plain_words(&src, &range)?;
+                    let clean = rules::without(&clean, &range, false, true)?;
+                    let mut looks: HashMap<(Option<usize>, &str), usize> = HashMap::new();
+                    let mut words = vec![];
+                    let listed = from.lines().map(str::trim).filter(|w| kind == "words" && !w.is_empty());
+                    let colours = colours.iter().map(String::as_str).chain(std::iter::repeat(""));
+                    for (word, colour) in listed.zip(colours) {
+                        let old = before.get(&crate::workbook::aside::plain(word)).copied();
+                        if let Some(look) = looks.get(&(old, colour)) {
+                            words.push((word, *look));
+                            continue;
+                        }
+                        let key = styles_of(book)?;
+                        let styles = part(book, changed, &key)?;
+                        // Bold letters and the like, which another program gave to the word, stay.
+                        let kept = old.map(|old| rules::recoloured(&styles, old, colour)).transpose()?;
+                        let (styles, id) = match kept.flatten() {
+                            Some(made) => made,
+                            None if colour.is_empty() => continue,
+                            None => match looks.get(&(None, colour)) {
+                                Some(look) => {
+                                    words.push((word, *look));
+                                    continue;
+                                }
+                                None => rules::differential(&styles, colour)?,
+                            },
+                        };
+                        changed.insert(key, styles);
+                        looks.insert((old, colour), id);
+                        words.push((word, id));
+                    }
+                    let made = rules::checked(&clean, &range, &check, book.late)?;
+                    changed.insert(path.clone(), rules::coloured(&made, &range, &words)?);
                     continue;
                 }
                 ClearRules {
@@ -1193,9 +1372,13 @@ pub(super) fn apply(
                     what,
                 } => {
                     let range = rules::range((*first_row, *first_column), (*last_row, *last_column))?;
+                    let plain = match what.as_str() {
+                        "checks" => rules::plain_words(&src, &range)?.0,
+                        _ => src,
+                    };
                     changed.insert(
                         path.clone(),
-                        rules::without(&src, &range, what != "checks", what != "colours")?,
+                        rules::without(&plain, &range, what != "checks", what != "colours")?,
                     );
                     continue;
                 }
@@ -1250,6 +1433,10 @@ pub(super) fn apply(
                     for (name, target) in names {
                         defined.push((sheet.clone(), name.to_owned(), true, target));
                     }
+                    continue;
+                }
+                CalcMode { manual } => {
+                    calculated = Some(*manual);
                     continue;
                 }
                 Protect { on } => {
@@ -1445,6 +1632,15 @@ pub(super) fn apply(
             .collect();
         let index = changed.get(INDEX).ok_or_else(unsupported)?;
         changed.insert(INDEX.into(), page::define(index, &list)?);
+    }
+    if let Some(manual) = calculated {
+        let index = changed.get(INDEX).ok_or_else(unsupported)?;
+        let doc = tree(index)?;
+        let calc = doc.root_element().kid("calcPr").ok_or_else(unsupported)?;
+        let mode = if manual { "manual" } else { "auto" };
+        let next = append_to(index, calc, "", &[("calcMode", Some(mode.into()))])?;
+        let next = patch(index, vec![(calc.range(), next)])?;
+        changed.insert(INDEX.into(), next);
     }
     Ok((removed, rewritten))
 }

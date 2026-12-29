@@ -118,16 +118,19 @@ export function useWriting({ desk, failed, run }: Around) {
   }
   /** Puts lines of their own into the note. Part of them can be selected. */
   function insertBlock(words: string, from?: number, to?: number): boolean {
-    const f = field.value;
-    if (!f?.apply || !f.text || !desk.value) return false;
-    f.apply(block(f.text(), desk.value.selection.value.end, words, from, to));
+    const f = field.value,
+      d = desk.value;
+    if (!f || !d || preview.value) return false;
+    const text = f.text?.() ?? noteText(d.lines, d.state.value.lineEnd),
+      made = block(text, d.selection.value.end, words, from, to);
+    if (f.apply) f.apply(made);
+    else if (!d.edit(made.change)) return false;
     focus();
     return true;
   }
   function insertTable() {
     // The first words are selected, so that writing goes on in their place.
-    if (!insertBlock('| Column 1 | Column 2 |\n| --- | --- |\n|  |  |', 2, 10))
-      insert('\n\n| Column 1 | Column 2 |\n| --- | --- |\n|  |  |\n');
+    insertBlock('| Column 1 | Column 2 |\n| --- | --- |\n|  |  |', 2, 10);
   }
   function addItem() {
     const editor = desk.value;
@@ -162,27 +165,35 @@ export function useWriting({ desk, failed, run }: Around) {
     } else putPaste('\n\n' + lines(table, '\n') + '\n');
   }
   function paste(e: ClipboardEvent) {
-    const file = e.clipboardData?.files[0];
+    const files = [...(e.clipboardData?.files ?? [])];
     if (!desk.value) return;
     pasteError.value = '';
-    if (!file) {
+    if (!files.length) {
       const text = e.clipboardData?.getData('text/plain');
       if (text && text.length <= 200000 && guess(text)) pasteText.value = text;
       else if (text) putPaste(text);
       return;
     }
-    attach(file);
+    attach(files);
   }
-  function attach(file: File) {
+  /** Puts pictures into the text. One that is too large comes in as a smaller copy. */
+  function attach(files: File[]) {
     const editor = desk.value;
     if (!editor || preview.value) return;
-    if (file.size > 8 * 1024 * 1024 || !['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
-      pasteError.value = 'Paste a PNG, JPEG or WebP picture up to 8 MB.';
+    if (files.some((f) => !f.type.startsWith('image/'))) {
+      pasteError.value = 'Drop other files on the note, or use Import notes. Only pictures can be pasted.';
       return;
     }
     const { start, end } = editor.selection.value;
     void run(async () => {
-      const markup = await pastedPicture(file);
+      const kept: string[] = [];
+      try {
+        for (const file of files) kept.push(await pastedPicture(file));
+      } catch {
+        pasteError.value = 'This picture can’t be read. Save it as PNG or JPEG and try again.';
+      }
+      if (!kept.length) return;
+      const markup = kept.join('\n\n');
       if (editor !== desk.value) return;
       if (!field.value?.put) editor.edit(put(start, end, markup));
       else {

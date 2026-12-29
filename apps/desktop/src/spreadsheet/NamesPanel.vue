@@ -64,7 +64,7 @@ li button.grow {
   justify-items: start;
   text-align: left;
   height: auto;
-  padding: 6px 8px;
+  padding: 4px 8px;
   min-width: 0;
 }
 </style>

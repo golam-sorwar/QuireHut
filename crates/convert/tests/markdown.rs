@@ -233,6 +233,16 @@ fn extended_signs_are_found_with_their_places() {
 }
 
 #[test]
+fn a_backslash_before_the_sign_of_a_source_makes_it_a_word() {
+    for (text, sources) in [("Ask @maeve", 1), ("Ask \\@maeve", 0), ("Ask \\\\@maeve", 1)] {
+        let d = open(text);
+        let all = d.tree().blocks[0].inlines.iter();
+        let found = all.filter(|n| matches!(n.kind, Kind::Citation { .. })).count();
+        assert_eq!(found, sources, "{text}");
+    }
+}
+
+#[test]
 fn containers_stay_as_they_are_beside_definitions() {
     let text = ":::note\nInside **bold**\n:::\n\nTerm\n: Meaning\n\n> :::x\n\n```\n:::\n```\n";
     let d = open(text);

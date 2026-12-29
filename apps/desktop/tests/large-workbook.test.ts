@@ -655,3 +655,39 @@ it('offers the recovery copy at once when the program that held the changes ende
     vi.useRealTimers();
   }
 });
+
+it('keeps the edits when one of them overtakes a slow read', async () => {
+  const w = await openCell('Cork', null, 'tab');
+  const usual = call.getMockImplementation()!;
+  let revision = 0,
+    slow: (() => void) | undefined;
+  call.mockImplementation(async (name, ask) => {
+    if (ask.kind === 'table.cell' && !slow) {
+      await new Promise<void>((done) => (slow = done));
+      throw new AppError({ code: 'invalidRequest', detail: 'The workbook session changed. Reopen it.' });
+    }
+    if (ask.kind === 'sheet.draft') return ask.params.act === 'read' ? null : true;
+    const reply = await usual(name, ask);
+    return ask.kind === 'table.change' ? { ...reply, revision: ++revision } : reply;
+  });
+  const asked = (kind: string) => call.mock.calls.filter(([, p]) => p?.kind === kind).length;
+  vi.useFakeTimers();
+  try {
+    await w.get('[role=grid]').trigger('keydown', { key: 'Delete' });
+    await vi.advanceTimersByTimeAsync(200);
+    expect(slow).toBeDefined();
+    await w.get('[role=grid]').trigger('keydown', { key: 'Delete' });
+    await vi.advanceTimersByTimeAsync(200);
+    const [opened, cells] = [asked('table.open'), asked('table.cell')];
+    slow!();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(w.text()).not.toContain('had to be read again');
+    expect(w.text()).not.toContain('session changed');
+    expect(asked('table.open')).toBe(opened);
+    // What came too late is asked for again.
+    expect(asked('table.cell')).toBeGreaterThan(cells);
+  } finally {
+    w.unmount();
+    vi.useRealTimers();
+  }
+});

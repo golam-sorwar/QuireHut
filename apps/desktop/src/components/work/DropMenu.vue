@@ -85,7 +85,7 @@ onBeforeUnmount(hide);
   z-index: 60;
 }
 .sheet {
-  padding: 10px;
+  padding: 12px;
   color: var(--ink);
   background: var(--panel);
   border: 1px solid var(--line);

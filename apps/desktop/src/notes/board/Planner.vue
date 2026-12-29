@@ -499,7 +499,7 @@ h2 i {
   border-radius: 11px;
   background: var(--panel);
   overflow: hidden;
-  padding: 14px;
+  padding: 16px;
   border: 1px solid var(--line);
   font-size: 12px;
 }
@@ -607,7 +607,7 @@ progress {
     grid-template-columns: repeat(3, minmax(155px, 1fr));
   }
   .card {
-    padding: 10px;
+    padding: 12px;
   }
 }
 </style>

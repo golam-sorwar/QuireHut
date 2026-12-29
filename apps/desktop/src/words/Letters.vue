@@ -287,7 +287,7 @@ onBeforeUnmount(() => void cancel());
 .letters {
   display: grid;
   grid-template-columns: minmax(265px, 36%) 1fr;
-  gap: 20px;
+  gap: 24px;
   min-height: 0;
   max-height: 62vh;
 }
@@ -296,12 +296,12 @@ onBeforeUnmount(() => void cancel());
   min-width: 0;
   overflow: auto;
   overflow-wrap: anywhere;
-  padding: 10px;
+  padding: 12px;
 }
 .sample {
   background: var(--sunken);
   border-radius: 8px;
-  padding: 20px;
+  padding: 24px;
 }
 article {
   white-space: pre-wrap;
@@ -309,7 +309,7 @@ article {
   padding: 24px;
   min-height: 140px;
   border: 1px solid var(--line);
-  margin: 14px 0;
+  margin: 12px 0;
   font: 15px/1.6 var(--font);
 }
 p {
@@ -323,18 +323,18 @@ fieldset {
 legend,
 h3,
 h4 {
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 600;
 }
 label {
   display: block;
-  margin: 10px 0;
+  margin: 8px 0;
 }
 label .input,
 textarea {
   width: 100%;
   resize: none;
-  margin-top: 5px;
+  margin-top: 4px;
 }
 .pager select {
   width: auto;
@@ -345,7 +345,7 @@ textarea {
 .pager {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   flex-wrap: wrap;
 }
 .fields,

@@ -10,6 +10,9 @@ export interface Place {
   sheet?: string;
   cells?: string;
   quote?: string;
+  /** What the card of a PDF shows: how many pages it has, and the first one as a picture of the notebook. */
+  pages?: number;
+  preview?: string;
 }
 
 export type Location = Pick<Place, 'name' | 'page' | 'sheet' | 'cells' | 'quote' | 'request'>;
@@ -31,7 +34,21 @@ function cell(value: string) {
   const col = [...match[1]!].reduce((n, c) => n * 26 + c.charCodeAt(0) - 64, 0);
   return col <= 16384 && Number(match[2]) <= 5000000;
 }
-const fields = new Set(['version', 'key', 'id', 'name', 'page', 'sheet', 'cells', 'quote', 'table', 'reading', 'request']);
+const fields = new Set([
+  'version',
+  'key',
+  'id',
+  'name',
+  'page',
+  'sheet',
+  'cells',
+  'quote',
+  'table',
+  'reading',
+  'request',
+  'pages',
+  'preview',
+]);
 const printable = (value: unknown): value is string => typeof value === 'string' && !/[\p{Cc}\p{Cs}]/u.test(value);
 
 // Markdown headers can also have been written by another app. Never treat a link as a path or a command.
@@ -66,6 +83,8 @@ export function decodeLink(text: string): Place | undefined {
     if (cells !== undefined && (typeof cells !== 'string' || cells.split(':').length > 2 || !cells.split(':').every(cell)))
       return;
     if (quote !== undefined && (!printable(quote) || Array.from(quote).length > 200)) return;
+    if (place.pages !== undefined && (!Number.isSafeInteger(place.pages) || place.pages < 1)) return;
+    if (place.preview !== undefined && !/^assets\/[a-zA-Z0-9_-]+\.(?:png|jpe?g|webp)$/i.test(place.preview)) return;
     if (place.table !== undefined ? !fits(cells, place.table) : text.length > 4096) return;
     if (place.reading !== undefined) {
       const o = place.reading;

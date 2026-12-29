@@ -158,12 +158,12 @@ watch(finding, (on) => on && void nextTick(() => input.value?.focus()), { immedi
 }
 .tools {
   top: -10px;
-  margin: -10px -12px 4px;
+  margin: -8px -12px 4px;
   padding: 4px 12px;
 }
 .path {
   bottom: -10px;
-  margin: 8px -12px -10px;
+  margin: 8px -12px -8px;
   padding: 4px 12px;
   border-top: 1px solid var(--line);
 }
@@ -174,7 +174,7 @@ watch(finding, (on) => on && void nextTick(() => input.value?.focus()), { immedi
 .path .btn,
 .tools .btn {
   flex: none;
-  padding: 0 7px;
+  padding: 0 8px;
 }
 .input {
   flex: 1 1 120px;
@@ -185,7 +185,7 @@ watch(finding, (on) => on && void nextTick(() => input.value?.focus()), { immedi
 .leaf {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   width: 100%;
   min-height: 24px;
   padding: 1px 4px;

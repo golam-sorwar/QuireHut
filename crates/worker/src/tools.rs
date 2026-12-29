@@ -51,6 +51,7 @@ pub fn run(kind: &str, inputs: &[Input], params: &Value, out: Option<&Path>) -> 
     if kind == "notes.preview" && out.is_none() {
         let mut batch = ff_convert::notes_import::Batch::default();
         let mut left = 32 << 20;
+        let mut files = vec![];
         for input in inputs {
             use std::io::Read;
             let file = std::fs::File::open(&input.path)?;
@@ -65,8 +66,9 @@ pub fn run(kind: &str, inputs: &[Input], params: &Value, out: Option<&Path>) -> 
             left = left
                 .checked_sub(bytes.len() as u64)
                 .ok_or_else(|| FfError::invalid("Choose up to 32 MiB of notes."))?;
-            batch.add(&input.name, &bytes, modified)?;
+            files.push((input.name.clone(), bytes, modified));
         }
+        batch.add_all(&files)?;
         return batch.answer();
     }
     if kind.starts_with("words.") {

@@ -258,7 +258,7 @@ async function run(target: Destination) {
   line-height: 1.45;
   text-align: left;
   gap: 12px;
-  padding: 10px;
+  padding: 12px;
 }
 .destination small {
   display: block;
@@ -267,7 +267,7 @@ async function run(target: Destination) {
 }
 .destinations p {
   font-size: 13px;
-  margin: 2px 6px 6px;
+  margin: 2px 8px 4px;
 }
 [role='alert'] {
   color: var(--danger);
@@ -277,7 +277,7 @@ async function run(target: Destination) {
     display: none;
   }
   .send {
-    padding-inline: 7px;
+    padding-inline: 8px;
   }
 }
 </style>

@@ -197,6 +197,8 @@ export type Style = {
   borderLeft?: string;
   /** Degrees to the left, or 255 for letters below each other. */
   turn?: number;
+  /** Whether a yes or no is shown as a tick box. */
+  tick?: boolean;
   /** Whether the cell stays closed on a protected sheet. */
   locked?: boolean;
   /** Start again from a plain cell. */
@@ -296,6 +298,11 @@ export function typed(text: string, allowFormula: boolean): Pick<Edit, 'kind' | 
   return { kind: 'text', value: text };
 }
 
+/** Cells as the text of a clipboard. */
+export function block(lines: string[][]) {
+  const quote = (s: string) => (/[\t\n\r"]/.test(s) ? '"' + s.replaceAll('"', '""') + '"' : s);
+  return lines.map((line) => line.map(quote).join('\t')).join('\n');
+}
 // Excel's clipboard text quotes embedded tabs and line breaks.
 export function pasted(text: string) {
   if (text.length > 900000) throw limit();

@@ -76,7 +76,7 @@ it('counts every list from one and goes on with a list of the file', () => {
 });
 
 it('keeps the place in the file with the words when a paragraph is split', () => {
-  const b = line('Quote', { source: 4, origin: 90, format: { align: 'center', pageBreak: true }, section: undefined });
+  const b = line('Quote', { source: 4, origin: 90, format: { align: 'center', pageBreak: true } });
   const [empty, kept] = split(b, 0);
   expect(empty).toMatchObject({ text: '', like: 4, format: { align: 'center', pageBreak: true } });
   expect(empty.source).toBeUndefined();

@@ -239,21 +239,27 @@ Use the tabs above the input to move between these utilities and [Text & Encodin
 
 Choose **Try an example** for a first answer: it opens three requests and a test server on this computer, ready for **Send**. Or choose **New project**, **Open project** or **Import**. The [command line](cli.md#run-a-local-api-project) can run a saved project against a local server with a row of data per run.
 
-The bar at the left leads to **Requests**, **Environments**, **Mock server**, **Live**, **Sample data** and **History**. Right-click it to hide what you don’t use.
+The bar at the left leads to **Requests**, **Environments**, **Mock server**, **Live**, **Sample data** and **History**. Right-click it to hide what you don’t use. Each one shows its list beside the bar, with a search and, where you can add something, a **+**. Drag the edge of the list to change its width, or close it with **Show list**.
 
-Use **New request** to choose a method and address, or paste a cURL command into the address. Set query fields, headers and a body. A number or dot marks a section that holds something. Open requests in tabs and organise them in folders. A dot on a tab means that request isn’t saved yet. **Undo** brings a removed request back while the project is open.
+Use **New request**, the **+** above the list, to choose a method and address, or paste a cURL command into the address. Set query fields, headers and a body. A number or dot marks a section that holds something. Open requests in tabs and organise them in folders. A dot on a tab means that request isn’t saved yet. **Undo** brings a removed request back while the project is open.
 
 A pasted command works as in a terminal, also as `curl.exe`. If it skips certificate checks with `-k`, QuireHut says so and still checks certificates.
 
 For a variable named host, write <code v-pre>{{host}}</code>. Type two opening braces to choose from your variables. The ones a request uses stand below the address with their values. Press one to change it under **Environments**. A value can use other variables. If one leads back to itself, the request says so before **Send**. Mark credentials as secret before typing them. Keep them out of plain text.
 
-**Save project** remembers the file you choose. It checks for outside changes before replacing the file and offers a copy if the original changed. An older project opens without changing the source and saves in format 2. Secret fields reopen empty, including after recovering unfinished work. When a project can’t be opened, the message names the line or the request to look at.
+**Save** stands beside **Send**, and at the top right in the other areas. It remembers the file you choose. When nothing has changed, it says that there is nothing to save. **File** holds **New project**, **Open project** and **Export project** as well. Saving checks for outside changes before replacing the file and offers a copy if the original changed. An older project opens without changing the source and saves in format 2. Secret fields reopen empty, including after recovering unfinished work. When a project can’t be opened, the message names the line or the request to look at.
 
 ### Read an answer
 
 The answer stands beside the request or, with **Response below**, under it. **Body** shows it with colours. **Raw** shows it unchanged, **Table** as rows and **Preview** draws a web page without running or loading anything in it. Search finds text. **Fold** opens a list where you can copy the path or the value of an entry. A path joins names with dots, such as `0.stock.shop`. A name with a dot, space or quote stands in brackets, such as `["a.b"]`. Checks and kept values read the same paths. **Compare** shows what changed since one of the last five answers, or against an example of your mock server. Only the answers you see are kept, until you choose another request.
 
+### See what was sent
+
+Choose **Console** on the last line to list the requests of this session, newest last. Each line shows the method, the address, the status, the time and the size, and says what went wrong. Requests of a folder run are there too. The list keeps the last 200 in memory, writes none of them to a file, and empties when you open another project. Secret values are covered. An address that is hard to check for secrets shows only its server.
+
 ### Choose a destination
+
+The last line says where requests may go. **This computer only** is how you start. If the address leads elsewhere, the line names that server and says that it is not allowed. After you allow other servers, it shows where the next request goes.
 
 Start with the local example below. To contact another server in the desktop app, open **Environments** and turn on **Allow requests to other servers**. Check the destination before **Send** or Ctrl+Enter. **Not encrypted** means others on the network may read the request. Prefer HTTPS. A custom proxy, certificate authority or client certificate applies to the session. Use PEM files.
 
@@ -268,7 +274,7 @@ A request to another server can follow up to ten redirects. Check the redirect l
 3. Choose **Run folder** and select a CSV or sample rows if needed. Review every destination. Requests run in order within a row. Start with one row at a time for writes. A small chart shows how long each answer took. Open a failed request from the results or save a table, HTML or JUnit report.
 4. Use **Open as table** to inspect records. For a large list of records or a CSV answer, choose **Send to → Spreadsheet Studio**. Your secret values and fields such as **password** are covered in both. A short value in an everyday column such as **code** or **state** stays readable, unless it is one of your secret values. Check the columns there and save a copy if you want to keep it. Field checks and combined answer tables need small text answers, up to 2 MiB. Large answers open in sections. Downloads can have known secret values masked, which can change binary files. Verify a download before using it.
 
-**Export** offers OpenAPI, Postman and cURL. **API guide** saves HTML, Markdown or PDF. Check ordinary examples and names before sharing. **History** keeps request summaries, so save any answers you need separately.
+**File → Export project** saves a copy of the project. **API guide** offers OpenAPI, Postman, cURL, HTML, Markdown and PDF. Check ordinary examples and names before sharing. **History** keeps summaries without addresses. Choose one to see its details, and save any answers you need separately.
 
 For **GraphQL**, choose it as the body type and press **Schema → Read fields from the server**. Search the fields and add one to your request. The server is asked only when you press the button. Some servers don’t answer this question.
 

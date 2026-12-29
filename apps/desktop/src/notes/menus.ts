@@ -16,6 +16,7 @@ export interface Studio {
   undoImport: () => boolean;
   search: () => void;
   picture: () => void;
+  file: () => void;
   place: () => void;
   template: (title: string, text: string, tags?: string[]) => void;
   /** Begins a new note like one that serves as a template. */
@@ -80,6 +81,7 @@ export function noteMenus(
       { label: 'Add an item', icon: 'plus', run: addItem, disabled: !note.value },
       { label: 'Table', icon: 'table', run: insertTable, disabled: locked },
       { label: 'Picture', icon: 'image', run: s.picture, disabled: locked },
+      { label: 'File…', icon: 'doc', run: s.file, disabled: locked },
       { label: 'Drawing', icon: 'pen', run: () => (drawing.value = true), disabled: locked },
       { label: 'Formula', icon: 'sigma', run: () => insert('$x = y$'), disabled: locked },
       {

@@ -17,6 +17,7 @@ import {
   calcs,
   clampSummaryWidth,
   percent,
+  plainChart,
   suggest,
   together,
   type Aggregate,
@@ -123,6 +124,7 @@ onBeforeUnmount(() => {
 const config = ref<Config>({ ...(props.initial ?? suggest(props.headings)) });
 const result = shallowRef<Aggregate>();
 const others = shallowRef<Aggregate[]>([]);
+const chart = plainChart();
 const formulaName = ref(config.value.calculated?.name ?? 'Total');
 const expression = ref(config.value.calculated?.expression ?? '');
 const dirty = computed(
@@ -464,7 +466,9 @@ function swap(field: (typeof fields)[number]) {
         :data="result"
         :config="config"
         :title="title"
+        :what="called(config.values, config.calc)"
         :edit="props.title === 'Chart'"
+        :state="chart"
         :handle="handle"
         :name="name"
       />
@@ -477,12 +481,12 @@ function swap(field: (typeof fields)[number]) {
 </template>
 <style scoped>
 .calculation {
-  gap: 6px;
+  gap: 8px;
   margin: 12px 0;
 }
 .calculation label {
   display: grid;
-  gap: 3px;
+  gap: 4px;
 }
 .calculation p {
   margin: 0;
@@ -524,14 +528,14 @@ function swap(field: (typeof fields)[number]) {
   outline-offset: -2px;
 }
 .pivot :deep(header) {
-  padding: 8px 10px 0 16px;
+  padding: 8px 12px 0 16px;
   border: 0;
 }
 .pivot :deep(header h2) {
-  font-size: 15px;
+  font-size: 14px;
 }
 .pivot :deep(header + div) {
-  padding-top: 6px;
+  padding-top: 4px;
 }
 .controls {
   display: grid;
@@ -549,7 +553,7 @@ function swap(field: (typeof fields)[number]) {
   align-items: center;
   background: var(--tint);
   color: var(--tint-ink);
-  padding: 0 6px;
+  padding: 0 8px;
   border-radius: 7px;
   cursor: grab;
 }
@@ -558,7 +562,7 @@ function swap(field: (typeof fields)[number]) {
   flex: 1;
   background: transparent;
   color: inherit;
-  padding: 5px;
+  padding: 4px;
   border: none;
   font-weight: 550;
   font-size: 13px;
@@ -569,7 +573,7 @@ select option {
 }
 .pair {
   display: flex;
-  gap: 6px;
+  gap: 8px;
 }
 .pair select {
   flex: 1;
@@ -694,10 +698,10 @@ td button:hover {
 }
 p {
   font-size: 12px;
-  margin: 6px 0 12px;
+  margin: 4px 0 12px;
 }
 .row {
-  margin-top: 10px;
+  margin-top: 8px;
   font-size: 12px;
 }
 </style>
