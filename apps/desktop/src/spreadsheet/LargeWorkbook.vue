@@ -298,10 +298,18 @@ const hasFilterOrSort = computed(() => !!(filters.value.length || sort.value.len
 const canQuickLayout = computed(
   () => excelFile.value && editable.value && !locked.value && !draft.value && !hasFilterOrSort.value,
 );
+/** The last selected row as the file counts it. It is often out of view, where no rows are loaded. */
+const lastSource = ref(0);
+/** The row of the file at an end of the selection, or 0 until it is known. A command waits for it and never guesses. */
+function endOf(row: number) {
+  const { firstRow, lastRow } = range.value;
+  return Number(rowLabel(row)) || (row === firstRow && detail.value?.source) || (row === lastRow && lastSource.value) || 0;
+}
+const unread = 'The selected rows are still being read. Try again in a moment.';
 function currentLayoutCoords() {
-  const r = Number(rowLabel(range.value.firstRow)) || detail.value?.source || 0;
+  const r = endOf(range.value.firstRow);
   const c = meta.value?.sourceColumns[range.value.firstColumn - 1] ?? 0;
-  const lastR = Number(rowLabel(range.value.lastRow)) || r;
+  const lastR = endOf(range.value.lastRow);
   const lastC = meta.value?.sourceColumns[range.value.lastColumn - 1] ?? c;
   return { r, c, lastR, lastC };
 }
@@ -423,7 +431,11 @@ async function insertFunction(name: string) {
       return;
     }
   }
-  const at = (r: number, column: number) => labels.value[column - 1]! + (rowLabel(r) || detail.value?.source || r);
+  if (from <= to && !(endOf(from) && endOf(to))) {
+    error.value = unread;
+    return;
+  }
+  const at = (r: number, column: number) => labels.value[column - 1]! + endOf(r);
   const text = '=' + name + '(' + (from <= to ? at(from, c) + ':' + at(to, lastColumn) + ')' : '');
   grid.value?.select(row, c);
   await nextTick();
@@ -809,11 +821,11 @@ function look(r: number, c: number) {
 }
 const address = computed(() => {
   const { firstRow: r, firstColumn: c, lastRow: rr, lastColumn: cc } = range.value;
-  const a = rowLabel(r) || detail.value?.source,
-    b = rowLabel(rr);
-  if (!a || (!b && r !== rr)) return '';
+  const a = endOf(r),
+    b = endOf(rr);
+  if (!a || !b) return '';
   const start = labels.value[c - 1]! + a;
-  return r === rr && c === cc ? start : start + ':' + labels.value[cc - 1] + (b || a);
+  return r === rr && c === cc ? start : start + ':' + labels.value[cc - 1] + b;
 });
 const formula = computed(() =>
   detail.value?.cell?.formula
@@ -858,6 +870,7 @@ const notices = computed(() => {
 async function showSelection() {
   detail.value = undefined;
   stats.value = undefined;
+  lastSource.value = 0;
   const token = ++readId;
   if (!meta.value?.rows || busy.value) return;
   const a = range.value;
@@ -868,6 +881,11 @@ async function showSelection() {
     });
     if (token !== readId || !info) return;
     detail.value = info;
+    if (a.firstRow !== a.lastRow) {
+      const end = await ask<Data>('window', { rows: [a.lastRow], columns: [a.firstColumn] });
+      if (token !== readId) return;
+      lastSource.value = end?.data[0]?.source ?? 0;
+    }
     if (a.firstRow !== a.lastRow || a.firstColumn !== a.lastColumn) {
       const result = await ask<NonNullable<typeof stats.value>>('selection', { range: a });
       if (token === readId) stats.value = result;
@@ -879,6 +897,7 @@ async function showSelection() {
 watch(range, () => {
   detail.value = undefined;
   stats.value = undefined;
+  lastSource.value = 0;
   ++readId;
   clearTimeout(timer);
   timer = setTimeout(() => {
@@ -1345,6 +1364,11 @@ const areaStep = () => {
   const { r, c, lastR, lastC } = currentLayoutCoords();
   return { firstRow: r, lastRow: lastR, firstColumn: c, lastColumn: lastC };
 };
+function changeArea(step: Record<string, unknown>) {
+  const area = areaStep();
+  if (area.firstRow && area.lastRow) return void editor.layout({ ...area, ...step });
+  error.value = unread;
+}
 const hasRule = computed(() => {
   const { r, c, lastR, lastC } = currentLayoutCoords();
   const over = ([a, b, d, e]: number[]) => a! <= lastR && d! >= r && b! <= lastC && e! >= c;
@@ -1375,7 +1399,7 @@ const hiddenBetween = computed(() => {
 const lockedHere = computed(() => detail.value?.style?.locked ?? !detail.value?.loose);
 const addName = (name: string) => {
   const { firstRow, firstColumn, lastRow, lastColumn } = areaStep();
-  void editor.layout({ op: 'name', name, area: [firstRow, firstColumn, lastRow, lastColumn] });
+  if (firstRow && lastRow) void editor.layout({ op: 'name', name, area: [firstRow, firstColumn, lastRow, lastColumn] });
 };
 const tableArea = computed((): Area => {
   const { r, c, lastR, lastC } = currentLayoutCoords();
@@ -1482,13 +1506,13 @@ const commands = computed<Handlers>(() => {
   const grouping = (rows: boolean, first: number, last: number): Handlers => {
     const all = meta.value?.aside?.groups,
       list = (rows ? all?.rows : all?.columns) ?? [];
-    const near = groupAt(list, !!all?.before[rows ? 0 : 1], first, last);
+    const near = first && last ? groupAt(list, !!all?.before[rows ? 0 : 1], first, last) : undefined;
     const step = { op: 'group', rows, first, last };
     const [group, ungroup, fold] = rows
       ? (['groupRows', 'ungroupRows', 'foldRows'] as const)
       : (['groupColumns', 'ungroupColumns', 'foldColumns'] as const);
     return {
-      [group]: small(step, !!first),
+      [group]: small(step, !!first && !!last),
       [ungroup]: small(
         { ...step, off: true },
         list.some((g) => g.first <= last && first <= g.last),
@@ -1623,8 +1647,8 @@ const commands = computed<Handlers>(() => {
               }),
           link: { ...small({}, !!r && !!c), run: () => askExtra('link') },
           comment: { ...small({}, !!r && !!c), run: () => askExtra('comment') },
-          merge: quick({ op: 'merge', ...area }, !!r && !!c && (r !== lastR || c !== lastC)),
-          unmerge: quick({ op: 'unmerge', ...area }, !!r && !!c),
+          merge: quick({ op: 'merge', ...area }, !!r && !!lastR && !!c && (r !== lastR || c !== lastC)),
+          unmerge: quick({ op: 'unmerge', ...area }, !!r && !!lastR && !!c),
         }
       : {}),
   };
@@ -2098,8 +2122,8 @@ void open(pending?.sheet);
           :address="address"
           :busy="!canQuickLayout"
           :has="hasRule"
-          @rule="(rule) => editor.layout({ op: 'colourRule', ...areaStep(), ...rule })"
-          @clear="editor.layout({ op: 'clearRules', ...areaStep(), what: 'colours' })"
+          @rule="(rule) => changeArea({ op: 'colourRule', ...rule })"
+          @clear="changeArea({ op: 'clearRules', what: 'colours' })"
           @close="closeTools"
         />
         <ChecksPanel
@@ -2109,8 +2133,8 @@ void open(pending?.sheet);
           :check="detail?.check"
           :newer="meta.aside?.newerChecks"
           :list="wantsList"
-          @check="(check) => editor.layout({ op: 'dataCheck', ...areaStep(), ...check })"
-          @clear="editor.layout({ op: 'clearRules', ...areaStep(), what: 'checks' })"
+          @check="(check) => changeArea({ op: 'dataCheck', ...check })"
+          @clear="changeArea({ op: 'clearRules', what: 'checks' })"
           @close="closeTools"
         />
         <TidyPanel
@@ -2147,7 +2171,7 @@ void open(pending?.sheet);
           :busy="!canQuickLayout"
           :tables="meta.aside?.tables"
           :types="columnTypes"
-          @make="(wish) => editor.layout({ op: 'table', ...areaStep(), wish })"
+          @make="(wish) => changeArea({ op: 'table', wish })"
           @change="(name, step) => editor.layout({ op: 'changeTable', table: name, ...step })"
           @remove="(name) => editor.layout({ op: 'dropTable', table: name })"
           @filter="filterColumn"
@@ -2168,9 +2192,9 @@ void open(pending?.sheet);
           :sheet="meta.name"
           :selection="range"
           :address="address"
-          :source="Number(rowLabel(range.firstRow)) || detail?.source || 0"
+          :source="endOf(range.firstRow)"
           :column="meta.sourceColumns[range.firstColumn - 1] ?? 0"
-          :source-last="Number(rowLabel(range.lastRow))"
+          :source-last="endOf(range.lastRow)"
           :column-last="meta.sourceColumns[range.lastColumn - 1] ?? 0"
           :filtered="!!(sort.length || filters.length)"
           :locked="locked || !!draft"

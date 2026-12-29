@@ -64,6 +64,8 @@ b.save(sys.argv[1])`,
   await press('ControlOrMeta+Home', 'ArrowDown', ...Array(7).fill('Shift+ArrowDown'));
   await press('Alt+Shift+ArrowRight');
   await button('Fold rows 2 to 9').waitFor();
+  // The workbook is read again after a change. Its shortcuts work once the selected cells are known.
+  await pane.getByText('A2:A9', { exact: true }).waitFor();
   await shot('spreadsheet-groups');
   await press('Alt+Shift+ArrowUp');
   await shown('1 10 11');
@@ -89,4 +91,42 @@ print([(k,d.min,d.max,d.outlineLevel,d.hidden) for k,d in s.column_dimensions.it
   // The tab of the first file shows the same rows.
   await pane.getByText('Budget folded.xlsx', { exact: true }).waitFor();
   await shown('1 6 7 8 9 10 11');
+
+  // Both ends of a long selection count, also when they are out of view.
+  const long = join(home, 'Long.xlsx'),
+    grouped = join(out, 'Long grouped.xlsx');
+  python(
+    String.raw`
+import sys,openpyxl
+b=openpyxl.Workbook(); s=b.active
+for i in range(1,501): s.append(['Row %d'%i,i])
+s.row_dimensions[5].hidden=True
+b.save(sys.argv[1])`,
+    long,
+  );
+  await post('/open', [long]);
+  await pane.getByText('Long.xlsx', { exact: true }).waitFor();
+  await grid.getByRole('rowheader', { name: '3', exact: true }).waitFor();
+  await pane.locator('[role=grid]:not([inert])').waitFor();
+  await press('ControlOrMeta+Home', 'ArrowDown', 'ControlOrMeta+Shift+ArrowDown');
+  await pane.getByText('A2:A500', { exact: true }).waitFor();
+  await grid.evaluate((e) => {
+    e.scrollTop = 0;
+    e.dispatchEvent(new Event('scroll'));
+  });
+  await grid.getByRole('rowheader', { name: '3', exact: true }).waitFor();
+  await pane.getByText('A2:A500', { exact: true }).waitFor();
+  await press('Alt+Shift+ArrowRight');
+  await button('Fold rows 2 to 500').waitFor();
+  await answer(grouped);
+  await pane.getByRole('button', { name: 'Save a copy', exact: true }).click();
+  await pane.getByText('Saved', { exact: true }).waitFor();
+  const levels = python(
+    String.raw`
+import sys,openpyxl
+r=openpyxl.load_workbook(sys.argv[1]).active.row_dimensions
+print([i for i in range(1,502) if r[i].outlineLevel!=1])`,
+    grouped,
+  );
+  assert.equal(levels, '[1, 501]');
 }

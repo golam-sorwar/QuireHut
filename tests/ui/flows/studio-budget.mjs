@@ -59,7 +59,13 @@ export default async function studioBudget({ page, tool, view, answer, out, shot
   for (const [width, height] of [[900, 600], [1440, 900], [1920, 1080], [1024, 640]]) {
     await page.setViewportSize({ width, height });
     const tools = view().locator('.studio-head .commands');
-    const [available, used] = await tools.evaluate((el) => [el.clientWidth, el.scrollWidth]);
+    const measure = () => tools.evaluate((el) => [el.clientWidth, el.scrollWidth]);
+    let [available, used] = await measure();
+    // The tools are arranged again just after the window changed.
+    for (let i = 0; i < 40 && used > available + 1; i++) {
+      await page.waitForTimeout(50);
+      [available, used] = await measure();
+    }
     assert.ok(used <= available + 1, 'Sheet tools fit at ' + width + ' (' + used + ' in ' + available + ')');
   }
   await shot('budget');
