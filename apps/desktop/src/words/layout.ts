@@ -116,6 +116,10 @@ const FONT_STACKS: Record<string, string> = {
   verdana: '"Verdana", "DejaVu Sans", sans-serif',
   'courier new': '"Courier New", "Liberation Mono", ui-monospace, monospace',
   consolas: '"Consolas", "Liberation Mono", ui-monospace, monospace',
+  // The PDF brings these fonts along. A computer without them has others whose letters are as wide.
+  'liberation sans': '"Liberation Sans", "Arial", Helvetica, sans-serif',
+  'liberation serif': '"Liberation Serif", "Times New Roman", serif',
+  'liberation mono': '"Liberation Mono", "Courier New", monospace',
 };
 export function fontStack(font: string): string {
   const clean = font.replace(/["'\\;]/g, '').trim();

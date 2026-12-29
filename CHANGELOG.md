@@ -5,6 +5,7 @@
 - Find Document Studio by typing “Word studio” in the Command Palette.
 - Use **Add to note** to link to a PDF page or spreadsheet range. To copy cell values instead, choose **Send to → Notes & Reminders**.
 
+- Page breaks in Document Studio match the saved PDF for documents that use LibreOffice’s own fonts, also on a computer without these fonts.
 - See page breaks, headers and footers while writing in Document Studio. Adjust margins and indents with the mouse or keyboard. Switch to a continuous draft or check the PDF before saving.
 - Ignore outdated studio search results when a tab closes. Use the same offline writing rules in the desktop editors and Browser.
 - Keep links inside offline mail and design previews from navigating away. Update the Linux desktop bus library to handle unknown headers safely.
