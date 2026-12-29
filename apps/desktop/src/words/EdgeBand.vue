@@ -314,6 +314,11 @@ defineExpose({ go });
 .footers {
   justify-content: flex-end;
 }
+/* An unused edge has no lines. Its double-click target is the available space in the page margin. */
+.edge.empty {
+  height: 100%;
+  cursor: text;
+}
 .empty:hover {
   background: repeating-linear-gradient(-45deg, transparent 0 7px, rgb(5 99 193 / 5%) 7px 8px);
 }

@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { lineEnd, lineStart } from '../keys.mjs';
 
-export default async function documentLetter({ page, tool, view, answer, post, out, crash, shot, menu }) {
+export default async function documentLetter({ page, tool, view, answer, post, openWord, out, crash, shot, menu }) {
   const button = (name, root = view()) => root.getByRole('button', { name, exact: true });
   const enter = (name, root) => button(name, root).press('Enter');
   const field = (name) => view().getByLabel(name, { exact: true });
@@ -69,7 +69,7 @@ export default async function documentLetter({ page, tool, view, answer, post, o
     .getByText(/Word copy saved/)
     .waitFor();
   const original = readFileSync(first);
-  await post('/open', [first]);
+  await openWord(first);
   await line(1).waitFor();
   assert.equal((await band('Header').innerText()).trim(), 'School library');
   assert.match(await band('Footer').innerText(), /Library visits\s+1/);

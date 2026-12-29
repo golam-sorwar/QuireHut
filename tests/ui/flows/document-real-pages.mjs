@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { join } from 'node:path';
 
 /** Pages, margins and indents while writing are those of the saved PDF, also in a long document. */
-export default async function documentRealPages({ home, out, post, answer, view, shot, page, menu }) {
+export default async function documentRealPages({ home, out, openWord, answer, view, shot, page, menu }) {
   const make = (path, count, seed) =>
     execFileSync('python3', [
       '-I',
@@ -42,9 +42,7 @@ export default async function documentRealPages({ home, out, post, answer, view,
   const editor = () => view().getByRole('region', { name: 'Word copy' });
   const pageText = () => editor().getByText(/^\s*Page \d+ of \d+\s*$/);
   const open = async (path) => {
-    await post('/open', [path]);
-    // The tab before it is still there for a moment.
-    await view().getByRole('heading', { name: basename(path) }).waitFor();
+    await openWord(path);
     await editor().getByLabel('Paragraph 1', { exact: true }).waitFor();
     await editor().locator('.flow .sheet').nth(1).waitFor();
     await pageText().waitFor();

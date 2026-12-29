@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-export default async function documentReview({ page, home, out, post, answer, view, shot, menu }) {
+export default async function documentReview({ page, home, out, openWord, answer, view, shot, menu }) {
   const source = join(home, 'Contract.docx'),
     earlier = join(home, 'Earlier.docx'),
     copy = join(out, 'Contract-review.docx'),
@@ -25,7 +25,7 @@ for path,time in zip(sys.argv[1:],('noon','midnight')):
   ]);
   const original = readFileSync(source),
     other = readFileSync(earlier);
-  await post('/open', [source]);
+  await openWord(source);
   const enter = async (name) => view().getByRole('button', { name, exact: true }).press('Enter');
   const editor = view().getByRole('region', { name: 'Word copy' });
   await editor.getByLabel('Paragraph 1', { exact: true }).waitFor();
@@ -77,7 +77,7 @@ assert all(term not in text for term in ('Monday','midnight','payroll')), text
   await view().locator('.reading .pages canvas').first().waitFor({ timeout: 60000 });
   const accepted = join(out, 'Resolved.docx'),
     reviewed = readFileSync(copy);
-  await post('/open', [copy]);
+  await openWord(copy);
   await editor.getByText('Check with payroll', { exact: true }).waitFor();
   await enter('Accept all');
   await answer(accepted);

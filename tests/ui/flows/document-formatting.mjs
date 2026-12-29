@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-export default async function documentFormatting({ home, out, post, answer, view, shot, page, tool, menu }) {
+export default async function documentFormatting({ home, out, openWord, answer, view, shot, page, tool, menu }) {
   const source = join(home, 'Visit.docx'),
     picture = join(home, 'Map.png'),
     copy = join(out, 'Formatted.docx'),
@@ -26,7 +26,7 @@ export default async function documentFormatting({ home, out, post, answer, view
   ]);
   const original = readFileSync(source),
     pixels = readFileSync(picture);
-  await post('/open', [source]);
+  await openWord(source);
   const enter = async (name) => view().getByRole('button', { name, exact: true }).press('Enter');
   const editor = view().getByRole('region', { name: 'Word copy' });
   await editor.getByLabel('Paragraph 1', { exact: true }).waitFor();
@@ -81,7 +81,7 @@ export default async function documentFormatting({ home, out, post, answer, view
     pdf,
     source,
   ]);
-  await post('/open', [copy]);
+  await openWord(copy);
   await cell(2, 2).waitFor();
   assert.equal(await cell(2, 2).inputValue(), '0004');
   assert.equal(await cell(3, 2).count(), 0);

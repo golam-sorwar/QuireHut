@@ -21,7 +21,7 @@ import {
 } from 'node:fs';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { launch, root } from './app.mjs';
 
@@ -43,6 +43,14 @@ const helpers = (app) => {
   return {
     ...app,
     view,
+    /** Opening a file is queued. Wait for this copy, not the previous tab or a still-loading toolbar. */
+    openWord: async (file) => {
+      await app.post('/open', [file]);
+      const writer = view()
+        .getByRole('region', { name: 'Word copy' })
+        .filter({ has: page.getByRole('heading', { name: basename(file), exact: true }) });
+      await writer.getByRole('button', { name: 'Save copy', exact: true, disabled: false }).waitFor({ timeout: 60000 });
+    },
     shot: async (name) => shots && page.screenshot({ path: join(shots, `${name}.png`) }),
     /** The start page of Markdown Studio, or its next tab. */
     studio: async () => {
