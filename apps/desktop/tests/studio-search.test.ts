@@ -86,6 +86,28 @@ describe('studio providers', () => {
     expect(await searchStudios('json studio', gone.signal)).toEqual([]);
   });
 
+  it('drops removed providers in flight and never sends searches to Browser', async () => {
+    let finish!: (entries: StudioEntry[]) => void;
+    const slow = new Promise<StudioEntry[]>((resolve) => (finish = resolve));
+    const entry: StudioEntry = { id: 'closed', name: 'Closed Studio', summary: '', icon: 'doc', tool: 'files' };
+    const remove = registerStudioProvider({ id: 'removed', load: () => slow });
+    const pending = searchStudios('closed');
+    await Promise.resolve();
+    remove();
+    finish([entry]);
+    expect(await pending).toEqual([]);
+    cleanups.push(
+      registerStudioProvider({
+        id: 'web',
+        load: async () => [
+          { ...entry, tool: 'browser' },
+          { ...entry, tool: 'web-search' },
+        ],
+      }),
+    );
+    expect(await searchStudios('closed')).toEqual([]);
+  });
+
   it('lets other studios register and removes them again', async () => {
     const remove = registerStudioProvider({
       id: 'notes',

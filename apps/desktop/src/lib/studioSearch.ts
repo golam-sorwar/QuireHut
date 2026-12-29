@@ -45,11 +45,13 @@ export function studioProviderIds(): string[] {
 function entriesOf(provider: StudioProvider): Promise<readonly StudioEntry[]> {
   let pending = loaded.get(provider.id);
   if (!pending) {
-    pending = provider.load().catch(() => {
-      // A studio that failed to load is tried again on the next search.
-      loaded.delete(provider.id);
-      return [];
-    });
+    pending = Promise.resolve()
+      .then(() => provider.load())
+      .catch(() => {
+        // An old request must not evict a replacement provider's cache.
+        if (loaded.get(provider.id) === pending) loaded.delete(provider.id);
+        return [];
+      });
     loaded.set(provider.id, pending);
   }
   return pending;
@@ -70,18 +72,27 @@ function matches(entry: StudioEntry, asked: string[]): boolean {
 export async function searchStudios(query: string, signal?: AbortSignal): Promise<StudioEntry[]> {
   const asked = words(query);
   if (!asked.length || signal?.aborted) return [];
-  const lists = [...providers.values()].map(entriesOf);
+  const current = [...providers.values()];
+  const lists = Promise.all(current.map(entriesOf));
+  let cancel: () => void;
   const aborted = new Promise<null>((resolve) => {
-    if (signal) signal.addEventListener('abort', () => resolve(null), { once: true });
+    cancel = () => resolve(null);
+    signal?.addEventListener('abort', cancel, { once: true });
   });
-  const all = await Promise.race([Promise.all(lists), aborted]);
+  const all = await Promise.race([lists, aborted]).finally(() => signal?.removeEventListener('abort', cancel));
   if (!all || signal?.aborted) return [];
   const seen = new Set<string>();
-  return all.flat().filter((entry) => {
-    if (seen.has(entry.id) || !matches(entry, asked)) return false;
-    seen.add(entry.id);
-    return true;
-  });
+  return all
+    .flatMap((entries, i) => {
+      const source = current[i]!;
+      return providers.get(source.id) === source ? entries : [];
+    })
+    .filter((entry) => {
+      // The palette only indexes local tools. Never pass a phrase to web search.
+      if (entry.tool === 'browser' || entry.tool === 'web-search' || seen.has(entry.id) || !matches(entry, asked)) return false;
+      seen.add(entry.id);
+      return true;
+    });
 }
 
 /** Studios that ship with the app. The list is plain data and loads on the first palette search. */
