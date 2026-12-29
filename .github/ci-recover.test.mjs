@@ -129,6 +129,7 @@ test('a mixed attempt, parallel failure or incomplete job cannot trigger recover
   ])
     strictEqual(await planRetry(run, [job, { ...passed, ...change }], fail), null);
   strictEqual(await planRetry(run, [job, job], fail), null);
+  strictEqual(await planRetry(run, [job, { ...passed, id: job.id }], unavailable), null);
   strictEqual(await planRetry({ ...run, run_attempt: 4 }, [{ ...job, run_attempt: 4 }], fail), null);
 });
 
@@ -844,6 +845,8 @@ test('a mixed code and infrastructure failure is declined with a structured reas
 test('a user cancellation and a superseded run are declined with a structured reason', async () => {
   for (const [annotations, classification] of [
     [[{ ...capacity, message: 'The operation was canceled.' }], 'cancelled_queued'],
+    [[capacity, { ...capacity, message: 'The operation was canceled.' }], 'cancelled_queued'],
+    [[{ ...capacity, annotation_level: 'notice' }], 'cancelled_queued'],
     [[{ annotation_level: 'failure', path: '.github', message: 'The run was canceled because a higher priority waiting request exists' }], 'superseded'],
   ]) {
     const state = fixture();

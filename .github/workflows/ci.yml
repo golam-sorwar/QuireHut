@@ -43,6 +43,7 @@ env:
 # pull request takes no space from the entries that main and the releases need.
 jobs:
   unlabel:
+    needs: scope
     if: github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name == 'ci:run' && github.event.pull_request.draft == false
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -90,6 +91,7 @@ jobs:
           # A pull request checkout is the merge commit and its two parents.
           fetch-depth: 2
       - name: Check the title before selecting expensive checks
+        id: title
         if: github.event_name == 'pull_request'
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
@@ -173,7 +175,7 @@ jobs:
           ROUTE: ${{ steps.paths.outputs.route }}
           OS_TARGETS: ${{ steps.paths.outputs.os_targets }}
           PACKAGES: ${{ steps.paths.outputs.packages }}
-          ADMISSION: ${{ steps.admission.outputs.admission_status }}
+          ADMISSION: ${{ steps.title.outcome == 'failure' && 'declined_title' || steps.admission.outputs.admission_status }}
         run: |
           count=0
           case "$PACKAGES" in all | none | '') count=0 ;; *) read -r -a names <<< "$PACKAGES"; count=${#names[@]} ;; esac

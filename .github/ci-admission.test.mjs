@@ -210,6 +210,16 @@ test('an earlier verified code failure is declined', async () => {
   });
 });
 
+test('correcting a title can retry the same commit but cannot erase a previous test failure', async () => {
+  const title = baseJob(2, 20, 'scope', 'failure', {
+    steps: [{ name: 'Check the title before selecting expensive checks', conclusion: 'failure' }],
+  });
+  const denied = run(2, 'failure');
+  strictEqual((await outcome([denied], { 2: [title] })).status, 'admitted');
+  const earlier = await outcome([run(1, 'failure'), denied], { 1: codeJobs(1), 2: [title] });
+  strictEqual(earlier.status, 'declined_same_sha_code_fail');
+});
+
 test('a code failure stays declined behind a later admission refusal', async () => {
   const result = await outcome([run(1, 'failure'), run(2, 'failure')], { 1: codeJobs(1), 2: refusedJobs() });
   strictEqual(result.status, 'declined_same_sha_code_fail');

@@ -31,6 +31,14 @@ jobs:
       contents: read
       pull-requests: read
     steps:
+      - name: Check the automation pause switch
+        env:
+          PAUSED: ${{ vars.QUIREHUT_AUTOMATION_PAUSED }}
+        run: |
+          if [[ -n "$PAUSED" && "$PAUSED" != false ]]; then
+            echo "::error::Automation is paused. Check QUIREHUT_AUTOMATION_PAUSED."
+            exit 1
+          fi
       # For workflow_run this is the default branch's commit. Never check out a PR or restore its files.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

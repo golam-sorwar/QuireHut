@@ -56,6 +56,20 @@ const action = /^Run (?:actions\/(?:checkout|setup-node|setup-python|upload-arti
 const interrupted =
   /(?:ECONNRESET|ETIMEDOUT|EAI_AGAIN|Connection (?:timed out|reset by peer)|Temporary failure (?:in name resolution|resolving)|curl: \((?:6|7|28|52|56)\)|(?:HTTP(?:\/\S+)?|status(?: code)?|error|response|returned)[: ]+(?:429|50[0234])\b|502 Bad Gateway|503 Service Unavailable|504 Gateway Timeout)/i;
 
+const acquired = 'The job was not acquired by Runner of type hosted even after multiple attempts';
+
+// The recovery decision and its report need the same evidence, including when the final gate failed.
+function confirmedCapacity(notes) {
+  const failures = notes.filter((a) => a.annotation_level === 'failure' && a.path === '.github' && a.message === acquired);
+  return (
+    notes.length < 100 &&
+    failures.length === 1 &&
+    notes.every((a) =>
+      a === failures[0] || (a.annotation_level === 'notice' && /^Due to capacity constraints,/.test(a.message)),
+    )
+  );
+}
+
 async function cause(job, get, cancelled) {
   const annotations = await get(`check-runs/${job.id}/annotations?per_page=100`);
   if (!Array.isArray(annotations) || annotations.length >= 100 || annotations.some((a) => unsafe(a.message) || unsafe(a.title)))
@@ -67,17 +81,8 @@ async function cause(job, get, cancelled) {
     steps = steps.filter((step) => step.name !== 'Wait for the checkers' || step.conclusion !== 'failure');
   // A capacity notice on its own can also accompany a manual cancellation.
   const unassigned = !job.steps.length && job.runner_id === 0 && !job.runner_name;
-  const capacity = failures.find(
-    (a) => a.message === 'The job was not acquired by Runner of type hosted even after multiple attempts',
-  );
-  // A cancelled job can also leave the whole run marked as failed by the final gate.
-  // Never treat conflicting annotations as proof of a queue timeout.
-  if (capacity) {
-    const conflicting = annotations.some(
-      (a) => a !== capacity && !(a.annotation_level === 'notice' && /^Due to capacity constraints,/.test(a.message)),
-    );
-    if (failures.length !== 1 || conflicting) return null;
-  }
+  const capacity = confirmedCapacity(annotations);
+  if (!capacity && failures.some((a) => a.message === acquired)) return null;
   if (cancelled && (job.conclusion !== 'cancelled' || !capacity || !unassigned)) return null;
   if (unassigned && capacity) return noRunner;
   if (!steps.length && failures.some((a) => runnerFailure.test(a.message))) return 'runner or service interruption';
@@ -247,7 +252,8 @@ export async function planRetry(run, jobs, get) {
     )
   )
     return null;
-  if (new Set(jobs.map((j) => j.name)).size !== jobs.length) return null;
+  if (new Set(jobs.map((j) => j.name)).size !== jobs.length || new Set(jobs.map((j) => j.id)).size !== jobs.length)
+    return null;
 
   if (run.path === release) {
     if (run.event !== 'workflow_dispatch' || (run.head_branch !== 'main' && !trial(run))) return null;
@@ -277,7 +283,6 @@ export async function planRetry(run, jobs, get) {
       errors?.length !== 1 ||
       errors[0].name !== 'Require every selected check to succeed' ||
       errors[0].conclusion !== 'failure' ||
-      new Set(jobs.map((j) => j.id)).size !== jobs.length ||
       !targets.every((j) => j.conclusion === 'cancelled' && /^(?:lint|frontend|test) \(/.test(j.name))
     )
       return null;
@@ -440,14 +445,12 @@ async function annotationsOf(job, get) {
   }
 }
 
-const acquired = 'The job was not acquired by Runner of type hosted even after multiple attempts';
-
 function classify(run, jobs, notes) {
   const failed = (jobs ?? []).filter((j) => !cleanup.test(j.name) && !['skipped', 'success'].includes(j.conclusion));
   const targets = failed.filter((j) => !(run.path === ci && j.name === 'CI result' && failed.length > 1));
   const unassigned = (j) => !j.steps?.length && j.runner_id === 0 && !j.runner_name;
   const text = notes.map((a) => `${a.title ?? ''} ${a.message ?? ''}`).join('\n');
-  const timeout = notes.some((a) => a.path === '.github' && a.message === acquired);
+  const timeout = confirmedCapacity(notes);
   if (/higher priority waiting request|superseded/i.test(text)) return 'superseded';
   const infra = targets.filter((j) => j.conclusion === 'cancelled' && unassigned(j));
   const code = targets.filter((j) => !(j.conclusion === 'cancelled' && unassigned(j)));

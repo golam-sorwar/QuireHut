@@ -321,6 +321,8 @@ test('the squash subject fits the repository limit including any pull request nu
   assert.equal(squashTitle('a'.repeat(65), 100).length, 72);
   assert.equal(squashTitle('a'.repeat(72), 100).length, 72);
   assert.equal(squashTitle('Fix the reader (#21)', 21), 'Fix the reader (#21)');
+  // A subject too long for the number is used as-is. The commit hook strips the skip marker.
+  assert.throws(() => squashTitle('x'.repeat(61) + '. [skip ci]', 19));
   for (const bad of ['', ' ', 'a'.repeat(73), 'Fix\nbody', 'Fix\rbody', 'Fix the reader.', 'fix: read']) {
     assert.throws(() => squashTitle(bad, 19));
   }

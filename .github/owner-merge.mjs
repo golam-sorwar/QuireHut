@@ -149,13 +149,24 @@ export function eligible(pr, sha, base, decision, run, jobs) {
   );
 }
 
+// Commit hooks and both PR checks must agree on the subject that production CI reads.
+export function subjectErrors(subject) {
+  const wrong = [];
+  const plain = subject.replace(/ \[skip ci\]$/, '');
+  if (!plain.trim()) wrong.push('The commit needs a subject.');
+  if (plain.length > 72) wrong.push(`The subject has ${plain.length} characters; at most 72 fit.`);
+  if (/\.$/.test(plain)) wrong.push('The subject ends with a full stop.');
+  if (/^[a-z]+(\([^)]*\))?!?: /.test(plain)) wrong.push('The subject has a prefix. Start with a verb, as in "Read very dense pages faster".');
+  return wrong;
+}
+
 // GitHub normally appends the PR number after the checked subject. Supply
 // the final title ourselves so production CI sees a subject that still fits.
 export function squashTitle(title, number) {
   assert(Number.isSafeInteger(number) && number > 0);
   assert(typeof title === 'string' && !/[\r\n]/.test(title));
   const subject = title.trim();
-  assert(subject && !trace.test(subject) && subject.length <= 72 && !subject.endsWith('.') && !/^[a-z]+(\([^)]*\))?!?: /.test(subject),
+  assert(subject.length <= 72 && !trace.test(subject) && !subjectErrors(subject).length,
     'Choose a plain PR title of at most 72 characters before merging.');
   const suffix = ' (#' + number + ')';
   return subject.endsWith(suffix) || subject.length + suffix.length > 72 ? subject : subject + suffix;
@@ -249,6 +260,11 @@ export async function merge(number, sha, base, auto = true, polls = 120, options
     const result = api(path + '/merge', { sha, merge_method: 'squash', ...details }, 'PUT');
     assert.equal(result.merged, true);
     assert.equal(api(path).merge_commit_sha, result.sha);
+    // Keep an audit record in the protected run without sending a comment or exposing free-form input.
+    console.log(JSON.stringify({
+      action: 'squash', number: pr.number, actor: options.actor, head: sha, base, merged: result.sha,
+      checks: run.id, attempt: run.run_attempt, freezeOverride: override,
+    }));
     return result.sha;
   }
   throw new Error('Waiting for review, required checks or merge of PR #' + number + '. No rule was bypassed.');

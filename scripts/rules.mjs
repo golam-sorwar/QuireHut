@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { trace } from '../.github/owner-merge.mjs';
+import { subjectErrors, trace } from '../.github/owner-merge.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const read = (f) => readFileSync(join(root, f), 'utf8');
@@ -16,11 +16,7 @@ function checkMessage(text) {
   const [subject, second] = text.split('\n');
   // Git writes these itself.
   if (/^(Merge|Revert|fixup!|squash!) ?/.test(subject)) return;
-  const plain = subject.replace(/ \[skip ci\]$/, '');
-  if (!plain.trim()) wrong.push('The commit needs a subject.');
-  if (plain.length > 72) wrong.push(`The subject has ${plain.length} characters; at most 72 fit.`);
-  if (/\.$/.test(plain)) wrong.push('The subject ends with a full stop.');
-  if (/^[a-z]+(\([^)]*\))?!?: /.test(plain)) wrong.push('The subject has a prefix. Start with a verb, as in "Read very dense pages faster".');
+  wrong.push(...subjectErrors(subject));
   if (second?.trim()) wrong.push('An empty line must follow the subject.');
 }
 

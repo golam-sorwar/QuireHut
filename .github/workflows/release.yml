@@ -74,6 +74,15 @@ jobs:
       contents: read
       actions: read
     steps:
+      - &pause
+        name: Check the automation pause switch
+        env:
+          PAUSED: ${{ vars.QUIREHUT_AUTOMATION_PAUSED }}
+        run: |
+          if [[ -n "$PAUSED" && "$PAUSED" != false ]]; then
+            echo "::error::Automation is paused. Check QUIREHUT_AUTOMATION_PAUSED."
+            exit 1
+          fi
       - name: Show the selected release mode
         run: echo "### ${{ inputs.publish && 'Promote an accepted draft without rebuilding' || inputs.draft && 'Draft only, publication skipped' || inputs.intel && 'Trial including Intel Mac' || 'Trial without Intel Mac' }}" >> "$GITHUB_STEP_SUMMARY"
       - name: Validate release inputs
@@ -688,6 +697,7 @@ jobs:
       contents: write
       actions: read
     steps:
+      - *pause
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -739,6 +749,7 @@ jobs:
       PROMOTE_DRAFT_ID: ${{ inputs.promote_draft_id }}
       PROMOTE_MANIFEST_SHA256: ${{ inputs.promote_manifest_sha256 }}
     steps:
+      - *pause
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - name: Verify promotion target and draft run metadata before downloading

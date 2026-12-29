@@ -124,7 +124,10 @@ export async function readPrevious(event, env, fetcher = fetch) {
         (job) =>
           job.name === 'scope' &&
           (job.steps ?? []).some(
-            (step) => step.conclusion === 'failure' && String(step.name).startsWith(`${stepPrefix} (declined_`),
+            (step) =>
+              step.conclusion === 'failure' &&
+              (step.name === 'Check the title before selecting expensive checks' ||
+                String(step.name).startsWith(`${stepPrefix} (declined_`)),
           ),
       );
       if (admissionRefused) continue;

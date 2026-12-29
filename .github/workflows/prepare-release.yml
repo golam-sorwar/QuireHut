@@ -37,6 +37,15 @@ jobs:
       draft_run: ${{ steps.release.outputs.draft_run }}
       manifest: ${{ steps.release.outputs.manifest }}
     steps:
+      - &pause
+        name: Check the automation pause switch
+        env:
+          PAUSED: ${{ vars.QUIREHUT_AUTOMATION_PAUSED }}
+        run: |
+          if [[ -n "$PAUSED" && "$PAUSED" != false ]]; then
+            echo "::error::Automation is paused. Check QUIREHUT_AUTOMATION_PAUSED."
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -61,6 +70,7 @@ jobs:
     permissions:
       contents: read
     steps:
+      - *pause
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.prepare.outputs.sha }}
