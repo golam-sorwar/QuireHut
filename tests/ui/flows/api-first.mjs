@@ -11,6 +11,8 @@ export default async function apiFirst({ page, view, tool, press, menu, shot, an
     view().getByRole('group', { name: 'Request sections' }).getByRole('button', { name, exact: true }).click();
   await tool('Developer Tools');
   await view().getByRole('tab', { name: /API Studio/ }).click();
+  // JSON Studio has an example too, and stays until API Studio is there.
+  await view().getByRole('button', { name: 'New project', exact: true }).waitFor();
   const began = Date.now();
   await press('Try an example');
   await view().getByText('Press Send to try it.', { exact: false }).waitFor();

@@ -73,7 +73,8 @@ export default async function spreadsheetSettings({ page, home, out, post, press
   await cell('03.05.2024').waitFor();
   await cell('310,25').click();
   await page.keyboard.press('F2');
-  await page.waitForFunction((el) => el.value === '310,25', await line.elementHandle());
+  // The line shows the value of the selected cell too. It has the focus once the cell is being changed.
+  await page.waitForFunction((el) => el === document.activeElement && el.value === '310,25', await line.elementHandle());
   await page.keyboard.press('Escape');
 
   // Now the workbook waits for its calculation.

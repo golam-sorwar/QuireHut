@@ -77,6 +77,8 @@ const unavailableReason = computed(() =>
     ? 'This change is not available when streaming a very large Excel workbook. Save a smaller copy first.'
     : '',
 );
+/** These change every selected cell and need both ends. The last row is 0 until it is known. */
+const whole = ['merge', 'unmerge', 'choiceList', 'colourRule'];
 const canApply = computed(
   () =>
     !props.filtered &&
@@ -84,7 +86,7 @@ const canApply = computed(
     !unavailableReason.value &&
     !!props.source &&
     !!props.column &&
-    (!['merge', 'unmerge'].includes(action.value) || (!!props.sourceLast && !!props.columnLast)),
+    (!whole.includes(action.value) || (!!props.sourceLast && !!props.columnLast)),
 );
 function add() {
   if (unavailableReason.value) return;
@@ -93,7 +95,7 @@ function add() {
   if (op === 'freeze') Object.assign(step, { rows: rows.value, columns: columns.value });
   else if (op === 'unfreeze' || op === 'unhideRow' || op === 'unhideColumn') {
     // Applies to the whole sheet / clears hidden flags.
-  } else if (['merge', 'unmerge', 'choiceList', 'colourRule'].includes(op)) {
+  } else if (whole.includes(op)) {
     Object.assign(step, {
       firstRow: props.source,
       lastRow: props.sourceLast,
