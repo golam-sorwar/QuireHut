@@ -208,7 +208,12 @@ test('an installation in the background may be repeated although the step that w
   // The names are those of the workflow.
   const steps = readFileSync('.github/workflows/ci.yml', 'utf8').split(/\n(?=      - )/);
   const names = (key) => steps.filter((step) => step.includes('\n        ' + key)).map((step) => step.match(/name: (.+)/)[1]);
-  deepStrictEqual(names('background: true'), ['macOS libraries and checkers', 'Windows checkers']);
+  // The tests of the page run in the background too. They install nothing, so their failure is never repeated.
+  const page = 'Check platform-specific desktop behaviour';
+  deepStrictEqual(names('background: true'), [page, 'macOS libraries and checkers', 'Windows checkers']);
+  strictEqual(await plan([failed(page, '00', '02'), waiting]), null);
+  strictEqual(await plan([failed(page, '00', '02')]), null);
+  strictEqual(await plan([failed(page, '00', '02'), failed('Windows checkers', '00', '02'), waiting]), null);
   deepStrictEqual(names('wait-all:'), ['Wait for the checkers']);
   strictEqual(steps.filter((step) => step.includes('- name: Compiler tools\n')).length, 1);
 });

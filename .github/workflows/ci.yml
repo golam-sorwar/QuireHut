@@ -876,8 +876,11 @@ jobs:
         if: runner.os == 'Windows' || needs.preflight.outputs.frontend == ''
         working-directory: apps/desktop
         run: pnpm build
+      # The tests of the page need no Rust program. They run while Cargo builds, which leaves processors free
+      # most of the time: 109 s on Windows before the build began. A failure is reported where the job waits.
       - name: Check platform-specific desktop behaviour
         if: runner.os != 'Linux'
+        background: true
         working-directory: apps/desktop
         run: |
           pnpm test
