@@ -436,9 +436,9 @@ test('wrong or ambiguous PR titles cannot replace run associations', async () =>
   }
 });
 
-test('a fresh success or an ambiguous API response never leads to a second request', async () => {
+test('a successful retry ends recovery without recording a second failure', async () => {
   const state = fixture();
-  await recover(run, {
+  const decisions = await recover(run, {
     ...state,
     retry(id) {
       state.retry(id);
@@ -446,18 +446,27 @@ test('a fresh success or an ambiguous API response never leads to a second reque
     },
   });
   deepStrictEqual(state.posts, [101]);
-  const other = fixture();
+  deepStrictEqual(decisions.map(({ attempt, action }) => [attempt, action]), [[1, 'retried']]);
+});
+
+test('a timeout on the retry request never claims that the fallback was used', async () => {
+  const state = fixture();
+  const summary = [];
   await rejects(
     recover(run, {
-      ...other,
+      ...state,
+      summary,
       retry(id) {
-        other.posts.push(id);
+        state.posts.push(id);
         throw Error('timeout');
       },
     }),
     /timeout/,
   );
-  deepStrictEqual(other.posts, [101]);
+  deepStrictEqual(state.posts, [101]);
+  const decision = recorded(summary);
+  strictEqual(decision.action, 'unconfirmed');
+  strictEqual(decision.fallback_used, false);
 });
 
 test('a changed commit, duplicate run, partial response or cancellation during backoff stops recovery', async () => {
@@ -565,8 +574,11 @@ function trial(branch = 'work/fix-mac-release-bundle') {
 test('an owner trial can recover an unassigned installer job on the current work branch or main', async () => {
   for (const branch of ['work/fix-mac-release-bundle', 'main']) {
     const s = trial(branch);
-    await recover(s.trigger, s);
+    const decision = recorded(await recover(s.trigger, s));
     deepStrictEqual(s.posts, [10]);
+    strictEqual(decision.from_runner, 'macos-15');
+    strictEqual(decision.to_runner, 'macos-15');
+    strictEqual(decision.fallback_used, false);
   }
   const windows = trial();
   [windows.jobs[0].name, windows.jobs[4].name] = [windows.jobs[4].name, windows.jobs[0].name];
@@ -868,6 +880,27 @@ test('a user cancellation and a superseded run are declined with a structured re
     strictEqual(decision.classification, classification);
     ok(decision.reason);
   }
+});
+
+test('a cancellation during a running Mac test is distinct from a queue timeout', async () => {
+  const state = fixture();
+  state.next.conclusion = 'cancelled';
+  const decisions = await recover({ ...run, conclusion: 'cancelled' }, {
+    ...state,
+    get(path) {
+      if (path.endsWith('/jobs?per_page=100')) {
+        const step = { name: 'Viewer memory and restart after 600 open and close cycles', conclusion: 'cancelled' };
+        return { jobs: [{ ...job, runner_id: 17, steps: [step] }], total_count: 1 };
+      }
+      if (path.includes('/annotations?')) return [{ ...capacity, message: 'The operation was canceled.' }];
+      return state.get(path);
+    },
+    retry: fail,
+  });
+  const decision = recorded(decisions);
+  strictEqual(decision.action, 'declined');
+  strictEqual(decision.classification, 'cancelled_running');
+  strictEqual(decision.fallback_used, false);
 });
 
 test('a cancelled run is not retried for an internal server error annotation', async () => {

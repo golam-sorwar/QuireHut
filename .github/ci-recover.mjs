@@ -312,7 +312,7 @@ export async function classifyFailure(run, jobs, get) {
   if (classification === 'mixed') return 'mixed';
   const plan = await planRetry(run, jobs, get);
   if (plan) return 'infra';
-  if (classification === 'acquisition_timeout' || classification === 'cancelled_queued') return 'infra';
+  if (['acquisition_timeout', 'cancelled_queued', 'cancelled_running'].includes(classification)) return 'infra';
   const failedSteps = failed.some(
     (j) => j.name !== 'CI result' && j.steps?.some((step) => ['failure', 'cancelled'].includes(step.conclusion)),
   );
@@ -456,7 +456,8 @@ function classify(run, jobs, notes) {
   const code = targets.filter((j) => !(j.conclusion === 'cancelled' && unassigned(j)));
   if (infra.length && code.length) return 'mixed';
   if (timeout && targets.length && targets.every((j) => unassigned(j))) return 'acquisition_timeout';
-  if (targets.some((j) => j.conclusion === 'cancelled' && unassigned(j))) return 'cancelled_queued';
+  if (targets.some((j) => j.conclusion === 'cancelled' && (id(j.runner_id) || j.runner_name || j.steps?.length)))
+    return 'cancelled_running';
   if (run.conclusion === 'cancelled' || targets.some((j) => j.conclusion === 'cancelled')) return 'cancelled_queued';
   if (targets.some((j) => j.steps?.some((step) => ['failure', 'cancelled'].includes(step.conclusion)))) return 'test_failure';
   return 'infra_flake';
@@ -466,6 +467,7 @@ function declineReason(run, jobs, classification, limit) {
   if (run.run_attempt > limit) return 'attempt_budget_exhausted';
   if (classification === 'mixed') return 'mixed_code_failure';
   if (classification === 'superseded') return 'superseded';
+  if (classification === 'cancelled_running') return 'cancelled_after_assignment';
   if (classification === 'cancelled_queued') return 'cancelled_without_acquisition_timeout';
   if (classification === 'test_failure') return 'code_failure';
   return 'not_a_confirmed_infrastructure_interruption';
@@ -573,7 +575,8 @@ export async function recover(trigger, { get, retry, retryFailed, wait = sleep, 
   let seen = { run: trigger, jobs: [] };
   async function inspect(attempt) {
     const run = await get(url);
-    seen.run = run;
+    // A previous attempt's job cannot explain the outcome of this one.
+    seen = { run, jobs: [] };
     if (run.run_attempt !== attempt || !interruptedRun(run)) return null;
     if (attempt === trigger.run_attempt && run.conclusion !== trigger.conclusion) return null;
     if (trigger.path === release) {
@@ -641,16 +644,17 @@ export async function recover(trigger, { get, retry, retryFailed, wait = sleep, 
       await declined(attempt, 'evidence_changed_during_backoff');
       return decisions;
     }
-    await finish('retried', plan.reason, plan.reason === noRunner || plan.reason === 'hosted runners unavailable' ? 'acquisition_timeout' : 'infra_flake', {
-      run: seen.run,
-      job,
-      attempt,
-      backoff_s: backoff,
-      rerun_scope: scope,
-    });
+    const classification = plan.reason === noRunner || plan.reason === 'hosted runners unavailable' ? 'acquisition_timeout' : 'infra_flake';
+    const evidence = { run: seen.run, job, attempt, backoff_s: backoff, rerun_scope: scope };
     // The job endpoint also reruns dependents. Never repeat a POST on an ambiguous response.
-    if (plan.jobIds) await retryFailed(trigger.id);
-    else await retry(plan.jobId);
+    try {
+      if (plan.jobIds) await retryFailed(trigger.id);
+      else await retry(plan.jobId);
+    } catch (error) {
+      await finish('unconfirmed', 'retry_request_unconfirmed', classification, evidence);
+      throw error;
+    }
+    await finish('retried', plan.reason, classification, evidence);
     if (attempt === limit) return decisions;
     // Do not depend on a second workflow_run delivery for an action triggered by GITHUB_TOKEN.
     for (let polls = 0; polls < 180; polls++) {
@@ -661,7 +665,10 @@ export async function recover(trigger, { get, retry, retryFailed, wait = sleep, 
         await declined(attempt, 'next_attempt_not_observed');
         return decisions;
       }
-      if (next.status === 'completed') break;
+      if (next.status === 'completed') {
+        if (next.conclusion === 'success') return decisions;
+        break;
+      }
     }
   }
   return decisions;
