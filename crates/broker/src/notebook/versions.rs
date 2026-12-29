@@ -31,6 +31,16 @@ fn thin<T>(items: &mut Vec<(SystemTime, String, T)>, now: SystemTime) -> Vec<(Sy
     }
     gone
 }
+/// The name of a new version. It begins with the time, and no two of one run begin alike, so versions saved within
+/// one step of the clock of files stay in the order they were saved in. On Windows such a step can be 16 ms long.
+fn key() -> String {
+    static LAST: Mutex<u64> = Mutex::new(0);
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    let now = u64::try_from(now.as_nanos()).unwrap_or(u64::MAX);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    *last = now.max(last.saturating_add(1));
+    format!("{:016x}{}", *last, &ff_jobs::id()[..16])
+}
 impl Book {
     fn history_dir(&self, id: &str, create: bool) -> Result<Option<PathBuf>> {
         if !is_id(id) {
@@ -113,7 +123,7 @@ impl Book {
         // must never advance retention or displace a previously saved version.
         let dir = self.history_dir(&previous.id, true)?.ok_or(FfError::InputChanged)?;
         let first = is_foreign(previous) && !dir.join(format!("snapshot-{FIRST}.md")).try_exists()?;
-        let key = if first { FIRST.to_owned() } else { ff_jobs::id() };
+        let key = if first { FIRST.to_owned() } else { key() };
         let snapshot = write_file(&dir, &format!("snapshot-{key}.md"), &old, None)?;
         let staged = Identity::of_file(&open_regular(&snapshot)?)?;
         match write_file(&self.folder, name, bytes, Some(identity)) {

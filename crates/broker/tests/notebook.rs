@@ -976,6 +976,39 @@ fn previous_versions_survive_restart_and_require_the_current_revision() {
 }
 
 #[test]
+fn versions_saved_in_the_same_moment_keep_their_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = Book::new(dir.path());
+    app.choose();
+    let mut current = app.save(&draft("Fast")).unwrap();
+    for i in 0..12 {
+        current["text"] = json!(format!("Version {i}"));
+        current = app.save(&current).unwrap();
+    }
+    // The clock of files is coarse on some systems, on Windows up to 16 ms. Quick saves then have one time.
+    let kept = app.folder.join(".versions").join(current["id"].as_str().unwrap());
+    let moment = std::time::SystemTime::now();
+    for item in fs::read_dir(&kept).unwrap() {
+        let file = fs::File::options().write(true).open(item.unwrap().path()).unwrap();
+        file.set_modified(moment).unwrap();
+    }
+    let versions = app.ask(json!({"act":"versions","id":current["id"]})).unwrap();
+    let texts: Vec<_> = versions
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| {
+            app.ask(json!({"act":"readVersion","id":current["id"],"key":v["key"]}))
+                .unwrap()["text"]
+                .clone()
+        })
+        .collect();
+    assert_eq!(texts.len(), 12);
+    let newest_first: Vec<_> = (0..11).rev().map(|i| json!(format!("Version {i}"))).collect();
+    assert_eq!(texts[..11], newest_first[..]);
+}
+
+#[test]
 fn a_long_session_of_writing_keeps_the_version_from_before_it() {
     let dir = tempfile::tempdir().unwrap();
     let app = Book::new(dir.path());
