@@ -19,11 +19,15 @@ export default async function workbookFill({ page, home, out, post, answer, view
     for (const key of keys) await grid.press(key);
   };
   await pane.getByText('1,000,000 rows', { exact: true }).waitFor({ timeout });
+  // The rows show before the file can be changed.
+  await pane.getByText('Saved', { exact: true }).waitFor();
   await press(['ArrowDown', 'ArrowRight', 'ArrowRight', '=']);
   const line = pane.getByLabel('Value or formula', { exact: true });
   await line.pressSequentially('A2*B2');
   await line.press('Enter');
   await at(2, 3).getByText('12', { exact: true }).waitFor();
+  // The new value shows before the grid takes keys again.
+  await pane.locator('[role=grid]:not([inert])').waitFor();
   await press(['ArrowUp', 'ControlOrMeta+Shift+End', 'ControlOrMeta+d']);
   const cancel = pane.getByRole('button', { name: 'Cancel fill' });
   await cancel.press('Enter');
@@ -40,6 +44,7 @@ export default async function workbookFill({ page, home, out, post, answer, view
   await post('/open', [dest]);
   await pane.getByRole('heading', { name: 'Products.xlsx' }).waitFor();
   await pane.getByText('1,000,000 rows', { exact: true }).waitFor({ timeout });
+  await pane.getByText('Saved', { exact: true }).waitFor();
   await press(['ControlOrMeta+End', 'Home', '7']);
   await line.press('Enter');
   await at(1000001, 1).getByText('7', { exact: true }).waitFor();

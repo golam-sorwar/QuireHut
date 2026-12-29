@@ -42,6 +42,8 @@ with zipfile.ZipFile(sys.argv[1], 'x') as out:
   await box.press('Enter');
   await answer(notebook);
   await enter('Choose a folder');
+  // The buttons show before the folder is ready, and a key on a resting one does nothing.
+  await view().getByRole('button', { name: 'New note', exact: true, disabled: false }).first().waitFor();
   await enter('New note');
   // The menu offers this only once the note is open.
   await view().getByRole('textbox', { name: 'Note text' }).waitFor();

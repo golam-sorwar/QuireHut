@@ -163,8 +163,9 @@ export default async function workbookEdit({ page, home, out, post, answer, view
     const at = (r, c) => grid.locator('[aria-rowindex="' + (r + 1) + '"] [role=gridcell][aria-colindex="' + (c + 1) + '"]');
     // The file before says “Saved” too, until this one takes its place.
     await pane.getByRole('heading', { name: basename(source) }).waitFor();
+    const ready = () => pane.locator('[role=grid]:not([inert])').waitFor();
     await pane.getByText('Saved', { exact: true }).waitFor();
-    await pane.locator('[role=grid]:not([inert])').waitFor();
+    await ready();
     await grid.focus();
     await page.keyboard.press('ArrowDown');
     await page.keyboard.press('F2');
@@ -172,12 +173,16 @@ export default async function workbookEdit({ page, home, out, post, answer, view
     await line.press('Tab');
     await at(2, 1).getByText('000118', { exact: true }).waitFor();
     if (source === xlsx) {
+      // A new value shows before the grid takes keys again.
+      await ready();
       await page.keyboard.press('3');
       await line.press('Enter');
       await at(2, 6).getByText('3.75', { exact: true }).waitFor();
+      await ready();
       await page.keyboard.press('Control+z');
       await at(2, 2).getByText('2', { exact: true }).waitFor();
       assert.equal((await at(2, 2).textContent()).trim(), '2');
+      await ready();
       await page.keyboard.press('Control+y');
       await at(2, 2).getByText('3', { exact: true }).waitFor();
       await at(2, 2).click();
