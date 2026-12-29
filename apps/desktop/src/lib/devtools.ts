@@ -325,9 +325,12 @@ export function sanitizeInertMarkup(raw: string): InertSanitizeResult {
       /([\s/]+)(src|href|xlink:href|action|formaction|poster|srcset|background|dynsrc|lowsrc|ping)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi,
       (match, _sep: string, attr: string, d: string | undefined, s: string | undefined, u: string | undefined) => {
         const value = (d ?? s ?? u ?? '').trim();
-        const urls =
-          attr.toLowerCase() === 'srcset' ? value.split(',') : attr.toLowerCase() === 'ping' ? value.split(/\s+/) : [value];
-        if (urls.some(isBlockedAttrUrl)) {
+        // A sandboxed frame can still navigate itself. Never resolve a supplied link against the application.
+        const name = attr.toLowerCase();
+        const link = name === 'href' || name === 'xlink:href';
+        const navigation = name === 'ping' || name === 'action' || name === 'formaction';
+        const urls = name === 'srcset' ? value.split(',') : [value];
+        if (navigation || (link && !value.startsWith('#')) || urls.some(isBlockedAttrUrl)) {
           blockedRemoteRefs += 1;
           return ` data-blocked-${attr.toLowerCase()}="blocked"`;
         }

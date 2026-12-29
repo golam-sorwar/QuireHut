@@ -1,7 +1,7 @@
 import { mount } from '@vue/test-utils';
 import { expect, it } from 'vitest';
 import OfflineFrame from '@/components/OfflineFrame.vue';
-import { htmlPreviewDocument } from '@/lib/devtools';
+import { htmlPreviewDocument, sanitizeInertMarkup } from '@/lib/devtools';
 
 it('keeps script and navigation permissions out of both preview modes', async () => {
   const view = mount(OfflineFrame, {
@@ -22,4 +22,18 @@ it('keeps script and navigation permissions out of both preview modes', async ()
   await view.setProps({ html: '<p>Missing policy</p>' });
   expect(frame.attributes('srcdoc')).toBe('');
   view.unmount();
+});
+
+it('keeps offline previews from navigating their own frame', () => {
+  for (const address of ['../project', '/local', 'mailto:test@example.test', 'tel:123', 'data:image/png;base64,AAAA']) {
+    const raw = `<a href="${address}">Link</a><svg><a xlink:href="${address}">SVG</a></svg>`;
+    const { html, blockedRemoteRefs } = sanitizeInertMarkup(raw);
+    expect(html).not.toContain(address);
+    expect(blockedRemoteRefs).toBe(2);
+  }
+  const { html } = sanitizeInertMarkup(
+    '<a href="#section" ping="/trace">Jump</a><form action="/save"><button formaction="/go">Go</button></form>',
+  );
+  expect(html).toContain('href="#section"');
+  expect(html).not.toMatch(/\s(?:ping|action|formaction)=/);
 });

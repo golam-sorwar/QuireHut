@@ -406,6 +406,7 @@ describe('links in an email', () => {
     const marks = [...page.querySelectorAll('a')].map((a) => [a.dataset.qhLink, a.dataset.qhAnchor, a.getAttribute('href')]);
     expect(marks.map((m) => m[0])).toEqual(['0', '1', undefined, undefined, undefined, undefined]);
     expect(marks[5]![1]).toBe('end');
+    expect(marks.every((mark) => mark[2] === null)).toBe(true);
     expect(page.documentElement.innerHTML).not.toContain('a.test/?x');
     expect(linkAddress('https://a.test/?x=1&amp;y=2')).toBe('https://a.test/?x=1&y=2');
   });
