@@ -24,17 +24,26 @@ export interface StudioProvider {
   load: () => Promise<readonly StudioEntry[]>;
 }
 
-const providers = new Map<string, StudioProvider>();
-const loaded = new Map<string, Promise<readonly StudioEntry[]>>();
+interface Registration {
+  id: string;
+  load: StudioProvider['load'];
+  pending?: Promise<readonly StudioEntry[]>;
+  cancel?: () => void;
+}
+
+const providers = new Map<string, Registration>();
 
 /** Adds a studio provider. Registering the same id again replaces the earlier one. Returns a function that removes it. */
 export function registerStudioProvider(provider: StudioProvider): () => void {
-  providers.set(provider.id, provider);
-  loaded.delete(provider.id);
+  const { id } = provider;
+  // Each registration has its own lifetime, even when the same object is registered again.
+  const current: Registration = { id, load: () => provider.load() };
+  providers.get(id)?.cancel?.();
+  providers.set(id, current);
   return () => {
-    if (providers.get(provider.id) !== provider) return;
-    providers.delete(provider.id);
-    loaded.delete(provider.id);
+    if (providers.get(id) !== current) return;
+    current.cancel?.();
+    providers.delete(id);
   };
 }
 
@@ -42,19 +51,18 @@ export function studioProviderIds(): string[] {
   return [...providers.keys()];
 }
 
-function entriesOf(provider: StudioProvider): Promise<readonly StudioEntry[]> {
-  let pending = loaded.get(provider.id);
-  if (!pending) {
-    pending = Promise.resolve()
-      .then(() => provider.load())
-      .catch(() => {
-        // An old request must not evict a replacement provider's cache.
-        if (loaded.get(provider.id) === pending) loaded.delete(provider.id);
-        return [];
+function entriesOf(provider: Registration): Promise<readonly StudioEntry[]> {
+  if (provider.pending) return provider.pending;
+  provider.pending = new Promise<readonly StudioEntry[]>((resolve) => {
+    provider.cancel = () => resolve([]);
+    Promise.resolve()
+      .then(() => (providers.get(provider.id) === provider ? provider.load() : []))
+      .then(resolve, () => {
+        delete provider.pending;
+        resolve([]);
       });
-    loaded.set(provider.id, pending);
-  }
-  return pending;
+  });
+  return provider.pending;
 }
 
 const words = (s: string) => s.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];

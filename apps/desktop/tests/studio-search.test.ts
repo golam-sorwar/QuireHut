@@ -108,6 +108,23 @@ describe('studio providers', () => {
     expect(await searchStudios('closed')).toEqual([]);
   });
 
+  it('releases pending searches even if a replaced provider never responds', async () => {
+    const entry: StudioEntry = { id: 'later', name: 'Later', summary: '', icon: 'doc', tool: 'files' };
+    const load = vi
+      .fn<() => Promise<StudioEntry[]>>()
+      .mockImplementationOnce(() => new Promise(() => {}))
+      .mockResolvedValue([entry]);
+    const provider = { id: 'replace', load };
+    const removeOld = registerStudioProvider(provider);
+    cleanups.push(removeOld);
+    const pending = searchStudios('json studio');
+    await Promise.resolve();
+    cleanups.push(registerStudioProvider(provider));
+    removeOld();
+    expect((await searchStudios('later')).map((s) => s.id)).toEqual(['later']);
+    expect((await pending).map((s) => s.id)).toEqual(['json-studio']);
+  });
+
   it('lets other studios register and removes them again', async () => {
     const remove = registerStudioProvider({
       id: 'notes',
