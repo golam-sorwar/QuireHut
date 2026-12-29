@@ -25,7 +25,8 @@ import {
 import { openAsNewSheet } from '@/spreadsheet/starting';
 import { incomingLines } from '@/words/clean';
 import { apiInput, reminderInput, rememberOrigin, toWord } from '@/lib/sendTo/route';
-const props = defineProps<Transfer>();
+const props = defineProps<Transfer & { noteShortcut?: boolean }>();
+const linkOnly = ref(false);
 const shown = ref(false),
   busy = ref(false),
   error = ref('');
@@ -83,13 +84,20 @@ function remindMe() {
   owner = activeId.value;
   return run('reminder');
 }
-defineExpose({ start: show, remindMe });
+// The toolbar shortcut links to the source without copying the selected cells into the note.
+function addLink() {
+  if (!props.noteShortcut || !props.file || busy.value) return;
+  owner = activeId.value;
+  return run('note', true);
+}
+defineExpose({ start: show, remindMe, addLink });
 function step(n: number) {
   const items = buttons.value?.querySelectorAll<HTMLButtonElement>('button:enabled');
   if (!items?.length) return;
   items[([...items].indexOf(document.activeElement as HTMLButtonElement) + items.length + n) % items.length]?.focus();
 }
 function added(note: NoteFile, key: string | undefined, created: boolean) {
+  if (linkOnly.value) return;
   // A new note is the task itself. An older one has a name, and perhaps a reminder, of its own.
   if (remind) reminderInput.value = { id: note.id, key, task: created ? undefined : task || title.value };
   const from = origin();
@@ -136,7 +144,7 @@ async function taskName() {
   const short = excerpt(words);
   return short && short.length > 80 ? short.slice(0, 80).replace(/\s+\S*$/, '') + '…' : short;
 }
-async function run(target: Destination) {
+async function run(target: Destination, asLink = false) {
   if (busy.value || !options.value.includes(target) || owner !== activeId.value) return;
   error.value = '';
   const from = origin();
@@ -157,9 +165,10 @@ async function run(target: Destination) {
   busy.value = true;
   try {
     if (target === 'note' || target === 'reminder') {
+      linkOnly.value = asLink;
       remind = target === 'reminder';
-      const text = props.picture || hasTable.value ? undefined : noteText();
-      if (props.literalText && text === undefined) {
+      const text = asLink || props.picture || hasTable.value ? undefined : noteText();
+      if (!asLink && props.literalText && text === undefined) {
         error.value = 'Select less text. The note can hold up to 2 MiB including formatting.';
         return;
       }
@@ -288,7 +297,8 @@ async function run(target: Destination) {
   </Teleport>
   <AddToNote
     ref="add"
-    hidden
+    :hidden="!noteShortcut"
+    :start-link="addLink"
     :file="file"
     :page="page"
     :sheet="sheet"
@@ -299,7 +309,7 @@ async function run(target: Destination) {
     :sample="sample"
     :can-link-table="linked"
     :reading="reading"
-    :body="hasTable || picture || text || literalText ? body : undefined"
+    :body="!linkOnly && (hasTable || picture || text || literalText) ? body : undefined"
     @added="added"
   />
 </template>

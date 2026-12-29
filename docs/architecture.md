@@ -69,6 +69,12 @@ Spreadsheet Studio, Document Studio, Notes & Reminders and API Studio look and w
 
 ### Shared studio actions
 
+[Issue 69](https://github.com/golam-sorwar/QuireHut/issues/69) records the scope of ADR-007. The following describes the implementation and the planned link format.
+
+The PDF viewer and both spreadsheet views share one note dialog per toolbar. **Add to note** links to the current page or cell range. It leaves cell values out of the note body. **Send to → Notes & Reminders** can copy the selected values. Both paths check the active tab, file revision and location before saving. Private PDF notes keep their own page context.
+
+The Command Palette looks up Document Studio in the same local provider as Spreadsheet Studio and Markdown Studio. When a matching tool is already visible, the palette keeps that result and omits the second entry.
+
 Document Studio, Email Sandbox, the media preview and Markdown Studio use `SendTo.vue` and its existing `AddToNote.vue` dialog. Only the trusted Browser controls can send a public article or draft to Markdown Studio. From there the user can choose the words to copy. No website receives a desktop command. Local search providers get no query or browsing history. Replacing a provider invalidates outstanding results. Markdown conversion, batch settings and Studio publishing share `lib/markdown/publish.ts`. Copying words into a note is a text transfer, not a document export.
 
 **Web-source link plan.** Keep version 1 for local file links. A future version 2 would use a separate web-source variant with a display title and a reviewed public HTTPS address. Do not mix it with a file handle or page number. Exclude private and local pages, credentials and session information. Opening a note must never contact the site. Require a separate action and destination review to open the link. Retain the original metadata for unknown versions without activating them. Until both reader and writer support this format, copied text stays plain and file links use version 1.

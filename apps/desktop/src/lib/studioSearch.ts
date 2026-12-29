@@ -135,6 +135,14 @@ registerStudioProvider({
         words: 'excel csv spreadsheet data table',
       },
       {
+        id: 'document-studio',
+        name: 'Document Studio',
+        summary: 'Read documents and save a copy',
+        icon: 'doc',
+        tool: 'document-studio',
+        words: 'word docx office odt rtf presentation',
+      },
+      {
         id: 'markdown-studio',
         name: 'Markdown Studio',
         summary: 'Write and preview Markdown',
