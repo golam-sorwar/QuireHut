@@ -255,12 +255,15 @@ pub(super) fn directory(dir: &Path, create: bool) -> Result<bool> {
                 if !create {
                     return Ok(false);
                 }
-                let mut builder = fs::DirBuilder::new();
                 #[cfg(unix)]
-                {
+                let builder = {
                     use std::os::unix::fs::DirBuilderExt;
+                    let mut builder = fs::DirBuilder::new();
                     builder.mode(0o700);
-                }
+                    builder
+                };
+                #[cfg(not(unix))]
+                let builder = fs::DirBuilder::new();
                 builder.create(dir).map_err(|_| UNAVAILABLE)?;
             }
             _ => return Err(UNAVAILABLE),
