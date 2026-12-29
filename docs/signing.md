@@ -123,7 +123,7 @@ The output of the engine compilers goes to `vendor/logs`, so that warnings of Qu
 
 A release is faster when `main` already holds the compiled libraries and engines. A run on a branch cannot store them for `main`. So after a merge that changes an engine, the compiler or a library, the owner starts these on `main`, one after the other, and pushes nothing in between:
 
-1. Start **ci** by hand and wait until it has ended. It stores the compiled libraries of the tests and lints, and the media engines for Linux and Mac with Apple silicon. The table **Caches** in the summary may show other engines as missing. That is no error, as step 2 stores them.
+1. Start **ci** by hand and wait until it has ended. It stores the compiled libraries of the tests and lints, and the media engines for Linux and Mac with Apple silicon. The libraries are stored once they are built, also when a test fails afterwards. The table **Caches** in the summary may show other engines as missing. That is no error, as step 2 stores them.
 2. Start **release** with only **Include Intel Mac in a trial** turned on. The run is called *Try installers*. It stores the compiled libraries of all four installers, the media engines for Windows and Intel Mac, the text recognition engines, the language and model files and the build tools for Mac. Wait until it has ended.
 3. Start **Prepare and Publish Release**. It uses the green **ci** run from step 1 and finds the stored files.
 

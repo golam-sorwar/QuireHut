@@ -21,8 +21,12 @@ const network = new Set([
 
 function delay(error, attempt) {
   const code = error.status ?? error.code;
+  // Windows could not reach the server that says whether a certificate was withdrawn. The check stays
+  // on and is asked again. Any other failed handshake stops at once.
+  const unanswered = code === 35 && /CRYPT_E_REVOCATION_OFFLINE/.test(String(error.stderr ?? ''));
   const again =
     connection.has(code) ||
+    unanswered ||
     (code === 22 && temporary.has(Number(error.stdout?.toString()))) ||
     network.has(error.cause?.code ?? code) ||
     error.name === 'TimeoutError' ||

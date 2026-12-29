@@ -49,6 +49,23 @@ test('each persistent connection failure stops after the fourth attempt', () => 
   }
 });
 
+test('a certificate check that Windows could not reach is asked again, and the check stays on', () => {
+  const offline = () =>
+    Object.assign(failure(35), {
+      stderr: Buffer.from('curl: (35) schannel: next InitializeSecurityContext failed: CRYPT_E_REVOCATION_OFFLINE (0x80092013)'),
+    });
+  const replies = recorded(offline(), '200');
+  curl(args, replies);
+  assert.deepEqual(replies.events, ['get', 'pause', 'get']);
+  const persistent = recorded(...Array.from({ length: 4 }, offline));
+  assert.throws(() => curl(args, persistent), { status: 35 });
+  assert.deepEqual(persistent.events, ['get', 'pause', 'get', 'pause', 'get', 'pause', 'get']);
+  // No request turns the check off.
+  const asked = [];
+  curl(args, { run: (_, request) => (asked.push(...request), Buffer.from('200')), pause: () => {} });
+  assert.ok(!asked.some((a) => /no-revoke|insecure|^-k$/.test(a)));
+});
+
 test('missing files, denied access, invalid certificates and local failures stop at once', () => {
   for (const error of [
     failure(22, 404),
@@ -56,6 +73,8 @@ test('missing files, denied access, invalid certificates and local failures stop
     failure(22, 401),
     failure(22),
     failure(60),
+    failure(35),
+    Object.assign(failure(35), { stderr: Buffer.from('curl: (35) schannel: SEC_E_ILLEGAL_MESSAGE') }),
     failure(63),
     failure(23),
     Object.assign(new Error('missing program'), { code: 'ENOENT' }),

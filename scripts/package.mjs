@@ -217,7 +217,8 @@ function repackDeb() {
   }
 }
 
-// Re-packs Linux AppImage squashfs with xz compression and verifies byte-for-byte equality.
+// Re-packs the Linux AppImage with stronger zstd compression and checks byte-for-byte equality.
+// Its own runtime reads only zlib and zstd. With xz the application would not start.
 async function repackAppImage() {
   const dir = join(root, 'target/release/bundle/appimage');
   const files = readdirSync(dir).filter((file) => file.endsWith('.AppImage'));
@@ -239,12 +240,14 @@ async function repackAppImage() {
     // extra copies in the unpacked filesystem for the packaging review.
     const copies = await duplicateLibraries(before);
     if (copies.length) console.warn('Repeated AppImage libraries', copies);
-    run('mksquashfs', [before, sqfs, '-comp', 'xz', '-b', '1048576', '-all-root', '-noappend', '-quiet']);
+    run('mksquashfs', [before, sqfs, '-comp', 'zstd', '-Xcompression-level', '22', '-b', '1048576', '-all-root', '-noappend', '-quiet']);
     const runtime = raw.subarray(0, offset);
     const body = readFileSync(sqfs);
     if (runtime.length + body.length >= raw.length) return;
     writeFileSync(repacked, Buffer.concat([runtime, body]), { mode: 0o755 });
-    run('unsquashfs', ['-o', String(offset), '-d', after, repacked]);
+    // The file unpacks itself, as it does on a computer without FUSE. That proves its runtime can read it.
+    execFileSync(repacked, ['--appimage-extract'], { cwd: work, stdio: ['ignore', 'ignore', 'inherit'] });
+    renameSync(join(work, 'squashfs-root'), after);
     run('diff', ['-qr', '--no-dereference', before, after]);
     renameSync(repacked, appImage);
   } finally {

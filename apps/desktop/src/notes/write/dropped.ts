@@ -60,8 +60,22 @@ export function useDropped(visible: Ref<boolean>, to: Target) {
     forget(asking.value ?? []);
     asking.value = undefined;
   }
+  const several = (list: string[]) =>
+    list.slice(0, 3).join(', ') + (list.length > 3 ? ' and ' + (list.length - 3) + ' more' : '');
+  /** How many groups of files are being added or wait for that, and the last of them. */
+  let waiting = 0,
+    last = Promise.resolve();
+  // An answer can come while the pictures of the same drop are still being added. It waits for them then,
+  // because a note takes one thing at a time and would not take the answer at all.
   function add(files: OpenedFile[], way: Way) {
-    void to.run(async () => {
+    const next = () => begin(files, way);
+    // The Notes view shows a failure itself. One group that fails must not hold back the next.
+    last = (waiting++ ? last.then(next) : next()).catch(() => undefined);
+  }
+  async function begin(files: OpenedFile[], way: Way) {
+    let began = false;
+    const taken = to.run(async () => {
+      began = true;
       const refused: string[] = [],
         left: string[] = [],
         shrunk: string[] = [];
@@ -106,8 +120,6 @@ export function useDropped(visible: Ref<boolean>, to: Target) {
       } finally {
         forget(files);
       }
-      const several = (list: string[]) =>
-        list.slice(0, 3).join(', ') + (list.length > 3 ? ' and ' + (list.length - 3) + ' more' : '');
       if (refused.length)
         to.said(
           'Not added: ' +
@@ -117,6 +129,11 @@ export function useDropped(visible: Ref<boolean>, to: Target) {
       else if (left.length) to.said('Left out: ' + several(left));
       else if (shrunk.length) to.said('Added as a smaller copy: ' + several(shrunk) + '. The file stays as it is.');
     }, true);
+    await taken.finally(() => waiting--);
+    if (began) return;
+    // The note was doing something else, or its words could not be saved. Never leave that unsaid.
+    forget(files);
+    to.said('Not added: ' + several(files.map((f) => f.name)) + '. The note was not ready. Add again.');
   }
   watch(
     visible,

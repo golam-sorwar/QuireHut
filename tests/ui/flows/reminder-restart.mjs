@@ -17,6 +17,9 @@ export default async function reminderRestart(a) {
   await box.press('Enter');
   await a.answer(notes);
   await enter('Choose a folder');
+  // The buttons show before the folder is ready, and a key on a resting one does nothing.
+  const create = p.getByRole('button', { name: 'New note', exact: true, disabled: false });
+  await create.filter({ visible: true }).first().waitFor();
   await enter('New note');
   // The menu would close again when the cursor comes into the new note.
   await p.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Note text');

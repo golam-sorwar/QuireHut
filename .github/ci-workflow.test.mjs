@@ -1671,3 +1671,20 @@ test('every build of the tests compiles the whole workspace', () => {
   strictEqual(builds.length, 5);
   for (const build of builds) ok(build.includes('--workspace'), build);
 });
+
+test('a production run keeps its Rust libraries when a test fails, but never an unfinished build', () => {
+  const steps = workflow
+    .split('\n  test:\n')[1]
+    .split('\n  result:\n')[0]
+    .split(/\n(?=      - )/);
+  const at = (text) => steps.findIndex((step) => step.includes(text));
+  // Set on the cache itself, it would also store a build that broke off, and an entry is never replaced.
+  ok(!workflow.includes('cache-on-failure'));
+  const keep = at('CACHE_ON_FAILURE');
+  // After every build of the programs and the tests, and before the first test.
+  ok(keep > at('name: Build the programs and prepare the browser') && keep > at('name: Build the tests'));
+  ok(keep < at('name: Rust tests'));
+  match(steps[keep], /\n        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs\/heads\/main'\n/);
+  match(steps[keep], /run: echo "CACHE_ON_FAILURE=true" >> "\$GITHUB_ENV"/);
+  strictEqual(workflow.split('CACHE_ON_FAILURE').length, 2);
+});
