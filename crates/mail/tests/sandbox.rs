@@ -397,11 +397,16 @@ fn data_and_settings_persist_across_restart_and_max_messages_cleans_up() {
 }
 
 fn http(port: u16, method: &str, path: &str) -> (u16, String) {
+    http_body(port, method, path, "")
+}
+
+fn http_body(port: u16, method: &str, path: &str, body: &str) -> (u16, String) {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     write!(
         stream,
-        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
     )
     .unwrap();
     let mut response = String::new();
@@ -2222,6 +2227,45 @@ fn a_full_api_says_so_and_a_large_request_is_refused() {
         assert!(Instant::now() < until);
         std::thread::sleep(Duration::from_millis(50));
     }
+    service.stop_all();
+}
+
+#[test]
+fn editing_simulations_keeps_live_sessions_and_process_only_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = MailService::new(dir.path(), Arc::new(|_| {})).unwrap();
+    let mut stored = service.project("default").unwrap();
+    stored.api_enabled = false;
+    service.update_project(stored.clone()).unwrap();
+    let mut active = stored.clone();
+    active.auth_required = true;
+    active.smtp_user = "temporary".into();
+    active.smtp_password = "only-for-this-run".into();
+    let initial = service.start_headless_with_overrides(active, 0, true, 0).unwrap();
+    let smtp = initial.smtp_port_bound.unwrap();
+    let api = initial.api_port_bound.unwrap();
+    let auth = format!("AUTH PLAIN {}", STANDARD.encode(b"\0temporary\0only-for-this-run"));
+    let mut client = Client::new(smtp);
+    assert_eq!(client.say(&auth), 235);
+
+    let mut rules = [rule(MailFailureKind::PermanentRejection, 0, None)];
+    let body = serde_json::to_string(&rules).unwrap();
+    assert_eq!(http_body(api, "PUT", "/api/simulations", &body).0, 200);
+    assert_eq!(service.status(&stored), initial);
+    assert_eq!(client.send("Rejected"), 554);
+    assert_eq!(http(api, "POST", "/api/simulations/disable").0, 200);
+    assert_eq!(service.status(&stored), initial);
+    assert_eq!(client.send("Accepted"), 250);
+    assert_eq!(client.say("QUIT"), 221);
+
+    let mut fresh = Client::new(smtp);
+    assert_eq!(fresh.say("MAIL FROM:<a@example.test>"), 530);
+    assert_eq!(fresh.say(&auth), 235);
+    assert_eq!(fresh.say("QUIT"), 221);
+    rules[0].enabled = false;
+    stored.simulations = rules.into();
+    // Comparing the whole project with assert_eq would print both passwords on failure.
+    assert!(service.project("default").unwrap() == stored);
     service.stop_all();
 }
 

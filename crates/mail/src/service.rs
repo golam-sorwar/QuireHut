@@ -23,6 +23,7 @@ struct ListenerHandle {
     stop: Arc<AtomicBool>,
     join: JoinHandle<()>,
     port: u16,
+    smtp: Option<smtp::LiveProject>,
 }
 
 #[derive(Clone, Copy)]
@@ -386,12 +387,38 @@ impl MailService {
         })
     }
 
-    pub fn disable_simulations(self: &Arc<Self>, id: &str) -> Result<MailProjectView> {
-        let mut project = self.project(id)?;
-        for rule in &mut project.simulations {
-            rule.enabled = false;
-        }
-        self.update_project(project)
+    pub fn disable_simulations(&self, id: &str) -> Result<MailProjectView> {
+        self.edit_simulations(id, |rules| {
+            for rule in rules {
+                rule.enabled = false;
+            }
+        })
+    }
+
+    // Read the latest settings under the project gate. Rebinding here would drop
+    // process-only ports and authentication, and make the API wait for its own request.
+    pub(crate) fn edit_simulations(
+        &self,
+        id: &str,
+        edit: impl FnOnce(&mut Vec<MailSimulationRule>),
+    ) -> Result<MailProjectView> {
+        self.change(id, "projects", |mut project| {
+            edit(&mut project.simulations);
+            self.store().save_project(&project)?;
+            let live = self
+                .runtimes
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(id)
+                .and_then(|runtime| runtime.smtp.as_ref())
+                .and_then(|handle| handle.smtp.clone());
+            if let Some(live) = live {
+                live.set_simulations(&project.simulations);
+            }
+            let stats = self.store().stats(&project)?;
+            let status = self.status(&project);
+            Ok(MailProjectView { project, status, stats })
+        })
     }
 
     fn refresh_status(
@@ -457,14 +484,22 @@ impl MailService {
                 let flag = stop.clone();
                 let svc = self.clone();
                 let p = project.clone();
-                let join = std::thread::spawn(move || match kind {
-                    ListenerKind::Smtp => smtp::serve(listener, svc, p, flag),
-                    ListenerKind::Api => api::serve(listener, svc, p, flag),
-                });
+                let (join, smtp) = match kind {
+                    ListenerKind::Smtp => {
+                        let live = smtp::LiveProject::new(p);
+                        let current = live.clone();
+                        (
+                            std::thread::spawn(move || smtp::serve_live(listener, svc, current, flag)),
+                            Some(live),
+                        )
+                    }
+                    ListenerKind::Api => (std::thread::spawn(move || api::serve(listener, svc, p, flag)), None),
+                };
                 *kind.slot(runtimes.entry(id.clone()).or_default()) = Some(ListenerHandle {
                     stop,
                     join,
                     port: bound,
+                    smtp,
                 });
                 None
             }
