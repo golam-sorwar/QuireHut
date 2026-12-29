@@ -451,6 +451,8 @@ function classify(run, jobs, notes) {
   const unassigned = (j) => !j.steps?.length && j.runner_id === 0 && !j.runner_name;
   const text = notes.map((a) => `${a.title ?? ''} ${a.message ?? ''}`).join('\n');
   const timeout = confirmedCapacity(notes);
+  const cancelled = targets.some((j) => j.conclusion === 'cancelled');
+  if (cancelled && targets.some((j) => j.steps?.some((step) => step.conclusion === 'failure'))) return 'mixed';
   if (/higher priority waiting request|superseded/i.test(text)) return 'superseded';
   const infra = targets.filter((j) => j.conclusion === 'cancelled' && unassigned(j));
   const code = targets.filter((j) => !(j.conclusion === 'cancelled' && unassigned(j)));
@@ -458,7 +460,7 @@ function classify(run, jobs, notes) {
   if (timeout && targets.length && targets.every((j) => unassigned(j))) return 'acquisition_timeout';
   if (targets.some((j) => j.conclusion === 'cancelled' && (id(j.runner_id) || j.runner_name || j.steps?.length)))
     return 'cancelled_running';
-  if (run.conclusion === 'cancelled' || targets.some((j) => j.conclusion === 'cancelled')) return 'cancelled_queued';
+  if (run.conclusion === 'cancelled' || cancelled) return 'cancelled_queued';
   if (targets.some((j) => j.steps?.some((step) => ['failure', 'cancelled'].includes(step.conclusion)))) return 'test_failure';
   return 'infra_flake';
 }

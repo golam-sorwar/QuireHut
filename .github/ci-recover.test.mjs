@@ -1,7 +1,8 @@
 import { deepStrictEqual, doesNotMatch, fail, match, ok, rejects, strictEqual } from 'node:assert';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { backoffSeconds, planRetry, recover } from './ci-recover.mjs';
+import { decide } from './ci-admission.mjs';
+import { backoffSeconds, classifyFailure, planRetry, recover } from './ci-recover.mjs';
 
 const repo = { full_name: 'golam-sorwar/QuireHut' };
 const run = {
@@ -852,6 +853,27 @@ test('a mixed code and infrastructure failure is declined with a structured reas
   strictEqual(decision.action, 'declined');
   strictEqual(decision.reason, 'mixed_code_failure');
   strictEqual(decision.classification, 'mixed');
+});
+
+test('cancelling a running Mac job cannot hide a Linux test failure from admission or recovery', async () => {
+  const state = fixture(true);
+  const mac = { ...job, runner_id: 17, steps: [{ name: 'Rust tests', conclusion: 'cancelled' }] };
+  const linux = { ...transfer('Rust tests'), id: 43, name: 'test (ubuntu-24.04, true, linux-x64)', runner_id: 8 };
+  const gate = { ...result, steps: [{ name: 'Require every selected check to succeed', conclusion: 'failure' }] };
+  for (const jobs of [[mac, linux, gate], [linux, mac, gate]]) {
+    const get = (path) => {
+      if (path.endsWith('/jobs?per_page=100')) return { jobs, total_count: jobs.length };
+      if (path.includes('/annotations?')) return [];
+      return state.get(path);
+    };
+    const kind = await classifyFailure(state.trigger, jobs, get);
+    const status = decide({ pull: { mergeable: true }, previous: { kind } });
+    const decision = recorded(await recover(state.trigger, { ...state, get, retry: fail, retryFailed: fail }));
+    deepStrictEqual({ kind, status }, { kind: 'mixed', status: 'declined_same_sha_code_fail' });
+    strictEqual(decision.action, 'declined');
+    strictEqual(decision.classification, 'mixed');
+    strictEqual(decision.reason, 'mixed_code_failure');
+  }
 });
 
 test('a user cancellation and a superseded run are declined with a structured reason', async () => {
