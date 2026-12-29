@@ -2239,3 +2239,55 @@ fn repeated_headless_start_keeps_both_handles_and_releases_both_ports() {
         drop(listener);
     }
 }
+
+#[test]
+fn deletion_finishes_before_a_listener_can_be_restarted_from_its_notification() {
+    // A listener callback can issue another command immediately. Neither port may reopen between
+    // stopping the listeners and deleting the record needed to stop them.
+    let dir = tempfile::tempdir().unwrap();
+    let restart = Arc::new(Mutex::new(None::<std::sync::Weak<MailService>>));
+    let attempt = restart.clone();
+    let service = MailService::new(
+        dir.path(),
+        Arc::new(move |event| {
+            let pending = attempt.lock().unwrap().take();
+            if let Some(service) = pending.and_then(|weak| weak.upgrade()) {
+                assert!(service.start_headless(&event.project_id, 0, true, 0).is_err());
+            }
+        }),
+    )
+    .unwrap();
+    let id = service.new_project("Temporary".into(), None).unwrap().project.id;
+    let active = service.start_headless(&id, 0, true, 0).unwrap();
+    *restart.lock().unwrap() = Some(Arc::downgrade(&service));
+    service.delete_project(&id).unwrap();
+    assert!(restart.lock().unwrap().is_none());
+    assert!(!service.statuses().contains_key(&id));
+    for port in [active.smtp_port_bound, active.api_port_bound] {
+        drop(TcpListener::bind(("127.0.0.1", port.unwrap())).unwrap());
+    }
+}
+
+#[test]
+fn concurrent_starts_report_the_same_two_live_listeners() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = MailService::new(dir.path(), Arc::new(|_| {})).unwrap();
+    let ready = std::sync::Barrier::new(4);
+    let status = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..4)
+            .map(|_| {
+                scope.spawn(|| {
+                    ready.wait();
+                    service.start_headless("default", 0, true, 0).unwrap()
+                })
+            })
+            .collect();
+        threads.into_iter().map(|t| t.join().unwrap()).collect::<Vec<_>>()
+    });
+    service.stop_all();
+    for current in &status {
+        assert!(current.smtp_running && current.api_running);
+        assert_eq!(current.smtp_port_bound, status[0].smtp_port_bound);
+        assert_eq!(current.api_port_bound, status[0].api_port_bound);
+    }
+}
