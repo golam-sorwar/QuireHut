@@ -25,39 +25,11 @@ export function reviewIssue(text: string): string {
 /** Basic edits run without a model or network access. Preserve paragraph separators. */
 export function previewRewrite({ text, action }: RewriteRequest, signal: AbortSignal): Promise<string> {
   if (signal.aborted || reviewIssue(text)) return Promise.reject(new Error('Choose a different selection.'));
-  if (native) {
-    return rewriteOffline(text, action).then((result) => {
-      if (signal.aborted) throw new DOMException('Cancelled', 'AbortError');
-      if (!result.trim() || result.length > resultLimit) throw new Error('Invalid suggestion.');
-      return result;
-    });
-  }
-  // The development page has no native host. A failed native request never retries here.
-  if (!import.meta.env.DEV) return Promise.reject(new Error('Writing Assistant is unavailable.'));
-  return new Promise((resolve, reject) => {
-    const cancel = () => {
-      clearTimeout(timer);
-      reject(new DOMException('Cancelled', 'AbortError'));
-    };
-    const timer = window.setTimeout(() => {
-      signal.removeEventListener('abort', cancel);
-      const rewritten = text.replace(/[^\r\n]+/g, (line) => {
-        if (/[<>`]|:\/\/|\w@\w/.test(line)) return line;
-        const phrase = action === 'shorten' ? 'Please ' : 'Could you please ';
-        return line
-          .replace(/^(\s*)(?:can|could) you please +/i, '$1' + phrase)
-          .replace(/^(\s*)(?:i would like to ask you to|please kindly) +/i, '$1Please ')
-          .replace(
-            /(^|\s)(monday|tuesday|wednesday|thursday|friday|saturday|sunday)(?=\s|$|[!?,.;:](?:\s|$))/g,
-            (_, space: string, day: string) => space + day[0]!.toUpperCase() + day.slice(1),
-          )
-          .replace(/^(\s*)([a-z])(?=[a-z]+(?:\s|$|[!?,.;:](?:\s|$)))/, (_, space: string, c: string) => space + c.toUpperCase())
-          .replace(/^(\s*Could you please .*[\p{L}\d])(\s*)$/u, '$1?$2');
-      });
-      if (rewritten.length > resultLimit) reject(new Error('The suggestion is too long.'));
-      else resolve(rewritten);
-    }, 0);
-    signal.addEventListener('abort', cancel, { once: true });
+  if (!native) return Promise.reject(new Error('Writing Assistant is unavailable.'));
+  return rewriteOffline(text, action).then((result) => {
+    if (signal.aborted) throw new DOMException('Cancelled', 'AbortError');
+    if (!result.trim() || result.length > resultLimit) throw new Error('Invalid suggestion.');
+    return result;
   });
 }
 

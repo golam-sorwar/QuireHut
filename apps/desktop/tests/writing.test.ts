@@ -12,7 +12,25 @@ import { markdownSelection } from '@/lib/markdown/rewrite';
 import { put } from '@/lib/markdown/text';
 import type { MarkdownOpened } from '@/bindings/MarkdownOpened';
 
-vi.mock('@/lib/bridge', () => ({ native: false, call: vi.fn(() => new Promise(() => {})) }));
+vi.mock('@/lib/bridge', () => ({
+  native: true,
+  call: vi.fn(() => new Promise(() => {})),
+  // The dialog must handle the native response arriving after cancellation.
+  rewriteOffline: (text: string, action: string) =>
+    new Promise((resolve) =>
+      setTimeout(
+        () =>
+          resolve(
+            text !== request
+              ? text
+              : action === 'shorten'
+                ? 'Please check this payment and let me know before Friday'
+                : suggestion,
+          ),
+        0,
+      ),
+    ),
+}));
 vi.mock('@/lib/store', () => ({ notify: vi.fn(), report: vi.fn(), settings: {} }));
 enableAutoUnmount(afterEach);
 const request = 'can you please check this payment and let me know before friday';
@@ -177,15 +195,6 @@ describe('Writing Assistant', () => {
     expect(dialog.text()).toContain('Markdown formatting');
     expect(dialog.findAll('button').map((b) => b.text())).toEqual(['Cancel', 'Try again', 'Copy']);
     expect(replace).not.toHaveBeenCalled();
-  });
-  it('leaves technical identifiers alone while fixing an ordinary weekday', async () => {
-    const controller = new AbortController();
-    const result = writing.previewRewrite(
-      { text: 'friday.sh PROD-42 issue-friday-001 friday.invoice by friday.', action: 'rewrite' },
-      controller.signal,
-    );
-    await vi.advanceTimersByTimeAsync(1);
-    expect(await result).toBe('friday.sh PROD-42 issue-friday-001 friday.invoice by Friday.');
   });
   it('keeps the original and the suggestion available on a clipboard error', async () => {
     vi.spyOn(clipboard, 'copyText').mockRejectedValue(new Error('Denied'));

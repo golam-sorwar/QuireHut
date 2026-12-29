@@ -345,6 +345,17 @@ mod tests {
         assert_eq!(offline("a".repeat(SELECTION + 1), "rewrite".into()), Err(INVALID));
     }
 
+    #[test]
+    fn offline_rules_preserve_technical_names_and_non_english_text() {
+        let text = "friday.sh PROD-42 issue-friday-001 friday.invoice by friday.";
+        assert_eq!(
+            offline(text.into(), "rewrite".into()).unwrap(),
+            "friday.sh PROD-42 issue-friday-001 friday.invoice by Friday."
+        );
+        let text = "Éva $123 #AD-22\r\n\r\nবাংলা\nhttps://local.test/friday";
+        assert_eq!(offline(text.into(), "rewrite".into()).unwrap(), text);
+    }
+
     #[tokio::test]
     async fn basic_edit_preserves_paragraphs_and_does_not_need_a_service() {
         let text =
