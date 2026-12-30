@@ -102,7 +102,11 @@ function build({ pages, conclusion = null, workflow = 'active', answer = { workf
     tries: 4,
     wait: async () => {},
     report: () => {},
-    page: async () => (pages.shift() ? pageFor(shown) : 'v0.0.1'),
+    page: () => {
+      const next = pages.shift();
+      if (next === 'unreadable') throw new Error('HTTP 404');
+      return next ? pageFor(shown) : 'v0.0.1';
+    },
     get: async (path) => {
       const name = path.match(/^actions\/workflows\/(.+)\.yml$/)?.[1];
       if (name) return { path: '.github/workflows/' + name + '.yml', state: name === 'pages' ? workflow : 'active' };
@@ -120,7 +124,7 @@ function build({ pages, conclusion = null, workflow = 'active', answer = { workf
 
 test('the website is built once and the job waits until people see the release', async () => {
   for (const conclusion of [null, 'success', 'cancelled', 'missing']) {
-    const { posts, run } = build({ pages: [false, false, true], conclusion });
+    const { posts, run } = build({ pages: [false, 'unreadable', true], conclusion });
     assert.equal(await run, 7);
     assert.deepEqual(posts, [['actions/workflows/pages.yml/dispatches', { ref: 'main' }]]);
   }
@@ -129,6 +133,8 @@ test('the website is built once and the job waits until people see the release',
 test('a failed build, an old page and a stopped workflow are reported and nothing is started twice', async () => {
   for (const [options, reason, started] of [
     [{ pages: [], conclusion: 'failure' }, /website build 7 failed/, 1],
+    [{ pages: [], conclusion: 'timed_out' }, /website build 7 failed/, 1],
+    [{ pages: [], conclusion: 'startup_failure' }, /website build 7 failed/, 1],
     [{ pages: [], conclusion: 'success' }, /does not show v1\.2\.3 yet/, 1],
     [{ pages: [], answer: '' }, /Ambiguous dispatch/, 1],
     [{ pages: [true], workflow: 'disabled_manually' }, /pages.yml is enabled/, 0],

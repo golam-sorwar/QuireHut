@@ -57,10 +57,11 @@ export async function refresh({ shown, get, post, page, wait, report, tries = 60
   for (let i = 0; i < tries; i++) {
     await wait(20000);
     // A later change to the documents replaces this build. It reads the same release, so only the page counts.
-    if (onSite(await page(), shown)) return id;
+    // An unreadable page is read again.
+    if (onSite(await Promise.resolve().then(page).catch(() => ''), shown)) return id;
     // GitHub may show a new run a little late.
     const run = await get('actions/runs/' + id).catch(() => null);
-    assert(run?.conclusion !== 'failure', 'The website build ' + id + ' failed. Read its log, then run this job again');
+    assert(!['failure', 'timed_out', 'startup_failure'].includes(run?.conclusion), 'The website build ' + id + ' failed. Read its log, then run this job again');
   }
   throw new Error('The public download page does not show ' + shown.tag + ' yet');
 }

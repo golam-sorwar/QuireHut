@@ -12,7 +12,7 @@ GitHub reads the variable when it queues a workflow. To stop work already in pro
 
 - Disable `owner-merge.yml` to stop a pending merge, including one with a release freeze override.
 - Disable `recover.yml` to stop automatic retries. Recovery also checks that the workflow it would retry is enabled. The release workflow repeats only a CI run that it started itself; disable `prepare-release.yml` or `ci.yml` to stop that too.
-- Disable both `prepare-release.yml` and `release.yml` to stop preparation, draft creation, publication and download page updates. A manual release uses `release.yml` directly.
+- Disable both `prepare-release.yml` and `release.yml` to stop preparation, draft creation and publication. Any build of the website shows the latest public release, so disable `pages.yml` as well to keep the download page as it is. A manual release uses `release.yml` directly.
 
 These checks read the current workflow state before the relevant writes. If GitHub cannot confirm the expected workflow is active, the write stops. The controller can still cancel a failed build. Ordinary pull request checks are independent.
 
