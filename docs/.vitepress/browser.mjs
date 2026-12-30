@@ -70,7 +70,7 @@ function faults(phone) {
   if (!box || Math.abs(box.width - box.height) > .5 || box.width < 28) wrong.push(`the logo is ${box?.width} × ${box?.height}`)
   if (phone) {
     // Links inside a sentence may be smaller. Everything that stands alone needs room for a finger.
-    for (const el of document.querySelectorAll('.VPNavBar button, .VPNavBar a, .q-tabs button, .q-actions a, .platform-jump a, .options a, .optional-link, .q-pill-btn, .q-subject, .q-feature-toggle, .q-explorer select, .q-explorer input, .mobile-btn, .copy-email, .q-footer-copy, .q-footer-email, .q-footer-links a, .q-footer-legal a, .q-more, .q-guide-link a, .q-screen a, .release-links a, .qh-btn, .q-matrix summary, .q-matrix-link')) {
+    for (const el of document.querySelectorAll('.VPNavBar button, .VPNavBar a, .q-tabs button, .q-actions a, .platform-jump a, .options a, .optional-link, .q-pill-btn, .q-subject, .q-feature-toggle, .q-motion, .q-explorer select, .q-explorer input, .mobile-btn, .copy-email, .q-footer-copy, .q-footer-email, .q-footer-links a, .q-footer-legal a, .q-more, .q-guide-link a, .q-screen a, .release-links a, .qh-btn, .q-matrix summary, .q-matrix-link')) {
       if (!shown(el)) continue
       const { width: w, height: h } = el.getBoundingClientRect()
       if (h < 43.5 || w < 40) wrong.push(`${name(el)} is only ${Math.round(w)} × ${Math.round(h)} to touch`)
@@ -172,6 +172,37 @@ const steps = {
       await page.keyboard.press('ArrowRight')
       assert.equal(await tabs.nth(i).getAttribute('aria-selected'), 'true')
       assert(await page.locator('.q-scene.on').isVisible())
+    }
+  },
+  async 'one button in sight stops every background, on other pages and the next visit too'(page) {
+    const moving = () => page.evaluate(() => document.getAnimations().filter(a => a.playState === 'running' && a.effect.getTiming().iterations === Infinity).length)
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await page.goto(site + '/')
+    const pause = page.getByRole('button', { name: 'Pause motion' })
+    const play = page.getByRole('button', { name: 'Play motion' })
+    await pause.waitFor()
+    const { y, height } = await pause.boundingBox()
+    assert(y + height < 800, `The button ends at ${y + height}`)
+    assert(await moving() > 0, 'nothing moves')
+    await pause.click()
+    await play.waitFor()
+    assert.equal(await moving(), 0, 'something still moves')
+    await page.goto(site + '/start.html')
+    await page.locator('html.q-still').waitFor()
+    assert.equal(await moving(), 0, 'something moves on another page')
+    await page.goto(site + '/')
+    await play.click()
+    await pause.waitFor()
+    assert(await moving() > 0, 'nothing moves again')
+  },
+  async 'narrow windows and people who asked for less motion get a still page without the cards'(page) {
+    for (const [width, height, reducedMotion] of [[390, 844, 'no-preference'], [1440, 900, 'reduce']]) {
+      await page.emulateMedia({ reducedMotion })
+      await page.setViewportSize({ width, height })
+      await page.goto(site + '/')
+      await page.locator('.q-hero h1').waitFor()
+      assert.equal(await page.evaluate(() => document.getAnimations().filter(a => a.effect.getTiming().iterations === Infinity).length), 0)
+      assert.equal(await page.locator('.q-sheet:visible, .q-motion:visible').count(), 0)
     }
   },
   async 'the choice of a system stands at the top of the download page'(page) {

@@ -4,6 +4,7 @@ import { withBase } from 'vitepress'
 import HeroScene from './HeroScene.vue'
 import Icon from './Icon.vue'
 import { CURRENT_RELEASE } from './catalog.js'
+import { setStill, still } from './motion.js'
 import pdf from '../../screenshots/show-pdf.webp'
 import spreadsheet from '../../screenshots/spreadsheet-studio.webp'
 import documentShot from '../../screenshots/document-studio.webp'
@@ -116,6 +117,9 @@ const help = [
   <main class="welcome">
     <section class="q-hero" aria-labelledby="welcome">
       <HeroScene />
+      <button type="button" class="q-motion" :aria-label="still ? 'Play motion' : 'Pause motion'" :title="still ? 'Play motion' : 'Pause motion'" @click="setStill(!still)">
+        <Icon :name="still ? 'play' : 'pause'" :size="18" />
+      </button>
       <div class="q-wrap">
         <a class="q-hero-badge" :href="withBase('/whats-new.html')">
           <span class="q-hero-ver">{{ CURRENT_RELEASE }}</span>
