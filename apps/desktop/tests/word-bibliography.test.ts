@@ -134,3 +134,28 @@ it('keeps links intact, cancels an unfinished source and refuses untracked chang
   expect(ui.get('[aria-label=Undo]').attributes('disabled')).toBeDefined();
   expect(await saved()).toEqual(blocks);
 });
+
+it('counts source numbers again when an entry arrives between existing ones', async () => {
+  const blocks = [
+    { text: 'Read on', locked: false },
+    { text: 'References', heading: 1, locked: false },
+    { text: '[1] First.', locked: false },
+    { text: '[2] Second.', locked: false },
+  ];
+  const { ui, saved } = await documentWith(blocks);
+  await ui.get('[aria-label="Edit paragraph 4"]').trigger('click');
+  await flushPromises();
+  await choose(ui.get('[aria-label="Paragraph 4"]'), 0);
+  const event = new Event('paste', { cancelable: true, bubbles: true });
+  Object.defineProperty(event, 'clipboardData', {
+    value: { getData: (type: string) => (type === 'text/plain' ? '[2] Inserted.\n\n' : '') },
+  });
+  ui.get('[aria-label="Paragraph 4"]').element.dispatchEvent(event);
+  await flushPromises();
+  expect(ui.text()).toContain('counted again');
+  expect((await saved()).map((b) => b.text)).toEqual(['Read on', 'References', '[1] First.', '[2] Inserted.', '[3] Second.']);
+  await ui.get('[aria-label=Undo]').trigger('click');
+  await flushPromises();
+  expect((await saved()).map((b) => b.text)).toEqual(['Read on', 'References', '[1] First.', '[2] Second.']);
+  ui.unmount();
+});

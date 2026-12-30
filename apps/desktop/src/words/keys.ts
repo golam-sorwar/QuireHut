@@ -5,6 +5,7 @@ import { paragraph } from './layout';
 import { cut, spliceText, split } from './runs';
 import { letterAt } from './drag';
 import { caretBox, lettersBox } from './selection';
+import { recount, recounted } from './numbering';
 
 /** The next paragraph in this direction. Tables and pictures have keys of their own. */
 function near(blocks: readonly Block[], from: number, step: 1 | -1): number | undefined {
@@ -23,7 +24,7 @@ const sides: Record<string, -1 | 1 | undefined> = {
 };
 /** Keys that Word users expect in a paragraph. Everything else is left to the browser. */
 export function wordKeys(editor: WordEditor, link: () => void) {
-  const { blocks, index, span, busy, draft, selected } = editor;
+  const { blocks, index, span, busy, draft, selected, message } = editor;
   const { change, replace, undo, focus, capture, current, blocked, untracked, enter, moving, listStyle, extend, toggle } = editor;
   /** Up from the first line and down from the last one lead into the next paragraph, at the same place across. */
   function cross(el: HTMLElement, step: 1 | -1): boolean {
@@ -126,7 +127,9 @@ export function wordKeys(editor: WordEditor, link: () => void) {
       const added = e.key.length === 1 ? e.key : '';
       if (key === 'enter') next.splice(s.start, 1, ...split(next[s.start]!, s.from));
       else if (added) next[s.start] = spliceText(next[s.start]!, s.from, s.from, added);
-      change(next);
+      const counted = recount(next);
+      change(counted.blocks);
+      if (counted.captions || counted.sources) message.value = recounted;
       focus(key === 'enter' ? s.start + 1 : s.start, key === 'enter' ? 0 : s.from + added.length);
       return;
     }

@@ -4,6 +4,7 @@ import ModalDialog from '@/components/ModalDialog.vue';
 import { words } from './clean';
 import type { WordEditor } from './editor';
 import { paragraph } from './layout';
+import { captionKind } from './numbering';
 import { note, pieceAt, spliceText } from './runs';
 
 const props = defineProps<{ editor: WordEditor; disabled: boolean; reference: boolean }>();
@@ -14,6 +15,7 @@ const snapshot = blocks.value,
   body = snapshot[cursor.start];
 
 type Kind = 'Figure' | 'Table';
+const prefix = captionKind;
 interface Choice {
   at: number;
   kind: Kind;
@@ -25,10 +27,6 @@ const count = { Figure: 0, Table: 0 },
   last = { Figure: -1, Table: -1 };
 const unclear = new Set<Kind>();
 // The caption paragraph, not a bookmark or a guess about a nearby drawing, is the reference target.
-function prefix(text: string): Kind | undefined {
-  const match = /^\s*(figure|table)\s*\d+\s*(?:[:：–—-]|\.\s*\S)/i.exec(text);
-  if (match) return match[1]!.toLowerCase() === 'figure' ? 'Figure' : 'Table';
-}
 snapshot.forEach((b, at) => {
   if (b.hidden || b.contents) return;
   if (b.picture || b.table) {
@@ -145,7 +143,10 @@ function apply() {
 <template>
   <ModalDialog :title="reference ? 'Cross-reference' : 'Insert caption'" @close="emit('close')">
     <form @submit.prevent="apply" @input="error = ''">
-      <p>Captions and references are editable text. Numbers won’t update automatically if you move or remove items.</p>
+      <p>
+        Captions and references are editable text. When paragraphs change place or go away, the numbers count from the front
+        again. Cross-references in the text keep the number they show.
+      </p>
       <label v-if="choices.length">
         {{ reference ? 'Refer to caption' : 'Place caption below' }}
         <select v-model="at" class="select" autofocus>

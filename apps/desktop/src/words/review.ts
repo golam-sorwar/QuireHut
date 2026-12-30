@@ -250,21 +250,97 @@ export interface Move {
   from: number;
   to: number;
 }
+/** A paragraph that the earlier copy has and this one has not, with the place its words go back to. */
+export interface Cut {
+  /** Where the paragraph stood in the earlier copy. */
+  from: number;
+  /** Where its words are added back into this copy, counted in this copy. */
+  at: number;
+  text: string;
+}
+export interface Tracked {
+  moves: Move[];
+  /** Paragraphs of this copy that the earlier one does not have, by their place here. */
+  added: number[];
+  removed: Cut[];
+}
 /** Count the whole document, including identical lines that stayed in place. */
 function positions(blocks: Block[]) {
   const at = new Map<string, number>();
   blocks.forEach(({ text }, i) => at.set(text, at.has(text) ? -1 : i));
   return at;
 }
+/** How often each wording appears, so a lone match can be told from a repeated one. */
+function tally(blocks: Block[]) {
+  const at = new Map<string, number>();
+  for (const { text } of blocks) at.set(text, (at.get(text) ?? 0) + 1);
+  return at;
+}
 /** Only a complete rearrangement of unique paragraphs is a move. A one-sided
  * match could instead be an insertion or deletion that shifted the rest. */
 export function compare(current: Block[], older: Block[]) {
   const mismatch = 'The paragraphs do not line up. Choose a copy with the same structure and protected content.';
-  if (current.length !== older.length) return mismatch;
-  const now = positions(current),
-    then = positions(older);
   const moves: Move[] = [],
     changes: { i: number; text: string }[] = [];
+  if (current.length !== older.length) {
+    // The copies do not line up paragraph by paragraph. Every paragraph still has to be
+    // told apart by its words alone: a wording that appears once in each copy has moved,
+    // one that the other copy lacks is new or missing. Anything repeated stays unclear.
+    const here = tally(current),
+      there = tally(older),
+      place = new Map(older.map((b, j) => [b.text, j] as const));
+    const used = new Set<number>(),
+      same = new Set<number>(),
+      added: number[] = [],
+      removed: Cut[] = [];
+    for (const [i, b] of current.entries()) {
+      const prior = older[i];
+      if (prior && b.text === prior.text) {
+        if (
+          b.locked !== prior.locked ||
+          !!b.table !== !!prior.table ||
+          !!b.picture !== !!prior.picture ||
+          !!b.contents !== !!prior.contents ||
+          b.heading !== prior.heading
+        )
+          return mismatch;
+        used.add(i);
+        same.add(i);
+        continue;
+      }
+      const count = here.get(b.text) ?? 0,
+        before = there.get(b.text) ?? 0;
+      if (count === 1 && before === 1) {
+        const from = place.get(b.text)!,
+          other = older[from]!;
+        if (!paragraph(b) || b.hidden || other.hidden) return mismatch;
+        if (b.heading !== other.heading || !b.text.trim() || b.before !== undefined || other.before !== undefined)
+          return mismatch;
+        used.add(from);
+        moves.push({ from, to: i });
+        continue;
+      }
+      if (!before) {
+        if (!paragraph(b) || b.hidden) return mismatch;
+        added.push(i);
+        continue;
+      }
+      return `Repeated text makes paragraph ${i + 1} unclear. Check the two copies separately.`;
+    }
+    for (const [j, prior] of older.entries()) {
+      if (used.has(j)) continue;
+      if (!paragraph(prior) || prior.hidden) return mismatch;
+      // Everything that is left stands after the paragraphs that kept or took its earlier neighbours' places.
+      removed.push({
+        from: j,
+        at: [...same].filter((i) => i < j).length + moves.filter((m) => m.from < j).length,
+        text: prior.text,
+      });
+    }
+    return { changes, moves, added, removed };
+  }
+  const now = positions(current),
+    then = positions(older);
   for (const [i, b] of current.entries()) {
     const prior = older[i]!;
     if (
@@ -303,5 +379,5 @@ export function compare(current: Block[], older: Block[]) {
       return `Paragraph ${i + 1} contains more than text. Check the two copies separately.`;
     changes.push({ i, text: prior.text });
   }
-  return { changes, moves };
+  return { changes, moves, added: [], removed: [] };
 }

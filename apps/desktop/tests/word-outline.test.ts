@@ -118,3 +118,14 @@ it('does not move sections while suggesting, writing a comment or editing a head
   await down().trigger('click');
   expect(e.back.value).toHaveLength(0);
 });
+
+it('counts caption numbers again when sections with captions change place, and takes it back with Undo', async () => {
+  const blocks = [heading('First'), line('Figure 1: River'), heading('Second'), line('Figure 2: Banks')];
+  const { ui, e, up, down } = outline(blocks);
+  await ui.findAll('.entry')[1]!.trigger('click');
+  await up().trigger('click');
+  expect(e.blocks.value.map((b) => b.text)).toEqual(['Second', 'Figure 1: Banks', 'First', 'Figure 2: River']);
+  expect(e.message.value).toContain('counted again');
+  await e.undo();
+  expect(e.blocks.value.map((b) => b.text)).toEqual(['First', 'Figure 1: River', 'Second', 'Figure 2: Banks']);
+});

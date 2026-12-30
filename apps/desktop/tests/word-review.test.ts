@@ -121,6 +121,41 @@ it('does not pair repeated text even when one occurrence stayed in place', async
   }
   ui.unmount();
 });
+it('brings a missing paragraph back from the review margin as one undoable edit', async () => {
+  const { ui, action } = await setup({ current: lines('First', 'Third'), older: lines('First', 'Second', 'Third') });
+  await action('Tools');
+  await action('Compare with earlier DOCX');
+  expect(ui.get('.review').text()).toContain('Missing paragraph');
+  expect(ui.get('.review').text()).toContain('Second');
+  await action('Restore paragraph 2');
+  expect(words(ui.get('[aria-label="Paragraph 2"]'))).toBe('Second');
+  expect(unsaved.get('words')?.()).toBe(true);
+  await action('Undo');
+  expect(ui.find('[aria-label="Paragraph 3"]').exists()).toBe(false);
+  expect(unsaved.get('words')?.()).toBe(false);
+  ui.unmount();
+});
+it('shows a new paragraph in the review margin without inventing a suggestion', async () => {
+  const { ui, action } = await setup({ current: lines('First', 'Second', 'Extra'), older: lines('First', 'Second') });
+  await action('Tools');
+  await action('Compare with earlier DOCX');
+  expect(ui.get('.review').text()).toContain('New paragraph');
+  expect(ui.get('.review').text()).toContain('Extra');
+  expect(ui.find('.review del, .review ins').exists()).toBe(false);
+  expect(unsaved.get('words')?.()).toBe(false);
+  ui.unmount();
+});
+it('sends a restore without wording changes to the review margin and waits for Editing there', async () => {
+  const { ui, action } = await setup({ current: lines('First', 'Third'), older: lines('First', 'Second', 'Third') });
+  await ui.get('select[aria-label="Writing mode"]').setValue('suggest');
+  await action('Tools');
+  await action('Restore paragraph from DOCX');
+  expect(ui.text()).toContain('brought back in the review margin');
+  await action('Restore paragraph 2');
+  expect(ui.text()).toContain('Switch to Editing to add the paragraph back');
+  expect(ui.find('[aria-label="Paragraph 3"]').exists()).toBe(false);
+  ui.unmount();
+});
 it('previews a single restore and keeps unrelated changes, comments and source identities through Undo and Redo', async () => {
   const current = lines('First now', 'Second now', 'Pending');
   current[1] = { ...current[1]!, comment: 'Keep this', format: { italic: true } };
@@ -153,8 +188,8 @@ it('previews a single restore and keeps unrelated changes, comments and source i
   ui.unmount();
 });
 it('refuses partial shifts, conflicting suggestions and changes to protected content', () => {
-  expect(compare(lines('B', 'C', 'D'), lines('A', 'B', 'C'))).toMatch(/do not line up/);
-  expect(compare(lines('A', 'B'), lines('A'))).toMatch(/do not line up/);
+  expect(compare(lines('B', 'C'), lines('A', 'B'))).toMatch(/do not line up/);
+  expect(compare(lines('Same', 'Other', 'Same'), lines('Same', 'Same'))).toMatch(/Repeated text/);
   for (const extra of [
     { before: 'Unrelated' },
     { locked: true },
@@ -166,6 +201,39 @@ it('refuses partial shifts, conflicting suggestions and changes to protected con
     expect(typeof compare(current, lines('Then'))).toBe('string');
     expect(typeof compare(lines('Then'), current)).toBe('string');
   }
+});
+it('pairs a moved paragraph across a new and a missing one, and keeps protected and hidden text out', () => {
+  expect(compare(lines('First', 'Third', 'Second', 'New'), lines('First', 'Second', 'Third'))).toEqual({
+    changes: [],
+    moves: [
+      { from: 2, to: 1 },
+      { from: 1, to: 2 },
+    ],
+    added: [3],
+    removed: [],
+  });
+  expect(compare(lines('First', 'Third', 'Second'), lines('First', 'Second', 'Third', 'Gone'))).toEqual({
+    changes: [],
+    moves: [
+      { from: 2, to: 1 },
+      { from: 1, to: 2 },
+    ],
+    added: [],
+    removed: [{ from: 3, at: 3, text: 'Gone' }],
+  });
+  expect(compare(lines('First', 'Third'), lines('First', 'Second', 'Third'))).toEqual({
+    changes: [],
+    moves: [{ from: 2, to: 1 }],
+    added: [],
+    removed: [{ from: 1, at: 1, text: 'Second' }],
+  });
+  // Copies with the same paragraphs still offer their wording as a suggestion.
+  expect(compare(lines('First', 'B'), lines('First', 'C')).changes).toEqual([{ i: 1, text: 'C' }]);
+  // A new or missing paragraph that is not plain words still stops the comparison.
+  expect(compare([...lines('First'), { text: 'Now', locked: true }], lines('First'))).toMatch(/do not line up/);
+  expect(compare(lines('First'), [...lines('First'), { text: 'Gone', locked: true }])).toMatch(/do not line up/);
+  expect(compare(lines('First'), [...lines('First'), { text: 'Secret', hidden: true, locked: false }])).toMatch(/do not line up/);
+  expect(compare([...lines('First'), { text: 'Hidden', hidden: true, locked: false }], lines('First'))).toMatch(/do not line up/);
 });
 it('will not apply an earlier preview to a newer edit', async () => {
   const { ui, action } = await setup();

@@ -70,7 +70,7 @@ import ShareCheck from './ShareCheck.vue';
 import SpellingReview from './SpellingReview.vue';
 import { wordMenus } from './menus';
 import { allowedLink } from './clipboard';
-import { compare, edit, resolve, track, type Block, type EdgeKind, type Look, type Move, type Review } from './review';
+import { compare, edit, resolve, track, type Block, type EdgeKind, type Look, type Review, type Tracked } from './review';
 
 const props = defineProps<{ id: string; file?: OpenedFile; input?: WordInput }>();
 const emit = defineEmits<{ close: []; refuse: [reason: string] }>();
@@ -603,9 +603,9 @@ function closeOutline() {
   rail.value = false;
   void nextTick(settle);
 }
-const moves = shallowRef<Move[]>();
+const tracked = shallowRef<Tracked>();
 // Positions belong to this comparison only, never to the saved copy or a later edit.
-watch(blocks, () => (moves.value = undefined), { flush: 'sync' });
+watch(blocks, () => (tracked.value = undefined), { flush: 'sync' });
 const restoration = shallowRef<{ snapshot: Block[]; name: string; changes: { i: number; text: string }[] }>();
 const choice = ref(0);
 const earlier = computed(() => restoration.value?.changes[choice.value]);
@@ -651,7 +651,7 @@ async function older(restore: boolean) {
     }
     const doc = await read(file);
     if (!alive) return;
-    if (!restore) moves.value = undefined;
+    if (!restore) tracked.value = undefined;
     const result = compare(blocks.value, doc.blocks);
     if (typeof result === 'string') {
       message.value = result;
@@ -660,7 +660,12 @@ async function older(restore: boolean) {
     const { changes } = result;
     if (restore) {
       if (!changes.length) {
-        message.value = 'No changed wording to restore. Moved text and existing suggestions stay as they are.';
+        // Wording is offered one paragraph at a time; a missing paragraph comes back from the margin instead.
+        if (result.removed.length) {
+          tracked.value = { moves: result.moves, added: result.added, removed: result.removed };
+          openReview();
+          message.value = 'No changed wording to restore. A missing paragraph can be brought back in the review margin.';
+        } else message.value = 'No changed wording to restore. Moved text and existing suggestions stay as they are.';
         return;
       }
       choice.value = Math.max(
@@ -670,7 +675,7 @@ async function older(restore: boolean) {
       restoration.value = { snapshot: blocks.value, name: file.name, changes };
       return;
     }
-    if (!changes.length && !result.moves.length) {
+    if (!changes.length && !result.moves.length && !result.added.length && !result.removed.length) {
       message.value = 'No new differences in matching paragraphs. Existing suggestions are unchanged.';
       return;
     }
@@ -684,11 +689,17 @@ async function older(restore: boolean) {
       busy.value = false;
       change(next);
     }
-    moves.value = result.moves;
+    tracked.value = { moves: result.moves, added: result.added, removed: result.removed };
     openReview();
+    const missing = result.removed.length,
+      fresh = result.added.length;
     message.value =
       `Compared paragraph text with ${file.name}. Formatting and objects were not compared.` +
-      (changes.length ? ' Refuse a new suggestion to restore its earlier wording.' : ' No wording changed.');
+      (changes.length ? ' Refuse a new suggestion to restore its earlier wording.' : ' No wording changed.') +
+      (missing
+        ? ` ${missing === 1 ? 'One paragraph is' : missing + ' paragraphs are'} missing here. Restore one from the review margin.`
+        : '') +
+      (fresh ? ` ${fresh === 1 ? 'One paragraph is' : fresh + ' paragraphs are'} new here.` : '');
   } catch (e) {
     error(e);
   } finally {
@@ -1179,7 +1190,13 @@ function toggleReview() {
         @save="save('pdf', $event)"
         @close="showPages(false)"
       />
-      <ReviewMargin v-if="panel && !pages && !quiet" ref="reviewMargin" :editor="editor" :moves="moves" @close="toggleReview" />
+      <ReviewMargin
+        v-if="panel && !pages && !quiet"
+        ref="reviewMargin"
+        :editor="editor"
+        :tracked="tracked"
+        @close="toggleReview"
+      />
     </div>
     <StatusBar v-model:zoom="zoom" :fit="fitWidth" :whole="paged ? fitPage : undefined">
       <button

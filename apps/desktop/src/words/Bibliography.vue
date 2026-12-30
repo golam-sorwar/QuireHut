@@ -97,8 +97,8 @@ function apply(cite: boolean) {
     </template>
     <form v-else @submit.prevent="apply(false)" @input="error = ''">
       <p>
-        Sources go under References at the end of this document. Edit them on the page. Numbers are plain text and won’t update
-        automatically.
+        Sources go under References at the end of this document. Edit them on the page. Numbers are plain text. When paragraphs
+        change place or go away, the list counts from the front again. Citations in the text keep the number they show.
       </p>
       <label v-if="sources.length">
         Source

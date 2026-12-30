@@ -3,17 +3,17 @@ import { computed, nextTick, ref, useTemplateRef, watch } from 'vue';
 import { settings } from '@/lib/store';
 import type { WordEditor } from './editor';
 import { paragraph } from './layout';
-import { resolve, type Move } from './review';
+import { resolve, type Cut, type Tracked } from './review';
 
-const props = defineProps<{ editor: WordEditor; moves?: Move[] }>();
+const props = defineProps<{ editor: WordEditor; tracked?: Tracked }>();
 const emit = defineEmits<{ close: [] }>();
-const { blocks, loaded, index, busy, draft, selected, message, change, replace, focus } = props.editor;
+const { blocks, loaded, index, busy, draft, selected, mode, message, change, replace, focus } = props.editor;
 const position = ref(0);
 watch(
-  () => props.moves,
+  () => props.tracked,
   () => (position.value = 0),
 );
-const move = computed(() => props.moves?.[position.value]);
+const move = computed(() => props.tracked?.moves[position.value]);
 const aside = useTemplateRef<HTMLElement>('aside');
 const heading = useTemplateRef<HTMLElement>('heading');
 const commentInput = useTemplateRef<HTMLTextAreaElement>('commentInput');
@@ -83,6 +83,28 @@ function done(i: number) {
   message.value = 'Comment removed.';
   void restoreReviewFocus(pos);
 }
+/** The words of a missing paragraph come back as their own paragraph, in one step that Undo takes back. */
+function restore(cut: Cut) {
+  if (busy.value || mode.value === 'suggest') {
+    message.value = 'Switch to Editing to add the paragraph back.';
+    return;
+  }
+  const next = blocks.value.slice();
+  const encoder = new TextEncoder();
+  if (
+    next.length > 9999 ||
+    next.reduce((n, b) => n + encoder.encode(b.text).length, 0) > 2 << 20 ||
+    next.reduce((n, b) => n + (b.runs?.length ?? 0), 0) > 100_000
+  ) {
+    message.value = 'This copy cannot hold the earlier text. Nothing changed.';
+    return;
+  }
+  next.splice(cut.at, 0, { text: cut.text, locked: false });
+  change(next);
+  message.value = `Restored the missing paragraph ${cut.at + 1}. Undo to go back.`;
+  void restoreReviewFocus(changes.value.findIndex((c) => c.i === cut.at));
+  focus(cut.at);
+}
 </script>
 <template>
   <aside ref="aside" class="review scroll" aria-label="Review" @keydown.esc.stop.prevent="emit('close')">
@@ -90,7 +112,7 @@ function done(i: number) {
       Review <small>{{ pending }} pending</small>
       <button type="button" class="close" aria-label="Close review" @click="emit('close')">Close</button>
     </h2>
-    <section v-if="move && moves" class="card">
+    <section v-if="move && tracked" class="card">
       <strong>Moved text</strong>
       <small>Earlier → now. Positions only, not suggestions.</small>
       <div aria-live="polite">
@@ -98,11 +120,27 @@ function done(i: number) {
           Paragraph {{ move.from + 1 }} → {{ move.to + 1 }}
         </button>
         <p dir="auto" class="moved scroll">{{ blocks[move.to]!.text }}</p>
-        <small>{{ position + 1 }} of {{ moves.length }}</small>
+        <small>{{ position + 1 }} of {{ tracked.moves.length }}</small>
       </div>
       <div class="row">
         <button class="decision" :disabled="!position" @click="position--">Previous move</button>
-        <button class="decision" :disabled="position + 1 === moves.length" @click="position++">Next move</button>
+        <button class="decision" :disabled="position + 1 === tracked.moves.length" @click="position++">Next move</button>
+      </div>
+    </section>
+    <section v-for="i of tracked?.added ?? []" :key="'new' + i" class="card">
+      <strong>New paragraph</strong>
+      <small>The earlier copy does not have this paragraph.</small>
+      <div aria-live="polite">
+        <button class="decision" :title="'Go to paragraph ' + (i + 1)" @click="focus(i)">Paragraph {{ i + 1 }}</button>
+        <p dir="auto" class="moved scroll">{{ blocks[i]!.text }}</p>
+      </div>
+    </section>
+    <section v-for="cut of tracked?.removed ?? []" :key="'gone' + cut.from" class="card">
+      <strong>Missing paragraph</strong>
+      <small>Only in the earlier copy. Restoring adds its words as paragraph {{ cut.at + 1 }}.</small>
+      <div aria-live="polite">
+        <p dir="auto" class="moved scroll">{{ cut.text || '(Empty paragraph)' }}</p>
+        <button class="decision" @click="restore(cut)">Restore paragraph {{ cut.at + 1 }}</button>
       </div>
     </section>
     <p class="muted">Review one paragraph at a time. Word keeps suggestions and comments. PDF and text use proposed wording.</p>

@@ -2,6 +2,7 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { savers } from '@/lib/store';
 import WordReview from '@/words/WordReview.vue';
+import { recount } from '@/words/numbering';
 import type { Block } from '@/words/review';
 import { caret, choose, write } from './word-hand';
 
@@ -157,4 +158,43 @@ it('keeps a selection, a link and existing captions intact and refuses untracked
   await dialog.get('form').trigger('submit');
   await dialog.trigger('keydown', { key: 'Escape' });
   expect(await saved()).toEqual(blocks);
+});
+
+it('counts caption numbers again when pasted paragraphs arrive before an existing caption', async () => {
+  const blocks = [line('See.'), picture, line('Figure 1: River'), line('End')];
+  const { ui, saved } = await documentWith(blocks);
+  await ui.get('[aria-label="Edit paragraph 3"]').trigger('click');
+  await flushPromises();
+  await choose(ui.get('[aria-label="Paragraph 3"]'), 0);
+  const event = new Event('paste', { cancelable: true, bubbles: true });
+  Object.defineProperty(event, 'clipboardData', {
+    value: { getData: (type: string) => (type === 'text/plain' ? 'Figure 1: Hills\n\n' : '') },
+  });
+  ui.get('[aria-label="Paragraph 3"]').element.dispatchEvent(event);
+  await flushPromises();
+  expect(ui.text()).toContain('counted again');
+  expect((await saved()).map((b) => b.text)).toEqual(['See.', '', 'Figure 1: Hills', 'Figure 2: River', 'End']);
+  await ui.get('[aria-label=Undo]').trigger('click');
+  await flushPromises();
+  expect((await saved()).map((b) => b.text)).toEqual(['See.', '', 'Figure 1: River', 'End']);
+  ui.unmount();
+});
+
+it('counts remaining captions again after a caption goes away and leaves hidden words out', () => {
+  const counted = recount([
+    line('Intro'),
+    line('Figure 1: River'),
+    { ...line('Figure 9: Secret'), hidden: true, locked: true },
+    line('Figure 3: Banks'),
+    line('Table 2: Depths'),
+  ]);
+  expect(counted.blocks.map((b) => b.text)).toEqual([
+    'Intro',
+    'Figure 1: River',
+    'Figure 9: Secret',
+    'Figure 2: Banks',
+    'Table 1: Depths',
+  ]);
+  expect(counted.captions).toBe(2);
+  expect(counted.sources).toBe(0);
 });

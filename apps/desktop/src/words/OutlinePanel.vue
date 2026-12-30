@@ -6,6 +6,7 @@ import type { WordEditor } from './editor';
 import { contexts, findText, pageSize } from './find';
 import { paragraph } from './layout';
 import { sectionAt } from './paper';
+import { recounted, recount } from './numbering';
 import { replaceMatches } from './review';
 
 const props = defineProps<{ editor: WordEditor; inEdge?: boolean }>();
@@ -67,9 +68,11 @@ function move(plan: ReturnType<typeof swap>) {
     delete old.book;
     next[displaced] = old;
   }
-  change(next);
+  const counted = recount(next);
+  change(counted.blocks);
   focus(index.value === start ? displaced : start, 0);
-  message.value = 'Moved the heading and its contents. Undo to move them back.';
+  message.value =
+    'Moved the heading and its contents. Undo to move them back.' + (counted.captions || counted.sources ? ' ' + recounted : '');
 }
 const range = computed(() => {
   if (scope.value === 'selection') return current();
