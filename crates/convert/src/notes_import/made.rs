@@ -136,6 +136,45 @@ fn a_word_file_keeps_headings_lists_links_tables_and_pictures_in_their_place() {
     );
 }
 #[test]
+fn a_footnote_that_is_too_long_ends_with_a_sign_and_is_named() {
+    let note = |id: &str, letters: usize| {
+        let words = "é".repeat(letters);
+        format!("<w:footnote w:id=\"{id}\"><w:p><w:r><w:t>{words}</w:t></w:r></w:p></w:footnote>")
+    };
+    let feet = |all: &str| format!("<w:footnotes xmlns:w=\"{W}\">{all}</w:footnotes>");
+    let one =
+        |id: &str| format!("<w:p><w:r><w:t>Text</w:t></w:r><w:r><w:footnoteReference w:id=\"{id}\"/></w:r></w:p>");
+    let link = rel("f", "footnotes", "footnotes.xml");
+    let all = feet(&(note("1", 4_096) + &note("2", 4_097)));
+    let long = |id: &str| docx(&one(id), &link, &[("word/footnotes.xml", all.as_bytes())]);
+    // A note that fits is whole, and a long one that nothing points to is not missed.
+    let (whole, said) = read("a.docx", &long("1"));
+    assert!(whole.unwrap().text.ends_with(&"é".repeat(4_096)) && said.is_empty());
+    let (cut, said) = read("a.docx", &long("2"));
+    assert!(cut.unwrap().text.ends_with(&("é".repeat(4_096) + "…")));
+    assert_eq!(said, "a.docx: Left out the end of notes with more than 4,096 letters.");
+}
+#[test]
+fn a_moving_picture_that_stands_still_in_a_note_is_named() {
+    let mut moving = vec![];
+    let mut writer = image::codecs::gif::GifEncoder::new(&mut moving);
+    for shade in [10, 200] {
+        let image = image::RgbaImage::from_pixel(8, 4, image::Rgba([shade, 20, 30, 255]));
+        writer.encode_frame(image::Frame::new(image)).unwrap();
+    }
+    drop(writer);
+    let body = "<w:p><w:r><w:drawing><a:blip r:embed=\"p\"/></w:drawing></w:r></w:p>";
+    let link = rel("p", "image", "media/wave.gif");
+    for (data, told) in [
+        (&moving, "a.docx: Left out the movement of wave.gif."),
+        (&picture(image::ImageFormat::Gif), ""),
+    ] {
+        let (note, said) = read("a.docx", &docx(body, &link, &[("word/media/wave.gif", data)]));
+        assert!(note.unwrap().pictures[0].starts_with("data:image/png;base64,"));
+        assert_eq!(said, told);
+    }
+}
+#[test]
 fn words_of_a_file_never_become_a_link_a_picture_or_html() {
     let word = docx(&para("", HOSTILE), "", &[]);
     assert_eq!(text("a.docx", &word), CALM);

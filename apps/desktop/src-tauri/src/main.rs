@@ -134,12 +134,23 @@ async fn ready(app: App<'_>, waiting: State<'_, Waiting>, window: WebviewWindow)
         .await
         .map_err(|_| FfError::WorkerCrashed)
 }
-/// The person agreed to close, or nothing was unsaved.
+/// The person agreed to close, or nothing was unsaved. False when a quick note holds the application back.
 #[tauri::command]
-async fn leave(app: tauri::AppHandle) {
+async fn leave(app: tauri::AppHandle) -> bool {
     let leaving = app.state::<Leaving>();
-    if leaving.agreed(quick::finish(&app)).await {
+    let ends = leaving.agreed(quick::finish(&app)).await;
+    // An update may have begun while the note was saved. It starts QuireHut again by itself.
+    if ends && !updates::installing(&app) {
         app.exit(0);
+    }
+    ends
+}
+/// Every Quit goes this way, as the button of the window does: the page asks first when something would be lost, and
+/// is shown for that. A window that did not answer is gone already, and then only a quick note can still be open.
+fn quit(app: &tauri::AppHandle) {
+    match app.get_webview_window("main") {
+        Some(w) => drop(w.close()),
+        None => drop(tauri::async_runtime::spawn(leave(app.clone()))),
     }
 }
 /// The interface is asking the person first. Answers whether work could go on without the window.
@@ -214,6 +225,7 @@ fn initial_state<R: tauri::Runtime>(builder: tauri::Builder<R>, files: Vec<PathB
     builder
         .manage(Waiting(Mutex::new(Some(files))))
         .manage(Leaving(Mutex::new(None)))
+        .manage(quick::Answers::default())
         .manage(api_send::Session::default())
         .manage(updates::Updates::default())
         .manage(capture::CaptureSession::default())
@@ -282,10 +294,7 @@ fn main() {
                 tauri::async_runtime::spawn_blocking(move || b.dropped(files));
             }
             WindowEvent::CloseRequested { api, .. } => {
-                if w.state::<updates::Updates>()
-                    .installing
-                    .load(std::sync::atomic::Ordering::Acquire)
-                {
+                if updates::installing(w.app_handle()) {
                     api.prevent_close();
                     return;
                 }
@@ -342,11 +351,7 @@ fn main() {
         }
         // Keep native Quit from interrupting replacement. Tauri's restart has an explicit exit code.
         tauri::RunEvent::ExitRequested { code: None, api, .. } => {
-            if app
-                .state::<updates::Updates>()
-                .installing
-                .load(std::sync::atomic::Ordering::Acquire)
-            {
+            if updates::installing(app) {
                 api.prevent_exit();
             }
         }

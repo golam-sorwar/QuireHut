@@ -7,12 +7,22 @@ import type { Span } from '@/lib/markdown/text';
 import { leafAt } from './edits';
 import type FinishedText from './FinishedText.vue';
 import { beside, described, pictureAt, resized, widthOf } from './pictures';
+import { useReach } from './reach';
 import { wordsOf } from './seen';
 
 /** What can be done with the picture at the cursor: its size, its words, a close look, and the text in it. */
 const props = defineProps<{ field: InstanceType<typeof FinishedText>; selection: Span; off: boolean; locked: boolean }>();
 const bar = useTemplateRef<HTMLElement>('bar'),
   first = useTemplateRef<HTMLInputElement>('first');
+const {
+  inside,
+  keys,
+  enter,
+  on: reach,
+} = useReach(
+  () => bar.value,
+  () => props.field.focus(),
+);
 const start = computed(() => {
   if (props.selection.end !== props.selection.start) return -1;
   const leaf = leafAt(props.field.text(), props.selection.end);
@@ -36,7 +46,7 @@ const on = computed(
     !props.off &&
     !gone.value &&
     !!props.field.spot &&
-    (props.field.here || mode.value !== 'size' || !!failure.value || held.value),
+    (props.field.here || inside.value || mode.value !== 'size' || !!failure.value || held.value),
 );
 const join = computed(() => (picture.value ? beside(props.field.text(), start.value) : null));
 let turn = 0;
@@ -69,11 +79,12 @@ async function place() {
     seen = !view || (at.bottom > view.top && at.bottom < view.bottom);
   corner.value = seen ? { left: at.right - 9 + 'px', top: at.bottom - 9 + 'px' } : undefined;
 }
+watch(on, (now) => now || (inside.value = false));
 watch([on, () => props.field.spot, mode, width, failure], place, { flush: 'post', immediate: true });
-function make(c: MdChange | null) {
+function make(c: MdChange | null, stay = false) {
   if (!c || props.locked) return;
   props.field.make(c);
-  props.field.focus();
+  if (!stay) props.field.focus();
 }
 function size(percent: number) {
   width.value = Math.max(5, Math.min(100, Math.round(percent)));
@@ -81,7 +92,8 @@ function size(percent: number) {
   if (el) el.style.width = width.value + '%';
 }
 function sized() {
-  if (picture.value && (widthOf(picture.value) || 100) !== width.value) make(resized(picture.value, width.value));
+  // Each arrow key is a change of its own, so the slider keeps the keyboard.
+  if (picture.value && (widthOf(picture.value) || 100) !== width.value) make(resized(picture.value, width.value), keys.value);
 }
 let from = 0,
   wide = 0,
@@ -115,12 +127,17 @@ function written() {
   mode.value = 'size';
   if (x) make(described(x, words.value, caption.value));
 }
+/** Whether the full size was asked for in the tools and not with the mouse in the note. */
+let asked = false;
 function look() {
+  asked = !!bar.value?.contains(document.activeElement);
   full.value = box()?.querySelector('img')?.src ?? '';
 }
-function unlook() {
+async function unlook() {
   full.value = '';
-  void nextTick(() => props.field.focus());
+  await nextTick();
+  if (asked) void enter('Show it in full size');
+  else props.field.focus();
 }
 /** Text recognition works on this computer, with the languages from Settings. */
 async function read() {
@@ -134,6 +151,8 @@ async function read() {
     if (mine !== turn) return;
     found.value = text;
     mode.value = text ? 'text' : 'size';
+    // The button that asked for it is gone.
+    if (text && inside.value) void enter();
     if (!text) failure.value = 'No text was found in this picture.';
   } catch {
     if (mine !== turn) return;
@@ -184,6 +203,15 @@ onBeforeUnmount(() => {
 });
 defineExpose({
   look,
+  /** Whether the cursor is at a picture. */
+  there: computed(() => !!picture.value),
+  /** Takes the keyboard to the tools. False when the cursor is not at a picture. */
+  enter: () => {
+    if (!picture.value || props.off) return false;
+    gone.value = false;
+    void enter();
+    return true;
+  },
   close: () => {
     if (!on.value) return false;
     gone.value = true;
@@ -201,6 +229,7 @@ defineExpose({
       aria-label="Picture"
       :style="spot"
       @mousedown="(e) => (e.target as HTMLElement).tagName !== 'INPUT' && e.preventDefault()"
+      v-on="reach"
       @keydown.esc.stop.prevent="cancel"
     >
       <form v-if="mode === 'words'" class="row" @submit.prevent="written">
@@ -251,7 +280,7 @@ defineExpose({
           class="btn quiet"
           title="Text in this picture"
           aria-label="Read the text in this picture"
-          :disabled="mode === 'busy'"
+          :aria-disabled="mode === 'busy' || undefined"
           @click="read"
         >
           <AppIcon name="scan-text" :size="18" />

@@ -498,6 +498,18 @@ pub(super) fn read(mut input: impl Read + Seek, name: &str, kind: &str, sheet: &
         .take(if preview { 0 } else { 500 })
         .filter_map(|r| String::from_utf8(small(&mut zip, &r.target).ok()?).ok())
         .collect();
+    let caches: HashSet<&String> = book
+        .rels
+        .values()
+        .filter(|r| r.kind == "slicerCache" && !r.outside && !tables.is_empty())
+        .map(|r| &r.target)
+        .collect();
+    let sliced = super::tables::sliced(
+        caches
+            .into_iter()
+            .take(500)
+            .filter_map(|p| String::from_utf8(small(&mut zip, p).ok()?).ok()),
+    );
     let mut ink = Ink::new();
     let formats = xlsx::formats(&mut pack, &book.rels, &mut ink)?;
     let mut looks = HashMap::new();
@@ -589,7 +601,7 @@ pub(super) fn read(mut input: impl Read + Seek, name: &str, kind: &str, sheet: &
         }
     }
     if !preview {
-        layout.tables = super::tables::Tables::read(tables.iter().map(String::as_str), &formats);
+        layout.tables = super::tables::Tables::read(tables.iter().map(String::as_str), &formats, sliced);
         let styles = layout.style_path.as_deref().and_then(|p| pack.text(p));
         let names = std::mem::take(&mut layout.aside.names);
         let (views, manual) = (std::mem::take(&mut layout.aside.views), layout.aside.manual);

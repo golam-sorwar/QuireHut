@@ -139,7 +139,11 @@ function rename() {
         <button class="btn" type="button" @click="emit('remove', table.name)">
           <AppIcon name="close" :size="16" />Make ordinary cells
         </button>
-        <p class="hint">Contents and own formats stay. The colours of the table go.</p>
+        <p class="hint">
+          Contents and own formats stay. The colours of the table go<template v-if="table.slicers"
+            >, and so do its slicers from Excel</template
+          >.<template v-if="table.linked"> The link to its source goes too, so Excel no longer refreshes the cells.</template>
+        </p>
       </template>
     </fieldset>
   </SidePanel>

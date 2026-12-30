@@ -15,6 +15,7 @@ const table = (more: Partial<SheetTable> = {}): SheetTable => ({
   first: false,
   last: false,
   linked: false,
+  slicers: false,
   ...more,
 });
 const looks: TableLook[] = Array.from({ length: 28 }, (_, i) => ({ name: 'L' + i, head: {}, bands: [{}, {}] }));
@@ -59,4 +60,18 @@ it('takes a new size only from the heading row down', async () => {
   expect(button([2, 1, 6, 3])!.attributes('disabled')).toBeDefined();
   expect(button([2, 1, 9, 4])!.text()).toBe('Change to A2:D9');
   expect(button([2, 1, 9, 4], { totals: true })).toBeUndefined();
+});
+it('says that slicers of Excel and a link to a source go with their table', () => {
+  const said = (more = {}) =>
+    panel([3, 2, 3, 2], [table(more)])
+      .findAll('.hint')
+      .at(-1)!
+      .text();
+  expect(said()).toBe('Contents and own formats stay. The colours of the table go.');
+  expect(said({ slicers: true })).toBe(
+    'Contents and own formats stay. The colours of the table go, and so do its slicers from Excel.',
+  );
+  expect(said({ linked: true })).toBe(
+    'Contents and own formats stay. The colours of the table go. The link to its source goes too, so Excel no longer refreshes the cells.',
+  );
 });

@@ -17,7 +17,18 @@ import type { Session } from '@/bindings/Session';
 import type { Unsaved } from '@/bindings/Unsaved';
 import type { Settings } from '@/bindings/Settings';
 import { computed, reactive, ref, shallowReactive, shallowRef, toRaw, watch, watchEffect } from 'vue';
-import { asError, call, listen, listenStudioHandoff, openBrowser, onVisit, quickKeyTaken, windowDo, windowStays } from './bridge';
+import {
+  asError,
+  call,
+  listen,
+  listenStudioHandoff,
+  openBrowser,
+  onVisit,
+  quickKeyTaken,
+  windowDo,
+  windowLeaves,
+  windowStays,
+} from './bridge';
 import { explain, note } from './format';
 import type { IconName } from './icons';
 import { remembered } from './languages';
@@ -858,11 +869,21 @@ export const working = computed(
 );
 /** Closing the window: at once when nothing would be lost, otherwise after a question. */
 export const leaving = ref<{ unsaved: string[]; working: boolean; background?: boolean } | null>(null);
+/** Ends the application, unless a quick note has to stay. Its window says why. */
+export async function end() {
+  if (await windowLeaves()) return;
+  leaving.value = null;
+  notify(
+    'QuireHut is still open',
+    'A quick note couldn’t be saved. Save or discard it in its window, then close again.',
+    'error',
+  );
+}
 function leave() {
   const names = tabs.filter(hasUnsaved).map((t) => t.title),
     busy = working.value > 0 || tabs.some(isRunning);
   if (!names.length && !busy) {
-    void windowDo('leave');
+    void end();
     return;
   }
   leaving.value = { unsaved: names, working: busy };
@@ -1006,6 +1027,8 @@ export async function tellRestoredNames(): Promise<void> {
 }
 export const careProgress = ref<{ item: string; status: string }>();
 export const savingSettings = ref(0);
+/** Counts how often the history was deleted, for open files that still know what went with it. */
+export const clearedHistory = ref(0);
 export async function saveSettings(patch: Partial<Settings>, review?: PlaceReview, failed = report): Promise<void> {
   savingSettings.value++;
   const old = { ...settings };
@@ -1013,6 +1036,7 @@ export async function saveSettings(patch: Partial<Settings>, review?: PlaceRevie
   try {
     await call('setSettings', { settings: { ...settings }, review });
     if (patch.keepUnsaved === false) leftovers.value = [];
+    if (patch.keepRecents === false) clearedHistory.value++;
   } catch (e) {
     Object.assign(settings, old);
     failed(e);

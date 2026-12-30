@@ -252,6 +252,7 @@ describe('private reading places', () => {
       const dialog = w.get('[role="dialog"]');
       expect(dialog.text()).toContain('Turn off file history?');
       expect(dialog.text()).toContain('3 notes in 2 files');
+      expect(dialog.text()).toContain('spreadsheet views saved only on this computer');
       expect(document.activeElement?.textContent).toBe('Cancel');
       expect(history.attributes('aria-checked')).toBe('true');
       if (cancel === 'Escape') await dialog.trigger('keydown', { key: 'Escape' });
@@ -282,6 +283,8 @@ describe('private reading places', () => {
   it('skips confirmation when there are only reading positions and when enabling file history', async () => {
     byHandle.set('position-only', []);
     const { w, clear, history } = await privacy();
+    // No question follows without notes, so the setting itself says what goes.
+    expect(w.text()).toMatch(/Turning this off deletes the list[^.]*spreadsheet views saved only on this computer/);
     await clear.trigger('click');
     await flushPromises();
     expect(w.find('[role="dialog"]').exists()).toBe(false);

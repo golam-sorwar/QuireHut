@@ -245,6 +245,9 @@ export function setNumbers(blocks: readonly Block[], setup: Paper, to: Numbers, 
   if (outside) next[0] = { ...next[0]!, book: { mirrored: false, ...held, evenPages: true } };
   const evenPages = outside || !!held?.evenPages;
   const all = papersOf(next, setup);
+  // The choice is about the first section. One that counts in another way, such as i, ii, iii, goes on like that.
+  const counted = all[0]!.numberFormat,
+    format = to.format === 'decimal' ? undefined : to.format;
   // Even pages that become a kind of their own go on with what they showed, so that only the number moves.
   // Word leaves an empty one behind where they were different once. Only one with something in it is kept.
   const shown = (edges: Edges, i: number): Edges => {
@@ -263,7 +266,8 @@ export function setNumbers(blocks: readonly Block[], setup: Paper, to: Numbers, 
       const even = edges.even ?? (i ? undefined : outside ? usual : undefined);
       if (even || !i) edges.even = add(even, outside ? 'left' : side, pieces);
     }
-    const result: Paper = { ...p, [to.part]: edges, numberFormat: to.format === 'decimal' ? undefined : to.format };
+    const result: Paper = { ...p, [to.part]: edges };
+    if (old.numberFormat === counted) result.numberFormat = format;
     if (!i) {
       result.numberFrom = to.from;
       if (to.skipFirst) {

@@ -131,6 +131,19 @@ fn request(config: &Path, rev: &str, params: &Value, keep: bool) -> Result<Value
         _ => Err(FfError::PermissionDenied),
     }
 }
+/// The same, and then removes the pictures that no recovery copy names any more.
+fn answer(config: &Path, rev: &str, params: &Value, keep: bool) -> Result<Value> {
+    let reply = request(config, rev, params, keep);
+    // Reading leaves everything as it is.
+    if params["act"] != "read" {
+        let tidied = files(config).and_then(|drafts| pictures::prune(config, &drafts));
+        // The changes are safe by now. A picture that stays too long is no reason to say that they are not.
+        if reply.is_ok() && (!keep || params["act"] != "save") {
+            tidied?;
+        }
+    }
+    reply
+}
 impl Broker {
     pub(crate) fn sheet_draft(&self, handles: &[String], params: &Value) -> Result<Reply> {
         let [handle] = handles else {
@@ -171,12 +184,7 @@ impl Broker {
         let _draft = self.api_draft.lock().unwrap_or_else(|e| e.into_inner());
         pictures::keep(self.config(), &new)?;
         let rev = blank.unwrap_or_else(|| revision(&file.identity));
-        let reply = request(self.config(), &rev, params, keep);
-        // Reading leaves everything as it is.
-        if params["act"] != "read" {
-            pictures::prune(self.config(), &files(self.config())?)?;
-        }
-        Ok(Reply::Json(reply?))
+        answer(self.config(), &rev, params, keep).map(Reply::Json)
     }
 }
 #[cfg(test)]
@@ -206,6 +214,43 @@ mod tests {
         request(t.path(), "rev", &data, true).unwrap();
         let got = request(t.path(), "rev", &json!({"sheet":"Sheet","act":"read"}), true).unwrap();
         assert_eq!(got["steps"], data["steps"]);
+    }
+    #[test]
+    fn an_unreadable_recovery_copy_does_not_stop_the_others() {
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path();
+        let picture = "a".repeat(32);
+        pictures::keep(p, &[(picture.clone(), vec![1])]).unwrap();
+        let damaged = p.join("sheet-drafts/sheet-0000000000000000.json");
+        fs::write(&damaged, [0xff, 0xfe, 0]).unwrap();
+        let save = json!({"act":"save","sheet":"Orders","edits":[{"row":2,"column":3,"kind":"text","value":"7"}]});
+        assert_eq!(answer(p, "a", &save, true).unwrap(), true);
+        let read = json!({"act":"read","sheet":"Orders"});
+        assert_eq!(answer(p, "a", &read, true).unwrap()["edits"], save["edits"]);
+        // The damaged copy may name the picture, so both stay.
+        let there = p.join(format!("sheet-drafts/picture-{picture}"));
+        assert!(damaged.exists() && there.exists());
+        assert_eq!(
+            answer(p, "a", &json!({"act":"clear","sheet":"Orders"}), true).unwrap(),
+            true
+        );
+        assert_eq!(answer(p, "a", &read, true).unwrap(), Value::Null);
+        assert!(damaged.exists() && there.exists());
+        // Turning recovery off removes all of them.
+        assert_eq!(answer(p, "a", &save, false).unwrap(), false);
+        assert!(!damaged.exists() && !there.exists());
+    }
+    #[test]
+    fn a_refused_recovery_copy_leaves_no_picture_behind() {
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path();
+        let picture = "b".repeat(32);
+        pictures::keep(p, &[(picture.clone(), vec![1])]).unwrap();
+        let there = p.join(format!("sheet-drafts/picture-{picture}"));
+        assert!(there.exists());
+        let much = json!({"act":"save","sheet":"Orders","edits":[],"steps":vec![0; 10_001]});
+        assert!(answer(p, "a", &much, true).is_err());
+        assert!(!there.exists());
     }
     #[test]
     fn recovery_is_specific_to_a_revision_and_clears_on_opt_out() {

@@ -425,6 +425,8 @@ const studio: Studio = {
   undoImport: () => !!organizer.value?.batch,
   search: focusSearch,
   picture: () => pictureInput.value?.click(),
+  atPicture: () => !!editor.value?.photo?.there,
+  pictureTools: () => void editor.value?.photo?.enter(),
   file: () => void pickFiles(),
   place: () => (linkOpen.value = true),
   template,

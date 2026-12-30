@@ -6,7 +6,7 @@ import EmptyScreen from '@/components/work/EmptyScreen.vue';
 import NoticeLine from '@/components/work/NoticeLine.vue';
 import type { WorkAction } from '@/components/work/action';
 import InsertMenu from '@/components/work/InsertMenu.vue';
-import { pressed } from '@/lib/shortcuts';
+import { label, pressed } from '@/lib/shortcuts';
 import type { Leaf } from '@/lib/markdown/inline';
 import SourceEditor from '@/markdown/SourceEditor.vue';
 import NoteLinks from '../links/NoteLinks.vue';
@@ -120,12 +120,19 @@ function key(e: KeyboardEvent) {
   else if (raw.value) links.value?.key(e);
   else if (menu.value && !e.isComposing && insertMenu.value?.key(e)) e.preventDefault();
   else if (e.key === 'Escape' && !e.isComposing && (close() || tools.value?.close() || photo.value?.close())) e.preventDefault();
+  // The menu key and Shift+F10 lead to the tools of a picture, as they open the menu of a note in the list.
+  else if ((e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) && !e.isComposing && photo.value?.enter())
+    e.preventDefault();
   else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k' && desk.value) {
     const s = desk.value.selection.value;
     if (s.end > s.start && tools.value) {
       e.preventDefault();
       e.stopPropagation();
       tools.value.ask();
+    } else if (tools.value?.linked) {
+      e.preventDefault();
+      e.stopPropagation();
+      tools.value.enter();
     }
   }
   if (e.defaultPrevented) return;
@@ -134,7 +141,15 @@ function key(e: KeyboardEvent) {
     emit('leave');
   }
 }
-defineExpose({ reminder });
+/** Said to screen readers too, which don't notice that tools appeared beside the cursor. */
+const nearby = computed(() =>
+  photo.value?.there
+    ? ` Press ${label('Shift+F10')} for the tools of this picture.`
+    : tools.value?.linked
+      ? ` Press ${label('Mod+K')} for the tools of this link.`
+      : '',
+);
+defineExpose({ reminder, photo });
 </script>
 <template>
   <article :inert="busy" :aria-label="name" data-scroll :class="{ raw }">
@@ -226,7 +241,9 @@ defineExpose({ reminder });
         @key="key"
       />
       <button type="button" class="btn quiet add-item" @click="addItem"><AppIcon name="plus" :size="16" />Add an item</button>
-      <p v-if="!preview" class="leave muted">Press Esc to return to the note controls.</p>
+      <p v-if="!preview" class="leave muted">
+        Press Esc to return to the note controls.<span role="status">{{ nearby }}</span>
+      </p>
     </template>
     <div v-else-if="deleted" class="deleted scroll selectable">
       <h2>{{ nameOf(deleted) }}</h2>

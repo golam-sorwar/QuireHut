@@ -24,6 +24,7 @@ import {
   closing,
   several,
   dismiss,
+  end,
   hasUnsaved,
   isRunning,
   leaving,
@@ -450,7 +451,7 @@ const pinOpen = (id: string) =>
       </p>
       <p v-if="leaving.working" class="muted">Files are still being processed. Finished results are kept, the rest will stop.</p>
       <div class="actions">
-        <button type="button" class="btn danger" @click="windowDo('leave')">Close anyway</button
+        <button type="button" class="btn danger" @click="end()">Close anyway</button
         ><button
           v-if="leaving.background"
           type="button"

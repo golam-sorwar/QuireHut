@@ -40,6 +40,7 @@ const errors = {
   space: 'There isn’t enough free disk space for this update. Free some space and try again.',
   durability: 'Update replaced the application, but the drive could not confirm the change. Check the drive before restarting.',
   install: 'Installation failed. Check permissions and disk space, then download again.',
+  note: 'A quick note couldn’t be saved, so nothing was installed. Save or discard it in its window, then try again.',
   work: 'Save your changes and finish running tasks before restarting.',
   expired: 'The download is no longer available. Check for updates again.',
   desktop: 'Open the desktop application to check for updates.',
@@ -133,8 +134,8 @@ export async function installUpdate() {
     await updater('install');
   } catch (e) {
     updates.error = message(e);
-    // The download is still there when the only trouble is running work or a full disk.
-    updates.phase = e === 'work' || e === 'space' ? 'ready' : 'available';
+    // The download is still there when the only trouble is running work, a quick note or a full disk.
+    updates.phase = e === 'work' || e === 'space' || e === 'note' ? 'ready' : 'available';
     if (e === 'signature' || e === 'expired' || e === 'durability') {
       updates.offer = null;
       updates.phase = 'idle';

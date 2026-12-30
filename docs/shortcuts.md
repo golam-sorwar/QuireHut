@@ -55,6 +55,8 @@ Undo affects the open document. To check a file on disk, [find the saved copy](h
 | Strike through or highlight in a note | ⌘⇧X, ⌘⇧H | Ctrl+Shift+X, Ctrl+Shift+H |
 | Tick the task in the current line of a note, or open it again | ⌘Enter | Ctrl+Enter |
 | Move a paragraph or list item of a note | ⌥↑, ⌥↓ | Alt+↑, Alt+↓ |
+| Go to the tools of the picture at the cursor of a note, and back | ⇧F10, Escape | Shift+F10 or the menu key, Escape |
+| Go to the tools of the link at the cursor of a note, and back | ⌘K, Escape | Ctrl+K, Escape |
 | Choose several notes in the list | ⌘ click, ⇧ click | Ctrl+click, Shift+click |
 | Choose all notes while choosing several | ⌘A | Ctrl+A |
 | Stop choosing notes | Escape | Escape |

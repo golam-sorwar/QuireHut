@@ -136,8 +136,16 @@ function put(p: Paper, change: Change, from: Paper, to: Paper): Paper {
   }
   return next;
 }
-/** The document with changed pages. Only what the person changed goes to the other sections. */
-export function setPaper(blocks: Block[], setup: Paper, index: number, scope: Scope, to: Paper): Block[] {
+/** The document with changed pages. Only what the person changed goes to the other sections. `apart` tells whether the
+ * file has something else than a paragraph here, such as a cover page. No section can end in it. */
+export function setPaper(
+  blocks: Block[],
+  setup: Paper,
+  index: number,
+  scope: Scope,
+  to: Paper,
+  apart: (b: Block) => boolean = () => false,
+): Block[] {
   const papers = papersOf(blocks, setup),
     here = sectionAt(blocks, index),
     from = papers[here]!;
@@ -164,7 +172,8 @@ export function setPaper(blocks: Block[], setup: Paper, index: number, scope: Sc
   next[0] = { ...next[0]!, paper: all.at(-1)! };
   if (cut) {
     const before = next[index - 1]!;
-    if (before.table || before.picture || before.contents) next.splice(index, 0, { text: '', locked: false, ends: from });
+    if (before.table || before.picture || before.contents || apart(before))
+      next.splice(index, 0, { text: '', locked: false, ends: from });
     else next[index - 1] = { ...before, ends: from };
   }
   return next;

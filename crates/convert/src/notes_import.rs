@@ -119,9 +119,13 @@ fn is_copy(key: &str, all: &[String]) -> bool {
     let Some((stem, _)) = key.rsplit_once('.').filter(|_| ending(key) == "html") else {
         return false;
     };
-    let note = |k: &&String| ending(k) == "json";
+    // An entry can be named "json" and nothing else. That is no ending.
+    let note = |k: &String| {
+        let (name, _) = k.rsplit_once('.').filter(|_| ending(k) == "json")?;
+        Some(name == stem)
+    };
     let browser = label(key) == "archive_browser.html";
-    all.iter().filter(note).any(|k| browser || k[..k.len() - 5] == *stem)
+    all.iter().filter_map(note).any(|same| browser || same)
 }
 
 fn safe(key: &str) -> bool {
@@ -660,6 +664,22 @@ mod tests {
             let at = n.text.find(&format!("![{title}](import-picture-0)")).unwrap() + title.len() + 4;
             assert_eq!(n.picture_offsets, [at]);
         }
+    }
+
+    #[test]
+    fn an_entry_named_only_json_does_not_stop_an_import() {
+        let mut batch = Batch::default();
+        let files: [(&str, &[u8]); 4] = [
+            ("json", b"{}"),
+            ("Page.html", b"<p>Kept</p>"),
+            ("Keep.json", br#"{"textContent":"Note"}"#),
+            ("Keep.html", b"<p>Note</p>"),
+        ];
+        batch.add("notes.zip", &archive(&files), 0).unwrap();
+        let texts: Vec<_> = batch.notes.iter().map(|n| n.text.as_str()).collect();
+        // The page beside a Keep note is still known as its copy.
+        assert_eq!(texts, ["Kept", "Note"]);
+        assert_eq!(batch.skipped, ["json"]);
     }
 
     #[test]

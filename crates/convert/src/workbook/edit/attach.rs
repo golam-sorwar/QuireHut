@@ -4,7 +4,7 @@ use crate::ooxml::{HEAD, REL};
 
 const TYPES: &str = "[Content_Types].xml";
 /// The order in which a worksheet lists its parts. A file in another order is refused by Excel.
-const ORDER: [&str; 37] = [
+const ORDER: [&str; 39] = [
     "sheetPr",
     "dimension",
     "sheetViews",
@@ -37,23 +37,33 @@ const ORDER: [&str; 37] = [
     "drawing",
     "legacyDrawing",
     "legacyDrawingHF",
+    "drawingHF",
     "picture",
     "oleObjects",
     "controls",
     "webPublishItems",
     "tableParts",
+    "extLst",
 ];
+/// The place of a part in that order. A newer Excel wraps some parts, such as the controls of a form, so that an older
+/// one can pass over them. What is in the wrapper decides.
+fn rank(part: El) -> Option<usize> {
+    let known = |e: El| ORDER.iter().position(|name| e.is(name));
+    if !part.is("AlternateContent") {
+        return known(part);
+    }
+    let ways = part.children().filter(|c| c.is_element());
+    ways.flat_map(|way| way.children().filter(|c| c.is_element()))
+        .find_map(known)
+}
 /// Puts a part of a worksheet in place of the one it has, or where the format wants it. An empty text removes it.
 pub(super) fn place(src: &str, root: El, name: &str, xml: String) -> Result<String> {
     if let Some(old) = root.kid(name) {
         return patch(src, vec![(old.range(), xml)]);
     }
-    let rank = |n: &str| ORDER.iter().position(|o| *o == n).unwrap_or(ORDER.len());
-    let own = rank(name);
-    let at = match root
-        .children()
-        .find(|c| c.is_element() && rank(c.tag_name().name()) > own)
-    {
+    let own = ORDER.iter().position(|o| *o == name);
+    let later = |c: &El| c.is_element() && rank(*c).is_some_and(|r| Some(r) > own);
+    let at = match root.children().find(later) {
         Some(next) => next.range().start,
         None => src.rfind("</").ok_or_else(unsupported)?,
     };
@@ -98,6 +108,37 @@ pub(super) fn beside_sheet(
         format!(r#"{HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>"#)
     };
     Ok((path, rels))
+}
+/// Takes a part out of the workbook, with its kind and the relations of its own. Gives back what the file has of it.
+pub(super) fn forget(book: &mut Book, changed: &mut HashMap<String, String>, path: &str) -> Result<Vec<String>> {
+    forget_all(book, changed, &[path])
+}
+/// The same for several parts, which reads the list of all parts only once.
+pub(super) fn forget_all(
+    book: &mut Book,
+    changed: &mut HashMap<String, String>,
+    paths: &[&str],
+) -> Result<Vec<String>> {
+    let types = part(book, changed, TYPES)?;
+    let own: HashSet<String> = paths.iter().map(|p| format!("/{p}").to_ascii_lowercase()).collect();
+    let doc = tree(&types)?;
+    let kinds = doc.root_element().kids("Override");
+    let gone = kinds
+        .filter(|o| o.at("PartName").is_some_and(|p| own.contains(&p.to_ascii_lowercase())))
+        .map(|o| (o.range(), String::new()));
+    changed.insert(TYPES.into(), patch(&types, gone.collect())?);
+    let mut removed = vec![];
+    for path in paths {
+        for name in [path.to_string(), beside(path)?] {
+            changed.remove(&name);
+            // One that was only made in this change is not in the file yet.
+            if let Some(name) = book.pack.written(&name) {
+                changed.remove(&name);
+                removed.push(name);
+            }
+        }
+    }
+    Ok(removed)
 }
 fn parts(book: &mut Book, changed: &HashMap<String, String>, sheet: &str) -> Result<Parts> {
     let (path, rels) = beside_sheet(book, changed, sheet)?;

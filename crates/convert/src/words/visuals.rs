@@ -134,6 +134,9 @@ pub struct BlockLook {
     /// The paragraph holds nothing else, so it can go away with its page break.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub alone: bool,
+    /// It is no paragraph but a table, or a box such as a cover page. A section can only end behind it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub apart: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -1042,16 +1045,15 @@ fn table_look(tbl: Node<'_, '_>, sheet: &Sheet, theme: &Theme, hidden: &Hidden) 
 }
 
 fn block_look(n: Node<'_, '_>, sheet: &Sheet, theme: &Theme, hidden: &Hidden) -> Option<BlockLook> {
-    if hidden.contains(n) {
-        return None;
-    }
-    if n.has_tag_name((W, "tbl")) {
-        return table_look(n, sheet, theme, hidden).map(|table| BlockLook {
-            table: Some(table),
+    if !n.has_tag_name((W, "p")) {
+        let shown = n.has_tag_name((W, "tbl")) && !hidden.contains(n);
+        return Some(BlockLook {
+            table: shown.then(|| table_look(n, sheet, theme, hidden)).flatten(),
+            apart: true,
             ..Default::default()
         });
     }
-    if !n.has_tag_name((W, "p")) {
+    if hidden.contains(n) {
         return None;
     }
     let ppr = n.children().find(|c| c.has_tag_name((W, "pPr")));
@@ -1098,6 +1100,7 @@ fn block_look(n: Node<'_, '_>, sheet: &Sheet, theme: &Theme, hidden: &Hidden) ->
         table: None,
         turns: n.descendants().any(|b| turns(b) && !hidden.contains(b)),
         alone: only_turns(n),
+        apart: false,
     })
 }
 

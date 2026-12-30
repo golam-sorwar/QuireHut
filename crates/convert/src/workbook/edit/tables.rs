@@ -1,7 +1,7 @@
 //! Making, changing and removing the tables of a sheet. A heading and its cell are always written together, and a
 //! change that a formula would not survive is refused before anything is written.
 use super::{
-    attach::{beside_sheet, full, place, relate},
+    attach::{beside_sheet, forget, full, place, relate},
     metadata::{add_item, part, remove_item},
     structure::Change,
     *,
@@ -487,7 +487,7 @@ pub(super) fn create(
                 ));
             }
             changed.insert(sheet.to_owned(), patch(&src, vec![(filter.range(), String::new())])?);
-            unfiltered(book, changed, sheet)?;
+            unnamed(book, changed, sheet, "_xlnm._FilterDatabase")?;
         }
     }
     let (names, words) = headings(book, changed, sheet, [a, b, d], shown, &[])?;
@@ -557,8 +557,9 @@ pub(super) fn create(
     changed.insert(sheet.to_owned(), next);
     Ok(())
 }
-/// Takes away the hidden name that Excel keeps for the filter of a sheet.
-fn unfiltered(book: &mut Book, changed: &mut Changed, sheet: &str) -> Result<()> {
+/// Takes away a name that Excel keeps for itself on a sheet, such as the one for its filter. One that a person can see
+/// stays.
+fn unnamed(book: &mut Book, changed: &mut Changed, sheet: &str, name: &str) -> Result<()> {
     let place = book.sheets.iter().position(|(_, p)| p == sheet).ok_or_else(missing)?;
     let index = part(book, changed, metadata::INDEX)?;
     let doc = tree(&index)?;
@@ -566,8 +567,8 @@ fn unfiltered(book: &mut Book, changed: &mut Changed, sheet: &str) -> Result<()>
         return Ok(());
     };
     let own = |n: &El| {
-        n.at("name")
-            .is_some_and(|n| n.eq_ignore_ascii_case("_xlnm._FilterDatabase"))
+        n.at("name").is_some_and(|n| n.eq_ignore_ascii_case(name))
+            && (name.starts_with("_xlnm.") || n.at("hidden").is_some_and(on))
             && n.at("localSheetId").and_then(|i| i.parse().ok()) == Some(place)
     };
     let gone: Vec<_> = list.kids("definedName").filter(own).map(|n| n.range()).collect();
@@ -703,6 +704,12 @@ fn resized(
     let root = doc.root_element();
     let list = root.kid("tableColumns").ok_or_else(unsupported)?;
     let items: Vec<El> = list.kids("tableColumn").collect();
+    let left: Vec<El> = (old[1]..)
+        .zip(&items)
+        .filter(|(c, _)| !(b..=d).contains(c))
+        .map(|(_, i)| *i)
+        .collect();
+    unsliced(book, changed, root, &left)?;
     let same = [old[1], old[3]] == [b, d];
     if !same && (filtered(root) || root.kid("sortState").is_some()) {
         return Err(filter_first());
@@ -763,8 +770,49 @@ fn filter_first() -> FfError {
 fn in_use() -> FfError {
     say("A formula or a summary uses this part of the table. Change that first.")
 }
-/// Makes ordinary cells of a table. Their contents stay.
-pub(super) fn remove(book: &mut Book, changed: &mut Changed, sheet: &str, name: &str) -> Result<Option<String>> {
+/// Refuses to take away columns that a slicer filters by.
+fn unsliced(book: &mut Book, changed: &Changed, root: El, columns: &[El]) -> Result<()> {
+    if columns.is_empty() {
+        return Ok(());
+    }
+    let number = |n: El| n.at("id").and_then(|i| i.trim().parse().ok());
+    let columns: Vec<Option<u32>> = columns.iter().map(|c| number(*c)).collect();
+    if slicers::filters(book, changed, number(root).ok_or_else(unsupported)?, &columns)? {
+        return Err(say(
+            "A slicer of Excel filters by this part of the table. Take that slicer away in Excel first.",
+        ));
+    }
+    Ok(())
+}
+/// Takes away the query that fills a table. The connection it uses belongs to the workbook and stays.
+fn unlinked(book: &mut Book, changed: &mut Changed, sheet: &str, table: &str) -> Result<Vec<String>> {
+    let (_, rels) = beside_sheet(book, changed, table)?;
+    let mut removed = vec![];
+    for rel in tree(&rels)?.root_element().kids("Relationship") {
+        if !rel.at("Type").is_some_and(|t| t.ends_with("/queryTable")) {
+            continue;
+        }
+        let path = full(rel.at("Target").ok_or_else(unsupported)?)?;
+        // One that is damaged goes all the same.
+        let src = part(book, changed, &path).unwrap_or_default();
+        let name = tree(&src)
+            .ok()
+            .and_then(|d| Some(d.root_element().at("name")?.to_owned()));
+        if let Some(name) = name {
+            let cells = Table {
+                name,
+                ..Default::default()
+            };
+            if !used(book, changed, &cells, &[])? {
+                unnamed(book, changed, sheet, &cells.name)?;
+            }
+        }
+        removed.extend(forget(book, changed, &path)?);
+    }
+    Ok(removed)
+}
+/// Makes ordinary cells of a table. Their contents stay. Gives back the parts that are no longer in the workbook.
+pub(super) fn remove(book: &mut Book, changed: &mut Changed, sheet: &str, name: &str) -> Result<Vec<String>> {
     let own = found(book, changed, sheet, name)?;
     if used(book, changed, &own.table, &[])? {
         return Err(in_use());
@@ -799,11 +847,14 @@ pub(super) fn remove(book: &mut Book, changed: &mut Changed, sheet: &str, name: 
     };
     changed.insert(sheet.to_owned(), patch(&src, vec![(list.range(), next)])?);
     changed.insert(path, remove_item(&rels, "Id", id)?);
-    let types = remove_item(&part(book, changed, TYPES)?, "PartName", &format!("/{}", own.path))?;
-    changed.insert(TYPES.into(), types);
-    changed.remove(&own.path);
-    // One that was only made in this change is not in the file yet.
-    Ok(book.pack.written(&own.path).is_some().then_some(own.path))
+    let number = tree(&own.src)?
+        .root_element()
+        .at("id")
+        .and_then(|i| i.trim().parse().ok());
+    let mut removed = slicers::remove(book, changed, number.ok_or_else(unsupported)?)?;
+    removed.extend(unlinked(book, changed, sheet, &own.path)?);
+    removed.extend(forget(book, changed, &own.path)?);
+    Ok(removed)
 }
 /// Whether a table has some of these cells.
 pub(super) fn meets(book: &mut Book, changed: &Changed, sheet: &str, area: [usize; 4]) -> Result<bool> {
@@ -994,6 +1045,7 @@ fn shifted(book: &mut Book, changed: &Changed, f: &Found, change: Change, words:
             if used(book, changed, &f.table, &[gone])? {
                 return Err(in_use());
             }
+            unsliced(book, changed, root, &items[at - lo..=at - lo])?;
             order.remove(at - lo);
         } else if let Some(to) = change.to {
             let one = order.remove(at - lo);

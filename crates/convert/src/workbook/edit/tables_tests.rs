@@ -378,3 +378,425 @@ fn a_sheet_whose_part_has_capital_letters_keeps_what_belongs_to_it() {
     assert!(!super::advanced_tests::parts_of(&gone).contains_key(file));
     assert!(rels(&gone).contains("https://example.com/a"));
 }
+/// How Excel writes the buttons and boxes of a form.
+const CONTROLS: &str = r#"<legacyDrawing r:id="rId7"/><mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="x14"><controls><mc:AlternateContent><mc:Choice Requires="x14"><control shapeId="1025" r:id="rId8" name="Box 1"/></mc:Choice></mc:AlternateContent></controls></mc:Choice></mc:AlternateContent>"#;
+const RELATIONS: &str = r#"xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships""#;
+/// What stands in a sheet, with the name of what is in a wrapper.
+fn order(src: &str) -> Vec<String> {
+    let doc = tree(src).unwrap();
+    let parts = doc.root_element().children().filter(|c| c.is_element());
+    let inside = |n: &El| n.is("controls") || n.is("oleObjects");
+    parts
+        .map(|c| {
+            let own = c.is("AlternateContent").then(|| c.descendants().find(inside).unwrap());
+            own.unwrap_or(c).tag_name().name().to_owned()
+        })
+        .collect()
+}
+#[test]
+fn a_new_table_stands_behind_the_controls_of_a_form() {
+    let files = super::advanced_tests::parts_of(&sales())
+        .into_iter()
+        .map(|(name, text)| {
+            let text = match name.as_str() {
+                SHEET => text
+                    .replace("<worksheet ", &format!("<worksheet {RELATIONS} "))
+                    .replace("</worksheet>", &format!("{CONTROLS}</worksheet>")),
+                _ => text,
+            };
+            (name, text.into_bytes())
+        });
+    let source = crate::ooxml::package(&files.collect::<Vec<_>>()).unwrap();
+    let file = made(&source, [1, 1, 4, 3], json!({"name":"Sales"})).unwrap();
+    assert_eq!(tables(&file).len(), 1);
+    let src = text(&file, SHEET);
+    assert!(src.contains(CONTROLS));
+    let order = order(&src);
+    assert_eq!(order[order.len() - 3..], ["legacyDrawing", "controls", "tableParts"]);
+}
+#[test]
+fn every_part_of_a_sheet_goes_where_the_format_wants_it() {
+    // The end of a sheet as the format lists it.
+    let all = [
+        "pageMargins",
+        "pageSetup",
+        "headerFooter",
+        "drawing",
+        "legacyDrawing",
+        "legacyDrawingHF",
+        "drawingHF",
+        "picture",
+        "oleObjects",
+        "controls",
+        "webPublishItems",
+        "tableParts",
+        "extLst",
+    ];
+    let wrapped = |name: &str| match name {
+        "oleObjects" | "controls" => {
+            format!(
+                r#"<mc:AlternateContent xmlns:mc="mc"><mc:Choice Requires="x14"><{name}/></mc:Choice><mc:Fallback/></mc:AlternateContent>"#
+            )
+        }
+        _ => format!("<{name}/>"),
+    };
+    for new in all {
+        let rest: String = all.iter().filter(|n| **n != new).map(|n| wrapped(n)).collect();
+        let src = format!("<worksheet><sheetData/>{rest}</worksheet>");
+        let doc = tree(&src).unwrap();
+        let next = attach::place(&src, doc.root_element(), new, format!("<{new}/>")).unwrap();
+        assert_eq!(order(&next)[1..], all, "{new}");
+    }
+}
+/// The same file with other parts, and with new text in front of an old one in those that it has.
+fn with(source: &[u8], put: &[(&str, &str, &str)], new: &[(&str, &str)]) -> Vec<u8> {
+    let mut files = super::advanced_tests::parts_of(source);
+    for (name, before, text) in put {
+        let old = files.get_mut(*name).unwrap();
+        assert!(old.contains(before), "{old}");
+        *old = old.replacen(before, &format!("{text}{before}"), 1);
+    }
+    files.extend(new.iter().map(|(name, text)| (name.to_string(), text.to_string())));
+    let files: Vec<_> = files.into_iter().map(|(n, t)| (n, t.into_bytes())).collect();
+    crate::ooxml::package(&files).unwrap()
+}
+const INDEX: &str = "xl/workbook.xml";
+const TYPES: &str = "[Content_Types].xml";
+/// Two tables. The first has a slicer for its region and one for its name, the second has one. They are written as Excel
+/// writes them, with one part of buttons for the sheet.
+fn sliced() -> Vec<u8> {
+    let source = made(&sales(), [1, 1, 4, 3], json!({"name":"Sales"})).unwrap();
+    let source = made(&source, [1, 5, 3, 6], json!({"name":"Other"})).unwrap();
+    let source = steps(&source, "Data", json!([{"op":"name","name":"Rate","area":[5,1,5,1]}])).unwrap();
+    let cache = |name: &str, table: usize, column: usize| {
+        format!(
+            r#"<slicerCacheDefinition xmlns="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" xmlns:x="{NS}" name="Slicer_{name}" sourceName="{name}"><extLst><x:ext xmlns:x15="http://schemas.microsoft.com/office/spreadsheetml/2010/11/main" uri="{{2F2917AC-EB37-4324-AD4E-5DD8C200BD13}}"><x15:tableSlicerCache tableId="{table}" column="{column}"/></x:ext></extLst></slicerCacheDefinition>"#
+        )
+    };
+    let buttons: String = ["Region", "Name", "More"]
+        .map(|n| format!(r#"<slicer name="{n}" cache="Slicer_{n}" caption="{n}" rowHeight="241300"/>"#))
+        .concat();
+    let anchor = |name: &str| {
+        format!(
+            r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="sle15"><xdr:graphicFrame macro=""><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/drawing/2010/slicer"><sle:slicer xmlns:sle="http://schemas.microsoft.com/office/drawing/2010/slicer" name="{name}"/></a:graphicData></a:graphic></xdr:graphicFrame></mc:Choice><mc:Fallback><xdr:sp><xdr:txBody>{name}</xdr:txBody></xdr:sp></mc:Fallback></mc:AlternateContent>"#
+        )
+    };
+    let place = |what: &str| format!("<xdr:twoCellAnchor>{what}<xdr:clientData/></xdr:twoCellAnchor>");
+    let drawing = format!(
+        r#"<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">{}{}{}</xdr:wsDr>"#,
+        place(&anchor("Region")),
+        place(&format!(
+            "<xdr:grpSp><xdr:grpSpPr/>{}<xdr:cxnSp/></xdr:grpSp>",
+            anchor("Name")
+        )),
+        place(&anchor("More")),
+    );
+    let relation =
+        |id: &str, kind: &str, target: &str| format!(r#"<Relationship Id="{id}" Type="{kind}" Target="{target}"/>"#);
+    let (office, microsoft) = (
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+        "http://schemas.microsoft.com/office/2007/relationships",
+    );
+    let x14 = r#"xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main""#;
+    let link = format!(r#"xmlns:r="{office}""#);
+    let caches = [("Region", 1, 2), ("Name", 1, 1), ("More", 2, 1)];
+    let kind = "application/vnd.ms-excel.slicer";
+    let types: String = (1..=3)
+        .map(|n| format!(r#"<Override PartName="/xl/slicerCaches/slicerCache{n}.xml" ContentType="{kind}Cache+xml"/>"#))
+        .collect();
+    let types = format!(r#"{types}<Override PartName="/xl/slicers/slicer1.xml" ContentType="{kind}+xml"/>"#);
+    let index: String = (1..=3)
+        .map(|n| {
+            relation(
+                &format!("rC{n}"),
+                &format!("{microsoft}/slicerCache"),
+                &format!("slicerCaches/slicerCache{n}.xml"),
+            )
+        })
+        .collect();
+    let items: String = (1..=3).map(|n| format!(r#"<x14:slicerCache r:id="rC{n}"/>"#)).collect();
+    let names = ["Region", "Name", "More"].map(|n| format!(r#"<definedName name="Slicer_{n}">#N/A</definedName>"#));
+    let new: Vec<(String, String)> = caches
+        .iter()
+        .enumerate()
+        .map(|(i, (n, t, c))| (format!("xl/slicerCaches/slicerCache{}.xml", i + 1), cache(n, *t, *c)))
+        .chain([
+            ("xl/slicers/slicer1.xml".into(), format!(r#"<slicers xmlns="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main">{buttons}</slicers>"#)),
+            ("xl/drawings/drawing1.xml".into(), drawing),
+        ])
+        .collect();
+    let new: Vec<_> = new.iter().map(|(n, t)| (n.as_str(), t.as_str())).collect();
+    with(
+        &source,
+        &[
+            (TYPES, "</Types>", &types),
+            ("xl/_rels/workbook.xml.rels", "</Relationships>", &index),
+            (
+                INDEX,
+                "</workbook>",
+                &format!(
+                    r#"<extLst><ext uri="{{46BE6895-7355-4a93-B00E-2C351335B9C9}}" xmlns:x15="x15"><x15:slicerCaches {x14} {link}>{items}</x15:slicerCaches></ext></extLst>"#
+                ),
+            ),
+            (INDEX, "</definedNames>", &names.concat()),
+            (
+                "xl/worksheets/_rels/sheet1.xml.rels",
+                "</Relationships>",
+                &(relation("rD", &format!("{office}/drawing"), "../drawings/drawing1.xml")
+                    + &relation("rS", &format!("{microsoft}/slicer"), "../slicers/slicer1.xml")),
+            ),
+            (SHEET, "<tableParts", &format!(r#"<drawing {link} r:id="rD"/>"#)),
+            (
+                SHEET,
+                "</worksheet>",
+                &format!(
+                    r#"<extLst><ext uri="{{3A4CF648-6AED-40f4-86FF-DC5316D8AED3}}"><x14:slicerList {x14} {link}><x14:slicer r:id="rS"/></x14:slicerList></ext></extLst>"#
+                ),
+            ),
+        ],
+        &new,
+    )
+}
+/// Every part of the workbook that a list leads to is there, and every part has something that leads to it.
+fn whole(file: &[u8]) {
+    let files = super::advanced_tests::parts_of(file);
+    let mut seen = HashSet::new();
+    for (name, text) in files.iter().filter(|(n, _)| n.ends_with(".rels")) {
+        let owner = name.replace("_rels/", "");
+        let owner = owner.strip_suffix(".rels").unwrap();
+        assert!(owner.is_empty() || files.contains_key(owner), "{name}");
+        let dir = owner.rsplit_once('/').map_or("", |(d, _)| d);
+        let doc = tree(text).unwrap();
+        for r in doc.root_element().kids("Relationship") {
+            let target = r.at("Target").unwrap();
+            let path = match (target.strip_prefix('/'), target.strip_prefix("../")) {
+                (Some(path), _) => path.to_owned(),
+                (_, Some(path)) => format!("xl/{path}"),
+                _ => format!("{dir}/{target}").trim_start_matches('/').to_owned(),
+            };
+            assert!(files.contains_key(&path), "{name} leads to {path}");
+            let kind = r.at("Type").unwrap().rsplit('/').next().unwrap();
+            if ["slicer", "slicerCache", "table", "drawing", "worksheet"].contains(&kind) {
+                assert!(
+                    files[owner].contains(&format!(r#":id="{}""#, r.at("Id").unwrap())),
+                    "{name} {kind}"
+                );
+            }
+            seen.insert(path);
+        }
+    }
+    // And the other way round: what a part asks for is in its list.
+    for (name, text) in files.iter().filter(|(n, _)| *n != TYPES && !n.ends_with(".rels")) {
+        let (dir, file) = name.rsplit_once('/').unwrap();
+        let list = files.get(&format!("{dir}/_rels/{file}.rels"));
+        for part in tree(text).unwrap().descendants() {
+            for a in part.attributes().filter(|a| {
+                a.namespace()
+                    .is_some_and(|n| n.ends_with("officeDocument/2006/relationships"))
+            }) {
+                let own = format!(r#"Id="{}""#, a.value());
+                assert!(list.is_some_and(|l| l.contains(&own)), "{name} asks for {own}");
+            }
+        }
+    }
+    let types = tree(&files[TYPES]).unwrap();
+    for o in types.root_element().kids("Override") {
+        assert!(files.contains_key(&o.at("PartName").unwrap()[1..]), "{o:?}");
+    }
+    for name in files.keys().filter(|n| *n != TYPES && !n.ends_with(".rels")) {
+        assert!(seen.contains(name), "nothing leads to {name}");
+    }
+}
+#[test]
+fn the_slicers_of_a_table_go_with_it() {
+    let source = sliced();
+    whole(&source);
+    let slicers = |file: &[u8]| {
+        let said = store(file).aside_summary(&[]);
+        let list = said["tables"]["list"].as_array().unwrap().clone();
+        list.iter().map(|t| t["slicers"] == true).collect::<Vec<_>>()
+    };
+    assert_eq!(slicers(&source), [true, true]);
+    let drop = |file: &[u8], name: &str| steps(file, "Data", json!([{"op":"dropTable","table":name}])).unwrap();
+    let one = drop(&source, "Sales");
+    whole(&one);
+    assert_eq!((tables(&one).len(), slicers(&one)), (1, vec![true]));
+    let files = super::advanced_tests::parts_of(&one);
+    // Only the slicer of the other table is left, in each place that knew them.
+    for name in [INDEX, "xl/slicers/slicer1.xml", "xl/drawings/drawing1.xml"] {
+        assert!(
+            !files[name].contains("Region") && !files[name].contains(r#"Slicer_Name""#),
+            "{name}"
+        );
+    }
+    assert!(files["xl/slicers/slicer1.xml"].contains(r#"cache="Slicer_More""#));
+    assert!(files[INDEX].contains("Slicer_More") && files[INDEX].contains(r#"name="Rate""#));
+    assert!(files[SHEET].contains(r#"<x14:slicer r:id="rS"/>"#));
+    let drawing = &files["xl/drawings/drawing1.xml"];
+    assert_eq!(drawing.matches("<xdr:twoCellAnchor>").count(), 2);
+    assert!(
+        drawing.contains("<xdr:grpSp><xdr:grpSpPr/><xdr:cxnSp/></xdr:grpSp>") && drawing.contains(r#"name="More""#)
+    );
+    let none = drop(&one, "Other");
+    whole(&none);
+    let files = super::advanced_tests::parts_of(&none);
+    assert!(files
+        .iter()
+        .all(|(n, t)| !n.contains("slicer") && !t.contains("licer") && !t.contains("extLst")));
+    // Both at once is the same.
+    let both = json!([{"op":"dropTable","table":"Other"},{"op":"dropTable","table":"Sales"}]);
+    assert_eq!(
+        super::advanced_tests::parts_of(&steps(&source, "Data", both).unwrap()).len(),
+        files.len()
+    );
+}
+#[test]
+fn a_removed_slicer_stays_away_when_the_list_of_sheets_changes_too() {
+    let source = steps(&sliced(), "Data", json!([{"op":"addSheet","name":"Two"}])).unwrap();
+    whole(&source);
+    let drop = json!({"op":"dropTable","table":"Sales"});
+    for all in [
+        json!([{"op":"renameSheet","name":"New"}, drop]),
+        json!([{"op":"hideSheet","name":"Two"}, drop]),
+        json!([drop, {"op":"addSheet","name":"Third"}]),
+    ] {
+        let done = steps(&source, "Data", all.clone()).unwrap();
+        whole(&done);
+        let files = super::advanced_tests::parts_of(&done);
+        assert!(!files[INDEX].contains("Slicer_Region"), "{all}");
+        // The other name follows a new name of its sheet as before.
+        let place = if all[0]["op"] == "renameSheet" { "New" } else { "Data" };
+        assert!(
+            files[INDEX].replace('\'', "").contains(&format!("{place}!$A$5")),
+            "{}",
+            files[INDEX]
+        );
+    }
+}
+#[test]
+fn a_name_follows_a_new_row_when_another_sheet_is_hidden_too() {
+    let two = json!([{"op":"name","name":"Rate","area":[5,1,5,1]},{"op":"addSheet","name":"Two"}]);
+    let source = steps(&sales(), "Data", two).unwrap();
+    let all = json!([{"op":"insertRow","at":2},{"op":"hideSheet","name":"Two"}]);
+    let files = super::advanced_tests::parts_of(&steps(&source, "Data", all).unwrap());
+    assert!(files[INDEX].contains("'Data'!$A$6"), "{}", files[INDEX]);
+    assert!(files[INDEX].contains(r#"state="hidden""#));
+}
+#[test]
+fn a_group_of_slicers_goes_as_a_whole_and_a_name_of_the_person_stays() {
+    let mut files = super::advanced_tests::parts_of(&sliced());
+    let drawing = files.get_mut("xl/drawings/drawing1.xml").unwrap();
+    // Excel puts the group itself beside a shape for older programs.
+    *drawing = drawing
+        .replace(
+            "<xdr:grpSp><xdr:grpSpPr/>",
+            r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="sle15"><xdr:grpSp><xdr:grpSpPr/><xdr:grpSp><xdr:grpSpPr/>"#,
+        )
+        .replace(
+            "<xdr:cxnSp/></xdr:grpSp>",
+            "</xdr:grpSp></xdr:grpSp></mc:Choice><mc:Fallback><xdr:sp/></mc:Fallback></mc:AlternateContent>",
+        );
+    let index = files.get_mut(INDEX).unwrap();
+    *index = index.replace(
+        r#"<definedName name="Slicer_Region">#N/A<"#,
+        r#"<definedName name="Slicer_Region">Data!$A$2<"#,
+    );
+    let files: Vec<_> = files.into_iter().map(|(n, t)| (n, t.into_bytes())).collect();
+    let source = crate::ooxml::package(&files).unwrap();
+    whole(&source);
+    let gone = steps(&source, "Data", json!([{"op":"dropTable","table":"Sales"}])).unwrap();
+    whole(&gone);
+    let files = super::advanced_tests::parts_of(&gone);
+    let drawing = &files["xl/drawings/drawing1.xml"];
+    assert_eq!(drawing.matches("<xdr:twoCellAnchor>").count(), 1);
+    assert!(!drawing.contains("grpSp") && drawing.contains(r#"name="More""#));
+    assert!(files[INDEX].contains(">Data!$A$2<") && !files[INDEX].contains(r#""Slicer_Name""#));
+}
+#[test]
+fn a_column_with_a_slicer_stays_in_its_table() {
+    let source = sliced();
+    let sized = |file: &[u8], columns: [usize; 2]| {
+        let area = [1, columns[0], 4, columns[1]];
+        steps(file, "Data", json!([{"op":"changeTable","table":"Sales","area":area}]))
+    };
+    let refused = sized(&source, [2, 3]).map(|_| ()).unwrap_err();
+    assert!(refused.to_string().contains("slicer"));
+    whole(&sized(&source, [1, 2]).unwrap());
+}
+#[test]
+fn the_query_of_a_linked_table_goes_with_it() {
+    let source = made(&sales(), [1, 1, 4, 3], json!({"name":"Sales"})).unwrap();
+    let office = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let relation = |id: &str, kind: &str, target: &str| {
+        format!(r#"<Relationship Id="{id}" Type="{office}/{kind}" Target="{target}"/>"#)
+    };
+    let kind = "application/vnd.openxmlformats-officedocument.spreadsheetml";
+    let query = |n: usize| {
+        format!(
+            r#"<queryTable xmlns="{NS}" name="ExternalData_{n}" connectionId="1" autoFormatId="16"><queryTableRefresh nextId="4"/></queryTable>"#
+        )
+    };
+    let list = format!(
+        r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{}</Relationships>"#,
+        relation("rId1", "queryTable", "../queryTables/queryTable1.xml")
+    );
+    let source = with(
+        &source,
+        &[
+            (
+                TYPES,
+                "</Types>",
+                &format!(
+                    r#"<Override PartName="/xl/queryTables/queryTable1.xml" ContentType="{kind}.queryTable+xml"/><Override PartName="/xl/queryTables/queryTable2.xml" ContentType="{kind}.queryTable+xml"/><Override PartName="/xl/connections.xml" ContentType="{kind}.connections+xml"/>"#
+                ),
+            ),
+            (
+                "xl/_rels/workbook.xml.rels",
+                "</Relationships>",
+                &relation("rC", "connections", "connections.xml"),
+            ),
+            // Cells that are filled without a table have a query of their own.
+            (
+                "xl/worksheets/_rels/sheet1.xml.rels",
+                "</Relationships>",
+                &relation("rQ", "queryTable", "../queryTables/queryTable2.xml"),
+            ),
+            (
+                INDEX,
+                "<calcPr",
+                r#"<definedNames><definedName name="ExternalData_1" localSheetId="0" hidden="1">Data!$A$1:$C$4</definedName><definedName name="ExternalData_2" localSheetId="0" hidden="1">Data!$A$6:$C$6</definedName></definedNames>"#,
+            ),
+            (
+                "xl/tables/table1.xml",
+                r#"totalsRowShown="0""#,
+                r#"tableType="queryTable" "#,
+            ),
+        ],
+        &[
+            ("xl/tables/_rels/table1.xml.rels", &list),
+            ("xl/queryTables/queryTable1.xml", &query(1)),
+            ("xl/queryTables/queryTable2.xml", &query(2)),
+            (
+                "xl/connections.xml",
+                &format!(
+                    r#"<connections xmlns="{NS}"><connection id="1" name="Orders" type="5" refreshedVersion="8"/></connections>"#
+                ),
+            ),
+        ],
+    );
+    whole(&source);
+    assert_eq!(store(&source).aside_summary(&[])["tables"]["list"][0]["linked"], true);
+    let gone = steps(&source, "Data", json!([{"op":"dropTable","table":"Sales"}])).unwrap();
+    whole(&gone);
+    let files = super::advanced_tests::parts_of(&gone);
+    let queries: Vec<_> = files.keys().filter(|n| n.contains("queryTable")).collect();
+    assert_eq!(queries, ["xl/queryTables/queryTable2.xml"]);
+    assert!(!files.keys().any(|n| n.starts_with("xl/tables/")));
+    // The connection belongs to the workbook, and the other cells still use it.
+    assert_eq!(
+        files["xl/connections.xml"],
+        super::advanced_tests::parts_of(&source)["xl/connections.xml"]
+    );
+    assert!(!files[INDEX].contains("ExternalData_1") && files[INDEX].contains("ExternalData_2"));
+    assert_eq!(store(&gone).value(1, 0), "Ann");
+}

@@ -89,6 +89,34 @@ export default async function noteFiles({ page, view, home, fx, answer, drop, sh
   await tools.getByRole('button', { name: 'Show it in full size' }).click();
   await page.getByRole('dialog', { name: 'Our boat' }).getByRole('button', { name: 'Close' }).click();
 
+  // The same tools without the mouse: up to the picture, into its tools, and back to the words.
+  await field.focus();
+  await page.keyboard.press('ControlOrMeta+End');
+  await page.keyboard.press('ArrowLeft');
+  await view().getByText('Press Shift+F10 for the tools of this picture.').waitFor();
+  await page.keyboard.press('Shift+F10');
+  const holds = (what) => until(() => what.evaluate((el) => el === document.activeElement), 'the keyboard is there');
+  await holds(tools.getByLabel('Picture width'));
+  for (const width of ['35%', '40%']) {
+    await page.keyboard.press('ArrowRight');
+    await tools.getByText(width).waitFor();
+    await holds(tools.getByLabel('Picture width'));
+  }
+  await until(() => /"Our boat"\)\{width=40%\}/.test(read()), 'the width from the arrow keys is saved');
+  await tools.getByRole('button', { name: 'Show it in full size' }).focus();
+  await page.keyboard.press('Enter');
+  await page.getByRole('dialog', { name: 'Our boat' }).waitFor();
+  await page.keyboard.press('Escape');
+  await holds(tools.getByRole('button', { name: 'Show it in full size' }));
+  await shot('note picture tools from the keyboard');
+  await page.keyboard.press('Escape');
+  await holds(field);
+  await until(async () => !(await tools.count()), 'the tools are gone');
+  await page.keyboard.press('Shift+F10');
+  await holds(tools.getByLabel('Picture width'));
+  await page.keyboard.press('Shift+Tab');
+  await holds(field);
+
   // Several files become a note each.
   const was = read();
   await drop(join(home, 'First.txt'), join(home, 'Second.html'));

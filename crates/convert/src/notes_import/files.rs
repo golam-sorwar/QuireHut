@@ -10,7 +10,10 @@ use crate::{
 };
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use ff_core::{FfError, Result};
-use std::io::{Cursor, Read};
+use std::{
+    borrow::Cow,
+    io::{Cursor, Read},
+};
 
 /// Endings that `Batch::file` reads.
 pub(super) const KINDS: [&str; 11] = [
@@ -174,6 +177,10 @@ impl Batch {
             Some((_, data)) if self.used + data.len() > MAX => "because all pictures together are too large",
             Some((kind, data)) => {
                 self.used += data.len();
+                // A copy holds the first picture of a moving one.
+                if matches!(data, Cow::Owned(_)) && pictures::moves(&shot.data) {
+                    flow.left.add(format!("the movement of {name}"));
+                }
                 let marker = format!("import-picture-{}", d.pictures.len());
                 d.pictures
                     .push(format!("data:image/{kind};base64,{}", STANDARD.encode(&data)));
