@@ -50,7 +50,11 @@ Clearing history or deleting a file does not securely erase a disk or its backup
 
 File tools keep working offline. You control these optional connections.
 
-In the current development source, Browser is unavailable in public builds on Linux, macOS and Windows, including Reader Mode. This is not a notice of a published release. The Browser connections below require a compatible local trial build and explicit enablement in **Settings → Manage Features**. An earlier automatic enablement is not consent. Writing Assistant remains independently available for offline edits in Markdown Studio.
+**[Before upgrading from 1.3.0](help.md#browser-and-writing-assistant)**, copy the addresses you need, save important drafts and articles sent to Markdown Studio as files, then close Browser. In 1.3.0, Reader Mode was on by default and Browser drafts were temporary. Trial recovery can’t bring those drafts back.
+
+The next public release disables Browser, including Reader Mode, on every system. Your bookmarks, saved tab addresses and preferences stay on this device. You can’t manage them in the disabled Browser, and QuireHut doesn’t automatically transfer them to another browser.
+
+The Browser connections below require a compatible local trial on Linux or Windows. There is no Mac trial. You must enable Browser in **Settings → Manage Features**. An earlier automatic setting does not count as consent. Writing Assistant remains available for offline edits in Markdown Studio.
 
 Public websites must not reach services on your computer or private network. Only you can start a separate local project session by entering and approving its address. A page cannot use QuireHut’s own services or reach the writing model.
 

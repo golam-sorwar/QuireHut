@@ -139,7 +139,7 @@ Developers and IT can read about [video encoders on each system](limitations-ref
 
 ## Browser preview
 
-In the current development source, Browser is unavailable in public builds on every system, including Reader Mode. The formats below apply only to compatible local trial builds after explicit enablement in **Settings → Manage Features**. This is not a published release announcement.
+The next public release disables Browser, including Reader Mode, on every system. [Save your work before upgrading from 1.3.0](help.md#browser-and-writing-assistant). The formats below apply only to compatible local trials on Linux and Windows after you enable Browser in **Settings → Manage Features**.
 
 Browser can read eligible bookmarks from an older list. If it hides any for privacy, the list stays read-only. An unreadable list stays untouched.
 
