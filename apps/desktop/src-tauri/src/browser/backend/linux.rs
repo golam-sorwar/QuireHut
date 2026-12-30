@@ -1,6 +1,6 @@
 use super::{
-    BackendCapabilities, BackendError, IsolationMode, NativeSession, NativeSessionBackend, ProbeResult, SessionMode,
-    SessionSpec, UnsupportedReason, MIN_WEBKITGTK_VERSION,
+    public_navigation, BackendCapabilities, BackendError, IsolationMode, NativeSession, NativeSessionBackend,
+    ProbeResult, SessionMode, SessionSpec, UnsupportedReason, MIN_WEBKITGTK_VERSION,
 };
 use crate::browser::project::{Movement, Status};
 use crate::browser::{
@@ -81,7 +81,7 @@ impl NativeSessionBackend for LinuxBackend {
                 "bwrap or xdg-dbus-proxy is missing",
             ));
         }
-        if !(permitted(url) || reader::allowed(url)) {
+        if !(permitted(url) || public_navigation(url)) {
             return ProbeResult::Unsupported(UnsupportedReason::UrlNotPermitted);
         }
         ProbeResult::Supported(Self::CAPABILITIES)
@@ -128,17 +128,16 @@ pub(super) struct Session {
 }
 
 fn within(origin: &Url, uri: &str) -> bool {
-    Url::parse(uri).is_ok_and(|url| {
-        if origin.scheme() == "https" {
-            return reader::allowed(&url);
-        }
-        url.scheme() == "http"
-            && url.origin() == origin.origin()
-            && url.username().is_empty()
-            && url.password().is_none()
-    })
+    uri.len() <= 4096
+        && Url::parse(uri).is_ok_and(|url| match origin.scheme() {
+            "https" => public_navigation(&url),
+            "http" => url.origin() == origin.origin() && permitted(&url),
+            _ => false,
+        })
 }
 
+// A same-document change can contain a sign-in fragment. Report the actual
+// location for handoff checks; this is not permission to navigate to it.
 fn current_uri(page: &WebView) -> Option<Url> {
     page.uri()
         .and_then(|u| Url::parse(&u).ok())
@@ -158,7 +157,7 @@ impl Session {
         let manager = context
             .website_data_manager()
             .ok_or("No temporary WebKit data manager")?;
-        let live = reader::allowed(url);
+        let live = mode == SessionMode::PublicBrowse;
         let local = (!live).then(|| LocalProxy::start(url)).transpose()?;
         let public = live.then(PublicProxy::start).transpose()?;
         let endpoint = local
@@ -169,13 +168,19 @@ impl Session {
         let mut proxy = NetworkProxySettings::new(Some(&endpoint), &[]);
         manager.set_network_proxy_settings(NetworkProxyMode::Custom, Some(&mut proxy));
         let view = WebView::with_context(&context);
+        let settings = WebViewExt::settings(&view).ok_or("Missing project settings")?;
+        // Some site workarounds change the browser identity. The setter returns
+        // no status, so check the view's settings before its first request.
+        settings.set_enable_site_specific_quirks(false);
+        if settings.enables_site_specific_quirks() {
+            return Err("WebKit could not disable site-specific overrides. Use your default browser instead.".into());
+        }
         let downloads = if live {
             Some(Downloads::install(&context, &view, id, channel.clone()))
         } else {
             context.connect_download_started(|_, d| d.cancel());
             None
         };
-        let settings = WebViewExt::settings(&view).ok_or("Missing project settings")?;
         settings.set_allow_file_access_from_file_urls(false);
         settings.set_allow_universal_access_from_file_urls(false);
         settings.set_allow_top_navigation_to_data_urls(false);
@@ -247,40 +252,52 @@ impl Session {
         let clicks = links.clone();
         view.connect_decide_policy(move |page, decision, kind| {
             let mut gesture = false;
-            let request = match kind {
+            let allowed = |request: &webkit2gtk::URIRequest| request.uri().is_some_and(|uri| within(&origin, &uri));
+            let approved = match kind {
                 PolicyDecisionType::NavigationAction | PolicyDecisionType::NewWindowAction => decision
                     .downcast_ref::<NavigationPolicyDecision>()
                     .and_then(|p| p.navigation_action())
-                    .and_then(|mut action| {
+                    .is_some_and(|mut action| {
                         gesture = action.is_user_gesture();
                         if let Some(result) = clicks.as_ref().and_then(|c| c.modified(page, &mut action)) {
                             gesture &= matches!(result, LinkDecision::Block);
-                            return None;
+                            return false;
                         }
-                        if kind == PolicyDecisionType::NewWindowAction {
-                            return None;
+                        if kind == PolicyDecisionType::NewWindowAction
+                            || !action.request().as_ref().is_some_and(allowed)
+                        {
+                            return false;
                         }
                         if let Some(downloads) = &transfers {
                             downloads.navigation(page, &mut action);
                         }
-                        action.request()
+                        true
                     }),
                 PolicyDecisionType::Response => {
-                    let response = decision.downcast_ref::<ResponsePolicyDecision>();
+                    let response = decision
+                        .downcast_ref::<ResponsePolicyDecision>()
+                        .filter(|policy| policy.request().as_ref().is_some_and(allowed));
                     if let (Some(downloads), Some(policy)) = (&transfers, response) {
                         if downloads.response(page, policy) {
                             return true;
                         }
                     }
-                    response
-                        .filter(|p| p.is_mime_type_supported())
-                        .and_then(|p| p.request())
+                    response.is_some_and(|p| p.is_mime_type_supported())
                 }
-                _ => None,
+                _ => false,
             };
-            if request.and_then(|r| r.uri()).is_some_and(|uri| within(&origin, &uri)) {
+            if approved {
                 decision.use_();
             } else {
+                // Rejected requests bypass the transfer handlers. Retire any
+                // unspent click without cancelling a save already in progress.
+                let retire = kind == PolicyDecisionType::NavigationAction
+                    || decision
+                        .downcast_ref::<ResponsePolicyDecision>()
+                        .is_some_and(|p| p.is_main_frame_main_resource());
+                if let Some(downloads) = transfers.as_ref().filter(|d| retire && !d.busy()) {
+                    downloads.hide();
+                }
                 decision.ignore();
                 denied(page, gesture);
             }
@@ -477,7 +494,7 @@ impl NativeSession for Session {
             .ascii_serialization()
     }
     fn navigate(&self, url: &Url) -> bool {
-        if !self.live() || !reader::allowed(url) {
+        if self.mode != SessionMode::PublicBrowse || !public_navigation(url) {
             return false;
         }
         self.view.load_uri(url.as_str());
@@ -591,11 +608,34 @@ impl Drop for Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn public_navigation_and_redirects_must_pass_the_opening_checks() {
+        let origin = Url::parse("https://example.org/class").unwrap();
+        assert!(within(&origin, "https://other.example.org/lesson?part=2"));
+        for denied in [
+            "https://example.org/?ticket=sample",
+            "https://example.org/?%73tate=sample",
+            "https://example.org/#private",
+            "https://user@example.org/",
+            "https://other.example.org:8443/",
+            "http://localhost:8000/",
+            "https://127.0.0.1/",
+            "file:///tmp/file",
+            "qhcontrols://localhost/",
+        ] {
+            assert!(!within(&origin, denied), "{denied}");
+        }
+    }
+
     #[test]
     fn only_same_project_navigation_is_allowed() {
         let origin = Url::parse("http://localhost:8000/class").unwrap();
         assert!(within(&origin, "http://localhost:8000/lesson"));
         for denied in [
+            "http://localhost:8000/api/messages",
+            "http://localhost:8000/call/run",
+            "http://localhost:8000/%63all/run",
             "http://localhost:8001/",
             "https://localhost:8000/",
             "http://user@localhost:8000/",
