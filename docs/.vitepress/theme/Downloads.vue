@@ -51,15 +51,12 @@ async function shareDownloadPageLink() {
       text: 'Free, open-source offline desktop tools for PDFs, images, spreadsheets and media.',
       url
     })
-  } catch {
+  } catch (err) {
+    // Cancelling the native share sheet must never silently overwrite the clipboard.
+    if (err?.name === 'AbortError') return
     await copyDownloadPageLink()
   }
 }
-
-onBeforeUnmount(() => {
-  clearTimeout(copyTimer)
-  clearTimeout(linkTimer)
-})
 
 const sizeOf = file => release.assets[file]?.size || ''
 const hasStandardWindows = computed(() => Boolean(sizeOf('QuireHut-windows-x64-standard-setup.exe')))
@@ -81,12 +78,12 @@ const platforms = computed(() => [
       {
         label: 'Windows Standard',
         file: 'QuireHut-windows-x64-standard-setup.exe',
-        steps: 'Recommended if Microsoft WebView2 is already installed. Setup uses the copy on your computer.'
+        steps: 'Uses Microsoft WebView2 already on your PC. Setup checks first and changes nothing if missing.'
       },
       {
         label: 'Windows Full offline',
         file: 'QuireHut-windows-x64-setup.exe',
-        steps: 'Run the installer and follow the steps. Includes everything needed offline.'
+        steps: 'Run the installer and follow the steps. Works offline without downloading extra components.'
       }
     ]
   },
@@ -95,7 +92,7 @@ const platforms = computed(() => [
     name: 'macOS',
     requirements: 'macOS 12 or later',
     icon: 'M2 3h20v15H2zM3 14h18M10 18l-1 3h6l-1-3M7 21h10',
-    note: 'Check Apple menu → About This Mac. Choose Apple silicon for an Apple chip (M1 or later) or Intel for an Intel processor.',
+    note: 'Open Apple menu → About This Mac. Choose Apple silicon for an Apple chip (M1 or later) or Intel for an Intel processor.',
     files: [
       {
         label: 'Mac · Apple silicon',
@@ -119,19 +116,19 @@ const platforms = computed(() => [
       {
         label: 'Ubuntu / Debian (.deb)',
         file: 'QuireHut-linux-x64.deb',
-        steps: 'Ubuntu 24.04 or Debian 13 and later. Open with the package installer.'
+        steps: 'Ubuntu 24.04 or Debian 13 and later. Open with your software installer.'
       },
       {
         label: 'Linux AppImage',
         file: 'QuireHut-linux-x64.AppImage',
-        steps: 'Other recent 64-bit Linux distributions. Allow execution in file properties, then open it.'
+        steps: 'Other recent 64-bit distributions. Allow execution in Properties, then open.'
       }
     ],
     optional: sizeOf('QuireHut-linux-x64-setup.tar.gz')
       ? {
           label: 'Optional graphical setup (.tar.gz)',
           file: 'QuireHut-linux-x64-setup.tar.gz',
-          steps: 'Self-contained setup archive for 64-bit Linux with GTK 3 and Python 3 (PyGObject). Extract it and run the installer inside.'
+          steps: 'Self-contained setup archive for 64-bit Linux with GTK 3 and Python 3 (PyGObject). Extract and run the installer inside.'
         }
       : null
   }
@@ -140,26 +137,55 @@ const platforms = computed(() => [
 const suggested = ref('')
 const selected = ref('')
 
+const hashToName = {
+  '#download-windows': 'Windows',
+  '#download-macos': 'macOS',
+  '#download-linux': 'Linux'
+}
+
+function syncFromHash() {
+  if (typeof window === 'undefined') return
+  const mapped = hashToName[window.location.hash]
+  if (mapped) selected.value = mapped
+  else if (!window.location.hash) selected.value = ''
+}
+
 function choosePlatform(name) {
   selected.value = name
 }
 
+const highlighted = computed(() => selected.value || (suggested.value !== 'mobile' ? suggested.value : ''))
+
+// Order platforms so the detected/selected one appears first on desktop, keeping DOM links intact.
+const orderedPlatforms = computed(() => {
+  const list = platforms.value
+  if (!highlighted.value) return list
+  const active = list.find(p => p.name === highlighted.value)
+  if (!active) return list
+  return [active, ...list.filter(p => p.name !== highlighted.value)]
+})
+
 onMounted(() => {
   canShare.value = typeof navigator.share === 'function'
-  const hash = window.location.hash
-  if (hash === '#download-windows') selected.value = 'Windows'
-  else if (hash === '#download-macos') selected.value = 'macOS'
-  else if (hash === '#download-linux') selected.value = 'Linux'
-
   const agent = navigator.userAgent
   if (/Android|Mobile|iPhone|iPad|iPod/i.test(agent) || (/Macintosh/.test(agent) && navigator.maxTouchPoints > 1)) {
     suggested.value = 'mobile'
   } else if (/Windows NT/.test(agent)) suggested.value = 'Windows'
   else if (/Macintosh/.test(agent)) suggested.value = 'macOS'
   else if (/Linux/.test(agent)) suggested.value = 'Linux'
+  syncFromHash()
+  window.addEventListener('hashchange', syncFromHash)
+  window.addEventListener('popstate', syncFromHash)
 })
 
-const highlighted = computed(() => selected.value || (suggested.value !== 'mobile' ? suggested.value : ''))
+onBeforeUnmount(() => {
+  clearTimeout(copyTimer)
+  clearTimeout(linkTimer)
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('hashchange', syncFromHash)
+    window.removeEventListener('popstate', syncFromHash)
+  }
+})
 </script>
 
 <template>
@@ -173,14 +199,13 @@ const highlighted = computed(() => selected.value || (suggested.value !== 'mobil
         <a :href="withBase('/download-safety.html')">Download safety</a>
       </div>
       <p v-if="suggested !== 'mobile'">
-        Choose your computer below to download the latest published release from GitHub.
         Downloads for {{ release.tag }} are {{ sizeRange }} and include offline PDF, image, OCR, spreadsheet and media tools.
       </p>
     </div>
 
     <div v-if="suggested === 'mobile'" class="mobile-notice" role="region" aria-label="Desktop app notice">
-      <strong>QuireHut runs on Windows, macOS and Linux desktop computers</strong>
-      <p>Send this page to your computer when you are ready to install it, or browse the guides and platform requirements right here.</p>
+      <strong>QuireHut runs on Windows, macOS and Linux computers</strong>
+      <p>Copy or share this link to open on your computer, or inspect desktop installers below.</p>
       <div class="mobile-actions">
         <button type="button" class="mobile-btn mobile-btn-primary" @click="copyDownloadPageLink">
           <Icon name="copy" :size="16" />Copy download page link
@@ -193,18 +218,8 @@ const highlighted = computed(() => selected.value || (suggested.value !== 'mobil
       <p v-if="linkCopyStatus" class="mobile-status" role="status" aria-live="polite">{{ linkCopyStatus }}</p>
     </div>
 
-    <div class="safety-notice" role="note" aria-label="Before you open the installer">
-      <strong>Before you open it: installers are not code-signed yet</strong>
-      <p>
-        Windows and macOS may show an unknown publisher warning the first time you open QuireHut.
-        Confirm you downloaded from the official GitHub release, then follow the
-        <a :href="withBase('/download-safety.html')">download safety guide</a> or verify the file against
-        <a :href="release.checksumsUrl">SHA256SUMS.txt</a>.
-      </p>
-    </div>
-
-    <nav class="platform-jump" aria-label="Jump to platform">
-      <span class="jump-label">Choose your system:</span>
+    <nav class="platform-jump" aria-label="Choose your system">
+      <span class="jump-label">System:</span>
       <a
         v-for="os in platforms"
         :key="os.id"
@@ -218,19 +233,20 @@ const highlighted = computed(() => selected.value || (suggested.value !== 'mobil
     </nav>
 
     <section
-      v-for="os in platforms"
+      v-for="os in orderedPlatforms"
       :id="'download-' + os.id"
       :key="os.name"
       :aria-labelledby="'download-heading-' + os.id"
       :class="{ suggested: highlighted === os.name }"
     >
       <div class="platform">
-        <svg width="22" height="22" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linejoin="round" aria-hidden="true">
+        <svg width="20" height="20" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linejoin="round" aria-hidden="true">
           <path :d="os.icon" />
         </svg>
         <h2 :id="'download-heading-' + os.id" class="platform-name">{{ os.name }}</h2>
         <span class="platform-req">{{ os.requirements }}</span>
-        <small v-if="suggested === os.name">Detected on this computer</small>
+        <small v-if="highlighted === os.name && suggested === os.name">Recommended for this computer</small>
+        <small v-else-if="highlighted === os.name">Selected</small>
       </div>
       <p v-if="os.note" class="platform-note">{{ os.note }}</p>
       <div class="options">
@@ -256,19 +272,28 @@ const highlighted = computed(() => selected.value || (suggested.value !== 'mobil
           Download archive · {{ sizeOf(os.optional.file) }}
         </a>
       </div>
-      <p v-if="os.name === 'macOS'" class="platform-footnote">Open the disk image and drag QuireHut to <strong>Applications</strong>. Launch it from there.</p>
+      <p v-if="os.name === 'macOS'" class="platform-footnote">Open the disk image and drag QuireHut to <strong>Applications</strong>, then launch it from there.</p>
     </section>
+
+    <div class="safety-notice" role="note" aria-label="Before you open the installer">
+      <strong>Installers are not code-signed yet</strong>
+      <p>
+        Windows and macOS may show an unknown publisher warning on first start. Confirm the official GitHub release, verify
+        <a :href="release.checksumsUrl">SHA256SUMS.txt</a> and follow the
+        <a :href="withBase('/download-safety.html')">download safety guide</a>. Keep device protections on.
+      </p>
+    </div>
 
     <div class="testing-note">
       <p>
-        <strong>Testing status:</strong> Linux has had the most hands-on testing so far. Windows and Mac installers passed automated checks. Feedback from those platforms is welcome.
-        If something feels wrong or gets blocked, <a :href="feedbackUrl">open an issue</a>, join <a :href="discussionsUrl">GitHub Discussions</a>, or email
+        <strong>Testing status:</strong> Linux has had the most hands-on testing so far; Windows and Mac installers passed automated checks.
+        Need help? <a :href="feedbackUrl">Open an issue</a>, join <a :href="discussionsUrl">Discussions</a>, or email
         <a class="email-link" :href="`mailto:${supportEmail}`">{{ supportEmail }}</a>
         <button type="button" class="copy-email" :aria-label="`Copy ${supportEmail}`" @click="copyEmail">
           <Icon name="copy" :size="13" />
           <span aria-live="polite">{{ copyStatus || 'Copy' }}</span>
         </button>
-        (no GitHub account needed; use made-up example files only, never private documents).
+        (made-up example files only).
       </p>
     </div>
   </div>
@@ -276,160 +301,150 @@ const highlighted = computed(() => selected.value || (suggested.value !== 'mobil
 
 <style scoped>
 .release-bar {
-  margin: 0 0 14px;
-  padding: 16px 18px;
-  border: 1px solid var(--vp-c-divider);
-  border-radius: 16px;
-  background: var(--vp-c-bg-soft);
-  color: var(--vp-c-text-2);
-  font-size: 14px;
+  margin: 0 0 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--qh-border);
+  border-radius: var(--qh-radius-lg);
+  background: var(--qh-surface);
+  color: var(--qh-ink-muted);
+  font-size: 13.5px;
 }
-.release-bar p { margin: 8px 0 0; line-height: 1.55 }
-.release-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; font-weight: 600; color: var(--vp-c-text-1) }
+.release-bar p { margin: 6px 0 0; line-height: 1.5 }
+.release-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; font-weight: 600; color: var(--qh-ink) }
 .release-badge {
   display: inline-flex;
   align-items: center;
   padding: 2px 10px;
-  border-radius: 999px;
-  background: var(--vp-c-brand-3);
-  color: #fff;
-  font-size: 13px;
+  border-radius: var(--qh-radius-pill);
+  background: var(--qh-accent);
+  color: var(--qh-accent-ink);
+  font-size: 12.5px;
   font-weight: 700;
 }
-.dark .release-badge {
-  background: var(--q-mint);
-  color: var(--q-ink);
-}
-.release-meta a { color: var(--vp-c-brand-1); text-decoration: underline; text-underline-offset: 2px }
+.release-meta a { color: var(--qh-accent); text-decoration: underline; text-underline-offset: 2px }
 
 .mobile-notice {
-  margin: 0 0 16px;
-  padding: 18px;
-  border: 1px solid var(--vp-c-brand-1);
-  border-radius: 16px;
-  background: var(--vp-c-brand-soft);
-  color: var(--vp-c-text-1);
+  margin: 0 0 14px;
+  padding: 16px;
+  border: 1px solid var(--qh-accent);
+  border-radius: var(--qh-radius-lg);
+  background: var(--qh-accent-soft);
+  color: var(--qh-ink);
 }
-.mobile-notice strong { display: block; font-size: 15.5px; line-height: 1.35 }
-.mobile-notice p { margin: 6px 0 0; font-size: 14px; line-height: 1.55; color: var(--vp-c-text-2) }
-.mobile-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px }
+.mobile-notice strong { display: block; font-size: 15px; line-height: 1.35 }
+.mobile-notice p { margin: 5px 0 0; font-size: 13.5px; line-height: 1.5; color: var(--qh-ink-muted) }
+.mobile-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px }
 .mobile-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 7px;
   min-height: 44px;
-  padding: 0 16px;
-  border: 1px solid var(--vp-c-divider);
-  border-radius: 999px;
-  background: var(--vp-c-bg);
-  color: var(--vp-c-text-1);
+  padding: 0 15px;
+  border: 1px solid var(--qh-border-strong);
+  border-radius: var(--qh-radius-pill);
+  background: var(--qh-bg);
+  color: var(--qh-ink);
   font-size: 14px;
   font-weight: 650;
   text-decoration: none;
   cursor: pointer;
 }
-.mobile-btn:hover { border-color: var(--vp-c-brand-1); color: var(--vp-c-brand-1) }
+.mobile-btn:hover { border-color: var(--qh-accent); color: var(--qh-accent) }
 .mobile-btn-primary {
-  border-color: var(--vp-c-brand-3);
-  background: var(--vp-c-brand-3);
-  color: #fff;
+  border-color: var(--qh-accent);
+  background: var(--qh-accent);
+  color: var(--qh-accent-ink);
 }
-.mobile-btn-primary:hover { background: #11704a; color: #fff }
-.dark .mobile-btn-primary { background: var(--q-mint); border-color: var(--q-mint); color: var(--q-ink) }
-.dark .mobile-btn-primary:hover { background: #86e8b0; color: var(--q-ink) }
-.mobile-status { margin-top: 10px !important; font-size: 13px !important; font-weight: 600; color: var(--vp-c-brand-1) !important; overflow-wrap: anywhere }
+.mobile-btn-primary:hover { background: var(--qh-accent-hover); color: var(--qh-accent-ink) }
+.mobile-status { margin-top: 8px !important; font-size: 13px !important; font-weight: 600; color: var(--qh-accent) !important; overflow-wrap: anywhere }
 
 .safety-notice {
-  margin: 0 0 16px;
-  padding: 16px 18px;
-  border: 1px solid color-mix(in srgb, var(--q-amber) 55%, var(--vp-c-divider));
+  margin: 14px 0;
+  padding: 14px 16px;
+  border: 1px solid var(--qh-amber-border);
   border-left: 4px solid var(--q-amber);
-  border-radius: 14px;
-  background: color-mix(in srgb, var(--q-amber) 8%, var(--vp-c-bg));
-  color: var(--vp-c-text-1);
-  font-size: 14px;
+  border-radius: var(--qh-radius-md);
+  background: var(--qh-amber-bg);
+  color: var(--qh-ink);
+  font-size: 13.5px;
 }
-.safety-notice strong { display: block; margin-bottom: 4px; color: var(--q-amber-deep) }
-.safety-notice p { margin: 0; line-height: 1.55; color: var(--vp-c-text-2) }
-.safety-notice a { color: var(--vp-c-brand-1); font-weight: 600; text-decoration: underline; text-underline-offset: 2px }
+.safety-notice strong { display: block; margin-bottom: 3px; color: var(--qh-amber-ink) }
+.safety-notice p { margin: 0; line-height: 1.5; color: var(--qh-ink-muted) }
+.safety-notice a { color: var(--qh-accent); font-weight: 600; text-decoration: underline; text-underline-offset: 2px }
 
 .platform-jump {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-  margin: 0 0 14px;
+  gap: 6px;
+  margin: 0 0 12px;
   font-size: 13.5px;
 }
-.jump-label { color: var(--vp-c-text-2); font-weight: 600 }
+.jump-label { color: var(--qh-ink-muted); font-weight: 600 }
 .platform-jump a {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   min-height: 40px;
-  padding: 0 15px;
-  border: 1px solid var(--vp-c-divider);
-  border-radius: 999px;
-  background: var(--vp-c-bg-soft);
-  color: var(--vp-c-text-1);
+  padding: 0 14px;
+  border: 1px solid var(--qh-border);
+  border-radius: var(--qh-radius-pill);
+  background: var(--qh-surface);
+  color: var(--qh-ink);
   font-weight: 600;
   text-decoration: none;
 }
 .platform-jump a:hover,
 .platform-jump a.current {
-  border-color: var(--vp-c-brand-1);
-  background: var(--vp-c-brand-soft);
-  color: var(--vp-c-brand-1);
+  border-color: var(--qh-accent);
+  background: var(--qh-accent-soft);
+  color: var(--qh-accent);
 }
-.platform-jump a:focus-visible { outline: 3px solid var(--vp-c-brand-1); outline-offset: 2px }
 .jump-badge {
   padding: 1px 7px;
-  border-radius: 999px;
-  background: var(--vp-c-brand-1);
-  color: #fff;
+  border-radius: var(--qh-radius-pill);
+  background: var(--qh-accent);
+  color: var(--qh-accent-ink);
   font-size: 11px;
   font-weight: 700;
 }
-.dark .jump-badge { color: #0e1626 }
 
 .downloads section {
   scroll-margin-top: 88px;
-  border: 1px solid var(--vp-c-divider);
-  border-radius: 18px;
-  padding: 20px;
-  margin: 14px 0;
-  color: var(--vp-c-text-2);
-  font-size: 14px;
-  background: var(--vp-c-bg);
+  border: 1px solid var(--qh-border);
+  border-radius: var(--qh-radius-lg);
+  padding: 18px;
+  margin: 12px 0;
+  color: var(--qh-ink-muted);
+  font-size: 13.5px;
+  background: var(--qh-bg);
 }
-.downloads section.suggested { border-color: var(--vp-c-brand-1); background: var(--vp-c-brand-soft) }
-.downloads section p { line-height: 1.55; margin: 8px 0 0 }
+.downloads section.suggested { border-color: var(--qh-accent); background: var(--qh-accent-soft) }
+.downloads section p { line-height: 1.5; margin: 6px 0 0 }
 .platform { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px }
-.platform svg { flex: none; color: var(--vp-c-brand-1) }
+.platform svg { flex: none; color: var(--qh-accent) }
 .downloads .platform-name {
   margin: 0 !important;
   padding: 0 !important;
   border: 0 !important;
-  font-size: 19px !important;
+  font-size: 18px !important;
   font-weight: 700;
   line-height: 1.25 !important;
-  letter-spacing: -0.015em;
-  color: var(--vp-c-text-1);
+  color: var(--qh-ink);
 }
-.platform-req { font-size: 13.5px; color: var(--vp-c-text-2) }
+.platform-req { font-size: 13px; color: var(--qh-ink-muted) }
 .platform small {
   margin-left: auto;
-  padding: 2px 10px;
-  border-radius: 999px;
-  background: var(--vp-c-bg);
-  border: 1px solid var(--vp-c-brand-1);
-  font-size: 12px;
+  padding: 2px 9px;
+  border-radius: var(--qh-radius-pill);
+  background: var(--qh-bg);
+  border: 1px solid var(--qh-accent);
+  font-size: 11.5px;
   font-weight: 650;
-  color: var(--vp-c-brand-1);
+  color: var(--qh-accent);
 }
-.platform-note { color: var(--vp-c-text-2) }
-.options { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 14px; margin-top: 14px }
+.options { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); gap: 12px; margin-top: 12px }
 .option-card { display: flex; flex-direction: column }
 .options a {
   display: flex;
@@ -437,75 +452,72 @@ const highlighted = computed(() => selected.value || (suggested.value !== 'mobil
   align-items: center;
   justify-content: center;
   gap: 6px 8px;
-  padding: 10px 16px;
+  padding: 10px 14px;
   min-height: 46px;
-  background: var(--vp-c-brand-3);
-  color: #fff;
-  border-radius: 999px;
+  background: var(--qh-accent);
+  color: var(--qh-accent-ink);
+  border-radius: var(--qh-radius-pill);
   font-weight: 650;
-  line-height: 1.35;
+  line-height: 1.3;
   text-align: center;
   text-decoration: none;
 }
-.options a:hover { color: #fff; background: #0a4c2d; text-decoration: underline }
-.dark .options a { background: var(--q-mint); color: var(--q-ink) }
-.dark .options a:hover { color: var(--q-ink); background: #86e8b0 }
-.options a:focus-visible, .optional-link:focus-visible { outline: 2px solid var(--vp-c-brand-1); outline-offset: 2px }
+.options a:hover { background: var(--qh-accent-hover); color: var(--qh-accent-ink); text-decoration: underline }
 .options svg { flex: none }
 .size {
-  padding: 2px 8px;
-  border-radius: 999px;
+  padding: 1px 8px;
+  border-radius: var(--qh-radius-pill);
   background: #ffffff2e;
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 700;
   white-space: nowrap;
 }
 .dark .size { background: #0e162624 }
-.filename { display: block; font-family: var(--vp-font-family-mono); font-size: 12.5px; margin-top: 6px; padding: 0; background: transparent; color: var(--vp-c-text-2); overflow-wrap: anywhere; text-align: center }
+.filename { display: block; font-family: var(--q-mono); font-size: 12px; margin-top: 5px; padding: 0; background: transparent; color: var(--qh-ink-muted); overflow-wrap: anywhere; text-align: center }
 
 .optional-option {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px 16px;
-  margin-top: 16px;
-  padding-top: 14px;
-  border-top: 1px dashed var(--vp-c-divider);
+  gap: 10px 14px;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--qh-border);
 }
-.optional-copy { flex: 1 1 260px }
-.optional-copy strong { color: var(--vp-c-text-1); font-size: 14px }
-.optional-copy p { margin: 4px 0 0; font-size: 13.5px }
+.optional-copy { flex: 1 1 240px }
+.optional-copy strong { color: var(--qh-ink); font-size: 13.5px }
+.optional-copy p { margin: 3px 0 0; font-size: 13px }
 .optional-filename { text-align: left; margin-top: 4px }
 .optional-link {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   min-height: 44px;
-  padding: 8px 16px;
-  border: 1px solid var(--vp-c-brand-1);
-  border-radius: 999px;
-  color: var(--vp-c-brand-1);
+  padding: 8px 14px;
+  border: 1px solid var(--qh-accent);
+  border-radius: var(--qh-radius-pill);
+  color: var(--qh-accent);
   font-weight: 650;
-  font-size: 13.5px;
+  font-size: 13px;
   text-decoration: none;
   text-align: center;
 }
-.optional-link:hover { background: var(--vp-c-brand-soft); text-decoration: underline }
+.optional-link:hover { background: var(--qh-accent-soft); text-decoration: underline }
 
 .testing-note {
-  margin: 16px 0 0;
-  padding: 14px 16px;
-  border-radius: 14px;
-  border: 1px solid var(--vp-c-divider);
-  background: var(--vp-c-bg-soft);
-  color: var(--vp-c-text-2);
-  font-size: 13.5px;
-  line-height: 1.55;
+  margin: 12px 0 0;
+  padding: 12px 14px;
+  border-radius: var(--qh-radius-md);
+  border: 1px solid var(--qh-border);
+  background: var(--qh-surface);
+  color: var(--qh-ink-muted);
+  font-size: 13px;
+  line-height: 1.5;
 }
 .testing-note p { margin: 0 }
-.testing-note strong { color: var(--vp-c-text-1) }
-.testing-note a { color: var(--vp-c-brand-1); font-weight: 600; text-decoration: underline; text-underline-offset: 2px }
+.testing-note strong { color: var(--qh-ink) }
+.testing-note a { color: var(--qh-accent); font-weight: 600; text-decoration: underline; text-underline-offset: 2px }
 .email-link { user-select: all }
 .copy-email {
   display: inline-flex;
@@ -513,22 +525,21 @@ const highlighted = computed(() => selected.value || (suggested.value !== 'mobil
   gap: 5px;
   min-height: 36px;
   margin: 0 4px 0 6px;
-  padding: 0 12px;
-  border: 1px solid var(--vp-c-divider);
-  border-radius: 999px;
-  background: var(--vp-c-bg);
-  color: var(--vp-c-text-1);
-  font-size: 12.5px;
+  padding: 0 11px;
+  border: 1px solid var(--qh-border);
+  border-radius: var(--qh-radius-pill);
+  background: var(--qh-bg);
+  color: var(--qh-ink);
+  font-size: 12px;
   font-weight: 600;
   line-height: 1;
   vertical-align: middle;
   cursor: pointer;
 }
-.copy-email:hover { border-color: var(--vp-c-brand-1); background: var(--vp-c-brand-soft) }
-.copy-email:focus-visible { outline: 2px solid var(--vp-c-brand-1); outline-offset: 2px }
+.copy-email:hover { border-color: var(--qh-accent); background: var(--qh-accent-soft) }
 
 @media (max-width: 640px) {
-  .downloads section { padding: 16px }
+  .downloads section { padding: 14px }
   .platform small { margin-left: 0 }
   .optional-link,
   .mobile-btn { width: 100% }

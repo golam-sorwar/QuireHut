@@ -4,20 +4,15 @@ import { platformSupport } from './catalog.js'
 
 <template>
   <div class="q-matrix" role="region" aria-label="Platform compatibility summary">
-    <article v-for="item in platformSupport" :key="item.id" class="q-matrix-card">
-      <header class="q-matrix-head">
-        <h3>{{ item.name }}</h3>
-        <a :href="item.anchor">Go to {{ item.name }} download</a>
-      </header>
+    <details v-for="(item, idx) in platformSupport" :key="item.id" class="q-matrix-card" :open="idx === 0 || undefined">
+      <summary class="q-matrix-head">
+        <div>
+          <strong>{{ item.name }}</strong>
+          <small>{{ item.os }} · {{ item.cpu }}</small>
+        </div>
+        <a :href="item.anchor" @click.stop>Choose {{ item.name }}</a>
+      </summary>
       <dl class="q-matrix-list">
-        <div>
-          <dt>Operating system</dt>
-          <dd>{{ item.os }}</dd>
-        </div>
-        <div>
-          <dt>Processor</dt>
-          <dd>{{ item.cpu }}</dd>
-        </div>
         <div>
           <dt>Package choice</dt>
           <dd>{{ item.packages }}</dd>
@@ -35,7 +30,7 @@ import { platformSupport } from './catalog.js'
           <dd>{{ item.differences }}</dd>
         </div>
       </dl>
-    </article>
+    </details>
   </div>
 </template>
 
@@ -43,59 +38,74 @@ import { platformSupport } from './catalog.js'
 .q-matrix {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 14px;
-  margin: 16px 0 24px;
+  gap: 12px;
+  margin: 14px 0 20px;
 }
 .q-matrix-card {
-  display: flex;
-  flex-direction: column;
-  padding: 16px;
-  border: 1px solid var(--vp-c-divider);
-  border-radius: 16px;
-  background: var(--vp-c-bg-soft);
+  border: 1px solid var(--qh-border);
+  border-radius: var(--qh-radius-lg);
+  background: var(--qh-surface);
+  padding: 14px;
 }
 .q-matrix-head {
   display: flex;
   flex-wrap: wrap;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 6px 10px;
-  padding-bottom: 10px;
-  margin-bottom: 10px;
-  border-bottom: 1px solid var(--vp-c-divider);
+  cursor: pointer;
+  list-style: none;
 }
-.q-matrix-head h3 {
-  margin: 0 !important;
-  font-size: 17px !important;
-  font-weight: 700;
-  color: var(--vp-c-text-1);
+.q-matrix-head::-webkit-details-marker {
+  display: none;
+}
+.q-matrix-head strong {
+  display: block;
+  font-size: 16px;
+  color: var(--qh-ink);
+}
+.q-matrix-head small {
+  display: block;
+  font-size: 12.5px;
+  color: var(--qh-ink-muted);
 }
 .q-matrix-head a {
   font-size: 12.5px;
   font-weight: 650;
-  color: var(--vp-c-brand-1);
+  color: var(--qh-accent);
   text-decoration: underline;
   text-underline-offset: 2px;
 }
 .q-matrix-list {
   display: grid;
-  gap: 10px;
-  margin: 0;
+  gap: 8px;
+  margin: 12px 0 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--qh-border);
 }
 .q-matrix-list dt {
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.03em;
-  color: var(--vp-c-text-2);
+  color: var(--qh-ink-subtle);
 }
 .q-matrix-list dd {
   margin: 2px 0 0;
-  font-size: 13.5px;
-  line-height: 1.5;
-  color: var(--vp-c-text-1);
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--qh-ink);
 }
 
+@media (min-width: 960px) {
+  .q-matrix-card {
+    display: flex;
+    flex-direction: column;
+  }
+  .q-matrix-card:not([open]) .q-matrix-list {
+    display: grid;
+  }
+}
 @media (max-width: 959px) {
   .q-matrix {
     grid-template-columns: minmax(0, 1fr);

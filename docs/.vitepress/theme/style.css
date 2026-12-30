@@ -303,12 +303,42 @@ html:has(.q-search[open]) { overflow: hidden }
 .q-hero h1 { max-width: 24ch; margin: 0 auto 16px; font-size: var(--qh-text-hero); font-weight: 750; line-height: 1.08; letter-spacing: -.035em; text-wrap: balance }
 .q-hero h1 em { font-style: normal; color: var(--vp-c-brand-1) }
 .q-lead { max-width: 58ch; margin: auto; font-size: clamp(16px, 1.45vw, 18px); line-height: 1.6; color: var(--vp-c-text-2); text-wrap: pretty }
-.q-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin: 24px 0 14px }
+.q-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin: 20px 0 12px }
+.q-phone-bar {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px 12px;
+  max-width: 100%;
+  margin: 4px auto 0;
+  padding: 8px 12px;
+  border: 1px solid var(--qh-border);
+  border-radius: 14px;
+  background: var(--qh-surface);
+  font-size: 13.5px;
+  color: var(--qh-ink-muted);
+}
+.q-phone-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 0 14px;
+  border: 1px solid var(--qh-accent);
+  border-radius: 999px;
+  background: var(--qh-bg);
+  color: var(--qh-accent);
+  font-size: 13.5px;
+  font-weight: 650;
+  cursor: pointer;
+}
+.q-phone-copy:hover { background: var(--qh-accent-soft) }
 .q-platforms { max-width: 58ch; margin: 0 auto; font-size: 13.5px; line-height: 1.5; color: var(--vp-c-text-2) }
 .q-platforms a { color: var(--vp-c-brand-1); font-weight: 600; text-decoration: underline; text-underline-offset: 2px }
 
 /* Home: one preview for each tool. They share a cell, so the page does not jump between them. */
-.q-tabs { display: inline-flex; flex-wrap: wrap; justify-content: center; gap: 4px; margin: 34px 0 22px; padding: 6px; border-radius: 16px; background: var(--vp-c-bg); box-shadow: 0 0 0 1px var(--vp-c-divider), var(--q-shadow) }
+.q-tabs { display: inline-flex; flex-wrap: wrap; justify-content: center; gap: 4px; margin: 24px 0 18px; padding: 6px; border-radius: 16px; background: var(--vp-c-bg); box-shadow: 0 0 0 1px var(--vp-c-divider), var(--q-shadow) }
 .q-tabs button { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 18px; border-radius: 11px; font-size: 14.5px; font-weight: 600; white-space: nowrap; color: var(--vp-c-text-2); transition: background .2s, color .2s; cursor: pointer }
 .q-tabs button:hover { color: var(--vp-c-text-1); background: var(--vp-c-bg-soft) }
 .q-tabs button[aria-selected=true] { color: #fff; background: var(--q-forest) }
@@ -424,24 +454,26 @@ html:has(.q-search[open]) { overflow: hidden }
 .q-footer a:focus-visible, .q-head a:focus-visible { outline-color: var(--q-mint) !important }
 
 /* Home: promises */
-.q-promises { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 36px; padding-block: 56px }
-.q-promises strong { display: block; margin: 12px 0 4px; font-size: 16.5px; font-weight: 650 }
-.q-promises p { font-size: 14.5px; line-height: 1.6; color: var(--vp-c-text-2) }
+.q-promises { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 28px; padding-block: 42px }
+.q-promises li { display: flex; flex-direction: column; align-items: flex-start }
+.q-promises strong { display: block; margin: 12px 0 4px; font-size: 16px; font-weight: 650 }
+.q-promises p { font-size: 14px; line-height: 1.55; color: var(--vp-c-text-2) }
 
 /* Home: sections */
-.q-section { padding-block: clamp(40px, 6vw, 72px) 0 }
-.welcome h2 { font-size: clamp(27px, 3.4vw, 40px); font-weight: 750; letter-spacing: -.035em; line-height: 1.15; margin-top: 10px; text-wrap: balance }
-.q-sub { margin-top: 10px; color: var(--vp-c-text-2); font-size: 16px }
-.q-bento { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 18px; margin: 34px 0 20px }
-.q-bento a { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; overflow: hidden; padding: 26px; border-radius: 20px; background: var(--vp-c-bg-soft); transition: transform .2s, box-shadow .2s, background .2s }
+.q-section { padding-block: clamp(32px, 5vw, 56px) 0 }
+.q-section-bar { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px 24px }
+.welcome h2 { font-size: clamp(25px, 3vw, 36px); font-weight: 750; letter-spacing: -.035em; line-height: 1.15; margin-top: 6px; text-wrap: balance }
+.q-sub { margin-top: 8px; color: var(--vp-c-text-2); font-size: 15.5px }
+.q-bento { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; margin: 24px 0 16px }
+.q-bento-compact { grid-template-columns: repeat(3, minmax(0, 1fr)) }
+.q-bento a { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; overflow: hidden; padding: 20px; border: 1px solid var(--qh-border); border-radius: 16px; background: var(--vp-c-bg-soft); transition: transform .2s, box-shadow .2s, border-color .2s, background .2s }
 .q-bento a.wide { grid-column: span 2; padding-bottom: 0 }
-.q-bento a:hover { transform: translateY(-3px); background: var(--vp-c-bg-elv); box-shadow: var(--q-shadow), 0 0 0 1px var(--vp-c-divider) }
-.q-bento .q-mark { margin-bottom: auto }
-.q-bento .wide .q-mark { margin-bottom: 6px }
-.q-bento strong { text-wrap: balance; font-size: 18.5px; font-weight: 650; letter-spacing: -.02em; line-height: 1.3 }
-.q-bento a > span:not(.q-mark) { font-size: 14.5px; line-height: 1.55; color: var(--vp-c-text-2) }
+.q-bento a:hover { transform: translateY(-2px); background: var(--vp-c-bg-elv); border-color: var(--qh-accent); box-shadow: var(--q-shadow) }
+.q-bento .q-mark { margin-bottom: 4px }
+.q-bento strong { text-wrap: balance; font-size: 17px; font-weight: 650; letter-spacing: -.02em; line-height: 1.3 }
+.q-bento a > span:not(.q-mark) { font-size: 14px; line-height: 1.5; color: var(--vp-c-text-2) }
 .q-bento img { width: 100%; height: 158px; margin-top: 12px; object-fit: cover; object-position: left top; border-radius: 12px 12px 0 0; box-shadow: 0 0 0 1px #1b263b1f, 0 -8px 30px -12px #1b263b33 }
-.q-more { display: inline-block; padding: 6px 0; font-weight: 650; color: var(--vp-c-brand-1) }
+.q-more { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; padding: 6px 0; font-weight: 650; color: var(--vp-c-brand-1) }
 .q-more:hover { text-decoration: underline; text-underline-offset: 4px }
 
 /* Home: what stays on the computer */
@@ -480,42 +512,14 @@ html:has(.q-search[open]) { overflow: hidden }
 .q-answers aside strong { font-size: 15.5px; font-weight: 600; color: var(--vp-c-text-1) }
 .q-answers aside small { font-size: 13.5px; color: var(--vp-c-text-2) }
 
-/* Home: developers */
-.q-dev { padding: clamp(56px, 8vw, 100px) 0; background: linear-gradient(115deg, #dff6e8, #eff8f3 55%, #fdf1da) }
-.dark .q-dev { background: var(--vp-c-bg-soft) }
-.q-dev header { max-width: 680px; margin-bottom: 36px }
-.q-dev header p { margin-top: 16px; font-size: 17.5px; line-height: 1.6; color: var(--vp-c-text-2) }
-.q-lab { display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 8fr); gap: 10px; padding: 10px; border-radius: 28px; background: var(--vp-c-bg); box-shadow: var(--q-shadow), 0 0 0 1px var(--vp-c-divider) }
-.q-jobs { display: grid; gap: 4px; align-content: start }
-.q-jobs button { display: flex; align-items: center; gap: 14px; width: 100%; padding: 14px; border-radius: 18px; text-align: left; transition: background .2s }
-.q-jobs button:hover { background: var(--vp-c-bg-soft) }
-.q-jobs button[aria-selected=true] { background: #dff6e8 }
-.dark .q-jobs button[aria-selected=true] { background: #4ed98a24 }
-.q-jobs button > span:last-child { display: grid; gap: 2px }
-.q-jobs strong { font-size: 16px; font-weight: 600 }
-.q-jobs small { font-size: 14px; font-variant-numeric: tabular-nums; color: var(--vp-c-text-2) }
-.q-console { display: flex; flex-direction: column; min-width: 0; min-height: 300px; border-radius: 20px; color: #e6ecf7; background: var(--q-navy) }
-.q-console [role=tabpanel] { flex: 1; padding: clamp(20px, 3vw, 34px); border-radius: 20px }
-.q-console pre { margin: 0; font: 14px/1.7 var(--q-mono); white-space: pre-wrap; overflow-wrap: anywhere }
-.q-console code { font: inherit }
-.q-command { color: #fff; padding-left: 20px; text-indent: -20px }
-.q-command::before { content: '$ '; color: var(--q-amber) }
-.q-console .q-reply { margin: 10px 0 24px; padding-left: 20px; color: #9fe8bf }
-.q-console footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px 10px clamp(20px, 3vw, 34px); border-top: 1px solid #ffffff1f; font-size: 13.5px; color: #b9c4da }
-.q-console footer button { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 16px; border-radius: 12px; font-weight: 600; color: #fff }
-.q-console footer button:hover { background: #ffffff1a }
-.q-console :focus-visible { outline-color: var(--q-mint) }
-.q-dev-links { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-top: 22px }
-.q-dev-links a { display: grid; gap: 4px; height: 100%; align-content: start; padding: 20px; border-radius: 20px; background: #ffffffb3; transition: background .2s, box-shadow .2s }
-.q-dev-links a:hover { background: #fff; box-shadow: var(--q-shadow) }
-.dark .q-dev-links a { background: #ffffff0d }
-.dark .q-dev-links a:hover { background: #ffffff1a }
-.q-dev-links .q-icon { margin-bottom: 8px; color: var(--vp-c-brand-1) }
-.q-dev-links strong { font-size: 16.5px; font-weight: 650 }
-.q-dev-links span { font-size: 14.5px; line-height: 1.5; color: var(--vp-c-text-2) }
-.q-dev-more { display: flex; flex-wrap: wrap; gap: 4px 28px; margin-top: 22px }
-.q-dev-more a { padding: 8px 0; font-weight: 600; color: var(--vp-c-brand-1) }
-.q-dev-more a:hover { text-decoration: underline; text-underline-offset: 4px }
+/* Home: developers (compact overview; full CLI examples live on /cli.html) */
+.q-dev-compact { padding: clamp(36px, 5vw, 56px) 0; border-top: 1px solid var(--qh-border); background: var(--qh-surface) }
+.q-dev-links { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-top: 20px }
+.q-dev-links a { display: grid; gap: 4px; height: 100%; align-content: start; padding: 18px; border: 1px solid var(--qh-border); border-radius: 16px; background: var(--qh-bg); transition: border-color .2s, box-shadow .2s }
+.q-dev-links a:hover { border-color: var(--qh-accent); box-shadow: var(--q-shadow) }
+.q-dev-links .q-icon { margin-bottom: 6px; color: var(--vp-c-brand-1) }
+.q-dev-links strong { font-size: 15.5px; font-weight: 650 }
+.q-dev-links span { font-size: 13.5px; line-height: 1.5; color: var(--vp-c-text-2) }
 
 .welcome .vp-doc h2 { margin: 48px 0 18px; padding: 0; border: 0; font-size: clamp(24px, 2.6vw, 30px) }
 .welcome .vp-doc h2:first-of-type { margin-top: 0 }
@@ -573,6 +577,7 @@ html:has(.q-search[open]) { overflow: hidden }
 
 .q-guide .vp-doc h2 { margin-top: 52px; border-top: 0; padding-top: 0; font-size: 27px; font-weight: 750; letter-spacing: -.03em }
 .q-guide .vp-doc h3 { margin-top: 36px; font-weight: 700 }
+.vp-doc h4 { margin: 8px 0 4px; font-size: 15px; font-weight: 650; line-height: 1.45 }
 @media (min-width: 960px) {
   .q-guide .VPDoc.has-aside .content-container { max-width: 760px }
 }
@@ -630,34 +635,56 @@ html:has(.q-search[open]) { overflow: hidden }
   .q-compare { aspect-ratio: 16 / 10; min-height: 0 }
   .q-score ul { grid-template-columns: repeat(4, minmax(0, 1fr)) }
   .q-scene-video ul { display: grid; grid-template-columns: 1fr 1fr; column-gap: 28px; margin-top: 26px }
-  .q-bento { grid-template-columns: repeat(2, minmax(0, 1fr)) }
-  .q-private, .q-answers, .q-lab { grid-template-columns: minmax(0, 1fr) }
+  .q-bento, .q-bento-compact { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+  .q-private, .q-answers { grid-template-columns: minmax(0, 1fr) }
   .q-answers aside { position: static }
   .q-dev-links { grid-template-columns: repeat(2, minmax(0, 1fr)) }
-  .q-jobs { grid-template-columns: repeat(2, minmax(0, 1fr)) }
   .q-footer-links { grid-template-columns: repeat(4, minmax(0, 1fr)) }
   .q-footer-brand { grid-column: 1 / -1 }
 }
 @media (max-width: 640px) {
-  .q-promises, .q-bento, .vp-doc ul.q-cards { grid-template-columns: minmax(0, 1fr) }
+  .q-promises, .q-bento, .q-bento-compact, .vp-doc ul.q-cards { grid-template-columns: minmax(0, 1fr) }
   .q-bento a.wide { grid-column: auto }
-  .q-jobs { grid-template-columns: minmax(0, 1fr) }
-  .q-dev-links a { padding: 16px }
+  .q-dev-links { grid-template-columns: minmax(0, 1fr) }
+  .q-dev-links a { padding: 14px 16px }
   .q-home ol { grid-template-columns: minmax(0, 1fr) }
   .q-home li { grid-template-columns: auto minmax(0, 1fr); column-gap: 14px; padding: 12px }
   .q-home li .q-mark { grid-row: 1 / 3; margin: 0 }
-  .q-private { border-radius: 24px }
-  .q-lab { border-radius: 24px }
+  .q-private-wrap { margin-top: 32px }
+  .q-private { border-radius: 22px; padding: 22px 18px }
+  .q-answers { padding-block: 36px }
   .q-footer-links { grid-template-columns: repeat(2, minmax(0, 1fr)) }
-  .q-actions .q-button { width: 100% }
-  .q-hero { padding: 28px 0 48px }
-  .q-hero-badge { font-size: 11.5px; padding: 4px 10px 4px 4px; gap: 6px }
+  .q-actions { gap: 10px; margin: 16px 0 10px }
+  .q-actions .q-button { width: 100%; min-height: 46px }
+  .q-hero { padding: 20px 0 28px }
+  .q-hero-badge { margin-bottom: 12px; font-size: 11.5px; padding: 4px 10px 4px 4px; gap: 6px }
   .q-hero-badge span:nth-child(2) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
-  .q-promises { gap: 24px }
-  .q-bento a { min-height: 0 }
-  .q-bento .q-mark { margin-bottom: 6px }
-  .q-tabs { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; width: 100%; margin: 24px 0 18px; padding: 8px }
-  .q-tabs button { flex: 1 1 auto; min-height: 44px; padding: 8px 12px; font-size: 13.5px }
+  .q-hero h1 { margin-bottom: 10px; font-size: clamp(28px, 8vw, 34px) }
+  .q-lead { font-size: 15px; line-height: 1.5 }
+  .q-promises { gap: 16px; padding-block: 26px }
+  .q-promises li { flex-direction: row; align-items: flex-start; gap: 12px }
+  .q-promises strong { margin: 0 0 2px; font-size: 15px }
+  .q-bento { gap: 10px; margin: 16px 0 10px }
+  .q-bento a { min-height: 0; padding: 16px }
+  .q-bento .q-mark { margin-bottom: 2px }
+  /* Single-row scrollable showcase tabs on phones so the screenshot starts right below the hero. */
+  .q-tabs {
+    display: flex;
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+    gap: 6px;
+    width: 100%;
+    margin: 16px 0 14px;
+    padding: 5px;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    scroll-snap-type: x proximity;
+  }
+  .q-tabs::-webkit-scrollbar { display: none }
+  .q-tabs button { flex: 0 0 auto; min-height: 44px; padding: 0 13px; font-size: 13.5px; scroll-snap-align: start }
+  .q-note { padding: 10px 14px 10px 34px; margin-top: 8px; font-size: 12.5px }
+  .q-guide-link { margin-top: 14px }
   .q-score { padding: 22px 16px }
   .q-score ul { grid-template-columns: 1fr 1fr }
   .q-outputs { padding: 20px 14px }

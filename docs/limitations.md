@@ -1,4 +1,4 @@
-# What QuireHut can't do yet
+# What QuireHut can't do yet {#what-quirehut-cant-do-yet}
 
 Check this page before an important task. Keep your original and look over the saved copy. These notes can be ahead of your version, so compare them with the [release notes](https://github.com/golam-sorwar/QuireHut/releases).
 

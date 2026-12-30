@@ -4,7 +4,9 @@ import { join } from 'node:path'
 import MiniSearch from 'minisearch'
 import config from './config.mjs'
 import { everyday, technical } from './audience.mjs'
-import { plain, preferTool } from './theme/search.js'
+import { capabilities, unsupportedTopics } from './theme/catalog.js'
+import { searchCatalog } from './theme/featureSearch.js'
+import { normalizeSearchQuery, plain, preferTool } from './theme/search.js'
 import { href, sections } from './theme/nav.js'
 
 const dist = '.vitepress/dist'
@@ -97,37 +99,95 @@ for (const [i, title] of tools.entries()) {
 for (const id of ['developer-tools-and-email-sandbox', 'email-sandbox', 'test-emails-locally', 'api-studio']) {
   if (!guide.includes('id="' + id + '"')) throw new Error('Missing Developer Tools bookmark #' + id)
 }
-// Verify everyday queries, old & new spreadsheet names, and preserved anchors.
+// Verify everyday queries, old & new spreadsheet names, focused guides, and preserved anchors.
 const everydayQueries = [
-  ['Data Studio', '/tools.html#data-studio'],
-  ['Spreadsheet Studio', '/tools.html#data-studio'],
-  ['500 KB', '/tools.html#compress-a-pdf-to-500-kb'],
-  ['compare spreadsheets', '/tools.html#compare-spreadsheets-offline'],
-  ['record sound', '/tools.html#capture-screenshots-and-record-your-screen'],
-  ['Computer Care', '/tools.html#quirehut-computer-care'],
+  ['Data Studio', '/guides/spreadsheets.html#compare-spreadsheets-offline'],
+  ['Spreadsheet Studio', '/guides/spreadsheets.html#compare-spreadsheets-offline'],
+  ['500 KB', '/guides/pdfs.html#compress-a-pdf-to-500-kb'],
+  ['500kb', '/guides/pdfs.html#compress-a-pdf-to-500-kb'],
+  ['redact', '/guides/pdfs.html#redact-a-pdf'],
+  ['compare spreadsheets', '/guides/spreadsheets.html#compare-spreadsheets-offline'],
+  ['record sound', '/guides/media-capture.html#platform-recording-differences'],
+  ['Computer Care', '/guides/computer-care.html#space-map-and-duplicates'],
   ['Mac Intel', '/start.html#install-on-macos']
 ]
 for (const [query, expectedId] of everydayQueries) {
-  let hits = index.search(query, { combineWith: 'AND' })
-  if (!hits.length) hits = index.search(query)
-  const top = preferTool(hits, query)[0]?.id
+  const normalized = normalizeSearchQuery(query)
+  let hits = index.search(normalized, { combineWith: 'AND' })
+  if (!hits.length) hits = index.search(normalized)
+  const top = preferTool(hits, normalized)[0]?.id
   if (top !== expectedId) {
     throw new Error(`Expected search "${query}" to lead to ${expectedId}, got ${top ?? 'nothing'}`)
   }
 }
-const preservedAnchors = {
-  'tools.html': ['pdfs-and-forms', 'compress-a-pdf-to-500-kb', 'pictures-and-scans', 'data-studio', 'compare-spreadsheets-offline', 'markdown-studio', 'capture-and-media', 'quirehut-computer-care', 'files-and-automation', 'upcoming-in-1-3-0'],
+
+// Automatically verify every historical anchor recorded from origin/main plus newly introduced key anchors.
+const historicalAnchors = JSON.parse(readFileSync('.vitepress/historical-anchors.json', 'utf8'))
+let historicalChecked = 0
+for (const [file, ids] of Object.entries(historicalAnchors)) {
+  const html = pages.get(file)
+  if (!html) throw new Error(`Missing historical page ${file}`)
+  for (const id of ids) {
+    if (!html.includes('id="' + id + '"')) {
+      throw new Error(`Missing historical anchor #${id} on ${file}`)
+    }
+    historicalChecked++
+  }
+}
+const extraAnchors = {
+  'tools.html': ['tool-guides', 'pdfs-and-forms', 'compress-a-pdf-to-500-kb', 'pictures-and-scans', 'data-studio', 'compare-spreadsheets-offline', 'markdown-studio', 'capture-and-media', 'quirehut-computer-care', 'files-and-automation', 'upcoming-in-1-3-0'],
+  'formats.html': ['video-and-audio'],
   'whats-new.html': ['current-public-release-v1-1-0', 'upcoming-1-3-0'],
-  'help.html': ['edit-a-pdf', 'data-studio', 'document-studio', 'notes-and-reminders', 'quirehut-computer-care', 'browser-and-writing-assistant'],
+  'guides/pdfs.html': ['compress-a-pdf-to-500-kb', 'edit-a-pdf', 'redact-a-pdf', 'fill-and-sign-a-pdf', 'merge-pdfs', 'convert-a-pdf-table-to-excel', 'print-documents'],
+  'guides/images-scans.html': ['make-a-scan-searchable', 'scan-from-a-device', 'resize-an-image'],
+  'guides/spreadsheets.html': ['compare-spreadsheets-offline', 'upcoming-spreadsheet-studio'],
+  'guides/media-capture.html': ['capture-screenshots-and-record-your-screen', 'platform-recording-differences', 'convert-video-or-extract-audio'],
+  'help.html': ['edit-a-pdf', 'redact-a-pdf', 'data-studio', 'document-studio', 'notes-and-reminders', 'quirehut-computer-care', 'browser-and-writing-assistant'],
   'start.html': ['install-quirehut', 'compatibility', 'download-windows', 'download-macos', 'download-linux', 'check-the-download'],
   'limitations.html': ['spreadsheets', 'spreadsheets-document-previews-and-notes']
 }
-for (const [file, ids] of Object.entries(preservedAnchors)) {
+for (const [file, ids] of Object.entries(extraAnchors)) {
   const html = pages.get(file)
   for (const id of ids) {
     if (!html?.includes('id="' + id + '"')) throw new Error(`Missing preserved anchor #${id} on ${file}`)
   }
 }
+
+// Validate structured capability catalog integrity and search/platform filtering regression cases.
+const seenCapIds = new Set()
+const seenCapNames = new Set()
+for (const cap of [...capabilities, ...unsupportedTopics]) {
+  const capLabel = cap.name ?? cap.title
+  if (!cap.id || !capLabel) throw new Error(`Missing id or name on catalog entry: ${JSON.stringify(cap)}`)
+  if (seenCapIds.has(cap.id)) throw new Error(`Duplicate capability id: ${cap.id}`)
+  if (seenCapNames.has(capLabel)) throw new Error(`Duplicate capability name: ${capLabel}`)
+  seenCapIds.add(cap.id)
+  seenCapNames.add(capLabel)
+  const capUrl = new URL(href(cap.link), root)
+  const capFile = decodeURIComponent(capUrl.pathname.slice(1)) || 'index.html'
+  const capHash = decodeURIComponent(capUrl.hash.slice(1))
+  const capHtml = pages.get(capFile)
+  if (!capHtml || (capHash && !capHtml.includes('id="' + capHash + '"'))) {
+    throw new Error(`Capability ${cap.id} links to missing destination ${cap.link}`)
+  }
+}
+const searchAssertions = [
+  ['500kb', 'all', r => r.supported[0]?.id === 'compress-pdf', '500kb must find Compress PDF first'],
+  ['7z', 'all', r => r.supported.length === 0 && r.unsupportedNotices.some(u => u.id === '7z-archives'), '7z must return 0 supported and an unsupported notice'],
+  ['API Studio', 'all', r => r.supported.length === 0 && r.upcomingMatches.some(u => u.id === 'api-studio-130'), 'API Studio must return upcoming 1.3.0 only'],
+  ['computer sound', 'macos', r => r.supported.length === 0 && r.unavailableForPlatform.some(u => u.id === 'record-computer-audio'), 'computer sound on macOS must be flagged unavailable'],
+  ['redact', 'all', r => r.supported[0]?.id === 'redact-pdf' && r.supported[0]?.link === '/guides/pdfs#redact-a-pdf', 'redact must open #redact-a-pdf'],
+  ['print', 'all', r => r.supported[0]?.id === 'print-pdf' && !r.supported.some(c => c.id === 'ocr-scans'), 'print must exclude OCR'],
+  ['JSON Studio', 'all', r => r.supported[0]?.id === 'json-studio', 'JSON Studio must be directly discoverable'],
+  ['scanner', 'windows', r => r.supported.length === 0 && r.unavailableForPlatform.some(u => u.id === 'scan-from-device'), 'direct scanner on Windows must be flagged unavailable'],
+  ['Data Studio', 'all', r => r.supported[0]?.id === 'data-studio-compare', 'Data Studio must open released comparison first'],
+  ['Spreadsheet Studio', 'all', r => r.upcomingMatches.some(u => u.id === 'spreadsheet-studio-130'), 'Spreadsheet Studio must surface upcoming 1.3.0 entry']
+]
+for (const [q, platform, checkFn, msg] of searchAssertions) {
+  const res = searchCatalog({ query: q, platform, category: 'all' })
+  if (!checkFn(res)) throw new Error(`Feature search regression failed: ${msg}`)
+}
+console.log('Verified', historicalChecked, 'historical anchors,', capabilities.length + unsupportedTopics.length, 'catalog entries and', searchAssertions.length, 'feature search regression checks')
 // Verify every top-level section overview is reachable in desktop navigation and wired in mobile navigation.
 const homeHtml = pages.get('index.html')
 const desktopNav = homeHtml.match(/<nav class="q-nav"[^>]*>.*?<\/nav>/s)?.[0] ?? ''

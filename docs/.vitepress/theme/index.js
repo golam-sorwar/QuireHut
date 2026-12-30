@@ -75,7 +75,6 @@ export default {
     app.component('Welcome', defineAsyncComponent(() => import('./Welcome.vue')))
     app.component('Downloads', defineAsyncComponent(() => import('./Downloads.vue')))
     app.component('FeatureExplorer', defineAsyncComponent(() => import('./FeatureExplorer.vue')))
-    app.component('ModuleShowcase', defineAsyncComponent(() => import('./ModuleShowcase.vue')))
     app.component('PlatformMatrix', defineAsyncComponent(() => import('./PlatformMatrix.vue')))
     app.component('PageKicker', PageKicker)
     app.component('PageCards', PageCards)

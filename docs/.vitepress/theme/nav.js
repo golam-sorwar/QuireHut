@@ -6,17 +6,26 @@ export const sections = [
     id: 'tools',
     text: 'Features',
     link: '/tools',
-    summary: 'Browse every released tool and follow plain step-by-step guides.',
-    pages: ['tools'],
+    summary: 'Search individual tools by task or platform and open focused guides.',
+    pages: [
+      'tools',
+      'guides/pdfs',
+      'guides/images-scans',
+      'guides/spreadsheets',
+      'guides/markdown',
+      'guides/media-capture',
+      'guides/computer-care',
+      'guides/files-automation'
+    ],
     items: [
-      ['layers', 'All features & guides', 'Search by task, file type or platform', '/tools'],
-      ['pdf', 'PDFs and forms', 'Compress, sign, merge and extract', '/tools#pdfs-and-forms'],
-      ['image', 'Pictures and scans', 'Resize, crop, OCR and straighten', '/tools#pictures-and-scans'],
-      ['table', 'Data Studio', 'Compare and clean spreadsheets offline', '/tools#data-studio'],
-      ['text', 'Markdown Studio', 'Write reports and export to PDF', '/tools#markdown-studio'],
-      ['media', 'Video, audio & capture', 'Record, cut, convert and extract sound', '/tools#capture-and-media'],
-      ['gauge', 'Computer Care', 'Space map, caches and safe recovery', '/tools#quirehut-computer-care'],
-      ['layers', 'Files and automation', 'Batch jobs, safe copy and recipes', '/tools#files-and-automation']
+      ['layers', 'All features', 'Search by task, file type or platform', '/tools'],
+      ['pdf', 'PDFs and forms', 'Compress, redact, edit, sign and merge', '/guides/pdfs'],
+      ['image', 'Pictures and scans', 'Resize, crop, OCR and straighten', '/guides/images-scans'],
+      ['table', 'Data Studio', 'Compare and clean spreadsheets offline', '/guides/spreadsheets'],
+      ['text', 'Markdown Studio', 'Write reports and export to PDF', '/guides/markdown'],
+      ['media', 'Video, audio & capture', 'Record, cut, convert and extract sound', '/guides/media-capture'],
+      ['gauge', 'Computer Care', 'Space map, caches and safe recovery', '/guides/computer-care'],
+      ['layers', 'Files and automation', 'Batch jobs, safe copy and recipes', '/guides/files-automation']
     ]
   },
   {

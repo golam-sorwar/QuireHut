@@ -12,10 +12,19 @@ const group = (text, pages) => ({
 })
 
 const everydayPages = [
-  group('Get started', [['Download and install', 'start'], ['Download safety', 'download-safety'], ['Features & guides', 'tools'], ['What’s new', 'whats-new'], ['User manual', 'help']]),
-  group('Quick answers', [
-    ['Shortcuts', 'shortcuts'], ['Troubleshooting', 'troubleshooting'], ['Supported formats', 'formats'],
-    ['File limits', 'limits'], ['What it can’t do yet', 'limitations']
+  group('Get started', [['Download and install', 'start'], ['Download safety', 'download-safety'], ['Features', 'tools'], ['What’s new', 'whats-new']]),
+  group('Module guides', [
+    ['PDFs & forms', 'guides/pdfs'],
+    ['Pictures, scans & OCR', 'guides/images-scans'],
+    ['Data Studio & spreadsheets', 'guides/spreadsheets'],
+    ['Markdown Studio', 'guides/markdown'],
+    ['Video, audio & capture', 'guides/media-capture'],
+    ['Computer Care', 'guides/computer-care'],
+    ['Files & batch jobs', 'guides/files-automation']
+  ]),
+  group('Reference & help', [
+    ['Complete user manual', 'help'], ['Shortcuts', 'shortcuts'], ['Troubleshooting', 'troubleshooting'],
+    ['Supported formats', 'formats'], ['File limits', 'limits'], ['What it can’t do yet', 'limitations']
   ]),
   group('Your privacy', [['Privacy and storage', 'privacy']]),
   group('Building or managing software?', [['Go to the technical pages', 'developers']])
@@ -53,7 +62,7 @@ export default defineConfig({
     config(md) {
       md.options.html = false
       // Only specific reviewed site components are allowed as blocks. Keep raw HTML disabled in guides.
-      const allowedBlocks = new Set(['<Downloads />', '<FeatureExplorer />', '<ModuleShowcase />', '<PlatformMatrix />'])
+      const allowedBlocks = new Set(['<Downloads />', '<FeatureExplorer />', '<PlatformMatrix />'])
       md.block.ruler.before('paragraph', 'site-components', (state, line, end, silent) => {
         const raw = state.src.slice(state.bMarks[line], state.eMarks[line]).trim()
         if (!allowedBlocks.has(raw)) return false

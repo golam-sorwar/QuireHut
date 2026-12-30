@@ -6,18 +6,18 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch 
 import { technical } from '../audience.mjs'
 import Icon from './Icon.vue'
 import { href } from './nav.js'
-import { excerpt, groups, pieces, preferTool } from './search.js'
+import { excerpt, groups, normalizeSearchQuery, pieces, preferTool } from './search.js'
 
 const emit = defineEmits(['close'])
 const { theme } = useData()
 const router = useRouter()
 
 const popular = [
-  ['pdf', 'Compress a PDF', 'Meet the size limit of an upload form', '/tools#compress-a-pdf-to-500-kb'],
-  ['sign', 'Fill and sign a PDF', 'Complete a form without printing it', '/tools#fill-and-sign-a-pdf'],
-  ['scan', 'Make a scan searchable', 'Find words in scanned pages', '/tools#make-a-scan-searchable'],
-  ['table', 'Compare spreadsheets', 'See missing and changed rows', '/tools#compare-spreadsheets-offline'],
-  ['media', 'Convert or cut a video', 'Change the format or take out the sound', '/tools#convert-video-or-extract-audio'],
+  ['pdf', 'Compress a PDF', 'Meet the size limit of an upload form', '/guides/pdfs#compress-a-pdf-to-500-kb'],
+  ['sign', 'Fill and sign a PDF', 'Complete a form without printing it', '/guides/pdfs#fill-and-sign-a-pdf'],
+  ['scan', 'Make a scan searchable', 'Find words in scanned pages', '/guides/images-scans#make-a-scan-searchable'],
+  ['table', 'Compare spreadsheets', 'See missing and changed rows in Data Studio', '/guides/spreadsheets#compare-spreadsheets-offline'],
+  ['media', 'Convert or cut a video', 'Change the format or take out the sound', '/guides/media-capture#convert-video-or-extract-audio'],
   ['download', 'Download and install', 'For Windows, macOS and Linux', '/start']
 ]
 
@@ -43,10 +43,11 @@ const said = computed(() => {
 
 function look() {
   if (!index.value || !wanted.value) return
+  const normalized = normalizeSearchQuery(wanted.value)
   // Every word should be there. Only when that finds nothing, any of them will do.
-  let hits = index.value.search(wanted.value, { combineWith: 'AND' })
-  if (!hits.length) hits = index.value.search(wanted.value)
-  found.value = groups(preferTool(hits, wanted.value), technical)
+  let hits = index.value.search(normalized, { combineWith: 'AND' })
+  if (!hits.length) hits = index.value.search(normalized)
+  found.value = groups(preferTool(hits, normalized), technical)
   answered.value = wanted.value
   chosen.value = 0
   nextTick(() => list.value?.scrollTo({ top: 0 }))

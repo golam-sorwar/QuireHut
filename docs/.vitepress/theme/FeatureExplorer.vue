@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { withBase } from 'vitepress'
 import Icon from './Icon.vue'
 import { href } from './nav.js'
@@ -7,123 +7,259 @@ import {
   CURRENT_RELEASE,
   UPCOMING_VERSION,
   categories,
-  features,
-  fileTypes,
-  platformFilters,
-  upcomingFeatures
+  platformFilters
 } from './catalog.js'
+import { searchCatalog } from './featureSearch.js'
+
+const STORAGE_KEY = 'quirehut-features-state'
+const SCROLL_KEY = 'quirehut-features-scroll'
+const DEFAULT_LIMIT = 8
 
 const query = ref('')
 const category = ref('all')
-const fileType = ref('all')
 const platform = ref('all')
+const showAll = ref(false)
+let hydrated = false
 
-const hasFilters = computed(() =>
-  Boolean(query.value.trim() || category.value !== 'all' || fileType.value !== 'all' || platform.value !== 'all')
+const results = computed(() =>
+  searchCatalog({
+    query: query.value,
+    category: category.value,
+    platform: platform.value
+  })
 )
 
-const filtered = computed(() => {
-  const words = query.value.trim().toLowerCase().split(/\s+/).filter(Boolean)
-  return features.filter(item => {
-    if (category.value !== 'all' && item.category !== category.value) return false
-    if (fileType.value !== 'all' && !item.fileTypes.includes(fileType.value)) return false
-    if (platform.value !== 'all' && !item.platforms.includes(platform.value)) return false
-    if (!words.length) return true
-    const hay = [item.name, item.summary, item.path, item.exception, ...item.aliases].join(' ').toLowerCase()
-    return words.every(word => hay.includes(word))
-  })
+const hasFilters = computed(() =>
+  Boolean(query.value.trim() || category.value !== 'all' || platform.value !== 'all')
+)
+
+const visibleSupported = computed(() => {
+  if (hasFilters.value || showAll.value) return results.value.supported
+  return results.value.supported.slice(0, DEFAULT_LIMIT)
 })
 
+const hiddenCount = computed(() =>
+  Math.max(0, results.value.supported.length - visibleSupported.value.length)
+)
+
 const platformLabel = { windows: 'Windows', macos: 'macOS', linux: 'Linux' }
+const statusLabel = {
+  supported: '',
+  optional: 'Optional setup',
+  experimental: 'Untested on hardware'
+}
+
+function readStateFromUrlOrStorage() {
+  if (typeof window === 'undefined') return
+  const params = new URLSearchParams(window.location.search)
+  const hasParams = params.has('q') || params.has('cat') || params.has('os')
+  if (hasParams) {
+    query.value = params.get('q') || ''
+    category.value = categories.some(c => c.id === params.get('cat')) ? params.get('cat') : 'all'
+    platform.value = platformFilters.some(p => p.id === params.get('os')) ? params.get('os') : 'all'
+    return
+  }
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(STORAGE_KEY) || 'null')
+    if (saved && typeof saved === 'object') {
+      query.value = typeof saved.q === 'string' ? saved.q : ''
+      category.value = categories.some(c => c.id === saved.cat) ? saved.cat : 'all'
+      platform.value = platformFilters.some(p => p.id === saved.os) ? saved.os : 'all'
+      showAll.value = Boolean(saved.showAll)
+    }
+  } catch {
+    // Ignore storage errors in private browsing.
+  }
+}
+
+function syncState() {
+  if (!hydrated || typeof window === 'undefined') return
+  const url = new URL(window.location.href)
+  if (query.value.trim()) url.searchParams.set('q', query.value.trim())
+  else url.searchParams.delete('q')
+  if (category.value !== 'all') url.searchParams.set('cat', category.value)
+  else url.searchParams.delete('cat')
+  if (platform.value !== 'all') url.searchParams.set('os', platform.value)
+  else url.searchParams.delete('os')
+  window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash)
+  try {
+    sessionStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({ q: query.value, cat: category.value, os: platform.value, showAll: showAll.value })
+    )
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
+function saveScroll() {
+  try {
+    sessionStorage.setItem(SCROLL_KEY, String(Math.round(window.scrollY)))
+  } catch {
+    // Ignore storage errors.
+  }
+}
 
 function reset() {
   query.value = ''
   category.value = 'all'
-  fileType.value = 'all'
   platform.value = 'all'
+  showAll.value = false
 }
+
+watch([query, category, platform, showAll], syncState)
+
+function onPopState() {
+  readStateFromUrlOrStorage()
+}
+
+onMounted(() => {
+  readStateFromUrlOrStorage()
+  hydrated = true
+  syncState()
+  window.addEventListener('popstate', onPopState)
+  // Restore scroll when returning from a guide without a hash target.
+  if (!window.location.hash) {
+    try {
+      const y = Number(sessionStorage.getItem(SCROLL_KEY) || 0)
+      if (y > 0) {
+        sessionStorage.removeItem(SCROLL_KEY)
+        requestAnimationFrame(() => window.scrollTo({ top: y }))
+      }
+    } catch {
+      // Ignore storage errors.
+    }
+  }
+})
+
+onUnmounted(() => {
+  window.removeEventListener('popstate', onPopState)
+})
 </script>
 
 <template>
-  <section class="q-explorer" aria-labelledby="feature-catalogue-heading">
-    <div class="q-explorer-head">
-      <div>
-        <h2 id="feature-catalogue-heading" class="q-explorer-title">Explore features in {{ CURRENT_RELEASE }}</h2>
-        <p class="q-explorer-sub">Filter what is available in today’s download by task, file type or operating system.</p>
-      </div>
-      <span class="q-release-pill">Included in {{ CURRENT_RELEASE }}</span>
-    </div>
-
-    <div class="q-explorer-controls">
-      <label class="q-field q-field-search">
-        <span class="q-field-label">Search features</span>
+  <section class="q-explorer" aria-label="Feature finder">
+    <div class="q-explorer-top">
+      <div class="q-search-row-box">
+        <label class="visually-hidden" for="qh-feature-search">Search features</label>
         <span class="q-input-wrap">
           <Icon name="search" :size="18" />
           <input
+            id="qh-feature-search"
             v-model="query"
             type="search"
-            placeholder="Try “500 KB”, “Data Studio”, “scan”, “video”…"
+            placeholder="Search a task, format or tool (e.g. 500kb, redact, JSON Studio)…"
             autocomplete="off"
           >
+          <button
+            v-if="query"
+            type="button"
+            class="q-clear-input"
+            aria-label="Clear feature search"
+            @click="query = ''"
+          >
+            <Icon name="close" :size="16" />
+          </button>
         </span>
-      </label>
+      </div>
 
-      <label class="q-field">
-        <span class="q-field-label">File type</span>
-        <select v-model="fileType">
-          <option v-for="item in fileTypes" :key="item.id" :value="item.id">{{ item.label }}</option>
-        </select>
-      </label>
+      <div class="q-filter-row">
+        <div class="q-os-pills" role="group" aria-label="Filter by operating system">
+          <button
+            v-for="item in platformFilters"
+            :key="item.id"
+            type="button"
+            class="q-pill-btn"
+            :aria-pressed="platform === item.id"
+            @click="platform = item.id"
+          >{{ item.label }}</button>
+        </div>
 
-      <label class="q-field">
-        <span class="q-field-label">Platform</span>
-        <select v-model="platform">
-          <option v-for="item in platformFilters" :key="item.id" :value="item.id">{{ item.label }}</option>
-        </select>
-      </label>
-    </div>
-
-    <div class="q-cat-bar" role="group" aria-label="Filter by category">
-      <button
-        v-for="cat in categories"
-        :key="cat.id"
-        type="button"
-        class="q-cat-btn"
-        :aria-pressed="category === cat.id"
-        @click="category = cat.id"
-      >{{ cat.label }}</button>
+        <label class="q-cat-select-wrap">
+          <span class="visually-hidden">Category</span>
+          <select v-model="category" aria-label="Filter by category">
+            <option v-for="cat in categories" :key="cat.id" :value="cat.id">{{ cat.label }}</option>
+          </select>
+        </label>
+      </div>
     </div>
 
     <div class="q-explorer-bar">
       <p class="q-explorer-count" role="status" aria-live="polite">
-        Showing <strong>{{ filtered.length }}</strong> of {{ features.length }} feature groups in {{ CURRENT_RELEASE }}
+        <template v-if="results.supported.length">
+          <strong>{{ results.supported.length }}</strong>
+          {{ results.supported.length === 1 ? 'capability' : 'capabilities' }}
+          in {{ CURRENT_RELEASE }}<template v-if="platform !== 'all'"> for {{ platformLabel[platform] }}</template>
+        </template>
+        <template v-else>
+          No released {{ CURRENT_RELEASE }} capability matches “{{ results.query }}”<template v-if="platform !== 'all'"> on {{ platformLabel[platform] }}</template>
+        </template>
       </p>
       <button v-if="hasFilters" type="button" class="q-reset-btn" @click="reset">Reset filters</button>
     </div>
 
-    <div v-if="!filtered.length" class="q-explorer-empty">
-      <Icon name="search" :size="26" />
-      <strong>No matching features in {{ CURRENT_RELEASE }}</strong>
-      <p>Try broader words, clear a platform or file filter, or check the <a :href="withBase('/help.html')">user manual</a>.</p>
-      <button type="button" class="q-reset-btn" @click="reset">Show all features</button>
+    <!-- Honest unsupported explanations (e.g. 7z, Camera RAW, handwriting) -->
+    <div v-if="results.unsupportedNotices.length" class="q-notice-stack" role="region" aria-label="Unsupported features">
+      <div v-for="notice in results.unsupportedNotices" :key="notice.id" class="q-status-card is-warn">
+        <div>
+          <span class="qh-pill qh-pill-upcoming">Not supported yet</span>
+          <strong>{{ notice.title }}</strong>
+          <p>{{ notice.message }}</p>
+        </div>
+        <a :href="withBase(href(notice.link))" @click="saveScroll">{{ notice.linkLabel }} →</a>
+      </div>
     </div>
 
-    <ul v-else class="q-feature-grid">
-      <li v-for="item in filtered" :key="item.id" class="q-feature-card">
-        <div class="q-feature-top">
-          <span class="q-chip"><Icon :name="item.icon" :size="19" /></span>
-          <div class="q-feature-heading">
+    <!-- Platform-unavailable notices (e.g. computer sound on macOS, direct scanner on Windows) -->
+    <div v-if="results.unavailableForPlatform.length" class="q-notice-stack" role="region" aria-label="Unavailable on selected platform">
+      <div v-for="item in results.unavailableForPlatform" :key="item.id" class="q-status-card is-warn">
+        <div>
+          <span class="qh-pill qh-pill-upcoming">Not available on {{ platformLabel[platform] }}</span>
+          <strong>{{ item.name }}</strong>
+          <p>{{ item.platformReason }}</p>
+        </div>
+        <a :href="withBase(href(item.link))" @click="saveScroll">See platform details →</a>
+      </div>
+    </div>
+
+    <!-- Released matching capabilities -->
+    <ul v-if="visibleSupported.length" class="q-feature-grid">
+      <li v-for="item in visibleSupported" :key="item.id" class="q-feature-card">
+        <div class="q-feature-head">
+          <span class="q-chip"><Icon :name="item.icon" :size="18" /></span>
+          <div class="q-feature-title-wrap">
             <h3>{{ item.name }}</h3>
             <p class="q-feature-path">{{ item.path }}</p>
           </div>
+          <span v-if="item.status === 'optional'" class="qh-pill qh-pill-subtle">Optional setup</span>
         </div>
+
         <p class="q-feature-summary">{{ item.summary }}</p>
-        <p class="q-feature-note"><strong>Note:</strong> {{ item.exception }}</p>
+
+        <p class="q-feature-meta-line">
+          <span>{{ item.inputsOutputs }}</span>
+          <span aria-hidden="true">·</span>
+          <span>{{ item.offlineNote }}</span>
+        </p>
+
+        <p v-if="platform !== 'all' && item.platformNotes?.[platform]" class="q-feature-note">
+          <strong>{{ platformLabel[platform] }}:</strong> {{ item.platformNotes[platform] }}
+        </p>
+        <p v-else class="q-feature-note">
+          <strong>Note:</strong> {{ item.limitation }}
+        </p>
+
         <div class="q-feature-foot">
           <ul class="q-os-tags" aria-label="Supported systems">
-            <li v-for="os in item.platforms" :key="os">{{ platformLabel[os] }}</li>
+            <li
+              v-for="os in ['windows', 'macos', 'linux']"
+              :key="os"
+              :class="{ unavailable: item.platforms[os] === 'unavailable' }"
+            >
+              {{ platformLabel[os] }}<template v-if="item.platforms[os] === 'unavailable'"> (n/a)</template><template v-else-if="statusLabel[item.platforms[os]]"> · {{ statusLabel[item.platforms[os]] }}</template>
+            </li>
           </ul>
-          <a class="q-feature-link" :href="withBase(href(item.link))">
+          <a class="q-feature-link" :href="withBase(href(item.link))" @click="saveScroll">
             Open guide
             <Icon name="arrow" :size="15" />
           </a>
@@ -131,21 +267,51 @@ function reset() {
       </li>
     </ul>
 
-    <details class="q-upcoming-box">
+    <div v-if="hiddenCount > 0" class="q-more-wrap">
+      <button type="button" class="qh-btn qh-btn-secondary" @click="showAll = true">
+        Show all {{ results.supported.length }} capabilities in {{ CURRENT_RELEASE }} (+{{ hiddenCount }} more)
+      </button>
+    </div>
+
+    <!-- Upcoming 1.3.0 matches shown explicitly when searched -->
+    <div v-if="results.query && results.upcomingMatches.length" class="q-notice-stack" role="region" aria-label="Upcoming in 1.3.0">
+      <div v-for="item in results.upcomingMatches" :key="item.id" class="q-status-card is-upcoming">
+        <div>
+          <span class="qh-pill qh-pill-upcoming">Upcoming in {{ UPCOMING_VERSION }} · Not in {{ CURRENT_RELEASE }}</span>
+          <strong>{{ item.name }}</strong>
+          <p>{{ item.summary }}</p>
+        </div>
+        <a :href="withBase(href(item.link))" @click="saveScroll">Read {{ UPCOMING_VERSION }} preview →</a>
+      </div>
+    </div>
+
+    <!-- Empty state when nothing matched at all -->
+    <div
+      v-if="!results.supported.length && !results.unsupportedNotices.length && !results.unavailableForPlatform.length && !(results.query && results.upcomingMatches.length)"
+      class="q-explorer-empty"
+    >
+      <Icon name="search" :size="24" />
+      <strong>Nothing found for “{{ results.query }}”</strong>
+      <p>Try simpler words, reset filters, or check <a :href="withBase('/limitations.html')">what QuireHut can’t do yet</a>.</p>
+      <button type="button" class="q-reset-btn" @click="reset">Show all features</button>
+    </div>
+
+    <!-- Compact collapsible upcoming 1.3.0 preview list when browsing without a query -->
+    <details v-if="!results.query && results.upcomingMatches.length" class="q-upcoming-box">
       <summary>
         <span>
           <strong>In development for version {{ UPCOMING_VERSION }}</strong>
-          <small>Not included in the {{ CURRENT_RELEASE }} installers yet ({{ upcomingFeatures.length }} studio previews)</small>
+          <small>{{ results.upcomingMatches.length }} upcoming studios — not included in {{ CURRENT_RELEASE }} installers yet</small>
         </span>
         <Icon name="chevron" :size="18" />
       </summary>
       <ul class="q-upcoming-list">
-        <li v-for="item in upcomingFeatures" :key="item.id">
-          <span class="q-chip"><Icon :name="item.icon" :size="18" /></span>
+        <li v-for="item in results.upcomingMatches" :key="item.id">
+          <span class="q-chip"><Icon :name="item.icon" :size="17" /></span>
           <div>
-            <strong>{{ item.name }} <span class="q-upcoming-tag">Upcoming {{ UPCOMING_VERSION }}</span></strong>
+            <strong>{{ item.name }} <span class="qh-pill qh-pill-upcoming">Upcoming {{ UPCOMING_VERSION }}</span></strong>
             <p>{{ item.summary }}</p>
-            <a :href="withBase(href(item.link))">Read preview documentation</a>
+            <a :href="withBase(href(item.link))" @click="saveScroll">Preview details →</a>
           </div>
         </li>
       </ul>
@@ -155,186 +321,185 @@ function reset() {
 
 <style scoped>
 .q-explorer {
-  margin: 22px 0 28px;
-  padding: 20px;
-  border: 1px solid var(--vp-c-divider);
-  border-radius: 20px;
-  background: var(--vp-c-bg-soft);
+  margin: 12px 0 28px;
 }
-.q-explorer-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 10px 16px;
-  margin-bottom: 16px;
-}
-.q-explorer-title {
-  margin: 0 !important;
-  padding: 0 !important;
-  border: 0 !important;
-  font-size: 21px !important;
-  line-height: 1.25 !important;
-  letter-spacing: -0.02em;
-  color: var(--vp-c-text-1);
-}
-.q-explorer-sub {
-  margin: 4px 0 0 !important;
-  font-size: 14px;
-  color: var(--vp-c-text-2);
-}
-.q-release-pill {
-  display: inline-flex;
-  align-items: center;
-  padding: 4px 12px;
-  border-radius: 999px;
-  background: var(--vp-c-brand-3);
-  color: #fff;
-  font-size: 12.5px;
-  font-weight: 700;
-  white-space: nowrap;
-}
-.dark .q-release-pill {
-  background: var(--q-mint);
-  color: var(--q-ink);
-}
-.q-explorer-controls {
+.q-explorer-top {
   display: grid;
-  grid-template-columns: minmax(0, 1.8fr) repeat(2, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
-  margin-bottom: 12px;
+  padding: 14px;
+  border: 1px solid var(--qh-border);
+  border-radius: var(--qh-radius-lg);
+  background: var(--qh-surface);
 }
-.q-field {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
+.q-search-row-box,
+.q-filter-row {
   min-width: 0;
-}
-.q-field-label {
-  font-size: 12.5px;
-  font-weight: 650;
-  color: var(--vp-c-text-2);
 }
 .q-input-wrap {
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 44px;
-  padding: 0 12px;
-  border: 1px solid var(--vp-c-divider);
-  border-radius: 12px;
-  background: var(--vp-c-bg);
-  color: var(--vp-c-text-2);
+  width: 100%;
+  min-width: 0;
+  min-height: 46px;
+  padding: 0 6px 0 12px;
+  border: 1px solid var(--qh-border-strong);
+  border-radius: var(--qh-radius-md);
+  background: var(--qh-bg);
+  color: var(--qh-ink-muted);
 }
 .q-input-wrap:focus-within {
-  border-color: var(--vp-c-brand-1);
-  box-shadow: 0 0 0 2px var(--vp-c-brand-soft);
+  border-color: var(--qh-accent);
+  box-shadow: 0 0 0 2px var(--qh-accent-soft);
 }
 .q-input-wrap input {
-  flex: 1;
+  flex: 1 1 0;
+  width: 100%;
   min-width: 0;
-  height: 42px;
+  height: 44px;
   border: 0;
   background: transparent;
-  color: var(--vp-c-text-1);
+  color: var(--qh-ink);
   font: inherit;
-  font-size: 14.5px;
+  font-size: 16px;
   outline: none;
+  -webkit-appearance: none;
+  appearance: none;
 }
-.q-field select {
-  min-height: 44px;
-  padding: 0 12px;
-  border: 1px solid var(--vp-c-divider);
-  border-radius: 12px;
-  background: var(--vp-c-bg);
-  color: var(--vp-c-text-1);
-  font: inherit;
-  font-size: 14.5px;
+.q-input-wrap input::-webkit-search-cancel-button,
+.q-input-wrap input::-webkit-search-decoration {
+  -webkit-appearance: none;
+  appearance: none;
+  display: none;
 }
-.q-field select:focus-visible {
-  outline: 2px solid var(--vp-c-brand-1);
-  outline-offset: 2px;
+.q-clear-input {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: var(--qh-radius-sm);
+  color: var(--qh-ink-muted);
+  cursor: pointer;
 }
-.q-cat-bar {
+.q-clear-input:hover {
+  color: var(--qh-ink);
+  background: var(--qh-surface);
+}
+.q-filter-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.q-os-pills {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  margin-bottom: 14px;
 }
-.q-cat-btn {
-  min-height: 36px;
-  padding: 0 13px;
-  border: 1px solid var(--vp-c-divider);
-  border-radius: 999px;
-  background: var(--vp-c-bg);
-  color: var(--vp-c-text-2);
-  font-size: 13px;
+.q-pill-btn {
+  min-height: 44px;
+  padding: 0 14px;
+  border: 1px solid var(--qh-border);
+  border-radius: var(--qh-radius-pill);
+  background: var(--qh-bg);
+  color: var(--qh-ink-muted);
+  font-size: 13.5px;
   font-weight: 600;
   cursor: pointer;
 }
-.q-cat-btn:hover {
-  border-color: var(--vp-c-brand-1);
-  color: var(--vp-c-text-1);
+.q-pill-btn:hover {
+  border-color: var(--qh-accent);
+  color: var(--qh-ink);
 }
-.q-cat-btn[aria-pressed='true'] {
-  border-color: var(--vp-c-brand-3);
-  background: var(--vp-c-brand-3);
-  color: #fff;
+.q-pill-btn[aria-pressed='true'] {
+  border-color: var(--qh-accent);
+  background: var(--qh-accent);
+  color: var(--qh-accent-ink);
 }
-.dark .q-cat-btn[aria-pressed='true'] {
-  border-color: var(--q-mint);
-  background: var(--q-mint);
-  color: var(--q-ink);
+.q-cat-select-wrap {
+  flex: 1 1 180px;
+  max-width: 260px;
 }
+.q-cat-select-wrap select {
+  width: 100%;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--qh-border);
+  border-radius: var(--qh-radius-md);
+  background: var(--qh-bg);
+  color: var(--qh-ink);
+  font: inherit;
+  font-size: 15px;
+}
+
 .q-explorer-bar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin-bottom: 14px;
+  margin: 12px 2px;
 }
 .q-explorer-count {
   margin: 0 !important;
   font-size: 13.5px;
-  color: var(--vp-c-text-2);
+  color: var(--qh-ink-muted);
 }
 .q-reset-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-height: 36px;
+  min-height: 44px;
   padding: 0 14px;
-  border: 1px solid var(--vp-c-brand-1);
-  border-radius: 999px;
-  background: var(--vp-c-bg);
-  color: var(--vp-c-brand-1);
+  border: 1px solid var(--qh-accent);
+  border-radius: var(--qh-radius-pill);
+  background: var(--qh-bg);
+  color: var(--qh-accent);
   font-size: 13px;
   font-weight: 650;
   cursor: pointer;
 }
 .q-reset-btn:hover {
-  background: var(--vp-c-brand-soft);
+  background: var(--qh-accent-soft);
 }
-.q-explorer-empty {
+
+.q-notice-stack {
   display: grid;
-  justify-items: center;
-  gap: 8px;
-  padding: 28px 16px;
-  border: 1px dashed var(--vp-c-divider);
-  border-radius: 14px;
-  background: var(--vp-c-bg);
-  text-align: center;
-  color: var(--vp-c-text-2);
+  gap: 10px;
+  margin-bottom: 14px;
 }
-.q-explorer-empty strong {
-  color: var(--vp-c-text-1);
-  font-size: 16px;
+.q-status-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  padding: 14px 16px;
+  border-radius: var(--qh-radius-md);
+  border: 1px solid var(--qh-amber-border);
+  border-left: 4px solid var(--q-amber);
+  background: var(--qh-amber-bg);
 }
-.q-explorer-empty p {
-  margin: 0 !important;
-  font-size: 14px;
+.q-status-card strong {
+  display: block;
+  margin-top: 4px;
+  font-size: 15px;
+  color: var(--qh-ink);
 }
+.q-status-card p {
+  margin: 4px 0 0 !important;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--qh-ink-muted);
+}
+.q-status-card a {
+  font-size: 13.5px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
 .q-feature-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -346,49 +511,58 @@ function reset() {
 .q-feature-card {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
   margin: 0 !important;
-  padding: 16px;
-  border: 1px solid var(--vp-c-divider);
-  border-radius: 16px;
-  background: var(--vp-c-bg);
+  padding: 15px;
+  border: 1px solid var(--qh-border);
+  border-radius: var(--qh-radius-lg);
+  background: var(--qh-bg);
 }
-.q-feature-top {
+.q-feature-head {
   display: flex;
   align-items: flex-start;
-  gap: 12px;
+  gap: 10px;
 }
-.q-feature-heading {
+.q-feature-title-wrap {
+  flex: 1;
   min-width: 0;
 }
-.q-feature-heading h3 {
+.q-feature-title-wrap h3 {
   margin: 0 !important;
   font-size: 15.5px !important;
   font-weight: 700;
   line-height: 1.3;
-  color: var(--vp-c-text-1);
+  color: var(--qh-ink);
 }
 .q-feature-path {
   margin: 2px 0 0 !important;
   font-size: 12.5px;
-  line-height: 1.4;
-  color: var(--vp-c-brand-1);
+  line-height: 1.35;
+  color: var(--qh-accent);
   font-weight: 600;
 }
 .q-feature-summary {
   margin: 0 !important;
   font-size: 13.5px;
-  line-height: 1.55;
-  color: var(--vp-c-text-1);
+  line-height: 1.5;
+  color: var(--qh-ink);
+}
+.q-feature-meta-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  margin: 0 !important;
+  font-size: 12px;
+  color: var(--qh-ink-subtle);
 }
 .q-feature-note {
   margin: 0 !important;
-  padding: 8px 10px;
-  border-radius: 10px;
-  background: var(--vp-c-bg-soft);
+  padding: 7px 10px;
+  border-radius: var(--qh-radius-sm);
+  background: var(--qh-surface);
   font-size: 12.5px;
   line-height: 1.45;
-  color: var(--vp-c-text-2);
+  color: var(--qh-ink-muted);
 }
 .q-feature-foot {
   display: flex;
@@ -397,35 +571,39 @@ function reset() {
   justify-content: space-between;
   gap: 8px;
   margin-top: auto;
-  padding-top: 6px;
-  border-top: 1px solid var(--vp-c-divider);
+  padding-top: 8px;
+  border-top: 1px solid var(--qh-border);
 }
 .q-os-tags {
   display: flex;
   flex-wrap: wrap;
-  gap: 5px;
+  gap: 4px;
   margin: 0 !important;
   padding: 0 !important;
   list-style: none !important;
 }
 .q-os-tags li {
   margin: 0 !important;
-  padding: 2px 8px;
-  border: 1px solid var(--vp-c-divider);
-  border-radius: 999px;
-  font-size: 11.5px;
+  padding: 2px 7px;
+  border: 1px solid var(--qh-border);
+  border-radius: var(--qh-radius-pill);
+  font-size: 11px;
   font-weight: 600;
-  color: var(--vp-c-text-2);
-  background: var(--vp-c-bg-soft);
+  color: var(--qh-ink-muted);
+  background: var(--qh-surface);
+}
+.q-os-tags li.unavailable {
+  border-style: dashed;
+  opacity: 0.72;
 }
 .q-feature-link {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  min-height: 36px;
+  min-height: 44px;
   font-size: 13.5px;
   font-weight: 650;
-  color: var(--vp-c-brand-1);
+  color: var(--qh-accent);
   text-decoration: none;
 }
 .q-feature-link:hover {
@@ -433,11 +611,37 @@ function reset() {
   text-underline-offset: 3px;
 }
 
+.q-more-wrap {
+  display: flex;
+  justify-content: center;
+  margin-top: 14px;
+}
+
+.q-explorer-empty {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  padding: 24px 16px;
+  border: 1px dashed var(--qh-border-strong);
+  border-radius: var(--qh-radius-lg);
+  background: var(--qh-surface);
+  text-align: center;
+  color: var(--qh-ink-muted);
+}
+.q-explorer-empty strong {
+  color: var(--qh-ink);
+  font-size: 16px;
+}
+.q-explorer-empty p {
+  margin: 0 !important;
+  font-size: 14px;
+}
+
 .q-upcoming-box {
   margin-top: 16px;
-  border: 1px solid var(--vp-c-divider);
-  border-radius: 16px;
-  background: var(--vp-c-bg);
+  border: 1px solid var(--qh-border);
+  border-radius: var(--qh-radius-lg);
+  background: var(--qh-bg);
   overflow: hidden;
 }
 .q-upcoming-box summary {
@@ -446,7 +650,7 @@ function reset() {
   justify-content: space-between;
   gap: 12px;
   min-height: 52px;
-  padding: 12px 16px;
+  padding: 10px 14px;
   cursor: pointer;
   list-style: none;
 }
@@ -455,13 +659,13 @@ function reset() {
 }
 .q-upcoming-box summary strong {
   display: block;
-  font-size: 14.5px;
-  color: var(--vp-c-text-1);
+  font-size: 14px;
+  color: var(--qh-ink);
 }
 .q-upcoming-box summary small {
   display: block;
   font-size: 12.5px;
-  color: var(--vp-c-text-2);
+  color: var(--qh-ink-muted);
 }
 .q-upcoming-box[open] summary svg {
   transform: rotate(180deg);
@@ -471,18 +675,18 @@ function reset() {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
   margin: 0 !important;
-  padding: 0 16px 16px !important;
+  padding: 0 14px 14px !important;
   list-style: none !important;
 }
 .q-upcoming-list li {
   display: flex;
   align-items: flex-start;
-  gap: 12px;
+  gap: 10px;
   margin: 0 !important;
   padding: 12px;
-  border: 1px solid var(--vp-c-divider);
-  border-radius: 12px;
-  background: var(--vp-c-bg-soft);
+  border: 1px solid var(--qh-border);
+  border-radius: var(--qh-radius-md);
+  background: var(--qh-surface);
 }
 .q-upcoming-list strong {
   display: flex;
@@ -490,22 +694,13 @@ function reset() {
   align-items: center;
   gap: 6px;
   font-size: 14px;
-  color: var(--vp-c-text-1);
-}
-.q-upcoming-tag {
-  padding: 1px 7px;
-  border-radius: 999px;
-  border: 1px solid color-mix(in srgb, var(--q-amber) 50%, var(--vp-c-divider));
-  background: color-mix(in srgb, var(--q-amber) 14%, var(--vp-c-bg));
-  color: var(--q-amber-deep);
-  font-size: 11px;
-  font-weight: 700;
+  color: var(--qh-ink);
 }
 .q-upcoming-list p {
   margin: 4px 0 6px !important;
   font-size: 13px;
-  line-height: 1.5;
-  color: var(--vp-c-text-2);
+  line-height: 1.45;
+  color: var(--qh-ink-muted);
 }
 .q-upcoming-list a {
   font-size: 13px;
@@ -513,13 +708,19 @@ function reset() {
 }
 
 @media (max-width: 767px) {
-  .q-explorer {
-    padding: 14px;
+  .q-explorer-top {
+    padding: 12px;
   }
-  .q-explorer-controls,
+  .q-cat-select-wrap {
+    max-width: none;
+    width: 100%;
+  }
   .q-feature-grid,
   .q-upcoming-list {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .q-more-wrap .qh-btn {
+    width: 100%;
   }
 }
 </style>

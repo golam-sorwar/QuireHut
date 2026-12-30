@@ -4,8 +4,15 @@ import { developerTools, sections } from './nav.js'
 const more = {
   start: ['download', 'Download and install'],
   'download-safety': ['shield', 'Download safety'],
-  tools: ['layers', 'Features & guides'],
+  tools: ['layers', 'Features'],
   'whats-new': ['layers', 'What’s new'],
+  pdfs: ['pdf', 'PDFs and forms guide'],
+  'images-scans': ['image', 'Pictures, scans and OCR guide'],
+  spreadsheets: ['table', 'Data Studio and spreadsheets guide'],
+  markdown: ['text', 'Markdown Studio guide'],
+  'media-capture': ['media', 'Video, audio and capture guide'],
+  'computer-care': ['gauge', 'Computer Care guide'],
+  'files-automation': ['layers', 'Files and automation guide'],
   recognition: ['scan', 'Text recognition tests'],
   models: ['layers', 'Optional models'],
   'limitations-reference': ['help', 'Gaps and platforms'],
@@ -42,19 +49,30 @@ for (const [section, terms] of Object.entries({
 }
 
 for (const [target, terms] of Object.entries({
-  '/tools.html#data-studio': ['data studio', 'spreadsheet studio'],
-  '/tools.html#compare-spreadsheets-offline': ['compare spreadsheets', 'compare spreadsheet', 'reconcile spreadsheets'],
-  '/tools.html#compress-a-pdf-to-500-kb': ['500 kb', 'compress pdf', 'compress a pdf'],
-  '/tools.html#make-a-scan-searchable': ['make a scan searchable', 'ocr'],
-  '/tools.html#capture-screenshots-and-record-your-screen': ['record sound', 'screen recording', 'computer sound'],
-  '/tools.html#quirehut-computer-care': ['computer care', 'system care', 'hidden space'],
+  '/guides/spreadsheets.html#compare-spreadsheets-offline': ['data studio', 'spreadsheet studio', 'compare spreadsheets', 'compare spreadsheet', 'reconcile spreadsheets'],
+  '/guides/pdfs.html#compress-a-pdf-to-500-kb': ['500 kb', '500kb', 'compress pdf', 'compress a pdf'],
+  '/guides/pdfs.html#redact-a-pdf': ['redact', 'redact pdf', 'redact a pdf', 'redaction'],
+  '/guides/pdfs.html#print-documents': ['print', 'print pdf'],
+  '/guides/images-scans.html#make-a-scan-searchable': ['make a scan searchable', 'ocr'],
+  '/guides/images-scans.html#scan-from-a-device': ['scanner', 'scan from scanner'],
+  '/guides/media-capture.html#platform-recording-differences': ['record sound', 'screen recording', 'computer sound', 'system audio'],
+  '/guides/computer-care.html#space-map-and-duplicates': ['computer care', 'system care', 'hidden space'],
   '/start.html#install-on-macos': ['mac intel', 'apple silicon']
 })) {
   for (const term of terms) preferredTargets.set(term, target)
 }
 
+export function normalizeSearchQuery(query) {
+  return String(query ?? '')
+    .trim()
+    .replace(/(\d)(kb|mb|gb|px|dpi)\b/gi, '$1 $2')
+    .replace(/\s+/g, ' ')
+}
+
 export function preferTool(hits, query) {
-  const id = preferredTargets.get(query.trim().toLowerCase())
+  const raw = String(query ?? '').trim().toLowerCase()
+  const norm = normalizeSearchQuery(query).toLowerCase()
+  const id = preferredTargets.get(raw) ?? preferredTargets.get(norm)
   if (!id) return hits
   const target = hits.find(hit => hit.id === id)
   return target ? [target, ...hits.filter(hit => hit !== target)] : hits

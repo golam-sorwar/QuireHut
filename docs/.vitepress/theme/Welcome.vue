@@ -1,34 +1,34 @@
 <script setup>
-import { ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { withBase } from 'vitepress'
 import HeroScene from './HeroScene.vue'
-import HomeDevelopers from './HomeDevelopers.vue'
 import Icon from './Icon.vue'
 import release from '../release-assets.json'
 import pdf from '../../screenshots/show-pdf.webp'
-import data from '../../screenshots/show-data.webp'
 import video from '../../screenshots/show-video.webp'
-import timeline from '../../screenshots/show-timeline.webp'
 import mail from '../../screenshots/email-sandbox.png'
-import scan from '../../screenshots/scan.webp'
 import before from '../../screenshots/images-before.jpg'
 import after from '../../screenshots/images-after.jpg'
 import banner from '../../screenshots/images-banner.jpg'
 import square from '../../screenshots/images-square.jpg'
 import portrait from '../../screenshots/images-portrait.jpg'
 
-// The screens are the application itself, working on made-up files. Sizes and differences are what it
-// reported for those files, so change the words only together with the pictures.
+const DOWNLOAD_URL = 'https://quirehut.golamsorwar.com/start.html'
+
 const tools = [
-  ['pdf', 'PDF editor', 'pdf', '/help.html#edit-a-pdf'],
-  ['images', 'Images', 'image', '/help.html#compress-a-picture'],
-  ['data', 'Data Studio', 'table', '/tools.html#data-studio'],
-  ['video', 'Video & audio', 'media', '/help.html#convert-video-or-extract-audio'],
+  ['pdf', 'PDF editor', 'pdf', '/guides/pdfs.html#edit-a-pdf'],
+  ['images', 'Images', 'image', '/guides/images-scans.html#resize-an-image'],
+  ['data', 'Data Studio', 'table', '/guides/spreadsheets.html#compare-spreadsheets-offline'],
+  ['video', 'Video & audio', 'media', '/guides/media-capture.html#convert-video-or-extract-audio'],
   ['email', 'Email Sandbox', 'mail', '/developer-tools.html#email-sandbox']
 ]
 const current = ref('pdf')
 const controls = ref()
 const split = ref(50)
+const isPhone = ref(false)
+const copyState = ref('')
+let copyTimer
+
 function select(event) {
   const index = tools.findIndex(([id]) => id === current.value)
   const next = {
@@ -42,6 +42,25 @@ function select(event) {
   current.value = tools[next][0]
   controls.value.children[next].focus()
 }
+
+async function copyDesktopLink() {
+  clearTimeout(copyTimer)
+  try {
+    await navigator.clipboard.writeText(DOWNLOAD_URL)
+    copyState.value = 'Download link copied'
+  } catch {
+    copyState.value = `Copy: ${DOWNLOAD_URL}`
+  }
+  copyTimer = setTimeout(() => {
+    copyState.value = ''
+  }, 3500)
+}
+
+onMounted(() => {
+  const ua = navigator.userAgent
+  isPhone.value = /Android|Mobile|iPhone|iPad|iPod/i.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)
+})
+onBeforeUnmount(() => clearTimeout(copyTimer))
 
 const outputs = [
   [banner, 'Web banner', '1200 × 630', '31 KB', 1200, 630],
@@ -66,22 +85,19 @@ const videoTools = [
 ]
 
 const promises = [
-  ['globe', 'Works offline', 'Document, picture, spreadsheet and media tools run locally on your computer.'],
-  ['shield', 'Originals stay put', 'Results save as new files unless you explicitly choose Replace.'],
-  ['help', 'Honest warnings', 'When a format or target size cannot keep everything, QuireHut tells you before saving.'],
-  ['code', 'Free & open source', 'Apache 2.0 licence. No account, subscription or usage quota.']
+  ['globe', 'Works offline', 'File tools run locally on your computer with no account.'],
+  ['shield', 'Originals stay safe', 'Results save as new copies unless you choose Replace.'],
+  ['help', 'Honest warnings', 'Tells you upfront if a format or limit cannot keep everything.'],
+  ['code', 'Free & open source', 'Apache 2.0 licence. No subscriptions or quotas.']
 ]
 
 const tasks = [
-  ['Cut and convert a video', 'Mark the parts you don’t want and save the rest in the format you need.', 'convert-video-or-extract-audio', 'media', timeline, 'A video timeline with two ranges marked for removal', 1650, 640],
-  ['Compress a PDF to 500 KB', 'Fit an upload limit and check the small print.', 'compress-a-pdf-to-500-kb', 'pdf'],
-  ['Fill and sign a PDF', 'Complete a form without printing a page.', 'fill-and-sign-a-pdf', 'sign'],
-  ['Resize an image', 'The exact dimensions an application asks for.', 'resize-an-image', 'image'],
-  ['Convert Markdown to PDF', 'Reports with tables and diagrams.', 'convert-markdown-to-pdf', 'text'],
-  ['Compare spreadsheets', 'Match orders to payments in Data Studio and review missing or changed rows.', 'compare-spreadsheets-offline', 'table', data, 'Data Studio comparing orders and payments, with totals and changed rows', 2466, 1290],
-  ['Make a scan searchable', 'Find names and numbers in scanned letters or receipts.', 'make-a-scan-searchable', 'scan', scan, 'Corner handles around a photographed page', 2560, 1600],
-  ['Record your screen', 'Capture screenshots or walkthrough videos on your desktop.', 'capture-and-media', 'media'],
-  ['PDF table to Excel', 'Pull a table out and check uncertain cells.', 'convert-a-pdf-table-to-excel', 'table']
+  ['Compress a PDF to 500 KB', 'Hit strict upload limits and check small print at 200% zoom.', '/guides/pdfs.html#compress-a-pdf-to-500-kb', 'pdf'],
+  ['Compare two spreadsheets', 'Match orders against payments in Data Studio and export exceptions.', '/guides/spreadsheets.html#compare-spreadsheets-offline', 'table'],
+  ['Make a scan searchable', 'Run offline OCR in 60 bundled languages and straighten phone photos.', '/guides/images-scans.html#make-a-scan-searchable', 'scan'],
+  ['Redact or sign a PDF', 'Permanently remove sensitive text, fill forms or sign with a certificate.', '/guides/pdfs.html#redact-a-pdf', 'sign'],
+  ['Cut video & extract audio', 'Trim clips, convert formats, manage subtitles or record your screen.', '/guides/media-capture.html#convert-video-or-extract-audio', 'media'],
+  ['Map storage & clean caches', 'Find hidden space and duplicate files with reversible Safety Net recovery.', '/guides/computer-care.html', 'gauge']
 ]
 
 const journey = [
@@ -90,17 +106,22 @@ const journey = [
   ['disk', 'Save a copy', 'report-edited.pdf']
 ]
 const contacts = [
-  ['File & document processing', 'Local on your computer'],
+  ['Document & file processing', 'Local on your computer'],
   ['Account or sign-in', 'Not needed'],
-  ['Checking for updates', 'Off until you turn it on'],
+  ['Update checks', 'Off until you turn them on'],
   ['Background downloads', 'Off until you turn them on']
 ]
+const devLinks = [
+  ['layers', 'Developer Tools', 'JSON Studio, Email Sandbox, QR labels & more', '/developer-tools.html'],
+  ['terminal', 'Command line', 'Script batches and local test mail with quirehut-cli', '/cli.html'],
+  ['code', 'Architecture', 'How the Rust engines and isolated workers fit together', '/architecture.html'],
+  ['shield', 'Security model', 'Safeguards, platform differences and private reporting', '/security.html']
+]
 const help = [
-  ['book', 'User manual', 'Every tool, step by step', '/help.html'],
-  ['keys', 'Keyboard shortcuts', 'Work faster without the mouse', '/shortcuts.html'],
-  ['gauge', 'Computer Care', 'Map space, caches and safe recovery', '/tools.html#quirehut-computer-care'],
-  ['help', 'Troubleshooting', 'When something doesn’t work', '/troubleshooting.html'],
-  ['chat', 'Report or suggest', 'Tell us about a problem or an idea', 'https://github.com/golam-sorwar/QuireHut/issues/new/choose']
+  ['book', 'Complete user manual', 'Every tool, setting by setting', '/help.html'],
+  ['layers', 'What’s new', 'Current release and upcoming 1.3.0 preview', '/whats-new.html'],
+  ['keys', 'Keyboard shortcuts', 'Work faster from the keyboard', '/shortcuts.html'],
+  ['help', 'Troubleshooting', 'Fix installer warnings and file issues', '/troubleshooting.html']
 ]
 </script>
 
@@ -114,13 +135,19 @@ const help = [
           <span>Windows, macOS &amp; Linux</span>
           <Icon name="arrow" :size="14" />
         </a>
-        <h1 id="welcome">Every everyday file tool,<br><em>offline on your computer</em></h1>
-        <p class="q-lead">Edit PDFs, resize photos, compare spreadsheets, cut video, publish Markdown and check disk space in one free desktop app. No account, no uploads.</p>
+        <h1 id="welcome">Private desktop tools<br>for <em>everyday files</em></h1>
+        <p class="q-lead">Edit PDFs, resize photos, compare spreadsheets, trim video and check disk space offline — free and open source, without an account.</p>
         <div class="q-actions">
           <a class="q-button q-button-main" :href="withBase('/start.html')"><Icon name="download" :size="18" />Download QuireHut</a>
           <a class="q-button q-button-ghost" :href="withBase('/tools.html')">Explore features<Icon name="arrow" :size="18" /></a>
         </div>
-        <p class="q-platforms">Desktop app · On a phone? Browse guides now or <a :href="withBase('/start.html')">copy the download link</a> for your computer.</p>
+        <div v-if="isPhone" class="q-phone-bar">
+          <span>Desktop app for Windows, macOS &amp; Linux.</span>
+          <button type="button" class="q-phone-copy" @click="copyDesktopLink">
+            <Icon name="copy" :size="15" />
+            <span role="status" aria-live="polite">{{ copyState || 'Copy download link' }}</span>
+          </button>
+        </div>
 
         <div ref="controls" class="q-tabs" role="tablist" aria-label="See each tool at work" @keydown="select">
           <button
@@ -138,7 +165,7 @@ const help = [
 
         <div class="q-stage">
           <div id="scene-pdf" class="q-scene q-scene-pdf" :class="{ on: current === 'pdf' }" :inert="current !== 'pdf' ? '' : undefined" role="tabpanel" aria-labelledby="tab-pdf">
-            <a class="q-window" :href="pdf" target="_blank" rel="noopener" aria-label="Open the PDF editor screen at full size in a new tab">
+            <a class="q-window" :href="pdf" target="_blank" rel="noopener" aria-label="Enlarge the PDF editor screenshot">
               <img :src="pdf" alt="A report open in the PDF editor: page thumbnails, a paragraph being rewritten above a table, and font settings" width="2880" height="1800" fetchpriority="high">
             </a>
             <p class="q-note q-note-a"><strong>Type into the page</strong>Rewrite a paragraph where it stands</p>
@@ -177,7 +204,7 @@ const help = [
           <div id="scene-data" class="q-scene q-scene-data" :class="{ on: current === 'data' }" :inert="current !== 'data' ? '' : undefined" role="tabpanel" aria-labelledby="tab-data">
             <div class="q-panel-box">
               <div class="q-score">
-                <p><strong>24 orders against 23 payments</strong>Data Studio pairs rows by order number so you can verify missing or changed entries. <em>(Renamed Spreadsheet Studio in upcoming 1.3.0.)</em></p>
+                <p><strong>24 orders against 23 payments</strong>Data Studio pairs rows by order number so you can verify missing or changed entries. <em>(Expanded into Spreadsheet Studio in upcoming 1.3.0.)</em></p>
                 <ul>
                   <li class="same"><b>19</b>match</li>
                   <li class="changed"><b>3</b>changed</li>
@@ -198,7 +225,7 @@ const help = [
           </div>
 
           <div id="scene-video" class="q-scene q-scene-video" :class="{ on: current === 'video' }" :inert="current !== 'video' ? '' : undefined" role="tabpanel" aria-labelledby="tab-video">
-            <a class="q-window" :href="video" target="_blank" rel="noopener" aria-label="Open the video tool screen at full size in a new tab">
+            <a class="q-window" :href="video" target="_blank" rel="noopener" aria-label="Enlarge the video tool screenshot">
               <img :src="video" alt="Video converter with a preview, a timeline with two ranges removed and format settings" width="2466" height="1840" loading="lazy" decoding="async">
             </a>
             <ul>
@@ -208,11 +235,11 @@ const help = [
 
           <div id="scene-email" class="q-scene q-scene-email" :class="{ on: current === 'email' }" :inert="current !== 'email' ? '' : undefined" role="tabpanel" aria-labelledby="tab-email">
             <ol class="q-flow">
-              <li><Icon name="code" :size="22" /><strong>Your app sends mail</strong><span>A sign-up, invoice or password reset</span></li>
-              <li class="q-catch"><Icon name="shield" :size="22" /><strong>QuireHut catches it</strong><span>On this computer at the port you choose</span></li>
-              <li><Icon name="mail" :size="22" /><strong>You check it here</strong><span>Compare widths, inspect links and copy codes</span></li>
+              <li><Icon name="code" :size="20" /><strong>Your app sends mail</strong><span>A sign-up, invoice or reset</span></li>
+              <li class="q-catch"><Icon name="shield" :size="20" /><strong>QuireHut catches it</strong><span>Locally on the port you choose</span></li>
+              <li><Icon name="mail" :size="20" /><strong>You inspect it here</strong><span>Check widths, links and codes</span></li>
             </ol>
-            <a class="q-window" :href="mail" target="_blank" rel="noopener" aria-label="Open the Email Sandbox screen at full size in a new tab">
+            <a class="q-window" :href="mail" target="_blank" rel="noopener" aria-label="Enlarge the Email Sandbox screenshot">
               <img :src="mail" alt="The same captured sample email at desktop and mobile widths in Email Sandbox" width="2560" height="1600" loading="lazy" decoding="async">
             </a>
             <p class="q-safe"><Icon name="lock" :size="16" />Nothing is ever delivered to a real person, whatever address your app uses.</p>
@@ -226,41 +253,46 @@ const help = [
 
     <ul class="q-promises q-wrap" aria-label="What you can count on">
       <li v-for="[icon, title, detail] in promises" :key="title">
-        <span class="q-mark"><Icon :name="icon" :size="22" /></span>
-        <strong>{{ title }}</strong>
-        <p>{{ detail }}</p>
+        <span class="q-mark"><Icon :name="icon" :size="20" /></span>
+        <div>
+          <strong>{{ title }}</strong>
+          <p>{{ detail }}</p>
+        </div>
       </li>
     </ul>
 
     <section class="q-section q-wrap" aria-labelledby="what-would-you-like-to-do">
-      <h2 id="what-would-you-like-to-do">What would you like to do?</h2>
-      <p class="q-sub">Plain step-by-step guides for {{ release.tag }}. No technical knowledge needed.</p>
-      <div class="q-bento">
-        <a v-for="[title, detail, id, icon, shot, alt, width, height] in tasks" :key="id" :class="{ wide: shot }" :href="withBase('/tools.html#' + id)">
-          <span class="q-mark"><Icon :name="icon" :size="22" /></span>
+      <div class="q-section-bar">
+        <div>
+          <h2 id="what-would-you-like-to-do">What would you like to do?</h2>
+          <p class="q-sub">Focused guides for {{ release.tag }}. Plain steps, real limits.</p>
+        </div>
+        <a class="q-more" :href="withBase('/tools.html')">Search all features <span aria-hidden="true">→</span></a>
+      </div>
+      <div class="q-bento q-bento-compact">
+        <a v-for="[title, detail, link, icon] in tasks" :key="link" :href="withBase(link)">
+          <span class="q-mark"><Icon :name="icon" :size="20" /></span>
           <strong>{{ title }}</strong>
           <span>{{ detail }}</span>
-          <img v-if="shot" :src="shot" :alt="alt" :width="width" :height="height" loading="lazy" decoding="async">
         </a>
       </div>
-      <a class="q-more" :href="withBase('/tools.html')">Browse all features and guides <span aria-hidden="true">→</span></a>
     </section>
 
     <section class="q-wrap q-private-wrap" aria-labelledby="your-files-stay-on-your-computer">
       <div class="q-private">
         <div>
           <h2 id="your-files-stay-on-your-computer">Your files stay on your computer</h2>
-          <p>Edit a PDF, resize a photo or turn a table into Excel locally — without creating an account or sending documents to a cloud service.</p>
+          <p>Work on PDFs, photos, spreadsheets and media locally without creating an account or uploading your documents.</p>
           <div class="q-actions">
             <a class="q-button" :href="withBase('/start.html')"><Icon name="download" />Download and install</a>
-            <a class="q-button q-button-plain" :href="withBase('/privacy.html')">Privacy and local storage</a>
+            <a class="q-button q-button-plain" :href="withBase('/privacy.html')">Privacy and storage</a>
           </div>
           <a class="q-honest" :href="withBase('/limitations.html')">What it can’t do yet <span aria-hidden="true">→</span></a>
         </div>
         <div class="q-home">
           <p class="q-home-name"><Icon name="lock" :size="18" />Your computer</p>
           <ol>
-            <li v-for="[icon, name, file] in journey" :key="name"><span class="q-mark"><Icon :name="icon" /></span><strong>{{ name }}</strong><span>{{ file }}</span></li>
+            <li v-for="[icon, name, file] in journey" :key="name"><span class="q-mark"><Icon :name="icon" :size="18" /></span><strong>{{ name }}</strong><span>{{ file }}</span></li>
           </ol>
           <dl>
             <div v-for="[name, value] in contacts" :key="name"><dt>{{ name }}</dt><dd>{{ value }}</dd></div>
@@ -274,13 +306,28 @@ const help = [
       <aside aria-labelledby="more-help">
         <h2 id="more-help">More help</h2>
         <ul>
-          <li v-for="[icon, name, text, href] in help" :key="name">
-            <a :href="href.startsWith('/') ? withBase(href) : href"><Icon :name="icon" /><span><strong>{{ name }}</strong><small>{{ text }}</small></span></a>
+          <li v-for="[icon, name, text, link] in help" :key="name">
+            <a :href="withBase(link)"><Icon :name="icon" :size="19" /><span><strong>{{ name }}</strong><small>{{ text }}</small></span></a>
           </li>
         </ul>
       </aside>
     </section>
 
-    <HomeDevelopers />
+    <section class="q-dev-compact" aria-labelledby="for-developers">
+      <div class="q-wrap">
+        <div class="q-section-bar">
+          <div>
+            <h2 id="for-developers">Built for developers &amp; IT too</h2>
+            <p class="q-sub">Eight local Developer Tools in {{ release.tag }} plus command-line automation and open-source Rust engines.</p>
+          </div>
+          <a class="q-more" :href="withBase('/developers.html')">Developer overview <span aria-hidden="true">→</span></a>
+        </div>
+        <ul class="q-dev-links">
+          <li v-for="[icon, name, text, link] in devLinks" :key="name">
+            <a :href="withBase(link)"><Icon :name="icon" :size="19" /><strong>{{ name }}</strong><span>{{ text }}</span></a>
+          </li>
+        </ul>
+      </div>
+    </section>
   </main>
 </template>
