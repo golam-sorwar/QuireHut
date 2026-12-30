@@ -1074,11 +1074,12 @@ fn email_sandbox_commands_capture_messages_and_never_deliver() {
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
     let a = app();
-    let free = || TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    // Both stay open until both ports are known, so they are two different ones.
+    let free = [(); 2].map(|_| TcpListener::bind("127.0.0.1:0").unwrap());
+    let [smtp_port, api_port] = free.each_ref().map(|l| l.local_addr().unwrap().port());
+    drop(free);
     let ws = a.call(json!({"do":"mailWorkspace"})).unwrap();
     let mut project = ws["projects"][0]["project"].clone();
-    let smtp_port = free();
-    let api_port = free();
     project["smtpPort"] = json!(smtp_port);
     project["apiPort"] = json!(api_port);
     let view = a.call(json!({"do":"mailUpdateProject","project":project})).unwrap();

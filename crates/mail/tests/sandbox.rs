@@ -732,11 +732,11 @@ fn the_mailbox_and_its_journals_are_private_even_after_upgrade() {
     }
 }
 
-fn free_ipv6_port() -> Option<u16> {
-    TcpListener::bind("[::1]:0")
-        .ok()
-        .and_then(|l| l.local_addr().ok())
-        .map(|a| a.port())
+/// Two different ports. Both stay open until both are known.
+fn free_ipv6_ports() -> Option<(u16, u16)> {
+    let one = TcpListener::bind("[::1]:0").ok()?;
+    let two = TcpListener::bind("[::1]:0").ok()?;
+    Some((one.local_addr().ok()?.port(), two.local_addr().ok()?.port()))
 }
 
 #[test]
@@ -1052,7 +1052,7 @@ fn retention_preview_protects_starred_messages_and_mbox_streams_stable_snapshot(
 
 #[test]
 fn ipv6_loopback_listener_and_api_work_when_available() {
-    let (Some(smtp_p), Some(api_p)) = (free_ipv6_port(), free_ipv6_port()) else {
+    let Some((smtp_p, api_p)) = free_ipv6_ports() else {
         return;
     };
     let dir = tempfile::tempdir().unwrap();
