@@ -332,6 +332,28 @@ it('compares by field with an earlier answer or an example', async () => {
   expect(w.text()).toContain('The two answers match.');
   w.unmount();
 });
+it('checks the whole answer against a schema from the shelf or pasted, in plain words', async () => {
+  localStorage.setItem('quirehut.shared-schemas', JSON.stringify([{ name: 'People', text: '{"type":"array"}' }]));
+  try {
+    const { w, press } = show(reply());
+    await press('Checks');
+    expect(w.find('p.good, p.bad').exists()).toBe(false);
+    const choose = async (picked: string) => {
+      await w.get('select[aria-label="Saved schema"]').setValue(picked);
+      await flushPromises();
+    };
+    await choose('People');
+    expect(w.get('p.good').text()).toBe('The answer fits the schema.');
+    await choose('paste');
+    await w.get('textarea[aria-label="Pasted schema"]').setValue('{"type":"object"}');
+    expect(w.get('p.bad').text()).toContain('First mismatch');
+    await choose('');
+    expect(w.find('p.good, p.bad').exists()).toBe(false);
+    w.unmount();
+  } finally {
+    localStorage.removeItem('quirehut.shared-schemas');
+  }
+});
 it('leaves nothing in a previewed page that a press could follow', () => {
   const away = 'https://example.test/';
   const inside = stillPage(

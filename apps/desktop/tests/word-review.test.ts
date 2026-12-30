@@ -228,7 +228,12 @@ it('pairs a moved paragraph across a new and a missing one, and keeps protected 
     removed: [{ from: 1, at: 1, text: 'Second' }],
   });
   // Copies with the same paragraphs still offer their wording as a suggestion.
-  expect(compare(lines('First', 'B'), lines('First', 'C')).changes).toEqual([{ i: 1, text: 'C' }]);
+  expect(compare(lines('First', 'B'), lines('First', 'C'))).toEqual({
+    changes: [{ i: 1, text: 'C' }],
+    moves: [],
+    added: [],
+    removed: [],
+  });
   // A new or missing paragraph that is not plain words still stops the comparison.
   expect(compare([...lines('First'), { text: 'Now', locked: true }], lines('First'))).toMatch(/do not line up/);
   expect(compare(lines('First'), [...lines('First'), { text: 'Gone', locked: true }])).toMatch(/do not line up/);

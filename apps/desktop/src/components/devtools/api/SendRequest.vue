@@ -12,6 +12,8 @@ import { notices, notify, openReviewedTable } from '@/lib/store';
 import { copyToClipboard, MASKED_SECRET } from '@/lib/devtools';
 import { checkSize, defaults, format, limit } from '@/lib/studio/document';
 import { isSheetMarker, sheetMarkers } from '@/lib/studio/sheet';
+import { savedSchemas } from '@/lib/studio/library';
+import { schemaVerdict } from '@/lib/studio/schema';
 import AnswerCompare from './AnswerCompare.vue';
 import ExpectedAnswer from './ExpectedAnswer.vue';
 import { sessionKey } from './session';
@@ -264,6 +266,20 @@ const checks = computed(() => {
   });
 });
 const foldedTree = useTemplateRef<InstanceType<typeof AnswerTree>>('foldedTree');
+// The shelf is read again each time the Checks view opens, so a schema saved elsewhere appears.
+const shelf = ref(savedSchemas()),
+  schemaName = ref(''),
+  schemaText = ref('');
+watch(tab, (t) => {
+  if (t === 'Checks') shelf.value = savedSchemas();
+});
+watch(schemaName, (name) => {
+  if (name !== 'paste') schemaText.value = shelf.value.find((s) => s.name === name)?.text ?? '';
+});
+const verdict = computed(() =>
+  response.value && schemaText.value.trim() ? schemaVerdict(response.value.body, schemaText.value) : '',
+);
+const fits = computed(() => verdict.value === 'The answer fits the schema.');
 async function showField(field: string) {
   tab.value = 'Body';
   tree.value = true;
@@ -584,6 +600,26 @@ async function copy(text: string) {
               <button type="button" class="btn quiet" @click="showField(item.field)">Show field</button>
             </template>
           </p>
+          <div class="quick">
+            <label
+              >Check against a schema
+              <select class="select" v-model="schemaName" aria-label="Saved schema">
+                <option value="">Choose a saved schema…</option>
+                <option v-for="s of shelf" :key="s.name" :value="s.name">{{ s.name }}</option>
+                <option value="paste">Paste a schema…</option>
+              </select>
+            </label>
+            <textarea
+              v-if="schemaName === 'paste'"
+              v-model="schemaText"
+              class="input"
+              aria-label="Pasted schema"
+              placeholder='{"type":"object","required":["id"]}'
+              rows="3"
+              spellcheck="false"
+            ></textarea>
+          </div>
+          <p v-if="verdict" :class="fits ? 'good' : 'bad'">{{ verdict }}</p>
         </template>
       </section>
     </template>
@@ -626,6 +662,9 @@ async function copy(text: string) {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+}
+.quick textarea.input {
+  flex-basis: 100%;
 }
 .list-choice {
   display: flex;

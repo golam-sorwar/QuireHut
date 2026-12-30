@@ -1,7 +1,7 @@
 import { flushPromises, mount } from '@vue/test-utils';
 import { afterEach, expect, it, vi } from 'vitest';
 import * as bridge from '@/lib/bridge';
-import { compareWork, comparisonFits } from '@/lib/comparisonSize';
+import { compareWork, comparisonFits, rowsWork } from '@/lib/comparisonSize';
 import { defaultReconcileOptions, suggestMappings, type DataTable, type ReconcileReport } from '@/lib/data';
 import DataStudio from '@/views/DataStudio.vue';
 import compared from './fixtures/data-review-compared.json';
@@ -201,6 +201,8 @@ it('says how much work a comparison may be before it starts', () => {
   expect(compareWork(small, small)).toBe('about 4 rows');
   expect(compareWork(medium, medium)).toBe('about 12,000 rows · may take a moment');
   expect(compareWork(large, large)).toBe('about 120,000 rows · may take a minute');
+  expect(rowsWork(9_999)).toBe('about 9,999 rows');
+  expect(rowsWork(10_000)).toBe('about 10,000 rows · may take a moment');
 });
 
 it('shows the row count and plain time words while a large comparison is checked', async () => {

@@ -21,7 +21,14 @@
 - Protect cookies and passwords echoed in API answers from being passed to later requests.
 - Keep amounts such as 450.00 numeric in Excel copies. Count selected text identifiers without adding them up.
 - Check named replacements and clock changes in Developer Tools. Map label columns and save Code 39 barcodes or a ZIP of individual SVG or PNG pictures.
+- Check the listed values of a schema in JSON Studio, take the schema's names and values as suggestions while writing, fold several regions at once and get an unfinished draft back after leaving. Name a schema to save and reuse it on this computer.
+- Check a pasted JWT signature against a pasted shared key. The key is used once and never saved. Tokens signed another way, such as RS or ES, are named as not supported here.
 - Compare an imported API description with the open project and add only new requests. Existing edits and checks stay in place.
+- Update an existing request's address and headers from a changed description after confirming each change. A changed method counts as a different request.
+- Replay a sequence of mock answers in order, and start it over with **Reset scenario** when the next send needs the first answer again.
+- Gather the linked next pages of a sent answer into one table with **Collect all pages**. Gathering stops at 50 pages or 100,000 rows.
+- Let a run step wait for a chosen status and check again for up to a minute, and run a step only when an earlier step of the same row answered with the status you chose.
+- Check an answer against a saved schema beside the other checks of a request, and read the first mismatch in plain words.
 - Check API connections and automatic updates in Privacy. Pin Developer Tools for the session. Compare plain and formatted email, inspect message parts and find missing images without contacting a website.
 - Reopen an unchanged Word copy to refresh a linked spreadsheet table on this computer. Add numbered references, review moved, new and missing paragraphs and restore wording or a missing paragraph from an earlier copy.
 - Insert numbered captions and cross-references as editable text. The numbers count again when paragraphs change place or go away; check cross-references and citations in the text after rearranging.

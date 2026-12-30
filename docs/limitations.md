@@ -56,6 +56,7 @@ When you compare or clean tables:
 - Check the date order before comparing, so `01/02` means the same in both files.
 - An unclear amount such as `13,734` is listed for you to decide. It is not guessed or added to totals.
 - Check currency totals yourself when amounts use several currencies.
+- Finding where a value is used looks at the sheet that is open. A formula on another sheet that uses the cell is not found.
 
 ### Editing spreadsheets, documents and notes {#spreadsheets-document-previews-and-notes}
 
@@ -113,6 +114,8 @@ Check suggested repairs before applying them. Changing formats can change the or
 [Code checking](developer-tools.md#check-a-picture) reads clear PNG or JPEG pictures. It can miss rotated, blurred or crowded codes. Code 39 uses the basic alphabet without an extra check digit. Try the printed result before using it. [Batch](developer-tools.md#plan-a-batch) saves a printable PDF. The layout shows positions. Check a printed page at actual size before using label stock.
 
 [Log Filter](developer-tools.md#logs-env-compare) reads large files in sections. Reopen the log if it changes. Narrow your filter if the saved report would exceed the [size limit](limits.md#developer-tools). Choose the file encoding yourself for older text without a marker. Hidden values can still appear in unusual fields. [Review the result before sharing](privacy.md#what-can-remain-on-disk). An email preview can differ from a real inbox. [Email Sandbox](developer-tools.md#inspect-a-message) never delivers test messages, opens outside links or predicts which messages will reach a recipient.
+
+In the [JWT inspector](developer-tools.md#har-jwt-inspector), a signature check compares a token with a shared key you paste. It covers tokens signed with one shared key only. Tokens signed with a pair of keys are named as not supported here. The key is used once and never saved.
 
 ## QuireHut Computer Care
 

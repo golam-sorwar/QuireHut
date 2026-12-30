@@ -139,6 +139,12 @@ function draw() {
   const now = pages.value[shown.value];
   if (!now) return;
   const paper = host.appendChild(sheetPage(now.part, now.index, now.spot));
+  // The band stands on the preview only. The printed page comes from the worker and keeps its own edge.
+  if (now.part.plan.cut) {
+    const edge = paper.appendChild(document.createElement('div'));
+    edge.className = 'cut-edge';
+    edge.title = 'A row or column is larger than the page. Its end will be missing.';
+  }
   const [width, height] = paperOf(now.part.page).map((mm) => mm * (96 / 25.4)) as [number, number];
   const room = Math.min(((host.clientWidth || 424) - 24) / width, ((host.clientHeight || 504) - 24) / height, 1);
   Object.assign(paper.style, {
@@ -483,6 +489,17 @@ summary {
 }
 .sheet-page:last-child {
   break-after: auto;
+}
+/* Marks the edge where a row or column runs past the paper. Only the preview draws it. */
+.sheet-page .cut-edge {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 6px;
+  background: var(--tint);
+  border-top: 2px solid var(--tint-ink);
+  pointer-events: none;
 }
 .sheet-page.measuring {
   position: fixed;

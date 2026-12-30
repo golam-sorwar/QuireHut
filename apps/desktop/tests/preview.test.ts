@@ -358,9 +358,14 @@ it('links to a page over the margin only when the pages are on the screen', asyn
     // The pages are still being opened. A link to one of them would do nothing.
     expect(finish).toBeDefined();
     expect(w.find('[aria-label="Over the margin"]').exists()).toBe(false);
+    expect(w.find('.over-edge').exists()).toBe(false);
     const page = { width: 600, height: 800, rotation: 0, label: null };
     finish({ ...session('pages'), info: { type: 'pdf', pages: [page, page] } as never });
     await flushPromises();
+    // Only the tile whose content runs past the page carries the band, named by the same words.
+    const bands = w.findAll('.over-edge');
+    expect(bands).toHaveLength(1);
+    expect(bands[0]!.attributes('aria-label')).toBe('Over the margin: Text');
     await w.get('[aria-label="Over the margin"] button').trigger('click');
     expect(turned).toHaveBeenCalledTimes(1);
     expect((turned.mock.contexts[0] as Element).getAttribute('label')).toBe('Page 2');

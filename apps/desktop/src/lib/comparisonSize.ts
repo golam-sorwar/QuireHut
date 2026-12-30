@@ -13,7 +13,11 @@ type Export = { format: string; report: ReconcileReport };
 /** Plain words for the work ahead, shown while the size is checked. The comparison itself,
  * not this count, decides whether it fits, so the words never promise a time. */
 export function compareWork(leftTable: DataTable, rightTable: DataTable): string {
-  const rows = leftTable.rows.length + rightTable.rows.length;
+  return rowsWork(leftTable.rows.length + rightTable.rows.length);
+}
+
+/** The same plain words for one list of rows, such as an export of a whole table. */
+export function rowsWork(rows: number): string {
   const pace = rows >= 100_000 ? ' · may take a minute' : rows >= 10_000 ? ' · may take a moment' : '';
   return `about ${rows.toLocaleString()} rows${pace}`;
 }

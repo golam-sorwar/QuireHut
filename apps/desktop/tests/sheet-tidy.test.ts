@@ -74,3 +74,36 @@ it('keeps a paper size of the workbook that has no name here', async () => {
   await press(print, 'Keep with the workbook');
   expect(keep.mock.calls[0]![0].paper).toBeNull();
 });
+
+it('marks the edge of a page whose content runs past the paper, and leaves other pages bare', async () => {
+  const cells = (width: number) => ({
+    rows: [1, 2].map((source) => ({ source, cells: [{ text: String(source) }] })),
+    columns: [{ source: 1, width }],
+    titleRows: [],
+    titleColumns: [],
+    most: 0,
+    file: 'a.xlsx',
+    sheet: 'Data',
+  });
+  const print = (width: number) =>
+    mount(PrintSheet, {
+      props: {
+        page: plainPage(),
+        address: 'A1',
+        keeps: false,
+        busy: false,
+        read: () => Promise.resolve([{ data: cells(width), page: null }]),
+        keep: () => Promise.resolve(true),
+      },
+      global: { stubs: { teleport: true } },
+    });
+  const wide = print(5000);
+  await flushPromises();
+  expect(wide.get('.cut-edge').attributes('title')).toContain('larger than the page');
+  wide.unmount();
+  await flushPromises();
+  const narrow = print(100);
+  await flushPromises();
+  expect(narrow.find('.cut-edge').exists()).toBe(false);
+  narrow.unmount();
+});
