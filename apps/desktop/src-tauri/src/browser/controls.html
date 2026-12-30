@@ -131,8 +131,9 @@
     .tab.pinned {flex-basis:144px}
     .tab.loading .label svg {border:2px solid var(--line);border-top-color:var(--accent);border-radius:50%;stroke:none}
     .tab:has(.badge) {min-width:155px}
-    #allTabs {scroll-padding-top:44px}
-    #allTabs .bar {height:34px;margin:0 0 5px;position:sticky;top:0;z-index:1;background:var(--bg)}
+    #allTabs {scroll-padding-top:44px;padding-top:0}
+    #allTabs .filter {position:sticky;top:0;z-index:1;padding:5px 0;background:var(--card)}
+    #allTabs .bar {height:34px;margin:0}
     #allTabs [aria-current=true] {background:var(--soft);color:var(--accent)}
     .tab.asleep .label { font-style:italic }
     #message:not(:empty) {margin-bottom:16px}
@@ -458,7 +459,9 @@
 <div id="profilePopup" class="popup" role="group" aria-label="Browsing session"></div>
 <div id="sitePopup" class="popup" role="group" aria-label="Site information"></div>
 <div id="allTabs" class="popup" role="group" aria-label="All tabs">
-  <label class="bar"><svg aria-hidden="true"><use href="#search"/></svg><input id="quickFilter" aria-label="Search tabs" placeholder="Search tabs" autocomplete="off" spellcheck="false"></label>
+  <div class="filter">
+    <label class="bar"><svg aria-hidden="true"><use href="#search"/></svg><input id="quickFilter" aria-label="Search tabs" placeholder="Search tabs" autocomplete="off" spellcheck="false"></label>
+  </div>
   <p hidden>No matching tabs.</p>
 </div>
 <div id="extraTools" class="popup" role="group" aria-label="More actions">
