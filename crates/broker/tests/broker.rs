@@ -3495,6 +3495,36 @@ fn system_care_applies_only_the_previewed_cache_and_can_restore_before_discard()
 }
 
 #[test]
+fn a_first_quick_reading_never_replaces_the_complete_saved_map() {
+    // Use a separate process so that only a made-up home folder is read.
+    const FIXTURE: &str = "QH_SYNTHETIC_MAP_HOME";
+    if std::env::var_os(FIXTURE).is_none() {
+        let home = tempfile::Builder::new().prefix("sample-").tempdir().unwrap();
+        let root = home.path().canonicalize().unwrap();
+        std::fs::create_dir(root.join("Documents")).unwrap();
+        std::fs::write(root.join("Documents/a.txt"), b"made up").unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "a_first_quick_reading_never_replaces_the_complete_saved_map"])
+            .env("HOME", &root)
+            .env("USERPROFILE", &root)
+            .env(FIXTURE, "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let a = app();
+    let mut settings = a.call(json!({"do":"settings"})).unwrap();
+    settings["careFolderChoice"] = json!(true);
+    settings["careSaveMap"] = json!(true);
+    a.call(json!({"do":"setSettings","settings":settings})).unwrap();
+    let saved = a.dir.path().join("config/care-space-cache.json");
+    let quick = a.call(json!({"do":"careSpace","id":"quick","personal":true})).unwrap();
+    assert_eq!(quick["space"]["continuing"], true);
+    assert!(!saved.exists(), "a quick reading stops early and is not kept");
+}
+
+#[test]
 fn computer_care_cannot_measure_or_open_private_places_without_a_folder_choice() {
     let a = app();
     for protected in [true, false] {

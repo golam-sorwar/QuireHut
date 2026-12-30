@@ -306,3 +306,46 @@ it('does not silently fall back to another picker after cancellation, identity f
   expect(openTool).not.toHaveBeenCalled();
   w.unmount();
 });
+
+it('keeps the saved map in view until the complete reading replaces it', async () => {
+  settings.careFolderChoice = true;
+  settings.careSaveMap = true;
+  const named = (name: string, continuing: boolean, free: number) => {
+    const reading = sample();
+    return {
+      ...reading,
+      free,
+      rows: [asRow({ name, logical: 70e9, allocated: 70e9, files: 4 })],
+      space: { ...reading.space!, continuing },
+    };
+  };
+  let finish!: (value: unknown) => void;
+  const complete = () => new Promise((resolve) => (finish = resolve));
+  call.mockImplementation(async (name: string) => {
+    if (name === 'careSavedMap') return { savedAt: 5, map: named('Saved films', false, 30e9) };
+    if (name === 'careSpace') return named('First few files', true, 20e9);
+    return name === 'careSpaceDeep' ? complete() : null;
+  });
+  let review!: ReturnType<typeof useCareReview>;
+  const wrapper = mount(
+    defineComponent({
+      setup() {
+        review = useCareReview(
+          'drive',
+          computed(() => true),
+        );
+        return () => h('div');
+      },
+    }),
+  );
+  const row = () => review.drive.value?.rows[0]?.name;
+  await review.mapDrive();
+  await flushPromises();
+  expect(row()).toBe('Saved films');
+  expect(review.drive.value?.free).toBe(20e9);
+  finish(named('All films', false, 20e9));
+  await flushPromises();
+  expect(row()).toBe('All films');
+  wrapper.unmount();
+  settings.careSaveMap = undefined;
+});

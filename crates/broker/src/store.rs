@@ -3941,12 +3941,10 @@ impl Broker {
                 if personal || libraries {
                     self.care_folder_access()?;
                 }
+                // This reading stops early. Only the complete one is worth remembering.
                 let result = self.care.space(self, &id, personal, libraries)?;
                 if personal || libraries {
                     self.care_folder_access()?;
-                    if self.lock().settings.care_save_map == Some(true) {
-                        let _ = crate::system_care::save_map_cache(self.config(), &result);
-                    }
                 }
                 to_json(result)
             }

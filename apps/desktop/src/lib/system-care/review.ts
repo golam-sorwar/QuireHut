@@ -60,7 +60,7 @@ export function useCareReview(tabId: string, visible: ComputedRef<boolean>) {
     mapIssue.value = 'Check stopped. The previous map is unchanged.';
     void call('cancelSystemCare', { id }).catch(() => {});
   }
-  async function finishDrive(id: string, include: boolean, media: boolean) {
+  async function finishDrive(id: string, include: boolean, media: boolean, remembered: boolean) {
     try {
       const reading = await call('careSpaceDeep', { id, personal: include, libraries: media });
       if (mapping.value !== id || !visible.value) return;
@@ -68,7 +68,8 @@ export function useCareReview(tabId: string, visible: ComputedRef<boolean>) {
       drive.value = reading;
       mappedAt.value = Date.now();
     } catch {
-      if (mapping.value === id) mapIssue.value = 'Showing the first reading. Recheck to finish measuring.';
+      if (mapping.value === id)
+        mapIssue.value = `Showing the ${remembered ? 'saved map' : 'first reading'}. Recheck to finish measuring.`;
     } finally {
       if (mapping.value === id) mapping.value = '';
     }
@@ -105,11 +106,12 @@ export function useCareReview(tabId: string, visible: ComputedRef<boolean>) {
     const id = crypto.randomUUID();
     mapping.value = id;
     mapIssue.value = '';
+    let remembered: CareFolder | null = null;
     if (include && !drive.value && settings.careSaveMap === true) {
       try {
         const cached = await call('careSavedMap');
         if (mapping.value === id && visible.value && cached?.map && typeof cached.map === 'object') {
-          drive.value = cached.map as CareFolder;
+          remembered = drive.value = cached.map as CareFolder;
           personal.value = include;
           libraries.value = media;
           mappedAt.value = cached.savedAt;
@@ -122,15 +124,17 @@ export function useCareReview(tabId: string, visible: ComputedRef<boolean>) {
       const reading = await call('careSpace', { id, personal: include, ...(media ? { libraries: true } : {}) });
       if (mapping.value !== id || !visible.value) return;
       if (!reading || !Array.isArray(reading.rows)) throw new Error();
-      drive.value = reading;
+      const early = remembered && reading.space?.continuing === true;
+      // The first reading stops early, so the saved map says more. Free space is always the current one.
+      drive.value = early ? { ...remembered!, free: reading.free, capacity: reading.capacity } : reading;
       personal.value = include;
       libraries.value = media;
-      mappedAt.value = Date.now();
+      if (!early) mappedAt.value = Date.now();
       if (reading.space?.continuing) {
         // The first result is useful immediately. Scope changes and cancellation invalidate the background reading.
         const next = crypto.randomUUID();
         mapping.value = next;
-        void finishDrive(next, include, media);
+        void finishDrive(next, include, media, !!early);
       }
     } catch {
       if (mapping.value === id) {
