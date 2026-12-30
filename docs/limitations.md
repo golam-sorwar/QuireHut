@@ -154,6 +154,8 @@ Right-click rewriting supports some plain text fields. Use the Browser draft for
 
 Browser and Writing Assistant can each be disabled. Closing Browser, quitting, installing an update, disabling Browser or resetting features can ask you to review its work. **Keep open** cancels the action. **Send to Studio** sends only the Browser draft and keeps Browser open; review and save it before trying again. Only the guide can be removed and reinstalled separately.
 
+If Browser stops answering, [wait or cancel](help.md#recovery-and-sync-safety) to protect your work. Forcing Browser to close can lose any changes since the last recovery copy. If Browser loses contact with QuireHut, copy your text before closing it.
+
 ## Local test services
 
 Email Sandbox and the mock server are for local test programs, not website access or sharing with other computers. Their web interfaces reject requests carrying browser information. Use made-up data. Other local programs can still access a running service. Stop it when finished.

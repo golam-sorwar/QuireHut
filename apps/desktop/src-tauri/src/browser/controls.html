@@ -1516,14 +1516,24 @@ function renderSiteTools(privateTab) {
   byId('alwaysExternal').disabled = privateTab || available === false;
   byId('alwaysExternal').checked = Boolean(currentAlwaysExternal);
 }
+let ownerNotice = '';
+const sendStudio = byId('sendStudio');
+window.ownerDisconnected = () => {
+  ownerNotice = 'Browser lost contact with QuireHut. Copy unsaved work before closing Browser.';
+  sendStudio.hidden = true;
+  delete sendStudio.dataset.action;
+  window.writingDisconnected?.(ownerNotice);
+  if (state) renderNotices(state.readers?.some(reader => reader.current && reader.private), false);
+  reportChrome();
+};
 function renderNotices(privateTab, failed) {
-  const text = privateTab ? '' : [state.studioNotice, state.sessionNotice, state.libraryNotice, state.sitePrefs?.notice].filter(Boolean).join(' ');
+  const text = privateTab ? '' : [!ownerNotice && state.studioNotice, state.sessionNotice, state.libraryNotice, state.sitePrefs?.notice].filter(Boolean).join(' ');
   const message = failed ? 'This page could not open. Close the window and try again.' : state.nav.message;
   byId('message').textContent = [message, text].filter(Boolean).join(' ');
   // A live or Reader page hides <main>. Keep notices above the native page.
   const status = byId('studioStatus');
-  status.hidden = !text || !document.querySelector('main').hidden;
-  status.textContent = status.hidden ? '' : text;
+  status.textContent = [ownerNotice, document.querySelector('main').hidden && text].filter(Boolean).join(' ');
+  status.hidden = !status.textContent;
 }
 window.articleReceipt = message => {
   if (!state?.studioSource || byId('sendStudio').hidden) return;
@@ -1965,7 +1975,7 @@ function render(next, failed) {
   byId('reload').disabled = !next.active || panel || project;
   byId('stop').hidden = !nav.loading;
   renderNotices(privateTab, failed);
-  if (next.studioNotice) {
+  if (next.studioNotice && !ownerNotice) {
     const dn = byId('draftNotice');
     if (dn) dn.textContent = next.studioNotice;
   }
@@ -1998,8 +2008,7 @@ function render(next, failed) {
   renderSplit();
   byId('darkenButton').hidden = !web || panel || privateTab;
   renderSiteTools(privateTab);
-  const sendStudio = byId('sendStudio');
-  sendStudio.hidden = !web || privateTab || !current || !next.studioSource?.startsWith(current.id + ':');
+  sendStudio.hidden = !!ownerNotice || !web || privateTab || !current || !next.studioSource?.startsWith(current.id + ':');
   if (sendStudio.hidden) delete sendStudio.dataset.action;
   else sendStudio.dataset.action = 'send-studio:' + next.studioSource;
   renderSitePrefsList(next.sitePrefs ?? {});
@@ -2559,6 +2568,7 @@ document.addEventListener('keydown', event => {
 // The window calls this for keys it received while a page had the focus, and
 // for its menu. An open dialog keeps its keys, as it does for real ones.
 window.pressKey = (key, shiftKey) => {
+  if (document.body.inert) return;
   const dialog = document.querySelector('dialog[open]');
   if (key === 'F6') {
     if (state && !dialog) cycleFocus(shiftKey, true);

@@ -19,6 +19,7 @@ function setup(platform?: string, observed?: Map<HTMLElement, () => void>) {
     updateResources(snapshot: object): void;
     updatePage(snapshot: object): void;
     articleReceipt(message: string): void;
+    ownerDisconnected(): void;
     updateOrigin(snapshot: object): void;
     downloadChanged(event: { id: string; download: object | null }): void;
     pressKey(key: string, shift: boolean): void;
@@ -1820,6 +1821,27 @@ describe('Browser chrome Slice 1 theme, a11y, fixture gating, and streamlined re
       dom.articleReceipt('Late receipt');
       expect(el('#studioStatus').textContent).not.toContain('Late receipt');
     }
+    expect(sent).toEqual([]);
+  });
+
+  it('removes the article action on disconnect and keeps the copy warning across tab changes', () => {
+    const { dom, el, render, reader, sent } = setup();
+    render({ studioSource: '47:3' });
+    expect(el('#sendStudio').hidden).toBe(false);
+    dom.ownerDisconnected();
+    const check = () => {
+      expect(el('#sendStudio').hidden).toBe(true);
+      expect(el('#sendStudio').dataset.action).toBeUndefined();
+      el('#sendStudio').click();
+      dom.articleReceipt('Late receipt');
+      expect(el('#studioStatus').hidden).toBe(false);
+      expect(el('#studioStatus').textContent).toMatch(/copy unsaved work/i);
+    };
+    check();
+    render({ active: null, readers: [] });
+    check();
+    render({ studioSource: '52:4', readers: [{ ...reader, id: '52' }] });
+    check();
     expect(sent).toEqual([]);
   });
 

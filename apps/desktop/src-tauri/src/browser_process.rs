@@ -8,8 +8,9 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
     mpsc, Arc, Mutex,
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
 
 const SWITCH: &str = "--offline-browser";
 const HELLO: &[u8] = b"quirehut-browser-v1\n";
@@ -116,6 +117,9 @@ pub(crate) fn parse_studio_handoff(line: &str) -> Option<StudioHandoff> {
 const START_ERROR: &str = "Browser could not start. Check the system web engine and try again.";
 const STOP_ERROR: &str = "Browser is not responding. Wait and try again. Forcing it to close may lose unsaved writing.";
 const STAY: &str = "Browser stayed open. Nothing was closed.";
+const FORCED: &str = "Browser closed. Check your work before trying again.";
+const WAIT: &str = "Wait";
+const FORCE: &str = "Force close Browser";
 const SILENCE: Duration = Duration::from_secs(3);
 
 // The helper can outlive its parent, even when recovery is off. Never replace
@@ -200,6 +204,8 @@ fn frames(mut reader: impl BufRead, mut receive: impl FnMut(&str)) {
 
 struct Session {
     input: ChildStdin,
+    child: Arc<Mutex<std::process::Child>>,
+    ask: Box<dyn FnMut() -> MessageDialogResult + Send>,
     exited: mpsc::Receiver<bool>,
     replies: mpsc::Receiver<String>,
     attempt: u64,
@@ -261,6 +267,9 @@ impl Session {
         let mut child = cmd.spawn().map_err(|_| START_ERROR)?;
         let mut input = child.stdin.take().ok_or(START_ERROR)?;
         let output = child.stdout.take().ok_or(START_ERROR)?;
+        let child = Arc::new(Mutex::new(child));
+        let process = child.clone();
+        let owner = app.clone();
         let (start, ready) = mpsc::sync_channel(1);
         let (reply, replies) = mpsc::sync_channel(8);
         let (end, exited) = mpsc::sync_channel(1);
@@ -278,12 +287,19 @@ impl Session {
                             crate::tray::show(handle);
                         }
                     } else if line.starts_with("close:") && line.len() < 64 {
-                        let _ = reply.try_send(line.trim_end().to_owned());
+                        // Only heartbeats can be dropped while the native dialog is open.
+                        let answer = line.trim_end().to_owned();
+                        if answer.ends_with(":asking") {
+                            let _ = reply.try_send(answer);
+                        } else {
+                            let _ = reply.send(answer);
+                        }
                     } else if let (Some(handle), Some(handoff)) = (&app, parse_studio_handoff(line)) {
                         let _ = handle.emit_to("main", "browser-studio-handoff", handoff);
                     }
                 });
                 // Pipe EOF is not proof that a Windows installer can replace the executable.
+                let Ok(mut child) = process.lock() else { return };
                 if let Ok(status) = child.wait() {
                     let _ = end.send(status.success());
                 }
@@ -292,6 +308,19 @@ impl Session {
         input.write_all(HELLO).map_err(|_| START_ERROR)?;
         let mut session = Self {
             input,
+            child,
+            ask: Box::new(move || {
+                let Some(main) = owner.as_ref().and_then(|app| app.get_webview_window("main")) else {
+                    return MessageDialogResult::Cancel;
+                };
+                main.dialog()
+                    .message("Browser hasn’t answered yet.\n\nForcing it to close stops downloads and loses unsaved website edits. Only the last saved draft, if any, can be recovered. QuireHut will stay open.")
+                    .title("QuireHut Browser")
+                    .parent(&main)
+                    .kind(MessageDialogKind::Warning)
+                    .buttons(MessageDialogButtons::YesNoCancelCustom(WAIT.into(), FORCE.into(), "Cancel".into()))
+                    .blocking_show_with_result()
+            }),
             exited,
             replies,
             attempt: 0,
@@ -321,16 +350,47 @@ impl Session {
         )
     }
 
-    fn prepare(&mut self) -> Result<(), &'static str> {
+    fn prepare(&mut self, exited: &mut bool) -> Result<(), &'static str> {
         self.attempt += 1;
         let id = self.attempt;
         writeln!(self.input, "prepare:{id}").map_err(|_| STOP_ERROR)?;
+        let prefix = format!("close:{id}:");
+        let mut deadline = Instant::now() + SILENCE;
         loop {
-            // A responsive close question sends a heartbeat until answered.
-            let answer = self.replies.recv_timeout(SILENCE).map_err(|_| STOP_ERROR)?;
-            match answer.strip_prefix(&format!("close:{id}:")) {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let answer = match self.replies.recv_timeout(remaining) {
+                Ok(answer) => answer,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Err(STOP_ERROR),
+                Err(mpsc::RecvTimeoutError::Timeout) => match (self.ask)() {
+                    MessageDialogResult::Custom(choice) if choice == WAIT => {
+                        deadline = Instant::now() + SILENCE;
+                        continue;
+                    }
+                    MessageDialogResult::Custom(choice) if choice == FORCE => {
+                        // Allow a heartbeat already on its way from a recovered prompt.
+                        match self.replies.recv_timeout(Duration::from_millis(1250)) {
+                            Ok(_) => return Err(STAY),
+                            Err(mpsc::RecvTimeoutError::Disconnected) => return Err(STOP_ERROR),
+                            Err(mpsc::RecvTimeoutError::Timeout) => {}
+                        }
+                        // Never wait on the reaper or target a recycled process id.
+                        let mut child = self.child.try_lock().map_err(|_| STOP_ERROR)?;
+                        if child.try_wait().map_err(|_| STOP_ERROR)?.is_some() {
+                            return Err(STOP_ERROR);
+                        }
+                        child.kill().map_err(|_| STOP_ERROR)?;
+                        drop(child);
+                        self.exited.recv_timeout(SILENCE).map_err(|_| STOP_ERROR)?;
+                        *exited = true;
+                        return Err(FORCED);
+                    }
+                    _ => return Err(STAY),
+                },
+            };
+            match answer.strip_prefix(&prefix) {
                 Some("clear") => return Ok(()),
                 Some("stay") => return Err(STAY),
+                Some("asking") => deadline = Instant::now() + SILENCE,
                 _ => continue,
             }
         }
@@ -411,7 +471,7 @@ impl DesktopFeatures {
             return finish(None);
         }
         let mut exited = false;
-        let result = live.prepare().map_err(String::from).and_then(|()| {
+        let result = live.prepare(&mut exited).map_err(String::from).and_then(|()| {
             finish(Some(&mut || {
                 writeln!(live.input, "commit:{}", live.attempt).map_err(|_| STOP_ERROR)?;
                 let reply = live.replies.recv_timeout(SILENCE).map_err(|_| STOP_ERROR)?;
@@ -427,6 +487,7 @@ impl DesktopFeatures {
             *slot = None;
         } else {
             let _ = writeln!(live.input, "cancel:{}", live.attempt);
+            while live.replies.try_recv().is_ok() {}
         }
         result
     }
@@ -438,10 +499,10 @@ impl DesktopFeatures {
         self.stop(|commit| commit.map_or(Ok(()), |close| close().map_err(String::from)))
             .map_err(|why| {
                 self.resume();
-                if why == STAY {
-                    STAY
-                } else {
-                    STOP_ERROR
+                match why.as_str() {
+                    STAY => STAY,
+                    FORCED => FORCED,
+                    _ => STOP_ERROR,
                 }
             })
     }
@@ -600,6 +661,8 @@ mod tests {
         let state = DesktopFeatures::new(Default::default());
         *state.session.lock().unwrap() = Some(Session {
             input,
+            child: Arc::new(Mutex::new(child)),
+            ask: Box::new(|| panic!("already exited")),
             exited,
             replies: mpsc::channel().1,
             attempt: 0,
@@ -650,6 +713,8 @@ mod tests {
         let state = DesktopFeatures::new(Default::default());
         *state.session.lock().unwrap() = Some(Session {
             input,
+            child: Arc::new(Mutex::new(child)),
+            ask: Box::new(|| panic!("disconnected")),
             exited,
             replies: mpsc::channel().1,
             attempt: 0,
@@ -674,14 +739,17 @@ mod tests {
         let (reply, replies) = mpsc::channel();
         reply.send("close:1:asking".into()).unwrap();
         let state = DesktopFeatures::new(Default::default());
+        let child = Arc::new(Mutex::new(child));
         *state.session.lock().unwrap() = Some(Session {
             input,
+            child: child.clone(),
+            ask: Box::new(|| MessageDialogResult::Cancel),
             exited,
             replies,
             attempt: 0,
         });
-        assert_eq!(state.close(), Err(STOP_ERROR));
-        assert!(child.try_wait().unwrap().is_none());
+        assert_eq!(state.close(), Err(STAY));
+        assert!(child.lock().unwrap().try_wait().unwrap().is_none());
         reply.send("close:1:clear".into()).unwrap();
         reply.send("close:2:asking".into()).unwrap();
         reply.send("close:2:stay".into()).unwrap();
@@ -689,11 +757,59 @@ mod tests {
         reply.send("close:3:clear".into()).unwrap();
         assert_eq!(state.stop::<()>(|_| Err("disk full".into())), Err("disk full".into()));
         drop(state);
+        let child = Arc::into_inner(child).unwrap().into_inner().unwrap();
         let output = child.wait_with_output().unwrap();
         assert_eq!(
             output.stdout,
             b"prepare:1\ncancel:1\nprepare:2\ncancel:2\nprepare:3\ncancel:3\n"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn forcing_close_cancels_reset_and_spares_a_recovered_browser() {
+        let root = tempfile::tempdir().unwrap();
+        let state = DesktopFeatures::new(root.path().to_owned());
+        state.manage(Some("writing-assistant"), Some("enable")).unwrap();
+        let mut child = Command::new("cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let input = child.stdin.take().unwrap();
+        let mut output = child.stdout.take().unwrap();
+        let child = Arc::new(Mutex::new(child));
+        let (end, exited) = mpsc::channel();
+        let (reply, replies) = mpsc::channel();
+        let mut recovered = true;
+        *state.session.lock().unwrap() = Some(Session {
+            input,
+            child: child.clone(),
+            ask: Box::new(move || {
+                if recovered {
+                    reply.send("close:1:asking".into()).unwrap();
+                    recovered = false;
+                }
+                MessageDialogResult::Custom(FORCE.into())
+            }),
+            exited,
+            replies,
+            attempt: 0,
+        });
+        assert_eq!(state.close(), Err(STAY));
+        assert!(child.lock().unwrap().try_wait().unwrap().is_none());
+        let helper = std::thread::spawn(move || {
+            let mut commands = String::new();
+            output.read_to_string(&mut commands).unwrap();
+            let success = child.lock().unwrap().wait().unwrap().success();
+            end.send(success).unwrap();
+            assert!(!success);
+            assert_eq!(commands, "prepare:1\ncancel:1\nprepare:2\n");
+        });
+        assert_eq!(state.manage(None, Some("reset")).err().as_deref(), Some(FORCED));
+        assert!(state.registry.writing_ready());
+        helper.join().unwrap();
+        state.close().unwrap();
     }
 
     #[cfg(unix)]
@@ -712,8 +828,11 @@ mod tests {
             let mut output = BufReader::new(child.stdout.take().unwrap()).lines();
             let (end, exited) = mpsc::channel();
             let (reply, replies) = mpsc::channel();
+            let child = Arc::new(Mutex::new(child));
             *state.session.lock().unwrap() = Some(Session {
                 input,
+                child: child.clone(),
+                ask: Box::new(|| panic!("responsive")),
                 exited,
                 replies,
                 attempt: 0,
@@ -732,7 +851,7 @@ mod tests {
             assert_eq!(state.registry.writing_ready(), !confirmed);
             helper.join().unwrap();
             drop(state);
-            let _ = child.wait().unwrap();
+            let _ = child.lock().unwrap().wait().unwrap();
         }
     }
 

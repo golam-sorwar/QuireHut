@@ -87,6 +87,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
     let mut library = library::Library::new(root.clone());
     let mut pad = draft::Pad::default();
     let mut restore_pending = false;
+    let mut connected = true;
     let mut owner_close = None;
     let mut prepared_revision = None;
     let mut prompt = 0_u64;
@@ -105,17 +106,15 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
         let pane_click = matches!(&event, Event::UserEvent(Action::Pane(_)));
         // The owner must commit the same close request after saving settings.
         let action = match event {
-            Event::UserEvent(Action::Prepare(id)) => {
-                if tabs.dialog || owner_close.is_some() {
+            Event::UserEvent(Action::ReviewClose(id)) if owner_close != Some(id) => return,
+            Event::UserEvent(Action::Prepare(id) | Action::ReviewClose(id)) => {
+                if tabs.dialog || owner_close.is_some_and(|current| current != id) {
                     close_reply(id, "stay");
                     return;
                 }
                 owner_close = Some(id);
-                if !started {
-                    prepared_revision = Some(0);
-                    close_reply(id, "clear");
-                    return;
-                }
+                // A cancelled launch must still process the toolbar's one ready event.
+                if !started { return; }
                 host.window.set_minimized(false);
                 host.window.set_focus();
                 Action::Exit
@@ -125,7 +124,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                 owner_close = None;
                 pending = None;
                 tabs.dialog = false;
-                let _ = toolbar.evaluate_script(&format!("document.body.inert=false;window.cancelDraftClose?.('{prompt}')"));
+                let _ = toolbar.evaluate_script(&format!("window.cancelDraftClose?.('{prompt}')"));
                 let _ = host.layout(&toolbar, &tabs);
                 return;
             }
@@ -136,7 +135,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                     close_reply(id, "stay");
                     owner_close = None;
                     tabs.dialog = false;
-                    let _ = toolbar.evaluate_script("document.body.inert=false");
+                    let _ = toolbar.evaluate_script(&format!("window.cancelDraftClose?.('{prompt}')"));
                     let _ = host.layout(&toolbar, &tabs);
                     return;
                 }
@@ -147,15 +146,17 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
             Event::UserEvent(Action::Commit(_) | Action::CancelClose(_)) => return,
             Event::UserEvent(Action::Disconnected) => {
                 // Losing the parent never means the user chose Discard.
+                connected = false;
                 restore_pending = false;
                 let _ = pad.configure(None, false);
                 if started {
-                    pad.show(&toolbar, "QuireHut closed. Copy your draft before leaving.", false);
+                    pad.show(&toolbar, "", false);
+                    let _ = toolbar.evaluate_script("window.ownerDisconnected?.()");
                 }
                 if owner_close.take().is_some() {
                     pending = None;
                     prepared_revision = None;
-                    let _ = toolbar.evaluate_script(&format!("document.body.inert=false;window.cancelDraftClose?.('{prompt}')"));
+                    let _ = toolbar.evaluate_script(&format!("window.cancelDraftClose?.('{prompt}')"));
                 }
                 if !started { *flow = ControlFlow::Exit; return; }
                 if pending.is_some() { return; }
@@ -401,7 +402,6 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                 if let Some(id) = owner_close {
                     tabs.dialog = true;
                     prepared_revision = Some(revision);
-                    let _ = toolbar.evaluate_script("document.body.inert=true");
                     close_reply(id, "clear");
                     return;
                 }
@@ -656,7 +656,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                 }
             }
             // A private page must not end up in the recovery files of the Studio.
-            Action::SendDraft(..) | Action::SendArticle(_, _) if tabs.private() => {}
+            Action::SendDraft(..) | Action::SendArticle(_, _) if !connected || tabs.private() => {}
             action @ (Action::SendDraft(..) | Action::SendArticle(_, _)) => {
                 let frame = match action {
                     Action::SendDraft(revision, text) if editor.enabled => pad.send(revision, &text),
@@ -678,7 +678,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
             }
             Action::ChromeHeight(_) | Action::Overlay(_) | Action::ReturnToApp | Action::Edited(..) | Action::Ready | Action::Exit
             | Action::KeepDraft(_) | Action::DiscardDraft(..) | Action::AskingDraft(_)
-            | Action::Recovery(_) | Action::Prepare(_) | Action::Commit(_) | Action::CancelClose(_) | Action::Disconnected
+            | Action::Recovery(_) | Action::Prepare(_) | Action::ReviewClose(_) | Action::Commit(_) | Action::CancelClose(_) | Action::Disconnected
             | Action::SaveDraft(..) | Action::MatchDraft(..) | Action::Receipt(..) | Action::Acknowledge(_) => {}
         }
         // The saved choice for a site holds however its review began.
@@ -809,6 +809,9 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                 _quit = Some(menu::catch_quit(proxy.clone()));
             }
             println!("ready");
+            if let Some(id) = owner_close {
+                let _ = proxy.send_event(Action::ReviewClose(id));
+            }
         }
         // Deliver the record after rendering the first eligible tab, never
         // into a Private tab or a disabled Writing Assistant.

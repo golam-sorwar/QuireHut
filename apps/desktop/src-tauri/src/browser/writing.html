@@ -89,9 +89,10 @@
     <p id="draftNotice" role="status"></p>
   </div>
 </aside>
-<dialog id="closeDraft" class="writer" aria-labelledby="closeDraftTitle" aria-describedby="closeDraftMessage closeRecoveryNotice">
+<dialog id="closeDraft" class="writer" aria-labelledby="closeDraftTitle" aria-describedby="closeDraftMessage closeStudioNotice closeRecoveryNotice">
   <h2 id="closeDraftTitle">Discard your Browser draft?</h2>
   <p id="closeDraftMessage"></p>
+  <p id="closeStudioNotice" role="status"></p>
   <p id="closeRecoveryNotice" role="status"></p>
   <div class="buttons">
     <button class="primary" id="keepDraft" autofocus>Keep open</button>
@@ -302,8 +303,16 @@
     saveDraft();
     draft.focus();
   };
+  const sendToStudio = get('sendDraftStudio'), closeStudioNotice = get('closeStudioNotice');
+  let ownerNotice = '';
+  window.writingDisconnected = message => {
+    ownerNotice = message;
+    sendToStudio.hidden = sendOnClose.hidden = true;
+    draftNotice.textContent = '';
+    closeStudioNotice.textContent = message;
+  };
   function sendDraft() {
-    if (!publicWriting) return;
+    if (ownerNotice || !publicWriting) return;
     if (!draft.value) {
       draftNotice.textContent = 'Type or paste a draft first.';
       return;
@@ -312,8 +321,9 @@
     draftNotice.textContent = 'Sending draft to Markdown Studio…';
     emit('send-draft-studio:' + version + ':' + draft.value);
   }
-  get('sendDraftStudio').onclick = sendDraft;
+  sendToStudio.onclick = sendDraft;
   window.draftReceipt = (sentVersion,durable,message) => {
+    if (ownerNotice) return;
     const current = sentVersion === version;
     draftNotice.textContent = current ? message : message + ' You have newer edits.';
     if (current && durable) {
@@ -330,21 +340,37 @@
     }
   };
   let activePrompt, heartbeat;
+  function freezeEditing(frozen) {
+    document.body.inert = frozen;
+    // Modal dialogs escape their parent's inert state, including an open suggestion.
+    for (const dialog of document.querySelectorAll('dialog')) dialog.inert = frozen;
+    draft.readOnly = frozen || !enabled;
+  }
   window.cancelDraftClose = prompt => {
-    if (activePrompt !== prompt) return;
+    if (activePrompt === undefined || activePrompt !== prompt) return;
     clearInterval(heartbeat);
     activePrompt = undefined;
-    closeDraft.close();
+    if (closeDraft.open) closeDraft.close();
+    else freezeEditing(false);
   };
   window.checkDraft = (mode = 'window', session = '', prompt, watch) => {
-    if (closeDraft.open) return;
+    if (activePrompt !== undefined) return;
+    activePrompt = prompt;
+    function approveDiscard(discardVersion) {
+      clearInterval(heartbeat);
+      // The owner can still cancel. Keep its token and prevent edits before posting approval.
+      if (watch) freezeEditing(true);
+      else activePrompt = undefined;
+      if (closeDraft.open) closeDraft.close();
+      emit('discard-draft:' + prompt + ':' + discardVersion);
+    }
     saveDraft();
-    if (mode === 'window' && !draft.value.length && !conflict) return emit('discard-draft:' + prompt + ':0');
+    if (mode === 'window' && !draft.value.length && !conflict) return approveDiscard(0);
     const project = mode === 'project' || mode === 'projects';
     const reload = mode === 'reload' || mode === 'reload-site';
     const closingWindow = mode === 'window' || mode === 'all';
     const exiting = closingWindow || mode === 'projects' || mode === 'sites' || mode === 'downloads';
-    sendOnClose.hidden = !exiting || !publicWriting || !draft.value;
+    sendOnClose.hidden = !!ownerNotice || !exiting || !publicWriting || !draft.value;
     get('closeRecoveryNotice').textContent = exiting && publicWriting && (draft.value || conflict) ? recoveryNotice.textContent : '';
     get('closeDraftTitle').textContent = closingWindow ? 'Discard unsaved writing?' : 'Discard changes to your reply?';
     const affected = mode === 'window' ? 'your Browser draft' :
@@ -377,13 +403,14 @@
       get('keepDraft').textContent = 'Keep session';
       get('discardDraft').textContent = 'Reset session';
     }
-    if (!sendOnClose.hidden) get('closeDraftMessage').textContent += ' Send to Studio keeps Browser open and sends only your Browser draft.';
+    closeStudioNotice.textContent = sendOnClose.hidden ? ownerNotice : 'Send to Studio keeps Browser open and sends only your Browser draft.';
     // Only the live prompt can answer, and only for the draft it asked about.
     const discardVersion = exiting && recovery && !conflict && draft.value ? version : 0;
     function finishClose(choice) {
       if (activePrompt !== prompt || !closeDraft.open) return;
+      if (choice === 'discard') return approveDiscard(discardVersion);
       window.cancelDraftClose(prompt);
-      emit(choice === 'discard' ? 'discard-draft:' + prompt + ':' + discardVersion : 'keep-draft:' + prompt);
+      emit('keep-draft:' + prompt);
       if (choice === 'send') sendDraft();
     }
     closeDraft.oncancel = event => {
@@ -393,7 +420,6 @@
     get('keepDraft').onclick = () => finishClose('keep');
     sendOnClose.onclick = () => { if (!sendOnClose.hidden && publicWriting) finishClose('send'); };
     get('discardDraft').onclick = () => finishClose('discard');
-    activePrompt = prompt;
     closeDraft.showModal();
     if (watch) {
       const asking = () => {
@@ -482,8 +508,9 @@
     provider.hidden = get('modelHint').hidden = !local;
     get('enableWriting').hidden = enabled;
     get('draftPanel').hidden = !enabled && !(home && draft.value);
-    draft.readOnly = !enabled;
-    for (const id of ['rewriteHint','reviewDraft','undoDraft','sendDraftStudio']) get(id).hidden = !enabled;
+    draft.readOnly = !enabled || document.body.inert;
+    for (const id of ['rewriteHint','reviewDraft','undoDraft']) get(id).hidden = !enabled;
+    sendToStudio.hidden = !enabled || !!ownerNotice;
     retry.disabled = replaceSaved.disabled = !enabled;
     if (!enabled || !home) {
       if (!keepPreferences) {model.value = ''; provider.value = 'basic';}
@@ -720,7 +747,7 @@
     draftNotice.textContent = '';
   };
   get('replaceText').onclick = () => {
-    if (!current() || !target.editable || pending || !result.value.trim() || result.value.length > 32768) return;
+    if (draft.readOnly || !current() || !target.editable || pending || !result.value.trim() || result.value.length > 32768) return;
     const replacement = result.value;
     if (target.external) {
       if (target.site) {
@@ -742,7 +769,7 @@
     draftNotice.textContent = 'Selection replaced. You can undo this edit.';
   };
   function undoRewrite() {
-    if (!enabled || !undo || revision !== undo.revision) return;
+    if (draft.readOnly || !undo || revision !== undo.revision) return;
     const {start,text,replacement} = undo;
     draft.setRangeText(text,start,start+replacement.length,'select');
     draft.oninput();

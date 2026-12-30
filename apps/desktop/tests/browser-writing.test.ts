@@ -37,6 +37,7 @@ function setup(writingEnabled = true, local = true) {
     draftRecovery(enabled: boolean, saved: { revision: number; text: string; transferId: string } | null, notice: string): void;
     draftReceipt(revision: number, durable: boolean, message: string): void;
     cancelDraftClose(prompt: string): void;
+    ownerDisconnected(): void;
     checkDraft(
       mode?:
         | 'window'
@@ -415,6 +416,88 @@ describe('Browser Writing Assistant', () => {
     click('discardDraft');
     vi.advanceTimersByTime(2000);
     expect(sent.slice(7)).toEqual(['asking-draft:44', 'discard-draft:44:0']);
+  });
+
+  it.each(['', original])('freezes an owner exit before posting approval and releases only its token: %j', (text) => {
+    const { dom, draft, edit, click, render, sent } = timedPad();
+    const body = dom.document.body;
+    const approvals: boolean[] = [];
+    Object.assign(dom, {
+      ipc: {
+        postMessage(command: string) {
+          if (command.startsWith('discard-draft:')) approvals.push(body.inert && draft.readOnly);
+          sent.push(command);
+        },
+      },
+    });
+    if (text) edit(text);
+    dom.checkDraft('window', '', '101', true);
+    if (text) click('discardDraft');
+    expect(approvals).toEqual([true]);
+    render(true, true);
+    dom.checkDraft('window', '', '102', true);
+    dom.cancelDraftClose('102');
+    vi.advanceTimersByTime(3000);
+    expect(body.inert).toBe(true);
+    expect(draft.readOnly).toBe(true);
+    expect(sent.slice(1)).toEqual(text ? ['asking-draft:101', 'discard-draft:101:0'] : ['discard-draft:101:0']);
+    dom.cancelDraftClose('101');
+    expect(body.inert).toBe(false);
+    expect(draft.readOnly).toBe(false);
+    expect(draft.value).toBe(text);
+    dom.checkDraft();
+    if (text) click('discardDraft');
+    expect(approvals).toEqual([true, false]);
+  });
+
+  it('keeps a pending suggestion and draft available to copy after cancelling a frozen exit', () => {
+    const { dom, el, select, click, reply, draft, copied } = timedPad();
+    select();
+    click('reviewDraft');
+    click('generate');
+    reply();
+    dom.checkDraft('window', '', '11', true);
+    click('discardDraft');
+    expect(el('rewritePopup').inert).toBe(true);
+    click('replaceText');
+    expect(draft.value).toBe(original);
+    dom.ownerDisconnected();
+    expect(dom.document.body.inert).toBe(true);
+    dom.cancelDraftClose('11');
+    expect(el('rewritePopup').inert).toBe(false);
+    click('copySuggestion');
+    click('cancelRewrite');
+    click('copyDraft');
+    expect(copied).toEqual([suggestion, original]);
+    expect(draft.readOnly).toBe(false);
+  });
+
+  it('withdraws Send from an open prompt and future prompts without losing edits or copy after a tab switch', () => {
+    const { dom, el, edit, draft, click, sent, render, copied } = setup();
+    edit(original);
+    dom.checkDraft();
+    expect(el('sendDraftOnClose').hidden).toBe(false);
+    dom.ownerDisconnected();
+    const keepAndCopy = () => {
+      expect(el('sendDraftOnClose').hidden).toBe(true);
+      expect(el('closeDraft').textContent).toMatch(/copy unsaved work/i);
+      expect(el('closeDraftMessage').textContent).not.toContain('Send to Studio');
+      click('sendDraftOnClose');
+      click('keepDraft');
+      click('writingButton');
+      expect(el('sendDraftStudio').hidden).toBe(true);
+      click('sendDraftStudio');
+      expect(draft.readOnly).toBe(false);
+      click('copyDraft');
+    };
+    keepAndCopy();
+    edit(original + '!');
+    render(true, true, { readers: [{ id: '7', current: true, private: true, blank: true }] });
+    render(true, true);
+    dom.checkDraft('sites');
+    keepAndCopy();
+    expect(copied).toEqual([original, original + '!']);
+    expect(sent).toEqual(['ready', 'keep-draft:1', 'keep-draft:2']);
   });
 
   it('cancels a parent close without approving it or reusing an earlier discard', () => {

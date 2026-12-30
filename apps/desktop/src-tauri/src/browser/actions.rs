@@ -62,6 +62,7 @@ pub(super) enum Action {
     Recovery(bool),
     Receipt(String, u64, Option<bool>),
     Prepare(u64),
+    ReviewClose(u64),
     Commit(u64),
     CancelClose(u64),
     Disconnected,
