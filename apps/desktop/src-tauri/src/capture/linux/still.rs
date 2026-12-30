@@ -623,7 +623,6 @@ fn x11_capture_still(_ask: &StillAsk) -> Result<Vec<Still>> {
 #[cfg(target_os = "linux")]
 mod platform {
     use super::*;
-    use ff_core::capture::CaptureSource;
     use std::collections::HashSet;
     use x11rb::connection::Connection;
     use x11rb::protocol::xfixes;
