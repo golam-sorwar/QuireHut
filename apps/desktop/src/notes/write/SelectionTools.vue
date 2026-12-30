@@ -7,6 +7,7 @@ import type { Span } from '@/lib/markdown/text';
 import { label } from '@/lib/shortcuts';
 import { leafAt, relink } from './edits';
 import type FinishedText from './FinishedText.vue';
+import { useReach } from './reach';
 
 /** A few tools beside selected words, and where a link under the cursor leads. They wait until the mouse is let go. */
 const props = defineProps<{ field: InstanceType<typeof FinishedText>; selection: Span; off: boolean }>();
@@ -26,6 +27,14 @@ const held = ref(false),
 const bar = useTemplateRef<HTMLElement>('bar'),
   input = useTemplateRef<HTMLInputElement>('input'),
   spot = shallowRef({ left: '0px', top: '0px' });
+const {
+  inside,
+  enter,
+  on: reach,
+} = useReach(
+  () => bar.value,
+  () => props.field.focus(),
+);
 const some = computed(() => props.selection.end > props.selection.start);
 const leaf = computed(() => (some.value ? null : leafAt(props.field.text(), props.selection.end)));
 const linked = computed(() => leaf.value && leaf.value.kind !== 'picture');
@@ -35,7 +44,7 @@ const on = computed(
     !held.value &&
     !gone.value &&
     !!props.field.spot &&
-    (asking.value || (props.field.here && (some.value || !!linked.value))),
+    (asking.value || ((props.field.here || inside.value) && (some.value || !!linked.value))),
 );
 async function place() {
   if (!on.value) return;
@@ -50,6 +59,7 @@ async function place() {
     top: (over > 8 && some.value ? over : r.bottom + 8) + 'px',
   };
 }
+watch(on, (now) => now || (inside.value = false));
 watch([on, () => props.field.spot, asking], place, { flush: 'post', immediate: true });
 watch(
   () => props.selection,
@@ -102,6 +112,13 @@ onBeforeUnmount(() => {
 });
 defineExpose({
   ask,
+  /** Whether a link at the cursor has tools. An address that is only written out has none. */
+  linked: computed(() => !!linked.value && (leaf.value?.kind === 'note' || !leaf.value?.address)),
+  /** Takes the keyboard to the tools of a link. */
+  enter: () => {
+    gone.value = false;
+    void enter();
+  },
   /** Closes the tools. True when there were any, so that the key means nothing else. */
   close: () => {
     if (!on.value || !some.value) return false;
@@ -119,9 +136,11 @@ defineExpose({
       role="group"
       :aria-label="some ? 'Selected text' : 'Link'"
       :style="spot"
+      v-on="reach"
+      @keydown.esc.stop.prevent="cancel"
       @mousedown="(e) => (e.target as HTMLElement).tagName !== 'INPUT' && e.preventDefault()"
     >
-      <form v-if="asking" class="row" @submit.prevent="apply" @keydown.esc.stop.prevent="cancel">
+      <form v-if="asking" class="row" @submit.prevent="apply">
         <input ref="input" v-model="address" class="input" aria-label="Link address" placeholder="https://" maxlength="2000" />
         <button type="submit" class="btn quiet text">Apply</button>
       </form>

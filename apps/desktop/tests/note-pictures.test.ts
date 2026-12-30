@@ -152,6 +152,123 @@ describe('the tools of a picture', () => {
     await press('Remove the picture');
     expect(await words()).not.toContain('boat');
   });
+
+  /** What has the focus, as a screen reader names it. */
+  const focused = () => document.activeElement?.getAttribute('aria-label') ?? document.activeElement?.textContent;
+  const type = async (key: string, more: KeyboardEventInit = {}) => {
+    const e = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...more });
+    document.activeElement!.dispatchEvent(e);
+    await flushPromises();
+    await new Promise((r) => requestAnimationFrame(r));
+    await flushPromises();
+    return e.defaultPrevented;
+  };
+  const toTools = () => type('F10', { shiftKey: true });
+  it('are reached with Shift+F10 or the menu key, and give the focus back to the words', async () => {
+    expect(focused()).toBe('Note text');
+    expect(app.get('.leave [role=status]').text()).toBe('Press Shift+F10 for the tools of this picture.');
+    for (const open of [toTools, () => type('ContextMenu')]) {
+      expect(await open()).toBe(true);
+      expect(focused()).toBe('Picture width');
+      expect(bar().getAttribute('aria-label')).toBe('Picture');
+      for (const b of bar().querySelectorAll('button')) expect(b.getAttribute('aria-label')).toBeTruthy();
+      // The note lost the focus a while ago, and the tools are still there.
+      expect(await type('Escape')).toBe(true);
+      expect(focused()).toBe('Note text');
+      expect(bar()).toBeNull();
+    }
+    await toTools();
+    await type('Tab', { shiftKey: true });
+    expect(focused()).toBe('Note text');
+    await toTools();
+    [...bar().querySelectorAll('button')].at(-1)!.focus();
+    await type('Tab');
+    expect(focused()).toBe('Note text');
+  });
+  it('keep the focus while a key changes the size, step by step', async () => {
+    await toTools();
+    for (const width of ['95', '90']) {
+      const range = document.activeElement as HTMLInputElement;
+      await type('ArrowLeft');
+      range.value = width;
+      range.dispatchEvent(new Event('input', { bubbles: true }));
+      range.dispatchEvent(new Event('change', { bubbles: true }));
+      await flushPromises();
+      expect(focused()).toBe('Picture width');
+    }
+    expect(await words()).toContain('![Boat](assets/boat.png){width=90%}');
+  });
+  it('go on where they were after the full size, and lead to the text that was found', async () => {
+    const use = async (name: string) => {
+      const b = [...bar().querySelectorAll('button')].find((x) => x.getAttribute('aria-label') === name)!;
+      b.focus();
+      b.click();
+      await flushPromises();
+    };
+    await toTools();
+    await use('Show it in full size');
+    expect(focused()).toBe('Close');
+    (document.activeElement as HTMLElement).click();
+    await flushPromises();
+    expect(focused()).toBe('Show it in full size');
+    await use('Read the text in this picture');
+    expect(focused()).toBe('Copy the text');
+    await type('Escape');
+    await toTools();
+    await use('Remove the picture');
+    expect(focused()).toBe('Note text');
+    expect(app.get('.leave [role=status]').text()).toBe('');
+    expect(await toTools()).toBe(false);
+    expect(await words()).not.toContain('boat');
+  });
+  it('are in the Format menu, only while the cursor is at a picture', async () => {
+    const entry = async () => {
+      await app.get('[data-title=Format]').trigger('click');
+      return app.get<HTMLButtonElement>('.functions [aria-label="Picture tools"]');
+    };
+    await (await entry()).trigger('click');
+    await flushPromises();
+    expect(focused()).toBe('Picture width');
+    await type('Escape');
+    await type('Home', { ctrlKey: true });
+    expect((await entry()).element.disabled).toBe(true);
+  });
+});
+
+describe('the tools of a link', () => {
+  it('are reached with the key for links, and give the focus back', async () => {
+    const own = { ...note, id: 'a', title: 'Trip', text: '[Ferry](https://example.com) at noon', links: [] };
+    const frame = { state: { lineEnd: '\n' }, parts: [], headings: [], diagnostics: [], meta: [] };
+    send.mockImplementation(async (name: string, { ask }: { ask: MarkdownAsk }) => {
+      if (name === 'markdown')
+        return ask.act === 'new' ? { session: 's', text: ask.text, frame } : { answer: { type: 'frame', data: frame } };
+      const act = ask?.act as string;
+      return act === 'list' ? { notes: [own], deleted: [] } : act === 'read' ? own : null;
+    });
+    const app = mount(NotesView, { props: { id: 'notes' }, attachTo: document.body });
+    await flushPromises();
+    const field = app.get<HTMLElement>('.finished').element;
+    const key = async (key: string, more: KeyboardEventInit = {}) => {
+      document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...more }));
+      await flushPromises();
+      await new Promise((r) => requestAnimationFrame(r));
+      await flushPromises();
+    };
+    field.focus();
+    await key('Home', { ctrlKey: true });
+    expect(app.get('.leave [role=status]').text()).toBe('Press Ctrl+K for the tools of this link.');
+    await key('k', { ctrlKey: true });
+    expect(document.activeElement!.getAttribute('aria-label')).toBe('Change the link');
+    await key('Escape');
+    expect(document.activeElement).toBe(field);
+    await key('k', { ctrlKey: true });
+    document.querySelector<HTMLElement>('.selection-tools [aria-label="Remove the link"]')!.click();
+    await flushPromises();
+    expect(document.activeElement).toBe(field);
+    expect(app.find('.finished .to').exists()).toBe(false);
+    app.unmount();
+    await flushPromises();
+  });
 });
 
 describe('the words in pictures', () => {

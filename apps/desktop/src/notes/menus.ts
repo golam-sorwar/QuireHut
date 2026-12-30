@@ -16,6 +16,9 @@ export interface Studio {
   undoImport: () => boolean;
   search: () => void;
   picture: () => void;
+  /** Whether the cursor of the note is at a picture, and its tools. */
+  atPicture: () => boolean;
+  pictureTools: () => void;
   file: () => void;
   place: () => void;
   template: (title: string, text: string, tags?: string[]) => void;
@@ -105,6 +108,14 @@ export function noteMenus(
       { label: 'Strike through', icon: 'strike', run: () => format({ do: 'strike' }), disabled: locked },
       { label: 'Underline', icon: 'underline', run: () => look('under'), disabled: locked },
       { label: 'Highlight', icon: 'highlight', run: () => look('mark'), disabled: locked },
+      {
+        label: 'Picture tools',
+        icon: 'image',
+        keys: label('Shift+F10'),
+        divide: true,
+        run: s.pictureTools,
+        disabled: locked || !s.atPicture(),
+      },
     ],
     Tools: [
       { label: 'Organize note', icon: 'folder', run: s.organize, disabled: !note.value },
