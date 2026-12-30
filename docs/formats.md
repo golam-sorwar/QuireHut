@@ -1,12 +1,8 @@
 # QuireHut supported formats
 
-[Pictures](#pictures) · [Documents](#documents) · [Markdown](#what-markdown-keeps) · [Video and sound](#video-and-sound) · [File size limits](limits.md)
+[Pictures](#pictures) · [Documents](#documents) · [Markdown](#what-markdown-keeps) · [Video and sound](#video-and-sound) · [Files and Computer Care](#files-and-computer-care) · [File size limits](limits.md)
 
 Check the input and output columns before choosing a [tool](tools.md). For a file that will not open, see [troubleshooting](troubleshooting.md#a-file-or-language-is-unavailable).
-
-[QuireHut Computer Care](help.md#quirehut-computer-care) measures ordinary files of any format. Space on disk can differ from the size in a file list. **Compare file contents** reads matching-size files to find exact copies. **Similar photos** checks JPEG, PNG and WebP previews. **Space Map** checks local file names, dates and sizes. [Hidden space](help.md#understand-hidden-space) explains measured areas such as tool downloads, app data and disk images. The map can count an archive or a virtual disk without examining its contents. Choose one folder or drive for a closer look. **Make smaller** hands compatible files to the existing export tool. Opening those files requires a separate picker choice. For eligible matches, **Review copies** lets you name the one to keep before moving extras to Recovery. **Compare with an archive** compares entries and offers a separate content check. **Tidy Downloads** can move selected documents, pictures, videos and music into folders by kind. **Projects at rest** recognises some Python and Rust build files. **Check before sharing** looks for hidden details in a PDF or photo. Open the cleaning tool to prepare a new copy, then compare files of the same kind. A visual match never selects a file for removal. **Check copies** separately checks selected files of supported types, including PDFs, photos and videos, before offering to move extra copies to Recovery. See [review limits](limits.md#quirehut-computer-care).
-
-In **Files**, press Space on a file selected for renaming or packing. You can preview a picture, the first page of a PDF, DOCX, ODT, RTF, PPTX or ODP file, the first rows of a CSV, TSV, XLSX or XLSM file, or the start of a text file. See [preview limits](limits.md#files-and-folders).
 
 ## Pictures
 
@@ -16,7 +12,7 @@ In **Files**, press Space on a file selected for renaming or packing. You can pr
 | PNG | Yes | Yes | 16-bit and animated PNG are kept |
 | WebP | Yes | Yes | True lossless, and animation |
 | AVIF | Yes | Yes | Animations are read with their times; stills are written, with up to 10 bits, HDR, Display P3 and BT.2020 colours |
-| HEIC | On Linux; on macOS and Windows if your system can open it | No | Main picture only, without a Live Photo's movement or the extra brightness for HDR screens, which is said. Not tried yet in the macOS and Windows packages |
+| HEIC | If your system can open it | No | Main picture only, without a Live Photo's movement or the extra brightness for HDR screens, which is said. Not tried yet in the macOS and Windows packages |
 | TIFF | Yes | Yes | Every page goes into a PDF. Picture tools use the first page and say so |
 | GIF | Yes | Yes | Animation is kept. Fewer colours, hard edges and rounded frame times are named before saving |
 | BMP, ICO | Yes | Yes | ICO is written in several sizes |
@@ -26,7 +22,7 @@ In **Files**, press Space on a file selected for renaming or packing. You can pr
 
 You can open JFIF pictures as JPEGs. Icons can contain several sizes. QuireHut opens one picture from the icon. An icon containing a PNG without transparency opens when only one picture matches the selected size.
 
-**What a picture keeps.** Review the warnings before saving. For upload forms, check [image dimensions](tools.md#resize-an-image) as well as [file size](help.md#compress-a-picture).
+**What a picture keeps.** Review the warnings before saving. For upload forms, check [image dimensions](guides/images-scans.md#resize-an-image) as well as [file size](help.md#compress-a-picture).
 
 | | JPG | PNG | WebP | AVIF | TIFF | GIF, BMP, ICO |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -38,21 +34,7 @@ You can open JFIF pictures as JPEGs. Icons can contain several sizes. QuireHut o
 
 ## Documents
 
-[Document Studio](help.md#document-studio) can edit selected words in a DOCX copy, including words with different fonts or colours in the same paragraph. Add links, footnotes, nested lists, tables and pictures. You can edit regular Word tables and change the page settings, headers and footers of every section. In [page view](help.md#writing-across-pages), use the ruler to set margins and paragraph indents. The contents list updates its page numbers as you type. The Word copy saves the list as a field. Check columns and final page breaks in **PDF preview**.
-
-Paste from Word or a web page to keep simple bold, italic and underlined text and supported links. If the formatting cannot be matched to the copied words, QuireHut uses plain text. Paste a block of spreadsheet cells to make a table.
-
-Create letters from a CSV, TSV or XLSX list. Review comments and suggestions travel in Word copies. PDF and text exports use the proposed words.
-
-[Spreadsheet Studio](help.md#data-studio) opens CSV, TSV, XLSX, XLSM and ODS files. Start a blank workbook or edit cells directly. An edited CSV, TSV or single ODS sheet saves as a new XLSX workbook. For ODS, the copy contains the values and your changes. The original keeps its formulas, formatting and other sheets. Formatting you add to cells is saved in the Excel copy. For Excel files, **Save a copy** keeps supported workbook features and can preserve other sheets and charts. A macro workbook stays in XLSM format. QuireHut never runs macros.
-
-**Export** saves the values from all rows and columns, the visible ones or selected cells. Choosing all includes hidden data. Choose CSV, Excel, JSON, Markdown, HTML, SQL or a PDF for printing. You can repeat headings and set page breaks in the PDF. Use **Save a copy** to keep formulas. A summary chart can be saved as an editable chart with its data in a new Excel workbook. Reshaping or joining tables produces a separate CSV copy.
-
-[Document Studio](help.md#document-studio) previews DOCX, PPTX, ODT, RTF, plain text and local HTML. Older Word, PowerPoint and Excel files and ODP presentations need LibreOffice. Save a PDF copy or export plain text or Markdown.
-
-[Notes & Reminders](help.md#notes-and-reminders) uses Markdown files and a separate folder for pictures. A note can be saved as PDF, Word, a web page or Markdown. Import accepts Word (.docx), Excel (.xlsx, .xlsm), OpenDocument sheets (.ods), CSV, TSV, PowerPoint (.pptx), PDF, HTML, plain text and Markdown files, also inside a ZIP file. It also accepts Evernote ENEX, Google Keep JSON and ZIP exports of Keep or Notion Markdown. Dated tasks can use calendar files ending in .ics. [The request editor](developer-tools.md#api-studio) uses JSON project files. It can import cURL, Postman 2.1, Insomnia, OpenAPI 3 in JSON or YAML, and HAR. Review skipped items before replacing a project. Sample rows can be saved as JSON, JSON Lines, CSV, Excel or SQL text.
-
-A local request test can use rows from a CSV, TSV or XLSX file. Save the results as a JUnit report in XML. The report lists each row and request by number and leaves out addresses and message contents.
+Use the conversions below for PDF, Office and Markdown files, or open files directly in **Spreadsheet Studio**, **Document Studio** and **Notes & Reminders**.
 
 | From | To | How |
 | --- | --- | --- |
@@ -71,7 +53,25 @@ A local request test can use rows from a CSV, TSV or XLSX file. Save the results
 | PDF | PDF/A-2b | The main rules are checked built in, and all of them by veraPDF when installed |
 | PDF forms | CSV, JSON, XFDF | And back, one finished form per row |
 
-To [make a scanned PDF searchable](tools.md#make-a-scan-searchable), select the languages in the document. Most common languages are included.
+To [make a scanned PDF searchable](guides/images-scans.md#make-a-scan-searchable), select the languages in the document. Most common languages are included.
+
+### Document Studio, Spreadsheet Studio and Notes
+
+[Document Studio](help.md#document-studio) can edit selected words in a DOCX copy, including words with different fonts or colours in the same paragraph. Add links, footnotes, nested lists, tables and pictures. You can edit regular Word tables and change the page settings, headers and footers of every section. In [page view](help.md#writing-across-pages), use the ruler to set margins and paragraph indents. The contents list updates its page numbers as you type. The Word copy saves the list as a field. Check columns and final page breaks in **PDF preview**.
+
+Paste from Word or a web page to keep simple bold, italic and underlined text and supported links. If the formatting cannot be matched to the copied words, QuireHut uses plain text. Paste a block of spreadsheet cells to make a table.
+
+Create letters from a CSV, TSV or XLSX list. Review comments and suggestions travel in Word copies. PDF and text exports use the proposed words.
+
+[Spreadsheet Studio](help.md#data-studio) opens CSV, TSV, XLSX, XLSM and ODS files. Start a blank workbook or edit cells directly. An edited CSV, TSV or single ODS sheet saves as a new XLSX workbook. For ODS, the copy contains the values and your changes. The original keeps its formulas, formatting and other sheets. Formatting you add to cells is saved in the Excel copy. For Excel files, **Save a copy** keeps supported workbook features and can preserve other sheets and charts. A macro workbook stays in XLSM format. QuireHut never runs macros.
+
+**Export** saves the values from all rows and columns, the visible ones or selected cells. Choosing all includes hidden data. Choose CSV, Excel, JSON, Markdown, HTML, SQL or a PDF for printing. You can repeat headings and set page breaks in the PDF. Use **Save a copy** to keep formulas. A summary chart can be saved as an editable chart with its data in a new Excel workbook. Reshaping or joining tables produces a separate CSV copy.
+
+[Document Studio](help.md#document-studio) previews DOCX, PPTX, ODT, RTF, plain text and local HTML. Older Word, PowerPoint and Excel files and ODP presentations need LibreOffice. Save a PDF copy or export plain text or Markdown.
+
+[Notes & Reminders](help.md#notes-and-reminders) uses Markdown files and a separate folder for pictures. A note can be saved as PDF, Word, a web page or Markdown. Import accepts Word (.docx), Excel (.xlsx, .xlsm), OpenDocument sheets (.ods), CSV, TSV, PowerPoint (.pptx), PDF, HTML, plain text and Markdown files, also inside a ZIP file. It also accepts Evernote ENEX, Google Keep JSON and ZIP exports of Keep or Notion Markdown. Dated tasks can use calendar files ending in .ics. [API Studio](developer-tools.md#api-studio) uses JSON project files. It can import cURL, Postman 2.1, Insomnia, OpenAPI 3 in JSON or YAML, and HAR. Review skipped items before replacing a project. Sample rows can be saved as JSON, JSON Lines, CSV, Excel or SQL text.
+
+A local request test can use rows from a CSV, TSV or XLSX file. Save the results as a JUnit report in XML. The report lists each row and request by number and leaves out addresses and message contents.
 
 ### JSON Studio
 
@@ -104,13 +104,15 @@ A web page holds no scripts and loads nothing. A PDF says what each part is, for
 
 ## Video and sound
 
+### Video and audio tools {#video-and-audio}
+
 For split positions, use spaces or semicolons between times. A comma between digits marks a decimal fraction. For example, `1,5 1:15,5` means 1.5 and 75.5 seconds. Seconds in a clock time and the middle minutes in an hour time must be below 60.
 
-The built-in [video and audio tools](tools.md#convert-video-or-extract-audio) can save these formats. The names in the table are the ways picture and sound are packed. You only need them if someone asks for a particular one.
+The built-in [video and audio tools](guides/media-capture.md#convert-video-or-extract-audio) can save these formats. The names in the table are the ways picture and sound are packed. You only need them if someone asks for a particular one.
 
 | Format | Picture | Sound |
 | --- | --- | --- |
-| MP4, M4V | H.264, or AV1, VP9 and HEVC when chosen | AAC |
+| MP4, M4V | H.264, or AV1 and VP9 when chosen. HEVC only on a Mac, or on Windows with a suitable graphics card | AAC |
 | MOV, TS, FLV | H.264, or others the format can hold | AAC |
 | MKV | H.264, or any other when chosen | AAC |
 | WebM | VP9, or VP8 and AV1 when chosen | Opus |
@@ -126,8 +128,6 @@ The built-in [video and audio tools](tools.md#convert-video-or-extract-audio) ca
 - Transparent video can be saved as WebM or MOV.
 - Subtitles are read from SRT, WebVTT, ASS and SSA files and saved as SRT or WebVTT. Drawn ones use the fonts of the application, not the styles of the file.
 
-## Video and audio
-
 Nothing else needs to be installed. If a file can't be saved in the format you chose, the application says so.
 
 | Tool | Output formats | Uses |
@@ -136,6 +136,21 @@ Nothing else needs to be installed. If a file can't be saved in the format you c
 | Convert and extract audio | MP3, WAV, FLAC, AIFF, AAC, M4A, OGG, Opus | Convert an audio file or extract sound from a video |
 
 Developers and IT can read about [video encoders on each system](limitations-reference.md#video-encoders).
+
+## Files and Computer Care
+
+[Computer Care](help.md#quirehut-computer-care) works with files of any format, because it reads their names, dates and sizes. These parts look inside a file:
+
+- **Compare file contents** reads files of the same size to find exact copies.
+- **Similar photos** checks the previews of JPEG, PNG and WebP pictures. A picture that only looks alike is never chosen for removal.
+- **Compare with an archive** lists what is in an archive and can compare the contents too. **Space Map** counts an archive or a virtual disk as one file.
+- **Make smaller** passes a file to the tool for its format. You choose the file again there.
+- **Check before sharing** looks for hidden details in a PDF or a photo.
+- **Check copies** compares files you choose, such as PDFs, photos and videos.
+
+See [what each check can read](limits.md#quirehut-computer-care).
+
+In **Files**, press Space on a file selected for renaming or packing. You can preview a picture, the first page of a PDF, DOCX, ODT, RTF, PPTX or ODP file, the first rows of a CSV, TSV, XLSX or XLSM file, or the start of a text file. See [preview limits](limits.md#files-and-folders).
 
 ## Browser preview
 

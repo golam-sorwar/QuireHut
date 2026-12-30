@@ -2,15 +2,25 @@ import { readFileSync } from 'node:fs'
 
 export const site = 'https://quirehut.golamsorwar.com/'
 export const repo = 'https://github.com/golam-sorwar/QuireHut'
-export const guides = ['help', 'tools', 'developers', 'developer-tools', 'privacy', 'start']
+export const guides = ['help', 'whats-new', 'developers', 'developer-tools', 'privacy', 'start']
 const releaseAssets = JSON.parse(readFileSync(new URL('./release-assets.json', import.meta.url), 'utf8'))
 
 const descriptions = {
-  index: 'Edit PDFs, compress images, publish Markdown and compare spreadsheets offline. Download QuireHut free for Windows, macOS or Linux. No account needed.',
+  index: 'One private desktop suite for PDFs, spreadsheets, Word documents, notes, images, video, Computer Care and developer tools. Free and open source for Windows, macOS and Linux.',
   start: 'Download the latest QuireHut installer for Windows, Apple silicon or Intel Macs, Ubuntu, Debian or AppImage. Verify the checksum, install and update.',
   'download-safety': 'Understand Windows SmartScreen and macOS Gatekeeper warnings, check the official source and SHA256 checksum, and know when to stop.',
-  tools: 'Compress a PDF to 500 KB, fill and sign forms, resize photos, make scans searchable and compare spreadsheets offline with step-by-step guides.',
-  help: 'Find QuireHut settings for PDFs, Spreadsheet Studio, Document Studio, notes and reminders, Markdown, pictures, video and batch jobs.',
+  tools: 'Find any QuireHut tool by task, file type or operating system, and open guides for PDFs, spreadsheets, documents, notes, media and developer tools.',
+  'whats-new': 'See what each version of QuireHut brought, from Spreadsheet Studio, Document Studio, Notes and Reminders and API Studio to the latest fixes.',
+  'guides/pdfs': 'Compress a PDF to 500 KB, edit paragraphs in place, permanently redact sensitive text, fill and sign forms, convert Office files and extract PDF tables to Excel offline.',
+  'guides/spreadsheets': 'Edit multi-sheet Excel workbooks, write formulas, build charts and compare two spreadsheets offline in Spreadsheet Studio.',
+  'guides/documents': 'Edit Word (.docx) copies in page view with a margin ruler, live contents lists, tracked suggestions, mail-merge letters and PDF preview in Document Studio.',
+  'guides/notes': 'Keep private local Markdown notes with checklists, repeating reminders, document links and Evernote, Keep or Notion imports in Notes and Reminders.',
+  'guides/images-scans': 'Make scans searchable with 60 bundled OCR languages, straighten phone photos, resize images and ID photos, remove backgrounds and scan on macOS or Linux.',
+  'guides/markdown': 'Write Markdown beside a live preview with tables, formulas and Mermaid diagrams, then export cleanly to tagged PDF, Word or HTML offline.',
+  'guides/media-capture': 'Take screenshots, record your screen with microphone audio, cut and convert video or extract audio locally, with Windows, macOS and Linux differences.',
+  'guides/computer-care': 'Explore disk space and hidden storage, find exact duplicate files or similar photos, tidy Downloads and undo moves safely with QuireHut Computer Care.',
+  'guides/files-automation': 'Preview bulk file renames, compare and sync folders, pack ZIP or TAR archives, copy memory cards safely and run batch recipes offline.',
+  help: 'Complete reference manual for PDFs, Spreadsheet Studio, Document Studio, Notes and Reminders, Computer Care, Markdown, pictures, video, batch jobs and Browser.',
   shortcuts: 'Use keyboard shortcuts to open files, find tools, edit documents and check for updates on Windows, Linux and macOS.',
   troubleshooting: 'Resolve installer warnings, old app versions, Linux package problems, missing recording audio and unsupported files in QuireHut.',
   cli: 'Run QuireHut from the command line to compress PDFs, resize images, export Markdown, recognise text and automate local file processing.',
@@ -34,7 +44,17 @@ const descriptions = {
 const titles = {
   start: 'Download and install for Windows, Mac and Linux',
   'download-safety': 'Download safety and installer warnings',
-  tools: 'Step-by-step guides for PDFs, images, data and media',
+  tools: 'Features and tool finder',
+  'whats-new': 'What’s new in QuireHut',
+  'guides/pdfs': 'PDFs, forms, redaction and tables',
+  'guides/spreadsheets': 'Spreadsheet Studio',
+  'guides/documents': 'Document Studio (Word & letters)',
+  'guides/notes': 'Notes & Reminders',
+  'guides/images-scans': 'Pictures, scans and OCR',
+  'guides/markdown': 'Markdown Studio and PDF publishing',
+  'guides/media-capture': 'Video, audio and screen capture',
+  'guides/computer-care': 'QuireHut Computer Care guide',
+  'guides/files-automation': 'Files, safe copy and batch jobs',
   help: 'User manual',
   developers: 'Developer tools and contributions',
   limits: 'File limits',

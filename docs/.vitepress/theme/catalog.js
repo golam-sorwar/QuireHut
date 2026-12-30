@@ -1,0 +1,869 @@
+// What QuireHut can do, on which systems, and what it cannot do yet.
+//
+// Whether a feature can be downloaded comes only from release-assets.json, which every release updates.
+// Give a feature that is not published yet the version it needs as `minVersion`. Its notices go away by
+// themselves once that version is out. Never write in the text which version is current or still to come.
+import release from '../release-assets.json' with { type: 'json' }
+
+export const CURRENT_RELEASE = release.tag
+export const CURRENT_VERSION = release.version
+export const PUBLISHED_AT = release.publishedAt
+export const RELEASE_NOTES = release.releaseUrl
+const months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
+// Written out by hand, so the server and every browser make the same words.
+export const longDate = date => {
+  const [year, month, day] = date.split('-').map(Number)
+  return `${day} ${months[month - 1]} ${year}`
+}
+export const RELEASE_DATE = longDate(PUBLISHED_AT)
+export const HAS_WINDOWS_STANDARD = Boolean(release.assets?.['QuireHut-windows-x64-standard-setup.exe'])
+export const HAS_LINUX_SETUP = Boolean(release.assets?.['QuireHut-linux-x64-setup.tar.gz'])
+
+export function compareSemver(a, b) {
+  const pa = String(a || '0.0.0').replace(/^v/, '').split('.').map(n => Number(n) || 0)
+  const pb = String(b || '0.0.0').replace(/^v/, '').split('.').map(n => Number(n) || 0)
+  for (let i = 0; i < 3; i++) {
+    if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0)
+  }
+  return 0
+}
+
+// Something without a version has been there since before this list was kept.
+export function isInRelease(minVersion, version = CURRENT_VERSION) {
+  return !minVersion || compareSemver(version, minVersion) >= 0
+}
+
+export const categories = [
+  { id: 'all', label: 'All features' },
+  { id: 'pdf', label: 'PDFs & forms' },
+  { id: 'data', label: 'Spreadsheets' },
+  { id: 'documents', label: 'Documents & notes' },
+  { id: 'images', label: 'Pictures & scans' },
+  { id: 'media', label: 'Video, audio & capture' },
+  { id: 'care', label: 'Computer Care' },
+  { id: 'files', label: 'Files & browser' },
+  { id: 'dev', label: 'Developer tools' }
+]
+
+export const platformFilters = [
+  { id: 'all', label: 'All' },
+  { id: 'windows', label: 'Windows' },
+  { id: 'macos', label: 'macOS' },
+  { id: 'linux', label: 'Linux' }
+]
+
+const ALL_OS = { windows: 'supported', macos: 'supported', linux: 'supported' }
+
+// IMPORTANT: `keywords` must contain ONLY positive capability terms — never limitation prose.
+export const capabilities = [
+  // --- PDFs & forms ---
+  {
+    id: 'compress-pdf',
+    name: 'Compress PDF',
+    category: 'pdf',
+    status: 'released',
+    platforms: ALL_OS,
+    icon: 'pdf',
+    path: 'All tools → Compress PDF',
+    appTools: ['Compress PDF'],
+    summary: 'Shrink a PDF toward a custom target size such as 500 KB and compare small print at 200% zoom.',
+    inputsOutputs: 'PDF → smaller PDF copy',
+    offlineNote: '100% offline',
+    limitation: 'If selectable text cannot fit a tiny limit, rebuilding pages as images removes links and form fields.',
+    keywords: ['compress pdf', 'make pdf smaller', 'reduce pdf', '500 kb', '500kb', '200 kb', '2 mb', 'shrink pdf', 'smaller pdf', 'upload limit', 'target size', 'reduce pdf size'],
+    link: '/guides/pdfs#compress-a-pdf-to-500-kb'
+  },
+  {
+    id: 'edit-pdf',
+    name: 'Edit a PDF',
+    category: 'pdf',
+    status: 'released',
+    platforms: ALL_OS,
+    icon: 'pdf',
+    path: 'Open PDF → Edit / Read / Comment',
+    appTools: [
+      'Edit PDF',
+      'Read and search',
+      'Add text and pictures',
+      'Highlight and comment',
+      'Find and replace text',
+      'Watermark PDF',
+      'Picture watermark for PDF',
+      'Page numbers',
+      'Page labels'
+    ],
+    summary: 'Read and search PDFs, rewrite paragraphs in place keeping embedded fonts, add text or pictures, highlight and comment, find and replace text, or add page numbers, labels and watermarks.',
+    inputsOutputs: 'PDF → edited PDF copy',
+    offlineNote: '100% offline',
+    limitation: 'Vertical text cannot be edited; tables are edited one cell at a time.',
+    keywords: ['edit pdf', 'read and search', 'rewrite paragraph', 'change pdf text', 'add text and pictures', 'highlight and comment', 'find and replace text', 'watermark', 'picture watermark', 'page numbers', 'page labels', 'annotate', 'pdf editor'],
+    link: '/guides/pdfs#edit-a-pdf'
+  },
+  {
+    id: 'redact-pdf',
+    name: 'Redact PDF permanently',
+    category: 'pdf',
+    status: 'released',
+    platforms: ALL_OS,
+    icon: 'shield',
+    path: 'Open PDF → Redact / All tools → Find and redact',
+    appTools: ['Redact', 'Find and redact'],
+    summary: 'Permanently remove sensitive words or areas by rebuilding marked pages as images and verifying text is gone.',
+    inputsOutputs: 'PDF → permanently redacted PDF copy',
+    offlineNote: '100% offline',
+    limitation: 'Redacted pages become images (you can run text recognition again afterwards).',
+    keywords: ['redact', 'redact pdf', 'redaction', 'find and redact', 'black out', 'remove sensitive text', 'censor pdf'],
+    link: '/guides/pdfs#redact-a-pdf'
+  },
+  {
+    id: 'fill-sign-pdf',
+    name: 'Fill and sign PDF forms',
+    category: 'pdf',
+    status: 'released',
+    platforms: ALL_OS,
+    icon: 'sign',
+    path: 'Open PDF → Fill & Sign / All tools → Build a form',
+    appTools: [
+      'Fill or build a form',
+      'Build a form',
+      'Fill many copies of a form',
+      'Form data to a file',
+      'Sign with a certificate'
+    ],
+    summary: 'Fill in form fields, build new ones, fill many copies from CSV, export form data, place a visual signature or sign with a .p12/.pfx certificate.',
+    inputsOutputs: 'PDF (+ optional CSV) → signed PDF copy or form data (CSV, JSON, XFDF)',
+    offlineNote: '100% offline',
+    limitation: 'Older XFA forms cannot be filled. Digital signing uses certificate files rather than system keychains.',
+    keywords: ['add signature', 'add my signature', 'fill form', 'fill or build a form', 'build a form', 'fill many copies of a form', 'form data to a file', 'sign pdf', 'signature', 'fill and sign', 'sign with a certificate', 'certificate', 'p12', 'pfx', 'xfdf'],
+    link: '/guides/pdfs#fill-and-sign-a-pdf'
+  },
+  {
+    id: 'merge-split-pdf',
+    name: 'Merge, split and organise PDFs',
+    category: 'pdf',
+    status: 'released',
+    platforms: ALL_OS,
+    icon: 'layers',
+    path: 'All tools → Merge / Split / Organise pages',
+    appTools: [
+      'Merge',
+      'Combine front and back scans',
+      'Split',
+      'Extract pages',
+      'Remove pages',
+      'Rotate pages',
+      'Crop pages',
+      'Organise pages',
+      'Change page size',
+      'Several pages per sheet',
+      'New PDF'
+    ],
+    summary: 'Combine PDFs or front-and-back scans, split, extract, remove, rotate, crop or reorder pages, change page size, lay out several pages per sheet or start a blank PDF.',
+    inputsOutputs: 'One or more PDFs → new PDF copy',
+    offlineNote: '100% offline',
+    limitation: 'Digital signatures on originals do not authenticate a newly combined file.',
+    keywords: ['join pdf', 'combine files', 'delete pages', 'remove a page', 'merge', 'merge pdf', 'combine pdf', 'combine front and back scans', 'split', 'split pdf', 'extract pages', 'remove pages', 'rotate pages', 'crop pages', 'reorder pages', 'organise pages', 'change page size', 'several pages per sheet', 'n-up', 'new pdf'],
+    link: '/guides/pdfs#merge-pdfs'
+  },
+  {
+    id: 'pdf-to-excel',
+    name: 'PDF tables and statements to Excel',
+    category: 'pdf',
+    status: 'released',
+    platforms: ALL_OS,
+    icon: 'table',
+    path: 'All tools → Choose tables in a PDF / PDF to Excel / PDF to CSV',
+    appTools: ['PDF to Excel', 'Choose tables in a PDF', 'PDF to CSV'],
+    summary: 'Extract structured tables and bank statements from PDFs into Excel or CSV while keeping leading zeros and flagging uncertain cells in a To check sheet.',
+    inputsOutputs: 'PDF → XLSX or CSV',
+    offlineNote: '100% offline',
+    limitation: 'Needs selectable text (run Recognise text first on scanned statements). Always verify totals in the To check sheet.',
+    keywords: ['pdf to excel', 'pdf to csv', 'choose tables in a pdf', 'choose tables', 'bank statement', 'extract table'],
+    link: '/guides/pdfs#convert-a-pdf-table-to-excel'
+  },
+  {
+    id: 'pdf-office-convert',
+    name: 'Convert PDFs and Office files',
+    category: 'pdf',
+    status: 'released',
+    platforms: ALL_OS,
+    icon: 'layers',
+    path: 'All tools → Convert (PDF to Word / Documents to PDF / PDF for archiving)',
+    appTools: [
+      'Documents to PDF',
+      'Spreadsheet to PDF',
+      'Slides to PDF',
+      'Web page or text to PDF',
+      'Images to PDF',
+      'PDF to Word',
+      'PDF to PowerPoint',
+      'PDF to Markdown',
+      'PDF to text',
+      'PDF to web page',
+      'PDF to JPG',
+      'PDF to PNG',
+      'PDF to WebP',
+      'Extract pictures',
+      'PDF for archiving',
+      'PDF to greyscale'
+    ],
+    summary: 'Convert PDFs to Word, PowerPoint, Markdown, text, HTML or page images, turn Office files, web pages, text or photos into PDF, extract embedded pictures, convert to greyscale or archive as PDF/A-2b.',
+    inputsOutputs: 'PDF ↔ DOCX, PPTX, XLSX, ODT, RTF, HTML, TXT, Markdown, JPG/PNG/WebP, PDF/A-2b',
+    offlineNote: 'Built in (LibreOffice optional for older .doc/.xls/.ppt/.odp)',
+    limitation: 'PDF-to-Word/PowerPoint layouts are approximate; older .doc/.xls/.ppt files require LibreOffice.',
+    keywords: ['pdf to word', 'word to pdf', 'documents to pdf', 'spreadsheet to pdf', 'excel to pdf', 'slides to pdf', 'powerpoint to pdf', 'office to pdf', 'web page or text to pdf', 'html to pdf', 'images to pdf', 'pdf to powerpoint', 'pdf to markdown', 'pdf to text', 'pdf to web page', 'pdf to jpg', 'pdf to png', 'pdf to webp', 'extract pictures', 'pdf for archiving', 'pdfa', 'pdf/a', 'pdf to greyscale', 'grayscale'],
+    link: '/guides/pdfs#convert-pdfs-and-office'
+  },
+  {
+    id: 'protect-pdf',
+    name: 'Protect and clean a PDF',
+    category: 'pdf',
+    status: 'released',
+    platforms: ALL_OS,
+    icon: 'lock',
+    path: 'All tools → Protect PDF / Remove password / Clean before sharing',
+    appTools: ['Protect PDF', 'Remove password', 'Clean before sharing', 'Title and details', 'Flatten', 'Repair PDF'],
+    summary: 'Encrypt a PDF with an open password, unlock a password-protected copy, strip metadata and hidden details, edit document title/author properties, flatten forms or repair damaged PDFs.',
+    inputsOutputs: 'PDF → protected, unlocked, flattened, repaired or cleaned PDF copy',
+    offlineNote: '100% offline (passwords are never saved or logged)',
+    limitation: 'A forgotten open password cannot be recovered.',
+    keywords: ['protect pdf', 'password', 'encrypt pdf', 'lock pdf', 'remove password', 'unlock pdf', 'decrypt pdf', 'clean before sharing', 'sanitise', 'metadata', 'title and details', 'flatten', 'repair pdf'],
+    link: '/guides/pdfs#check-and-protect'
+  },
+  {
+    id: 'check-compare-pdf',
+    name: 'Check and compare PDFs',
+    category: 'pdf',
+    status: 'released',
+    platforms: ALL_OS,
+    icon: 'search',
+    path: 'All tools → Check document / Compare documents / List comments',
+    appTools: ['Check document', 'Compare documents', 'List comments'],
+    summary: 'Inspect PDFs for hidden text, signatures and scans, export a list of comments, or compare two PDF versions side by side.',
+    inputsOutputs: 'Two PDFs or a PDF/image → inspection, comment list or PDF diff report',
+    offlineNote: '100% offline',
+    limitation: 'Compare documents works with PDFs. To compare two Word files, use Document Studio. Checking a signature never goes online, so a revoked certificate is not noticed.',
+    keywords: ['check document', 'compare documents', 'compare pdf', 'diff pdf', 'hidden text', 'list comments', 'export comments'],
+    link: '/guides/pdfs#check-and-protect'
+  },
+  {
+    id: 'print-pdf',
+    name: 'Print & booklet presets',
+    category: 'pdf',
+    status: 'released',
+    platforms: ALL_OS,
+    icon: 'layers',
+    path: 'Open PDF → Print',
+    appTools: ['Print'],
+    summary: 'Print documents with booklet, poster or manual two-sided presets, optional hidden form values and multi-file queues.',
+    inputsOutputs: 'PDF → local printer queue',
+    offlineNote: '100% offline',
+    limitation: 'Windows and system dialogs print pages as pictures; physical printer testing is still limited.',
+    keywords: ['print', 'printer', 'booklet', 'poster', 'two-sided', 'duplex', 'print pdf'],
+    link: '/guides/pdfs#print-documents'
+  },
+  {
+    id: 'translate-ask-pdf',
+    name: 'Ask or translate a document',
+    category: 'pdf',
+    status: 'optional',
+    platforms: ALL_OS,
+    icon: 'book',
+    path: 'All tools → Translate / Ask a document / Key sentences',
+    appTools: ['Translate', 'Ask a document', 'Key sentences'],
+    summary: 'Quote matching document passages with page numbers without any model, or translate locally after adding optional offline language models.',
+    inputsOutputs: 'PDF, Markdown or text → quoted passages or translated copy',
+    offlineNote: 'Ask/Key sentences built in; translation needs optional offline models',
+    limitation: 'Translations are for understanding text, not contracts or medical advice.',
+    keywords: ['translate', 'translation', 'key sentences', 'ask a document', 'language models', 'offline models'],
+    link: '/models'
+  },
+
+  // --- Pictures & scans ---
+  {
+    id: 'ocr-scans',
+    name: 'Make scans searchable (OCR)',
+    category: 'images',
+    status: 'released',
+    platforms: ALL_OS,
+    icon: 'scan',
+    path: 'All tools → Recognise text / Check recognised text / Text and positions from scans',
+    appTools: ['Recognise text', 'Check recognised text', 'Text and positions from scans'],
+    summary: 'Make scanned PDFs and photographed pages searchable with 60 bundled languages, review uncertain words or export recognised text with coordinates.',
+    inputsOutputs: 'Scanned PDF or images → searchable PDF, text, Word or TSV with positions',
+    offlineNote: '60 languages bundled; rarer languages added offline in Settings',
+    limitation: 'Works for typed/typeset pages, not handwriting. Always check names and amounts.',
+    keywords: ['ocr', 'recognise text', 'recognize text', 'searchable pdf', 'scan text', 'check recognised text', 'text and positions from scans', 'tesseract', 'languages'],
+    link: '/guides/images-scans#make-a-scan-searchable'
+  },
+  {
+    id: 'scan-from-device',
+    name: 'Scan from a device',
+    category: 'images',
+    status: 'optional',
+    platforms: { windows: 'unavailable', macos: 'optional', linux: 'optional' },
+    icon: 'scan',
+    path: 'All tools → Scan from a device',
+    appTools: ['Scan from a device'],
+    summary: 'Scan documents, two-sided ID cards, receipts and books straight from local scanner hardware.',
+    inputsOutputs: 'Local scanner → PDF, searchable PDF, PDF/A, JPG, PNG or WebP',
+    offlineNote: 'Needs the free SANE scanner software on macOS and Linux',
+    platformNotes: {
+      windows: 'Direct hardware scanning is not available on Windows yet. Scan with your scanner app or take a photo, then open the file in QuireHut.',
+      macos: 'Needs the free SANE scanner software, which you install yourself. Scanners on a network are not searched.',
+      linux: 'Needs the free SANE scanner software, which you install yourself. Scanners on a network are not searched.'
+    },
+    limitation: 'Not available on Windows yet; elsewhere it needs the free SANE scanner software. Only tried with simulated scanners so far.',
+    keywords: ['scan', 'scanner', 'scan from a device', 'scan document', 'scan a document', 'scan paper', 'sane', 'id card scan', 'receipt scan', 'book scan', 'feeder'],
+    link: '/guides/images-scans#scan-from-a-device'
+  },
+  {
+    id: 'resize-image',
+    name: 'Resize pictures and ID photos',
+    category: 'images',
+    status: 'released',
+    platforms: ALL_OS,
+    icon: 'image',
+    path: 'All tools → Resize image',
+    appTools: ['Resize image'],
+    summary: 'Resize photos to exact pixels, cm or inches, or pick ready-made presets such as 600 × 600 px JPG under 200 KB.',
+    inputsOutputs: 'JPG, PNG, WebP, AVIF, TIFF, GIF, BMP → resized copy',
+    offlineNote: '100% offline',
+    limitation: 'Camera RAW is unsupported; Opening HEIC photos depends on your system.',
+    keywords: ['resize photo', 'resize', 'resize image', 'id photo', 'passport photo', '600x600', '600 x 600', '200 kb', '200kb', 'banner'],
+    link: '/guides/images-scans#resize-an-image'
+  },
+  {
+    id: 'compress-convert-image',
+    name: 'Edit, compress and convert pictures',
+    category: 'images',
+    status: 'released',
+    platforms: ALL_OS,
+    icon: 'image',
+    path: 'All tools → Compress image / Convert / Picture editor',
+    appTools: [
+      'Compress image',
+      'Convert',
+      'Crop image',
+      'Straighten a page photo',
+      'Clean up scans',
+      'Rotate and flip',
+      'Light and colour',
+      'Text, shapes and blur',
+      'Contact sheet',
+      'Remove photo details'
+    ],
+    summary: 'Shrink pictures to a size limit with side-by-side difference previews, convert formats, crop, rotate and flip, adjust light and colour, add text/shapes/blur, straighten phone photos, clean up scans, build contact sheets and strip GPS metadata.',
+    inputsOutputs: 'JPG, PNG, WebP, AVIF, TIFF, GIF, BMP, ICO, SVG → edited or converted copy',
+    offlineNote: '100% offline',
+    limitation: 'SVG and PSD are read-only (PSD composite preview only); HEIC cannot be written.',
+    keywords: ['blur face', 'blur a photo', 'hide a face', 'compress image', 'shrink photo', 'convert', 'convert image', 'crop image', 'rotate and flip', 'light and colour', 'brightness', 'contrast', 'text shapes and blur', 'straighten a page photo', 'clean up scans', 'contact sheet', 'remove photo details', 'jpg', 'png', 'webp', 'avif', 'heic', 'exif', 'gps', 'blur'],
+    link: '/guides/images-scans#compress-and-clean-photos'
+  },
+  {
+    id: 'remove-background-enlarge',
+    name: 'Remove a background or enlarge',
+    category: 'images',
+    status: 'released',
+    platforms: ALL_OS,
+    icon: 'image',
+    path: 'All tools → Remove background / Enlarge and restore',
+    appTools: ['Remove background', 'Enlarge and restore'],
+    summary: 'Cut out subjects locally with the built-in background model and touch-up brush, or enlarge photos.',
+    inputsOutputs: 'Image → transparent PNG/WebP or enlarged copy',
+    offlineNote: '100% offline',
+    limitation: 'Enlarging invents fine detail (not for ID photos or evidence) and can take several minutes.',
+    keywords: ['remove background', 'cutout', 'transparent background', 'enlarge', 'enlarge and restore', 'upscale', 'restore photo'],
+    link: '/guides/images-scans#remove-background-and-enlarge'
+  },
+
+  // --- Data & spreadsheets ---
+  {
+    id: 'spreadsheet-studio',
+    name: 'Spreadsheet Studio',
+    category: 'data',
+    status: 'released',
+    minVersion: '1.3.0',
+    platforms: ALL_OS,
+    icon: 'table',
+    path: 'Home → Spreadsheet Studio',
+    appTools: ['Spreadsheet Studio'],
+    legacyAliases: ['Data Studio'],
+    summary: 'Edit Excel workbooks with formulas, charts, slicers, saved views and print layout, or compare two tables to find missing and changed rows.',
+    inputsOutputs: 'CSV, TSV, XLSX, XLSM, ODS, JSON, XML, HTML, Markdown → XLSX, CSV, JSON, PDF',
+    offlineNote: '100% offline',
+    limitation: 'Comparing never changes either file. Macros in .xlsm files are kept but never run.',
+    keywords: ['spreadsheet studio', 'data studio', 'compare spreadsheets', 'reconcile', 'orders', 'payments', 'edit excel', 'formulas', 'excel charts', 'slicers', 'saved views', 'csv', 'excel', 'xlsx', 'xlsm', 'ods', 'tsv', 'diff tables', 'clean table', 'join tables'],
+    link: '/guides/spreadsheets#compare-spreadsheets-offline'
+  },
+
+  // --- Documents, notes & Markdown ---
+  {
+    id: 'document-studio',
+    name: 'Document Studio',
+    category: 'documents',
+    status: 'released',
+    minVersion: '1.3.0',
+    platforms: ALL_OS,
+    icon: 'text',
+    path: 'All tools → Document Studio',
+    appTools: ['Document Studio'],
+    legacyAliases: ['Word Studio'],
+    summary: 'Edit Word (.docx) copies in page view with a margin ruler, headers and footers, live contents lists, tracked suggestions, mail-merge letters, DOCX comparison and PDF preview.',
+    inputsOutputs: 'DOCX (+ CSV/XLSX for letters) → DOCX copy, PDF, Markdown or text. PPTX, ODT, RTF, HTML and text open for reading',
+    offlineNote: '100% offline (LibreOffice optional for older .doc/.odp)',
+    limitation: 'Complex Word objects and protected sections stay read-only. Check columns and final page breaks in PDF preview.',
+    keywords: ['document studio', 'word studio', 'edit docx', 'edit word', 'word processor', 'mail merge', 'letters from a list', 'compare docx', 'page view', 'ruler'],
+    link: '/guides/documents#edit-word-document'
+  },
+  {
+    id: 'notes-reminders',
+    name: 'Notes & Reminders',
+    category: 'documents',
+    status: 'released',
+    minVersion: '1.3.0',
+    platforms: ALL_OS,
+    icon: 'book',
+    path: 'All tools → Notes & Reminders',
+    appTools: ['Notes & Reminders'],
+    summary: 'Keep local Markdown notes in your chosen folder with checklists, Today/Board/Calendar views, version history, links to PDF pages or cells, and desktop reminders.',
+    inputsOutputs: 'Markdown folder, Word/PDF/Excel/Evernote/Keep/Notion imports → local notes, PDF, DOCX, HTML or .ics',
+    offlineNote: '100% offline',
+    limitation: 'Reminders alert while QuireHut is running; missed alerts appear when you reopen the app.',
+    keywords: ['notes', 'reminders', 'notes and reminders', 'notebook', 'tasks', 'checklist', 'calendar', 'quick note', 'new note', 'evernote', 'notion', 'google keep'],
+    link: '/guides/notes#local-notes'
+  },
+  {
+    id: 'markdown-studio',
+    name: 'Markdown Studio',
+    category: 'documents',
+    status: 'released',
+    platforms: ALL_OS,
+    icon: 'text',
+    path: 'Home → Markdown Studio / All tools → Markdown to PDF',
+    appTools: ['Markdown Studio', 'Markdown to PDF'],
+    summary: 'Write Markdown beside a live preview with tables, formulas and Mermaid diagrams, then publish to tagged PDF, Word, HTML or page images.',
+    inputsOutputs: '.md, .markdown, .mdown → PDF, DOCX, HTML, PNG/JPG or SVG drawings',
+    offlineNote: '100% offline (remote images are never fetched)',
+    limitation: 'Only local pictures and data files you explicitly allow are included in exports.',
+    keywords: ['markdown', 'markdown studio', 'markdown to pdf', 'md to pdf', 'mermaid', 'diagrams', 'charts', 'report', 'table of contents'],
+    link: '/guides/markdown#markdown-studio'
+  },
+
+  // --- Video, audio & capture ---
+  {
+    id: 'screen-capture-mic',
+    name: 'Screenshots and screen recording',
+    category: 'media',
+    status: 'released',
+    platforms: { windows: 'supported', macos: 'supported', linux: 'optional' },
+    icon: 'record',
+    path: 'All tools → Capture and record',
+    appTools: ['Capture and record'],
+    summary: 'Take area, window, display or guided scrolling screenshots, inspect colours and pixels, and record your screen with microphone audio.',
+    inputsOutputs: 'Screen / microphone → PNG, JPG, WebP or video recording',
+    offlineNote: '100% offline; Linux recording needs GStreamer “bad” & “libav” plug-ins',
+    platformNotes: {
+      linux: 'Requires GStreamer “bad” and “libav” plug-ins plus desktop screen sharing. Run Repair video or audio before editing a Linux recording.',
+      macos: 'Grant Screen & System Audio Recording and Microphone in System Settings → Privacy & Security.'
+    },
+    limitation: 'Recording computer sound and region-only video capture are not available on macOS or Linux.',
+    keywords: ['screenshot', 'screen capture', 'capture and record', 'screen recorder', 'record screen', 'record microphone', 'scrolling screenshot', 'eyedropper', 'measure pixels'],
+    link: '/guides/media-capture#capture-screenshots-and-record-your-screen'
+  },
+  {
+    id: 'record-computer-audio',
+    name: 'Record computer sound or a region',
+    category: 'media',
+    status: 'optional',
+    platforms: { windows: 'experimental', macos: 'unavailable', linux: 'unavailable' },
+    icon: 'record',
+    path: 'All tools → Capture and record (Windows only)',
+    appTools: [],
+    summary: 'Record system playback audio or draw a specific screen region to record on Windows.',
+    inputsOutputs: 'Windows screen / system audio → video recording',
+    offlineNote: 'Windows only; untested on real Windows hardware',
+    platformNotes: {
+      macos: 'Recording computer sound or only part of the screen is not available on macOS. You can record your screen with microphone audio on macOS.',
+      linux: 'Recording computer sound or only part of the screen is not available on Linux. You can record your screen with microphone audio after installing GStreamer bad and libav plug-ins.',
+      windows: 'Available in Windows builds, but has not been verified on a physical Windows computer yet. Make a short test recording first.'
+    },
+    limitation: 'Not available on macOS or Linux; untested on a real Windows computer.',
+    keywords: ['record sound', 'computer sound', 'computer audio', 'system audio', 'desktop audio', 'record region', 'record only an area'],
+    link: '/guides/media-capture#platform-recording-differences'
+  },
+  {
+    id: 'video-audio-tools',
+    name: 'Cut, convert and join video or sound',
+    category: 'media',
+    status: 'released',
+    platforms: ALL_OS,
+    icon: 'media',
+    path: 'All tools → Video Tools / Audio Tools',
+    appTools: [
+      'Convert and compress video',
+      'Convert and extract audio',
+      'Split video',
+      'Split audio',
+      'Join videos',
+      'Join audio',
+      'Watermark video',
+      'Add sound to a video',
+      'Pictures from a video',
+      'Subtitles',
+      'Replace a green screen',
+      'Repair video or audio'
+    ],
+    summary: 'Convert, compress, cut, split and join videos or songs, extract MP3/WAV/FLAC audio, add sound, save stills, manage subtitles, watermark, replace a green screen and repair clips.',
+    inputsOutputs: 'MP4, MOV, MKV, WebM, AVI, GIF, MP3, WAV, FLAC, AAC, OGG, Opus',
+    offlineNote: '100% offline',
+    limitation: 'HEVC phone videos can be copied with Original or have audio extracted, but cannot be converted or trimmed yet.',
+    keywords: ['crop video', 'm4a', 'mp3', 'cut video', 'video', 'audio', 'convert and compress video', 'convert and extract audio', 'convert video', 'compress video', 'cut video', 'trim video', 'split video', 'split audio', 'join videos', 'join audio', 'extract audio', 'add sound to a video', 'pictures from a video', 'mp4', 'mp3', 'webm', 'wav', 'subtitles', 'watermark video', 'replace a green screen', 'green screen', 'repair video or audio'],
+    link: '/guides/media-capture#convert-video-or-extract-audio'
+  },
+
+  // --- Computer Care ---
+  {
+    id: 'computer-care-space',
+    name: 'Computer Care: space and copies',
+    category: 'care',
+    status: 'released',
+    platforms: ALL_OS,
+    icon: 'gauge',
+    path: 'All tools → Computer Care → Space',
+    appTools: ['Computer Care'],
+    summary: 'Visualise disk usage and hidden storage, find exact duplicate files or similar photos and tidy your Downloads folder by kind.',
+    inputsOutputs: 'Local folders → storage map, exact-copy review and reversible moves',
+    offlineNote: '100% offline; personal folder access is opt-in',
+    limitation: 'Similar photos are for visual comparison only and never auto-selected for removal.',
+    keywords: ['free up disk space', 'free up space', 'disk full', 'computer care', 'system care', 'disk space', 'space map', 'hidden space', 'duplicates', 'exact copies', 'similar photos', 'tidy downloads', 'large files'],
+    link: '/guides/computer-care#space-map-and-duplicates'
+  },
+  {
+    id: 'computer-care-cleanup',
+    name: 'Computer Care: cleanup and recovery',
+    category: 'care',
+    status: 'released',
+    platforms: ALL_OS,
+    icon: 'shield',
+    path: 'All tools → Computer Care → Clean up / Apps / Privacy / Safety Net',
+    appTools: [],
+    summary: 'Review old caches, installed apps, startup items and browser caches, and undo eligible moves through Safety Net Recovery.',
+    inputsOutputs: 'Caches & leftovers → Recovery on the same drive',
+    offlineNote: '100% offline',
+    limitation: 'Moving items to Recovery frees no space until you confirm permanent deletion on eligible cache batches.',
+    keywords: ['clean caches', 'browser cache', 'uninstall app', 'startup items', 'login items', 'recovery', 'safety net', 'care check', 'device info', 'battery', 'cpu', 'background checks'],
+    link: '/guides/computer-care#cleanup-apps-and-recovery'
+  },
+
+  // --- Files & batch ---
+  {
+    id: 'files-rename-sync',
+    name: 'Rename, sync and pack files',
+    category: 'files',
+    status: 'released',
+    platforms: ALL_OS,
+    icon: 'layers',
+    path: 'All tools → Files',
+    appTools: ['Files'],
+    summary: 'Preview bulk renames with one-click undo, compare and sync two folders safely, and pack or extract ZIP, TAR and TAR.GZ archives.',
+    inputsOutputs: 'Folders, ZIP, TAR, TAR.GZ → renamed, synced or packed files',
+    offlineNote: '100% offline',
+    limitation: '7z archives are not supported. Deletions during sync require explicit review and confirmation.',
+    keywords: ['files', 'rename', 'bulk rename', 'compare folders', 'sync folders', 'zip', 'tar', 'tar.gz', 'archive', 'offline transfer'],
+    link: '/guides/files-automation#files-rename-and-sync'
+  },
+  {
+    id: 'safe-copy-batch',
+    name: 'Safe copies, batches and recipes',
+    category: 'files',
+    status: 'released',
+    platforms: ALL_OS,
+    icon: 'layers',
+    path: 'All tools → Copy files safely / Batch and recipes / Prepare for upload',
+    appTools: ['Copy files safely', 'Batch and recipes', 'Prepare for upload'],
+    summary: 'Copy SD cards or drives with read-back verification, test a batch on one sample file, save reusable recipes and verify upload rules.',
+    inputsOutputs: 'Many files or drives → verified copies and batch results',
+    offlineNote: '100% offline',
+    limitation: 'Folder rules run only while QuireHut is open. Mac tags and empty folders are not copied.',
+    keywords: ['copy files safely', 'sd card', 'usb', 'batch', 'batch and recipes', 'recipes', 'folder rules', 'prepare for upload', 'automate', 'multiple files'],
+    link: '/guides/files-automation#batch-and-safe-copy'
+  },
+
+  // --- Developer Tools and the command line ---
+  {
+    id: 'json-studio',
+    name: 'JSON Studio',
+    category: 'dev',
+    status: 'released',
+    platforms: ALL_OS,
+    icon: 'code',
+    path: 'All tools → Developer Tools → JSON Studio',
+    appTools: ['Developer Tools', 'JSON Studio'],
+    summary: 'Beautify, validate with JSON Schema, explore Tree/Graph/Table views, diff two versions, convert YAML/TOML/XML/CSV and generate typed models.',
+    inputsOutputs: 'JSON, YAML, TOML, simple XML, CSV, JSONL → formatted data or code',
+    offlineNote: '100% offline',
+    limitation: 'Opens UTF-8 files up to 2 MB; simple XML only (no namespaces or mixed content).',
+    keywords: ['developer tools', 'json', 'json studio', 'format json', 'validate json', 'compare json', 'json schema', 'yaml', 'toml', 'xml', 'generate code', 'typescript', 'structured data'],
+    link: '/developer-tools#json-studio'
+  },
+  {
+    id: 'email-sandbox',
+    name: 'Email Sandbox (local test mail)',
+    category: 'dev',
+    status: 'released',
+    platforms: ALL_OS,
+    icon: 'mail',
+    path: 'All tools → Developer Tools → Email Sandbox',
+    appTools: ['Email Sandbox'],
+    summary: 'Catch test emails locally on your machine, compare desktop and mobile previews, extract sign-in codes and test SMTP retries safely.',
+    inputsOutputs: 'Local SMTP capture, EML / MBOX → sandbox inbox & previews',
+    offlineNote: 'This computer only (never delivers real mail or opens outside links)',
+    limitation: 'Plain local SMTP without TLS; HTML preview checks use a local support table.',
+    keywords: ['email sandbox', 'test email', 'smtp', 'local mail', 'eml', 'mbox', 'otp', 'sign-in code', 'mailhog', 'mailpit'],
+    link: '/developer-tools#email-sandbox'
+  },
+  {
+    id: 'text-encoding',
+    name: 'Text & Encoding',
+    category: 'dev',
+    status: 'released',
+    platforms: ALL_OS,
+    icon: 'text',
+    path: 'All tools → Developer Tools → Text & Encoding',
+    appTools: ['Text & Encoding'],
+    summary: 'Encode/decode Base64, URL and HTML entities, inspect Unicode, convert UTF-16/Windows-1252/ISO-8859-1 files, sort lines and chain saved pipelines.',
+    inputsOutputs: 'UTF-8, UTF-16, Windows-1252, ISO-8859-1 text → transformed text',
+    offlineNote: '100% offline',
+    limitation: 'Text imports are limited to 2 MB; lossy encoding conversions stop with a warning.',
+    keywords: ['text encoding', 'base64', 'url encode', 'html entities', 'unicode', 'utf-16', 'windows-1252', 'iso-8859-1', 'pipeline', 'sort lines', 'deduplicate'],
+    link: '/developer-tools#text-encoding'
+  },
+  {
+    id: 'logs-env-compare',
+    name: 'Logs & .env Compare',
+    category: 'dev',
+    status: 'released',
+    platforms: ALL_OS,
+    icon: 'search',
+    path: 'All tools → Developer Tools → Logs & .env Compare',
+    appTools: ['Logs & .env Compare'],
+    summary: 'Filter large log files in sections and compare two .env or configuration files with automatic secret masking on copies and exports.',
+    inputsOutputs: 'Log files, .env files → filtered masked reports',
+    offlineNote: '100% offline',
+    limitation: 'Secret masking covers recognised patterns; always review paths and custom fields before sharing.',
+    keywords: ['logs', 'log filter', 'env', '.env', 'compare settings', 'mask secrets', 'large logs'],
+    link: '/developer-tools#logs-env-compare'
+  },
+  {
+    id: 'har-jwt-inspector',
+    name: 'HAR & JWT Inspector',
+    category: 'dev',
+    status: 'released',
+    platforms: ALL_OS,
+    icon: 'shield',
+    path: 'All tools → Developer Tools → HAR & JWT Inspector',
+    appTools: ['HAR & JWT Inspector'],
+    summary: 'Inspect browser HAR traffic recordings with sensitive headers masked by default, and decode JWT headers and claims offline.',
+    inputsOutputs: 'HAR files, JWT tokens → masked traffic report or decoded claims',
+    offlineNote: '100% offline',
+    limitation: 'Decoded JWT claims are inspected without verifying signatures against remote keys.',
+    keywords: ['har', 'har inspector', 'jwt', 'jwt decoder', 'token', 'http traffic'],
+    link: '/developer-tools#har-jwt-inspector'
+  },
+  {
+    id: 'qr-barcodes',
+    name: 'QR & Barcodes (with PDF labels)',
+    category: 'dev',
+    status: 'released',
+    platforms: ALL_OS,
+    icon: 'scan',
+    path: 'All tools → Developer Tools → QR & Barcodes',
+    appTools: ['QR & Barcodes'],
+    summary: 'Generate QR codes, EAN-13 and Code 128 barcodes as SVG or PNG, scan saved code images and export printable PDF label sheets from CSV/JSON.',
+    inputsOutputs: 'Text, CSV/JSON or PNG/JPEG → SVG, PNG or printable PDF label sheets',
+    offlineNote: '100% offline',
+    limitation: 'Code 128 holds up to 80 ASCII characters; batch label sheets support up to 500 records per run.',
+    keywords: ['qr', 'qr code', 'barcode', 'ean-13', 'code 128', 'check image', 'labels', 'pdf labels', 'print labels'],
+    link: '/developer-tools#qr-barcodes'
+  },
+  {
+    id: 'design-web-helpers',
+    name: 'Design & Web Helpers',
+    category: 'dev',
+    status: 'released',
+    platforms: ALL_OS,
+    icon: 'pen',
+    path: 'All tools → Developer Tools → Design & Web Helpers',
+    appTools: ['Design & Web Helpers'],
+    summary: 'Convert HEX/RGB/HSL/OKLCH colours, check WCAG contrast, build CSS gradients, convert rem/em units and preview sanitized HTML at mobile/desktop widths.',
+    inputsOutputs: 'Colours, CSS, HTML snippets → sanitized previews and CSS code',
+    offlineNote: '100% offline (HTML preview blocks scripts and remote resources)',
+    limitation: 'External styles and remote images stay blocked inside HTML Preview.',
+    keywords: ['color', 'colour', 'oklch', 'wcag contrast', 'gradient', 'css units', 'rem', 'html preview'],
+    link: '/developer-tools#design-web-helpers'
+  },
+  {
+    id: 'dev-utilities',
+    name: 'Dev Utilities (Regex, UUID, Unix Time, Cron)',
+    category: 'dev',
+    status: 'released',
+    platforms: ALL_OS,
+    icon: 'terminal',
+    path: 'All tools → Developer Tools → Dev Utilities',
+    appTools: ['Dev Utilities'],
+    summary: 'Test regular expressions with replacements, generate v4/v7 UUID lists, convert Unix timestamps across time zones and preview cron schedules.',
+    inputsOutputs: 'Patterns, counts, timestamps, cron expressions → text, CSV or JSON',
+    offlineNote: '100% offline',
+    limitation: 'Cron preview never schedules a real system job.',
+    keywords: ['regex', 'regular expression', 'uuid', 'uuid v7', 'unix time', 'timestamp', 'cron', 'dev utilities'],
+    link: '/developer-tools#dev-utilities'
+  },
+  {
+    id: 'cli-automation',
+    name: 'Command line (quirehut-cli)',
+    category: 'dev',
+    status: 'released',
+    platforms: ALL_OS,
+    icon: 'terminal',
+    path: 'Installed beside QuireHut (in PATH after .deb install)',
+    appTools: [],
+    summary: 'Script PDF compression, image resizing, OCR, Markdown export, table comparisons, safe copies, recipes and temporary Email Sandbox instances.',
+    inputsOutputs: 'Local files & recipes → processed files, CSV or JSON output',
+    offlineNote: 'Local only',
+    limitation: 'API project runs only reach servers on this computer.',
+    keywords: ['cli', 'quirehut-cli', 'command line', 'terminal', 'script', 'headless'],
+    link: '/cli'
+  },
+
+  {
+    id: 'api-studio',
+    name: 'API Studio',
+    category: 'dev',
+    status: 'released',
+    minVersion: '1.3.0',
+    platforms: ALL_OS,
+    icon: 'code',
+    path: 'All tools → Developer Tools → API Studio',
+    appTools: ['API Studio'],
+    legacyAliases: ['request editor'],
+    summary: 'Test local servers, run mock servers and webhook inboxes, import Postman/Insomnia/OpenAPI/cURL/HAR collections, run data-driven suites and opt in to external server requests.',
+    inputsOutputs: 'API project JSON, Postman/Insomnia/OpenAPI/cURL/HAR → responses, JUnit XML & spreadsheets',
+    offlineNote: 'Starts local-only; external server access is opt-in per project',
+    limitation: 'Remote requests stay off by default and verify HTTPS certificates; imported scripts never run.',
+    keywords: ['api studio', 'api', 'rest client', 'request editor', 'postman', 'insomnia', 'curl', 'openapi', 'mock server', 'webhook', 'graphql', 'websocket'],
+    link: '/developer-tools#api-studio'
+  },
+  {
+    id: 'browser-writing',
+    name: 'Browser & Writing Assistant',
+    category: 'files',
+    status: 'optional',
+    minVersion: '1.3.0',
+    platforms: ALL_OS,
+    icon: 'globe',
+    path: 'All tools → Browser / Settings → Manage Features',
+    appTools: ['Browser'],
+    summary: 'Separate window with script-free Reader Mode, split view, bookmarks and optional local Ollama Writing Assistant. Interactive browsing is a Linux source-build preview only.',
+    inputsOutputs: 'Public HTTPS articles → Reader Mode or Markdown Studio draft',
+    offlineNote: 'Opt-in per destination; Ollama connects only to your local endpoint',
+    limitation: 'Installers ship Reader Mode only; interactive Browse requires building on Linux with project-preview.',
+    keywords: ['browser', 'reader mode', 'writing assistant', 'ollama', 'rephrase', 'web browser'],
+    link: '/help#browser-and-writing-assistant'
+  }
+]
+
+// Explicit unsupported searches so users get honest explanations instead of false-positive matches.
+export const unsupportedTopics = [
+  {
+    id: '7z-archives',
+    title: '7z archives are not supported yet',
+    keywords: ['7z', '7zip', '7-zip'],
+    message: 'QuireHut does not bundle a 7z engine. Extract 7z files with another program first; QuireHut reads and creates ZIP, TAR and TAR.GZ archives.',
+    link: '/limitations#not-available',
+    linkLabel: 'See supported alternatives'
+  },
+  {
+    id: 'camera-raw',
+    title: 'Camera RAW photos are not supported yet',
+    keywords: ['camera raw', 'raw photo', 'raw photos', 'cr2', 'nef', 'arw', 'dng'],
+    message: 'Develop RAW photos to JPG or TIFF in another program first, then resize, compress or convert them in QuireHut.',
+    link: '/limitations#not-available',
+    linkLabel: 'See picture limitations'
+  },
+  {
+    id: 'handwriting-ocr',
+    title: 'Handwriting OCR is not supported',
+    keywords: ['handwriting', 'handwritten'],
+    message: 'Local text recognition reads printed and typeset pages across 60 bundled languages, but does not recognise handwriting.',
+    link: '/limitations#pictures-and-scans',
+    linkLabel: 'Read OCR limits'
+  },
+  {
+    id: 'xfa-forms',
+    title: 'XFA PDF forms cannot be filled',
+    keywords: ['xfa', 'xfa form'],
+    message: 'QuireHut fills in ordinary PDF forms. Older XFA forms, made with some form designers, cannot be filled in here.',
+    link: '/limitations#pdfs',
+    linkLabel: 'Read PDF form limits'
+  },
+  {
+    id: 'hevc-convert',
+    title: 'HEVC phone videos cannot be converted or trimmed yet',
+    keywords: ['hevc', 'h265', 'h.265'],
+    message: 'You can copy HEVC videos into another container with Original or extract their audio, but transcoding and trimming HEVC are not available yet.',
+    link: '/limitations#video-sound-and-recording',
+    linkLabel: 'Read video limits'
+  },
+  {
+    id: 'ai-summary',
+    title: 'No generative AI document summaries',
+    keywords: ['ai summary', 'auto summary', 'document summary', 'summarize', 'summarise', 'llm'],
+    message: 'QuireHut does not invent summaries. Instead, Ask a document and Key sentences quote exact matching passages with page numbers locally.',
+    link: '/limitations#not-available',
+    linkLabel: 'See how Ask a document works'
+  }
+]
+
+// Verified platform compatibility matrix derived dynamically from release-assets.json.
+export const platformSupport = [
+  {
+    id: 'windows',
+    name: 'Windows',
+    anchor: '#download-windows',
+    os: 'Windows 10 or 11',
+    cpu: '64-bit (x64)',
+    packages: HAS_WINDOWS_STANDARD
+      ? `Standard (.exe, ${release.assets['QuireHut-windows-x64-standard-setup.exe'].size}) or Full offline (.exe, ${release.assets['QuireHut-windows-x64-setup.exe'].size})`
+      : `Full offline (.exe, ${release.assets['QuireHut-windows-x64-setup.exe']?.size || ''})`,
+    extras: 'Nothing else for PDFs, pictures, text recognition and video. LibreOffice is only needed for old .doc, .xls and .ppt files.',
+    permissions: 'Windows may say that the publisher is unknown, because the installer is not signed yet. Check the file first.',
+    differences: 'Scan with the program of your scanner, then open the file here. Recording computer sound or a part of the screen has not been tried on a real Windows computer yet. HEIC photos open when Windows can read them.'
+  },
+  {
+    id: 'macos',
+    name: 'macOS',
+    anchor: '#download-macos',
+    os: 'macOS 12 or later',
+    cpu: 'Apple silicon (M1+) or Intel',
+    packages: `Apple silicon (.dmg, ${release.assets['QuireHut-macos-apple-silicon.dmg']?.size || ''}) or Intel (.dmg, ${release.assets['QuireHut-macos-intel.dmg']?.size || ''})`,
+    extras: 'Look under Apple menu → About This Mac to see which chip you have. LibreOffice is only needed for old .doc, .xls and .ppt files.',
+    permissions: 'macOS may refuse the app, because it is not signed yet. Check the file, then choose Privacy & Security → Open Anyway.',
+    differences: 'Scanning needs the free SANE software. Recording computer sound or only a part of the screen is not available. HEIC photos open when macOS can read them.'
+  },
+  {
+    id: 'linux',
+    name: 'Linux',
+    anchor: '#download-linux',
+    os: 'Ubuntu 24.04+, Debian 13+ or recent x64 Linux',
+    cpu: '64-bit (x64)',
+    packages: [
+      `.deb (${release.assets['QuireHut-linux-x64.deb']?.size || ''})`,
+      `AppImage (${release.assets['QuireHut-linux-x64.AppImage']?.size || ''})`,
+      HAS_LINUX_SETUP ? `optional setup .tar.gz (${release.assets['QuireHut-linux-x64-setup.tar.gz'].size})` : ''
+    ].filter(Boolean).join(', '),
+    extras: 'Scanning needs SANE. Screen recording needs the GStreamer “bad” and “libav” plug-ins. The optional .tar.gz needs GTK 3 and Python 3 (PyGObject).',
+    permissions: 'Allow the AppImage to run under Properties. The system asks before the screen is recorded.',
+    differences: 'Linux has had the most testing by hand. A screen recording needs Repair before you edit it. Recording computer sound or only a part of the screen is not available. HEIC photos open when the system can read them.'
+  }
+]

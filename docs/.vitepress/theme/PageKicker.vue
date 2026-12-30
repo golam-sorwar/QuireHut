@@ -4,12 +4,13 @@ import { useData } from 'vitepress'
 import Icon from './Icon.vue'
 
 const kickers = {
-  help: ['book', 'Manual'],
-  tools: ['layers', 'Guides'],
+  help: ['book', 'User guides'],
+  tools: ['layers', 'Features'],
+  'whats-new': ['layers', 'Versions'],
   developers: ['code', 'For developers'],
   'developer-tools': ['code', 'Desktop guide'],
-  privacy: ['lock', 'Trust'],
-  start: ['download', 'Get the app']
+  privacy: ['lock', 'Privacy'],
+  start: ['download', 'Downloads']
 }
 const { page } = useData()
 const kicker = computed(() => kickers[page.value.relativePath.replace(/\.md$/, '')])

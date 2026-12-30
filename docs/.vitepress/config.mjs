@@ -12,10 +12,21 @@ const group = (text, pages) => ({
 })
 
 const everydayPages = [
-  group('Get started', [['Download and install', 'start'], ['Download safety', 'download-safety'], ['Tool guides', 'tools'], ['User manual', 'help']]),
-  group('Quick answers', [
-    ['Shortcuts', 'shortcuts'], ['Troubleshooting', 'troubleshooting'], ['Supported formats', 'formats'],
-    ['File limits', 'limits'], ['What it can’t do yet', 'limitations']
+  group('Get started', [['Download and install', 'start'], ['Download safety', 'download-safety'], ['Features', 'tools'], ['What’s new', 'whats-new']]),
+  group('Module guides', [
+    ['PDFs & forms', 'guides/pdfs'],
+    ['Spreadsheet Studio', 'guides/spreadsheets'],
+    ['Document Studio', 'guides/documents'],
+    ['Notes & Reminders', 'guides/notes'],
+    ['Pictures, scans & OCR', 'guides/images-scans'],
+    ['Markdown Studio', 'guides/markdown'],
+    ['Video, audio & capture', 'guides/media-capture'],
+    ['Computer Care', 'guides/computer-care'],
+    ['Files & batch jobs', 'guides/files-automation']
+  ]),
+  group('Reference & help', [
+    ['Complete user manual', 'help'], ['Shortcuts', 'shortcuts'], ['Troubleshooting', 'troubleshooting'],
+    ['Supported formats', 'formats'], ['File limits', 'limits'], ['What it can’t do yet', 'limitations']
   ]),
   group('Your privacy', [['Privacy and storage', 'privacy']]),
   group('Building or managing software?', [['Go to the technical pages', 'developers']])
@@ -49,14 +60,17 @@ export default defineConfig({
   srcExclude: ['release-notes.md', 'signing.md', 'specification-notes.md'],
   // Render repository Markdown as text and code, including examples of template syntax.
   markdown: {
-    theme: { light: 'github-light', dark: 'github-dark-high-contrast' },
+    theme: { light: 'github-light-high-contrast', dark: 'github-dark-high-contrast' },
     config(md) {
       md.options.html = false
-      // Only the installer picker is a component. Keep raw HTML disabled in guides.
-      md.block.ruler.before('paragraph', 'downloads', (state, line, end, silent) => {
-        if (state.src.slice(state.bMarks[line], state.eMarks[line]) !== '<Downloads />') return false
+      // Only specific reviewed site components are allowed as blocks. Keep raw HTML disabled in guides.
+      const allowedBlocks = new Set(['<Downloads />', '<FeatureExplorer />', '<PlatformMatrix />', '<ReleaseSummary />'])
+      const isAllowedBlock = raw => allowedBlocks.has(raw) || /^<AvailabilityNotice(?:\s+[^<>]*)?\s*\/>$/.test(raw)
+      md.block.ruler.before('paragraph', 'site-components', (state, line, end, silent) => {
+        const raw = state.src.slice(state.bMarks[line], state.eMarks[line]).trim()
+        if (!isAllowedBlock(raw)) return false
         if (!silent) {
-          state.push('html_block', '', 0).content = '<Downloads />'
+          state.push('html_block', '', 0).content = raw
           state.line = line + 1
         }
         return true
@@ -132,7 +146,13 @@ export default defineConfig({
     }
   },
   themeConfig: {
-    logo: { src: '/quirehut.png', width: 24, height: 24, alt: '' },
+    notFound: {
+      title: 'This page is not here',
+      quote: 'The address may be old or mistyped. Search the guides at the top, or start again from the home page.',
+      linkText: 'Go to the home page',
+      linkLabel: 'Go to the home page'
+    },
+    logo: { src: '/quirehut.png', width: 36, height: 36, alt: '' },
     // The main navigation is theme/NavMenu.vue.
     sidebar: {
       ...Object.fromEntries(technical.map(name => ['/' + name, technicalPages])),

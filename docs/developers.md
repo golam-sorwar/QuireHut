@@ -2,7 +2,7 @@
 
 ## Use Developer Tools
 
-Open [Developer Tools](developer-tools.md) to find the same eight sections as in the desktop app. Start with [JSON Studio](developer-tools.md#json-studio) to explore data and generate models, [compare settings and logs](developer-tools.md#logs-env-compare) or [inspect browser traffic](developer-tools.md#har-jwt-inspector).
+Open [Developer Tools](developer-tools.md) to find nine built-in desktop utilities. Start with [JSON Studio](developer-tools.md#json-studio) to explore data and generate models, [compare settings and logs](developer-tools.md#logs-env-compare) or [inspect browser traffic](developer-tools.md#har-jwt-inspector).
 
 To [test emails locally](developer-tools.md#test-emails-locally), start **Email Sandbox** and keep QuireHut running. The [command line](cli.md#inspect-local-test-email) can connect to that sandbox or start a separate temporary one without the desktop app.
 
@@ -43,6 +43,19 @@ npm run preview
 ```
 
 Follow the printed local URL. Run `npm run dev` for live editing. Keep screenshots synthetic and check both themes at a narrow width. Commit the Markdown and relevant source files. Generated output stays local.
+
+### Refreshing website release metadata
+
+When a new public release is published on GitHub, refresh the download snapshot from the release assets or GitHub release JSON, then rebuild and verify the site:
+
+```sh
+gh release view vX.Y.Z --json tagName,publishedAt,assets | node scripts/release-meta.mjs --gh-json -
+cd docs && npm run build
+```
+
+Updating `docs/.vitepress/release-assets.json` keeps the displayed version, installer sizes, Windows single- vs two-installer options, structured data and verification checks aligned in one place. Nothing else has to change for a new version. For a feature on `main` that is not published yet, set `minVersion` in `docs/.vitepress/theme/catalog.js` and add `<AvailabilityNotice min="X.Y.Z" />` to its guide. Both notices disappear once that version is out. The site build refuses text that says by hand which version is current or still to come.
+
+After a change to the look or the search, run `npm run test:browser` in `docs`. It opens every page in phone, tablet and desktop sizes, in dark mode and at 200% zoom, and goes through the search, the downloads and the menus. It uses the Playwright of `tests/ui` and names each browser that is not installed.
 
 ## Test and submit
 

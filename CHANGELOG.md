@@ -16,6 +16,7 @@
 - Document Studio: editing a header keeps its content controls and the form of its dates.
 - Document Studio: a section break after a cover page can be saved. Changing page numbers no longer changes how later sections count, such as i, ii, iii in a preface.
 - Importing notes says when a long footnote was shortened or a moving picture stands still. A ZIP file with an entry named only "json" can be imported.
+- The website fits phones better, keeps the logo in shape, starts the download page with your own system, and puts the best answer first in both searches.
 
 ## 1.3.0 · Studios, notes and a Browser
 

@@ -1,4 +1,4 @@
-# What QuireHut can't do yet
+# What QuireHut can't do yet {#what-quirehut-cant-do-yet}
 
 Check this page before an important task. Keep your original and look over the saved copy. These notes can be ahead of your version, so compare them with the [release notes](https://github.com/golam-sorwar/QuireHut/releases).
 
@@ -9,7 +9,7 @@ Check this page before an important task. Keep your original and look over the s
 | Written answers or summaries of a document | **Ask a document** and **Key sentences** quote the document itself, with page numbers |
 | Scanning directly on Windows | Scan with your scanner's own program, or take a photo, then open the file |
 | Camera RAW photos | Save the photo as JPG or TIFF in another program first |
-| Opening a web address | Save the page in your browser, then open the file |
+| Using websites that need a sign-in, or converting a page from its address | **Browser** shows the text of public pages. For the rest, save the page in your usual browser and open the file |
 | 7z archives | Unpack them with another program. ZIP and TAR work |
 | Sending files between a phone and this computer | Use a cable, a memory stick or your usual service |
 | Languages other than English in the menus | None yet. Your documents can be in other languages |
@@ -30,14 +30,22 @@ Check this page before an important task. Keep your original and look over the s
 
 ## Pictures and scans
 
-- **iPhone photos (HEIC)** can be opened but not saved in that format. On Windows and Mac this depends on your system.
+- **iPhone photos (HEIC)** can be opened but not saved in that format. This depends on your system.
 - **Removing a background** is a guess around hair, glass and smoke. Use the brush to correct it.
 - **Enlarging** invents fine detail. Don't rely on it for faces, small print or evidence.
 - **Reading text in pictures** works for printed text, not handwriting. Small, blurred or shaded text loses letters.
 - **Photoshop files** open as one finished picture, without layers.
 - **Icons** open at one size. An icon containing a PNG without transparency opens only when one picture matches the selected size.
 
-## Spreadsheets, document previews and notes
+## Spreadsheets {#spreadsheets}
+
+When you compare or clean tables:
+
+- Check the date order before comparing, so `01/02` means the same in both files.
+- An unclear amount such as `13,734` is listed for you to decide. It is not guessed or added to totals.
+- Check currency totals yourself when amounts use several currencies.
+
+### Editing spreadsheets, documents and notes {#spreadsheets-document-previews-and-notes}
 
 - **Spreadsheet Studio** keeps protected cells and unsupported objects unchanged. Save a copy and reopen it to check changes to the layout. On very large Excel sheets, some layout and formula changes are unavailable. Deleting a row or column used by a formula changes that reference to `#REF!`, as in Excel. Turned text is cut off on screen when its row is low, as all rows have one height here. A sheet with the newer kind of comments, which are conversations, keeps them unchanged. In a workbook with a sheet over 32 MB unpacked, links, comments, charts and most other layout changes don't work. Values, merged cells, lists and simple colour rules do. Rows can be added and removed there when no other part of the workbook uses the cells of that sheet, such as a formula on another sheet, a name, a link, a filter or a picture. Printing leaves out charts and prints up to 50,000 cells at a time. A table keeps its heading row and at least one row and column. It has no row of totals here, and a cell typed below it does not join it by itself. A table made in Excel with colours of its own keeps them in the file and is shown without them. A sheet protected with a password can be read here, but its protection can't be turned off. A long fill works with simple formulas in one column of a text table. Check flagged results, especially when another sheet depends on them. Macros stay off. An export of all rows includes hidden data. Table exports keep the values and leave out formatting and formulas.
 - **Saved views of a spreadsheet.** Excel files keep a view only when Excel would show the same rows. Other views stay on this computer. Views from Excel that sort or filter by colour, or show the ten largest values, are counted but can’t be opened here. A sheet with views in the workbook can’t be duplicated or deleted until you delete them.
@@ -53,7 +61,7 @@ Check this page before an important task. Keep your original and look over the s
 - **Quitting with a quick note open.** On a Mac, **Quit** in the Dock menu ends QuireHut at once, without a question and without saving the small window. Use **⌘Q** or **Quit QuireHut** in a menu instead. Signing out or shutting down the computer can end QuireHut in the same way.
 - **The note list.** Notes can't be sorted by the day they were made. Files that can't be read are counted and left alone, and so is a second copy of the same note.
 - **Tasks in plain words** work in English. Tasks repeat every day, weekday, week or month. There is no end date for a repeat and no early alert. If you delete a task from its note, its reminder stays until you finish it.
-- [The request editor](developer-tools.md#api-studio) needs your permission to contact another server. The test server and webhook inbox only accept requests on this computer. Imported scripts never run. Check skipped steps and fill in secret fields again.
+- [API Studio](developer-tools.md#api-studio) needs your permission to contact another server. The test server and webhook inbox only accept requests on this computer. Imported scripts never run. Check skipped steps and fill in secret fields again.
 
 ## Office files and Markdown
 
@@ -62,12 +70,6 @@ Check this page before an important task. Keep your original and look over the s
 - **Opening Markdown.** Use **Open files…**, or **Open with** in your file manager. On Linux, the portable AppImage alone may not appear in the menu. Use the setup wizard or the Debian package to add it.
 - **Markdown.** Some kinds of diagrams aren't supported and appear as text. [See which ones work](diagrams.md).
 - **Translation** is for understanding a text. Don't use it for contracts or medical advice without someone who reads both languages.
-
-## Spreadsheets
-
-- Check the date order before comparing, so 01/02 means the same in both files.
-- An unclear amount such as 13,734 is listed for you to decide. It is not guessed or added to totals.
-- Check currency totals yourself when amounts use several currencies.
 
 ## Video, sound and recording
 
