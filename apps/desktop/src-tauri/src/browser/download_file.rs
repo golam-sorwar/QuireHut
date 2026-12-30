@@ -1,6 +1,6 @@
 //! A chooser-approved download is staged next to its destination. WebKit never
 //! gets the final name. A numbered suggestion still needs the chooser's approval.
-use super::reader;
+use super::{library, project, reader};
 use gtk::gio::{self, prelude::FileExt};
 use std::ffi::CString;
 use std::fs::{self, File, Metadata, OpenOptions, Permissions};
@@ -15,6 +15,11 @@ const BODY: &str = "payload";
 const PARTIAL: &str = "payload.wkdownload";
 const BAD: ErrorKind = ErrorKind::InvalidInput;
 const CHANGED: ErrorKind = ErrorKind::InvalidData;
+
+// Only the origin is recorded, but a sign-in must be recognised before shortening the URL.
+pub(super) fn can_record_source(url: &Url) -> bool {
+    reader::allowed(url) && !project::sign_in(url) && url.join("/").is_ok_and(|root| library::clean(&root).is_some())
+}
 
 fn safe(name: &str) -> bool {
     if name.is_empty()
@@ -225,7 +230,7 @@ impl Staging {
         }
         self.check()?;
         let url = Url::parse(origin).map_err(|_| BAD)?;
-        if !reader::allowed(&url) {
+        if !can_record_source(&url) {
             return Err(BAD.into());
         }
         let root = fd_path(&self.directory);
@@ -605,6 +610,10 @@ mod tests {
             (5, Some(6), ORIGIN),
             (5, None, "file:///tmp/x"),
             (5, None, "https://127.0.0.1/"),
+            (5, None, "https://123456.example.org/"),
+            (5, None, "https://idp.example.org/"),
+            (5, None, "https://example.org/download?client_id=sample"),
+            (5, None, "https://example.org/download#%73tate=sample"),
         ] {
             let (stage, path) = staging(&destination);
             fs::write(&path, b"saved").unwrap();

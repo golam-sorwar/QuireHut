@@ -602,10 +602,7 @@ impl Navigation {
                     .pending
                     .as_ref()
                     .filter(|_| !tabs.readers.active().private)
-                    .map(|r| {
-                        let title = r.url.host_str().unwrap_or("Reader article");
-                        reader::html_to_markdown(title, &r.url, &html)
-                    });
+                    .map(|r| reader::html_to_markdown(&r.url, &html));
                 let Ok(webview) = view(html, id) else {
                     self.message = "Reading view could not start.";
                     return;
@@ -696,6 +693,23 @@ mod tests {
         assert!(nav.stale(&Request::Finished(id, Ok("old".into())), &tabs));
         assert!(nav.stale(&Request::Confirm(id, true), &tabs));
         assert!(nav.stale(&Request::Browse(id), &tabs));
+    }
+
+    #[test]
+    fn a_reviewed_address_is_not_permission_to_keep_its_host_in_an_article() {
+        let tabs = Tabs::<()>::default();
+        let mut nav = Navigation::default();
+        for input in [
+            "https://123456.example.org/",
+            "https://idp.example.org/",
+            "https://example.org/?client_id=sample",
+        ] {
+            nav.review(classify(input, ""), None, tabs.readers.active());
+            let url = nav.pending_url().unwrap();
+            assert_eq!(url.as_str(), input);
+            let markdown = reader::html_to_markdown(url, "<main><p>Body</p></main>");
+            assert_eq!(markdown, "# Reader article\n\nBody");
+        }
     }
 
     #[test]
