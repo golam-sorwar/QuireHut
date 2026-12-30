@@ -301,7 +301,7 @@ describe('OverlayWindow', () => {
     await flushPromises();
 
     // 200×120 CSS px at 1.5x scale => 300×180 real px.
-    expect(wrapper.get('.overlay-size').text()).toBe('300 × 180 px');
+    expect(wrapper.get('.overlay-size').text()).toContain('300 × 180 px');
     expect(wrapper.findAll('.overlay-handle')).toHaveLength(8);
 
     const selection = wrapper.get('.overlay-selection').element;
@@ -363,7 +363,7 @@ describe('OverlayWindow', () => {
     await flushPromises();
 
     // Square of 120×120 CSS px at 1.5x => 180×180 real px.
-    expect(wrapper.get('.overlay-size').text()).toBe('180 × 180 px');
+    expect(wrapper.get('.overlay-size').text()).toContain('180 × 180 px');
     // Magnifier shows real pixel coordinates: originX 150 + 220 * 1.5 = 480, 160 * 1.5 = 240.
     expect(wrapper.get('.overlay-magnifier').text()).toContain('480, 240');
 
@@ -409,7 +409,7 @@ describe('OverlayWindow', () => {
     await input.setValue('300 × 180');
     await input.trigger('keydown', { key: 'Enter' });
     expect(wrapper.find('.overlay-size-error').exists()).toBe(false);
-    expect(wrapper.get('.overlay-size').text()).toBe('300 × 180 px');
+    expect(wrapper.get('.overlay-size').text()).toContain('300 × 180 px');
     expect(doneMock).not.toHaveBeenCalled();
 
     // Nudge with Arrow (1 px) and Shift+Arrow (10 px) in CSS px.

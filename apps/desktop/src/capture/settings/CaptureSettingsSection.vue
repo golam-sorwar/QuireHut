@@ -22,9 +22,11 @@ const props = withDefaults(
   defineProps<{
     modelValue: CaptureAfterSettings;
     folderStatus?: FolderStatus;
+    canChooseFolder?: boolean;
   }>(),
   {
     folderStatus: 'none',
+    canChooseFolder: true,
   },
 );
 
@@ -101,7 +103,7 @@ function updateSeconds(event: Event) {
           hint="Open new pictures ready for arrows, text and highlights."
           @update:model-value="update({ openMarks: $event })"
         />
-        <div class="folder-block">
+        <div v-if="canChooseFolder" class="folder-block">
           <ToggleSwitch
             :model-value="current.saveToFolder"
             label="Save to a folder"

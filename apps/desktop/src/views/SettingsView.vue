@@ -615,6 +615,7 @@ const parts = computed(() => {
               <CaptureSettingsSection
                 :model-value="captureAfter"
                 :folder-status="settings.capture.saveFolder ? 'ok' : 'none'"
+                :can-choose-folder="false"
                 @update:model-value="saveCaptureAfter"
                 @choose-folder="chooseCaptureFolder"
               />

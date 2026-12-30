@@ -1093,3 +1093,125 @@ fn a_native_take_is_checked_before_it_is_finished() {
         Value::Null
     );
 }
+
+#[test]
+fn marks_and_solid_covers_apply_to_save_copy_preview_words_and_flatten() {
+    let a = App::new();
+    let secret_rgb = [213u8, 37, 149];
+    let mut img = RgbaImage::from_pixel(64, 48, Rgba([255, 255, 255, 255]));
+    for y in 12..28 {
+        for x in 16..44 {
+            img.put_pixel(x, y, Rgba([secret_rgb[0], secret_rgb[1], secret_rgb[2], 255]));
+        }
+    }
+    let mut raw_png = Vec::new();
+    img.write_to(&mut std::io::Cursor::new(&mut raw_png), image::ImageFormat::Png)
+        .unwrap();
+
+    let (take, folder) = a.b.begin_native_take("png", Some("Secret".into())).unwrap();
+    std::fs::write(folder.join("Screen picture.png"), &raw_png).unwrap();
+    a.b.finish_native_take(&take, vec![]).unwrap();
+
+    // Seed old recognised text that must be purged as soon as marks are saved.
+    a.take(
+        json!({"step":"note","take":take,"kind":"words","body":{"page":0,"words":[{"text":"TOP-SECRET-TOKEN"}]}}),
+        &[],
+    )
+    .unwrap();
+    assert!(folder.join("words.json").is_file());
+
+    // Save a solid black cover through the real note/marks command.
+    let plan = json!({
+        "version": 1,
+        "operations": [{
+            "op": "obscure",
+            "areas": [{ "x": 16, "y": 12, "w": 28, "h": 16 }],
+            "mode": "opaque",
+            "colour": "#000000"
+        }]
+    });
+    a.take(json!({"step":"note","take":take,"kind":"marks","body":plan}), &[])
+        .unwrap();
+
+    // Old recognised words must be removed immediately.
+    assert!(!folder.join("words.json").exists(), "stale words.json survived marks");
+
+    // 1. Save result checked by an independent PNG decoder.
+    let saved_path = a.choose("redacted.png");
+    a.take(json!({"step":"save","take":take,"name":"redacted.png"}), &[])
+        .unwrap();
+    let saved = image::open(&saved_path).unwrap().to_rgba8();
+    for (x, y, px) in saved.enumerate_pixels() {
+        assert_ne!(
+            [px[0], px[1], px[2]],
+            secret_rgb,
+            "secret pixel leaked in saved PNG at ({x}, {y})"
+        );
+    }
+    assert_eq!(saved.get_pixel(25, 20).0, [0, 0, 0, 255]);
+
+    // 2. Copy result (real RGBA pixels copied to clipboard) checked independently.
+    a.take(json!({"step":"copy","take":take,"file":false}), &[]).unwrap();
+    let copied = a
+        .shell
+        .copied_picture
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("copied pixels missing");
+    assert_eq!((copied.0, copied.1), (64, 48));
+    for chunk in copied.2.chunks_exact(4) {
+        assert_ne!(
+            [chunk[0], chunk[1], chunk[2]],
+            secret_rgb,
+            "secret pixel leaked in copy"
+        );
+    }
+
+    // 3. Preview/thumbnail (used by library, card and pin) checked independently.
+    a.take(json!({"step":"preview","take":take}), &[]).unwrap();
+    let preview_path = folder.join("preview.webp");
+    assert!(preview_path.is_file());
+    let preview = image::open(&preview_path).unwrap().to_rgba8();
+    for px in preview.pixels() {
+        assert!(
+            px[0].abs_diff(secret_rgb[0]) > 25
+                || px[1].abs_diff(secret_rgb[1]) > 25
+                || px[2].abs_diff(secret_rgb[2]) > 25,
+            "secret colour leaked into preview.webp: {:?}",
+            px.0
+        );
+    }
+
+    // 4. Corrupt marks.json MUST fail closed — never fall back to the unmarked original.
+    std::fs::write(folder.join("marks.json"), b"{corrupt json").unwrap();
+    assert!(a
+        .take(json!({"step":"save","take":take,"name":"should-fail.png"}), &[])
+        .is_err());
+    assert!(a.take(json!({"step":"copy","take":take,"file":false}), &[]).is_err());
+    assert!(a.take(json!({"step":"picture","take":take}), &[]).is_err());
+
+    // 5. Restore valid marks.json, then permanently flatten ("Remove hidden parts for good").
+    std::fs::write(folder.join("marks.json"), serde_json::to_vec(&plan).unwrap()).unwrap();
+    a.take(json!({"step":"flatten","take":take}), &[]).unwrap();
+    assert!(
+        !folder.join("marks.json").exists(),
+        "marks.json should be gone after flatten"
+    );
+    assert!(
+        !folder.join("marked.png").exists(),
+        "marked.png should be gone after flatten"
+    );
+    assert!(
+        !folder.join("words.json").exists(),
+        "words.json should be gone after flatten"
+    );
+    let orig = image::open(folder.join("Screen picture.png")).unwrap().to_rgba8();
+    for (x, y, px) in orig.enumerate_pixels() {
+        assert_ne!(
+            [px[0], px[1], px[2]],
+            secret_rgb,
+            "secret pixel survived permanent flatten at ({x}, {y})"
+        );
+    }
+}

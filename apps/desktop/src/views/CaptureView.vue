@@ -28,10 +28,11 @@ import ChosenCapture from '@/capture/ui/ChosenCapture.vue';
 import FirstVisit from '@/capture/ui/FirstVisit.vue';
 import RecordingTime from '@/capture/ui/RecordingTime.vue';
 import FramePanel from '@/capture/frame/FramePanel.vue';
-import { DEFAULT_FRAME_CONFIG, cloneFrameConfig, type FrameConfig } from '@/capture/frame/frame';
+import { DEFAULT_FRAME_CONFIG, cloneFrameConfig, toFrameOperation, type FrameConfig } from '@/capture/frame/frame';
 import MarkView from '@/capture/marks/MarkView.vue';
 import RedactPanel from '@/capture/redact/RedactPanel.vue';
 import { DEFAULT_REDACT_MODE, type RedactBox, type RedactMode } from '@/capture/redact/redact';
+import { mediaUrl } from '@/lib/clip';
 import {
   native,
   nativeCaptureCapabilities,
@@ -360,22 +361,103 @@ const newCaptureDisabled = computed(() => {
 const readAfterShot = ref(false);
 const activePanel = ref<'none' | 'mark' | 'frame' | 'redact'>('none');
 const activeTakeId = ref('');
+const activeInitialMarks = ref<string | null>(null);
 const frameConfig = ref<FrameConfig>(cloneFrameConfig(DEFAULT_FRAME_CONFIG));
+const frameBusy = ref(false);
 const redactMode = ref<RedactMode>(DEFAULT_REDACT_MODE);
 const redactBoxes = ref<RedactBox[]>([]);
 const redactDismissed = ref(false);
+const redactBusy = ref(false);
 
-function openMark(take: string) {
+const framePreviewStyle = computed(() => {
+  const cfg = frameConfig.value;
+  const bg = cfg.bgKind === 'gradient' ? `linear-gradient(90deg, ${cfg.gradient[0]}, ${cfg.gradient[1]})` : cfg.colour;
+  const pad = Math.round(cfg.padding * 120);
+  const rad = Math.round(cfg.corner * 80);
+  return {
+    background: bg,
+    padding: `${pad}px`,
+    borderRadius: '10px',
+    innerRadius: cfg.shape === 'ellipse' ? '50%' : `${rad}px`,
+    shadow: cfg.shadow ? '0 10px 28px rgba(0,0,0,0.28)' : 'none',
+  };
+});
+
+async function openMark(take: string) {
   activeTakeId.value = take;
+  activeInitialMarks.value = null;
+  if (sink.notes) {
+    try {
+      const saved = await sink.notes(take, 'marks');
+      activeInitialMarks.value = saved ? JSON.stringify(saved) : null;
+    } catch {
+      activeInitialMarks.value = null;
+    }
+  }
   activePanel.value = 'mark';
 }
 function openFrame(take: string) {
   activeTakeId.value = take;
   activePanel.value = 'frame';
 }
-function openRedact(take: string) {
+async function openRedact(take: string) {
   activeTakeId.value = take;
+  redactBoxes.value = [];
+  if (sink.notes) {
+    try {
+      const saved = (await sink.notes(take, 'marks')) as { operations?: { op?: string }[] } | null;
+      redactBoxes.value = (saved?.operations ?? [])
+        .filter((op) => op.op === 'obscure')
+        .map((_, idx) => ({
+          id: `saved-${idx}`,
+          kind: 'key' as const,
+          label: 'Saved hidden area',
+          x: 0,
+          y: 0,
+          w: 1,
+          h: 1,
+          selected: true,
+        }));
+    } catch {
+      redactBoxes.value = [];
+    }
+  }
   activePanel.value = 'redact';
+}
+async function saveOrCopyFramed(copy: boolean) {
+  const take = activeTakeId.value;
+  if (!take || frameBusy.value) return;
+  frameBusy.value = true;
+  try {
+    const { take: sendTake } = await import('@/lib/bridge');
+    await sendTake({
+      step: 'frame',
+      take,
+      operation: toFrameOperation(frameConfig.value),
+      copy,
+    });
+    notify(copy ? 'Framed picture copied' : 'Framed picture saved', 'The original capture stays unchanged.', 'info');
+  } catch (err) {
+    report(err);
+  } finally {
+    frameBusy.value = false;
+  }
+}
+async function flattenHiddenParts() {
+  const take = activeTakeId.value;
+  if (!take || redactBusy.value) return;
+  redactBusy.value = true;
+  try {
+    const { take: sendTake } = await import('@/lib/bridge');
+    await sendTake({ step: 'flatten', take });
+    redactBoxes.value = [];
+    activePanel.value = 'none';
+    notify('Hidden parts removed', 'The kept capture, preview and words were replaced without the hidden pixels.', 'info');
+  } catch (err) {
+    report(err);
+  } finally {
+    redactBusy.value = false;
+  }
 }
 async function pinTake(take: string) {
   if (!native) return;
@@ -947,9 +1029,37 @@ onBeforeUnmount(() => {
 
     <FirstVisit @turn-on="onFirstVisitTurnOn" />
     <ModalDialog v-if="activePanel === 'mark' && activeTakeId" title="Mark capture" @close="activePanel = 'none'">
-      <MarkView :take="activeTakeId" :save-marks="saveTakeMarks" @close="activePanel = 'none'" />
+      <MarkView
+        :take="activeTakeId"
+        :initial-marks="activeInitialMarks"
+        :save-marks="saveTakeMarks"
+        @close="activePanel = 'none'"
+      />
     </ModalDialog>
     <ModalDialog v-if="activePanel === 'frame' && activeTakeId" title="Frame & background" @close="activePanel = 'none'">
+      <div class="frame-live-wrap" data-testid="frame-live-preview">
+        <div
+          class="frame-live-bg"
+          :style="{
+            background: framePreviewStyle.background,
+            padding: framePreviewStyle.padding,
+            borderRadius: framePreviewStyle.borderRadius,
+          }"
+        >
+          <img
+            :src="mediaUrl(`take/${activeTakeId}/preview`)"
+            alt="Framed capture preview"
+            class="frame-live-img"
+            :style="{ borderRadius: framePreviewStyle.innerRadius, boxShadow: framePreviewStyle.shadow }"
+          />
+        </div>
+        <div class="row frame-actions">
+          <button type="button" class="btn primary" :disabled="frameBusy" @click="void saveOrCopyFramed(false)">
+            Save framed…
+          </button>
+          <button type="button" class="btn" :disabled="frameBusy" @click="void saveOrCopyFramed(true)">Copy framed</button>
+        </div>
+      </div>
       <FramePanel v-model="frameConfig" :can-sample-fill="false" />
     </ModalDialog>
     <ModalDialog v-if="activePanel === 'redact' && activeTakeId" title="Hide private data" @close="activePanel = 'none'">
@@ -957,11 +1067,12 @@ onBeforeUnmount(() => {
         :boxes="redactBoxes"
         :mode="redactMode"
         :notice-dismissed="redactDismissed"
-        :can-remove-permanently="false"
+        :can-remove-permanently="redactBoxes.length > 0 && !redactBusy"
         @update:mode="redactMode = $event"
         @toggle-box="toggleRedactBox"
         @dismiss-notice="redactDismissed = true"
-        @scan="notify('Find private data', 'Open this picture in Inspect and run Read text to review text offline.', 'info')"
+        @remove-permanently="void flattenHiddenParts()"
+        @scan="openMark(activeTakeId)"
       />
     </ModalDialog>
     <ModalDialog v-if="dropping" title="Discard this recording?" @close="dropping = false">
@@ -1037,6 +1148,27 @@ onBeforeUnmount(() => {
 }
 .undo-line {
   margin: 0 var(--gap-3);
+}
+.frame-live-wrap {
+  display: grid;
+  gap: var(--gap-2);
+  margin-bottom: var(--gap-3);
+}
+.frame-live-bg {
+  display: grid;
+  place-items: center;
+  max-height: 220px;
+  overflow: hidden;
+}
+.frame-live-img {
+  display: block;
+  max-width: 100%;
+  max-height: 180px;
+  object-fit: contain;
+}
+.frame-actions {
+  justify-content: flex-end;
+  gap: var(--gap-2);
 }
 .cleanup-list {
   display: grid;

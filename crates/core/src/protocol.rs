@@ -78,6 +78,12 @@ pub enum Ask {
         kind: String,
         to: PathBuf,
     },
+    /// Renders capture marks into a new PNG file without modifying the source.
+    RenderMarks {
+        input: Input,
+        operations: Vec<Operation>,
+        to: PathBuf,
+    },
     /// Opens a document and replays the first `at` edits.
     Open {
         id: String,

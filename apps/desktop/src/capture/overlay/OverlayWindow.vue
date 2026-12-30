@@ -38,6 +38,7 @@ import {
   type StorageLike,
   type WindowRect,
 } from './controls';
+import { formatColour, measureRuler, pushRecentColour, type ColourFormat } from './tools';
 
 interface OverlayRefreshPayload {
   token: string;
@@ -133,6 +134,34 @@ const submitted = ref(false);
 
 const exactSizeText = ref('');
 const sizeError = ref('');
+const colourFormat = ref<ColourFormat>('hex');
+const recentColours = ref<string[]>([]);
+
+function cycleColourFormat() {
+  const order: ColourFormat[] = ['hex', 'rgb', 'hsl'];
+  const idx = order.indexOf(colourFormat.value);
+  colourFormat.value = order[(idx + 1) % order.length] ?? 'hex';
+}
+function hexToRgbTuple(hex: string): [number, number, number] | null {
+  const clean = hex.replace(/^#/, '');
+  if (clean.length !== 6) return null;
+  const n = Number.parseInt(clean, 16);
+  if (!Number.isFinite(n)) return null;
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+function copyMagnifierColour() {
+  const hex = magnifierSample.value?.centerHex;
+  if (!hex) return;
+  const rgb = hexToRgbTuple(hex);
+  const formatted = rgb ? formatColour(rgb, colourFormat.value) : hex;
+  recentColours.value = pushRecentColour(recentColours.value, hex);
+  void navigator.clipboard?.writeText?.(formatted).catch(() => undefined);
+}
+const rulerLabel = computed(() => {
+  const s = selection.value;
+  if (!s) return '';
+  return measureRuler(s.x, s.y, s.x + s.width, s.y + s.height, scale.value).label;
+});
 
 const pointerVisible = ref(false);
 const pointerX = ref(0);
@@ -607,7 +636,7 @@ onBeforeUnmount(() => {
     </div>
 
     <div v-if="selection" class="overlay-size num" :style="badgeStyle" role="status" aria-live="polite">
-      {{ sizeBadgeText }}
+      {{ sizeBadgeText }}<template v-if="rulerLabel"> · {{ rulerLabel }}</template>
     </div>
 
     <div v-if="pointerVisible" class="overlay-magnifier" :style="magnifierStyle" aria-hidden="true">
@@ -659,6 +688,25 @@ onBeforeUnmount(() => {
       <select class="overlay-delay" :value="delay" aria-label="Capture delay" @change="onDelayChange">
         <option v-for="d in OVERLAY_DELAYS" :key="d" :value="d">{{ d }}s</option>
       </select>
+      <template v-if="mode === 'colour'">
+        <button
+          type="button"
+          class="overlay-mode-btn"
+          :aria-label="`Colour format ${colourFormat.toUpperCase()}`"
+          @click="cycleColourFormat"
+        >
+          {{ colourFormat.toUpperCase() }}
+        </button>
+        <button
+          v-if="magnifierSample"
+          type="button"
+          class="overlay-mode-btn"
+          aria-label="Copy colour"
+          @click="copyMagnifierColour"
+        >
+          Copy {{ magnifierSample.centerHex }}
+        </button>
+      </template>
 
       <button type="button" class="overlay-btn" :disabled="sameAreaDisabled" @click="captureSameArea">Same area again</button>
 

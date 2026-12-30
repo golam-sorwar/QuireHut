@@ -757,6 +757,21 @@ impl Viewer {
                 crate::media::take_preview(&input.path, &kind, &to)?;
                 just(Answer::Done)
             }
+            Ask::RenderMarks { input, operations, to } => {
+                let raw = pipeline::read(&input)?;
+                let mut pic = ff_imaging::decode::decode(&raw, None)?;
+                for op in &operations {
+                    op.check()?;
+                    ff_imaging::apply(&mut pic, op)?;
+                }
+                let mut out = std::io::Cursor::new(Vec::new());
+                pic.image()
+                    .write_to(&mut out, image::ImageFormat::Png)
+                    .map_err(|_| FfError::invalid("could not encode marked picture"))?;
+                let clean = ff_imaging::metadata::bare(out.get_ref())?;
+                std::fs::write(&to, clean)?;
+                just(Answer::Done)
+            }
             Ask::Open { id, input, edits, at } => {
                 let b = pipeline::read(&input)?;
                 if pipeline::is_pdf(&b) {

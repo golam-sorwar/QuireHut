@@ -399,6 +399,16 @@ enum Step {
     Preview {
         take: String,
     },
+    /// Permanently replaces a picture take with its marked/redacted pixels and clears marks and words.
+    Flatten {
+        take: String,
+    },
+    /// Renders a framed picture from the current (marked) capture without touching the original.
+    Frame {
+        take: String,
+        operation: serde_json::Value,
+        copy: bool,
+    },
     Drop {
         take: String,
         /// Set only by the owner that is discarding this take. A live recording refuses a drop without it.
@@ -752,11 +762,109 @@ impl Broker {
     }
 
     /// The small stored preview of one take, served only when it is a whole picture.
+    /// Never serves a stale unmarked preview when marks exist for the take.
     pub(crate) fn take_preview_path(&self, take: &str) -> Option<PathBuf> {
         let folder = self.take_folder(take).ok()?;
+        let marks_path = folder.join(NoteKind::Marks.filename());
+        let preview_path = folder.join(NoteKind::Preview.filename());
+        if marks_path.is_file() {
+            let marks_raw = note_bytes(&folder, NoteKind::Marks)?;
+            let plan: MarkPlan = serde_json::from_slice(&marks_raw).ok()?;
+            if !plan.operations.is_empty() {
+                if !folder.join("marked.png").is_file() {
+                    return None;
+                }
+                let marks_mtime = fs::metadata(&marks_path).ok()?.modified().ok()?;
+                let preview_mtime = fs::metadata(&preview_path).ok()?.modified().ok()?;
+                if preview_mtime < marks_mtime {
+                    return None;
+                }
+            }
+        }
         let bytes = note_bytes(&folder, NoteKind::Preview)?;
         check_note(NoteKind::Preview, &bytes).ok()?;
-        Some(folder.join(NoteKind::Preview.filename()))
+        Some(preview_path)
+    }
+
+    fn render_ops_with_worker(
+        &self,
+        _folder: &Path,
+        made: Made,
+        input_path: &Path,
+        operations: &[ff_core::Operation],
+        temp_out: &Path,
+    ) -> Result<()> {
+        let input = Input {
+            path: input_path.to_path_buf(),
+            name: made.name().into(),
+            password: Secret::default(),
+        };
+        let ask = Ask::RenderMarks {
+            input,
+            operations: operations.to_vec(),
+            to: temp_out.to_path_buf(),
+        };
+        let result = self.thumbs.ask(None, ask).and_then(|(answer, _)| match answer {
+            Answer::Done => Ok(()),
+            Answer::Failed(e) => Err(e),
+            _ => Err(FfError::invalid("the marks could not be drawn")),
+        });
+        result?;
+        let head = fs::read(temp_out).map_err(|_| FfError::invalid("the marked picture could not be read"))?;
+        if head.len() < 8 || &head[..8] != b"\x89PNG\r\n\x1a\n" {
+            return Err(FfError::invalid("the marked picture is not a valid PNG"));
+        }
+        Ok(())
+    }
+
+    /// Ensures every outward path (save, copy, pin, preview, OCR, send-to) uses the picture with
+    /// saved marks drawn into it. Never falls back to the unmarked original if drawing fails.
+    fn render_marked_output(&self, folder: &Path, made: Made, raw_output: &Path, permanent: bool) -> Result<PathBuf> {
+        if made != Made::Png {
+            return Ok(raw_output.to_path_buf());
+        }
+        let marks_path = folder.join(NoteKind::Marks.filename());
+        let marked_path = folder.join("marked.png");
+        if !marks_path.is_file() {
+            if permanent {
+                return Ok(raw_output.to_path_buf());
+            }
+            return Ok(raw_output.to_path_buf());
+        }
+        let Some(raw_marks) = note_bytes(folder, NoteKind::Marks) else {
+            return Err(FfError::damaged("the saved marks could not be read"));
+        };
+        let plan: MarkPlan =
+            serde_json::from_slice(&raw_marks).map_err(|_| FfError::damaged("the saved marks could not be read"))?;
+        plan.check()
+            .map_err(|_| FfError::damaged("the saved marks are not valid"))?;
+        if plan.operations.is_empty() {
+            let _ = fs::remove_file(&marked_path);
+            return Ok(raw_output.to_path_buf());
+        }
+        let temp = folder.join(format!(".marked-{}.png", ff_jobs::id()));
+        let rendered = self.render_ops_with_worker(folder, made, raw_output, &plan.operations, &temp);
+        if let Err(err) = rendered {
+            let _ = fs::remove_file(&temp);
+            return Err(err);
+        }
+        let target = if permanent {
+            raw_output.to_path_buf()
+        } else {
+            marked_path.clone()
+        };
+        if let Err(err) = fs::rename(&temp, &target) {
+            let _ = fs::remove_file(&temp);
+            return Err(err.into());
+        }
+        // Covered secrets must never survive in old recognised words.
+        let _ = fs::remove_file(folder.join(NoteKind::Words.filename()));
+        if permanent {
+            let _ = fs::remove_file(&marks_path);
+            let _ = fs::remove_file(&marked_path);
+        }
+        let _ = self.make_take_preview(folder, made, &target);
+        Ok(target)
     }
 
     fn taken_file(&self, take: &str) -> Result<(PathBuf, Made, PathBuf)> {
@@ -1316,13 +1424,14 @@ impl Broker {
             }
             Step::Save { take, name } => {
                 let (_first, made, folder) = self.taken_file(&take)?;
-                let (output, lost) = match self.resolve_output(&folder, made) {
+                let (raw_output, lost) = match self.resolve_output(&folder, made) {
                     Ok(found) => found,
                     Err(e) => {
                         self.note_unpublished(&folder);
                         return Err(e);
                     }
                 };
+                let output = self.render_marked_output(&folder, made, &raw_output, false)?;
                 let default_name = name
                     .as_deref()
                     .filter(|s| !s.trim().is_empty())
@@ -1354,13 +1463,14 @@ impl Broker {
             }
             Step::Copy { take, file } => {
                 let (_first, made, folder) = self.taken_file(&take)?;
-                let (output, _lost) = match self.resolve_output(&folder, made) {
+                let (raw_output, _lost) = match self.resolve_output(&folder, made) {
                     Ok(found) => found,
                     Err(e) => {
                         self.note_unpublished(&folder);
                         return Err(e);
                     }
                 };
+                let output = self.render_marked_output(&folder, made, &raw_output, false)?;
                 if !file && made == Made::Png {
                     let img = image::open(&output)
                         .map_err(|_| FfError::damaged("picture"))?
@@ -1552,6 +1662,36 @@ impl Broker {
                         serde_json::to_vec(&value).map_err(|_| FfError::invalid("the take file is not valid"))?
                     }
                 };
+                if kind == NoteKind::Marks {
+                    check_note(kind, &payload)?;
+                    let plan: MarkPlan =
+                        serde_json::from_slice(&payload).map_err(|_| FfError::invalid("the marks are not valid"))?;
+                    plan.check()?;
+                    let (_first, made, folder_check) = self.taken_file(&take)?;
+                    if made == Made::Png {
+                        let (raw_output, _lost) = self.resolve_output(&folder_check, made)?;
+                        if !plan.operations.is_empty() {
+                            let temp = folder_check.join(format!(".marked-{}.png", ff_jobs::id()));
+                            if let Err(err) =
+                                self.render_ops_with_worker(&folder_check, made, &raw_output, &plan.operations, &temp)
+                            {
+                                let _ = fs::remove_file(&temp);
+                                return Err(err);
+                            }
+                            fs::rename(&temp, folder_check.join("marked.png"))?;
+                            write_note(&folder, kind, &payload)?;
+                            let _ = fs::remove_file(folder.join(NoteKind::Words.filename()));
+                            let _ = self.make_take_preview(&folder, made, &folder.join("marked.png"));
+                            return Ok(serde_json::Value::Null);
+                        } else {
+                            let _ = fs::remove_file(folder.join("marked.png"));
+                            write_note(&folder, kind, &payload)?;
+                            let _ = fs::remove_file(folder.join(NoteKind::Words.filename()));
+                            let _ = self.make_take_preview(&folder, made, &raw_output);
+                            return Ok(serde_json::Value::Null);
+                        }
+                    }
+                }
                 write_note(&folder, kind, &payload)?;
                 Ok(serde_json::Value::Null)
             }
@@ -1585,7 +1725,8 @@ impl Broker {
                 if made != Made::Png {
                     return Err(FfError::invalid("only a picture can be read"));
                 }
-                let (output, _lost) = self.resolve_output(&folder, made)?;
+                let (raw_output, _lost) = self.resolve_output(&folder, made)?;
+                let output = self.render_marked_output(&folder, made, &raw_output, false)?;
                 self.whole(&output, made)?;
                 serde_json::to_value(self.add(vec![output]).pop()).map_err(|_| FfError::invalid("reply"))
             }
@@ -1619,9 +1760,71 @@ impl Broker {
                 if self.live_take(&folder) {
                     return Err(FfError::invalid("this recording is still in progress"));
                 }
-                let (output, _lost) = self.resolve_output(&folder, made)?;
+                let (raw_output, _lost) = self.resolve_output(&folder, made)?;
+                let output = self.render_marked_output(&folder, made, &raw_output, false)?;
                 self.make_take_preview(&folder, made, &output)?;
                 Ok(serde_json::Value::Null)
+            }
+            Step::Flatten { take } => {
+                let (_first, made, folder) = self.taken_file(&take)?;
+                if self.live_take(&folder) {
+                    return Err(FfError::invalid("this recording is still in progress"));
+                }
+                if made != Made::Png {
+                    return Err(FfError::invalid("only a picture can be permanently flattened"));
+                }
+                let (raw_output, _lost) = self.resolve_output(&folder, made)?;
+                let out = self.render_marked_output(&folder, made, &raw_output, true)?;
+                if let Some(mut manifest) = read_manifest(&folder) {
+                    manifest.bytes = fs::metadata(&out).map(|m| m.len()).unwrap_or(manifest.bytes);
+                    let _ = write_manifest(&folder, &manifest);
+                }
+                Ok(serde_json::json!({ "flattened": true }))
+            }
+            Step::Frame { take, operation, copy } => {
+                let (_first, made, folder) = self.taken_file(&take)?;
+                if self.live_take(&folder) {
+                    return Err(FfError::invalid("this recording is still in progress"));
+                }
+                if made != Made::Png {
+                    return Err(FfError::invalid("only a picture can be framed"));
+                }
+                let op: ff_core::Operation = serde_json::from_value(operation)
+                    .map_err(|_| FfError::invalid("the frame settings are not valid"))?;
+                if !matches!(op, ff_core::Operation::Frame { .. }) {
+                    return Err(FfError::invalid("only a frame operation is allowed"));
+                }
+                op.check()?;
+                let (raw_output, _lost) = self.resolve_output(&folder, made)?;
+                let source = self.render_marked_output(&folder, made, &raw_output, false)?;
+                let temp = folder.join(format!(".framed-{}.png", ff_jobs::id()));
+                if let Err(err) = self.render_ops_with_worker(&folder, made, &source, &[op], &temp) {
+                    let _ = fs::remove_file(&temp);
+                    return Err(err);
+                }
+                let done = if copy {
+                    let img = image::open(&temp).map_err(|_| FfError::damaged("picture"))?.to_rgba8();
+                    let (w, h) = img.dimensions();
+                    self.shell.copy_picture(w, h, img.into_raw())?;
+                    Ok(serde_json::json!({ "copied": true }))
+                } else {
+                    let Some(to) = self.shell.pick_save("framed.png") else {
+                        let _ = fs::remove_file(&temp);
+                        return Ok(serde_json::Value::Null);
+                    };
+                    let dst_folder = to.parent().ok_or_else(|| missing("destination"))?;
+                    let dst_name = to.file_name().ok_or_else(|| missing("destination"))?.to_string_lossy();
+                    let needed = fs::metadata(&temp).map(|m| m.len()).unwrap_or(0);
+                    ff_export::disk::room(dst_folder, needed, true)?;
+                    let Outcome::Saved(saved) = publish(&temp, dst_folder, &dst_name, Conflict::Replace, &[])? else {
+                        let _ = fs::remove_file(&temp);
+                        return Err(FfError::DestinationExists);
+                    };
+                    self.history.add(std::slice::from_ref(&saved), Visit::Saved);
+                    serde_json::to_value(self.add(vec![saved]).pop()).map_err(|_| FfError::invalid("reply"))
+                };
+                let _ = fs::remove_file(&temp);
+                done
             }
             Step::Drop { take, release } => {
                 let folder = self.take_folder(&take)?;
