@@ -150,6 +150,13 @@ impl MockRoute {
         field("header", &self.headers)
             .or_else(|| contains_credentials(&self.body).then(|| "body".into()))
             .or_else(|| {
+                self.sequence
+                    .iter()
+                    .flatten()
+                    .position(|step| contains_credentials(&step.body))
+                    .map(|at| format!("sequence step {}", at + 1))
+            })
+            .or_else(|| {
                 let unsafe_rule = |rule: &ApiMockRule| {
                     field_steps(&rule.field).iter().any(|step| sensitive(step))
                         || contains_credentials(&rule.field)

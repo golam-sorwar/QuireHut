@@ -113,6 +113,7 @@ export function unsafeRoute(route: MockRoute) {
   return (
     addressCredential(route.path) ||
     pasted(route.body) ||
+    route.sequence?.some((step) => pasted(step.body)) ||
     route.when?.some(
       ({ field, equals }) => fieldSteps(field).some(sensitive) || pastedField({ kind: 'plain', name: field, value: equals }),
     ) ||

@@ -4,7 +4,7 @@ import type { OpenedFile } from '@/bindings/OpenedFile';
 import { asError, call } from '@/lib/bridge';
 import { explain } from '@/lib/format';
 import { answerSecrets, checkedReply, evaluate, type Reply } from './checks';
-import { cancelApi, displayTarget, sendApi } from './dispatch';
+import { cancelApi, displayTarget, refused, sendApi } from './dispatch';
 import { mock, refresh, routeFromAnswer } from './mock';
 import { interrupted, outcomes } from './outcome';
 import { coverText } from './cover';
@@ -20,6 +20,8 @@ export function createSending(session: Session, waiting: () => boolean) {
     previous = shallowRef<Reply | null>(null),
     problem = ref('');
   const sentRequest = shallowRef<ApiRequest>();
+  /** The prepared request and its secrets of the last send, so a follow-up can repeat it for another page. */
+  const lastSent = shallowRef<{ request: ApiRequest; secrets: string[] }>();
   const protectedValues = computed(() => [
     ...new Set([...session.known.value, ...((response.value && answerSecrets.get(response.value)) || [])]),
   ]);
@@ -52,6 +54,7 @@ export function createSending(session: Session, waiting: () => boolean) {
     if (response.value) void releaseReply(response.value);
     response.value = null;
     sentRequest.value = undefined;
+    lastSent.value = undefined;
     previous.value = null;
     problem.value = '';
   }
@@ -109,6 +112,8 @@ export function createSending(session: Session, waiting: () => boolean) {
         return;
       }
       sentRequest.value = template;
+      // Keep the prepared request, so that the answer can offer to collect the pages after it.
+      lastSent.value = { request: input.request, secrets: input.secrets };
       answerSecrets.set(reply, input.secrets);
       response.value = reply;
       answered = clock.format(new Date());
@@ -172,6 +177,18 @@ export function createSending(session: Session, waiting: () => boolean) {
   const canOpenAnswer = computed(
     () => !!(response.value?.id && !response.value.binary && /(?:^|\b)(?:csv|json)(?:$|\b)/i.test(response.value.mime ?? '')),
   );
+  /** Sends the same prepared request again to one next-page address. Only the same server, and only what was sent. */
+  const collectPage = computed(() => {
+    const base = lastSent.value;
+    if (!base || session.uploads.value.length) return;
+    const origin = new URL(base.request.address).origin;
+    return (link: string) => {
+      if (new URL(link).origin !== origin) throw refused('A next page left the server of this request. Collection stopped.');
+      return sendApi({ ...base.request, address: link }, base.secrets, crypto.randomUUID(), session.environmentId.value, {
+        protected: session.active.value.protected,
+      });
+    };
+  });
   async function sheetAnswer() {
     const id = response.value?.id;
     if (!id) throw Error();
@@ -189,6 +206,7 @@ export function createSending(session: Session, waiting: () => boolean) {
     blocked,
     candidate,
     canOpenAnswer,
+    collectPage,
     reset,
     send,
     cancel,

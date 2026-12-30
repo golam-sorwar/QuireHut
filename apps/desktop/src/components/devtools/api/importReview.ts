@@ -64,12 +64,16 @@ function differences(project: ApiProject, i: number, source: ApiProject, j: numb
   return changes;
 }
 
+/** A confirmed change to a request that already exists. Its checks, name, query, body and sign-in stay. */
+export type ImportUpdate = { at: number; from: number; parts: ('address' | 'headers')[] };
+
 /** Only a unique operation absent from the project can be added. Order is the import order, including its checks. */
 export function compareImport(project: ApiProject, source: ApiProject) {
   const current = operations(project),
     incoming = operations(source);
-  const rows: { kind: string; title: string; path: string; detail: string }[] = [];
+  const rows: { kind: string; title: string; path: string; detail: string; update?: ImportUpdate }[] = [];
   const added: number[] = [];
+  const updates: ImportUpdate[] = [];
   let matches = 0,
     omissions = 0;
   incoming.rows.forEach(({ key, title, path }, i) => {
@@ -92,6 +96,11 @@ export function compareImport(project: ApiProject, source: ApiProject) {
         return;
       }
       detail = `Differs from request ${at + 1}: ${changes.join(', ')}.`;
+      // The method and path already match, so a review can update where the request goes and its headers.
+      const parts = (['address', 'headers'] as const).filter((part) => changes.includes(part));
+      if (parts.length) updates.push({ at, from: i, parts });
+      rows.push({ kind: 'Conflict', title, path, detail, ...(parts.length ? { update: { at, from: i, parts } } : {}) });
+      return;
     }
     rows.push({ kind: 'Conflict', title, path, detail });
   });
@@ -106,5 +115,26 @@ export function compareImport(project: ApiProject, source: ApiProject) {
     folders: added.map((i) => source.folders?.[i] ?? []),
     checks: added.map((i) => source.checks?.[i] ?? []),
   };
-  return { rows, additions, matches, conflicts: incoming.rows.length - matches - added.length, omissions };
+  return {
+    rows,
+    additions,
+    matches,
+    conflicts: incoming.rows.length - matches - added.length,
+    omissions,
+    updates,
+  };
+}
+
+/** Apply only the changes the person confirmed. Returns how many requests changed. */
+export function applyUpdates(project: ApiProject, source: ApiProject, updates: readonly ImportUpdate[]) {
+  let count = 0;
+  for (const { at, from, parts } of updates) {
+    const target = project.requests[at],
+      origin = source.requests[from];
+    if (!target || !origin) continue;
+    if (parts.includes('address')) target.address = origin.address;
+    if (parts.includes('headers')) target.headers = origin.headers.map((field) => ({ ...field }));
+    count++;
+  }
+  return count;
 }

@@ -4,6 +4,7 @@ import * as bridge from '@/lib/bridge';
 import ExchangeDialog from '@/components/devtools/api/ExchangeDialog.vue';
 import { appendRequests, exportCollection, formats, type Collection } from '@/components/devtools/api/collection';
 import { blankProject, blankRequest } from '@/components/devtools/api/request';
+import { applyUpdates, compareImport } from '@/components/devtools/api/importReview';
 
 const marker = 'for-test-only';
 afterEach(() => vi.restoreAllMocks());
@@ -228,6 +229,77 @@ it('keeps the comparison open when a new request could borrow a project secret',
   } finally {
     w.unmount();
   }
+});
+it('updates an existing request’s address and headers only after the person confirms each change, and keeps its checks', async () => {
+  const project = library();
+  project.checks = [[{ kind: 'status', field: '', value: '418' }], []];
+  const before = structuredClone(project);
+  const source = library();
+  // The same method and path keep the operation identifiable while the address and headers differ.
+  source.requests[0]!.address = 'https://api.example.test/books/{{id}}';
+  source.requests[0]!.headers = [
+    { kind: 'secret', name: 'Authorization' },
+    { kind: 'plain', name: 'X-Trace', value: 'demo' },
+  ];
+  vi.spyOn(bridge, 'call').mockResolvedValueOnce({ ...preview, project: source });
+  const w = mount(ExchangeDialog, { props: { ...props, project } });
+  try {
+    await w.get('[aria-label="Collection text"]').setValue('synthetic');
+    await click(w, 'Review import');
+    await click(w, 'Compare with this project');
+    expect(w.text()).toContain('1 conflict');
+    expect(w.text()).toContain('Differs from request 1: address, headers, checks.');
+    expect(project).toEqual(before);
+    expect(w.findAll('button').some((b) => b.text().startsWith('Update'))).toBe(false);
+    await w.get('[aria-label="Use imported address and headers for request 1"]').setValue(true);
+    await click(w, 'Update 1 chosen request');
+    expect(project.requests[0]!.address).toBe('https://api.example.test/books/{{id}}');
+    expect(project.requests[0]!.headers).toEqual(source.requests[0]!.headers);
+    expect(project.requests[0]!.method).toBe('GET');
+    expect(project.requests[0]!.name).toBe('Get book');
+    expect(project.checks).toEqual(before.checks);
+    expect(project.requests[1]).toEqual(before.requests[1]);
+    expect(w.text()).toContain('Updated 1 request from the import. Their checks and other settings stayed.');
+    expect(w.emitted('import')).toBeUndefined();
+  } finally {
+    w.unmount();
+  }
+});
+
+it('offers no confirmed update for a request that differs only outside its address and headers', async () => {
+  const project = library();
+  const source = library();
+  source.requests[1]!.body = '{"name":"Renamed"}';
+  const before = structuredClone(project);
+  vi.spyOn(bridge, 'call').mockResolvedValueOnce({ ...preview, project: source });
+  const w = mount(ExchangeDialog, { props: { ...props, project } });
+  try {
+    await w.get('[aria-label="Collection text"]').setValue('synthetic');
+    await click(w, 'Review import');
+    await click(w, 'Compare with this project');
+    expect(w.text()).toContain('Differs from request 2: body.');
+    expect(w.find('[aria-label^="Use imported"]').exists()).toBe(false);
+    await click(w, 'Cancel');
+    expect(project).toEqual(before);
+  } finally {
+    w.unmount();
+  }
+});
+
+it('keeps every part of a request except the address and headers an update was confirmed for', () => {
+  const project = library();
+  const source = library();
+  source.requests[0]!.address = 'https://api.example.test/books/{{id}}';
+  source.requests[0]!.headers = [{ kind: 'plain', name: 'Accept', value: 'text/plain' }];
+  const checks = [[{ kind: 'status', field: '', value: '200' }]];
+  project.checks = checks.map((list) => list.map((check) => ({ ...check })));
+  const before = structuredClone(project);
+  applyUpdates(project, source, compareImport(project, source).updates);
+  expect(project.requests[0]!.address).toBe('https://api.example.test/books/{{id}}');
+  expect(project.requests[0]!.headers).toEqual(source.requests[0]!.headers);
+  expect(project.checks).toEqual(checks);
+  expect(project.requests[1]).toEqual(before.requests[1]);
+  expect(project.environments).toEqual(before.environments);
 });
 it('lets only the worker read a file, previews sanitized requests and unsupported steps, and waits for confirmation', async () => {
   const spy = vi.spyOn(bridge, 'call').mockImplementation((async (name: string) => {

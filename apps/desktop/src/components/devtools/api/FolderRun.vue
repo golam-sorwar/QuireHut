@@ -9,7 +9,19 @@ import { explain } from '@/lib/format';
 import { defaultImportOptions, type DataTable } from '@/lib/data';
 import { activeId, closing, locked as passwordPrompt, openMarkdown, openReviewedTable } from '@/lib/store';
 import { rememberOrigin } from '@/lib/sendTo/route';
-import { dependencies, releaseReply, reviewRun, runLimit, runRows, type RunResult } from './runner';
+import {
+  dependencies,
+  releaseReply,
+  reviewRun,
+  runLimit,
+  runRows,
+  waitInterval,
+  waitTotal,
+  waitTries,
+  type RunResult,
+  type StepCondition,
+  type StepWait,
+} from './runner';
 import {
   groupNames,
   groupResults,
@@ -100,6 +112,55 @@ const sheetScope = computed(() => {
 const fresh = ref(false);
 const showDependencies = ref(false);
 const columns = shallowRef<string[]>();
+// Conditions and waits are choices of this run, like the repeats and the early stop. They are not saved.
+type Gate = StepCondition & StepWait;
+const blankGate: Gate = { after: -1, equals: 200, tries: 0, every: 1000, status: 200 };
+const gateOpen = ref(false);
+const gates = ref<Record<number, Gate>>({});
+watch(
+  order,
+  (list) => {
+    for (const index of list) gates.value[index] ??= { ...blankGate };
+  },
+  { immediate: true },
+);
+/** The conditions and waits of this run, with a condition that only an earlier step may decide. */
+const stepGates = computed(() => {
+  const conditions = new Map<number, StepCondition>(),
+    waits = new Map<number, StepWait>();
+  for (const [position, index] of order.value.entries()) {
+    const gate = gates.value[index];
+    if (!gate) continue;
+    if (gate.after >= 0 && order.value.indexOf(gate.after) < position)
+      conditions.set(index, { after: gate.after, equals: gate.equals });
+    if (gate.tries > 0) waits.set(index, { tries: gate.tries, every: gate.every, status: gate.status });
+  }
+  return { conditions, waits };
+});
+const pollExtra = computed(() => [...stepGates.value.waits.values()].reduce((sum, wait) => sum + wait.tries, 0));
+/** The runner repeats these limits too, but the review explains them before anything is sent. */
+function checkGates() {
+  for (const index of order.value) {
+    const gate = gates.value[index];
+    if (!gate) continue;
+    if (gate.after >= 0 && (!Number.isInteger(gate.equals) || gate.equals < 100 || gate.equals > 599))
+      return 'Choose a status from 100 to 599 for a condition.';
+    if (!gate.tries) continue;
+    if (
+      !Number.isInteger(gate.tries) ||
+      gate.tries < 1 ||
+      gate.tries > waitTries ||
+      !Number.isInteger(gate.every) ||
+      gate.every < 10 ||
+      gate.every > waitInterval ||
+      gate.tries * gate.every > waitTotal
+    )
+      return 'Choose a wait of 1 to 20 tries, 10 to 5000 ms apart, and up to a minute in total.';
+    if (!Number.isInteger(gate.status) || gate.status < 100 || gate.status > 599)
+      return 'Choose a status from 100 to 599 to wait for.';
+  }
+  return '';
+}
 const inputs = computed(() => {
   const skipped = new Map<number, number>();
   if (review.value)
@@ -111,6 +172,7 @@ const inputs = computed(() => {
     fresh: fresh.value,
     skipped,
     rows: review.value?.batch.length,
+    conditions: stepGates.value.conditions,
   });
 });
 const grouping = ref<GroupBy>('request');
@@ -186,6 +248,7 @@ watch(
     () => props.secrets,
     () => props.input,
     () => data.value === 'sheet' && props.selected,
+    gates,
   ],
   reset,
   { deep: true },
@@ -253,12 +316,17 @@ async function prepare() {
     status.value = 'Choose 1 to 1,000 repeats and 1 to 50 at once.';
     return;
   }
+  const problem = checkGates();
+  if (problem) {
+    status.value = problem;
+    return;
+  }
   reviewing.value = true;
   emit('running', true);
   try {
     const records = await load();
     if (!records || closed || current !== revision) return;
-    if (!records.length || records.length * order.value.length * repeat.value > runLimit) {
+    if (!records.length || records.length * (order.value.length + pollExtra.value) * repeat.value > runLimit) {
       status.value = 'Choose at least one row and reduce the run to 10,000 requests or fewer.';
       return;
     }
@@ -311,7 +379,7 @@ async function start() {
     !validParallel.value ||
     !plan ||
     !count.value ||
-    count.value + rows.value.length > runLimit ||
+    count.value + pollExtra.value * plan.batch.length + rows.value.length > runLimit ||
     (plan.changes.length && !approved.value)
   )
     return;
@@ -359,7 +427,8 @@ async function start() {
       (row, reply, secrets) => {
         progress.value++;
         if (plan.sourceRows) row.sourceRow = plan.sourceRows[row.row];
-        table.collect(row, reply, secrets);
+        // A step that a condition skipped sent nothing, so it does not disturb the table of answers.
+        if (row.outcome !== 'notSent') table.collect(row, reply, secrets);
         if (reply) {
           if (!row.ok) lines.get(reply)?.failed(row.problem);
           if (!closed && !row.ok && failures.size < 100 && reply.body.length <= 65536) failures.set(row, reply);
@@ -371,6 +440,8 @@ async function start() {
         chains: plan.chains,
         skip: skip.value,
         stopOnFailure: stopFirst.value,
+        conditions: stepGates.value.conditions,
+        waits: stepGates.value.waits,
         stop: () => {
           failed = true;
           stop();
@@ -491,6 +562,7 @@ onBeforeUnmount(() => {
             <span v-else-if="step.skipped" class="warning">
               · Skipped for {{ step.skipped }} of {{ review?.batch.length }} rows</span
             >
+            <p v-if="step.gate">{{ step.gate }}</p>
             <p>Needs: {{ step.needs.join('; ') || 'none' }}</p>
             <p>Gives: {{ step.gives.join('; ') || 'none' }}</p>
           </li>
@@ -545,6 +617,71 @@ onBeforeUnmount(() => {
         <span v-pre>{{ chain.uuid }} and {{ chain.timestamp }}</span> (Unix seconds) stay the same for one row, including a
         replay. Each repeat starts fresh. Don’t use them for the server address.
       </p>
+      <label class="toggle">
+        <input type="checkbox" aria-label="Conditions and waits" v-model="gateOpen" :disabled="locked || !!uncertain.length" />
+        Conditions and waits
+      </label>
+      <template v-if="gateOpen">
+        <p class="hint">
+          A condition skips a step in this run. A wait repeats the same request at a fixed interval until its status matches,
+          within its tries.
+        </p>
+        <div v-for="(index, position) in order" :key="index" class="gate">
+          <strong>Request {{ index + 1 }}</strong>
+          <label class="gate-row"
+            >Only if request
+            <select
+              class="select"
+              :aria-label="'Condition of request ' + (index + 1)"
+              v-model.number="gates[index]!.after"
+              :disabled="locked"
+            >
+              <option :value="-1">Always runs</option>
+              <option v-for="before in order.slice(0, position)" :key="before" :value="before">Request {{ before + 1 }}</option>
+            </select>
+            returns
+            <input
+              class="input"
+              type="number"
+              min="100"
+              max="599"
+              :aria-label="'Status of the condition of request ' + (index + 1)"
+              v-model.number="gates[index]!.equals"
+              :disabled="locked || gates[index]!.after < 0"
+          /></label>
+          <label class="gate-row"
+            >Wait
+            <input
+              class="input"
+              type="number"
+              min="0"
+              :max="waitTries"
+              :aria-label="'Tries of request ' + (index + 1)"
+              v-model.number="gates[index]!.tries"
+              :disabled="locked"
+          /></label>
+          <label class="gate-row"
+            >tries, every
+            <input
+              class="input"
+              type="number"
+              min="10"
+              :max="waitInterval"
+              :aria-label="'Interval of request ' + (index + 1)"
+              v-model.number="gates[index]!.every"
+              :disabled="locked || !gates[index]!.tries" />
+            ms, until status
+            <input
+              class="input"
+              type="number"
+              min="100"
+              max="599"
+              :aria-label="'Wait status of request ' + (index + 1)"
+              v-model.number="gates[index]!.status"
+              :disabled="locked || !gates[index]!.tries"
+          /></label>
+        </div>
+      </template>
       <button v-if="remaining && !busy" type="button" class="btn" :disabled="locked" @click="resume">Review remaining</button>
       <p v-if="!validParallel" class="warning">Choose 1 to 50 rows at once.</p>
       <template v-if="uncertain.length && !busy && !review">
@@ -764,6 +901,24 @@ label {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
+}
+.gate {
+  display: grid;
+  gap: 4px;
+  padding-block: 4px;
+  border-bottom: 1px solid var(--line);
+}
+.gate-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.gate-row .select,
+.gate-row .input {
+  flex: 1;
+  min-width: 0;
 }
 .reports,
 .toggle {

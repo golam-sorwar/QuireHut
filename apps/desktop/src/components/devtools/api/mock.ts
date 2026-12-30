@@ -11,7 +11,12 @@ import { MASKED_SECRET } from '@/lib/devtools';
 import { coveredAnswer } from './cover';
 
 type Activity = { method: string; route: string; status: number; explanation: string };
-type Decision = ({ matched: number; conditions: number } | { reason: 'method' | 'path' | 'condition' }) & {
+type Decision = (
+  | { matched: number; conditions: number; step?: number }
+  | {
+      reason: 'method' | 'path' | 'condition';
+    }
+) & {
   firstMiss?: { route: number; condition: number; source: string } | null;
 };
 type Status = { port: number | null; activity: (Omit<Activity, 'explanation'> & { decision?: Decision })[] };
@@ -41,7 +46,9 @@ function explanation(decision?: Decision) {
   const why = conditions
     ? `the method, path and ${conditions === 1 ? 'its condition' : `all ${conditions} conditions`}.`
     : 'the method and path. No conditions.';
-  return `Route ${matched} matched ${why}` + (skipped ? ' ' + skipped : '');
+  const step = decision.step;
+  const sequence = Number.isInteger(step) && step! > 0 ? ` Answer ${step} of the route's sequence.` : '';
+  return `Route ${matched} matched ${why}` + (skipped ? ' ' + skipped : '') + sequence;
 }
 
 async function update(ask: Action) {

@@ -157,7 +157,7 @@ function addCheck(check: ApiCheck) {
   list.push(check);
   status.value = 'Added a check to the request.';
 }
-const { response, previous, others, problem, cancelled, blocked, candidate, canOpenAnswer, serverRevision } = answer;
+const { response, previous, others, problem, cancelled, blocked, candidate, canOpenAnswer, collectPage, serverRevision } = answer;
 const { send, cancel, makeRoute, openResult, sheetAnswer, protectedValues } = answer;
 let incoming: Collection | undefined;
 function load(data: Collection) {
@@ -578,6 +578,7 @@ onBeforeUnmount(() => {
               :environment="environmentId"
               :previous="previous"
               :others="others"
+              :collect="collectPage"
               :problem="problem"
               :busy="sending"
               :checks="checks"

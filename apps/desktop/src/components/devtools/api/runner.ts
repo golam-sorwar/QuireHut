@@ -88,7 +88,17 @@ export function dependencies(
   indices: number[],
   secrets: Secrets,
   columns?: string[],
-  { fresh, skipped, rows }: { fresh?: boolean; skipped?: Map<number, number>; rows?: number } = {},
+  {
+    fresh,
+    skipped,
+    rows,
+    conditions,
+  }: {
+    fresh?: boolean;
+    skipped?: Map<number, number>;
+    rows?: number;
+    conditions?: ReadonlyMap<number, StepCondition>;
+  } = {},
 ) {
   const variables = new Map(project.environments[environment]!.variables.map((field) => [field.name.trim(), field]));
   const known = secretForms(project.environments, secrets, basicSignIns(project));
@@ -116,6 +126,12 @@ export function dependencies(
   );
   return indices.map((index, position) => {
     const request = readyRequest(project, index);
+    const wanted = conditions?.get(index);
+    // Only an earlier step of the same order can decide a later one.
+    const gate =
+      wanted && indices.indexOf(wanted.after) < position
+        ? `Runs only if request ${wanted.after + 1} returns ${wanted.equals}`
+        : undefined;
     const { sign, headers, form } = requestInputs(request);
     const needs: string[] = [];
     const visited = new Set<string>(),
@@ -171,7 +187,7 @@ export function dependencies(
       prior.set(name, index);
       return name + (replaces ? ' · replaces an earlier value' : '');
     });
-    return { index, needs, gives: omitted(index) ? [] : gives, skipped: skipped?.get(index) };
+    return { index, needs, gives: omitted(index) ? [] : gives, skipped: skipped?.get(index), gate };
   });
 }
 
@@ -234,7 +250,22 @@ export function reviewRun(
 }
 
 type Send = (request: ApiRequest, secrets: string[], preview: VisibleRequest, index: number) => Promise<Reply>;
-type Settings = { stopOnFailure?: boolean; hosts?: string[]; stop?: () => void; skip?: ReadonlySet<string>; chains?: Chains };
+/** Run a step only when an earlier step of the same row answered with a chosen status. */
+export type StepCondition = { after: number; equals: number };
+/** Repeat the same prepared request at a fixed interval until its status matches, with a capped number of tries. */
+export type StepWait = { tries: number; every: number; status: number };
+type Settings = {
+  stopOnFailure?: boolean;
+  hosts?: string[];
+  stop?: () => void;
+  skip?: ReadonlySet<string>;
+  chains?: Chains;
+  conditions?: ReadonlyMap<number, StepCondition>;
+  waits?: ReadonlyMap<number, StepWait>;
+};
+export const waitTries = 20,
+  waitInterval = 5000,
+  waitTotal = 60000;
 export async function runRows(
   project: ApiProject,
   environment: number,
@@ -248,6 +279,20 @@ export async function runRows(
   options: Settings = {},
 ) {
   limits(rows, indices, parallel);
+  for (const wait of options.waits?.values() ?? [])
+    if (
+      !Number.isInteger(wait.tries) ||
+      wait.tries < 1 ||
+      wait.tries > waitTries ||
+      !Number.isInteger(wait.every) ||
+      wait.every < 10 ||
+      wait.every > waitInterval ||
+      wait.tries * wait.every > waitTotal
+    )
+      throw Error('Choose a wait of 1 to 20 tries, 10 to 5000 ms apart, and up to a minute in total.');
+  for (const condition of options.conditions?.values() ?? [])
+    if (!Number.isInteger(condition.equals) || condition.equals < 100 || condition.equals > 599)
+      throw Error('Choose a status from 100 to 599 for a condition.');
   const report: RunResult[] = [];
   let next = 0,
     halted = false;
@@ -264,8 +309,32 @@ export async function runRows(
       if (chains) for (const [name, value] of Object.entries(chains.get(row)!)) fields.set(name, value);
       const scope = withCaptured(project.environments[environment]!, fields);
       const reader = readerOf(scope, secrets, signIns);
+      // The statuses of this row's earlier steps decide the simple conditions of its later steps.
+      const statuses = new Map<number, number>();
       for (const index of indices) {
         if (done()) return;
+        const gate = options.conditions?.get(index);
+        if (gate) {
+          const seen = statuses.get(gate.after);
+          if (seen !== gate.equals) {
+            const skipped: RunResult = {
+              row,
+              index,
+              ok: true,
+              status: 0,
+              elapsed: 0,
+              outcome: 'notSent',
+              problem:
+                seen === undefined
+                  ? `Skipped: request ${gate.after + 1} did not run before this step.`
+                  : `Skipped: request ${gate.after + 1} returned ${seen}, not ${gate.equals}.`,
+            };
+            report.push(skipped);
+            progress?.(skipped, undefined, []);
+            if (done()) return;
+            continue;
+          }
+        }
         const request = readyRequest(project, index);
         const skip = options.skip?.has(row + ':' + index);
         const input = skip ? undefined : prepare(request, scope, secrets, reader());
@@ -276,53 +345,70 @@ export async function runRows(
         // A skipped capture cannot supply a stale value from the environment or the table.
         if (!input) continue;
         const result: RunResult = { row, index, ok: false, status: 0, elapsed: 0, problem: '', outcome: 'notSent' };
+        const wait = options.waits?.get(index);
         let reply: Reply | undefined;
-        const started = performance.now();
-        if (input.missing.length || input.problems.length) result.problem = 'Check fields and variables, then run again.';
-        else
-          try {
-            if (options.hosts && !options.hosts.includes(destination(input.request.address)))
-              result.problem = 'Server changed. Review the run again.';
-            else {
-              result.outcome = 'noAnswer';
-              reply = await send(input.request, input.secrets, input.preview, index);
-              result.outcome = 'answered';
-              result.status = reply.status;
-              result.elapsed = reply.elapsed;
-              answerSecrets.set(reply, input.secrets);
-              const answer = await checkedReply(reply, rules, done);
-              answerSecrets.set(answer, input.secrets);
-              const { results, captured } = evaluate(answer, rules);
-              const failed = results.findIndex((r) => !r.ok);
-              const accepted = rules.some((r) => r.kind !== 'capture') || (reply.status >= 200 && reply.status < 300);
-              result.ok = accepted && failed === -1;
-              if (result.ok) scope.variables = withCaptured(scope, captured).variables;
-              else if (answer.more && failed !== -1) result.problem = 'Use a JSON answer up to 2 MiB for field checks.';
-              else
+        // A wait repeats the same prepared request at a fixed interval. Only the last answer is reported.
+        for (let attempt = 0; ; attempt++) {
+          reply = undefined;
+          result.ok = false;
+          result.status = 0;
+          result.elapsed = 0;
+          result.problem = '';
+          result.outcome = 'notSent';
+          const started = performance.now();
+          if (input.missing.length || input.problems.length) {
+            result.problem = 'Check fields and variables, then run again.';
+            break;
+          } else
+            try {
+              if (options.hosts && !options.hosts.includes(destination(input.request.address)))
+                result.problem = 'Server changed. Review the run again.';
+              else {
+                result.outcome = 'noAnswer';
+                reply = await send(input.request, input.secrets, input.preview, index);
+                result.outcome = 'answered';
+                result.status = reply.status;
+                result.elapsed = reply.elapsed;
+                answerSecrets.set(reply, input.secrets);
+                const answer = await checkedReply(reply, rules, done);
+                answerSecrets.set(answer, input.secrets);
+                const { results, captured } = evaluate(answer, rules);
+                const failed = results.findIndex((r) => !r.ok);
+                const accepted = rules.some((r) => r.kind !== 'capture') || (reply.status >= 200 && reply.status < 300);
+                result.ok = accepted && failed === -1;
+                if (result.ok) scope.variables = withCaptured(scope, captured).variables;
+                else if (answer.more && failed !== -1) result.problem = 'Use a JSON answer up to 2 MiB for field checks.';
+                else
+                  result.problem =
+                    failed === -1
+                      ? 'Open the request and check its status.'
+                      : 'Open the request and review check ' + (failed + 1) + '.';
+              }
+            } catch (error) {
+              if (!reply && result.outcome !== 'notSent') {
+                const receipt = interrupted(request.method, error);
+                result.outcome = receipt.outcome;
+                result.status = receipt.status ?? 0;
+                result.elapsed = Math.round(performance.now() - started);
+              }
+              if (reply || result.outcome === 'incomplete') {
+                result.outcome = 'incomplete';
+                result.problem = 'The server answered, but the body could not be checked.';
+              } else {
                 result.problem =
-                  failed === -1
-                    ? 'Open the request and check its status.'
-                    : 'Open the request and review check ' + (failed + 1) + '.';
+                  result.outcome === 'uncertain'
+                    ? 'Check the server before repeating this change.'
+                    : done()
+                      ? 'Cancelled'
+                      : 'Check the server and permissions.';
+              }
             }
-          } catch (error) {
-            if (!reply && result.outcome !== 'notSent') {
-              const receipt = interrupted(request.method, error);
-              result.outcome = receipt.outcome;
-              result.status = receipt.status ?? 0;
-              result.elapsed = Math.round(performance.now() - started);
-            }
-            if (reply || result.outcome === 'incomplete') {
-              result.outcome = 'incomplete';
-              result.problem = 'The server answered, but the body could not be checked.';
-            } else {
-              result.problem =
-                result.outcome === 'uncertain'
-                  ? 'Check the server before repeating this change.'
-                  : done()
-                    ? 'Cancelled'
-                    : 'Check the server and permissions.';
-            }
-          }
+          if (!wait || result.outcome !== 'answered' || result.status === wait.status || attempt >= wait.tries || done()) break;
+          // The answer of a try that will be repeated is not a result and not a kept receipt.
+          if (reply?.id) await releaseReply(reply);
+          await new Promise((wake) => setTimeout(wake, wait.every));
+        }
+        if (result.status) statuses.set(index, result.status);
         // Cancellation stops the next step, never the receipt for an attempt already started.
         report.push(result);
         progress?.(result, reply, input.secrets);

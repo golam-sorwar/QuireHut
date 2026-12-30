@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import FolderRun from '@/components/devtools/api/FolderRun.vue';
 import { sendApi } from '@/components/devtools/api/dispatch';
 import { blankProject, blankRequest, prepare } from '@/components/devtools/api/request';
-import { dependencies, reviewRun } from '@/components/devtools/api/runner';
+import { dependencies, reviewRun, runRows, type StepCondition } from '@/components/devtools/api/runner';
 
 vi.mock('@/components/devtools/api/dispatch', () => ({ sendApi: vi.fn(), cancelApi: vi.fn() }));
 const reply = { status: 200, elapsed: 2, bytes: 2, body: '{}', headers: [] };
@@ -169,4 +169,76 @@ it('refuses generated servers and collisions with environment values, columns or
   p.environments[0]!.variables.push({ kind: 'plain', name: 'chain.uuid', value: 'existing' });
   expect(() => review()).toThrow(/different name/);
   expect(reviewRun(p, 0, [0], [{}], new Map()).hosts).toEqual(['http://127.0.0.1:8080']);
+});
+
+it('skips a step whose condition did not match an earlier answer of the same row, and runs it when it matches', async () => {
+  const p = blankProject();
+  p.requests.push({ ...blankRequest() });
+  const send = vi.fn(async () => reply);
+  const skipped = new Map<number, StepCondition>([[1, { after: 0, equals: 404 }]]);
+  let report = await runRows(p, 0, [0, 1], [{}], new Map(), 1, send, () => false, undefined, { conditions: skipped });
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(report![1]).toMatchObject({ row: 0, index: 1, ok: true, outcome: 'notSent', status: 0 });
+  expect(report![1]!.problem).toBe('Skipped: request 1 returned 200, not 404.');
+  send.mockClear();
+  report = await runRows(p, 0, [0, 1], [{}], new Map(), 1, send, () => false, undefined, {
+    conditions: new Map([[1, { after: 0, equals: 200 }]]),
+  });
+  expect(send).toHaveBeenCalledTimes(2);
+  expect(report!.map((r) => r.ok)).toEqual([true, true]);
+});
+
+it('repeats a waiting step at its interval until the status matches and keeps only the last answer', async () => {
+  const p = blankProject();
+  const answers = [202, 202, 200];
+  const send = vi.fn(async () => ({ ...reply, status: answers.shift()! }));
+  const report = await runRows(p, 0, [0], [{}], new Map(), 1, send, () => false, undefined, {
+    waits: new Map([[0, { tries: 5, every: 10, status: 200 }]]),
+  });
+  expect(send).toHaveBeenCalledTimes(3);
+  expect(report).toHaveLength(1);
+  expect(report![0]).toMatchObject({ ok: true, status: 200, outcome: 'answered' });
+});
+
+it('refuses a wait or a condition outside its bounds before sending anything', async () => {
+  const p = blankProject();
+  const send = vi.fn();
+  const run = (options: Parameters<typeof runRows>[9]) =>
+    runRows(p, 0, [0], [{}], new Map(), 1, send as Parameters<typeof runRows>[6], () => false, undefined, options);
+  await expect(run({ waits: new Map([[0, { tries: 21, every: 10, status: 200 }]]) })).rejects.toThrow(/1 to 20 tries/);
+  await expect(run({ waits: new Map([[0, { tries: 20, every: 5000, status: 200 }]]) })).rejects.toThrow(
+    /up to a minute in total/,
+  );
+  await expect(run({ conditions: new Map([[0, { after: -1, equals: 99 }]]) })).rejects.toThrow(/100 to 599/);
+  expect(send).not.toHaveBeenCalled();
+});
+
+it('promises a condition only when an earlier step of the order can decide it', () => {
+  const p = blankProject();
+  p.requests.push({ ...blankRequest() });
+  const steps = dependencies(p, 0, [0, 1], new Map(), undefined, {
+    conditions: new Map<number, StepCondition>([[1, { after: 0, equals: 201 }]]),
+  });
+  expect(steps[1]!.gate).toBe('Runs only if request 1 returns 201');
+  expect(steps[0]!.gate).toBeUndefined();
+  const backward = new Map<number, StepCondition>([[0, { after: 1, equals: 201 }]]);
+  expect(dependencies(p, 0, [0, 1], new Map(), undefined, { conditions: backward })[0]!.gate).toBeUndefined();
+});
+
+it('runs a gated order from the review and skips the later step when its condition is not met', async () => {
+  const p = blankProject();
+  p.requests.push({ ...blankRequest() });
+  vi.mocked(sendApi).mockResolvedValue(reply);
+  const w = mount(FolderRun, { props: { project: p, selected: 0, environment: 0, secrets: new Map() } });
+  try {
+    await w.get('input[aria-label="Conditions and waits"]').setValue(true);
+    await w.get('select[aria-label="Condition of request 2"]').setValue('0');
+    await w.get('input[aria-label="Status of the condition of request 2"]').setValue('201');
+    await press(w, 'Review run');
+    await press(w, 'Run');
+    expect(sendApi).toHaveBeenCalledTimes(1);
+    expect(w.text()).toContain('Skipped: request 1 returned 200, not 201.');
+  } finally {
+    w.unmount();
+  }
 });

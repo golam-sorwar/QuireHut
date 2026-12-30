@@ -5,7 +5,7 @@ import { call } from '@/lib/bridge';
 import { copyToClipboard } from '@/lib/devtools';
 import type { ApiProject } from '@/bindings/ApiProject';
 import { exportCollection, formats, type Collection, type Format } from './collection';
-import { compareImport } from './importReview';
+import { compareImport, applyUpdates as applyReviewed, type ImportUpdate } from './importReview';
 import { projectProblem, type Secrets } from './request';
 const props = defineProps<{
   project: ApiProject;
@@ -26,6 +26,23 @@ const comparing = ref(false);
 const comparison = computed(() =>
   comparing.value && incoming.value ? compareImport(props.project, incoming.value.project) : undefined,
 );
+// Each confirmed change is applied on its own. Nothing updates without its own choice.
+const chosen = ref(new Set<number>());
+watch(comparing, () => {
+  chosen.value = new Set();
+});
+async function applyChosen() {
+  const source = incoming.value?.project;
+  const picks = [...chosen.value]
+    .map((i) => comparison.value?.rows[i]?.update)
+    .filter((update): update is ImportUpdate => !!update);
+  chosen.value = new Set();
+  const count = source ? applyReviewed(props.project, source, picks) : 0;
+  status.value = count
+    ? `Updated ${count} ${count === 1 ? 'request' : 'requests'} from the import. Their checks and other settings stayed.`
+    : '';
+  problem.value = projectProblem(props.project, props.credentials) ?? '';
+}
 
 async function compare(show: boolean) {
   problem.value = show ? projectProblem(props.project, props.credentials) : '';
@@ -144,11 +161,21 @@ async function copy() {
                   <span class="hint"
                     ><template v-if="row.path">{{ row.path }} · </template>{{ row.detail }}</span
                   >
+                  <label v-if="row.update" class="pick">
+                    <input
+                      type="checkbox"
+                      v-model="chosen"
+                      :value="i"
+                      :aria-label="'Use imported ' + row.update.parts.join(' and ') + ' for request ' + (row.update.at + 1)"
+                    />
+                    Update request {{ row.update.at + 1 }}: {{ row.update.parts.join(', ') }}
+                  </label>
                 </li>
               </ul>
             </div>
             <p class="hint">
-              Your edits, checks and sign-in stay unchanged. Nothing is deleted or sent.
+              Your edits, checks and sign-in stay unchanged. Nothing is deleted or sent. A conflict can take the imported address
+              or headers one choice at a time, and keeps its checks.
               <template v-if="append && comparison.additions.requests.length">
                 You can add the new requests and their checks in a separate folder. Set variables before sending.
               </template>
@@ -250,6 +277,9 @@ async function copy() {
         <button class="btn" type="button" @click="emit('close')">{{ comparison ? 'Cancel' : 'Close' }}</button>
         <template v-if="comparison">
           <button class="btn" type="button" @click="compare(false)">Back to import</button>
+          <button v-if="chosen.size" class="btn" type="button" @click="applyChosen">
+            Update {{ chosen.size }} chosen {{ chosen.size === 1 ? 'request' : 'requests' }}
+          </button>
           <button
             v-if="append && comparison.additions.requests.length"
             class="btn"
@@ -321,6 +351,13 @@ strong {
 .preview li,
 .warnings li {
   margin-block: 4px;
+}
+.pick {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+  font-size: 12px;
 }
 .preview .hint {
   display: block;

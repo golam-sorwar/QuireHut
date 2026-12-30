@@ -17,6 +17,7 @@ fn route(method: &str, path: &str) -> MockRoute {
         body: String::new(),
         delay: 0,
         table: Some("items".into()),
+        sequence: None,
     }
 }
 fn start() -> Mock {
@@ -340,4 +341,72 @@ fn match_exact_text_json_numbers_and_form_fields_and_reject_unsafe_rules() {
     let r=raw(server.port(),&format!("POST /check HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{form}",form.len()));
     assert!(r.ends_with("form matched"));
     assert!(ask(server.port(), "POST", "/check", "bad").contains("No matching route"));
+}
+
+fn scripted(path: &str, steps: Vec<(u16, &str)>) -> MockRoute {
+    let mut r = route("GET", path);
+    r.table = None;
+    r.sequence = Some(
+        steps
+            .into_iter()
+            .map(|(status, body)| ff_core::MockStep {
+                status,
+                body: body.into(),
+            })
+            .collect(),
+    );
+    r
+}
+
+#[test]
+fn a_sequence_answers_each_call_in_order_and_the_last_step_repeats() {
+    let server = Mock::start(
+        0,
+        vec![scripted("/orders", vec![(201, "created"), (409, "conflict")]), {
+            let mut plain = route("GET", "/other");
+            plain.table = None;
+            plain
+        }],
+        vec![],
+    )
+    .unwrap();
+    let p = server.port();
+    assert_eq!(ask(p, "GET", "/orders", ""), "created");
+    assert_eq!(ask(p, "GET", "/orders", ""), "conflict");
+    assert_eq!(ask(p, "GET", "/orders", ""), "conflict");
+    assert_eq!(ask(p, "GET", "/other", ""), "");
+    // The newest entry is first: the plain route answered last and reports no step.
+    assert!(server.status()["activity"][0]["decision"].get("step").is_none());
+    assert_eq!(server.status()["activity"][2]["decision"]["step"], json!(2));
+    assert_eq!(server.status()["activity"][3]["decision"]["step"], json!(1));
+    // The scenario reset returns to the first answer.
+    server.reset();
+    assert_eq!(ask(p, "GET", "/orders", ""), "created");
+}
+
+#[test]
+fn a_sequence_refuses_a_table_bad_statuses_and_wrong_sizes() {
+    let mut with_table = scripted("/orders", vec![(200, "ok")]);
+    with_table.table = Some("items".into());
+    assert!(Mock::start(
+        0,
+        vec![with_table],
+        vec![Table {
+            name: "items".into(),
+            rows: vec![]
+        }]
+    )
+    .is_err());
+    assert!(Mock::start(0, vec![scripted("/orders", vec![(200, "ok"), (99, "bad")])], vec![]).is_err());
+    let long = scripted("/orders", vec![(200, &"x".repeat(1 << 20)), (200, "y")]);
+    assert!(Mock::start(0, vec![long], vec![]).is_err());
+    let mut many = scripted("/orders", vec![(200, "ok")]);
+    many.sequence = Some(vec![
+        ff_core::MockStep {
+            status: 200,
+            body: String::new()
+        };
+        21
+    ]);
+    assert!(Mock::start(0, vec![many], vec![]).is_err());
 }

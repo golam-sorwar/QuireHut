@@ -5,9 +5,9 @@ import type { OpenedFile } from '@/bindings/OpenedFile';
 import SendTo from '@/components/work/SendTo.vue';
 import EmptyScreen from '@/components/work/EmptyScreen.vue';
 import AppIcon from '@/components/AppIcon.vue';
-import { call } from '@/lib/bridge';
+import { call, asError } from '@/lib/bridge';
 import AnswerViewer from './AnswerViewer.vue';
-import { bytes } from '@/lib/format';
+import { bytes, explain } from '@/lib/format';
 import { notices, notify, openReviewedTable } from '@/lib/store';
 import { copyToClipboard, MASKED_SECRET } from '@/lib/devtools';
 import { checkSize, defaults, format, limit } from '@/lib/studio/document';
@@ -18,8 +18,10 @@ import { sessionKey } from './session';
 import AnswerText from './AnswerText.vue';
 import { answerText, fitsNote } from './answerText';
 import { coverDoc, coveredAnswer, coverNode, mergedNames } from './cover';
-import { compactJson } from '@/lib/exact_json';
+import { compactJson, type JsonNode, type JsonRead } from '@/lib/exact_json';
 import { coverSecrets } from './spelling';
+import { nextPage, combinedPages, pageCap, rowCap } from './pages';
+import { releaseReply } from './runner';
 import OriginalReview from './OriginalReview.vue';
 import AnswerTree from './AnswerTree.vue';
 import { asTable, checkField, statusWords, stillPage, recordLists, recordRows, type Other } from './response';
@@ -40,6 +42,8 @@ const props = defineProps<{
   secrets?: readonly string[];
   curl: string;
   checks: ApiCheck[];
+  /** Sends the same request again to one next-page address, when the answer was sent from this request. */
+  collect?: (link: string) => Promise<Reply>;
 }>();
 const emit = defineEmits<{ json: [body: string] }>();
 const expected = ref(200),
@@ -102,13 +106,89 @@ watch(
   { immediate: true },
 );
 const listed = computed(() => lists.value.get(listPath.value));
+// The pages that this answer links to, collected into one table after the person asks for it.
+const collectedDoc = shallowRef<JsonRead>();
+const pageNote = ref('');
+const collecting = ref(false);
+const stopPages = ref(false);
+const pagesOffer = computed(
+  () => !!props.collect && complete.value && !!listed.value && (!!nextPage(response.value!) || collecting.value),
+);
+async function collectAll() {
+  const start = response.value && nextPage(response.value);
+  if (!props.collect || !start || collecting.value) return;
+  collecting.value = true;
+  stopPages.value = false;
+  pageNote.value = '';
+  const first = listed.value;
+  const items: JsonNode[] = first && first.root.kind === 'array' ? [...first.root.items] : [];
+  const stopped = () =>
+    `Stopped with ${fetched} extra ${fetched === 1 ? 'page' : 'pages'} collected. The rows stay in the table.`;
+  let fetched = 0;
+  try {
+    let link: string | null = start;
+    while (link) {
+      if (stopPages.value) {
+        pageNote.value = stopped();
+        break;
+      }
+      if (fetched >= pageCap) {
+        pageNote.value = `Stopped at ${pageCap} pages. The server may have more. The rows stay in the table.`;
+        break;
+      }
+      pageNote.value = `Collecting page ${fetched + 1} of up to ${pageCap}…`;
+      let reply: Reply;
+      try {
+        reply = await props.collect(link);
+      } catch (error) {
+        const why = explain(asError(error)).title;
+        pageNote.value = `Could not get page ${fetched + 1}. ${why} The rows collected so far stay in the table.`;
+        break;
+      }
+      fetched++;
+      const doc = readReply(reply);
+      const list = doc && recordLists(doc, props.secrets ?? []).get(listPath.value);
+      void releaseReply(reply);
+      if (!list || list.root.kind !== 'array') {
+        pageNote.value = `Page ${fetched} has no list like the first page. The rows collected so far stay in the table.`;
+        break;
+      }
+      if (items.length + list.root.items.length > rowCap) {
+        pageNote.value = `Stopped at ${items.length} rows. Use a smaller page size to collect the rest.`;
+        break;
+      }
+      items.push(...list.root.items);
+      // A stop takes effect after the page that was already on its way, and before the next one.
+      if (stopPages.value) {
+        pageNote.value = stopped();
+        break;
+      }
+      link = nextPage(reply);
+      if (!link)
+        pageNote.value = `Collected ${fetched} extra ${fetched === 1 ? 'page' : 'pages'} · ${items.length} rows. No further page.`;
+    }
+    const whole = combinedPages(items);
+    if (!whole) pageNote.value = `The collected ${items.length} rows are too many for one table.`;
+    else {
+      collectedDoc.value = whole;
+      tab.value = 'Table';
+    }
+  } finally {
+    collecting.value = false;
+  }
+}
+watch(listPath, () => {
+  // A different list is a different table, so collected pages no longer belong to it.
+  collectedDoc.value = undefined;
+  pageNote.value = '';
+});
 function covered() {
   const title = 'Secret values are covered';
   if (!notices.some((notice) => notice.title === title)) notify(title, 'Passwords, tokens and secret variables show as dots.');
 }
 /** The table that leaves this answer. The one shown here is the answer as it came. */
 function tableCopy(editable = true) {
-  const copy = asTable(coverDoc(listed.value ?? null, props.secrets ?? []), editable);
+  const copy = asTable(coverDoc(collectedDoc.value ?? listed.value ?? null, props.secrets ?? []), editable);
   if (!copy) throw Error('The covered column names are not unique.');
   if ([copy.headers, ...copy.rows.map((row) => row.cells)].some((row) => row.some((cell) => cell.includes(MASKED_SECRET))))
     covered();
@@ -226,7 +306,7 @@ const openWhole = computed(() => {
   if (!props.openSheet || gathering.value) return;
   if (!doc.value || ((props.response?.more || !listed.value) && recordRows(doc.value))) return sheetCopy;
 });
-const table = computed(() => asTable(listed.value ?? null, !openWhole.value));
+const table = computed(() => asTable(collectedDoc.value ?? listed.value ?? null, !openWhole.value));
 const showMarkers = computed(() => table.value?.kinds && table.value.rows.some(({ cells }) => cells.some(isSheetMarker)));
 const searchable = computed(() => (tab.value === 'Body' && !!doc.value) || tab.value === 'Raw');
 const headers = computed(
@@ -246,6 +326,10 @@ watch(
     finding.value = false;
     tab.value = 'Body';
     tree.value = false;
+    // A new answer starts its own collection, and one already running stops.
+    collectedDoc.value = undefined;
+    pageNote.value = '';
+    stopPages.value = true;
     if (!reply?.more || reply.binary || reply.bytes > limit || !/json/i.test(reply.mime ?? '')) return;
     gathering.value = true;
     const all = await wholeReply(reply, () => mine !== current).catch(() => reply);
@@ -355,6 +439,19 @@ async function copy(text: string) {
       </select>
       <span v-if="lists.size === 100" class="hint">Showing the first 100 lists.</span>
     </label>
+    <div v-if="pagesOffer || pageNote" class="list-choice">
+      <button
+        v-if="pagesOffer"
+        type="button"
+        class="btn"
+        aria-label="Collect all pages"
+        @click="collecting ? (stopPages = true) : collectAll()"
+      >
+        {{ collecting ? 'Stop collecting' : 'Collect all pages' }}
+      </button>
+      <span v-if="collecting || pageNote" role="status" class="hint">{{ pageNote }}</span>
+      <span v-else class="hint">Follows the next page with the same request, up to {{ pageCap }} pages, into one table.</span>
+    </div>
     <OriginalReview v-if="original" :action="original" @close="original = undefined" @accept="acceptOriginal" />
     <div v-if="downloadProblem" role="alert" class="problem">{{ downloadProblem }}</div>
     <div v-if="problem" role="alert" class="problem">

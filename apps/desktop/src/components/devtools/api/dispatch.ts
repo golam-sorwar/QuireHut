@@ -50,6 +50,7 @@ type Setting = { act: 'clear' | 'enable' | 'identity' | 'authority' } | { act: '
 function refused(detail: string) {
   return new SendError({ failure: { code: 'invalidRequest', detail }, outcome: 'notSent', status: null });
 }
+export { refused };
 async function desktop<T>(command: string, args: Record<string, unknown>) {
   if (!native) throw refused('QuireHut sends requests only to this computer.');
   const { invoke } = await import('@tauri-apps/api/core');

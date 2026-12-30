@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import * as bridge from '@/lib/bridge';
 import { blankProject, blankRequest } from '@/components/devtools/api/request';
 import { mock, refresh, routeFromAnswer, routesFromRequests } from '@/components/devtools/api/mock';
+import { unsafeRoute } from '@/components/devtools/api/request';
 import MockServer from '@/components/devtools/api/MockServer.vue';
 
 afterEach(() => {
@@ -100,4 +101,56 @@ it('explains the running server’s decisions without inferring matches from sta
   expect(w.text()).not.toContain('private');
   expect(call).toHaveBeenCalledExactlyOnceWith('apiStudio', { ask: { act: 'status' } });
   w.unmount();
+});
+
+it('scripts a sequence of answers for a route, copies it on duplicate and starts the server with it', async () => {
+  const p = reactive(blankProject());
+  p.requests[0]!.address = '{{server}}/orders/{{id}}';
+  const send = vi.spyOn(bridge, 'call').mockResolvedValue({ port: 12345, activity: [] });
+  const w = mount(MockServer, { props: { project: p } });
+  await w.get('button[aria-label="Create routes from requests"]').trigger('click');
+  await w
+    .findAll('button')
+    .find((b) => b.text().trim() === 'Turn the response into a sequence')!
+    .trigger('click');
+  expect(p.routes[0]?.sequence).toEqual([{ status: p.routes[0]!.status, body: p.routes[0]!.body }]);
+  await w.get('button[aria-label="Add sequence step"]').trigger('click');
+  await w.get('[aria-label="Sequence step 2 status"]').setValue(409);
+  await w.get('[aria-label="Sequence step 2 response"]').setValue('{"taken":true}');
+  await w.get('button[aria-label="Duplicate route"]').trigger('click');
+  expect(p.routes[1]?.sequence).toEqual(p.routes[0]?.sequence);
+  expect(p.routes[1]?.sequence).not.toBe(p.routes[0]?.sequence);
+  // Two identical unconditional routes would be refused, so the copy gets its own path.
+  p.routes[1]!.path = '/orders/:id/items';
+  await w
+    .findAll('button')
+    .find((b) => b.text() === 'Start server')!
+    .trigger('click');
+  await flushPromises();
+  expect(w.text()).toContain('Reset scenario');
+  expect(send).toHaveBeenLastCalledWith('apiStudio', { ask: expect.objectContaining({ act: 'start', routes: p.routes }) });
+  expect(JSON.stringify(send.mock.lastCall)).toContain('409');
+  w.unmount();
+});
+
+it('says which answer of a sequence the server chose', async () => {
+  vi.spyOn(bridge, 'call').mockResolvedValue({
+    port: 12345,
+    activity: [{ method: 'GET', route: '/orders/:id', status: 409, decision: { matched: 1, conditions: 0, step: 2 } }],
+  });
+  const w = mount(MockServer, { props: { project: blankProject() } });
+  await refresh();
+  expect(w.findAll('.activity li')[0]!.text()).toContain("Answer 2 of the route's sequence.");
+  w.unmount();
+});
+
+it('refuses a mock route whose sequence response carries a pasted secret', () => {
+  const route = routeFromAnswer(
+    { ...blankRequest(), address: 'https://example.test/orders' },
+    { status: 200, body: '{"ok":true}', mime: 'application/json' },
+  )!;
+  expect(route.sequence).toBeUndefined();
+  expect(unsafeRoute(route)).toBe(false);
+  route.sequence = [{ status: 201, body: 'Bearer synthetic-token' }];
+  expect(unsafeRoute(route)).toBe(true);
 });
