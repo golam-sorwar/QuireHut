@@ -10,6 +10,14 @@ const bytes = (value: unknown) => encoder.encode(JSON.stringify(value)).length;
 type Comparison = { leftTable: DataTable; rightTable: DataTable; options: ReconcileOptions; comparison?: string };
 type Export = { format: string; report: ReconcileReport };
 
+/** Plain words for the work ahead, shown while the size is checked. The comparison itself,
+ * not this count, decides whether it fits, so the words never promise a time. */
+export function compareWork(leftTable: DataTable, rightTable: DataTable): string {
+  const rows = leftTable.rows.length + rightTable.rows.length;
+  const pace = rows >= 100_000 ? ' · may take a minute' : rows >= 10_000 ? ' · may take a moment' : '';
+  return `about ${rows.toLocaleString()} rows${pace}`;
+}
+
 /** Count the rows in pieces, leaving the brackets in the original message. For an export only
  * the broker knows the destination and original file paths, so count the minimum envelope. */
 export async function comparisonFits(job: Comparison | Export, signal: AbortSignal, limit = messageLimit): Promise<boolean> {

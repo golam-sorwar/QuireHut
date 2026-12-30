@@ -8,7 +8,7 @@ import type { OpenedFile } from '@/bindings/OpenedFile';
 import ModalDialog from '@/components/ModalDialog.vue';
 import { asError, call } from '@/lib/bridge';
 import { comparisonNote, credentialField, credentialValue, privateComparison, sourceLabel } from '@/lib/comparisonNote';
-import { comparisonFits } from '@/lib/comparisonSize';
+import { compareWork, comparisonFits } from '@/lib/comparisonSize';
 import { literalNote } from '@/lib/sendTo';
 import { tables } from '@/spreadsheet/open';
 import {
@@ -1013,7 +1013,7 @@ async function runCompare() {
   if (!canOpen('match') || mappingErrors.value.length || busy.value) return;
   const from = inputs();
   if (!from.left || !from.right) return;
-  const signal = startCheck('Checking table size');
+  const signal = startCheck(`Checking ${compareWork(from.left, from.right)}`);
   try {
     // The rows on screen are sent, so a file that changed since cannot slip into the comparison.
     const request = {

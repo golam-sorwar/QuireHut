@@ -1,7 +1,7 @@
 import { flushPromises, mount } from '@vue/test-utils';
 import { afterEach, expect, it, vi } from 'vitest';
 import * as bridge from '@/lib/bridge';
-import { comparisonFits } from '@/lib/comparisonSize';
+import { compareWork, comparisonFits } from '@/lib/comparisonSize';
 import { defaultReconcileOptions, suggestMappings, type DataTable, type ReconcileReport } from '@/lib/data';
 import DataStudio from '@/views/DataStudio.vue';
 import compared from './fixtures/data-review-compared.json';
@@ -192,4 +192,28 @@ it('cancels only the exporting comparison and never offers its abandoned page fo
   expect(other.button('4. Save').attributes('disabled')).toBeUndefined();
   first.w.unmount();
   other.w.unmount();
+});
+
+it('says how much work a comparison may be before it starts', () => {
+  const small = table(2);
+  const medium = table(6_000);
+  const large = table(60_000);
+  expect(compareWork(small, small)).toBe('about 4 rows');
+  expect(compareWork(medium, medium)).toBe('about 12,000 rows · may take a moment');
+  expect(compareWork(large, large)).toBe('about 120,000 rows · may take a minute');
+});
+
+it('shows the row count and plain time words while a large comparison is checked', async () => {
+  let time = 0;
+  vi.spyOn(performance, 'now').mockImplementation(() => (time += 10));
+  const send = vi.spyOn(bridge, 'call').mockResolvedValue(compared);
+  const w = mount(DataStudio, { props: { initialLeft: table(60_000), initialRight: table(60_000) } });
+  const button = (name: string) => w.findAll('button').find((b) => b.text() === name)!;
+  await button('2. Match columns').trigger('click');
+  await button('Compare tables').trigger('click');
+  expect(w.get('.busy-pill').text()).toContain('about 120,000 rows · may take a minute');
+  await vi.waitFor(() => expect(send).toHaveBeenCalledWith('runTool', expect.anything()), { timeout: 15_000 });
+  await flushPromises();
+  w.unmount();
+  await flushPromises();
 });
