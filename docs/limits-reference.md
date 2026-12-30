@@ -186,17 +186,17 @@ The [everyday page](limits.md) lists the limits people meet. This one names ever
 | 12 saved storage readings | user setting | `apps/desktop/src/components/system-care/storage/SavedReadings.vue` `keep.length >= 12` | Remove a reading before saving another |
 | 32 jobs and 256 files | display | `apps/desktop/src/lib/system-care/performance/model.ts` | Limit the visible queue review |
 | 100,000 content candidates, 32 MiB for names and 30 seconds to discover candidates | safety measure | `crates/broker/src/system_care/duplicates.rs` `left: 100_000` and `remaining_names = 32 << 20` | Stop early when the candidates fill the path budget |
-| 512 MiB per content candidate | safety measure | `crates/broker/src/system_care/duplicates.rs` `FILE_LIMIT: u64 = 512 << 20` | Larger files are skipped in Storage |
-| 4 GiB of candidate reads | safety measure | `crates/broker/src/system_care/duplicates.rs` `READ_LIMIT: u64 = 4 << 30` | Hashing and photo snapshots draw on the same budget |
-| 90 seconds for content review | safety measure | `crates/broker/src/system_care/duplicates.rs` `Duration::from_secs(90)` | A blocking filesystem call can take longer |
-| 40 exact groups | display | `crates/broker/src/system_care/duplicates.rs` `GROUPS: usize = 40` | Other groups are counted |
+| 16 GiB per content candidate | safety measure | `crates/broker/src/system_care/duplicates.rs` `FILE_LIMIT: u64 = 16 << 30` | Larger files are skipped in Storage |
+| 64 GiB of candidate reads | safety measure | `crates/broker/src/system_care/duplicates.rs` `READ_LIMIT: u64 = 64 << 30` | Two-stage partial hashing avoids full reads of non-matching large files |
+| 120 seconds for content review | safety measure | `crates/broker/src/system_care/duplicates.rs` `Duration::from_secs(120)` | A blocking filesystem call can take longer |
+| 80 exact groups | display | `crates/broker/src/system_care/duplicates.rs` `GROUPS: usize = 80` | Other groups are counted |
 | 12 names per group | display | `crates/broker/src/system_care/duplicates.rs` `LABELS: usize = 12` | Use a smaller folder to narrow results |
-| 16 MiB per photo | safety measure | `crates/broker/src/system_care/duplicates.rs` `PHOTO_LIMIT: u64 = 16 << 20` | Skip oversized previews |
-| 64 photo attempts | safety measure | `crates/broker/src/system_care/duplicates.rs` `PHOTOS: usize = 64` | One candidate per distinct content group |
-| 128 pixels per preview side | display | `crates/broker/src/system_care/duplicates.rs` `SIDE: u32 = 128` | Compare reduced 16 × 16 colour grids |
-| 2 to 32 selected copies | safety measure | `crates/broker/src/system_care/cleanup/mod.rs` `MAX_COPIES: usize = 32` | Choose files together in the native picker |
-| 128 MiB per selected copy | safety measure | `crates/broker/src/system_care/cleanup/mod.rs` `t.identity.len > 128 << 20` | Larger files are excluded from moves |
-| 512 MiB for copy comparisons | safety measure | `crates/broker/src/system_care/cleanup/mod.rs` `MAX_COPY_BYTES: u64 = 512 << 20` | Counts both sides of each preview comparison |
+| 64 MiB per photo, 4 GiB per video | safety measure | `crates/broker/src/system_care/duplicates.rs` `PHOTO_LIMIT` and `VIDEO_LIMIT` | Skip oversized media previews |
+| 256 photo attempts, 48 video attempts | safety measure | `crates/broker/src/system_care/duplicates.rs` `PHOTOS` and `VIDEOS` | Covers JPEG, PNG, WebP, HEIC and common video containers |
+| 128 pixels per preview side | display | `crates/broker/src/system_care/duplicates.rs` `SIDE: u32 = 128` | Uses colour grids and rotation-invariant 8 × 8 dHash; videos compare up to 3 sampled frames |
+| 2 to 128 selected copies | safety measure | `crates/broker/src/system_care/cleanup/mod.rs` `MAX_COPIES: usize = 128` | Choose files together in the native picker or exact review |
+| 16 GiB per selected copy | safety measure | `crates/broker/src/system_care/duplicates.rs` `COPY_MOVE_LIMIT: u64 = 16 << 30` | Larger files are excluded from moves |
+| 16 GiB for copy comparisons | safety measure | `crates/broker/src/system_care/cleanup/mod.rs` `MAX_COPY_BYTES: u64 = 16 << 30` | Counts both sides of each preview comparison |
 | 100,000 cache entries in about 15 seconds | safety measure | `crates/broker/src/system_care/cleanup/catalog.rs` `count >= 100_000` | The scanner takes turns across recognised sources within one budget |
 | 12 profiles per browser | safety measure | `crates/broker/src/system_care/cleanup/catalog.rs` `profiles.len() < 12` | Chromium includes Default and numbered profiles from the first 128 entries. Firefox examines up to 12 entries |
 | 7 days for browser caches, 30 days for other caches | safety measure | `crates/broker/src/system_care/cleanup/catalog.rs` `kind.days() * 86400` | Minimum age by modification time |

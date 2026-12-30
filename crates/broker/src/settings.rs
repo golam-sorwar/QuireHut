@@ -227,6 +227,9 @@ pub struct Settings {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub care_auto_release_days: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub care_save_map: Option<bool>,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -238,6 +241,7 @@ impl Default for Settings {
             care_folder_choice: None,
             care_protected_choice: None,
             care_auto_release_days: None,
+            care_save_map: None,
             keep_care_totals: false,
             care_totals: Vec::new(),
             theme: Theme::System,

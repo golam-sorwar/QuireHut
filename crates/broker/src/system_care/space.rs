@@ -3,9 +3,11 @@ mod access;
 use access::Access;
 #[cfg(test)]
 mod coverage;
+pub(crate) mod fast_walk;
 mod hidden;
 mod platform;
 mod selection;
+pub(crate) use fast_walk::{clear_map_cache, load_map_cache, mac_snapshots, save_map_cache, MapSession};
 use hidden::CareHiddenPlace;
 pub(crate) use selection::{forget_selections, selected_files};
 

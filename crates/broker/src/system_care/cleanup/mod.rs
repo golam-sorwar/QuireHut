@@ -4,6 +4,7 @@ mod catalog;
 pub(crate) use catalog::extra_sources;
 mod leftovers;
 mod move_file;
+pub(crate) use move_file::trash_direct;
 mod query;
 mod tidy;
 pub use query::{care_answer, CareQuestion};
@@ -41,8 +42,8 @@ const MAX_ITEMS: usize = 32_768;
 const MAX_BATCHES: usize = 64;
 const MAX_HELD: usize = 65_536;
 const MAX_RECEIPT: usize = 8 << 20;
-pub(super) const MAX_COPIES: usize = 32;
-const MAX_COPY_BYTES: u64 = 512 << 20;
+pub(super) const MAX_COPIES: usize = 128;
+const MAX_COPY_BYTES: u64 = 16 << 30;
 const COPY_LIFETIME: Duration = Duration::from_secs(300);
 
 fn changed() -> FfError {

@@ -3533,7 +3533,11 @@ impl Broker {
                     {
                         self.cleanup.revoke();
                         self.care.cancel_automatic();
+                        self.care.map_session.clear();
                         crate::system_care::apps::forget_inventory();
+                    }
+                    if settings.care_folder_choice != Some(true) || settings.care_save_map == Some(false) {
+                        crate::system_care::clear_map_cache(self.config());
                     }
                     if before.care_folder_choice != settings.care_folder_choice
                         || before.care_protected_choice != settings.care_protected_choice
@@ -3856,6 +3860,9 @@ impl Broker {
                 let result = self.care.space_deep(self, &id, personal, libraries)?;
                 if personal || libraries {
                     self.care_folder_access()?;
+                    if self.lock().settings.care_save_map == Some(true) {
+                        let _ = crate::system_care::save_map_cache(self.config(), &result);
+                    }
                 }
                 to_json(result)
             }
@@ -3895,8 +3902,51 @@ impl Broker {
                 let result = self.care.space(self, &id, personal, libraries)?;
                 if personal || libraries {
                     self.care_folder_access()?;
+                    if self.lock().settings.care_save_map == Some(true) {
+                        let _ = crate::system_care::save_map_cache(self.config(), &result);
+                    }
                 }
                 to_json(result)
+            }
+            Command::CareSavedMap => {
+                let allowed = {
+                    let s = self.lock();
+                    s.settings.care_folder_choice == Some(true) && s.settings.care_save_map == Some(true)
+                };
+                if !allowed {
+                    return to_json(Option::<serde_json::Value>::None);
+                }
+                to_json(crate::system_care::load_map_cache(self.config()))
+            }
+            Command::CareClearSavedMap => {
+                crate::system_care::clear_map_cache(self.config());
+                self.care.map_session.clear();
+                done()
+            }
+            Command::CareSnapshots { thin_bytes } => to_json(crate::system_care::mac_snapshots(thin_bytes)),
+            Command::CareMapBrowse { id, token } => {
+                self.care_folder_access()?;
+                let home = std::env::home_dir().ok_or_else(|| FfError::invalid("home unavailable"))?;
+                to_json(self.care.task(&id, None, |_, stop| {
+                    self.care.map_session.browse(&home, token.as_deref(), stop)
+                })?)
+            }
+            Command::CareMapAct { token, action } => {
+                self.care_folder_access()?;
+                let home = std::env::home_dir().ok_or_else(|| FfError::invalid("home unavailable"))?;
+                match action.as_str() {
+                    "show" => {
+                        let (path, _) = self.care.map_session.resolve_action(&home, &token, false)?;
+                        self.shell.reveal(&path)?;
+                        done()
+                    }
+                    "trash" => {
+                        let (path, _) = self.care.map_session.resolve_action(&home, &token, true)?;
+                        crate::system_care::cleanup::trash_direct(&path)?;
+                        done()
+                    }
+                    _ => Err(FfError::invalid("unsupported map action")),
+                }
             }
             Command::CareCompareArchive {
                 id,
@@ -3926,6 +3976,26 @@ impl Broker {
                 })?;
                 self.care.offer_copies(&grant, &report);
                 to_json(report)
+            }
+            Command::CareHomeDuplicates { id, photos } => {
+                self.care_folder_access()?;
+                let home = std::env::home_dir().ok_or_else(|| FfError::invalid("home unavailable"))?;
+                let grant = self.care.grant(home)?.grant;
+                let result = self.care.task(&id, Some(&grant), |scope, stop| {
+                    let root = scope.ok_or_else(|| FfError::invalid("home unavailable"))?;
+                    crate::system_care::duplicates::find_home(self, &root, photos, stop)
+                });
+                match result {
+                    Ok(mut report) => {
+                        self.care.offer_copies(&grant, &report);
+                        report.set_grant(grant);
+                        to_json(report)
+                    }
+                    Err(err) => {
+                        self.care.forget(&grant);
+                        Err(err)
+                    }
+                }
             }
             Command::CareHistory { action, token } => to_json(self.history.review(&action, token.as_deref())?),
             Command::CareCaches { id, browser } => to_json(

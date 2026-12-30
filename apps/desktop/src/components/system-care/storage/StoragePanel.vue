@@ -6,6 +6,7 @@ import CareTasks from '../CareTasks.vue';
 import FolderMap from './FolderMap.vue';
 import ScanStatus from './ScanStatus.vue';
 import { call } from '@/lib/bridge';
+import { settings } from '@/lib/store';
 import { recoveryTotal } from '@/lib/system-care/check';
 import { folderControls } from '@/lib/system-care/review';
 import GrowthChart from './GrowthChart.vue';
@@ -542,7 +543,11 @@ function order(key: SortKey) {
       </details>
     </section>
     <ArchiveReview v-if="task === 'archive'" :context="context" />
-    <DuplicateReview v-if="folder && task === 'copies'" :context="context" @request="emit('request', $event)" />
+    <DuplicateReview
+      v-if="(folder || settings.careFolderChoice === true) && task === 'copies'"
+      :context="context"
+      @request="emit('request', $event)"
+    />
 
     <section v-if="folder" v-show="task === 'growth'" class="care-card" data-testid="sc-growth">
       <div class="care-actions">

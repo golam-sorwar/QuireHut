@@ -13,7 +13,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     ffi::OsStr,
     fs::{self, File},
-    io::{Read, Write},
+    io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering::Relaxed},
@@ -23,18 +23,25 @@ use std::{
 };
 use ts_rs::TS;
 
-const FILE_LIMIT: u64 = 512 << 20;
-const READ_LIMIT: u64 = 4 << 30;
-const PHOTO_LIMIT: u64 = 16 << 20;
-const PHOTOS: usize = 64;
+const FILE_LIMIT: u64 = 16 << 30;
+const READ_LIMIT: u64 = 64 << 30;
+const COPY_MOVE_LIMIT: u64 = 16 << 30;
+const PARTIAL_SAMPLE: u64 = 64 << 10;
+const PHOTO_LIMIT: u64 = 64 << 20;
+const PHOTOS: usize = 256;
+const VIDEO_LIMIT: u64 = 4 << 30;
+const VIDEOS: usize = 48;
 const SIDE: u32 = 128;
-const GROUPS: usize = 40;
+const GROUPS: usize = 80;
 const LABELS: usize = 12;
 
 #[derive(Debug, Default, Serialize, TS)]
 #[ts(export)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct CareDuplicates {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    grant: Option<String>,
     files: usize,
     checked: usize,
     empty: usize,
@@ -46,16 +53,31 @@ pub(crate) struct CareDuplicates {
     compared: usize,
     photo_skipped: usize,
     similar: Vec<Vec<CarePhoto>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    similar_videos: Vec<Vec<CareVideo>>,
     #[serde(skip)]
     #[ts(skip)]
     offered: HashMap<String, Offered>,
 }
 
+impl CareDuplicates {
+    pub(crate) fn set_grant(&mut self, grant: String) {
+        self.grant = Some(grant);
+    }
+}
+
 #[derive(Debug, Serialize, TS)]
 #[ts(export)]
+#[serde(rename_all = "camelCase")]
 struct CareCopyGroup {
     bytes: u64,
     count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    suggested_keeper: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    keep_reason: Option<String>,
     members: Vec<CareMatch>,
 }
 
@@ -81,6 +103,16 @@ struct CarePhoto {
     difference: u32,
 }
 
+#[derive(Debug, Serialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+struct CareVideo {
+    file: CareMatch,
+    bytes: u64,
+    data_url: String,
+    difference: u32,
+}
+
 struct Candidate {
     rel: PathBuf,
     size: u64,
@@ -98,10 +130,21 @@ impl Candidate {
     }
 
     fn photo(&self) -> bool {
-        self.rel
-            .extension()
-            .and_then(OsStr::to_str)
-            .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "jpg" | "jpeg" | "png" | "webp"))
+        self.rel.extension().and_then(OsStr::to_str).is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "jpg" | "jpeg" | "png" | "webp" | "heic" | "heif"
+            )
+        })
+    }
+
+    fn video(&self) -> bool {
+        self.rel.extension().and_then(OsStr::to_str).is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "mp4" | "mov" | "m4v" | "mkv" | "webm" | "avi"
+            )
+        })
     }
 
     fn open(&self, scope: &Scope) -> Result<(File, Identity)> {
@@ -314,7 +357,46 @@ pub(super) fn system_icon(
 
 struct Picture {
     tiles: image::RgbaImage,
+    dhashes: Option<[u64; 4]>,
     preview: CarePhoto,
+}
+
+fn dhash_8x8(img: &image::RgbaImage) -> (u64, u32) {
+    let small = image::imageops::resize(img, 9, 8, image::imageops::FilterType::Triangle);
+    let mut luma = [0u32; 72];
+    let mut min_l = u32::MAX;
+    let mut max_l = 0u32;
+    for y in 0..8 {
+        for x in 0..9 {
+            let p = small.get_pixel(x, y).0;
+            let l = (u32::from(p[0]) * 299 + u32::from(p[1]) * 587 + u32::from(p[2]) * 114) / 1000;
+            luma[(y * 9 + x) as usize] = l;
+            min_l = min_l.min(l);
+            max_l = max_l.max(l);
+        }
+    }
+    let mut hash = 0u64;
+    let mut bit = 0u32;
+    for y in 0..8 {
+        for x in 0..8 {
+            if luma[(y * 9 + x) as usize] < luma[(y * 9 + x + 1) as usize] {
+                hash |= 1u64 << bit;
+            }
+            bit += 1;
+        }
+    }
+    (hash, max_l.saturating_sub(min_l))
+}
+
+fn dhash_rotations(img: &image::RgbaImage) -> Option<[u64; 4]> {
+    let (h0, spread) = dhash_8x8(img);
+    if spread < 12 {
+        return None;
+    }
+    let r90 = image::imageops::rotate90(img);
+    let r180 = image::imageops::rotate180(img);
+    let r270 = image::imageops::rotate270(img);
+    Some([h0, dhash_8x8(&r90).0, dhash_8x8(&r180).0, dhash_8x8(&r270).0])
 }
 
 impl Picture {
@@ -335,12 +417,14 @@ impl Picture {
         }
         let image = image::RgbaImage::from_raw(width, height, pixels)?;
         let tiles = image::imageops::thumbnail(&image, 16, 16);
+        let dhashes = dhash_rotations(&image);
         let mut png = Vec::new();
         let encoder = image::codecs::png::PngEncoder::new(&mut png);
         image::ImageEncoder::write_image(encoder, image.as_raw(), width, height, image::ExtendedColorType::Rgba8)
             .ok()?;
         Some(Self {
             tiles,
+            dhashes,
             preview: CarePhoto {
                 file: item.shown(),
                 bytes: item.size,
@@ -354,20 +438,221 @@ impl Picture {
 
     // Compare each member to one reference so a sequence of small edits cannot link unrelated pictures.
     fn difference(&self, other: &Self) -> Option<u32> {
-        let a = self.preview.width as f64 * other.preview.height as f64;
-        let b = other.preview.width as f64 * self.preview.height as f64;
-        if (a - b).abs() > 0.05 * a.max(b) {
+        let same_aspect = {
+            let a = self.preview.width as f64 * other.preview.height as f64;
+            let b = other.preview.width as f64 * self.preview.height as f64;
+            (a - b).abs() <= 0.08 * a.max(b)
+        };
+        let rotated_aspect = {
+            let a = self.preview.width as f64 * other.preview.width as f64;
+            let b = other.preview.height as f64 * self.preview.height as f64;
+            (a - b).abs() <= 0.08 * a.max(b)
+        };
+        if !same_aspect && !rotated_aspect {
             return None;
         }
-        let total: u32 = self
-            .tiles
-            .iter()
-            .zip(other.tiles.iter())
-            .map(|(x, y)| u32::from(x.abs_diff(*y)))
-            .sum();
-        let average = total.div_ceil(self.tiles.len() as u32);
-        (average <= 14).then_some(average)
+        if same_aspect {
+            let total: u32 = self
+                .tiles
+                .iter()
+                .zip(other.tiles.iter())
+                .map(|(x, y)| u32::from(x.abs_diff(*y)))
+                .sum();
+            let average = total.div_ceil(self.tiles.len() as u32);
+            if average <= 14 {
+                return Some(average);
+            }
+        }
+        // Perceptual dHash across 0/90/180/270 rotations catches resized and rotated copies.
+        if let (Some(a), Some(b)) = (self.dhashes, other.dhashes) {
+            let dist = b.iter().map(|&h| (a[0] ^ h).count_ones()).min().unwrap_or(64);
+            if dist <= 8 {
+                return Some((dist * 14).div_ceil(8).min(14));
+            }
+        }
+        None
     }
+}
+
+struct VideoSignature {
+    hashes: Vec<u64>,
+    preview: CareVideo,
+}
+
+fn group_videos(mut videos: Vec<VideoSignature>) -> Vec<Vec<CareVideo>> {
+    let mut groups = Vec::new();
+    while let Some(reference) = videos.pop() {
+        if reference.hashes.is_empty() {
+            continue;
+        }
+        let mut matches = Vec::new();
+        let mut others = Vec::new();
+        for mut video in videos {
+            let count = reference.hashes.len().min(video.hashes.len());
+            if count > 0 {
+                let total: u32 = reference
+                    .hashes
+                    .iter()
+                    .zip(video.hashes.iter())
+                    .map(|(a, b)| (a ^ b).count_ones())
+                    .sum();
+                let avg = total / count as u32;
+                if avg <= 10 {
+                    video.preview.difference = avg;
+                    matches.push(video.preview);
+                    continue;
+                }
+            }
+            others.push(video);
+        }
+        if !matches.is_empty() {
+            matches.sort_by_key(|m| m.difference);
+            matches.insert(0, reference.preview);
+            groups.push(matches);
+        }
+        videos = others;
+    }
+    groups
+}
+
+fn sample_video_signature(
+    broker: &Broker,
+    ffmpeg: &Path,
+    scope: &Scope,
+    item: &Candidate,
+    limit: &Limit<'_>,
+) -> Option<VideoSignature> {
+    if limit.stopped() || item.size > VIDEO_LIMIT {
+        return None;
+    }
+    let path = scope.path.join(&item.rel);
+    let (_, id) = item.open(scope).ok()?;
+    let mut hashes = Vec::new();
+    let mut first_png = Vec::new();
+    for second in ["1", "3", "5"] {
+        if limit.stopped() {
+            return None;
+        }
+        let frame_path = broker.scratch.join(format!("care-vf-{}.png", ff_jobs::id()));
+        let status = std::process::Command::new(ffmpeg)
+            .args([
+                "-v",
+                "error",
+                "-ss",
+                second,
+                "-i",
+                path.to_str()?,
+                "-frames:v",
+                "1",
+                "-vf",
+                "scale=128:-1",
+                "-y",
+                frame_path.to_str()?,
+            ])
+            .status();
+        if status.is_ok_and(|s| s.success()) {
+            if let Ok(bytes) = fs::read(&frame_path) {
+                if let Ok(img) = image::load_from_memory(&bytes) {
+                    let rgba = img.to_rgba8();
+                    let (h, _) = dhash_8x8(&rgba);
+                    hashes.push(h);
+                    if first_png.is_empty() {
+                        first_png = bytes;
+                    }
+                }
+            }
+        }
+        let _ = fs::remove_file(&frame_path);
+    }
+    if hashes.is_empty() || item.open(scope).ok()?.1 != id {
+        return None;
+    }
+    Some(VideoSignature {
+        hashes,
+        preview: CareVideo {
+            file: item.shown(),
+            bytes: item.size,
+            data_url: ff_mail::store::png_data_url(&first_png),
+            difference: 0,
+        },
+    })
+}
+
+fn has_copy_suffix(name: &str) -> bool {
+    let stem = Path::new(name)
+        .file_stem()
+        .and_then(OsStr::to_str)
+        .unwrap_or(name)
+        .to_ascii_lowercase();
+    stem.ends_with(" copy")
+        || stem.ends_with("-copy")
+        || stem.ends_with("_copy")
+        || stem.contains(" copy ")
+        || (stem.ends_with(')')
+            && stem
+                .rsplit_once('(')
+                .is_some_and(|(_, n)| n.trim_end_matches(')').chars().all(|c| c.is_ascii_digit()) && n.len() > 1))
+}
+
+fn in_downloads(rel: &Path) -> bool {
+    rel.components()
+        .any(|c| c.as_os_str().to_string_lossy().eq_ignore_ascii_case("downloads"))
+}
+
+fn suggest_keeper(group: &[(&Candidate, Identity)]) -> (usize, String) {
+    let mut best_idx = 0usize;
+    let mut best_key: Option<(u8, u8, SystemTime, usize)> = None;
+    for (i, (cand, _)) in group.iter().enumerate() {
+        let name = cand.rel.file_name().and_then(OsStr::to_str).unwrap_or("");
+        let copy_penalty = u8::from(has_copy_suffix(name));
+        let dl_penalty = u8::from(in_downloads(&cand.rel));
+        let depth = cand.rel.components().count();
+        let key = (copy_penalty, dl_penalty, cand.modified, depth);
+        if best_key.is_none_or(|cur| key < cur) {
+            best_key = Some(key);
+            best_idx = i;
+        }
+    }
+    let chosen = group[best_idx].0;
+    let name = chosen.rel.file_name().and_then(OsStr::to_str).unwrap_or("");
+    let any_copy_suffix = group
+        .iter()
+        .any(|(c, _)| has_copy_suffix(c.rel.file_name().and_then(OsStr::to_str).unwrap_or("")));
+    let any_in_downloads = group.iter().any(|(c, _)| in_downloads(&c.rel));
+    let reason = if any_copy_suffix && !has_copy_suffix(name) {
+        "Original name without a copy suffix"
+    } else if any_in_downloads && !in_downloads(&chosen.rel) {
+        "Outside Downloads"
+    } else {
+        "Oldest copy in this group"
+    };
+    (best_idx, reason.into())
+}
+
+fn hash_bytes(bytes: &[u8]) -> (u64, u64) {
+    use std::hash::Hasher;
+    // Two independent 64-bit FNV-1a / split hashes form a fast 128-bit pre-filter key.
+    // Every matching candidate is still verified in full with SHA-256 before reporting.
+    let mut h1 = std::collections::hash_map::DefaultHasher::new();
+    h1.write(bytes);
+    let mut h2: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        h2 ^= u64::from(b);
+        h2 = h2.wrapping_mul(0x0100_0000_01b3);
+    }
+    (h1.finish(), h2)
+}
+
+fn partial_digest(file: &mut File, _size: u64) -> Result<((u64, u64), (u64, u64))> {
+    let sample_len = PARTIAL_SAMPLE as usize;
+    let mut head = vec![0u8; sample_len];
+    let mut tail = vec![0u8; sample_len];
+    file.seek(SeekFrom::Start(0))?;
+    file.read_exact(&mut head)?;
+    file.seek(SeekFrom::End(-(PARTIAL_SAMPLE as i64)))?;
+    file.read_exact(&mut tail)?;
+    file.seek(SeekFrom::Start(0))?;
+    Ok((hash_bytes(&head), hash_bytes(&tail)))
 }
 
 fn group_photos(mut pictures: Vec<Picture>) -> Vec<Vec<CarePhoto>> {
@@ -403,6 +688,18 @@ fn scan(
     let mut report = CareDuplicates::default();
     limit.tick()?;
     let sizes = collect(scope, recursive, limit.stop, &mut report)?;
+    scan_sizes(scope, sizes, photos, &mut limit, &mut report, &mut preview)?;
+    Ok(report)
+}
+
+fn scan_sizes(
+    scope: &Scope,
+    sizes: BTreeMap<u64, Vec<Candidate>>,
+    photos: bool,
+    limit: &mut Limit<'_>,
+    report: &mut CareDuplicates,
+    preview: &mut impl FnMut(&mut File, u64, &Limit<'_>) -> Result<(Answer, Vec<u8>)>,
+) -> Result<()> {
     let mut seen = HashSet::new();
     let mut candidates = Vec::new();
     for (&size, items) in sizes.iter().rev() {
@@ -416,8 +713,45 @@ fn scan(
             }
             continue;
         }
+        // Two-stage filter: for large files (> 128 KiB), hash the first + last 64 KiB first
+        // so non-matching files are eliminated without reading gigabytes.
+        let narrowed: Vec<&Candidate> = if size > PARTIAL_SAMPLE * 2 {
+            let mut by_partial = BTreeMap::<((u64, u64), (u64, u64)), Vec<&Candidate>>::new();
+            for item in items {
+                if limit.stopped() {
+                    report.truncated = true;
+                    break;
+                }
+                let Ok((mut file, id)) = item.open(scope) else {
+                    report.skipped += 1;
+                    continue;
+                };
+                if !seen.insert(id.file_key()) {
+                    report.linked += 1;
+                    continue;
+                }
+                match partial_digest(&mut file, size) {
+                    Ok(part) => by_partial.entry(part).or_default().push(item),
+                    Err(_) => {
+                        report.skipped += 1;
+                    }
+                }
+            }
+            let mut out = Vec::new();
+            for (_, group) in by_partial {
+                if group.len() > 1 {
+                    out.extend(group);
+                } else if photos && group[0].photo() {
+                    candidates.push(group[0]);
+                }
+            }
+            out
+        } else {
+            items.iter().collect()
+        };
+
         let mut matches = BTreeMap::<[u8; 32], Vec<(&Candidate, Identity)>>::new();
-        for item in items {
+        for item in narrowed {
             if !limit.reserve(size) {
                 report.truncated = true;
                 report.skipped += 1;
@@ -428,7 +762,7 @@ fn scan(
                 continue;
             };
             // On Windows a file number is only available after opening a handle.
-            if !seen.insert(id.file_key()) {
+            if size <= PARTIAL_SAMPLE * 2 && !seen.insert(id.file_key()) {
                 report.linked += 1;
                 continue;
             }
@@ -454,39 +788,44 @@ fn scan(
             if group.len() > 1 {
                 report.groups += 1;
                 if report.exact.len() < GROUPS {
+                    let (suggested_idx, reason) = suggest_keeper(group);
+                    let members: Vec<_> = group
+                        .iter()
+                        .take(LABELS)
+                        .map(|(item, identity)| {
+                            let mut entry = item.shown();
+                            // A short label must distinguish this copy from every other one in its group.
+                            let ambiguous = group
+                                .iter()
+                                .filter(|(candidate, _)| {
+                                    let other = candidate.shown();
+                                    entry.name == other.name && entry.folder == other.folder
+                                })
+                                .take(2)
+                                .count()
+                                > 1;
+                            if !ambiguous && size <= COPY_MOVE_LIMIT && item.rel.as_os_str().len() <= 4096 {
+                                let token = ff_jobs::id();
+                                report.offered.insert(
+                                    token.clone(),
+                                    Offered {
+                                        group: report.groups,
+                                        relative: item.rel.clone(),
+                                        identity: identity.clone(),
+                                    },
+                                );
+                                entry.token = Some(token);
+                            }
+                            entry
+                        })
+                        .collect();
+                    let suggested_keeper = (suggested_idx < members.len()).then_some(suggested_idx);
                     report.exact.push(CareCopyGroup {
                         bytes: size,
                         count: group.len(),
-                        members: group
-                            .iter()
-                            .take(LABELS)
-                            .map(|(item, identity)| {
-                                let mut entry = item.shown();
-                                // A short label must distinguish this copy from every other one in its group.
-                                let ambiguous = group
-                                    .iter()
-                                    .filter(|(candidate, _)| {
-                                        let other = candidate.shown();
-                                        entry.name == other.name && entry.folder == other.folder
-                                    })
-                                    .take(2)
-                                    .count()
-                                    > 1;
-                                if !ambiguous && size <= 128 << 20 && item.rel.as_os_str().len() <= 4096 {
-                                    let token = ff_jobs::id();
-                                    report.offered.insert(
-                                        token.clone(),
-                                        Offered {
-                                            group: report.groups,
-                                            relative: item.rel.clone(),
-                                            identity: identity.clone(),
-                                        },
-                                    );
-                                    entry.token = Some(token);
-                                }
-                                entry
-                            })
-                            .collect(),
+                        suggested_keeper,
+                        keep_reason: suggested_keeper.map(|_| reason),
+                        members,
                     });
                 }
             }
@@ -502,7 +841,7 @@ fn scan(
         }
         attempts += 1;
         let picture = item.open(scope).ok().and_then(|(mut file, id)| {
-            let frame = preview(&mut file, item.size, &limit).ok()?;
+            let frame = preview(&mut file, item.size, limit).ok()?;
             if limit.stopped() || item.open(scope).ok()?.1 != id {
                 return None;
             }
@@ -520,7 +859,7 @@ fn scan(
     if limit.stop.load(Relaxed) {
         return Err(FfError::Cancelled);
     }
-    Ok(report)
+    Ok(())
 }
 
 #[derive(Debug, Clone)]
@@ -596,14 +935,79 @@ pub(crate) fn find(
     photos: bool,
     stop: &AtomicBool,
 ) -> Result<CareDuplicates> {
-    let until = Instant::now() + Duration::from_secs(90);
-    let limit = Limit {
+    let until = Instant::now() + Duration::from_secs(120);
+    let mut limit = Limit {
         stop,
         until,
         remaining: READ_LIMIT,
     };
     let viewer = Viewer::new(broker.worker_path().to_path_buf(), broker.scratch.clone());
     // Give this review its own worker. Cancelling it must never interrupt a document or another review.
+    let mut report = std::thread::scope(|threads| {
+        let (finished, wait) = mpsc::channel::<()>();
+        if photos {
+            let worker = &viewer;
+            std::thread::Builder::new().spawn_scoped(threads, move || {
+                while let Err(mpsc::RecvTimeoutError::Timeout) = wait.recv_timeout(Duration::from_millis(50)) {
+                    if stop.load(Relaxed) || Instant::now() >= until {
+                        worker.cancel();
+                    }
+                }
+            })?;
+        }
+        let mut report = CareDuplicates::default();
+        limit.tick()?;
+        let sizes = collect(scope, recursive, limit.stop, &mut report)?;
+        let video_candidates: Vec<Candidate> = if photos {
+            sizes
+                .values()
+                .flatten()
+                .filter(|c| c.video())
+                .take(VIDEOS)
+                .map(|c| Candidate {
+                    rel: c.rel.clone(),
+                    size: c.size,
+                    modified: c.modified,
+                    key: c.key,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        scan_sizes(
+            scope,
+            sizes,
+            photos,
+            &mut limit,
+            &mut report,
+            &mut |file, size, limit| render(broker, &viewer, file, size, limit),
+        )?;
+        if photos && !video_candidates.is_empty() {
+            if let Some(ffmpeg) = crate::capture::find_media_tool(broker.worker_path(), "quirehut-ffmpeg") {
+                let sigs: Vec<_> = video_candidates
+                    .iter()
+                    .filter_map(|c| sample_video_signature(broker, &ffmpeg, scope, c, &limit))
+                    .collect();
+                report.similar_videos = group_videos(sigs);
+            }
+        }
+        drop(finished);
+        Ok::<_, FfError>(report)
+    })?;
+    let _ = &mut report;
+    Ok(report)
+}
+
+/// Automatically scan the person's allowed personal folders inside `home` without a folder picker.
+/// Never touches Library, AppData, hidden folders, cloud placeholders or managed photo libraries.
+pub(crate) fn find_home(broker: &Broker, home: &Scope, photos: bool, stop: &AtomicBool) -> Result<CareDuplicates> {
+    let until = Instant::now() + Duration::from_secs(120);
+    let mut limit = Limit {
+        stop,
+        until,
+        remaining: READ_LIMIT,
+    };
+    let viewer = Viewer::new(broker.worker_path().to_path_buf(), broker.scratch.clone());
     std::thread::scope(|threads| {
         let (finished, wait) = mpsc::channel::<()>();
         if photos {
@@ -616,11 +1020,52 @@ pub(crate) fn find(
                 }
             })?;
         }
-        let result = scan(scope, recursive, photos, limit, |file, size, limit| {
-            render(broker, &viewer, file, size, limit)
-        });
+        let mut report = CareDuplicates::default();
+        limit.tick()?;
+        let mut combined = BTreeMap::<u64, Vec<Candidate>>::new();
+        for dir_name in [
+            "Downloads",
+            "Documents",
+            "Desktop",
+            "Pictures",
+            "Movies",
+            "Videos",
+            "Music",
+        ] {
+            if limit.stopped() {
+                report.truncated = true;
+                break;
+            }
+            let sub = home.path.join(dir_name);
+            let Ok(meta) = fs::symlink_metadata(&sub) else {
+                continue;
+            };
+            if !home.accepts(&sub, &meta) || !meta.is_dir() {
+                continue;
+            }
+            let Ok(sub_scope) = Scope::new(&sub) else {
+                continue;
+            };
+            if let Ok(sub_sizes) = collect(&sub_scope, true, limit.stop, &mut report) {
+                for (sz, items) in sub_sizes {
+                    let entry = combined.entry(sz).or_default();
+                    for mut item in items {
+                        item.rel = PathBuf::from(dir_name).join(item.rel);
+                        entry.push(item);
+                    }
+                }
+            }
+        }
+        scan_sizes(
+            home,
+            combined,
+            photos,
+            &mut limit,
+            &mut report,
+            &mut |file, size, limit| render(broker, &viewer, file, size, limit),
+        )?;
         drop(finished);
-        result
+        Ok(report)
     })
 }
 
@@ -797,5 +1242,113 @@ mod tests {
         .unwrap();
         assert!(result.similar.is_empty());
         assert_eq!((result.compared, result.photo_skipped), (0, 2));
+    }
+
+    #[test]
+    fn partial_hash_skips_full_reads_for_large_distinct_files_and_suggests_keeper() {
+        let root = tempdir().unwrap();
+        let dir = root.path().canonicalize().unwrap();
+        fs::create_dir(dir.join("Downloads")).unwrap();
+        fs::create_dir(dir.join("Archive")).unwrap();
+        // Two large files (> 128 KiB) with identical size but different first byte:
+        // partial hash must filter both out so checked == 0.
+        let mut a = vec![1u8; 200 * 1024];
+        let mut b = vec![1u8; 200 * 1024];
+        b[0] = 2;
+        fs::write(dir.join("distinct-a.bin"), &a).unwrap();
+        fs::write(dir.join("distinct-b.bin"), &b).unwrap();
+        // Two identical large files where one is in Downloads with a " copy" suffix.
+        a[0] = 7;
+        fs::write(dir.join("Archive/movie.mp4"), &a).unwrap();
+        fs::write(dir.join("Downloads/movie copy.mp4"), &a).unwrap();
+
+        let scope = Scope::new(&dir).unwrap();
+        let stop = AtomicBool::new(false);
+        let result = exact(&scope, true, budget(&stop)).unwrap();
+        assert_eq!(result.groups, 1);
+        // Only the 2 matching files needed full SHA-256 reads; the 2 distinct ones were eliminated by partial hash!
+        assert_eq!(result.checked, 2);
+        let group = &result.exact[0];
+        let keeper_idx = group.suggested_keeper.expect("must suggest a keeper");
+        assert_eq!(group.members[keeper_idx].name, "movie.mp4");
+        assert!(group.keep_reason.as_deref().unwrap_or("").contains("copy suffix"));
+    }
+
+    #[test]
+    fn perceptual_dhash_matches_resized_and_rotated_photos_and_supports_heic() {
+        let root = tempdir().unwrap();
+        fs::write(root.path().join("vacation.heic"), b"fake-heic-1").unwrap();
+        fs::write(root.path().join("vacation_rot.jpg"), b"fake-jpg-2").unwrap();
+        let scope = Scope::new(root.path()).unwrap();
+        // Build a synthetic patterned image (horizontal gradient + corner block) and its 90-degree rotated, resized version.
+        let mut base = image::RgbaImage::new(64, 48);
+        for y in 0..48 {
+            for x in 0..64 {
+                let r = ((x * 4) % 256) as u8;
+                let g = ((y * 5) % 256) as u8;
+                let b = if x < 20 && y < 20 { 240 } else { 30 };
+                base.put_pixel(x, y, image::Rgba([r, g, b, 255]));
+            }
+        }
+        let rot = image::imageops::rotate90(&base);
+        let rot_small = image::imageops::resize(&rot, 24, 32, image::imageops::FilterType::Triangle);
+
+        let stop = AtomicBool::new(false);
+        let result = scan(&scope, false, true, budget(&stop), |_, size, _| {
+            if size == 11 {
+                Ok((
+                    Answer::Pixels {
+                        width: 64,
+                        height: 48,
+                        full: (1600, 1200),
+                        warnings: vec![],
+                    },
+                    base.as_raw().clone(),
+                ))
+            } else {
+                Ok((
+                    Answer::Pixels {
+                        width: 24,
+                        height: 32,
+                        full: (600, 800),
+                        warnings: vec![],
+                    },
+                    rot_small.as_raw().clone(),
+                ))
+            }
+        })
+        .unwrap();
+        assert_eq!(result.compared, 2, "HEIC and JPG must both be compared");
+        assert_eq!(
+            result.similar.len(),
+            1,
+            "resized + 90° rotated photo must match via dHash"
+        );
+        assert_eq!(result.similar[0].len(), 2);
+    }
+
+    #[test]
+    fn similar_video_signatures_group_matching_frames_without_preselection() {
+        let mk = |name: &str, hashes: Vec<u64>| VideoSignature {
+            hashes,
+            preview: CareVideo {
+                file: CareMatch {
+                    token: None,
+                    name: name.into(),
+                    folder: None,
+                },
+                bytes: 1024,
+                data_url: String::new(),
+                difference: 0,
+            },
+        };
+        let groups = group_videos(vec![
+            mk("clip-a.mp4", vec![0xAAAA_5555, 0x1234_5678, 0xF0F0_0F0F]),
+            mk("clip-a-reencoded.mov", vec![0xAAAA_5554, 0x1234_5679, 0xF0F0_0F0E]),
+            mk("unrelated.mp4", vec![0x0000_FFFF, 0xFFFF_0000, 0x0F0F_F0F0]),
+        ]);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].len(), 2);
+        assert!(groups[0].iter().all(|v| v.file.token.is_none()));
     }
 }

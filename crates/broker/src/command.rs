@@ -823,6 +823,27 @@ pub enum Command {
         recursive: bool,
         photos: bool,
     },
+    CareHomeDuplicates {
+        id: String,
+        photos: bool,
+    },
+    CareSavedMap,
+    CareClearSavedMap,
+    CareSnapshots {
+        #[serde(default)]
+        #[ts(optional)]
+        thin_bytes: Option<u64>,
+    },
+    CareMapBrowse {
+        id: String,
+        #[serde(default)]
+        #[ts(optional)]
+        token: Option<String>,
+    },
+    CareMapAct {
+        token: String,
+        action: String,
+    },
     CareCaches {
         id: String,
         browser: bool,

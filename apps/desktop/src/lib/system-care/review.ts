@@ -105,6 +105,19 @@ export function useCareReview(tabId: string, visible: ComputedRef<boolean>) {
     const id = crypto.randomUUID();
     mapping.value = id;
     mapIssue.value = '';
+    if (include && !drive.value && settings.careSaveMap === true) {
+      try {
+        const cached = await call('careSavedMap');
+        if (mapping.value === id && visible.value && cached?.map && typeof cached.map === 'object') {
+          drive.value = cached.map as CareFolder;
+          personal.value = include;
+          libraries.value = media;
+          mappedAt.value = cached.savedAt;
+        }
+      } catch {
+        // Ignore a missing or unreadable saved map and proceed with a live scan.
+      }
+    }
     try {
       const reading = await call('careSpace', { id, personal: include, ...(media ? { libraries: true } : {}) });
       if (mapping.value !== id || !visible.value) return;

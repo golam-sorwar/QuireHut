@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 import type { CareDuplicates } from '@/bindings/CareDuplicates';
+import { settings } from '@/lib/store';
 import { useCarePlan } from '@/lib/system-care/sharedPlan';
 import AppIcon from '@/components/AppIcon.vue';
 import PhotoCompare from './PhotoCompare.vue';
@@ -77,6 +78,7 @@ const choices = computed(() =>
   }),
 );
 const count = computed(() => choices.value.reduce((sum, g) => sum + g.length, 0));
+const activeGrant = computed(() => report.value?.grant ?? props.context.folder?.grant ?? '');
 watch(
   search,
   () => {
@@ -85,18 +87,19 @@ watch(
   { flush: 'sync' },
 );
 async function review() {
-  const { folder, visible, busy } = props.context;
+  const { visible, busy } = props.context;
+  const grant = activeGrant.value;
   const [members, ...additional] = choices.value;
   const size = count.value;
   const extras = size - choices.value.length;
   if (
-    !folder ||
+    !grant ||
     !visible ||
     busy ||
     !members ||
     pending.value ||
     !plan ||
-    size > 32 ||
+    size > 128 ||
     new Set(choices.value.flat()).size !== size
   )
     return;
@@ -106,7 +109,7 @@ async function review() {
   try {
     const proposal = await call('careCopyReview', {
       id,
-      grant: folder.grant,
+      grant,
       members,
       ...(additional.length ? { additional } : {}),
     });
@@ -164,6 +167,22 @@ async function compare() {
     if (pending.value === id) pending.value = '';
   }
 }
+
+async function compareHome() {
+  const { busy, visible } = props.context;
+  if (!visible || busy || pending.value) return;
+  clear();
+  const id = crypto.randomUUID();
+  pending.value = id;
+  try {
+    const result = await call('careHomeDuplicates', { id, photos: photos.value });
+    if (pending.value === id) report.value = result;
+  } catch {
+    if (pending.value === id) message.value = 'Could not compare your allowed folders. Turn on folder access in Space first.';
+  } finally {
+    if (pending.value === id) pending.value = '';
+  }
+}
 </script>
 
 <template>
@@ -172,7 +191,7 @@ async function compare() {
       <h3 class="grow">Duplicate files</h3>
       <button v-if="pending" type="button" class="btn" data-testid="sc-stop-duplicates" @click="cancel">Stop comparison</button>
       <button
-        v-else
+        v-else-if="context.folder"
         type="button"
         class="btn"
         data-testid="sc-compare"
@@ -181,25 +200,35 @@ async function compare() {
       >
         {{ report ? 'Compare again' : 'Compare file contents' }}
       </button>
+      <button
+        v-if="!pending && settings.careFolderChoice === true"
+        type="button"
+        class="btn"
+        data-testid="sc-compare-home"
+        :disabled="!context.visible || context.busy"
+        @click="compareHome"
+      >
+        Check allowed folders
+      </button>
     </div>
     <p class="hint">
       Reads matching-size files in this folder{{ context.recursive ? ' and its subfolders' : ' only' }}. Nothing is moved or
       removed. Use a local folder with downloaded files.
     </p>
     <label class="row"
-      ><input type="checkbox" v-model="photos" :disabled="!!pending" data-testid="sc-photos" /> Also look for similar
-      photos</label
+      ><input type="checkbox" v-model="photos" :disabled="!!pending" data-testid="sc-photos" /> Also look for similar photos and
+      videos</label
     >
     <p v-if="photos" class="hint">
-      Creates temporary local copies for small previews of up to 64 JPEG, PNG or WebP files, each up to 16 MiB. Previews clear
-      when you leave Storage.
+      Creates temporary local previews of up to 256 JPEG, PNG, WebP or HEIC photos (up to 64 MiB each) and compares up to 48 local
+      videos by sampled frames. Nothing is preselected. Previews clear when you leave Storage.
     </p>
     <details>
       <summary>What gets checked?</summary>
       <p class="hint">
-        Compares full file contents using SHA-256. Skips empty files, dot names, links, detected cloud placeholders and managed
-        libraries. Checks up to 100,000 entries, 24 levels, 512 MiB per file and 4 GiB of reads. Stops after about 90 seconds.
-        Choose a smaller folder if the review is partial.
+        Checks size, then a quick start-and-end sample, then full SHA-256 content. Skips empty files, dot names, links, detected
+        cloud placeholders and managed libraries. Checks up to 100,000 entries, 24 levels, 16 GiB per file and 64 GiB of reads.
+        Stops after about 120 seconds.
       </p>
     </details>
     <p v-if="pending || message" role="status" class="hint">{{ pending ? 'Comparing files locally…' : message }}</p>
@@ -255,10 +284,13 @@ async function compare() {
             <span :title="exact(group.bytes)">{{ bytes(group.bytes) }} each</span>
             <span class="hint"> · {{ bytes(extra) }} extra</span>
           </summary>
-          <p v-if="group.bytes > 128 * 1024 ** 2" class="hint">
-            These files exceed the 128 MiB move limit. Keep them here or review in your file manager.
+          <p v-if="group.bytes > 16 * 1024 ** 3" class="hint">
+            These files exceed the 16 GiB move limit. Keep them here or review in your file manager.
           </p>
-          <p class="hint">One verified copy stays. Safety Net keeps the space in use.</p>
+          <p v-if="group.suggestedKeeper != null && group.keepReason" class="hint">
+            Suggested to keep: <strong>{{ group.members[group.suggestedKeeper]?.name }}</strong> · {{ group.keepReason }}
+          </p>
+          <p class="hint">One verified copy stays. Move reviewed copies to Trash when ready.</p>
           <ul class="care-list">
             <li v-for="(item, position) in group.members" :key="position">
               <bdi class="grow">{{ item.name }}</bdi><span class="hint"
@@ -299,13 +331,13 @@ async function compare() {
         <div v-if="canReview" class="care-actions">
           <span class="hint grow" aria-live="polite"
             >{{ plural(count - choices.length, 'extra') }} · {{ plural(choices.length, 'keeper') }}.
-            {{ count > 32 ? 'Choose up to 32 files including keepers.' : 'Filtering clears selections.' }}</span
+            {{ count > 128 ? 'Choose up to 128 files including keepers.' : 'Filtering clears selections.' }}</span
           >
           <button
             type="button"
             class="btn primary"
             data-testid="sc-review-exact"
-            :disabled="!context.visible || context.busy || !!pending || !count || count > 32"
+            :disabled="!context.visible || context.busy || !!pending || !count || count > 128"
             @click="review"
           >
             Review copies
@@ -364,6 +396,31 @@ async function compare() {
           </div>
           <PhotoCompare v-if="!blurred" :group="group" />
         </div>
+        <template v-if="report.similarVideos?.length">
+          <h4>Similar videos · {{ report.similarVideos.length }} groups</h4>
+          <p class="hint">Compared by sampled frames locally. Never preselected. Review carefully before removing any clip.</p>
+          <div v-for="(vgroup, vidx) in report.similarVideos" :key="vidx" class="match">
+            <div class="photos" :class="{ blurred }">
+              <figure v-for="(vid, vpos) in vgroup" :key="vpos">
+                <img
+                  v-if="vid.dataUrl"
+                  :src="vid.dataUrl"
+                  :alt="blurred ? 'Blurred video frame' : 'Frame of ' + vid.file.name"
+                  width="128"
+                  height="128"
+                />
+                <figcaption>
+                  <strong>{{ vpos === 0 ? 'Reference' : 'Frame difference ' + vid.difference }}</strong>
+                  <bdi>{{ vid.file.name }}</bdi>
+                  <span v-if="vid.file.folder" class="hint"
+                    >In <bdi>{{ vid.file.folder }}</bdi></span
+                  >
+                  <span class="num hint">{{ bytes(vid.bytes) }}</span>
+                </figcaption>
+              </figure>
+            </div>
+          </div>
+        </template>
       </template>
     </template>
   </section>

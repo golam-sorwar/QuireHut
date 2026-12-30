@@ -15,7 +15,9 @@ pub(crate) mod permissions;
 pub(crate) mod removal;
 mod scan;
 mod space;
-pub(crate) use space::{forget_selections, hidden_folder, selected_files};
+pub(crate) use space::{
+    clear_map_cache, forget_selections, hidden_folder, load_map_cache, mac_snapshots, save_map_cache, selected_files,
+};
 pub(crate) mod trash;
 pub(super) fn absent(label: &str) -> bool {
     apps::inventory().absent(label)
@@ -175,11 +177,14 @@ struct State {
 }
 
 #[derive(Default)]
-pub(crate) struct Reviews(Mutex<State>);
+pub(crate) struct Reviews {
+    inner: Mutex<State>,
+    pub(crate) map_session: space::MapSession,
+}
 
 impl Reviews {
     fn state(&self) -> MutexGuard<'_, State> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub fn grant(&self, path: PathBuf) -> Result<Grant> {
