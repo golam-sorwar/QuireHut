@@ -429,6 +429,7 @@ const scrollCount = ref(0);
 const scrollPreview = ref<StitchResult | null>(null);
 const scrollWorking = ref(false);
 const scrollNote = ref('');
+const scrollAmbiguous = computed(() => scrollPreview.value?.seams.some((seam) => seam.ambiguous) ?? false);
 let scrollStream: MediaStream | null = null;
 let scrollScreen: Screen | null = null;
 let scrollStitch: StitchStream | null = null;
@@ -1350,6 +1351,10 @@ if (props.files?.[0]) void show(props.files[0]);
           <template v-if="scrollPreview.skippedDuplicates">
             · {{ scrollPreview.skippedDuplicates }} unchanged frame skipped
           </template>
+        </p>
+        <p v-if="scrollAmbiguous" class="note warn" role="status" data-testid="scroll-ambiguous">
+          QuireHut can't tell where this part belongs. Scroll less and add it again.
+          <button type="button" class="btn" :disabled="scrollWorking" @click="undoScrollFrame">Undo</button>
         </p>
       </div>
 
