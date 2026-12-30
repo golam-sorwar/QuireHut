@@ -13,6 +13,7 @@ pub mod overlay;
 pub mod pins;
 pub mod replay;
 mod session;
+pub mod steps;
 #[cfg(any(target_os = "windows", test))]
 mod windows;
 use ff_broker::{Broker, Command, Reply};
