@@ -66,6 +66,16 @@ const amount = (n: number | null) => (n === null ? 'Incomplete' : bytes(n));
         />Look at my folders and connected drives to explain space</label
       >
       <p class="hint">Only names and sizes are checked. Turn this off to forget the current map.</p>
+      <label class="row"
+        ><input
+          type="checkbox"
+          data-testid="sc-save-map-choice"
+          :checked="settings.careSaveMap === true"
+          :disabled="!!savingSettings || settings.careFolderChoice !== true"
+          @change="saveSettings({ careSaveMap: settings.careSaveMap !== true })"
+        />Remember the map of my drive on this computer</label
+      >
+      <p class="hint">Turn this off to delete the saved map.</p>
       <label class="row">
         <span>Auto-release held caches</span>
         <select

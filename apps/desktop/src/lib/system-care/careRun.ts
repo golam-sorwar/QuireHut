@@ -226,6 +226,7 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
       if (version === epoch && settings.careTotals[0]?.at !== reading.at) message.value = 'Could not save this reading.';
     }
   }
+  let halted = false;
   async function apply() {
     if (stage.value !== 'confirm' || !confirmed.value || !valid() || !selection.value.length) return;
     parts.value = kinds.flatMap((kind) => {
@@ -250,10 +251,12 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
     clearTimeout(timeout);
     progress.value.clear();
     stage.value = 'moving';
+    halted = false;
     for (const part of parts.value) {
       const plan = data.value[part.kind];
       try {
         if (
+          halted ||
           !opened ||
           !plan ||
           ((part.kind === 'copies' || part.kind === 'project') &&
@@ -283,6 +286,12 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
     stage.value = 'finished';
     request({ type: 'checked' });
     request({ type: 'refresh' });
+  }
+  /** What already moved stays in Recovery. Everything else stays in place. */
+  function stopMoves() {
+    if (stage.value !== 'moving') return;
+    halted = true;
+    void call('cancelSystemCare', { id: 'care-moves' }).catch(() => {});
   }
   async function finish(index: number, action: 'restore' | 'discard' | 'trash', word: string, refreshAfter = true) {
     const part = parts.value[index];
@@ -396,6 +405,7 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
     review,
     start,
     apply,
+    stopMoves,
     finish,
   };
 }

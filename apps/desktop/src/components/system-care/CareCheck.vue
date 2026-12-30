@@ -34,6 +34,7 @@ const { groups, detailed } = localPlan;
 const {
   aged,
   stage,
+  stopMoves,
   progress,
   checked,
   data,
@@ -514,7 +515,10 @@ async function undoAll() {
         </button>
       </div>
     </template>
-    <progress v-else :value="progress.size" :max="selection.length" aria-label="Completed items" />
+    <template v-else>
+      <progress :value="progress.size" :max="selection.length" aria-label="Completed items" />
+      <button type="button" class="btn" data-testid="sc-moving-stop" @click="stopMoves">Stop</button>
+    </template>
   </div>
   <div v-if="stage === 'stopped' || stage === 'expired'" class="care-card state" role="status">
     <AppIcon name="history" :size="36" />

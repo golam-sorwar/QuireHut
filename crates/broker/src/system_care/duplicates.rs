@@ -108,6 +108,8 @@ struct CarePhoto {
     height: u32,
     data_url: String,
     difference: u32,
+    /// Only the shapes were compared, because the picture was turned or resized.
+    shapes: bool,
 }
 
 #[derive(Debug, Serialize, TS)]
@@ -190,16 +192,27 @@ pub(super) fn managed(name: &OsStr) -> bool {
             | "dropbox"
             | "nextcloud"
     ) || n.starts_with("onedrive - ")
-        || n.ends_with(".photoslibrary")
-        || n.ends_with(".photolibrary")
+        || n.starts_with("dropbox (")
         || n.ends_with(".icloud")
-        || n.ends_with(".app")
+        || super::space::library(&n)
+        || [".app", ".band", ".logicx", ".xcodeproj"]
+            .iter()
+            .any(|end| n.ends_with(end))
+}
+
+fn listing(stop: &AtomicBool) -> Budget<'_> {
+    Budget {
+        stop,
+        left: 100_000,
+        until: Instant::now() + Duration::from_secs(30),
+        scan: None,
+    }
 }
 
 fn collect(
     scope: &Scope,
     recursive: bool,
-    stop: &AtomicBool,
+    budget: &mut Budget<'_>,
     report: &mut CareDuplicates,
 ) -> Result<BTreeMap<u64, Vec<Candidate>>> {
     scope.root.check()?;
@@ -210,12 +223,6 @@ fn collect(
     if ["/dev", "/sys", "/proc"].iter().any(|dir| scope.path.starts_with(dir)) {
         return Err(unavailable());
     }
-    let mut budget = Budget {
-        stop,
-        left: 100_000,
-        until: Instant::now() + Duration::from_secs(30),
-        scan: None,
-    };
     let mut remaining_names = 32 << 20;
     let mut stack = vec![fs::read_dir(&scope.path).map_err(|_| unavailable())?];
     let mut sizes = BTreeMap::<u64, Vec<Candidate>>::new();
@@ -241,6 +248,10 @@ fn collect(
             report.skipped += 1;
         } else if meta.is_dir() {
             if !recursive {
+                continue;
+            }
+            if super::space::system_package(&path) {
+                report.skipped += 1;
                 continue;
             }
             if stack.len() > MAX_DEPTH {
@@ -439,12 +450,14 @@ impl Picture {
                 height: full.1,
                 data_url: ff_mail::store::png_data_url(&png),
                 difference: 0,
+                shapes: false,
             },
         })
     }
 
     // Compare each member to one reference so a sequence of small edits cannot link unrelated pictures.
-    fn difference(&self, other: &Self) -> Option<u32> {
+    /// How far apart, and whether only the shapes were compared.
+    fn difference(&self, other: &Self) -> Option<(u32, bool)> {
         let same_aspect = {
             let a = self.preview.width as f64 * other.preview.height as f64;
             let b = other.preview.width as f64 * self.preview.height as f64;
@@ -467,14 +480,14 @@ impl Picture {
                 .sum();
             let average = total.div_ceil(self.tiles.len() as u32);
             if average <= 14 {
-                return Some(average);
+                return Some((average, false));
             }
         }
         // Perceptual dHash across 0/90/180/270 rotations catches resized and rotated copies.
         if let (Some(a), Some(b)) = (self.dhashes, other.dhashes) {
             let dist = b.iter().map(|&h| (a[0] ^ h).count_ones()).min().unwrap_or(64);
             if dist <= 8 {
-                return Some((dist * 14).div_ceil(8).min(14));
+                return Some(((dist * 14).div_ceil(8).min(14), true));
             }
         }
         None
@@ -686,8 +699,9 @@ fn group_photos(mut pictures: Vec<Picture>) -> Vec<Vec<CarePhoto>> {
         let mut matches = Vec::new();
         let mut others = Vec::new();
         for mut picture in pictures {
-            if let Some(difference) = reference.difference(&picture) {
+            if let Some((difference, shapes)) = reference.difference(&picture) {
                 picture.preview.difference = difference;
+                picture.preview.shapes = shapes;
                 matches.push(picture.preview);
             } else {
                 others.push(picture);
@@ -713,7 +727,7 @@ fn scan(
 ) -> Result<CareDuplicates> {
     let mut report = CareDuplicates::default();
     limit.tick()?;
-    let sizes = collect(scope, recursive, limit.stop, &mut report)?;
+    let sizes = collect(scope, recursive, &mut listing(limit.stop), &mut report)?;
     scan_sizes(scope, &sizes, photos, &mut limit, &mut report, &mut preview)?;
     Ok(report)
 }
@@ -967,7 +981,7 @@ pub(crate) fn find(
     stop: &AtomicBool,
 ) -> Result<CareDuplicates> {
     compare(broker, scope, photos, stop, |report| {
-        collect(scope, recursive, stop, report)
+        collect(scope, recursive, &mut listing(stop), report)
     })
 }
 
@@ -979,6 +993,8 @@ pub(crate) fn find_home(broker: &Broker, home: &Scope, photos: bool, stop: &Atom
 
 fn collect_home(home: &Scope, stop: &AtomicBool, report: &mut CareDuplicates) -> Result<BTreeMap<u64, Vec<Candidate>>> {
     let mut all = BTreeMap::<u64, Vec<Candidate>>::new();
+    // One allowance for all folders, so that a long list ends in time.
+    let mut budget = listing(stop);
     for name in [
         "Downloads",
         "Documents",
@@ -990,14 +1006,14 @@ fn collect_home(home: &Scope, stop: &AtomicBool, report: &mut CareDuplicates) ->
     ] {
         let folder = home.path.join(name);
         match fs::symlink_metadata(&folder) {
-            Ok(meta) if home.accepts(&folder, &meta) && meta.is_dir() => (),
+            Ok(meta) if home.accepts(&folder, &meta) && meta.is_dir() && !super::space::synced(&folder) => (),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             _ => {
                 report.skipped += 1;
                 continue;
             }
         }
-        let Ok(sizes) = Scope::new(&folder).and_then(|scope| collect(&scope, true, stop, report)) else {
+        let Ok(sizes) = Scope::new(&folder).and_then(|scope| collect(&scope, true, &mut budget, report)) else {
             // A folder without access must not look like a folder without copies.
             report.skipped += 1;
             continue;
@@ -1087,6 +1103,20 @@ mod tests {
         scan(scope, recursive, false, limit, |_, _, _| {
             panic!("a content comparison must not start a preview")
         })
+    }
+
+    #[test]
+    fn parts_of_a_library_are_never_compared() {
+        for name in [
+            "Trip.fcpbundle",
+            "Old.iMovieLibrary",
+            "Song.logicx",
+            "Music Library.musiclibrary",
+            "Dropbox (Made up)",
+        ] {
+            assert!(managed(OsStr::new(name)), "{name}");
+        }
+        assert!(!managed(OsStr::new("Trip")));
     }
 
     #[test]

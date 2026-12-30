@@ -71,7 +71,7 @@ Picture previews accept up to 8,388,608 bytes and PDF previews up to 20,971,520 
 | Permissions on a Mac | Three personal folders and a separate check covering up to three protected folders. These results cannot verify all app data |
 | Connected drives | Up to 16 local drives when looking for apps. Locations vary by system |
 | Folder sizes | Up to 1,000,000 entries, 24 levels and about three minutes of active checking. Resume a pause within five minutes. The 100 largest top-level entries and five recent readings can be shown. Save up to 12 totals on this device |
-| Matching files in Space | Up to 100,000 entries in the first 30 seconds, 16 GB per file and 64 GB read in about 120 seconds. Up to 80 groups with 12 names each |
+| Matching files in Space | Up to 100,000 entries in the first 30 seconds, for all folders together. 16 GB per file and 64 GB read in about 120 seconds. Up to 80 groups with 12 names each |
 | Similar pictures and videos | Up to 256 previews of JPEG, PNG, WebP or HEIC pictures (up to 64 MB each) and up to 48 videos (up to 4 GB each) |
 | Check copies in Clean up | Choose 2 to 128 files, each up to 16 GB. Comparisons can read 64 GB in total, counting both files of each pair |
 | Developer & AI tools | Up to 4,096 entries and 32 model rows per source. About three seconds for all sources |

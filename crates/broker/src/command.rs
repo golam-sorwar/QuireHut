@@ -828,7 +828,6 @@ pub enum Command {
         photos: bool,
     },
     CareSavedMap,
-    CareClearSavedMap,
     CareSnapshots {
         #[serde(default)]
         #[ts(optional)]

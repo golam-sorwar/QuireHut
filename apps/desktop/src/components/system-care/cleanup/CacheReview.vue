@@ -443,7 +443,7 @@ function inspectAll() {
 async function restoreGroups(groups: CareBatch[], current: number): Promise<CareResult> {
   const outcomes: CareResult['outcomes'] = [];
   for (const group of groups) {
-    if (current !== visit || !props.context.visible) break;
+    if (stopped || current !== visit || !props.context.visible) break;
     try {
       const reply = await call('careRestore', { batch: group.batch, items: group.items.map((i) => i.id) });
       const byId = new Map(reply.outcomes.map((o) => [o.id, o]));
@@ -468,6 +468,12 @@ async function restoreGroups(groups: CareBatch[], current: number): Promise<Care
   }
   return { batch: '', outcomes };
 }
+/** What already moved stays moved. Everything else stays in place. */
+function stopMoves() {
+  stopped = true;
+  void call('cancelSystemCare', { id: 'care-moves' }).catch(() => {});
+}
+let stopped = false;
 async function confirm() {
   const change = confirmation.value;
   if (!change || !ready.value) return;
@@ -479,6 +485,7 @@ async function confirm() {
   const current = visit;
   clear();
   changing.value = true;
+  stopped = false;
   try {
     const reply =
       change.action === 'move'
@@ -592,6 +599,7 @@ async function confirm() {
       <button v-if="reading && reading !== 'recovery'" type="button" class="btn" data-testid="sc-clean-stop" @click="clear">
         Stop check
       </button>
+      <button v-else-if="changing" type="button" class="btn" data-testid="sc-changing-stop" @click="stopMoves">Stop</button>
     </div>
     <p v-if="message" class="care-note" role="alert">{{ message }}</p>
     <div v-if="message && !plan && !result" class="care-actions">

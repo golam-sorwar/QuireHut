@@ -111,6 +111,34 @@ describe('Care Check', () => {
     expect(result.failed).toEqual([sample, web]);
     expect(result.done).toEqual([]);
   });
+  it('stops between two moves and leaves the rest in place', async () => {
+    const w = open();
+    await w.get('[data-testid=sc-start-check]').trigger('click');
+    await flushPromises();
+    await w.get('[data-testid=sc-check-cleanup]').trigger('click');
+    await w.get('[data-testid=sc-check-item]').setValue(true);
+    await w
+      .findAll('button')
+      .find((b) => b.text() === 'Browser caches')!
+      .trigger('click');
+    await w.get('[data-testid=sc-check-item]').setValue(true);
+    await w.get('[data-testid=sc-review-plan]').trigger('click');
+    await w.get('[data-testid=sc-check-closed]').setValue(true);
+    const answer = call.getMockImplementation()!;
+    let finish!: () => void;
+    call.mockImplementation((name: string, args: never) =>
+      name === 'careApply'
+        ? new Promise((resolve) => (finish = () => resolve({ batch: 'one', outcomes: [{ ...sample, status: 'moved' }] })))
+        : answer(name, args),
+    );
+    await w.get('[data-testid=sc-check-apply]').trigger('click');
+    await w.get('[data-testid=sc-moving-stop]').trigger('click');
+    expect(call).toHaveBeenCalledWith('cancelSystemCare', { id: 'care-moves' });
+    finish();
+    await flushPromises();
+    expect(call.mock.calls.filter(([name]) => name === 'careApply')).toHaveLength(1);
+    expect(w.findAll('[data-testid=sc-check-undo]')).toHaveLength(1);
+  });
   it('finishes the remaining areas, confirms both sources, and restores only the successful part', async () => {
     const w = open();
     await w.get('[data-testid=sc-start-check]').trigger('click');

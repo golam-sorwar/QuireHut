@@ -7,8 +7,8 @@
 - If recovery copies cannot be cleared, QuireHut warns you and tries to restore the previous setting. Some copies may already be gone.
 - Browser trials: retry an unconfirmed article or draft without making a second document. Return to the open Studio document without replacing your edits. Browser stops offering it when you close it in Studio.
 - Browser trials: if Browser loses contact with QuireHut, paste your writing into another document and save it before closing Browser.
-- Computer Care: maps of your drive finish faster. If you agree, QuireHut remembers the last map on this computer and shows it at once while it checks again. Turning off folder access deletes it.
-- Computer Care: open any folder from **Space** with **Browse folders**. Show an item in its folder, always leave it, or move something from your own folders to Trash after a confirmation. System places, app data, photo libraries and cloud folders have no Trash button.
+- Computer Care: maps of your drive finish faster. If you agree, QuireHut remembers the last map on this computer and shows it at once while it checks again. The map shows its date. Turn this off, or turn off folder access, to delete it.
+- Computer Care: open any folder from **Space** with **Browse folders**. Show an item in its folder, always leave it, or move something from your own folders to Trash after a confirmation. System places, app data, libraries of photo, film and music apps and cloud folders have no Trash button. A folder that holds something you always leave stays too.
 - Computer Care: compare the files in your own folders without choosing a folder first. Copies can be up to 16 GiB each, and the review suggests which one to keep and why. HEIC photos, turned or resized photos and similar videos are found too, and never chosen for you.
 - Computer Care: on a Mac, see the local Time Machine snapshots and ask macOS to remove older ones.
 - Computer Care: one check now finds old caches and logs of many more apps on Mac, Windows and Linux. A cache is left alone while its app is open, and the review says what comes back.

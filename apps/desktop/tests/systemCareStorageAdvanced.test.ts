@@ -85,6 +85,7 @@ it('magnifies the same preview region on both sides and changes only the chosen 
     width: 20,
     height: 30,
     difference,
+    shapes: false,
   }));
   const panel = mount(PhotoCompare, { props: { group } });
   await panel.get('select').setValue('2');

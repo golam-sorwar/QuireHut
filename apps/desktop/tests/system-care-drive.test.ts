@@ -384,6 +384,7 @@ it('opens folders with a trail, asks before the Trash and keeps a place that alw
     truncated: false,
     skipped: 2,
     more: 3,
+    unread: false,
   };
   mocks.call.mockImplementation(async (name: string) => (name === 'careMapBrowse' ? view : null));
   const wrapper = mount(DriveMap, {
@@ -410,5 +411,61 @@ it('opens folders with a trail, asks before the Trash and keeps a place that alw
   expect(mocks.call).toHaveBeenCalledWith('careMapAct', { token: 't1', action: 'leave' });
   expect(wrapper.get('[data-testid=sc-map-leave]').text()).toBe('Offer again');
   expect(wrapper.find('[data-testid=sc-map-trash]').exists()).toBe(false);
+  wrapper.unmount();
+});
+
+it('keeps a finished move true when the list can not be read again, and stops a long count', async () => {
+  settings.careFolderChoice = true;
+  const entry = { token: 't1', name: 'Old trips', directory: true, logical: 5e6, files: 12, canTrash: true, left: false };
+  const view = {
+    trail: [{ token: 'home', name: 'Home' }],
+    entries: [entry],
+    totalBytes: 5e6,
+    truncated: false,
+    skipped: 0,
+    more: 0,
+    unread: false,
+  };
+  let browse: () => unknown = () => view;
+  mocks.call.mockImplementation(async (name: string) => (name === 'careMapBrowse' ? browse() : null));
+  const wrapper = mount(DriveMap, { props: { active: true, tasks: [], context }, attachTo: document.body });
+  await wrapper.get('[data-testid=sc-browse-folders]').trigger('click');
+  await flushPromises();
+  browse = () => Promise.reject(new Error('drive went away'));
+  await wrapper.get('[data-testid=sc-map-trash]').trigger('click');
+  document.querySelector<HTMLButtonElement>('[data-testid=sc-map-trash-confirm]')!.click();
+  await flushPromises();
+  expect(wrapper.get('[data-testid=sc-browse-status]').text()).toContain('Moved Old trips to');
+  expect(wrapper.text()).not.toContain('stays in place');
+
+  browse = () => new Promise(() => {});
+  await wrapper
+    .findAll('button')
+    .find((b) => b.text().startsWith('Old trips'))!
+    .trigger('click');
+  await wrapper.get('[data-testid=sc-browse-stop]').trigger('click');
+  expect(mocks.call).toHaveBeenCalledWith('cancelSystemCare', { id: expect.any(String) });
+  expect(wrapper.get('[data-testid=sc-browse-status]').text()).toContain('Stopped');
+  wrapper.unmount();
+});
+
+it('asks before it puts a damaged list of places aside', async () => {
+  settings.careFolderChoice = true;
+  const view = {
+    trail: [{ token: 'home', name: 'Home' }],
+    entries: [],
+    totalBytes: 0,
+    truncated: false,
+    skipped: 0,
+    more: 0,
+    unread: true,
+  };
+  mocks.call.mockImplementation(async (name: string) => (name === 'careMapBrowse' ? view : null));
+  const wrapper = mount(DriveMap, { props: { active: true, tasks: [], context } });
+  await wrapper.get('[data-testid=sc-browse-folders]').trigger('click');
+  await flushPromises();
+  expect(mocks.call.mock.calls.some(([name]) => name === 'careMapAct')).toBe(false);
+  await wrapper.get('[data-testid=sc-left-renew]').trigger('click');
+  expect(mocks.call).toHaveBeenCalledWith('careMapAct', { token: '', action: 'renew' });
   wrapper.unmount();
 });

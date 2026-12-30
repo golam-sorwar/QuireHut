@@ -10,6 +10,8 @@ export const reviewAccess: InjectionKey<() => void> = Symbol('reviewAccess');
 export const folderControls: InjectionKey<{
   readonly drive: CareFolder | null;
   readonly mappedAt: number;
+  /** The map comes from an earlier visit. */
+  readonly fromSaved?: boolean;
   readonly personal: boolean;
   readonly libraries?: boolean;
   readonly mapping: boolean;
@@ -42,6 +44,7 @@ export function useCareReview(tabId: string, visible: ComputedRef<boolean>) {
   const personal = ref(false);
   const libraries = ref(false);
   const mappedAt = ref(0);
+  const fromSaved = ref(false);
   const mapping = ref('');
   const mapIssue = ref('');
   const occupied = computed(
@@ -66,6 +69,7 @@ export function useCareReview(tabId: string, visible: ComputedRef<boolean>) {
       if (mapping.value !== id || !visible.value) return;
       if (!reading?.space || !Array.isArray(reading.rows)) throw new Error();
       drive.value = reading;
+      fromSaved.value = false;
       mappedAt.value = Date.now();
     } catch {
       if (mapping.value === id)
@@ -115,6 +119,7 @@ export function useCareReview(tabId: string, visible: ComputedRef<boolean>) {
           personal.value = include;
           libraries.value = media;
           mappedAt.value = cached.savedAt;
+          fromSaved.value = true;
         }
       } catch {
         // Ignore a missing or unreadable saved map and proceed with a live scan.
@@ -129,7 +134,10 @@ export function useCareReview(tabId: string, visible: ComputedRef<boolean>) {
       drive.value = early ? { ...remembered!, free: reading.free, capacity: reading.capacity } : reading;
       personal.value = include;
       libraries.value = media;
-      if (!early) mappedAt.value = Date.now();
+      if (!early) {
+        mappedAt.value = Date.now();
+        fromSaved.value = false;
+      }
       if (reading.space?.continuing) {
         // The first result is useful immediately. Scope changes and cancellation invalidate the background reading.
         const next = crypto.randomUUID();
@@ -324,6 +332,7 @@ export function useCareReview(tabId: string, visible: ComputedRef<boolean>) {
     reactive({
       drive,
       mappedAt,
+      fromSaved,
       personal,
       libraries,
       mapping: computed(() => !!mapping.value),

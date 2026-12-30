@@ -575,7 +575,7 @@ impl Broker {
         !state.files.values().any(|f| same(&f.path)) && !state.sessions.values().any(|s| same(&s.file.path))
     }
 
-    /// The same for a whole place: nothing inside it is open here, kept as a reference or chosen to stay.
+    /// The same for a whole place: nothing inside it is open here, or kept as a reference.
     fn care_free(&self, place: &Path) -> bool {
         let inside = |p: &Path| p.starts_with(place) || p.canonicalize().is_ok_and(|p| p.starts_with(place));
         if !self.care_available(place)
@@ -3899,10 +3899,17 @@ impl Broker {
                 if personal || libraries {
                     self.care_folder_access()?;
                 }
+                let choices = |state: &State| {
+                    let s = &state.settings;
+                    (s.care_folder_choice, s.care_protected_choice, s.care_save_map)
+                };
+                let before = choices(&self.lock());
                 let result = self.care.space_deep(self, &id, personal, libraries)?;
                 if personal || libraries {
                     self.care_folder_access()?;
-                    if self.lock().settings.care_save_map == Some(true) {
+                    // Under the lock, so a choice that is withdrawn now also deletes this map.
+                    let state = self.lock();
+                    if before.2 == Some(true) && choices(&state) == before {
                         let _ = crate::system_care::save_map_cache(self.config(), &result);
                     }
                 }
@@ -3958,11 +3965,6 @@ impl Broker {
                 }
                 to_json(crate::system_care::load_map_cache(self.config()))
             }
-            Command::CareClearSavedMap => {
-                crate::system_care::clear_map_cache(self.config());
-                self.care.map_session.clear();
-                done()
-            }
             Command::CareSnapshots { thin_bytes } => to_json(crate::system_care::mac_snapshots(thin_bytes)),
             Command::CareMapBrowse { id, token } => {
                 self.care_folder_access()?;
@@ -3981,6 +3983,7 @@ impl Broker {
                 let map = &self.care.map_session;
                 match action.as_str() {
                     "show" => self.shell.reveal(&map.show(&home, &token)?)?,
+                    "renew" => map.renew_left(self.config())?,
                     "leave" => map.leave(self.config(), &home, &token, true)?,
                     "offer" => map.leave(self.config(), &home, &token, false)?,
                     "trash" => map.trash(self.config(), &home, &token, |path| self.care_free(path))?,
@@ -4089,6 +4092,9 @@ impl Broker {
                 done()
             }
             Command::CancelSystemCare { id } => {
+                if id == "care-moves" {
+                    self.cleanup.stop();
+                }
                 self.care.cancel(&id);
                 done()
             }

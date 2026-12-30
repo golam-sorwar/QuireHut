@@ -6,7 +6,9 @@ use std::fs;
 // Restore remains possible if a project has appeared since the move. Preview
 // and confirmation both need the stronger test for choosing a new copy.
 pub(super) fn selectable(t: &Target) -> bool {
+    // Moving a file out of iCloud Drive would take it from other devices too.
     if !user_file(t)
+        || super::super::space::synced(&t.path())
         || t.leaf.to_ascii_lowercase().ends_with(".ts")
         || t.path().iter().any(|part| {
             let name = part.to_string_lossy().to_ascii_lowercase();

@@ -70,6 +70,7 @@ const warning = computed(() => {
 const trashIssue = ref('');
 const browseView = ref<CareMapView | null>(null);
 const browseBusy = ref(false);
+const browseId = ref('');
 const browseMessage = ref('');
 const snapshots = ref<CareSnapshots | null>(null);
 const snapshotBusy = ref(false);
@@ -82,16 +83,44 @@ async function openBrowse(token?: string) {
   browseBusy.value = true;
   browseMessage.value = '';
   asking.value = null;
+  await readFolder(token, 'Could not open this folder. Check folder access and try again.');
+  browseBusy.value = false;
+}
+/** Counting a large folder takes a while, so it can be stopped. The last list stays. */
+async function readFolder(token: string | undefined, problem: string) {
+  const id = crypto.randomUUID();
+  browseId.value = id;
   try {
-    browseView.value = await call('careMapBrowse', {
-      id: crypto.randomUUID(),
-      ...(token ? { token } : {}),
-    });
+    const view = await call('careMapBrowse', { id, ...(token ? { token } : {}) });
+    if (browseId.value === id) browseView.value = view;
   } catch {
-    browseMessage.value = 'Could not open this folder. Check folder access and try again.';
+    if (browseId.value === id) browseMessage.value = problem;
   } finally {
-    browseBusy.value = false;
+    if (browseId.value === id) browseId.value = '';
   }
+}
+function stopBrowse() {
+  const id = browseId.value;
+  if (!id) return;
+  browseId.value = '';
+  browseMessage.value = 'Stopped. Nothing changed.';
+  void call('cancelSystemCare', { id }).catch(() => {});
+}
+function closeBrowse() {
+  stopBrowse();
+  browseView.value = null;
+  browseMessage.value = '';
+}
+/** The person decides this, because the places in a damaged list are no longer known. */
+async function renewList() {
+  if (browseBusy.value) return;
+  try {
+    await call('careMapAct', { token: '', action: 'renew' });
+  } catch {
+    browseMessage.value = 'Could not start a new list. Check folder permissions.';
+    return;
+  }
+  await openBrowse(browseView.value?.trail.at(-1)?.token);
 }
 type MapEntry = CareMapView['entries'][number];
 type MapAction = 'show' | 'leave' | 'offer' | 'trash';
@@ -105,12 +134,18 @@ async function actOnMapEntry(entry: MapEntry, action: MapAction) {
   browseMessage.value = '';
   try {
     await call('careMapAct', { token: entry.token, action });
-    if (action !== 'show') {
-      const current = browseView.value?.trail.at(-1)?.token;
-      browseView.value = await call('careMapBrowse', { id: crypto.randomUUID(), ...(current ? { token: current } : {}) });
+    if (action === 'leave') {
+      entry.left = true;
+      entry.canTrash = false;
+    } else if (action !== 'show') {
+      const done =
+        action === 'trash'
+          ? `Moved ${entry.name} to ${binName.value}. Space comes back when you empty ${binName.value}.`
+          : `${entry.name} is offered again.`;
+      browseMessage.value = done;
+      // The change is made. A list that can't be read again does not undo it.
+      await readFolder(browseView.value?.trail.at(-1)?.token, `${done} The list could not be read again.`);
     }
-    if (action === 'trash')
-      browseMessage.value = `Moved ${entry.name} to ${binName.value}. Space comes back when you empty ${binName.value}.`;
   } catch {
     browseMessage.value = {
       trash: `${entry.name} stays in place. It may have changed, be open, or hold a photo library or cloud folder.`,
@@ -199,9 +234,13 @@ const libraries = ref(false);
 const prior = ref<CareFolder | null>(null);
 const growth = computed(() => grew(prior.value, drive.value));
 const showList = ref(false);
-const last = computed(() =>
-  controls?.mappedAt ? new Date(controls.mappedAt).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }) : '',
-);
+const last = computed(() => {
+  if (!controls?.mappedAt) return '';
+  const when = new Date(controls.mappedAt);
+  return controls.fromSaved
+    ? 'Saved map from ' + when.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+    : when.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+});
 watch(drive, (_, previous) => {
   fileSelection.value = 0;
   if (previous?.space?.continuing && facts.value && !facts.value.continuing) return;
@@ -599,7 +638,7 @@ const icons: Record<string, 'folder' | 'photo' | 'package' | 'speed' | 'space'> 
           type="button"
           data-testid="sc-browse-folders"
           :disabled="browseBusy"
-          @click="browseView ? (browseView = null) : openBrowse()"
+          @click="browseView ? closeBrowse() : openBrowse()"
         >
           {{ browseView ? 'Close folder browser' : 'Browse folders' }}
         </button>
@@ -622,6 +661,10 @@ const icons: Record<string, 'folder' | 'photo' | 'package' | 'speed' | 'space'> 
           {{ showList ? 'Hide details' : outside ? outside + ' more in details' : 'Details' }}
         </button>
       </div>
+      <p v-if="browseId || browseMessage" class="foot" data-testid="sc-browse-status">
+        <span role="status">{{ browseId ? 'Counting this folder…' : browseMessage }}</span>
+        <button v-if="browseId" type="button" data-testid="sc-browse-stop" @click="stopBrowse">Stop</button>
+      </p>
       <div v-if="browseView" class="detail" data-testid="sc-map-browser">
         <div class="foot">
           <nav aria-label="Folder trail" class="goal">
@@ -638,9 +681,12 @@ const icons: Record<string, 'folder' | 'photo' | 'package' | 'speed' | 'space'> 
           <span class="hint"
             >{{ browseView.truncated || browseView.skipped ? 'At least ' : '' }}{{ bytes(browseView.totalBytes) }}</span
           >
-          <button type="button" @click="browseView = null">Close</button>
+          <button type="button" @click="closeBrowse">Close</button>
         </div>
-        <p v-if="browseMessage" role="status">{{ browseMessage }}</p>
+        <p v-if="browseView.unread" role="alert">
+          The list of places you always leave can’t be read, so nothing can move from here.
+          <button type="button" data-testid="sc-left-renew" :disabled="browseBusy" @click="renewList">Start a new list</button>
+        </p>
         <p v-if="browseView.truncated" class="hint">This folder is too large to count completely. Open a folder inside it.</p>
         <p v-else-if="browseView.skipped" class="hint">
           {{ plural(browseView.skipped, 'item') }} could not be read or stayed out, such as links and cloud files.
@@ -753,38 +799,38 @@ const icons: Record<string, 'folder' | 'photo' | 'package' | 'speed' | 'space'> 
         </template>
       </div>
     </template>
+    <ModalDialog v-if="asking && asking !== 'snapshots'" :title="'Move to ' + binName + '?'" @close="asking = null">
+      <p>
+        {{ asking.name }} · {{ bytes(asking.logical)
+        }}{{ asking.directory ? ' · ' + plural(asking.files, 'file') + ' with everything inside' : '' }}
+      </p>
+      <p>You can restore it from {{ binName }}. Space comes back only when you empty {{ binName }}. QuireHut never empties it.</p>
+      <div class="care-actions">
+        <button type="button" class="btn" @click="asking = null">Cancel</button>
+        <button type="button" class="btn primary" data-testid="sc-map-trash-confirm" @click="actOnMapEntry(asking, 'trash')">
+          Move to {{ binName }}
+        </button>
+      </div>
+    </ModalDialog>
+    <ModalDialog v-if="asking === 'snapshots'" title="Remove older snapshots?" @close="asking = null">
+      <p>
+        QuireHut asks macOS to free about 10 GB. macOS chooses which local snapshots to delete, and it can be more or less. You
+        can no longer restore files from those. Backups on your Time Machine drive stay.
+      </p>
+      <div class="care-actions">
+        <button type="button" class="btn" @click="asking = null">Cancel</button>
+        <button
+          type="button"
+          class="btn danger"
+          data-testid="sc-snapshots-confirm"
+          :disabled="snapshotBusy"
+          @click="loadSnapshots(10 * 1024 ** 3)"
+        >
+          Remove older snapshots
+        </button>
+      </div>
+    </ModalDialog>
   </div>
-  <ModalDialog v-if="asking && asking !== 'snapshots'" :title="'Move to ' + binName + '?'" @close="asking = null">
-    <p>
-      {{ asking.name }} · {{ bytes(asking.logical)
-      }}{{ asking.directory ? ' · ' + plural(asking.files, 'file') + ' with everything inside' : '' }}
-    </p>
-    <p>You can restore it from {{ binName }}. Space comes back only when you empty {{ binName }}. QuireHut never empties it.</p>
-    <div class="care-actions">
-      <button type="button" class="btn" @click="asking = null">Cancel</button>
-      <button type="button" class="btn primary" data-testid="sc-map-trash-confirm" @click="actOnMapEntry(asking, 'trash')">
-        Move to {{ binName }}
-      </button>
-    </div>
-  </ModalDialog>
-  <ModalDialog v-if="asking === 'snapshots'" title="Remove older snapshots?" @close="asking = null">
-    <p>
-      macOS chooses which local snapshots to delete, up to 10 GB. You can no longer restore files from those. Backups on your Time
-      Machine drive stay.
-    </p>
-    <div class="care-actions">
-      <button type="button" class="btn" @click="asking = null">Cancel</button>
-      <button
-        type="button"
-        class="btn danger"
-        data-testid="sc-snapshots-confirm"
-        :disabled="snapshotBusy"
-        @click="loadSnapshots(10 * 1024 ** 3)"
-      >
-        Remove older snapshots
-      </button>
-    </div>
-  </ModalDialog>
 </template>
 <style scoped>
 .scope-prompt {

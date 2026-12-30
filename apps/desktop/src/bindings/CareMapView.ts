@@ -10,4 +10,8 @@ skipped: number,
 /**
  * Smaller entries that are not listed.
  */
-more: number, };
+more: number, 
+/**
+ * The list of places that always stay is damaged, so nothing can be moved.
+ */
+unread: boolean, };

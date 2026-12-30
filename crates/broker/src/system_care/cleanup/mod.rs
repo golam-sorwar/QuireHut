@@ -427,6 +427,8 @@ pub(crate) struct Cleanup {
     tidy: tidy::Tidy,
     plans: Mutex<HashMap<String, Pending>>,
     change: Mutex<()>,
+    /// Ends the comparison of large copies. What was not compared stays in place.
+    stop: AtomicBool,
 }
 
 // Permission is sampled after the generation. A rapid opt-out and opt-in
@@ -605,7 +607,7 @@ impl Cleanup {
 
     pub(crate) fn copies(&self, broker: &Broker, paths: Vec<PathBuf>, stop: &AtomicBool) -> Result<CarePlan> {
         if paths.len() < 2 || paths.len() > MAX_COPIES {
-            return Err(FfError::invalid("choose between two and 32 copies"));
+            return Err(FfError::invalid("choose between two and 128 copies"));
         }
         let mut picks = Vec::new();
         let mut all = Vec::<Target>::new();
@@ -723,6 +725,7 @@ impl Cleanup {
 
     pub(crate) fn apply(&self, broker: &Broker, plan: &str, items: Vec<String>) -> Result<CareResult> {
         let _guard = self.change.try_lock().map_err(|_| invalid())?;
+        self.stop.store(false, std::sync::atomic::Ordering::Relaxed);
         let grant = self.permit();
         if items.is_empty() || items.len() > MAX_ITEMS || !valid_id(plan) {
             return Err(invalid());
@@ -765,6 +768,9 @@ impl Cleanup {
         let mut touched_parents = HashSet::new();
         for p in &receipt.picks {
             let result = (|| -> Result<()> {
+                if self.stopped() {
+                    return Err(FfError::Cancelled);
+                }
                 grant.check()?;
                 if p.kind == Kind::Thumbnail
                     || protected_source(p.kind) && !broker.care_protected()
@@ -778,7 +784,7 @@ impl Cleanup {
                     if !broker.care_available(&k.path())
                         || !move_file::selectable(k)
                         || !move_file::selectable(&p.target)
-                        || !compare(k, &p.target, &AtomicBool::new(false))?
+                        || !compare(k, &p.target, &self.stop)?
                         || k.open().is_err()
                     {
                         return Err(changed());
@@ -830,6 +836,15 @@ impl Cleanup {
             available_before: None,
             available_after: None,
         })
+    }
+
+    fn stopped(&self) -> bool {
+        self.stop.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Moves already made stay made. Everything after this is skipped.
+    pub(crate) fn stop(&self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
     pub(crate) fn show_recovery(&self, broker: &Broker) -> Result<()> {
@@ -1036,6 +1051,7 @@ impl Cleanup {
     /// Always re-verifies the retained original before moving a copy. Never empties Trash.
     pub(crate) fn trash(&self, broker: &Broker, batch: &str, ids: &[String]) -> Result<CareResult> {
         let _guard = self.change.try_lock().map_err(|_| invalid())?;
+        self.stop.store(false, std::sync::atomic::Ordering::Relaxed);
         let root = vault(broker.config(), false)?;
         let _lock = lock_vault(&root)?;
         let (dir, receipt) = read_receipt(&root, batch)?;
@@ -1050,13 +1066,14 @@ impl Cleanup {
                 outcomes.push(outcome(p, "skipped"));
                 continue;
             }
-            let allowed = !broker.care_ignored(&p.source)
+            let allowed = !self.stopped()
+                && !broker.care_ignored(&p.source)
                 && !broker.care_reference(&p.target.path())
                 && if p.kind == Kind::Copy {
                     p.keeper.as_ref().is_some_and(|k| {
                         broker.care_available(&k.path())
                             && move_file::selectable(k)
-                            && compare(k, &held, &AtomicBool::new(false)).unwrap_or(false)
+                            && compare(k, &held, &self.stop).unwrap_or(false)
                             && k.open().is_ok()
                     })
                 } else {
@@ -1599,6 +1616,21 @@ mod tests {
             None
         }
         fn emit(&self, _: crate::Event) {}
+    }
+
+    #[test]
+    fn a_stopped_comparison_keeps_the_copy() {
+        let d = tempfile::Builder::new().prefix("care-stop-").tempdir().unwrap();
+        let base = d.path().canonicalize().unwrap();
+        let cleanup = Cleanup::default();
+        let make = |name: &str| {
+            fs::write(base.join(name), b"the same words").unwrap();
+            Target::new(&base.join(name)).unwrap()
+        };
+        let (keep, extra) = (make("keep.pdf"), make("extra.pdf"));
+        assert!(compare(&keep, &extra, &cleanup.stop).unwrap());
+        cleanup.stop();
+        assert!(cleanup.stopped() && !compare(&keep, &extra, &cleanup.stop).unwrap_or(false));
     }
 
     #[test]

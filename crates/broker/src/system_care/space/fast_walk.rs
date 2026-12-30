@@ -646,7 +646,9 @@ pub(crate) fn mac_snapshots(thin_bytes: Option<u64>) -> CareSnapshots {
             Ok(out) if out.status.success() => {
                 "Asked macOS to thin local Time Machine snapshots. Check free space again in a moment."
             }
-            _ => "macOS did not thin local snapshots without administrator rights. Open Time Machine settings instead.",
+            _ => {
+                "macOS did not remove local snapshots. It may need administrator rights, which QuireHut never asks for."
+            }
         };
         let mut report = mac_snapshots(None);
         report.message = note.into();
@@ -655,7 +657,7 @@ pub(crate) fn mac_snapshots(thin_bytes: Option<u64>) -> CareSnapshots {
     let output = Command::new("/usr/bin/tmutil")
         .args(["listlocalsnapshots", "/"])
         .output();
-    let Ok(out) = output else {
+    let Some(out) = output.ok().filter(|out| out.status.success()) else {
         return CareSnapshots {
             supported: true,
             snapshots: vec![],
@@ -719,6 +721,8 @@ pub(crate) struct CareMapView {
     pub skipped: usize,
     /// Smaller entries that are not listed.
     pub more: usize,
+    /// The list of places that always stay is damaged, so nothing can be moved.
+    pub unread: bool,
 }
 
 #[derive(Debug, Serialize, TS)]
@@ -767,14 +771,22 @@ pub(crate) fn may_trash(home: &Path, path: &Path) -> bool {
         .iter()
         .map(|n| n.to_string_lossy().to_ascii_lowercase())
         .collect();
-    names.len() > 1
+    let Some((last, above)) = names.split_last() else {
+        return false;
+    };
+    !above.is_empty()
         && PERSONAL.contains(&names[0].as_str())
-        && !names
-            .iter()
-            .any(|n| n.starts_with('.') || super::photo(n) || super::cloud(n))
+        && !names.iter().any(|n| n.starts_with('.') || super::cloud(n))
+        && !super::library(last)
+        && !above.iter().any(|n| super::package(n))
+        && path
+            .ancestors()
+            .skip(1)
+            .take_while(|p| *p != home)
+            .all(|p| !super::system_package(p) && !super::synced(p))
 }
 
-/// A photo library or a cloud folder deeper down would go along, and changes there reach other devices.
+/// A library or a cloud folder deeper down would go along, and changes there reach other devices.
 fn holds_managed(dir: &Path) -> Result<bool> {
     let until = Instant::now() + Duration::from_secs(20);
     let mut dirs = vec![dir.to_path_buf()];
@@ -787,7 +799,7 @@ fn holds_managed(dir: &Path) -> Result<bool> {
                 return Err(unavailable());
             }
             let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-            if super::photo(&name) || super::cloud(&name) {
+            if super::library(&name) || super::cloud(&name) {
                 return Ok(true);
             }
             if entry.file_type().map_err(|_| unavailable())?.is_dir() {
@@ -807,18 +819,37 @@ impl MapSession {
         self.nodes.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
 
-    fn with_left<T>(&self, config: &Path, work: impl FnOnce(&mut BTreeSet<PathBuf>) -> T) -> T {
+    /// The list must be known. A damaged one is an error, so that nothing in it can be moved by mistake.
+    fn with_left<T>(&self, config: &Path, work: impl FnOnce(&mut BTreeSet<PathBuf>) -> Result<T>) -> Result<T> {
         let mut left = self.left.lock().unwrap_or_else(|e| e.into_inner());
-        work(left.get_or_insert_with(|| {
-            read_private(&left_path(config))
-                .and_then(|data| serde_json::from_slice(&data).ok())
-                .unwrap_or_default()
-        }))
+        if left.is_none() {
+            let file = left_path(config);
+            *left = Some(match fs::symlink_metadata(&file) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeSet::new(),
+                _ => read_private(&file)
+                    .and_then(|data| serde_json::from_slice(&data).ok())
+                    .ok_or_else(unavailable)?,
+            });
+        }
+        work(left.get_or_insert_default())
     }
 
-    /// Whether the person chose to always leave this place, or one that holds it.
+    /// Whether the person chose to always leave this place, one that holds it or one inside it.
     pub(crate) fn is_left(&self, config: &Path, path: &Path) -> bool {
-        self.with_left(config, |left| path.ancestors().any(|p| left.contains(p)))
+        self.with_left(config, |left| {
+            Ok(path.ancestors().any(|p| left.contains(p)) || left.iter().any(|p| p.starts_with(path)))
+        })
+        .unwrap_or(true)
+    }
+
+    /// Put a damaged list aside. Its places are no longer known, so the person decides this.
+    pub(crate) fn renew_left(&self, config: &Path) -> Result<()> {
+        let left = self.left.lock().unwrap_or_else(|e| e.into_inner());
+        if left.is_none() {
+            let file = left_path(config);
+            fs::rename(&file, file.with_extension("damaged")).map_err(|_| unavailable())?;
+        }
+        Ok(())
     }
 
     /// Remember or forget a place. Nothing changes when the choice could not be saved.
@@ -907,15 +938,21 @@ impl MapSession {
                 name: label(part),
             });
         }
+        let chosen = self.with_left(config, |left| Ok(left.clone()));
         let more = summary.children.len().saturating_sub(ENTRIES);
         let entries = summary
             .children
             .into_iter()
             .take(ENTRIES)
             .map(|child| {
-                let left = self.is_left(config, &child.path);
+                let left = chosen
+                    .as_ref()
+                    .is_ok_and(|all| child.path.ancestors().any(|p| all.contains(p)));
+                let holds = chosen
+                    .as_ref()
+                    .map_or(true, |all| all.iter().any(|p| p.starts_with(&child.path)));
                 // An empty folder has nothing by which it could be recognised again.
-                let can_trash = !left && child.files > 0 && may_trash(&home, &child.path);
+                let can_trash = !left && !holds && child.files > 0 && may_trash(&home, &child.path);
                 CareMapNode {
                     token: remember(&child.path, child.directory, can_trash),
                     name: child.name,
@@ -934,6 +971,7 @@ impl MapSession {
             truncated: summary.truncated,
             skipped: summary.skipped,
             more,
+            unread: chosen.is_err(),
         })
     }
 
@@ -978,7 +1016,7 @@ impl MapSession {
             return Err(FfError::invalid("something in this place is in use"));
         }
         if target.is_dir && holds_managed(&target.path)? {
-            return Err(FfError::invalid("a photo library or cloud folder is inside"));
+            return Err(FfError::invalid("a library or cloud folder is inside"));
         }
         crate::system_care::cleanup::trash_now(&target.path, target.identity.as_ref(), target.dir_root.as_ref())
     }
@@ -1034,7 +1072,7 @@ mod tests {
         assert_eq!(fast.files, 10_000);
         assert_eq!(fast.logical, old_bytes);
         assert!(!fast.truncated);
-        // Times depend on the computer. The measured ones are in the documentation.
+        // Times depend on the computer, so they are shown and not checked.
         eprintln!(
             "SCAN 10,000 files: single-thread={old_ms:.2} ms, fast_walk={new_ms:.2} ms (speedup={:.2}x)",
             old_ms / new_ms.max(0.001)
@@ -1191,6 +1229,74 @@ mod tests {
         fs::write(home.join("Documents/Reports/new.pdf"), b"new").unwrap();
         assert!(session.trash(&config, &home, &reports, free).is_err());
         assert!(home.join("Documents/Reports/new.pdf").exists());
+    }
+
+    #[test]
+    fn a_folder_stays_while_it_holds_a_place_that_always_stays_or_part_of_a_library() {
+        let d = tempfile::Builder::new().prefix("care-inside-").tempdir().unwrap();
+        let base = d.path().canonicalize().unwrap();
+        let (home, config) = (base.join("home"), base.join("config"));
+        for file in [
+            "Documents/Work/Contract/signed.pdf",
+            "Movies/Trip.fcpbundle/Media/clip.mov",
+            "Movies/Cuts/Old.imovielibrary/clip.mov",
+            "Music/Song.logicx/Media/take.wav",
+        ] {
+            fs::create_dir_all(home.join(file).parent().unwrap()).unwrap();
+            fs::write(home.join(file), b"made up").unwrap();
+        }
+        let session = MapSession::default();
+        let stop = AtomicBool::new(false);
+        let open = |token: Option<&str>| session.browse(&config, &home, true, token, &stop).unwrap();
+        let find = |view: &CareMapView, name: &str| {
+            let entry = view.entries.iter().find(|e| e.name == name).unwrap();
+            (entry.token.clone(), entry.can_trash)
+        };
+        let top = open(None);
+        let documents = open(Some(&find(&top, "Documents").0));
+        let work = find(&documents, "Work").0;
+        let contract = find(&open(Some(&work)), "Contract").0;
+        session.leave(&config, &home, &contract, true).unwrap();
+        let (work, can_trash) = find(&open(Some(&find(&top, "Documents").0)), "Work");
+        assert!(!can_trash);
+        assert!(session.trash(&config, &home, &work, |_| true).is_err());
+        assert!(session.is_left(&config, &home.join("Documents")));
+
+        let movies = open(Some(&find(&top, "Movies").0));
+        let (trip, whole) = find(&movies, "Trip.fcpbundle");
+        assert!(!whole);
+        let part = find(&open(Some(&trip)), "Media");
+        assert!(!part.1 && session.trash(&config, &home, &part.0, |_| true).is_err());
+        let cuts = find(&movies, "Cuts").0;
+        assert!(session.trash(&config, &home, &cuts, |_| true).is_err());
+        let music = open(Some(&find(&top, "Music").0));
+        let (song, whole) = find(&music, "Song.logicx");
+        assert!(whole, "one song can go as a whole");
+        assert!(!find(&open(Some(&song)), "Media").1, "but not in parts");
+        assert!(home.join("Documents/Work/Contract/signed.pdf").exists());
+    }
+
+    #[test]
+    fn a_damaged_list_of_places_that_stay_stops_every_move_and_is_not_replaced() {
+        let d = tempfile::Builder::new().prefix("care-damaged-").tempdir().unwrap();
+        let base = d.path().canonicalize().unwrap();
+        let (home, config) = (base.join("home"), base.join("config"));
+        fs::create_dir_all(home.join("Documents/Old")).unwrap();
+        fs::write(home.join("Documents/Old/a.txt"), b"made up").unwrap();
+        write_private(&left_path(&config), b"[\"/half").unwrap();
+        let session = MapSession::default();
+        let stop = AtomicBool::new(false);
+        let open = |token: Option<&str>| session.browse(&config, &home, true, token, &stop).unwrap();
+        let documents = open(Some(&open(None).entries[0].token));
+        let old = &documents.entries[0];
+        assert!(documents.unread && !old.can_trash);
+        assert!(session.trash(&config, &home, &old.token, |_| true).is_err());
+        assert!(session.leave(&config, &home, &old.token, true).is_err());
+        assert_eq!(fs::read(left_path(&config)).unwrap(), b"[\"/half");
+
+        session.renew_left(&config).unwrap();
+        assert!(!open(None).unread);
+        assert!(left_path(&config).with_extension("damaged").exists());
     }
 
     #[cfg(target_os = "macos")]

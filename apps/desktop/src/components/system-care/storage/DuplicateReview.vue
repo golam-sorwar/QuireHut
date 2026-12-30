@@ -385,7 +385,13 @@ async function compareHome() {
                 height="128"
               />
               <figcaption>
-                <strong>{{ position === 0 ? 'Reference' : 'Difference ' + photo.difference + ' of 255' }}</strong>
+                <strong>{{
+                  position === 0
+                    ? 'Reference'
+                    : photo.shapes
+                      ? 'Same shapes · turned, resized or recoloured'
+                      : 'Difference ' + photo.difference + ' of 255'
+                }}</strong>
                 <bdi>{{ photo.file.name }}</bdi>
                 <span v-if="photo.file.folder" class="hint"
                   >In <bdi>{{ photo.file.folder }}</bdi></span

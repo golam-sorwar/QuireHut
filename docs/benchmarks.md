@@ -140,6 +140,12 @@ The debug browser harness on an Apple M3 Pro checked 120 synthetic directories w
 
 Timing used a monotonic clock around the local request. Generation and browser rendering were excluded. The files were freshly written and the filesystem cache was warm. Other checks were running. A large, remote or cold drive can take much longer.
 
+## QuireHut Computer Care Space Map on macOS
+
+An Apple M3 Pro with 18 GB of memory and macOS 27.3 read a generated tree of 70,002 small files. The optimised builds of the earlier and the new code ran by turns, three times each with seven readings. The first reading of all is left out, because it filled the filesystem cache. The earlier code took 174 to 276 ms, with a median of 183 ms. The new code took 60 to 73 ms, with a median of 66 ms. Both found the same files and bytes.
+
+With debug builds, the map of the whole drive of that Mac, about 640,000 files, took 23.1 to 23.8 seconds before and 6.6 to 7.1 seconds after. A saved map was read in 0.8 to 2.2 ms. Drawing the page is not included. Other programs were running. Windows and Linux were not measured.
+
 ## Mixed order on macOS
 
 On an Apple M3 Pro with 18 GiB, macOS 27.3 arm64, a debug CLI run compressed the synthetic `mixed-order.pdf` from 1,490,780 to 481,403 bytes with `compress --max 500000`. The 4.98 s run overlapped other tests. The original SHA-256 stayed unchanged. Generate the file with `python3 tests/fixtures/make.py <folder>`.

@@ -299,6 +299,69 @@ fn private_name(path: &Path) -> String {
 fn photo(name: &str) -> bool {
     name.ends_with(".photoslibrary") || name.ends_with(".photolibrary")
 }
+/// The library of an app. It looks like one file, and taking a part away damages it.
+pub(super) fn library(name: &str) -> bool {
+    photo(name)
+        || [
+            ".aplibrary",
+            ".migratedphotolibrary",
+            ".photoboothlibrary",
+            ".imovielibrary",
+            ".fcpbundle",
+            ".musiclibrary",
+            ".tvlibrary",
+            ".theater",
+            ".sparsebundle",
+            ".backupbundle",
+        ]
+        .iter()
+        .any(|end| name.ends_with(end))
+}
+/// A folder that an app shows as one document. It can move as a whole, and its parts can't.
+pub(super) fn package(name: &str) -> bool {
+    library(name)
+        || [
+            ".app",
+            ".bundle",
+            ".band",
+            ".logicx",
+            ".rtfd",
+            ".pages",
+            ".numbers",
+            ".key",
+            ".xcodeproj",
+            ".pkg",
+            ".dvdmedia",
+        ]
+        .iter()
+        .any(|end| name.ends_with(end))
+}
+/// What the system itself calls one document, for kinds that are not listed above.
+#[cfg(target_os = "macos")]
+pub(super) fn system_package(path: &Path) -> bool {
+    path.to_str().is_none_or(|path| {
+        objc2::rc::autoreleasepool(|_| {
+            objc2_app_kit::NSWorkspace::sharedWorkspace()
+                .isFilePackageAtPath(&objc2_foundation::NSString::from_str(path))
+        })
+    })
+}
+#[cfg(not(target_os = "macos"))]
+pub(super) fn system_package(_: &Path) -> bool {
+    false
+}
+/// Desktop and Documents can belong to iCloud while they keep their usual place.
+#[cfg(target_os = "macos")]
+pub(super) fn synced(path: &Path) -> bool {
+    use objc2_foundation::{NSFileManager, NSURL};
+    objc2::rc::autoreleasepool(|_| {
+        NSURL::from_file_path(path).is_none_or(|url| NSFileManager::defaultManager().isUbiquitousItemAtURL(&url))
+    })
+}
+#[cfg(not(target_os = "macos"))]
+pub(super) fn synced(_: &Path) -> bool {
+    false
+}
 fn cloud(name: &str) -> bool {
     name.ends_with(".icloud")
         || matches!(
@@ -313,6 +376,7 @@ fn cloud(name: &str) -> bool {
                 | "nextcloud"
         )
         || name.starts_with("onedrive - ")
+        || name.starts_with("dropbox (")
 }
 
 fn detail(relative: &Path, category: &str, names: bool) -> String {

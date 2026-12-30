@@ -20,6 +20,8 @@ On one Mac, [a grouped cache review](benchmarks.md#quirehut-computer-care-recove
 
 A [folder review on macOS](benchmarks.md#quirehut-computer-care-folder-review-on-macos) measured all 24,000 generated files in 70 to 84 ms on a warm drive. A cancelled, paused review returned in 45 ms. These timings cover the local folder request only. They do not measure a full Care Check or predict results on other computers.
 
+Reading a generated folder tree of 70,002 files with an optimised build took a median of 183 ms before the map read on several threads and 66 ms after. On the same Mac, the map of the whole drive went from about 23 seconds to about 7 seconds with a debug build. See the [map measurements](benchmarks.md#quirehut-computer-care-space-map-on-macos).
+
 ## Desktop workspaces
 
 The [local desktop check](benchmarks.md#desktop-workspaces-on-macos) measured a 1,314,691 byte increase after compressing the built page and three debug executables. Installer sizes and cold launch times can differ.

@@ -238,7 +238,6 @@ interface Results {
   careVitals: CareVitals;
   careSpace: import('@/bindings/CareFolder').CareFolder;
   careSavedMap: import('@/bindings/CareSavedMap').CareSavedMap | null;
-  careClearSavedMap: null;
   careSnapshots: import('@/bindings/CareSnapshots').CareSnapshots;
   careMapBrowse: import('@/bindings/CareMapView').CareMapView;
   careMapAct: null;
