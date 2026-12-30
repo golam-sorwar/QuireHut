@@ -878,6 +878,15 @@ export const working = computed(() => activeJobs.value.length + activeTransfers.
 export const leaving = ref<{ unsaved: string[]; working: boolean; snapshot: string; background?: boolean } | null>(null);
 let receiving = 0;
 const closedDuringHandoff = new Set<string>();
+const leaveWork = new Map<string, () => boolean>();
+/** Registers work with no tab of its own, such as a recording that outlives its tab. */
+export function watchLeaveWork(id: string, check: (() => boolean) | null): () => void {
+  if (check) leaveWork.set(id, check);
+  else leaveWork.delete(id);
+  return () => {
+    if (leaveWork.get(id) === check) leaveWork.delete(id);
+  };
+}
 function leaveQuestion() {
   const pages = tabs.map((t) => ({
     id: t.id,
@@ -886,10 +895,13 @@ function leaveQuestion() {
     running: isRunning(t),
     version: t.kind === 'document' ? t.session.version : undefined,
   }));
+  const extra = [...leaveWork.values()].some((check) => check());
+  const titles = pages.filter((p) => p.unsaved).map((p) => p.title);
+  if (extra && !tabs.some((t) => t.kind === 'tool' && t.tool === 'capture')) titles.push('Capture & Record');
   return {
-    unsaved: pages.filter((p) => p.unsaved).map((p) => p.title),
+    unsaved: [...new Set(titles)],
     working: working.value > 0 || pages.some((p) => p.running),
-    snapshot: JSON.stringify([pages, activeJobs.value.map((j) => j.job), activeTransfers.value.map((t) => t.id)]),
+    snapshot: JSON.stringify([pages, activeJobs.value.map((j) => j.job), activeTransfers.value.map((t) => t.id), extra]),
   };
 }
 function canLeave() {

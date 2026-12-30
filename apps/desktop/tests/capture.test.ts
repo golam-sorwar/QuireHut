@@ -995,6 +995,90 @@ describe('the page', () => {
     w.unmount();
   });
 
+  it('keeps a recording alive when its view closes', async () => {
+    const { host } = world(),
+      sink = store();
+    const first = page(host, sink);
+    await go(first, 'Record video');
+    await at(first, 'record-start').trigger('click');
+    await settle();
+    Recorder.made[0]!.give(1);
+    await settle();
+    expect(at(first, 'recording-state').attributes('data-phase')).toBe('recording');
+    first.unmount();
+    expect(dispatchCaptureAction('pause')).toBe(true);
+    await settle();
+    expect(dispatchCaptureAction('resume')).toBe(true);
+    await settle();
+    const again = page(host, sink);
+    await settle();
+    await go(again, 'Record video');
+    expect(at(again, 'recording-state').attributes('data-phase')).toBe('recording');
+    await at(again, 'record-stop').trigger('click');
+    await settle();
+    expect(at(again, 'recording-state').attributes('data-phase')).toBe('done');
+    expect(sink.keep).toHaveBeenCalledWith('take1');
+    expect(again.find('video').attributes('src')).toBe('/ffmedia/take1');
+    await at(again, 'save-recording').trigger('click');
+    await settle();
+    expect(sink.saved).toEqual(['take1']);
+    again.unmount();
+  });
+
+  it('shows the same recording in two views', async () => {
+    const { host } = world(),
+      sink = store();
+    const a = page(host, sink),
+      b = page(host, sink);
+    await settle();
+    await go(a, 'Record video');
+    await go(b, 'Record video');
+    await at(a, 'record-start').trigger('click');
+    await settle();
+    Recorder.made[0]!.give(1);
+    await settle();
+    expect(at(a, 'recording-state').attributes('data-phase')).toBe('recording');
+    expect(at(b, 'recording-state').attributes('data-phase')).toBe('recording');
+    await at(b, 'record-pause').trigger('click');
+    await settle();
+    expect(at(a, 'recording-state').attributes('data-phase')).toBe('paused');
+    await at(a, 'record-resume').trigger('click');
+    await settle();
+    expect(at(b, 'recording-state').attributes('data-phase')).toBe('recording');
+    await at(b, 'record-stop').trigger('click');
+    await settle();
+    expect(at(a, 'recording-state').attributes('data-phase')).toBe('done');
+    expect(a.find('video').attributes('src')).toBe('/ffmedia/take1');
+    expect(b.find('video').attributes('src')).toBe('/ffmedia/take1');
+    expect(sink.meta).toHaveBeenCalledTimes(1);
+    a.unmount();
+    b.unmount();
+  });
+
+  it('keeps a finished take when its view was closed before stopping', async () => {
+    const { host } = world(),
+      sink = store();
+    const first = page(host, sink);
+    await go(first, 'Record video');
+    await at(first, 'record-start').trigger('click');
+    await settle();
+    Recorder.made[0]!.give(1);
+    await settle();
+    first.unmount();
+    expect(dispatchCaptureAction('stop')).toBe(true);
+    await settle();
+    expect(sink.keep).toHaveBeenCalledWith('take1');
+    const again = page(host, sink);
+    await settle();
+    await go(again, 'Record video');
+    expect(at(again, 'recording-state').attributes('data-phase')).toBe('done');
+    expect(again.find('video').attributes('src')).toBe('/ffmedia/take1');
+    await at(again, 'save-recording').trigger('click');
+    await settle();
+    expect(sink.saved).toEqual(['take1']);
+    again.unmount();
+  });
+
   it('never applies a delayed save to a later recording', async () => {
     const sink = store(),
       host = world().host,

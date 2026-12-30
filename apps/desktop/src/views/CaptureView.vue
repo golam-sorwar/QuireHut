@@ -25,22 +25,17 @@ import {
   nativeCaptureController,
   nativeCaptureMonitors,
   nativeCaptureShot,
-  nativeCaptureSync,
-  nativeCaptureVisibility,
   type NativeCaptureCapabilities,
   type NativeMonitor,
 } from '@/lib/bridge';
 import {
   application,
   colourAt,
-  createRecorder,
   describeCapabilities,
   distance,
   duration,
   estimatedMbPerMinute,
   mediaProblem,
-  presetById,
-  wholeMilliseconds,
   RECORDING_PRESETS,
   registerCaptureOwner,
   support,
@@ -50,12 +45,12 @@ import {
   type CaptureStorageStatus,
   type Colour,
   type Host,
-  type RecordingPresetId,
   type Screen,
   type Sink,
   type TakeEntry,
   type TakeStatus,
 } from '@/lib/capture';
+import { useCaptureSession } from '@/capture/session';
 import { exportOnce } from '@/lib/candidate';
 import { mediaUrl } from '@/lib/clip';
 import { bytes, explain } from '@/lib/format';
@@ -570,22 +565,26 @@ async function finishScrolling() {
 
 /* ── Recording mode ── */
 
-const recorder = createRecorder(host, sink);
-const rec = recorder.state;
-const presetId = ref<RecordingPresetId>('everyday');
-const activePreset = computed(() => presetById(presetId.value));
-const recordFit = ref<'fit' | 'fill'>('fit');
+const session = useCaptureSession(props.host, props.sink);
+const {
+  recorder,
+  rec,
+  presetId,
+  activePreset,
+  microphone,
+  computer,
+  onlyArea,
+  recordCountdown,
+  timedStopSeconds,
+  useFloatingController,
+  minimizeOnRecord,
+  recordingSaved,
+  running,
+  dropping,
+} = session;
 const playbackVideo = useTemplateRef<HTMLVideoElement>('playbackVideo');
-const microphone = ref(false);
-const computer = ref(false);
-const onlyArea = ref(false);
-const recordCountdown = ref(0);
-const timedStopSeconds = ref(0);
-const useFloatingController = ref(true);
-const minimizeOnRecord = ref(false);
 const moreRecordSettings = ref(false);
 const videoArea = ref<Area | null>(null);
-const recordingSaved = ref(false);
 const unplayable = ref(false);
 /** Marks and size of a reopened take. Absent while the result is the recording that just finished. */
 const viewed = ref<{
@@ -599,10 +598,6 @@ const viewed = ref<{
 /** Marks shown with the recording on screen. A reopened take keeps the marks it was saved with. */
 const shownMarks = computed(() =>
   viewed.value && rec.result && viewed.value.take === rec.result.take ? viewed.value.bookmarks : rec.bookmarks,
-);
-
-const running = computed(() =>
-  ['asking', 'choosing', 'countdown', 'starting', 'recording', 'paused', 'saving'].includes(rec.phase),
 );
 
 const estMbMin = computed(() =>
@@ -643,42 +638,13 @@ const says = computed(
     })[rec.phase],
 );
 
-let timer = 0;
-const dropping = ref(false);
 function cancelRecording() {
-  if (rec.phase === 'recording' || rec.phase === 'paused') dropping.value = true;
-  else void recorder.cancel();
+  session.cancelRecording();
 }
 function dropRecording() {
-  dropping.value = false;
-  void recorder.cancel();
+  session.dropRecording();
 }
-
-let syncBroken = false;
-async function pushControllerSync() {
-  if (!native) return;
-  const ok = await nativeCaptureSync({
-    sessionId: rec.sessionId,
-    phase: rec.phase,
-    elapsedMs: wholeMilliseconds(rec.elapsed),
-    bytes: rec.bytes,
-    micOn: rec.microphone,
-    micMuted: rec.micMuted,
-    computerAudio: rec.computer,
-    cameraOn: false,
-    drawMode: false,
-    sourceLabel: onlyArea.value ? 'Selected area' : 'Screen or window',
-    controllerOpen: useFloatingController.value,
-    excludedFromCapture: false,
-  });
-  if (!ok && !syncBroken && (rec.phase === 'recording' || rec.phase === 'paused')) {
-    syncBroken = true;
-    await nativeCaptureVisibility(true);
-    notify('Recording controls', 'The recording bar could not be updated. Use this window to stop.');
-  } else if (ok) {
-    syncBroken = false;
-  }
-}
+const pushControllerSync = () => session.pushControllerSync();
 
 function seekBookmark(ms: number) {
   if (playbackVideo.value) {
@@ -686,94 +652,46 @@ function seekBookmark(ms: number) {
   }
 }
 
+function rememberRecording() {
+  const result = rec.result;
+  if (!result || rec.take !== result.take) return;
+  registerTake({
+    take: result.take,
+    kind: 'recording',
+    file: result.file,
+    status: recordingSaved.value ? 'saved' : 'unsaved',
+    createdAt: Date.now(),
+    width: rec.actual?.width,
+    height: rec.actual?.height,
+    durationMs: Math.round(rec.elapsed),
+    bytes: rec.bytes,
+    label: `${activePreset.value.name} recording`,
+    bookmarks: [...rec.bookmarks],
+  });
+}
+
 watch(
   () => rec.phase,
   (phase, prev) => {
-    clearInterval(timer);
-    if (phase !== 'recording' && phase !== 'paused') dropping.value = false;
-    if (phase === 'recording') {
-      timer = window.setInterval(() => {
-        recorder.tick();
-        pushControllerSync();
-      }, 250);
-      if (useFloatingController.value && native) {
-        void nativeCaptureController(true).then((opened) => {
-          // Only minimize after the floating controller is confirmed open so a stop control stays reachable.
-          if (opened && minimizeOnRecord.value && prev === 'starting') {
-            void nativeCaptureVisibility(false);
-          }
-        });
-      }
-    }
-    if (phase === 'recoverable' && native) {
-      void nativeCaptureController(false);
-      if (minimizeOnRecord.value) void nativeCaptureVisibility(true);
-      void refreshStorage();
-    }
+    if (phase === 'recoverable') void refreshStorage();
     if (phase === 'done' && prev === 'saving' && rec.result && rec.take === rec.result.take) {
       viewed.value = null;
-      if (native) {
-        void nativeCaptureController(false);
-        if (minimizeOnRecord.value) void nativeCaptureVisibility(true);
-      }
-      registerTake({
-        take: rec.result.take,
-        kind: 'recording',
-        file: rec.result.file,
-        status: recordingSaved.value ? 'saved' : 'unsaved',
-        createdAt: Date.now(),
-        width: rec.actual?.width,
-        height: rec.actual?.height,
-        durationMs: Math.round(rec.elapsed),
-        bytes: rec.bytes,
-        label: `${activePreset.value.name} recording`,
-        bookmarks: [...rec.bookmarks],
-      });
-      if (sink.meta) {
-        const savedTake = rec.result.take;
-        void sink
-          .meta(savedTake, {
-            durationMs: Math.round(rec.elapsed),
-            width: rec.actual?.width,
-            height: rec.actual?.height,
-            bookmarks: [...rec.bookmarks],
-            label: `${activePreset.value.name} recording`,
-          })
-          .catch(() => notify('Recording details', 'The recording is kept. Its marks could not be saved.'));
-      }
-    } else if (phase === 'done' && native) {
-      void nativeCaptureController(false);
-      if (minimizeOnRecord.value) void nativeCaptureVisibility(true);
+      rememberRecording();
     }
-    if (phase === 'idle' && native) {
-      void nativeCaptureController(false);
-      if (minimizeOnRecord.value) void nativeCaptureVisibility(true);
-    }
-    pushControllerSync();
     const tab = tabs.find((t) => t.id === props.id);
     if (tab) {
       tab.title = phase === 'recording' ? '● Recording' : phase === 'paused' ? 'Recording paused' : 'Capture & Record';
     }
   },
+  { immediate: true },
 );
 
 function record() {
   const last = rec.result?.take;
   const lastWasSaved = recordingSaved.value;
-  recordingSaved.value = false;
   unplayable.value = false;
   videoArea.value = null;
-  void recorder.start({
-    microphone: microphone.value && !can.microphone,
-    computer: computer.value && !can.sound,
-    area: onlyArea.value && !can.area,
-    countdownSeconds: recordCountdown.value,
-    videoBitsPerSecond: activePreset.value.videoBitsPerSecond,
-    maxDurationSeconds: timedStopSeconds.value,
-    preset: activePreset.value,
-    fit: recordFit.value,
-    label: `${activePreset.value.name} recording`,
-  });
+  session.start();
   // Only drop a previous take automatically if it was already saved and not handed to another tool.
   if (last && lastWasSaved && !handed.has(last)) {
     const idx = sessionTakes.value.findIndex((t) => t.take === last);
@@ -1127,43 +1045,22 @@ watch(tool, () => {
 /* ── Lifecycle & authoritative session action routing ── */
 
 function handleCaptureAction(action: string) {
-  if (action === 'toggle-pause') {
-    if (rec.phase === 'recording') recorder.pause();
-    else if (rec.phase === 'paused') recorder.resume();
-  } else if (action === 'pause') {
-    recorder.pause();
-  } else if (action === 'resume') {
-    recorder.resume();
-  } else if (action === 'stop') {
-    void recorder.stop();
-  } else if (action === 'discard') {
-    dropRecording();
-  } else if (action === 'toggle-mic') {
-    recorder.toggleMicMute();
-    pushControllerSync();
-  } else if (action === 'bookmark') {
-    recorder.addBookmark();
-  } else if (action === 'take-screenshot') {
+  if (session.handleAction(action)) return;
+  if (action === 'take-screenshot') {
     mode.value = 'screenshot';
     void shoot();
   } else if (action === 'capture-area') {
     mode.value = 'screenshot';
     shotSource.value = 'area';
     void shoot();
-  } else if (action === 'start-recording') {
+  } else if (action === 'start-recording' || action === 'toggle-recording') {
     mode.value = 'record';
     if (!running.value) record();
-  } else if (action === 'toggle-recording') {
-    if (rec.phase === 'countdown') void recorder.cancel();
-    else if (rec.phase === 'recording' || rec.phase === 'paused') void recorder.stop();
-    else {
-      mode.value = 'record';
-      if (!running.value) record();
-    }
   }
 }
 
 onMounted(async () => {
+  if (rec.phase === 'done' && rec.result && rec.take === rec.result.take) rememberRecording();
   stopActionListen = registerCaptureOwner(props.id, handleCaptureAction, {
     session: () => rec.sessionId,
     live: () => running.value,
@@ -1187,18 +1084,14 @@ unsaved.set(
 
 onBeforeUnmount(() => {
   gone = true;
-  clearInterval(timer);
   stopActionListen?.();
   releaseScrollStream();
-  if (native) void nativeCaptureController(false);
   forgetPicture(false);
   for (const t of sessionTakes.value) {
     if (t.status === 'saved' && !handed.has(t.take)) {
       void sink.drop(t.take).catch(() => undefined);
     }
   }
-  if (rec.result && handed.has(rec.result.take)) recorder.reset();
-  else if (running.value) void recorder.cancel();
 });
 
 if (props.files?.[0]) void show(props.files[0]);
