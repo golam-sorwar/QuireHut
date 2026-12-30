@@ -29,10 +29,16 @@ pub const MIN_WEBVIEW2_VERSION: (u32, u32, u32, u32) = (101, 0, 1210, 39);
 #[cfg(target_os = "linux")]
 pub const MIN_WEBKITGTK_VERSION: (u32, u32) = (2, 40);
 
-/// Returns true iff a detected WebView2 runtime version meets the fail-closed minimum gate.
+/// Like the Standard installer, accept only four canonical decimal Windows
+/// version fields. A channel suffix is not evidence of a stable runtime.
 #[cfg(any(test, windows))]
-pub fn webview2_version_supported(version: (u32, u32, u32, u32)) -> bool {
-    version >= MIN_WEBVIEW2_VERSION
+fn webview2_version_supported(version: &str) -> bool {
+    let Some([a, b, c, d]) = version_parts(version) else {
+        return false;
+    };
+    [a, b, c, d].into_iter().all(|part| u16::try_from(part).is_ok())
+        && !version.split('.').any(|part| part.len() > 1 && part.starts_with('0'))
+        && (a, b, c, d) >= MIN_WEBVIEW2_VERSION
 }
 
 #[cfg(any(target_os = "linux", windows, test))]
@@ -62,10 +68,7 @@ pub(crate) fn reader_available() -> bool {
     }
     #[cfg(windows)]
     {
-        wry::webview_version()
-            .ok()
-            .and_then(|v| version_parts(&v))
-            .is_some_and(|[a, b, c, d]| webview2_version_supported((a, b, c, d)))
+        wry::webview_version().is_ok_and(|version| webview2_version_supported(&version))
     }
     // No approved WebKit bundle floor yet. Its version is not a macOS version.
     #[cfg(not(any(target_os = "linux", windows)))]
@@ -333,11 +336,30 @@ mod tests {
             "101.+0.1210.39",
         ] {
             assert_eq!(version_parts::<4>(invalid), None);
+            assert!(!webview2_version_supported(invalid));
         }
-        assert!(!webview2_version_supported((100, 0, 1185, 50)));
-        assert!(!webview2_version_supported((101, 0, 1210, 38)));
-        assert!(webview2_version_supported((101, 0, 1210, 39)));
-        assert!(webview2_version_supported((131, 0, 2903, 51)));
+        assert!(!webview2_version_supported("100.0.1185.50"));
+        assert!(!webview2_version_supported("101.0.1210.38"));
+        assert!(webview2_version_supported("101.0.1210.39"));
+        assert!(webview2_version_supported("131.0.2903.51"));
+    }
+
+    #[test]
+    fn webview2_rejects_noncanonical_or_oversized_fields_even_above_the_minimum() {
+        for invalid in [
+            "0101.0.1210.39",
+            "145.00.1000.0",
+            "145.0.01000.0",
+            "145.0.1000.00",
+            "65536.0.0.0",
+            "145.65536.1000.0",
+            "145.0.65536.0",
+            "145.0.1000.65536",
+            "145.0.1000.4294967296",
+        ] {
+            assert!(!webview2_version_supported(invalid), "{invalid}");
+        }
+        assert!(webview2_version_supported("65535.65535.65535.65535"));
     }
 
     #[test]

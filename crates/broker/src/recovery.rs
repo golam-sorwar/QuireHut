@@ -154,6 +154,8 @@ pub struct Recovery {
     root: PathBuf,
     run: String,
     pub(crate) writers: RwLock<()>,
+    /// Previous run's scan ID to the session that owns it when its replacement could not be kept.
+    scan_owners: Mutex<HashMap<String, String>>,
     /// A closed or discarded transfer stays taken for this run, even without a recovery copy.
     pub(crate) articles: Mutex<HashMap<String, String>>,
 }
@@ -182,6 +184,7 @@ impl Recovery {
             root: cache.join("unsaved"),
             run: run.into(),
             writers: RwLock::default(),
+            scan_owners: Mutex::default(),
             articles: Mutex::default(),
         }
     }
@@ -227,6 +230,37 @@ impl Recovery {
         let dest = self.own().join(format!("{key}-{name}"));
         fs::hard_link(path, dest)?;
         Ok(())
+    }
+
+    pub(crate) fn adopt_scan(&self, session: &str, path: &Path, old: String) -> Result<()> {
+        let mut owners = self.scan_owners.lock().unwrap_or_else(|e| e.into_inner());
+        // Another view of this scan must not take it away from the recovered tab.
+        if owners.contains_key(&old) || self.media(&old).is_none() {
+            return Ok(());
+        }
+        if self.keep_media(session, path).is_ok() {
+            if self.settle(session).is_ok() {
+                drop(owners);
+                return self.forget(&old);
+            }
+            Self::remove(&self.own(), session);
+        }
+        // The old link still protects against interruption, but belongs to this tab on discard.
+        owners.insert(old, session.into());
+        Ok(())
+    }
+
+    fn release_scans(&self, session: Option<&str>) {
+        let mut owners = self.scan_owners.lock().unwrap_or_else(|e| e.into_inner());
+        owners.retain(|id, owner| {
+            if session.is_some_and(|s| s != owner) {
+                return true;
+            }
+            if let Ok((dir, key)) = self.split(id) {
+                Self::remove(&dir, key);
+            }
+            false
+        });
     }
 
     pub(crate) fn media(&self, id: &str) -> Option<PathBuf> {
@@ -537,6 +571,7 @@ impl Recovery {
         Ok(())
     }
     pub fn drop(&self, s: &str) {
+        self.release_scans(Some(s));
         Self::remove(&self.own(), s);
     }
     fn remove(dir: &Path, s: &str) {
@@ -610,6 +645,9 @@ impl Recovery {
                 }
             }
         }
+        let owners = self.scan_owners.lock().unwrap_or_else(|e| e.into_inner());
+        out.retain(|u| !owners.contains_key(&u.id));
+        drop(owners);
         out.sort_by_key(|u| std::cmp::Reverse(u.when));
         out
     }
@@ -643,6 +681,7 @@ impl Recovery {
     }
     /// Everything of this run, when it ends in the usual way.
     pub fn end(&self) {
+        self.release_scans(None);
         let _ = fs::remove_dir_all(self.own());
         let _ = fs::remove_dir(&self.root);
     }

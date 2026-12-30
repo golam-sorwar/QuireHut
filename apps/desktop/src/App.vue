@@ -550,7 +550,7 @@ const pinOpen = (id: string) =>
       @close="leaving = null"
     >
       <p v-if="leaving.unsaved.length" class="muted">
-        Not saved yet: <strong>{{ leaving.unsaved.join(', ') }}</strong>. The files on disk stay as they are.
+        Closing QuireHut discards unsaved work in <strong>{{ leaving.unsaved.join(', ') }}</strong>.
       </p>
       <p v-if="leaving.working" class="muted">Files are still being processed. Finished results are kept, the rest will stop.</p>
       <div class="actions">
@@ -585,13 +585,7 @@ const pinOpen = (id: string) =>
         <strong>{{ closing.title }}</strong> is still working. Closing the tab can stop it or lose its result.
       </p>
       <p v-else class="muted">
-        {{ closing.kind === 'document' || savers.has(closing.id) ? 'Your changes to' : 'The work in' }}
-        <strong>{{ closing.title }}</strong>
-        {{
-          closing.kind === 'document' || savers.has(closing.id)
-            ? 'haven’t been saved. The file on disk stays as it is.'
-            : 'hasn’t been saved. Closing the tab discards it.'
-        }}
+        Closing the tab discards unsaved work in <strong>{{ closing.title }}</strong>.
       </p>
       <div class="actions">
         <button

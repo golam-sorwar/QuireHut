@@ -36,6 +36,14 @@
 - Recover unfinished Quick notes when recovery is enabled. Find unfiled notes, restore a paragraph from a previous version and check which task a reminder belongs to after an outside edit.
 - Compare repeated records before joining files. Check regional number and date choices before changing cells. Review interrupted requests in History before deciding whether to try again.
 
+## 1.3.3 · Keep earlier files and work across retries
+
+- Keep a recovered scan available to retry if it cannot open. When quitting interrupts a batch, offer the remaining work without repeating finished or cancelled items.
+- Keep earlier files and results when resuming an interrupted batch from Home or the command line. If a name is taken, **Replace** saves a numbered copy instead.
+- If recovery copies cannot be cleared, QuireHut warns you and tries to restore the previous setting. Some copies may already be gone.
+- Browser trials: retry an unconfirmed article or draft without making a second document. Return to the open Studio document without replacing your edits. Browser stops offering it when you close it in Studio.
+- Browser trials: if Browser loses contact with QuireHut, paste your writing into another document and save it before closing Browser.
+
 ## 1.3.2 · Protect unfinished work and local services
 
 - **All tools** fits on far fewer screens. The studios come first, every other tool stands in columns by its name, and the list beside them opens one group with descriptions. The long Convert group is now **Convert to PDF**, **Convert from PDF** and **Scan and read**. The pin and the star of a tool appear when you point at it.

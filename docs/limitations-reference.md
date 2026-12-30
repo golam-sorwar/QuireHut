@@ -241,9 +241,11 @@ Use the installed system browser for incompatible workflows. Review the destinat
 
 ## Shutdown and local test boundaries
 
-Native Quit, including menu and operating-system requests, and main-window close use the page's existing unsaved-work checks. Repeating the request never authorises discard. Only the approved leave path marks broker shutdown clean. An unapproved shutdown preserves retained recovery copies when **Keep unfinished work** is on. Recovery still depends on each tool's checkpoints; it cannot recover changes the broker never received.
+Menu and keyboard Quit, tray Quit, main-window close and exit requests delivered to the app without an exit code use the page's unsaved-work checks. Repeating the request never authorises discard. A forced system exit can bypass the question. Only the approved leave path marks broker shutdown clean. An unapproved shutdown preserves retained recovery copies when **Keep unfinished work** is on. Recovery still depends on each tool's checkpoints; it cannot recover changes the broker never received.
 
-An open Browser in a trial build must also approve closing. Keep open, Send to Studio, a failed close or a missing acknowledgement cancels shutdown or update installation rather than force-killing the helper. Sending during a close keeps Browser open and requires a fresh decision after the Studio work is reviewed. The downloaded update remains ready. Explicitly discarding a Browser draft removes only its verified recovery revision; disable and reset are not general Browser-data deletion actions.
+An open Browser in a trial build must also approve closing. Keep open, Send to Studio, a failed close or a missing acknowledgement cancels Quit, disable or reset. Sending during a close keeps Browser open and requires a fresh decision after the Studio work is reviewed. Explicitly discarding a Browser draft removes only its verified recovery revision; disable and reset are not general Browser-data deletion actions.
+
+Debug trials cannot install updates. The packaged updater checks for a running helper before installation and rechecks unsaved work before replacement. If either check blocks installation, the download remains ready for this session. Public release builds do not offer Browser.
 
 Three seconds without a matching preparation reply or prompt heartbeat brings up Wait, Force close Browser and Cancel. A slow recovery write can also cause this delay. Only explicit force can end the owned helper without its approval. This cancels the original operation and does not discard a retained draft. A disconnected helper cannot send to Studio or checkpoint new edits. Copy the draft before closing that window.
 

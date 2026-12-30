@@ -72,6 +72,7 @@ pub struct Work {
 pub(crate) struct State {
     replacement: Option<(String, TransferRequest, transfer::Prepared)>,
     pub(crate) files: HashMap<String, FileRef>,
+    recovering_scans: HashMap<String, String>,
     sessions: HashMap<String, Sess>,
     pub(crate) office_jobs: HashMap<String, String>,
     pub(crate) preview_sources: HashMap<String, FileRef>,
@@ -317,8 +318,8 @@ impl Broker {
         let queue = Queue::new(
             program.clone(),
             scratch.clone(),
-            Box::new(move |e| {
-                unfinished::heard(&noted, &e);
+            Box::new(move |e, interrupted| {
+                unfinished::heard(&noted, &e, interrupted);
                 out.emit(Event::Job(e));
             }),
         );
@@ -898,7 +899,7 @@ impl Broker {
             pattern: r.output.name,
             target: Target::Folder(to.into(), r.output.conflict),
             private: vec![],
-            number: None,
+            resumed_number: None,
         }])?;
         Ok((job_id, r.needs))
     }
@@ -1099,11 +1100,16 @@ impl Broker {
                 .pop()
                 .filter(|f| !f.handle.is_empty())
                 .ok_or_else(|| missing("media"))?;
-            let _writing = self.recovery.writing();
-            if self.keeps_unsaved() {
-                self.recovery.keep_media(&ff_jobs::id(), &target)?;
+            if name.ends_with(".png") {
+                // A clean exit must still leave the old page available if inspection or opening fails.
+                self.lock().recovering_scans.insert(file.handle.clone(), id.into());
+            } else {
+                let _writing = self.recovery.writing();
+                if self.keeps_unsaved() {
+                    self.recovery.keep_media(&ff_jobs::id(), &target)?;
+                }
+                self.recovery.forget(id)?;
             }
-            self.recovery.forget(id)?;
             return to_json(json!({"media":file}));
         }
         let mut k = self.recovery.get(id)?;
@@ -1519,7 +1525,7 @@ impl Broker {
                 pattern: r.pattern.clone(),
                 target: target.clone(),
                 private: own.iter().filter(|f| f.copy).map(|f| f.path.clone()).collect(),
-                number: None,
+                resumed_number: None,
             }
         };
         let own = r.inputs.iter().map(|i| self.source(i)).collect::<Result<Vec<_>>>()?;
@@ -2123,6 +2129,7 @@ impl Broker {
             Command::Forget { handles } => {
                 let mut s = self.lock();
                 for h in handles {
+                    s.recovering_scans.remove(&h);
                     s.files.remove(&h);
                 }
                 done()
@@ -2133,7 +2140,18 @@ impl Broker {
 
             Command::Open { handle } => {
                 let (s, a) = self.open_again(&handle)?;
-                self.show(&s, a)
+                let reply = self.show(&s, a)?;
+                let scan = self.lock().recovering_scans.remove(&handle);
+                if let Some(old) = scan {
+                    let file = self.file_or_session(&s)?;
+                    let _writing = self.recovery.writing();
+                    if self.keeps_unsaved() {
+                        self.recovery.adopt_scan(&s, &file.path, old)?;
+                    } else {
+                        self.recovery.forget(&old)?;
+                    }
+                }
+                Ok(reply)
             }
             Command::Unsaved => to_json(self.recovery.list(&self.places.cache.join("work"))),
             Command::Recover { id } if self.recovery.has_draft(&id) => self.recover_draft(&id),
@@ -4263,7 +4281,7 @@ impl Broker {
             mail.stop_all();
         }
         self.transfers.close();
-        self.queue.close();
+        self.queue.close(Some(&self.batches));
         for (_, w) in self.tables.lock().unwrap_or_else(|e| e.into_inner()).drain() {
             w.cancel();
             w.end();

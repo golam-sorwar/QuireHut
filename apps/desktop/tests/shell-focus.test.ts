@@ -2,13 +2,34 @@ import { flushPromises, mount, shallowMount } from '@vue/test-utils';
 import { afterEach, expect, it, vi } from 'vitest';
 import App from '@/App.vue';
 import ModalDialog from '@/components/ModalDialog.vue';
-import { activeId, closing, jobs, running, settings, show, tabs, unsaved } from '@/lib/store';
+import { activeId, closing, jobs, leaving, running, settings, show, tabs, unsaved, type Tab } from '@/lib/store';
 
 afterEach(() => {
   activeId.value = 'home';
   tabs.splice(1);
   closing.value = null;
+  leaving.value = null;
   unsaved.clear();
+});
+
+it('warns that closing a recovered scan discards unsaved work without promising an original', async () => {
+  const title = 'Scanned page 001.png';
+  const w = shallowMount(App, { attachTo: document.body, global: { stubs: { ModalDialog: false } } });
+  try {
+    closing.value = { id: 'scan', kind: 'document', title, session: { dirty: true } } as Tab;
+    await w.vm.$nextTick();
+    expect(w.get('.dialog p').text()).toContain(title);
+    expect(w.get('.dialog p').text()).toContain('discards');
+    expect(w.get('.dialog p').text()).not.toContain('on disk');
+    await w.get('.dialog').trigger('keydown', { key: 'Escape' });
+    leaving.value = { unsaved: [title], working: false, snapshot: '' };
+    await w.vm.$nextTick();
+    expect(w.get('.dialog p').text()).toContain(title);
+    expect(w.get('.dialog p').text()).toContain('discards');
+    expect(w.get('.dialog p').text()).not.toContain('on disk');
+  } finally {
+    w.unmount();
+  }
 });
 
 it('includes the visible Running label and job count in its accessible name', () => {

@@ -109,9 +109,9 @@ Choose the Debian package for Ubuntu 24.04 or Debian 13 and later. On other rece
 
 Versions 1.3.0 and 1.3.1 enabled Reader Mode by default. In both versions, Browser drafts last only until you close the window. After upgrading past 1.3.1, bookmarks, saved tab addresses and preferences stay on this device. You can’t manage them in Browser, and QuireHut won’t transfer them to your usual browser automatically.
 
-**Writing Assistant** remains available for offline edits in Markdown Studio. In compatible local trials on Linux and Windows, enable Browser in **Settings → Manage Features** to use Browser drafts or the optional local Ollama action. These trials are unavailable on Mac.
+Enable **Writing Assistant** in **Settings → Manage Features** for offline edits in Markdown Studio. Browser drafts and the optional local Ollama action also require **Browser** to be enabled in a compatible local trial on Linux or Windows. These trials are unavailable on Mac.
 
-In a trial build, **Keep unfinished work** can retain one Browser draft. Check its recovery message or send it to Markdown Studio and save it. Website edits and temporary sign-ins are not recovered. Browser close review also applies before quitting, installing an update, disabling Browser or resetting features; **Keep open** and **Send to Studio** cancel that action.
+In a trial build, **Keep unfinished work** can retain one Browser draft. Check its recovery message or send it to Markdown Studio and save it. Website edits and temporary sign-ins are not recovered. Browser close review also applies before quitting, disabling Browser or resetting features; **Keep open** and **Send to Studio** cancel that action.
 
 ## First steps
 

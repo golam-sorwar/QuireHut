@@ -40,6 +40,8 @@ quirehut-cli copy /media/card --to ~/Pictures --report copied.csv
 
 For a long batch, choose a new file for `--state`. After interruption, use `--retry-failed` with that file and the same inputs, settings and destination. Keep the progress file beside the state file until recovery finishes.
 
+With `--retry-failed`, `--conflict replace` saves a numbered copy when the name is taken. This keeps earlier inputs and results intact.
+
 For a list of files to transfer, choose a new output name. Choose a progress file separate from the list and the transferred files. Names differing only in letter case are reserved too.
 
 Before a folder sync that deletes files, review the preview. Then supply `--max-deletes N` alongside both deletion confirmations.

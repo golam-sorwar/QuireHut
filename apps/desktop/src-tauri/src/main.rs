@@ -69,26 +69,34 @@ async fn call(
             .await
             .map_err(|_| FfError::WorkerCrashed)?
     } else {
-        let transfer = (command["do"] == "markdown" && command["ask"]["act"] == "new")
-            .then(|| command["ask"].get("transfer").cloned())
-            .flatten();
-        let result = run(broker, command).await;
-        let receipt = match &result {
-            Ok(Reply::Json(v)) => v
-                .get("receipt")
-                .map(|r| (r.clone(), v["session"].as_str().map(str::to_owned))),
-            Err(_) => transfer.map(|r| (r, None)),
+        let ask = &command["ask"];
+        let transfer = match (command["do"].as_str(), ask["act"].as_str()) {
+            (Some("markdown"), Some("new")) => ask.get("transfer").map(|t| {
+                // Only the broker can confirm a recovery copy.
+                serde_json::json!({"id":t["id"], "revision":t["revision"]})
+            }),
+            (Some("markdown"), Some("close")) => {
+                let b = broker.clone();
+                let session = ask["session"].as_str().unwrap_or_default().to_owned();
+                tauri::async_runtime::spawn_blocking(move || b.markdown_session_transfer(&session))
+                    .await
+                    .map_err(|_| FfError::WorkerCrashed)?
+                    .map(|t| serde_json::json!(t))
+            }
             _ => None,
         };
-        if let Some((receipt, session)) = receipt {
+        let result = run(broker, command).await;
+        let receipt = match &result {
+            Ok(Reply::Json(v)) => v.get("receipt").cloned().or(transfer),
+            _ => transfer,
+        };
+        if let Some(receipt) = receipt {
             // Keep the async runtime free while a native close question holds the pipe.
             // Do not expose a new tab for disposal before returning its receipt.
             let browser = features.inner().clone();
             let broker = app.inner().clone();
             let _ = tauri::async_runtime::spawn_blocking(move || {
-                browser.receipt(&receipt, generation, || {
-                    session.is_some_and(|id| broker.markdown_open(&id))
-                })
+                browser.receipt(&receipt, generation, |id| broker.markdown_transfer_closed(id))
             })
             .await;
         }
