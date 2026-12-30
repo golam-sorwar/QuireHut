@@ -263,6 +263,9 @@ fn initial_state<R: tauri::Runtime>(builder: tauri::Builder<R>, files: Vec<PathB
         .manage(api_send::Session::default())
         .manage(updates::Updates::default())
         .manage(capture::CaptureSession::default())
+        .manage(capture::overlay::OverlayState::default())
+        .manage(capture::card::CardState::default())
+        .manage(capture::pins::PinState::new())
         .manage(preview::Stills::default())
 }
 
@@ -409,6 +412,7 @@ fn main() {
         }
         tauri::RunEvent::Exit => {
             app.state::<preview::Stills>().forget_all();
+            app.state::<capture::pins::PinState>().close_all(app);
             let broker = app.state::<Arc<Broker>>();
             if app.state::<Leaving>().0.load(Ordering::Acquire) {
                 broker.close_cleanly();
@@ -552,7 +556,12 @@ mod tests {
             } else {
                 assert!(perms.is_empty(), "{window} needs no command");
             }
-            assert!(text.contains(&format!("\"windows\": [\"{window}\"]")));
+            assert!(
+                text.contains(&format!("\"windows\": [\"{window}\"]"))
+                    || text.contains(&format!("\"windows\": [\"{window}\", \"{window}-*\"]"))
+                    || text.contains(&format!("\"windows\": [\"{window}\", \"{window}-1\", \"{window}-2\"]")),
+                "{window} has unexpected window targets"
+            );
             own.push((window, perms));
         }
         for (window, perms) in &own {

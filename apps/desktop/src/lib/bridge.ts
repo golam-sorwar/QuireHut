@@ -718,11 +718,19 @@ export interface PinOpenAsk {
   take: string;
   x?: number;
   y?: number;
+  width?: number;
+  height?: number;
+  label?: string;
 }
 
 export interface PinActAsk {
   action: string;
   token?: string;
+  dx?: number;
+  dy?: number;
+  width?: number;
+  opacity?: number;
+  clickThrough?: boolean;
 }
 
 export interface SideWindowAsk {

@@ -1,7 +1,7 @@
 {
   "identifier": "capture-pin",
   "description": "The pinned picture may choose an action for itself, drag itself, and hear its own window events.",
-  "windows": ["capture-pin"],
+  "windows": ["capture-pin", "capture-pin-*"],
   "permissions": [
     "core:event:allow-listen",
     "core:event:allow-unlisten",

@@ -1,4 +1,5 @@
 //! Native screen capture commands, monitor discovery, floating recording controller and shared session state.
+pub mod card;
 pub mod engine;
 #[cfg(debug_assertions)]
 mod fake;
@@ -7,6 +8,8 @@ pub mod keys;
 mod linux;
 #[cfg(target_os = "macos")]
 mod mac;
+pub mod overlay;
+pub mod pins;
 mod session;
 #[cfg(any(target_os = "windows", test))]
 mod windows;
@@ -617,20 +620,7 @@ pub struct CardActAsk {
     pub name: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize, Default)]
-#[serde(rename_all = "camelCase", default)]
-pub struct PinOpenAsk {
-    pub take: String,
-    pub x: Option<i32>,
-    pub y: Option<i32>,
-}
-
-#[derive(Debug, Clone, Deserialize, Default)]
-#[serde(rename_all = "camelCase", default)]
-pub struct PinActAsk {
-    pub action: String,
-    pub token: Option<String>,
-}
+pub use pins::{PinActAsk, PinOpenAsk};
 
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
@@ -694,78 +684,56 @@ pub fn overlay_open(
     app: AppHandle,
     session: State<'_, CaptureSession>,
     stills: State<'_, crate::preview::Stills>,
+    state: State<'_, overlay::OverlayState>,
     ask: OverlayOpenAsk,
 ) -> Result<Vec<String>, FfError> {
-    if ask.mode.is_empty() || ask.mode.len() > 40 {
-        return Err(FfError::invalid("choose a capture mode"));
-    }
-    let Some(still) = session.engine().stills(&StillAsk::default())?.into_iter().next() else {
-        return Err(FfError::invalid("no screen picture is available"));
-    };
-    let png = crate::preview::encode_png(still.width, still.height, &still.rgba)?;
-    stills.forget_all();
-    let token = stills.remember(png)?;
-    if let Some(old) = app.get_webview_window("capture-overlay") {
-        let _ = old.close();
-    }
-    let url = WebviewUrl::App(format!("index.html?window=capture-overlay&token={token}").into());
-    let win = match WebviewWindowBuilder::new(&app, "capture-overlay", url)
-        .title("QuireHut capture")
-        .decorations(false)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        .fullscreen(true)
-        .build()
-    {
-        Ok(win) => win,
-        Err(_) => {
-            stills.forget(&token);
-            return Err(FfError::invalid("the capture overlay window is not available"));
-        }
-    };
-    let shown = token.clone();
-    let handle = app.clone();
-    win.on_window_event(move |event| {
-        if let WindowEvent::Destroyed = event {
-            if let Some(s) = handle.try_state::<crate::preview::Stills>() {
-                s.forget(&shown);
-            }
-        }
-    });
-    Ok(vec![token])
+    overlay::open(&app, &session, &stills, &state, ask)
 }
 
 #[tauri::command]
 pub fn overlay_done(
     app: AppHandle,
+    broker: State<'_, Arc<Broker>>,
     stills: State<'_, crate::preview::Stills>,
+    state: State<'_, overlay::OverlayState>,
     ask: OverlayDoneAsk,
+) -> Result<Option<serde_json::Value>, FfError> {
+    overlay::done(&app, &broker, &stills, &state, ask)
+}
+
+#[tauri::command]
+pub fn card_open(
+    app: AppHandle,
+    broker: State<'_, Arc<Broker>>,
+    state: State<'_, card::CardState>,
+    ask: CardOpenAsk,
+) -> Result<bool, FfError> {
+    state.open(&app, &broker, &ask)
+}
+
+#[tauri::command]
+pub fn card_act(
+    app: AppHandle,
+    broker: State<'_, Arc<Broker>>,
+    state: State<'_, card::CardState>,
+    ask: CardActAsk,
 ) -> Result<(), FfError> {
-    stills.forget(&ask.token);
-    if let Some(overlay) = app.get_webview_window("capture-overlay") {
-        let _ = overlay.close();
-    }
-    Ok(())
+    state.act(&app, &broker, &ask)
 }
 
 #[tauri::command]
-pub fn card_open(_app: AppHandle, _broker: State<'_, Arc<Broker>>, _ask: CardOpenAsk) -> Result<bool, FfError> {
-    Err(not_available("the capture card"))
+pub fn pin_open(
+    app: AppHandle,
+    broker: State<'_, Arc<Broker>>,
+    state: State<'_, pins::PinState>,
+    ask: PinOpenAsk,
+) -> Result<bool, FfError> {
+    state.open(&app, &broker, ask)
 }
 
 #[tauri::command]
-pub fn card_act(_app: AppHandle, _broker: State<'_, Arc<Broker>>, _ask: CardActAsk) -> Result<(), FfError> {
-    Err(not_available("the capture card"))
-}
-
-#[tauri::command]
-pub fn pin_open(_app: AppHandle, _broker: State<'_, Arc<Broker>>, _ask: PinOpenAsk) -> Result<bool, FfError> {
-    Err(not_available("the capture pin"))
-}
-
-#[tauri::command]
-pub fn pin_act(_app: AppHandle, _ask: PinActAsk) -> Result<(), FfError> {
-    Err(not_available("the capture pin"))
+pub fn pin_act(app: AppHandle, state: State<'_, pins::PinState>, ask: PinActAsk) -> Result<(), FfError> {
+    state.act(&app, ask)
 }
 
 #[tauri::command]
