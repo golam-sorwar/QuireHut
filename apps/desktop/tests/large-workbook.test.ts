@@ -298,6 +298,73 @@ it('edits the last visible row through one sparse message and restores the exact
     w.unmount();
   }
 });
+it('keeps a typed cell in its own record by leaving the order and the filters alone until it is finished', async () => {
+  let order = ['Item', 'Zinc', 'Apple'],
+    revision = 0;
+  call.mockReset().mockImplementation(async (_, { kind, params }) => {
+    const { version } = params;
+    const state = () => ({ revision, rows: 3, heading: 1, changes: revision, dirty: !!revision, changedSheets: ['List'] });
+    const sheet = { version, rows: 3, columns: 1, heading: 1, name: 'List', sourceColumns: [1], headings: ['Item'] };
+    if (['table.open', 'table.preview'].includes(kind))
+      return { ...sheet, widths: [], looks: [], notices: [], book: { sheets: [{ name: 'List' }] }, state: state() };
+    if (kind === 'table.view' && params.choices) return { version, choices: [] };
+    if (kind === 'table.view') {
+      if (params.query.sort.length) order = ['Item', 'Apple', 'Zinc'];
+      return sheet;
+    }
+    if (kind === 'table.window')
+      return { version, data: params.rows.map((row: number) => ({ row, source: row, values: [order[row - 1]], styles: [] })) };
+    if (kind === 'table.change') {
+      order[params.edits[0].row - 1] = params.edits[0].value;
+      revision++;
+      return { version, ...state() };
+    }
+    if (kind === 'table.cell')
+      return { version, source: params.row, cell: { text: order[params.row - 1], raw: order[params.row - 1], kind: 'text' } };
+    return { version };
+  });
+  const w = mount(LargeWorkbook, {
+    props: { file: { name: 'List.csv', bytes: 90000000, handle: 'one', revision: 'x', info: null, error: null } },
+  });
+  try {
+    const button = (label: string) =>
+      w.findAll('button').find((b) => b.text().trim() === label || b.attributes('aria-label') === label)!;
+    const press = async (label: string) => {
+      await button(label).trigger('click');
+      await flushPromises();
+    };
+    const views = () => call.mock.calls.filter(([, p]) => p.kind === 'table.view' && !p.params.choices);
+    await flushPromises();
+    const grid = w.get('[role=grid]');
+    await grid.trigger('keydown', { key: 'ArrowDown' });
+    await flushPromises();
+    await press('Filter');
+    await grid.trigger('keydown', { key: 'Z' });
+    await flushPromises();
+    const line = w.get<HTMLTextAreaElement>('[aria-label="Value or formula"]');
+    await line.setValue('Zinc plates');
+    for (const label of ['Apply filter', 'Sort ascending', 'Sort descending']) {
+      expect(button(label).attributes('disabled'), label).toBeDefined();
+      await press(label);
+    }
+    // A view that was kept and the rows behind a summary change the order too.
+    w.findComponent({ name: 'SavedViews' }).vm.$emit('show', [], [{ col: 1, number: false, desc: false }]);
+    await flushPromises();
+    expect(w.text()).toContain('Finish the current cell first.');
+    expect(views()).toEqual([]);
+    await line.trigger('keydown', { key: 'Enter' });
+    await flushPromises();
+    expect(call.mock.calls.find(([, p]) => p.kind === 'table.change')?.[1].params.edits).toMatchObject([
+      { row: 2, column: 1, value: 'Zinc plates' },
+    ]);
+    expect(order).toEqual(['Item', 'Zinc plates', 'Apple']);
+    // With the cell finished, the same button sorts.
+    await press('Sort ascending');
+    expect(views().at(-1)?.[1].params.query.sort).toMatchObject([{ col: 1, desc: false }]);
+  } finally {
+    w.unmount();
+  }
+});
 it('sends replace and cleaning to the worker rather than gathering rows on the page', async () => {
   const w = await openCell('Example');
   try {
