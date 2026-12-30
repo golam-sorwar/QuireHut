@@ -446,7 +446,7 @@ defineExpose({
         }}
       </p>
       <div class="row">
-        <button type="button" class="btn primary" @click="pick">Open a picture…</button>
+        <button type="button" class="btn" @click="pick">Open a picture…</button>
         <button type="button" class="btn" @click="pasteFromClipboard">Paste from clipboard</button>
       </div>
     </div>

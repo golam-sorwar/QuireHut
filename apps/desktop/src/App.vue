@@ -70,7 +70,7 @@ const narrow = ref(false),
   inStudio = computed(
     () =>
       !!apiFrame.value ||
-      (active.value.kind === 'tool' && ['document-studio', 'data-studio', 'notes'].includes(active.value.tool)),
+      (active.value.kind === 'tool' && ['document-studio', 'data-studio', 'notes', 'capture'].includes(active.value.tool)),
   ),
   collapsed = computed(() => inStudio.value || inCare.value || settings.sidebarCollapsed || narrow.value),
   showAmbient = computed(() => {

@@ -5,6 +5,8 @@ import type { OpenedFile } from '@/bindings/OpenedFile';
 import AreaDraw from '@/components/AreaDraw.vue';
 import { application, duration, type Host, type Sink } from '@/lib/capture';
 import { mediaUrl } from '@/lib/clip';
+import RecordingTime from '../ui/RecordingTime.vue';
+import SoundMeter from '../ui/SoundMeter.vue';
 import { bytes } from '@/lib/format';
 import { notify, openTool, tabs } from '@/lib/store';
 import { useCaptureSession } from '../session';
@@ -204,13 +206,11 @@ defineExpose({ record, showRecording });
       <div class="row">
         <span v-if="rec.phase === 'recording' || rec.phase === 'paused'" class="dot" :class="rec.phase" aria-hidden="true" />
         <strong role="status">{{ says }}</strong>
-        <span
+        <RecordingTime
           v-if="['recording', 'paused', 'saving', 'done'].includes(rec.phase)"
-          class="num"
-          role="timer"
+          :ms="rec.elapsed"
           data-testid="recording-timer"
-          >{{ duration(rec.elapsed) }}</span
-        >
+        />
         <span v-if="rec.bytes" class="muted num">{{ bytes(rec.bytes) }}</span>
         <span v-if="rec.bookmarks.length" class="muted num">
           · {{ rec.bookmarks.length }} mark{{ rec.bookmarks.length === 1 ? '' : 's' }}
@@ -240,13 +240,7 @@ defineExpose({ record, showRecording });
         <button v-if="rec.phase === 'recording'" type="button" class="btn" data-testid="record-pause" @click="recorder.pause">
           Pause
         </button>
-        <button
-          v-if="rec.phase === 'paused'"
-          type="button"
-          class="btn primary"
-          data-testid="record-resume"
-          @click="recorder.resume"
-        >
+        <button v-if="rec.phase === 'paused'" type="button" class="btn" data-testid="record-resume" @click="recorder.resume">
           Resume
         </button>
         <button
@@ -269,9 +263,23 @@ defineExpose({ record, showRecording });
         </button>
       </div>
       <div v-else-if="rec.phase === 'recoverable'" class="row">
-        <button type="button" class="btn primary" data-testid="record-retry" @click="recorder.retry()">Try again</button>
+        <button type="button" class="btn" data-testid="record-retry" @click="recorder.retry()">Try again</button>
         <button type="button" class="btn quiet" @click="askDiscard(rec.take)">Discard</button>
       </div>
+    </div>
+
+    <div v-if="!running && (rec.phase === 'idle' || rec.phase === 'done')" class="row">
+      <button type="button" class="btn" data-testid="record-start" :disabled="!!can.record" @click="record">
+        Start recording
+      </button>
+    </div>
+
+    <div v-if="rec.phase === 'recording' || rec.phase === 'paused'" class="row meter-row" data-testid="recording-meter">
+      <SoundMeter :active="true" :stream="rec.live" label="Recording sound" />
+      <span class="muted small">
+        {{ rec.microphone ? (rec.micMuted ? 'Microphone muted' : 'Microphone on') : 'Microphone off' }}
+        <template v-if="rec.computer === 'on'"> · Computer sound on</template>
+      </span>
     </div>
 
     <p v-if="sound" class="muted" :class="{ 'note warn': sound.missing }" role="status" data-testid="recording-sound">
@@ -283,7 +291,7 @@ defineExpose({ record, showRecording });
     <template v-if="rec.phase === 'choosing' && rec.live && rec.size">
       <p class="muted">Nothing is recorded yet. Drag over the picture, or use the middle and adjust it.</p>
       <div class="row">
-        <button type="button" class="btn primary" :disabled="!videoArea" @click="videoArea && recorder.choose(videoArea)">
+        <button type="button" class="btn" :disabled="!videoArea" @click="videoArea && recorder.choose(videoArea)">
           Record this area
         </button>
         <button type="button" class="btn" @click="videoArea = middle(rec.size)">Use the middle</button>
@@ -338,7 +346,7 @@ defineExpose({ record, showRecording });
         </span>
         <button
           type="button"
-          class="btn primary"
+          class="btn"
           data-testid="save-recording"
           :disabled="savingTakes.has(rec.result.take)"
           @click="saveTake(rec.result.take)"

@@ -272,7 +272,17 @@ onBeforeUnmount(() => {
   releaseScrollStream();
 });
 
-defineExpose({ shoot, shooting });
+defineExpose({
+  shoot,
+  shooting,
+  startScrolling,
+  addScrollFrame,
+  undoScrollFrame,
+  finishScrolling,
+  cancelScrolling,
+  scrollActive,
+  scrollCount,
+});
 </script>
 
 <template>
@@ -286,11 +296,11 @@ defineExpose({ shoot, shooting });
       <h3>Guided scrolling capture</h3>
       <p class="muted">{{ scrollNote }}</p>
       <div class="row">
-        <button type="button" class="btn primary" :disabled="scrollWorking || !canTakeShot" @click="addScrollFrame">
+        <button type="button" class="btn" :disabled="scrollWorking || !canTakeShot" @click="addScrollFrame">
           {{ scrollWorking ? 'Capturing…' : scrollCount ? 'Add next scrolled frame' : 'Capture first frame' }}
         </button>
         <button type="button" class="btn" :disabled="!scrollCount || scrollWorking" @click="undoScrollFrame">Undo last</button>
-        <button type="button" class="btn primary" :disabled="!scrollPreview || scrollWorking" @click="finishScrolling">
+        <button type="button" class="btn" :disabled="!scrollPreview || scrollWorking" @click="finishScrolling">
           Finish &amp; stitch
         </button>
         <button type="button" class="btn quiet" @click="cancelScrolling">Cancel</button>
@@ -330,7 +340,7 @@ defineExpose({ shoot, shooting });
         </template>
       </p>
       <div class="row">
-        <button type="button" class="btn primary" data-testid="take-picture" :disabled="!canTakeShot || shooting" @click="shoot">
+        <button type="button" class="btn" data-testid="take-picture" :disabled="!canTakeShot || shooting" @click="shoot">
           {{ shooting ? 'Capturing…' : 'Take a screen picture' }}
         </button>
         <button v-if="shooting && countdown" type="button" class="btn" @click="abandon = true">Cancel</button>
@@ -345,13 +355,22 @@ defineExpose({ shoot, shooting });
   display: flex;
   flex-direction: column;
   gap: 12px;
+  min-width: 0;
+  max-width: 100%;
   padding: 20px;
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: var(--r);
+  overflow-wrap: anywhere;
+}
+.stage-card .row {
+  flex-wrap: wrap;
 }
 .empty-stage {
   max-width: 560px;
+}
+.stack > * {
+  min-width: 0;
 }
 .stage-card h3 {
   margin: 0;

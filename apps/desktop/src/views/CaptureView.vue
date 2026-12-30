@@ -1,19 +1,29 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, useTemplateRef } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue';
 import type { OpenedFile } from '@/bindings/OpenedFile';
 import AppIcon from '@/components/AppIcon.vue';
 import ModalDialog from '@/components/ModalDialog.vue';
 import SegmentedControl from '@/components/SegmentedControl.vue';
-import ToolShell from '@/components/ToolShell.vue';
+import type { MenuEntry } from '@/components/work/action';
+import SidePanel from '@/components/work/SidePanel.vue';
+import StatusBar from '@/components/work/StatusBar.vue';
+import StudioHeader from '@/components/work/StudioHeader.vue';
+import ToolButton from '@/components/work/ToolButton.vue';
+import ToolGroup from '@/components/work/ToolGroup.vue';
+import ToolRow from '@/components/work/ToolRow.vue';
 import InspectOptions from '@/capture/inspect/InspectOptions.vue';
 import InspectStage from '@/capture/inspect/InspectStage.vue';
+import CapturePlaces from '@/capture/library/CapturePlaces.vue';
 import RecentTray from '@/capture/library/RecentTray.vue';
+import { isFavourite, tagCounts, toggleFavourite } from '@/capture/library/meta';
 import RecordOptions from '@/capture/record/RecordOptions.vue';
 import RecordStage from '@/capture/record/RecordStage.vue';
 import ShotOptions from '@/capture/shot/ShotOptions.vue';
 import ShotStage, { type ShotSource } from '@/capture/shot/ShotStage.vue';
 import { useCaptureSession } from '@/capture/session';
 import { useTakes } from '@/capture/takes';
+import ChosenCapture from '@/capture/ui/ChosenCapture.vue';
+import RecordingTime from '@/capture/ui/RecordingTime.vue';
 import {
   native,
   nativeCaptureCapabilities,
@@ -31,9 +41,13 @@ import {
   type Host,
   type Sink,
 } from '@/lib/capture';
+import { bytes } from '@/lib/format';
+import { combo, label } from '@/lib/shortcuts';
 import { activeId, unsaved } from '@/lib/store';
+import type { IconName } from '@/lib/icons';
 
 type Mode = 'screenshot' | 'record' | 'inspect';
+type Tool = 'area' | 'window' | 'screen' | 'scrolling' | 'text' | 'colour' | 'record';
 
 const props = defineProps<{
   id: string;
@@ -54,6 +68,7 @@ const initialMode = (): Mode => {
   return 'screenshot';
 };
 const mode = ref<Mode>(initialMode());
+const tool = ref<Tool>(mode.value === 'record' ? 'record' : mode.value === 'inspect' ? 'text' : 'area');
 
 const nativeCaps = ref<NativeCaptureCapabilities | null>(null);
 const monitors = ref<NativeMonitor[]>([]);
@@ -76,7 +91,7 @@ const canTakeShot = computed(() => !can.picture || !!nativeCaps.value?.nativeScr
 /* ── Shared session and takes ── */
 
 const session = useCaptureSession(props.host, props.sink);
-const { rec, activePreset, microphone, computer, running, dropping, recordingSaved, dropRecording } = session;
+const { rec, activePreset, microphone, computer, onlyArea, running, dropping, recordingSaved, dropRecording } = session;
 const estMbMin = computed(() =>
   estimatedMbPerMinute(
     activePreset.value.videoBitsPerSecond,
@@ -84,19 +99,30 @@ const estMbMin = computed(() =>
   ),
 );
 
-const recentOpen = ref(false);
+const recentOpen = ref(true);
+const panelOpen = ref(true);
+const loadingTakes = ref(true);
+const query = ref('');
+const place = ref('all');
+const placeTag = ref('');
+const selectedTake = ref('');
+const searchBox = useTemplateRef<HTMLInputElement>('searchBox');
 const shotStage = useTemplateRef<InstanceType<typeof ShotStage>>('shotStage');
 const recordStage = useTemplateRef<InstanceType<typeof RecordStage>>('recordStage');
 const inspectStage = useTemplateRef<InstanceType<typeof InspectStage>>('inspectStage');
 
 const takes = useTakes(sink, session, {
-  openInspect: (file, take, alreadySaved) => inspectStage.value?.show(file, take, alreadySaved),
+  openInspect: (file, take, alreadySaved) => {
+    panelOpen.value = true;
+    void inspectStage.value?.show(file, take, alreadySaved);
+  },
   openRecording: (take, file, saved, details) => recordStage.value?.showRecording(take, file, saved, details),
   setInspectMode: () => {
     mode.value = 'inspect';
   },
   closeTray: () => {
-    recentOpen.value = false;
+    // The library stays in the middle; opening a take only brings its panel forward.
+    panelOpen.value = true;
   },
   forgetPicture: (take) => inspectStage.value?.forgetTake(take),
   markPictureSaved: (take) => inspectStage.value?.markSaved(take),
@@ -104,6 +130,365 @@ const takes = useTakes(sink, session, {
 });
 
 const showPicture = (file: OpenedFile, take?: string, alreadySaved = false) => inspectStage.value?.show(file, take, alreadySaved);
+
+/* ── Library places, counts and chosen capture ── */
+
+interface TakeSummary {
+  take: string;
+  kind: 'screenshot' | 'recording';
+  status: string;
+  label: string;
+  bytes: number;
+}
+const allTakes = computed<TakeSummary[]>(() => {
+  const map = new Map<string, TakeSummary>();
+  for (const disk of takes.diskTakes)
+    map.set(disk.take, {
+      take: disk.take,
+      kind: disk.kind,
+      status: disk.status,
+      label: disk.label || (disk.kind === 'screenshot' ? 'Screenshot' : 'Recording'),
+      bytes: disk.bytes ?? 0,
+    });
+  for (const item of takes.sessionTakes)
+    map.set(item.take, {
+      take: item.take,
+      kind: item.kind,
+      status: item.status,
+      label: item.label,
+      bytes: item.bytes ?? 0,
+    });
+  return [...map.values()];
+});
+const countLabel = computed(() => (allTakes.value.length === 1 ? '1 capture' : `${allTakes.value.length} captures`));
+const totalBytes = computed(() => allTakes.value.reduce((sum, item) => sum + (item.bytes || 0), 0));
+const counts = computed<Record<string, number>>(() => {
+  const list = allTakes.value;
+  return {
+    all: list.length,
+    pictures: list.filter((item) => item.kind === 'screenshot').length,
+    videos: list.filter((item) => item.kind === 'recording').length,
+    guides: list.filter((item) => /scroll/i.test(item.label)).length,
+    favourites: list.filter((item) => isFavourite(item.take)).length,
+    unsaved: list.filter((item) => item.status !== 'saved').length,
+  };
+});
+const tags = computed(() => tagCounts(allTakes.value.map((item) => item.take)));
+const chosen = computed(() => allTakes.value.find((item) => item.take === selectedTake.value));
+const hasChosen = computed(() => !!chosen.value);
+
+function pickPlace(of: string, tag = ''): void {
+  if (tag && placeTag.value === tag) {
+    placeTag.value = '';
+    return;
+  }
+  place.value = of;
+  placeTag.value = tag;
+}
+function selectTake(take: string): void {
+  selectedTake.value = take;
+  panelOpen.value = true;
+}
+function focusSearch(): void {
+  searchBox.value?.focus();
+}
+
+/* ── Available tools ── */
+
+const areaOk = computed(() => (nativeCaps.value?.nativeScreenshot ? !!nativeCaps.value.nativeAreaScreenshot : !can.picture));
+const windowOk = computed(() => (nativeCaps.value?.nativeScreenshot ? !!nativeCaps.value.nativeWindowScreenshot : !can.picture));
+const screenOk = computed(() => (nativeCaps.value?.nativeScreenshot ? !!nativeCaps.value.nativeDisplayScreenshot : !can.picture));
+
+const tools = computed<{ id: Tool; label: string; icon: IconName; hint: string; combo?: string }[]>(() => {
+  const list: { id: Tool; label: string; icon: IconName; hint: string; combo?: string; available: boolean }[] = [
+    {
+      id: 'area',
+      label: 'Area',
+      icon: 'crop',
+      hint: 'Take a picture of an area',
+      combo: 'capture-area',
+      available: areaOk.value,
+    },
+    { id: 'window', label: 'Window', icon: 'browser', hint: 'Take a picture of a window', available: windowOk.value },
+    { id: 'screen', label: 'Screen', icon: 'desktop', hint: 'Take a picture of the screen', available: screenOk.value },
+    { id: 'scrolling', label: 'Scrolling', icon: 'layers', hint: 'Stitch a scrolling page', available: !can.picture },
+    { id: 'text', label: 'Text', icon: 'scan-text', hint: 'Read text from a picture', available: true },
+    { id: 'colour', label: 'Colour', icon: 'text-colour', hint: 'Pick a colour from a picture', available: true },
+    // The capture guide has no engine on this version, so it is not offered.
+    { id: 'record', label: 'Record', icon: 'video', hint: 'Record your screen', combo: 'capture-record', available: !can.record },
+  ];
+  return list.filter((item) => item.available);
+});
+
+function chooseTool(id: Tool): void {
+  panelOpen.value = true;
+  selectedTake.value = '';
+  tool.value = id;
+  if (id === 'record') {
+    mode.value = 'record';
+  } else if (id === 'text' || id === 'colour') {
+    mode.value = 'inspect';
+    if (id === 'colour' && inspectStage.value) inspectStage.value.inspect.tool = 'colour';
+  } else if (id === 'scrolling') {
+    mode.value = 'screenshot';
+    void shotStage.value?.startScrolling();
+  } else {
+    shotSource.value = id === 'screen' ? 'display' : id;
+    mode.value = 'screenshot';
+  }
+}
+
+watch(mode, (next) => {
+  panelOpen.value = true;
+  if (next === 'record') {
+    tool.value = 'record';
+    selectedTake.value = '';
+  } else if (next === 'screenshot') {
+    if (tool.value !== 'scrolling') tool.value = shotSource.value === 'display' ? 'screen' : shotSource.value;
+    selectedTake.value = '';
+  } else if (next === 'inspect') {
+    if (tool.value !== 'text' && tool.value !== 'colour') tool.value = 'text';
+  }
+});
+
+/* ── Actions ── */
+
+function newCapture(): void {
+  panelOpen.value = true;
+  selectedTake.value = '';
+  if (mode.value === 'record') {
+    if (!can.record && !running.value) recordStage.value?.record();
+    return;
+  }
+  if (mode.value === 'inspect') {
+    if (!inspectStage.value?.picture) void inspectStage.value?.inspect.pick();
+    return;
+  }
+  if (tool.value === 'scrolling') {
+    void (shotStage.value?.scrollActive ? shotStage.value.addScrollFrame() : shotStage.value?.startScrolling());
+    return;
+  }
+  if (canTakeShot.value) void shotStage.value?.shoot();
+}
+const newCaptureDisabled = computed(() => {
+  if (mode.value === 'record') return !!can.record || running.value;
+  if (mode.value === 'screenshot') return !canTakeShot.value;
+  return false;
+});
+
+function captureSource(source: ShotSource): void {
+  shotSource.value = source;
+  tool.value = source === 'display' ? 'screen' : source;
+  mode.value = 'screenshot';
+  selectedTake.value = '';
+  panelOpen.value = true;
+  if (canTakeShot.value) void shotStage.value?.shoot();
+}
+function startScrollingCapture(): void {
+  mode.value = 'screenshot';
+  tool.value = 'scrolling';
+  selectedTake.value = '';
+  panelOpen.value = true;
+  void shotStage.value?.startScrolling();
+}
+function openPicture(): void {
+  mode.value = 'inspect';
+  panelOpen.value = true;
+  void inspectStage.value?.inspect.pick();
+}
+function chosenId(): string {
+  return inspectStage.value?.picture?.take || selectedTake.value || rec.result?.take || '';
+}
+function saveChosen(): void {
+  const p = inspectStage.value?.picture;
+  if (mode.value === 'inspect' && p) {
+    void inspectStage.value?.inspect.savePictureFormatted();
+    return;
+  }
+  const id = chosenId();
+  if (id) void takes.saveTake(id);
+}
+function copyChosen(): void {
+  const p = inspectStage.value?.picture;
+  if (mode.value === 'inspect' && p?.take) {
+    void takes.copyTake(p.take, false);
+    return;
+  }
+  const id = chosenId();
+  if (id) void takes.copyTake(id, chosen.value?.kind === 'recording');
+}
+function discardChosen(): void {
+  const p = inspectStage.value?.picture;
+  if (mode.value === 'inspect' && p) {
+    inspectStage.value?.inspect.forgetPicture(true);
+    return;
+  }
+  const id = chosenId();
+  if (id) takes.askDiscard(id);
+}
+
+function startRecording(): void {
+  mode.value = 'record';
+  panelOpen.value = true;
+  if (!running.value && !can.record) recordStage.value?.record();
+}
+function stopRecording(): void {
+  if (rec.phase === 'recording' || rec.phase === 'paused') void session.handleAction('stop');
+  else if (rec.phase === 'countdown') void session.handleAction('toggle-recording');
+}
+function togglePause(): void {
+  void session.handleAction('toggle-pause');
+}
+
+const menus = computed<Record<string, readonly MenuEntry[]>>(() => {
+  const id = chosenId();
+  const recording = rec.phase === 'recording' || rec.phase === 'paused';
+  const picture = inspectStage.value?.picture;
+  return {
+    File: [
+      { label: 'New capture', icon: 'plus', run: newCapture, disabled: newCaptureDisabled.value },
+      { label: 'Open a picture…', icon: 'image', run: openPicture },
+      { label: 'Save chosen capture…', icon: 'save', run: saveChosen, disabled: !id && !picture, divide: true },
+      { label: 'Copy chosen capture', icon: 'copy', run: copyChosen, disabled: !id && !picture },
+      { label: 'Discard chosen capture', icon: 'trash', run: discardChosen, disabled: !id && !picture },
+    ],
+    Edit: [
+      {
+        label: 'Annotate or redact',
+        icon: 'pen',
+        run: () => {
+          if (picture) void inspectStage.value?.inspect.edit('mark');
+        },
+        disabled: !picture,
+      },
+      {
+        label: 'Crop',
+        icon: 'crop',
+        run: () => {
+          if (picture) void inspectStage.value?.inspect.edit('crop');
+        },
+        disabled: !picture,
+      },
+      {
+        label: 'Read text',
+        icon: 'scan-text',
+        run: () => inspectStage.value?.inspect.read(),
+        disabled: !picture || inspectStage.value?.inspect.reading,
+      },
+      {
+        label: 'Add to favourites',
+        icon: 'star',
+        checked: isFavourite(selectedTake.value),
+        run: () => toggleFavourite(selectedTake.value),
+        disabled: !hasChosen.value,
+      },
+    ],
+    Capture: [
+      {
+        label: 'Take a screen picture',
+        icon: 'crop',
+        keys: label(combo('capture-shot')),
+        run: () => captureSource(shotSource.value),
+        disabled: !canTakeShot.value,
+      },
+      {
+        label: 'Capture area',
+        icon: 'crop',
+        keys: label(combo('capture-area')),
+        run: () => captureSource('area'),
+        disabled: !canTakeShot.value,
+      },
+      { label: 'Capture window', icon: 'browser', run: () => captureSource('window'), disabled: !canTakeShot.value },
+      { label: 'Capture screen', icon: 'desktop', run: () => captureSource('display'), disabled: !canTakeShot.value },
+      { label: 'Scrolling capture', icon: 'layers', run: startScrollingCapture, disabled: !canTakeShot.value, divide: true },
+      { label: 'Inspect a picture…', icon: 'search', run: openPicture },
+    ],
+    Record: [
+      {
+        label: recording ? 'Stop recording' : 'Start recording',
+        icon: recording ? 'stop' : 'video',
+        keys: label(combo('capture-record')),
+        run: recording ? stopRecording : startRecording,
+        disabled: !recording && !!can.record,
+      },
+      {
+        label: rec.phase === 'paused' ? 'Resume recording' : 'Pause recording',
+        icon: rec.phase === 'paused' ? 'play' : 'pause',
+        keys: label(combo('capture-pause')),
+        run: togglePause,
+        disabled: !recording,
+      },
+      {
+        label: 'Record only an area',
+        icon: 'crop',
+        checked: onlyArea.value,
+        run: () => (onlyArea.value = !onlyArea.value),
+        disabled: !!can.area || recording || running.value,
+      },
+      {
+        label: 'Record computer sound',
+        icon: 'speaker',
+        checked: computer.value,
+        run: () => (computer.value = !computer.value),
+        disabled: !!can.sound || recording || running.value,
+      },
+      {
+        label: 'Record the microphone',
+        icon: 'mic',
+        checked: microphone.value,
+        run: () => (microphone.value = !microphone.value),
+        disabled: !!can.microphone || recording || running.value,
+      },
+      {
+        label: 'Mute microphone',
+        icon: 'mic-off',
+        keys: label(combo('capture-mute')),
+        run: () => void session.handleAction('toggle-mic'),
+        disabled: !recording && rec.phase !== 'idle',
+      },
+    ],
+    View: [
+      { label: 'Captures side panel', checked: panelOpen.value, run: () => (panelOpen.value = !panelOpen.value) },
+      { label: 'Capture library', checked: recentOpen.value, run: () => (recentOpen.value = !recentOpen.value) },
+      { label: 'Search captures', icon: 'search', run: focusSearch },
+      { label: 'All captures', checked: !placeTag.value && place.value === 'all', run: () => pickPlace('all'), divide: true },
+      { label: 'Unsaved captures', checked: place.value === 'unsaved', run: () => pickPlace('unsaved') },
+      { label: 'Favourites', checked: place.value === 'favourites', run: () => pickPlace('favourites') },
+    ],
+  };
+});
+
+const panelTitle = computed(() => {
+  if (mode.value === 'inspect') return inspectStage.value?.picture ? 'Chosen picture' : 'Inspect & annotate';
+  if (mode.value === 'record') return running.value ? 'Recording' : rec.result ? 'Recorded take' : 'Record video';
+  if (hasChosen.value) return 'Chosen capture';
+  return 'New capture';
+});
+
+const recordingLabel = computed(() => {
+  if (rec.phase === 'recording') return 'Recording';
+  if (rec.phase === 'paused') return 'Paused';
+  if (rec.phase === 'countdown') return 'Starting soon';
+  if (rec.phase === 'asking' || rec.phase === 'choosing') return 'Choosing what to share';
+  if (rec.phase === 'starting') return 'Starting…';
+  if (rec.phase === 'saving') return 'Finishing…';
+  if (rec.phase === 'done') return 'Recorded';
+  if (rec.phase === 'recoverable') return 'Needs attention';
+  return 'Not recording';
+});
+const showRecordingTime = computed(() => ['recording', 'paused', 'saving', 'done'].includes(rec.phase));
+
+const summaryText = computed(() => {
+  if (mode.value === 'screenshot') {
+    const source = shotSource.value === 'area' ? 'Area' : shotSource.value === 'window' ? 'Window' : 'Display';
+    return `${source} · ${delay.value ? `${delay.value} s delay` : 'Immediate'} · ${exportFormat.value.toUpperCase()}`;
+  }
+  if (mode.value === 'record') {
+    return `${activePreset.value.name} (${activePreset.value.summary}) · Mic ${microphone.value && !can.microphone ? 'on' : 'off'} · Computer audio ${computer.value && !can.sound ? 'on' : 'off'} · ~${estMbMin.value} MB/min`;
+  }
+  const p = inspectStage.value?.picture;
+  return p ? `${p.file.name} · ${p.full[0]} × ${p.full[1]} px` : 'No picture open';
+});
 
 /* ── Lifecycle & authoritative session action routing ── */
 
@@ -115,6 +500,7 @@ function handleCaptureAction(action: string) {
   } else if (action === 'capture-area') {
     mode.value = 'screenshot';
     shotSource.value = 'area';
+    tool.value = 'area';
     void shotStage.value?.shoot();
   } else if (action === 'start-recording' || action === 'toggle-recording') {
     mode.value = 'record';
@@ -134,7 +520,7 @@ onMounted(async () => {
     nativeCaps.value = await nativeCaptureCapabilities();
     monitors.value = await nativeCaptureMonitors();
   }
-  void takes.refreshStorage();
+  void takes.refreshStorage().finally(() => (loadingTakes.value = false));
 });
 
 unsaved.set(
@@ -157,181 +543,303 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <ToolShell title="Capture & Record" summary="Take screenshots, record your screen, or inspect and annotate pictures">
-    <div class="top-bar fit-760">
-      <SegmentedControl
-        v-model="mode"
-        label="Capture mode"
-        named
-        :options="[
-          { value: 'screenshot', label: 'Screenshot', icon: 'image' },
-          { value: 'record', label: 'Record video', icon: 'video' },
-          { value: 'inspect', label: 'Inspect & annotate', icon: 'highlight' },
-        ]"
-      />
-      <div class="row">
-        <p class="summary-strip" data-testid="status-summary">
-          <template v-if="mode === 'screenshot'">
-            <span>{{ shotSource === 'area' ? 'Area' : shotSource === 'window' ? 'Window' : 'Display' }}</span>
-            <span aria-hidden="true">·</span>
-            <span>{{ delay ? `${delay} s delay` : 'Immediate' }}</span>
-            <span aria-hidden="true">·</span>
-            <span>{{ exportFormat.toUpperCase() }}</span>
-          </template>
-          <template v-else-if="mode === 'record'">
-            <span>{{ activePreset.name }} ({{ activePreset.summary }})</span>
-            <span aria-hidden="true">·</span>
-            <span>Mic {{ microphone && !can.microphone ? 'on' : 'off' }}</span>
-            <span aria-hidden="true">·</span>
-            <span>Computer audio {{ computer && !can.sound ? 'on' : 'off' }}</span>
-            <span aria-hidden="true">·</span>
-            <span class="num">~{{ estMbMin }} MB/min</span>
-          </template>
-          <template v-else>
-            <span v-if="inspectStage?.picture"
-              >{{ inspectStage.picture.file.name }} · {{ inspectStage.picture.full[0] }} ×
-              {{ inspectStage.picture.full[1] }} px</span
-            >
-            <span v-else>No picture open</span>
-          </template>
-        </p>
+  <section class="capture-workspace" :class="`mode-${mode}`" data-studio="capture" aria-label="Capture &amp; Record">
+    <StudioHeader kind="capture" name="Capture &amp; Record" :state="countLabel" :menus="menus">
+      <template #center>
+        <SegmentedControl
+          v-model="mode"
+          label="Capture mode"
+          named
+          :options="[
+            { value: 'screenshot', label: 'Screenshot', icon: 'image' },
+            { value: 'record', label: 'Record video', icon: 'video' },
+            { value: 'inspect', label: 'Inspect & annotate', icon: 'highlight' },
+          ]"
+        />
+      </template>
+      <template #actions>
+        <input
+          ref="searchBox"
+          v-model="query"
+          type="search"
+          class="input filter"
+          aria-label="Search captures"
+          placeholder="Search captures"
+          maxlength="512"
+        />
         <button
           type="button"
-          class="btn"
+          class="btn quiet"
           :aria-label="takes.unsavedCount ? `Recent captures, ${takes.unsavedCount} not saved` : 'Recent captures'"
           title="Recent captures"
           data-testid="recent-toggle"
           :aria-expanded="recentOpen"
           @click="recentOpen = !recentOpen"
         >
-          <AppIcon name="history" :size="18" /><span class="bar-word">Recent captures</span
+          <AppIcon name="history" :size="18" /><span class="bar-word">Recent</span
           ><span v-if="takes.unsavedCount" class="badge num">{{ takes.unsavedCount }}</span>
         </button>
+        <button type="button" class="btn primary" :disabled="newCaptureDisabled" @click="newCapture">
+          <AppIcon name="plus" :size="16" />New capture
+        </button>
+      </template>
+      <template #toolbar>
+        <ToolRow>
+          <ToolGroup :rank="0">
+            <ToolButton
+              v-for="item in tools"
+              :key="item.id"
+              :name="item.label"
+              :icon="item.icon"
+              :hint="item.hint"
+              :combo="item.combo"
+              :on="tool === item.id"
+              @click="chooseTool(item.id)"
+            >
+              <span class="bar-word">{{ item.label }}</span>
+            </ToolButton>
+          </ToolGroup>
+          <ToolGroup :rank="0">
+            <ShotOptions
+              v-show="mode === 'screenshot'"
+              inline
+              v-model:shot-source="shotSource"
+              v-model:selected-display="selectedDisplay"
+              v-model:delay="delay"
+              v-model:include-pointer="includePointer"
+              v-model:include-shadow="includeShadow"
+              v-model:hide-window-on-shot="hideWindowOnShot"
+              v-model:auto-copy-shot="autoCopyShot"
+              v-model:export-format="exportFormat"
+              :monitors="monitors"
+              :native-caps="nativeCaps"
+              :unavailable-notes="unavailableNotes"
+              :can-take-shot="canTakeShot"
+              :shooting="!!shotStage?.shooting"
+              @shoot="shotStage?.shoot()"
+            />
+            <RecordOptions
+              v-show="mode === 'record'"
+              inline
+              :host="props.host"
+              :sink="props.sink"
+              :can="can"
+              :est-mb-min="estMbMin"
+              :unavailable-notes="unavailableNotes"
+            />
+            <span v-if="mode === 'inspect'" class="muted tool-hint">
+              {{ tool === 'text' ? 'Read text from the open picture' : 'Pick a colour from the open picture' }}
+            </span>
+          </ToolGroup>
+        </ToolRow>
+      </template>
+    </StudioHeader>
+    <span class="sr" data-testid="status-summary">{{ summaryText }}</span>
+
+    <div class="regions" :class="{ 'no-side': !panelOpen }">
+      <CapturePlaces class="places" :current="place" :tag="placeTag" :counts="counts" :tags="tags" @pick="pickPlace" />
+      <div class="middle">
+        <InspectStage
+          ref="inspectStage"
+          v-show="mode === 'inspect'"
+          class="inspect-stage"
+          :sink="sink"
+          :takes="takes"
+          :export-format="exportFormat"
+          :export-quality="exportQuality"
+          :files="props.files"
+          @inspect="mode = 'inspect'"
+        />
+        <div v-show="mode !== 'inspect'" class="library-wrap">
+          <RecentTray
+            v-model:open="recentOpen"
+            :takes="takes"
+            :of="place"
+            :tag="placeTag"
+            :query="query"
+            :selected="selectedTake"
+            :loading="loadingTakes"
+            @select="selectTake"
+          />
+        </div>
       </div>
+
+      <SidePanel
+        v-show="panelOpen"
+        class="side-panel"
+        :title="panelTitle"
+        :auto-focus="false"
+        :reset-on-title="false"
+        @close="panelOpen = false"
+      >
+        <InspectOptions
+          v-if="inspectStage"
+          v-show="mode === 'inspect'"
+          :inspect="inspectStage.inspect"
+          :takes="takes"
+          @capture-again="mode = 'screenshot'"
+        />
+        <RecordStage
+          ref="recordStage"
+          v-show="mode === 'record'"
+          :id="props.id"
+          :host="props.host"
+          :sink="props.sink"
+          :can="can"
+          :takes="takes"
+          @record-mode="mode = 'record'"
+        />
+        <ChosenCapture v-if="hasChosen" v-show="mode !== 'inspect' && mode !== 'record'" :takes="takes" :take="selectedTake" />
+        <ShotStage
+          ref="shotStage"
+          v-show="mode === 'screenshot' && !hasChosen"
+          :host="host"
+          :sink="sink"
+          :can="can"
+          :native-caps="nativeCaps"
+          :shot-source="shotSource"
+          :selected-display="selectedDisplay"
+          :delay="delay"
+          :include-pointer="includePointer"
+          :include-shadow="includeShadow"
+          :hide-window-on-shot="hideWindowOnShot"
+          :auto-copy-shot="autoCopyShot"
+          :can-take-shot="canTakeShot"
+          :takes="takes"
+          :show="showPicture"
+          @inspect="mode = 'inspect'"
+        />
+      </SidePanel>
     </div>
-    <RecentTray v-model:open="recentOpen" :takes="takes" />
 
-    <!-- ── SCREENSHOT STAGE ── -->
-    <ShotStage
-      ref="shotStage"
-      v-show="mode === 'screenshot'"
-      :host="host"
-      :sink="sink"
-      :can="can"
-      :native-caps="nativeCaps"
-      :shot-source="shotSource"
-      :selected-display="selectedDisplay"
-      :delay="delay"
-      :include-pointer="includePointer"
-      :include-shadow="includeShadow"
-      :hide-window-on-shot="hideWindowOnShot"
-      :auto-copy-shot="autoCopyShot"
-      :can-take-shot="canTakeShot"
-      :takes="takes"
-      :show="showPicture"
-      @inspect="mode = 'inspect'"
-    />
+    <StatusBar>
+      <span class="row status-facts">
+        <span class="clip" role="status">{{ countLabel }}</span>
+        <span class="clip muted">{{ bytes(totalBytes) }} used</span>
+      </span>
+      <template #right>
+        <span v-if="recordingLabel !== 'Not recording'" class="row recording-state">
+          <span class="dot" :class="rec.phase" aria-hidden="true" />
+          <span>{{ recordingLabel }}</span>
+          <RecordingTime v-if="showRecordingTime" :ms="rec.elapsed" label="Recording time" />
+        </span>
+        <span v-else class="muted">Not recording</span>
+      </template>
+    </StatusBar>
 
-    <!-- ── RECORD VIDEO STAGE ── -->
-    <RecordStage
-      ref="recordStage"
-      v-show="mode === 'record'"
-      :id="props.id"
-      :host="props.host"
-      :sink="props.sink"
-      :can="can"
-      :takes="takes"
-      @record-mode="mode = 'record'"
-    />
-
-    <!-- ── INSPECT & ANNOTATE STAGE ── -->
-    <InspectStage
-      ref="inspectStage"
-      v-show="mode === 'inspect'"
-      :sink="sink"
-      :takes="takes"
-      :export-format="exportFormat"
-      :export-quality="exportQuality"
-      :files="props.files"
-      @inspect="mode = 'inspect'"
-    />
-
-    <!-- ── RIGHT INSPECTOR ── -->
-    <template #side>
-      <!-- SCREENSHOT INSPECTOR -->
-      <ShotOptions
-        v-show="mode === 'screenshot'"
-        v-model:shot-source="shotSource"
-        v-model:selected-display="selectedDisplay"
-        v-model:delay="delay"
-        v-model:include-pointer="includePointer"
-        v-model:include-shadow="includeShadow"
-        v-model:hide-window-on-shot="hideWindowOnShot"
-        v-model:auto-copy-shot="autoCopyShot"
-        v-model:export-format="exportFormat"
-        :monitors="monitors"
-        :native-caps="nativeCaps"
-        :unavailable-notes="unavailableNotes"
-        :can-take-shot="canTakeShot"
-        :shooting="!!shotStage?.shooting"
-        @shoot="shotStage?.shoot()"
-      />
-
-      <!-- RECORD VIDEO INSPECTOR -->
-      <RecordOptions
-        v-show="mode === 'record'"
-        :host="props.host"
-        :sink="props.sink"
-        :can="can"
-        :est-mb-min="estMbMin"
-        :unavailable-notes="unavailableNotes"
-        @record="recordStage?.record()"
-      />
-
-      <!-- INSPECT & ANNOTATE INSPECTOR -->
-      <InspectOptions
-        v-if="inspectStage"
-        v-show="mode === 'inspect'"
-        :inspect="inspectStage.inspect"
-        :takes="takes"
-        @capture-again="mode = 'screenshot'"
-      />
-    </template>
-  </ToolShell>
-
-  <ModalDialog v-if="dropping" title="Discard this recording?" @close="dropping = false">
-    <p class="muted">What was recorded so far will be deleted.</p>
-    <div class="actions">
-      <button type="button" class="btn danger" @click="dropRecording">Discard it</button>
-      <button type="button" class="btn primary" autofocus @click="dropping = false">Keep recording</button>
-    </div>
-  </ModalDialog>
-  <ModalDialog v-if="takes.discardTarget" title="Discard this capture?" @close="takes.discardTarget = null">
-    <p class="muted">Only this capture is deleted. Other unsaved captures stay where they are.</p>
-    <div class="actions">
-      <button type="button" class="btn danger" @click="takes.confirmDiscardTarget">Discard it</button>
-      <button type="button" class="btn primary" autofocus @click="takes.discardTarget = null">Keep it</button>
-    </div>
-  </ModalDialog>
+    <ModalDialog v-if="dropping" title="Discard this recording?" @close="dropping = false">
+      <p class="muted">What was recorded so far will be deleted.</p>
+      <div class="actions">
+        <button type="button" class="btn danger" @click="dropRecording">Discard it</button>
+        <button type="button" class="btn primary" autofocus @click="dropping = false">Keep recording</button>
+      </div>
+    </ModalDialog>
+    <ModalDialog v-if="takes.discardTarget" title="Discard this capture?" @close="takes.discardTarget = null">
+      <p class="muted">Only this capture is deleted. Other unsaved captures stay where they are.</p>
+      <div class="actions">
+        <button type="button" class="btn danger" @click="takes.confirmDiscardTarget">Discard it</button>
+        <button type="button" class="btn primary" autofocus @click="takes.discardTarget = null">Keep it</button>
+      </div>
+    </ModalDialog>
+  </section>
 </template>
 
 <style scoped>
-.top-bar {
+.capture-workspace {
+  container-type: inline-size;
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px 16px;
-  flex: none;
+  flex: 1;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  background: var(--canvas);
 }
-.summary-strip {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  margin: 0;
+.filter {
+  max-width: 220px;
+  min-width: 0;
+  width: clamp(120px, 15vw, 220px);
+}
+.tool-hint {
+  padding: 0 8px;
   font-size: 12px;
-  color: var(--muted);
+  white-space: nowrap;
+}
+.regions {
+  display: grid;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  grid-template-columns: 196px minmax(0, 1fr) 300px;
+  animation: appear var(--slow) var(--ease);
+}
+.regions.no-side {
+  grid-template-columns: 196px minmax(0, 1fr);
+}
+.regions.no-side .side-panel {
+  display: none;
+}
+@keyframes appear {
+  from {
+    opacity: 0.72;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .regions {
+    animation: none;
+  }
+}
+.places {
+  min-height: 0;
+}
+.middle {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+.library-wrap {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+.inspect-stage {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+.regions > .side-panel {
+  width: 100%;
+  min-height: 0;
+  display: flex;
+}
+.regions > .side-panel :deep(.scroll) {
+  flex: 1;
+  min-height: 0;
+}
+.status-facts {
+  gap: 12px;
+}
+.recording-state {
+  gap: 6px;
+}
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--muted);
+  display: inline-block;
+}
+.dot.recording {
+  background: var(--danger);
+}
+.dot.paused {
+  background: var(--warn);
 }
 .badge {
   display: inline-flex;
@@ -339,12 +847,53 @@ onBeforeUnmount(() => {
   justify-content: center;
   min-width: 18px;
   height: 18px;
-  margin-inline-start: 6px;
+  margin-inline-start: 4px;
   padding: 0 5px;
   border-radius: 999px;
   background: var(--tint);
   color: var(--tint-ink);
   font-size: 11px;
   font-weight: 600;
+}
+@container (max-width: 1180px) {
+  .filter {
+    width: 128px;
+  }
+  .capture-workspace :deep(.studio-head .seg .bar-word),
+  .capture-workspace :deep(.studio-head .main-actions .bar-word) {
+    display: none;
+  }
+  .capture-workspace :deep(.studio-head .seg) {
+    gap: 0;
+  }
+  .capture-workspace :deep(.studio-head .seg > button) {
+    padding: 0 8px;
+  }
+  .capture-workspace :deep(.studio-head .titles button) {
+    padding-inline: 5px;
+  }
+  .mode-record :deep(.tool-row .bar-word) {
+    display: none;
+  }
+}
+@container (max-width: 980px) {
+  .regions {
+    grid-template-columns: 168px minmax(0, 1fr) 256px;
+  }
+  .regions.no-side {
+    grid-template-columns: 168px minmax(0, 1fr);
+  }
+}
+@container (max-width: 760px) {
+  .regions,
+  .regions.no-side {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .places {
+    display: none;
+  }
+  .regions > .side-panel {
+    display: none;
+  }
 }
 </style>

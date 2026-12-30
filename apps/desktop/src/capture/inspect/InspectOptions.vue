@@ -38,7 +38,7 @@ const emit = defineEmits<{ 'capture-again': [] }>();
         <button
           v-if="inspect.picture.take"
           type="button"
-          class="btn primary grow"
+          class="btn grow"
           data-testid="save-picture"
           :disabled="takes.savingTakes.has(inspect.picture.take)"
           @click="inspect.savePictureFormatted"
@@ -54,9 +54,7 @@ const emit = defineEmits<{ 'capture-again': [] }>();
       </div>
 
       <div class="row">
-        <button type="button" class="btn primary grow" data-testid="annotate" @click="inspect.edit('mark')">
-          Annotate or redact
-        </button>
+        <button type="button" class="btn grow" data-testid="annotate" @click="inspect.edit('mark')">Annotate or redact</button>
         <button type="button" class="btn" @click="inspect.edit('crop')">Crop</button>
       </div>
 
@@ -102,7 +100,7 @@ const emit = defineEmits<{ 'capture-again': [] }>();
         </p>
         <button type="button" class="btn" @click="inspect.area = inspect.middle(inspect.picture.full)">Use the middle</button>
         <div class="row">
-          <button type="button" class="btn primary grow" :disabled="!inspect.area || inspect.cutting" @click="inspect.saveArea">
+          <button type="button" class="btn grow" :disabled="!inspect.area || inspect.cutting" @click="inspect.saveArea">
             Save area…
           </button>
           <button type="button" class="btn" :disabled="!inspect.area || inspect.cutting" @click="inspect.copyArea">

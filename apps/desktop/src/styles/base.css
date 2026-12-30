@@ -785,6 +785,12 @@ input::-webkit-inner-spin-button {
   --light: #e3f0ea;
   --accent: #0d553e;
 }
+[data-studio='capture'] {
+  --start: #1fa06b;
+  --end: #0c6645;
+  --light: #e3f0ea;
+  --accent: #0d553e;
+}
 [data-studio='notes'] {
   --start: #e98a2b;
   --end: #a84d10;

@@ -4,7 +4,10 @@ import { remembered } from './panels';
 import AppIcon from '@/components/AppIcon.vue';
 
 /** With a name for its size, the panel can be made wider or narrower and keeps that for the next time. */
-const props = defineProps<{ title: string; size?: string }>();
+const props = withDefaults(defineProps<{ title: string; size?: string; autoFocus?: boolean; resetOnTitle?: boolean }>(), {
+  autoFocus: true,
+  resetOnTitle: true,
+});
 const least = 240,
   most = 520;
 const width = props.size ? remembered<number>('size.' + props.size, 320) : undefined;
@@ -36,9 +39,18 @@ function escape(event: KeyboardEvent) {
   event.stopPropagation();
   emit('close');
 }
-onMounted(enter);
-watch(() => props.title, enter, { flush: 'post' });
+onMounted(() => {
+  if (props.autoFocus) enter();
+});
+watch(
+  () => props.title,
+  () => {
+    if (props.autoFocus) enter();
+  },
+  { flush: 'post' },
+);
 onBeforeUnmount(() => {
+  if (!props.autoFocus) return;
   if (document.activeElement !== document.body && !panel.value?.contains(document.activeElement)) return;
   if (opener?.isConnected) opener.focus();
 });
@@ -74,7 +86,7 @@ onBeforeUnmount(() => {
         <AppIcon name="close" />
       </button>
     </header>
-    <div :key="title" class="scroll"><slot /></div>
+    <div :key="resetOnTitle ? title : undefined" class="scroll"><slot /></div>
   </aside>
 </template>
 <style scoped>
@@ -109,6 +121,7 @@ header {
 }
 .scroll {
   padding: 16px;
+  overflow-x: hidden;
 }
 @media (max-width: 1024px) {
   aside {

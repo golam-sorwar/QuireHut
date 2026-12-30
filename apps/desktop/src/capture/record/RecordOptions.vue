@@ -7,14 +7,17 @@ import ToggleSwitch from '@/components/ToggleSwitch.vue';
 
 type Can = { picture: string; record: string; microphone: string; sound: string; area: string };
 
-const props = defineProps<{
-  host?: Host;
-  sink?: Sink;
-  can: Can;
-  estMbMin: number;
-  unavailableNotes: CapabilityNote[];
-}>();
-const emit = defineEmits<{ record: [] }>();
+const props = withDefaults(
+  defineProps<{
+    host?: Host;
+    sink?: Sink;
+    can: Can;
+    estMbMin: number;
+    unavailableNotes: CapabilityNote[];
+    inline?: boolean;
+  }>(),
+  { inline: false },
+);
 
 const session = useCaptureSession(props.host, props.sink);
 const {
@@ -34,40 +37,49 @@ const moreRecordSettings = ref(false);
 </script>
 
 <template>
-  <div class="stack side">
+  <div class="stack side" :class="{ inline }">
     <template v-if="!running">
-      <h2>Preset</h2>
+      <template v-if="!inline"><h2>Preset</h2></template>
       <label class="stack">
-        Quality &amp; framing
-        <select v-model="presetId" class="select" data-testid="record-preset">
+        <template v-if="inline">Preset</template>
+        <template v-else>Quality &amp; framing</template>
+        <select v-model="presetId" class="select" data-testid="record-preset" :aria-label="inline ? 'Preset' : undefined">
           <option v-for="p in RECORDING_PRESETS" :key="p.id" :value="p.id">{{ p.name }} — {{ p.summary }}</option>
         </select>
       </label>
-      <p class="muted small num">Planned: {{ activePreset.aspect }} · {{ activePreset.fps }} fps · ~{{ estMbMin }} MB/min</p>
+      <p v-if="!inline" class="muted small num">
+        Planned: {{ activePreset.aspect }} · {{ activePreset.fps }} fps · ~{{ estMbMin }} MB/min
+      </p>
 
-      <h2>Audio &amp; scope</h2>
+      <template v-if="!inline"><h2>Audio &amp; scope</h2></template>
       <ToggleSwitch
         v-if="!can.area"
         v-model="onlyArea"
         label="Record only an area"
-        hint="You draw the area after choosing what to share."
+        :hint="inline ? undefined : 'You draw the area after choosing what to share.'"
         :disabled="running"
       />
       <ToggleSwitch
         v-if="!can.sound"
         v-model="computer"
         label="Record computer sound"
-        hint="The system’s chooser must be asked to share the sound too."
+        :hint="inline ? undefined : 'The system’s chooser must be asked to share the sound too.'"
         :disabled="running"
       />
-      <ToggleSwitch v-if="!can.microphone" v-model="microphone" label="Record the microphone" :disabled="running" />
+      <ToggleSwitch
+        v-if="!can.microphone"
+        v-model="microphone"
+        label="Record the microphone"
+        :hint="inline ? undefined : 'Narrate while you record, or leave it off.'"
+        :disabled="running"
+      />
 
       <details
         :open="moreRecordSettings"
         class="disclosure"
         @toggle="moreRecordSettings = ($event.target as HTMLDetailsElement).open"
       >
-        <summary>More settings</summary>
+        <summary>{{ inline ? 'More' : 'More settings' }}</summary>
         <div class="stack more-body">
           <label class="stack">
             Countdown before recording
@@ -103,16 +115,12 @@ const moreRecordSettings = ref(false);
         </div>
       </details>
 
-      <button type="button" class="btn primary" data-testid="record-start" :disabled="!!can.record" @click="emit('record')">
-        Start recording
-      </button>
-
-      <p class="muted small">
+      <p v-if="!inline" class="muted small">
         Recordings stream in bounded pieces to local temporary storage and stay recoverable if QuireHut closes before you save.
       </p>
 
       <details v-if="unavailableNotes.length" class="disclosure" data-testid="record-capabilities">
-        <summary>Available on this device</summary>
+        <summary>{{ inline ? 'Device' : 'Available on this device' }}</summary>
         <ul class="cap-list">
           <li v-for="n in unavailableNotes" :key="n.id">
             <strong>{{ n.label }}:</strong> {{ n.reason }}
@@ -183,5 +191,56 @@ const moreRecordSettings = ref(false);
 }
 .side h2:first-child {
   margin-top: 0;
+}
+.side.inline {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 4px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+.side.inline label.stack {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  font-size: 12px;
+}
+.side.inline select.select {
+  height: 28px;
+  max-width: 126px;
+  padding: 0 4px;
+  font-size: 12px;
+  color: var(--ink);
+}
+.side.inline :deep(.toggle) {
+  gap: 4px;
+  min-height: 28px;
+}
+.side.inline :deep(.toggle .label) {
+  font-weight: 400;
+  font-size: 11px;
+  white-space: nowrap;
+  color: var(--ink);
+}
+.side.inline :deep(.toggle .hint) {
+  display: none;
+}
+.side.inline .disclosure {
+  padding: 3px 6px;
+  white-space: nowrap;
+}
+.side.inline .more-body {
+  width: 240px;
+  padding: 10px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  box-shadow: var(--shadow-1);
+  white-space: normal;
+  color: var(--ink);
 }
 </style>

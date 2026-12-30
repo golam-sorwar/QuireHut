@@ -5,12 +5,12 @@ import { useDismiss } from './dismiss';
 import AppIcon from '@/components/AppIcon.vue';
 import MenuList from './MenuList.vue';
 const props = defineProps<{
-  kind: 'sheet' | 'notes' | 'document' | 'api';
+  kind: 'capture' | 'sheet' | 'notes' | 'document' | 'api';
   name: string;
   state: string;
   menus: Record<string, readonly MenuEntry[]>;
 }>();
-const tiles = { sheet: 'table', document: 'page', notes: 'book', api: 'code' } as const;
+const tiles = { capture: 'crop', sheet: 'table', document: 'page', notes: 'book', api: 'code' } as const;
 const available = computed(() => Object.entries(props.menus).filter(([, entries]) => entries.length));
 const active = ref(''),
   searching = ref(false),

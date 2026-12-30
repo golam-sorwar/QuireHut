@@ -1475,6 +1475,81 @@ describe('the page', () => {
     w.unmount();
     expect(sink.drop).not.toHaveBeenCalledWith('take-partial-1');
   });
+
+  it('offers the Notes-style page with library filters, favourites and tags', async () => {
+    const w = page(world().host);
+    await settle();
+    expect(w.find('[data-studio=capture]').exists()).toBe(true);
+    expect(w.findAll('.studio-head .titles button[data-title]').map((b) => b.text())).toEqual([
+      'File',
+      'Edit',
+      'Capture',
+      'Record',
+      'View',
+    ]);
+    expect(w.text()).toContain('New capture');
+    for (const name of ['All', 'Pictures', 'Videos', 'Guides', 'Favourites', 'Unsaved'])
+      expect(w.findAll('.capture-places button').some((b) => b.text().startsWith(name))).toBe(true);
+    expect(w.findAll('.tool-row .tool').map((b) => b.attributes('aria-label'))).toEqual(
+      expect.arrayContaining(['Area', 'Window', 'Screen', 'Scrolling', 'Text', 'Colour', 'Record']),
+    );
+    expect(w.findAll('.tool-row .tool').map((b) => b.attributes('aria-label'))).not.toContain('Guide');
+
+    await at(w, 'take-picture').trigger('click');
+    await settle();
+    await go(w, 'Screenshot');
+    await settle();
+    const item = at(w, 'take-take1');
+    expect(item.exists()).toBe(true);
+    await item.find('.pick').trigger('click');
+    await settle();
+    await w.find('[aria-label="Add to favourites"]').trigger('click');
+    await settle();
+    await w
+      .findAll('.capture-places button')
+      .find((b) => b.text().startsWith('Favourites'))!
+      .trigger('click');
+    await settle();
+    expect(at(w, 'take-take1').exists()).toBe(true);
+
+    await at(w, 'take-take1').find('.pick').trigger('click');
+    await settle();
+    await w.find('input[aria-label="Add a tag to this capture"]').setValue('work');
+    await w
+      .findAll('button')
+      .find((b) => b.text() === 'Add')!
+      .trigger('click');
+    await settle();
+    await w
+      .findAll('.capture-places button')
+      .find((b) => b.text().startsWith('work'))!
+      .trigger('click');
+    await settle();
+    expect(at(w, 'take-take1').exists()).toBe(true);
+
+    await at(w, 'take-take1').find('.pick').trigger('click');
+    await settle();
+    await w.find('[aria-label="Remove from favourites"]').trigger('click');
+    await w.find('[aria-label="Remove tag work"]').trigger('click');
+    await settle();
+  });
+
+  it('hides tools this system cannot do yet', async () => {
+    const w = page({ ...world().host, devices: undefined, Recorder: undefined });
+    await settle();
+    expect(w.findAll('.tool-row .tool').map((b) => b.attributes('aria-label'))).toEqual(['Text', 'Colour']);
+  });
+
+  it('shows the recording sound meter and recording time', async () => {
+    const w = page(world().host);
+    await go(w, 'Record video');
+    await at(w, 'record-start').trigger('click');
+    await settle();
+    Recorder.made[0]!.give(1);
+    await settle();
+    expect(at(w, 'recording-meter').find('[role=meter]').exists()).toBe(true);
+    expect(at(w, 'recording-timer').text()).toMatch(/^\d\d:\d\d$/);
+  });
 });
 
 describe('guided scrolling screenshot stitcher', () => {
