@@ -1611,6 +1611,8 @@ test('project preview lints and security tests run once on manual Linux jobs onl
     const selected = steps.filter((step) => valueOf(step, 'name') === name);
     strictEqual(selected.length, 1, name);
     const step = selected[0];
+    // A trailing colon ends a YAML key when the command is a plain scalar.
+    ok(!/^ +run: .*: *$/m.test(step), name);
     strictEqual(valueOf(step, 'run'), `node .github/ci-report.mjs run "${name}" -- ${command}`);
     strictEqual(valueOf(step, 'if'), "github.event_name == 'workflow_dispatch' && runner.os == 'Linux'");
     ok(!/continue-on-error/.test(step));
