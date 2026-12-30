@@ -546,6 +546,75 @@ describe('Browser Writing Assistant', () => {
     expect(el('rewritePopup').hasAttribute('open')).toBe(false);
     render(true, false);
     expect(el('localOption').hidden).toBe(true);
+    dom.rewriteSelection({ text: selection, editable: true });
+    expect(el('provider').hidden).toBe(true);
+    expect(el('modelHint').hidden).toBe(true);
+    expect(sent).toEqual(['ready']);
+  });
+
+  it('offers only the actions for the selected mode and clears model-only results on switching back', () => {
+    const { dom, select, click, el, sent, localModel, reply } = setup();
+    select();
+    click('reviewDraft');
+    const action = el<HTMLSelectElement>('rewriteAction');
+    const choices = () => Array.from(action.querySelectorAll<HTMLOptionElement>('option:not([hidden])'), (item) => item.value);
+    expect(choices()).toEqual(['rewrite', 'shorten']);
+    localModel().value = 'example';
+    expect(choices()).toEqual(['rewrite', 'shorten', 'grammar', 'professional', 'friendly', 'expand', 'translate', 'custom']);
+    action.value = 'friendly';
+    action.dispatchEvent(new dom.Event('change'));
+    click('generate');
+    reply();
+    const provider = el<HTMLSelectElement>('provider');
+    provider.value = 'basic';
+    provider.dispatchEvent(new dom.Event('change'));
+    expect(choices()).toEqual(['rewrite', 'shorten']);
+    expect(action.value).toBe('rewrite');
+    expect(el('suggestionField').hidden).toBe(true);
+    expect(el('wordDiff').textContent).toBe('');
+    expect(el('replaceText').hidden).toBe(true);
+    expect(sent).toHaveLength(2);
+  });
+
+  it('focuses the action and then the editable suggestion, with removed words before their replacements', () => {
+    const { dom, select, click, el, draft, reply, sent } = setup();
+    select();
+    click('reviewDraft');
+    expect(dom.document.activeElement).toBe(el('rewriteAction'));
+    click('generate');
+    reply(selection.replace('friday', 'Monday'));
+    expect(dom.document.activeElement).toBe(el('suggestion'));
+    const diff = el('wordDiff');
+    expect(diff.tabIndex).toBe(0);
+    expect(diff.querySelector('del')?.textContent).toBe('friday');
+    expect(diff.querySelector('del + ins')?.textContent).toBe('Monday');
+    el('rewritePopup').dispatchEvent(new dom.Event('cancel', { cancelable: true }));
+    expect(dom.document.activeElement).toBe(draft);
+    expect(draft.value).toBe(original);
+    expect(sent.at(-1)).toBe('cancel-writing');
+  });
+
+  it('starts at the beginning of a long suggestion and explains when it cannot highlight the changes', () => {
+    const { select, click, el, draft, reply } = setup();
+    select();
+    click('reviewDraft');
+    click('generate');
+    const text = 'one two three four '.repeat(1000);
+    reply(text);
+    const result = el<HTMLTextAreaElement>('suggestion');
+    expect(result.value).toBe(text);
+    expect(result.selectionStart).toBe(0);
+    expect(el('wordDiff').textContent).toContain('Too much text to highlight');
+    expect(draft.value).toBe(original);
+  });
+
+  it('does not echo a blocked selection in the review panel or enable it by changing mode', () => {
+    const { dom, el, localModel, sent } = setup();
+    dom.rewriteSelection({ text: 'api_key: example', editable: true, site: true });
+    expect(el<HTMLTextAreaElement>('originalText').value).toBe('');
+    localModel();
+    expect(el('writerNotice').textContent).toMatch(/private/);
+    expect(el<HTMLButtonElement>('generate').disabled).toBe(true);
     expect(sent).toEqual(['ready']);
   });
 

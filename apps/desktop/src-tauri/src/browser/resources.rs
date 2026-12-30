@@ -1,6 +1,7 @@
 //! One optional deadline on the Browser event loop. There is no timer thread,
 //! no speculative reload and no per-tab background sampler.
 use super::{library, Action, Tabs};
+use ff_broker::Theme;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read, Seek, Write};
@@ -28,6 +29,43 @@ impl Policy {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Appearance {
+    #[default]
+    App,
+    System,
+    Light,
+    Dark,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum SearchEngine {
+    #[default]
+    DuckDuckGo,
+    Google,
+    Bing,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum ReaderSpacing {
+    #[default]
+    Normal,
+    Tight,
+    Loose,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum ReaderWidth {
+    #[default]
+    Normal,
+    Narrow,
+    Wide,
+}
+
 pub(super) enum Setting {
     Policy(Policy),
     Budget(u32),
@@ -35,6 +73,13 @@ pub(super) enum Setting {
     Favorites(bool),
     Recent(bool),
     Reopen(bool),
+    Appearance(Appearance),
+    Engine(SearchEngine),
+    Blank(bool),
+    Shelf(bool),
+    PinWriting(bool),
+    ReaderSpacing(ReaderSpacing),
+    ReaderWidth(ReaderWidth),
 }
 
 impl Setting {
@@ -49,6 +94,25 @@ impl Setting {
             "recent-off" => Self::Recent(false),
             "reopen-on" => Self::Reopen(true),
             "reopen-off" => Self::Reopen(false),
+            "appearance:app" => Self::Appearance(Appearance::App),
+            "appearance:system" => Self::Appearance(Appearance::System),
+            "appearance:light" => Self::Appearance(Appearance::Light),
+            "appearance:dark" => Self::Appearance(Appearance::Dark),
+            "engine:duckduckgo" => Self::Engine(SearchEngine::DuckDuckGo),
+            "engine:google" => Self::Engine(SearchEngine::Google),
+            "engine:bing" => Self::Engine(SearchEngine::Bing),
+            "blank-on" => Self::Blank(true),
+            "blank-off" => Self::Blank(false),
+            "shelf-on" => Self::Shelf(true),
+            "shelf-off" => Self::Shelf(false),
+            "pin-writing-on" => Self::PinWriting(true),
+            "pin-writing-off" => Self::PinWriting(false),
+            "reader-spacing:normal" => Self::ReaderSpacing(ReaderSpacing::Normal),
+            "reader-spacing:tight" => Self::ReaderSpacing(ReaderSpacing::Tight),
+            "reader-spacing:loose" => Self::ReaderSpacing(ReaderSpacing::Loose),
+            "reader-width:normal" => Self::ReaderWidth(ReaderWidth::Normal),
+            "reader-width:narrow" => Self::ReaderWidth(ReaderWidth::Narrow),
+            "reader-width:wide" => Self::ReaderWidth(ReaderWidth::Wide),
             _ => {
                 if let Some(digits) = text.strip_prefix("idle:") {
                     let n = digits.parse::<u16>().ok()?;
@@ -80,6 +144,20 @@ struct Preferences {
     // Session history starts off, so a list of open tabs on disk does too.
     #[serde(default)]
     reopen: bool,
+    #[serde(default)]
+    theme: Appearance,
+    #[serde(default)]
+    engine: SearchEngine,
+    #[serde(default)]
+    blank: bool,
+    #[serde(default)]
+    shelf: bool,
+    #[serde(default)]
+    pin_writing: bool,
+    #[serde(default)]
+    reader_spacing: ReaderSpacing,
+    #[serde(default)]
+    reader_width: ReaderWidth,
 }
 
 impl Default for Preferences {
@@ -91,6 +169,13 @@ impl Default for Preferences {
             favorites: true,
             recent: false,
             reopen: false,
+            theme: Appearance::default(),
+            engine: SearchEngine::default(),
+            blank: false,
+            shelf: false,
+            pin_writing: false,
+            reader_spacing: ReaderSpacing::default(),
+            reader_width: ReaderWidth::default(),
         }
     }
 }
@@ -242,6 +327,14 @@ impl<V> Tabs<V> {
     }
 
     pub fn configure_resources(&mut self, change: Setting) {
+        if self.private()
+            && matches!(
+                change,
+                Setting::Favorites(_) | Setting::Recent(_) | Setting::Reopen(_) | Setting::Blank(_)
+            )
+        {
+            return;
+        }
         let s = &mut self.readers.scheduler;
         match change {
             Setting::Policy(policy) => s.prefs.policy = policy,
@@ -250,12 +343,46 @@ impl<V> Tabs<V> {
             Setting::Favorites(on) => s.prefs.favorites = on,
             Setting::Recent(on) => s.prefs.recent = on,
             Setting::Reopen(on) => s.prefs.reopen = on,
+            Setting::Appearance(theme) => s.prefs.theme = theme,
+            Setting::Engine(engine) => s.prefs.engine = engine,
+            Setting::Blank(on) => s.prefs.blank = on,
+            Setting::Shelf(on) => s.prefs.shelf = on,
+            Setting::PinWriting(on) => s.prefs.pin_writing = on,
+            Setting::ReaderSpacing(spacing) => s.prefs.reader_spacing = spacing,
+            Setting::ReaderWidth(width) => s.prefs.reader_width = width,
         }
         s.store.notice = if s.store.save(s.prefs).is_ok() { "" } else { TEMPORARY };
     }
 
     pub fn reopens(&self) -> bool {
         self.readers.scheduler.prefs.reopen
+    }
+
+    pub fn browser_theme(&self, app: Theme) -> Theme {
+        if app == Theme::Contrast {
+            return app;
+        }
+        match self.readers.scheduler.prefs.theme {
+            Appearance::App => app,
+            Appearance::System => Theme::System,
+            Appearance::Light => Theme::Light,
+            Appearance::Dark => Theme::Dark,
+        }
+    }
+
+    pub fn reading_layout(&self) -> (u8, u8) {
+        let prefs = &self.readers.scheduler.prefs;
+        let line_height = match prefs.reader_spacing {
+            ReaderSpacing::Normal => 165,
+            ReaderSpacing::Tight => 150,
+            ReaderSpacing::Loose => 190,
+        };
+        let width = match prefs.reader_width {
+            ReaderWidth::Normal => 70,
+            ReaderWidth::Narrow => 56,
+            ReaderWidth::Wide => 84,
+        };
+        (line_height, width)
     }
 
     pub fn resource_flow(&self) -> ControlFlow {
@@ -278,6 +405,13 @@ impl<V> Tabs<V> {
         snapshot["idleMinutes"] = s.prefs.idle_minutes.into();
         snapshot["showFavorites"] = s.prefs.favorites.into();
         snapshot["showRecent"] = s.prefs.recent.into();
+        snapshot["browserTheme"] = serde_json::json!(s.prefs.theme);
+        snapshot["searchEngine"] = serde_json::json!(s.prefs.engine);
+        snapshot["blankStart"] = s.prefs.blank.into();
+        snapshot["bookmarksBar"] = s.prefs.shelf.into();
+        snapshot["pinWriting"] = s.prefs.pin_writing.into();
+        snapshot["readerSpacing"] = serde_json::json!(s.prefs.reader_spacing);
+        snapshot["readerWidth"] = serde_json::json!(s.prefs.reader_width);
         snapshot["budgetSupported"] = cfg!(target_os = "linux").into();
         snapshot["memory"] = serde_json::json!(memory);
         snapshot["cooldown"] = s.cooling(now).into();
@@ -422,6 +556,13 @@ mod tests {
         assert_eq!(snapshot["showFavorites"], true);
         assert_eq!(snapshot["showRecent"], false);
         assert!(!dir.exists());
+        tabs.start(true);
+        for command in ["favorites-off", "recent-on", "blank-on", "reopen-on"] {
+            setting(&mut tabs, command);
+        }
+        assert!(!dir.exists());
+        assert!(!tabs.reopens());
+        tabs.start(false);
         for command in [
             "policy:auto",
             "budget:01",
@@ -430,6 +571,14 @@ mod tests {
             "budget:-1",
             "budget:4294967296",
             "recent-on:1",
+            "appearance:contrast",
+            "engine:https://example.org",
+            "engine:google ",
+            "blank-on:1",
+            "shelf-true",
+            "pin-writing-once",
+            "reader-spacing:165",
+            "reader-width:70ch",
             "mute-tab:0",
         ] {
             assert!(parse(command).is_none());
@@ -464,6 +613,92 @@ mod tests {
         damaged.load_resources(Some(&dir));
         setting(&mut damaged, "recent-off");
         assert_eq!(fs::read_to_string(&path).unwrap(), "broken");
+    }
+
+    #[test]
+    fn browser_choices_survive_reopening_and_can_return_to_defaults() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().canonicalize().unwrap();
+        let mut tabs = Tabs::default();
+        tabs.load_resources(Some(&dir));
+        let mut snapshot = serde_json::json!({});
+        for command in [
+            "appearance:dark",
+            "engine:google",
+            "blank-on",
+            "shelf-on",
+            "pin-writing-on",
+            "reader-spacing:tight",
+            "reader-width:wide",
+        ] {
+            setting(&mut tabs, command);
+        }
+        let mut reopened = Tabs::default();
+        reopened.load_resources(Some(&dir));
+        reopened.resource_snapshot(&mut snapshot);
+        assert_eq!(snapshot["browserTheme"], "dark");
+        assert_eq!(snapshot["searchEngine"], "google");
+        assert_eq!(snapshot["blankStart"], true);
+        assert_eq!(snapshot["bookmarksBar"], true);
+        assert_eq!(snapshot["pinWriting"], true);
+        assert_eq!(snapshot["readerSpacing"], "tight");
+        assert_eq!(snapshot["readerWidth"], "wide");
+        assert_eq!(reopened.browser_theme(Theme::Light), Theme::Dark);
+        assert_eq!(reopened.browser_theme(Theme::Contrast), Theme::Contrast);
+        assert_eq!(reopened.reading_layout(), (150, 84));
+
+        setting(&mut reopened, "appearance:system");
+        assert_eq!(reopened.browser_theme(Theme::Dark), Theme::System);
+        setting(&mut reopened, "appearance:light");
+        assert_eq!(reopened.browser_theme(Theme::Dark), Theme::Light);
+        setting(&mut reopened, "engine:bing");
+        reopened.resource_snapshot(&mut snapshot);
+        assert_eq!(snapshot["searchEngine"], "bing");
+        setting(&mut reopened, "reader-spacing:loose");
+        setting(&mut reopened, "reader-width:narrow");
+        assert_eq!(reopened.reading_layout(), (190, 56));
+        for command in [
+            "appearance:app",
+            "engine:duckduckgo",
+            "blank-off",
+            "shelf-off",
+            "pin-writing-off",
+            "reader-spacing:normal",
+            "reader-width:normal",
+        ] {
+            setting(&mut reopened, command);
+        }
+        assert_eq!(read(&dir).unwrap(), Some(Preferences::default()));
+        assert_eq!(reopened.browser_theme(Theme::Dark), Theme::Dark);
+        assert_eq!(reopened.reading_layout(), (165, 70));
+    }
+
+    #[test]
+    fn an_unknown_saved_engine_uses_defaults_without_overwriting_the_file() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().canonicalize().unwrap();
+        let old = r#"{"policy":"keep","budget":0,"favorites":true,"recent":false,"engine":"https://example.org"}"#;
+        fs::write(dir.join(FILE), old).unwrap();
+        let mut tabs = Tabs::default();
+        tabs.load_resources(Some(&dir));
+        let mut snapshot = serde_json::json!({});
+        tabs.resource_snapshot(&mut snapshot);
+        assert_eq!(snapshot["searchEngine"], "duckduckgo");
+        assert_ne!(snapshot["resourceNotice"], "");
+        setting(&mut tabs, "engine:bing");
+        assert_eq!(fs::read_to_string(dir.join(FILE)).unwrap(), old);
+    }
+
+    #[test]
+    fn the_longest_preferences_fit_the_storage_limit() {
+        let prefs = Preferences {
+            budget: u32::MAX,
+            idle_minutes: 240,
+            favorites: false,
+            theme: Appearance::System,
+            ..Preferences::default()
+        };
+        assert!(serde_json::to_vec(&prefs).unwrap().len() as u64 <= MAX_BYTES);
     }
 
     #[test]
@@ -512,6 +747,15 @@ mod tests {
         let mut tabs = Tabs::<()>::default();
         tabs.load_resources(Some(&dir));
         assert!(!tabs.reopens());
+        let mut snapshot = serde_json::json!({});
+        tabs.resource_snapshot(&mut snapshot);
+        assert_eq!(snapshot["browserTheme"], "app");
+        assert_eq!(snapshot["searchEngine"], "duckduckgo");
+        assert_eq!(snapshot["blankStart"], false);
+        assert_eq!(snapshot["bookmarksBar"], false);
+        assert_eq!(snapshot["pinWriting"], false);
+        assert_eq!(snapshot["readerSpacing"], "normal");
+        assert_eq!(snapshot["readerWidth"], "normal");
         setting(&mut tabs, "reopen-on");
         let saved = read(&dir).unwrap().unwrap();
         assert_eq!((saved.policy, saved.budget), (Policy::Keep, 900));

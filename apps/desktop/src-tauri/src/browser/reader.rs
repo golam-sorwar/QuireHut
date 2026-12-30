@@ -294,6 +294,7 @@ const START: &str = r#"<!doctype html><html><head><meta charset="utf-8">
 :root[data-theme=contrast]{color-scheme:light;--ink:#000;--link:#00452f;--paper:#fff;--soft:#eee}
 body{margin:0 auto;padding:clamp(16px,5vw,56px);max-width:70ch;font:17px/1.65 system-ui,sans-serif;overflow-wrap:anywhere;color:var(--ink);background:var(--paper)}
 h1,h2,h3,h4,h5,h6{line-height:1.24;letter-spacing:-.02em;margin:1.4em 0 .45em}
+main>:first-child{margin-top:0}
 a{color:var(--link);text-underline-offset:.2em}a:focus-visible{outline:2px solid;outline-offset:3px}
 pre,code,blockquote{background:var(--soft);border-radius:6px;white-space:pre-wrap}
 pre,blockquote{padding:1em;margin:1em 0}code{font-size:.9em}table{display:block;overflow:auto;border-collapse:collapse}

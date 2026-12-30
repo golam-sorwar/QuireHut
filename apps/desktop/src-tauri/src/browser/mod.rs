@@ -354,6 +354,16 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                 let _ = host.layout(&toolbar, &tabs);
                 return;
             }
+            Event::UserEvent(Action::ReturnToApp) => {
+                use std::io::Write;
+                let _ = writeln!(std::io::stdout().lock(), "return-to-app");
+                return;
+            }
+            Event::UserEvent(Action::Overlay(open)) => {
+                host.overlay.set(open);
+                let _ = host.layout(&toolbar, &tabs);
+                return;
+            }
             // The toolbar reports its own height after drawing. Drawing it again
             // here would clear the notice that made it grow.
             Event::UserEvent(Action::ChromeHeight(height)) => {
@@ -459,6 +469,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
             return;
         }
         let mut failed = false;
+        let mut library_notice = None;
         let resource_update = matches!(action, Action::ResourceTick | Action::Memory(_));
         let ready = matches!(action, Action::Ready);
         let restore_focus = matches!(action, Action::Writing(editor::Event::Finish(_)));
@@ -546,7 +557,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                     && matches!(&cmd, readers::Command::Saved(key) if matches!(key.as_str(), "history-off" | "clear-history"));
                 #[cfg(target_os = "linux")]
                 let previous = tabs.readers.active().id;
-                nav.controls(cmd, &mut tabs, &mut library);
+                library_notice = nav.controls(cmd, &mut tabs, &mut library).err();
                 // Only the active page can forward keys. A pane click already
                 // put focus in the right place, including inside an editor.
                 #[cfg(target_os = "linux")]
@@ -665,7 +676,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                     Err(reason) => reason,
                 });
             }
-            Action::ChromeHeight(_) | Action::Edited(..) | Action::Ready | Action::Exit
+            Action::ChromeHeight(_) | Action::Overlay(_) | Action::ReturnToApp | Action::Edited(..) | Action::Ready | Action::Exit
             | Action::KeepDraft(_) | Action::DiscardDraft(..) | Action::AskingDraft(_)
             | Action::Recovery(_) | Action::Prepare(_) | Action::Commit(_) | Action::CancelClose(_) | Action::Disconnected
             | Action::SaveDraft(..) | Action::MatchDraft(..) | Action::Receipt(..) | Action::Acknowledge(_) => {}
@@ -694,7 +705,8 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
         let mut snapshot = tabs.snapshot();
         tabs.resource_snapshot(&mut snapshot);
         snapshot["examples"] = cfg!(feature = "browser-fixtures").into();
-        snapshot["theme"] = serde_json::json!(appearance.0);
+        let browser_theme = tabs.browser_theme(appearance.0);
+        snapshot["theme"] = serde_json::json!(browser_theme);
         snapshot["motion"] = serde_json::json!(appearance.1);
         let active_web_url = if tabs.selected == Some(Page::Web) {
             tabs.readers
@@ -714,14 +726,15 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                 }
                 if let Some(view) = &tab.view {
                     let darken = allowed && tab.url().is_some_and(|u| site_prefs.is_darkened(u));
-                    let theme = if darken { ff_broker::Theme::Dark } else { appearance.0 };
+                    let theme = if darken { ff_broker::Theme::Dark } else { browser_theme };
+                    let (spacing, width) = tabs.reading_layout();
                     #[cfg(target_os = "linux")]
-                    if tab.palette.get() != Some(theme) && window::article_palette(view, theme) {
-                        tab.palette.set(Some(theme));
+                    if tab.palette.get() != Some((theme, spacing, width)) && window::article_palette(view, theme, spacing, width) {
+                        tab.palette.set(Some((theme, spacing, width)));
                     }
                     #[cfg(not(target_os = "linux"))]
                     let _ = view.evaluate_script(&format!(
-                        "document.documentElement.dataset.theme={}", serde_json::json!(theme)
+                        "document.documentElement.dataset.theme={};document.body.style.lineHeight={spacing}/100;document.body.style.maxWidth='{width}ch'", serde_json::json!(theme)
                     ));
                 }
             }
@@ -739,6 +752,9 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
         }
         if let Some(note) = session_store.take_notice() {
             snapshot["sessionNotice"] = note.into();
+        }
+        if let Some(note) = library_notice {
+            snapshot["libraryNotice"] = note.into();
         }
         if resource_update {
             let _ = toolbar.evaluate_script(&format!("window.updateResources?.({snapshot})"));
