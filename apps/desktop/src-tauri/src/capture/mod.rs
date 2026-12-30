@@ -2,7 +2,7 @@
 pub mod engine;
 #[cfg(debug_assertions)]
 mod fake;
-#[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+#[cfg(any(all(not(target_os = "macos"), not(target_os = "windows")), test))]
 mod linux;
 #[cfg(target_os = "macos")]
 mod mac;

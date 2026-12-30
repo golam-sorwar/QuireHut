@@ -59,6 +59,9 @@ gtk = "0.19"
 webkit2gtk = "3.1"
 javascriptcore-rs = { version = "2.1", optional = true }
 libc = "0.2"
+# Pure Rust D-Bus and X11 protocol clients: no extra system libraries are linked.
+ashpd = { version = "0.14.3", default-features = false, features = ["async-io", "screenshot"] }
+x11rb = { version = "0.13", features = ["xfixes"] }
 
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] }
