@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue';
 import type { CareRelatedReview } from '@/bindings/CareRelatedReview';
-import { bytes, plural } from '@/lib/format';
+import { plural } from '@/lib/format';
+import { measured } from '@/lib/system-care/apps/sizes';
 import { call } from '@/lib/bridge';
 /** The files of one reviewed app: after its removal, or to reset it while it stays. */
 const props = defineProps<{ plan: string; reset?: boolean }>();
@@ -11,9 +12,13 @@ const picks = ref(new Set<string>());
 const busy = ref(false);
 const note = ref('');
 let open = true;
-const size = computed(() =>
-  (found.value?.groups ?? []).filter((g) => picks.value.has(g.id)).reduce((sum, group) => sum + group.bytes, 0),
-);
+const size = computed(() => {
+  const chosen = (found.value?.groups ?? []).filter((g) => picks.value.has(g.id));
+  return measured(
+    chosen.reduce((sum, group) => sum + group.bytes, 0),
+    chosen.some((group) => group.partial),
+  );
+});
 async function load() {
   busy.value = true;
   try {
@@ -49,7 +54,7 @@ async function move() {
       (moved ? `${plural(moved, 'item')} moved to Trash. The space returns when you empty Trash.` : 'Nothing was moved.') +
       (left ? ` ${plural(left, 'item')} changed or could not be moved and stayed in place.` : '');
   } catch {
-    note.value = 'Nothing was moved. Close the app and its helpers, then review it again.';
+    note.value = 'Nothing was moved. Close the app and its helpers, and check for another copy of it. Then review it again.';
   } finally {
     busy.value = false;
   }
@@ -65,7 +70,14 @@ onBeforeUnmount(() => (open = false));
     </div>
     <p v-if="busy && !found" role="status">Checking its files…</p>
     <p v-if="note" role="status" data-testid="sc-related-note">{{ note }}</p>
-    <template v-if="found">
+    <p v-if="found?.copy" data-testid="sc-related-copy">
+      {{
+        reset
+          ? 'This computer has more than one copy of this app, and they share these files. Remove the copies you don’t need first.'
+          : 'Another copy of this app is still on this computer or a connected drive. It uses these files, so they stay.'
+      }}
+    </p>
+    <template v-else-if="found">
       <p v-if="reset" class="hint">
         The app starts as if it were new. You may lose its settings and have to sign in again. Restore the files from Trash to
         undo this.
@@ -83,7 +95,7 @@ onBeforeUnmount(() => (open = false));
                 ><bdi>{{ group.name }}</bdi></small
               ></span
             >
-            <span class="num">{{ bytes(group.bytes) }}</span>
+            <span class="num">{{ measured(group.bytes, group.partial) }}</span>
           </label>
         </li>
       </ul>
@@ -99,7 +111,7 @@ onBeforeUnmount(() => (open = false));
         data-testid="sc-related-move"
         @click="move"
       >
-        Move {{ plural(picks.size, 'item') }} to Trash<template v-if="picks.size"> · {{ bytes(size) }}</template>
+        Move {{ plural(picks.size, 'item') }} to Trash<template v-if="picks.size"> · {{ size }}</template>
       </button>
     </template>
   </section>

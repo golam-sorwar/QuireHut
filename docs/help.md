@@ -212,7 +212,7 @@ Only standard and browser cache batches offer **Review deletion…**. Compiled s
 
 ### Review an app before removing it
 
-In **Apps**, use **Watch an installation** to compare readings before and after installing something. You can watch for changes while the screen stays open. Other changes can appear too. To try going without a login item of your own, open **Behind the scenes → Your login items** and choose **Turn off**. It applies the next time you sign in. **Turn on** puts it back exactly. Security, backup and sync tools ask you to confirm. For all other items, use the system controls.
+In **Apps**, use **Watch an installation** to compare readings before and after installing something. You can watch for changes while the screen stays open. Other changes can appear too. To try going without a login item of your own, open **Behind the scenes → Your login items** and choose **Turn off**. It applies the next time you sign in. **Turn on** lets it start again. Security, backup and sync tools ask you to confirm. For all other items, use the system controls.
 
 Choose an app to explore **Overview**, **Files**, **Startup** and **Remove**. Look for its source, publisher, reported size and last use when available. Check what a startup entry might affect before opening system controls. A second installation or a helper may explain why an entry reappeared. **Behind the scenes** explains helpers, older versions and other findings. Open **More to check** for guidance. The findings are for information. They cannot turn off background services of the system.
 
@@ -230,11 +230,11 @@ In **Apps → Compare apps**, select up to eight apps to check for shared helper
 
 **Remove several apps.** On a Mac or with personal Flatpaks, choose **Remove several**, pick up to 16 apps and choose **Check**. Confirm once. Each app gets its own result. Apps that need their own steps are named, so you can remove them on their own page.
 
-**Other files of an app.** Allow protected app data under **Privacy** first. After **Verify removal** finds that the app is gone, choose **Review its other files**. Caches and logs are selected. Settings, data and sign-ins are your choice. Folders that several apps can share stay and are listed. Everything goes to Trash.
+**Other files of an app.** Allow protected app data under **Privacy** first. After **Verify removal** finds that the app is gone, choose **Review its other files**. Caches and logs are selected. Settings, data and sign-ins are your choice. Folders that several apps can share stay and are listed. If another copy of the app is still on this computer, nothing is offered, because both use the same files. **At least** means that a folder was only partly measured. Everything goes to Trash.
 
-**Reset app** does the same for an app you keep. Close it first. You may lose its settings and have to sign in again. Restore the files from Trash to undo this.
+**Reset app** does the same for an app you keep. Close it first. It works only if you have a single copy of the app. You may lose its settings and have to sign in again. Restore the files from Trash to undo this.
 
-**Files without an app.** Open **Apps → Behind the scenes → Files without an app**. Nothing is selected. If one of your apps could not be read, everything is marked **Not sure** and nothing can be moved. These choices are not offered on Windows.
+**Files without an app.** Open **Apps → Behind the scenes → Files without an app**. Nothing is selected. If one of your apps could not be read, everything is marked **Not sure** and nothing can be moved. Names that many apps share are always **Not sure**. An app on a drive that is not connected can’t be seen, so connect your drives first. These choices are not offered on Windows.
 
 **Recovery cannot reinstall an app.** You may need the original installer or software manager. Removal can affect shared helpers, file associations and other accounts.
 
