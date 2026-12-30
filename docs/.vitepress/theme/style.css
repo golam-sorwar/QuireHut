@@ -394,6 +394,9 @@ html:has(.q-search[open]) { overflow: hidden }
   18%, 78% { opacity: 1 }
   100% { transform: translate3d(14px, 0, 0); opacity: 0 }
 }
+/* The footer stands outside the part of the page that holds the button. */
+:root:has(.q-paused) .q-footer::before,
+:root:has(.q-paused) .q-footer::after,
 .q-paused,
 .q-paused *,
 .q-paused *::before,

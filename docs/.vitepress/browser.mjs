@@ -131,6 +131,19 @@ const steps = {
       assert(await page.locator('.q-scene.on').isVisible())
     }
   },
+  async 'one button stops everything that moves on the home page, and starts it again'(page) {
+    const moving = () => page.evaluate(() => document.getAnimations().filter(a => a.playState === 'running' && a.effect.getTiming().iterations === Infinity).length)
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await page.goto(site + '/')
+    const button = page.getByRole('button', { name: 'Pause motion' })
+    await button.waitFor()
+    assert(await moving() > 0, 'nothing moves')
+    await button.click()
+    await page.getByRole('button', { name: 'Play background motion' }).click({ trial: true })
+    assert.equal(await moving(), 0, 'something still moves')
+    await page.getByRole('button', { name: 'Play background motion' }).click()
+    assert(await moving() > 0, 'nothing moves again')
+  },
   async 'the choice of a system stands at the top of the download page'(page) {
     await page.setViewportSize({ width: 390, height: 844 })
     await page.goto(site + '/start.html')
