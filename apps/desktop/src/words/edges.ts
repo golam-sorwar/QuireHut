@@ -246,9 +246,16 @@ export function setNumbers(blocks: readonly Block[], setup: Paper, to: Numbers, 
   const book = next[0]!.book;
   const all = papersOf(next, setup);
   // Even pages that become a kind of their own go on with what they showed, so that only the number moves.
-  const shown = (edges: Edges): Edges => (begins && edges.usual && !edges.even ? { ...edges, even: edges.usual } : edges);
+  // Word leaves an empty one behind where they were different once. Only one with something in it is kept.
+  const shown = (edges: Edges, i: number): Edges => {
+    if (!begins || !blank(edges.even)) return edges;
+    if (edges.usual) return { ...edges, even: edges.usual };
+    if (!i) return edges;
+    const { even: _, ...follows } = edges;
+    return follows;
+  };
   next = eachPaper(next, setup, (old, i) => {
-    const p: Paper = { ...old, headers: shown(old.headers), footers: shown(old.footers) };
+    const p: Paper = { ...old, headers: shown(old.headers, i), footers: shown(old.footers, i) };
     const edges: Edges = { ...p[to.part] };
     const usual = edges.usual ?? (i ? undefined : emptyEdge());
     if (usual) edges.usual = add(usual, side, pieces);
@@ -272,6 +279,13 @@ export function setNumbers(blocks: readonly Block[], setup: Paper, to: Numbers, 
     return result;
   });
   return next;
+}
+/** The headers and footers for even pages that a file holds without showing them. Numbers on the outside bring them
+ * back as they are. */
+export function unusedEven(blocks: readonly Block[], setup: Paper, book?: Book): Part[] {
+  if (book?.evenPages) return [];
+  const papers = papersOf(removeNumbers(blocks, setup), setup);
+  return (['headers', 'footers'] as const).filter((part) => papers.some((p) => !blank(p[part].even)));
 }
 /** Whether a page has a header or footer here that can only be replaced as a whole, so that no number fits in. */
 export const closedTo = (papers: readonly Paper[], part: Part, book?: Book) =>

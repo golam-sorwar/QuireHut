@@ -30,6 +30,7 @@ import {
   removeNumbers,
   setNumbers,
   setWatermark,
+  unusedEven,
   stylePieces,
 } from '@/words/edges';
 import { merge, split } from '@/words/runs';
@@ -168,6 +169,33 @@ it('keeps the header and footer of even pages when the numbers go outside', () =
   expect(on.map((p) => words(p, 'footers', 'even'))).toEqual([[['{page}', 'Ltd', '']], undefined, undefined]);
 });
 
+it('fills even pages that the file left empty when the numbers go outside', () => {
+  // Word leaves such a part behind when even pages were different once.
+  const empty = (part: string) => ({ ...emptyEdge(), part });
+  const first = paper({
+    headers: { usual: edge({ left: [{ text: 'Report' }] }), even: empty('rId8') },
+    footers: { usual: edge({ middle: [{ text: 'Ltd' }] }), even: empty('rId9') },
+  });
+  const last = paper({ headers: { even: empty('rId10') }, origin: 1 });
+  const blocks = [line('one', { ends: first, paper: last }), line('two')];
+  const setup = paper();
+  const outside = { part: 'footers', side: 'outside', look: 'plain', format: 'decimal', skipFirst: false } as const;
+  const book = { mirrored: false, evenPages: false };
+  const all = papersOf(setNumbers(blocks, setup, outside, book), setup);
+  expect(all[0]!.headers.even).toEqual(first.headers.usual);
+  expect(words(all[0]!, 'footers')).toEqual([['', 'Ltd', '{page}']]);
+  expect(words(all[0]!, 'footers', 'even')).toEqual([['{page}', 'Ltd', '']]);
+  // A section that goes on with the header before does so on even pages too.
+  expect(all[1]!.headers).toEqual({});
+  expect(edgeOf(all, 1, 'headers', 'even')).toEqual(first.headers.usual);
+  expect(unusedEven(blocks, setup, book)).toEqual([]);
+  // An old number alone is nothing to keep either.
+  const numbered = paper({ footers: { ...first.footers, even: edge({ right: [{ text: '1', field: 'page' }] }) } });
+  const again = [line('one', { paper: numbered })];
+  expect(unusedEven(again, setup, book)).toEqual([]);
+  expect(words(papersOf(setNumbers(again, setup, outside, book), setup)[0]!, 'footers', 'even')).toEqual([['{page}', 'Ltd', '']]);
+});
+
 it('puts words behind the text of the chosen sections only', () => {
   const blocks = [line('one', { ends: paper({ headers: { usual: edge({ left: [{ text: 'A' }] }) } }) }), line('two')];
   const next = setWatermark(blocks, paper(), (i) => i === 0, 'Draft');
@@ -248,6 +276,7 @@ it('saves the header for even pages too when the numbers go outside', async () =
   });
   await flushPromises();
   expect(ui.text()).toContain('Page numbers added.');
+  expect(ui.text()).not.toContain('Even pages now show');
   const first = (await saved())[0]!;
   expect(first.book).toMatchObject({ evenPages: true });
   expect(first.paper!.headers).toEqual({ usual: head, even: head });
@@ -273,6 +302,31 @@ it('keeps the page colour and the mirrored margins of a file when the numbers go
   await flushPromises();
   expect(ui.text()).toContain('Page numbers added.');
   expect((await saved())[0]!.book).toEqual({ ...book, evenPages: true });
+  ui.unmount();
+});
+
+it('keeps a header that the file had for even pages, and says that it shows now', async () => {
+  const head = edge({ left: [{ text: 'Report' }] }),
+    old = edge({ right: [{ text: 'Chapter' }] }, { part: 'rId8' });
+  const { ui, saved } = await setup([line('One', { source: 0 })], { setup: paper({ headers: { usual: head, even: old } }) });
+  ui.findAllComponents(EdgeBand)
+    .find((e) => !e.props('copy') && e.props('part') === 'footers')!
+    .vm.$emit('numbers');
+  await flushPromises();
+  ui.findComponent(PageNumbers).vm.$emit('apply', {
+    part: 'footers',
+    side: 'outside',
+    look: 'plain',
+    format: 'decimal',
+    skipFirst: false,
+  });
+  await flushPromises();
+  expect(ui.text()).toContain(
+    'Page numbers added. Even pages now show their own header, which the file already had. Check an even page.',
+  );
+  const first = (await saved())[0]!;
+  expect(first.paper!.headers).toEqual({ usual: head, even: old });
+  expect(words(first.paper!, 'footers', 'even')).toEqual([['{page}', '', '']]);
   ui.unmount();
 });
 

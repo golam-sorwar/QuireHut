@@ -12,6 +12,7 @@ import {
   removeNumbers,
   closedTo,
   setNumbers,
+  unusedEven,
   setWatermark,
   stylePieces,
   watermarkOf,
@@ -210,10 +211,16 @@ export function pagesOf(editor: WordEditor, name: ComputedRef<string>) {
       message.value = `No page numbers were added. The ${place} is full or has something that can’t be changed here. Use the other end of the page, or remove the ${place} first.`;
       return;
     }
+    const said = ['Page numbers added.'];
+    if (closedTo(all, to.part, next[0]?.book ?? book.value))
+      said.push(`Pages with a ${place} that can’t be changed here have none.`);
+    const own = to.side === 'outside' ? unusedEven(blocks.value, setup.value, book.value) : [];
+    if (own.length) {
+      const names = own.map((part) => (part === 'headers' ? 'header' : 'footer')).join(' and ');
+      said.push(`Even pages now show their own ${names}, which the file already had. Check an even page.`);
+    }
     change(next);
-    message.value = closedTo(all, to.part, next[0]?.book ?? book.value)
-      ? `Page numbers added. Pages with a ${place} that can’t be changed here have none.`
-      : 'Page numbers added.';
+    message.value = said.join(' ');
   }
   function noNumbers() {
     change(removeNumbers(blocks.value, setup.value));
