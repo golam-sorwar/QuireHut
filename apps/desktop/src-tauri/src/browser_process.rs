@@ -856,7 +856,13 @@ mod tests {
                 keep_unsaved,
                 ..Settings::default()
             };
-            restarted.settings(&broker, ff_broker::Command::SetSettings { settings, review: None })
+            restarted.settings(
+                &broker,
+                ff_broker::Command::SetSettings {
+                    settings: Box::new(settings),
+                    review: None,
+                },
+            )
         };
         if cfg!(feature = "browser-reader") {
             let helper = lifetime(root.path()).unwrap();

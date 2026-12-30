@@ -15,7 +15,7 @@ export default defineConfig({
     strictPort: true,
     cors: false,
     proxy: {
-      '^/(?:call|take|events|ffmedia/[^/?]+)$': {
+      '^/(?:call|take|events|ffmedia/(?:[^/?]+|take/[^/?]+/preview))$': {
         target: harness,
         changeOrigin: true,
         bypass(req) {

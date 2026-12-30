@@ -13,6 +13,7 @@ QuireHut has no quotas. Nothing is counted, sold or unlocked. The limits below p
 | Quick look | Up to 25 rows and 12 columns, or about 8,000 characters of text | Open the file to read more |
 | Private reading places | 500 places per PDF, 300 characters per note | Remove a place you no longer need |
 | Saved reading records | Up to 2,000 files and 4,194,304 bytes in total | Older positions without notes may be dropped first |
+| Pinned pictures | 20 at once | Close one before pinning another |
 | Files kept in History | The last 200 | Your saved files stay where they are |
 
 Large batches wait their turn. **Settings → General → Speed** decides how many files are worked on at once.

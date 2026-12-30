@@ -1,0 +1,10 @@
+{
+  "identifier": "capture-overlay",
+  "description": "The capture overlay may finish its selection and hear its own window events.",
+  "windows": ["capture-overlay", "capture-overlay-*"],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-overlay-done"
+  ]
+}

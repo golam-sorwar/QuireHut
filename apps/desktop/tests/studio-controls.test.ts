@@ -276,6 +276,8 @@ it('anchors a delegated menu key to the focused row, even when every action is u
   const menu = document.querySelector<HTMLElement>('.context-menu')!;
   expect([menu.style.left, menu.style.top]).toEqual(['62px', '40px']);
   expect(menu.contains(document.activeElement)).toBe(true);
+  // A key in the same millisecond as the opening would be ignored.
+  await new Promise((ok) => setTimeout(ok, 5));
   expect(press('Escape')).toBe(true);
   await nextTick();
   expect(document.activeElement).toBe(item);

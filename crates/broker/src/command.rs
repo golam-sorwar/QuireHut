@@ -622,7 +622,7 @@ pub enum Command {
 
     Settings,
     SetSettings {
-        settings: Settings,
+        settings: Box<Settings>,
         review: Option<crate::PlaceReview>,
     },
     Recipes,

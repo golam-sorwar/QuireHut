@@ -65,6 +65,9 @@ vi.mock('@/lib/bridge', () => ({
     return null;
   }),
   draw: vi.fn(),
+  globalKey: vi.fn(async () => false),
+  globalShortcutInfo: vi.fn(async () => ({ mode: 'local', message: '', platform: '' })),
+  nativeCaptureCapabilities: vi.fn(async () => null),
   listen: vi.fn(),
   windowDo: vi.fn(),
   windowStays: vi.fn(async () => false),

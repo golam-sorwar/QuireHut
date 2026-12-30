@@ -2,10 +2,15 @@
 
 <ReleaseSummary />
 
-## Fixed in 1.3.3 {#new-in-1-3-3}
+## New in 1.4.0 {#new-in-1-4-0}
 
-<AvailabilityNotice min="1.3.3" />
+<AvailabilityNotice min="1.4.0" />
 
+This version also has the work on 1.3.3, which was never published.
+
+- **Screen pictures:** Draw an area on a still picture of your screen on a Mac. Mark it, cover private details by hand, pin it above other windows and find it again in the library. On Windows and Linux, the picker of the system takes the picture. [Open the guide](guides/media-capture.md)
+- **Studios:** Add footnotes and captions to a Word copy, check a range of cells before you fill it, and see your week of tasks. JSON Studio checks data against a saved schema.
+- **Computer Care:** Browse any folder, find old caches and copies, and turn your own login items off and on. An optional weekly check looks at the space on your drives. [Open the guide](guides/computer-care.md)
 - **Interrupted batches:** Resuming a batch keeps your earlier files and results. If a name is taken, **Replace** saves a numbered copy instead. Finished and cancelled items are not repeated.
 - **Recovered scans:** A scan that can’t open stays available, so you can try again.
 - **Recovery copies:** If QuireHut can’t clear them, it warns you and tries to restore the previous setting. Some copies may already be gone.

@@ -148,7 +148,12 @@ fn quick_note_opt_out_clears_the_copy_and_stops_late_writes_across_restarts() {
         keep_unsaved: false,
         ..Default::default()
     };
-    app.broker.run(Command::SetSettings { settings, review: None }).unwrap();
+    app.broker
+        .run(Command::SetSettings {
+            settings: Box::new(settings),
+            review: None,
+        })
+        .unwrap();
     assert!(!dir.path().join("cache/unsaved/quick-note.json").exists());
     assert!(app
         .broker

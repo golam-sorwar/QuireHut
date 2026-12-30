@@ -109,7 +109,7 @@ async fn call(
 }
 /// One step of receiving a screen picture or recording. The bytes are the body and the step is a header.
 #[tauri::command]
-async fn take(app: App<'_>, request: ipc::Request<'_>) -> Result<serde_json::Value, FfError> {
+async fn take(window: tauri::AppHandle, app: App<'_>, request: ipc::Request<'_>) -> Result<serde_json::Value, FfError> {
     let invalid = || FfError::invalid("command");
     let ask = request.headers().get("x-take").and_then(|v| v.to_str().ok());
     let ask = ask.ok_or_else(invalid)?.to_owned();
@@ -119,9 +119,14 @@ async fn take(app: App<'_>, request: ipc::Request<'_>) -> Result<serde_json::Val
         ipc::InvokeBody::Json(v) => serde_json::from_value(v.clone()).map_err(|_| invalid())?,
     };
     let b = app.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || b.take(&ask, &bytes))
+    let marked = capture::marked_take(&ask);
+    let done = tauri::async_runtime::spawn_blocking(move || b.take(&ask, &bytes))
         .await
-        .map_err(|_| FfError::WorkerCrashed)?
+        .map_err(|_| FfError::WorkerCrashed)?;
+    if let (Some(take), Ok(_)) = (marked, &done) {
+        capture::tell_marked(&window, &take);
+    }
+    done
 }
 /// WebKitGTK refuses every request that the application does not answer. Only what recording needs is
 /// allowed, and the system still asks the person what to share.
@@ -275,6 +280,10 @@ fn initial_state<R: tauri::Runtime>(builder: tauri::Builder<R>, files: Vec<PathB
         .manage(api_send::Session::default())
         .manage(updates::Updates::default())
         .manage(capture::CaptureSession::default())
+        .manage(capture::overlay::OverlayState::default())
+        .manage(capture::card::CardState::default())
+        .manage(capture::pins::PinState::new())
+        .manage(preview::Stills::default())
 }
 
 fn main() {
@@ -293,7 +302,8 @@ fn main() {
     let app = builder
         .register_asynchronous_uri_scheme_protocol("ffmedia", |ctx, req, responder| {
             let broker = ctx.app_handle().state::<Arc<Broker>>().inner().clone();
-            tauri::async_runtime::spawn_blocking(move || responder.respond(preview::serve(&broker, req)));
+            let stills = ctx.app_handle().state::<preview::Stills>().inner().clone();
+            tauri::async_runtime::spawn_blocking(move || responder.respond(preview::serve(&broker, &stills, req)));
         })
         .plugin(tauri_plugin_single_instance::init(|app, args, folder| {
             tray::show(app);
@@ -330,7 +340,8 @@ fn main() {
             app.manage(Broker::new(Arc::new(Desktop(app.handle().clone())), places)?);
             tray::start(app.handle());
             tray::refresh_browser(app.handle());
-            quick::start(app.handle());
+            quick::restore_interrupted(app.handle());
+            capture::keys::start(app.handle());
             shell::reminder_actions(app.handle());
             // A hidden webview can throttle its own timers. Never replay missed ticks after sleep.
             let handle = app.handle().clone();
@@ -367,6 +378,9 @@ fn main() {
             start_quiet::quiet_start,
             quick::quick_key,
             quick::quick_note,
+            capture::keys::global_key,
+            capture::keys::global_keys_taken,
+            capture::keys::global_shortcut_info,
             api_send::oauth::api_sign_in,
             api_send::live::api_live,
             api_send::api_settings,
@@ -391,7 +405,12 @@ fn main() {
             capture::capture_control,
             capture::capture_controller,
             capture::capture_window_visibility,
-            capture::capture_native_shot
+            capture::capture_native_shot,
+            capture::overlay_open,
+            capture::overlay_done,
+            capture::card_act,
+            capture::pin_open,
+            capture::pin_act
         ])
         .build(tauri::generate_context!())
         .expect("the application could not start");
@@ -417,6 +436,8 @@ fn main() {
             check_window(app);
         }
         tauri::RunEvent::Exit => {
+            app.state::<preview::Stills>().forget_all();
+            app.state::<capture::pins::PinState>().close_all(app);
             let broker = app.state::<Arc<Broker>>();
             if app.state::<Leaving>().0.load(Ordering::Acquire) {
                 broker.close_cleanly();
@@ -848,10 +869,14 @@ mod tests {
         let main = include_str!("main.rs");
         let commands = listed(main, "tauri::generate_handler![");
         let built = listed(include_str!("../build.rs"), ".commands(&[");
-        // The small window for a quick note has a list of its own.
+        // Each small window has a list of its own.
         let windows = [
             include_str!("../capabilities/main.json"),
             include_str!("../capabilities/quick-note.json"),
+            include_str!("../capabilities/controller.json"),
+            include_str!("../capabilities/capture-overlay.json"),
+            include_str!("../capabilities/capture-card.json"),
+            include_str!("../capabilities/capture-pin.json"),
         ];
         let allowed = windows.map(|w| listed(w, "\"permissions\": [")).concat();
         assert!(commands.len() > 20);
@@ -860,6 +885,57 @@ mod tests {
             assert!(built.iter().any(|b| b == name), "{name} is missing in build.rs");
             let allow = format!("allow-{}", name.replace('_', "-"));
             assert!(allowed.contains(&allow), "{allow} is missing in capabilities");
+        }
+    }
+
+    #[test]
+    fn a_capture_window_cannot_use_another_windows_command() {
+        let listed = |text: &str, from: &str| -> Vec<String> {
+            let list = text.split_once(from).unwrap().1.split_once(']').unwrap().0;
+            let words = list.split(',').map(|w| w.trim().trim_matches('"'));
+            words.filter(|w| !w.is_empty()).map(str::to_owned).collect()
+        };
+        let small = [
+            (
+                include_str!("../capabilities/capture-overlay.json"),
+                "capture-overlay",
+                "allow-overlay-done",
+            ),
+            (
+                include_str!("../capabilities/capture-card.json"),
+                "capture-card",
+                "allow-card-act",
+            ),
+            (
+                include_str!("../capabilities/capture-pin.json"),
+                "capture-pin",
+                "allow-pin-act",
+            ),
+        ];
+        let mut own: Vec<(&str, Vec<String>)> = Vec::new();
+        for (text, window, command) in small {
+            let perms: Vec<String> = listed(text, "\"permissions\": [")
+                .into_iter()
+                .filter(|p| p.starts_with("allow-"))
+                .collect();
+            assert_eq!(perms, [command.to_owned()], "{window} has only its own command");
+            assert!(
+                text.contains(&format!("\"windows\": [\"{window}\"]"))
+                    || text.contains(&format!("\"windows\": [\"{window}\", \"{window}-*\"]"))
+                    || text.contains(&format!("\"windows\": [\"{window}\", \"{window}-1\", \"{window}-2\"]")),
+                "{window} has unexpected window targets"
+            );
+            own.push((window, perms));
+        }
+        for (window, perms) in &own {
+            for (other, theirs) in &own {
+                if window == other {
+                    continue;
+                }
+                for command in theirs {
+                    assert!(!perms.contains(command), "{window} must not use {other}'s {command}");
+                }
+            }
         }
     }
 

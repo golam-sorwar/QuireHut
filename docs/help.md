@@ -88,10 +88,18 @@ Under **Background**, **Remove the background** finds the subject with a model o
 
 Search for **Capture and record**. Try *screenshot*, *screen recorder*, *scrolling screenshot* or *eyedropper*. [Check recording support on your system](#capture) before you start.
 
-- **Screenshot:** Choose **Area**, **Window** or **Display**, set an optional delay (3, 5 or 10 seconds), and pick PNG, JPEG or WebP. On macOS, QuireHut hides briefly and lets you select directly over other apps, with optional pointer and window shadow. **Guided scrolling capture** stitches frames you scroll yourself while skipping sticky headers and unchanged frames.
+- **Screenshot:** Choose **Area**, **Window** or **Display**, set an optional delay (3, 5 or 10 seconds), and pick PNG, JPEG or WebP. On macOS, QuireHut hides briefly and lets you select directly over other apps, with optional pointer and window shadow. **Guided scrolling capture** stitches frames you scroll yourself while skipping sticky headers and unchanged frames. It says when it can't tell where a part belongs.
+- **Screen overlay (Mac):** **Capture → Capture area** and **Capture screen** show a still picture of the screen. Drag an area, adjust its edges or type a size, then press **Enter**. **Escape** cancels, **Space** takes the whole screen and **Colour** copies a colour. If the overlay can't open, the system picker opens and QuireHut says why. On Windows and Linux the overlay is off and hasn't been tested. You can turn it on or off in **Settings → Capture**.
+- **Small card:** After a picture from the overlay, a card offers **Copy**, **Save**, **Mark**, **Pin**, **Text** and **Discard**. It closes by itself and the picture stays in the library.
+- **Mark, frame and cover:** Choose a picture in the library, then **Mark**, **Frame** or **Cover private data**. Covering opens **Mark**, where you choose **Hide** and draw over each detail. QuireHut does not look for private details. The original stays in your library until you choose **Remove hidden parts for good**.
+- **Find a capture:** Add a title, tags or a star, then use the search field. **View → Search text in pictures** also searches the words in pictures. It is off until you turn it on.
 - **Record video:** Pick a preset (**Everyday**, **Tutorial**, **Smooth demo**, **Vertical** or **Square**), turn on the microphone or computer sound where your system supports it, and optionally set a countdown or timed stop. While recording, use the persistent status bar, the floating always-on-top recording bar or the **Capture** menu to **Pause**, **Resume**, **Mute mic**, **Add bookmark** or **Stop**. Choose Stop to keep the take, then check playback and save a copy.
 - **Inspect & annotate:** Open or paste any picture to **Copy image**, **Save**, **Annotate or redact** (irreversible redaction in Picture Studio), **Crop**, sample **Colour** values (HEX, RGB, HSL), **Measure** distances in pixels, cut or copy an **Area**, or **Read the text** with offline OCR.
 - **Recent captures & recovery:** Repeated screenshots and recordings stay independent in the **Recent captures** tray with their own status (**Unsaved**, **Saved**, **Recoverable** or **Incomplete**). When **Keep unfinished work** is on, reopen unsaved takes here after a restart. When it is off, new takes use the temporary working folder and cannot be recovered after closing. Changing the setting leaves earlier takes where they started. Use **Discard** to remove a local capture without deleting an exported file.
+
+![Captures of a made-up garden shop with one picture chosen](screenshots/capture.webp)
+
+To capture from another program, choose keys in **Settings → Shortcuts → In every program**.
 
 ## Convert video or extract audio
 
@@ -785,12 +793,12 @@ To copy a test email into a note or document, open the message and choose **Dev 
 
 ## Capture
 
-Wait for the recording to finish saving before closing the tab. Cancelling discards that take. A new recording starts from the beginning.
+A recording goes on when you close its tab. Wait until it is saved before you close QuireHut. Cancelling discards that take. A new recording starts from the beginning.
 
 - **Screen picture.** Press **Take a screen picture** and choose what to share when the system asks. **Save picture…** keeps it.
 - **Recording.** Turn on **Record the microphone** for your voice, then **Start recording**. You can pause, stop or cancel. A recording is stored in segments and can use the free space on the disk, leaving a reserve. If the finished file cannot be saved, those segments stay so you can try again or discard that take. Save it before closing the application.
 - **Picture.** **Open a picture…**, then **Annotate or redact** (use **Solid** to remove what is underneath), **Read the text**, pick a colour or measure. Choose **Area** to drag a rectangle, then save or annotate only that part.
-- **On Mac**, if a request is refused, check **System Settings → Privacy & Security**. Look under **Microphone** or **Screen & System Audio Recording**. If you cancelled the request yourself, you can simply try again.
+- **On Mac**, a missing permission is the usual reason that no picture arrives. Allow QuireHut under **Screen & System Audio Recording** and open it again. If a request is refused, check **System Settings → Privacy & Security**. Look under **Microphone** or **Screen & System Audio Recording**. If you cancelled the request yourself, you can simply try again.
 - **On Windows**, **Record only an area** lets you draw the area after choosing the screen or window, and **Record computer sound** adds what the computer plays. The page says whether that sound is really being recorded. These two are not available on macOS or Linux.
 - **On Linux**, recording needs the GStreamer “bad” and “libav” plug-ins and the desktop's screen sharing. A recording can't play in the window, and needs **Repair** before trimming or converting.
 

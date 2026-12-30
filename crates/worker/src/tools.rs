@@ -657,7 +657,7 @@ mod tests {
         let params = json!({"comparison":"one", "leftTable":table, "rightTable":table,
             "options":{"mappings":[{"left":"id","right":"id","isKey":true}]}});
         let mut viewer = crate::view::Viewer::default();
-        let Answer::Tool(first) = viewer.answer(ask("data.reconcile", params)).0 else {
+        let Answer::Tool(first) = viewer.answer(ask("data.reconcile", params), &[]).0 else {
             panic!("expected a comparison");
         };
         let n = first["entries"].as_array().unwrap().len();
@@ -665,10 +665,10 @@ mod tests {
         assert_eq!(first["summary"]["matched"], 150);
         let next = ask("data.page", json!({"comparison":"one", "index":1}));
         assert!(matches!(
-            crate::view::Viewer::default().answer(next.clone()).0,
+            crate::view::Viewer::default().answer(next.clone(), &[]).0,
             Answer::Failed(_)
         ));
-        let Answer::Tool(second) = viewer.answer(next).0 else {
+        let Answer::Tool(second) = viewer.answer(next, &[]).0 else {
             panic!("expected another page");
         };
         assert_eq!(second["page"]["start"], n);

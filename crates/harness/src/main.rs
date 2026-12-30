@@ -21,6 +21,8 @@ struct Bridge {
     log: Mutex<Vec<String>>,
     /// Width and height of the plain picture on the clipboard.
     clip: Mutex<Option<(u32, u32)>>,
+    /// Last picture written to the clipboard (w, h, RGBA bytes).
+    copied_picture: Mutex<Option<(u32, u32, Vec<u8>)>>,
 }
 impl Bridge {
     fn next(&self) -> Vec<PathBuf> {
@@ -56,6 +58,7 @@ impl Shell for Bridge {
     fn copy_picture(&self, w: u32, h: u32, px: Vec<u8>) -> std::io::Result<()> {
         let line = format!("picture {w} {h} {:?}", &px[..4]);
         self.log.lock().unwrap().push(line);
+        *self.copied_picture.lock().unwrap() = Some((w, h, px));
         Ok(())
     }
     fn copy_file(&self, p: &Path) -> std::io::Result<()> {
@@ -217,6 +220,17 @@ fn answer(b: &Broker, shell: &Bridge, dist: &Path, url: &str, body: &str) -> Ans
             js(Value::Null, 200)
         }
         "/log" => js(json!(*shell.log.lock().unwrap()), 200),
+        "/copied-picture" => {
+            if let Some((w, h, ref px)) = *shell.copied_picture.lock().unwrap() {
+                let mut out = Vec::with_capacity(8 + px.len());
+                out.extend_from_slice(&w.to_be_bytes());
+                out.extend_from_slice(&h.to_be_bytes());
+                out.extend_from_slice(px);
+                Answer(200, "application/octet-stream", out)
+            } else {
+                Answer(404, "application/octet-stream", vec![])
+            }
+        }
         u => {
             let p = dist.join(if u == "/" {
                 "index.html"

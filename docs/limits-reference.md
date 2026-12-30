@@ -260,6 +260,8 @@ The reviewed scan table uses `apps/desktop/src/lib/review.ts` and the shared tra
 | Up to 500 reading places per PDF | safety measure | `crates/broker/src/places.rs` `const MAX_PLACES: usize = 500` | Remove a place before adding another |
 | Up to 300 characters per reading note | safety measure | `crates/broker/src/places.rs` `const MAX_NOTE_CHARS: usize = 300` | Shorten the note |
 | Up to 2,000 reading records | safety measure | `crates/broker/src/places.rs` `const MAX_REFS: usize = 2_000` | Drop older positions without notes first |
+| Up to 20 pinned pictures | safety measure | `apps/desktop/src-tauri/src/capture/pins.rs` `pub const MAX_PINS: usize = 20` | Close one before pinning another |
+| Up to 3 capture cards | display | `apps/desktop/src-tauri/src/capture/card.rs` `pub const MAX_CARDS: usize = 3` | The oldest card closes. Its picture stays in the library |
 | Saved reading records up to 4 MiB | safety measure | `crates/broker/src/places.rs` `const MAX_BYTES: usize = 4 << 20` | Remove unneeded notes |
 | Quick look shows 25 rows by 12 columns or 8,000 UTF-16 code units | display | `apps/desktop/src/components/QuickLook.vue` | Open the file for more |
 | Code image input up to 8 MiB and 4 million pixels, each side 8 to 8,192 pixels | safety measure | `crates/worker/src/codes.rs` `const MAX_BYTES: u64 = 8 << 20` | Use a smaller PNG or JPEG |

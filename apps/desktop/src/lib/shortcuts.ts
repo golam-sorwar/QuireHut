@@ -20,8 +20,6 @@ export const commands = {
   delete: ['Delete selection', 'Delete'],
   jobs: ['What’s running', 'Mod+J'],
   settings: ['Settings', 'Mod+,'],
-  /** Works over other programs too, so it has no keys until someone chooses them. */
-  'quick-note': ['Quick note from any program', ''],
   'md-view': ['Markdown: next view', 'Alt+Shift+V'],
   'md-side': ['Markdown: outline', 'Mod+Shift+L'],
   'md-switch': ['Markdown: go to a document', 'Mod+Shift+O'],
@@ -55,6 +53,19 @@ export const commands = {
   'capture-mute': ['Capture: mute or unmute microphone', 'Mod+Alt+M'],
 } as const;
 export type CommandName = keyof typeof commands;
+/** Shortcuts that work over other programs. Off until a person chooses them. */
+export const globalCommands = {
+  'quick-note': ['Quick note from any program', ''],
+  'global-capture-area': ['Capture an area from any program', 'Mod+Shift+Alt+1'],
+  'global-capture-window': ['Capture a window from any program', 'Mod+Shift+Alt+2'],
+  'global-capture-screen': ['Capture a screen from any program', 'Mod+Shift+Alt+3'],
+  'global-capture-record': ['Start or stop recording from any program', 'Mod+Shift+Alt+4'],
+  'global-capture-text': ['Capture text from any program', 'Mod+Shift+Alt+5'],
+  'global-capture-card': ['Move to the newest capture card', ''],
+  'global-capture-print-screen': ['Capture a screen with Print Screen', 'PrintScreen'],
+} as const;
+export type GlobalCommandName = keyof typeof globalCommands;
+export const globalCombo = (c: GlobalCommandName): string => settings.shortcuts[c] ?? '';
 const aliases: Partial<Record<CommandName, string[]>> = {
   redo: ['Mod+Shift+Z'],
   'zoom-in': ['Mod++', 'Mod+Shift++'],
@@ -68,7 +79,10 @@ export function pressed(e: KeyboardEvent): string {
   return [(mac ? e.metaKey : e.ctrlKey) && 'Mod', e.altKey && 'Alt', e.shiftKey && 'Shift', k].filter(Boolean).join('+');
 }
 export const label = (s: string): string =>
-  mac ? s.replace('Mod+', '⌘').replace('Shift+', '⇧').replace('Alt+', '⌥') : s.replace('Mod', 'Ctrl');
+  (mac ? s.replace('Mod+', '⌘').replace('Shift+', '⇧').replace('Alt+', '⌥') : s.replace('Mod', 'Ctrl')).replace(
+    'PrintScreen',
+    'Print Screen',
+  );
 export const hint = (c: CommandName): string => `${commands[c][0]} (${label(combo(c))})`;
 export const typing = (t: EventTarget | null): boolean =>
   t instanceof HTMLElement &&

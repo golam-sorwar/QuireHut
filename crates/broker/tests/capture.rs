@@ -385,6 +385,14 @@ fn real_multi_segment_recording_assembles_all_segments_and_reports_lost_interval
         .unwrap();
     a.take(json!({"step":"keep","take":take}), &[]).unwrap();
 
+    // The preview is taken after the first second, inside the middle (green) segment.
+    let preview = image::open(folder_of(&a, &take).join("preview.webp"))
+        .unwrap()
+        .to_rgb8();
+    assert_eq!(preview.width(), 480);
+    let centre = preview.get_pixel(preview.width() / 2, preview.height() / 2).0;
+    assert!(centre[1] > 100 && centre[0] < 100, "video preview frame was {centre:?}");
+
     let out_path = a.choose("assembled-3s.webm");
     let saved = a.take(json!({"step":"save","take":take}), &[]).unwrap();
     assert_eq!(saved["name"], "assembled-3s.webm");
@@ -527,5 +535,865 @@ fn another_window_cannot_release_an_active_recording() {
         for p in [folder.parent().unwrap(), &folder.join("take.json")] {
             assert_eq!(std::fs::metadata(p).unwrap().permissions().mode() & 0o077, 0);
         }
+    }
+}
+
+#[test]
+fn a_damaged_extra_file_never_hides_the_main_file() {
+    let a = App::new();
+    let take = a.start("png");
+    let img = RgbaImage::from_fn(4, 3, |_, _| Rgba([12, 34, 56, 255]));
+    let mut png = Cursor::new(Vec::new());
+    img.write_to(&mut png, ImageFormat::Png).unwrap();
+    a.piece(&take, 0, png.get_ref()).unwrap();
+    let folder = folder_of(&a, &take);
+    std::fs::write(folder.join("details.json"), b"{not json").unwrap();
+    std::fs::write(folder.join("parts.json"), b"[wrong]").unwrap();
+    std::fs::write(folder.join("preview.webp"), b"broken").unwrap();
+
+    let list = a.take(json!({"step":"list"}), &[]).unwrap();
+    let entry = list.as_array().unwrap().iter().find(|x| x["take"] == take).unwrap();
+    assert_eq!(entry["title"], "");
+    assert_eq!(entry["tags"], json!([]));
+    assert_eq!(entry["favourite"], false);
+    assert_eq!(entry["parts"], json!([]));
+    assert_eq!(entry["preview"], false);
+
+    assert!(a
+        .take(json!({"step":"notes","take":take,"kind":"details"}), &[])
+        .is_err());
+    assert!(a
+        .take(json!({"step":"notes","take":take,"kind":"preview"}), &[])
+        .is_err());
+    let file = a.take(json!({"step":"keep","take":take}), &[]).unwrap();
+    assert_eq!(file["name"], "Screen picture.png");
+}
+
+#[test]
+fn a_name_with_a_path_is_refused() {
+    let a = App::new();
+    let take = a.start("png");
+    for kind in [
+        "../take.json",
+        "../details.json",
+        "parts/../../x",
+        "..\\take.json",
+        "other.json",
+    ] {
+        assert!(
+            a.take(json!({"step":"note","take":take,"kind":kind,"body":{}}), &[])
+                .is_err(),
+            "{kind}"
+        );
+    }
+    let bad_part = json!([{"kind":"screen","file":"../escape.webm","startMs":0,"durationMs":10}]);
+    assert!(a
+        .take(json!({"step":"note","take":take,"kind":"parts","body":bad_part}), &[])
+        .is_err());
+    assert!(folder_of(&a, &take).join("take.json").is_file());
+    assert!(!a.dir.path().join("cache/captures/details.json").exists());
+}
+
+#[test]
+fn discarding_a_take_removes_every_file_beside_its_manifest() {
+    let a = App::new();
+    let take = a.start("png");
+    let details = json!({"version":1,"title":"Demo","tags":["a"],"favourite":true,"source":"capture"});
+    a.take(json!({"step":"note","take":take,"kind":"details","body":details}), &[])
+        .unwrap();
+    let parts = json!([{"kind":"screen","file":"part-screen","startMs":0,"durationMs":100}]);
+    a.take(json!({"step":"note","take":take,"kind":"parts","body":parts}), &[])
+        .unwrap();
+    let mut webp = b"RIFF".to_vec();
+    webp.extend_from_slice(&[0, 0, 0, 0, b'W', b'E', b'B', b'P']);
+    a.take(json!({"step":"note","take":take,"kind":"preview.webp"}), &webp)
+        .unwrap();
+    let folder = folder_of(&a, &take);
+    for name in ["details.json", "parts.json", "preview.webp"] {
+        assert!(folder.join(name).is_file(), "{name}");
+    }
+    a.take(json!({"step":"drop","take":take,"release":true}), &[]).unwrap();
+    assert!(!folder.exists());
+}
+
+#[test]
+fn take_json_keeps_the_same_fields_after_extra_files_are_saved() {
+    let a = App::new();
+    let take = a.start("png");
+    let details = json!({"version":1,"title":"Demo","tags":["a"],"favourite":true,"source":"capture"});
+    a.take(json!({"step":"note","take":take,"kind":"details","body":details}), &[])
+        .unwrap();
+    let file = folder_of(&a, &take).join("take.json");
+    let manifest: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+    let mut keys: Vec<&str> = manifest.as_object().unwrap().keys().map(|k| k.as_str()).collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        vec![
+            "bookmarks",
+            "bytes",
+            "createdAt",
+            "durationMs",
+            "height",
+            "label",
+            "lostSegments",
+            "made",
+            "marksVersion",
+            "runId",
+            "savedName",
+            "schema",
+            "segmentRecords",
+            "segments",
+            "status",
+            "take",
+            "width",
+        ]
+    );
+    assert_eq!(manifest["schema"], 2);
+}
+
+#[test]
+fn extra_files_are_read_back_and_refuse_wrong_or_oversized_bodies() {
+    let a = App::new();
+    let take = a.start("png");
+    let details = json!({"version":1,"title":"Demo","tags":["a"],"favourite":true,"source":"capture"});
+    a.take(
+        json!({"step":"note","take":take,"kind":"details"}),
+        &serde_json::to_vec(&details).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        a.take(json!({"step":"notes","take":take,"kind":"details.json"}), &[])
+            .unwrap(),
+        details
+    );
+    assert!(a
+        .take(
+            json!({"step":"note","take":take,"kind":"details"}),
+            b"{\"version\":1,\"tags\":\"no\"}"
+        )
+        .is_err());
+    let huge = vec![b' '; (4 << 20) + 1];
+    assert!(a
+        .take(json!({"step":"note","take":take,"kind":"details"}), &huge)
+        .is_err());
+    let list = a.take(json!({"step":"list"}), &[]).unwrap();
+    let entry = list.as_array().unwrap().iter().find(|x| x["take"] == take).unwrap();
+    assert_eq!(entry["title"], "Demo");
+    assert_eq!(entry["tags"], json!(["a"]));
+    assert_eq!(entry["favourite"], true);
+}
+
+#[test]
+fn a_finished_take_gets_a_480_wide_preview_and_a_damaged_one_is_repaired() {
+    let a = App::new();
+    let img = RgbaImage::from_fn(960, 540, |x, y| Rgba([(x / 4) as u8, (y / 4) as u8, 80, 255]));
+    let mut png = Cursor::new(Vec::new());
+    img.write_to(&mut png, ImageFormat::Png).unwrap();
+    let take = a.start("png");
+    a.piece(&take, 0, png.get_ref()).unwrap();
+    a.take(json!({"step":"keep","take":take}), &[]).unwrap();
+    let folder = folder_of(&a, &take);
+    let preview = folder.join("preview.webp");
+    let made = image::open(&preview).unwrap();
+    assert_eq!((made.width(), made.height()), (480, 270));
+    let listed = |a: &App| a.take(json!({"step":"list"}), &[]).unwrap();
+    let entry = listed(&a)
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["take"] == take)
+        .unwrap()
+        .clone();
+    assert_eq!(entry["preview"], true);
+
+    // An older take without one gets it from the same request the page sends in the background.
+    std::fs::remove_file(&preview).unwrap();
+    let entry = listed(&a)
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["take"] == take)
+        .unwrap()
+        .clone();
+    assert_eq!(entry["preview"], false);
+    a.take(json!({"step":"preview","take":take}), &[]).unwrap();
+    let made = image::open(&preview).unwrap();
+    assert_eq!((made.width(), made.height()), (480, 270));
+
+    // A damaged preview is not listed as a picture, and the repair replaces it.
+    std::fs::write(&preview, b"broken").unwrap();
+    let entry = listed(&a)
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["take"] == take)
+        .unwrap()
+        .clone();
+    assert_eq!(entry["preview"], false);
+    assert!(a.b.preview(&format!("take/{take}/preview"), None, false).is_none());
+    a.take(json!({"step":"preview","take":take}), &[]).unwrap();
+    let made = image::open(&preview).unwrap();
+    assert_eq!((made.width(), made.height()), (480, 270));
+    let served = a.b.preview(&format!("take/{take}/preview"), None, false).unwrap();
+    assert_eq!(served.mime, "image/webp");
+    assert!(&served.data[..4] == b"RIFF" && &served.data[8..12] == b"WEBP");
+}
+
+#[test]
+fn a_take_preview_is_served_by_id_and_a_made_up_id_gives_nothing() {
+    let a = App::new();
+    let take = a.start("png");
+    let mut webp = b"RIFF".to_vec();
+    webp.extend_from_slice(&[0, 0, 0, 0, b'W', b'E', b'B', b'P']);
+    a.take(json!({"step":"note","take":take,"kind":"preview.webp"}), &webp)
+        .unwrap();
+    let served =
+        a.b.preview(&format!("take/{take}/preview"), None, false)
+            .expect("take preview");
+    assert_eq!(served.mime, "image/webp");
+    assert_eq!(served.data, webp);
+    assert!(a
+        .b
+        .preview("take/00000000000000000000000000000000/preview", None, false)
+        .is_none());
+    assert!(a.b.preview("take/not-a-take/preview", None, false).is_none());
+}
+
+#[test]
+fn details_and_words_are_kept_listed_and_every_words_file_can_be_forgotten() {
+    let a = App::new();
+    let mut takes = Vec::new();
+    for _ in 0..2 {
+        let take = a.start("png");
+        let img = RgbaImage::from_fn(8, 6, |x, y| Rgba([(x * 20) as u8, (y * 20) as u8, 90, 255]));
+        let mut png = Cursor::new(Vec::new());
+        img.write_to(&mut png, ImageFormat::Png).unwrap();
+        a.piece(&take, 0, png.get_ref()).unwrap();
+        a.take(json!({"step":"keep","take":take}), &[]).unwrap();
+        takes.push(take);
+    }
+    let first = &takes[0];
+    let second = &takes[1];
+    let details = json!({"version":1,"title":"Invoice","tags":["work"],"favourite":true,"source":"capture"});
+    a.take(json!({"step":"note","take":first,"kind":"details","body":details}), &[])
+        .unwrap();
+    let words = json!({"page":0,"words":[{"text":"Invoice"},{"text":"48213"}]});
+    for take in &takes {
+        a.take(json!({"step":"note","take":take,"kind":"words","body":words}), &[])
+            .unwrap();
+    }
+    let list = a.take(json!({"step":"list"}), &[]).unwrap();
+    let entry = list.as_array().unwrap().iter().find(|x| x["take"] == *first).unwrap();
+    assert_eq!(entry["title"], "Invoice");
+    assert_eq!(entry["tags"], json!(["work"]));
+    assert_eq!(entry["favourite"], true);
+    assert_eq!(entry["words"], true);
+    let entry = list.as_array().unwrap().iter().find(|x| x["take"] == *second).unwrap();
+    assert_eq!(entry["words"], true);
+
+    assert_eq!(
+        a.take(json!({"step":"notes","take":first,"kind":"words"}), &[])
+            .unwrap(),
+        words
+    );
+    let opened = a.take(json!({"step":"picture","take":first}), &[]).unwrap();
+    assert_eq!(opened["name"], "Screen picture.png");
+    // A words file accepts text lines and refuses a malformed value.
+    a.take(
+        json!({"step":"note","take":first,"kind":"words","body":["Invoice","48213"]}),
+        &[],
+    )
+    .unwrap();
+    assert!(a
+        .take(
+            json!({"step":"note","take":first,"kind":"words","body":{"words":"no"}}),
+            &[]
+        )
+        .is_err());
+
+    // A recording has no picture for the text reader.
+    let movie = a.start("webm");
+    a.piece(&movie, 0, WEBM).unwrap();
+    assert!(a.take(json!({"step":"picture","take":movie}), &[]).is_err());
+
+    let removed = a.take(json!({"step":"forgetwords"}), &[]).unwrap();
+    assert_eq!(removed, 2);
+    for take in &takes {
+        let folder = folder_of(&a, take);
+        assert!(!folder.join("words.json").exists());
+    }
+    assert!(folder_of(&a, first).join("details.json").is_file());
+    assert_eq!(a.take(json!({"step":"forgetwords"}), &[]).unwrap(), 0);
+    let list = a.take(json!({"step":"list"}), &[]).unwrap();
+    assert!(list.as_array().unwrap().iter().all(|entry| entry["words"] == false));
+}
+
+#[test]
+fn a_word_read_from_a_made_up_picture_is_kept_for_search() {
+    let a = App::new();
+    let mut d = ff_pdf::Doc::blank();
+    let page = ff_pdf::pages::blank_page(&mut d, 595.0, 300.0, None).unwrap();
+    d.set_pages(&[page]).unwrap();
+    ff_pdf::draw::add_text(
+        &mut d,
+        0,
+        &ff_core::Area {
+            x: 60.0,
+            y: 90.0,
+            w: 470.0,
+            h: 70.0,
+        },
+        "Invoice 48213",
+        36.0,
+        "#000000",
+        true,
+    )
+    .unwrap();
+    let rendered = ff_pdf::Pdfium::get()
+        .unwrap()
+        .open(d.save().unwrap(), None)
+        .unwrap()
+        .render(0, 200.0)
+        .unwrap();
+    let mut png = Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(rendered)
+        .write_to(&mut png, ImageFormat::Png)
+        .unwrap();
+    let take = a.start("png");
+    a.piece(&take, 0, png.get_ref()).unwrap();
+    a.take(json!({"step":"keep","take":take}), &[]).unwrap();
+
+    let opened = a.take(json!({"step":"picture","take":take}), &[]).unwrap();
+    let page = a.call(json!({
+        "do":"recognise",
+        "handle":opened["handle"],
+        "page":0,
+        "languages":["eng"],
+        "profile":"any"
+    }));
+    let said = page["words"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|w| w["text"].as_str())
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    assert!(said.contains("invoice") || said.contains("48213"), "{said}");
+    a.take(json!({"step":"note","take":take,"kind":"words","body":page}), &[])
+        .unwrap();
+    let list = a.take(json!({"step":"list"}), &[]).unwrap();
+    let entry = list.as_array().unwrap().iter().find(|x| x["take"] == take).unwrap();
+    assert_eq!(entry["words"], true);
+    let stored = a.take(json!({"step":"notes","take":take,"kind":"words"}), &[]).unwrap();
+    assert_eq!(
+        stored["words"].as_array().unwrap().len(),
+        page["words"].as_array().unwrap().len()
+    );
+}
+
+fn made_png() -> Vec<u8> {
+    let img = RgbaImage::from_fn(4, 3, |_, _| Rgba([20, 40, 60, 255]));
+    let mut png = Cursor::new(Vec::new());
+    img.write_to(&mut png, ImageFormat::Png).unwrap();
+    png.into_inner()
+}
+
+fn save_png(a: &App, name: &str) -> String {
+    let take = a.start("png");
+    a.piece(&take, 0, &made_png()).unwrap();
+    let to = a.choose(name);
+    a.take(json!({"step":"save","take":take}), &[]).unwrap();
+    assert!(to.is_file());
+    take
+}
+
+fn set_created(a: &App, take: &str, at: u64) {
+    let path = folder_of(a, take).join("take.json");
+    let mut manifest: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    manifest["createdAt"] = json!(at);
+    std::fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+}
+
+#[test]
+fn a_favourite_survives_clean_up_and_unsaved_or_active_takes_stay() {
+    let a = App::new();
+    let favourite = save_png(&a, "favourite.png");
+    let plain = save_png(&a, "plain.png");
+    let details = json!({"version":1,"title":"Keep me","tags":[],"favourite":true,"source":"capture"});
+    a.take(
+        json!({"step":"note","take":favourite,"kind":"details","body":details}),
+        &[],
+    )
+    .unwrap();
+    let unsaved = a.start("png");
+    a.piece(&unsaved, 0, &made_png()).unwrap();
+    a.take(json!({"step":"keep","take":unsaved}), &[]).unwrap();
+    let active = a.start("webm");
+    a.piece(&active, 0, WEBM).unwrap();
+    for take in [&favourite, &plain, &unsaved, &active] {
+        set_created(&a, take, 1);
+    }
+    assert_eq!(
+        a.take(json!({"step":"cleanpreview","days":0}), &[]).unwrap()["items"],
+        json!([])
+    );
+    let preview = a.take(json!({"step":"cleanpreview","days":7}), &[]).unwrap();
+    let listed: Vec<_> = preview["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["take"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(listed, vec![plain.clone()], "{preview}");
+
+    let cleaned = a.take(json!({"step":"clean","days":7}), &[]).unwrap();
+    assert_eq!(cleaned["removed"], 1);
+    assert!(!folder_of(&a, &plain).exists());
+    assert!(folder_of(&a, &favourite).join("details.json").is_file());
+    assert!(folder_of(&a, &unsaved).is_dir());
+    assert!(folder_of(&a, &active).is_dir());
+    let list = a.take(json!({"step":"list"}), &[]).unwrap();
+    let takes: Vec<_> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["take"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(takes.contains(&favourite));
+    assert!(takes.contains(&unsaved));
+    assert!(takes.contains(&active));
+    assert!(!takes.contains(&plain));
+}
+
+#[test]
+fn undo_brings_back_every_file_and_a_restart_removes_leftover_discards() {
+    let a = App::new();
+    let take = a.start("png");
+    a.piece(&take, 0, &made_png()).unwrap();
+    a.take(json!({"step":"keep","take":take}), &[]).unwrap();
+    let details = json!({"version":1,"title":"Undo me","tags":["x"],"favourite":false,"source":"capture"});
+    a.take(json!({"step":"note","take":take,"kind":"details","body":details}), &[])
+        .unwrap();
+    let parts = json!([{"kind":"screen","file":"part-screen","startMs":0,"durationMs":100}]);
+    a.take(json!({"step":"note","take":take,"kind":"parts","body":parts}), &[])
+        .unwrap();
+    let mut webp = b"RIFF".to_vec();
+    webp.extend_from_slice(&[0, 0, 0, 0, b'W', b'E', b'B', b'P']);
+    a.take(json!({"step":"note","take":take,"kind":"preview.webp"}), &webp)
+        .unwrap();
+    let folder = folder_of(&a, &take);
+    let names = [
+        "Screen picture.png",
+        "take.json",
+        "details.json",
+        "parts.json",
+        "preview.webp",
+    ];
+    let before: Vec<Vec<u8>> = names
+        .iter()
+        .map(|name| std::fs::read(folder.join(name)).unwrap())
+        .collect();
+
+    a.take(json!({"step":"drop","take":take}), &[]).unwrap();
+    assert!(!folder.exists());
+    let discarded = folder.parent().unwrap().join("discarded").join(format!("take-{take}"));
+    for name in names {
+        assert!(discarded.join(name).is_file(), "{name}");
+    }
+    assert!(a
+        .take(json!({"step":"list"}), &[])
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .is_empty());
+
+    a.take(json!({"step":"restore","take":take}), &[]).unwrap();
+    assert!(!discarded.exists());
+    for (name, bytes) in names.iter().zip(before.iter()) {
+        assert_eq!(&std::fs::read(folder.join(name)).unwrap(), bytes, "{name}");
+    }
+    assert_eq!(
+        a.take(json!({"step":"list"}), &[]).unwrap().as_array().unwrap().len(),
+        1
+    );
+
+    a.take(json!({"step":"drop","take":take}), &[]).unwrap();
+    let purged = a.take(json!({"step":"purge"}), &[]).unwrap();
+    assert_eq!(purged["removed"], 1);
+    assert!(!discarded.exists());
+
+    // A discard left waiting when the app closed is removed at the next start.
+    let last = a.start("png");
+    a.piece(&last, 0, &made_png()).unwrap();
+    a.take(json!({"step":"drop","take":last,"release":true}), &[]).unwrap();
+    let left = folder.parent().unwrap().join("discarded").join(format!("take-{last}"));
+    assert!(left.is_dir());
+    let _restarted = Broker::new(
+        a.shell.clone(),
+        Places {
+            worker: Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../target/debug")
+                .join(format!("quirehut-worker{}", std::env::consts::EXE_SUFFIX)),
+            config: a.dir.path().join("restart-config"),
+            cache: a.dir.path().join("cache"),
+            version: "test".into(),
+        },
+    )
+    .unwrap();
+    assert!(!left.exists());
+}
+
+#[test]
+fn a_take_being_recorded_is_not_discarded_from_another_window() {
+    let a = App::new();
+    let take = a.start("webm");
+    let other = Broker::new(
+        a.shell.clone(),
+        Places {
+            worker: Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../target/debug")
+                .join(format!("quirehut-worker{}", std::env::consts::EXE_SUFFIX)),
+            config: a.dir.path().join("other-config"),
+            cache: a.dir.path().join("cache"),
+            version: "test".into(),
+        },
+    )
+    .unwrap();
+    assert!(other
+        .take(&json!({"step":"drop","take":take}).to_string(), &[])
+        .is_err());
+    assert!(other
+        .take(&json!({"step":"drop","take":take,"release":true}).to_string(), &[])
+        .is_err());
+    a.piece(&take, 0, b"still recording").unwrap();
+    assert!(folder_of(&a, &take).join("Screen recording.webm").is_file());
+    assert!(!folder_of(&a, &take)
+        .parent()
+        .unwrap()
+        .join("discarded")
+        .join(format!("take-{take}"))
+        .exists());
+}
+
+#[test]
+fn a_native_take_is_checked_before_it_is_finished() {
+    let a = App::new();
+    let (take, folder) = a.b.begin_native_take("png", Some("Native".into())).unwrap();
+    assert!(a.b.finish_native_take(&take, vec![]).is_err());
+    let img = RgbaImage::from_fn(4, 3, |_, _| Rgba([1, 2, 3, 255]));
+    img.save(folder.join("Screen picture.png")).unwrap();
+    let done = a.b.finish_native_take(&take, vec![]).unwrap();
+    assert_eq!(done["take"], take);
+    assert_eq!(done["width"], 4);
+    assert_eq!(done["height"], 3);
+    assert_eq!(
+        a.take(json!({"step":"notes","take":take,"kind":"details"}), &[])
+            .unwrap(),
+        Value::Null
+    );
+}
+
+#[test]
+fn marks_and_solid_covers_apply_to_save_copy_preview_words_and_flatten() {
+    let a = App::new();
+    let secret_rgb = [213u8, 37, 149];
+    let mut img = RgbaImage::from_pixel(64, 48, Rgba([255, 255, 255, 255]));
+    for y in 12..28 {
+        for x in 16..44 {
+            img.put_pixel(x, y, Rgba([secret_rgb[0], secret_rgb[1], secret_rgb[2], 255]));
+        }
+    }
+    let mut raw_png = Vec::new();
+    img.write_to(&mut std::io::Cursor::new(&mut raw_png), image::ImageFormat::Png)
+        .unwrap();
+
+    let (take, folder) = a.b.begin_native_take("png", Some("Secret".into())).unwrap();
+    std::fs::write(folder.join("Screen picture.png"), &raw_png).unwrap();
+    a.b.finish_native_take(&take, vec![]).unwrap();
+
+    // Seed old recognised text that must be purged as soon as marks are saved.
+    a.take(
+        json!({"step":"note","take":take,"kind":"words","body":{"page":0,"words":[{"text":"TOP-SECRET-TOKEN"}]}}),
+        &[],
+    )
+    .unwrap();
+    assert!(folder.join("words.json").is_file());
+
+    // Save a solid black cover through the real note/marks command.
+    let plan = json!({
+        "version": 1,
+        "width": 64,
+        "height": 48,
+        "operations": [{
+            "op": "obscure",
+            "areas": [{ "x": 16, "y": 12, "w": 28, "h": 16 }],
+            "mode": "opaque",
+            "colour": "#000000"
+        }]
+    });
+    a.take(json!({"step":"note","take":take,"kind":"marks","body":plan}), &[])
+        .unwrap();
+
+    // Old recognised words must be removed immediately.
+    assert!(!folder.join("words.json").exists(), "stale words.json survived marks");
+
+    // 1. Save result checked by an independent PNG decoder.
+    let saved_path = a.choose("redacted.png");
+    a.take(json!({"step":"save","take":take,"name":"redacted.png"}), &[])
+        .unwrap();
+    let saved = image::open(&saved_path).unwrap().to_rgba8();
+    for (x, y, px) in saved.enumerate_pixels() {
+        assert_ne!(
+            [px[0], px[1], px[2]],
+            secret_rgb,
+            "secret pixel leaked in saved PNG at ({x}, {y})"
+        );
+    }
+    assert_eq!(saved.get_pixel(25, 20).0, [0, 0, 0, 255]);
+
+    // 2. Copy result (real RGBA pixels copied to clipboard) checked independently.
+    a.take(json!({"step":"copy","take":take,"file":false}), &[]).unwrap();
+    let copied = a
+        .shell
+        .copied_picture
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("copied pixels missing");
+    assert_eq!((copied.0, copied.1), (64, 48));
+    for chunk in copied.2.as_chunks::<4>().0 {
+        assert_ne!(
+            [chunk[0], chunk[1], chunk[2]],
+            secret_rgb,
+            "secret pixel leaked in copy"
+        );
+    }
+
+    // 3. Preview/thumbnail (used by library, card and pin) checked independently.
+    a.take(json!({"step":"preview","take":take}), &[]).unwrap();
+    let preview_path = folder.join("preview.webp");
+    assert!(preview_path.is_file());
+    let preview = image::open(&preview_path).unwrap().to_rgba8();
+    for px in preview.pixels() {
+        assert!(
+            px[0].abs_diff(secret_rgb[0]) > 25
+                || px[1].abs_diff(secret_rgb[1]) > 25
+                || px[2].abs_diff(secret_rgb[2]) > 25,
+            "secret colour leaked into preview.webp: {:?}",
+            px.0
+        );
+    }
+
+    // 4. Corrupt marks.json MUST fail closed — never fall back to the unmarked original.
+    std::fs::write(folder.join("marks.json"), b"{corrupt json").unwrap();
+    assert!(a
+        .take(json!({"step":"save","take":take,"name":"should-fail.png"}), &[])
+        .is_err());
+    assert!(a.take(json!({"step":"copy","take":take,"file":false}), &[]).is_err());
+    assert!(a.take(json!({"step":"picture","take":take}), &[]).is_err());
+
+    // 5. Restore valid marks.json, then permanently flatten ("Remove hidden parts for good").
+    std::fs::write(folder.join("marks.json"), serde_json::to_vec(&plan).unwrap()).unwrap();
+    a.take(json!({"step":"flatten","take":take}), &[]).unwrap();
+    assert!(
+        !folder.join("marks.json").exists(),
+        "marks.json should be gone after flatten"
+    );
+    assert!(
+        !folder.join("marked.png").exists(),
+        "marked.png should be gone after flatten"
+    );
+    assert!(
+        !folder.join("words.json").exists(),
+        "words.json should be gone after flatten"
+    );
+    let orig = image::open(folder.join("Screen picture.png")).unwrap().to_rgba8();
+    for (x, y, px) in orig.enumerate_pixels() {
+        assert_ne!(
+            [px[0], px[1], px[2]],
+            secret_rgb,
+            "secret pixel survived permanent flatten at ({x}, {y})"
+        );
+    }
+}
+
+#[test]
+fn marks_at_2880x1800_cover_every_exit_reject_wrong_size_and_block_late_words() {
+    let a = App::new();
+    let (full_w, full_h) = (2880u32, 1800u32);
+    let secret_rgb = [213u8, 37, 149];
+    let (sx, sy, sw, sh) = (1440u32, 900u32, 480u32, 300u32);
+
+    let mut img = RgbaImage::from_pixel(full_w, full_h, Rgba([255, 255, 255, 255]));
+    for y in sy..(sy + sh) {
+        for x in sx..(sx + sw) {
+            img.put_pixel(x, y, Rgba([secret_rgb[0], secret_rgb[1], secret_rgb[2], 255]));
+        }
+    }
+    let mut raw_png = Vec::new();
+    img.write_to(&mut std::io::Cursor::new(&mut raw_png), image::ImageFormat::Png)
+        .unwrap();
+
+    let (take, folder) = a.b.begin_native_take("png", Some("HiRes".into())).unwrap();
+    std::fs::write(folder.join("Screen picture.png"), &raw_png).unwrap();
+    a.b.finish_native_take(&take, vec![]).unwrap();
+
+    let count_secret =
+        |buf: &RgbaImage| -> usize { buf.pixels().filter(|px| [px[0], px[1], px[2]] == secret_rgb).count() };
+
+    // Original route serves full 2880x1800 unmarked image for MarkView editing.
+    let orig_reply = a.b.preview(&format!("take/{take}/original"), None, false).unwrap();
+    let orig_img = image::load_from_memory(&orig_reply.data).unwrap().to_rgba8();
+    assert_eq!(orig_img.dimensions(), (full_w, full_h));
+    assert_eq!(count_secret(&orig_img), (sw * sh) as usize);
+
+    // Reject preview-sized (480x300) and dimension-less MarkPlans on note.
+    let preview_sized = json!({
+        "version": 1,
+        "width": 480,
+        "height": 300,
+        "operations": [{
+            "op": "obscure",
+            "areas": [{ "x": 240, "y": 150, "w": 80, "h": 50 }],
+            "mode": "opaque",
+            "colour": "#000000"
+        }]
+    });
+    assert!(a
+        .take(
+            json!({"step":"note","take":take,"kind":"marks","body":preview_sized}),
+            &[]
+        )
+        .is_err());
+
+    let missing_size = json!({
+        "version": 1,
+        "operations": [{
+            "op": "obscure",
+            "areas": [{ "x": sx, "y": sy, "w": sw, "h": sh }],
+            "mode": "opaque",
+            "colour": "#000000"
+        }]
+    });
+    assert!(a
+        .take(
+            json!({"step":"note","take":take,"kind":"marks","body":missing_size}),
+            &[]
+        )
+        .is_err());
+
+    // Save correctly dimensioned marks matching the real 2880x1800 picture.
+    let valid_plan = json!({
+        "version": 1,
+        "width": full_w,
+        "height": full_h,
+        "operations": [{
+            "op": "obscure",
+            "areas": [{ "x": sx, "y": sy, "w": sw, "h": sh }],
+            "mode": "opaque",
+            "colour": "#000000"
+        }]
+    });
+    let note_reply = a
+        .take(json!({"step":"note","take":take,"kind":"marks","body":valid_plan}), &[])
+        .unwrap();
+    let version = note_reply["marksVersion"].as_u64().expect("marksVersion missing");
+    assert!(version >= 1);
+
+    // A pin that is open asks for the picture again at once, before anything was saved or copied.
+    let at_once =
+        a.b.preview(&format!("take/{take}/picture"), None, false)
+            .expect("no covered picture right after the marks were saved");
+    let at_once = image::load_from_memory(&at_once.data).unwrap().to_rgba8();
+    assert_eq!(at_once.dimensions(), (full_w, full_h));
+    assert_eq!(count_secret(&at_once), 0);
+
+    // Late OCR words from before marksVersion change (or missing version) MUST be refused.
+    assert!(a
+        .take(
+            json!({"step":"note","take":take,"kind":"words","body":{"marksVersion":0,"page":0,"words":[{"text":"LATE-SECRET"}]}}),
+            &[],
+        )
+        .is_err());
+    assert!(a
+        .take(
+            json!({"step":"note","take":take,"kind":"words","body":{"page":0,"words":[{"text":"UNVERSIONED-SECRET"}]}}),
+            &[],
+        )
+        .is_err());
+    assert!(!folder.join("words.json").exists());
+
+    // 1. Save result: full 2880x1800, 0 secret pixels, cover at exact location.
+    let saved_path = a.choose("hires-redacted.png");
+    a.take(json!({"step":"save","take":take,"name":"hires-redacted.png"}), &[])
+        .unwrap();
+    let saved = image::open(&saved_path).unwrap().to_rgba8();
+    assert_eq!(saved.dimensions(), (full_w, full_h));
+    assert_eq!(count_secret(&saved), 0);
+    assert_eq!(saved.get_pixel(sx + 10, sy + 10).0, [0, 0, 0, 255]);
+    assert_eq!(saved.get_pixel(100, 100).0, [255, 255, 255, 255]);
+
+    // 2. Copy result: full 2880x1800 RGBA, 0 secret pixels.
+    a.take(json!({"step":"copy","take":take,"file":false}), &[]).unwrap();
+    let copied = a.shell.copied_picture.lock().unwrap().clone().unwrap();
+    assert_eq!((copied.0, copied.1), (full_w, full_h));
+    let copied_img = RgbaImage::from_raw(copied.0, copied.1, copied.2).unwrap();
+    assert_eq!(count_secret(&copied_img), 0);
+
+    // 3. Pin / full picture route: SHARP 2880x1800 (NOT 480 px preview!), 0 secret pixels.
+    let pin_reply = a.b.preview(&format!("take/{take}/picture"), None, false).unwrap();
+    assert_eq!(pin_reply.mime, "image/png");
+    let pin_img = image::load_from_memory(&pin_reply.data).unwrap().to_rgba8();
+    assert_eq!(pin_img.dimensions(), (full_w, full_h));
+    assert_eq!(count_secret(&pin_img), 0);
+
+    // 4. Frame result: framed copy has 0 secret pixels.
+    a.take(
+        json!({
+            "step": "frame",
+            "take": take,
+            "copy": true,
+            "operation": {
+                "op": "frame",
+                "background": "#112233",
+                "padding": 0.02,
+                "corner": 0.0,
+                "shadow": false,
+                "shape": "rectangle"
+            }
+        }),
+        &[],
+    )
+    .unwrap();
+    let framed = a.shell.copied_picture.lock().unwrap().clone().unwrap();
+    assert!(framed.0 > full_w && framed.1 > full_h);
+    let framed_img = RgbaImage::from_raw(framed.0, framed.1, framed.2).unwrap();
+    assert_eq!(count_secret(&framed_img), 0);
+
+    // 5. Preview thumbnail: 0 secret colour pixels.
+    a.take(json!({"step":"preview","take":take}), &[]).unwrap();
+    let preview = image::open(folder.join("preview.webp")).unwrap().to_rgba8();
+    assert_eq!(
+        preview
+            .pixels()
+            .filter(|px| px[0].abs_diff(secret_rgb[0]) <= 25
+                && px[1].abs_diff(secret_rgb[1]) <= 25
+                && px[2].abs_diff(secret_rgb[2]) <= 25)
+            .count(),
+        0
+    );
+
+    // 6. On-disk tampered marks.json with wrong or missing size MUST fail closed everywhere.
+    for bad in [preview_sized, missing_size] {
+        std::fs::write(folder.join("marks.json"), serde_json::to_vec(&bad).unwrap()).unwrap();
+        assert!(a
+            .take(json!({"step":"save","take":take,"name":"bad.png"}), &[])
+            .is_err());
+        assert!(a.take(json!({"step":"copy","take":take,"file":false}), &[]).is_err());
+        assert!(a.take(json!({"step":"picture","take":take}), &[]).is_err());
+        assert!(a.b.preview(&format!("take/{take}/picture"), None, false).is_none());
+        assert!(a.b.preview(&format!("take/{take}/preview"), None, false).is_none());
     }
 }

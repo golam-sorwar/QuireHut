@@ -1,5 +1,6 @@
 //! Shared contracts: operations, page selections, units, errors and recipes.
 mod api_project;
+pub mod capture;
 pub mod components;
 pub mod convert;
 pub mod data;
@@ -21,6 +22,7 @@ pub mod transfer;
 pub mod units;
 
 pub use api_project::field_steps;
+pub use capture::*;
 pub use components::{Component, ComponentFile, ComponentKind, Components, InstalledComponent};
 pub use convert::*;
 pub use data::*;

@@ -17,7 +17,17 @@ import type { Session } from '@/bindings/Session';
 import type { Unsaved } from '@/bindings/Unsaved';
 import type { Settings } from '@/bindings/Settings';
 import { computed, reactive, ref, shallowReactive, shallowRef, toRaw, watch, watchEffect } from 'vue';
-import { asError, call, listen, listenStudioHandoff, openBrowser, onVisit, quickKeyTaken, windowDo, windowStays } from './bridge';
+import {
+  asError,
+  call,
+  globalKeysTaken,
+  listen,
+  listenStudioHandoff,
+  openBrowser,
+  onVisit,
+  windowDo,
+  windowStays,
+} from './bridge';
 import { explain, note } from './format';
 import type { IconName } from './icons';
 import { remembered } from './languages';
@@ -58,6 +68,15 @@ const defaults: Settings = {
   clipEmail: { bytes: 20_000_000, height: 480 },
   clipMessaging: { bytes: 16_000_000, height: 720 },
   markdown: { mode: 'split', size: 15, leading: 1.6, width: 80, side: true, typewriter: false, focus: false },
+  capture: {
+    native: 'auto',
+    card: true,
+    cardCorner: 'bottom-right',
+    cardSeconds: 5,
+    cleanAfterDays: 0,
+    searchText: false,
+    storeTitles: true,
+  },
   careReadings: [],
   careIgnored: [],
   careWarningChoice: undefined,
@@ -897,6 +916,15 @@ export const working = computed(() => activeJobs.value.length + activeTransfers.
 export const leaving = ref<{ unsaved: string[]; working: boolean; snapshot: string; background?: boolean } | null>(null);
 let receiving = 0;
 const closedDuringHandoff = new Set<string>();
+const leaveWork = new Map<string, () => boolean>();
+/** Registers work with no tab of its own, such as a recording that outlives its tab. */
+export function watchLeaveWork(id: string, check: (() => boolean) | null): () => void {
+  if (check) leaveWork.set(id, check);
+  else leaveWork.delete(id);
+  return () => {
+    if (leaveWork.get(id) === check) leaveWork.delete(id);
+  };
+}
 function leaveQuestion() {
   const pages = tabs.map((t) => ({
     id: t.id,
@@ -905,10 +933,13 @@ function leaveQuestion() {
     running: isRunning(t),
     version: t.kind === 'document' ? t.session.version : undefined,
   }));
+  const extra = [...leaveWork.values()].some((check) => check());
+  const titles = pages.filter((p) => p.unsaved).map((p) => p.title);
+  if (extra && !tabs.some((t) => t.kind === 'tool' && t.tool === 'capture')) titles.push('Capture & Record');
   return {
-    unsaved: pages.filter((p) => p.unsaved).map((p) => p.title),
+    unsaved: [...new Set(titles)],
     working: working.value > 0 || pages.some((p) => p.running),
-    snapshot: JSON.stringify([pages, activeJobs.value.map((j) => j.job), activeTransfers.value.map((t) => t.id)]),
+    snapshot: JSON.stringify([pages, activeJobs.value.map((j) => j.job), activeTransfers.value.map((t) => t.id), extra]),
   };
 }
 function canLeave() {
@@ -1079,12 +1110,12 @@ export async function start(): Promise<void> {
   await listening;
   void loadMonitor();
   void windowDo('ready');
-  void quickKeyTaken(settings.shortcuts['quick-note']).then(
+  void globalKeysTaken().then(
     (taken) =>
-      taken &&
+      taken.length &&
       notify(
-        'The keys for a quick note don’t work',
-        'Another program has them now, or this computer doesn’t allow them. Choose others in Settings.',
+        'Some shortcuts from other programs don’t work',
+        `${taken.slice(0, 3).join(', ')}${taken.length > 3 ? ' and more' : ''} could not be used. Another program has them now, or this computer doesn’t allow them. Choose others in Settings.`,
         'info',
         { label: 'Open Settings', run: () => show('settings') },
       ),

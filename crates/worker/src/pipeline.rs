@@ -5,7 +5,7 @@ use ff_convert::{
 };
 use ff_core::protocol::{Input, Produced, Work};
 use ff_core::{pages::parse_set, *};
-use ff_imaging::{decode, solve, Frame, Picture};
+use ff_imaging::{decode, solve, Picture};
 use ff_pdf::{
     annot, archive, clean, compare, compress, draw, edit, facts, fields, forms, images, impose, inspect, object,
     outline, pages, protect, redact, reflow, salvage, sign, split, Doc, Pdfium,
@@ -1077,7 +1077,7 @@ fn pdf_step(c: &mut Context, mut d: Box<Doc>, op: &Operation) -> Result<Value> {
                 c.say("rendering", i, Some(list.len()));
                 let img = v.render(p, *dpi)?;
                 let pic = Picture {
-                    frames: vec![Frame {
+                    frames: vec![ff_imaging::Frame {
                         image: image::DynamicImage::ImageRgba8(img),
                         delay_ms: 0,
                     }],
