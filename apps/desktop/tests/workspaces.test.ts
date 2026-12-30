@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { directAction, familyOf } from '@/lib/navigate';
+import { directAction, shelfOf } from '@/lib/navigate';
 import { searchTools } from '@/lib/search';
 import { DEV_TOOLS } from '@/lib/devtools';
 import { activeId, openReminder, openSearched, openTool, settings, tabs } from '@/lib/store';
@@ -15,15 +15,15 @@ describe('workspace shortcuts', () => {
       title: 'Spreadsheet Studio',
     });
     expect(searchTools('data studio').map((t) => t.id)).toEqual(['data-studio']);
-    expect(familyOf('data-studio', 'Automate')).toBe('Spreadsheets');
+    expect(shelfOf('data-studio', 'Automate')).toBe('Studios');
   });
-  it('keeps new work in separate groups and conversion tools available', () => {
-    for (const [id, title, group] of [
-      ['document-studio', 'Document Studio', 'Documents'],
-      ['notes', 'Notes & Reminders', 'Productivity'],
+  it('keeps new work among the studios and conversion tools available', () => {
+    for (const [id, title] of [
+      ['document-studio', 'Document Studio'],
+      ['notes', 'Notes & Reminders'],
     ] as const) {
       expect(toolById(id)?.name).toBe(title);
-      expect(familyOf(id, 'Automate')).toBe(group);
+      expect(shelfOf(id, 'Automate')).toBe('Studios');
       expect(searchTools(title)[0]?.id).toBe(id);
     }
     for (const [name, id] of [

@@ -5493,6 +5493,7 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
   async 'small-window'({ page, answer, shot, tool, view }) {
     for (const [width, height] of [
       [1440, 900],
+      [1280, 800],
       [900, 600],
     ]) {
       await page.setViewportSize({ width, height });
@@ -5513,6 +5514,30 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
           .map((item) => item.innerText),
       );
       assert.deepEqual(uneven, [], `cards with uneven space or a covered name at ${width}px`);
+      const cut = await page
+        .locator('.tool-item strong')
+        .evaluateAll((names) => names.filter((n) => n.scrollWidth > n.clientWidth).map((n) => n.innerText));
+      assert.deepEqual(cut, [], `names cut off at ${width}px`);
+      // The marks of a row come into it when it is pointed at. No name is cut then, and nothing below may move.
+      for (const row of await page.locator('.brief .tool-item').all()) {
+        await page.mouse.move(0, 0);
+        const before = (await row.boundingBox()).height;
+        await row.hover();
+        const now = await row.evaluate((item) => {
+          const name = item.querySelector('strong');
+          const box = name.getBoundingClientRect();
+          const star = item.querySelector('.star');
+          return {
+            name: name.innerText,
+            height: item.getBoundingClientRect().height,
+            whole: name.scrollWidth <= name.clientWidth && box.height <= item.clientHeight,
+            marks: star.clientWidth > 20 && getComputedStyle(star).opacity === '1',
+          };
+        });
+        assert.ok(now.whole, `${now.name} is cut off when it is pointed at, at ${width}px`);
+        assert.ok(now.marks, `${now.name} shows no marks when it is pointed at, at ${width}px`);
+        assert.equal(now.height, before, `${now.name} grows when it is pointed at, at ${width}px`);
+      }
     }
     // Reading that takes a moment is shown, by name.
     let release;

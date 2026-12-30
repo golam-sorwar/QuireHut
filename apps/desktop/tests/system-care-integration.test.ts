@@ -9,7 +9,7 @@ import type { JobItem } from '@/bindings/JobItem';
 import { flushPromises, mount } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { computed, nextTick, ref } from 'vue';
-import { directAction, familyOf } from '@/lib/navigate';
+import { directAction, shelfOf } from '@/lib/navigate';
 import { findAnything, searchTools } from '@/lib/search';
 import { tabVisible } from '@/lib/shortcuts';
 import { activeId, openSearched, openTool, tabs } from '@/lib/store';
@@ -74,7 +74,7 @@ describe('Computer Care workspace', () => {
   it('uses one file-independent tool and reuses its open tab for all six sections', () => {
     const matches = tools.filter((t) => t.id === 'system-care');
     expect(matches).toEqual([expect.objectContaining({ name: 'Computer Care', view: 'page', kinds: [] })]);
-    expect(familyOf('system-care', 'Automate')).toBe('System');
+    expect(shelfOf('system-care', 'Automate')).toBe('Studios');
     openTool('system-care');
     const id = activeId.value;
     for (const title of ['system care', 'Computer Care']) {

@@ -2,6 +2,7 @@
 
 ## 1.3.2 · Protect unfinished work and local services
 
+- **All tools** fits on far fewer screens. The studios come first, every other tool stands in columns by its name, and the list beside them opens one group with descriptions. The long Convert group is now **Convert to PDF**, **Convert from PDF** and **Scan and read**. The pin and the star of a tool appear when you point at it.
 - Before updating from 1.3.0 or 1.3.1, copy important addresses, save drafts and articles as files and close Browser. Public builds after 1.3.1 disable Browser and Reader Mode on every system. Saved bookmarks, tab addresses and preferences stay on your computer, but you cannot manage them in Browser. Only compatible local trials on Linux and Windows let you enable Browser.
 - Give pages more room in Browser trials. Flat tabs use a solid underline for the active tab. Search open tabs, right-click tabs for actions and use **More → Browser settings** for the theme, search engine, shortcuts, bookmarks bar and Reader layout.
 - Update intact copies of the Browser guide from 1.3.0 and 1.3.1 without asking for a repair. A disabled or removed guide stays that way.

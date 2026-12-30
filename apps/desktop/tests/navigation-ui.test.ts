@@ -100,4 +100,43 @@ describe('All tools', () => {
     expect(settings.pins).not.toEqual(before);
     expect(w.text()).toContain('Split');
   });
+
+  const pressed = (w: ReturnType<typeof mount>) =>
+    w
+      .get('[aria-label="Filter tools"]')
+      .findAll('button')
+      .filter((b) => b.attributes('aria-pressed') === 'true')
+      .map((b) => b.get('span').text());
+  const place = (w: ReturnType<typeof mount>, name: string) =>
+    w
+      .get('[aria-label="Filter tools"]')
+      .findAll('button')
+      .find((b) => b.get('span').text() === name)!;
+
+  it('shows every tool once, and one place alone with its descriptions', async () => {
+    const w = mount(ToolsView);
+    const names = () => w.findAll('.tool-item strong').map((n) => n.text());
+    const total = Number(place(w, 'All').get('.count').text());
+    expect(names()).toHaveLength(total);
+    expect(new Set(names()).size).toBe(total);
+    await place(w, 'Organise pages').trigger('click');
+    expect(pressed(w)).toEqual(['Organise pages']);
+    expect(names()).toHaveLength(Number(place(w, 'Organise pages').get('.count').text()));
+    expect(names()).toContain('Split');
+    expect(w.text()).not.toContain('Watermark PDF');
+    w.unmount();
+  });
+
+  it('searches everywhere whatever place is chosen, and a place ends the search', async () => {
+    const w = mount(ToolsView);
+    await place(w, 'Audio Tools').trigger('click');
+    await w.get('input[type="search"]').setValue('merge');
+    expect(pressed(w)).toEqual([]);
+    expect(w.get('.card strong').text()).toBe('Merge');
+    expect(w.get('[role="status"]').text()).toContain('all categories');
+    await place(w, 'Images').trigger('click');
+    expect((w.get('input[type="search"]').element as HTMLInputElement).value).toBe('');
+    expect(pressed(w)).toEqual(['Images']);
+    w.unmount();
+  });
 });
