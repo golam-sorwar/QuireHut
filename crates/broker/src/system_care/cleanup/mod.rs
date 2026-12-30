@@ -1829,13 +1829,17 @@ mod tests {
         assert_eq!(val["batches"].as_array().unwrap().len(), 7);
 
         // Invalid day choices are rejected; 7 and 30 are accepted.
-        let mut bad = crate::Settings::default();
-        bad.care_auto_release_days = Some(14);
+        let bad = crate::Settings {
+            care_auto_release_days: Some(14),
+            ..Default::default()
+        };
         assert!(bad.check().is_err());
 
         // Turn on 7-day automatic release via settings.
-        let mut on = crate::Settings::default();
-        on.care_auto_release_days = Some(7);
+        let on = crate::Settings {
+            care_auto_release_days: Some(7),
+            ..Default::default()
+        };
         assert!(on.check().is_ok());
         broker
             .run(crate::Command::SetSettings {
@@ -1910,5 +1914,96 @@ mod tests {
         let first = &receipt.picks[0];
         move_file::move_one(&first.held(&dir).unwrap(), &first.target).unwrap();
         assert_eq!(fs::read(first.target.path()).unwrap(), b"item-0");
+    }
+
+    #[test]
+    fn a_real_batch_of_moves_syncs_each_folder_once_and_not_once_for_each_file() {
+        use std::sync::Arc;
+        let d = tempfile::Builder::new().prefix("care-batch-sync-").tempdir().unwrap();
+        let base = d.path().canonicalize().unwrap();
+        let broker = Broker::new(
+            Arc::new(QuietShell),
+            crate::Places {
+                worker: base.join("unused"),
+                config: base.join("config"),
+                cache: base.join("cache"),
+                version: "test".into(),
+            },
+        )
+        .unwrap();
+        let count = 12;
+        let groups = (0..count)
+            .map(|n| {
+                ["keep", "extra"].map(|word| {
+                    let path = base.join(format!("{word}-{n}.pdf"));
+                    fs::write(&path, format!("same bytes {n}")).unwrap();
+                    let identity = Identity::of(&path).unwrap();
+                    (path, identity)
+                })
+            })
+            .map(Vec::from)
+            .collect();
+        let cleanup = Cleanup::default();
+        let plan = cleanup.with_keepers(&broker, groups, &AtomicBool::new(false)).unwrap();
+        let ids = plan.items.iter().map(|i| i.id.clone()).collect();
+        let before = move_file::dir_sync_count();
+        let done = cleanup.apply(&broker, &plan.plan, ids).unwrap();
+        assert_eq!(done.outcomes.iter().filter(|o| o.status == "moved").count(), count);
+        // Two for the record before the first move, then one for each of the two folders.
+        assert_eq!(move_file::dir_sync_count() - before, 4);
+    }
+
+    #[test]
+    fn an_item_returns_to_its_own_place_before_the_trash_takes_it() {
+        let d = tempfile::Builder::new().prefix("care-origin-").tempdir().unwrap();
+        let base = d.path().canonicalize().unwrap();
+        #[cfg(target_os = "linux")]
+        move_file::set_test_trash_root(Some(base.join("test-trash")));
+        struct CleanupGuard;
+        impl Drop for CleanupGuard {
+            fn drop(&mut self) {
+                #[cfg(target_os = "linux")]
+                move_file::set_test_trash_root(None);
+                for path in move_file::take_test_trashed() {
+                    let _ = fs::remove_file(path);
+                }
+            }
+        }
+        let _cleanup = CleanupGuard;
+        let root = vault(&base, true).unwrap();
+        let hold = |path: &Path| {
+            let pick = Pick {
+                id: ff_jobs::id(),
+                target: Target::new(path).unwrap(),
+                keeper: None,
+                kind: Kind::Leftover,
+                source: "Example".into(),
+            };
+            let held = pick.held(&root).unwrap();
+            move_file::move_one(&pick.target, &held).unwrap();
+            (pick, held)
+        };
+        let free = base.join("0011223344556677_0");
+        fs::write(&free, b"free place").unwrap();
+        let (pick, held) = hold(&free);
+        move_file::trash(&held, &pick.target).unwrap();
+        assert!(!held.path().exists() && !free.exists());
+        #[cfg(not(target_os = "linux"))]
+        assert_eq!(move_file::take_trash_origins(), std::slice::from_ref(&free));
+        #[cfg(target_os = "linux")]
+        {
+            let info = fs::read_to_string(base.join("test-trash/info/0011223344556677_0.trashinfo")).unwrap();
+            assert!(info.contains(&format!("Path={}\n", free.display())));
+            assert!(!info.contains("1970"));
+        }
+
+        // Something new at that place stays untouched, and the item still reaches the Trash.
+        let taken = base.join("8899aabbccddeeff_0");
+        fs::write(&taken, b"old").unwrap();
+        let (pick, held) = hold(&taken);
+        fs::write(&taken, b"new").unwrap();
+        move_file::trash(&held, &pick.target).unwrap();
+        assert!(!held.path().exists());
+        assert_eq!(fs::read(&taken).unwrap(), b"new");
     }
 }
