@@ -13,12 +13,12 @@ vi.mock('@/lib/bridge', () => ({
 vi.mock('@/lib/store', () => ({ report: vi.fn(), settings: {} }));
 
 const state = { version: 1, guessed: false, undo: false, redo: false };
-const desk = (text = '') =>
+const desk = (text = '', saved = true) =>
   new Desk({
     session: 's',
     name: 'a.md',
     folder: null,
-    saved: true,
+    saved,
     text,
     frame: { parts: [], headings: [], diagnostics: [], meta: [], state },
   } as unknown as MarkdownOpened);
@@ -41,6 +41,26 @@ describe('a document that is written while the engine works', () => {
   beforeEach(() => {
     asked.length = 0;
     vi.useFakeTimers();
+  });
+  it('keeps a received article unsaved until it has a file of its own', async () => {
+    const text = '# 記事\n\nবাংলা 🌿';
+    const d = desk(text, false);
+    expect(d.saved.value).toBe(false);
+    expect(d.lines.all()).toBe(text);
+    expect(d.undoable.value).toBe(false);
+    expect(asked).toHaveLength(0);
+    const place = d.save();
+    asked[0]!.answer({ state: 'place' });
+    await place;
+    expect(d.saved.value).toBe(false);
+    const copy = d.saveAs('copy', true);
+    asked[1]!.answer(saved);
+    await copy;
+    expect(d.saved.value).toBe(false);
+    const own = d.saveAs('own');
+    asked[2]!.answer(saved);
+    await own;
+    expect(d.saved.value).toBe(true);
   });
   it('is saved before letters that were written after the command', async () => {
     const d = desk();

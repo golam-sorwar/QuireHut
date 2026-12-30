@@ -121,6 +121,12 @@ impl App {
         self
     }
 
+    // The process ran its exit hook without the window confirming that work could be discarded.
+    fn interrupted(self) -> Self {
+        self.b.close();
+        self.reopen()
+    }
+
     fn call(&self, v: Value) -> Result<Value> {
         match self.b.run(serde_json::from_value(v).unwrap())? {
             Reply::Json(v) => Ok(v),
@@ -2162,15 +2168,7 @@ fn unsaved_changes_survive_a_crash() {
     let looks = tile(&a, &id, false);
     assert!(looks != tile(&a, &id, true), "the page as it was opened");
 
-    // What a crash leaves: the notes, but no working folder.
-    let restart = |a: App| {
-        let left = a.path("left");
-        std::fs::rename(&kept, &left).unwrap();
-        a.b.close();
-        std::fs::rename(&left, &kept).unwrap();
-        a.reopen()
-    };
-    a = restart(a);
+    a = a.interrupted();
     let l = a.call(json!({"do":"unsaved"})).unwrap();
     assert_eq!(
         (l[0]["name"].as_str(), l[0]["changes"].as_u64()),
@@ -2186,7 +2184,7 @@ fn unsaved_changes_survive_a_crash() {
     assert_eq!(a.call(json!({"do":"unsaved"})).unwrap(), json!([]));
 
     // A file that changed meanwhile cannot take the old edits; the note stays until it is dismissed.
-    a = restart(a);
+    a = a.interrupted();
     std::fs::write(a.path("report.pdf"), document(2)).unwrap();
     let l = a.call(json!({"do":"unsaved"})).unwrap();
     assert_eq!(
@@ -2199,6 +2197,56 @@ fn unsaved_changes_survive_a_crash() {
     assert!(!kept.exists());
 }
 
+#[test]
+fn a_scan_survives_an_unconfirmed_exit_and_a_clean_exit_only_clears_this_run() {
+    let a = app();
+    let older = a.path("cache/unsaved/older");
+    std::fs::create_dir_all(&older).unwrap();
+    for name in ["one-Scanned page 001.png", "two-Scanned page 002.png"] {
+        image::RgbImage::new(24, 16).save(older.join(name)).unwrap();
+    }
+    a.call(json!({"do":"recover","id":"older/one"})).unwrap();
+    assert_eq!(a.call(json!({"do":"unsaved"})).unwrap().as_array().unwrap().len(), 1);
+    let a = a.interrupted();
+    let list = a.call(json!({"do":"unsaved"})).unwrap();
+    let page = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "Scanned page 001.png")
+        .unwrap();
+    let opened = a.call(json!({"do":"recover","id":page["id"]})).unwrap();
+    let read = a
+        .call(json!({"do":"inspect","handle":opened["media"]["handle"]}))
+        .unwrap();
+    assert_eq!(read["info"]["width"], 24);
+
+    a.b.close_cleanly();
+    let a = a.reopen();
+    let left = a.call(json!({"do":"unsaved"})).unwrap();
+    assert_eq!(left.as_array().unwrap().len(), 1);
+    assert_eq!(left[0]["id"], "older/two");
+}
+
+#[test]
+fn only_captures_started_with_recovery_on_survive_an_interruption() {
+    let a = app();
+    let shot = a.path("picture.png");
+    image::RgbImage::new(24, 16).save(&shot).unwrap();
+    let first = a.b.import_capture(&shot, "png", None).unwrap();
+    let mut settings = a.call(json!({"do":"settings"})).unwrap();
+    settings["keepUnsaved"] = false.into();
+    a.call(json!({"do":"setSettings","settings":settings})).unwrap();
+    let temporary = a.b.capture_staging().join("captures");
+    a.b.import_capture(&shot, "png", None).unwrap();
+    assert!(temporary.is_dir());
+    let a = a.interrupted();
+    assert!(!temporary.exists());
+    let list = a.b.take(r#"{"step":"list"}"#, &[]).unwrap();
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    assert_eq!(list[0]["take"], first["take"]);
+}
+
 /// The note of recovered work is replaced, never just thrown away.
 #[test]
 fn recovered_work_stays_offered_until_its_new_note_is_written() {
@@ -2208,15 +2256,7 @@ fn recovered_work_stays_offered_until_its_new_note_is_written() {
     let kept = a.path("cache/unsaved");
     a.call(json!({"do":"edit","session":id,"op":{"op":"rotate-pages","pages":"1","degrees":90}}))
         .unwrap();
-    let restart = |a: App| {
-        let left = a.path("left");
-        std::fs::rename(&kept, &left).unwrap();
-        a.b.close();
-        let _ = std::fs::remove_dir_all(&kept);
-        std::fs::rename(&left, &kept).unwrap();
-        a.reopen()
-    };
-    a = restart(a);
+    a = a.interrupted();
 
     // A file stands where this run would keep its notes, so none can be written.
     let run = std::fs::read_dir(a.path("cache/work"))
@@ -2231,12 +2271,12 @@ fn recovered_work_stays_offered_until_its_new_note_is_written() {
     assert_eq!(a.call(json!({"do":"unsaved"})).unwrap()[0]["id"], l[0]["id"]);
 
     // After another crash it is still there, and this time the new note takes its place.
-    a = restart(a);
+    a = a.interrupted();
     let l = a.call(json!({"do":"unsaved"})).unwrap();
     assert_eq!(l[0]["name"], "report.pdf");
     a.call(json!({"do":"recover","id":l[0]["id"]})).unwrap();
     assert_eq!(a.call(json!({"do":"unsaved"})).unwrap(), json!([]));
-    a = restart(a);
+    a = a.interrupted();
     assert_eq!(a.call(json!({"do":"unsaved"})).unwrap().as_array().unwrap().len(), 1);
 }
 
@@ -2892,15 +2932,7 @@ fn review_decisions_survive_a_crash() {
         "this run is still at work"
     );
 
-    let restart = |a: App| {
-        let aside = a.path("aside");
-        std::fs::rename(&kept, &aside).unwrap();
-        a.b.close();
-        let _ = std::fs::remove_dir_all(&kept);
-        std::fs::rename(&aside, &kept).unwrap();
-        a.reopen()
-    };
-    a = restart(a);
+    a = a.interrupted();
     let l = a.call(json!({"do":"unsaved"})).unwrap();
     assert_eq!(
         (l[0]["name"].as_str(), l[0]["changes"].as_u64()),
@@ -2934,7 +2966,7 @@ fn review_decisions_survive_a_crash() {
     let mut reversed = from(json!([]));
     reversed["left"]["handle"] = a.file("again.csv", b"id,amount\nA1,10\n")["handle"].clone();
     assert_eq!(keep(&a, vec![], Some(reversed)), true);
-    a = restart(a);
+    a = a.interrupted();
     let list = a.call(json!({"do":"unsaved"})).unwrap();
     assert_eq!(list.as_array().unwrap().len(), 1);
     assert_eq!(list[0]["changes"], 0);
@@ -2972,7 +3004,7 @@ fn review_decisions_survive_a_crash() {
         .call(json!({"do":"keepReview","review":"r1","decisions":[],"from":recipe}))
         .is_err());
     assert_eq!(parts(&a), previous);
-    a = restart(a);
+    a = a.interrupted();
     let list = a.call(json!({"do":"unsaved"})).unwrap();
     assert_eq!(list[0]["changes"], 2);
     assert_eq!(list[0]["name"], "Table steps for Pasted cells");

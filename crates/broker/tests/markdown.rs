@@ -120,6 +120,12 @@ impl App {
         self.pick(&self.path(n));
         self.call(json!({"do":"pickSave","name":"x.md"})).unwrap()["grant"].clone()
     }
+    fn after_crash(self) -> App {
+        self.b.close();
+        let dir = self.dir.clone();
+        drop(self);
+        app_in(dir)
+    }
     /// Runs a job over what is printed, until it ends.
     /// The result of the first step for the present state of a document.
     fn stage(&self, session: &str, steps: Value) -> (String, Value) {
@@ -208,9 +214,255 @@ fn a_worker_that_ended_gets_the_document_again_as_it_was() {
 }
 
 #[test]
+fn a_received_article_is_recoverable_before_the_first_edit() {
+    let a = app();
+    for start in [
+        json!({"name":"Untitled.md","text":""}),
+        json!({"name":"Empty.md","text":"","received":true}),
+        json!({"name":"Note.md","text":"Existing note"}),
+        json!({"name":"Report.md","text":"# Report"}),
+    ] {
+        assert_eq!(a.ask("new", start).unwrap()["saved"], true);
+    }
+    assert_eq!(a.b.unsaved(), 0);
+    let name = "界".repeat(65) + "ab.md";
+    let text = "# 記事\n\nবাংলা 🌿";
+    let mut article = json!({"name":format!("x{name}"),"text":text,"received":true});
+    assert!(a.ask("new", article.clone()).is_err(), "201 bytes is too long");
+    article["name"] = json!(name);
+    let o = a.ask("new", article).unwrap();
+    assert_eq!(o["saved"], false);
+    assert!(o.get("receipt").is_none());
+    assert_eq!(o["frame"]["state"]["undo"], false);
+    assert_eq!(o["text"], text);
+    assert_eq!(a.b.unsaved(), 1);
+
+    let b = a.after_crash();
+    let list = b.call(json!({"do":"unsaved"})).unwrap();
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    assert_eq!(list[0]["name"], name);
+    let recovered = b.call(json!({"do":"recover","id":list[0]["id"]})).unwrap();
+    let o = &recovered["markdown"];
+    assert_eq!(o["text"], text);
+    assert_eq!(o["saved"], false);
+    assert_eq!(b.save(&id(o)), "place");
+    let save = b
+        .ask("saveAs", json!({"session":id(o),"grant":b.grant("article.md")}))
+        .unwrap();
+    assert_eq!(save["state"], "saved");
+    assert_eq!(fs::read_to_string(b.path("article.md")).unwrap(), text);
+    assert_eq!(b.b.unsaved(), 0);
+    assert!(!b.path("cache/unsaved").exists());
+}
+
+const TRANSFER: &str = "0123456789abcdef0123456789abcdef";
+fn article() -> Value {
+    json!({"name":"記事.md","text":"# 記事\n\nবাংলা 🌿","received":true,"transfer":{"id":TRANSFER,"revision":7}})
+}
+
+#[test]
+fn a_transfer_must_name_one_received_revision_and_one_text() {
+    let a = app();
+    for (field, bad) in [
+        ("received", json!(false)),
+        ("text", json!("")),
+        ("transfer", json!({"id":"../outside","revision":1})),
+        ("transfer", json!({"id":"g".repeat(32),"revision":1})),
+        ("transfer", json!({"id":TRANSFER,"revision":1u64 << 53})),
+    ] {
+        let mut request = article();
+        request[field] = bad;
+        assert!(a.ask("new", request).is_err());
+    }
+    assert_eq!(a.b.unsaved(), 0);
+    assert!(!a.path("cache/unsaved").exists());
+    let o = a.ask("new", article()).unwrap();
+    assert_eq!(o["receipt"], json!({"id":TRANSFER,"revision":7,"durable":true}));
+    assert_eq!(o["saved"], false);
+    assert_eq!(id(&a.ask("new", article()).unwrap()), id(&o));
+    let mut changed = article();
+    changed["transfer"]["revision"] = json!(8);
+    assert!(a.ask("new", changed).is_err());
+    let mut changed = article();
+    changed["transfer"]["id"] = json!(TRANSFER.to_ascii_uppercase());
+    assert!(a.ask("new", changed).is_err());
+    let mut changed = article();
+    changed["text"] = json!("different");
+    assert!(a.ask("new", changed).is_err());
+    assert_eq!(a.b.unsaved(), 1);
+    a.ask("close", json!({"session":id(&o)})).unwrap();
+    assert!(a.ask("new", article()).is_err());
+    assert_eq!(a.b.unsaved(), 0);
+    assert!(!a.path("cache/unsaved").exists());
+}
+
+#[test]
+fn simultaneous_retries_claim_one_session() {
+    let a = app();
+    let b = a.b.clone();
+    let send = || {
+        let mut ask = article();
+        ask["act"] = json!("new");
+        let command = serde_json::from_value(json!({"do":"markdown","ask":ask})).unwrap();
+        let Reply::Json(o) = b.run(command).unwrap() else {
+            panic!()
+        };
+        id(&o)
+    };
+    std::thread::scope(|scope| {
+        let other = scope.spawn(send);
+        assert_eq!(send(), other.join().unwrap());
+    });
+    assert_eq!(a.b.unsaved(), 1);
+}
+
+#[test]
+fn a_lost_receipt_reuses_the_crash_copy_and_never_overwrites_later_edits() {
+    let a = app();
+    a.ask("new", article()).unwrap();
+    let b = a.after_crash();
+    let mut changed = article();
+    changed["text"] = json!("not the original");
+    assert!(b.ask("new", changed).is_err());
+    assert_eq!(b.b.unsaved(), 0);
+    assert_eq!(b.call(json!({"do":"unsaved"})).unwrap().as_array().unwrap().len(), 1);
+    let o = b.ask("new", article()).unwrap();
+    assert_eq!(o["receipt"]["durable"], true);
+    assert_eq!(o["text"], article()["text"]);
+    assert_eq!(b.call(json!({"do":"unsaved"})).unwrap(), json!([]));
+    b.write(&id(&o), [0, 0], "edit\n", false);
+    let retry = b.ask("new", article()).unwrap();
+    assert_eq!(id(&o), id(&retry));
+    assert_eq!(retry["text"], "edit\n# 記事\n\nবাংলা 🌿");
+    assert_eq!(retry["receipt"]["durable"], false);
+    assert_eq!(b.b.unsaved(), 1);
+    let c = b.after_crash();
+    let list = c.call(json!({"do":"unsaved"})).unwrap();
+    let manual = c.call(json!({"do":"recover","id":list[0]["id"]})).unwrap();
+    assert!(manual["markdown"].get("receipt").is_none());
+    let again = c.ask("new", article()).unwrap();
+    assert_eq!(id(&again), id(&manual["markdown"]));
+    assert_eq!(again["text"], retry["text"]);
+    assert_eq!(again["receipt"]["durable"], false);
+}
+
+#[test]
+fn discarding_an_interrupted_transfer_prevents_a_late_retry() {
+    let a = app();
+    a.ask("new", article()).unwrap();
+    let b = a.after_crash();
+    let list = b.call(json!({"do":"unsaved"})).unwrap();
+    b.call(json!({"do":"forgetUnsaved","id":list[0]["id"]})).unwrap();
+    assert!(b.ask("new", article()).is_err());
+    assert_eq!(b.b.unsaved(), 0);
+    assert!(!b.path("cache/unsaved").exists());
+}
+
+#[test]
+fn a_receipt_rechecks_the_recovery_bytes_or_the_explicit_save() {
+    let a = app();
+    let o = a.ask("new", article()).unwrap();
+    let dir = fs::read_dir(a.path("cache/unsaved"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let base = dir.join(format!("studio{TRANSFER}-base"));
+    fs::write(&base, "x".repeat(o["text"].as_str().unwrap().len())).unwrap();
+    assert_eq!(a.ask("new", article()).unwrap()["receipt"]["durable"], false);
+    a.ask("saveAs", json!({"session":id(&o),"grant":a.grant("saved.md")}))
+        .unwrap();
+    assert_eq!(a.ask("new", article()).unwrap()["receipt"]["durable"], true);
+    fs::write(a.path("saved.md"), b"changed outside").unwrap();
+    assert_eq!(a.ask("new", article()).unwrap()["receipt"]["durable"], false);
+}
+
+#[test]
+fn opting_out_never_returns_a_durable_receipt_even_after_a_save() {
+    let a = app();
+    let mut prior = article();
+    prior["transfer"]["id"] = json!("a".repeat(32));
+    assert_eq!(a.ask("new", prior.clone()).unwrap()["receipt"]["durable"], true);
+    let mut settings = a.call(json!({"do":"settings"})).unwrap();
+    settings["keepUnsaved"] = json!(false);
+    a.call(json!({"do":"setSettings","settings":settings})).unwrap();
+    let retry = a.ask("new", prior).unwrap();
+    assert_eq!(retry["receipt"]["durable"], false);
+    a.ask("close", json!({"session":id(&retry)})).unwrap();
+    let o = a.ask("new", article()).unwrap();
+    assert_eq!(o["receipt"], json!({"id":TRANSFER,"revision":7,"durable":false}));
+    assert_eq!(id(&o), id(&a.ask("new", article()).unwrap()));
+    assert_eq!(a.b.unsaved(), 1);
+    a.ask("saveAs", json!({"session":id(&o),"grant":a.grant("saved.md")}))
+        .unwrap();
+    assert_eq!(a.ask("new", article()).unwrap()["receipt"]["durable"], false);
+    assert!(!a.path("cache/unsaved").exists());
+}
+
+#[test]
+fn opting_out_of_recovery_does_not_make_an_article_saved() {
+    let a = app();
+    let mut settings = a.call(json!({"do":"settings"})).unwrap();
+    settings["keepUnsaved"] = json!(false);
+    a.call(json!({"do":"setSettings","settings":settings})).unwrap();
+    let o = a
+        .ask("new", json!({"name":"Note.md","text":"article","received":true}))
+        .unwrap();
+    assert_eq!(o["saved"], false);
+    assert!(!a.path("cache/unsaved").exists());
+    let s = id(&o);
+    a.write(&s, [0, 0], "# ", false);
+    assert_eq!(a.steps(&s, json!([{"step":"undo"}])).unwrap()["saved"], false);
+    assert_eq!(a.text(&s), "article");
+    assert_eq!(a.b.unsaved(), 1);
+    assert!(!a.path("cache/unsaved").exists());
+}
+
+#[test]
+fn a_failed_recovery_write_does_not_accept_an_article_or_leave_a_session() {
+    let a = app();
+    let blocked = a.path("cache/unsaved");
+    fs::write(&blocked, b"").unwrap();
+    let article = json!({"name":"Article.md","text":"# Article","received":true});
+    let before = a.call(json!({"do":"cacheBytes"})).unwrap();
+    assert!(a.ask("new", article.clone()).is_err());
+    assert_eq!(a.b.unsaved(), 0);
+    assert_eq!(a.call(json!({"do":"cacheBytes"})).unwrap(), before);
+    fs::remove_file(blocked).unwrap();
+    let o = a.ask("new", article).unwrap();
+    assert_eq!(o["saved"], false);
+    a.ask("close", json!({"session":id(&o)})).unwrap();
+    assert!(!a.path("cache/unsaved").exists());
+}
+
+#[test]
+fn an_article_needs_a_free_document_slot_before_any_copy_is_kept() {
+    let a = app();
+    let ask = MarkdownAsk::New {
+        name: "Article.md".into(),
+        text: "a".repeat((32 << 20) + 1),
+        received: true,
+        transfer: None,
+    };
+    assert!(a.b.run(Command::Markdown { ask }).is_err());
+    let mut last = String::new();
+    for _ in 0..200 {
+        last = id(&a.ask("new", json!({"name":"Untitled.md","text":""})).unwrap());
+    }
+    let article = json!({"name":"Article.md","text":"# Article","received":true});
+    let before = a.call(json!({"do":"cacheBytes"})).unwrap();
+    assert!(a.ask("new", article.clone()).is_err());
+    assert_eq!(a.call(json!({"do":"cacheBytes"})).unwrap(), before);
+    assert!(!a.path("cache/unsaved").exists());
+    a.ask("close", json!({"session":last})).unwrap();
+    assert_eq!(a.ask("new", article).unwrap()["saved"], false);
+    assert_eq!(a.b.unsaved(), 1);
+}
+
+#[test]
 fn a_crash_loses_nothing_that_was_typed() {
     let a = app();
-    let dir = a.dir.clone();
     let s = id(&a.open("a.md", "ä\n".as_bytes()).unwrap());
     a.write(&s, [1, 1], "b", false);
     a.write(&s, [2, 2], "c", true);
@@ -220,19 +472,10 @@ fn a_crash_loses_nothing_that_was_typed() {
     let clean = id(&a.open("clean.md", b"x").unwrap());
     a.write(&clean, [0, 1], "y", false);
     assert_eq!(a.save(&clean), "saved");
-    // Everything stays as after a crash: nothing is closed, and the lock of the run is gone.
-    let unsaved = dir.path().join("cache/unsaved");
-    let copy = dir.path().join("copy");
-    let run = fs::read_dir(&unsaved).unwrap().next().unwrap().unwrap().path();
-    fs::create_dir(&copy).unwrap();
-    for f in fs::read_dir(&run).unwrap().flatten() {
-        fs::copy(f.path(), copy.join(f.file_name())).unwrap();
-    }
-    a.b.close();
-    drop(a);
-    fs::create_dir_all(&unsaved).unwrap();
-    fs::rename(&copy, unsaved.join("crashed")).unwrap();
-    let b = app_in(dir);
+    let discarded = id(&a.open("discarded.md", b"x").unwrap());
+    a.write(&discarded, [0, 1], "y", false);
+    a.ask("close", json!({"session":discarded})).unwrap();
+    let b = a.after_crash();
     let list = b.call(json!({"do":"unsaved"})).unwrap();
     let names: Vec<&str> = list
         .as_array()
@@ -266,17 +509,7 @@ fn a_recovered_draft_stays_offered_until_its_new_note_is_written() {
     let s = id(&a.open("a.md", b"one\n").unwrap());
     a.write(&s, [0, 3], "mine", false);
     let unsaved = dir.path().join("cache/unsaved");
-    let copy = dir.path().join("copy");
-    let run = fs::read_dir(&unsaved).unwrap().next().unwrap().unwrap().path();
-    fs::create_dir(&copy).unwrap();
-    for f in fs::read_dir(&run).unwrap().flatten() {
-        fs::copy(f.path(), copy.join(f.file_name())).unwrap();
-    }
-    a.b.close();
-    drop(a);
-    fs::create_dir_all(&unsaved).unwrap();
-    fs::rename(&copy, unsaved.join("crashed")).unwrap();
-    let b = app_in(dir.clone());
+    let b = a.after_crash();
 
     // A file stands where this run would keep its notes, so none can be written.
     let run = fs::read_dir(dir.path().join("cache/work"))
