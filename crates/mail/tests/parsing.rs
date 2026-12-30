@@ -361,49 +361,66 @@ fn the_text_of_a_link_leaves_out_hidden_parts_too() {
     assert_eq!(texts, ["Go now", "<!-- open Read", "More", "t Read on"]);
 }
 
-/// An opening that never closes, before parts that do close, once sent every later search to the end of the
-/// message, so the time grew with the square of the size. The time is compared with an ordinary message of the
-/// same size, so that the speed of the machine matters little.
+/// Each message is compared with an ordinary one of the same size, so that the speed of the machine matters
+/// little. An opening that never closes must not send the search for every later part to the end of the message,
+/// and a letter outside ASCII beside an opening must not cost more than any other letter.
 #[test]
 fn html_with_openings_that_never_close_is_read_about_as_fast_as_ordinary_html() {
     const SIZE: usize = 512 * 1024;
-    let message = |lead: &str, unit: &str, tail: &str| {
-        format!(
-            "Content-Type: text/html\r\n\r\n{lead}{}{tail}",
-            unit.repeat(SIZE / unit.len())
-        )
-    };
+    const LINKS: usize = 8;
+    let repeated = |unit: &str, size: usize| unit.repeat(size / unit.len());
+    let message = |html: &str| format!("Content-Type: text/html; charset=utf-8\r\n\r\n{html}");
     let time = |raw: &str| {
         let started = Instant::now();
         parse_mail(raw.as_bytes());
         started.elapsed()
     };
-    let ordinary = message("", "<p>Hello <b>Jane</b>, your code is 123456.</p>\r\n", "");
-    for (lead, unit, tail) in [
-        ("", "<!-- note ", ""),
-        ("", "<script>x ", ""),
-        ("", "<style x", ""),
-        ("", "<!-- a <style>b</style> ", ""),
-        ("", "<!-- \u{e9} <style>b</style> ", ""),
-        ("", "<script>a <!-- b --> ", ""),
-        ("", "<style x <!-- b --> ", ""),
-        ("", "<head>a <!-- b --> ", ""),
-        ("", "<title>a <!-- b --> ", ""),
-        ("<a href=https://example.test/>", "<!-- a <style>b</style> ", "</a>"),
-    ] {
-        let hostile = message(lead, unit, tail);
+    let mut hostile: Vec<String> = [
+        "<!-- note ",
+        "<!--",
+        "<script>x ",
+        "<style x",
+        "<!-- a <style>b</style> ",
+        "<!-- \u{e9} <style>b</style> ",
+        "<script>a <!-- b --> ",
+        "<style x <!-- b --> ",
+        "<head>a <!-- b --> ",
+        "<title>a <!-- b --> ",
+        "<!--\u{e9}",
+        "<script\u{e9} <title\u{20ac}>",
+    ]
+    .iter()
+    .map(|unit| repeated(unit, SIZE))
+    .collect();
+    hostile.push(format!(
+        "<a href=https://example.test/>{}</a>",
+        repeated("<!-- a <style>b</style> ", SIZE)
+    ));
+    // Many links, each with a long text of its own.
+    for unit in ["<!--\u{e9}", "<!--e"] {
+        let text = repeated(unit, SIZE / LINKS);
+        hostile.push(
+            (0..LINKS)
+                .map(|n| format!("<a href=https://example.test/{n}>{text}</a>"))
+                .collect(),
+        );
+    }
+    let ordinary = message(&repeated("<p>Hello <b>Jane</b>, your code is 123456.</p>\r\n", SIZE));
+    for html in hostile {
+        let raw = message(&html);
         // The best of three taken in turn, so that one busy moment does not decide.
         let (mut usual, mut took) = (Duration::MAX, Duration::MAX);
         for _ in 0..3 {
             usual = usual.min(time(&ordinary));
-            took = took.min(time(&hostile));
-            if took <= usual * 10 {
+            took = took.min(time(&raw));
+            if took <= usual * 4 {
                 break;
             }
         }
+        let start: String = html.chars().take(60).collect();
         assert!(
-            took <= usual * 10,
-            "{unit:?} took {took:?}, an ordinary message {usual:?}"
+            took <= usual * 4,
+            "{start:?} took {took:?}, an ordinary message {usual:?}"
         );
     }
 }
