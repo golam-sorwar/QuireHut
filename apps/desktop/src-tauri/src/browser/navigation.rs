@@ -172,7 +172,12 @@ impl Navigation {
         }
     }
 
-    pub fn controls(&mut self, cmd: Command, tabs: &mut Tabs<WebView>, library: &mut Library) {
+    pub fn controls(
+        &mut self,
+        cmd: Command,
+        tabs: &mut Tabs<WebView>,
+        library: &mut Library,
+    ) -> Result<(), &'static str> {
         let url = match cmd {
             Command::New(private) => {
                 tabs.start(private);
@@ -196,7 +201,7 @@ impl Navigation {
             Command::Tab(op, id) => tabs.tab(op, id),
             Command::Zoom(delta) => {
                 if tabs.selected != Some(Page::Web) {
-                    return;
+                    return Ok(());
                 }
                 let t = tabs.readers.active_mut();
                 let zoom = if delta == 0 {
@@ -235,7 +240,7 @@ impl Navigation {
                 None
             }
             Command::RestoreSession | Command::DismissSession => None,
-            _ if tabs.private() => return,
+            _ if tabs.private() => return Ok(()),
             Command::Library => {
                 tabs.resources = false;
                 tabs.library_open = !tabs.library_open;
@@ -251,21 +256,13 @@ impl Navigation {
                 } else {
                     None
                 };
-                match library.handle(&key, current) {
-                    Ok(url) => url,
-                    Err(message) => {
-                        self.message = message;
-                        tabs.resources = false;
-                        tabs.library_open = false;
-                        tabs.selected = None;
-                        None
-                    }
-                }
+                library.handle(&key, current)?
             }
         };
         if let Some(url) = url {
             self.revisit(url, tabs);
         }
+        Ok(())
     }
 
     /// Reviews an address that is already known. The tab that holds it keeps
@@ -643,6 +640,22 @@ impl Navigation {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_refused_bookmark_keeps_the_page_or_library_open() {
+        let mut nav = Navigation::default();
+        let mut tabs = Tabs::default();
+        let mut library = Library::new(None);
+        tabs.selected = Some(Page::Web);
+        for open in [false, true] {
+            tabs.library_open = open;
+            let cmd = Command::Saved("bookmark".into());
+            assert!(nav.controls(cmd, &mut tabs, &mut library).is_err());
+            assert_eq!(tabs.selected, Some(Page::Web));
+            assert_eq!(tabs.library_open, open);
+            assert!(!nav.reviewing());
+        }
+    }
+
     #[test]
     fn links_can_only_propose_public_https_destinations() {
         let good = "qh-reader://open/?url=https%3A%2F%2Fwww.rust-lang.org%2F";

@@ -15,7 +15,7 @@ pub(super) struct Tab<V> {
     pub zoom: i32,
     pub view: Option<V>,
     #[cfg(target_os = "linux")]
-    pub palette: std::cell::Cell<Option<ff_broker::Theme>>,
+    pub palette: std::cell::Cell<Option<(ff_broker::Theme, u8, u8)>>,
     pub markdown: Option<String>,
     pub transfer: Option<String>,
     pub project: Option<super::project::Project>,
@@ -331,6 +331,24 @@ fn session_label(value: &str) -> Option<&str> {
 }
 
 pub(super) fn parse(text: &str) -> Option<Command> {
+    if let Some((op @ ("add-bookmark" | "edit-bookmark" | "move-bookmark"), input)) = text.split_once(':') {
+        if input.len() > 8192 || input.contains(char::is_control) {
+            return None;
+        }
+        let value = if op == "add-bookmark" {
+            input
+        } else {
+            let (id, value) = input.split_once(':')?;
+            identifier(id)?;
+            value
+        };
+        if op == "move-bookmark" {
+            identifier(value)?;
+        } else if !value.starts_with("https://") {
+            return None;
+        }
+        return Some(Command::Saved(text.into()));
+    }
     if let Some(input) = text.strip_prefix("label-tab:") {
         // A decimal u64, separator and up to 40 four-byte characters.
         if input.len() > 20 + 1 + 40 * 4 {
@@ -362,7 +380,10 @@ pub(super) fn parse(text: &str) -> Option<Command> {
         _ => {
             let (action, id) = text.split_once(':')?;
             let n = identifier(id)?;
-            if matches!(action, "visit-bookmark" | "visit-history" | "forget-bookmark") {
+            if matches!(
+                action,
+                "visit-bookmark" | "visit-history" | "forget-bookmark" | "forget-history"
+            ) {
                 return Some(Command::Saved(text.into()));
             }
             let op = [

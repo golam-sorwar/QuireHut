@@ -8,7 +8,7 @@ use tao::dpi::LogicalSize;
 use tao::{event_loop::EventLoopProxy, window::Window};
 use wry::{http, NewWindowResponse, PermissionResponse, WebView, WebViewBuilder};
 
-pub(super) const BAR: u32 = 112;
+pub(super) const BAR: u32 = 82;
 /// Upper bound for toolbar chrome reported by the trusted controls.
 pub(super) const MAX_CHROME: u32 = 480;
 
@@ -92,7 +92,7 @@ fn article(html: &str, request: &http::Request<Vec<u8>>) -> http::Response<Cow<'
 // WebKitGTK ignores script evaluation in a script-free Reader view. Each
 // article has its own content manager, so changing one pane cannot tint another.
 #[cfg(target_os = "linux")]
-pub(super) fn article_palette(view: &WebView, theme: ff_broker::Theme) -> bool {
+pub(super) fn article_palette(view: &WebView, theme: ff_broker::Theme, spacing: u8, width: u8) -> bool {
     use ff_broker::Theme;
     use webkit2gtk::{UserContentInjectedFrames, UserContentManagerExt, UserStyleLevel, UserStyleSheet, WebViewExt};
     use wry::WebViewExtUnix;
@@ -100,6 +100,16 @@ pub(super) fn article_palette(view: &WebView, theme: ff_broker::Theme) -> bool {
         return false;
     };
     manager.remove_all_style_sheets();
+    manager.add_style_sheet(&UserStyleSheet::new(
+        &format!(
+            "body{{line-height:{}!important;max-width:{width}ch!important}}",
+            f32::from(spacing) / 100.0
+        ),
+        UserContentInjectedFrames::TopFrame,
+        UserStyleLevel::User,
+        &[],
+        &[],
+    ));
     let (scheme, ink, link, paper, soft) = match theme {
         Theme::System => return true,
         Theme::Light => ("light", "#1b263b", "#0d5c36", "#fcfdfc", "#ecf4ef"),
@@ -175,6 +185,7 @@ pub(super) struct Host {
     profiles: tempfile::TempDir,
     /// Height the trusted toolbar needs, reported by the controls.
     pub chrome: std::cell::Cell<u32>,
+    pub overlay: std::cell::Cell<bool>,
 }
 
 impl Host {
@@ -194,11 +205,13 @@ impl Host {
                 header,
                 body,
                 chrome: std::cell::Cell::new(BAR),
+                overlay: std::cell::Cell::new(false),
             })
         }
         #[cfg(not(target_os = "linux"))]
         Ok(Self {
             chrome: std::cell::Cell::new(BAR),
+            overlay: std::cell::Cell::new(false),
             window,
             #[cfg(windows)]
             profiles: tempfile::tempdir()?,
@@ -328,7 +341,7 @@ impl Host {
     pub fn layout(&self, toolbar: &WebView, tabs: &Tabs<WebView>) -> Result<()> {
         let current = tabs
             .selected
-            .filter(|_| !tabs.resources && !tabs.library_open && !tabs.dialog);
+            .filter(|_| !tabs.resources && !tabs.library_open && !tabs.dialog && !self.overlay.get());
         let foreground = tabs.readers.active().id;
         let secondary = tabs.readers.split_tab().map(|t| t.id);
         let split_active = current == Some(Page::Web) && secondary.is_some();
@@ -518,7 +531,7 @@ mod tests {
     #[test]
     fn toolbar_grows_for_chrome_below_the_header_while_a_page_is_open() {
         // Handoff inactive: the fixed header height.
-        assert_eq!(chrome_geometry(700, true, BAR), (112, 112, 588));
+        assert_eq!(chrome_geometry(400, true, BAR), (82, 82, 318));
         // Handoff bar active: toolbar grows and the page moves down by the same amount.
         assert_eq!(chrome_geometry(700, true, 172), (172, 172, 528));
         // Resize keeps the expanded toolbar and shrinks the page.
@@ -526,7 +539,7 @@ mod tests {
         // No page open: the toolbar fills the window.
         assert_eq!(chrome_geometry(700, false, 172), (700, 172, 528));
         // Never smaller than the header, never taller than the window.
-        assert_eq!(chrome_geometry(700, true, 40), (112, 112, 588));
+        assert_eq!(chrome_geometry(700, true, 40), (82, 82, 618));
         assert_eq!(chrome_geometry(150, true, 172), (150, 150, 1));
         // Linux header request: with the real window height the toolbar expands above `BAR`.
         assert_eq!(chrome_geometry(800, true, 172), (172, 172, 628));

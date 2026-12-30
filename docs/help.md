@@ -729,7 +729,11 @@ The Browser instructions below apply only to compatible local trial builds. Brow
 
 Disabling Browser or choosing **Reset feature settings…** asks an open Browser to close first. **Keep open** cancels the change. Saved bookmarks, tab addresses, site choices and any retained draft stay on this device unless you separately discard them. Downloaded files stay where you saved them. Reset leaves Browser off, returns Writing Assistant to **Setup needed** and restores the built-in guide. Temporary sign-ins and website edits cannot be restored.
 
-In an enabled trial build, search for **Browser** on Home or open it from **All tools**. The separate window starts on a local new tab. Enter an address or search in the middle of the page or the address bar. Choose a search engine beside the address bar. Typing sends nothing. A completion comes from your bookmarks or session history. Click it or press the right arrow at the end of your text to accept it.
+In an enabled trial build, search for **Browser** on Home or open it from **All tools**. The separate window starts on a local new tab. Choose **More → Return to QuireHut** to bring the main window forward.
+
+Enter an address or search in the middle of the page or the address bar. Typing sends nothing. Use the up and down arrows to move through local bookmarks, session history and open tabs. Click a suggestion or press the right arrow at the end of your text to accept it. Escape restores the address. Select the information icon beside the site name to check the connection.
+
+Choose **More → Browser settings** to search for a setting, change the search engine or choose a theme. In Reader Mode, use the book beside the address to adjust line spacing and reading width. Use **More → Zoom** to change the size of the text in this tab.
 
 Press Enter and check the destination. Remove private details before continuing.
 
@@ -767,27 +771,27 @@ To check the current page with another account, choose **Open another session**.
 
 In **Resources**, choose **Session** beside an interactive site or local project. Give it a name to distinguish it from other tabs on the same site. Clear the name to restore the default. **Reset session** returns that tab to a blank page. It ends sign-ins and discards unsaved work and site data for every website in that tab. Finish or cancel its download first. Other tabs, saved files, bookmarks and browsing history are separate.
 
-Use the star to bookmark an eligible public address. **Library** searches saved addresses and offers optional history for this session. Query strings and fragments are left out, so check an address before reopening it. Clearing history also clears recently closed addresses. It leaves the Back and Forward lists of open tabs intact.
+Use the star to bookmark an eligible public address. Open the Library from **More → Bookmarks and history** to search saved addresses or turn on history for this session. Query strings and fragments are left out, so check an address before reopening it. Some paths cannot be saved. Clearing history also clears recently closed addresses. It leaves the Back and Forward lists of open tabs intact.
 
 If an older bookmark may contain private details, **Library** hides it. You can still open the other bookmarks. The list becomes read-only to keep the original intact.
 
-On a new tab, choose **Customize** to show or hide favorite bookmarks and recently visited pages. To see recent pages, first turn on **Record history this session** in Library. Hiding shortcuts leaves your bookmarks and history unchanged.
+On a new tab, **Add shortcut** saves a bookmark. Drag shortcuts to reorder them, or right-click to edit, move or remove one. Changes also apply to the Library and optional bookmarks bar. Choose **Customize new tab** to start with a blank page or hide favorites and recent pages. To see recent pages, first turn on **Record history this session** in Library. Hiding shortcuts leaves your bookmarks and history unchanged.
 
-To find your tabs again after closing Browser, choose **Customize** and turn on **Offer open tabs next time**. The next window then offers them, and each one loads only when you open it. Private tabs, interactive sites and addresses with private details are left out. The choice starts off.
+To find your tabs again after closing Browser, open **Browser settings** and turn on **Offer open tabs next time**. The next window then offers them, and each one loads only when you open it. Private tabs, interactive sites and addresses with private details are left out. The choice starts off.
 
 Clearing history removes the saved list. If the choice stays on, Browser can save eligible open tabs again. Turn it off to remove the list and stop saving tabs. Browser leaves a list it cannot recognise or safely change untouched.
 
 ### Read two tabs side by side
 
-Open two tabs, then choose the split button in the toolbar. Both pages stay in view. **Swap panes** changes their sides and **Close split** returns to one page. The toolbar belongs to the current tab. To use it for the other pane, choose that tab. On Linux you can also click the pane. A private tab can only be paired with another private tab.
+Open two tabs, then choose **More → Split view**. Both pages stay in view. **Swap panes** changes their sides and **Close split** returns to one page. The toolbar belongs to the current tab. To use it for the other pane, choose that tab. On Linux you can also click the pane. A private tab can only be paired with another private tab.
 
 ### Darken a page
 
-Choose the moon to darken the current site. Browser remembers the choice for that site only. Pictures keep their colours, so a dark logo can be hard to see. The contrast theme leaves pages as they are. Private tabs do not offer this. To remove a saved choice, open **Library** and look under **Site preferences and permissions**.
+Choose **More → Darken page** to darken the current site. Browser remembers the choice for that site only. Pictures keep their colours, so a dark logo can be hard to see. The contrast theme leaves pages as they are. Private tabs do not offer this. To remove a saved choice, open **Bookmarks and history** and look under **Site preferences and permissions**.
 
 ### Continue in Markdown Studio
 
-In Reader Mode, choose **Send to Studio** to open the whole article as a new Markdown document in the main window. Sending again from the same loaded article returns to the open document without replacing your edits. Reload the article to send a fresh copy. The draft includes a source address only when safe to save, without the query or fragment. Browser says so if the article is too long to send. You can also send a draft from Writing Assistant. Private tabs cannot send anything.
+In Reader Mode, choose **More → Send to Markdown Studio** to open the whole article as a new Markdown document in the main window. Sending again from the same loaded article returns to the open document without replacing your edits. Reload the article to send a fresh copy. The draft includes a source address only when safe to save, without the query or fragment. Browser may suggest the site name or **Reader article** instead of a private heading. Check the text and filename before sharing. You can also send a draft from Writing Assistant. Private tabs cannot send anything.
 
 If a table has more columns than headings, Studio leaves the extra headings blank. If a few rows are much wider than the rest, you may see a list with one item per row. Check the layout of tables with merged cells before sharing.
 
@@ -815,7 +819,9 @@ In **Find in page**, press Enter to search and again to move to the next match. 
 
 ### Manage memory
 
-Open **Resources** to search and switch tabs, change their order, pin, duplicate or close them. Pinning keeps a tab at the front. **Keep active** protects a reader page from unloading. To release an eligible background page immediately, choose **Unload**. Review its address when you return. The content may have changed.
+Use the down arrow at the end of the tab strip to search open tabs. Drag a tab to move it or right-click it for more actions. With the tab focused, Shift+F10 opens the same menu. Middle-click closes a tab.
+
+Open **More → Tabs and resources** to manage tabs and memory. Pinning keeps a tab at the front. **Keep active** protects a reader page from unloading. To release an eligible background page immediately, choose **Unload**. Review its address when you return. The content may have changed.
 
 In **Memory settings**, choose **Keep loaded** to turn off automatic unloading. **Balanced** aims for five loaded tabs and considers pages inactive after 15 minutes. **Save memory** aims for two loaded tabs and waits three minutes. On Linux you can also set a soft memory budget. Use zero to turn it off.
 
@@ -836,7 +842,7 @@ Use fictional accounts. The project header cannot prove the identity of a local 
 
 For offline writing without Browser, enable **Writing Assistant** in **Settings → Manage Features**, select plain text in Markdown Studio’s source view and choose **Rewrite**. The following steps need an enabled Browser trial build.
 
-1. Enable **Writing Assistant** in **Settings → Manage Features**. Open a normal new tab in Browser and choose the pen for a draft.
+1. Enable **Writing Assistant** in **Settings → Manage Features**. Open a normal new tab in Browser and choose **More → Writing Assistant** for a draft. You can pin the pen to the toolbar in **Browser settings** on wider windows.
 2. Select the words you want to change. Right-click and choose **Rephrase**, or choose **Rewrite** in the draft. Check **Original selection**.
 3. Choose **Basic edits** for simple offline English edits. For local AI, choose **Local Ollama** and enter a model name already installed in your running service. Only use a local service you trust. It could pass your text on.
 4. Choose **Generate**. Check names, amounts, links and dates. Edit the suggestion, choose **Regenerate** for another attempt or **Cancel** to keep your text.

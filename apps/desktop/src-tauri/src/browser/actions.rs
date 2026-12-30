@@ -45,6 +45,8 @@ pub(super) enum Action {
     Protect,
     Unload,
     Focus,
+    ReturnToApp,
+    Overlay(bool),
     FocusPage,
     Appearance((ff_broker::Theme, ff_broker::Motion)),
     AlwaysExternal(String, bool),
@@ -89,6 +91,9 @@ pub(super) fn command(s: &str) -> Option<Action> {
         }
         "ready" => Action::Ready,
         "focus-page" => Action::FocusPage,
+        "return-to-app" => Action::ReturnToApp,
+        "overlay-open" => Action::Overlay(true),
+        "overlay-close" => Action::Overlay(false),
         _ if s.starts_with("ack-draft:") => Action::Acknowledge(s.strip_prefix("ack-draft:")?.parse().ok()?),
         _ if s.starts_with("asking-draft:") => Action::AskingDraft(s.strip_prefix("asking-draft:")?.parse().ok()?),
         _ if s.starts_with("keep-draft:") => Action::KeepDraft(s.strip_prefix("keep-draft:")?.parse().ok()?),
@@ -264,7 +269,9 @@ mod slice3_command_tests {
         assert!(command("prepare:1").is_none());
         assert!(command("save-draft:0:invalid").is_none());
         assert!(matches!(command("chrome-height:168"), Some(Action::ChromeHeight(168))));
-        assert!(matches!(command("chrome-height:20"), Some(Action::ChromeHeight(112))));
+        assert!(matches!(command("chrome-height:20"), Some(Action::ChromeHeight(82))));
+        assert!(matches!(command("return-to-app"), Some(Action::ReturnToApp)));
+        assert!(command("return-to-app:address").is_none());
         assert!(matches!(command("chrome-height:9999"), Some(Action::ChromeHeight(480))));
         for bad in [
             "chrome-height:",

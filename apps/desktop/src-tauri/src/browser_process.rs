@@ -273,6 +273,10 @@ impl Session {
                 frames(BufReader::new(output), |line| {
                     if line == "ready\n" {
                         let _ = start.try_send(());
+                    } else if line == "return-to-app\n" {
+                        if let Some(handle) = &app {
+                            crate::tray::show(handle);
+                        }
                     } else if line.starts_with("close:") && line.len() < 64 {
                         let _ = reply.try_send(line.trim_end().to_owned());
                     } else if let (Some(handle), Some(handoff)) = (&app, parse_studio_handoff(line)) {

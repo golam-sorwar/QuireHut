@@ -3,6 +3,8 @@
 ## Unreleased
 
 - Keep Browser unavailable in public builds on Linux, macOS and Windows, including Reader Mode. Compatible local trial builds start with Browser disabled and require explicit enablement. An earlier automatic enablement is not consent.
+- Give pages more room in Browser trials. Search open tabs, right-click tabs for actions and use **More → Browser settings** for the theme, search engine, shortcuts, bookmarks bar and Reader layout.
+- Keep the open article in view if Browser cannot save a bookmark. Leave rejected sources and likely private headings out of suggested Studio filenames.
 - Keep saved Browser data when disabling Browser or resetting feature settings. Reset leaves Browser off. Writing Assistant remains independently available for offline edits in Markdown Studio.
 - Show eligible older bookmarks without rewriting a list that contains hidden addresses. Skip duplicate address suggestions when moving through them with the arrow keys.
 - Keep shortcuts working after switching from a page to a blank tab in the Linux trial. Skip Wikipedia’s language and page menus when Reader Mode recognises the article layout.

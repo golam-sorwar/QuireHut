@@ -7,6 +7,7 @@ use std::collections::HashSet;
 use std::fs::{self, File, Metadata};
 use std::io::{ErrorKind, Read, Seek, Write};
 use std::path::{Component, Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::Url;
 
 // The toolbar receives a complete list. Bound both untrusted disk input
@@ -20,6 +21,7 @@ const READ_ONLY: &str =
 const CHANGED: &str = "Bookmarks changed elsewhere. Reopen Browser before saving.";
 const FULL: &str = "The bookmark list is too large to save. Remove an unused bookmark first.";
 const PRIVATE: &str = "Only public HTTPS addresses without private details can be bookmarked.";
+const DUPLICATE: &str = "This address is already bookmarked.";
 const STALE: &str = "This item is no longer available. Choose another address.";
 
 type Result<T> = std::result::Result<T, &'static str>;
@@ -109,6 +111,12 @@ pub(super) fn clean(url: &Url) -> Option<Url> {
 struct Entry {
     id: String,
     url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    visited: Option<u64>,
+}
+
+fn position(entries: &[Entry], id: &str) -> Result<usize> {
+    entries.iter().position(|e| e.id == id).ok_or(STALE)
 }
 
 pub(super) struct Library {
@@ -150,12 +158,34 @@ impl Library {
     }
 
     fn entry(&mut self, url: String) -> Entry {
-        // Never reuse an index after removing or moving a row.
+        // An old command must never target a replacement address.
         self.serial += 1;
         Entry {
             id: self.serial.to_string(),
             url,
+            visited: None,
         }
+    }
+
+    fn bookmark_entry(&mut self, input: &str) -> Result<Entry> {
+        if input.len() > 4096 {
+            return Err(PRIVATE);
+        }
+        let parsed = Url::parse(input).map_err(|_| PRIVATE)?;
+        let url = clean(&parsed).ok_or(PRIVATE)?;
+        // Unlike the current-page star, never silently shorten a typed address.
+        // Allow case folding of the host and the implicit slash at the site root.
+        let implicit_slash = url
+            .as_str()
+            .strip_suffix('/')
+            .is_some_and(|root| root.eq_ignore_ascii_case(input));
+        if !implicit_slash && !url.as_str().eq_ignore_ascii_case(input) {
+            return Err(PRIVATE);
+        }
+        if self.bookmarks.iter().any(|b| b.url == url.as_str()) {
+            return Err(DUPLICATE);
+        }
+        Ok(self.entry(url.into()))
     }
 
     pub(super) fn saved(&self, current: Option<&Url>) -> bool {
@@ -183,7 +213,13 @@ impl Library {
         }
         if let Some(url) = clean(url).map(String::from) {
             self.history.retain(|entry| entry.url != url);
-            let entry = self.entry(url);
+            let mut entry = self.entry(url);
+            entry.visited = Some(
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis() as u64,
+            );
             self.history.insert(0, entry);
             self.history.truncate(RECENT);
         }
@@ -208,13 +244,39 @@ impl Library {
                 self.save(next)?;
             }
             _ => {
-                let (action, id) = command.split_once(':').ok_or(STALE)?;
+                let (action, value) = command.split_once(':').ok_or(STALE)?;
                 match action {
-                    "forget-bookmark" => {
+                    "add-bookmark" => {
+                        let entry = self.bookmark_entry(value)?;
                         let mut next = self.bookmarks.clone();
-                        let index = next.iter().position(|b| b.id == id).ok_or(STALE)?;
+                        next.insert(0, entry);
+                        self.save(next)?;
+                    }
+                    "edit-bookmark" => {
+                        let (id, input) = value.split_once(':').ok_or(STALE)?;
+                        let index = position(&self.bookmarks, id)?;
+                        let entry = self.bookmark_entry(input)?;
+                        let mut next = self.bookmarks.clone();
+                        next[index] = entry;
+                        self.save(next)?;
+                    }
+                    "move-bookmark" => {
+                        let (id, target) = value.split_once(':').ok_or(STALE)?;
+                        let from = position(&self.bookmarks, id)?;
+                        let to = position(&self.bookmarks, target)?;
+                        let mut next = self.bookmarks.clone();
+                        let entry = next.remove(from);
+                        next.insert(to, entry);
+                        self.save(next)?;
+                    }
+                    "forget-bookmark" => {
+                        let index = position(&self.bookmarks, value)?;
+                        let mut next = self.bookmarks.clone();
                         next.remove(index);
                         self.save(next)?;
+                    }
+                    "forget-history" => {
+                        self.history.remove(position(&self.history, value)?);
                     }
                     "visit-bookmark" | "visit-history" => {
                         let list = if action == "visit-history" {
@@ -222,7 +284,7 @@ impl Library {
                         } else {
                             &self.bookmarks
                         };
-                        let entry = list.iter().find(|e| e.id == id).ok_or(STALE)?;
+                        let entry = &list[position(list, value)?];
                         return Url::parse(&entry.url).map(Some).map_err(|_| STALE);
                     }
                     _ => return Err(STALE),
@@ -453,6 +515,66 @@ mod tests {
     }
 
     #[test]
+    fn shortcuts_keep_their_order_on_disk_and_an_edit_retires_the_old_address() {
+        let (_home, dir) = root();
+        let mut library = Library::new(Some(dir.clone()));
+        for name in ["one", "two", "three"] {
+            let command = format!("add-bookmark:https://example.org/{name}");
+            assert_eq!(library.handle(&command, None), Ok(None));
+        }
+        library.handle("move-bookmark:3:1", None).unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.join(FILE)).unwrap(),
+            "https://example.org/two\nhttps://example.org/one\nhttps://example.org/three\n"
+        );
+        library.handle("move-bookmark:1:2", None).unwrap();
+        library.handle("edit-bookmark:2:https://Example.org", None).unwrap();
+        for stale in [
+            "edit-bookmark:2:https://example.org/news",
+            "move-bookmark:2:1",
+            "move-bookmark:1:2",
+            "visit-bookmark:2",
+            "forget-bookmark:2",
+        ] {
+            assert_eq!(library.handle(stale, None), Err(STALE));
+        }
+        assert_eq!(
+            fs::read_to_string(dir.join(FILE)).unwrap(),
+            "https://example.org/one\nhttps://example.org/\nhttps://example.org/three\n"
+        );
+        assert!(Library::new(Some(dir)).saved(Some(&url("https://example.org/"))));
+    }
+
+    #[test]
+    fn typed_bookmarks_cannot_be_duplicated_or_silently_shortened() {
+        let (_home, dir) = root();
+        let mut library = Library::new(Some(dir.clone()));
+        library.handle("add-bookmark:https://example.org/help", None).unwrap();
+        library.handle("add-bookmark:https://example.org/", None).unwrap();
+        let before = library.snapshot(None);
+        for action in ["add-bookmark", "edit-bookmark:1"] {
+            assert_eq!(
+                library.handle(&format!("{action}:https://Example.org"), None),
+                Err(DUPLICATE)
+            );
+            for input in [
+                "https://example.org/news?q=words",
+                "https://example.org/news#today",
+                "https://example.org/login/../news",
+                "https://example.org/login",
+                "https://user@example.org/",
+            ] {
+                assert_eq!(library.handle(&format!("{action}:{input}"), None), Err(PRIVATE));
+            }
+        }
+        assert_eq!(library.snapshot(None), before);
+        assert_eq!(
+            fs::read_to_string(dir.join(FILE)).unwrap(),
+            "https://example.org/\nhttps://example.org/help\n"
+        );
+    }
+
+    #[test]
     fn history_must_be_enabled_and_is_never_written_or_reused() {
         let (_home, dir) = root();
         let mut library = Library::new(Some(dir.clone()));
@@ -460,7 +582,11 @@ mod tests {
         library.visit(&first);
         assert!(library.history.is_empty());
         library.handle("history-on", None).unwrap();
+        let now = || SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64;
+        let start = now();
         library.visit(&first);
+        let visited = library.snapshot(None)["history"][0]["visited"].as_u64().unwrap();
+        assert!((start..=now()).contains(&visited));
         let id = library.history[0].id.clone();
         let visit = format!("visit-history:{id}");
         assert_eq!(library.handle(&visit, None), Ok(Some(url("https://example.org/help"))));
@@ -470,6 +596,12 @@ mod tests {
         assert_eq!(library.history.len(), 2);
         assert!(library.handle(&visit, None).is_err());
         assert_eq!(library.history[0].url, "https://example.org/help");
+        assert_eq!(library.handle(&format!("forget-history:{id}"), None), Err(STALE));
+        let forget = format!("forget-history:{}", library.history[0].id);
+        assert_eq!(library.handle(&forget, None), Ok(None));
+        assert_eq!(library.handle(&forget, None), Err(STALE));
+        assert_eq!(library.history.len(), 1);
+        assert_eq!(library.history[0].url, "https://example.org/guides");
         library.handle("clear-history", None).unwrap();
         assert!(library.history.is_empty() && library.recording);
         library.visit(&first);
@@ -502,6 +634,7 @@ mod tests {
             let item = url(address);
             assert!(clean(&item).is_none(), "{address}");
             assert_eq!(library.handle("bookmark", Some(&item)), Err(PRIVATE));
+            assert_eq!(library.handle(&format!("add-bookmark:{address}"), None), Err(PRIVATE));
             library.visit(&item);
         }
         for command in [
@@ -541,6 +674,13 @@ mod tests {
         assert!(library.saved(Some(&first)));
         assert_eq!(library.handle("visit-bookmark:2", None), Ok(Some(second)));
         assert_eq!(library.handle("visit-bookmark:3", None), Err(STALE));
+        for command in [
+            "add-bookmark:https://example.org/new",
+            "edit-bookmark:1:https://example.org/new",
+            "move-bookmark:1:2",
+        ] {
+            assert_eq!(library.handle(command, None), Err(READ_ONLY));
+        }
         assert_eq!(library.handle("forget-bookmark:1", None), Err(READ_ONLY));
         assert_eq!(library.handle("bookmark", Some(&first)), Err(READ_ONLY));
         assert_eq!(
@@ -569,6 +709,10 @@ mod tests {
         newer.handle("bookmark", Some(&url("https://example.org/two"))).unwrap();
         let file = dir.join(FILE);
         let before = fs::read(&file).unwrap();
+        assert_eq!(
+            library.handle("edit-bookmark:1:https://example.org/news", None),
+            Err(CHANGED)
+        );
         assert_eq!(library.handle("forget-bookmark:1", None), Err(CHANGED));
         assert_eq!(fs::read(&file).unwrap(), before);
         assert_eq!(library.bookmarks.len(), 1);
