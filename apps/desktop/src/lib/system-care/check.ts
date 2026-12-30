@@ -12,7 +12,7 @@ import type { CareMonitorStatus } from '@/bindings/CareMonitorStatus';
 import type { IconName } from '@/lib/icons';
 import type { Section } from './contract';
 import { bytes, plural } from '@/lib/format';
-import { download, rebuildableCache } from './cleanup/impact';
+import { download, rebuildableCache, oldLogs } from './cleanup/impact';
 
 export type CacheKind = 'cleanup' | 'privacy';
 export type PlanKind = CacheKind | 'copies' | 'leftovers' | 'project' | 'folders';
@@ -40,10 +40,6 @@ export function classify(item: CareItem, ignored: readonly string[], browser: bo
       item.source === 'VSCodium · compiled scripts' ||
       [
         'VS Code · GPU cache',
-        'VS Code · old logs',
-        'Cursor · old logs',
-        'App logs',
-        'Linux app logs',
         'Thumbnail cache · verified',
         'Go build cache',
         'golangci-lint cache',
@@ -52,6 +48,7 @@ export function classify(item: CareItem, ignored: readonly string[], browser: bo
       ].includes(item.source))
   )
     return 'Rebuilds itself';
+  if (oldLogs(item.source)) return 'Yours to judge';
   if (['Windows temp files', 'Diagnostic reports', 'Windows crash dumps', 'Windows error reports'].includes(item.source))
     return 'Yours to judge';
   if (browser || download(item.source) || rebuildableCache(item.source)) return 'Rebuilds at a cost';
@@ -272,7 +269,7 @@ export function summarise(result: CareResult, items: CareItem[], expected: 'move
     const row = result.outcomes[i];
     if (!row || row.id !== item.id || row.name !== item.name || row.bytes !== item.bytes) failed.push(item);
     else if (row.status === expected) done.push(item);
-    else if (row.status === 'conflict' || row.status === 'skipped') skipped.push(item);
+    else if (row.status === 'conflict' || row.status === 'skipped' || row.status === 'untrashed') skipped.push(item);
     else failed.push(item);
   });
   return { done, skipped, failed };

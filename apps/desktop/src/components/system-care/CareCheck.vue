@@ -178,7 +178,7 @@ const fact = computed(() => {
 const homeLevel = computed(() => spaceLevel(props.context.drive?.free, props.context.drive?.capacity));
 const lowHome = computed(() => ['urgent', 'low', 'full'].includes(homeLevel.value));
 const cachePartial = computed(() => cards.value.some((c) => (c.id === 'cleanup' || c.id === 'privacy') && c.partial));
-const waiting = computed(() => waitingCaches(data.value.cleanup, data.value.privacy));
+const waiting = computed(() => waitingCaches(data.value.cleanup, data.value.privacy, data.value.folders));
 const answering = ref(false);
 const warningError = ref(false);
 const offer = computed(() => {
@@ -452,7 +452,7 @@ async function undoAll() {
     <template v-else>
       <div class="care-actions">
         <button
-          v-for="kind in ['cleanup', 'privacy', 'copies', 'leftovers', 'project'] as const"
+          v-for="kind in ['cleanup', 'privacy', 'copies', 'leftovers', 'project', 'folders'] as const"
           v-show="data[kind]"
           :key="kind"
           class="btn"
@@ -567,7 +567,11 @@ async function undoAll() {
         </button>
       </div>
       <p v-if="part.failed.length || part.skipped.length" class="care-note">
-        A file may have changed, moved or been in use. Check Recovery before trying again.
+        {{
+          part.report?.outcomes.some((o) => o.status === 'untrashed')
+            ? binName + ' did not take every item. Those stay in Recovery. Check that it is on for this drive, or restore them.'
+            : 'A file may have changed, moved or been in use. Check Recovery before trying again.'
+        }}
       </p>
       <p v-if="part.discarded.length && part.report?.availableChange != null" class="care-value">
         {{

@@ -67,7 +67,7 @@ The Office test uses Python isolated mode. Install packages in an activated virt
 3. Nothing may add the name of the application, its author or the computer's user to a person's files.
 4. New operations go in `crates/core/src/ops.rs` first. The page, batches, recipes and command line then share them.
 5. Say what a result lost. Add a warning code in the engine and plain words in `apps/desktop/src/lib/format.ts`.
-6. Before sending a change: `cargo fmt`, `cargo check-all`, `pnpm format`, `pnpm build` and the tests. After a dependency change also run `node scripts/notices.mjs`.
+6. While you work, test only what you change. Once, before the pull request is ready for review: `cargo fmt`, `cargo check-all`, `pnpm format`, `pnpm build` and the tests. After a dependency change also run `node scripts/notices.mjs`.
 
 ## Publish a version
 

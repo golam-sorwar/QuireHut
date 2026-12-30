@@ -131,7 +131,7 @@ Open **Computer Care** from Home. Searching for the old name still finds the sam
 3. You can add choices from **Clean up**, **Space**, **Apps** and **Privacy**. Choose **Review plan** to see what would move and which copy stays. Close the apps using those files, then choose **Clean**. Files that changed during review stay in place. Removing an app always has a separate confirmation.
 4. Choose **Undo move** for one group or **Undo all moves** for several. Choose **Free space now** for caches: compiled scripts and browser page caches use one confirm button, while package downloads still ask you to type **DELETE**. For extra copies, app leftovers and project builds, choose **Move to Trash** (or **Move to Recycle Bin** on Windows) and open Trash to empty it when ready. QuireHut never empties Trash. Compare the free space readings afterwards. Other work can affect the result.
 
-**Safety Net → Open Recovery** shows your available groups. Choose **Restore all verified files…** to review several together, or turn on **Auto-release held caches** (7 or 30 days) to automatically free expired caches that rebuild themselves. Close the apps and stop any builds first. Files that cannot safely return stay in Recovery. **Changes this session** keeps recent outcomes in this window. Clearing that list leaves your files and undo records alone.
+**Safety Net → Open Recovery** shows your available groups. Choose **Restore all verified files…** to review several together, or turn on **Auto-release held caches** (7 or 30 days) to automatically free expired caches that rebuild themselves. This happens when you open Recovery, which then says how many were released. If the system does not accept an item for Trash, for example because the Recycle Bin is off, it stays in Recovery. Close the apps and stop any builds first. Files that cannot safely return stay in Recovery. **Changes this session** keeps recent outcomes in this window. Clearing that list leaves your files and undo records alone.
 
 **History** in the results or **Safety Net** can remember dates and totals on this computer. Saving starts only when you turn it on. Clear saved readings there. The folder readings you save under **Space** are separate.
 
@@ -380,6 +380,8 @@ If a row or column is divided in the wrong place, use **Choose tables in a PDF**
 Under **Other formats**, choose **Markdown with its files** and check the ZIP entries before saving. Pictures, file links, bibliographies and supported chart and map data can be included. Naming a file in a paragraph or ordinary code block does not attach it.
 
 Choose **Markdown Studio** on **Home** or under **All tools**, then a new document, a template or **Open…**. Four buttons switch between reading, the source, both side by side, and the printed pages. Press **Alt+Shift+V** (**⌥⇧V** on Mac) to move to the next view.
+
+If Studio can’t confirm your latest text, it won’t save an older copy. Keep the tab open and try **Save** again. If the problem continues, copy the source into another document and save it before closing the tab.
 
 - **Write:** colours, lists that go on with Enter, Tab to indent, and `/` in an empty line for tables, code, boxes and more. `Ctrl K` finds every command. Shortcuts can be changed in Settings.
 - **Undo typing** one word at a time. In a very large document, Undo can take back several words together while the preview catches up. Use **Redo** to bring them back.
@@ -721,7 +723,7 @@ An open Browser in a trial build has its own close review for drafts, temporary 
 
 If Browser hasn’t answered after three seconds, choose **Wait** to give it more time or **Cancel** to stop the request. **Force close Browser** stops downloads and can lose unsaved work. QuireHut stays open. Reopen Browser to check the last saved draft, if any, before trying to quit, disable Browser or reset features again.
 
-If Browser loses contact with QuireHut, choose **Keep open**. Copy your writing, paste it into another document and save it before closing Browser. The clipboard may clear when Browser closes. The disconnected window can no longer save recovery copies or send text to Studio. Close it before opening Browser again.
+If Browser loses contact with QuireHut, choose **Keep open**. Copy your writing, paste it into another document and save it before closing Browser. The clipboard may clear when Browser closes. **Return to QuireHut** and the Studio commands disappear. The disconnected window can no longer save recovery copies. Close it before opening Browser again.
 
 When **Keep unfinished work** is on, Home offers individual scanned pages from an interrupted session. Open **Recent captures** for recordings. No scan or recording runs again automatically. A recording that was cut off may not play. Turning recovery off clears edit and scan recovery copies.
 
@@ -824,6 +826,8 @@ In Reader Mode, choose **More → Send to Markdown Studio** to open the whole ar
 If Studio doesn’t confirm the transfer, choose **Retry** in Writing Assistant or **More → Retry sending to Markdown Studio** for an article. If the tab unloaded, retry while reviewing its original address, before reopening the page. After confirmation, choose **Show in Studio** for a draft or **More → Show in Markdown Studio** for an article. This returns to the open document without replacing your edits.
 
 If you close the Studio document, Browser won’t reopen it. Copy your draft or edit it to send a new version. Reload an article to send a fresh copy.
+
+Studio shows plain text pages and preformatted examples as code blocks. It keeps their line breaks, blank lines and indentation. In a short code example within a paragraph, Studio uses a space for a line break so words and numbers stay separate.
 
 If a table has more columns than headings, Studio leaves the extra headings blank. If a few rows are much wider than the rest, you may see a list with one item per row. Check the layout of tables with merged cells before sharing.
 

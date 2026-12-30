@@ -76,7 +76,7 @@ Picture previews accept up to 8,388,608 bytes and PDF previews up to 20,971,520 
 | Check copies in Clean up | Choose 2 to 32 files, each up to 134,217,728 bytes. Comparisons can read 536,870,912 bytes in total, including repeated reads |
 | Developer & AI tools | Up to 4,096 entries and 32 model rows per source. About three seconds for all sources |
 | Trash on Mac and Linux | Up to 20,000 entries and 24 levels in about five seconds |
-| Cache review | Up to 100,000 entries in about 15 seconds. Browser files must be at least 7 days old. Other cache files must be at least 30 days old |
+| Cache review | Up to 100,000 entries in about 15 seconds. Browser files must be at least 7 days old, except a packed cache on Windows that moves as a whole. Other cache files must be at least 30 days old |
 | Moves and Recovery | Up to 32,768 items per batch, 64 batches and 65,536 held items in Recovery. Each record can use up to 8,388,608 bytes. Confirm separate previews within five minutes or check again |
 | Apps | Up to 48,000 entries in about eight seconds for the list. An app change uses a separate check of up to 6,000 entries in about 1.5 seconds. Compare up to eight apps at once |
 | App removal | Up to 16 open reviews. Confirm one app within five minutes. Check its status in the same review within one hour |

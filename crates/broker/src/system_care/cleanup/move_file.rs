@@ -268,21 +268,51 @@ fn relocate(from: &Target, to: &Target, folder: bool) -> Result<()> {
     }
 }
 
+/// Finder leaves a note about the view in every folder it shows. It holds nothing of the cache.
+pub(super) fn drop_view_note(dir: &Path) {
+    let note = dir.join(super::VIEW_NOTE);
+    if fs::symlink_metadata(&note).is_ok_and(|m| super::ordinary(&m) && m.is_file()) {
+        let _ = fs::remove_file(note);
+    }
+}
+
 /// Remove a verified Chromium block-file cache folder from Recovery file by file.
-/// Never falls back to blind recursive removal.
+/// Never falls back to blind recursive removal. The index identifies the folder, so it goes last
+/// and a stopped removal can be finished later.
 pub(super) fn discard_block_dir(held: &Target) -> Result<()> {
     if !plain(held) || !super::valid_id(&held.leaf) || held.identity.file_key().is_none() {
         return Err(invalid());
     }
-    held.open_block()?;
+    held.parent.check()?;
     let dir = held.path();
-    if super::catalog::blockfile_cache(&dir).is_none() {
+    if !fs::symlink_metadata(&dir).is_ok_and(|m| super::ordinary(&m) && m.is_dir()) {
         return Err(changed());
     }
+    drop_view_note(&dir);
     let mut files = Vec::new();
+    let mut index = None;
     for entry in fs::read_dir(&dir)? {
         let entry = entry?;
-        files.push(Target::new(&entry.path())?);
+        let name = entry.file_name().into_string().map_err(|_| changed())?;
+        let plain_name = name.trim_start_matches("pending-");
+        if !super::catalog::block_name(plain_name) || files.len() > 50_000 {
+            return Err(changed());
+        }
+        let file = Target::new(&entry.path())?;
+        if plain_name != "index" {
+            files.push(file);
+        } else if index.replace(file).is_some() {
+            return Err(changed());
+        }
+    }
+    match index {
+        Some(index) => {
+            held.identity.check(&index.path())?;
+            files.push(index);
+        }
+        // Only the empty folder was left when an earlier removal stopped.
+        None if files.is_empty() => (),
+        None => return Err(changed()),
     }
     for file in &files {
         remove_verified(file)?;
@@ -444,6 +474,7 @@ pub(super) fn trash_dir(held: &Target, original: &Target, block: bool) -> Result
     }
     if block {
         held.open_block()?;
+        drop_view_note(&held.path());
         if super::catalog::blockfile_cache(&held.path()).is_none() {
             return Err(changed());
         }

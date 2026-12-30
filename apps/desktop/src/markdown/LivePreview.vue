@@ -4,6 +4,7 @@ import { onBeforeUnmount, onMounted, useTemplateRef, watch } from 'vue';
 import type { MdPatch } from '@/bindings/MdPatch';
 import type { MdPiece } from '@/bindings/MdPiece';
 import { keyOf, type Desk } from '@/lib/markdown/desk';
+import { report } from '@/lib/store';
 import { Figures } from '@/lib/markdown/figures';
 import { build, places, type Fenced } from '@/lib/markdown/preview';
 const props = defineProps<{ desk: Desk; size: number; leading: number; label: string }>();
@@ -122,10 +123,17 @@ async function fetch() {
     // Parts are counted in the tree the engine has, so it has to be the one shown here.
     await d.flush();
     const first = drawn.findIndex((x) => !d.pieces.has(x.key));
-    if (first >= 0) await d.look(from + first, n);
+    if (first >= 0) {
+      const key = drawn[first]!.key;
+      await d.look(from + first, n);
+      if (drawn[first]?.key === key && !d.pieces.has(key)) return;
+    }
+    later();
+  } catch (e) {
+    // Wait for an edit or a view change instead of retrying on every frame.
+    report(e);
   } finally {
     asking = false;
-    later();
   }
 }
 const pad = 24;

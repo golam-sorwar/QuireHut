@@ -412,8 +412,13 @@ fn append(
             out.push_str("<div>");
             "div"
         }
+        "pre" => {
+            // HTML consumes the first newline after <pre> when it reads the rebuilt page.
+            out.push_str("<pre>\n");
+            "pre"
+        }
         tag @ ("h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "p" | "ul" | "ol" | "li" | "strong" | "em" | "b" | "i"
-        | "pre" | "code" | "blockquote" | "table" | "tr" | "th" | "td" | "div") => {
+        | "code" | "blockquote" | "table" | "tr" | "th" | "td" | "div") => {
             out.push('<');
             out.push_str(tag);
             out.push('>');
@@ -439,7 +444,7 @@ fn render(base: &Url, text: &str, plain: bool) -> Result<String, &'static str> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut out = String::from(START);
     if plain {
-        out.push_str("<pre>");
+        out.push_str("<pre>\n");
         if !escape(text, &mut out) {
             return Err("This page has no readable text.");
         }
@@ -516,11 +521,19 @@ pub(super) fn studio_title(markdown: &str, fallback: &str) -> String {
         }
         Some(title.trim().to_owned()).filter(|title| !title.is_empty())
     };
-    markdown
-        .lines()
-        .find_map(heading)
-        .filter(|title| super::address::safe_heading(title))
-        .unwrap_or_else(|| fallback.to_owned())
+    let mut lines = markdown.lines();
+    while let Some(line) = lines.next() {
+        // The two fences we write are identical and longer than any run in the example.
+        if line.starts_with("```") && line.bytes().all(|b| b == b'`') {
+            lines.find(|end| *end == line);
+        } else if let Some(title) = heading(line) {
+            if super::address::safe_heading(&title) {
+                return title;
+            }
+            break;
+        }
+    }
+    fallback.to_owned()
 }
 
 /// Turns the rebuilt text of a page into Markdown for Markdown Studio. Nothing
@@ -611,6 +624,19 @@ fn append_text(text: &str, out: &mut String, block_text: bool) {
 fn fence(text: &str, least: usize) -> String {
     let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
     "`".repeat(least.max(longest + 1))
+}
+
+// Text alone omits explicit line breaks inside highlighted code.
+fn example_text(node: &NodeRef<'_>) -> String {
+    let mut text = String::new();
+    for child in node.descendants_it() {
+        if child.is_text() {
+            text.push_str(&child.text());
+        } else if child.node_name().as_deref() == Some("br") {
+            text.push('\n');
+        }
+    }
+    text
 }
 
 /// The content of an element as blocks of its own, each line after the first
@@ -751,14 +777,30 @@ fn append_markdown(node: &NodeRef<'_>, out: &mut String) {
             }
         }
         "pre" => {
-            let text = node.text();
-            let text = text.trim_matches('\n').trim_end();
-            let fence = fence(text, 3);
+            let mut text = example_text(node);
+            if !text.ends_with('\n') {
+                text.push('\n');
+            }
+            let fence = fence(&text, 3);
             block(out);
-            out.push_str(&format!("{fence}\n{text}\n{fence}\n\n"));
+            out.push_str(&format!("{fence}\n{text}{fence}\n\n"));
         }
         "code" => {
-            let text = node.text().split_whitespace().collect::<Vec<_>>().join(" ");
+            // A closing delimiter touching the next one becomes literal backticks.
+            let code = |n: &NodeRef<'_>| n.node_name().as_deref() == Some("code");
+            if node.prev_sibling().as_ref().is_some_and(code) {
+                return;
+            }
+            let mut raw = example_text(node);
+            let mut next = node.next_sibling();
+            while let Some(sibling) = next.filter(code) {
+                raw.push_str(&example_text(&sibling));
+                next = sibling.next_sibling();
+            }
+            if raw.starts_with(char::is_whitespace) {
+                space(out);
+            }
+            let text = raw.split_whitespace().collect::<Vec<_>>().join(" ");
             if !text.is_empty() {
                 let fence = fence(&text, 1);
                 let gap = if text.starts_with('`') || text.ends_with('`') {
@@ -767,6 +809,9 @@ fn append_markdown(node: &NodeRef<'_>, out: &mut String) {
                     ""
                 };
                 out.push_str(&format!("{fence}{gap}{text}{gap}{fence}"));
+            }
+            if raw.ends_with(char::is_whitespace) {
+                space(out);
             }
         }
         "br" => out.push_str("  \n"),
@@ -1096,6 +1141,20 @@ mod tests {
     }
 
     #[test]
+    fn preformatted_examples_keep_their_lines_and_spacing_in_studio() {
+        let text = "\n  এক\n\n```\n# Sample output\n\tآخر  \n\n";
+        let example = "<pre>\n\n  <b>এক</b><br><code><br>```<br># Sample output<br>\tآخر  </code>\n\n</pre>";
+        for (body, plain) in [(example, false), (text, true)] {
+            let html = render(&base(), body, plain).unwrap();
+            let md = html_to_markdown(&base(), &html);
+            assert!(md.ends_with(&format!("````\n{text}````")), "{md:?}");
+        }
+        let md = studio(&format!("{example}<h1>Real guide</h1><p>After</p>"));
+        assert_eq!(studio_title(&md, "example.org"), "Real guide");
+        assert!(md.ends_with("````\n\n# Real guide\n\nAfter"));
+    }
+
+    #[test]
     fn a_sign_in_fragment_never_turns_into_an_ordinary_studio_link() {
         let md = studio(
             r#"<a href="https://other.example.org/account#id_token=sample">Account</a> <a href="/guide#%73tate=sample">Return</a> <a href="/docs#section">Docs</a>"#,
@@ -1264,6 +1323,17 @@ mod tests {
             "{md}"
         );
         assert_eq!(studio_title(&md, ""), "zip_file — Work with archives");
+
+        let md = studio(
+            "<p>Use<code> 12<br><b>34</b> </code>now.</p>\
+             <p>One<code> </code>word: <code>ab<i>cd</i>ef</code>.</p>\
+             <p>Run<code><br>東京<br>বাংলা<br></code>here.</p>",
+        );
+        assert!(
+            md.ends_with("Use `12 34` now.\n\nOne word: `abcdef`.\n\nRun `東京 বাংলা` here."),
+            "{md}"
+        );
+        assert!(studio("<p><code>one</code><code>_two_</code></p>").ends_with("`one_two_`"));
     }
 
     #[test]

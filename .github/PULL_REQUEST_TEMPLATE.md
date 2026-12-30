@@ -4,7 +4,7 @@
 
 ## Checklist
 
-- [ ] Tests pass, and a new test covers the change
+- [ ] The complete checks ran once and pass, and high-risk parts have their own tests
 - [ ] Test files are made up and contain nothing private
 - [ ] The documentation matches
 

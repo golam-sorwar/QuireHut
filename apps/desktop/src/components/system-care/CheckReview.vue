@@ -53,8 +53,8 @@ function toggle() {
   </div>
   <template v-else>
     <div v-if="mode === 'privacy'" class="care-note">
-      Page cache at least seven days old · Only this device. Passwords, open tabs, cookies and history stay in place. Quit
-      browsers first.
+      Page cache files at least seven days old. A packed cache on Windows moves as a whole, with newer files. Only this device.
+      Passwords, open tabs, cookies and history stay in place. Quit browsers first.
     </div>
     <details v-if="covered.length || plan.limited || plan.skipped" class="coverage">
       <summary>What could not be checked?</summary>
@@ -139,13 +139,9 @@ function toggle() {
                   ? 'The contents matched. Keep ' + (current.item.keeper ?? 'the chosen original') + '.'
                   : mode === 'project'
                     ? 'A build tool made this file. Your next build may take longer. Stop builds before moving it.'
-                    : mode === 'folders'
-                      ? consequence(current.item.source, false, false)
-                      : mode === 'leftovers'
-                        ? 'A removed app used this cache. Keep it if you plan to reinstall.'
-                        : current.safety === 'Rebuilds itself'
-                          ? 'The editor can compile these scripts again.'
-                          : 'The original picture may be missing. Its preview stays protected.'
+                    : mode === 'leftovers'
+                      ? 'A removed app used this cache. Keep it if you plan to reinstall.'
+                      : consequence(current.item.source, false, false)
           }}
         </p>
         <p v-if="current.allowed">

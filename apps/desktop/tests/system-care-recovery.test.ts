@@ -37,6 +37,7 @@ const plan: CarePlan = {
 };
 const records: CareRecovery = {
   unavailable: 1,
+  released: 0,
   batches: [
     { batch: 'secret-copies', cache: false, when: 2000, items: [copy] },
     { batch: 'secret-caches', cache: true, when: 1000, items: [cache, other] },
@@ -227,6 +228,7 @@ describe('cleanup review and recovery', () => {
     const projectItem = { ...cache, id: 'proj-1', source: 'Rust · incremental builds', name: 'incremental / dep-graph.bin' };
     call.mockResolvedValueOnce({
       unavailable: 0,
+      released: 0,
       batches: [
         { batch: 'secret-copies', cache: false, when: 3000, items: [copy] },
         { batch: 'secret-leftover', cache: false, leftover: true, when: 2000, items: [leftoverItem] },
@@ -251,6 +253,21 @@ describe('cleanup review and recovery', () => {
     expect(result).toContain('empty');
     await click('open-trash');
     expect(call).toHaveBeenLastCalledWith('careOpenTrash');
+  });
+
+  it('says what was released and when Trash did not take an item', async () => {
+    const { panel, click } = open();
+    call.mockResolvedValueOnce({
+      unavailable: 0,
+      released: 2,
+      batches: [{ batch: 'secret-copies', cache: false, when: 3000, items: [copy] }],
+    });
+    await click('recovery');
+    expect(panel.get(field('released')).text()).toContain('2 held caches released just now');
+    await click('trash-batch');
+    call.mockResolvedValueOnce({ batch: 'secret-copies', outcomes: [{ ...copy, status: 'untrashed' }] });
+    await click('clean-confirm');
+    expect(panel.get(field('clean-results')).text()).toContain('Trash did not take it · Still in Recovery');
   });
 
   it('names just the chosen file and restores only that item from a larger group', async () => {
@@ -317,6 +334,7 @@ describe('cleanup review and recovery', () => {
     const pkgItem = { ...cache, id: 'pkg-1', source: 'npm downloads', name: 'Cache item p' };
     call.mockResolvedValueOnce({
       unavailable: 0,
+      released: 0,
       batches: [
         { batch: 'b-script', cache: true, when: 3000, items: [scriptItem] },
         { batch: 'b-browser', cache: true, when: 2000, items: [browserItem] },
@@ -339,6 +357,7 @@ describe('cleanup review and recovery', () => {
     await click('task-back');
     call.mockResolvedValueOnce({
       unavailable: 0,
+      released: 0,
       batches: [{ batch: 'b-pkg', cache: true, when: 1000, items: [pkgItem] }],
     });
     await click('recovery');
