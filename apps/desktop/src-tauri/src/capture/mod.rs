@@ -12,8 +12,11 @@ mod mac;
 pub mod motion;
 pub mod overlay;
 pub mod pins;
+pub mod recording;
 pub mod replay;
+pub mod scroll;
 mod session;
+pub mod stage;
 pub mod steps;
 #[cfg(any(target_os = "windows", test))]
 mod windows;
