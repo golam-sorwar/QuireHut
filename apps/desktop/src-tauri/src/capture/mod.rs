@@ -9,6 +9,7 @@ pub mod keys;
 mod linux;
 #[cfg(target_os = "macos")]
 mod mac;
+pub mod motion;
 pub mod overlay;
 pub mod pins;
 pub mod replay;
