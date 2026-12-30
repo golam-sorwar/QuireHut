@@ -17,7 +17,18 @@ import type { Session } from '@/bindings/Session';
 import type { Unsaved } from '@/bindings/Unsaved';
 import type { Settings } from '@/bindings/Settings';
 import { computed, reactive, ref, shallowReactive, shallowRef, toRaw, watch, watchEffect } from 'vue';
-import { asError, call, listen, listenStudioHandoff, openBrowser, onVisit, quickKeyTaken, windowDo, windowStays } from './bridge';
+import {
+  asError,
+  call,
+  listen,
+  listenStudioHandoff,
+  openBrowser,
+  onVisit,
+  quickKeyTaken,
+  windowDo,
+  windowLeaves,
+  windowStays,
+} from './bridge';
 import { explain, note } from './format';
 import type { IconName } from './icons';
 import { remembered } from './languages';
@@ -858,11 +869,21 @@ export const working = computed(
 );
 /** Closing the window: at once when nothing would be lost, otherwise after a question. */
 export const leaving = ref<{ unsaved: string[]; working: boolean; background?: boolean } | null>(null);
+/** Ends the application, unless a quick note has to stay. Its window says why. */
+export async function end() {
+  if (await windowLeaves()) return;
+  leaving.value = null;
+  notify(
+    'QuireHut is still open',
+    'A quick note couldn’t be saved. Save or discard it in its window, then close again.',
+    'error',
+  );
+}
 function leave() {
   const names = tabs.filter(hasUnsaved).map((t) => t.title),
     busy = working.value > 0 || tabs.some(isRunning);
   if (!names.length && !busy) {
-    void windowDo('leave');
+    void end();
     return;
   }
   leaving.value = { unsaved: names, working: busy };

@@ -243,6 +243,22 @@ it('says so when there is no room for the update, and keeps the download', async
   expect(u.phase).toBe('ready');
 });
 
+it('holds the installation back for a quick note that could not be saved, and lets it be tried again', async () => {
+  u.offer = offer;
+  u.phase = 'ready';
+  u.confirm = true;
+  bridge.run.mockRejectedValueOnce('note');
+  await installUpdate();
+  expect(u.error).toContain('quick note couldn’t be saved');
+  expect(u.error).toContain('nothing was installed');
+  // Nothing has to be downloaded again.
+  expect(u.phase).toBe('ready');
+  u.confirm = true;
+  bridge.run.mockResolvedValueOnce(null);
+  await installUpdate();
+  expect(bridge.run.mock.calls).toEqual([['install'], ['install']]);
+});
+
 it('clears a stale up-to-date status if the next check fails', async () => {
   bridge.run.mockResolvedValueOnce(null).mockRejectedValueOnce('network');
   await checkUpdates();

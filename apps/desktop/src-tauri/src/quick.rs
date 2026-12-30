@@ -1,9 +1,12 @@
 //! A small window for a quick note over other programs. Its shortcut is off until a person chooses one.
-use crate::{run, tray};
+use crate::{run, tray, updates};
 use ff_broker::{Broker, Command, Event, Reply};
 use ff_core::FfError;
 use serde_json::json;
-use std::sync::Arc;
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Wry};
 use tauri_plugin_global_shortcut::{GlobalShortcut, GlobalShortcutExt, Shortcut, ShortcutState};
 
@@ -11,6 +14,66 @@ pub const LABEL: &str = "quick-note";
 /// The name of the shortcut in the settings.
 const NAME: &str = "quick-note";
 const LONGEST: usize = 100_000;
+
+/// Whether the small window still answers when the application wants to end.
+#[derive(Default)]
+pub struct Answers(Mutex<Answer>);
+#[derive(Default)]
+struct Answer {
+    /// Notes that are being saved right now.
+    saving: u32,
+    /// It tried to keep its words since it was asked.
+    heard: bool,
+    /// It gave no sign of life the last time.
+    silent: bool,
+}
+impl Answers {
+    fn change<T>(&self, with: impl FnOnce(&mut Answer) -> T) -> T {
+        with(&mut self.0.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+    fn begins(&self) {
+        self.change(|a| (a.saving, a.heard, a.silent) = (a.saving + 1, true, false));
+    }
+    fn ends(&self) {
+        self.change(|a| a.saving = a.saving.saturating_sub(1));
+    }
+    /// It is still open after the wait. True when it was silent twice in a row, so that waiting again is useless.
+    fn stuck(&self) -> bool {
+        self.change(|a| {
+            let silent = !a.heard && a.saving == 0;
+            std::mem::replace(&mut a.silent, silent) && silent
+        })
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Kept {
+    /// The window kept its words and went away.
+    Gone,
+    /// It is still there with its words.
+    Held,
+    /// It does not answer, for the second time.
+    Stuck,
+}
+/// Asks the window to keep its words and go, and waits a moment for it.
+async fn kept(answers: &Answers, ask: impl FnOnce(), gone: impl Fn() -> bool, tries: u32) -> Kept {
+    if gone() {
+        return Kept::Gone;
+    }
+    answers.change(|a| a.heard = false);
+    ask();
+    for _ in 0..tries {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        if gone() {
+            return Kept::Gone;
+        }
+    }
+    if answers.stuck() {
+        Kept::Stuck
+    } else {
+        Kept::Held
+    }
+}
 
 /// The keys as the settings write them, such as `Mod+Alt+N`.
 fn shortcut(keys: &str) -> Option<Shortcut> {
@@ -40,7 +103,13 @@ fn set(app: &AppHandle, keys: Option<&str>) -> bool {
 
 pub fn start(app: &AppHandle) {
     let handler = tauri_plugin_global_shortcut::Builder::new().with_handler(|app, _, event| {
-        if event.state() == ShortcutState::Pressed {
+        if event.state() != ShortcutState::Pressed {
+            return;
+        }
+        // A note begun now would be lost when the new version starts. The large window says what is going on.
+        if updates::installing(app) {
+            tray::show(app);
+        } else {
             open(app);
         }
     });
@@ -79,14 +148,20 @@ fn open(app: &AppHandle) {
 }
 
 /// Lets the small window keep its words before the application ends. False when it can't, and says so there.
+/// A window that does not answer at all is closed by the second request, so that the application can always end.
 pub async fn finish(app: &AppHandle) -> bool {
-    if app.get_webview_window(LABEL).is_none() {
-        return true;
-    }
-    let _ = app.emit_to(LABEL, "quick-close", ());
-    for _ in 0..40 {
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        if app.get_webview_window(LABEL).is_none() {
+    let answers = app.state::<Answers>();
+    let ask = || {
+        let _ = app.emit_to(LABEL, "quick-close", ());
+    };
+    let gone = || app.get_webview_window(LABEL).is_none();
+    match kept(&answers, ask, gone, 40).await {
+        Kept::Gone => return true,
+        Kept::Held => {}
+        Kept::Stuck => {
+            if let Some(w) = app.get_webview_window(LABEL) {
+                let _ = w.destroy();
+            }
             return true;
         }
     }
@@ -114,6 +189,19 @@ pub async fn quick_note(
     if window.label() != LABEL {
         return Err(FfError::invalid("window"));
     }
+    let answers = app.state::<Answers>();
+    answers.begins();
+    let done = keep(&app, title, text).await;
+    answers.ends();
+    done?;
+    if show {
+        tray::show(&app);
+        let _ = app.emit_to("main", "app", Event::QuickNote);
+    }
+    let _ = window.destroy();
+    Ok(())
+}
+async fn keep(app: &AppHandle, title: String, text: String) -> Result<(), FfError> {
     if text.len() > LONGEST {
         return Err(FfError::invalid("Shorten this note, or write it in QuireHut."));
     }
@@ -123,16 +211,52 @@ pub async fn quick_note(
             json!({"id":"","revision":"","modified":0,"pinned":false,"tags":[],"links":[],"title":title,"text":text});
         run(broker, json!({"do":"notebook","ask":{"act":"save","note":note}})).await?;
     }
-    if show {
-        tray::show(&app);
-        let _ = app.emit_to("main", "app", Event::QuickNote);
-    }
-    let _ = window.destroy();
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+    use super::{kept, Answers, Kept};
+    use std::cell::Cell;
+    use tauri::async_runtime::block_on;
+
+    #[test]
+    fn a_note_that_cannot_be_saved_holds_the_application_back_every_time() {
+        let answers = Answers::default();
+        for _ in 0..3 {
+            // The window tries to save, and stays because that failed.
+            let ask = || {
+                answers.begins();
+                answers.ends();
+            };
+            assert_eq!(block_on(kept(&answers, ask, || false, 1)), Kept::Held);
+        }
+        // Once its words are saved or discarded, the window is gone and nothing waits for it.
+        let open = Cell::new(true);
+        let saved = block_on(kept(&answers, || open.set(false), || !open.get(), 1));
+        assert_eq!(saved, Kept::Gone);
+        assert_eq!(
+            block_on(kept(&answers, || panic!("nobody to ask"), || true, 1)),
+            Kept::Gone
+        );
+    }
+
+    #[test]
+    fn a_note_window_that_never_answers_is_given_up_at_the_second_request() {
+        let answers = Answers::default();
+        let ask = || block_on(kept(&answers, || (), || false, 1));
+        assert_eq!(ask(), Kept::Held);
+        assert_eq!(ask(), Kept::Stuck);
+        // A sign of life in between starts again, and a note that takes long to save is an answer too.
+        let answers = Answers::default();
+        let ask = || block_on(kept(&answers, || (), || false, 1));
+        assert_eq!(ask(), Kept::Held);
+        answers.begins();
+        assert_eq!((ask(), ask()), (Kept::Held, Kept::Held));
+        answers.ends();
+        assert_eq!((ask(), ask()), (Kept::Held, Kept::Stuck));
+    }
+
     #[test]
     fn a_shortcut_for_every_program_needs_a_key_that_is_held() {
         for keys in ["Mod+Alt+N", "Alt+Shift+Q", "Mod+Space", "Alt+F9", "Mod+Alt+ArrowUp"] {
