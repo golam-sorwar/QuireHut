@@ -7,7 +7,7 @@ Free PDF, picture and video tools that work on your computer. Your files stay lo
 Versions 1.3.0 and 1.3.1 enabled Reader Mode by default. Public releases after 1.3.1 disable Browser, including Reader Mode, on every system. Your bookmarks, saved tab addresses and preferences stay on this device. You can’t manage them in Browser after the update, and they won’t transfer to another browser automatically.
 
 - Browser drafts in 1.3.0 and 1.3.1 are temporary. This update cannot recover them. Writing Assistant remains available for offline edits in Markdown Studio.
-- Choosing Quit a second time does not confirm **Close anyway**. With **Keep unfinished work** on, QuireHut offers retained recovery copies after an unexpected shutdown. If it cannot clear recovery copies, it tells you and keeps the previous setting.
+- Choosing Quit a second time does not confirm **Close anyway**. With **Keep unfinished work** on, QuireHut offers retained recovery copies after an unexpected shutdown. If it cannot clear recovery copies, it warns you and tries to restore the previous setting. Some copies may already be gone.
 - The webhook inbox requires a new token each time you start it. Use **Copy token** and send it in the **X-QuireHut-Token** header from your local test client. Local mail and mock services reject requests carrying browser information.
 
 ## Download

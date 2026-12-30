@@ -117,6 +117,7 @@ pub(crate) fn parse_studio_handoff(line: &str) -> Option<StudioHandoff> {
 const START_ERROR: &str = "Browser could not start. Check the system web engine and try again.";
 const STOP_ERROR: &str = "Browser is not responding. Wait and try again. Forcing it to close may lose unsaved writing.";
 const STAY: &str = "Browser stayed open. Nothing was closed.";
+const ORPHAN: &str = "Could not confirm Browser is closed. Save your work before closing Browser, then try again.";
 const FORCED: &str = "Browser closed. Check your work before trying again.";
 const WAIT: &str = "Wait";
 const FORCE: &str = "Force close Browser";
@@ -142,6 +143,14 @@ fn lifetime(root: &std::path::Path) -> Result<std::fs::File, &'static str> {
     Ok(file)
 }
 
+// An empty session after a restart does not prove the previous helper exited.
+// Off builds can change offline Writing without opening any Browser files.
+pub(super) fn idle_browser(root: &std::path::Path) -> Result<Option<std::fs::File>, &'static str> {
+    cfg!(feature = "browser-reader")
+        .then(|| lifetime(root).map_err(|_| ORPHAN))
+        .transpose()
+}
+
 pub fn dispatch() -> bool {
     if std::env::args_os()
         .skip(1)
@@ -165,13 +174,17 @@ pub fn dispatch() -> bool {
     };
     std::env::remove_var("QUIREHUT_BROWSER_HOME");
     let Some(parent) = root.parent() else { return true };
-    if !root.is_absolute() || root != parent.join("browser") || !Registry::new(parent.to_owned()).browser_ready() {
+    let registry = Registry::new(parent.to_owned());
+    if !root.is_absolute() || root != parent.join("browser") || !registry.browser_ready() {
         return true;
     }
     let mut hello = [0; HELLO.len()];
     if std::io::stdin().read_exact(&mut hello).is_ok() && hello == HELLO {
         let Ok(_lifetime) = lifetime(parent) else { return true };
-        let _ = crate::browser::run(Some(root));
+        // Consent may have changed while the helper waited for its parent.
+        if registry.browser_ready() {
+            let _ = crate::browser::run(Some(root));
+        }
     }
     true
 }
@@ -329,17 +342,12 @@ impl Session {
             session.set_appearance(broker).map_err(|_| START_ERROR)?;
         }
         if writing {
-            session.set_writing(true).map_err(|_| START_ERROR)?;
+            session.input.write_all(b"writing-on\n").map_err(|_| START_ERROR)?;
         }
         if broker.is_some_and(|b| b.keeps_unsaved()) {
             session.input.write_all(b"recovery-on\n").map_err(|_| START_ERROR)?;
         }
         Ok((session, ready))
-    }
-
-    fn set_writing(&mut self, enabled: bool) -> std::io::Result<()> {
-        self.input
-            .write_all(if enabled { b"writing-on\n" } else { b"writing-off\n" })
     }
 
     fn set_appearance(&mut self, broker: &ff_broker::Broker) -> std::io::Result<()> {
@@ -348,6 +356,24 @@ impl Session {
             "appearance:{}",
             serde_json::to_string(&broker.appearance())?
         )
+    }
+
+    fn confirm_setting(&mut self, change: &str, rollback: &str) -> Result<(), &'static str> {
+        self.attempt += 1;
+        let id = self.attempt;
+        writeln!(self.input, "{change}:{id}").map_err(|_| STOP_ERROR)?;
+        let expected = format!("close:{id}:applied");
+        let deadline = Instant::now() + SILENCE;
+        while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+            match self.replies.recv_timeout(remaining) {
+                Ok(answer) if answer == expected => return Ok(()),
+                Ok(_) => continue,
+                Err(_) => break,
+            }
+        }
+        // If the event loop resumes late, it must apply the rollback last.
+        let _ = writeln!(self.input, "{rollback}");
+        Err(STOP_ERROR)
     }
 
     fn prepare(&mut self, exited: &mut bool) -> Result<(), &'static str> {
@@ -442,18 +468,34 @@ impl DesktopFeatures {
         match (id, action) {
             (None, None) => self.registry.status(),
             (None, Some("reset")) | (Some("browser"), Some("disable")) => self.stop(|commit| match commit {
-                Some(commit) => self.registry.close_browser(id.is_none(), commit),
+                Some(commit) => self.registry.change_with_browser(id.zip(action), commit),
                 None if id.is_none() => self.registry.reset_feature_settings(),
                 None => self.registry.change("browser", "disable"),
             }),
             (Some("writing-assistant"), Some(action)) => {
                 let mut session = self.session.try_lock().map_err(|_| STAY)?;
-                let status = self.registry.change("writing-assistant", action)?;
-                if let Some(live) = session.as_mut() {
-                    live.set_writing(self.registry.writing_ready())
-                        .map_err(|_| STOP_ERROR)?;
+                if session.as_ref().is_some_and(|live| live.exited.try_recv().is_ok()) {
+                    *session = None;
                 }
-                Ok(status)
+                let Some(live) = session.as_mut() else {
+                    return self.registry.change("writing-assistant", action);
+                };
+                let before = if self.registry.writing_ready() {
+                    "writing-on"
+                } else {
+                    "writing-off"
+                };
+                self.registry
+                    .change_with_browser(Some(("writing-assistant", action)), || {
+                        live.confirm_setting(
+                            if action == "enable" {
+                                "writing-on"
+                            } else {
+                                "writing-off"
+                            },
+                            before,
+                        )
+                    })
             }
             (Some(id), Some(action)) => self.registry.change(id, action),
             _ => Err("Choose a feature and an action.".into()),
@@ -522,7 +564,7 @@ impl DesktopFeatures {
         self.recovery_generation.load(Ordering::Acquire)
     }
 
-    pub fn receipt(&self, receipt: &serde_json::Value, generation: u64, still_open: impl FnOnce() -> bool) {
+    pub fn receipt(&self, receipt: &serde_json::Value, generation: u64, closed: impl FnOnce(&str) -> bool) {
         let (Some(id), Some(revision)) = (receipt["id"].as_str(), receipt["revision"].as_u64()) else {
             return;
         };
@@ -531,10 +573,11 @@ impl DesktopFeatures {
         }
         let Ok(mut slot) = self.session.lock() else { return };
         if let Some(live) = slot.as_mut() {
-            let kind = match receipt["durable"].as_bool().filter(|_| still_open()) {
-                Some(true) if generation == self.recovery_generation() => "durable",
-                Some(_) => "opened",
-                None => "refused",
+            let kind = match (closed(id), receipt["durable"].as_bool()) {
+                (true, _) => "closed",
+                (_, Some(true)) if generation == self.recovery_generation() => "durable",
+                (_, Some(_)) => "opened",
+                (_, None) => "refused",
             };
             let _ = writeln!(live.input, "{kind}:{id}:{revision}");
         }
@@ -556,10 +599,15 @@ impl DesktopFeatures {
         let appearance = broker.appearance();
         let disabling =
             before && matches!(&command, ff_broker::Command::SetSettings { settings, .. } if !settings.keep_unsaved);
+        // A helper from a previous desktop may still be finishing a checkpoint.
+        let _idle = if disabling && slot.is_none() {
+            idle_browser(&self.root).map_err(FfError::invalid)?
+        } else {
+            None
+        };
         if let Some(live) = slot.as_mut().filter(|_| disabling) {
-            live.input
-                .write_all(b"recovery-off\n")
-                .map_err(|_| FfError::invalid(STOP_ERROR))?;
+            live.confirm_setting("recovery-off", "recovery-on")
+                .map_err(FfError::invalid)?;
         }
         let result = broker.run(command);
         // Even a failed disable can have removed a checkpoint, including
@@ -643,8 +691,7 @@ mod tests {
         assert!(state.session.lock().unwrap().is_none());
     }
 
-    #[test]
-    fn stop_returns_immediately_for_already_exited_child() {
+    fn closed_pipe(exited: mpsc::Receiver<bool>) -> Session {
         let mut child = Command::new(if cfg!(windows) { "cmd" } else { "true" })
             .args(if cfg!(windows) {
                 &["/C", "exit", "0"][..]
@@ -657,18 +704,49 @@ mod tests {
             .spawn()
             .unwrap();
         let input = child.stdin.take().unwrap();
-        let _ = child.wait();
-        let (end, exited) = mpsc::sync_channel(1);
-        end.send(true).unwrap();
-        let state = DesktopFeatures::new(Default::default());
-        *state.session.lock().unwrap() = Some(Session {
+        child.wait().unwrap();
+        Session {
             input,
             child: Arc::new(Mutex::new(child)),
             ask: Box::new(|| panic!("already exited")),
             exited,
             replies: mpsc::channel().1,
             attempt: 0,
-        });
+        }
+    }
+
+    #[test]
+    fn writing_changes_roll_back_on_a_broken_pipe_and_succeed_after_confirmed_exit() {
+        let root = tempfile::tempdir().unwrap();
+        let state = DesktopFeatures::new(root.path().to_owned());
+        state.manage(None, None).unwrap();
+        let file = root.path().join("features/registry");
+        for (action, expected) in [("enable", "ready"), ("disable", "disabled")] {
+            let before = std::fs::read(&file).unwrap();
+            let (end, exited) = mpsc::channel();
+            *state.session.lock().unwrap() = Some(closed_pipe(exited));
+            let change = || state.manage(Some("writing-assistant"), Some(action));
+            assert_eq!(change().err().as_deref(), Some(STOP_ERROR));
+            assert_eq!(std::fs::read(&file).unwrap(), before);
+
+            end.send(true).unwrap();
+            let status = serde_json::to_value(change().unwrap()).unwrap();
+            assert!(state.session.lock().unwrap().is_none());
+            assert_eq!(status["writing"], expected);
+            let restarted = DesktopFeatures::new(root.path().to_owned());
+            assert_eq!(
+                serde_json::to_value(restarted.manage(None, None).unwrap()).unwrap(),
+                status
+            );
+        }
+    }
+
+    #[test]
+    fn stop_returns_immediately_for_already_exited_child() {
+        let (end, exited) = mpsc::sync_channel(1);
+        end.send(true).unwrap();
+        let state = DesktopFeatures::new(Default::default());
+        *state.session.lock().unwrap() = Some(closed_pipe(exited));
 
         let started = std::time::Instant::now();
         assert!(state.close().is_ok());
@@ -696,36 +774,162 @@ mod tests {
     }
 
     #[test]
+    fn an_orphan_helper_blocks_only_recovery_opt_out_until_it_closes() {
+        use ff_broker::{Broker, Event, Places, Settings, Shell, Theme};
+        use std::path::{Path, PathBuf};
+
+        struct Desk(PathBuf);
+        impl Shell for Desk {
+            fn pick_files(&self, _: bool, _: &[&str]) -> Vec<PathBuf> {
+                vec![]
+            }
+            fn pick_folder(&self) -> Option<PathBuf> {
+                None
+            }
+            fn pick_save(&self, _: &str) -> Option<PathBuf> {
+                None
+            }
+            fn open(&self, _: &Path) -> std::io::Result<()> {
+                Ok(())
+            }
+            fn reveal(&self, _: &Path) -> std::io::Result<()> {
+                Ok(())
+            }
+            fn open_website(&self) -> std::io::Result<()> {
+                Ok(())
+            }
+            fn clipboard_image(&self) -> Option<(u32, u32, Vec<u8>)> {
+                None
+            }
+            fn emit(&self, event: Event) {
+                // The broker publishes the change before returning to the desktop.
+                if cfg!(feature = "browser-reader") && matches!(event, Event::SettingsChanged(s) if !s.keep_unsaved) {
+                    assert!(lifetime(&self.0).is_err());
+                }
+            }
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let places = Places {
+            worker: root.path().join("unused"),
+            config: root.path().to_owned(),
+            cache: root.path().join("cache"),
+            version: "test".into(),
+        };
+        let broker = Broker::new(Arc::new(Desk(places.config.clone())), places).unwrap();
+        let restarted = DesktopFeatures::new(root.path().to_owned());
+        let change = |keep_unsaved| {
+            let settings = Settings {
+                theme: Theme::Dark,
+                keep_unsaved,
+                ..Settings::default()
+            };
+            restarted.settings(&broker, ff_broker::Command::SetSettings { settings, review: None })
+        };
+        if cfg!(feature = "browser-reader") {
+            let helper = lifetime(root.path()).unwrap();
+            change(true).unwrap();
+            assert_eq!(broker.appearance().0, Theme::Dark);
+            assert_eq!(change(false).err(), Some(ff_core::FfError::invalid(ORPHAN)));
+            assert!(broker.keeps_unsaved());
+            drop(helper);
+        }
+        change(false).unwrap();
+        assert!(!broker.keeps_unsaved());
+        if cfg!(feature = "browser-reader") {
+            assert!(lifetime(root.path()).is_ok());
+        } else {
+            assert!(!root.path().join("browser.lock").exists());
+        }
+        assert!(!root.path().join("browser").exists());
+    }
+
+    #[cfg(feature = "browser-reader")]
+    #[test]
+    fn an_orphan_helper_blocks_feature_changes_until_it_closes() {
+        let root = tempfile::tempdir().unwrap();
+        let state = DesktopFeatures::new(root.path().to_owned());
+        state.manage(None, None).unwrap();
+        if crate::browser::reader_available() {
+            state.manage(Some("browser"), Some("enable")).unwrap();
+        }
+        let file = root.path().join("features/registry");
+        for action in ["enable", "disable"] {
+            let helper = lifetime(root.path()).unwrap();
+            let restarted = DesktopFeatures::new(root.path().to_owned());
+            let before = std::fs::read(&file).unwrap();
+            for (id, change) in [
+                (Some("browser"), "disable"),
+                (None, "reset"),
+                (Some("writing-assistant"), action),
+            ] {
+                assert_eq!(restarted.manage(id, Some(change)).err().as_deref(), Some(ORPHAN));
+                assert_eq!(std::fs::read(&file).unwrap(), before);
+            }
+            drop(helper);
+            restarted.manage(Some("writing-assistant"), Some(action)).unwrap();
+        }
+        if state.browser_ready() {
+            state.manage(Some("browser"), Some("disable")).unwrap();
+        }
+        state.manage(None, Some("reset")).unwrap();
+        assert!(!root.path().join("browser").exists());
+    }
+
+    #[cfg(not(feature = "browser-reader"))]
+    #[test]
+    fn off_builds_change_writing_and_reset_without_browser_storage() {
+        let root = tempfile::tempdir().unwrap();
+        let state = DesktopFeatures::new(root.path().to_owned());
+        state.manage(Some("writing-assistant"), Some("enable")).unwrap();
+        state.manage(Some("writing-assistant"), Some("disable")).unwrap();
+        state.manage(None, Some("reset")).unwrap();
+        assert!(!root.path().join("browser.lock").exists());
+        assert!(!root.path().join("browser").exists());
+    }
+
+    #[test]
     fn stop_returns_immediately_when_exit_channel_is_disconnected() {
-        let mut child = Command::new(if cfg!(windows) { "cmd" } else { "true" })
-            .args(if cfg!(windows) {
-                &["/C", "exit", "0"][..]
-            } else {
-                &[][..]
-            })
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let input = child.stdin.take().unwrap();
-        let _ = child.wait();
         let (end, exited) = mpsc::sync_channel(1);
         drop(end);
         let state = DesktopFeatures::new(Default::default());
-        *state.session.lock().unwrap() = Some(Session {
-            input,
-            child: Arc::new(Mutex::new(child)),
-            ask: Box::new(|| panic!("disconnected")),
-            exited,
-            replies: mpsc::channel().1,
-            attempt: 0,
-        });
+        *state.session.lock().unwrap() = Some(closed_pipe(exited));
 
         let started = std::time::Instant::now();
         assert_eq!(state.close(), Err(STOP_ERROR));
         assert!(state.session.lock().unwrap().is_some());
         assert!(started.elapsed() < Duration::from_millis(500));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn recovery_can_only_be_disabled_after_the_current_writer_has_paused() {
+        let child = Command::new("cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let (reply, replies) = mpsc::channel();
+        let child = Arc::new(Mutex::new(child));
+        let input = child.lock().unwrap().stdin.take().unwrap();
+        let mut session = Session {
+            input,
+            child: child.clone(),
+            ask: Box::new(|| panic!("a settings change cannot force close")),
+            exited: mpsc::channel().1,
+            replies,
+            attempt: 0,
+        };
+        reply.send("close:1:applied".into()).unwrap();
+        session.confirm_setting("writing-off", "writing-on").unwrap();
+        reply.send("close:1:applied".into()).unwrap();
+        reply.send("close:2:clear".into()).unwrap();
+        drop(reply);
+        assert_eq!(session.confirm_setting("recovery-off", "recovery-on"), Err(STOP_ERROR));
+        drop(session);
+        let child = Arc::into_inner(child).unwrap().into_inner().unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert_eq!(output.stdout, b"writing-off:1\nrecovery-off:2\nrecovery-on\n");
     }
 
     #[cfg(unix)]
@@ -749,7 +953,7 @@ mod tests {
             asked.recv().unwrap();
             recovered.send("close:1:stay".into()).unwrap();
             let receipt = serde_json::json!({"id":"0123456789abcdef0123456789abcdef", "revision":7, "durable":true});
-            receiving.receipt(&receipt, 0, || true);
+            receiving.receipt(&receipt, 0, |_| false);
             let _ = done.send(());
         });
         let child = Arc::new(Mutex::new(child));
@@ -774,13 +978,18 @@ mod tests {
         state.receipt(
             &serde_json::json!({"id":"a".repeat(32), "revision":8, "durable":true}),
             state.recovery_generation(),
-            || true,
+            |_| false,
         );
         // A retry can refer to an existing tab discarded before delivery, even without Quit.
         state.receipt(
             &serde_json::json!({"id":"b".repeat(32), "revision":9, "durable":true}),
             state.recovery_generation(),
-            || false,
+            |_| true,
+        );
+        state.receipt(
+            &serde_json::json!({"id":"c".repeat(32), "revision":10}),
+            state.recovery_generation(),
+            |_| false,
         );
         reply.send("close:1:clear".into()).unwrap();
         reply.send("close:2:asking".into()).unwrap();
@@ -793,7 +1002,7 @@ mod tests {
         let output = child.wait_with_output().unwrap();
         assert_eq!(
             String::from_utf8(output.stdout).unwrap(),
-            "prepare:1\ncancel:1\nopened:0123456789abcdef0123456789abcdef:7\ndurable:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:8\nrefused:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb:9\nprepare:2\ncancel:2\nprepare:3\ncancel:3\n"
+            "prepare:1\ncancel:1\nopened:0123456789abcdef0123456789abcdef:7\ndurable:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:8\nclosed:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb:9\nrefused:cccccccccccccccccccccccccccccccc:10\nprepare:2\ncancel:2\nprepare:3\ncancel:3\n"
         );
     }
 
@@ -887,15 +1096,18 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     #[test]
     fn the_pipe_accepts_eight_mib_and_recovers_after_an_oversized_message() {
+        #[cfg(unix)]
         let mut child = Command::new("cat")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
-        let mut input = child.stdin.take().unwrap();
+        #[cfg(unix)]
+        let (output, mut input) = (child.stdout.take().unwrap(), child.stdin.take().unwrap());
+        #[cfg(windows)]
+        let (output, mut input) = std::io::pipe().unwrap();
         let writer = std::thread::spawn(move || {
             let overhead = article("a", "x").unwrap().len() - 1;
             let exact = article("a", &"y".repeat(MAX_STUDIO_HANDOFF_BYTES - overhead)).unwrap();
@@ -904,7 +1116,7 @@ mod tests {
             input.write_all(b"close:1:clear\nclose:1:stay\n").unwrap();
         });
         let mut sizes = vec![];
-        frames(BufReader::new(child.stdout.take().unwrap()), |line| {
+        frames(BufReader::new(output), |line| {
             if sizes.is_empty() {
                 assert!(parse_studio_handoff(line).is_some());
             } else {
@@ -913,6 +1125,7 @@ mod tests {
             sizes.push(line.len());
         });
         writer.join().unwrap();
+        #[cfg(unix)]
         assert!(child.wait().unwrap().success());
         assert_eq!(sizes, [MAX_STUDIO_HANDOFF_BYTES, 13]);
     }

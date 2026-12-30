@@ -13,10 +13,10 @@
 - Keep shortcuts working after switching from a page to a blank tab in the Linux trial. Skip Wikipedia’s language and page menus when Reader Mode recognises the article layout.
 - Computer Care: the large picture of each section moves gently inside its own outline. It stays still when your system asks for less motion.
 - Keep values visible in Markdown Studio when a Reader table has fewer headings than columns. Send unusually sparse tables as lists so the preview still shows the rest of the article.
-- Reuse the open Markdown document when sending the same loaded Reader article twice. Show whether Studio opened the text and whether it kept a recovery copy.
+- Retry an unconfirmed article or draft without making a second document. Return to the open Studio document without replacing your edits. Browser stops offering it when you close it in Studio.
 - Retain one Browser draft in compatible trials when **Keep unfinished work** is on. Pause recovery on conflicting text and keep earlier Browser copies unchanged when recovery is turned off. Remove a transferred copy only after Markdown Studio confirms durable receipt for that exact draft; newer edits remain separate.
 - Review Browser drafts, temporary sessions and downloads before Quit, update installation, disable or feature reset. Keep open and Send to Studio cancel the action rather than forcing Browser to close. Sending keeps Browser open for review; a downloaded update remains ready.
-- Choose whether to wait, cancel or force Browser to close if it stops answering a close request. If Browser loses contact with QuireHut, it asks you to copy your writing instead of offering to send it to Studio.
+- Choose whether to wait, cancel or force Browser to close if it stops answering a close request. If Browser loses contact with QuireHut, paste your writing into another document and save it before closing Browser.
 - Identify Reader Mode requests as QuireHut Reader. Open only the reviewed safe address in the default browser, with no fallback to a rejected address or transfer of sign-in state.
 - Route native Quit and window close through the same unsaved-work checks. Repeating Quit does not approve discarding work. Preserve retained recovery copies on an unexpected shutdown when **Keep unfinished work** is on.
 - Restore the previous recovery setting if clearing copies fails. Warn that some copies may already be gone.

@@ -255,22 +255,24 @@ impl SessionStore {
                 }
                 return;
             }
-            // Taking a copy does not prove that the window recreated every tab.
-            // Pinned tabs can move and the same address can occur several times.
-            let mut remaining: Vec<_> = current
-                .iter()
-                .flat_map(|s| &s.tabs)
-                .filter(|tab| tab.suspended)
-                .collect();
-            for tab in &previous.tabs {
-                let Some(i) = remaining
+            // The bounded save list can omit restored tabs in a full window.
+            // Check the window itself, counting duplicate addresses separately.
+            let mut remaining: Vec<_> = previous.tabs.iter().collect();
+            for tab in &tabs.readers.slots {
+                if tab.private || tab.loaded() || !tab.suspended {
+                    continue;
+                }
+                let Some(url) = tab.url() else { continue };
+                if let Some(i) = remaining
                     .iter()
-                    .position(|t| t.url == tab.url && t.pinned == tab.pinned)
-                else {
-                    self.notice = Some("Not all tabs reopened. The previous session is still available.".into());
-                    return;
-                };
-                remaining.swap_remove(i);
+                    .position(|t| t.url == url.as_str() && t.pinned == tab.pinned)
+                {
+                    remaining.swap_remove(i);
+                }
+            }
+            if !remaining.is_empty() {
+                self.notice = Some("Not all tabs reopened. The previous session is still available.".into());
+                return;
             }
             let count = previous.tabs.len();
             self.previous = None;
@@ -713,6 +715,38 @@ mod tests {
         store.save(&reading("https://example.org/other"));
         assert_eq!(fs::read(dir.join(FILE)).unwrap(), original);
         assert_eq!(SessionStore::new(Some(dir), true).snapshot(false)["tabCount"], 2);
+    }
+
+    #[test]
+    fn restoring_into_a_full_window_warns_about_saving_without_offering_duplicate_tabs() {
+        let (_home, dir) = root();
+        let mut previous = reading("https://example.org/first");
+        previous.start(false);
+        previous
+            .readers
+            .active_mut()
+            .commit((), 2, Url::parse("https://example.org/second").unwrap(), None);
+        SessionStore::new(Some(dir.clone()), true).save(&previous);
+        let original = fs::read(dir.join(FILE)).unwrap();
+        let mut store = SessionStore::new(Some(dir.clone()), true);
+        let mut tabs = Tabs::default();
+        for _ in 0..MAX_TABS {
+            tabs.start(false);
+            tabs.readers
+                .active_mut()
+                .commit((), 3, Url::parse("https://example.org/current").unwrap(), None);
+        }
+        assert!(tabs.restore_session(store.take_previous().unwrap()).is_some());
+        store.save(&tabs);
+        assert!(store.take_notice().unwrap().contains("too many tabs"));
+        assert!(store.take_previous().is_none());
+        assert_eq!(fs::read(dir.join(FILE)).unwrap(), original);
+        tabs.tab("close-tab", 2);
+        tabs.tab("close-tab", 3);
+        store.save(&tabs);
+        let saved = SessionStore::new(Some(dir), true).take_previous().unwrap();
+        assert_eq!(saved.tabs.len(), MAX_TABS);
+        assert_eq!(saved.tabs[saved.active].url, "https://example.org/second");
     }
 
     #[test]

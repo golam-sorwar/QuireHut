@@ -65,19 +65,35 @@ pub(super) fn sign_in(url: &Url) -> bool {
                 | "webauthn"
         )
     };
-    let endpoint = |part: &str| {
+    let endpoint = |part: &str, route: bool| {
         let lower = part.to_ascii_lowercase();
         lower.split(|c: char| !c.is_ascii_alphanumeric()).any(marker)
-            || ["sign-in", "sign_in", "log-in", "log_in", "access_token", "id_token"]
-                .into_iter()
-                .any(|s| lower.contains(s))
+            || lower.split('/').any(|part| matches!(part.trim(), "sign in" | "log in"))
+            || lower.contains("access_token")
+            || lower.contains("id_token")
+            || ["sign-in", "sign_in", "log-in", "log_in"].into_iter().any(|s| {
+                // A page name such as blog-index can span the same letters.
+                lower.match_indices(s).any(|(i, _)| {
+                    !route
+                        || (!lower[..i].ends_with(|c: char| c.is_ascii_alphanumeric())
+                            && !lower[i + s.len()..].starts_with(|c: char| c.is_ascii_alphanumeric()))
+                })
+            })
     };
-    let callback = |key: &str| {
-        endpoint(key)
-            || matches!(
-                key.to_ascii_lowercase().as_str(),
-                "client_id" | "redirect_uri" | "response_type" | "code" | "state" | "refresh_token" | "relaystate"
-            )
+    let callback = |key: &str, value: &str| {
+        endpoint(key, false)
+            || match key.to_ascii_lowercase().as_str() {
+                "client_id" | "redirect_uri" | "response_type" | "code" | "state" | "refresh_token" | "relaystate" => {
+                    true
+                }
+                // A route can name the sign-in endpoint instead of the path.
+                // Search words about signing in are not a sign-in transition.
+                "action" | "mode" | "route" | "path" | "page" | "view" | "screen" | "controller" | "module"
+                | "method" | "operation" | "op" | "do" | "task" | "command" | "cmd" | "flow" | "step" | "intent"
+                | "prompt" | "type" | "next" | "target" | "redirect" | "redirect_to" | "redirect_url" | "return"
+                | "return_to" | "return_url" | "returnurl" | "continue" | "destination" => endpoint(value, true),
+                _ => false,
+            }
     };
     // Check escaped path markers and fragment parameters with the same URL
     // decoder as query keys. Never follow an embedded return address.
@@ -86,13 +102,15 @@ pub(super) fn sign_in(url: &Url) -> bool {
         parsed.set_query(Some(part));
         parsed
             .query_pairs()
-            .any(|(key, value)| callback(&key) || endpoint(&value))
+            .any(|(key, value)| callback(&key, &value) || endpoint(&value, false))
     };
-    url.domain().is_some_and(endpoint)
-        || endpoint(url.path())
+    url.domain().is_some_and(|host| endpoint(host, false))
+        || endpoint(url.path(), false)
         || (url.path().contains('%') && encoded(url.path()))
-        || url.fragment().is_some_and(|part| endpoint(part) || encoded(part))
-        || url.query_pairs().any(|(key, _)| callback(&key))
+        || url
+            .fragment()
+            .is_some_and(|part| endpoint(part, false) || encoded(part))
+        || url.query_pairs().any(|(key, value)| callback(&key, &value))
 }
 
 // Only a sign-in can be skipped. An ordinary page replaces the previous
@@ -357,6 +375,55 @@ mod route_tests {
         tab.commit((), 3, Url::parse("https://later.example.org/").unwrap(), None);
         tab.index = 1;
         assert_eq!(handoff(&provider, tab).unwrap().as_str(), "https://class.example.org/");
+    }
+
+    #[test]
+    fn a_query_routed_sign_in_retains_only_the_previous_ordinary_site() {
+        let portal = Url::parse("https://second.example.org/portal").unwrap();
+        let first = Url::parse("https://first.example.org/guide").unwrap();
+        let provider = Url::parse("https://accounts.example.org/").unwrap();
+        for query in [
+            "?action=login",
+            "?lang=en&M%6Fde=SIGN%2Din",
+            "?route=%2Foauth2%2Fauthorize",
+            "?route=%2Fsign%20in",
+            "?view=profile&view=LoG%49N",
+            "?page=sign_in",
+            "?screen=log+in",
+            "?prompt=login",
+        ] {
+            let url = portal.join(query).unwrap();
+            for previous in [None, Some(first.clone())] {
+                let mut tabs = crate::browser::Tabs::default();
+                let tab = tabs.readers.active_mut();
+                let mut last = previous.as_ref().map(|site| site.join("/").unwrap());
+                let expected = last.clone();
+                if let Some(site) = previous {
+                    tab.commit((), 1, site, None);
+                }
+                tab.commit((), 2, url.clone(), None);
+                let status = Status {
+                    url: Some(url.clone()),
+                    ..Status::default()
+                };
+                remember_site(&mut last, &status);
+                assert_eq!(handoff(&url, tab), expected, "{query}");
+                assert_eq!(handoff(&provider, tab), expected, "{query}");
+                assert_eq!(last, expected, "{query}");
+            }
+            assert!(route(&first, &url).is_none(), "{query}");
+        }
+        let tabs = crate::browser::Tabs::<()>::default();
+        for query in [
+            "?q=login",
+            "?action=search&query=sign-in",
+            "?mode=search&term=oauth2",
+            "?page=blog-index",
+            "?view=design-introduction",
+        ] {
+            let search = portal.join(query).unwrap();
+            assert_eq!(handoff(&search, tabs.readers.active()).as_ref(), Some(&portal));
+        }
     }
 
     #[test]

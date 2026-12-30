@@ -155,7 +155,7 @@ In the Linux preview, opening a link in a new tab starts a separate sign-in. If 
 
 Right-click rewriting supports some plain text fields. Use the Browser draft for other fields and review the result before pasting. With **Keep unfinished work** on, one Browser draft can be recovered. Turning recovery off leaves an earlier Browser copy unchanged. Website fields and sign-ins cannot be recovered. Save important text yourself.
 
-Browser and Writing Assistant can each be disabled. Closing Browser, quitting, installing an update, disabling Browser or resetting features can ask you to review its work. **Keep open** cancels the action. **Send to Studio** sends only the Browser draft and keeps Browser open; review and save it before trying again. Only the guide can be removed and reinstalled separately.
+Browser and Writing Assistant can each be disabled. Closing Browser, quitting, disabling Browser or resetting features can ask you to review its work. **Keep open** cancels the action. **Send to Studio** sends only the Browser draft and keeps Browser open; review and save it before trying again. Only the guide can be removed and reinstalled separately. Local Browser trials can check for updates but cannot install them.
 
 If Browser stops answering, [wait or cancel](help.md#recovery-and-sync-safety) to protect your work. Forcing Browser to close can lose any changes since the last recovery copy. If Browser loses contact with QuireHut, copy your text before closing it.
 
