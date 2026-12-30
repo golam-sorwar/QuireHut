@@ -585,10 +585,8 @@ impl<'a> Wraps<'a> {
             let mut all = vec![String::new(); old.controls.len()];
             for (i, line) in lines.iter().enumerate() {
                 let around = old.around(claims, i);
-                // A line that is new counts, also without words.
-                if claims[i].is_none() {
-                    around.iter().for_each(|c| all[*c].push('\n'));
-                }
+                // A line that is new or gone counts, also without words.
+                around.iter().for_each(|c| all[*c].push('\n'));
                 let pieces: Vec<&Piece> = line.zones().into_iter().flatten().collect();
                 let origin = |p: &&Piece| p.origin.and_then(|at| old.origins.get(&at));
                 let hold = |p: &&Piece| origin(p).map(|o| o.within.as_slice());

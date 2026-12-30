@@ -1619,19 +1619,23 @@ pub(super) fn apply(
                 }
             }
         }
-        let mut renamed: HashMap<_, _> = names
-            .into_iter()
-            .filter(|(node, value)| *value != node.words())
-            .map(|(node, value)| ((node.at("name"), node.at("localSheetId")), (node.words(), value)))
-            .collect();
+        let mut renamed: HashMap<_, Vec<_>> = HashMap::new();
+        for (node, value) in names {
+            if value != node.words() {
+                let key = (node.at("name"), node.at("localSheetId"));
+                renamed.entry(key).or_default().push((node.words(), value));
+            }
+        }
         for node in root.kid("definedNames").into_iter().flat_map(|n| n.kids("definedName")) {
             // One that is no longer there went with what it belonged to.
             let key = (node.at("name"), node.at("localSheetId"));
-            if let Some((before, value)) = renamed.remove(&key) {
-                if node.words() != before {
-                    return Err(unsupported());
-                }
-                changes.push((rename::text_range(&index, node)?, rename::text(&value)));
+            if let Some(own) = renamed.get(&key) {
+                let words = node.words();
+                let (_, value) = own
+                    .iter()
+                    .find(|(before, _)| *before == words)
+                    .ok_or_else(unsupported)?;
+                changes.push((rename::text_range(&index, node)?, rename::text(value)));
             }
         }
         let mut listed = opening(&index, group, &[])?;

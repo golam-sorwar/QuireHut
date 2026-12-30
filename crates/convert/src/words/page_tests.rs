@@ -618,6 +618,48 @@ fn a_hint_in_a_header_takes_in_no_tab_and_ends_with_new_words() {
     });
     let xml = part(&saved, "word/header1.xml");
     assert!(xml.contains("One") && !xml.contains("showingPlcHdr"), "{xml}");
+    // A line above it changes nothing in it, also when it has a line without words.
+    let three = sdt("<w:showingPlcHdr/>", &(p("One") + "<w:p/>" + &p("Two")));
+    let source = file(&(p("Text") + end), &[("header", &(p("Top") + &three))]);
+    let saved = with(&source, |p| {
+        let lines = &mut p.headers.usual.as_mut().unwrap().lines;
+        let mut new = edges::Line::default();
+        new.left.push(rich::Piece {
+            text: "New".into(),
+            ..Default::default()
+        });
+        lines.insert(1, new);
+    });
+    let xml = part(&saved, "word/header1.xml");
+    assert!(xml.contains("New") && xml.contains("showingPlcHdr"), "{xml}");
+}
+
+#[test]
+fn a_date_whose_form_comes_from_another_field_gets_no_broken_code() {
+    let sign = |kind: &str| format!(r#"<w:r><w:fldChar w:fldCharType="{kind}"/></w:r>"#);
+    let code = |text: &str| format!(r#"<w:r><w:instrText xml:space="preserve">{text}</w:instrText></w:r>"#);
+    let field = [
+        sign("begin"),
+        code(r#" DATE \@ ""#),
+        sign("begin"),
+        code(" DOCPROPERTY Form "),
+        sign("end"),
+        code(r#"" "#),
+        sign("separate"),
+        "<w:r><w:t>1/2/2026</w:t></w:r>".into(),
+        sign("end"),
+    ]
+    .concat();
+    let end = r#"<w:sectPr><w:headerReference w:type="default" r:id="rId1"/></w:sectPr>"#;
+    let source = file(&(p("Text") + end), &[("header", &format!("<w:p>{field}</w:p>"))]);
+    let saved = with(&source, |p| {
+        p.headers.usual.as_mut().unwrap().lines[0].left[0].format = Some(format::Appearance {
+            bold: Some(true),
+            ..Default::default()
+        })
+    });
+    let xml = part(&saved, "word/header1.xml");
+    assert!(xml.contains("DATE") && !xml.contains("DOCPROPERTY Form ?"), "{xml}");
 }
 
 #[test]

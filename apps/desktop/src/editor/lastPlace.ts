@@ -3,8 +3,6 @@ import { ref } from 'vue';
 import { call } from '@/lib/bridge';
 
 export const clearedPlaces = ref(0);
-/** Counts how often the history was cleared, for open files that still know what was deleted. */
-export const clearedHistory = ref(0);
 export const legacyChanges = ref(0);
 
 export async function loadLastPlace(handle: string, pageCount: number, keepRecents: boolean): Promise<number | null> {

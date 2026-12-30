@@ -8,9 +8,8 @@ import ModalDialog from '@/components/ModalDialog.vue';
 import SegmentedControl from '@/components/SegmentedControl.vue';
 import { call } from '@/lib/bridge';
 import { bytes, plural } from '@/lib/format';
-import { history, pickAndOpen, refreshHistory, reopen, report, saveSettings, settings } from '@/lib/store';
+import { clearedHistory, history, pickAndOpen, refreshHistory, reopen, report, saveSettings, settings } from '@/lib/store';
 import { byDay } from '@/lib/history';
-import { clearedHistory } from '@/editor/lastPlace';
 const query = ref(''),
   only = ref<'all' | 'opened' | 'saved'>('all'),
   asking = ref(false);

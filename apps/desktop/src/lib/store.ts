@@ -1027,6 +1027,8 @@ export async function tellRestoredNames(): Promise<void> {
 }
 export const careProgress = ref<{ item: string; status: string }>();
 export const savingSettings = ref(0);
+/** Counts how often the history was deleted, for open files that still know what went with it. */
+export const clearedHistory = ref(0);
 export async function saveSettings(patch: Partial<Settings>, review?: PlaceReview, failed = report): Promise<void> {
   savingSettings.value++;
   const old = { ...settings };
@@ -1034,6 +1036,7 @@ export async function saveSettings(patch: Partial<Settings>, review?: PlaceRevie
   try {
     await call('setSettings', { settings: { ...settings }, review });
     if (patch.keepUnsaved === false) leftovers.value = [];
+    if (patch.keepRecents === false) clearedHistory.value++;
   } catch (e) {
     Object.assign(settings, old);
     failed(e);
