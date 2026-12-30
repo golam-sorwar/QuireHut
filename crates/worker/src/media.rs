@@ -9,6 +9,7 @@ mod mend;
 mod settings;
 mod source;
 mod streams;
+mod system;
 
 use ff_core::{
     protocol::{Input, Produced, Work},
@@ -176,10 +177,15 @@ fn standard_filter() -> Result<&'static str> {
 }
 
 fn unreadable(source: &Source) -> FfError {
-    FfError::invalid(format!(
+    let base = format!(
         "this video is stored as {}, which can only be copied here. Choose Original as the quality",
         title(source.codec())
-    ))
+    );
+    if system::can_read(source.codec()) {
+        FfError::invalid(base)
+    } else {
+        FfError::invalid(format!("{base}. Install FFmpeg to convert it on this computer"))
+    }
 }
 
 fn video_budget(bytes: u64, seconds: f64, tracks: u64, audio: u32) -> Result<u32> {
@@ -536,6 +542,8 @@ struct Plan<'a> {
     forgiving: bool,
     /// What the first look at the loudness found, for each track.
     loudness: Vec<Option<String>>,
+    /// Working copies made for sources the engine can't read.
+    prepared: Vec<PathBuf>,
     progress: &'a Progress<'a>,
 }
 
@@ -1254,7 +1262,7 @@ pub fn run(work: &Work, format: &str, settings: &Value, progress: &Progress<'_>)
     if s.task == "repair" {
         return mend::repair(input, format, &work.out, progress).map(|p| vec![p]);
     }
-    let source = Source::read(&input.path)?;
+    let mut source = Source::read(&input.path)?;
     let wants = s.picture || !s.sound.is_empty() || s.backdrop == "file" || {
         matches!(s.captions.as_str(), "burn" | "add") && s.caption_track.is_none()
     };
@@ -1273,41 +1281,79 @@ pub fn run(work: &Work, format: &str, settings: &Value, progress: &Progress<'_>)
         _ => {}
     }
     let target = container(format)?;
-    let order = |source, settings: Settings, number, part| Order {
-        source,
-        join: None,
-        extra,
-        fixed_height: given(value, "height"),
-        fixed_sound: given(value, "audioKbps"),
-        forgiving: false,
-        settings,
-        target: &target,
-        out: &work.out,
-        number,
-        part,
-    };
-    match s.task.as_str() {
-        "split" => split(&source, &s, &target, &work.out, progress, |s, n, part| {
-            make(order(&source, s, n, part), progress)
-        }),
-        "merge" => {
-            let (whole, join) = merge(work, source, &s, &target, progress)?;
-            match join {
-                None => Ok(vec![produced(
-                    &work.out.join("000000"),
-                    &target,
-                    String::new(),
-                    vec![],
-                    &whole,
-                )?]),
-                join => {
-                    let o = order(&whole, s, 0, String::new());
-                    make(Order { join, ..o }, progress).map(|p| vec![p])
+    let mut prepared: Vec<PathBuf> = Vec::new();
+    let film = !target.video.is_empty();
+    let mut probe = s.clone();
+    streams::prefer_copy(&source, &mut probe, &target);
+    let list = streams::choices(&source, &probe, &target);
+    let copy_picture =
+        film && !probe.copies() && list.iter().any(|c| c.track.kind == Kind::Video && c.deal == Deal::Copy);
+    if film && !probe.copies() && !readable(source.codec()) && !copy_picture {
+        if !system::can_read(source.codec()) {
+            return Err(unreadable(&source));
+        }
+        let p = system::prepare(&source, &work.out, progress)?;
+        source = Source::read(&p).inspect_err(|_| {
+            let _ = fs::remove_file(&p);
+        })?;
+        prepared.push(p);
+    }
+    let result = (|| {
+        let order = |source, settings: Settings, number, part| Order {
+            source,
+            join: None,
+            extra,
+            fixed_height: given(value, "height"),
+            fixed_sound: given(value, "audioKbps"),
+            forgiving: false,
+            settings,
+            target: &target,
+            out: &work.out,
+            number,
+            part,
+        };
+        match s.task.as_str() {
+            "split" => split(&source, &s, &target, &work.out, progress, |s, n, part| {
+                make(order(&source, s, n, part), progress)
+            }),
+            "merge" => {
+                let mut clips = vec![source];
+                for i in &work.inputs[1..] {
+                    let mut c = Source::read(&i.path)?;
+                    if film && !s.copies() && !readable(c.codec()) {
+                        if !system::can_read(c.codec()) {
+                            return Err(unreadable(&c));
+                        }
+                        let p = system::prepare(&c, &work.out, progress)?;
+                        c = Source::read(&p).inspect_err(|_| {
+                            let _ = fs::remove_file(&p);
+                        })?;
+                        prepared.push(p);
+                    }
+                    clips.push(c);
+                }
+                let (whole, join) = merge(work, clips, &s, &target, progress)?;
+                match join {
+                    None => Ok(vec![produced(
+                        &work.out.join("000000"),
+                        &target,
+                        String::new(),
+                        vec![],
+                        &whole,
+                    )?]),
+                    join => {
+                        let o = order(&whole, s, 0, String::new());
+                        make(Order { join, ..o }, progress).map(|p| vec![p])
+                    }
                 }
             }
+            _ => make(order(&source, s, 0, String::new()), progress).map(|p| vec![p]),
         }
-        _ => make(order(&source, s, 0, String::new()), progress).map(|p| vec![p]),
+    })();
+    for p in prepared {
+        let _ = fs::remove_file(p);
     }
+    result
 }
 
 fn given(settings: &Value, key: &str) -> bool {
@@ -1532,99 +1578,107 @@ fn make(order: Order<'_>, progress: &Progress<'_>) -> Result<Produced> {
         key: String::new(),
         forgiving,
         loudness: vec![],
+        prepared: vec![],
         settings: &s,
         progress,
     };
-    if !s.copies() {
-        plan.prepare(extra, out, &mut warnings)?;
-    } else if s.captions == "add" || s.caption_shift != 0. {
-        plan.prepare_captions(extra, out, &mut warnings)?;
-    }
-    let mut smallest = u64::MAX;
-    let planned = plan.rate;
-    let codec = streams::picture_codec(source, &s, target);
-    let copy_picture = !s.copies() && film && list.iter().any(|c| c.track.kind == Kind::Video && c.deal == Deal::Copy);
-    let Attempts {
-        list: encoders,
-        stand_in,
-    } = if copy_picture {
-        Attempts {
-            list: vec![Encoder {
-                name: "copy",
-                card: false,
-            }],
-            stand_in: 1,
+    let result = (|| {
+        if !s.copies() {
+            plan.prepare(extra, out, &mut warnings)?;
+        } else if s.captions == "add" || s.caption_shift != 0. {
+            plan.prepare_captions(extra, out, &mut warnings)?;
         }
-    } else {
-        attempts(&s, codec, target, &encoders())?
-    };
-    for (index, &encoder) in encoders.iter().enumerate() {
-        // A limit that was too small stays the answer; another codec is only for a missing encoder.
-        if index >= stand_in && smallest != u64::MAX {
-            break;
-        }
-        // The other encoders plan in one go, and the size is measured again below.
-        let two_pass = plan.rate.is_some() && matches!(encoder.name, "libx264" | "libvpx" | "libvpx-vp9");
-        for _ in 0..5 {
-            if two_pass && !plan.encode(encoder, Some(1))? {
+        let mut smallest = u64::MAX;
+        let planned = plan.rate;
+        let codec = streams::picture_codec(source, &s, target);
+        let copy_picture =
+            !s.copies() && film && list.iter().any(|c| c.track.kind == Kind::Video && c.deal == Deal::Copy);
+        let Attempts {
+            list: encoders,
+            stand_in,
+        } = if copy_picture {
+            Attempts {
+                list: vec![Encoder {
+                    name: "copy",
+                    card: false,
+                }],
+                stand_in: 1,
+            }
+        } else {
+            attempts(&s, codec, target, &encoders())?
+        };
+        for (index, &encoder) in encoders.iter().enumerate() {
+            // A limit that was too small stays the answer; another codec is only for a missing encoder.
+            if index >= stand_in && smallest != u64::MAX {
                 break;
             }
-            if !plan.encode(encoder, two_pass.then_some(2))? {
-                if file.exists() {
-                    fs::remove_file(&file)?;
+            // The other encoders plan in one go, and the size is measured again below.
+            let two_pass = plan.rate.is_some() && matches!(encoder.name, "libx264" | "libvpx" | "libvpx-vp9");
+            for _ in 0..5 {
+                if two_pass && !plan.encode(encoder, Some(1))? {
+                    break;
                 }
-                break;
-            }
-            let bytes = file.metadata()?.len();
-            if let Some(limit) = s.max_bytes.filter(|&n| bytes > n && s.preview.is_none()) {
-                let stuck = film && !fixed_height && plan.alone() && bytes as f64 > smallest as f64 * 0.95;
-                smallest = smallest.min(bytes);
-                fs::remove_file(&file)?;
-                if stuck {
-                    // The encoder is at its coarsest, so only a smaller picture helps.
-                    let now = made_height(&plan);
-                    if now > 120 {
-                        plan.height = Some((now * 3 / 4).max(120));
-                        plan.rate = planned;
-                        continue;
+                if !plan.encode(encoder, two_pass.then_some(2))? {
+                    if file.exists() {
+                        fs::remove_file(&file)?;
                     }
+                    break;
                 }
-                let adjust = |b: u32| (b as f64 * (limit as f64 / bytes as f64) * 0.93) as u32;
-                if let Some(current) = plan.rate {
-                    plan.rate = Some(adjust(current).max(1));
-                } else {
-                    plan.audio_rate = adjust(plan.audio_rate).max(1);
+                let bytes = file.metadata()?.len();
+                if let Some(limit) = s.max_bytes.filter(|&n| bytes > n && s.preview.is_none()) {
+                    let stuck = film && !fixed_height && plan.alone() && bytes as f64 > smallest as f64 * 0.95;
+                    smallest = smallest.min(bytes);
+                    fs::remove_file(&file)?;
+                    if stuck {
+                        // The encoder is at its coarsest, so only a smaller picture helps.
+                        let now = made_height(&plan);
+                        if now > 120 {
+                            plan.height = Some((now * 3 / 4).max(120));
+                            plan.rate = planned;
+                            continue;
+                        }
+                    }
+                    let adjust = |b: u32| (b as f64 * (limit as f64 / bytes as f64) * 0.93) as u32;
+                    if let Some(current) = plan.rate {
+                        plan.rate = Some(adjust(current).max(1));
+                    } else {
+                        plan.audio_rate = adjust(plan.audio_rate).max(1);
+                    }
+                    continue;
                 }
-                continue;
+                let made = plan.verify()?;
+                if s.backdrop == "clear" && !plan.key.is_empty() {
+                    key::verify(&plan, &made, out)?;
+                }
+                if !copy_picture && index >= stand_in {
+                    warnings.push(Warning::new("av1-instead", ""));
+                } else if s.hardware && !encoder.card && encoders[0].card {
+                    warnings.push(Warning::new("card-not-used", ""));
+                }
+                if film && source.alpha && !s.copies() && plan.key.is_empty() {
+                    warnings.push(Warning::new("alpha-flattened", ""));
+                }
+                return produced(&file, target, part, warnings, &made);
             }
-            let made = plan.verify()?;
-            if s.backdrop == "clear" && !plan.key.is_empty() {
-                key::verify(&plan, &made, out)?;
-            }
-            if !copy_picture && index >= stand_in {
-                warnings.push(Warning::new("av1-instead", ""));
-            } else if s.hardware && !encoder.card && encoders[0].card {
-                warnings.push(Warning::new("card-not-used", ""));
-            }
-            if film && source.alpha && !s.copies() && plan.key.is_empty() {
-                warnings.push(Warning::new("alpha-flattened", ""));
-            }
-            return produced(&file, target, part, warnings, &made);
         }
+        if let Some(max_bytes) = s.max_bytes.filter(|_| smallest != u64::MAX) {
+            return Err(FfError::SizeUnreachable {
+                max_bytes,
+                smallest_bytes: smallest,
+                width: source.width as u32,
+                height: source.height as u32,
+                quality: None,
+                dpi: None,
+            });
+        }
+        Err(FfError::invalid(
+            "the file couldn’t be written. Choose Automatic as the codec, or another format",
+        ))
+    })();
+    for p in plan.prepared.drain(..) {
+        let _ = fs::remove_file(p);
     }
-    if let Some(max_bytes) = s.max_bytes.filter(|_| smallest != u64::MAX) {
-        return Err(FfError::SizeUnreachable {
-            max_bytes,
-            smallest_bytes: smallest,
-            width: source.width as u32,
-            height: source.height as u32,
-            quality: None,
-            dpi: None,
-        });
-    }
-    Err(FfError::invalid(
-        "the file couldn’t be written. Choose Automatic as the codec, or another format",
-    ))
+    result
 }
 
 impl Plan<'_> {
@@ -1650,10 +1704,17 @@ impl Plan<'_> {
                     .ok()
                     .filter(|v| v.width > 0 && v.fps > 0. && v.duration > 0.);
                 let n = if let Some(v) = moving {
-                    if !readable(v.codec()) {
-                        return Err(unreadable(&v));
-                    }
-                    add(self, &["-stream_loop", "-1"], input.path.clone(), None)
+                    let path = if !readable(v.codec()) {
+                        if !system::can_read(v.codec()) {
+                            return Err(unreadable(&v));
+                        }
+                        let p = system::prepare(&v, out, self.progress)?;
+                        self.prepared.push(p.clone());
+                        p
+                    } else {
+                        input.path.clone()
+                    };
+                    add(self, &["-stream_loop", "-1"], path, None)
                 } else {
                     let file = out.join("backdrop.png");
                     let p = draw::covering(&draw::opened(&input.path)?, even(w), even(h));
@@ -1927,7 +1988,7 @@ fn split(
 /// One file after the other. Files made the same way are joined without encoding when the person asks for that.
 fn merge(
     work: &Work,
-    first: Source,
+    clips: Vec<Source>,
     s: &Settings,
     target: &Container,
     progress: &Progress<'_>,
@@ -1939,10 +2000,6 @@ fn merge(
         return Err(FfError::invalid("join the files first, then trim the result"));
     }
     let film = !target.video.is_empty();
-    let mut clips = vec![first];
-    for i in &work.inputs[1..] {
-        clips.push(Source::read(&i.path)?);
-    }
     for (c, i) in clips.iter().zip(&work.inputs) {
         let fine = c.duration > 0. && if film { c.width > 0 } else { c.count(Kind::Audio) > 0 };
         if !fine {

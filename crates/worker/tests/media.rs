@@ -1469,3 +1469,157 @@ fn apple_presets_reduce_a_moving_picture_in_order() {
         previous = bytes;
     }
 }
+
+fn frame_times(file: &Path) -> Vec<f64> {
+    let out = independent("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_frames",
+            "-show_entries",
+            "frame=pts_time",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(file)
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| l.trim().trim_end_matches(',').parse::<f64>().ok())
+        .collect()
+}
+
+#[test]
+fn hevc_from_system_decoder_can_be_trimmed_and_converted() {
+    let Some(b) = bench() else { return };
+    let hevc = b.path("phone.mp4");
+    let made = independent("ffmpeg")
+        .current_dir(b.dir.path())
+        .args([
+            "-v",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=s=320x180:r=30:d=2",
+            "-vf",
+            r"select='not(eq(mod(n\,5)\,0))',setpts=N/24/TB",
+            "-an",
+            "-fps_mode",
+            "vfr",
+            "-c:v",
+            "libx265",
+            "-tag:v",
+            "hvc1",
+            "-pix_fmt",
+            "yuv420p",
+            "-x265-params",
+            "log-level=error",
+        ])
+        .arg(&hevc)
+        .status();
+    if !made.is_ok_and(|s| s.success()) {
+        eprintln!("SKIP hevc: system ffmpeg cannot encode libx265");
+        return;
+    }
+    // Uneven frame times survive trimming within 1 ms.
+    let source_times = frame_times(&hevc);
+    let uneven = source_times
+        .windows(2)
+        .any(|w| (w[1] - w[0] - 1.0 / 24.0).abs() > 0.002);
+    let trimmed = b.one(&[&hevc], "mp4", json!({"start": 0.2, "duration": 0.8, "codec": "h264"}));
+    let info = show(&trimmed.file);
+    assert_eq!(of_kind(&info, "video")[0]["codec_name"], "h264");
+    let out_times = frame_times(&trimmed.file);
+    assert!(!out_times.is_empty());
+    if uneven {
+        let expected: Vec<f64> = source_times
+            .iter()
+            .copied()
+            .filter(|t| *t >= 0.2 - 0.02 && *t <= 1.0 + 0.02)
+            .map(|t| t - 0.2)
+            .collect();
+        let n = out_times.len().min(expected.len());
+        assert!(n > 0);
+        for (got, want) in out_times.iter().zip(expected.iter()).take(n) {
+            assert!((got - want).abs() <= 0.001, "frame time drift {got} vs {want}");
+        }
+    }
+
+    // Turned/portrait video keeps dimensions after conversion.
+    let turned = b.path("turned.mp4");
+    let made = independent("ffmpeg")
+        .current_dir(b.dir.path())
+        .args([
+            "-v",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=s=180x320:r=30:d=1",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=440:d=1",
+            "-c:v",
+            "libx265",
+            "-tag:v",
+            "hvc1",
+            "-pix_fmt",
+            "yuv420p",
+            "-x265-params",
+            "log-level=error",
+            "-c:a",
+            "aac",
+        ])
+        .arg(&turned)
+        .status();
+    if made.is_ok_and(|s| s.success()) {
+        let out = b.one(&[&turned], "mp4", json!({"codec": "h264"}));
+        let info = show(&out.file);
+        let v = &of_kind(&info, "video")[0];
+        assert_eq!(v["width"].as_u64().unwrap(), 180);
+        assert_eq!(v["height"].as_u64().unwrap(), 320);
+    }
+
+    // 10-bit video keeps a readable result.
+    let ten = b.path("tenbit.mp4");
+    let made = independent("ffmpeg")
+        .current_dir(b.dir.path())
+        .args([
+            "-v",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=s=160x90:r=24:d=1",
+            "-c:v",
+            "libx265",
+            "-tag:v",
+            "hvc1",
+            "-pix_fmt",
+            "yuv420p10le",
+            "-x265-params",
+            "log-level=error",
+            "-an",
+        ])
+        .arg(&ten)
+        .status();
+    if made.is_ok_and(|s| s.success()) {
+        let out = b.one(&[&ten], "mp4", json!({"codec": "h264"}));
+        let info = show(&out.file);
+        assert_eq!(of_kind(&info, "video")[0]["codec_name"], "h264");
+        assert!(seconds(&info) > 0.5);
+    }
+
+    // No sound stays no sound.
+    let silent = b.one(&[&hevc], "mp4", json!({"codec": "h264"}));
+    let info = show(&silent.file);
+    assert!(of_kind(&info, "audio").is_empty());
+}

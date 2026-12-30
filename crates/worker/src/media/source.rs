@@ -51,6 +51,8 @@ pub struct Source {
     pub variable: bool,
     pub hdr: bool,
     pub alpha: bool,
+    /// The picture carries more than 8 bits per colour.
+    pub deep: bool,
     /// The file says how long it is instead of leaving it to an estimate.
     pub exact: bool,
     pub tracks: Vec<Track>,
@@ -232,6 +234,10 @@ impl Source {
             })
             .filter(|c| c.start.is_finite() && c.end.is_finite() && c.start >= 0. && c.end > c.start)
             .collect();
+        let deep = main["pix_fmt"]
+            .as_str()
+            .is_some_and(|p| ["10", "12", "14", "16"].iter().any(|d| p.contains(d)))
+            || tracks.iter().any(|t| t.kind == Kind::Video && t.bits > 8);
         Some(Self {
             path: path.to_path_buf(),
             bytes: path.metadata().ok()?.len(),
@@ -247,6 +253,7 @@ impl Source {
                 || main["pix_fmt"].as_str().is_some_and(|p| {
                     p.starts_with("yuva") || p.contains("rgba") || p.contains("argb") || p.contains("bgra")
                 }),
+            deep,
             exact: report["format"]["format_name"]
                 .as_str()
                 .is_some_and(|f| f.contains("mov")),
