@@ -56,6 +56,9 @@ pub(crate) enum Pattern {
     /// Build results stored under the hash of their contents. The tool makes a missing one again.
     /// Other files in the same place, such as the fuzzing corpus of Go, are not made again.
     HashedBuildFiles,
+    /// Fonts and shaders that a Flatpak app prepared for drawing. The rest of its cache folder can hold
+    /// music kept for offline use, so it is left alone.
+    FlatpakDrawing,
     /// Files in the Temp folder whose ending says that they are temporary.
     TemporaryFiles,
     /// Package download archives with strict companion checks (`npm`, `pip`, `Homebrew`, `Cargo`, `Composer`, `Go`).
@@ -471,7 +474,7 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: "Arc · Default",
         system: System::Mac,
-        place: "Library/Caches/company.thebrowser.Browser/Default/Cache/Cache_Data",
+        place: "Library/Caches/Arc/User Data/Default/Cache/Cache_Data",
         kind: Kind::Chromium,
         pattern: Pattern::ChromiumCache,
         min_days: 7,
@@ -499,7 +502,7 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: "Safari · WebKit cache",
         system: System::Mac,
-        place: "Library/Caches/com.apple.Safari/WebKitCache",
+        place: "Library/Containers/com.apple.Safari/Data/Library/Caches/com.apple.Safari/WebKitCache",
         kind: Kind::SafeCache,
         pattern: Pattern::SafeCacheFiles,
         min_days: 7,
@@ -597,7 +600,7 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: "Arc · Default",
         system: System::Windows,
-        place: "AppData/Local/Arc/User Data/Default/Cache/Cache_Data",
+        place: "AppData/Local/Packages/TheBrowserCompany.Arc_ttt1ap7aakyb4/LocalCache/Local/Arc/User Data/Default/Cache/Cache_Data",
         kind: Kind::Chromium,
         pattern: Pattern::ChromiumCache,
         min_days: 7,
@@ -611,7 +614,7 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: "Opera · Default",
         system: System::Windows,
-        place: "AppData/Local/Opera Software/Opera Stable/Cache/Cache_Data",
+        place: "AppData/Local/Opera Software/Opera Stable/Default/Cache/Cache_Data",
         kind: Kind::Chromium,
         pattern: Pattern::ChromiumCache,
         min_days: 7,
@@ -735,34 +738,6 @@ pub(crate) const RULES: &[Rule] = &[
         needs_protected: true,
     },
     Rule {
-        name: "Spotify · cache",
-        system: System::Mac,
-        place: "Library/Caches/com.spotify.client/Data",
-        kind: Kind::SafeCache,
-        pattern: Pattern::SafeCacheFiles,
-        min_days: 14,
-        app_processes: &["spotify"],
-        risk: Risk::Rebuilds,
-        what_comes_back: "Spotify downloads streams again as you listen.",
-        disposal: Disposal::OneClickDelete,
-        browser: false,
-        needs_protected: true,
-    },
-    Rule {
-        name: "Spotify · cache",
-        system: System::Linux,
-        place: ".cache/spotify/Data",
-        kind: Kind::SafeCache,
-        pattern: Pattern::SafeCacheFiles,
-        min_days: 14,
-        app_processes: &["spotify"],
-        risk: Risk::Rebuilds,
-        what_comes_back: "Spotify downloads streams again as you listen.",
-        disposal: Disposal::OneClickDelete,
-        browser: false,
-        needs_protected: true,
-    },
-    Rule {
         name: "Zoom · cache",
         system: System::Mac,
         place: "Library/Caches/us.zoom.xos",
@@ -786,34 +761,6 @@ pub(crate) const RULES: &[Rule] = &[
         app_processes: &["zoom"],
         risk: Risk::Rebuilds,
         what_comes_back: "Zoom recreates temporary assets when needed.",
-        disposal: Disposal::OneClickDelete,
-        browser: false,
-        needs_protected: true,
-    },
-    Rule {
-        name: "Figma · cache",
-        system: System::Mac,
-        place: "Library/Application Support/Figma/Cache/Cache_Data",
-        kind: Kind::Chromium,
-        pattern: Pattern::ChromiumCache,
-        min_days: 14,
-        app_processes: &["figma", "figma helper"],
-        risk: Risk::Rebuilds,
-        what_comes_back: "Figma reloads cached assets from your account.",
-        disposal: Disposal::OneClickDelete,
-        browser: false,
-        needs_protected: true,
-    },
-    Rule {
-        name: "Figma · cache",
-        system: System::Windows,
-        place: "AppData/Roaming/Figma/Cache/Cache_Data",
-        kind: Kind::Chromium,
-        pattern: Pattern::ChromiumCache,
-        min_days: 14,
-        app_processes: &["figma"],
-        risk: Risk::Rebuilds,
-        what_comes_back: "Figma reloads cached assets from your account.",
         disposal: Disposal::OneClickDelete,
         browser: false,
         needs_protected: true,
@@ -905,7 +852,7 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: "Teams · cache",
         system: System::Windows,
-        place: "AppData/Local/Packages/MSTeams_8wekyb3d8bbwe/LocalCache/Microsoft/MSTeams/EBWebView/Default/Cache/Cache_Data",
+        place: "AppData/Local/Packages/MSTeams_8wekyb3d8bbwe/LocalCache/Microsoft/MSTeams/EBWebView/WV2Profile_tfw/Cache/Cache_Data",
         kind: Kind::Chromium,
         pattern: Pattern::ChromiumCache,
         min_days: 14,
@@ -938,9 +885,9 @@ pub(crate) const RULES: &[Rule] = &[
         pattern: Pattern::CrashReports,
         min_days: 30,
         app_processes: &[],
-        risk: Risk::Rebuilds,
-        what_comes_back: "Old crash reports are not needed for normal work.",
-        disposal: Disposal::OneClickDelete,
+        risk: Risk::Review,
+        what_comes_back: "Nothing makes these again. Keep them if you are still looking into a crash.",
+        disposal: Disposal::TypedDelete,
         browser: false,
         needs_protected: true,
     },
@@ -980,9 +927,9 @@ pub(crate) const RULES: &[Rule] = &[
         pattern: Pattern::CrashReports,
         min_days: 7,
         app_processes: &[],
-        risk: Risk::Rebuilds,
-        what_comes_back: "Old crash dumps are not needed for normal work.",
-        disposal: Disposal::OneClickDelete,
+        risk: Risk::Review,
+        what_comes_back: "Nothing makes these again. Keep them if you are still looking into a crash.",
+        disposal: Disposal::TypedDelete,
         browser: false,
         needs_protected: false,
     },
@@ -994,9 +941,9 @@ pub(crate) const RULES: &[Rule] = &[
         pattern: Pattern::CrashReports,
         min_days: 14,
         app_processes: &[],
-        risk: Risk::Rebuilds,
-        what_comes_back: "Old error reports are not needed for normal work.",
-        disposal: Disposal::OneClickDelete,
+        risk: Risk::Review,
+        what_comes_back: "Nothing makes these again. Keep them if you are still looking into a crash.",
+        disposal: Disposal::TypedDelete,
         browser: false,
         needs_protected: false,
     },
@@ -1029,15 +976,15 @@ pub(crate) const RULES: &[Rule] = &[
         needs_protected: false,
     },
     Rule {
-        name: "Flatpak app caches",
+        name: "Flatpak font and shader caches",
         system: System::Linux,
         place: ".var/app",
         kind: Kind::SafeCache,
-        pattern: Pattern::SafeCacheFiles,
+        pattern: Pattern::FlatpakDrawing,
         min_days: 14,
         app_processes: &[],
-        risk: Risk::AtACost,
-        what_comes_back: "Personal Flatpak apps rebuild their own cache folders.",
+        risk: Risk::Rebuilds,
+        what_comes_back: "Apps prepare fonts and graphics again when they start.",
         disposal: Disposal::OneClickDelete,
         browser: false,
         needs_protected: true,
@@ -1253,6 +1200,20 @@ pub(crate) const RULES: &[Rule] = &[
         needs_protected: false,
     },
     Rule {
+        name: "golangci-lint cache",
+        system: System::Mac,
+        place: "Library/Caches/golangci-lint",
+        kind: Kind::SafeCache,
+        pattern: Pattern::HashedBuildFiles,
+        min_days: 14,
+        app_processes: &["golangci-lint"],
+        risk: Risk::Rebuilds,
+        what_comes_back: "The next check of your code takes longer.",
+        disposal: Disposal::OneClickDelete,
+        browser: false,
+        needs_protected: false,
+    },
+    Rule {
         name: "Go build cache",
         system: System::Windows,
         place: "AppData/Local/go-build",
@@ -1267,6 +1228,20 @@ pub(crate) const RULES: &[Rule] = &[
         needs_protected: false,
     },
     Rule {
+        name: "golangci-lint cache",
+        system: System::Windows,
+        place: "AppData/Local/golangci-lint",
+        kind: Kind::SafeCache,
+        pattern: Pattern::HashedBuildFiles,
+        min_days: 14,
+        app_processes: &["golangci-lint"],
+        risk: Risk::Rebuilds,
+        what_comes_back: "The next check of your code takes longer.",
+        disposal: Disposal::OneClickDelete,
+        browser: false,
+        needs_protected: false,
+    },
+    Rule {
         name: "Go build cache",
         system: System::Linux,
         place: ".cache/go-build",
@@ -1276,6 +1251,20 @@ pub(crate) const RULES: &[Rule] = &[
         app_processes: &["go"],
         risk: Risk::Rebuilds,
         what_comes_back: "Go recompiles packages automatically on the next build.",
+        disposal: Disposal::OneClickDelete,
+        browser: false,
+        needs_protected: false,
+    },
+    Rule {
+        name: "golangci-lint cache",
+        system: System::Linux,
+        place: ".cache/golangci-lint",
+        kind: Kind::SafeCache,
+        pattern: Pattern::HashedBuildFiles,
+        min_days: 14,
+        app_processes: &["golangci-lint"],
+        risk: Risk::Rebuilds,
+        what_comes_back: "The next check of your code takes longer.",
         disposal: Disposal::OneClickDelete,
         browser: false,
         needs_protected: false,
@@ -1339,7 +1328,7 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: "NuGet HTTP cache",
         system: System::Mac,
-        place: ".local/share/NuGet/v3-cache",
+        place: ".local/share/NuGet/http-cache",
         kind: Kind::SafeCache,
         pattern: Pattern::SafeCacheFiles,
         min_days: 14,
@@ -1367,7 +1356,7 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: "NuGet HTTP cache",
         system: System::Linux,
-        place: ".local/share/NuGet/v3-cache",
+        place: ".local/share/NuGet/http-cache",
         kind: Kind::SafeCache,
         pattern: Pattern::SafeCacheFiles,
         min_days: 14,
@@ -1524,7 +1513,9 @@ pub(super) fn pattern_accepts(pattern: Pattern, name: &str) -> bool {
             Path::new(&lower).extension().and_then(|e| e.to_str()),
             Some("tmp" | "temp" | "log" | "etl" | "dmp" | "cache")
         ),
-        Pattern::SafeCacheFiles => !lower.is_empty() && !lower.ends_with(".plist") && !lower.ends_with(".env"),
+        Pattern::SafeCacheFiles | Pattern::FlatpakDrawing => {
+            !lower.is_empty() && !lower.ends_with(".plist") && !lower.ends_with(".env")
+        }
         _ => false,
     }
 }
@@ -1654,7 +1645,7 @@ pub(super) fn rule_accepts_file(rule: &Rule, root: &Path, file: &Path) -> bool {
         Pattern::VerifiedThumbnails => 2,
         Pattern::HashedBuildFiles => 2,
         Pattern::OldLogs | Pattern::CrashReports => 3,
-        Pattern::SafeCacheFiles | Pattern::TemporaryFiles => 6,
+        Pattern::SafeCacheFiles | Pattern::TemporaryFiles | Pattern::FlatpakDrawing => 6,
         _ => 1,
     };
     if depth == 0 || depth > max_depth {
@@ -1666,13 +1657,14 @@ pub(super) fn rule_accepts_file(rule: &Rule, root: &Path, file: &Path) -> bool {
     if !pattern_accepts(rule.pattern, name) {
         return false;
     }
-    // For Flatpak app caches on Linux, only allow files inside `.var/app/<id>/cache/...`, NEVER `data/` or `config/`.
-    if rule.name == "Flatpak app caches" {
-        let mut comps = rel.components();
-        let _id = comps.next();
-        if comps.next().and_then(|c| c.as_os_str().to_str()) != Some("cache") {
-            return false;
-        }
+    if rule.pattern == Pattern::FlatpakDrawing {
+        let parts: Vec<_> = rel.iter().filter_map(|n| n.to_str()).collect();
+        return parts.len() > 3
+            && parts[1] == "cache"
+            && matches!(
+                parts[2],
+                "fontconfig" | "mesa_shader_cache" | "mesa_shader_cache_db" | "nvidia"
+            );
     }
     true
 }
@@ -1687,7 +1679,7 @@ pub(super) fn walk_depth(rule: &Rule) -> usize {
     match rule.pattern {
         Pattern::VerifiedThumbnails | Pattern::HashedBuildFiles => 1,
         Pattern::OldLogs | Pattern::CrashReports => 2,
-        Pattern::SafeCacheFiles | Pattern::TemporaryFiles => 5,
+        Pattern::SafeCacheFiles | Pattern::TemporaryFiles | Pattern::FlatpakDrawing => 5,
         _ => 0,
     }
 }
@@ -2552,6 +2544,36 @@ mod tests {
             if rule.kind == Kind::Chromium {
                 assert!(!rule.app_processes.is_empty(), "{}", rule.name);
             }
+        }
+    }
+
+    #[test]
+    fn music_for_offline_use_is_never_a_cache() {
+        for rule in RULES {
+            assert!(!rule.name.contains("Spotify") && !rule.place.to_lowercase().contains("spotify"));
+        }
+        let rule = RULES.iter().find(|r| r.pattern == Pattern::FlatpakDrawing).unwrap();
+        let root = Path::new("/home/demo/.var/app");
+        assert!(rule_accepts_file(
+            rule,
+            root,
+            &root.join("org.example.App/cache/fontconfig/a.cache-9")
+        ));
+        for file in [
+            "com.spotify.Client/cache/spotify/Data/00/song.file",
+            "org.example.App/cache/downloads/film",
+            "org.example.App/data/fontconfig/a",
+            "org.example.App/config/cache/fontconfig/a",
+        ] {
+            assert!(!rule_accepts_file(rule, root, &root.join(file)), "{file}");
+        }
+        for name in ["Diagnostic reports", "Windows crash dumps", "Windows error reports"] {
+            let rule = RULES.iter().find(|r| r.name == name).unwrap();
+            assert_eq!(
+                (rule.risk, rule.disposal),
+                (Risk::Review, Disposal::TypedDelete),
+                "{name}"
+            );
         }
     }
 }
