@@ -31,6 +31,30 @@ Every run stopped at the first request with the same warning that the project co
 
 Five more pairs isolated the cost of decoding consecutive identical query parameters after the name check had been improved. In the 1,500-request case from `api-forms.test.ts`, median CPU time fell from 663 to 220 ms. Both versions stopped at request 35. With just the final ten requests, the check found the password in the last one.
 
+## HTML messages in Email Sandbox on Linux
+
+On 30 December 2026, a development build of the mail reader read made-up HTML messages on a shared virtual Linux machine with 4 cores of an Intel Xeon at 2.10 GHz. Other programs were running. The timer covered `parse_mail`, which makes the plain text, the preview and the list of links. Each figure is one run. A KB is 1,024 bytes here.
+
+| Message | Size | Before | After |
+| --- | ---: | ---: | ---: |
+| Ordinary paragraphs | 800 KB | 62 ms | 66 ms |
+| Ordinary paragraphs | 4,096 KB | 311 ms | 339 ms |
+| Only comments that never close | 800 KB | 52 ms | 82 ms |
+| Only comments that never close | 4,096 KB | 346 ms | 413 ms |
+| A comment that never closes before each style | 200 KB | 1.61 s | 15 ms |
+| A comment that never closes before each style | 800 KB | 26.1 s | 51 ms |
+| A comment that never closes before each style | 1,600 KB | 100.9 s | 101 ms |
+| A comment that never closes before each style | 4,096 KB | 640.3 s | 214 ms |
+| The same inside the text of one link | 800 KB | 76.6 s | 117 ms |
+
+The slow messages repeat `<!-- a <style>b</style> `. A single pattern used to find comments, scripts, styles, the head and the title. After each style it searched to the end of the message again for the end of the comment, so four times the size took about sixteen times as long. An unclosed script, style, head or title before each closed comment took 1.6 to 2.0 s at 200 KB and 27 to 32 s at 800 KB. The reader now looks for each kind of closing from where its last search ended. For every message in this table the plain text has the same length as before, and a test compares the new reader with the earlier pattern on 50,000 short made-up texts. An opening without a closing still hides nothing.
+
+A message of nothing but unclosed comments was never slow. It now takes somewhat longer, because each opening is looked at once.
+
+With one letter outside ASCII in each repeat, the 200 KB message took 21.6 s before and 31 ms after. At 800 KB the earlier reader gave no answer within 4 minutes, and the new one took 79 ms.
+
+These runs time the reader alone. They do not measure the built desktop program or an optimised build.
+
 ## API Studio on macOS
 
 With history enabled, a debug build received a 104,857,600-byte binary response over loopback in 44, 130 and 199 ms. The timer covered the private file write and serialising the first 64 KiB for the page. Other builds ran during this test. It used synthetic data without secret patterns and did not time durable storage or a separate download.
