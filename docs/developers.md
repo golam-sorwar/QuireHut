@@ -61,7 +61,7 @@ Add a regression test for changes in behaviour. Use `scripts/test.sh` or `script
 
 ### GitHub checks
 
-Every pull request needs **Pull request checks**. They start when it is opened, updated or renamed, and take a few minutes on one Linux machine. They cover the title, the repository rules, the scripts of CI and releases, formatting, the page tests and this website. They do not build the engine or test macOS and Windows, so run the tests for your change yourself.
+Every pull request needs **Pull request checks**. They start when it is opened, updated or renamed, and take a few minutes on one Linux machine. A draft gets none. Its checks start when you choose **Ready for review**, and it can’t be merged before they pass. They cover the title, the repository rules, the scripts of CI and releases, formatting, the page tests and this website. They do not build the engine or test macOS and Windows, so run the tests for your change yourself.
 
 The full **ci** workflow is for a release. It runs on the frozen commit of `main`, and its **CI result** is what publication asks for. The label `ci:run` can still start it on one ready pull request. Use it only when the owner asks for it. On a pull request it runs the checks that the change needs. The scope job compares the merge commit with its base. Writing and website changes build and check the site. Documents used by Rust tests also select their readers. Page tests run on all three systems. A page change also runs complete browser workflows on Linux. Changes confined to the Mac installer checks, OCR checks or measurement script run Mac checks. Shared contracts, workflow changes, security policy edits, deletions and uncertain changes run all checks.
 

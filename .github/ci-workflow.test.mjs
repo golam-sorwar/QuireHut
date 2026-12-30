@@ -813,15 +813,25 @@ test('a pull request gets the quick checks under their own name', () => {
   const jobs = jobsOf(source);
   deepStrictEqual(Object.keys(jobs), ['checks']);
   // The release gate reads "CI result". Nothing but the full run may report it.
-  strictEqual(valueOf(jobs.checks, 'name'), 'Pull request checks');
+  const asked = (event) => (text) => new Function('github', `return (${text.replace(/^\$\{\{|\}\}$/g, '')})`)({ event });
+  const ready = asked({ pull_request: { draft: false } });
+  const draft = asked({ pull_request: { draft: true } });
+  const [name, condition] = [valueOf(jobs.checks, 'name'), valueOf(jobs.checks, 'if')];
+  strictEqual(ready(name), 'Pull request checks');
+  strictEqual(ready(condition), true);
+  // A draft uses no machine. GitHub counts a skipped required check as passed, so its job has another name, also
+  // when GitHub shows the name of a skipped job as it is written here.
+  strictEqual(draft(condition), false);
+  for (const shown of [draft(name), name]) ok(shown && shown !== 'Pull request checks', shown);
+  // Without an answer about the draft, the checks run under their own name.
+  const unknown = asked({ pull_request: {} });
+  deepStrictEqual([unknown(name), unknown(condition)], ['Pull request checks', true]);
   ok(!source.includes('CI result'));
-  match(source, /^    types: \[opened, reopened, synchronize, edited\]$/m);
+  match(source, /^    types: \[opened, reopened, synchronize, edited, ready_for_review\]$/m);
   match(source, /^permissions:\n  contents: read\n/m);
   ok(!/pull_request_target|secrets\.|: write/.test(source));
   for (const part of ['scripts/rules.mjs', '--test .github/*.test.mjs', 'scripts/test-publish.sh', 'fmt --check', 'pnpm test', 'npm run build'])
     ok(jobs.checks.includes(part), part);
-  // A skipped required check counts as passed on GitHub, so this job has no condition.
-  strictEqual(valueOf(jobs.checks, 'if'), undefined);
   for (const [job, first] of [[jobs.checks, 'node scripts/rules.mjs'], [jobsOf(workflow).scope, 'Select checks']]) {
     const title = job.indexOf('node .github/owner-merge.mjs --title');
     ok(title >= 0 && title < job.indexOf(first));

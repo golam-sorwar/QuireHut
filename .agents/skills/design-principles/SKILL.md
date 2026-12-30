@@ -29,7 +29,7 @@ When two principles pull apart, the earlier one wins:
 
 ## Connections
 
-Process locally by default. A module may be offline, hybrid or online-first only as far as the two documents above allow that module. Permission for one, such as Browser or API Studio, never extends to another. Online parts are optional, start from an explicit action, and leave local work usable without a connection. Ask the owner before designing in any new network use.
+Process locally by default. A module may be offline, hybrid or online-first only as far as `AGENTS.md` and the specification notes allow that module. Permission for one, such as Browser or API Studio, never extends to another. Online parts are optional, start from an explicit action, and leave local work usable without a connection. Ask the owner before designing in any new network use.
 
 ## Recording a choice
 
