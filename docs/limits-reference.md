@@ -194,26 +194,28 @@ The reviewed scan table uses `apps/desktop/src/lib/review.ts` and the shared tra
 | Five recent readings | display | `apps/desktop/src/lib/system-care/storage/model.ts` | Retained for the current scope in memory |
 | 12 saved storage readings | user setting | `apps/desktop/src/components/system-care/storage/SavedReadings.vue` `keep.length >= 12` | Remove a reading before saving another |
 | 32 jobs and 256 files | display | `apps/desktop/src/lib/system-care/performance/model.ts` | Limit the visible queue review |
-| 100,000 content candidates, 32 MiB for names and 30 seconds to discover candidates | safety measure | `crates/broker/src/system_care/duplicates.rs` `left: 100_000` and `remaining_names = 32 << 20` | Stop early when the candidates fill the path budget |
-| 512 MiB per content candidate | safety measure | `crates/broker/src/system_care/duplicates.rs` `FILE_LIMIT: u64 = 512 << 20` | Larger files are skipped in Storage |
-| 4 GiB of candidate reads | safety measure | `crates/broker/src/system_care/duplicates.rs` `READ_LIMIT: u64 = 4 << 30` | Hashing and photo snapshots draw on the same budget |
-| 90 seconds for content review | safety measure | `crates/broker/src/system_care/duplicates.rs` `Duration::from_secs(90)` | A blocking filesystem call can take longer |
-| 40 exact groups | display | `crates/broker/src/system_care/duplicates.rs` `GROUPS: usize = 40` | Other groups are counted |
+| 100,000 content candidates, 32 MiB for names and 30 seconds to discover candidates | safety measure | `crates/broker/src/system_care/duplicates.rs` `left: 100_000` and `remaining_names = 32 << 20` | One allowance for all folders of **Check allowed folders**. Stop early when the candidates fill the path budget |
+| 16 GiB per content candidate | safety measure | `crates/broker/src/system_care/duplicates.rs` `FILE_LIMIT: u64 = 16 << 30` | Larger files are skipped in Storage |
+| 64 GiB of candidate reads | safety measure | `crates/broker/src/system_care/duplicates.rs` `READ_LIMIT: u64 = 64 << 30` | Two-stage partial hashing avoids full reads of non-matching large files |
+| 120 seconds for content review | safety measure | `crates/broker/src/system_care/duplicates.rs` `Duration::from_secs(120)` | A blocking filesystem call can take longer |
+| 80 exact groups | display | `crates/broker/src/system_care/duplicates.rs` `GROUPS: usize = 80` | Other groups are counted |
 | 12 names per group | display | `crates/broker/src/system_care/duplicates.rs` `LABELS: usize = 12` | Use a smaller folder to narrow results |
-| 16 MiB per photo | safety measure | `crates/broker/src/system_care/duplicates.rs` `PHOTO_LIMIT: u64 = 16 << 20` | Skip oversized previews |
-| 64 photo attempts | safety measure | `crates/broker/src/system_care/duplicates.rs` `PHOTOS: usize = 64` | One candidate per distinct content group |
-| 128 pixels per preview side | display | `crates/broker/src/system_care/duplicates.rs` `SIDE: u32 = 128` | Compare reduced 16 × 16 colour grids |
-| 2 to 32 selected copies | safety measure | `crates/broker/src/system_care/cleanup/mod.rs` `MAX_COPIES: usize = 32` | Choose files together in the native picker |
-| 128 MiB per selected copy | safety measure | `crates/broker/src/system_care/cleanup/mod.rs` `t.identity.len > 128 << 20` | Larger files are excluded from moves |
-| 512 MiB for copy comparisons | safety measure | `crates/broker/src/system_care/cleanup/mod.rs` `MAX_COPY_BYTES: u64 = 512 << 20` | Counts both sides of each preview comparison |
+| 64 MiB per photo, 4 GiB per video | safety measure | `crates/broker/src/system_care/duplicates.rs` `PHOTO_LIMIT` and `VIDEO_LIMIT` | Skip oversized media previews |
+| 256 photo attempts, 48 video attempts | safety measure | `crates/broker/src/system_care/duplicates.rs` `PHOTOS` and `VIDEOS` | Covers JPEG, PNG, WebP, HEIC and common video containers |
+| 128 pixels per preview side | display | `crates/broker/src/system_care/duplicates.rs` `SIDE: u32 = 128` | Uses colour grids and rotation-invariant 8 × 8 dHash; videos compare five moments |
+| 2 to 128 selected copies | safety measure | `crates/broker/src/system_care/cleanup/mod.rs` `MAX_COPIES: usize = 128` | Choose files together in the native picker or exact review |
+| 16 GiB per selected copy | safety measure | `crates/broker/src/system_care/duplicates.rs` `COPY_MOVE_LIMIT: u64 = 16 << 30` | Larger files are excluded from moves |
+| 64 GiB for copy comparisons | safety measure | `crates/broker/src/system_care/cleanup/mod.rs` `MAX_COPY_BYTES: u64 = 64 << 30` | Counts both sides of each preview comparison |
+| 2,000,000 entries and 60 seconds for one folder in **Browse folders** | safety measure | `crates/broker/src/system_care/space/fast_walk.rs` `scan_tree` | The amount then shows **At least** |
+| 200 listed items and 100 places that always stay | display and safety measure | `crates/broker/src/system_care/space/fast_walk.rs` `ENTRIES` and `LEFT` | Smaller items are counted |
 | 100,000 cache entries in about 15 seconds | safety measure | `crates/broker/src/system_care/cleanup/catalog.rs` `count >= 100_000` | The scanner takes turns across recognised sources within one budget |
 | 12 profiles per browser | safety measure | `crates/broker/src/system_care/cleanup/catalog.rs` `profiles.len() < 12` | Chromium includes Default and numbered profiles from the first 128 entries. Firefox examines up to 12 entries |
-| 7 days for browser caches, 30 days for other caches | safety measure | `crates/broker/src/system_care/cleanup/catalog.rs` `kind.days() * 86400` | Minimum age by modification time |
-| 8,192 cache items per plan | safety measure | `crates/broker/src/system_care/cleanup/mod.rs` `MAX_ITEMS: usize = 8192` | Review another batch separately |
+| 7 days for browser caches, 30 days for other caches | safety measure | `crates/broker/src/system_care/cleanup/catalog.rs` `kind.days() * 86400` | Minimum age by modification time. A packed block-file cache folder has no age limit |
+| 32,768 cache items per plan | safety measure | `crates/broker/src/system_care/cleanup/mod.rs` `MAX_ITEMS: usize = 32_768` | Review another batch separately |
 | Eight active nonempty plans | concurrency | `crates/broker/src/system_care/cleanup/mod.rs` `plans.len() >= 8` | Close or finish an earlier review |
 | Five minutes per personal copy plan | safety measure | `crates/broker/src/system_care/cleanup/mod.rs` `COPY_LIFETIME: Duration = Duration::from_secs(300)` | A new copy comparison is required after expiry. Cache entries are checked individually again at use |
 | 64 Recovery batches | safety measure | `crates/broker/src/system_care/cleanup/mod.rs` `MAX_BATCHES: usize = 64` | Restore earlier batches before adding more |
-| 32,768 held items in total | safety measure | `crates/broker/src/system_care/cleanup/mod.rs` `MAX_HELD: usize = 32_768` | Restore earlier items before moving more |
+| 65,536 held items in total | safety measure | `crates/broker/src/system_care/cleanup/mod.rs` `MAX_HELD: usize = 65_536` | Restore earlier items before moving more |
 | 8 MiB per local receipt | safety measure | `crates/broker/src/system_care/cleanup/mod.rs` `MAX_RECEIPT: usize = 8 << 20` | A missing or invalid receipt prevents normal recovery |
 | 512 entries per app source for action checks | safety measure | `crates/broker/src/system_care/apps.rs` `PER_SOURCE: usize = 512` | Separate from display discovery |
 | 6,000 entries per app action review | safety measure | `crates/broker/src/system_care/apps.rs` `TOTAL: usize = 6_000` | Includes skipped names and data candidates |
@@ -246,6 +248,10 @@ The reviewed scan table uses `apps/desktop/src/lib/review.ts` and the shared tra
 | 1, 5, 15, 30 or 60 minutes while the app runs | user setting | `crates/broker/src/system_care/monitor.rs` `interval_minutes` | One optional schedule across tabs. Quiet hours run from 22:00 to 07:00 local time |
 | 1–16,384 GiB and 10–100% CPU | user setting | `crates/broker/src/system_care/monitor.rs` `fn valid` | Zero disables one signal. At least one threshold must be active to enable checks |
 | 20 recent background readings | display | `crates/broker/src/system_care/monitor.rs` `HISTORY: usize = 20` | Cleared on changing settings, stopping or quitting |
+| 5 minutes before the first weekly decision | safety measure | `crates/broker/src/system_care/monitor.rs` `SETTLE_MS: u64 = 5 * 60_000` | After the start and after saving the options |
+| 15 minutes of an even clock after a jump | safety measure | `crates/broker/src/system_care/monitor.rs` `STEADY_MS: u64 = 15 * 60_000` | For the weekly check, also after sleep of more than a day. The automatic release of held caches waits as long after every start, sleep or clock change of over a minute |
+| Every 5 minutes, a look for expired held caches | safety measure | `crates/broker/src/system_care/release.rs` `EVERY: Duration` | Only while automatic release is on, with or without background checks. Opening Recovery releases nothing |
+| 26 saved readings of home drive space, one a day | safety measure | `crates/broker/src/system_care/monitor.rs` `POINTS: usize = 26` | Only while the weekly check is on. An estimate needs 4 over 14 days |
 
 ## Files and jobs
 

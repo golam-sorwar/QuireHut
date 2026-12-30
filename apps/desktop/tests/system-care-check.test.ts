@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mount, flushPromises, enableAutoUnmount } from '@vue/test-utils';
 import { cacheTotal, eligibleRows, findings, keyFor, recoveryTotal, summarise, verdict } from '@/lib/system-care/check';
+import { needsTypedDelete } from '@/lib/system-care/cleanup/impact';
+import { useCareRun } from '@/lib/system-care/careRun';
 import CareCheck from '@/components/system-care/CareCheck.vue';
 import type { CareItem } from '@/bindings/CareItem';
 import type { CarePlan } from '@/bindings/CarePlan';
@@ -36,7 +38,7 @@ function reply(name: string, args: { browser?: boolean; plan?: string } = {}) {
     return { batch: 'batch-b', outcomes: [{ ...web, status: 'moved' }] };
   }
   if (name === 'careRestore') return { batch: 'batch-b', outcomes: [{ ...web, status: 'restored' }] };
-  if (name === 'careRecovery') return { batches: [], unavailable: 0 };
+  if (name === 'careRecovery') return { batches: [], unavailable: 0, released: 0 };
   return null;
 }
 enableAutoUnmount(afterEach);
@@ -55,6 +57,72 @@ afterEach(() => {
   settings.careTotals = [];
 });
 describe('Care Check', () => {
+  it('asks once about an open program, and again when another one started', async () => {
+    const gradle: CareItem = { ...sample, source: 'Gradle build cache', open: ['Java'] };
+    const asked = { batch: '', outcomes: [{ id: 'a', name: gradle.name, bytes: 1024, status: 'ask', open: ['Java'] }] };
+    let questions = 2;
+    call.mockImplementation(async (name, args) => {
+      if (name === 'careCaches') return args.browser ? { ...plan(web), items: [] } : plan(gradle);
+      if (name === 'careApply') return questions-- > 0 ? asked : { batch: 'batch-a', outcomes: [{ ...gradle, status: 'moved' }] };
+      return reply(name, args);
+    });
+    const w = open();
+    const press = async (id: string) => {
+      await w.get(`[data-testid=${id}]`).trigger('click');
+      await flushPromises();
+    };
+    await press('sc-start-check');
+    await press('sc-check-cleanup');
+    expect(w.get('[data-testid=sc-open-program]').text()).toContain(
+      'Java is open. If Gradle is building something now, wait until it has finished.',
+    );
+    expect(w.get<HTMLInputElement>('[data-testid=sc-check-item]').element.checked).toBe(false);
+    await w.get('[data-testid=sc-check-item]').setValue(true);
+    await press('sc-review-plan');
+    // Nothing has to be closed, so the only question is whether something is installing.
+    expect(w.find('[data-testid=sc-check-closed]').exists()).toBe(false);
+    await press('sc-check-apply');
+    expect(w.get('[data-testid=sc-idle-question]').text()).not.toContain('Another program started');
+    await press('sc-idle-yes');
+    expect(w.get('[data-testid=sc-idle-question]').text()).toContain('Another program started');
+    await press('sc-idle-yes');
+    expect(call.mock.calls.filter(([name]) => name === 'careNothingInstalling')).toEqual([
+      ['careNothingInstalling', { programs: ['Java'] }],
+      ['careNothingInstalling', { programs: ['Java'] }],
+    ]);
+    expect(w.get('[data-testid=sc-check-outcome]').text()).toContain('1 held');
+  });
+  it('shows a build folder while Node is open, leaves it unselected and asks whether anything is building', async () => {
+    const build: CareItem = { ...sample, source: 'Project builds · demo', open: ['Node', 'Java'] };
+    const asked = { batch: '', outcomes: [{ id: 'a', name: build.name, bytes: 1024, status: 'ask', open: ['Node', 'Java'] }] };
+    let questions = 1;
+    call.mockImplementation(async (name, args) => {
+      if (name === 'careCaches') return args.browser ? { ...plan(web), items: [] } : plan(build);
+      if (name === 'careApply') return questions-- > 0 ? asked : { batch: 'batch-a', outcomes: [{ ...build, status: 'moved' }] };
+      return reply(name, args);
+    });
+    const w = open();
+    const press = async (id: string) => {
+      await w.get(`[data-testid=${id}]`).trigger('click');
+      await flushPromises();
+    };
+    await press('sc-start-check');
+    await press('sc-check-cleanup');
+    expect(w.get('[data-testid=sc-open-program]').text()).toContain(
+      'Node is open. If it is building or installing something now, wait until it has finished.',
+    );
+    expect(w.get<HTMLInputElement>('[data-testid=sc-check-item]').element.checked).toBe(false);
+    await w.get('[data-testid=sc-check-item]').setValue(true);
+    await press('sc-review-plan');
+    await press('sc-check-apply');
+    expect(w.get('[data-testid=sc-idle-question]').text()).toContain('Java is open.');
+    expect(w.get('[data-testid=sc-idle-yes]').text()).toBe('Nothing is building or installing');
+    await press('sc-idle-yes');
+    expect(call.mock.calls.filter(([name]) => name === 'careNothingInstalling')).toEqual([
+      ['careNothingInstalling', { programs: ['Node', 'Java'] }],
+    ]);
+    expect(w.get('[data-testid=sc-check-outcome]').text()).toContain('1 held');
+  });
   it.each([true, false])('offers workspace warnings only once and respects the answer %s', async (yes) => {
     const prior = {
       settings: { enabled: false, minimumGiB: 2, cpuPercent: 90, quiet: false, mainsOnly: false, intervalMinutes: 5 },
@@ -101,14 +169,42 @@ describe('Care Check', () => {
     expect(
       cacheTotal({ ...plan(web), items: [], sources: [{ name: 'Firefox', count: 0, status: 'In use or locked' }] }),
     ).toBeNull();
-    expect(recoveryTotal({ batches: [], unavailable: 1 })).toBeNull();
-    expect(recoveryTotal({ batches: [], unavailable: 0 })).toBe(0);
+    expect(recoveryTotal({ batches: [], unavailable: 1, released: 0 })).toBeNull();
+    expect(recoveryTotal({ batches: [], unavailable: 0, released: 0 })).toBe(0);
     expect(findings({ privacy: null }, [], false).find((r) => r.id === 'privacy')!.value).toBe('Not fully checked');
   });
   it('does not offer undo for an unreported or mismatched file identifier', () => {
     const result = summarise({ batch: 'c', outcomes: [{ ...sample, id: 'b', status: 'moved' }] }, [sample, web], 'moved');
     expect(result.failed).toEqual([sample, web]);
     expect(result.done).toEqual([]);
+  });
+  it('stops between two moves and leaves the rest in place', async () => {
+    const w = open();
+    await w.get('[data-testid=sc-start-check]').trigger('click');
+    await flushPromises();
+    await w.get('[data-testid=sc-check-cleanup]').trigger('click');
+    await w.get('[data-testid=sc-check-item]').setValue(true);
+    await w
+      .findAll('button')
+      .find((b) => b.text() === 'Browser caches')!
+      .trigger('click');
+    await w.get('[data-testid=sc-check-item]').setValue(true);
+    await w.get('[data-testid=sc-review-plan]').trigger('click');
+    await w.get('[data-testid=sc-check-closed]').setValue(true);
+    const answer = call.getMockImplementation()!;
+    let finish!: () => void;
+    call.mockImplementation((name: string, args: never) =>
+      name === 'careApply'
+        ? new Promise((resolve) => (finish = () => resolve({ batch: 'one', outcomes: [{ ...sample, status: 'moved' }] })))
+        : answer(name, args),
+    );
+    await w.get('[data-testid=sc-check-apply]').trigger('click');
+    await w.get('[data-testid=sc-moving-stop]').trigger('click');
+    expect(call).toHaveBeenCalledWith('cancelSystemCare', { id: 'care-moves' });
+    finish();
+    await flushPromises();
+    expect(call.mock.calls.filter(([name]) => name === 'careApply')).toHaveLength(1);
+    expect(w.findAll('[data-testid=sc-check-undo]')).toHaveLength(1);
   });
   it('finishes the remaining areas, confirms both sources, and restores only the successful part', async () => {
     const w = open();
@@ -185,5 +281,97 @@ describe('Care Check', () => {
       .find((b) => b.text() === 'Browser caches')!
       .trigger('click');
     expect(w.get('[data-testid=sc-check-item]').attributes('disabled')).toBeUndefined();
+  });
+
+  it('preselects only rebuildable sources and never preselects old installers, project builds or downloads', () => {
+    const items: CareItem[] = [
+      { id: '1', source: 'VS Code · GPU cache', name: 'shader', bytes: 100, keeper: null, modified: 1 },
+      { id: '2', source: 'Go build cache', name: 'obj', bytes: 200, keeper: null, modified: 1 },
+      { id: '3', source: 'Old installers', name: 'Downloads / app.dmg', bytes: 300, keeper: null, modified: 1 },
+      { id: '4', source: 'Project builds · demo', name: 'demo / node_modules', bytes: 400, keeper: null, modified: 1 },
+      { id: '5', source: 'Yarn downloads', name: 'pkg.tgz', bytes: 500, keeper: null, modified: 1 },
+    ];
+    const rows = eligibleRows({ cleanup: { plan: 'p', items, skipped: 0, limited: false, sources: [] } }, []);
+    expect(rows.map((r) => [r.item.source, r.safety])).toEqual([
+      ['VS Code · GPU cache', 'Rebuilds itself'],
+      ['Go build cache', 'Rebuilds itself'],
+      ['Old installers', 'Yours to judge'],
+      ['Project builds · demo', 'Yours to judge'],
+      ['Yarn downloads', 'Rebuilds at a cost'],
+    ]);
+  });
+
+  it('lets one installer stay while another one moves', async () => {
+    const first: CareItem = { ...sample, id: 'd', name: 'Downloads / First.dmg', source: 'Old installers' };
+    const second: CareItem = { ...sample, id: 'e', name: 'Downloads / Second.dmg', source: 'Old installers' };
+    call.mockImplementation(async (name, args) =>
+      name === 'careFolders' ? { ...plan(first), items: [first, second] } : reply(name, args),
+    );
+    const w = open();
+    await w.get('[data-testid=sc-start-check]').trigger('click');
+    await flushPromises();
+    await w.get('[data-testid=sc-check-cleanup]').trigger('click');
+    const press = (label: string) =>
+      w
+        .findAll('button')
+        .find((b) => b.text() === label)!
+        .trigger('click');
+    if (w.findAll('button').some((b) => b.text() === 'Individual files')) await press('Individual files');
+    await press('Build folders and installers');
+    expect(w.text()).toContain('Second.dmg');
+    await w.findAll('[data-testid=sc-check-item]')[1]!.setValue(true);
+    expect(w.text()).toContain('1 selected');
+  });
+
+  it('keeps whole folders and installers apart, never chooses them, and only moves them to the Trash', async () => {
+    const build: CareItem = { ...sample, id: 'c', name: 'demo / node_modules', source: 'Project builds · demo' };
+    const installer: CareItem = { ...sample, id: 'd', name: 'Downloads / Example.dmg', source: 'Old installers' };
+    const temp: CareItem = { ...sample, id: 'e', name: 'Cache item', source: 'Windows temp files' };
+    const logs: CareItem = { ...sample, id: 'f', name: 'Cache item', source: 'App logs' };
+    const gpu: CareItem = { ...sample, id: 'g', name: 'Cache item', source: 'VS Code · GPU cache' };
+    call.mockImplementation(async (name, args) => {
+      if (name === 'careCaches') return args.browser ? null : { ...plan(temp), items: [temp, logs, gpu] };
+      if (name === 'careFolders') return { ...plan(build), items: [build, installer] };
+      if (name === 'careApply') return { batch: 'batch-c', outcomes: [{ ...build, status: 'moved' }] };
+      if (name === 'careTrashItems') return { batch: 'batch-c', outcomes: [{ ...build, status: 'trashed' }] };
+      return reply(name, args);
+    });
+    let run!: ReturnType<typeof useCareRun>;
+    mount({
+      setup: () => (
+        (run = useCareRun(
+          () => context,
+          () => {},
+        )),
+        () => null
+      ),
+    });
+    await run.start();
+    // Only what rebuilds itself is chosen.
+    expect(run.keys.value).toEqual(['g']);
+    expect(needsTypedDelete([temp]) && needsTypedDelete([logs])).toBe(true);
+    run.keys.value = ['c'];
+    run.review();
+    run.confirmed.value = true;
+    await run.apply();
+    expect(run.parts.value.map((p) => p.kind)).toEqual(['folders']);
+    await run.finish(0, 'discard', 'DELETE');
+    expect(call.mock.calls.some(([name]) => name === 'careDiscardCache')).toBe(false);
+    await run.finish(0, 'trash', '');
+    expect(call).toHaveBeenCalledWith('careTrashItems', { batch: 'batch-c', items: ['c'] });
+    expect(run.parts.value[0]!.trashed.map((i) => i.id)).toEqual(['c']);
+  });
+
+  it('says what comes back in the words of the source that was checked', async () => {
+    call.mockImplementation(async (name, args) => {
+      if (name !== 'careCaches' || args.browser) return reply(name, args);
+      const base = plan(sample);
+      return { ...base, sources: [{ ...base.sources[0]!, returns: 'npm downloads packages again if needed.' }] };
+    });
+    const w = open();
+    await w.get('[data-testid=sc-start-check]').trigger('click');
+    await flushPromises();
+    await w.get('[data-testid=sc-review-groups]').trigger('click');
+    expect(w.get('.group').text()).toContain('npm downloads packages again if needed.');
   });
 });

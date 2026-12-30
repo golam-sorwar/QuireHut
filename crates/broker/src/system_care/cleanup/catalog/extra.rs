@@ -111,7 +111,7 @@ fn locations(home: &Path) -> Vec<(&'static str, PathBuf, Layout)> {
     let nuget = if cfg!(windows) {
         "AppData/Local/NuGet/v3-cache"
     } else {
-        ".local/share/NuGet/v3-cache"
+        ".local/share/NuGet/http-cache"
     };
     let mut list = vec![
         ("LM Studio", home.join(".lmstudio/models"), Layout::Studio),
@@ -151,7 +151,7 @@ fn locations(home: &Path) -> Vec<(&'static str, PathBuf, Layout)> {
         &[
             (
                 "Safari page cache",
-                "Library/Caches/com.apple.Safari/WebKit/NetworkCache",
+                "Library/Containers/com.apple.Safari/Data/Library/Caches/com.apple.Safari/WebKitCache",
                 Layout::Web,
             ),
             ("Arc page cache", "Library/Caches/Arc/User Data", Layout::Web),
@@ -160,9 +160,12 @@ fn locations(home: &Path) -> Vec<(&'static str, PathBuf, Layout)> {
                 "Library/Caches/com.operasoftware.Opera",
                 Layout::Web,
             ),
-            ("Spotify cache", "Library/Caches/com.spotify.client", Layout::Managed),
+            (
+                "Spotify cache and offline music",
+                "Library/Caches/com.spotify.client",
+                Layout::Managed,
+            ),
             ("Zoom cache", "Library/Caches/us.zoom.xos", Layout::Managed),
-            ("Figma cache", "Library/Caches/com.figma.Desktop", Layout::Managed),
             ("App logs and crash reports", "Library/Logs", Layout::Reports),
             (
                 "Xcode build folders",
@@ -177,8 +180,16 @@ fn locations(home: &Path) -> Vec<(&'static str, PathBuf, Layout)> {
                 "AppData/Local/Opera Software/Opera Stable",
                 Layout::Web,
             ),
-            ("Arc page cache", "AppData/Local/Arc/User Data", Layout::Web),
-            ("Spotify cache", "AppData/Local/Spotify/Storage", Layout::Managed),
+            (
+                "Arc page cache",
+                "AppData/Local/Packages/TheBrowserCompany.Arc_ttt1ap7aakyb4/LocalCache/Local/Arc/User Data",
+                Layout::Web,
+            ),
+            (
+                "Spotify cache and offline music",
+                "AppData/Local/Spotify/Storage",
+                Layout::Managed,
+            ),
             (
                 "App logs and crash reports",
                 "AppData/Local/CrashDumps",
@@ -193,7 +204,7 @@ fn locations(home: &Path) -> Vec<(&'static str, PathBuf, Layout)> {
     } else {
         &[
             ("Opera page cache", ".cache/opera", Layout::Web),
-            ("Spotify cache", ".cache/spotify", Layout::Managed),
+            ("Spotify cache and offline music", ".cache/spotify", Layout::Managed),
             ("Zoom cache", ".cache/zoom", Layout::Managed),
             ("App logs and crash reports", ".local/state", Layout::Reports),
         ]
@@ -392,7 +403,7 @@ mod tests {
                     make(&path.join("Cache/Cache_Data/abcdef0123456789_0"), b"data");
                     make(&path.join("Cookies"), b"secret");
                 }
-                "Spotify cache" => make(&path.join("album/offline.dat"), b"audio"),
+                "Spotify cache and offline music" => make(&path.join("album/offline.dat"), b"audio"),
                 _ => {}
             }
         }
@@ -400,10 +411,32 @@ mod tests {
         let amount = |name| result.sources.iter().find(|row| row.name == name).unwrap().bytes;
         assert_eq!(amount("App logs and crash reports"), Some(6));
         assert_eq!(amount("Opera page cache"), Some(4));
-        assert_eq!(amount("Spotify cache"), Some(5));
+        assert_eq!(amount("Spotify cache and offline music"), Some(5));
         let answer = serde_json::to_string(&result).unwrap();
         assert!(!answer.contains("offline.dat") && !answer.contains("project.ips") && !answer.contains("Cookies"));
         assert!(!answer.contains("token") && !answer.contains("plan"));
+    }
+
+    #[test]
+    fn size_estimates_and_reviewed_rules_look_in_the_same_places() {
+        use super::super::rules::{System, RULES};
+        let home = Path::new("/home/demo");
+        let roots = locations(home);
+        for (estimate, rule) in [
+            ("Safari page cache", "Safari · WebKit cache"),
+            ("Arc page cache", "Arc · Default"),
+            ("Opera page cache", "Opera · Default"),
+            ("NuGet", "NuGet HTTP cache"),
+        ] {
+            let Some((_, root, _)) = roots.iter().find(|(name, _, _)| *name == estimate) else {
+                continue;
+            };
+            let rule = RULES
+                .iter()
+                .find(|r| r.name == rule && r.system == System::current())
+                .unwrap();
+            assert!(home.join(rule.place).starts_with(root), "{estimate}");
+        }
     }
 
     #[test]

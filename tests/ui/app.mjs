@@ -29,7 +29,7 @@ export async function launch({
       join(root, 'apps/desktop/dist'),
       join(home, 'state'),
       port,
-      isolatedCare ? { env: { ...process.env, HOME: realpathSync(home), USERPROFILE: realpathSync(home) } } : {},
+      isolatedCare ? { env: { ...process.env, HOME: realpathSync(home), USERPROFILE: realpathSync(home), FF_PROGRAMS: '' } } : {},
     ));
   };
   const close = async () => {

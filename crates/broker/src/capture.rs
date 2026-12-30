@@ -251,7 +251,7 @@ fn total_take_bytes(folder: &Path, made: Made, manifest: Option<&TakeManifest>) 
         .sum()
 }
 
-fn find_media_tool(worker: &Path, name: &str) -> Option<PathBuf> {
+pub(crate) fn find_media_tool(worker: &Path, name: &str) -> Option<PathBuf> {
     let exe = format!("{name}{}", std::env::consts::EXE_SUFFIX);
     let mut candidates = Vec::new();
     if let Some(dir) = worker.parent() {

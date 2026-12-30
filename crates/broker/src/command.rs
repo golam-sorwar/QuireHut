@@ -749,6 +749,41 @@ pub enum Command {
     CareAppDismiss {
         plan: String,
     },
+    CareAppBatchRemove {
+        plans: Vec<String>,
+        confirmation: String,
+    },
+    CareAppRelated {
+        plan: String,
+        #[serde(default)]
+        reset: bool,
+    },
+    CareAppTrashRelated {
+        plan: String,
+        items: Vec<String>,
+    },
+    CareOrphans,
+    CareTrashOrphans {
+        tokens: Vec<String>,
+    },
+    CareQuitApp {
+        token: String,
+        #[serde(default)]
+        force: bool,
+    },
+    CareLoginItems,
+    CareSetLoginItem {
+        token: String,
+        enabled: bool,
+        #[serde(default)]
+        confirmed: bool,
+    },
+    CareRepairs,
+    CareRunRepair {
+        id: String,
+        #[serde(default)]
+        confirmed: bool,
+    },
     CareLeftovers {
         id: String,
         plan: String,
@@ -828,9 +863,33 @@ pub enum Command {
         recursive: bool,
         photos: bool,
     },
+    CareHomeDuplicates {
+        id: String,
+        photos: bool,
+    },
+    CareSavedMap,
+    CareSnapshots {
+        #[serde(default)]
+        #[ts(optional)]
+        thin_bytes: Option<u64>,
+    },
+    CareMapBrowse {
+        id: String,
+        #[serde(default)]
+        #[ts(optional)]
+        token: Option<String>,
+    },
+    CareMapAct {
+        token: String,
+        action: String,
+    },
     CareCaches {
         id: String,
         browser: bool,
+    },
+    /// Whole build folders, whole tool caches and old installers, which only ever go to the Trash.
+    CareFolders {
+        id: String,
     },
     CareCopies {
         id: String,
@@ -842,9 +901,17 @@ pub enum Command {
     CareDismiss {
         plan: String,
     },
+    /// The person looked at these open programs, and none of them installs anything now.
+    CareNothingInstalling {
+        programs: Vec<crate::CareProgram>,
+    },
     CareRecovery,
     CareShowRecovery,
     CareRestore {
+        batch: String,
+        items: Vec<String>,
+    },
+    CareTrashItems {
         batch: String,
         items: Vec<String>,
     },

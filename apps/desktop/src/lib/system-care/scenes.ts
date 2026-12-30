@@ -173,9 +173,11 @@ export function hero(room: Room, data: Observations, amount: number, held: numbe
       return {
         title: data.maintenance?.lowSpace
           ? 'Space is running low'
-          : data.maintenance?.highCpu
-            ? 'Your computer is busy'
-            : 'What can we help with?',
+          : data.maintenance?.homeLowSpace
+            ? 'Your home drive is low on space'
+            : data.maintenance?.highCpu
+              ? 'Your computer is busy'
+              : 'What can we help with?',
         subtitle: waiting ? plural(waiting, 'active job') + ' in QuireHut.' : 'Choose a problem for a guided check.',
         facts: [
           ['video', 'Get ready', 'Plan a call, recording or trip', 'ready'],

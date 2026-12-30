@@ -6,7 +6,9 @@ use std::fs;
 // Restore remains possible if a project has appeared since the move. Preview
 // and confirmation both need the stronger test for choosing a new copy.
 pub(super) fn selectable(t: &Target) -> bool {
+    // Moving a file out of iCloud Drive would take it from other devices too.
     if !user_file(t)
+        || super::super::space::synced(&t.path())
         || t.leaf.to_ascii_lowercase().ends_with(".ts")
         || t.path().iter().any(|part| {
             let name = part.to_string_lossy().to_ascii_lowercase();
@@ -146,6 +148,16 @@ pub(super) fn directory(root: &ff_export::transfer::Root) -> Result<File> {
     Ok(handle)
 }
 
+#[cfg(test)]
+thread_local! {
+    static DIR_SYNCS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn dir_sync_count() -> usize {
+    DIR_SYNCS.with(std::cell::Cell::get)
+}
+
 #[cfg(unix)]
 fn exclusive(from: &Target, to: &Target) -> Result<()> {
     use std::{ffi::CString, os::fd::AsRawFd};
@@ -178,8 +190,6 @@ fn exclusive(from: &Target, to: &Target) -> Result<()> {
     if status != 0 {
         return Err(changed());
     }
-    let _ = source.sync_all();
-    let _ = dest.sync_all();
     Ok(())
 }
 
@@ -188,7 +198,6 @@ fn exclusive(from: &Target, to: &Target) -> Result<()> {
     use std::os::windows::{ffi::OsStrExt, fs::OpenOptionsExt};
     use windows_sys::Win32::Storage::FileSystem::{
         MoveFileExW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
-        MOVEFILE_WRITE_THROUGH,
     };
     let dir = |path: &Path| {
         fs::OpenOptions::new()
@@ -203,7 +212,8 @@ fn exclusive(from: &Target, to: &Target) -> Result<()> {
     let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
     let (a, b) = (wide(&from.path()), wide(&to.path()));
     // SAFETY: both allocated, terminated buffers outlive the call. No replace or copy flags.
-    if unsafe { MoveFileExW(a.as_ptr(), b.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0 {
+    // The batch journal is already synced before moves begin; callers sync directories once at the end.
+    if unsafe { MoveFileExW(a.as_ptr(), b.as_ptr(), 0) } == 0 {
         return Err(changed());
     }
     Ok(())
@@ -236,6 +246,86 @@ pub(super) fn move_one(from: &Target, to: &Target) -> Result<()> {
     Ok(())
 }
 
+/// Move a verified folder atomically as one unit without overwriting. Its contents are never opened,
+/// so links inside it stay links.
+pub(super) fn move_dir(from: &Target, to: &Target) -> Result<()> {
+    if !plain(from) || !plain(to) || from.identity != to.identity {
+        return Err(invalid());
+    }
+    from.open_dir()?;
+    to.parent.check()?;
+    if !matches!(fs::symlink_metadata(to.path()), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+        return Err(changed());
+    }
+    exclusive(from, to)?;
+    // The number of the folder itself proves that this folder arrived, whatever it holds.
+    to.open_dir()
+}
+
+fn relocate(from: &Target, to: &Target, folder: bool) -> Result<()> {
+    if folder {
+        move_dir(from, to)
+    } else {
+        move_one(from, to)
+    }
+}
+
+/// Finder leaves a note about the view in every folder it shows. It holds nothing of the cache.
+pub(super) fn drop_view_note(dir: &Path) {
+    let note = dir.join(super::VIEW_NOTE);
+    if fs::symlink_metadata(&note).is_ok_and(|m| super::ordinary(&m) && m.is_file()) {
+        let _ = fs::remove_file(note);
+    }
+}
+
+/// Remove a verified Chromium block-file cache folder from Recovery file by file.
+/// Never falls back to blind recursive removal. The index identifies the folder, so it goes last
+/// and a stopped removal can be finished later.
+pub(super) fn discard_block_dir(held: &Target) -> Result<()> {
+    if !plain(held) || !super::valid_id(&held.leaf) || held.identity.file_key().is_none() {
+        return Err(invalid());
+    }
+    held.parent.check()?;
+    let dir = held.path();
+    if !fs::symlink_metadata(&dir).is_ok_and(|m| super::ordinary(&m) && m.is_dir()) {
+        return Err(changed());
+    }
+    drop_view_note(&dir);
+    let mut files = Vec::new();
+    let mut index = None;
+    for entry in fs::read_dir(&dir)? {
+        let entry = entry?;
+        let name = entry.file_name().into_string().map_err(|_| changed())?;
+        let plain_name = name.trim_start_matches("pending-");
+        if !super::catalog::block_name(plain_name) || files.len() > 50_000 {
+            return Err(changed());
+        }
+        let file = Target::new(&entry.path())?;
+        if plain_name != "index" {
+            files.push(file);
+        } else if index.replace(file).is_some() {
+            return Err(changed());
+        }
+    }
+    match index {
+        Some(index) => {
+            held.identity.check(&index.path())?;
+            files.push(index);
+        }
+        // Only the empty folder was left when an earlier removal stopped.
+        None if files.is_empty() => (),
+        None => return Err(changed()),
+    }
+    for file in &files {
+        remove_verified(file)?;
+    }
+    fs::remove_dir(&dir)?;
+    if !matches!(fs::symlink_metadata(&dir), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+        return Err(changed());
+    }
+    Ok(())
+}
+
 fn pending(held: &Target) -> Target {
     Target {
         leaf: format!("pending-{}", held.leaf),
@@ -253,7 +343,531 @@ pub(super) fn reconcile(held: &Target) -> Result<()> {
     match fs::symlink_metadata(isolated.path()) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e.into()),
-        Ok(_) => move_one(&isolated, held),
+        Ok(_) => {
+            move_one(&isolated, held)?;
+            let _ = sync(&held.parent.path);
+            Ok(())
+        }
+    }
+}
+
+/// Roll back a held copy, leftover or project file if a crash stopped Trash staging.
+pub(super) fn reconcile_staged_trash(held: &Target, original_leaf: &str) -> Result<()> {
+    if !leaf_safe(&held.leaf) || !leaf_safe(original_leaf) {
+        return Ok(());
+    }
+    held.parent.check()?;
+    let stage_dir = held.parent.path.join(format!("trash-{}", held.leaf));
+    match fs::symlink_metadata(&stage_dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
+        Ok(m) if !super::ordinary(&m) || !m.is_dir() => return Err(changed()),
+        Ok(_) => {}
+    }
+    let stage_root = ff_export::transfer::Root::new(&stage_dir)?;
+    let staged = held.placed(&stage_root, original_leaf.to_owned());
+    if let Ok(m) = fs::symlink_metadata(staged.path()) {
+        if m.is_dir() {
+            move_dir(&staged, held)?;
+        } else {
+            move_one(&staged, held)?;
+        }
+    }
+    let _ = fs::remove_dir(&stage_dir);
+    Ok(())
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_TRASHED: std::cell::RefCell<Vec<std::path::PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
+    #[cfg(target_os = "linux")]
+    static TEST_TRASH_ROOT: std::cell::RefCell<Option<std::path::PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(super) fn take_test_trashed() -> Vec<std::path::PathBuf> {
+    TEST_TRASHED.with(|list| std::mem::take(&mut *list.borrow_mut()))
+}
+
+#[cfg(all(test, not(target_os = "linux")))]
+thread_local! {
+    static TRASH_ORIGINS: std::cell::RefCell<Vec<std::path::PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(all(test, not(target_os = "linux")))]
+pub(super) fn take_trash_origins() -> Vec<std::path::PathBuf> {
+    TRASH_ORIGINS.with(|list| std::mem::take(&mut *list.borrow_mut()))
+}
+
+#[cfg(all(test, target_os = "linux"))]
+pub(super) fn set_test_trash_root(root: Option<std::path::PathBuf>) {
+    TEST_TRASH_ROOT.with(|slot| *slot.borrow_mut() = root);
+}
+
+/// Where an item waits while the system moves it to the Trash.
+#[cfg(any(target_os = "macos", windows))]
+struct Staged {
+    at: Target,
+    folder: bool,
+    holder: Option<ff_export::transfer::Root>,
+}
+
+#[cfg(any(target_os = "macos", windows))]
+impl Staged {
+    /// The Trash remembers where an item came from. Return it there first, so that
+    /// Put Back or Restore works. If that place is taken or gone, use a private folder.
+    fn new(held: &Target, original: &Target, folder: bool) -> Result<Self> {
+        if held.path() == original.path() {
+            return Ok(Self {
+                at: held.clone(),
+                folder,
+                holder: None,
+            });
+        }
+        if original.identity == held.identity && relocate(held, original, folder).is_ok() {
+            return Ok(Self {
+                at: original.clone(),
+                folder,
+                holder: None,
+            });
+        }
+        let holder = super::new_directory(&held.parent.path.join(format!("trash-{}", held.leaf)))?;
+        let at = held.placed(&holder, original.leaf.clone());
+        if let Err(err) = relocate(held, &at, folder) {
+            let _ = fs::remove_dir(&holder.path);
+            return Err(err);
+        }
+        Ok(Self {
+            at,
+            folder,
+            holder: Some(holder),
+        })
+    }
+
+    fn check(&self) -> Result<()> {
+        if self.folder {
+            self.at.open_dir()
+        } else {
+            self.at.open().map(drop)
+        }
+    }
+
+    fn clear(&self) {
+        #[cfg(test)]
+        TRASH_ORIGINS.with(|list| list.borrow_mut().push(self.at.path()));
+        if let Some(holder) = &self.holder {
+            let _ = fs::remove_dir(&holder.path);
+        }
+    }
+
+    fn undo(&self, held: &Target) {
+        if self.at.path() != held.path() {
+            let _ = relocate(&self.at, held, self.folder);
+        }
+        self.clear();
+    }
+}
+
+/// Move an item from its own place to the operating system's Trash, without a stop in Recovery.
+/// The caller has just checked that it still is the item the person saw.
+pub(super) fn trash_in_place(item: &Target) -> Result<()> {
+    if !plain(item) || !leaf_safe(&item.leaf) || item.identity.file_key().is_none() {
+        return Err(invalid());
+    }
+    let folder = item.dir.is_some();
+    if folder {
+        item.open_dir()?;
+    } else {
+        drop(item.open()?);
+    }
+    trash_verified(item, item, folder)
+}
+
+/// Move a verified held file from Recovery to the operating system's Trash.
+/// Never falls back to permanent deletion.
+pub(super) fn trash(held: &Target, original: &Target) -> Result<()> {
+    if !plain(held) || !leaf_safe(&original.leaf) || held.identity.file_key().is_none() {
+        return Err(invalid());
+    }
+    drop(held.open()?);
+    trash_verified(held, original, false)
+}
+
+/// The same for a verified folder, moved as one unit. A browser cache must still have its layout.
+pub(super) fn trash_dir(held: &Target, original: &Target, block: bool) -> Result<()> {
+    if !plain(held) || !leaf_safe(&original.leaf) || held.identity.file_key().is_none() {
+        return Err(invalid());
+    }
+    if block {
+        held.open_block()?;
+        drop_view_note(&held.path());
+        if super::catalog::blockfile_cache(&held.path()).is_none() {
+            return Err(changed());
+        }
+    } else {
+        held.open_dir()?;
+    }
+    trash_verified(held, original, true)
+}
+
+#[cfg(target_os = "macos")]
+fn trash_verified(held: &Target, original: &Target, folder: bool) -> Result<()> {
+    use objc2::rc::autoreleasepool;
+    use objc2_foundation::{NSFileManager, NSURL};
+
+    let staged = Staged::new(held, original, folder)?;
+    let path = staged.at.path();
+    let result: Result<Option<std::path::PathBuf>> = autoreleasepool(|_| {
+        let url = if folder {
+            NSURL::from_directory_path(&path)
+        } else {
+            NSURL::from_file_path(&path)
+        }
+        .ok_or_else(changed)?;
+        // A file reference keeps naming the checked object, even if its name is reused.
+        let reference = url
+            .fileReferenceURL()
+            .filter(|r| r.isFileReferenceURL())
+            .ok_or_else(changed)?;
+        staged.check()?;
+        if reference.filePathURL().and_then(|u| u.to_file_path()).as_deref() != Some(path.as_path()) {
+            return Err(changed());
+        }
+        let mut resulting = None;
+        NSFileManager::defaultManager()
+            .trashItemAtURL_resultingItemURL_error(&reference, Some(&mut resulting))
+            .map_err(|_| changed())?;
+        Ok(resulting.and_then(|u| u.to_file_path()))
+    });
+    match result {
+        Ok(_dest) => {
+            #[cfg(test)]
+            if let Some(path) = _dest {
+                TEST_TRASHED.with(|list| list.borrow_mut().push(path));
+            }
+            staged.clear();
+            Ok(())
+        }
+        Err(err) => {
+            staged.undo(held);
+            Err(err)
+        }
+    }
+}
+
+/// Local time in the form the Trash specification asks for. Some desktops empty old
+/// items by themselves, so a made-up date could remove an item the same day.
+#[cfg(target_os = "linux")]
+fn deletion_date() -> Result<String> {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| changed())?
+        .as_secs() as libc::time_t;
+    let mut tm = std::mem::MaybeUninit::<libc::tm>::zeroed();
+    // SAFETY: both pointers refer to local values live for the call.
+    if unsafe { libc::localtime_r(&secs, tm.as_mut_ptr()) }.is_null() {
+        return Err(changed());
+    }
+    // SAFETY: localtime_r returned non-null and initialised tm.
+    let tm = unsafe { tm.assume_init() };
+    Ok(format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}",
+        tm.tm_year + 1900,
+        tm.tm_mon + 1,
+        tm.tm_mday,
+        tm.tm_hour,
+        tm.tm_min,
+        tm.tm_sec
+    ))
+}
+
+#[cfg(target_os = "linux")]
+fn trash_root() -> Result<std::path::PathBuf> {
+    #[cfg(test)]
+    if let Some(path) = TEST_TRASH_ROOT.with(|slot| slot.borrow().clone()) {
+        return Ok(path);
+    }
+    let home = super::catalog::home()?;
+    let data = std::env::var_os("XDG_DATA_HOME")
+        .filter(|p| !p.is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| home.join(".local/share"));
+    if !data.starts_with(&home) {
+        return Err(changed());
+    }
+    Ok(data.join("Trash"))
+}
+
+#[cfg(target_os = "linux")]
+fn trash_verified(held: &Target, original: &Target, folder: bool) -> Result<()> {
+    use std::{
+        io::Write,
+        os::unix::{
+            ffi::OsStrExt,
+            fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+        },
+    };
+
+    let ensure_dir = |dir: &Path| -> Result<ff_export::transfer::Root> {
+        if matches!(fs::symlink_metadata(dir), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+            if let Some(parent) = dir.parent() {
+                if !super::catalog::local(parent) {
+                    return Err(changed());
+                }
+            }
+            fs::DirBuilder::new().mode(0o700).create(dir)?;
+        }
+        let m = fs::symlink_metadata(dir)?;
+        // SAFETY: geteuid has no arguments or preconditions.
+        if !super::ordinary(&m) || !m.is_dir() || m.uid() != unsafe { libc::geteuid() } || m.mode() & 0o022 != 0 {
+            return Err(changed());
+        }
+        ff_export::transfer::Root::new(dir)
+    };
+    let root = ensure_dir(&trash_root()?)?;
+    let files_root = ensure_dir(&root.path.join("files"))?;
+    let info_root = ensure_dir(&root.path.join("info"))?;
+    // Require the same filesystem so the move stays atomic without copy/delete fallback.
+    if fs::symlink_metadata(&files_root.path)?.dev() != fs::symlink_metadata(&held.parent.path)?.dev() {
+        return Err(changed());
+    }
+
+    let encoded_path = {
+        let mut out = String::new();
+        for &b in original.path().as_os_str().as_bytes() {
+            if b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.' | b'~') {
+                out.push(char::from(b));
+            } else {
+                use std::fmt::Write as _;
+                let _ = write!(out, "%{b:02X}");
+            }
+        }
+        out
+    };
+    let info_body = format!("[Trash Info]\nPath={encoded_path}\nDeletionDate={}\n", deletion_date()?);
+
+    let (stem, ext) = match original.leaf.rsplit_once('.') {
+        Some((s, e)) if !folder && !s.is_empty() && !e.is_empty() => (s, Some(e)),
+        _ => (original.leaf.as_str(), None),
+    };
+    let mut chosen = None;
+    for attempt in 0..100u32 {
+        let candidate = if attempt == 0 {
+            original.leaf.clone()
+        } else if let Some(ext) = ext {
+            format!("{stem} ({attempt}).{ext}")
+        } else {
+            format!("{stem} ({attempt})")
+        };
+        let info_path = info_root.path.join(format!("{candidate}.trashinfo"));
+        let file_path = files_root.path.join(&candidate);
+        if !matches!(fs::symlink_metadata(&file_path), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+            continue;
+        }
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&info_path)
+        {
+            Ok(mut f) => {
+                if f.write_all(info_body.as_bytes()).is_err() || f.sync_all().is_err() {
+                    let _ = fs::remove_file(&info_path);
+                    return Err(changed());
+                }
+                chosen = Some((candidate, info_path));
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return Err(changed()),
+        }
+    }
+    let Some((candidate, info_path)) = chosen else {
+        return Err(changed());
+    };
+    let dest = held.placed(&files_root, candidate);
+    if let Err(err) = relocate(held, &dest, folder) {
+        // Keep the record if the item did arrive. Without it the Trash could not say where it came from.
+        if matches!(fs::symlink_metadata(dest.path()), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+            let _ = fs::remove_file(&info_path);
+        }
+        return Err(err);
+    }
+    #[cfg(test)]
+    TEST_TRASHED.with(|list| list.borrow_mut().push(dest.path()));
+    let _ = sync(&info_root.path);
+    Ok(())
+}
+
+#[cfg(windows)]
+mod recycle {
+    use windows::{
+        core::{Ref, Result, HRESULT, PCWSTR},
+        Win32::{
+            Foundation::E_ABORT,
+            UI::Shell::{
+                IFileOperationProgressSink, IFileOperationProgressSink_Impl, IShellItem, TSF_DELETE_RECYCLE_IF_POSSIBLE,
+            },
+        },
+    };
+
+    /// Windows leaves out the recycle flag when it is about to delete an item for good,
+    /// for example because the bin is off or the item is too large. Stop it then.
+    #[windows_core::implement(IFileOperationProgressSink)]
+    pub(super) struct Only;
+
+    impl IFileOperationProgressSink_Impl for Only_Impl {
+        fn StartOperations(&self) -> Result<()> {
+            Ok(())
+        }
+        fn FinishOperations(&self, _: HRESULT) -> Result<()> {
+            Ok(())
+        }
+        fn PreRenameItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> {
+            Ok(())
+        }
+        fn PostRenameItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR, _: HRESULT, _: Ref<IShellItem>) -> Result<()> {
+            Ok(())
+        }
+        fn PreMoveItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> {
+            Ok(())
+        }
+        fn PostMoveItem(
+            &self,
+            _: u32,
+            _: Ref<IShellItem>,
+            _: Ref<IShellItem>,
+            _: &PCWSTR,
+            _: HRESULT,
+            _: Ref<IShellItem>,
+        ) -> Result<()> {
+            Ok(())
+        }
+        fn PreCopyItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> {
+            Ok(())
+        }
+        fn PostCopyItem(
+            &self,
+            _: u32,
+            _: Ref<IShellItem>,
+            _: Ref<IShellItem>,
+            _: &PCWSTR,
+            _: HRESULT,
+            _: Ref<IShellItem>,
+        ) -> Result<()> {
+            Ok(())
+        }
+        fn PreDeleteItem(&self, flags: u32, _: Ref<IShellItem>) -> Result<()> {
+            if flags & TSF_DELETE_RECYCLE_IF_POSSIBLE.0 as u32 == 0 {
+                return Err(E_ABORT.into());
+            }
+            Ok(())
+        }
+        fn PostDeleteItem(&self, _: u32, _: Ref<IShellItem>, _: HRESULT, _: Ref<IShellItem>) -> Result<()> {
+            Ok(())
+        }
+        fn PreNewItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> {
+            Ok(())
+        }
+        fn PostNewItem(
+            &self,
+            _: u32,
+            _: Ref<IShellItem>,
+            _: &PCWSTR,
+            _: &PCWSTR,
+            _: u32,
+            _: HRESULT,
+            _: Ref<IShellItem>,
+        ) -> Result<()> {
+            Ok(())
+        }
+        fn UpdateProgress(&self, _: u32, _: u32) -> Result<()> {
+            Ok(())
+        }
+        fn ResetTimer(&self) -> Result<()> {
+            Ok(())
+        }
+        fn PauseTimer(&self) -> Result<()> {
+            Ok(())
+        }
+        fn ResumeTimer(&self) -> Result<()> {
+            Ok(())
+        }
+    }
+}
+
+#[cfg(windows)]
+fn trash_verified(held: &Target, original: &Target, folder: bool) -> Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::{
+        core::PCWSTR,
+        Win32::{
+            System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_APARTMENTTHREADED},
+            UI::Shell::{
+                FileOperation, IFileOperation, IFileOperationProgressSink, IShellItem, SHCreateItemFromParsingName,
+                FOFX_RECYCLEONDELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_NO_CONNECTED_ELEMENTS,
+                FOF_SILENT,
+            },
+        },
+    };
+
+    let staged = Staged::new(held, original, folder)?;
+    let path = staged.at.path();
+    let plain_path = path
+        .to_str()
+        .and_then(|s| s.strip_prefix(r"\\?\"))
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| path.clone());
+    if !super::super::apps::fixed_drive(&plain_path) || staged.check().is_err() {
+        staged.undo(held);
+        return Err(changed());
+    }
+    let wide: Vec<u16> = plain_path.as_os_str().encode_wide().chain([0]).collect();
+    // Run IFileOperation on a dedicated STA thread so COM apartment mode never conflicts.
+    let result = std::thread::spawn(move || -> Result<()> {
+        // SAFETY: STA apartment initialized and uninitialized on this dedicated thread.
+        unsafe {
+            if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_err() {
+                return Err(changed());
+            }
+            struct Guard;
+            impl Drop for Guard {
+                fn drop(&mut self) {
+                    // SAFETY: balances the matching successful CoInitializeEx on this thread.
+                    unsafe { CoUninitialize() };
+                }
+            }
+            let _guard = Guard;
+            let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL).map_err(|_| changed())?;
+            op.SetOperationFlags(
+                FOF_ALLOWUNDO
+                    | FOF_SILENT
+                    | FOF_NOCONFIRMATION
+                    | FOF_NOERRORUI
+                    | FOF_NO_CONNECTED_ELEMENTS
+                    | FOFX_RECYCLEONDELETE,
+            )
+            .map_err(|_| changed())?;
+            let item: IShellItem =
+                SHCreateItemFromParsingName(PCWSTR::from_raw(wide.as_ptr()), None).map_err(|_| changed())?;
+            let sink: IFileOperationProgressSink = recycle::Only.into();
+            op.DeleteItem(&item, &sink).map_err(|_| changed())?;
+            op.PerformOperations().map_err(|_| changed())?;
+            if op.GetAnyOperationsAborted().map_err(|_| changed())?.as_bool() {
+                return Err(changed());
+            }
+            Ok(())
+        }
+    })
+    .join()
+    .unwrap_or_else(|_| Err(changed()));
+
+    if result.is_ok() && matches!(fs::symlink_metadata(&path), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+        staged.clear();
+        Ok(())
+    } else {
+        staged.undo(held);
+        Err(changed())
     }
 }
 
@@ -340,6 +954,8 @@ fn remove_verified(held: &Target) -> Result<()> {
 }
 
 pub(super) fn sync(_path: &Path) -> Result<()> {
+    #[cfg(test)]
+    DIR_SYNCS.with(|c| c.set(c.get() + 1));
     #[cfg(unix)]
     File::open(_path)?.sync_all()?;
     Ok(())

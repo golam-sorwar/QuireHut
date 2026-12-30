@@ -137,6 +137,7 @@ pub struct Broker {
     cleanup: crate::system_care::cleanup::Cleanup,
     removals: crate::system_care::removal::Reviews,
     monitor: crate::system_care::monitor::Monitor,
+    release: crate::system_care::release::Release,
     /// Pages scanned since the start, for their names.
     scanned: AtomicU32,
     /// What a rename cut off by a crash got back at this start, until the window has been told.
@@ -389,6 +390,7 @@ impl Broker {
             cleanup: Default::default(),
             removals: Default::default(),
             monitor: Default::default(),
+            release: Default::default(),
             program: program.clone(),
             tables: Mutex::new(HashMap::new()),
             shell,
@@ -441,6 +443,8 @@ impl Broker {
             }
         });
         b.monitor.start(&b);
+        let on = b.lock().settings.care_auto_release_days.is_some();
+        b.release.start(&b, on);
         Ok(b)
     }
     /// Runs a rename with its folders noted for as long as their records last.
@@ -549,12 +553,25 @@ impl Broker {
         self.care.is_reference(path)
     }
 
+    /// Kept as a reference or always left alone. A held item may still return to such a place.
+    pub(crate) fn care_kept(&self, path: &Path) -> bool {
+        self.care_reference(path) || self.care.map_session.is_left(self.config(), path)
+    }
+
     pub(crate) fn care_folders(&self) -> bool {
         self.lock().settings.care_folder_choice == Some(true)
     }
 
     pub(crate) fn care_protected(&self) -> bool {
         !cfg!(target_os = "macos") || self.lock().settings.care_protected_choice == Some(true)
+    }
+
+    fn care_app_data(&self) -> Result<()> {
+        if self.care_protected() {
+            Ok(())
+        } else {
+            Err(FfError::invalid("review protected app data first"))
+        }
     }
 
     fn care_folder_access(&self) -> Result<()> {
@@ -585,6 +602,21 @@ impl Broker {
         let state = self.lock();
         let same = |p: &Path| p == path || p.canonicalize().is_ok_and(|d| d == path);
         !state.files.values().any(|f| same(&f.path)) && !state.sessions.values().any(|s| same(&s.file.path))
+    }
+
+    /// The same for a whole place: nothing inside it is open here, or kept as a reference.
+    pub(crate) fn care_free(&self, place: &Path) -> bool {
+        let inside = |p: &Path| p.starts_with(place) || p.canonicalize().is_ok_and(|p| p.starts_with(place));
+        if !self.care_available(place)
+            || self.care.references_inside(place)
+            || inside(self.config())
+            || inside(self.cache_dir())
+            || self.scratches().iter().any(|d| inside(d))
+        {
+            return false;
+        }
+        let state = self.lock();
+        !state.files.values().any(|f| inside(&f.path)) && !state.sessions.values().any(|s| inside(&s.file.path))
     }
 
     pub fn busy(&self) -> usize {
@@ -629,6 +661,17 @@ impl Broker {
     }
     pub fn care_monitor(&self) -> crate::CareMonitorStatus {
         self.monitor.status()
+    }
+    /// Takes half a second, so call it away from the window.
+    pub fn care_check_now(&self) {
+        self.monitor.check_now(self);
+    }
+    /// Only for the background, which first makes sure that `at` can be believed.
+    pub(crate) fn release_held_caches(&self, at: u64) {
+        let days = self.lock().settings.care_auto_release_days;
+        if let Some(days) = days {
+            let _ = self.cleanup.release_expired(self, days, at);
+        }
     }
     pub(crate) fn scratch_place(&self) -> ScratchPlace {
         let chosen = read::<PathBuf>(&self.config().join("scratch.json"));
@@ -3720,7 +3763,15 @@ impl Broker {
                     {
                         self.cleanup.revoke();
                         self.care.cancel_automatic();
+                        self.care.map_session.clear();
                         crate::system_care::apps::forget_inventory();
+                    }
+                    // A saved map may hold names from protected places, so it goes with either permission.
+                    if settings.care_folder_choice != Some(true)
+                        || settings.care_save_map == Some(false)
+                        || revoked(before.care_protected_choice, settings.care_protected_choice)
+                    {
+                        crate::system_care::clear_map_cache(self.config());
                     }
                     if before.care_folder_choice != settings.care_folder_choice
                         || before.care_protected_choice != settings.care_protected_choice
@@ -3729,6 +3780,7 @@ impl Broker {
                     }
                     state.settings = settings.clone();
                 }
+                self.release.set(settings.care_auto_release_days.is_some());
                 drop(drafts);
                 drop(articles);
                 if previous.keep_recents && !settings.keep_recents {
@@ -4028,10 +4080,36 @@ impl Broker {
                 self.removals.dismiss(&plan);
                 done()
             }
+            Command::CareAppBatchRemove { plans, confirmation } => {
+                to_json(self.removals.batch_remove(self, &plans, &confirmation)?)
+            }
+            Command::CareAppRelated { plan, reset } => {
+                self.care_app_data()?;
+                to_json(self.removals.related(&plan, reset)?)
+            }
+            Command::CareAppTrashRelated { plan, items } => {
+                self.care_app_data()?;
+                to_json(self.removals.trash_related(&plan, &items)?)
+            }
+            Command::CareOrphans => {
+                self.care_app_data()?;
+                to_json(self.removals.actions.scan_orphans()?)
+            }
+            Command::CareTrashOrphans { tokens } => {
+                self.care_app_data()?;
+                to_json(self.removals.actions.trash_orphans(&tokens)?)
+            }
+            Command::CareQuitApp { token, force } => to_json(crate::system_care::activity::quit_app(&token, force)?),
+            Command::CareLoginItems => to_json(self.removals.login.list()),
+            Command::CareSetLoginItem {
+                token,
+                enabled,
+                confirmed,
+            } => to_json(self.removals.login.set(&token, enabled, confirmed)?),
+            Command::CareRepairs => to_json(crate::system_care::repairs::tasks()),
+            Command::CareRunRepair { id, confirmed } => to_json(crate::system_care::repairs::run(&id, confirmed)?),
             Command::CareLeftovers { id, plan } => {
-                if !self.care_protected() {
-                    return Err(FfError::invalid("review protected app data first"));
-                }
+                self.care_app_data()?;
                 let label = self.removals.removed_label(&plan)?;
                 to_json(
                     self.care
@@ -4051,9 +4129,19 @@ impl Broker {
                 if personal || libraries {
                     self.care_folder_access()?;
                 }
+                let choices = |state: &State| {
+                    let s = &state.settings;
+                    (s.care_folder_choice, s.care_protected_choice, s.care_save_map)
+                };
+                let before = choices(&self.lock());
                 let result = self.care.space_deep(self, &id, personal, libraries)?;
                 if personal || libraries {
                     self.care_folder_access()?;
+                    // Under the lock, so a choice that is withdrawn now also deletes this map.
+                    let state = self.lock();
+                    if before.2 == Some(true) && choices(&state) == before {
+                        let _ = crate::system_care::save_map_cache(self.config(), &result);
+                    }
                 }
                 to_json(result)
             }
@@ -4090,11 +4178,48 @@ impl Broker {
                 if personal || libraries {
                     self.care_folder_access()?;
                 }
+                // This reading stops early. Only the complete one is worth remembering.
                 let result = self.care.space(self, &id, personal, libraries)?;
                 if personal || libraries {
                     self.care_folder_access()?;
                 }
                 to_json(result)
+            }
+            Command::CareSavedMap => {
+                let allowed = {
+                    let s = self.lock();
+                    s.settings.care_folder_choice == Some(true) && s.settings.care_save_map == Some(true)
+                };
+                if !allowed {
+                    return to_json(Option::<serde_json::Value>::None);
+                }
+                to_json(crate::system_care::load_map_cache(self.config()))
+            }
+            Command::CareSnapshots { thin_bytes } => to_json(crate::system_care::mac_snapshots(thin_bytes)),
+            Command::CareMapBrowse { id, token } => {
+                self.care_folder_access()?;
+                let home = std::env::home_dir().ok_or_else(|| FfError::invalid("home unavailable"))?;
+                let view = self.care.task(&id, None, |_, stop| {
+                    self.care
+                        .map_session
+                        .browse(self.config(), &home, self.care_protected(), token.as_deref(), stop)
+                })?;
+                self.care_folder_access()?;
+                to_json(view)
+            }
+            Command::CareMapAct { token, action } => {
+                self.care_folder_access()?;
+                let home = std::env::home_dir().ok_or_else(|| FfError::invalid("home unavailable"))?;
+                let map = &self.care.map_session;
+                match action.as_str() {
+                    "show" => self.shell.reveal(&map.show(&home, &token)?)?,
+                    "renew" => map.renew_left(self.config())?,
+                    "leave" => map.leave(self.config(), &home, &token, true)?,
+                    "offer" => map.leave(self.config(), &home, &token, false)?,
+                    "trash" => map.trash(self.config(), &home, &token, |path| self.care_free(path))?,
+                    _ => return Err(FfError::invalid("unsupported map action")),
+                }
+                done()
             }
             Command::CareCompareArchive {
                 id,
@@ -4125,11 +4250,25 @@ impl Broker {
                 self.care.offer_copies(&grant, &report);
                 to_json(report)
             }
+            Command::CareHomeDuplicates { id, photos } => {
+                self.care_folder_access()?;
+                let home = std::env::home_dir().ok_or_else(|| FfError::invalid("home unavailable"))?;
+                let scope = self.care.home_copies(&home)?;
+                let mut report = self.care.task(&id, None, |_, stop| {
+                    crate::system_care::duplicates::find_home(self, &scope, photos, stop)
+                })?;
+                self.care_folder_access()?;
+                report.set_grant(self.care.offer_home_copies(scope, &report));
+                to_json(report)
+            }
             Command::CareHistory { action, token } => to_json(self.history.review(&action, token.as_deref())?),
             Command::CareCaches { id, browser } => to_json(
                 self.care
                     .task(&id, None, |_, stop| self.cleanup.caches(self, browser, stop))?,
             ),
+            Command::CareFolders { id } => {
+                to_json(self.care.task(&id, None, |_, stop| self.cleanup.folders(self, stop))?)
+            }
             Command::CareCopies { id } => {
                 let chosen = self.shell.pick_files(true, &[]);
                 if chosen.is_empty() {
@@ -4145,22 +4284,22 @@ impl Broker {
                 self.cleanup.dismiss(&plan);
                 done()
             }
+            Command::CareNothingInstalling { programs } => {
+                self.cleanup.nothing_installing(&programs)?;
+                done()
+            }
             Command::CareRecovery => to_json(self.cleanup.recovery(self.config())?),
             Command::CareShowRecovery => {
                 self.cleanup.show_recovery(self)?;
                 done()
             }
             Command::CareRestore { batch, items } => to_json(self.cleanup.finish(self, &batch, &items, false)?),
+            Command::CareTrashItems { batch, items } => to_json(self.cleanup.trash(self, &batch, &items)?),
             Command::CareDiscardCache {
                 batch,
                 items,
                 confirmation,
-            } => {
-                if confirmation != "DELETE" {
-                    return Err(FfError::invalid("confirm removal"));
-                }
-                to_json(self.cleanup.finish(self, &batch, &items, true)?)
-            }
+            } => to_json(self.cleanup.discard(self, &batch, &items, &confirmation)?),
             Command::CareScanProgress { id, paused } => to_json(self.care.progress(&id, paused)),
             Command::EnterCareFolder { grant, token } => to_json(self.care.enter(&grant, &token)?),
             Command::CareReference { grant, protect } => to_json(self.care.reference(&grant, protect)?),
@@ -4177,6 +4316,9 @@ impl Broker {
                 done()
             }
             Command::CancelSystemCare { id } => {
+                if id == "care-moves" {
+                    self.cleanup.stop();
+                }
                 self.care.cancel(&id);
                 done()
             }
@@ -4277,6 +4419,7 @@ impl Broker {
 
     fn shutdown(&self, confirmed: bool) {
         self.monitor.close();
+        self.release.set(false);
         if let Some(mail) = &*self.mail.lock().unwrap_or_else(|e| e.into_inner()) {
             mail.stop_all();
         }

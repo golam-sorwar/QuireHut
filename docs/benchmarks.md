@@ -142,11 +142,19 @@ The local debug harness measured 2,050 synthetic package cache entries with 4,29
 
 A second run stopped the test process during a move and again during restoration. Recovery found 100 held files after the first restart and 79 after the second. All 481 original contents matched after the final restore. This covers two interruption points on a single machine.
 
+A later comparison on an Apple M3 Pro with 18 GB of memory and macOS 27.3 moved 2,000 synthetic cache files with debug builds. Writing each folder to disk once for each batch, instead of once for each file, brought the time from 13.3 to 13.7 seconds down to 1.5 to 1.6 seconds, with one run of 3.0 seconds. Runs of the earlier version that skipped files are left out. Every run of the new version moved all 2,000. Other programs were running. Windows and Linux were not measured.
+
 ## QuireHut Computer Care folder review on macOS
 
 The debug browser harness on an Apple M3 Pro checked 120 synthetic directories with 200 one-byte files each. A preliminary walk returned progress at 1,973 files. While paused, cancellation took 45 ms from the local request to the cancelled reply. Three subsequent recursive metadata requests took 84, 70 and 70 ms. Each reported 24,000 files, 24,000 logical bytes, zero skipped entries and 100 displayed top-level rows.
 
 Timing used a monotonic clock around the local request. Generation and browser rendering were excluded. The files were freshly written and the filesystem cache was warm. Other checks were running. A large, remote or cold drive can take much longer.
+
+## QuireHut Computer Care Space Map on macOS
+
+An Apple M3 Pro with 18 GB of memory and macOS 27.3 read a generated tree of 70,002 small files. The optimised builds of the earlier and the new code ran by turns, three times each with seven readings. The first reading of all is left out, because it filled the filesystem cache. The earlier code took 174 to 276 ms, with a median of 183 ms. The new code took 60 to 73 ms, with a median of 66 ms. Both found the same files and bytes.
+
+With debug builds, the map of the whole drive of that Mac, about 640,000 files, took 23.1 to 23.8 seconds before and 6.6 to 7.1 seconds after. A saved map was read in 0.8 to 2.2 ms. Drawing the page is not included. Other programs were running. Windows and Linux were not measured.
 
 ## Mixed order on macOS
 

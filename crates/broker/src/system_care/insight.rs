@@ -74,7 +74,10 @@ impl CareBackup {
 }
 
 // One outstanding lookup per feature, even if an OS API stalls after the UI timeout.
-fn bounded<T: Send + 'static>(busy: &'static AtomicBool, work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+pub(super) fn bounded<T: Send + 'static>(
+    busy: &'static AtomicBool,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
     struct Active(&'static AtomicBool);
     impl Drop for Active {
         fn drop(&mut self) {

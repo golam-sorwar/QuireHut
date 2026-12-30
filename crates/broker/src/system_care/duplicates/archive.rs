@@ -177,9 +177,9 @@ fn compare(
     };
     limit.tick()?;
     let mut scan = CareDuplicates::default();
-    let left = collect(work, recursive, stop, &mut scan)?;
+    let left = collect(work, recursive, &mut super::listing(stop), &mut scan)?;
     limit.tick()?;
-    let right = collect(archive, recursive, stop, &mut scan)?;
+    let right = collect(archive, recursive, &mut super::listing(stop), &mut scan)?;
     let mut pairs = BTreeMap::<&Path, (Option<&Candidate>, Option<&Candidate>)>::new();
     for file in left.values().flatten() {
         pairs.entry(&file.rel).or_default().0 = Some(file);

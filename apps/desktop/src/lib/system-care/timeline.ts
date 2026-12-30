@@ -8,6 +8,7 @@ import type { CareTidyResult } from '@/bindings/CareTidyResult';
 const events = {
   held: ['Moved to Recovery', 'Review available files below.'],
   restored: ['Restored from Recovery', 'Existing files stayed in place.'],
+  trashed: ['Moved to Trash', 'Empty Trash to reclaim space.'],
   discarded: ['Deleted cache files', 'Permanent. There is no undo.'],
   sorted: ['Sorted Downloads', 'Review Downloads moves below.'],
   unsorted: ['Returned to Downloads', 'Existing files stayed in place.'],
@@ -37,13 +38,16 @@ export function recordChange(command: Command, result: unknown) {
   switch (command.do) {
     case 'careApply':
     case 'careRestore':
+    case 'careTrashItems':
     case 'careDiscardCache': {
       const [kind, done] =
         command.do === 'careApply'
           ? (['held', 'moved'] as const)
           : command.do === 'careRestore'
             ? (['restored', 'restored'] as const)
-            : (['discarded', 'discarded'] as const);
+            : command.do === 'careTrashItems'
+              ? (['trashed', 'trashed'] as const)
+              : (['discarded', 'discarded'] as const);
       const outcomes = (result as CareResult)?.outcomes;
       if (Array.isArray(outcomes)) noteChange(kind, outcomes.filter((item) => item.status === done).length, command.items.length);
       break;

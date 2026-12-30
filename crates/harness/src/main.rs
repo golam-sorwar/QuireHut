@@ -110,6 +110,10 @@ fn main() {
         },
     )
     .unwrap();
+    // Workflows must not depend on what is open on the computer that runs them.
+    if let Ok(names) = std::env::var("FF_PROGRAMS") {
+        ff_broker::pretend_programs(&names.split(',').filter(|name| !name.is_empty()).collect::<Vec<_>>());
+    }
     let server = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).unwrap();
     let port = server.local_addr().unwrap().port();
     println!("ready");

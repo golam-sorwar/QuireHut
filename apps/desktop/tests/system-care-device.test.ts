@@ -97,6 +97,26 @@ describe('device overview', () => {
       expect(dialog.text()).toContain(fields.batteryCapacityPercent + '% of design');
     dialog.unmount();
   });
+  it('says that health is not available unless the system reports it', async () => {
+    const health = '[data-testid="sc-health-summary"]';
+    read.mockResolvedValueOnce({ ...device, cpuCelsius: undefined, batteryPresent: true, batteryCondition: '/private/sensor' });
+    const unknown = mount(DeviceOverview, { props: { context: context() } });
+    await flushPromises();
+    expect(
+      unknown
+        .get(health)
+        .text()
+        .match(/Not available/g),
+    ).toHaveLength(3);
+    expect(unknown.text()).not.toContain('/private/');
+    unknown.unmount();
+    const facts = { batteryPresent: true, batteryCapacityPercent: 82, batteryCycles: 204, diskHealth: 'Verified' };
+    read.mockResolvedValueOnce({ ...device, ...facts });
+    const known = mount(DeviceOverview, { props: { context: context() } });
+    await flushPromises();
+    expect(known.get(health).text()).toMatch(/Verified.*82% capacity · 204 cycles.*42 °C/);
+    known.unmount();
+  });
   it('omits battery facts on a desktop even when a power source changes', async () => {
     read.mockResolvedValueOnce({ ...device, batteryPresent: false, batteryCycles: 100, batteryCondition: 'Good' });
     const dialog = mount(SystemDetails, { props: { snapshot: context().snapshot } });

@@ -128,6 +128,16 @@ describe('Storage observations', () => {
     panel.unmount();
   });
 
+  it('hides the drive map while a storage task is open', async () => {
+    const panel = mount(StoragePanel, { props: { context: context() }, attachTo: document.body });
+    const map = panel.get('[data-testid=sc-drive-map]');
+    expect(map.isVisible()).toBe(true);
+    await panel.findComponent({ name: 'DriveMap' }).vm.$emit('task', 'large');
+    await panel.vm.$nextTick();
+    expect(map.isVisible()).toBe(false);
+    panel.unmount();
+  });
+
   it('keeps previous readings separate from an interrupted or disconnected selection, and clears on scope changes', async () => {
     const panel = mount(StoragePanel, { props: { context: context() } });
     await panel.get('[data-testid=sc-space-tools]').trigger('click');
@@ -231,9 +241,12 @@ const matches: CareDuplicates = {
   ],
   compared: 2,
   photoSkipped: 0,
+  videos: 0,
+  videoSkipped: 0,
   similar: [
     [0, 9].map((difference) => ({
       file: { name: 'pic' + difference + '.png', folder: null },
+      shapes: difference === 9,
       bytes: 10 + difference,
       width: 64,
       height: 64,

@@ -3478,6 +3478,32 @@ fn system_care_applies_only_the_previewed_cache_and_can_restore_before_discard()
         .unwrap();
     drop(f);
     let a = app();
+    // Node can work for npm or for anything else. Only the person knows, and only for now.
+    pretend_programs(&["node"]);
+    let p = a
+        .call(json!({"do":"careCaches","id":"synthetic","browser":false}))
+        .unwrap();
+    assert_eq!(p["items"][0]["open"], serde_json::json!(["Node"]));
+    let apply = json!({"do":"careApply","plan":p["plan"],"items":[p["items"][0]["id"]]});
+    let answer = json!({"do":"careNothingInstalling","programs":["Node"]});
+    let asked = || {
+        let result = a.call(apply.clone()).unwrap();
+        assert_eq!(result["batch"], "");
+        assert_eq!(result["outcomes"][0]["status"], "ask");
+        assert_eq!(std::fs::read(&original).unwrap(), b"old cache");
+    };
+    asked();
+    a.call(answer.clone()).unwrap();
+    pretend_programs(&["node", "node"]);
+    asked();
+    a.call(answer).unwrap();
+    let moved = a.call(apply.clone()).unwrap();
+    assert_eq!(moved["outcomes"][0]["status"], "moved");
+    // Going back needs no answer.
+    pretend_programs(&["npm"]);
+    let back = json!({"do":"careRestore","batch":moved["batch"],"items":apply["items"]});
+    assert_eq!(a.call(back).unwrap()["outcomes"][0]["status"], "restored");
+    pretend_programs(&[]);
     let hold = || {
         let p = a
             .call(json!({"do":"careCaches","id":"synthetic","browser":false}))
@@ -3511,6 +3537,36 @@ fn system_care_applies_only_the_previewed_cache_and_can_restore_before_discard()
     assert_eq!(a.call(json!({"do":"careRecovery"})).unwrap()["batches"], json!([]));
     assert!(!original.exists());
     assert_eq!(std::fs::read(&recent).unwrap(), b"still in use");
+}
+
+#[test]
+fn a_first_quick_reading_never_replaces_the_complete_saved_map() {
+    // Use a separate process so that only a made-up home folder is read.
+    const FIXTURE: &str = "QH_SYNTHETIC_MAP_HOME";
+    if std::env::var_os(FIXTURE).is_none() {
+        let home = tempfile::Builder::new().prefix("sample-").tempdir().unwrap();
+        let root = home.path().canonicalize().unwrap();
+        std::fs::create_dir(root.join("Documents")).unwrap();
+        std::fs::write(root.join("Documents/a.txt"), b"made up").unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "a_first_quick_reading_never_replaces_the_complete_saved_map"])
+            .env("HOME", &root)
+            .env("USERPROFILE", &root)
+            .env(FIXTURE, "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let a = app();
+    let mut settings = a.call(json!({"do":"settings"})).unwrap();
+    settings["careFolderChoice"] = json!(true);
+    settings["careSaveMap"] = json!(true);
+    a.call(json!({"do":"setSettings","settings":settings})).unwrap();
+    let saved = a.dir.path().join("config/care-space-cache.json");
+    let quick = a.call(json!({"do":"careSpace","id":"quick","personal":true})).unwrap();
+    assert_eq!(quick["space"]["continuing"], true);
+    assert!(!saved.exists(), "a quick reading stops early and is not kept");
 }
 
 #[test]
@@ -3587,6 +3643,36 @@ fn system_care_monitoring_requires_consent_and_keeps_only_the_settings_after_res
     assert_eq!(stopped["running"], false);
     assert_eq!(stopped["history"], json!([]));
     assert!(!a.reopen().b.care_monitor().running);
+}
+
+#[test]
+fn turning_background_checks_off_deletes_what_the_weekly_check_saved() {
+    let a = app();
+    let file = a.path("config/system-care-checks.json");
+    let saved = br#"{"lastWeeklyAt":1000,"lastMessageAt":1000,"lowTold":false,"space":[]}"#;
+    let mut settings = a.call(json!({"do":"careMonitor"})).unwrap()["settings"].clone();
+    settings["weekly"] = json!(true);
+    settings["enabled"] = json!(true);
+    std::fs::write(&file, saved).unwrap();
+    a.call(json!({"do":"careSetMonitor","settings":settings})).unwrap();
+    assert!(file.exists());
+    settings["enabled"] = json!(false);
+    let off = a.call(json!({"do":"careSetMonitor","settings":settings})).unwrap();
+    assert!(!file.exists());
+    assert!(off.get("lastWeeklyAt").is_none() && off.get("forecast").is_none());
+    let before = a.b.care_monitor().revision;
+    a.b.care_check_now();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while a.b.care_monitor().revision == before && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let asked = a.b.care_monitor();
+    assert!(asked.revision > before && asked.history[0].home_free.is_some());
+    assert!(!file.exists());
+    // A file that could not be deleted earlier goes at the next start.
+    std::fs::write(&file, saved).unwrap();
+    let _again = a.reopen();
+    assert!(!file.exists());
 }
 
 #[test]
@@ -3709,3 +3795,85 @@ fn clearing_the_cache_leaves_the_new_sheet_of_an_open_workbook() {
 mod office_preview;
 #[path = "office/words.rs"]
 mod office_words;
+
+#[test]
+fn a_film_saved_again_smaller_is_found_by_its_pictures_and_another_film_is_not() {
+    let ffmpeg = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor/ffmpeg/quirehut-ffmpeg");
+    if !ffmpeg.is_file() {
+        assert!(
+            std::env::var_os("FF_NEEDS_MEDIA").is_none(),
+            "media tools are required but missing"
+        );
+        eprintln!("similar video test skipped: media tools are not in vendor/ffmpeg");
+        return;
+    }
+    let a = app();
+    let folder = a.path("films");
+    std::fs::create_dir(&folder).unwrap();
+    let make = |name: &str, size: &str, picture: &dyn Fn(usize, usize, usize) -> u8| {
+        let (w, h) = (160, 120);
+        let raw = a.path("frames.raw");
+        let mut frames = Vec::with_capacity(w * h * 3 * 50);
+        for t in 0..50 {
+            for i in 0..w * h {
+                frames.extend([picture(i % w, i / w, t / 10); 3]);
+            }
+        }
+        std::fs::write(&raw, frames).unwrap();
+        let made = std::process::Command::new(&ffmpeg)
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "rawvideo",
+                "-pixel_format",
+                "rgb24",
+                "-video_size",
+                "160x120",
+                "-framerate",
+                "10",
+                "-i",
+            ])
+            .arg(&raw)
+            .args(["-vf", &format!("scale={size}"), "-c:v", "mpeg4", "-q:v", "4", "-y"])
+            .arg(folder.join(name))
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+    };
+    let film = |x: usize, y: usize, scene: usize| ((x * (scene + 2) + y * 3) % 256) as u8;
+    make("film.mp4", "160:120", &film);
+    make("film small.mov", "80:60", &film);
+    make("other.mp4", "160:120", &|x, y, scene| {
+        (((x / 20 + y / 20 + scene) % 2) * 255) as u8
+    });
+    make("dark.mp4", "160:120", &|_, _, _| 0);
+    *a.shell.folder.lock().unwrap() = Some(folder);
+    let grant = a.call(json!({"do":"pickCareFolder"})).unwrap()["grant"].clone();
+    let found = a
+        .call(json!({"do":"careDuplicates","id":"films","grant":grant,"recursive":true,"photos":true}))
+        .unwrap();
+    assert_eq!(
+        (&found["videos"], &found["videoSkipped"]),
+        (&json!(3), &json!(1)),
+        "{found}"
+    );
+    let groups = found["similarVideos"].as_array().unwrap();
+    assert_eq!(groups.len(), 1, "{found}");
+    let mut names: Vec<_> = groups[0]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["file"]["name"].as_str().unwrap())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(names, ["film small.mov", "film.mp4"]);
+    assert!(groups[0][0]["dataUrl"]
+        .as_str()
+        .unwrap()
+        .starts_with("data:image/jpeg;base64,"));
+    assert!(
+        groups[0][0]["file"].get("token").is_none(),
+        "nothing is offered for removal"
+    );
+}

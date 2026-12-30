@@ -325,6 +325,8 @@ fn main() {
             if let Some(main) = app.get_webview_window("main") {
                 placement::restore(&main, &places.config);
             }
+            // The broker can send a message, so what a click on it does is set first.
+            tray::follow_notices(app.handle());
             app.manage(Broker::new(Arc::new(Desktop(app.handle().clone())), places)?);
             tray::start(app.handle());
             tray::refresh_browser(app.handle());

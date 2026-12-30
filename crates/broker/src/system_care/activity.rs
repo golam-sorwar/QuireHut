@@ -1,13 +1,16 @@
 //! Two explicit, bounded observations. Never inspect arguments, environment or open documents.
+use super::cleanup::CareProgram;
 use serde::Serialize;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::Mutex,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use ts_rs::TS;
 
 mod memory;
+mod quit;
+pub(crate) use quit::quit_app;
 
 // A ceiling on work for an untrusted, rapidly changing process table. Never a display limit.
 const MAX_PROCESSES: usize = 16384;
@@ -72,9 +75,17 @@ struct CareProcess {
     parent: Option<String>,
     memory_bytes: Option<u64>,
     cpu_percent: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    quit_token: Option<String>,
+    /// The app was asked to close normally and is still open.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    quit_asked: Option<bool>,
 }
 
 // The start marker prevents assigning CPU use to a process that reused a PID.
+#[derive(Clone)]
 struct Reading {
     pid: u32,
     parent: u32,
@@ -101,18 +112,106 @@ impl Snapshot {
     }
 }
 
-/// Process names can veto a cache move, never authorise one. A missing
-/// reading leaves editor-generated caches alone.
-pub(super) fn may_be_running(names: &[&str]) -> bool {
-    let running = capture();
+fn running_in(running: &Snapshot, names: &[&str]) -> bool {
     running.partial
-        || running.skipped > 0
         || running.items.is_empty()
         || running.items.iter().any(|r| {
             let name = r.name.to_ascii_lowercase();
             let name = name.strip_suffix(".exe").unwrap_or(&name);
             names.contains(&name)
         })
+}
+
+/// Process names can veto a cache move, never authorise one. Refuse when a
+/// matching process is found or the whole process list failed, not when an
+/// unrelated process exited or had an undisplayable name.
+pub(super) fn may_be_running(names: &[&str]) -> bool {
+    running_in(&listed(), names)
+}
+
+/// Each process with its start, so a number that is used again counts as another process.
+pub(super) type Processes = HashSet<(u32, u64)>;
+
+/// What the process list says about a tool that installs packages or builds projects.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum ToolActivity {
+    Closed,
+    /// Only programs that can run the tool are open.
+    /// The list can't say what such a process does, and its command line is not read.
+    Shared(HashMap<CareProgram, Processes>),
+    /// The tool itself runs, or the list could not be read.
+    Open,
+}
+
+pub(super) fn tool_activity(own: &[&str], shared: &[CareProgram]) -> ToolActivity {
+    let now = listed();
+    if now.partial || now.items.is_empty() {
+        return ToolActivity::Open;
+    }
+    let mut found = HashMap::<_, Processes>::new();
+    for item in &now.items {
+        let name = item.name.to_ascii_lowercase();
+        let name = name.strip_suffix(".exe").unwrap_or(&name);
+        // Linux shows the title that a tool gives itself, such as `npm install`.
+        if own.contains(&name.split(' ').next().unwrap_or(name)) {
+            return ToolActivity::Open;
+        }
+        if let Some(program) = shared.iter().find(|program| program.names().contains(&name)) {
+            found.entry(*program).or_default().insert((item.pid, item.start));
+        }
+    }
+    if found.is_empty() {
+        ToolActivity::Closed
+    } else {
+        ToolActivity::Shared(found)
+    }
+}
+
+/// Made-up programs for tests in another process. The application never sets them.
+static MADE_UP: std::sync::Mutex<Option<Vec<String>>> = std::sync::Mutex::new(None);
+
+/// Let the checks before a cache moves see only these programs, whatever is open on the computer.
+#[doc(hidden)]
+pub fn pretend_programs(names: &[&str]) {
+    let names = names.iter().map(|name| (*name).to_owned()).collect();
+    *MADE_UP.lock().unwrap_or_else(|e| e.into_inner()) = Some(names);
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_PROGRAMS: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The same for one test, because tests of this crate run side by side.
+#[cfg(test)]
+pub(super) fn set_test_programs(names: &[&str]) {
+    let list = names.iter().map(|name| (*name).to_owned()).collect();
+    TEST_PROGRAMS.with(|slot| *slot.borrow_mut() = Some(list));
+}
+
+fn listed() -> Snapshot {
+    #[cfg(test)]
+    if let Some(names) = TEST_PROGRAMS.with(|list| list.borrow().clone()) {
+        return made_up(&names);
+    }
+    let names = MADE_UP.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    names.map_or_else(capture, |names| made_up(&names))
+}
+
+/// The place in the list stands for the process, so one more of a name is a new process.
+fn made_up(names: &[String]) -> Snapshot {
+    let mut all = Snapshot::default();
+    for (name, pid) in names.iter().map(String::as_str).chain(["unrelated-program"]).zip(1..) {
+        all.record(Some(Reading {
+            pid,
+            parent: 1,
+            start: 1,
+            name: name.into(),
+            time: 0,
+            memory: None,
+        }));
+    }
+    all
 }
 
 fn combine(first: Snapshot, last: Snapshot, elapsed: Duration, capacity: Option<f64>) -> CareActivity {
@@ -155,6 +254,8 @@ fn combine(first: Snapshot, last: Snapshot, elapsed: Duration, capacity: Option<
                 parent: None,
                 cpu_percent: percent(ticks.zip(capacity).map(|(ticks, total)| 100. * ticks as f64 / total)),
                 memory_bytes: p.memory.filter(|n| *n <= super::MAX_BYTES),
+                quit_token: None,
+                quit_asked: None,
             });
         }
         let row = groups.entry(p.name.clone()).or_insert_with(|| CareProcess {
@@ -163,6 +264,8 @@ fn combine(first: Snapshot, last: Snapshot, elapsed: Duration, capacity: Option<
             instances: 0,
             cpu_percent: Some(0.),
             memory_bytes: Some(0),
+            quit_token: None,
+            quit_asked: None,
         });
         if row.parent != parent {
             row.parent = None;
@@ -289,7 +392,9 @@ fn measure(running: &Mutex<()>, interval: Duration) -> CareActivity {
     let capacity = capacity(elapsed);
     let mut last = capture();
     memory::measure(&mut last);
+    let offers = quit::offers(&last);
     let mut report = combine(first, last, elapsed, capacity);
+    offers.attach(&mut report.entries);
     if let Some((busy, total)) = delta.filter(|_| elapsed < Duration::from_secs(3)) {
         reconcile(&mut report, busy, total);
     }
@@ -737,5 +842,67 @@ mod tests {
         assert!((sample.system_cpu_percent.unwrap() - 5.).abs() < 0.00001);
         reconcile(&mut sample, 1, 100);
         assert!(sample.system_cpu_percent.is_none());
+    }
+
+    #[test]
+    fn unrelated_skipped_or_oddly_named_processes_do_not_block_editor_cleanup() {
+        let editor = ["code", "code helper", "visual studio code", "electron"];
+        let mut snap = Snapshot::default();
+        snap.record(Some(Reading {
+            name: "Finder".into(),
+            ..row(10, 1, 1)
+        }));
+        // Unreadable process and oddly named unrelated processes increment `skipped`.
+        snap.record(None);
+        snap.record(Some(Reading {
+            name: "tmux: server".into(),
+            ..row(11, 1, 1)
+        }));
+        snap.record(Some(Reading {
+            name: "/usr/bin/helper".into(),
+            ..row(12, 1, 1)
+        }));
+        assert_eq!(snap.skipped, 3);
+        assert!(!running_in(&snap, &editor));
+
+        // Still refuse when the editor itself is running (case-insensitive and .exe).
+        let mut with_editor = Snapshot {
+            items: snap
+                .items
+                .iter()
+                .map(|r| Reading {
+                    name: r.name.clone(),
+                    ..*r
+                })
+                .collect(),
+            partial: false,
+            skipped: snap.skipped,
+        };
+        with_editor.record(Some(Reading {
+            name: "Code.exe".into(),
+            ..row(13, 1, 1)
+        }));
+        assert!(running_in(&with_editor, &editor));
+
+        // Still refuse when the whole process list failed or returned nothing.
+        let partial = Snapshot {
+            items: vec![row(10, 1, 1)],
+            partial: true,
+            skipped: 0,
+        };
+        assert!(running_in(&partial, &editor));
+        assert!(running_in(&Snapshot::default(), &editor));
+
+        // Live check: the current process is detected, while an absent name is not blocked.
+        let own = capture()
+            .items
+            .into_iter()
+            .find(|p| p.pid == std::process::id())
+            .expect("current test executable")
+            .name
+            .to_ascii_lowercase();
+        let own = own.strip_suffix(".exe").unwrap_or(&own);
+        assert!(may_be_running(&[own]));
+        assert!(!may_be_running(&["quirehut-absent-editor-fixture"]));
     }
 }
