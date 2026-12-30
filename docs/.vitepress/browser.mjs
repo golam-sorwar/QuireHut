@@ -152,7 +152,7 @@ const steps = {
     await pause.waitFor()
     assert(await moving() > 0, 'nothing moves again')
   },
-  async 'phones and people who asked for less motion get a still page without the cards'(page) {
+  async 'narrow windows and people who asked for less motion get a still page without the cards'(page) {
     for (const [width, height, reducedMotion] of [[390, 844, 'no-preference'], [1440, 900, 'reduce']]) {
       await page.emulateMedia({ reducedMotion })
       await page.setViewportSize({ width, height })
