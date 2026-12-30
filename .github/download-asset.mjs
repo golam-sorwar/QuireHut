@@ -21,7 +21,9 @@ async function read(args, fd = 'ignore') {
   if (code === 0) return true;
   if (code && args.includes('--allow-escape-sequences') && /^unknown flag: --allow-escape-sequences(?:\r?\n|$)/.test(message))
     return false;
-  const error = new Error('GitHub download failed');
+  // Only the number of the answer is passed on. It says why GitHub refused, and nothing of GitHub's text is shown.
+  const status = message.match(/\bHTTP (\d{3})\b/)?.[1];
+  const error = new Error('GitHub download failed' + (status ? ' (HTTP ' + status + ')' : ''));
   if (
     !/HTTP \d{3}|not found|checksum|certificate|permission denied/i.test(message) &&
     /connection reset by peer|ECONNRESET|unexpected EOF|i\/o timeout/i.test(message)
@@ -30,11 +32,11 @@ async function read(args, fd = 'ignore') {
   throw error;
 }
 
-async function file(endpoint, target) {
+async function file(endpoint, target, accept) {
   const fd = openSync(target, 'wx', 0o600);
   let complete = false;
   try {
-    const args = ['-H', 'Accept: application/octet-stream', 'repos/' + repo + '/' + endpoint];
+    const args = ['-H', 'Accept: ' + accept, 'repos/' + repo + '/' + endpoint];
     if (!(await read(['api', '--allow-escape-sequences', ...args], fd))) {
       assert.equal(fstatSync(fd).size, 0, 'Unexpected partial response');
       await read(['api', ...args], fd);
@@ -63,7 +65,10 @@ export function downloadAsset(kind, id, target, { pause } = {}) {
   assert(kind === 'artifact' || kind === 'asset');
   assert.match(String(id), /^[1-9]\d*$/);
   const endpoint = kind === 'artifact' ? 'actions/artifacts/' + id + '/zip' : 'releases/assets/' + id;
-  return retryDownload(() => file(endpoint, target), pause);
+  // A file of a release is sent as bytes only when asked for bytes. The archive of an artifact is behind a
+  // redirect, and GitHub answers HTTP 415 there to a request for bytes, so it gets the ordinary request.
+  const accept = kind === 'artifact' ? 'application/vnd.github+json' : 'application/octet-stream';
+  return retryDownload(() => file(endpoint, target, accept), pause);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
