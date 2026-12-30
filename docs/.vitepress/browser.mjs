@@ -144,9 +144,22 @@ const steps = {
     assert.equal(await button.getAttribute('aria-expanded'), 'true')
     assert(await card.getByText('Good to know').isVisible())
     assert(await card.getByText('Windows, macOS and Linux').isVisible())
-    assert.match(page.url(), /tools\.html$/)
+    assert.match(page.url(), /tools\.html\?open=compress-pdf$/)
+    // It is still open after a guide and the back button.
+    await card.getByRole('link').click()
+    await page.waitForURL(/pdfs\.html/)
+    await page.goBack()
+    await card.getByText('Good to know').waitFor()
     await button.click()
     assert(!await card.getByText('Good to know').isVisible())
+    assert.match(page.url(), /tools\.html$/)
+  },
+  async 'a closed card says what was not tried or needs a set-up'(page) {
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await page.goto(site + '/tools.html?q=computer+sound')
+    await page.locator('.q-feature-card').filter({ hasText: 'Record computer sound' }).locator('.q-feature-tags').getByText('not tried on a real computer yet').waitFor()
+    await page.goto(site + '/tools.html?q=scan+from+a+device')
+    await page.locator('.q-feature-card').filter({ hasText: 'Scan from a device' }).locator('.q-feature-tags').getByText('optional setup').waitFor()
   },
   async 'every tab on the home page is in sight on a small phone and works from the keyboard'(page) {
     await page.setViewportSize({ width: 320, height: 640 })

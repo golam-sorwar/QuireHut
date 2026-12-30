@@ -51,14 +51,19 @@ const platformLabel = { windows: 'Windows', macos: 'macOS', linux: 'Linux' }
 const everywhere = item => Object.keys(platformLabel).every(os => item.platforms[os] === 'supported')
 const systemsNote = item => {
   const there = Object.keys(platformLabel).filter(os => item.platforms[os] !== 'unavailable')
-  if (there.length === 1) return `${platformLabel[there[0]]} only`
-  return there.length === 3 ? 'Differs by system' : there.map(os => platformLabel[os]).join(' and ')
+  const names = there.map(os => platformLabel[os]).join(' and ')
+  return there.length === 3 ? '' : there.length === 1 ? names + ' only' : names
 }
 const statusLabel = {
   supported: '',
   optional: 'Optional setup',
   experimental: 'Not tried on a real computer yet'
 }
+// What a person should know before opening the card. The same words for several systems are said once.
+const cautions = item => Object.entries(statusLabel).flatMap(([status, label]) => {
+  const systems = Object.keys(platformLabel).filter(os => label && item.platforms[os] === status)
+  return systems.length ? `${systems.map(os => platformLabel[os]).join(' and ')}: ${label.toLowerCase()}` : []
+})
 
 // The address holds everything, so the back button brings it back and a fresh visit starts clean.
 function readAddress() {
@@ -68,6 +73,8 @@ function readAddress() {
   platform.value = platformFilters.some(p => p.id === params.get('os')) ? params.get('os') : 'all'
   releaseOnly.value = someUnreleased && params.get('rel') === '1'
   showAll.value = params.get('all') === '1'
+  opened.clear()
+  for (const id of (params.get('open') || '').split(',')) if (capabilities.some(item => item.id === id)) opened.add(id)
 }
 
 function syncState() {
@@ -83,6 +90,8 @@ function syncState() {
   else url.searchParams.delete('rel')
   if (showAll.value) url.searchParams.set('all', '1')
   else url.searchParams.delete('all')
+  if (opened.size) url.searchParams.set('open', [...opened].join(','))
+  else url.searchParams.delete('open')
   if (url.href !== window.location.href) window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash)
 }
 
@@ -92,9 +101,10 @@ function reset() {
   platform.value = 'all'
   releaseOnly.value = false
   showAll.value = false
+  opened.clear()
 }
 
-watch([query, category, platform, releaseOnly, showAll], syncState)
+watch([query, category, platform, releaseOnly, showAll, opened], syncState)
 
 onMounted(async () => {
   readAddress()
@@ -240,7 +250,8 @@ onUnmounted(() => {
           <p class="q-feature-summary">{{ item.summary }}</p>
           <p v-if="item.requiresVersion || !everywhere(item)" class="q-feature-tags">
             <span v-if="item.requiresVersion" class="qh-pill qh-pill-upcoming">Not in the download yet</span>
-            <span v-if="!everywhere(item)" class="qh-pill qh-pill-subtle">{{ systemsNote(item) }}</span>
+            <span v-if="systemsNote(item)" class="qh-pill qh-pill-subtle">{{ systemsNote(item) }}</span>
+            <span v-for="caution in cautions(item)" :key="caution" class="qh-pill qh-pill-upcoming">{{ caution }}</span>
           </p>
           <p v-if="platform !== 'all' && item.platformNotes?.[platform]" class="q-feature-note">
             <strong>{{ platformLabel[platform] }}:</strong> {{ item.platformNotes[platform] }}
@@ -642,6 +653,9 @@ h2.visually-hidden {
 }
 .q-feature-card.open .q-feature-summary {
   display: block;
+}
+.q-feature-tags .qh-pill {
+  white-space: normal;
 }
 .q-feature-tags {
   display: flex;
