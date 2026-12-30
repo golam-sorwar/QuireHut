@@ -262,19 +262,45 @@ impl Registry {
                 return Err(UNAVAILABLE.into());
             }
         }
-        // Reset can repair a damaged record. Preserve its exact bytes for rollback.
-        let before = Record::bytes(&dir.join(FILE))?;
+        // An oversized damaged record can be reset without ever reading it.
+        // Keep a link to that file until the helper confirms its exit.
+        let file = dir.join(FILE);
+        let mut oversized = None;
+        let before = match fs::symlink_metadata(&file) {
+            Ok(meta) if !meta.is_file() || linked(&meta) => return Err(UNAVAILABLE.into()),
+            Ok(meta) if reset && meta.len() > MAX_RECORD as u64 => {
+                let backup = tempfile::tempdir_in(&dir).map_err(|_| WRITE_ERROR)?;
+                fs::hard_link(&file, backup.path().join(FILE)).map_err(|_| WRITE_ERROR)?;
+                oversized = Some(backup);
+                None
+            }
+            Ok(_) => Some(Record::bytes(&file)?),
+            Err(e) if reset && e.kind() == ErrorKind::NotFound => None,
+            Err(_) => return Err(UNAVAILABLE.into()),
+        };
         let next = if reset {
             Record::fresh()
         } else {
-            let mut next = Record::decode(&before)?;
+            let mut next = Record::decode(before.as_deref().ok_or(DAMAGED)?)?;
             next.change("browser", "disable")?;
             next
         };
         next.write(&dir)?;
         if let Err(error) = commit() {
-            Record::replace(&dir, &before)
-                .map_err(|_| "Browser did not confirm closing. Check your feature settings before continuing.")?;
+            let restored = if let Some(backup) = oversized {
+                let result = fs::rename(backup.path().join(FILE), &file);
+                if result.is_err() {
+                    let _ = backup.keep();
+                }
+                result.is_ok()
+            } else if let Some(bytes) = before {
+                Record::replace(&dir, &bytes).is_ok()
+            } else {
+                fs::remove_file(file).is_ok()
+            };
+            if !restored {
+                return Err("Browser did not confirm closing. Check your feature settings before continuing.".into());
+            }
             return Err(error.into());
         }
         Ok(next.snapshot())
@@ -555,15 +581,21 @@ mod tests {
     #[test]
     fn a_running_browser_can_reset_a_damaged_record_and_cancel_without_changing_it() {
         let (_home, registry, file) = setup();
-        fs::write(&file, b"{").unwrap();
-        assert_eq!(
-            registry.close_browser(true, || Err("cancelled")).err().as_deref(),
-            Some("cancelled")
-        );
-        assert_eq!(fs::read(&file).unwrap(), b"{");
-        registry.close_browser(true, || Ok(())).unwrap();
-        assert_eq!(registry.status().unwrap().guide_text, Some(GUIDE));
-        assert!(!registry.browser_ready());
+        for original in [Some(b"{".to_vec()), Some(vec![9; MAX_RECORD + 1]), None] {
+            if let Some(bytes) = &original {
+                fs::write(&file, bytes).unwrap();
+            } else {
+                fs::remove_file(&file).unwrap();
+            }
+            assert_eq!(
+                registry.close_browser(true, || Err("cancelled")).err().as_deref(),
+                Some("cancelled")
+            );
+            assert_eq!(fs::read(&file).ok(), original);
+            registry.close_browser(true, || Ok(())).unwrap();
+            assert_eq!(registry.status().unwrap().guide_text, Some(GUIDE));
+            assert!(!registry.browser_ready());
+        }
     }
 
     #[test]

@@ -486,25 +486,21 @@ impl DesktopFeatures {
             *slot = None;
         }
         let before = broker.keeps_unsaved();
-        let Some(live) = slot.as_mut() else {
-            let result = broker.run(command);
-            if before != broker.keeps_unsaved() {
-                self.recovery_generation.fetch_add(1, Ordering::Release);
-            }
-            return result;
-        };
         let appearance = broker.appearance();
         let disabling =
             before && matches!(&command, ff_broker::Command::SetSettings { settings, .. } if !settings.keep_unsaved);
-        if disabling {
+        if let Some(live) = slot.as_mut().filter(|_| disabling) {
             live.input
                 .write_all(b"recovery-off\n")
                 .map_err(|_| FfError::invalid(STOP_ERROR))?;
         }
         let result = broker.run(command);
+        // Even a failed disable can have removed a checkpoint, including
+        // between closing a helper and retrying its transfer in a new one.
         if disabling || before != broker.keeps_unsaved() {
             self.recovery_generation.fetch_add(1, Ordering::Release);
         }
+        let Some(live) = slot.as_mut() else { return result };
         if broker.keeps_unsaved() && (!before || disabling) {
             live.input
                 .write_all(b"recovery-on\n")
