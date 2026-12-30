@@ -1190,7 +1190,7 @@ interface CaptureOwner {
 }
 const owners: CaptureOwner[] = [];
 let pendingAction: string | null = null;
-const SETUP_ACTIONS = new Set(['take-screenshot', 'capture-area', 'start-recording', 'show-main']);
+const SETUP_ACTIONS = new Set(['take-screenshot', 'capture-area', 'start-recording', 'toggle-recording', 'show-main']);
 
 /** Registers a mounted Capture view. Setup commands use the visible tab. Live commands use its session. */
 export function registerCaptureOwner(
@@ -1235,6 +1235,9 @@ export function dispatchCaptureAction(action: string, sessionId?: string): boole
   if (sessionId) {
     owner = owners.find((item) => item.session() === sessionId);
     if (!owner) return false;
+  } else if (action === 'toggle-recording') {
+    owner =
+      [...owners].reverse().find((item) => item.live()) ?? [...owners].reverse().find((item) => item.visible()) ?? owners.at(-1);
   } else if (SETUP_ACTIONS.has(action)) {
     owner = [...owners].reverse().find((item) => item.visible()) ?? owners.at(-1);
   } else {

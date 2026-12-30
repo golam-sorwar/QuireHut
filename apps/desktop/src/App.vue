@@ -234,7 +234,11 @@ async function saveAndClose(id: string) {
 function runCaptureAction(action: string) {
   if (!dispatchCaptureAction(action)) {
     const mode =
-      action === 'start-recording' || action === 'pause' || action === 'resume' || action === 'toggle-pause'
+      action === 'start-recording' ||
+      action === 'toggle-recording' ||
+      action === 'pause' ||
+      action === 'resume' ||
+      action === 'toggle-pause'
         ? 'record'
         : 'screenshot';
     openTool('capture', [], { mode });
@@ -261,7 +265,7 @@ useShortcuts({
   jobs: () => showRunning(),
   'capture-shot': () => runCaptureAction('take-screenshot'),
   'capture-area': () => runCaptureAction('capture-area'),
-  'capture-record': () => runCaptureAction('start-recording'),
+  'capture-record': () => runCaptureAction('toggle-recording'),
   'capture-pause': () => runCaptureAction('toggle-pause'),
   'capture-mute': () => runCaptureAction('toggle-mic'),
 });

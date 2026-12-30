@@ -163,6 +163,7 @@ pub fn allowed_control_action(action: &str) -> bool {
             | "take-screenshot"
             | "capture-area"
             | "start-recording"
+            | "toggle-recording"
     )
 }
 
@@ -185,6 +186,12 @@ pub fn resolve_toggle_action(phase: &str, action: &str) -> Option<&'static str> 
         "take-screenshot" => Some("take-screenshot"),
         "capture-area" => Some("capture-area"),
         "start-recording" => Some("start-recording"),
+        "toggle-recording" => match phase {
+            "idle" | "done" => Some("start-recording"),
+            "recording" | "paused" => Some("stop"),
+            "countdown" => Some("discard"),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -523,6 +530,14 @@ mod tests {
         assert_eq!(resolve_toggle_action("idle", "toggle-pause"), None);
         assert_eq!(resolve_toggle_action("paused", "pause"), None);
         assert_eq!(resolve_toggle_action("recording", "resume"), None);
+        assert!(allowed_control_action("toggle-recording"));
+        assert_eq!(
+            resolve_toggle_action("idle", "toggle-recording"),
+            Some("start-recording")
+        );
+        assert_eq!(resolve_toggle_action("recording", "toggle-recording"), Some("stop"));
+        assert_eq!(resolve_toggle_action("paused", "toggle-recording"), Some("stop"));
+        assert_eq!(resolve_toggle_action("countdown", "toggle-recording"), Some("discard"));
         assert!(!detect_capabilities().controller_exclusion_guaranteed);
     }
 

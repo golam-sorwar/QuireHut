@@ -944,6 +944,57 @@ describe('the page', () => {
     expect(tabs.at(-1)).toMatchObject({ tool: 'convert-video', values: { format: 'gif' } });
   });
 
+  it('starts and stops recording from the shortcut while the tab is not in front', async () => {
+    const world_ = world(),
+      sink = store();
+    const w = page(world_.host, sink);
+    await settle();
+    expect(dispatchCaptureAction('toggle-recording')).toBe(true);
+    await settle();
+    Recorder.made[0]!.give(1);
+    await settle();
+    expect(at(w, 'recording-state').attributes('data-phase')).toBe('recording');
+    expect(dispatchCaptureAction('toggle-recording')).toBe(true);
+    await settle();
+    expect(at(w, 'recording-state').attributes('data-phase')).toBe('done');
+    w.unmount();
+  });
+
+  it('stops a paused recording from the shortcut', async () => {
+    const world_ = world(),
+      sink = store();
+    const w = page(world_.host, sink);
+    await settle();
+    expect(dispatchCaptureAction('toggle-recording')).toBe(true);
+    await settle();
+    Recorder.made[0]!.give(1);
+    await settle();
+    await at(w, 'record-pause').trigger('click');
+    await settle();
+    expect(at(w, 'recording-state').attributes('data-phase')).toBe('paused');
+    expect(dispatchCaptureAction('toggle-recording')).toBe(true);
+    await settle();
+    expect(at(w, 'recording-state').attributes('data-phase')).toBe('done');
+    w.unmount();
+  });
+
+  it('cancels a recording countdown from the shortcut', async () => {
+    const world_ = world(),
+      sink = store();
+    const w = page(world_.host, sink);
+    await settle();
+    await at(w, 'record-countdown').setValue('3');
+    expect(dispatchCaptureAction('toggle-recording')).toBe(true);
+    await settle();
+    expect(at(w, 'recording-state').attributes('data-phase')).toBe('countdown');
+    expect(dispatchCaptureAction('toggle-recording')).toBe(true);
+    await settle();
+    expect(at(w, 'recording-state').attributes('data-phase')).toBe('idle');
+    expect(Recorder.made).toHaveLength(0);
+    expect(sink.start).not.toHaveBeenCalled();
+    w.unmount();
+  });
+
   it('never applies a delayed save to a later recording', async () => {
     const sink = store(),
       host = world().host,

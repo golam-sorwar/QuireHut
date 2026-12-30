@@ -1152,6 +1152,13 @@ function handleCaptureAction(action: string) {
   } else if (action === 'start-recording') {
     mode.value = 'record';
     if (!running.value) record();
+  } else if (action === 'toggle-recording') {
+    if (rec.phase === 'countdown') void recorder.cancel();
+    else if (rec.phase === 'recording' || rec.phase === 'paused') void recorder.stop();
+    else {
+      mode.value = 'record';
+      if (!running.value) record();
+    }
   }
 }
 
