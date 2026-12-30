@@ -101,18 +101,21 @@ impl Snapshot {
     }
 }
 
-/// Process names can veto a cache move, never authorise one. A missing
-/// reading leaves editor-generated caches alone.
-pub(super) fn may_be_running(names: &[&str]) -> bool {
-    let running = capture();
+fn running_in(running: &Snapshot, names: &[&str]) -> bool {
     running.partial
-        || running.skipped > 0
         || running.items.is_empty()
         || running.items.iter().any(|r| {
             let name = r.name.to_ascii_lowercase();
             let name = name.strip_suffix(".exe").unwrap_or(&name);
             names.contains(&name)
         })
+}
+
+/// Process names can veto a cache move, never authorise one. Refuse when a
+/// matching process is found or the whole process list failed, not when an
+/// unrelated process exited or had an undisplayable name.
+pub(super) fn may_be_running(names: &[&str]) -> bool {
+    running_in(&capture(), names)
 }
 
 fn combine(first: Snapshot, last: Snapshot, elapsed: Duration, capacity: Option<f64>) -> CareActivity {
@@ -737,5 +740,67 @@ mod tests {
         assert!((sample.system_cpu_percent.unwrap() - 5.).abs() < 0.00001);
         reconcile(&mut sample, 1, 100);
         assert!(sample.system_cpu_percent.is_none());
+    }
+
+    #[test]
+    fn unrelated_skipped_or_oddly_named_processes_do_not_block_editor_cleanup() {
+        let editor = ["code", "code helper", "visual studio code", "electron"];
+        let mut snap = Snapshot::default();
+        snap.record(Some(Reading {
+            name: "Finder".into(),
+            ..row(10, 1, 1)
+        }));
+        // Unreadable process and oddly named unrelated processes increment `skipped`.
+        snap.record(None);
+        snap.record(Some(Reading {
+            name: "tmux: server".into(),
+            ..row(11, 1, 1)
+        }));
+        snap.record(Some(Reading {
+            name: "/usr/bin/helper".into(),
+            ..row(12, 1, 1)
+        }));
+        assert_eq!(snap.skipped, 3);
+        assert!(!running_in(&snap, &editor));
+
+        // Still refuse when the editor itself is running (case-insensitive and .exe).
+        let mut with_editor = Snapshot {
+            items: snap
+                .items
+                .iter()
+                .map(|r| Reading {
+                    name: r.name.clone(),
+                    ..*r
+                })
+                .collect(),
+            partial: false,
+            skipped: snap.skipped,
+        };
+        with_editor.record(Some(Reading {
+            name: "Code.exe".into(),
+            ..row(13, 1, 1)
+        }));
+        assert!(running_in(&with_editor, &editor));
+
+        // Still refuse when the whole process list failed or returned nothing.
+        let partial = Snapshot {
+            items: vec![row(10, 1, 1)],
+            partial: true,
+            skipped: 0,
+        };
+        assert!(running_in(&partial, &editor));
+        assert!(running_in(&Snapshot::default(), &editor));
+
+        // Live check: the current process is detected, while an absent name is not blocked.
+        let own = capture()
+            .items
+            .into_iter()
+            .find(|p| p.pid == std::process::id())
+            .expect("current test executable")
+            .name
+            .to_ascii_lowercase();
+        let own = own.strip_suffix(".exe").unwrap_or(&own);
+        assert!(may_be_running(&[own]));
+        assert!(!may_be_running(&["quirehut-absent-editor-fixture"]));
     }
 }
