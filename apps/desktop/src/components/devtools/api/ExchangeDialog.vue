@@ -355,7 +355,7 @@ strong {
 .pick {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   margin-top: 2px;
   font-size: 12px;
 }
