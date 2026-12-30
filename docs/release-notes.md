@@ -2,26 +2,28 @@ Free PDF, picture and video tools that work on your computer. Your files stay lo
 
 ## Unreleased
 
-These notes describe the current development source, not a published release. The download links below still refer to 1.3.0.
+**Before upgrading from 1.3.0:** Copy the addresses you need from Browser. Save important drafts and any articles you sent to Markdown Studio as files. Then close Browser before installing the update.
 
-- Browser, including Reader Mode, is unavailable in public builds on every system. Compatible local trial builds require you to enable it explicitly. Use your usual browser otherwise.
+Version 1.3.0 enabled Reader Mode by default. The next public release disables Browser, including Reader Mode, on every system. Your bookmarks, saved tab addresses and preferences stay on this device. You can’t manage them in Browser after the update, and they won’t transfer to another browser automatically.
+
+- Browser drafts in 1.3.0 are temporary. Only compatible local trials on Linux and Windows offer Browser draft recovery. These trials require you to enable Browser yourself. Tabs are flat, with an underline marking the selected tab.
 - Writing Assistant remains available for offline edits in Markdown Studio without Browser. Disabling Browser or resetting feature settings keeps saved Browser data. Reset leaves Browser off.
 - Native Quit and window close use the same unsaved-work checks. Asking again does not confirm **Close anyway**. With **Keep unfinished work** on, an unexpected shutdown leaves retained recovery copies available for the next start.
 - Local mail and mock services reject requests carrying browser information. The separate test service restricts page commands and keeps native controls for its test driver. These are not services for sharing over a network.
 
 ## Download
 
-Sizes below are approximate (based on 1.1.0). Verify the actual file size and checksum on the release page before installing.
+The downloads and approximate sizes below are for **1.3.0**. Verify the actual file size and checksum on the release page before installing.
 
 | Your computer | Download | Approx. size | Then |
 | --- | --- | --- | --- |
-| **Windows 10 or 11** (not sure, or no internet) | [**Download Full offline** (.exe)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.3.0/QuireHut-windows-x64-setup.exe) | ~438 MB | Open the file |
-| **Windows 11**, or 10 with WebView2 | [**Download Standard** (.exe)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.3.0/QuireHut-windows-x64-standard-setup.exe) | Smaller, new in 1.3.0 | Open the file |
-| **Mac with Apple silicon** (M1 or later) | [**Download for Apple silicon** (.dmg)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.3.0/QuireHut-macos-apple-silicon.dmg) | ~170 MB | Drag the application to *Applications* |
-| **Mac with Intel** | [**Download for Intel Mac** (.dmg)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.3.0/QuireHut-macos-intel.dmg) | ~180 MB | Drag the application to *Applications* |
-| **Ubuntu 24.04, Debian 13** or later | [**Download for Ubuntu and Debian** (.deb)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.3.0/QuireHut-linux-x64.deb) | ~175 MB | `sudo apt install ./QuireHut-linux-x64.deb` |
-| **Other recent Linux** | [**Download the AppImage**](https://github.com/golam-sorwar/QuireHut/releases/download/v1.3.0/QuireHut-linux-x64.AppImage) | ~243 MB | `chmod +x` the file and open it |
-| Linux x64 with GTK 3 and Python 3 (PyGObject) | [Graphical setup (.tar.gz)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.3.0/QuireHut-linux-x64-setup.tar.gz) | ~243 MB | Extract the archive, then run `python3 QuireHut-Setup/install.py` |
+| **Windows 10 or 11** (not sure, or no internet) | [**Download Full offline** (.exe)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.3.0/QuireHut-windows-x64-setup.exe) | 442 MB | Open the file |
+| **Windows 11**, or 10 with WebView2 | [**Download Standard** (.exe)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.3.0/QuireHut-windows-x64-standard-setup.exe) | 143 MB | Open the file |
+| **Mac with Apple silicon** (M1 or later) | [**Download for Apple silicon** (.dmg)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.3.0/QuireHut-macos-apple-silicon.dmg) | 136 MB | Drag the application to *Applications* |
+| **Mac with Intel** | [**Download for Intel Mac** (.dmg)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.3.0/QuireHut-macos-intel.dmg) | 147 MB | Drag the application to *Applications* |
+| **Ubuntu 24.04, Debian 13** or later | [**Download for Ubuntu and Debian** (.deb)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.3.0/QuireHut-linux-x64.deb) | 137 MB | `sudo apt install ./QuireHut-linux-x64.deb` |
+| **Other recent Linux** | [**Download the AppImage**](https://github.com/golam-sorwar/QuireHut/releases/download/v1.3.0/QuireHut-linux-x64.AppImage) | 234 MB | `chmod +x` the file and open it |
+| Linux x64 with GTK 3 and Python 3 (PyGObject) | [Graphical setup (.tar.gz)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.3.0/QuireHut-linux-x64-setup.tar.gz) | 233 MB | Extract the archive, then run `python3 QuireHut-Setup/install.py` |
 
 Both Windows files install the same app. Standard uses the Microsoft WebView2 already on the PC. If it is missing, Standard says so and changes nothing.
 

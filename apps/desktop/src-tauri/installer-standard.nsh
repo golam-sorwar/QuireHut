@@ -50,9 +50,9 @@ Function CheckQuireHutRuntime
   Push $R1
   ${VersionCompare} $R0 "${BROWSER_WEBVIEW2_MIN}" $R1
   ${If} $R1 == "2"
-    DetailPrint "Microsoft WebView2 $R0 is older than Browser's minimum (${BROWSER_WEBVIEW2_MIN}). Offline tools can still be installed. Ask your administrator to update WebView2. Setup will not download or update WebView2."
+    DetailPrint "Microsoft WebView2 $R0 is older than Browser's minimum (${BROWSER_WEBVIEW2_MIN}). Offline tools can still be installed. Ask your administrator to update WebView2. Updating WebView2 will not enable Browser in this version. Setup will not download or update WebView2."
     ${IfNot} ${Silent}
-      MessageBox MB_OK|MB_ICONEXCLAMATION "Microsoft WebView2 $R0 is older than Browser's minimum (${BROWSER_WEBVIEW2_MIN}).$\r$\n$\r$\nOffline tools can still be installed. Ask your administrator to update WebView2.$\r$\n$\r$\nSetup will not download or update WebView2."
+      MessageBox MB_OK|MB_ICONEXCLAMATION "Microsoft WebView2 $R0 is older than Browser's minimum (${BROWSER_WEBVIEW2_MIN}).$\r$\n$\r$\nOffline tools can still be installed. Ask your administrator to update WebView2. Updating WebView2 will not enable Browser in this version.$\r$\n$\r$\nSetup will not download or update WebView2."
     ${EndIf}
   ${EndIf}
   Pop $R1

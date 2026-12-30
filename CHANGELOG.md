@@ -2,8 +2,9 @@
 
 ## Unreleased
 
-- Keep Browser unavailable in public builds on Linux, macOS and Windows, including Reader Mode. Compatible local trial builds start with Browser disabled and require explicit enablement. An earlier automatic enablement is not consent.
-- Give pages more room in Browser trials. Search open tabs, right-click tabs for actions and use **More → Browser settings** for the theme, search engine, shortcuts, bookmarks bar and Reader layout.
+- Before updating from 1.3.0, copy important addresses, save drafts and articles as files and close Browser. Browser and Reader Mode are no longer available in public builds. Saved bookmarks, tab addresses and preferences stay on your computer, but you cannot manage them in Browser. Compatible local trials require you to enable Browser explicitly.
+- Give pages more room in Browser trials. Flat tabs use a solid underline for the active tab. Search open tabs, right-click tabs for actions and use **More → Browser settings** for the theme, search engine, shortcuts, bookmarks bar and Reader layout.
+- Update intact copies of the 1.3.0 Browser guide without asking for a repair. A disabled or removed guide stays that way.
 - Keep the open article in view if Browser cannot save a bookmark. Leave rejected sources and likely private headings out of suggested Studio filenames.
 - Keep saved Browser data when disabling Browser or resetting feature settings. Reset leaves Browser off. Writing Assistant remains independently available for offline edits in Markdown Studio.
 - Show eligible older bookmarks without rewriting a list that contains hidden addresses. Skip duplicate address suggestions when moving through them with the arrow keys.

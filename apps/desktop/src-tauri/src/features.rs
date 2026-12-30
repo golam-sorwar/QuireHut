@@ -14,9 +14,6 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 // only a version with this build metadata records an explicit Browser choice.
 const OPT_IN: &str = "+browser-opt-in";
 const GUIDE: &str = include_str!("browser-guide.txt");
-// The preview and current build can have the same version. Upgrade only
-// the exact old payload and keep the original sample-guide registry ID.
-const OLD_GUIDE_SHA256: &str = "8277e55caabda3637c275686aa22406ccdb2bae149ce887ab8ea96bccf79464b";
 const FILE: &str = "registry";
 const UNAVAILABLE: &str = "Feature settings could not be read. Check your account permissions.";
 const DAMAGED: &str = "Feature settings are damaged and could not be read. Reset feature settings to restore defaults.";
@@ -376,14 +373,23 @@ impl Registry {
             _ => return Err(UNAVAILABLE.into()),
         }
         let mut record = Record::read(&dir.join(FILE))?;
-        let upgrade = record.choices.sample_guide != State::Removed
-            && record.payload.len() == 4393
-            && Sha256::digest(&record.payload)
+        // A preview can share a release's version. Only replace an exact copy
+        // of the sample guide or the Browser guide shipped in 1.3.0.
+        let previous = match record.payload.len() {
+            4393 => Some("8277e55caabda3637c275686aa22406ccdb2bae149ce887ab8ea96bccf79464b"),
+            2424 => Some("7fb47966da74dc49b705896020f8bcc802658f0f729d728411698370d3e460e8"),
+            2601 => Some("9ab5f4f42fd7abe1c19031022df44ccc2402dc5760ef54bd7b16fff9408602d9"),
+            _ => None,
+        };
+        let upgrade = previous.is_some_and(|hash| {
+            Sha256::digest(&record.payload)
                 .iter()
                 .map(|b| format!("{b:02x}"))
                 .collect::<String>()
-                == OLD_GUIDE_SHA256;
-        if upgrade {
+                == hash
+        });
+        // Repair validates the copy still on disk after a failed upgrade.
+        if upgrade && change != Some(("sample-guide", "repair")) {
             record.payload = GUIDE.as_bytes().to_vec();
             record.stamp();
         }
@@ -498,16 +504,33 @@ mod tests {
 
     #[test]
     fn only_the_verified_previous_guide_upgrades_and_never_enables_a_tool() {
+        for guide in [
+            include_bytes!("sample-guide.txt").as_slice(),
+            include_bytes!("browser-guide-1.3.0.txt").as_slice(),
+        ] {
+            check_guide_upgrade(guide);
+        }
+    }
+
+    fn check_guide_upgrade(guide: &[u8]) {
         let (_home, registry, file) = setup();
         let dir = file.parent().unwrap();
         registry.change("writing-assistant", "disable").unwrap();
         let mut previous = Record::read(&file).unwrap();
-        previous.payload = include_bytes!("sample-guide.txt").to_vec();
+        previous.payload = guide.to_vec();
+        previous.choices.version = "1.3.0".into();
+        previous.choices.browser = State::Ready;
         previous.choices.sample_guide = State::Disabled;
         previous.write(dir).unwrap();
         let updated = registry.status().unwrap();
         assert_eq!(updated.guide, "disabled");
         assert!(updated.guide_text.is_none());
+        assert_eq!(Record::read(&file).unwrap().payload, GUIDE.as_bytes());
+        assert!(!registry.browser_ready() && !registry.writing_ready());
+
+        // A failed automatic write leaves this same guide on disk and offers Repair.
+        previous.write(dir).unwrap();
+        assert_eq!(registry.change("sample-guide", "repair").unwrap().guide, "disabled");
         assert_eq!(Record::read(&file).unwrap().payload, GUIDE.as_bytes());
         assert!(!registry.browser_ready() && !registry.writing_ready());
 

@@ -132,9 +132,11 @@ Developers and IT can read the [technical details of these gaps](limitations-ref
 
 ## Browser preview
 
-In the current development source, Browser is unavailable in public builds on Linux, macOS and Windows. Reader Mode is unavailable too. Use your usual browser for websites, sign-ins, downloads, meetings and screen sharing. This does not announce a published release.
+Version 1.3.0 enabled Reader Mode by default. The next public release disables Browser, including Reader Mode, on every system. Use your usual browser instead.
 
-The following Browser limits apply only to compatible local trial builds. Browser starts disabled and needs explicit enablement in **Settings → Manage Features**. Disabling it or resetting feature settings keeps saved Browser data. Reset leaves Browser off. Writing Assistant remains available independently for offline edits in Markdown Studio.
+**[Before upgrading from 1.3.0](help.md#browser-and-writing-assistant)**, copy the addresses you need, save important drafts and articles sent to Markdown Studio as files, then close Browser. Drafts in 1.3.0 are temporary. Bookmarks, saved tab addresses and preferences stay on this device, but you can’t manage them in Browser after the update. They won’t transfer to another browser automatically.
+
+The following Browser limits apply only to compatible local trials on Linux and Windows. There is no Mac trial. Browser starts disabled. Turn it on in **Settings → Manage Features**. Disabling it or resetting feature settings keeps saved Browser data. Reset leaves Browser off. Writing Assistant remains available independently for offline edits in Markdown Studio.
 
 If Library hides older bookmarks for privacy, the list is read-only. The original bookmarks stay on this device. Turn off **Offer open tabs next time** to stop saving open tabs after clearing history.
 
@@ -142,7 +144,7 @@ In a trial build, Reader Mode shows text and links. Switching tabs can cancel a 
 
 Markdown Studio does not keep merged table cells from Reader. Tables with a few unusually wide rows may appear as lists.
 
-Reader Mode identifies itself as QuireHut Reader and cannot open every site. Current Wikipedia compatibility is unverified. Use **Open in default browser** when a safe address is offered, and review it first. Private details may be removed, so it may not open the exact page. Reading pages on Windows still needs a check on a real computer. On Windows, Browser shortcuts work only after you click the toolbar. On a Mac and on Windows, a click in the other pane of a split does not select it. Choose its tab instead.
+Reader Mode identifies itself as QuireHut Reader and cannot open every site. Current Wikipedia compatibility is unverified. Use **Open in default browser** when a safe address is offered, and review it first. Private details may be removed, so it may not open the exact page. Reading pages on Windows still needs a check on a real computer. On Windows, Browser shortcuts work only after you click the toolbar. On Windows and in version 1.3.0 on Mac, choose the other tab to switch panes in split view. Clicking the pane does not select it.
 
 The Linux preview is not in the installers. Developers can build it from source. It opens some interactive sites. Each tab starts a temporary session. Closing it clears that session. Save drafts first. A site can warn you before navigation, but some sites never do. Calls, camera, microphone and notifications are blocked. Only simple file controls on public pages can open the system picker. A site may receive a file as soon as you select it. Only direct attachment links in **Browse** support [saving a download](help.md#save-a-download-in-the-linux-preview).
 

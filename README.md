@@ -21,6 +21,8 @@ Open CSV, TSV, XLSX, XLSM and ODS files in [Spreadsheet Studio](docs/help.md#dat
 
 ## Download
 
+**Before upgrading from 1.3.0:** Copy the addresses you need from [Browser](docs/help.md#browser-and-writing-assistant). Save important drafts and any articles you sent to Markdown Studio as files, then close Browser before installing. The next public release disables Browser, including Reader Mode, on every system.
+
 [**Help me choose an installer →**](https://quirehut.golamsorwar.com/start.html) or pick your computer below to download the [latest release](https://github.com/golam-sorwar/QuireHut/releases/latest).
 
 | System | Download | Size (v1.3.0) |
@@ -107,9 +109,9 @@ Choose the Debian package for Ubuntu 24.04 or Debian 13 and later. On other rece
 
 ### Browser and Writing Assistant
 
-In the current development source, [Browser](docs/help.md#browser-and-writing-assistant) is unavailable in public builds on Linux, macOS and Windows. This includes Reader Mode. Use your usual browser instead. A compatible local trial build requires explicit enablement in **Settings → Manage Features**. This does not describe a newly published release.
+Version 1.3.0 enabled Reader Mode by default. Its Browser drafts are temporary. After the upgrade, bookmarks, saved tab addresses and preferences stay on this device. You can’t manage them in Browser, and QuireHut won’t transfer them to your usual browser automatically.
 
-**Writing Assistant** remains available independently. Enable it in Settings to review selected text offline in Markdown Studio. Browser drafts and the optional local Ollama action require a compatible trial build with Browser enabled. Disabling Browser or resetting feature settings leaves saved Browser data on this device.
+**Writing Assistant** remains available for offline edits in Markdown Studio. In compatible local trials on Linux and Windows, enable Browser in **Settings → Manage Features** to use Browser drafts or the optional local Ollama action. These trials are unavailable on Mac.
 
 In a trial build, **Keep unfinished work** can retain one Browser draft. Check its recovery message or send it to Markdown Studio and save it. Website edits and temporary sign-ins are not recovered. Browser close review also applies before quitting, installing an update, disabling Browser or resetting features; **Keep open** and **Send to Studio** cancel that action.
 
