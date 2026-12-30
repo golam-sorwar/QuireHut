@@ -1104,6 +1104,11 @@ async function action(label: string, f: () => Promise<void>) {
   }
 }
 function apply(next: Filter[], ordering: Sort[], done?: () => void) {
+  // What is being typed belongs to the row it began in. Another order would give that place to another record.
+  if (draft.value) {
+    message.value = 'Finish the current cell first.';
+    return;
+  }
   void action('Applying view…', async () => {
     ++version;
     const data = await ask<{ rows: number; usedRows?: number; heading: number }>('view', {
@@ -1573,9 +1578,9 @@ const commands = computed<Handlers>(() => {
     filter: open('Filter', !ready),
     saveView: { run: () => views.value?.save(), disabled: analysis || still || !hasFilterOrSort.value },
     slicer: { run: addSlicer, disabled: analysis || still },
-    ...(hasFilterOrSort.value ? { original: { run: () => apply([], []), disabled: !!busy.value } } : {}),
+    ...(hasFilterOrSort.value ? { original: { run: () => apply([], []), disabled: still } } : {}),
     ...(beforeDrill.value
-      ? { back: { run: () => apply(beforeDrill.value!, sort.value, () => (panel.value = 'Summary')), disabled: !!busy.value } }
+      ? { back: { run: () => apply(beforeDrill.value!, sort.value, () => (panel.value = 'Summary')), disabled: still } }
       : {}),
     clean: open('Clean', fixed),
     split: open('Split text', fixed),
@@ -2268,10 +2273,10 @@ void open(pending?.sheet);
                 <option v-for="name in choices" :key="name" :value="name">{{ name }}</option></select
               ><input v-else class="input" aria-label="Value" v-model="value"
             /></label>
-            <button class="btn" :disabled="!!busy || loadingChoices" @click="filter">Apply filter</button>
+            <button class="btn" :disabled="!!busy || loadingChoices || !!draft" @click="filter">Apply filter</button>
             <label><input type="checkbox" v-model="numeric" />Sort as numbers</label>
-            <button class="btn" :disabled="!!busy" @click="order(false)">Sort ascending</button>
-            <button class="btn" :disabled="!!busy" @click="order(true)">Sort descending</button>
+            <button class="btn" :disabled="!!busy || !!draft" @click="order(false)">Sort ascending</button>
+            <button class="btn" :disabled="!!busy || !!draft" @click="order(true)">Sort descending</button>
             <p v-for="(f, i) of filters" :key="i">{{ labels[f.col - 1] }} {{ said(f) }}</p>
           </div>
         </SidePanel>

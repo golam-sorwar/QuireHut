@@ -132,7 +132,14 @@ async fn ready(app: App<'_>, waiting: State<'_, Waiting>, window: WebviewWindow)
 /// The person agreed to close, or nothing was unsaved.
 #[tauri::command]
 async fn leave(app: tauri::AppHandle) -> Result<(), &'static str> {
-    if !quick::finish(&app).await {
+    finish_leave(&app, quick::finish(&app)).await
+}
+
+async fn finish_leave<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    note: impl std::future::Future<Output = bool>,
+) -> Result<(), &'static str> {
+    if !note.await {
         return Err("Finish your quick note before closing.");
     }
     let browser = app.state::<Arc<browser_process::DesktopFeatures>>().inner().clone();
@@ -391,12 +398,31 @@ mod tests {
         request_quit(app.handle());
         request_quit(app.handle());
         assert_eq!(rx.try_iter().count(), 2);
+        // A second Quit while a note is saving or after it failed must ask again.
+        let result = tauri::async_runtime::block_on(finish_leave(app.handle(), async {
+            request_quit(app.handle());
+            assert!(rx.try_recv().is_ok());
+            false
+        }));
+        assert!(result.is_err());
+        request_quit(app.handle());
+        assert!(rx.try_recv().is_ok());
         assert!(!app.state::<Leaving>().0.load(Ordering::Acquire));
         app.state::<updates::Updates>()
             .installing
             .store(true, Ordering::Release);
         request_quit(app.handle());
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn closing_goes_through_the_one_decision() {
+        let main = include_str!("main.rs");
+        let command = main.split_once("\nasync fn leave(").unwrap().1;
+        let body = command.split_once("\n}\n").unwrap().0;
+        assert!(body.contains("finish_leave(&app, quick::finish(&app)).await"), "{body}");
+        assert_eq!(body.matches("quick::finish").count(), 1, "{body}");
+        assert!(!body.contains("app.exit("), "{body}");
     }
 
     /// The tests in a browser reach the commands without the window, so they can't see one that is refused there.

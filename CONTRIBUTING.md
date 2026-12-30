@@ -43,7 +43,7 @@ Use [AGENTS.md](AGENTS.md) as the shared guide for human and AI-assisted changes
 
 After setup run `node scripts/test-cli.mjs` on any platform. Add `--heif` when testing a libheif-enabled worker. The script runs both binaries with matching Cargo settings. Tests use synthetic inputs and check exit codes 0 (success), 1 (item failure) and 2 (invalid request). Password prompts require an interactive terminal. Never pass passwords as arguments.
 
-Run the local checks first. GitHub then runs only **Pull request checks**: the title, the repository rules, the scripts, formatting, the page tests and the website, on one Linux machine. The engine, the other systems and the installers are tested in full on the frozen commit of a release. Say in the pull request what you ran yourself and on which system.
+Run the local checks first, and keep the pull request a draft while you still change it. Once it is ready for review, GitHub runs only **Pull request checks**: the title, the repository rules, the scripts, formatting, the page tests and the website, on one Linux machine. The engine, the other systems and the installers are tested in full on the frozen commit of a release. Say in the pull request what you ran yourself and on which system.
 
 The Office test uses Python isolated mode. Install packages in an activated virtual environment and verify with `python -I -c "import docx, pptx, openpyxl, PIL, numpy"`. The HEIC fixture needs an actual working HEVC encoder.
 
