@@ -44,10 +44,10 @@ Continue only if the checksum matches, you trust the source and your device poli
 
 Repairs after a careful second look at 1.3.0. There are no new tools. If you have 1.3.0, this update is worth installing.
 
-- **Your work:** text you are still typing in a cell stays in its own row. An open quick note is saved before an update or a Quit from a menu. Closing asks about unsaved work again after a note could not be saved.
-- **Document Studio:** page numbers keep headers and footers on even pages, and keep how later sections count. A section break after a cover page can be saved. Editing a header keeps its content controls.
-- **Spreadsheet Studio:** tables in sheets with buttons, slicers or linked data are written where the file format wants them. Very long groups keep their levels.
-- **Notes & Reminders:** picture and link tools work from the keyboard. Imports say what they shortened.
+- **Your work:** text you are still typing in a cell stays in its own row. An open quick note is saved before an update or a Quit from a menu. If it can't be saved, QuireHut stays open and says so. Closing asks about unsaved work again after a note could not be saved.
+- **Document Studio:** page numbers keep headers and footers on even pages, and keep how later sections count. A section break after a cover page can be saved. Editing a header keeps its content controls around words.
+- **Spreadsheet Studio:** a new table in a sheet with buttons or tick boxes from Excel is written where the file format wants it. Making ordinary cells of a table also takes away its slicers and its link to a source. In a sheet with more than 20,000 groups, grouping rows keeps the later ones.
+- **Notes & Reminders:** picture and link tools work from the keyboard. An import says when a long footnote was shortened or a moving picture stands still.
 - **Email Sandbox:** a message with comments that never close no longer takes half a minute to open.
 - **History:** **Clear history** says that saved spreadsheet views go too, and **Clear private notes** leaves them alone.
 
