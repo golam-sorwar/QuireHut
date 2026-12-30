@@ -139,8 +139,10 @@ Developers and IT can read about [video encoders on each system](limitations-ref
 
 ## Browser preview
 
-Reader Mode accepts public HTTPS pages and plain text in UTF-8. It displays text and links without running site scripts. The [Linux development preview](help.md#test-a-local-project-on-linux) also opens interactive HTTPS pages and local web projects that allow access. It is not in the installers.
+In the current development source, Browser is unavailable in public builds on every system, including Reader Mode. The formats below apply only to compatible local trial builds after explicit enablement in **Settings → Manage Features**. This is not a published release announcement.
+
+In those builds, Reader Mode accepts public HTTPS pages and plain text in UTF-8. It displays text and links without running site scripts. The [Linux development preview](help.md#test-a-local-project-on-linux) also opens interactive HTTPS pages and local web projects that allow access. It is not in public installers.
 
 In interactive HTTPS tabs on Linux, the new-tab menu accepts ordinary public HTTPS links. You can review the destination and open it with a separate sign-in or in Reader Mode.
 
-Writing Assistant works with plain text in a Browser draft. The Linux preview also offers rewriting in some website text boxes. Markdown Studio uses offline edits. For rich text, check the formatting after pasting a suggestion.
+Writing Assistant remains available for offline plain-text edits in Markdown Studio without Browser. A Browser draft requires an enabled trial build. With **Keep unfinished work** on, one Browser draft can be recovered locally. **Send to Studio** opens it as Markdown; check the receipt and save important text. Website fields and sign-ins are not recovered. The Linux preview also offers rewriting in some website text boxes. For rich text, check the formatting after pasting a suggestion.

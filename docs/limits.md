@@ -162,4 +162,6 @@ The Linux preview handles one download at a time per interactive tab. Finish or 
 
 **Offer open tabs next time** keeps up to 32 tabs.
 
-Browser memory targets are preferences. They never cap the number of open tabs. Only inactive reading pages with a safe address can unload. Live sites and development sessions can keep using memory above the target. For a very large text field, copy a shorter selection to the temporary draft.
+Browser memory targets are preferences. They never cap the number of open tabs. Only inactive reading pages with a safe address can unload. Live sites and development sessions can keep using memory above the target. For a very large text field, copy a shorter selection to the Browser draft.
+
+With **Keep unfinished work** on, Browser can retain one draft of up to 1,048,576 bytes. Longer drafts cannot be recovered; copy important text before closing. Recovery does not include website fields or sign-ins.

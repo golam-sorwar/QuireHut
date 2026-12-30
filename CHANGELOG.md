@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- Keep Browser unavailable in public builds on Linux, macOS and Windows, including Reader Mode. Compatible local trial builds start with Browser disabled and require explicit enablement. An earlier automatic enablement is not consent.
+- Keep saved Browser data when disabling Browser or resetting feature settings. Reset leaves Browser off. Writing Assistant remains independently available for offline edits in Markdown Studio.
+- Reuse the open Markdown document when sending the same loaded Reader article twice. Show whether Studio opened the text and whether it kept a recovery copy.
+- Retain one Browser draft in compatible trials when **Keep unfinished work** is on. Pause recovery on conflicting text and keep earlier Browser copies unchanged when recovery is turned off. Remove a transferred copy only after Markdown Studio confirms durable receipt for that exact draft; newer edits remain separate.
+- Review Browser drafts, temporary sessions and downloads before Quit, update installation, disable or feature reset. Keep open and Send to Studio cancel the action rather than forcing Browser to close. Sending keeps Browser open for review; a downloaded update remains ready.
+- Identify Reader Mode requests as QuireHut Reader. Open only the reviewed safe address in the default browser, with no fallback to a rejected address or transfer of sign-in state.
+- Route native Quit and window close through the same unsaved-work checks. Repeating Quit does not approve discarding work. Preserve retained recovery copies on an unexpected shutdown when **Keep unfinished work** is on.
+- Restrict Email Sandbox and mock HTTP services to local test clients. Reject browser and proxy request metadata, and stop SMTP connections that send HTTP.
+- Require a new webhook inbox token on every start. Use **Copy token** and send it in the `X-QuireHut-Token` header from a local test client. The inbox rejects browser-origin metadata and masks the token in captured messages and exports. The mock server and Email Sandbox REST API do not use this token.
+- Keep the unshipped test harness local. Require a matching page origin for page commands and a separate test-driver token for native dialog answers, file injection and shell controls.
+
 ## 1.3.0 · Studios, notes and a Browser
 
 Everything since 1.1.0. Version 1.2.0 was never published, so its changes are here too.

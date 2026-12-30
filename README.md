@@ -106,9 +106,11 @@ Choose the Debian package for Ubuntu 24.04 or Debian 13 and later. On other rece
 
 ### Browser and Writing Assistant
 
-Search for [Browser](docs/help.md#browser-and-writing-assistant) on Home to find something on the web, bookmark a page or read public HTTPS content in **Reader Mode**. The window starts locally. Review a destination before connecting. For sign-ins and interactive sites, use **Open in default browser**. The downloads on every system work this way. Interactive pages are a [preview for developers](docs/help.md#test-a-local-project-on-linux) who build QuireHut on Linux themselves.
+In the current development source, [Browser](docs/help.md#browser-and-writing-assistant) is unavailable in public builds on Linux, macOS and Windows. This includes Reader Mode. Use your usual browser instead. A compatible local trial build requires explicit enablement in **Settings → Manage Features**. This does not describe a newly published release.
 
-Enable **Writing Assistant** in Settings to review selected text in a Browser draft or Markdown Studio. Basic edits work offline. In Browser, you can choose your own running Ollama service.
+**Writing Assistant** remains available independently. Enable it in Settings to review selected text offline in Markdown Studio. Browser drafts and the optional local Ollama action require a compatible trial build with Browser enabled. Disabling Browser or resetting feature settings leaves saved Browser data on this device.
+
+In a trial build, **Keep unfinished work** can retain one Browser draft. Check its recovery message or send it to Markdown Studio and save it. Website edits and temporary sign-ins are not recovered. Browser close review also applies before quitting, installing an update, disabling Browser or resetting features; **Keep open** and **Send to Studio** cancel that action.
 
 ## First steps
 

@@ -1,5 +1,14 @@
 Free PDF, picture and video tools that work on your computer. Your files stay local, no account or usage tracking is required, optional update checks start off, and the local Email Sandbox never delivers mail.
 
+## Unreleased
+
+These notes describe the current development source, not a published release. The download links below still refer to 1.3.0.
+
+- Browser, including Reader Mode, is unavailable in public builds on every system. Compatible local trial builds require you to enable it explicitly. Use your usual browser otherwise.
+- Writing Assistant remains available for offline edits in Markdown Studio without Browser. Disabling Browser or resetting feature settings keeps saved Browser data. Reset leaves Browser off.
+- Native Quit and window close use the same unsaved-work checks. Asking again does not confirm **Close anyway**. With **Keep unfinished work** on, an unexpected shutdown leaves retained recovery copies available for the next start.
+- Local mail and mock services reject requests carrying browser information. The separate test service restricts page commands and keeps native controls for its test driver. These are not services for sharing over a network.
+
 ## Download
 
 Sizes below are approximate (based on 1.1.0). Verify the actual file size and checksum on the release page before installing.
