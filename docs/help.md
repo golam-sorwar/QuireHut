@@ -22,7 +22,7 @@ When you leave an open document for Home, check its name or choose **Choose anot
 
 Check the list of files left out before you start. A result can have both saved files and unfinished work. Resolve the file problems before retrying. On Home, choose **Keep** to cancel discarding changes or forgetting an interrupted job.
 
-The sidebar is **Home**, **All tools** and **History**, with **Settings** at the bottom. While work is going on or waiting, **Running** and a number appear above **Settings**. Shortcuts you pin sit under **Pinned**. The button beside the name collapses the sidebar to icons. Unpinning only removes the shortcut. **All tools** still lists every operation. An open PDF or picture stays in its tab when the next action fits it.
+The sidebar is **Home**, **All tools** and **History**, with **Settings** at the bottom. While work is going on or waiting, **Running** and a number appear above **Settings**. Shortcuts you pin sit under **Pinned**. The button beside the name collapses the sidebar to icons. Unpinning only removes the shortcut. **All tools** still lists every operation. Choose a group beside the list to see only its tools, with a short description of each. An open PDF or picture stays in its tab when the next action fits it.
 
 ![QuireHut home and tool shortcuts](screenshots/home-light.webp)
 
@@ -472,7 +472,7 @@ If you see **Saved notes couldn’t be read**, the saved notes are damaged. Noth
 
 ## Many files
 
-Open **All tools → Batch and recipes** to run the same steps on many files. To keep it in the sidebar, choose the pin on its card. One damaged file doesn't stop the rest. Save the steps as a recipe to reuse them, or attach them to a folder so new files are handled while the application is open.
+Open **All tools → Batch and recipes** to run the same steps on many files. To keep it in the sidebar, point at it and choose the pin. One damaged file doesn't stop the rest. Save the steps as a recipe to reuse them, or attach them to a folder so new files are handled while the application is open.
 
 Use **Try one file** to inspect a draft. The trial leaves your destination folder untouched. Choose **Run all** with the file count when you are ready. Filter the results by **Done**, **With a notice** or **Failed**. **Try failed again** leaves successful and cancelled files alone.
 

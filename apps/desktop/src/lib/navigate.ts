@@ -32,19 +32,21 @@ export const FRESH_HOME = [
   'markdown-studio',
 ] as const;
 
-export type Family =
-  | 'PDF'
-  | 'Image'
-  | 'Media'
-  | 'Markdown'
-  | 'Spreadsheets'
-  | 'Documents'
-  | 'Productivity'
-  | 'Files'
-  | 'Capture'
-  | 'Developer'
-  | 'System'
-  | 'Batch';
+/** The places on All tools, in the order they are shown. */
+export const shelves = [
+  'Studios',
+  'Edit PDF',
+  'Organise pages',
+  'Convert to PDF',
+  'Convert from PDF',
+  'Scan and read',
+  'Protect and review',
+  'Images',
+  'Video Tools',
+  'Audio Tools',
+  'Automate',
+] as const;
+export type Shelf = (typeof shelves)[number];
 
 const PDF_MODES = new Set(['view', 'edit', 'add', 'annotate', 'form', 'redact', 'pages']);
 
@@ -52,20 +54,28 @@ export function isPdfMode(mode: string): boolean {
   return PDF_MODES.has(mode);
 }
 
-/** Display filter. The original eight groups stay on each tool for lookup. */
-export function familyOf(id: string, group: string): Family {
-  if (id === 'data-studio' || id === 'tables' || id === 'pdf-to-excel' || id === 'pdf-to-csv') return 'Spreadsheets';
-  if (id === 'document-studio') return 'Documents';
-  if (id === 'notes') return 'Productivity';
-  if (id === 'files' || id === 'copy-files') return 'Files';
-  if (id === 'capture') return 'Capture';
-  if (id === 'developer-tools' || id === 'browser') return 'Developer';
-  if (id === 'system-care') return 'System';
-  if (id === 'batch') return 'Batch';
-  if (id === 'markdown-studio' || id === 'markdown-to-pdf' || id === 'pdf-to-markdown') return 'Markdown';
-  if (group === 'Video Tools' || group === 'Audio Tools' || id === 'repair-media') return 'Media';
-  if (group === 'Images' || id.endsWith('-image') || id === 'remove-background' || id === 'restore') return 'Image';
-  return 'PDF';
+/** Whole workspaces, which a person looks for by name and not by what they do to a file. */
+const STUDIOS = new Set([
+  'data-studio',
+  'document-studio',
+  'markdown-studio',
+  'notes',
+  'capture',
+  'files',
+  'system-care',
+  'developer-tools',
+  'browser',
+]);
+
+/** Where a tool stands on All tools. The original eight groups stay on each tool for lookup. */
+export function shelfOf(id: string, group: string): Shelf {
+  if (STUDIOS.has(id)) return 'Studios';
+  if (group === 'Convert') {
+    if (id.endsWith('-to-pdf') || id === 'archive-pdf') return 'Convert to PDF';
+    if (id.startsWith('pdf-to-') || id === 'tables' || id === 'extract-images') return 'Convert from PDF';
+    return 'Scan and read';
+  }
+  return shelves.find((name) => name === group) ?? 'Automate';
 }
 
 export interface DocRef {

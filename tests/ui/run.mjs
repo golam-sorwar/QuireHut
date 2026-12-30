@@ -5505,6 +5505,18 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
           .map((item) => item.innerText),
       );
       assert.deepEqual(uneven, [], `cards with uneven space or a covered name at ${width}px`);
+      const cut = await page
+        .locator('.tool-item strong')
+        .evaluateAll((names) => names.filter((n) => n.scrollWidth > n.clientWidth).map((n) => n.innerText));
+      assert.deepEqual(cut, [], `names cut off at ${width}px`);
+      // The marks of a row come into it when it is pointed at. Nothing below may move.
+      const row = page.locator('.tool-item').filter({ hasText: 'Fill many copies of a form' });
+      const tall = async () => (await row.boundingBox()).height;
+      await page.mouse.move(0, 0);
+      const before = await tall();
+      await row.hover();
+      assert.ok(await row.locator('.star').evaluate((b) => b.clientWidth > 20 && getComputedStyle(b).opacity === '1'));
+      assert.equal(await tall(), before, `a row grows when it is pointed at, at ${width}px`);
     }
     // Reading that takes a moment is shown, by name.
     let release;

@@ -1,5 +1,15 @@
 import inventory from './fixtures/tool-inventory.json';
-import { carriedFile, decideOpen, directAction, familyOf, FRESH_HOME, keepDraft, KEPT_HOME, signAllowed } from '@/lib/navigate';
+import {
+  carriedFile,
+  decideOpen,
+  directAction,
+  FRESH_HOME,
+  keepDraft,
+  KEPT_HOME,
+  shelfOf,
+  shelves,
+  signAllowed,
+} from '@/lib/navigate';
 import { previewMatches } from '@/lib/local_ops';
 import { findTools, groups, homeTools, tools } from '@/lib/tools';
 import { describe, expect, it } from 'vitest';
@@ -95,10 +105,17 @@ describe('where a tool opens', () => {
     expect(homeTools([], 'kept').popular.map((t) => t.id)).toEqual([...KEPT_HOME]);
   });
 
-  it('adds a display family without taking a tool out of its group', () => {
-    expect(familyOf('files', 'Automate')).toBe('Files');
-    expect(familyOf('edit-pdf', 'Edit PDF')).toBe('PDF');
+  it('gives every tool one place on All tools without taking it out of its group', () => {
+    expect(shelfOf('files', 'Automate')).toBe('Studios');
+    expect(shelfOf('edit-pdf', 'Edit PDF')).toBe('Edit PDF');
+    expect(shelfOf('images-to-pdf', 'Convert')).toBe('Convert to PDF');
+    expect(shelfOf('tables', 'Convert')).toBe('Convert from PDF');
+    expect(shelfOf('ocr', 'Convert')).toBe('Scan and read');
     expect(tools.find((t) => t.id === 'files')?.group).toBe('Automate');
+    const sizes = shelves.map((name) => tools.filter((t) => shelfOf(t.id, t.group) === name).length);
+    expect(Math.min(...sizes)).toBeGreaterThan(0);
+    // A place that grows past this is too long to take in at a glance.
+    expect(Math.max(...sizes)).toBeLessThanOrEqual(20);
   });
 
   it('carries the open session and refuses a signature after the document changes', () => {
