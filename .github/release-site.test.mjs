@@ -2,25 +2,36 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { repo, owner } from './owner-merge.mjs';
+import { repo } from './owner-merge.mjs';
 import { files } from './verify-release.mjs';
-import { checkManifest, metadataRevision } from './release-site.mjs';
+import { checkManifest, describe, onSite, refresh } from './release-site.mjs';
 
 const version = '1.2.3';
 const sha = 'a'.repeat(40);
-const merged = 'b'.repeat(40);
 const checksum = 'SHA256SUMS.txt';
 const digest = (value) => createHash('sha256').update(value).digest('hex');
 
-test('only the protected metadata job receives the owner credential', () => {
-  const workflow = readFileSync('.github/workflows/prepare-release.yml', 'utf8');
-  const website = workflow.split('\n  website:\n')[1].split('\n  report:\n')[0];
-  assert.match(website, /^    environment: release-metadata$/m);
-  assert.match(website, /^          GH_TOKEN: \$\{\{ secrets\.RELEASE_PR_TOKEN \}\}$/m);
-  assert.equal(workflow.split('secrets.RELEASE_PR_TOKEN').length, 2);
+const website = () =>
+  readFileSync('.github/workflows/prepare-release.yml', 'utf8').split('\n  website:\n')[1].split('\n  report:\n')[0];
+
+test('the download page needs no personal token and its job cannot write to the repository', () => {
+  assert(!website().includes('secrets.'));
+  assert.match(website(), /^          GH_TOKEN: \$\{\{ github\.token \}\}$/m);
+  assert.match(website(), /^      contents: read$/m);
+  assert(!/contents: write|pull-requests:/.test(website()));
 });
 
-test('the metadata update rejects an installer changed after verification even if the manifest itself is unchanged', () => {
+test('the published website reads the public release, and other builds use the copy in the repository', () => {
+  const steps = readFileSync('.github/workflows/site.yml', 'utf8').split('\n      - name: ');
+  const at = (name) => steps.findIndex((step) => step.startsWith(name));
+  const step = steps[at('Read the latest public release')];
+  assert.match(step, /^        if: inputs\.package$/m);
+  assert.match(step, /releases\/latest" \| node scripts\/release-meta\.mjs --gh-json -/);
+  assert(at('Read the latest public release') < at('Build and verify documentation'));
+  assert.match(readFileSync('.github/workflows/pages.yml', 'utf8'), /site\.yml\n    with:\n      package: true\n/);
+});
+
+test('the update of the page rejects an installer changed after verification even if the manifest itself is unchanged', () => {
   const expected = files
     .filter((name) => name !== checksum)
     .sort()
@@ -53,71 +64,83 @@ test('the metadata update rejects an installer changed after verification even i
   assert.throws(verify);
 });
 
-function state() {
-  const data = { 'README.md': 'readme', 'docs/.vitepress/release-assets.json': 'index' };
-  const responses = {
-    'commits/main': {
-      sha: merged,
-      parents: [{ sha }],
-      files: Object.keys(data).map((filename) => ({ status: 'modified', filename })),
-    },
-    ['commits/' + merged + '/pulls']: [
-      {
-        user: { login: owner, type: 'User' },
-        head: { ref: 'work/downloads-v' + version, repo: { full_name: repo } },
-        base: { ref: 'main', repo: { full_name: repo } },
-        merged_at: '2026-01-01T00:00:00Z',
-        merge_commit_sha: merged,
-      },
-    ],
-  };
-  for (const [file, text] of Object.entries(data)) {
-    responses['contents/' + file + '?ref=' + merged] = {
-      type: 'file',
-      encoding: 'base64',
-      content: Buffer.from(text).toString('base64'),
-    };
-  }
-  const options = { sha, version, data, report: () => {} };
-  const get = (path, body) => {
-    assert.equal(body, undefined);
-    assert(Object.hasOwn(responses, path), path);
-    return responses[path];
-  };
-  return { responses, run: (update) => metadataRevision(options, get, update ?? (() => assert.fail('Unexpected write'))) };
-}
+const release = {
+  tag_name: 'v' + version,
+  published_at: '2026-01-02T03:04:05Z',
+  assets: files.map((name) => ({ name, size: 142_000_000 })),
+};
+const pageFor = (shown) =>
+  [
+    shown.tag,
+    shown.checksumsUrl,
+    ...Object.values(shown.assets).map(
+      (a) => 'href="https://github.com/' + repo + '/releases/latest/download/' + a.filename + '" ' + a.size,
+    ),
+  ].join('\n');
 
-test('the first update and a read-only retry verify both files on the deployed commit', async () => {
-  const first = state();
-  first.responses['commits/main'].sha = sha;
-  assert.equal(
-    await first.run((main, ref) => {
-      assert.equal(main.sha, sha);
-      assert.equal(ref, 'work/downloads-v' + version);
-      main.sha = merged;
-      return merged;
-    }),
-    merged,
-  );
-  assert.equal(await state().run(), merged);
+test('the page must show the version and every download of the release', () => {
+  const shown = describe(release);
+  assert.equal(shown.tag, 'v' + version);
+  assert.equal(Object.keys(shown.assets).length, 7);
+  const html = pageFor(shown);
+  assert(onSite(html, shown));
+  assert(!onSite(html.replace('.dmg"', '.old"'), shown));
+  assert(!onSite(html.replace(shown.tag, 'obsolete'), shown));
 });
 
-test('a retry rejects unrelated commits, ambiguous PRs and altered metadata without writing', async () => {
-  for (const change of [
-    (main) => (main.parents[0].sha = merged),
-    (main) => main.files.push({ filename: 'other', status: 'modified' }),
-    (_, prs) => (prs[0].user.login = 'other'),
-    (_, prs) => (prs[0].head.ref = 'work/other'),
-    (_, prs) => (prs[0].head.repo.full_name = 'someone/QuireHut'),
-    (_, prs) => (prs[0].merge_commit_sha = sha),
-    (_, prs) => prs.push(prs[0]),
-    (_, __, responses) => (responses['contents/README.md?ref=' + merged].content = ''),
-    (_, __, responses) => (responses['contents/docs/.vitepress/release-assets.json?ref=' + merged].content = ''),
+test('the README links every installer that the website shows', () => {
+  const shown = JSON.parse(readFileSync('docs/.vitepress/release-assets.json', 'utf8'));
+  const linked = [...readFileSync('README.md', 'utf8').matchAll(/^\|.*\/releases\/latest\/download\/([^)]+)\).* \d+ MB \|$/gm)];
+  assert.deepEqual(linked.map((m) => m[1]).sort(), Object.keys(shown.assets).sort());
+});
+
+function build({ pages, conclusion = null, workflow = 'active', answer = { workflow_run_id: 7 } }) {
+  const shown = describe(release);
+  const posts = [];
+  const run = refresh({
+    shown,
+    tries: 4,
+    wait: async () => {},
+    report: () => {},
+    page: () => {
+      const next = pages.shift();
+      if (next === 'unreadable') throw new Error('HTTP 404');
+      return next ? pageFor(shown) : 'v0.0.1';
+    },
+    get: async (path) => {
+      const name = path.match(/^actions\/workflows\/(.+)\.yml$/)?.[1];
+      if (name) return { path: '.github/workflows/' + name + '.yml', state: name === 'pages' ? workflow : 'active' };
+      assert.equal(path, 'actions/runs/7');
+      if (conclusion === 'missing') throw new Error('HTTP 404');
+      return { conclusion };
+    },
+    post: async (path, body) => {
+      posts.push([path, body]);
+      return answer;
+    },
+  });
+  return { posts, run };
+}
+
+test('the website is built once and the job waits until people see the release', async () => {
+  for (const conclusion of [null, 'success', 'cancelled', 'missing']) {
+    const { posts, run } = build({ pages: [false, 'unreadable', true], conclusion });
+    assert.equal(await run, 7);
+    assert.deepEqual(posts, [['actions/workflows/pages.yml/dispatches', { ref: 'main' }]]);
+  }
+});
+
+test('a failed build, an old page and a stopped workflow are reported and nothing is started twice', async () => {
+  for (const [options, reason, started] of [
+    [{ pages: [], conclusion: 'failure' }, /website build 7 failed/, 1],
+    [{ pages: [], conclusion: 'timed_out' }, /website build 7 failed/, 1],
+    [{ pages: [], conclusion: 'startup_failure' }, /website build 7 failed/, 1],
+    [{ pages: [], conclusion: 'success' }, /does not show v1\.2\.3 yet/, 1],
+    [{ pages: [], answer: '' }, /Ambiguous dispatch/, 1],
+    [{ pages: [true], workflow: 'disabled_manually' }, /pages.yml is enabled/, 0],
   ]) {
-    const { responses, run } = state();
-    change(responses['commits/main'], responses['commits/' + merged + '/pulls'], responses);
-    let writes = 0;
-    await assert.rejects(run(() => writes++));
-    assert.equal(writes, 0);
+    const { posts, run } = build(options);
+    await assert.rejects(run, reason);
+    assert.equal(posts.length, started);
   }
 });
