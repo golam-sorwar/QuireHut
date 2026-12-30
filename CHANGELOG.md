@@ -18,6 +18,7 @@
 - Identify Reader Mode requests as QuireHut Reader. Open only the reviewed safe address in the default browser, with no fallback to a rejected address or transfer of sign-in state.
 - Route native Quit and window close through the same unsaved-work checks. Repeating Quit does not approve discarding work. Preserve retained recovery copies on an unexpected shutdown when **Keep unfinished work** is on.
 - Restore the previous recovery setting if clearing copies fails. Warn that some copies may already be gone.
+- Spreadsheet Studio: open a new dropdown list with **Alt+↓** as soon as its arrow appears. The arrow no longer disappears briefly after you add the list.
 - Restrict Email Sandbox and mock HTTP services to local test clients. Reject browser and proxy request metadata, and stop SMTP connections that send HTTP.
 - Require a new webhook inbox token on every start. Use **Copy token** and send it in the `X-QuireHut-Token` header from a local test client. The inbox rejects browser-origin metadata and masks the token in captured messages and exports. The mock server and Email Sandbox REST API do not use this token.
 - Keep the unshipped test harness local. Require a matching page origin for page commands and a separate test-driver token for native dialog answers, file injection and shell controls.
