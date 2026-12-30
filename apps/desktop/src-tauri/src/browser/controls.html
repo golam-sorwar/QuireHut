@@ -701,7 +701,7 @@
       <h2>Performance and downloads</h2>
       <button id="manageMemory">Manage tabs, memory and downloads</button>
     </div>
-    <div class="group"><h2>About QuireHut Browser</h2><p>Development trial. Reader Mode shows text without scripts or cookies. Use More to return to QuireHut.</p></div>
+    <div class="group"><h2>About QuireHut Browser</h2><p>Development trial. Reader Mode shows text without scripts or cookies.<span id="returnHint"> Use More to return to QuireHut.</span></p></div>
     <p id="noSettings" hidden>No matching settings. Try a shorter search.</p>
   </div>
 </dialog>
@@ -1563,6 +1563,11 @@ function renderArticle(current) {
 }
 window.ownerDisconnected = () => {
   ownerNotice = 'Browser lost contact with QuireHut. Copy unsaved work, paste it into another document and save it before closing Browser.';
+  const back = extraTools.querySelector('[data-action="return-to-app"]');
+  if (document.activeElement === back) closePopup(true);
+  back.hidden = true;
+  byId('returnHint').textContent = '';
+  if (settings.open) settingsSearch.oninput();
   if (state) renderArticle();
   window.writingDisconnected?.(ownerNotice);
   if (state) renderNotices(state.readers?.some(reader => reader.current && reader.private), false);

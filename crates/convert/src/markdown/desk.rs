@@ -12,8 +12,8 @@ use crate::builtin::{
     ink::{Ink, Op, Page},
 };
 use ff_core::{
-    FfError, MdBlockKind as Block, MdChange, MdCommand, MdCompared, MdEdit, MdExtensions, MdFrame, MdHeading,
-    MdInlineKind as Kind, MdPart, MdPatch, MdPiece, MdRange, MdState, MdStep, MdTree, Result,
+    FfError, MdBlock, MdBlockKind as Block, MdChange, MdCommand, MdCompared, MdEdit, MdExtensions, MdFrame, MdHeading,
+    MdInline, MdInlineKind as Kind, MdPart, MdPatch, MdPiece, MdRange, MdState, MdStep, MdTree, Result,
 };
 use std::{collections::HashMap, ops::Range};
 
@@ -459,9 +459,26 @@ impl Desk {
             ..Default::default()
         };
         for (k, i) in list.iter().enumerate() {
-            let mut b = tree.blocks[*i].clone();
+            let source = &tree.blocks[*i];
+            // The preview reads code as one string. Quoted lines can otherwise each cost a full record.
+            let mut b = if matches!(source.kind, Block::Code { .. }) && source.inlines.len() > 1 {
+                MdBlock {
+                    kind: source.kind.clone(),
+                    attributes: source.attributes.clone(),
+                    inlines: vec![MdInline {
+                        kind: Kind::Text,
+                        range: source.content,
+                        text: self.doc.code(*i),
+                        parent: None,
+                        next: 1,
+                    }],
+                    ..*source
+                }
+            } else {
+                source.clone()
+            };
             b.parent = (k > 0).then(|| b.parent.map_or(0, |q| (q as usize).saturating_sub(by) as u32));
-            if k > 0 && tree.blocks[*i].parent == Some(p.at as u32) {
+            if k > 0 && source.parent == Some(p.at as u32) {
                 b.parent = Some(0);
             }
             b.next = if k == 0 { list.len() } else { b.next as usize - by } as u32;
@@ -491,9 +508,9 @@ impl Desk {
                     out.html.push((k, html));
                 }
                 Block::Code { language, .. } if !language.is_empty() => {
-                    let own = self.doc.code(*i);
+                    let own = b.inlines.first().map_or("", |n| n.text.as_str());
                     if own.len() <= COLOURED {
-                        out.hues.push((k, hues(language, &own)));
+                        out.hues.push((k, hues(language, own)));
                     }
                 }
                 _ => {}

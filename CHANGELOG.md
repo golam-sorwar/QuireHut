@@ -38,6 +38,10 @@
 - Find formulas that use a cell in hidden rows and folded-away columns too, and go to a result there with a clear word when it stays hidden.
 - Keep the reading choices of a delimited file across reading it again when the columns keep their headings, and show the changes of saved cleaning steps again when their panel reopens.
 - Warn about a linked sheet in an OpenDocument workbook when opening it, as with outside links in Excel files.
+- Markdown Studio keeps edits marked as unsaved if it can’t confirm the latest text. Try **Save** again to send the full text. Long code examples inside quotes now open and save without overwhelming the preview.
+- In Browser trials, hide **Return to QuireHut** when the main window disconnects. If **Send to Studio** had keyboard focus in the close dialog, focus moves to **Keep open**.
+- Keep line breaks, blank lines and indentation when sending plain text and preformatted examples from Reader Mode to Markdown Studio.
+- Keep words and numbers separate when sending a short code example with a line break from Reader Mode to Markdown Studio.
 
 ## 1.3.3 · Keep earlier files and work across retries
 

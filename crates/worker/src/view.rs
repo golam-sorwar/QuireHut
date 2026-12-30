@@ -682,7 +682,10 @@ impl Viewer {
                     answer(MdAnswer::Pieces(d.look(from as usize, count.min(500) as usize)))
                 }
                 MdWish::Steps { steps } => {
-                    let (patch, change, made) = d.steps(steps)?;
+                    let (patch, change, made) = d.steps(steps).inspect_err(|_| {
+                        // The broker can replay only whole batches. Drop any partially applied steps.
+                        self.desks.remove(&id);
+                    })?;
                     told(MdTold::Answer(Box::new(MdAnswer::Patch(Box::new(patch), change)), made))
                 }
                 MdWish::Command { at, command } => answer(MdAnswer::Change(d.command(at, &command)?)),
