@@ -1,6 +1,7 @@
 //! Settings, recipes and folder rules as small private JSON files.
 use crate::{command::Sides, print::PrintOptions};
 use ff_core::{
+    capture::CaptureSettings,
     recipe::{Conflict, Recipe},
     Anchor, FfError, OcrProfile, PrintSetup, ResizeMode, Resource, Result,
 };
@@ -200,6 +201,7 @@ pub struct Settings {
     pub clip_email: ClipLimit,
     pub clip_messaging: ClipLimit,
     pub markdown: MarkdownView,
+    pub capture: CaptureSettings,
     /// Sidebar shortcuts. Nothing is pinned unless the person chooses it.
     #[serde(default)]
     pub pins: Vec<String>,
@@ -270,6 +272,7 @@ impl Default for Settings {
                 height: 720,
             },
             markdown: MarkdownView::default(),
+            capture: CaptureSettings::default(),
             pins: Vec::new(),
             home_set: "fresh".into(),
             spreadsheet_name_seen: true,
@@ -364,6 +367,7 @@ impl Settings {
                 .iter()
                 .all(|l| l.len() <= 400 && l.iter().all(|i| ff_core::languages::valid_id(i)));
         if ok {
+            self.capture.check()?;
             Ok(())
         } else {
             Err(FfError::invalid("a setting is out of range"))
@@ -606,6 +610,20 @@ mod tests {
         assert!(s.pins.is_empty());
         assert_eq!(Settings::default().home_set, "fresh");
         assert!(Settings::default().pins.is_empty());
+    }
+    #[test]
+    fn an_old_settings_file_opens_with_default_capture_settings() {
+        let old: Settings = serde_json::from_str(r#"{"theme":"dark","markdown":{"mode":"source"}}"#).unwrap();
+        assert_eq!(old.capture, ff_core::capture::CaptureSettings::default());
+        assert!(old.check().is_ok());
+        let mut changed = old.clone();
+        changed.capture.native = ff_core::capture::NativeCapture::Off;
+        changed.capture.format = "mp4".into();
+        let reopened: Settings = serde_json::from_slice(&serde_json::to_vec(&changed).unwrap()).unwrap();
+        assert_eq!(reopened, changed);
+        assert!(reopened.check().is_ok());
+        changed.capture.name_pattern = "\n".into();
+        assert!(changed.check().is_err());
     }
     #[test]
     fn a_way_of_printing_is_kept_whole() {
