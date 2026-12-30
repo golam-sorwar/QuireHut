@@ -116,7 +116,7 @@ fn decode_pixel(bytes: &[u8], order: ByteOrder) -> u32 {
 }
 
 fn row_stride(width: u32, bits_per_pixel: u8, scanline_pad: u8) -> Result<usize> {
-    if bits_per_pixel == 0 || bits_per_pixel % 8 != 0 || bits_per_pixel > 32 {
+    if bits_per_pixel == 0 || !bits_per_pixel.is_multiple_of(8) || bits_per_pixel > 32 {
         return Err(FfError::invalid("the screen picture has an unsupported pixel format"));
     }
     if !matches!(scanline_pad, 8 | 16 | 32) {
