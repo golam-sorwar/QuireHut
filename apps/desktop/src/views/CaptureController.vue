@@ -1,6 +1,7 @@
 <script setup lang="ts">
 /** Compact, draggable, always-on-top recording bar synchronized with the main Capture & Record session. */
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import AppIcon from '@/components/AppIcon.vue';
 import { nativeCaptureControl, nativeCaptureState, onCaptureState, type CaptureSessionSnapshot } from '@/lib/bridge';
 import { duration } from '@/lib/capture';
 
@@ -17,8 +18,6 @@ const state = ref<CaptureSessionSnapshot>({
   controllerOpen: true,
   excludedFromCapture: false,
 });
-const compact = ref(false);
-const menuOpen = ref(false);
 const confirmingDiscard = ref(false);
 let stopListen: (() => void) | undefined;
 
@@ -32,7 +31,6 @@ const statusLabel = computed(() => {
 });
 
 async function send(action: string) {
-  menuOpen.value = false;
   confirmingDiscard.value = false;
   await nativeCaptureControl(action, state.value.sessionId);
 }
@@ -42,10 +40,7 @@ onMounted(async () => {
   if (current) state.value = current;
   stopListen = await onCaptureState((next) => {
     state.value = next;
-    if (next.phase !== 'recording' && next.phase !== 'paused') {
-      confirmingDiscard.value = false;
-      menuOpen.value = false;
-    }
+    if (next.phase !== 'recording' && next.phase !== 'paused') confirmingDiscard.value = false;
   });
 });
 
@@ -62,80 +57,85 @@ onBeforeUnmount(() => {
       <span class="timer num" role="timer" aria-label="Elapsed recording time">{{ duration(state.elapsedMs) }}</span>
     </div>
 
-    <div v-if="confirmingDiscard" class="controls">
+    <div v-if="confirmingDiscard" class="controls" role="group" aria-label="Confirm discard">
       <span class="confirm-text">Discard take?</span>
-      <button type="button" class="ctrl danger" @click="send('discard')">Discard</button>
-      <button type="button" class="ctrl" @click="confirmingDiscard = false">Keep</button>
+      <button type="button" class="ctrl danger" aria-label="Discard" title="Discard this recording" @click="send('discard')">
+        <AppIcon name="trash" :size="18" />
+      </button>
+      <button type="button" class="ctrl" aria-label="Keep" title="Keep this recording" @click="confirmingDiscard = false">
+        <AppIcon name="undo" :size="18" />
+      </button>
     </div>
 
-    <div v-else class="controls">
+    <div v-else class="controls" role="group" aria-label="Recording actions">
       <button
-        v-if="!compact && state.micOn"
+        v-if="state.micOn"
         type="button"
         class="ctrl"
         :class="{ active: !state.micMuted }"
         :aria-pressed="!state.micMuted"
+        :aria-label="state.micMuted ? 'Unmute' : 'Mute'"
         :title="state.micMuted ? 'Unmute microphone' : 'Mute microphone'"
         @click="send('toggle-mic')"
       >
-        {{ state.micMuted ? 'Mic off' : 'Mic' }}
+        <AppIcon :name="state.micMuted ? 'mic-off' : 'mic'" :size="18" />
       </button>
-      <button
-        v-if="!compact && active"
-        type="button"
-        class="ctrl"
-        title="Add a bookmark at the current time"
-        @click="send('bookmark')"
-      >
-        Mark
-      </button>
-      <button v-if="state.phase === 'recording'" type="button" class="ctrl" @click="send('pause')">Pause</button>
-      <button v-else-if="state.phase === 'paused'" type="button" class="ctrl primary" @click="send('resume')">Resume</button>
-      <button v-if="active" type="button" class="ctrl danger" @click="send('stop')">Stop</button>
-      <button
-        type="button"
-        class="ctrl"
-        :aria-expanded="menuOpen"
-        aria-label="More recording controls"
-        @click="menuOpen = !menuOpen"
-      >
-        More
-      </button>
-    </div>
-
-    <div v-if="menuOpen" class="popover" role="menu">
-      <button
-        type="button"
-        class="pop-item"
-        role="menuitem"
-        @click="
-          compact = !compact;
-          menuOpen = false;
-        "
-      >
-        {{ compact ? 'Expand bar' : 'Compact bar' }}
-      </button>
-      <button type="button" class="pop-item" role="menuitem" @click="send('show-main')">Show QuireHut</button>
       <button
         v-if="active"
         type="button"
-        class="pop-item danger"
-        role="menuitem"
-        @click="
-          confirmingDiscard = true;
-          menuOpen = false;
-        "
+        class="ctrl"
+        aria-label="Bookmark"
+        title="Add a bookmark at the current time"
+        @click="send('bookmark')"
       >
-        Discard recording…
+        <AppIcon name="bookmark" :size="18" />
       </button>
-      <button type="button" class="pop-item" role="menuitem" @click="send('hide-controller')">Hide bar</button>
+      <button
+        v-if="state.phase === 'recording'"
+        type="button"
+        class="ctrl"
+        aria-label="Pause"
+        title="Pause the recording"
+        @click="send('pause')"
+      >
+        <AppIcon name="pause" :size="18" />
+      </button>
+      <button
+        v-else-if="state.phase === 'paused'"
+        type="button"
+        class="ctrl primary"
+        aria-label="Resume"
+        title="Resume the recording"
+        @click="send('resume')"
+      >
+        <AppIcon name="play" :size="18" />
+      </button>
+      <button
+        v-if="active"
+        type="button"
+        class="ctrl danger"
+        aria-label="Stop"
+        title="Stop and keep the recording"
+        @click="send('stop')"
+      >
+        <AppIcon name="stop" :size="18" />
+      </button>
+      <button
+        v-if="active"
+        type="button"
+        class="ctrl"
+        aria-label="Discard"
+        title="Discard this recording"
+        @click="confirmingDiscard = true"
+      >
+        <AppIcon name="trash" :size="18" />
+      </button>
     </div>
   </div>
 </template>
 
 <style scoped>
 .bar {
-  position: relative;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -153,7 +153,7 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 8px;
-  min-width: 0;
+  flex: none;
 }
 .dot {
   width: 9px;
@@ -175,20 +175,25 @@ onBeforeUnmount(() => {
 .timer {
   color: var(--muted);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 .controls {
   display: flex;
   align-items: center;
   gap: 6px;
+  flex: none;
 }
 .ctrl {
-  height: 30px;
-  padding: 0 10px;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  padding: 0;
   border: 1px solid var(--line);
   border-radius: var(--r-s);
   background: var(--raised);
   color: var(--ink);
-  font-size: 12px;
   cursor: pointer;
 }
 .ctrl:hover {
@@ -212,36 +217,6 @@ onBeforeUnmount(() => {
 .confirm-text {
   font-size: 12px;
   color: var(--muted);
-}
-.popover {
-  position: absolute;
-  right: 8px;
-  bottom: 48px;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 150px;
-  padding: 4px;
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: var(--r-s);
-  box-shadow: var(--shadow-2);
-  z-index: 10;
-}
-.pop-item {
-  text-align: left;
-  padding: 6px 8px;
-  border: none;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--ink);
-  font-size: 12px;
-  cursor: pointer;
-}
-.pop-item:hover {
-  background: var(--sunken);
-}
-.pop-item.danger {
-  color: var(--danger);
+  white-space: nowrap;
 }
 </style>

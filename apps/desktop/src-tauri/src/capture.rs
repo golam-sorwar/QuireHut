@@ -333,7 +333,7 @@ pub fn capture_controller(app: AppHandle, session: State<'_, CaptureSession>, op
     let url = WebviewUrl::App("index.html?window=capture-controller".into());
     let win = WebviewWindowBuilder::new(&app, "capture-controller", url)
         .title("QuireHut Recording")
-        .inner_size(460.0, 56.0)
+        .inner_size(560.0, 56.0)
         .resizable(false)
         .decorations(false)
         .always_on_top(true)
