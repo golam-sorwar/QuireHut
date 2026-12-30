@@ -256,6 +256,7 @@ interface Results {
   careRecovery: CareRecovery;
   careShowRecovery: null;
   careRestore: CareResult;
+  careTrashItems: CareResult;
   careDiscardCache: CareResult;
   careHistory: CareHistoryReview;
   cancelSystemCare: null;

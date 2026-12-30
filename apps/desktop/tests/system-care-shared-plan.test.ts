@@ -314,4 +314,34 @@ describe('A shared review across rooms', () => {
     expect(requestFor('careDiscardCache')).toEqual([{ ...undo[0], confirmation: 'DELETE' }]);
     expect(run.parts.value[0]?.discarded).toEqual([script]);
   });
+
+  it('moves copies, leftovers and project builds to Trash from the results screen and offers Open Trash', async () => {
+    const { plan, view, run, combine, change } = await open();
+    combine();
+    expect(plan.add('project', group('builds', bytecode), ['build'])).toBe(true);
+    run.review();
+    run.confirmed.value = true;
+    await run.apply();
+    change({ busy: false });
+    await nextTick();
+    const trashButtons = view.findAll('[data-testid=sc-check-trash]');
+    expect(trashButtons).toHaveLength(3);
+    call.mockImplementation(async (name, args) => {
+      if (name === 'careTrashItems') return receipt(args, 'trashed');
+      return answer(name, args);
+    });
+    await trashButtons[0]!.trigger('click');
+    await nextTick();
+    const dialog = view.get('[role="dialog"]');
+    expect(dialog.text()).toContain('empty');
+    await dialog.get('[data-testid=sc-trash-confirm]').trigger('click');
+    await flushPromises();
+    expect(requestFor('careTrashItems')).toEqual([{ batch: 'receipt-personal', items: ['copy'] }]);
+    expect(view.text()).toContain('empty');
+    change({ busy: false });
+    await nextTick();
+    await view.get('[data-testid=sc-open-trash]').trigger('click');
+    await flushPromises();
+    expect(call).toHaveBeenCalledWith('careOpenTrash');
+  });
 });

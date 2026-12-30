@@ -149,7 +149,9 @@ function toggle() {
         <p v-if="current.allowed">
           Undo in Safety Net.
           {{
-            mode === 'cleanup' || mode === 'privacy' ? 'Deleting the held copy ends undo.' : 'You can only restore these files.'
+            mode === 'cleanup' || mode === 'privacy'
+              ? 'Deleting the held copy ends undo.'
+              : 'After review, you can restore these files or move them to Trash.'
           }}
         </p>
         <button

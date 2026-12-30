@@ -221,6 +221,38 @@ describe('cleanup review and recovery', () => {
     expect(call).toHaveBeenLastCalledWith('careRestore', { batch: 'secret-copies', items: [copy.id] });
   });
 
+  it('moves copies, leftovers and project builds to Trash and offers Open Trash', async () => {
+    const { panel, click } = open();
+    const leftoverItem = { ...cache, id: 'left-1', source: 'Discord', name: 'Cache item left' };
+    const projectItem = { ...cache, id: 'proj-1', source: 'Rust · incremental builds', name: 'incremental / dep-graph.bin' };
+    call.mockResolvedValueOnce({
+      unavailable: 0,
+      batches: [
+        { batch: 'secret-copies', cache: false, when: 3000, items: [copy] },
+        { batch: 'secret-leftover', cache: false, leftover: true, when: 2000, items: [leftoverItem] },
+        { batch: 'secret-project', cache: false, project: true, when: 1000, items: [projectItem] },
+      ],
+    });
+    await click('recovery');
+    expect(panel.findAll(field('discard'))).toHaveLength(0);
+    expect(panel.findAll(field('trash-batch'))).toHaveLength(3);
+    await panel.findAll(field('trash-batch'))[0]!.trigger('click');
+    await flushPromises();
+    const dialog = panel.get('[role="dialog"]').text();
+    expect(dialog).toContain('Move to Trash');
+    expect(dialog).toContain('empty');
+    expect(panel.find(field('discard-word')).exists()).toBe(false);
+    expect(panel.get(field('clean-confirm')).attributes('disabled')).toBeUndefined();
+    call.mockResolvedValueOnce({ batch: 'secret-copies', outcomes: [{ ...copy, status: 'trashed' }] });
+    await click('clean-confirm');
+    expect(call).toHaveBeenLastCalledWith('careTrashItems', { batch: 'secret-copies', items: [copy.id] });
+    const result = panel.get(field('clean-results')).text();
+    expect(result).toContain('In Trash');
+    expect(result).toContain('empty');
+    await click('open-trash');
+    expect(call).toHaveBeenLastCalledWith('careOpenTrash');
+  });
+
   it('names just the chosen file and restores only that item from a larger group', async () => {
     const { panel, click } = open();
     call.mockResolvedValueOnce(records);

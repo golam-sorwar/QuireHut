@@ -60,7 +60,10 @@ const mode = ref<PlanKind>('cleanup');
 const prefs = ref<'history' | 'ignore'>();
 const word = ref('');
 const discard = ref<number>();
+const trashIndex = ref<number>();
 const batch = computed(() => (discard.value === undefined ? undefined : parts.value[discard.value]));
+const trashBatch = computed(() => (trashIndex.value === undefined ? undefined : parts.value[trashIndex.value]));
+const binName = computed(() => (props.context.snapshot?.platform === 'windows' ? 'Recycle Bin' : 'Trash'));
 const changing = computed(() => props.context.busy || !props.context.visible || !!savingSettings.value || pending.value);
 const result = computed(() => parts.value.flatMap((p) => p.moved));
 
@@ -128,11 +131,24 @@ function open(card: Card) {
 function close() {
   word.value = '';
   discard.value = undefined;
+  trashIndex.value = undefined;
 }
 function remove() {
   if (discard.value === undefined || word.value !== 'DELETE') return;
   void finish(discard.value, 'discard', word.value);
   close();
+}
+function moveToTrash() {
+  if (trashIndex.value === undefined) return;
+  void finish(trashIndex.value, 'trash', '');
+  close();
+}
+async function openTrash() {
+  try {
+    await call('careOpenTrash');
+  } catch {
+    message.value = 'Could not open ' + binName.value + '. Open it in your file manager.';
+  }
 }
 async function ignore(source: string) {
   const key = keyFor(source);
@@ -523,9 +539,16 @@ async function undoAll() {
     <article v-for="(part, i) in parts" :key="part.kind" class="care-card" data-testid="sc-check-outcome">
       <h3>{{ labels[part.kind] }}</h3>
       <p role="status">
-        {{ part.moved.length }} held · {{ part.restored.length }} restored · {{ part.discarded.length }} deleted ·
-        {{ part.skipped.length }} skipped · {{ part.failed.length }} unverified
+        {{ part.moved.length }} held · {{ part.restored.length }} restored ·
+        <template v-if="part.trashed.length">{{ part.trashed.length }} in {{ binName }} · </template>
+        {{ part.discarded.length }} deleted · {{ part.skipped.length }} skipped · {{ part.failed.length }} unverified
       </p>
+      <div v-if="part.trashed.length" class="care-actions">
+        <p class="care-note grow">Space comes back only when you empty {{ binName }}. QuireHut never empties it.</p>
+        <button type="button" class="btn" data-testid="sc-open-trash" :disabled="changing" @click="openTrash">
+          <AppIcon name="trash" :size="16" />Open {{ binName }}
+        </button>
+      </div>
       <p v-if="part.failed.length || part.skipped.length" class="care-note">
         A file may have changed, moved or been in use. Check Recovery before trying again.
       </p>
@@ -560,9 +583,11 @@ async function undoAll() {
                   ? 'Restored'
                   : part.discarded.includes(item)
                     ? 'Deleted'
-                    : part.skipped.includes(item)
-                      ? 'Skipped'
-                      : 'Unverified'
+                    : part.trashed.includes(item)
+                      ? 'In ' + binName
+                      : part.skipped.includes(item)
+                        ? 'Skipped'
+                        : 'Unverified'
             }}
           </li>
         </ul>
@@ -587,6 +612,16 @@ async function undoAll() {
         >
           Free this space now · {{ bytes(total(part.moved)) }}
         </button>
+        <button
+          type="button"
+          class="btn"
+          :disabled="changing || part.moved.some((item) => protectedSource(item.source, settings.careIgnored))"
+          v-if="part.kind === 'copies' || part.kind === 'leftovers' || part.kind === 'project'"
+          data-testid="sc-check-trash"
+          @click="trashIndex = i"
+        >
+          <AppIcon name="trash" :size="16" />Move to {{ binName }} · {{ bytes(total(part.moved)) }}
+        </button>
       </div>
     </article>
   </template>
@@ -604,6 +639,26 @@ async function undoAll() {
       <button type="button" class="btn" @click="close">Cancel</button
       ><button type="button" class="btn danger" :disabled="word !== 'DELETE' || changing" @click="remove">
         Delete permanently
+      </button>
+    </div>
+  </ModalDialog>
+  <ModalDialog v-if="trashBatch" :title="'Move to ' + binName + '?'" @close="close">
+    <p>
+      {{ plural(trashBatch.moved.length, 'item') }} · {{ exact(total(trashBatch.moved)) }}.
+      {{
+        trashBatch.kind === 'copies'
+          ? 'Your verified kept original stays in place. You can still restore moved copies from ' + binName + '.'
+          : 'You can restore these files from ' + binName + '.'
+      }}
+      Space comes back only when you empty {{ binName }}. QuireHut never empties it.
+    </p>
+    <ul class="care-list scroll chosen" tabindex="0">
+      <li v-for="item in trashBatch.moved" :key="item.id">{{ item.source }} · {{ item.name }} · {{ bytes(item.bytes) }}</li>
+    </ul>
+    <div class="care-actions">
+      <button type="button" class="btn" @click="close">Cancel</button
+      ><button type="button" class="btn primary" data-testid="sc-trash-confirm" :disabled="changing" @click="moveToTrash">
+        Move to {{ binName }}
       </button>
     </div>
   </ModalDialog>

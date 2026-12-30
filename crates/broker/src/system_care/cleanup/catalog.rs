@@ -48,6 +48,9 @@ impl Kind {
                 | Self::Go
         )
     }
+    pub(super) fn trashable(self) -> bool {
+        matches!(self, Self::Copy | Self::Leftover | Self::Project)
+    }
     fn days(self) -> u64 {
         match self {
             Self::Chromium | Self::Firefox => 7,

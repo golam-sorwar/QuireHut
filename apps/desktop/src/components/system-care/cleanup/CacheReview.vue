@@ -33,7 +33,7 @@ type Review = 'quick' | 'copies' | 'caches' | 'recovery' | 'leftovers';
 type Batch = Omit<CareBatch, 'when'>;
 type Change =
   | ({ action: 'move'; plan: string } & Pick<Batch, 'cache' | 'leftover' | 'project' | 'items'>)
-  | ({ action: 'restore' | 'discard'; groups?: CareBatch[] } & Batch);
+  | ({ action: 'restore' | 'discard' | 'trash'; groups?: CareBatch[] } & Batch);
 const reading = ref<Review | null>(null);
 function countEntries(inventory: AppsInventory | null, kind: 'app' | 'startup' | 'background') {
   const sources = inventory?.sources.filter((source) => source.kind === kind) ?? [];
@@ -125,6 +125,7 @@ const enabled = computed(
     !changing.value &&
     (!leftover.value || (!!props.leftoverPlan && !props.browser)),
 );
+const binName = computed(() => (props.context.snapshot?.platform === 'windows' ? 'Recycle Bin' : 'Trash'));
 function canDiscard(batch: Batch) {
   return (
     !leftover.value &&
@@ -135,10 +136,14 @@ function canDiscard(batch: Batch) {
     !batch.items.some((item) => protectedSource(item.source, settings.careIgnored))
   );
 }
+function canTrash(batch: Batch) {
+  return !props.browser && !batch.cache && !batch.items.some((item) => protectedSource(item.source, settings.careIgnored));
+}
 const ready = computed(() => {
   const change = confirmation.value;
   if (!enabled.value || !change?.items.length) return false;
   if (change.action === 'discard') return canDiscard(change) && word.value === 'DELETE';
+  if (change.action === 'trash') return canTrash(change);
   return (!change.cache && !change.leftover && !change.project) || closed.value;
 });
 const metric = computed(() => {
@@ -225,11 +230,22 @@ const progress = {
 const restoringAll = computed(() => confirmation.value?.action === 'restore' && !!confirmation.value.groups);
 const shownItems = ref(80);
 const restoringOne = computed(() => confirmation.value?.action === 'restore' && confirmation.value.items.length === 1);
-const titles = { move: 'Move to Recovery?', restore: 'Restore this batch?', discard: 'Permanently delete this cache batch?' };
-const buttons = { move: 'Move to Recovery', restore: 'Restore batch', discard: 'Delete permanently' };
+const titles = computed(() => ({
+  move: 'Move to Recovery?',
+  restore: 'Restore this batch?',
+  discard: 'Permanently delete this cache batch?',
+  trash: 'Move to ' + binName.value + '?',
+}));
+const buttons = computed(() => ({
+  move: 'Move to Recovery',
+  restore: 'Restore batch',
+  discard: 'Delete permanently',
+  trash: 'Move to ' + binName.value,
+}));
 const status: Record<string, string> = {
   moved: 'Moved to Recovery',
   restored: 'Restored',
+  trashed: 'In Trash',
   conflict: 'Name in use · Nothing replaced',
   skipped: 'Skipped · Check Recovery',
   unverified: 'Change unverified · Inspect Recovery',
@@ -389,8 +405,15 @@ function preview() {
   };
 }
 
-function inspect(batch: Batch, action: 'restore' | 'discard') {
-  if (!enabled.value || (action === 'discard' && !canDiscard(batch))) return;
+async function openTrash() {
+  try {
+    await call('careOpenTrash');
+  } catch {
+    message.value = 'Could not open ' + binName.value + '. Open it in your file manager.';
+  }
+}
+function inspect(batch: Batch, action: 'restore' | 'discard' | 'trash') {
+  if (!enabled.value || (action === 'discard' && !canDiscard(batch)) || (action === 'trash' && !canTrash(batch))) return;
   confirmation.value = { ...batch, action };
 }
 
@@ -452,11 +475,13 @@ async function confirm() {
           ? change.groups
             ? await restoreGroups(change.groups, current)
             : await call('careRestore', { batch: change.batch, items: change.items.map((item) => item.id) })
-          : await call('careDiscardCache', {
-              batch: change.batch,
-              items: change.items.map((item) => item.id),
-              confirmation: 'DELETE',
-            });
+          : change.action === 'trash'
+            ? await call('careTrashItems', { batch: change.batch, items: change.items.map((item) => item.id) })
+            : await call('careDiscardCache', {
+                batch: change.batch,
+                items: change.items.map((item) => item.id),
+                confirmation: 'DELETE',
+              });
     if (current !== visit) return;
     result.value = reply;
     if (change.action === 'move') {
@@ -779,8 +804,8 @@ async function confirm() {
         </button>
       </p>
       <p v-if="recovery.batches.length" class="hint">
-        Restore a batch to its original locations. Files with names already in use stay in Recovery. Project builds, app leftovers
-        and copies can only be restored.
+        Restore a batch to its original locations, or move held copies, app leftovers and project builds to {{ binName }}. Files
+        with names already in use stay in Recovery.
       </p>
       <div v-for="batch in recovery.batches" :key="batch.batch" class="batch">
         <CareIcon name="safety" style="width: 48px" />
@@ -836,6 +861,16 @@ async function confirm() {
           >
             <AppIcon name="trash" :size="16" />Review deletion…
           </button>
+          <button
+            v-if="canTrash(batch)"
+            type="button"
+            class="btn"
+            :disabled="!enabled"
+            data-testid="sc-trash-batch"
+            @click="inspect(batch, 'trash')"
+          >
+            <AppIcon name="trash" :size="16" />Move to {{ binName }}…
+          </button>
         </div>
       </div>
     </template>
@@ -855,6 +890,16 @@ async function confirm() {
         </button>
         <button v-if="undo && canDiscard(undo)" type="button" class="btn" :disabled="!enabled" @click="inspect(undo, 'discard')">
           Review deletion · {{ bytes(total(undo.items)) }}
+        </button>
+        <button
+          v-if="undo && canTrash(undo)"
+          type="button"
+          class="btn"
+          data-testid="sc-trash-batch"
+          :disabled="!enabled"
+          @click="inspect(undo, 'trash')"
+        >
+          <AppIcon name="trash" :size="16" />Move to {{ binName }} · {{ bytes(total(undo.items)) }}
         </button>
         <button type="button" class="btn quiet" @click="exitReview">Close results</button>
       </div>
@@ -882,6 +927,14 @@ async function confirm() {
       <p v-else-if="result.outcomes.some((item) => item.status === 'discarded')" class="hint">
         Change in free space unavailable.
       </p>
+      <div v-if="result.outcomes.some((item) => item.status === 'trashed')" class="care-actions">
+        <p class="care-note grow">
+          Moved to {{ binName }}. Space comes back only when you empty {{ binName }}. QuireHut never empties it.
+        </p>
+        <button type="button" class="btn" data-testid="sc-open-trash" :disabled="!enabled" @click="openTrash">
+          <AppIcon name="trash" :size="16" />Open {{ binName }}
+        </button>
+      </div>
       <p v-if="undo" class="hint">
         {{ bytes(total(undo.items)) }} moved · 0 B freed by moving. Open Recovery in System Cleanup to restore files later, even
         after a restart.
@@ -931,7 +984,14 @@ async function confirm() {
         </li>
       </ul>
       <button class="btn" v-if="confirmation.items.length > shownItems" @click="shownItems += 80">Show more files</button>
-      <template v-if="confirmation.action === 'discard'">
+      <template v-if="confirmation.action === 'trash'">
+        <p>
+          Move these files to {{ binName }}.
+          {{ !confirmation.leftover && !confirmation.project ? 'Your verified kept original stays in place. ' : '' }}You can still
+          restore them from {{ binName }}. Space comes back only when you empty {{ binName }}. QuireHut never empties it.
+        </p>
+      </template>
+      <template v-else-if="confirmation.action === 'discard'">
         <p class="note warn">
           This permanently deletes the listed cache items. You cannot undo this. Apps may need to download these files again.
         </p>

@@ -257,6 +257,363 @@ pub(super) fn reconcile(held: &Target) -> Result<()> {
     }
 }
 
+/// Roll back a held copy, leftover or project file if a crash stopped Trash staging.
+pub(super) fn reconcile_staged_trash(held: &Target, original_leaf: &str) -> Result<()> {
+    if !leaf_safe(&held.leaf) || !leaf_safe(original_leaf) {
+        return Ok(());
+    }
+    held.parent.check()?;
+    let stage_dir = held.parent.path.join(format!("trash-{}", held.leaf));
+    match fs::symlink_metadata(&stage_dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
+        Ok(m) if !super::ordinary(&m) || !m.is_dir() => return Err(changed()),
+        Ok(_) => {}
+    }
+    let stage_root = ff_export::transfer::Root::new(&stage_dir)?;
+    let staged = Target {
+        parent: stage_root,
+        leaf: original_leaf.to_owned(),
+        identity: held.identity.clone(),
+    };
+    if matches!(fs::symlink_metadata(staged.path()), Ok(_)) {
+        move_one(&staged, held)?;
+    }
+    let _ = fs::remove_dir(&stage_dir);
+    Ok(())
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_TRASHED: std::cell::RefCell<Vec<std::path::PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
+    #[cfg(target_os = "linux")]
+    static TEST_TRASH_ROOT: std::cell::RefCell<Option<std::path::PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(super) fn take_test_trashed() -> Vec<std::path::PathBuf> {
+    TEST_TRASHED.with(|list| std::mem::take(&mut *list.borrow_mut()))
+}
+
+#[cfg(all(test, target_os = "linux"))]
+pub(super) fn set_test_trash_root(root: Option<std::path::PathBuf>) {
+    TEST_TRASH_ROOT.with(|slot| *slot.borrow_mut() = root);
+}
+
+#[cfg(any(target_os = "macos", windows))]
+fn stage_for_trash(held: &Target, original_leaf: &str) -> Result<(ff_export::transfer::Root, Target)> {
+    let stage_path = held.parent.path.join(format!("trash-{}", held.leaf));
+    let stage_root = super::new_directory(&stage_path)?;
+    let staged = Target {
+        parent: stage_root.clone(),
+        leaf: original_leaf.to_owned(),
+        identity: held.identity.clone(),
+    };
+    if let Err(err) = move_one(held, &staged) {
+        let _ = fs::remove_dir(&stage_root.path);
+        return Err(err);
+    }
+    Ok((stage_root, staged))
+}
+
+#[cfg(any(target_os = "macos", windows))]
+fn unstage_trash(stage_root: &ff_export::transfer::Root, staged: &Target, held: &Target) {
+    let _ = move_one(staged, held);
+    let _ = fs::remove_dir(&stage_root.path);
+}
+
+/// Move a verified held file from Recovery to the operating system's Trash.
+/// Never falls back to permanent deletion.
+pub(super) fn trash(held: &Target, original: &Target) -> Result<()> {
+    if !plain(held) || !leaf_safe(&original.leaf) || held.identity.file_key().is_none() {
+        return Err(invalid());
+    }
+    // Verify file identity and single-link ownership before releasing the handle for OS Trash.
+    {
+        let file = held.open()?;
+        if Identity::of_file(&file)? != held.identity {
+            return Err(changed());
+        }
+    }
+    trash_verified(held, original)?;
+    if !matches!(fs::symlink_metadata(held.path()), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+        return Err(changed());
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn trash_verified(held: &Target, original: &Target) -> Result<()> {
+    use objc2::rc::autoreleasepool;
+    use objc2_foundation::{NSFileManager, NSURL};
+
+    let (stage_root, staged) = stage_for_trash(held, &original.leaf)?;
+    let staged_path = staged.path();
+    let result: Result<Option<std::path::PathBuf>> = autoreleasepool(|_| {
+        let url = NSURL::from_file_path(&staged_path).ok_or_else(changed)?;
+        if url.to_file_path().as_deref() != Some(staged_path.as_path()) {
+            return Err(changed());
+        }
+        let reference = url
+            .fileReferenceURL()
+            .filter(|r| r.isFileReferenceURL())
+            .ok_or_else(changed)?;
+        staged.identity.check(&staged_path)?;
+        if reference.filePathURL().and_then(|u| u.to_file_path()).as_deref() != Some(staged_path.as_path()) {
+            return Err(changed());
+        }
+        let mut resulting = None;
+        NSFileManager::defaultManager()
+            .trashItemAtURL_resultingItemURL_error(&reference, Some(&mut resulting))
+            .map_err(|_| changed())?;
+        Ok(resulting.and_then(|u| u.to_file_path()))
+    });
+    match result {
+        Ok(dest) => {
+            #[cfg(test)]
+            if let Some(path) = dest {
+                TEST_TRASHED.with(|list| list.borrow_mut().push(path));
+            }
+            let _ = dest;
+            let _ = fs::remove_dir(&stage_root.path);
+            Ok(())
+        }
+        Err(err) => {
+            unstage_trash(&stage_root, &staged, held);
+            Err(err)
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn trash_verified(held: &Target, original: &Target) -> Result<()> {
+    use std::{
+        io::Write,
+        os::unix::{
+            ffi::OsStrExt,
+            fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+        },
+        path::PathBuf,
+    };
+
+    let trash_root = {
+        #[cfg(test)]
+        let custom = TEST_TRASH_ROOT.with(|slot| slot.borrow().clone());
+        #[cfg(not(test))]
+        let custom: Option<PathBuf> = None;
+        match custom {
+            Some(path) => path,
+            None => {
+                let home = super::catalog::home()?;
+                let data = std::env::var_os("XDG_DATA_HOME")
+                    .filter(|p| !p.is_empty())
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| home.join(".local/share"));
+                if !data.starts_with(&home) {
+                    return Err(changed());
+                }
+                data.join("Trash")
+            }
+        }
+    };
+    let ensure_dir = |dir: &Path| -> Result<ff_export::transfer::Root> {
+        if matches!(fs::symlink_metadata(dir), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+            if let Some(parent) = dir.parent() {
+                if !super::catalog::local(parent) {
+                    return Err(changed());
+                }
+            }
+            fs::DirBuilder::new().mode(0o700).create(dir)?;
+        }
+        let m = fs::symlink_metadata(dir)?;
+        // SAFETY: geteuid has no arguments or preconditions.
+        if !super::ordinary(&m) || !m.is_dir() || m.uid() != unsafe { libc::geteuid() } || m.mode() & 0o022 != 0 {
+            return Err(changed());
+        }
+        ff_export::transfer::Root::new(dir)
+    };
+    let root = ensure_dir(&trash_root)?;
+    let files_root = ensure_dir(&root.path.join("files"))?;
+    let info_root = ensure_dir(&root.path.join("info"))?;
+    // Require the same filesystem so the move stays atomic without copy/delete fallback.
+    if fs::symlink_metadata(&files_root.path)?.dev() != fs::symlink_metadata(&held.parent.path)?.dev() {
+        return Err(changed());
+    }
+
+    let encoded_path = {
+        let mut out = String::new();
+        for &b in original.path().as_os_str().as_bytes() {
+            if b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.' | b'~') {
+                out.push(char::from(b));
+            } else {
+                use std::fmt::Write as _;
+                let _ = write!(out, "%{b:02X}");
+            }
+        }
+        out
+    };
+    let deletion_date = {
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as libc::time_t;
+        let mut tm = std::mem::MaybeUninit::<libc::tm>::zeroed();
+        // SAFETY: both pointers refer to local values live for the call.
+        let ok = unsafe { !libc::localtime_r(&secs, tm.as_mut_ptr()).is_null() };
+        if ok {
+            // SAFETY: localtime_r returned non-null and initialised tm.
+            let tm = unsafe { tm.assume_init() };
+            format!(
+                "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}",
+                tm.tm_year + 1900,
+                tm.tm_mon + 1,
+                tm.tm_mday,
+                tm.tm_hour,
+                tm.tm_min,
+                tm.tm_sec
+            )
+        } else {
+            "1970-01-01T00:00:00".to_owned()
+        }
+    };
+    let info_body = format!("[Trash Info]\nPath={encoded_path}\nDeletionDate={deletion_date}\n");
+
+    let (stem, ext) = match original.leaf.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() && !e.is_empty() => (s, Some(e)),
+        _ => (original.leaf.as_str(), None),
+    };
+    let mut chosen = None;
+    for attempt in 0..100u32 {
+        let candidate = if attempt == 0 {
+            original.leaf.clone()
+        } else if let Some(ext) = ext {
+            format!("{stem} ({attempt}).{ext}")
+        } else {
+            format!("{stem} ({attempt})")
+        };
+        if !leaf_safe(&candidate) {
+            return Err(invalid());
+        }
+        let info_path = info_root.path.join(format!("{candidate}.trashinfo"));
+        let file_path = files_root.path.join(&candidate);
+        if !matches!(fs::symlink_metadata(&file_path), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+            continue;
+        }
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&info_path)
+        {
+            Ok(mut f) => {
+                if f.write_all(info_body.as_bytes()).is_err() || f.sync_all().is_err() {
+                    let _ = fs::remove_file(&info_path);
+                    return Err(changed());
+                }
+                chosen = Some((candidate, info_path));
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return Err(changed()),
+        }
+    }
+    let Some((candidate, info_path)) = chosen else {
+        return Err(changed());
+    };
+    let dest = Target {
+        parent: files_root,
+        leaf: candidate,
+        identity: held.identity.clone(),
+    };
+    if let Err(err) = move_one(held, &dest) {
+        let _ = fs::remove_file(&info_path);
+        return Err(err);
+    }
+    #[cfg(test)]
+    TEST_TRASHED.with(|list| list.borrow_mut().push(dest.path()));
+    let _ = sync(&info_root.path);
+    Ok(())
+}
+
+#[cfg(windows)]
+fn trash_verified(held: &Target, original: &Target) -> Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::{
+        core::PCWSTR,
+        Win32::{
+            System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_APARTMENTTHREADED},
+            UI::Shell::{
+                FileOperation, IFileOperation, IShellItem, SHCreateItemFromParsingName, FOFX_RECYCLEONDELETE,
+                FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_NORECURSION, FOF_NO_CONNECTED_ELEMENTS,
+                FOF_SILENT,
+            },
+        },
+    };
+
+    let (stage_root, staged) = stage_for_trash(held, &original.leaf)?;
+    let staged_path = staged.path();
+    let plain_path = staged_path
+        .to_str()
+        .and_then(|s| s.strip_prefix(r"\\?\"))
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| staged_path.clone());
+    if !super::super::apps::fixed_drive(&plain_path) || staged.identity.check(&plain_path).is_err() {
+        unstage_trash(&stage_root, &staged, held);
+        return Err(changed());
+    }
+    let wide: Vec<u16> = plain_path.as_os_str().encode_wide().chain([0]).collect();
+    // Run IFileOperation on a dedicated STA thread so COM apartment mode never conflicts.
+    let result = std::thread::spawn(move || -> Result<()> {
+        // SAFETY: STA apartment initialized and uninitialized on this dedicated thread.
+        unsafe {
+            let init = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            if init.is_err() {
+                return Err(changed());
+            }
+            struct Guard;
+            impl Drop for Guard {
+                fn drop(&mut self) {
+                    // SAFETY: balances the matching successful CoInitializeEx on this thread.
+                    unsafe { CoUninitialize() };
+                }
+            }
+            let _guard = Guard;
+            let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL).map_err(|_| changed())?;
+            // FOFX_RECYCLEONDELETE refuses permanent deletion if Recycle Bin is unavailable.
+            op.SetOperationFlags(
+                FOF_ALLOWUNDO
+                    | FOF_SILENT
+                    | FOF_NOCONFIRMATION
+                    | FOF_NOERRORUI
+                    | FOF_NORECURSION
+                    | FOF_NO_CONNECTED_ELEMENTS
+                    | FOFX_RECYCLEONDELETE,
+            )
+            .map_err(|_| changed())?;
+            let item: IShellItem =
+                SHCreateItemFromParsingName(PCWSTR::from_raw(wide.as_ptr()), None).map_err(|_| changed())?;
+            op.DeleteItem(&item, None).map_err(|_| changed())?;
+            op.PerformOperations().map_err(|_| changed())?;
+            if op.GetAnyOperationsAborted().map_err(|_| changed())?.as_bool() {
+                return Err(changed());
+            }
+            Ok(())
+        }
+    })
+    .join()
+    .map_err(|_| changed())?;
+
+    if result.is_ok()
+        && matches!(fs::symlink_metadata(&staged_path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+    {
+        let _ = fs::remove_dir(&stage_root.path);
+        Ok(())
+    } else {
+        unstage_trash(&stage_root, &staged, held);
+        Err(changed())
+    }
+}
+
 pub(super) fn discard(held: &Target) -> Result<()> {
     if !plain(held) || !super::valid_id(&held.leaf) || held.identity.file_key().is_none() {
         return Err(invalid());

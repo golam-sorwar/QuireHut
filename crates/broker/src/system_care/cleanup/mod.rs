@@ -716,6 +716,10 @@ impl Cleanup {
                     unavailable += 1;
                     continue;
                 }
+                if p.kind.trashable() && move_file::reconcile_staged_trash(&held, &p.target.leaf).is_err() {
+                    unavailable += 1;
+                    continue;
+                }
                 if available == 0 {
                     unavailable += 1;
                 } else if held.open().is_ok() {
@@ -803,6 +807,53 @@ impl Cleanup {
             available_after: after,
             // The account's available space may change for unrelated reasons during a discard.
             available_change: before.zip(after).map(|(a, b)| b as i64 - a as i64),
+            batch: batch.into(),
+            outcomes,
+        })
+    }
+
+    /// Move reviewed extra copies, app leftovers or project files from Recovery to the system Trash.
+    /// Always re-verifies the retained original before moving a copy. Never empties Trash.
+    pub(crate) fn trash(&self, broker: &Broker, batch: &str, ids: &[String]) -> Result<CareResult> {
+        let _guard = self.change.try_lock().map_err(|_| invalid())?;
+        let root = vault(broker.config(), false)?;
+        let _lock = lock_vault(&root)?;
+        let (dir, receipt) = read_receipt(&root, batch)?;
+        if receipt.picks.iter().any(|p| !p.kind.trashable()) {
+            return Err(invalid());
+        }
+        let selected = checked_selection(ids, &receipt.picks)?;
+        let mut outcomes = Vec::with_capacity(ids.len());
+        for p in receipt.picks.iter().filter(|p| selected.contains(p.id.as_str())) {
+            let held = p.held(&dir)?;
+            if matches!(held.path().try_exists(), Ok(false)) {
+                outcomes.push(outcome(p, "skipped"));
+                continue;
+            }
+            let allowed = !broker.care_ignored(&p.source)
+                && !broker.care_reference(&p.target.path())
+                && if p.kind == Kind::Copy {
+                    p.keeper.as_ref().is_some_and(|k| {
+                        broker.care_available(&k.path())
+                            && move_file::selectable(k)
+                            && compare(k, &held, &AtomicBool::new(false)).unwrap_or(false)
+                            && k.open().is_ok()
+                    })
+                } else {
+                    true
+                };
+            let status = if allowed && move_file::trash(&held, &p.target).is_ok() {
+                "trashed"
+            } else {
+                "skipped"
+            };
+            outcomes.push(outcome(p, status));
+        }
+        tidy(&dir);
+        Ok(CareResult {
+            available_before: None,
+            available_after: None,
+            available_change: None,
             batch: batch.into(),
             outcomes,
         })
@@ -1245,5 +1296,184 @@ mod tests {
         assert!(!held.path().exists());
         tidy(&dir);
         assert!(!dir.path.exists());
+    }
+
+    struct QuietShell;
+    impl crate::Shell for QuietShell {
+        fn pick_files(&self, _: bool, _: &[&str]) -> Vec<PathBuf> {
+            vec![]
+        }
+        fn pick_folder(&self) -> Option<PathBuf> {
+            None
+        }
+        fn pick_save(&self, _: &str) -> Option<PathBuf> {
+            None
+        }
+        fn open(&self, _: &Path) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn reveal(&self, _: &Path) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn open_website(&self) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn clipboard_image(&self) -> Option<(u32, u32, Vec<u8>)> {
+            None
+        }
+        fn emit(&self, _: crate::Event) {}
+    }
+
+    #[test]
+    fn reviewed_copies_leftovers_and_project_files_move_to_trash_while_keeping_a_verified_original() {
+        use std::sync::Arc;
+        let d = tempfile::Builder::new().prefix("care-trash-").tempdir().unwrap();
+        let base = d.path().canonicalize().unwrap();
+        #[cfg(target_os = "linux")]
+        move_file::set_test_trash_root(Some(base.join("test-trash")));
+        struct CleanupGuard;
+        impl Drop for CleanupGuard {
+            fn drop(&mut self) {
+                #[cfg(target_os = "linux")]
+                move_file::set_test_trash_root(None);
+                for path in move_file::take_test_trashed() {
+                    let _ = fs::remove_file(path);
+                }
+            }
+        }
+        let _cleanup = CleanupGuard;
+        let broker = Broker::new(
+            Arc::new(QuietShell),
+            crate::Places {
+                worker: base.join("unused"),
+                config: base.join("config"),
+                cache: base.join("cache"),
+                version: "test".into(),
+            },
+        )
+        .unwrap();
+        let root = vault(broker.config(), true).unwrap();
+
+        let original_ok = base.join("keep-ok.pdf");
+        let copy_ok = base.join("extra-ok.pdf");
+        fs::write(&original_ok, b"verified pdf bytes").unwrap();
+        fs::write(&copy_ok, b"verified pdf bytes").unwrap();
+
+        let original_changed = base.join("keep-changed.pdf");
+        let copy_changed = base.join("extra-changed.pdf");
+        fs::write(&original_changed, b"before edit").unwrap();
+        fs::write(&copy_changed, b"before edit").unwrap();
+
+        let leftover_path = base.join("0011223344556677_0");
+        fs::write(&leftover_path, b"old leftover cache").unwrap();
+        let project_path = base.join("dep-graph.bin");
+        fs::write(&project_path, b"RSIC compiler header").unwrap();
+        let cache_path = base.join("npm-download.tgz");
+        fs::write(&cache_path, b"package bytes").unwrap();
+
+        let stage = |picks: Vec<Pick>| -> (String, Vec<String>) {
+            let batch = ff_jobs::id();
+            let receipt = Receipt { when: now(), picks };
+            let dir = journal(&root, &batch, &receipt).unwrap();
+            let mut ids = Vec::new();
+            for p in &receipt.picks {
+                let held = p.held(&dir).unwrap();
+                move_file::move_one(&p.target, &held).unwrap();
+                ids.push(p.id.clone());
+            }
+            (batch, ids)
+        };
+
+        let (copy_batch, copy_ids) = stage(vec![
+            Pick {
+                id: ff_jobs::id(),
+                target: Target::new(&copy_ok).unwrap(),
+                keeper: Some(Target::new(&original_ok).unwrap()),
+                kind: Kind::Copy,
+                source: "Exact copy".into(),
+            },
+            Pick {
+                id: ff_jobs::id(),
+                target: Target::new(&copy_changed).unwrap(),
+                keeper: Some(Target::new(&original_changed).unwrap()),
+                kind: Kind::Copy,
+                source: "Exact copy".into(),
+            },
+        ]);
+        let (leftover_batch, leftover_ids) = stage(vec![Pick {
+            id: ff_jobs::id(),
+            target: Target::new(&leftover_path).unwrap(),
+            keeper: None,
+            kind: Kind::Leftover,
+            source: "Discord".into(),
+        }]);
+        let (project_batch, project_ids) = stage(vec![Pick {
+            id: ff_jobs::id(),
+            target: Target::new(&project_path).unwrap(),
+            keeper: None,
+            kind: Kind::Project,
+            source: "Rust · incremental builds".into(),
+        }]);
+        let (cache_batch, cache_ids) = stage(vec![Pick {
+            id: ff_jobs::id(),
+            target: Target::new(&cache_path).unwrap(),
+            keeper: None,
+            kind: Kind::Npm,
+            source: "npm downloads".into(),
+        }]);
+
+        // Permanent deletion stays refused for copies, leftovers and project files.
+        for (batch, ids) in [
+            (&copy_batch, &copy_ids),
+            (&leftover_batch, &leftover_ids),
+            (&project_batch, &project_ids),
+        ] {
+            let discard: crate::Command = serde_json::from_value(serde_json::json!({
+                "do": "careDiscardCache",
+                "batch": batch,
+                "items": ids,
+                "confirmation": "DELETE",
+            }))
+            .unwrap();
+            assert!(broker.run(discard).is_err());
+        }
+
+        // Modify the second keeper before trashing: its extra copy must stay in Recovery.
+        fs::write(&original_changed, b"edited text").unwrap();
+
+        let trash_cmd = |batch: &str, items: &[String]| -> Result<serde_json::Value> {
+            let cmd: crate::Command = serde_json::from_value(serde_json::json!({
+                "do": "careTrashItems",
+                "batch": batch,
+                "items": items,
+            }))
+            .map_err(|_| invalid())?;
+            match broker.run(cmd)? {
+                crate::Reply::Json(v) => Ok(v),
+                _ => Err(invalid()),
+            }
+        };
+
+        let copy_res = trash_cmd(&copy_batch, &copy_ids).unwrap();
+        assert_eq!(copy_res["outcomes"][0]["status"], "trashed");
+        assert_eq!(copy_res["outcomes"][1]["status"], "skipped");
+        assert_eq!(fs::read(&original_ok).unwrap(), b"verified pdf bytes");
+        assert_eq!(fs::read(&original_changed).unwrap(), b"edited text");
+
+        let left_res = trash_cmd(&leftover_batch, &leftover_ids).unwrap();
+        assert_eq!(left_res["outcomes"][0]["status"], "trashed");
+
+        let proj_res = trash_cmd(&project_batch, &project_ids).unwrap();
+        assert_eq!(proj_res["outcomes"][0]["status"], "trashed");
+
+        // Caches must not be trashed through the Trash command.
+        assert!(trash_cmd(&cache_batch, &cache_ids).is_err());
+
+        // Recovery still holds only the skipped copy (whose keeper changed) and the untouched cache.
+        let held = Cleanup::default().recovery(broker.config()).unwrap();
+        assert_eq!(held.batches.len(), 2);
+        let remaining_copy = held.batches.iter().find(|b| b.batch == copy_batch).unwrap();
+        assert_eq!(remaining_copy.items.len(), 1);
+        assert_eq!(remaining_copy.items[0].id, copy_ids[1]);
     }
 }

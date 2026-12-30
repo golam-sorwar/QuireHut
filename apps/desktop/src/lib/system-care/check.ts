@@ -243,7 +243,7 @@ export function verdict(cards: Card[]) {
         : 'All good';
   return { title, partial, importantGap, count };
 }
-export function summarise(result: CareResult, items: CareItem[], expected: 'moved' | 'restored' | 'discarded') {
+export function summarise(result: CareResult, items: CareItem[], expected: 'moved' | 'restored' | 'discarded' | 'trashed') {
   const done: CareItem[] = [];
   const skipped: CareItem[] = [];
   const failed: CareItem[] = [];

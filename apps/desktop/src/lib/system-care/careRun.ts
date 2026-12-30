@@ -26,12 +26,13 @@ interface Part {
   batch: string;
   items: CareItem[];
   report?: CareResult;
-  pending: 'move' | 'restore' | 'discard' | null;
+  pending: 'move' | 'restore' | 'discard' | 'trash' | null;
   moved: CareItem[];
   failed: CareItem[];
   skipped: CareItem[];
   restored: CareItem[];
   discarded: CareItem[];
+  trashed: CareItem[];
 }
 export function useCareRun(context: () => SystemCareContext, request: (event: SystemCareRequest) => void) {
   const stage = ref<Stage>('welcome');
@@ -228,7 +229,20 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
     parts.value = kinds.flatMap((kind) => {
       const items = selection.value.filter((r) => r.kind === kind).map((r) => r.item);
       return items.length
-        ? [{ kind, items, batch: '', pending: 'move' as const, moved: [], skipped: [], failed: [], restored: [], discarded: [] }]
+        ? [
+            {
+              kind,
+              items,
+              batch: '',
+              pending: 'move' as const,
+              moved: [],
+              skipped: [],
+              failed: [],
+              restored: [],
+              discarded: [],
+              trashed: [],
+            },
+          ]
         : [];
     });
     clearTimeout(timeout);
@@ -268,7 +282,7 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
     request({ type: 'checked' });
     request({ type: 'refresh' });
   }
-  async function finish(index: number, action: 'restore' | 'discard', word: string, refreshAfter = true) {
+  async function finish(index: number, action: 'restore' | 'discard' | 'trash', word: string, refreshAfter = true) {
     const part = parts.value[index];
     if (
       !part?.moved.length ||
@@ -288,14 +302,26 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
         items.some((i) => protectedSource(i.source, settings.careIgnored)))
     )
       return;
+    if (
+      action === 'trash' &&
+      (!['copies', 'leftovers', 'project'].includes(part.kind) ||
+        items.some((i) => protectedSource(i.source, settings.careIgnored)))
+    )
+      return;
     const args = { batch: part.batch, items: items.map((item) => item.id) };
     part.pending = action;
     message.value = '';
     try {
       const response =
-        action === 'discard' ? await call('careDiscardCache', { ...args, confirmation: word }) : await call('careRestore', args);
-      const { done, skipped, failed } = summarise(response, items, action === 'discard' ? 'discarded' : 'restored');
+        action === 'discard'
+          ? await call('careDiscardCache', { ...args, confirmation: word })
+          : action === 'trash'
+            ? await call('careTrashItems', args)
+            : await call('careRestore', args);
+      const expected = action === 'discard' ? 'discarded' : action === 'trash' ? 'trashed' : 'restored';
+      const { done, skipped, failed } = summarise(response, items, expected);
       if (action === 'discard') part.discarded.push(...done);
+      else if (action === 'trash') part.trashed.push(...done);
       else part.restored.push(...done);
       part.skipped.push(...skipped);
       part.failed.push(...failed);

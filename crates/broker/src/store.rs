@@ -3953,6 +3953,7 @@ impl Broker {
                 done()
             }
             Command::CareRestore { batch, items } => to_json(self.cleanup.finish(self, &batch, &items, false)?),
+            Command::CareTrashItems { batch, items } => to_json(self.cleanup.trash(self, &batch, &items)?),
             Command::CareDiscardCache {
                 batch,
                 items,

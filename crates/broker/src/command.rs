@@ -843,6 +843,10 @@ pub enum Command {
         batch: String,
         items: Vec<String>,
     },
+    CareTrashItems {
+        batch: String,
+        items: Vec<String>,
+    },
     CareDiscardCache {
         batch: String,
         items: Vec<String>,
