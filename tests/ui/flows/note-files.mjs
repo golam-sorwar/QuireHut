@@ -23,8 +23,11 @@ export default async function noteFiles({ page, view, home, fx, answer, drop, sh
   const read = (name = 'Trip') => readFileSync(join(folder, name + '.md'), 'utf8');
   const button = (name) => view().getByRole('button', { name, exact: true }).filter({ visible: true }).first();
   const until = async (test, words) => {
-    for (let i = 0; i < 150 && !test(); i++) await page.waitForTimeout(100);
-    assert.ok(test(), words);
+    for (let i = 0; i < 150; i++) {
+      if (await test()) return;
+      await page.waitForTimeout(100);
+    }
+    assert.fail(words);
   };
   const field = view().getByRole('textbox', { name: 'Note text' });
   const question = page.getByRole('dialog', { name: /^Add / });
