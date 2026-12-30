@@ -505,8 +505,8 @@ button.fact:hover {
   }
 }
 
-:global(:root[data-motion='reduced']) .icon-inner,
-:global(:root[data-theme='contrast']) .icon-inner {
+:root[data-motion='reduced'] .icon-inner,
+:root[data-theme='contrast'] .icon-inner {
   display: none;
 }
 @media (prefers-reduced-motion: reduce) {
