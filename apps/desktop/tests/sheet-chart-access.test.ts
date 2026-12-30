@@ -123,7 +123,9 @@ it('keeps sixteen same-coloured series apart by their mark, dash or shape alone'
   expect(tiles.every((tile) => tile.exists())).toBe(true);
   // One series keeps the plain tile; every other tile carries its own mark.
   expect(tiles.filter((tile) => tile.find('path').exists())).toHaveLength(15);
-  expect(new Set(tiles.filter((tile) => tile.find('path').exists()).map((tile) => tile.find('path').attributes('d'))).size).toBe(15);
+  expect(new Set(tiles.filter((tile) => tile.find('path').exists()).map((tile) => tile.find('path').attributes('d'))).size).toBe(
+    15,
+  );
   column.unmount();
   const scatter = mount(FigureDrawing, { props: { look: { ...same, kind: 'Scatter' }, data: many, width: 640, height: 320 } });
   expect(new Set(scatter.findAll('path[data-tip]').map((p) => p.attributes('d'))).size).toBe(16);

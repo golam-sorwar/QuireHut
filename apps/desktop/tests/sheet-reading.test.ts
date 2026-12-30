@@ -138,7 +138,7 @@ it('carries recorded column exceptions through a fresh read that keeps every hea
   ]);
   const fresh = mount(ReadingOptions, { props: { view: again, notices: [] } });
   close.push(() => fresh.unmount());
-  const value = (label: string) => (fresh.get<HTMLSelectElement>(`[aria-label="${label}"]`).element.value);
+  const value = (label: string) => fresh.get<HTMLSelectElement>(`[aria-label="${label}"]`).element.value;
   expect(value('Numbers in this file')).toBe('comma');
   expect(value('Column')).toBe('4');
   expect(fresh.get('[aria-label="Column"]').text()).toContain('Custom');

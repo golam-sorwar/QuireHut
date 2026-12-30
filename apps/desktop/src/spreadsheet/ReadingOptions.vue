@@ -155,7 +155,9 @@ async function apply() {
               <option value="dmy">Day, month, year</option>
             </select>
           </label>
-          <p v-if="reread" class="hint">Read again before choosing how to read each column. Choices stay with the columns that keep their heading.</p>
+          <p v-if="reread" class="hint">
+            Read again before choosing how to read each column. Choices stay with the columns that keep their heading.
+          </p>
           <template v-else-if="view.columns.length">
             <label class="stack"
               >Numbers in this file
