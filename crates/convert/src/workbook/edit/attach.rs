@@ -4,7 +4,7 @@ use crate::ooxml::{HEAD, REL};
 
 const TYPES: &str = "[Content_Types].xml";
 /// The order in which a worksheet lists its parts. A file in another order is refused by Excel.
-const ORDER: [&str; 37] = [
+const ORDER: [&str; 39] = [
     "sheetPr",
     "dimension",
     "sheetViews",
@@ -37,23 +37,33 @@ const ORDER: [&str; 37] = [
     "drawing",
     "legacyDrawing",
     "legacyDrawingHF",
+    "drawingHF",
     "picture",
     "oleObjects",
     "controls",
     "webPublishItems",
     "tableParts",
+    "extLst",
 ];
+/// The place of a part in that order. A newer Excel wraps some parts, such as the controls of a form, so that an older
+/// one can pass over them. What is in the wrapper decides.
+fn rank(part: El) -> Option<usize> {
+    let known = |e: El| ORDER.iter().position(|name| e.is(name));
+    if !part.is("AlternateContent") {
+        return known(part);
+    }
+    let ways = part.children().filter(|c| c.is_element());
+    ways.flat_map(|way| way.children().filter(|c| c.is_element()))
+        .find_map(known)
+}
 /// Puts a part of a worksheet in place of the one it has, or where the format wants it. An empty text removes it.
 pub(super) fn place(src: &str, root: El, name: &str, xml: String) -> Result<String> {
     if let Some(old) = root.kid(name) {
         return patch(src, vec![(old.range(), xml)]);
     }
-    let rank = |n: &str| ORDER.iter().position(|o| *o == n).unwrap_or(ORDER.len());
-    let own = rank(name);
-    let at = match root
-        .children()
-        .find(|c| c.is_element() && rank(c.tag_name().name()) > own)
-    {
+    let own = ORDER.iter().position(|o| *o == name);
+    let later = |c: &El| c.is_element() && rank(*c).is_some_and(|r| Some(r) > own);
+    let at = match root.children().find(later) {
         Some(next) => next.range().start,
         None => src.rfind("</").ok_or_else(unsupported)?,
     };

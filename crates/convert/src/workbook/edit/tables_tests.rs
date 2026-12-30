@@ -378,3 +378,73 @@ fn a_sheet_whose_part_has_capital_letters_keeps_what_belongs_to_it() {
     assert!(!super::advanced_tests::parts_of(&gone).contains_key(file));
     assert!(rels(&gone).contains("https://example.com/a"));
 }
+/// How Excel writes the buttons and boxes of a form.
+const CONTROLS: &str = r#"<legacyDrawing r:id="rId7"/><mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="x14"><controls><mc:AlternateContent><mc:Choice Requires="x14"><control shapeId="1025" r:id="rId8" name="Box 1"/></mc:Choice></mc:AlternateContent></controls></mc:Choice></mc:AlternateContent>"#;
+const RELATIONS: &str = r#"xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships""#;
+/// What stands in a sheet, with the name of what is in a wrapper.
+fn order(src: &str) -> Vec<String> {
+    let doc = tree(src).unwrap();
+    let parts = doc.root_element().children().filter(|c| c.is_element());
+    let inside = |n: &El| n.is("controls") || n.is("oleObjects");
+    parts
+        .map(|c| {
+            let own = c.is("AlternateContent").then(|| c.descendants().find(inside).unwrap());
+            own.unwrap_or(c).tag_name().name().to_owned()
+        })
+        .collect()
+}
+#[test]
+fn a_new_table_stands_behind_the_controls_of_a_form() {
+    let files = super::advanced_tests::parts_of(&sales())
+        .into_iter()
+        .map(|(name, text)| {
+            let text = match name.as_str() {
+                SHEET => text
+                    .replace("<worksheet ", &format!("<worksheet {RELATIONS} "))
+                    .replace("</worksheet>", &format!("{CONTROLS}</worksheet>")),
+                _ => text,
+            };
+            (name, text.into_bytes())
+        });
+    let source = crate::ooxml::package(&files.collect::<Vec<_>>()).unwrap();
+    let file = made(&source, [1, 1, 4, 3], json!({"name":"Sales"})).unwrap();
+    assert_eq!(tables(&file).len(), 1);
+    let src = text(&file, SHEET);
+    assert!(src.contains(CONTROLS));
+    let order = order(&src);
+    assert_eq!(order[order.len() - 3..], ["legacyDrawing", "controls", "tableParts"]);
+}
+#[test]
+fn every_part_of_a_sheet_goes_where_the_format_wants_it() {
+    // The end of a sheet as the format lists it.
+    let all = [
+        "pageMargins",
+        "pageSetup",
+        "headerFooter",
+        "drawing",
+        "legacyDrawing",
+        "legacyDrawingHF",
+        "drawingHF",
+        "picture",
+        "oleObjects",
+        "controls",
+        "webPublishItems",
+        "tableParts",
+        "extLst",
+    ];
+    let wrapped = |name: &str| match name {
+        "oleObjects" | "controls" => {
+            format!(
+                r#"<mc:AlternateContent xmlns:mc="mc"><mc:Choice Requires="x14"><{name}/></mc:Choice><mc:Fallback/></mc:AlternateContent>"#
+            )
+        }
+        _ => format!("<{name}/>"),
+    };
+    for new in all {
+        let rest: String = all.iter().filter(|n| **n != new).map(|n| wrapped(n)).collect();
+        let src = format!("<worksheet><sheetData/>{rest}</worksheet>");
+        let doc = tree(&src).unwrap();
+        let next = attach::place(&src, doc.root_element(), new, format!("<{new}/>")).unwrap();
+        assert_eq!(order(&next)[1..], all, "{new}");
+    }
+}
