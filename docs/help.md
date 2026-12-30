@@ -210,21 +210,29 @@ Only standard and browser cache batches offer **Review deletion…**. Compiled s
 
 ### Review an app before removing it
 
-In **Apps**, use **Watch an installation** to compare readings before and after installing something. You can watch for changes while the screen stays open. Other changes can appear too. Try going without a login item through the system controls. Recheck the item in Apps. Return to the system controls to put it back.
+In **Apps**, use **Watch an installation** to compare readings before and after installing something. You can watch for changes while the screen stays open. Other changes can appear too. To try going without a login item of your own, open **Behind the scenes → Your login items** and choose **Turn off**. It applies the next time you sign in. **Turn on** puts it back exactly. Security, backup and sync tools ask you to confirm. For all other items, use the system controls.
 
-Choose an app to explore **Overview**, **Files**, **Startup** and **Remove**. Look for its source, publisher, reported size and last use when available. Check what a startup entry might affect before opening system controls. A second installation or a helper may explain why an entry reappeared. **Behind the scenes** explains helpers, older versions and other findings. Open **More to check** for guidance. This page cannot remove apps or turn off background services.
+Choose an app to explore **Overview**, **Files**, **Startup** and **Remove**. Look for its source, publisher, reported size and last use when available. Check what a startup entry might affect before opening system controls. A second installation or a helper may explain why an entry reappeared. **Behind the scenes** explains helpers, older versions and other findings. Open **More to check** for guidance. The findings are for information. They cannot turn off background services of the system.
 
 In **Apps → Compare apps**, select up to eight apps to check for shared helpers or data. Check running names for signs of activity. Matching names are clues. They cannot prove who owns a file or which app is running.
 
 1. Open **Apps → Your apps**. Select the app, open **Remove** and choose **Review uninstall**. Check the name, installation scope and method. Save your work, back up data you need and quit the app and its helpers.
-2. For direct removal, check the impact and tick the confirmation. Confirm **Move to Trash** on a Mac. Windows Installer and Flatpak also require the exact app name. Confirm within five minutes. When direct removal is unavailable, choose **Show in Finder** or **Show app folder** if offered. Otherwise use **Open app manager** or **Continue manually** and follow your operating system or publisher’s instructions. Keep the same review open.
+2. For direct removal, check the impact and tick the confirmation. Confirm **Move to Trash** on a Mac. Windows Installer, an app’s own uninstaller and Flatpak also require the exact app name. Confirm within five minutes. When direct removal is unavailable, choose **Show in Finder** or **Show app folder** if offered. Otherwise use **Open app manager** or **Continue manually** and follow your operating system or publisher’s instructions. Keep the same review open.
 3. Finish any installer prompts. Choose **Verify removal** in that review before changing the selection. If the result is uncertain, check the system’s app list before trying again. A request can still be in progress.
 
 | Platform | What the removal request does |
 | --- | --- |
-| macOS | **Move to Trash** sends an eligible app bundle you own to Trash. To restore it, look for **Put Back** in Finder before emptying Trash. |
-| Windows | **Open Windows Installer** starts the installer for an eligible MSI product. Check its prompts carefully, especially for a shared installation. |
+| macOS | **Move to Trash** sends an eligible app bundle you own to Trash. To restore it, look for **Put Back** in Finder before emptying Trash. An App Store app, or one your account does not own, is shown in Finder. Remove it there. |
+| Windows | **Open Windows Installer** starts the installer for an eligible MSI product. Check its prompts carefully, especially for a shared installation. **Start its uninstaller** starts the app’s own uninstaller. Check the name, publisher and program first. If it needs an administrator or a check fails, Installed apps opens. |
 | Linux | **Uninstall Flatpak** requests removal of a single Flatpak for your account. It keeps local package objects and leaves app data in place. For other packages, use your software manager. Deleting a launcher only removes the shortcut. |
+
+**Remove several apps.** On a Mac or with personal Flatpaks, choose **Remove several**, pick up to 16 apps and choose **Check**. Confirm once. Each app gets its own result. Apps that need their own steps are named, so you can remove them on their own page.
+
+**Other files of an app.** Allow protected app data under **Privacy** first. After **Verify removal** finds that the app is gone, choose **Review its other files**. Caches and logs are selected. Settings, data and sign-ins are your choice. Folders that several apps can share stay and are listed. Everything goes to Trash.
+
+**Reset app** does the same for an app you keep. Close it first. You may lose its settings and have to sign in again. Restore the files from Trash to undo this.
+
+**Files without an app.** Open **Apps → Behind the scenes → Files without an app**. Nothing is selected. If one of your apps could not be read, everything is marked **Not sure** and nothing can be moved. These choices are not offered on Windows.
 
 **Recovery cannot reinstall an app.** You may need the original installer or software manager. Removal can affect shared helpers, file associations and other accounts.
 

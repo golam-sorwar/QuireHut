@@ -9,11 +9,14 @@ mod cpu;
 pub(crate) mod device;
 pub(crate) mod icons;
 pub(crate) mod insight;
+mod installed;
+pub(crate) mod login;
 pub(crate) mod monitor;
 #[cfg(any(windows, target_os = "linux", test))]
 mod packages;
 pub(crate) mod permissions;
 pub(crate) mod removal;
+pub(crate) mod repairs;
 mod scan;
 mod space;
 pub(crate) use space::{

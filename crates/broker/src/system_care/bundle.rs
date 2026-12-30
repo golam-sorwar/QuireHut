@@ -278,7 +278,12 @@ impl Package {
         }
         let lib_dir = contents_dir.join("Library");
         if !absent(&lib_dir) {
-            for blocked in ["LaunchServices", "SystemExtensions", "PrivilegedHelperTools"] {
+            for blocked in [
+                "LaunchDaemons",
+                "LaunchServices",
+                "SystemExtensions",
+                "PrivilegedHelperTools",
+            ] {
                 if !absent(&lib_dir.join(blocked)) {
                     return None;
                 }
@@ -465,10 +470,16 @@ mod tests {
             inspect().is_some(),
             "apps with Contents/Library/LoginItems must qualify"
         );
-        fs::create_dir(contents.join("Library/PrivilegedHelperTools")).unwrap();
-        assert!(
-            inspect().is_none(),
-            "apps with privileged helper tools must remain blocked"
-        );
+        for blocked in [
+            "LaunchDaemons",
+            "LaunchServices",
+            "PrivilegedHelperTools",
+            "SystemExtensions",
+        ] {
+            let dir = contents.join("Library").join(blocked);
+            fs::create_dir(&dir).unwrap();
+            assert!(inspect().is_none(), "{blocked} needs the app's own uninstaller");
+            fs::remove_dir(dir).unwrap();
+        }
     }
 }

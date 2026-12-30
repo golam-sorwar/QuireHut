@@ -17,6 +17,7 @@ import {
   share,
   speedVerdict,
 } from '@/lib/system-care/performance/accuracy';
+import QuitApp from './QuitApp.vue';
 import AppIcon from '@/components/AppIcon.vue';
 
 const props = defineProps<{ context: SystemCareContext }>();
@@ -27,24 +28,6 @@ const busy = ref(false);
 const failed = ref(false);
 const query = ref('');
 const selected = ref<string>();
-const quitStatus = ref('');
-const forceConfirm = ref('');
-async function quitSelected(token: string, name: string, force: boolean) {
-  if (force && forceConfirm.value !== token) {
-    forceConfirm.value = token;
-    quitStatus.value = `Force quitting ${name} can lose unsaved work. Click Confirm force quit to proceed.`;
-    return;
-  }
-  forceConfirm.value = '';
-  quitStatus.value = '';
-  try {
-    await call('careQuitApp', { token, force });
-    quitStatus.value = force ? `Sent force quit to ${name}.` : `Asked ${name} to close normally.`;
-    void inspect();
-  } catch {
-    quitStatus.value = `Could not close ${name}. Refresh running apps and try again.`;
-  }
-}
 const metric = ref<Metric>('cpuPercent');
 const options = [
   { key: 'cpuPercent', title: 'CPU', icon: 'desktop' },
@@ -264,27 +247,14 @@ onBeforeUnmount(() => {
             <p v-if="prior && choice.previous !== undefined" class="change num" data-testid="sc-process-change">
               {{ label }} · {{ value(choice.previous) }} → {{ value(choice.value) }}
             </p>
-            <div v-if="row.entry.quitToken" class="care-actions">
-              <button
-                type="button"
-                class="btn"
-                data-testid="sc-quit-app"
-                :disabled="busy"
-                @click="quitSelected(row.entry.quitToken, row.entry.name, false)"
-              >
-                Quit app
-              </button>
-              <button
-                type="button"
-                class="btn"
-                data-testid="sc-force-quit-app"
-                :disabled="busy"
-                @click="quitSelected(row.entry.quitToken, row.entry.name, true)"
-              >
-                {{ forceConfirm === row.entry.quitToken ? 'Confirm force quit' : 'Force quit' }}
-              </button>
-            </div>
-            <p v-if="quitStatus" class="hint" role="status">{{ quitStatus }}</p>
+            <QuitApp
+              v-if="row.entry.quitToken"
+              :key="row.entry.name"
+              :token="row.entry.quitToken"
+              :name="row.entry.name"
+              :asked="row.entry.quitAsked"
+              :disabled="busy"
+            />
             <section v-if="parts.length > 1 || relations.length > 1" class="family" aria-label="Related processes">
               <h4>{{ parts.length > 1 ? 'Included in this app' : 'Related processes · measured separately' }}</h4>
               <div v-for="part in parts.length > 1 ? parts : relations" :key="part.name" class="care-actions">

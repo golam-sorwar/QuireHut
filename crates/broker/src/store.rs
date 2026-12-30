@@ -539,6 +539,14 @@ impl Broker {
         !cfg!(target_os = "macos") || self.lock().settings.care_protected_choice == Some(true)
     }
 
+    fn care_app_data(&self) -> Result<()> {
+        if self.care_protected() {
+            Ok(())
+        } else {
+            Err(FfError::invalid("review protected app data first"))
+        }
+    }
+
     fn care_folder_access(&self) -> Result<()> {
         if self.lock().settings.care_folder_choice != Some(true) {
             return Err(FfError::invalid("allow folder sizes in Computer Care first"));
@@ -3858,27 +3866,33 @@ impl Broker {
             Command::CareAppBatchRemove { plans, confirmation } => {
                 to_json(self.removals.batch_remove(self, &plans, &confirmation)?)
             }
-            Command::CareAppRelated {
-                app_name,
-                owner_id,
-                reset,
-            } => to_json(self.removals.actions.preview_related(&app_name, &owner_id, reset)?),
+            Command::CareAppRelated { plan, reset } => {
+                self.care_app_data()?;
+                to_json(self.removals.related(&plan, reset)?)
+            }
             Command::CareAppTrashRelated { plan, items } => {
-                to_json(self.removals.actions.trash_related(&plan, &items)?)
+                self.care_app_data()?;
+                to_json(self.removals.trash_related(&plan, &items)?)
             }
-            Command::CareOrphans => to_json(self.removals.actions.scan_orphans()?),
-            Command::CareTrashOrphans { tokens } => to_json(self.removals.actions.trash_orphans(&tokens)?),
+            Command::CareOrphans => {
+                self.care_app_data()?;
+                to_json(self.removals.actions.scan_orphans()?)
+            }
+            Command::CareTrashOrphans { tokens } => {
+                self.care_app_data()?;
+                to_json(self.removals.actions.trash_orphans(&tokens)?)
+            }
             Command::CareQuitApp { token, force } => to_json(crate::system_care::activity::quit_app(&token, force)?),
-            Command::CareLoginItems => to_json(self.removals.actions.list_login_items()),
-            Command::CareSetLoginItem { token, enabled } => {
-                to_json(self.removals.actions.set_login_item(&token, enabled)?)
-            }
-            Command::CareRepairs => to_json(crate::system_care::apps_actions::repair_tasks()),
-            Command::CareRunRepair { id } => to_json(crate::system_care::apps_actions::run_repair(&id)?),
+            Command::CareLoginItems => to_json(self.removals.login.list()),
+            Command::CareSetLoginItem {
+                token,
+                enabled,
+                confirmed,
+            } => to_json(self.removals.login.set(&token, enabled, confirmed)?),
+            Command::CareRepairs => to_json(crate::system_care::repairs::tasks()),
+            Command::CareRunRepair { id, confirmed } => to_json(crate::system_care::repairs::run(&id, confirmed)?),
             Command::CareLeftovers { id, plan } => {
-                if !self.care_protected() {
-                    return Err(FfError::invalid("review protected app data first"));
-                }
+                self.care_app_data()?;
                 let label = self.removals.removed_label(&plan)?;
                 to_json(
                     self.care
