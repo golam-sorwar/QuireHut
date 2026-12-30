@@ -90,7 +90,7 @@ Desktop and command-line mail sessions use the same listener registry, startup a
 | PDF structure and editing | lopdf, with our own content walker | Real edits need the exact operators and shared resources, which rendering libraries hide |
 | PDF drawing and text positions | PDFium | Fast, permissive licence. It is also the second opinion that reopens every PDF we write |
 | JPEG, PNG, WebP, AVIF | mozjpeg, oxipng, libwebp, ravif | Small files, permissive licences |
-| HEIC | libheif, linked dynamically | Reading only. LGPL, and HEVC patents need a decision by the owner, so it is off in macOS and Windows packages |
+| HEIC | libheif on Linux; ImageIO on macOS and the Windows Imaging Component on Windows | Reading only. No decoder is included. libheif is linked dynamically on Linux and is off in macOS and Windows packages; HEVC patents still need a decision by the owner |
 | Colour | moxcms | Pure Rust profile conversion |
 | SVG and text on pictures | resvg | No scripts, no external files |
 | Markdown | `crates/convert/src/markdown` reads a file into a tree with the place of every part in the source, using the parser that was there already, and prints the tree with the layout of web pages | One reading for every use. The source is never written from the tree, so what is not understood stays, and a command changes only the bytes it needs |

@@ -511,21 +511,45 @@ fn photoshop_files_show_their_finished_picture() {
     }
 }
 
-/// The first picture in such a file is a tiny preview. Saving that as the photo would lose nearly everything.
+/// A camera RAW file opens through its embedded preview, not as a shrunken tiny image.
 #[test]
-fn camera_raw_is_refused_instead_of_shrunk() {
-    let mut b = save(RgbImage::from_pixel(16, 12, Rgb([9; 3])), image::ImageFormat::Tiff);
-    let dir = u32::from_le_bytes(b[4..8].try_into().unwrap()) as usize;
-    assert!(decode(&b, None).is_ok());
-    let n = u16::from_le_bytes([b[dir], b[dir + 1]]) as usize;
-    let last = dir + 2 + (n - 1) * 12;
-    b[last..last + 12].copy_from_slice(&[0x12, 0xC6, 1, 0, 4, 0, 0, 0, 1, 4, 0, 0]);
-    let e = decode(&b, None).err();
-    assert!(
-        matches!(e, Some(FfError::UnsupportedFormat { ref what }) if what == "camera raw"),
-        "{e:?}"
+fn camera_raw_opens_embedded_preview() {
+    let preview = save(
+        RgbImage::from_fn(48, 32, |x, y| Rgb([(x * 5) as u8, (y * 7) as u8, 90])),
+        image::ImageFormat::Jpeg,
     );
-    assert!(decode::inspect(&b, "x.dng").is_err());
+    // Minimal DNG-like TIFF: DNGVersion marks it as camera RAW; tags 513/514 point to the JPEG preview.
+    let mut b = Vec::new();
+    b.extend_from_slice(b"II*\0");
+    b.extend_from_slice(&8u32.to_le_bytes());
+    b.extend_from_slice(&3u16.to_le_bytes());
+    for (tag, val) in [(513u16, 0u32), (514u16, preview.len() as u32)] {
+        b.extend_from_slice(&tag.to_le_bytes());
+        b.extend_from_slice(&4u16.to_le_bytes());
+        b.extend_from_slice(&1u32.to_le_bytes());
+        b.extend_from_slice(&val.to_le_bytes());
+    }
+    // DNGVersion (50706), type BYTE, count 4, inline.
+    b.extend_from_slice(&50706u16.to_le_bytes());
+    b.extend_from_slice(&1u16.to_le_bytes());
+    b.extend_from_slice(&4u32.to_le_bytes());
+    b.extend_from_slice(&[1, 4, 0, 0]);
+    b.extend_from_slice(&0u32.to_le_bytes());
+    let jpeg_off = b.len() as u32;
+    // patch tag 513 value (first entry's value field)
+    b[18..22].copy_from_slice(&jpeg_off.to_le_bytes());
+    b.extend_from_slice(&preview);
+
+    let pic = decode(&b, None).unwrap();
+    assert_eq!(pic.size(), (48, 32));
+    assert!(pic.warnings.iter().any(|w| w.code == "raw-preview-used"));
+    // Real decode: preview pixels are present, not a blank or shrunken image.
+    let px = pic.image().to_rgba8();
+    let p = px.get_pixel(10, 5).0;
+    assert!(
+        p[0].abs_diff(50) <= 8 && p[1].abs_diff(35) <= 8 && p[2].abs_diff(90) <= 8,
+        "{p:?}"
+    );
 }
 
 #[test]

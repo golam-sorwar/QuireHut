@@ -17,6 +17,7 @@ pub mod metadata;
 pub mod network;
 pub mod overlay;
 mod psd;
+pub mod raw;
 pub mod scan;
 pub mod solve;
 #[cfg(any(target_os = "macos", windows))]

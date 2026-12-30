@@ -277,6 +277,7 @@ const notes: Record<string, string> = {
   'first-frame-only': 'Only the first frame was kept',
   'first-page-only': 'Only the first page was used',
   'primary-image-only': 'Only the main picture was used',
+  'raw-preview-used': 'This is the preview from the camera, not the full RAW photo.',
   'metadata-dropped': 'Camera details aren’t stored in this format',
   'dimensions-reduced': 'Dimensions were reduced to meet the size limit',
   'signature-removed': 'This copy is no longer signed',
