@@ -214,13 +214,13 @@ impl Book {
         preview.root.check()?;
         // Pack private copies, never paths that can turn into links between inspection and packing.
         let work = scratch.join(ff_jobs::id());
-        let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
         {
             use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
+            fs::DirBuilder::new().mode(0o700).create(&work)?;
         }
-        builder.create(&work)?;
+        #[cfg(not(unix))]
+        fs::create_dir(&work)?;
         let result = preview.save(&work, &dir, name);
         let _ = fs::remove_dir_all(work);
         result
