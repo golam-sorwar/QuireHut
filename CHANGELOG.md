@@ -7,6 +7,12 @@
 - Document Studio: page numbers set to **Outside, for a book** keep the header, the footer and words behind the text on even pages, in every section. A page colour and mirrored margins stay as well.
 - Document Studio: when a file already had its own header or footer for even pages, the message says that it shows now, and centre, left and right numbers reach those pages too.
 - Email Sandbox reads an HTML message with comments, scripts or styles that never close about as fast as any other message of its size. Before, one of 800 KB could take half a minute.
+- A quick note that is still open is saved before QuireHut installs an update or quits from a menu. If it can't be saved, QuireHut stays open and says so. On a Mac and on Windows, Quit in the menu now asks about unsaved documents first.
+- Notes: the tools of a picture and of a link can be used from the keyboard, with Shift+F10 and Ctrl+K (⌘K on a Mac).
+- History: **Clear history** now says that spreadsheet views saved only on this computer are deleted too. **Clear private notes** no longer deletes them.
+- Document Studio: editing a header keeps its content controls and the form of its dates.
+- Document Studio: a section break after a cover page can be saved. Changing page numbers no longer changes how later sections count, such as i, ii, iii in a preface.
+- Importing notes says when a long footnote was shortened or a moving picture stands still. A ZIP file with an entry named only "json" can be imported.
 
 ## 1.3.0 · Studios, notes and a Browser
 
