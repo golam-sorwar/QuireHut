@@ -360,6 +360,22 @@ fn handle_control(
     Ok(())
 }
 
+/// The picture whose marks this step changes, if it changes any.
+pub fn marked_take(ask: &str) -> Option<String> {
+    let ask: serde_json::Value = serde_json::from_str(ask).ok()?;
+    let changes = match ask["step"].as_str()? {
+        "note" => matches!(ask["kind"].as_str(), Some("marks" | "marks.json")),
+        "flatten" => true,
+        _ => false,
+    };
+    changes.then(|| ask["take"].as_str().map(str::to_owned)).flatten()
+}
+
+/// Pins and cards that are open drop their picture and load it again, so none goes on showing what was just covered.
+pub fn tell_marked(app: &AppHandle, take: &str) {
+    let _ = app.emit("capture-marks", take);
+}
+
 fn show_main(app: &AppHandle) {
     if let Some(main) = app.get_webview_window("main") {
         let _ = main.show();
@@ -720,6 +736,19 @@ mod tests {
         let mut odd = request.clone();
         odd.mode = "whole".into();
         assert!(shot_summary(&odd).is_err());
+    }
+
+    #[test]
+    fn only_steps_that_change_marks_make_open_pins_load_again() {
+        let of = |ask: &str| marked_take(ask);
+        assert_eq!(
+            of(r#"{"step":"note","take":"a1","kind":"marks"}"#).as_deref(),
+            Some("a1")
+        );
+        assert_eq!(of(r#"{"step":"flatten","take":"a1"}"#).as_deref(), Some("a1"));
+        assert_eq!(of(r#"{"step":"note","take":"a1","kind":"words"}"#), None);
+        assert_eq!(of(r#"{"step":"save","take":"a1"}"#), None);
+        assert_eq!(of("not json"), None);
     }
 
     #[test]

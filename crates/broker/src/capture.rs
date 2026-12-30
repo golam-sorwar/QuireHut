@@ -1765,7 +1765,12 @@ impl Broker {
                                 return Err(err);
                             }
                             write_note(&folder, kind, &payload)?;
-                            fs::rename(&temp, folder_check.join("marked.png"))?;
+                            let marked = folder_check.join("marked.png");
+                            fs::rename(&temp, &marked)?;
+                            // Drawn before the marks were written, it would count as out of date and pins would stay empty.
+                            if let Ok(file) = fs::File::options().write(true).open(&marked) {
+                                let _ = file.set_modified(std::time::SystemTime::now());
+                            }
                             let mut version = 1u64;
                             if let Some(mut manifest) = read_manifest(&folder) {
                                 manifest.marks_version = manifest.marks_version.saturating_add(1);

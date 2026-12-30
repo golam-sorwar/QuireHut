@@ -109,7 +109,7 @@ async fn call(
 }
 /// One step of receiving a screen picture or recording. The bytes are the body and the step is a header.
 #[tauri::command]
-async fn take(app: App<'_>, request: ipc::Request<'_>) -> Result<serde_json::Value, FfError> {
+async fn take(window: tauri::AppHandle, app: App<'_>, request: ipc::Request<'_>) -> Result<serde_json::Value, FfError> {
     let invalid = || FfError::invalid("command");
     let ask = request.headers().get("x-take").and_then(|v| v.to_str().ok());
     let ask = ask.ok_or_else(invalid)?.to_owned();
@@ -119,9 +119,14 @@ async fn take(app: App<'_>, request: ipc::Request<'_>) -> Result<serde_json::Val
         ipc::InvokeBody::Json(v) => serde_json::from_value(v.clone()).map_err(|_| invalid())?,
     };
     let b = app.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || b.take(&ask, &bytes))
+    let marked = capture::marked_take(&ask);
+    let done = tauri::async_runtime::spawn_blocking(move || b.take(&ask, &bytes))
         .await
-        .map_err(|_| FfError::WorkerCrashed)?
+        .map_err(|_| FfError::WorkerCrashed)?;
+    if let (Some(take), Ok(_)) = (marked, &done) {
+        capture::tell_marked(&window, &take);
+    }
+    done
 }
 /// WebKitGTK refuses every request that the application does not answer. Only what recording needs is
 /// allowed, and the system still asks the person what to share.

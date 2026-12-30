@@ -1302,6 +1302,14 @@ fn marks_at_2880x1800_cover_every_exit_reject_wrong_size_and_block_late_words() 
     let version = note_reply["marksVersion"].as_u64().expect("marksVersion missing");
     assert!(version >= 1);
 
+    // A pin that is open asks for the picture again at once, before anything was saved or copied.
+    let at_once =
+        a.b.preview(&format!("take/{take}/picture"), None, false)
+            .expect("no covered picture right after the marks were saved");
+    let at_once = image::load_from_memory(&at_once.data).unwrap().to_rgba8();
+    assert_eq!(at_once.dimensions(), (full_w, full_h));
+    assert_eq!(count_secret(&at_once), 0);
+
     // Late OCR words from before marksVersion change (or missing version) MUST be refused.
     assert!(a
         .take(

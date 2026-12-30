@@ -9,12 +9,14 @@ import { CARD_ACTIONS, cardFromSearch, type CardItem } from './card';
 const card = ref<CardItem | null>(cardFromSearch(window.location.search));
 const el = ref<HTMLElement | null>(null);
 const thumbFailed = ref(false);
+const version = ref(0);
 const busy = ref(false);
 const problem = ref('');
 const size = computed(() => (card.value?.width && card.value.height ? `${card.value.width} × ${card.value.height}` : ''));
 
 let focused = false;
 let stopEvent: (() => void) | undefined;
+let stopMarks: (() => void) | undefined;
 
 const tell = (action: string) => (card.value ? nativeCardAct({ action, take: card.value.take }) : Promise.resolve(false));
 
@@ -48,8 +50,16 @@ onMounted(async () => {
     }
     card.value = payload;
   });
+  stopMarks = await listen<string>('capture-marks', ({ payload }) => {
+    if (payload !== card.value?.take) return;
+    thumbFailed.value = false;
+    version.value++;
+  });
 });
-onBeforeUnmount(() => stopEvent?.());
+onBeforeUnmount(() => {
+  stopEvent?.();
+  stopMarks?.();
+});
 </script>
 
 <template>
@@ -66,7 +76,13 @@ onBeforeUnmount(() => stopEvent?.());
   >
     <div class="top" data-tauri-drag-region>
       <div class="thumb" aria-hidden="true">
-        <img v-if="!thumbFailed" :src="mediaUrl(`take/${card.take}/preview`)" alt="" @error="thumbFailed = true" />
+        <img
+          v-if="!thumbFailed"
+          :key="version"
+          :src="mediaUrl(`take/${card.take}/preview`) + (version ? `?v=${version}` : '')"
+          alt=""
+          @error="thumbFailed = true"
+        />
         <AppIcon v-else name="image" :size="20" />
       </div>
       <div class="meta" data-tauri-drag-region>

@@ -60,11 +60,16 @@ const label = ref((props.label ?? query.get('label') ?? '').trim() || 'Pinned pi
 const copied = ref(false);
 
 // Pins use the sharp full-resolution marked picture, never the 480 px library thumbnail.
-const previewSrc = computed(() => (pinTake.value ? mediaUrl(`take/${pinTake.value}/picture`) : ''));
+const version = ref(0);
+const failed = ref(false);
+const previewSrc = computed(() =>
+  pinTake.value && !failed.value ? mediaUrl(`take/${pinTake.value}/picture`) + (version.value ? `?v=${version.value}` : '') : '',
+);
 const opacityPercent = computed(() => `${Math.round(opacity.value * 100)}%`);
 const accessibleLabel = computed(() => label.value || 'Pinned picture');
 
 let stopListen: (() => void) | undefined;
+let stopMarks: (() => void) | undefined;
 let copiedTimer: ReturnType<typeof setTimeout> | undefined;
 let resizeState: { startX: number; startWidth: number } | undefined;
 
@@ -177,10 +182,16 @@ onMounted(async () => {
   if (!native) return;
   const { listen } = await import('@tauri-apps/api/event');
   stopListen = await listen<PinStateSnapshot>('pin-state', (event) => applySnapshot(event.payload));
+  stopMarks = await listen<string>('capture-marks', (event) => {
+    if (event.payload !== pinTake.value) return;
+    failed.value = false;
+    version.value++;
+  });
 });
 
 onBeforeUnmount(() => {
   stopListen?.();
+  stopMarks?.();
   if (copiedTimer) clearTimeout(copiedTimer);
 });
 </script>
@@ -197,12 +208,14 @@ onBeforeUnmount(() => {
     <div class="pin-stage" data-tauri-drag-region>
       <img
         v-if="previewSrc"
+        :key="previewSrc"
         class="pin-image"
         data-tauri-drag-region
         :src="previewSrc"
         :alt="accessibleLabel"
         :style="{ opacity: String(opacity) }"
         draggable="false"
+        @error="failed = true"
       />
       <div v-else class="pin-empty" data-tauri-drag-region>
         <AppIcon name="pin" :size="20" />
