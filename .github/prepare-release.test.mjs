@@ -1544,15 +1544,9 @@ test('repeated reads never pass the deadline that a title or a read already has'
   }
 });
 
-test('the website job starts no full CI for the metadata pull request and names its own release run', () => {
+test('the website job starts only the build of the website', () => {
   const site = readFileSync('.github/release-site.mjs', 'utf8');
-  ok(!/ci:run|dispatches/.test(site));
-  match(site, /allowReleaseRunId: process\.env\.GITHUB_RUN_ID/);
-  match(site, /actor: process\.env\.GITHUB_ACTOR/);
-  match(site, /triggering: process\.env\.GITHUB_TRIGGERING_ACTOR/);
-  const merge = readFileSync('.github/owner-merge.mjs', 'utf8');
-  match(merge, /metadataBranch\(headRef\)/);
-  match(merge, /allowReleaseRunId/);
+  deepEqual(site.match(/actions\/workflows\/[a-z-]+\.yml\/dispatches/g), ['actions/workflows/pages.yml/dispatches']);
   const workflow = readFileSync('.github/workflows/prepare-release.yml', 'utf8');
   match(workflow.split('\n  website:\n')[1].split('\n  report:\n')[0], /node \.github\/release-site\.mjs/);
 });
@@ -1971,7 +1965,8 @@ test('the report job needs no permission and no secret, and the other jobs keep 
   match(reportJob, /curl -q -sS -o \/dev\/null --max-time 20 --retry 2 -w '%\{http_code\}' \\\n +"\$site\/releases\/download\/v\$REQUESTED\/SHA256SUMS\.txt"/);
   deepEqual(
     [...controllerWorkflow.matchAll(/^ {4}permissions:(?: \{\})?\n((?: {6}.+\n)*)/gm)].map((m) => m[1].replaceAll(/^ +#.*\n/gm, '').trim().split(/\n +/)),
-    [['actions: write', 'checks: read', 'contents: write'], ['contents: read'], ['']],
+    // The website job may start a build. It has no token that could change the repository.
+    [['actions: write', 'checks: read', 'contents: write'], ['actions: write', 'contents: read'], ['']],
   );
   match(controllerWorkflow, /^permissions: \{\}$/m);
   // The website job starts as before, only for a run that succeeded and made the version public.

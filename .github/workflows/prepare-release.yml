@@ -69,11 +69,12 @@ jobs:
 
   website:
     needs: prepare
-    environment: release-metadata
     if: needs.prepare.outputs.public == 'true' && inputs.publish && github.triggering_actor == github.repository_owner
     runs-on: ubuntu-24.04
-    timeout-minutes: 105
+    timeout-minutes: 45
     permissions:
+      # To start the build of the website. The job writes nothing to the repository.
+      actions: write
       contents: read
     steps:
       - *pause
@@ -85,14 +86,13 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
-      - name: Update the download page through a protected pull request and verify Pages
+      - name: Build the download page for this release and check it
         env:
-          GH_TOKEN: ${{ secrets.RELEASE_PR_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
           RELEASE_SHA: ${{ needs.prepare.outputs.sha }}
           RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
           RELEASE_MANIFEST: ${{ needs.prepare.outputs.manifest }}
-          DRAFT_RUN: ${{ needs.prepare.outputs.draft_run }}
         run: node .github/release-site.mjs
 
   # The last word of every run. Its first lines say whether the version is public. It holds no permission,
