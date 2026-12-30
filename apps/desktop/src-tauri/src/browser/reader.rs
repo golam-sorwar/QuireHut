@@ -667,11 +667,24 @@ fn append_markdown(node: &NodeRef<'_>, out: &mut String) {
         "table" => {
             let mut rows: Vec<Vec<String>> = Vec::new();
             collect_table_rows(node, &mut rows);
-            if let Some(first) = rows.first() {
+            if let Some(cols) = rows.iter().map(Vec::len).max() {
                 block(out);
-                let cols = first.len().max(1);
+                // Studio fills every missing cell. Keep the total proportional to the
+                // source across all tables, even when just one row is very wide.
+                if cols * rows.len() > 8 * rows.iter().map(Vec::len).sum::<usize>() {
+                    for row in rows {
+                        // Delimit even a single cell so it cannot become a Studio directive.
+                        out.push_str("- \\| ");
+                        out.push_str(&row.join(" \\| "));
+                        out.push_str(" \\|\n");
+                    }
+                    out.push('\n');
+                    return;
+                }
+                // Markdown drops cells beyond the header width. Only pad the header.
+                rows[0].resize(cols, String::new());
                 out.push_str("| ");
-                out.push_str(&first.join(" | "));
+                out.push_str(&rows[0].join(" | "));
                 out.push_str(" |\n| ");
                 out.push_str(&vec!["---"; cols].join(" | "));
                 out.push_str(" |\n");
@@ -1026,6 +1039,32 @@ mod tests {
     fn studio(body: &str) -> String {
         let html = render(&base(), body, false).unwrap();
         html_to_markdown("example.org", &base(), &html)
+    }
+
+    #[test]
+    fn studio_keeps_columns_that_start_below_a_short_heading() {
+        let md = studio(
+            "<table><tr><th colspan='2'>দোয়েল</th></tr><tr><td>পাখি</td></tr>\
+             <tr><td>শ্রেণী</td><td>পক্ষী</td></tr></table>",
+        );
+        assert!(md.contains("| দোয়েল |  |\n| --- | --- |"));
+        assert!(md.contains("| শ্রেণী | পক্ষী |"));
+    }
+
+    #[test]
+    fn sparse_tables_keep_their_values_without_expanding_the_preview() {
+        let table = format!(
+            "<table><tr><th>Title<tr><td>{{:toc}}<tr><td>:::{{#refs}}:::{}<tr>{}<td>Last</table>",
+            "<tr><td>Short".repeat(498),
+            "<td>Wide".repeat(500)
+        );
+        let md = studio(&format!("{}<p>After the tables</p>", table.repeat(4)));
+        assert_eq!(md.matches(r"- \| {:toc} \|").count(), 4);
+        assert_eq!(md.matches(r"- \| :::{#refs}::: \|").count(), 4);
+        assert_eq!(md.matches("Short").count(), 4 * 498);
+        assert_eq!(md.matches("Wide").count(), 2000);
+        assert_eq!(md.matches("Last").count(), 4);
+        assert!(md.ends_with("\n\nAfter the tables"));
     }
 
     #[test]
