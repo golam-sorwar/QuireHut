@@ -6,7 +6,8 @@ import type { OpenedFile } from '@/bindings/OpenedFile';
 import HighlightCells from './HighlightCells.vue';
 import SheetToolbar from './SheetToolbar.vue';
 import TickBox from './TickBox.vue';
-import { nameOf, sheetMenus, styleOf, type CommandId, type Handler, type Handlers } from './commands';
+import GridTools from './GridTools.vue';
+import { nameOf, sheetMenus, styleOf, useGridTools, type CommandId, type Handler, type Handlers } from './commands';
 import type { StyleOf } from './borders';
 import { drawn } from './highlight';
 import { useEditing } from './useEditing';
@@ -17,8 +18,9 @@ import StatusBar from '@/components/work/StatusBar.vue';
 import StudioHeader from '@/components/work/StudioHeader.vue';
 import SummaryPanel from './SummaryPanel.vue';
 import { project, type Config, type Detail } from './summary';
-import { headings } from './save';
+import { headings, workbookNotices } from './save';
 import { readFailure } from './read';
+import { savedRows, savedScope } from './savedScope';
 import NoticeLine from '@/components/work/NoticeLine.vue';
 import ReadingOptions from './ReadingOptions.vue';
 import { address, totals, usedRows, type SheetView, type Panel } from './view';
@@ -97,7 +99,9 @@ function copyLook() {
   notice.value = 'Formatting copied. Select the destination cells, then choose Paste formatting.';
   warning.value = '';
 }
+const { tool, tools, goKey } = useGridTools();
 function gridKey(e: KeyboardEvent) {
+  if (goKey(e, commands.value)) return;
   const style = styleOf(e);
   if (!style || !formatting.value || formatting.value.disabled) return key(e);
   e.preventDefault();
@@ -170,6 +174,8 @@ const commands = computed<Handlers>(() => {
   const open = (panel: Panel): Handler => ({ run: () => toggle(panel), on: props.view.panel === panel });
   const area = { firstRow: r, lastRow: lastR, firstColumn: c, lastColumn: lastC };
   return {
+    ...tools(still || !grid.value, enabled.value),
+    ...(props.view.sort && !active.value ? { clearSort: { run: props.view.sort.clear, disabled: still } } : {}),
     save: { run: openSave, disabled: busy.value },
     ...(canReplace.value ? { replace: { run: () => (dialog.value = 'replace') } } : {}),
     find: open('find'),
@@ -178,7 +184,7 @@ const commands = computed<Handlers>(() => {
     clean: open('clean'),
     compare: open('range'),
     ...(props.view.columns.length ? { summary: open('summary'), chart: open('chart') } : {}),
-    ...(before.value ? { back: { run: restore } } : {}),
+    ...(before.value ? { back: { run: restore, disabled: still } } : {}),
     ...(enabled.value
       ? {
           undo: { run: () => undo(), disabled: still || !editor.value.canUndo },
@@ -301,12 +307,12 @@ async function drill(detail: Detail) {
   }
 }
 function restore() {
-  if (!before.value) return;
+  if (!before.value || busy.value || draft.value) return;
   props.view.order = before.value.order;
   before.value = undefined;
   props.view.panel = 'summary';
 }
-const notices = computed(() => [...new Set([...props.view.sheet.notices, ...props.view.book.notices])]);
+const notices = computed(() => workbookNotices(props.view.book.notices, props.view.sheet.notices));
 const stats = computed(() => totals(props.view));
 const count = computed(() => {
   const { rows, allRows } = props.view;
@@ -340,6 +346,17 @@ function cell(r: number, c: number) {
   const view = props.view;
   return view.text(view.rows[r - 1]!, view.columns[c - 1]!);
 }
+const records = computed(() => savedRows(props.view));
+const scope = computed(() => {
+  const { rows, selection, sheet, heading, customReading } = props.view;
+  return {
+    ...savedScope(records.value, selection),
+    hiddenColumns: sheet.hiddenColumns.length,
+    dirty: modified.value || !!busy.value,
+    blocked:
+      heading !== 1 || rows[0] !== 1 || customReading ? 'Save a copy with headings in row 1 and open it first.' : undefined,
+  };
+});
 function selectionRows() {
   const { firstRow, firstColumn, lastRow, lastColumn } = props.view.selection;
   const width = lastColumn - firstColumn + 1,
@@ -418,6 +435,17 @@ function sheetKey(e: KeyboardEvent, index: number) {
       <SheetToolbar :commands="commands" :formatting="formatting" />
     </template>
   </StudioHeader>
+  <GridTools
+    v-if="tool"
+    :tool="tool"
+    :commands="commands"
+    :grid="grid"
+    :selection="view.selection"
+    :address="selected.address"
+    :labels="view.columns.map(columnName)"
+    :position="(source) => view.rows.indexOf(source) + 1"
+    @close="tool = undefined"
+  />
   <div class="line">
     <output class="address clip" :title="selected.address">{{ editingAddress || selected.address }}</output>
     <i aria-hidden="true" class="muted">ƒx</i>
@@ -453,15 +481,16 @@ function sheetKey(e: KeyboardEvent, index: number) {
     <SendTo
       note-shortcut
       :sample="sample"
-      v-if="view.file && !view.table && !active && view.rows.length && view.columns.length"
+      v-if="view.file && !view.table && !draft && view.rows.length && view.columns.length"
       :file="view.file"
       :sheet="view.sheet.name"
       :cells="selected.address"
       :rows="selectionRows"
+      :scope="scope"
       :reading="
         view.sheet.delimiter ? { delimiter: view.sheet.delimiter, encoding: view.sheet.encoding.toLowerCase() } : undefined
       "
-      :can-link-table="!view.sort && !view.filter && !view.order"
+      :can-link-table="!scope.dirty && !view.sort && !view.filter && !view.order"
     />
     <SendTo
       v-else-if="view.table && view.rows.length && view.columns.length"
@@ -481,6 +510,9 @@ function sheetKey(e: KeyboardEvent, index: number) {
     </button>
   </div>
   <div class="messages scroll">
+    <p class="edit-hint" v-if="notices.warning" role="status">
+      <strong>{{ modified && excel ? notices.kept : notices.found }}</strong> {{ notices.warning }}
+    </p>
     <p v-if="active && recoveryError" class="edit-hint" role="status">{{ recoveryError }}</p>
     <p class="edit-hint" v-if="warning" role="alert">{{ warning }}</p>
     <p class="edit-hint" v-if="notice" role="status">{{ notice }}</p>
@@ -529,9 +561,9 @@ function sheetKey(e: KeyboardEvent, index: number) {
       :action="{ label: 'Details', run: () => (view.panel = 'read') }"
     />
     <NoticeLine
-      v-else-if="!active && notices.length && view.panel !== 'read'"
+      v-else-if="!active && notices.other.length && view.panel !== 'read'"
       tone="check"
-      :message="notices[0]!"
+      :message="notices.other[0]!"
       :action="{ label: 'Details', run: () => (view.panel = 'read') }"
     />
   </div>
@@ -627,13 +659,15 @@ function sheetKey(e: KeyboardEvent, index: number) {
       :key="view.sheet.name"
       v-if="view.panel === 'read'"
       :view="view"
+      :apply-import="enabled && !busy && !modified && !recovered ? editor.restore : undefined"
+      @applied="enter"
       :notices="
         selected.noResult
           ? [
               'No result was saved for this formula. Open and save the workbook in a spreadsheet program to see its value.',
-              ...notices,
+              ...notices.all,
             ]
-          : notices
+          : notices.all
       "
       @read="emit('read', $event)"
     />
@@ -677,6 +711,7 @@ function sheetKey(e: KeyboardEvent, index: number) {
   </ModalDialog>
   <ModalDialog v-if="dialog === 'discard'" title="Discard workbook changes?" @close="dialog = undefined">
     <p>These edits have not been saved. Your original file is unchanged.</p>
+    <p v-if="notices.kept && excel">{{ notices.kept }}</p>
     <div class="row wrap">
       <button class="btn" @click="dialog = undefined">Keep editing</button
       ><button class="btn" @click="discard">Discard changes</button
@@ -689,6 +724,7 @@ function sheetKey(e: KeyboardEvent, index: number) {
       beside the original. The backup will appear in History.
     </p>
     <p>Choose the original file in the next window. Signed workbooks cannot be replaced.</p>
+    <p v-if="notices.kept">{{ notices.kept }}</p>
     <div class="row wrap">
       <button class="btn" @click="dialog = undefined">Cancel</button><button class="btn" @click="save()">Save a copy</button
       ><button class="btn danger" @click="save(true)">Replace this file</button>

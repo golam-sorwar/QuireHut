@@ -1,15 +1,17 @@
 import { flushPromises, mount } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+const call = vi.hoisted(() => vi.fn(async (_name: string, _args?: unknown): Promise<unknown> => null));
 vi.mock('@/lib/bridge', async (real) => ({
   ...(await real<typeof import('@/lib/bridge')>()),
-  call: (name: string) => Promise.resolve(name === 'history' ? [] : null),
+  call,
   windowDo: () => Promise.resolve(),
   windowStays: () => Promise.resolve(true),
   listen: () => Promise.resolve(),
 }));
 
 import CommandPalette from '@/components/CommandPalette.vue';
+import { settingsAt } from '@/lib/components';
 import * as store from '@/lib/store';
 import { registerStudioProvider, searchStudios, studioProviderIds, type StudioEntry } from '@/lib/studioSearch';
 
@@ -27,6 +29,173 @@ async function type(box: ReturnType<typeof palette>, query: string) {
 beforeEach(() => {
   store.tabs.splice(1);
   store.activeId.value = 'home';
+  call.mockReset().mockImplementation(async (name) => (name === 'history' ? [] : null));
+});
+
+describe('local results in the Command Palette', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    store.settings.keepRecents = true;
+    store.history.value = [];
+    store.actions.clear();
+    settingsAt.value = '';
+  });
+
+  it('offers studios and only actions of the current tab before typing', async () => {
+    store.openTool('notes');
+    const run = vi.fn();
+    store.actions.set('home', [{ label: 'Other action', icon: 'home', run }]);
+    store.actions.set(store.activeId.value, [{ label: 'My action', icon: 'doc', run }]);
+    const box = palette();
+    try {
+      expect(names(box)).toEqual(
+        expect.arrayContaining(['My action', 'Document Studio', 'Spreadsheet Studio', 'Developer Tools', 'Notes & Reminders']),
+      );
+      expect(names(box)).not.toContain('Other action');
+      expect(names(box)).not.toContain('Browser');
+      expect(box.text()).toContain('Ctrl+K');
+      expect(box.text()).toMatch(/link/i);
+      await box.get('input').trigger('keydown', { key: 'Enter', isComposing: true });
+      expect(run).not.toHaveBeenCalled();
+      await box.get('input').trigger('keydown', { key: 'Enter' });
+      expect(run).toHaveBeenCalledOnce();
+    } finally {
+      box.unmount();
+    }
+  });
+
+  it.each([
+    ['word', 'Document Studio', 'document-studio'],
+    ['mail merge', 'Document Studio', 'document-studio'],
+    ['spreadsheet', 'Spreadsheet Studio', 'data-studio'],
+    ['compare files', 'Spreadsheet Studio', 'data-studio'],
+    ['tasks', 'Notes & Reminders', 'notes'],
+    ['postman', 'API Studio', 'developer-tools', 'api'],
+    ['JSON', 'JSON Studio', 'developer-tools', 'structured'],
+  ])('opens the local destination for %s on Enter', async (query, name, tool, utility?: string) => {
+    const box = palette();
+    try {
+      await type(box, query);
+      expect(names(box)[0]).toBe(name);
+      expect(names(box).filter((n) => n === name)).toHaveLength(1);
+      await box.get('input').trigger('keydown', { key: 'Enter' });
+      expect(store.active.value).toMatchObject({ tool, ...(utility ? { values: { utility } } : {}) });
+      expect(call).not.toHaveBeenCalled();
+    } finally {
+      box.unmount();
+    }
+  });
+
+  it('opens the Shortcuts section, not the first page of Settings', async () => {
+    const box = palette();
+    try {
+      await type(box, 'shortcuts');
+      expect(names(box)[0]).toBe('Keyboard shortcuts');
+      await box.get('input').trigger('keydown', { key: 'Enter' });
+      expect(store.activeId.value).toBe('settings');
+      expect(settingsAt.value).toBe('Shortcuts');
+    } finally {
+      box.unmount();
+    }
+  });
+
+  it('shows only available recent files, honours disabled history, and opens by handle', async () => {
+    const file = { handle: 'sheet', revision: '1', name: 'Lab prices.xlsx', info: null, error: null, bytes: 10 };
+    const item = { id: '1', name: file.name, folder: 'Work', at: 123, what: 'opened' as const, file };
+    store.history.value = [{ ...item, id: '2', name: 'Lost prices.xlsx', file: null }, item];
+    const box = palette();
+    try {
+      expect(names(box)).toContain(file.name);
+      await type(box, 'PRICES');
+      expect(names(box)).toEqual([file.name]);
+      store.settings.keepRecents = false;
+      await flushPromises();
+      expect(names(box)).not.toContain(file.name);
+      store.settings.keepRecents = true;
+      await flushPromises();
+      await box.get('input').trigger('keydown', { key: 'Enter' });
+      await flushPromises();
+      expect(store.active.value).toMatchObject({ tool: 'data-studio', files: [{ handle: 'sheet' }] });
+    } finally {
+      box.unmount();
+    }
+  });
+
+  it('searches notes only by choice, ignores late answers and opens a live result without showing its text', async () => {
+    vi.useFakeTimers();
+    const box = palette();
+    try {
+      await box.get('input').setValue('first');
+      await vi.advanceTimersByTimeAsync(500);
+      expect(call).not.toHaveBeenCalled();
+      let finish!: (value: unknown) => void;
+      call.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+      await box.get('input[type=checkbox]').setValue(true);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(call).toHaveBeenCalledWith('notebook', { ask: { act: 'search', query: 'first' } });
+      call.mockResolvedValueOnce({
+        notes: [{ id: 'n', title: 'Minutes', text: 'Private words' }],
+        deleted: [{ id: 'd', title: 'Old' }],
+      });
+      await box.get('input').setValue('second');
+      await vi.advanceTimersByTimeAsync(500);
+      finish({ notes: [{ id: 'late', title: 'Late' }] });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(names(box)).toContain('Minutes');
+      expect(box.text()).not.toMatch(/Late|Old|Private words/);
+      await box
+        .findAll('[role=option]')
+        .find((o) => o.text().includes('Minutes'))!
+        .trigger('click');
+      expect(store.active.value).toMatchObject({ tool: 'notes', values: { action: 'read', noteId: 'n' } });
+    } finally {
+      box.unmount();
+    }
+  });
+
+  it('does not search an empty or cancelled note query and keeps tools available on a notebook error', async () => {
+    vi.useFakeTimers();
+    const box = palette();
+    try {
+      const toggle = box.get('input[type=checkbox]');
+      await toggle.setValue(true);
+      await vi.advanceTimersByTimeAsync(500);
+      await box.get('input').setValue('word');
+      await toggle.setValue(false);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(call).not.toHaveBeenCalled();
+      call.mockRejectedValueOnce(new Error('private error'));
+      await toggle.setValue(true);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(box.text()).toContain('Could not search notes');
+      expect(box.text()).not.toContain('private error');
+      expect(names(box)[0]).toBe('Document Studio');
+    } finally {
+      box.unmount();
+    }
+  });
+
+  it('keeps the keyboard selection on the chosen tool when another studio arrives', async () => {
+    let release!: (entries: StudioEntry[]) => void;
+    const remove = registerStudioProvider({ id: 'waiting', load: () => new Promise((resolve) => (release = resolve)) });
+    const box = palette();
+    try {
+      await type(box, 'word');
+      const input = box.get('input');
+      await input.trigger('keydown', { key: 'ArrowDown' });
+      const selected = () => box.get('[aria-selected=true] strong').text();
+      const choice = selected();
+      release([{ id: 'delayed', name: 'Word index', summary: '', icon: 'doc', tool: 'files' }]);
+      await flushPromises();
+      expect(names(box)[1]).toBe('Word index');
+      expect(selected()).toBe(choice);
+      await type(box, 'tasks');
+      expect(selected()).toBe('Notes & Reminders');
+    } finally {
+      remove();
+      box.unmount();
+    }
+  });
 });
 
 describe('studio providers', () => {
@@ -102,6 +271,7 @@ describe('studio providers', () => {
         load: async () => [
           { ...entry, tool: 'browser' },
           { ...entry, tool: 'web-search' },
+          { ...entry, tool: 'writing-assistant' },
         ],
       }),
     );

@@ -1,6 +1,7 @@
 //! Draws a QR code or barcode for the page, and writes it where the person chose.
-use ff_convert::devtools::codes::{generate_code, Symbology};
+use ff_convert::devtools::codes::{generate_code, CodeArchive, Symbology};
 use ff_core::{FfError, Result};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -9,6 +10,24 @@ const SCALE: u32 = 8;
 
 /// The picture is made the same way for the screen and for the file, so the two can't differ.
 pub fn run(params: &Value, out: Option<&Path>) -> Result<Value> {
+    if params.get("archive").is_some() || params.get("records").is_some() {
+        let dest = out.ok_or_else(|| FfError::invalid("Choose a ZIP destination."))?;
+        if !params["records"]
+            .as_array()
+            .is_some_and(|r| (1..=500).contains(&r.len()))
+        {
+            return Err(FfError::invalid("Choose 1 to 500 rows for the ZIP."));
+        }
+        let archive =
+            CodeArchive::deserialize(params).map_err(|_| FfError::invalid("Check the ZIP format and rows."))?;
+        let file = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(dest)?;
+        let images = archive.write(file, SCALE)?;
+        return Ok(json!({"images":images}));
+    }
     let symbology: Symbology =
         serde_json::from_value(params["symbology"].clone()).map_err(|_| FfError::invalid("choose a kind of code"))?;
     let text = params["payload"]
@@ -70,6 +89,25 @@ mod tests {
     use ff_convert::devtools::codes::decode_image;
 
     #[test]
+    fn a_zip_needs_new_staging_space_and_never_accepts_supplied_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("output");
+        let row = json!({"row":1,"payload":"../0001","copies":2});
+        let mut data = json!({"symbology":"qr","archive":"svg","records":[row]});
+        assert!(run(&data, None).is_err());
+        data["records"][0]["fileName"] = json!("../a.svg");
+        assert!(run(&data, Some(&dest)).is_err());
+        data["records"] = json!(vec![row.clone(); 501]);
+        assert!(run(&data, Some(&dest)).is_err());
+        data["records"] = json!([row]);
+        assert_eq!(run(&data, Some(&dest)).unwrap()["images"], 2);
+        let original = std::fs::read(&dest).unwrap();
+        assert!(original.starts_with(b"PK\x03\x04"));
+        assert!(run(&data, Some(&dest)).is_err());
+        assert_eq!(std::fs::read(dest).unwrap(), original);
+    }
+
+    #[test]
     fn a_saved_code_reads_back_as_the_text_and_matches_the_picture_shown() {
         let dir = tempfile::tempdir().unwrap();
         let card = "BEGIN:VCARD\nVERSION:3.0\nFN:Sam বাংলা\nEND:VCARD";
@@ -79,6 +117,7 @@ mod tests {
             ("qr", card),
             ("ean13", "4006381333931"),
             ("code128", "AB-12 xyz"),
+            ("code39", " 0001-AB .$/+% "),
         ] {
             let ask = |format: &str| json!({ "symbology": kind, "payload": text, "format": format });
             let png = dir.path().join("code.png");

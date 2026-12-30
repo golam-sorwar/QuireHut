@@ -144,6 +144,7 @@ fn private_text_never_enters_review_exports_or_recipient_letters() {
     let csv = b"Name\nRae\n";
     let opts = letters::Options {
         sheet: None,
+        source_rows: vec![2],
         list_revision: identify(Some(csv)),
         layout: "combined".into(),
         format: "docx".into(),
@@ -205,6 +206,7 @@ fn line_through_raised_words_and_indents_keep_the_rest_in_the_order_of_word() {
     let wide = state.blocks[1].format.clone().unwrap();
     assert_eq!((wide.spacing, wide.position.as_deref()), (None, Some("subscript")));
     let look = state.blocks[0].format.as_mut().unwrap();
+    assert_eq!(look.spacing, None);
     assert_eq!((look.indent, look.before, look.after), (Some(720), Some(120), None));
     (look.strike, look.position, look.indent) = (Some(true), Some("superscript".into()), Some(1080));
     (look.after, look.bold) = (Some(0), Some(true));
@@ -227,6 +229,10 @@ fn line_through_raised_words_and_indents_keep_the_rest_in_the_order_of_word() {
     ];
     assert!(order.windows(2).all(|p| at(p[0]) < at(p[1])), "{main}");
     assert_eq!(read(Some(&saved)).unwrap().blocks[0].format, wanted);
+    // The same number means 15 pt in the file, but 1.25 lines when chosen as a multiple.
+    state.blocks[0].format.as_mut().unwrap().spacing = Some(300);
+    let changed = write(Some(&file), &state, true).unwrap();
+    assert!(main_of(&changed).contains(r#"w:line="300" w:lineRule="auto""#));
     for bad in [
         serde_json::json!({"position":"\"/>"}),
         serde_json::json!({"indent":60000}),
@@ -516,6 +522,8 @@ fn existing_table_text_edits_keep_borders_and_unmodified_cells() {
             && main.contains("<w:b/>")
             && main.contains("0009 &amp; friends")
     );
+    state.blocks[0].table.as_mut().unwrap().original = false;
+    assert!(write(Some(&file), &state, true).is_err());
 }
 
 #[test]
@@ -606,6 +614,188 @@ fn editing_a_link_label_preserves_the_original_note_and_relationship_parts() {
     }
     let edited = read(Some(&copy)).unwrap();
     assert_eq!(edited.blocks[0].runs[0].footnote.as_deref(), Some("Details"));
+}
+
+fn both_notes() -> Vec<u8> {
+    let mut state = read(None).unwrap();
+    state.blocks[0] = serde_json::from_value(serde_json::json!({"text":"One two three", "runs":[
+        {"text":"One", "footnote":"Page detail"}, {"text":" two", "endnote":"Final detail"},
+        {"text":" three", "footnote":"Another detail"}
+    ]}))
+    .unwrap();
+    state.blocks.push(Block {
+        text: "Second page".into(),
+        format: Some(format::Appearance {
+            page_break: Some(true),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    write(None, &state, true).unwrap()
+}
+
+#[test]
+fn the_docx_places_footnotes_below_their_page_and_endnotes_after_the_last_paragraph() {
+    let (pdf, _) = crate::office::built_in(&both_notes(), "docx", &Default::default()).unwrap();
+    let pdf = ff_pdf::Pdfium::get().unwrap().open(pdf, None).unwrap();
+    let first = pdf.text(0).unwrap();
+    assert!(first.plain().contains("One") && !first.plain().contains("Final"));
+    let height = pdf.size(0).unwrap().1;
+    for name in ["Page", "Another"] {
+        let word = first.words().into_iter().find(|w| w.text.contains(name)).unwrap();
+        assert!(word.area.y > height * 0.75);
+    }
+    let rest: String = (1..pdf.pages).map(|i| pdf.text(i).unwrap().plain()).collect();
+    assert!(rest.find("Second").unwrap() < rest.find("Final").unwrap());
+}
+
+#[test]
+fn notes_keep_their_kind_anchor_and_number_when_edited_or_removed() {
+    let mut parts = unpack(&both_notes()).unwrap();
+    // Another writer can spell the same runs differently or carry its own placement preferences.
+    let main = xml(&parts, MAIN).unwrap()
+        .replace("<w:t xml:space=\"preserve\">One", "<w:t>One")
+        .replace("<w:sectPr>", "<w:sectPr><w:footnotePr><w:pos w:val=\"pageBottom\"/></w:footnotePr><w:endnotePr><w:pos w:val=\"docEnd\"/></w:endnotePr>");
+    set(&mut parts, MAIN, main);
+    let file = package(&parts).unwrap();
+    let main = xml(&parts, MAIN).unwrap();
+    assert!(main.contains("docEnd"));
+    let doc = tree(main).unwrap();
+    let anchors: Vec<_> = doc
+        .descendants()
+        .filter(|n| n.tag_name().name().ends_with("noteReference"))
+        .map(|n| {
+            let prior = n.parent().unwrap().prev_sibling_element().unwrap();
+            (
+                prior.last_element_child().unwrap().text().unwrap(),
+                n.tag_name().name(),
+                n.attribute((W, "id")).unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        anchors,
+        [
+            ("One", "footnoteReference", "1"),
+            (" two", "endnoteReference", "1"),
+            (" three", "footnoteReference", "2")
+        ]
+    );
+    for kind in ["footnote", "endnote"] {
+        let raw = xml(&parts, &format!("word/{kind}s.xml")).unwrap();
+        assert!(raw.contains(&format!("<w:{kind}Ref/>")) && raw.contains("continuationSeparator"));
+        assert_eq!(xml(&parts, RELS).unwrap().matches(&format!("{REL}/{kind}s")).count(), 1);
+        assert_eq!(
+            xml(&parts, TYPES)
+                .unwrap()
+                .matches(&format!("wordprocessingml.{kind}s+xml"))
+                .count(),
+            1
+        );
+    }
+    let mut state = read(Some(&file)).unwrap();
+    assert_eq!(write(Some(&file), &state, true).unwrap(), file);
+    assert!(text(&state, "txt").unwrap().contains("One[1] two[2] three[3]"));
+    let edited = &mut state.blocks[0].runs[1];
+    assert_eq!(edited.endnote.as_deref(), Some("Final detail"));
+    edited.endnote = Some("Updated & <checked>".into());
+    let copy = write(Some(&file), &state, true).unwrap();
+    let after = unpack(&copy).unwrap();
+    for part in parts.iter().filter(|(name, _)| name != "word/endnotes.xml") {
+        assert!(after.contains(part), "{} changed", part.0);
+    }
+    assert_eq!(
+        xml(&after, "word/endnotes.xml").unwrap(),
+        xml(&parts, "word/endnotes.xml")
+            .unwrap()
+            .replace("Final detail", "Updated &amp; &lt;checked&gt;")
+    );
+    let mut state = read(Some(&copy)).unwrap();
+    state.blocks[0].runs[0].footnote = None;
+    let removed = unpack(&write(Some(&copy), &state, true).unwrap()).unwrap();
+    let foot = xml(&removed, "word/footnotes.xml").unwrap();
+    assert!(!foot.contains("Page detail") && foot.contains("Another detail"));
+    assert!(xml(&removed, MAIN).unwrap().contains("<w:footnoteReference w:id=\"2\""));
+    assert_eq!(
+        xml(&removed, "word/endnotes.xml").unwrap(),
+        xml(&after, "word/endnotes.xml").unwrap()
+    );
+}
+
+#[test]
+fn inserting_an_earlier_endnote_does_not_take_the_original_reference() {
+    let file = both_notes();
+    let mut state = read(Some(&file)).unwrap();
+    let runs = &mut state.blocks[0].runs;
+    let mut inserted = runs[1].clone();
+    inserted.text = " t".into();
+    inserted.endnote = Some("Earlier".into());
+    runs[1].text = "wo".into();
+    runs.insert(1, inserted);
+    let copy = unpack(&write(Some(&file), &state, true).unwrap()).unwrap();
+    let main = xml(&copy, MAIN).unwrap();
+    assert!(
+        main.find("<w:endnoteReference w:id=\"2\"").unwrap() < main.find("<w:endnoteReference w:id=\"1\"").unwrap()
+    );
+    let original = unpack(&file).unwrap();
+    let raw = xml(&original, "word/endnotes.xml").unwrap();
+    assert!(xml(&copy, "word/endnotes.xml")
+        .unwrap()
+        .starts_with(raw.strip_suffix("</w:endnotes>").unwrap()));
+    assert_eq!(xml(&copy, RELS).unwrap(), xml(&original, RELS).unwrap());
+}
+
+#[test]
+fn unfamiliar_notes_and_ambiguous_references_are_never_flattened_or_reassigned() {
+    let original = unpack(&both_notes()).unwrap();
+    let end = "word/endnotes.xml";
+    for (part, old, replacement) in [
+        (end, "<w:endnoteRef/>", "<w:footnoteRef/>"),
+        (end, "<w:endnoteRef/>", "<w:endnoteRef/><w:fldChar/>"),
+        (end, "</w:p></w:endnote>", "</w:p><w:p/></w:endnote>"),
+        (end, "<w:r><w:t", "<w:r><w:rPr><w:vanish/></w:rPr><w:t"),
+        (end, "w:id=\"1\"", "w:id=\"0\""),
+        (
+            MAIN,
+            "<w:endnoteReference ",
+            "<w:endnoteReference w:customMarkFollows=\"1\" ",
+        ),
+        (
+            MAIN,
+            "<w:endnoteReference w:id=\"1\"/>",
+            "<w:endnoteReference w:id=\"2\"/>",
+        ),
+        (
+            MAIN,
+            "<w:endnoteReference w:id=\"1\"/>",
+            "<w:endnoteReference w:id=\"1\"/><w:endnoteReference w:id=\"1\"/>",
+        ),
+        (
+            RELS,
+            "Target=\"endnotes.xml\"",
+            "Target=\"endnotes.xml\" TargetMode=\"External\"",
+        ),
+        (TYPES, "wordprocessingml.endnotes+xml", "other+xml"),
+    ] {
+        let mut parts = original.clone();
+        let raw = xml(&parts, part).unwrap();
+        assert!(raw.contains(old));
+        let changed = raw.replace(old, replacement);
+        set(&mut parts, part, changed);
+        let file = package(&parts).unwrap();
+        let mut state = read(Some(&file)).unwrap();
+        assert!(
+            state.blocks[0].locked && state.blocks[0].runs.is_empty(),
+            "{replacement}"
+        );
+        state.blocks[1].text = "Elsewhere".into();
+        let saved = unpack(&write(Some(&file), &state, true).unwrap()).unwrap();
+        for name in [end, "word/footnotes.xml", RELS, TYPES] {
+            assert_eq!(xml(&saved, name).unwrap(), xml(&parts, name).unwrap());
+        }
+        state.blocks[0].locked = false;
+        assert!(write(Some(&file), &state, true).is_err());
+    }
 }
 
 #[test]

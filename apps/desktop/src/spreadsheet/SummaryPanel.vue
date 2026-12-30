@@ -170,6 +170,14 @@ const title = computed(
     (config.value.columns ? ' and ' + label(config.value.columns) : ''),
 );
 const more = computed(() => config.value.more ?? []);
+const currencyColumn = computed(
+  () => props.headings.findIndex((name) => /^(currency|currency code|ccy)$/i.test(name.trim())) + 1,
+);
+const mixedCurrencies = computed(
+  () =>
+    (config.value.calc !== 'count' && result.value?.mixedCurrencies) ||
+    others.value.some((answer, i) => more.value[i]?.calc !== 'count' && answer.mixedCurrencies),
+);
 const called = (values: number, calc: Calc) =>
   calc === 'count' ? 'Count' : (percent(calc) ? '% ' : calcs.find((c) => c.id === calc)!.label + ' of ') + label(values);
 const figures = computed(() => {
@@ -200,8 +208,8 @@ function display(n: number | null, calc: Calc = config.value.calc) {
   return formatted.format(n) + (percent(calc) ? '%' : '');
 }
 watch(
-  [() => ({ ...config.value }), () => props.scope] as const,
-  async ([c]) => {
+  [() => ({ ...config.value }), () => props.scope, currencyColumn] as const,
+  async ([c, , currency]) => {
     const id = ++turn;
     result.value = undefined;
     others.value = [];
@@ -212,6 +220,7 @@ watch(
       saved.value = '';
       if (c.values === -1 && (!c.calculated || dirty.value || c.calc === 'count')) return;
       const { more, ...main } = c;
+      if (currency) main.currencyColumn = currency;
       const answer =
         c.values === -1 && props.compute && c.calculated ? await props.compute(main, c.calculated) : await props.run(main);
       const rest: Aggregate[] = [];
@@ -413,6 +422,7 @@ function swap(field: (typeof fields)[number]) {
     <p v-else-if="!result.count">No rows match. Clear a filter to see more.</p>
     <template v-else>
       <p role="status" v-if="result.skipped">{{ result.skipped.toLocaleString() }} blank or non-numeric values left out.</p>
+      <p role="status" v-if="mixedCurrencies">Currencies are not converted. Use each currency’s figures separately.</p>
       <template v-if="props.title === 'Summary'">
         <SendTo v-if="figures!.rows.length <= 98 && figures!.heads.length <= 15" :title="title" :table="summaryRows" />
         <div class="matrix scroll">

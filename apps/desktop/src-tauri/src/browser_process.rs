@@ -672,7 +672,7 @@ pub async fn rewrite_offline(
     if window.label() != "main" || !state.registry.writing_ready() {
         return Err("Writing Assistant is unavailable.".into());
     }
-    crate::browser::writing::offline(text, action).map_err(str::to_owned)
+    crate::writing::offline(text, action).map_err(str::to_owned)
 }
 
 #[tauri::command]

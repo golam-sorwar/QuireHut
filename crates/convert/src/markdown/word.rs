@@ -1003,7 +1003,7 @@ impl Word<'_> {
     }
 }
 
-/// Pictures as every word processor reads them, with their size in dots.
+/// Measure the prepared picture, not the camera's unturned frame.
 fn picture(b: Vec<u8>) -> Option<(Vec<u8>, &'static str, u32, u32)> {
     let r = image::ImageReader::new(std::io::Cursor::new(&b))
         .with_guessed_format()
@@ -1016,14 +1016,7 @@ fn picture(b: Vec<u8>) -> Option<(Vec<u8>, &'static str, u32, u32)> {
     let ext = match kind {
         image::ImageFormat::Png => "png",
         image::ImageFormat::Jpeg => "jpeg",
-        _ => {
-            let mut c = std::io::Cursor::new(vec![]);
-            image::load_from_memory(&b)
-                .ok()?
-                .write_to(&mut c, image::ImageFormat::Png)
-                .ok()?;
-            return Some((c.into_inner(), "png", w, h));
-        }
+        _ => return None,
     };
     Some((b, ext, w, h))
 }

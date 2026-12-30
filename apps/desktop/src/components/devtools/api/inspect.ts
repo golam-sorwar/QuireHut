@@ -6,11 +6,13 @@ import {
   addressCredential,
   assigned,
   auth,
+  filterQuery,
   jsonCredential,
   literal,
   params,
   pasted,
   pastedField,
+  queryCredential,
   sensitive,
   template,
 } from './credentials';
@@ -343,8 +345,10 @@ export function findCredential(project: ApiProject): Finding | undefined {
       return doc.ok ? secret(jsonCredential(doc.root)) : 'broken';
     };
     switch (kind) {
-      case 'address':
-        return secret(addressCredential(fill(first!, 'path', 8)));
+      case 'address': {
+        const address = fill(first!, 'path', 8);
+        return secret(addressCredential(address, filterQuery({ address, query: [] })));
+      }
       case 'field': {
         const name = fill(first!, 'brief').trim();
         return secret(pasted(name) || literal(name, fill(second!, 'edges')));
@@ -438,8 +442,9 @@ export function findCredential(project: ApiProject): Finding | undefined {
     return found;
   }
   function written(request: ApiRequest, body: Look) {
-    if (addressCredential(request.address)) return 'address';
-    if (request.query.some(pastedField)) return 'query';
+    const filters = filterQuery(request);
+    if (addressCredential(request.address, filters)) return 'address';
+    if (request.query.some((field) => queryCredential(field, filters))) return 'query';
     if (request.headers.some(pastedField)) return 'headers';
     if (request.fields?.some(pastedField) || body.written) return 'body';
     if (request.variables && seen(request.variables).written) return 'GraphQL variables';

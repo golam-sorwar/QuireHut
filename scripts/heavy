@@ -15,6 +15,9 @@ fi
 lock_file="$HOME/.cache/quirehut-heavy.lock"
 mkdir -p "$HOME/.cache"
 
+# Incremental compilation wrote 30 GB here in one session; skip it.
+export CARGO_INCREMENTAL=0
+
 exec 9>"$lock_file"
 if command -v flock >/dev/null 2>&1; then
   # Wait for the previous heavyweight job instead of failing.

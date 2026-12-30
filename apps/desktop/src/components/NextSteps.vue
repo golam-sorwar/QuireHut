@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import { call } from '@/lib/bridge';
-import { nextSteps, returnTo, type NextStep } from '@/lib/nextSteps';
+import { nextSteps, type NextStep } from '@/lib/nextSteps';
+import { rememberOrigin } from '@/lib/sendTo/route';
 import { active, identify, openFiles, openTool, report, tabs } from '@/lib/store';
 
 const props = defineProps<{ source: string; outputs: { handle: string; name: string }[]; disabled?: boolean }>();
@@ -13,6 +14,7 @@ const busy = ref(false);
 async function choose(step: NextStep) {
   if (!output.value || busy.value || props.disabled) return;
   const from = active.value;
+  const focus = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
   busy.value = true;
   let handle = '';
   try {
@@ -27,7 +29,7 @@ async function choose(step: NextStep) {
       t.kind === 'document' ? t.file.handle === handle : t.kind === 'tool' && t.files.some((f) => f.handle === handle),
     );
     if (target) {
-      returnTo.set(target, from.id);
+      rememberOrigin({ id: from.id, focus }, target.id);
       handle = '';
     }
   } catch (e) {

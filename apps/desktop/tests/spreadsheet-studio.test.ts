@@ -314,6 +314,49 @@ describe('Spreadsheet Studio', () => {
     await flushPromises();
     expect(w.get('[role=grid]').attributes('aria-label')).toBe('Latest');
   });
+  it('keeps an edit started while another sheet was being read', async () => {
+    const { w, key } = screen();
+    await flushPromises();
+    let release!: (value: unknown) => void;
+    call.mockReturnValueOnce(new Promise((resolve) => (release = resolve)));
+    await w.get('[aria-label="Archive, Hidden"]').trigger('click');
+    await key('End', { ctrlKey: true });
+    await key('ArrowLeft');
+    await key('X');
+    const line = () => w.get<HTMLTextAreaElement>('[aria-label="Value or formula"]').element.value;
+    expect(line()).toBe('X');
+    release({ ...plain, name: 'Archive' });
+    await flushPromises();
+    expect(w.get('[role=grid]').attributes('aria-label')).toBe('Orders');
+    expect(line()).toBe('X');
+    expect(w.text()).toContain('Unsaved changes');
+  });
+  it('keeps the drilled row under the draft until the edit is finished', async () => {
+    call.mockResolvedValueOnce(book).mockResolvedValueOnce(plain).mockResolvedValueOnce(null);
+    const { w, press, key } = screen();
+    await flushPromises();
+    call.mockResolvedValueOnce({
+      count: 1,
+      skipped: 0,
+      columns: ['A'],
+      rows: [{ label: 'Paid', values: [42], total: 42 }],
+      totals: [42],
+      total: 42,
+    });
+    await press('Summary');
+    call.mockResolvedValueOnce({ matches: [2] });
+    await press('42');
+    await key('ArrowDown');
+    await key('X');
+    expect(w.get('.address').text()).toBe('A4');
+    const back = () =>
+      w.findAll('button').find((b) => b.attributes('aria-label') === 'Back to summary' || b.text().trim() === 'Back to summary')!;
+    expect(back().attributes('disabled')).toBeDefined();
+    await press('Apply');
+    expect(back().attributes('disabled')).toBeUndefined();
+    await press('Back to summary');
+    expect(w.findAll('[role=gridcell]').map((cell) => cell.text())).toContain('X');
+  });
   it('keeps pasted cells in the worker import and preserves leading zeros', async () => {
     const { w, press } = screen([]);
     await press('Paste cells');

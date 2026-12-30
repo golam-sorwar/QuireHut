@@ -53,6 +53,15 @@ export default async function apiFullRun({ page, view, tool, press, shot, answer
           sendJson(response, 422, { error: 'rejected' });
           return;
         }
+        if (data.item === 'no-reply') {
+          response.destroy();
+          return;
+        }
+        if (data.item === 'partial') {
+          response.writeHead(201, { 'Content-Length': 100, Connection: 'close' });
+          response.end('{');
+          return;
+        }
         const id = 'ord-' + nextId++;
         orders.set(id, { order_id: id, item: String(data.item ?? ''), qty: Number(data.qty ?? 0), status: 'confirmed' });
         sendJson(response, 201, { order_id: id, item: data.item, qty: data.qty });
@@ -208,6 +217,40 @@ for forbidden in sys.argv[2:]:
       'Folder',
       ...createdIds,
     ]);
+    await press('Review report');
+    const preview = await runner.getByLabel('Report preview').innerText();
+    assert.match(preview, /6 passed · 2 failed/);
+    for (const value of [host, secret, 'Notebook', 'Pencil', 'bad-item']) assert.ok(!preview.includes(value));
+    const markdown = join(out, 'Orders.md');
+    await answer(markdown);
+    await press('Save Markdown');
+    await page.waitForFunction(() => !document.querySelector('.reports button:disabled'));
+    assert.equal(readFileSync(markdown, 'utf8').trim(), preview.trim());
+    await shot('protected-report');
+
+    // Two acknowledged writes without replies, one with a status but an incomplete body.
+    const interrupted = join(out, 'Interrupted.csv');
+    writeFileSync(interrupted, 'item,qty\nno-reply,1\npartial,2\nno-reply,3\n');
+    await answer(interrupted);
+    await press('Review run');
+    await runner.getByRole('button', { name: 'Run', exact: true }).click();
+    await runner.getByText(/0 passed · 6 failed/).waitFor();
+    await press('Review report');
+    const failed = await runner.getByLabel('Report preview').innerText();
+    assert.equal(failed.match(/May have been applied/g)?.length, 2);
+    assert.match(failed, /Answered · incomplete body · HTTP 201/);
+    assert.ok(!failed.includes(secret));
+    await runner.getByLabel('Rows at once', { exact: true }).fill('1');
+    await runner.getByLabel('Stop at the first failure').check();
+    assert.equal(await runner.getByRole('button', { name: 'Review run', exact: true }).count(), 0);
+    await press('Start over…');
+    await press('Keep results');
+    await press('Review remaining');
+    assert.equal(await runner.getByRole('checkbox', { name: /^Replay row/ }).count(), 2);
+    assert.ok(await runner.getByRole('button', { name: 'Run', exact: true }).isDisabled());
+    await shot('review-interrupted-writes');
+    assert.equal(posts, 7);
+    assert.equal(badGets, 0);
   } finally {
     server.closeAllConnections();
     await new Promise((ok) => server.close(ok));

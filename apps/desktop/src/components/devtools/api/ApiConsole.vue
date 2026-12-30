@@ -4,6 +4,7 @@ import AppIcon from '@/components/AppIcon.vue';
 import { MASKED_SECRET } from '@/lib/devtools';
 import { bytes } from '@/lib/format';
 import { statusWords } from './response';
+import { outcomes } from './outcome';
 import { useSession } from './session';
 import { coverSecrets } from './spelling';
 /** The last requests of this session, newest last. */
@@ -15,6 +16,7 @@ const lines = computed(() =>
   log.lines.value.map((line) => ({
     ...line,
     address: coverSecrets(line.address, known.value, MASKED_SECRET),
+    problem: coverSecrets(line.problem, known.value, MASKED_SECRET),
     waiting: line.status === undefined && !line.problem,
     wrong: !!line.problem || (line.status ?? 0) >= 400,
   })),
@@ -75,7 +77,13 @@ defineExpose({ focus: () => box.value?.focus({ preventScroll: true }) });
               {{ item.address }}<span v-if="item.problem" class="problem-text">{{ item.problem }}</span>
             </td>
             <td class="status">
-              {{ item.waiting ? 'Waiting…' : item.status ? item.status + ' ' + (statusWords[item.status] ?? '') : 'No answer' }}
+              {{
+                item.waiting
+                  ? 'Waiting…'
+                  : item.status
+                    ? item.status + ' ' + (statusWords[item.status] ?? '')
+                    : outcomes[item.outcome ?? 'noAnswer']
+              }}
             </td>
             <td class="number">{{ item.elapsed === undefined ? '' : item.elapsed + ' ms' }}</td>
             <td class="number size">{{ item.bytes === undefined ? '' : bytes(item.bytes) }}</td>

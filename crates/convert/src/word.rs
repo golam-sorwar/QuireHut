@@ -920,7 +920,13 @@ fn finish(p: Parts, body: &str, extra: Vec<(&str, &str, String)>) -> Result<Vec<
         all.push((format!("word/_rels/{file}.rels"), rels(&shared).into_bytes()));
     }
     for ((_, n), m) in images.iter().zip(p.media) {
-        all.push((format!("word/{n}"), m.data.clone()));
+        // JPEG streams can come straight from the PDF. The PNGs are our own renderings.
+        let data = if m.ext == "jpeg" {
+            crate::markup::clean_jpeg(&m.data)?
+        } else {
+            m.data.clone()
+        };
+        all.push((format!("word/{n}"), data));
     }
     package(&all)
 }

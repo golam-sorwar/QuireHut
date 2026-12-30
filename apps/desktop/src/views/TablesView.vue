@@ -19,6 +19,7 @@ import ToggleSwitch from '@/components/ToggleSwitch.vue';
 import ToolField from '@/components/ToolField.vue';
 import { call } from '@/lib/bridge';
 import { plural } from '@/lib/format';
+import { rowsWork } from '@/lib/comparisonSize';
 import { sourceReady } from '@/lib/job';
 import { tableFromPdf } from '@/lib/data';
 import {
@@ -335,7 +336,8 @@ function draw(e: PointerEvent) {
 
 async function save(kind: 'xlsx' | 'csv') {
   if (!file.value || busy.value || !found.value.length || !sourceReady(file.value)) return;
-  busy.value = 'Starting';
+  // The words for the work ahead come from the same count that comparisons use.
+  busy.value = 'Starting · ' + rowsWork(found.value.reduce((n, t) => n + t.rows, 0));
   const tables = options();
   try {
     const id = await call('start', {

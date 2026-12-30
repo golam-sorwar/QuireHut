@@ -684,6 +684,16 @@ export function formatTextStats(stats: TextStatistics): string {
 /* ─────────────────────────── Reusable safe pipelines ─────────────────────────── */
 
 export type PipelineStepKind =
+  | 'hex-encode'
+  | 'hex-decode'
+  | 'utf8-decode'
+  | 'gzip'
+  | 'gunzip'
+  | 'deflate'
+  | 'inflate'
+  | 'sha256'
+  | 'sha512'
+  | 'hmac-sha256'
   | 'base64-encode'
   | 'base64-decode'
   | 'url-encode'
@@ -725,6 +735,7 @@ export interface PipelineStepRun {
   error: string | null;
   warnings: string[];
   preview: string;
+  binary?: boolean;
 }
 
 export interface PipelineRunResult {
@@ -736,23 +747,6 @@ export interface PipelineRunResult {
   warnings: string[];
   steps: PipelineStepRun[];
 }
-
-const ALLOWED_STEP_KINDS = new Set<PipelineStepKind>([
-  'base64-encode',
-  'base64-decode',
-  'url-encode',
-  'url-decode',
-  'html-escape',
-  'html-unescape',
-  'unicode-nfc',
-  'unicode-nfd',
-  'unicode-nfkc',
-  'unicode-nfkd',
-  'lines',
-  'case',
-  'escape-json',
-  'unescape-json',
-]);
 
 import { runBase64 } from './base64';
 
@@ -829,6 +823,8 @@ export function runPipeline(input: string, steps: readonly PipelineStep[]): Pipe
       case 'unescape-json':
         res = transformEscape(current, 'json', 'unescape');
         break;
+      default:
+        res = errResult('Run byte steps in the pipeline worker.');
     }
 
     if (!res.ok) {
@@ -880,46 +876,45 @@ export function runPipeline(input: string, steps: readonly PipelineStep[]): Pipe
   };
 }
 
+/** Apply the same allowlist in both directions. Never retain unknown fields such as keys. */
+function presetOptions(s: Pick<PipelineStep, 'options'>): PipelineStep['options'] {
+  const safeOpts: NonNullable<PipelineStep['options']> = {};
+  if (s.options) {
+    if (typeof s.options.urlSafe === 'boolean') safeOpts.urlSafe = s.options.urlSafe;
+    if (typeof s.options.padding === 'boolean') safeOpts.padding = s.options.padding;
+    if (s.options.lineWrap === 0 || s.options.lineWrap === 64 || s.options.lineWrap === 76) {
+      safeOpts.lineWrap = s.options.lineWrap;
+    }
+    if (typeof s.options.strict === 'boolean') safeOpts.strict = s.options.strict;
+    if (typeof s.options.formPlus === 'boolean') safeOpts.formPlus = s.options.formPlus;
+    if (s.options.caseKind && ['lower', 'upper', 'title', 'camel', 'pascal', 'snake', 'kebab'].includes(s.options.caseKind)) {
+      safeOpts.caseKind = s.options.caseKind;
+    }
+    if (s.options.lineOptions) {
+      const lo = s.options.lineOptions;
+      const cleanLo: Partial<LineOptions> = {};
+      if (typeof lo.trim === 'boolean') cleanLo.trim = lo.trim;
+      if (typeof lo.removeEmpty === 'boolean') cleanLo.removeEmpty = lo.removeEmpty;
+      if (lo.dedup && ['none', 'keep-first', 'keep-last'].includes(lo.dedup)) cleanLo.dedup = lo.dedup;
+      if (lo.sort && ['none', 'lex-asc', 'lex-desc', 'natural-asc', 'natural-desc'].includes(lo.sort)) {
+        cleanLo.sort = lo.sort;
+      }
+      if (typeof lo.caseSensitive === 'boolean') cleanLo.caseSensitive = lo.caseSensitive;
+      if (lo.lineEnding && ['preserve', 'lf', 'crlf'].includes(lo.lineEnding)) cleanLo.lineEnding = lo.lineEnding;
+      if (lo.finalNewline && ['preserve', 'add', 'strip'].includes(lo.finalNewline)) {
+        cleanLo.finalNewline = lo.finalNewline;
+      }
+      if (Object.keys(cleanLo).length) safeOpts.lineOptions = cleanLo;
+    }
+  }
+  return Object.keys(safeOpts).length ? safeOpts : undefined;
+}
+
 /** Exports a versioned preset containing allowlisted step types and safe settings only (no input, secrets or patterns). */
 export function serializeSafePreset(name: string, steps: readonly PipelineStep[]): string {
   const safeSteps = steps
-    .filter((s) => ALLOWED_STEP_KINDS.has(s.kind))
-    .map((s) => {
-      const safeOpts: Record<string, unknown> = {};
-      if (s.options) {
-        if (typeof s.options.urlSafe === 'boolean') safeOpts.urlSafe = s.options.urlSafe;
-        if (typeof s.options.padding === 'boolean') safeOpts.padding = s.options.padding;
-        if (s.options.lineWrap === 0 || s.options.lineWrap === 64 || s.options.lineWrap === 76) {
-          safeOpts.lineWrap = s.options.lineWrap;
-        }
-        if (typeof s.options.strict === 'boolean') safeOpts.strict = s.options.strict;
-        if (typeof s.options.formPlus === 'boolean') safeOpts.formPlus = s.options.formPlus;
-        if (s.options.caseKind && ['lower', 'upper', 'title', 'camel', 'pascal', 'snake', 'kebab'].includes(s.options.caseKind)) {
-          safeOpts.caseKind = s.options.caseKind;
-        }
-        if (s.options.lineOptions) {
-          const lo = s.options.lineOptions;
-          const cleanLo: Record<string, unknown> = {};
-          if (typeof lo.trim === 'boolean') cleanLo.trim = lo.trim;
-          if (typeof lo.removeEmpty === 'boolean') cleanLo.removeEmpty = lo.removeEmpty;
-          if (lo.dedup && ['none', 'keep-first', 'keep-last'].includes(lo.dedup)) cleanLo.dedup = lo.dedup;
-          if (lo.sort && ['none', 'lex-asc', 'lex-desc', 'natural-asc', 'natural-desc'].includes(lo.sort)) {
-            cleanLo.sort = lo.sort;
-          }
-          if (typeof lo.caseSensitive === 'boolean') cleanLo.caseSensitive = lo.caseSensitive;
-          if (lo.lineEnding && ['preserve', 'lf', 'crlf'].includes(lo.lineEnding)) cleanLo.lineEnding = lo.lineEnding;
-          if (lo.finalNewline && ['preserve', 'add', 'strip'].includes(lo.finalNewline)) {
-            cleanLo.finalNewline = lo.finalNewline;
-          }
-          if (Object.keys(cleanLo).length) safeOpts.lineOptions = cleanLo;
-        }
-      }
-      return {
-        kind: s.kind,
-        enabled: s.enabled !== false,
-        ...(Object.keys(safeOpts).length ? { options: safeOpts } : {}),
-      };
-    });
+    .filter((s) => Object.hasOwn(STEP_LABELS, s.kind))
+    .map((s) => ({ kind: s.kind, enabled: s.enabled !== false, options: presetOptions(s) }));
   return JSON.stringify(
     {
       version: 1,
@@ -931,7 +926,17 @@ export function serializeSafePreset(name: string, steps: readonly PipelineStep[]
   );
 }
 
-const STEP_LABELS: Record<PipelineStepKind, string> = {
+export const STEP_LABELS: Record<PipelineStepKind, string> = {
+  'hex-encode': 'Hex encode',
+  'hex-decode': 'Hex to bytes',
+  'utf8-decode': 'Bytes to UTF-8',
+  gzip: 'Gzip',
+  gunzip: 'Decompress Gzip',
+  deflate: 'Deflate (zlib)',
+  inflate: 'Inflate (zlib)',
+  sha256: 'SHA-256',
+  sha512: 'SHA-512',
+  'hmac-sha256': 'HMAC-SHA-256',
   'base64-encode': 'Base64 encode',
   'base64-decode': 'Base64 decode',
   'url-encode': 'URL encode',
@@ -973,7 +978,7 @@ export function parseSafePreset(raw: string): { ok: true; name: string; steps: P
   const steps: PipelineStep[] = [];
   for (let i = 0; i < obj.steps.length; i += 1) {
     const item = obj.steps[i] as { kind?: unknown; enabled?: unknown; options?: Record<string, unknown> } | null;
-    if (!item || typeof item.kind !== 'string' || !ALLOWED_STEP_KINDS.has(item.kind as PipelineStepKind)) {
+    if (!item || typeof item.kind !== 'string' || !Object.hasOwn(STEP_LABELS, item.kind)) {
       return { ok: false, error: `Step ${i + 1} uses an unsupported transform.` };
     }
     const kind = item.kind as PipelineStepKind;
@@ -982,7 +987,7 @@ export function parseSafePreset(raw: string): { ok: true; name: string; steps: P
       kind,
       enabled: item.enabled !== false,
       label: STEP_LABELS[kind],
-      options: item.options && typeof item.options === 'object' ? (item.options as PipelineStep['options']) : undefined,
+      options: presetOptions(item),
     });
   }
   return {

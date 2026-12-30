@@ -16,6 +16,8 @@ export interface FeatureStatus {
 export const features = shallowRef<FeatureStatus>();
 export const featureError = ref('');
 export const changing = ref(false);
+// Settings can show the session choice without loading the API editor or any request data.
+export const otherServers = ref(false);
 
 export function featureReady(id: string): boolean {
   if (id === 'browser') return features.value?.browser === 'ready';

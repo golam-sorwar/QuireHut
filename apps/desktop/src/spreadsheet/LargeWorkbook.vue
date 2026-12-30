@@ -2,7 +2,18 @@
 import { windowEditor, type State } from './windowEditor';
 import { turnStyle, type StyleOf } from './borders';
 import { contrast, drawn, fromFile, highlightRange, points, type Highlight } from './highlight';
-import { nameOf, numberItems, sheetMenus, styleOf, type CommandId, type Handler, type Handlers } from './commands';
+import {
+  gridCell,
+  nameOf,
+  numberItems,
+  sheetMenus,
+  styleOf,
+  useGridTools,
+  type CommandId,
+  type Handler,
+  type Handlers,
+} from './commands';
+import GridTools from './GridTools.vue';
 import { freeName, sheetTabs, type SheetStep, type SheetTab } from './tabs';
 import SheetToolbar from './SheetToolbar.vue';
 import ContextMenu from '@/components/work/ContextMenu.vue';
@@ -46,8 +57,8 @@ import type { ChartPlace, Look, SheetChart } from './figure';
 import ModalDialog from '@/components/ModalDialog.vue';
 import SendTo from '@/components/work/SendTo.vue';
 import { plural } from '@/lib/format';
-import { asWritten, starting } from './starting';
-import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
+import { starting } from './starting';
+import { computed, nextTick, onBeforeUnmount, ref, shallowReactive, shallowRef, watch } from 'vue';
 import type { DataTable } from '@/bindings/DataTable';
 import { defaultImportOptions, type DataImportOptions } from '@/lib/data';
 import type { OpenedFile } from '@/bindings/OpenedFile';
@@ -56,6 +67,7 @@ import type { SheetCell } from '@/bindings/SheetCell';
 import type { SheetLook } from '@/bindings/SheetLook';
 import StudioHeader from '@/components/work/StudioHeader.vue';
 import StatusBar from '@/components/work/StatusBar.vue';
+import ToolGroup from '@/components/work/ToolGroup.vue';
 import SidePanel from '@/components/work/SidePanel.vue';
 import WorkGrid from '@/components/grid/WorkGrid.vue';
 import AppIcon from '@/components/AppIcon.vue';
@@ -65,7 +77,12 @@ import { columnName, gridText, type Spot } from '@/components/grid/grid';
 import { copyText } from '@/lib/clipboard';
 import { asError, call } from '@/lib/bridge';
 import { readFailure } from './read';
+import { savedScope, type SavedRows } from './savedScope';
+import { workbookNotices } from './save';
 import SummaryPanel from './SummaryPanel.vue';
+import AuditPanel from './AuditPanel.vue';
+import TracePanel from './TracePanel.vue';
+import { type DependentPage, precedents } from './trace';
 import type { Config, Detail, Aggregate } from './summary';
 import SavedViews from './SavedViews.vue';
 import { useKept } from './kept';
@@ -79,6 +96,8 @@ interface Meta {
   state?: State;
   name: string;
   rows: number;
+  savedHeading: number;
+  hiddenColumns: number;
   usedRows?: number;
   columns: number;
   heading: number;
@@ -194,6 +213,20 @@ const headings = computed(() => labels.value.map((letter, i) => meta.value?.head
 const totalRows = ref(0);
 const selected = computed(() => range.value.firstColumn);
 const labels = computed(() => meta.value?.sourceColumns.map(columnName) ?? []);
+const sortHere = computed(() => sort.value.find((s) => s.col === selected.value));
+watch([selected, sort], () => (numeric.value = sortHere.value?.number ?? false));
+const sortOrder = computed(() =>
+  sort.value.map(({ col, desc, number }) => {
+    const mode = number == null ? 'automatic' : number ? 'numbers' : 'text';
+    return `${labels.value[col - 1]} · ${headings.value[col - 1]} ${desc ? 'descending' : 'ascending'} (${mode})`;
+  }),
+);
+const viewSummary = computed(() =>
+  [
+    ...(sortOrder.value.length ? [`Sorted by ${sortOrder.value.join(', then ')}`] : []),
+    ...filters.value.map((f) => `${labels.value[f.col - 1]} · ${headings.value[f.col - 1]} ${said(f)}`),
+  ].join(' · '),
+);
 // The name of the sheet in the file. A new name is only in the unsaved changes.
 const opened = ref('');
 const original = shallowRef<WorkbookSummary['sheets']>([]);
@@ -385,7 +418,9 @@ function painted() {
   message.value = '';
   void format(copyLook.value);
 }
+const { tool, tools, goKey } = useGridTools();
 function gridKey(e: KeyboardEvent) {
+  if (goKey(e, commands.value)) return;
   const style = styleOf(e);
   if (painting.value && (e.key === 'Escape' || e.key === 'Enter')) {
     if (e.key === 'Enter') painted();
@@ -583,7 +618,7 @@ async function ask<T>(name: string, params: Record<string, unknown> = {}, saveGr
     if (alive && 'detail' in failure && failure.detail.startsWith('The workbook session changed')) {
       // An edit that overtook a question makes its answer useless, nothing more. The edits are still there.
       // Pictures are read one after another while the sheet is in use, so an edit can overtake them too.
-      const reads = ['window', 'cell', 'selection', 'draft', 'picture'].includes(name);
+      const reads = ['window', 'cell', 'position', 'selection', 'draft', 'picture', 'find'].includes(name);
       if (reads && (changing.value || known !== state.value?.revision)) return void readAgain();
       void editor.lost();
     }
@@ -835,8 +870,15 @@ const formula = computed(() =>
       ? showCell(detail.value.cell.text, detail.value.cell.kind, numbers.value)
       : shown(range.value.firstRow, selected.value),
 );
-/** The cells that the formula being written uses. */
-const named = computed(() => (draft.value ? areasOf(draft.value.text, meta.value?.name ?? '') : []));
+const trace = computed(() => {
+  if (panel.value === 'Trace formula' && detail.value?.cell?.formula && activeTab.value)
+    return precedents(formula.value, activeTab.value.name, tabs.value);
+});
+/** Mark only the direct references we can also identify in the panel. */
+const named = computed(() => {
+  if (draft.value) return areasOf(draft.value.text, meta.value?.name ?? '');
+  return trace.value ? areasOf(formula.value, activeTab.value!.name) : [];
+});
 function marked(r: number, c: number): string | undefined {
   if (!named.value.length) return;
   const row = Number(rowLabel(r)),
@@ -864,9 +906,10 @@ const noResult = computed(() => {
   const cell = detail.value?.cell;
   return cell?.formula != null && !cell.text && cell.doubtful;
 });
+const fileNotices = computed(() => workbookNotices(meta.value?.book.notices, meta.value?.notices));
 const notices = computed(() => {
   const own = pictures.note.value ? [pictures.note.value] : [];
-  return [...new Set([...(meta.value?.book.notices ?? []), ...(meta.value?.notices ?? []), ...own])].join(' ');
+  return [...new Set([...fileNotices.value.other, ...own])].join(' ');
 });
 async function showSelection() {
   // An immediate read supersedes the delayed one, which would hide the cell's list again.
@@ -1021,7 +1064,7 @@ async function present(name: string) {
       const begin = partial.value ? undefined : starting.get(props.file.handle);
       if (begin) {
         starting.delete(props.file.handle);
-        await editor.putParts(begin, asWritten(begin));
+        await editor.putParts(begin.cells, begin.read);
       }
       if (meta.value) {
         if (pending && !partial.value) void navigate(pending);
@@ -1031,6 +1074,7 @@ async function present(name: string) {
     }
   }
 }
+const position = async (source: number) => (await ask<{ row: number | null }>('position', { source }))?.row;
 async function navigate(place: Place) {
   if (!place.cells) return;
   pending = place;
@@ -1038,11 +1082,10 @@ async function navigate(place: Place) {
   if (place.sheet && place.sheet !== opened.value && !/\.[ct]sv$/i.test(props.file.name)) return void open(place.sheet);
   pending = undefined;
   const at = async (address: string) => {
-    const parts = /^([A-Z]+)(\d+)$/.exec(address);
-    if (!parts) return;
-    const col = labels.value.indexOf(parts[1]!) + 1;
-    const result = await ask<{ row: number | null }>('position', { source: Number(parts[2]) });
-    if (col && result?.row) return [result.row, col] as const;
+    const target = gridCell(address, labels.value);
+    if (!target?.column) return;
+    const row = await position(target.source);
+    if (row) return [row, target.column] as const;
   };
   try {
     const [from, to] = place.cells.split(':');
@@ -1135,6 +1178,15 @@ const calculate: import('./summary').Compute = (config, calculated, grant) =>
 function summarize(fields: Config) {
   return ask<Aggregate>('summary', { config: fields });
 }
+async function inspectCells(rows: number[], columns: number[]) {
+  return (await ask<Data>('window', { rows, columns, copy: true, full: true }))?.data;
+}
+function visitFinding(row: number, column: number, tool?: string) {
+  if (locked.value || draft.value) return;
+  grid.value?.select(row, column);
+  if (tool) panel.value = tool;
+  else closeTools();
+}
 function detailRows({ config: c, row, column }: Detail) {
   const previous = filters.value;
   const next = previous.slice();
@@ -1155,7 +1207,14 @@ function filter() {
 }
 function order(desc: boolean) {
   const col = selected.value;
-  apply(filters.value, [...sort.value.filter((s) => s.col !== col).slice(-4), { col, number: numeric.value, desc }]);
+  const rule = { col, number: numeric.value, desc };
+  if (sortHere.value)
+    apply(
+      filters.value,
+      sort.value.map((s) => (s.col === col ? rule : s)),
+    );
+  else if (sort.value.length < 5) apply(filters.value, [...sort.value, rule]);
+  else error.value = 'This view already sorts by five columns. Clear the sort before adding another column.';
 }
 let last = '',
   after = 0;
@@ -1199,6 +1258,39 @@ async function saveSettings(next: Numbers, manual: boolean) {
   if (manual !== !!meta.value?.aside?.manual) await editor.layout({ op: 'calcMode', manual });
   grid.value?.focus();
 }
+const scope = computed(() => {
+  const view = meta.value;
+  if (!view) return;
+  const selection = range.value;
+  const blocked = view.savedHeading !== 1 || view.heading !== 1;
+  // Check records only when Send to opens. A new view or selection gets its own scope,
+  // so a late answer cannot populate a different selection or invalidate a pending copy.
+  const result = shallowReactive({
+    ...savedScope({ all: 0, visible: [] }, selection),
+    hiddenColumns: view.hiddenColumns,
+    dirty: !!(
+      state.value?.dirty ||
+      state.value?.changes ||
+      state.value?.changedSheets?.length ||
+      state.value?.stages ||
+      draft.value ||
+      locked.value
+    ),
+    blocked: blocked ? 'Use a saved list with headings in the first visible row of the file.' : 'Checking saved rows…',
+    async prepare() {
+      if (blocked || result.dirty || !result.blocked || !/\.(?:csv|tsv|xlsx)$/i.test(props.file.name)) return;
+      try {
+        const rows = await ask<SavedRows>('view', { saved: true });
+        if (!rows || view !== meta.value) return;
+        Object.assign(result, savedScope(rows, selection));
+        result.blocked = '';
+      } catch {
+        result.blocked = 'Could not check the saved rows. Save a smaller list and open it first.';
+      }
+    },
+  });
+  return result;
+});
 async function selectionRows() {
   const a = range.value;
   const h = a.lastRow - a.firstRow + 1,
@@ -1266,10 +1358,11 @@ async function remember(a: typeof range.value) {
   };
 }
 function save() {
-  void action('Saving visible rows…', async () => {
+  const loss = fileNotices.value.omitted ? ' ' + fileNotices.value.omitted : '';
+  void action('Saving visible rows…' + loss, async () => {
     const choice = await call('pickSave', { name: props.file.name.replace(/\.[^.]+$/, '') + '-visible.csv' });
     if (!choice) return;
-    if (await ask('csv', {}, choice.grant)) message.value = 'Saved a CSV copy of the visible rows.';
+    if (await ask('csv', {}, choice.grant)) message.value = 'Saved a CSV copy of the visible rows.' + loss;
   });
 }
 function showSave() {
@@ -1478,13 +1571,18 @@ async function newSpreadsheet() {
     fail(e);
   }
 }
+async function bulk(change: Promise<unknown>) {
+  // The grid is inert until the worker finishes, even after the dialog closes.
+  await change;
+  grid.value?.focus();
+}
 function sortBy(desc: boolean) {
   // Numbers sort by size only when every value in view is one. Codes keep their order as text.
   const values = [...(screen.value?.rows.keys() ?? [])]
     .filter((r) => r > (meta.value?.heading ?? 0))
     .map((r) => cell(r, selected.value).trim())
     .filter(Boolean);
-  numeric.value = !!values.length && values.every((v) => looksNumeric(v));
+  numeric.value = sortHere.value?.number ?? (!!values.length && values.every((v) => looksNumeric(v)));
   order(desc);
 }
 const formatting = computed(() =>
@@ -1533,6 +1631,7 @@ const commands = computed<Handlers>(() => {
   const shown = (name: string) => ({ run: () => show(name), on: panel.value === name });
   const analysis = !ready || !meta.value?.columns || !!busy.value;
   return {
+    ...tools(still || !ready || !grid.value, editable.value),
     new: { run: () => void newSpreadsheet() },
     open: { run: () => void pickAndOpen() },
     save: { run: showSave, disabled: locked.value || !ready },
@@ -1540,7 +1639,13 @@ const commands = computed<Handlers>(() => {
       ? { replace: { run: () => (replaceOriginal.value = true), disabled: locked.value || !state.value?.changes } }
       : {}),
     export: { run: () => giveBack.value?.start(), disabled: still || !ready },
-    sendTo: { run: () => sendTo.value?.start(), disabled: !sendTo.value },
+    sendTo: {
+      run: () => {
+        void scope.value?.prepare();
+        sendTo.value?.start();
+      },
+      disabled: !sendTo.value,
+    },
     addToNote: { run: () => void sendTo.value?.addLink(), disabled: !sendTo.value },
     remind: { run: () => void sendTo.value?.remindMe(), disabled: !sendTo.value },
     csv: { run: save, disabled: locked.value || !ready },
@@ -1548,7 +1653,10 @@ const commands = computed<Handlers>(() => {
       ? {
           reading: {
             run: () =>
-              emit('read', opened.value, { ...defaultImportOptions(), headerRow: Math.max(0, (meta.value?.heading ?? 1) - 1) }),
+              emit('read', opened.value, {
+                ...defaultImportOptions(),
+                headerRow: Math.max(0, (meta.value?.savedHeading ?? 1) - 1),
+              }),
             // The file is read from the start, so changes have to be saved before.
             disabled: still || !ready || isStreaming.value || !!state.value?.dirty,
             ...(isStreaming.value ? { note: 'smaller files only' } : state.value?.dirty ? { note: 'save a copy first' } : {}),
@@ -1571,12 +1679,13 @@ const commands = computed<Handlers>(() => {
     copy: { run: () => void copy(), disabled: !ready },
     pasteFormulas: open('Paste formulas', fixed),
     pasteSpecial: { run: () => (pasting.value = true), disabled: fixed || !copied.value },
-    fill: { run: () => void editor.fill(), disabled: fixed },
-    series: { run: () => void editor.fill(true), disabled: fixed },
-    clear: { run: () => void editor.clear(), disabled: fixed },
+    fill: { run: () => void bulk(editor.fill()), disabled: fixed },
+    series: { run: () => void bulk(editor.fill(true)), disabled: fixed },
+    clear: { run: () => void bulk(editor.clear()), disabled: fixed },
     find: open('Find', false),
     sortUp: { run: () => sortBy(false), disabled: analysis || still },
     sortDown: { run: () => sortBy(true), disabled: analysis || still },
+    ...(sort.value.length ? { clearSort: { run: () => apply(filters.value, []), disabled: still } } : {}),
     filter: open('Filter', !ready),
     saveView: { run: () => views.value?.save(), disabled: analysis || still || !hasFilterOrSort.value },
     slicer: { run: addSlicer, disabled: analysis || still },
@@ -1588,6 +1697,8 @@ const commands = computed<Handlers>(() => {
     split: open('Split text', fixed),
     dedupe: open('Remove duplicates', fixed || hasFilterOrSort.value),
     compare: open('Compare', locked.value || !ready),
+    audit: open('Check workbook', analysis || still),
+    trace: open('Trace formula', analysis || still || !meta.value?.rows),
     summary: open('Summary', analysis),
     chart: open('Chart', analysis),
     bigNumber: open('Large number', analysis),
@@ -1809,6 +1920,7 @@ function tabKey(e: KeyboardEvent) {
   all[(to + all.length) % all.length]?.focus();
 }
 function shortcut(e: KeyboardEvent) {
+  if (tool.value) return;
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
     e.stopPropagation();
     e.preventDefault();
@@ -1861,20 +1973,40 @@ void open(pending?.sheet);
               @failed="error = $event"
             />
           </template>
-          <SendTo
-            note-shortcut
-            ref="sendTo"
-            v-if="meta && address && !partial"
+          <ToolGroup v-if="meta && address && !partial && scope" :line="false" @click="scope.prepare()">
+            <SendTo
+              note-shortcut
+              ref="sendTo"
+              :file="file"
+              :sheet="opened"
+              :cells="address"
+              :rows="selectionRows"
+              :scope="scope"
+              :can-link-table="!scope.dirty && !sort.length && !filters.length"
+            />
+          </ToolGroup>
+          <GiveBack
+            ref="giveBack"
             :file="file"
-            :sheet="opened"
-            :cells="address"
-            :rows="selectionRows"
-            :can-link-table="!sort.length && !filters.length && !state?.stages"
+            :ask="ask"
+            :selection="range"
+            :omitted="fileNotices.omitted"
+            :disabled="partial || locked || !!draft"
           />
-          <GiveBack ref="giveBack" :file="file" :ask="ask" :selection="range" :disabled="partial || locked || !!draft" />
         </SheetToolbar>
       </template>
     </StudioHeader>
+    <GridTools
+      v-if="tool"
+      :tool="tool"
+      :commands="commands"
+      :grid="grid"
+      :selection="range"
+      :address="address"
+      :labels="labels"
+      :position="position"
+      @close="tool = undefined"
+    />
     <div class="row info" role="status" v-if="editor.progress.value">
       Filling {{ editor.progress.value.toLocaleString() }} rows…<button class="btn" @click="editor.cancelFill">
         Cancel fill
@@ -1954,7 +2086,23 @@ void open(pending?.sheet);
       <div v-else-if="detail?.cell?.formula != null && detail.cell.doubtful" class="info" role="status">
         {{ state?.waiting ? earlier : 'Showing the saved result. Check this formula in Excel.' }}
       </div>
+      <div v-if="fileNotices.warning" class="info" role="status">
+        <strong v-if="!state?.changes && !draft">{{ fileNotices.found }}</strong>
+        <strong v-else>{{ excelFile ? fileNotices.kept : fileNotices.omitted }}</strong>
+        {{ fileNotices.warning }}
+      </div>
       <div v-if="notices" class="info notices scroll">{{ notices }}</div>
+      <div v-if="viewSummary" class="row info">
+        <span class="clip grow" role="status" :title="viewSummary">{{ viewSummary }}</span>
+        <button
+          v-if="commands.clearSort"
+          class="btn quiet"
+          :disabled="commands.clearSort.disabled"
+          @click="commands.clearSort.run()"
+        >
+          Clear sort
+        </button>
+      </div>
       <div class="area">
         <SlicerStrip
           v-if="slicers[opened]?.length && !partial"
@@ -2104,6 +2252,33 @@ void open(pending?.sheet);
           @detail="detailRows"
           @close="panel = ''"
         />
+        <AuditPanel
+          v-else-if="panel === 'Check workbook'"
+          :scope="meta"
+          :tabs="tabs"
+          :headings="headings"
+          :selected="selected"
+          :read="inspectCells"
+          :busy="locked || !!draft"
+          :editable="editable"
+          @visit="visitFinding"
+          @close="closeTools"
+        />
+        <TracePanel
+          v-else-if="panel === 'Trace formula'"
+          :address="address"
+          :cell="detail?.cell"
+          :scope="meta"
+          :sheet="activeTab?.name ?? meta.name"
+          :trace="trace"
+          :read="inspectCells"
+          :scan="(params) => ask<DependentPage>('find', params)"
+          :position="position"
+          :busy="locked || !!draft"
+          :waiting="state?.waiting"
+          @visit="goTo"
+          @close="closeTools"
+        />
         <ChartPanel
           v-else-if="panel === 'Chart settings' && chart"
           :chart="chart"
@@ -2213,6 +2388,7 @@ void open(pending?.sheet);
           v-else-if="['Compare', 'Save a copy', 'Clean'].includes(panel)"
           :panel="panel"
           :file="file"
+          :omitted="fileNotices.omitted"
           :sheet="meta.name"
           :range="range"
           :address="address"
@@ -2275,10 +2451,15 @@ void open(pending?.sheet);
                 <option v-for="name in choices" :key="name" :value="name">{{ name }}</option></select
               ><input v-else class="input" aria-label="Value" v-model="value"
             /></label>
-            <button class="btn" :disabled="!!busy || loadingChoices || !!draft" @click="filter">Apply filter</button>
+            <button class="btn" :disabled="locked || loadingChoices || !!draft" @click="filter">Apply filter</button>
+            <h3>Sort this view</h3>
+            <p class="hint">Whole rows move together. Add a column to break ties. Original order clears filters too.</p>
+            <ol v-if="sortOrder.length">
+              <li v-for="(rule, i) in sortOrder" :key="i">{{ rule }}</li>
+            </ol>
             <label><input type="checkbox" v-model="numeric" />Sort as numbers</label>
-            <button class="btn" :disabled="!!busy || !!draft" @click="order(false)">Sort ascending</button>
-            <button class="btn" :disabled="!!busy || !!draft" @click="order(true)">Sort descending</button>
+            <button class="btn" :disabled="locked || !!draft" @click="order(false)">Sort ascending</button>
+            <button class="btn" :disabled="locked || !!draft" @click="order(true)">Sort descending</button>
             <p v-for="(f, i) of filters" :key="i">{{ labels[f.col - 1] }} {{ said(f) }}</p>
           </div>
         </SidePanel>
@@ -2411,6 +2592,7 @@ void open(pending?.sheet);
         This changes <strong>{{ file.name }}</strong> on disk. A checked backup is kept beside the original. Choose the same file
         in the save dialog to confirm.
       </p>
+      <p v-if="fileNotices.kept">{{ fileNotices.kept }}</p>
       <div class="row">
         <button class="btn" @click="replaceOriginal = false">Cancel</button
         ><button class="btn" @click="editor.save()">Save a copy</button>

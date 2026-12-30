@@ -1,7 +1,7 @@
 //! Recovery for small, explicitly opened spreadsheets. Store changes rather
 //! than a copy of the workbook. A different file revision has a different key.
 use super::pictures;
-use crate::{settings, store::revision, Broker, Reply};
+use crate::{notebook::read_bytes, settings, store::revision, Broker, Reply};
 use ff_core::{FfError, Result};
 use serde_json::{json, Value};
 use std::{
@@ -10,6 +10,8 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
+
+pub(super) const MAX_BYTES: usize = 8 << 20;
 
 pub(super) fn blank_key(scratch: &Path, file: &Path) -> Option<String> {
     let relative = file.strip_prefix(scratch).ok()?;
@@ -69,17 +71,45 @@ fn prune_drafts(config: &Path, clear: bool) -> Result<usize> {
     }
     Ok(kept)
 }
+/// Older copies had only cell edits. A later layout may name pictures in a way we do not understand.
+pub(super) fn known(data: &Value) -> bool {
+    let changes = |v: &Value| v.as_array().is_some_and(|a| a.len() <= 10_000);
+    changes(&data["edits"])
+        && data.get("steps").is_none_or(changes)
+        && data.as_object().is_some_and(|record| {
+            record
+                .keys()
+                .all(|k| matches!(k.as_str(), "revision" | "sheet" | "edits" | "steps"))
+        })
+}
 fn request(config: &Path, rev: &str, params: &Value, keep: bool) -> Result<Value> {
     let sheet = params["sheet"]
         .as_str()
         .filter(|s| !s.is_empty() && s.len() <= 1024)
         .ok_or(FfError::PermissionDenied)?;
-    let limit = if rev.starts_with("word:") { 8 << 20 } else { 1 << 20 };
+    let limit = if rev.starts_with("word:") { MAX_BYTES } else { 1 << 20 };
     let count = prune_drafts(config, !keep)?;
     let path = config.join("sheet-drafts").join(key(rev, sheet));
-    let exists = path.try_exists()?;
-    if exists && !path.symlink_metadata()?.is_file() {
-        return Err(FfError::PermissionDenied);
+    // A failed read must not let the next autosave replace a different or newer draft at the same key.
+    let exists = match path.symlink_metadata() {
+        Ok(m) if m.is_file() => true,
+        Ok(_) => return Err(FfError::PermissionDenied),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => return Err(e.into()),
+    };
+    if exists && keep {
+        let (_, bytes) = read_bytes(&path, limit)?;
+        let data: Value =
+            serde_json::from_slice(&bytes).map_err(|_| FfError::damaged("Check the saved spreadsheet changes."))?;
+        if data["sheet"] != sheet || data["revision"] != rev {
+            return Err(FfError::InputChanged);
+        }
+        if !known(&data) {
+            return Err(FfError::invalid("This recovery copy could not be opened safely."));
+        }
+        if params["act"] == "read" {
+            return Ok(json!({"edits":data["edits"],"steps":data.get("steps").cloned().unwrap_or(json!([]))}));
+        }
     }
     match params["act"].as_str() {
         Some("clear") => {
@@ -88,17 +118,7 @@ fn request(config: &Path, rev: &str, params: &Value, keep: bool) -> Result<Value
             }
             Ok(json!(true))
         }
-        Some("read") => {
-            if !keep || !exists {
-                return Ok(Value::Null);
-            }
-            let data = settings::read_up_to::<Value>(&path, limit)
-                .ok_or_else(|| FfError::damaged("Check the saved spreadsheet changes."))?;
-            if data["sheet"] != sheet || data["revision"] != rev || !data["edits"].is_array() {
-                return Err(FfError::InputChanged);
-            }
-            Ok(json!({"edits":data["edits"],"steps":data.get("steps").cloned().unwrap_or(json!([]))}))
-        }
+        Some("read") => Ok(Value::Null),
         Some("save") => {
             if !keep {
                 return Ok(json!(false));
@@ -116,7 +136,7 @@ fn request(config: &Path, rev: &str, params: &Value, keep: bool) -> Result<Value
             }
             let data = json!({"revision":rev,"sheet":sheet,"edits":edits,"steps":steps});
             let bytes = serde_json::to_vec(&data).map_err(|_| FfError::PermissionDenied)?;
-            if bytes.len() as u64 > limit {
+            if bytes.len() > limit {
                 return Err(FfError::invalid(
                     "Save a copy. These changes are too large for recovery.",
                 ));
@@ -218,6 +238,54 @@ mod tests {
         request(t.path(), "rev", &data, true).unwrap();
         let got = request(t.path(), "rev", &json!({"sheet":"Sheet","act":"read"}), true).unwrap();
         assert_eq!(got["steps"], data["steps"]);
+    }
+    #[test]
+    fn a_profile_with_edits_only_can_upgrade_and_roll_back_without_touching_the_original() {
+        let legacy = tempfile::tempdir().unwrap();
+        let candidate = tempfile::tempdir().unwrap();
+        let relative = Path::new("sheet-drafts").join(key("rev", "Orders"));
+        let original = legacy.path().join(&relative);
+        let copy = candidate.path().join(&relative);
+        let edits = json!([{"row":2,"column":3,"kind":"text","value":"000123"}]);
+        let old = json!({"revision":"rev","sheet":"Orders","edits":edits}).to_string();
+        fs::create_dir(legacy.path().join("sheet-drafts")).unwrap();
+        fs::create_dir(candidate.path().join("sheet-drafts")).unwrap();
+        fs::write(&original, &old).unwrap();
+        fs::copy(&original, &copy).unwrap();
+        let read = json!({"act":"read","sheet":"Orders"});
+        let opened = answer(candidate.path(), "rev", &read, true).unwrap();
+        assert_eq!(opened, json!({"edits":edits,"steps":[]}));
+        assert_eq!(fs::read_to_string(&copy).unwrap(), old);
+        let save = json!({"act":"save","sheet":"Orders","edits":edits,"steps":[{"op":"fill"}]});
+        assert_eq!(answer(candidate.path(), "rev", &save, true).unwrap(), true);
+        let newer: Value = serde_json::from_slice(&fs::read(&copy).unwrap()).unwrap();
+        assert_eq!(newer["edits"], edits);
+        assert_eq!(newer["steps"], save["steps"]);
+        fs::copy(&original, &copy).unwrap();
+        assert_eq!(answer(candidate.path(), "rev", &read, true).unwrap(), opened);
+        assert_eq!(fs::read_to_string(original).unwrap(), old);
+    }
+    #[test]
+    fn a_foreign_or_unknown_draft_is_not_overwritten_or_cleared_by_the_open_sheet() {
+        let t = tempfile::tempdir().unwrap();
+        let folder = t.path().join("sheet-drafts");
+        fs::create_dir(&folder).unwrap();
+        let file = folder.join(key("rev", "Orders"));
+        for draft in [
+            json!({"revision":"other","sheet":"Orders","edits":[]}),
+            json!({"revision":"rev","sheet":"Orders","edits":[],"version":2}),
+            json!({"revision":"rev","sheet":"Orders","edits":[],"steps":{}}),
+        ] {
+            let bytes = draft.to_string();
+            fs::write(&file, &bytes).unwrap();
+            for act in ["read", "save", "clear"] {
+                let ask = json!({"act":act,"sheet":"Orders","edits":[]});
+                assert!(answer(t.path(), "rev", &ask, true).is_err());
+                assert_eq!(fs::read_to_string(&file).unwrap(), bytes);
+            }
+        }
+        prune(t.path(), true).unwrap();
+        assert!(!file.exists());
     }
     #[test]
     fn an_unreadable_recovery_copy_does_not_stop_the_others() {

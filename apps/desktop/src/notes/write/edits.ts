@@ -1003,8 +1003,9 @@ export function leafAt(t: Text, offset: number): (Leaf & Span) | null {
   const base = t.l.start(r.line) + r.from,
     list = inRegion(t, r);
   const on = list.filter((l) => offset - base >= l.at && offset - base <= l.at + l.src.length);
+  // At a shared edge the cursor stands at the start of the next picture, just as it does after a click.
   const leaf =
-    on.find((l) => l.kind === 'note' || l.kind === 'picture') ??
+    on.findLast((l) => l.kind === 'note' || l.kind === 'picture') ??
     on.find((l) => l.address || l.marks.some((m) => m.look === 'link'));
   if (!leaf) return null;
   const mark = leaf.marks.find((m) => m.look === 'link');

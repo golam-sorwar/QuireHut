@@ -21,7 +21,9 @@ const always = ref(false);
         <AppIcon name="link" :size="20" />
         <span
           ><strong>{{ names.length === 1 ? 'Keep it as an attached file' : 'Keep them as attached files' }}</strong
-          ><span class="muted">A card in the note opens the file</span></span
+          ><span class="muted"
+            >A link to the original, not a copy. Moving the file can break the link. Notebook backups leave the file out.</span
+          ></span
         >
       </button>
       <button v-if="names.length > 1" type="button" class="btn way" @click="emit('pick', 'notes', false)">
@@ -42,6 +44,7 @@ const always = ref(false);
   padding: 12px 16px;
   gap: 12px;
   text-align: left;
+  white-space: normal;
 }
 .way > span {
   display: grid;

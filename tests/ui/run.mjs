@@ -193,6 +193,18 @@ const flows = {
     await press('Open');
     await studio.getByText('✓ Valid JSON').waitFor();
     assert.equal(await input.inputValue(), original);
+    const lines = join(out, 'orders.jsonl');
+    const record = '{"id":"00123","amount":12.50}\n';
+    writeFileSync(lines, record.repeat(75000) + '{broken}\n' + record);
+    await answer(lines);
+    await press('Open');
+    const scan = studio.getByLabel('JSON Lines inspection');
+    await scan.getByText('Inspection complete.').waitFor({ timeout: 30000 });
+    assert.match(await scan.innerText(), /75,002 lines checked · 75,001 accepted · 1 rejected/);
+    assert.match(await scan.innerText(), /Rejected lines: 75001/);
+    assert.equal(await input.inputValue(), original);
+    await shot('json-lines');
+    await scan.getByRole('button', { name: 'Dismiss' }).click();
     await press('Minify');
     assert.equal(await result.inputValue(), original);
     await press('Beautify');
@@ -210,9 +222,13 @@ const flows = {
     await mode('Tree');
     await studio.getByRole('button', { name: /orders.*array/ }).click();
     await press('Generate from selection');
-    assert.match(await result.inputValue(), /id: number/);
+    assert.match(await result.inputValue(), /id: bigint \| number;/);
     await press('Dart');
+    await studio.getByText(/mixes large integers and decimals/).waitFor();
+    const sample = studio.getByLabel('Sample JSON object or array');
+    await sample.fill(original.replace('1.0', '1'));
     assert.match(await result.inputValue(), /class InvoiceRecord/);
+    await sample.fill(original);
     await mode('Format');
     await mode('Compare');
     await studio.getByLabel('Compare against JSON').fill(original.replace('1.0', '1'));
@@ -995,9 +1011,15 @@ const flows = {
     }
     assert.equal(digest(join(dir, 'Example.txt')), before);
   },
-  async 'developer-tools'({ page, answer, out, tool, view, press }) {
+  async 'developer-tools'({ page, answer, out, tool, view, press, shot }) {
     await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
     await tool('Developer Tools');
+    await press('Pin tools');
+    const pins = view().getByRole('toolbar', { name: 'Pin tools for this session' });
+    await pins.getByTestId('tool-tab-http-jwt').press('Space');
+    assert.equal(await pins.getByRole('button').first().getAttribute('aria-pressed'), 'true');
+    await shot('developer-pins');
+    await page.keyboard.press('Escape');
     await view().getByTestId('tool-tab-http-jwt').click();
     await view().getByRole('tab', { name: 'HAR Inspector', exact: true }).click();
     const entries = Array.from({ length: 501 }, (_, i) => ({
@@ -1223,6 +1245,33 @@ const flows = {
     await until(() => existsSync(letter), 'two pages on a partially used sheet');
     assert.match(execFileSync('pdfinfo', [letter]).toString(), /Page size:\s+612 x 792 pts/);
     assert.deepEqual(execFileSync('pdftotext', [letter, '-']).toString().trim().split(/\s+/), ['Café', 'Café']);
+    await ws.getByLabel('Batch records').fill('Order,Customer,Qty\n00123,Birch,2\n00124,Aster,1');
+    await ws.getByLabel('Map columns', { exact: true }).check();
+    await ws.getByLabel('payload column').selectOption('Order');
+    await ws.getByLabel('label column').selectOption('Customer');
+    await ws.getByLabel('copies column').selectOption('Qty');
+    await ws.getByText('00123', { exact: true }).first().waitFor();
+    await shot('mapped-labels');
+    const mapped = join(out, 'mapped.pdf');
+    await answer(mapped);
+    await press('Export PDF…');
+    await until(() => existsSync(mapped), 'mapped labels');
+    assert.deepEqual(execFileSync('pdftotext', [mapped, '-']).toString().trim().split(/\s+/).sort(), ['Aster', 'Birch', 'Birch']);
+    await ws.getByLabel('Batch code type').selectOption('code39');
+    await ws.getByLabel('Batch output').selectOption('svg');
+    const images = join(out, 'images.zip');
+    await answer(images);
+    await press('Export ZIP…');
+    await status.filter({ hasText: 'Saved 3 SVG images in a ZIP.' }).waitFor();
+    assert.deepEqual(execFileSync('unzip', ['-Z1', images]).toString().trim().split('\n'), [
+      'row-0002-copy-001.svg',
+      'row-0002-copy-002.svg',
+      'row-0003-copy-001.svg',
+    ]);
+    await shot('label-archive');
+    await ws.getByLabel('Batch output').selectOption('pdf');
+    await ws.getByLabel('Batch code type').selectOption('qr');
+    await ws.getByLabel('Map columns', { exact: true }).uncheck();
     // Cancel a substantial job after the worker starts. The old destination must remain intact.
     const stopped = join(out, 'cancelled.pdf');
     writeFileSync(stopped, 'keep this file');
@@ -1236,6 +1285,13 @@ const flows = {
     await press('Cancel export');
     await status.filter({ hasText: 'Cancelled' }).waitFor();
     assert.equal(readFileSync(stopped, 'utf8'), 'keep this file');
+    await ws.getByLabel('Batch output').selectOption('png');
+    const prior = digest(images);
+    await answer(images);
+    await press('Export ZIP…');
+    await press('Cancel export');
+    await status.filter({ hasText: 'Cancelled' }).waitFor();
+    assert.equal(digest(images), prior);
     await press('Clear');
     await ws.getByTestId('tool-tab-logs-env').click();
     await ws.getByTestId('mode-tab-logs').click();
@@ -3111,6 +3167,11 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     await page.getByRole('radio', { name: 'Automatic' }).click();
     await page.getByText('Follows this computer').waitFor();
     await page.getByRole('tab', { name: 'Privacy' }).click();
+    await page
+      .getByLabel('Network and privacy')
+      .getByText(/This computer only/)
+      .waitFor();
+    await shot('connections');
     const fast = join(home, 'fast disk');
     mkdirSync(fast);
     await answer(fast);
@@ -5331,6 +5392,10 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
           .map((e) => e.outerHTML.slice(0, 120)),
       );
       assert.deepEqual(nameless, [], `${name} has controls without a name`);
+      if (name === 'Settings') {
+        const tabs = page.getByRole('tablist', { name: 'Sections' });
+        assert.ok(await tabs.evaluate((el) => el.scrollWidth <= el.clientWidth), 'All settings sections fit');
+      }
       await shot(`small-${name.replace(' ', '-').toLowerCase()}`);
     }
     // 200% zoom of this window: settings move below the work, and everything can be scrolled to.
@@ -5769,8 +5834,18 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     await page.keyboard.press('Escape');
 
     // HTML checks (MailSupport) renders offline compatibility estimates and jumps to source lines.
+    await view().getByTestId('mail-detail-tab-raw').click();
+    const parts = view().getByRole('region', { name: 'MIME parts' });
+    await parts.getByText(/application\/pdf/).waitFor();
+    assert.match(await parts.innerText(), /multipart\/mixed/);
+    await shot('mail-structure');
     await view().getByTestId('mail-detail-tab-checks').click();
     await view().getByText('Mail app support').waitFor();
+    await view()
+      .getByTestId('mail-review')
+      .getByText(/Links: 3/)
+      .waitFor();
+    await shot('mail-review');
     const supportLine = view().locator('[data-testid="mail-support-issue"] button.link').first();
     if (await supportLine.count()) {
       await supportLine.click();

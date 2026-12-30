@@ -29,6 +29,10 @@ import AskStart from '@/notes/reminders/AskStart.vue';
 import { alerts } from '@/notes/reminders/schedule';
 import { matchTasks } from '@/notes/reminders/tasks';
 import { useRelinking } from '@/notes/links/relinking';
+import ReviewLinks from '@/notes/links/ReviewLinks.vue';
+import Backlinks from '@/notes/links/Backlinks.vue';
+import { linkedNote } from '@/notes/links/follow';
+import { byFile, plain, relative } from '@/notes/links/references';
 import { useNotes } from '@/notes/list/notes';
 import { useSeveral } from '@/notes/list/several';
 import { noteMenus, taskMenus, type Studio } from '@/notes/menus';
@@ -38,11 +42,13 @@ import OrganizeNote from '@/notes/OrganizeNote.vue';
 import { folderOf } from '@/notes/organize';
 import QuietStart from '@/notes/QuietStart.vue';
 import VersionHistory from '@/notes/VersionHistory.vue';
+import BackupNotes from '@/notes/share/BackupNotes.vue';
 import ShareNotes from '@/notes/share/ShareNotes.vue';
-import { fresh, own } from '@/notes/templates';
+import { fresh, nextMeeting, own } from '@/notes/templates';
 import { contents, useDropped } from '@/notes/write/dropped';
 import DroppedFiles from '@/notes/write/DroppedFiles.vue';
 import NoteEditor from '@/notes/write/NoteEditor.vue';
+import NoteNavigator from '@/notes/write/NoteNavigator.vue';
 import NoteTools from '@/notes/write/NoteTools.vue';
 import { useWriting } from '@/notes/write/writing';
 
@@ -79,6 +85,7 @@ async function run(action: () => Promise<void>, focus = false) {
       return;
     }
     await titles.follow();
+    if (dirty.value || draft.theirs.value) return;
     await action();
   } catch (e) {
     error.value = problem(e);
@@ -99,11 +106,12 @@ const relinked = ref('');
 const count = (n: number) => (n === 1 ? '1 note' : n + ' notes');
 const titles = useRelinking({
   draft,
+  list: () => books.value,
   async told(changed, failed) {
     relinked.value =
       (changed.length ? 'Links in ' + count(changed.length) + ' have the new title.' : '') +
       (failed ? ' ' + count(failed) + ' could not be changed and still have the old title.' : '');
-    if (changed.length) books.value = await notebook<NoteList>({ act: 'list' });
+    if (changed.length || books.value?.fileNames) books.value = await notebook<NoteList>({ act: 'list' });
   },
   failed(e, again) {
     error.value = problem(e);
@@ -184,6 +192,46 @@ function open(id?: string) {
     view.value = 'Notes';
     if (!id) reset();
     region.value = 'editor';
+  }, true);
+}
+const backlinks = ref(false);
+watch(desk, () => (backlinks.value = false));
+function jump(id: string, revision: string, at: number) {
+  backlinks.value = false;
+  void run(async () => {
+    await show(id);
+    if (note.value?.revision === revision && desk.value) desk.value.selection.value = { start: at, end: at };
+    else relinked.value = 'This note changed. Check the heading again.';
+  }, true);
+}
+function follow(address: string, wiki: boolean) {
+  void run(async () => {
+    if (!note.value) return;
+    const list = await notebook<NoteList>({ act: 'list' });
+    books.value = list;
+    const file = relative(address);
+    const target = wiki ? linkedNote(address, note.value, list.notes) : file && byFile(list, file.name);
+    if (!target) {
+      relinked.value = 'No single note matches this link. Check its name in this notebook.';
+      return;
+    }
+    if (target.id !== note.value.id) await show(target.id);
+    const hash = address.indexOf('#');
+    if (hash < 0 || !desk.value) return;
+    let fragment = address.slice(hash + 1);
+    try {
+      fragment = decodeURIComponent(fragment);
+    } catch {
+      /* Look for the literal heading. */
+    }
+    const headings = desk.value.headings.value;
+    const anchors = headings.filter((h) => plain(h.anchor) === plain(fragment));
+    const matches = anchors.length ? anchors : headings.filter((h) => plain(h.words) === plain(fragment));
+    if (matches.length !== 1) relinked.value = 'No single heading matches this link.';
+    else {
+      const at = desk.value.ahead(matches[0]!.start, false);
+      desk.value.selection.value = { start: at, end: at };
+    }
   }, true);
 }
 function route() {
@@ -285,6 +333,10 @@ function create() {
   void open();
 }
 function template(title: string, text: string, tags: string[] = []) {
+  if (Array.from(title).length > 240 || new TextEncoder().encode(text).length > 2 << 20) {
+    relinked.value = 'The filled template is too long. Shorten its title or text and try again.';
+    return;
+  }
   void run(async () => {
     await show();
     reset();
@@ -294,17 +346,39 @@ function template(title: string, text: string, tags: string[] = []) {
     change({ title, tags });
   }, true);
 }
-async function like(id: string) {
+async function like(id: string, date?: string) {
   let from: ReturnType<typeof fresh> | undefined;
   await run(async () => {
-    from = fresh(await notebook<NoteFile>({ act: 'read', id }));
+    from = fresh(await notebook<NoteFile>({ act: 'read', id }), date);
   });
   if (from) template(from.title, from.text, from.tags);
 }
+function dailyTemplate() {
+  const current = note.value;
+  if (!current) return;
+  const key = 'daily-template',
+    on = current.tags.includes(key);
+  if (!on && books.value?.notes.some((n) => n.id !== current.id && n.tags.includes(key))) {
+    relinked.value = 'Another note is the daily template. Remove its daily-template tag first.';
+    return;
+  }
+  const updated = on ? current.tags.filter((t) => t !== key) : [...current.tags, key];
+  tags.value = updated.join(', ');
+  change({ tags: updated });
+}
 function daily() {
-  const id = books.value?.notes.find((n) => n.title === today())?.id;
-  if (id) void open(id);
-  else template(today(), '## Today\n\n- [ ] \n\n## Notes\n\n');
+  const date = today();
+  const id = books.value?.notes.find((n) => n.title === date && !n.tags.includes('daily-template'))?.id;
+  if (id) return void open(id);
+  const choices = books.value?.notes.filter((n) => n.tags.includes('daily-template')) ?? [];
+  if (choices.length > 1) relinked.value = 'More than one note has the daily-template tag. Keep it on one note and try again.';
+  else if (choices[0]) void like(choices[0].id, date);
+  else template(date, '## Today\n\n- [ ] \n\n## Notes\n\n');
+}
+function meeting() {
+  const text = desk.value && nextMeeting(desk.value.lines);
+  if (text) template('Meeting · ' + today(), text);
+  else relinked.value = 'No open actions. Add unchecked items under an Actions heading first.';
 }
 function quickNote() {
   quickOpen.value = true;
@@ -326,6 +400,11 @@ function restored(value: NoteFile) {
   versions.value = false;
   saved(value);
   void open(value.id).then(titles.follow);
+}
+function restoredParagraph() {
+  versions.value = preview.value = false;
+  region.value = 'editor';
+  void nextTick(writing.focus);
 }
 function applyFolder(name: string) {
   organize.value = false;
@@ -406,6 +485,17 @@ function back() {
 }
 
 // ---- menus ----
+const navigation = ref<'find' | 'outline'>();
+watch(desk, () => (navigation.value = undefined));
+function navigate(mode: 'find' | 'outline') {
+  if (busy.value || !desk.value || preview.value || view.value !== 'Notes' || sharing.value?.pages) return;
+  region.value = 'editor';
+  navigation.value = mode;
+}
+function returnToNote() {
+  navigation.value = undefined;
+  void nextTick(writing.focus);
+}
 /** The notes that are printed or saved in another format. */
 const sharing = shallowRef<{ notes: string[]; pages: boolean }>();
 const share = (pages: boolean, ids?: string[]) =>
@@ -413,10 +503,15 @@ const share = (pages: boolean, ids?: string[]) =>
     const list = ids ?? (note.value?.id ? [note.value.id] : []);
     if (list.length) sharing.value = { notes: list, pages };
   });
+const backingUp = ref(false);
 const studio: Studio = {
   like,
   templates: () => own(books.value?.notes ?? []).map((n) => ({ id: n.id, title: nameOf(n) })),
   share,
+  backup: () =>
+    void run(async () => {
+      if (!error.value) backingUp.value = true;
+    }),
   create: () => create(),
   quick: quickNote,
   history,
@@ -424,6 +519,7 @@ const studio: Studio = {
   importNotes: (undo) => organizer.value?.open(undo),
   undoImport: () => !!organizer.value?.batch,
   search: focusSearch,
+  navigate,
   picture: () => pictureInput.value?.click(),
   atPicture: () => !!editor.value?.photo?.there,
   pictureTools: () => void editor.value?.photo?.enter(),
@@ -431,6 +527,8 @@ const studio: Studio = {
   place: () => (linkOpen.value = true),
   template,
   daily,
+  dailyTemplate,
+  meeting,
   organize: () => (organize.value = true),
   remind,
   remove,
@@ -514,7 +612,12 @@ function wordsOf(handle: string) {
     if (leftOut.length) pasteError.value = 'Left out: ' + leftOut.slice(0, 3).join(', ');
   }, true);
 }
-useShortcuts({ save: () => void saveAll(), find: focusSearch });
+useShortcuts({
+  save: () => void saveAll(),
+  find: () => (document.activeElement?.closest('.page .finished, .page .source') ? navigate('find') : focusSearch()),
+  'md-replace': () => navigate('find'),
+  'md-side': () => navigate('outline'),
+});
 watch(() => props.routeSerial, route);
 watch(front, (on) => {
   if (!on) void saveAll();
@@ -554,6 +657,8 @@ onBeforeUnmount(() => window.removeEventListener('focus', lookAgain));
       :action="{ label: 'Compare', run: () => (comparing = true) }"
     />
     <NoticeLine v-if="relinked" tone="info" :message="relinked" :action="{ label: 'Dismiss', run: () => (relinked = '') }" />
+    <ReviewLinks v-if="titles.review.value" :review="titles.review.value" />
+    <Backlinks v-if="backlinks && note" :note="note" @close="backlinks = false" @jump="jump" />
     <StudioScene
       v-if="books === null || (!books && error)"
       kind="notes"
@@ -569,9 +674,25 @@ onBeforeUnmount(() => window.removeEventListener('focus', lookAgain));
     </StudioScene>
     <EmptyScreen v-else-if="!books && busy" kind="loading" sentence="Opening notes…" />
     <template v-else-if="books">
-      <VersionHistory v-if="versions && note" :note="note" @close="versions = false" @restored="restored" />
+      <NoteNavigator v-if="navigation && desk" :desk="desk" :mode="navigation" @close="returnToNote" />
+      <VersionHistory
+        v-if="versions && note && desk"
+        :note="note"
+        :desk="desk"
+        @close="versions = false"
+        @restored="restored"
+        @edited="restoredParagraph"
+      />
       <PasteTable v-if="pasteText" :text="pasteText" @close="pasteText = ''" @words="putPaste(pasteText)" @table="putTable" />
       <ImportNotes :key="notebookGeneration" ref="organizer" :save="save" @changed="refreshed" />
+      <Teleport to="body">
+        <BackupNotes
+          v-if="backingUp"
+          :book="of.notebookKey.value"
+          :blocked="dirty || saving || !!draft.theirs.value || quickOpen"
+          @close="backingUp = false"
+        />
+      </Teleport>
       <LinkPlace
         v-if="linkOpen"
         @close="linkOpen = false"
@@ -710,6 +831,7 @@ onBeforeUnmount(() => window.removeEventListener('focus', lookAgain));
           />
           <TaskTools
             v-else-if="view !== 'Notes'"
+            :of="of"
             v-model:folder="taskFolder"
             v-model:tag="taskTag"
             v-model:priority="priority"
@@ -769,6 +891,8 @@ onBeforeUnmount(() => window.removeEventListener('focus', lookAgain));
           :deleted="deleted"
           :busy="busy"
           @open="open"
+          @follow="follow"
+          @backlinks="backlinks = true"
           @picture="pictureInput?.click()"
           @file="pickFiles"
           @place="linkOpen = true"

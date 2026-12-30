@@ -7,9 +7,11 @@ import { isSecretEnvValue, MASKED_SECRET } from '@/lib/devtools';
 import { compactJson } from '@/lib/exact_json';
 import { limit, parse } from '@/lib/studio/document';
 import { validateSchema } from '@/lib/studio/schema';
+import { pasted } from './credentials';
 import { fieldSteps } from './path';
 import { pastedField, sensitive } from './request';
 import { atPath } from './response';
+import { holdsSecret } from './spelling';
 import { asWritten } from './variables';
 
 export interface Reply {
@@ -28,6 +30,10 @@ export interface Reply {
   more?: boolean;
   next?: number;
 }
+
+// A credential can be removed or changed while its answer is still open.
+// Keep its spellings only as long as the associated answer, never in the reply data.
+export const answerSecrets = new WeakMap<Reply, readonly string[]>();
 
 export const kinds = {
   status: 'Status is',
@@ -59,6 +65,26 @@ export function readReply(response: Reply) {
 
 const needsBody = (check: ApiCheck) => !['status', 'time', 'header'].includes(check.kind);
 
+/** Only ordinary scalar values can become saved checks or appear in diagnostics. */
+export function fieldCheck(doc: ReturnType<typeof readReply>, field: string, secrets: readonly string[]): ApiCheck | undefined {
+  if (!doc || doc.repeated.length || field.length > 4096) return;
+  const node = atPath(doc.root, field);
+  if (!node || node.kind === 'object' || node.kind === 'array') return;
+  const value = node.kind === 'string' ? node.value : compactJson(node);
+  if (!publicCheck(field, value, secrets)) return;
+  return { kind: 'equals', field, value };
+}
+
+export function publicCheck(field: string, value: string, secrets: readonly string[]) {
+  const safe = (text: string) =>
+    text.length <= 4096 &&
+    !text.includes(MASKED_SECRET) &&
+    !pasted(text) &&
+    !isSecretEnvValue(text) &&
+    !holdsSecret(text, secrets);
+  return safe(value) && safe(field) && fieldSteps(field).every((step) => !sensitive(step) && safe(step));
+}
+
 // Only assemble JSON when a saved check needs it.
 export async function checkedReply(reply: Reply, checks: ApiCheck[], stopped = () => false): Promise<Reply> {
   return checks.some(needsBody) ? wholeReply(reply, stopped) : reply;
@@ -78,7 +104,10 @@ export async function wholeReply(reply: Reply, stopped = () => false): Promise<R
     next = page.next;
     more = !!page.more;
   }
-  return { ...reply, body, next, more };
+  const whole = { ...reply, body, next, more };
+  const known = answerSecrets.get(reply);
+  if (known) answerSecrets.set(whole, known);
+  return whole;
 }
 
 export function evaluate(response: Reply, checks: ApiCheck[], doc = checks.some(needsBody) ? readReply(response) : null) {
@@ -120,11 +149,12 @@ export function evaluate(response: Reply, checks: ApiCheck[], doc = checks.some(
           if (
             !scalar ||
             scalar.length > 4096 ||
-            scalar === MASKED_SECRET ||
+            scalar.includes(MASKED_SECRET) ||
             /^(?:\*+|\[redacted\])$/i.test(scalar) ||
             !/^[\w.-]{1,128}$/.test(value) ||
             sensitive(value) ||
             fieldSteps(field).some(sensitive) ||
+            holdsSecret(scalar, answerSecrets.get(response) ?? []) ||
             isSecretEnvValue(scalar) ||
             pastedField({ kind: 'plain', name: value, value: scalar })
           )

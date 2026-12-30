@@ -76,6 +76,30 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+it('goes to source cells in a sorted view and explains only available grid shortcuts', async () => {
+  const { view, wrapper, click, grid, key } = screen(true, [1]);
+  await click('Filter Units');
+  await click('Descending');
+  await click('Edit');
+  await click('Go to…');
+  const dialog = wrapper.get('[role=dialog]');
+  await dialog.get('input').setValue('C4');
+  await dialog.get('form').trigger('submit');
+  await flushPromises();
+  expect(view.selection.firstColumn).toBe(2);
+  expect(view.rows[view.selection.firstRow - 1]).toBe(4);
+  expect(document.activeElement).toBe(grid.element);
+  await click('View');
+  await click('Keyboard shortcuts');
+  const map = wrapper.get('[role=dialog]');
+  expect(map.text()).toContain('Ctrl+G');
+  expect(map.text()).toContain('Shift+Space');
+  expect(map.text()).not.toContain('Fill down');
+  await map.trigger('keydown', { key: 'Escape' });
+  await key('g', { ctrlKey: true });
+  expect(wrapper.find('[role=dialog] input').exists()).toBe(true);
+});
+
 it('filters from a heading, keeps the title and restores 86 rows in source order', async () => {
   const { view, wrapper, click } = screen();
   const original = [...view.rows];

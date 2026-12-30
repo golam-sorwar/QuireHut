@@ -17,6 +17,7 @@ fn route(method: &str, path: &str) -> MockRoute {
         body: String::new(),
         delay: 0,
         table: Some("items".into()),
+        sequence: None,
     }
 }
 fn start() -> Mock {
@@ -64,6 +65,9 @@ fn routes_page_edit_and_reset_records_without_logging_values() {
     assert!(ask(p, "GET", "/items", "").contains("\"b\""));
     assert!(!ask(p, "GET", "/items", "").contains("changed"));
     ask(p, "GET", "/items/synthetic-secret?token=synthetic-secret", "");
+    let missing_row = &server.status()["activity"][0];
+    assert_eq!(missing_row["status"], 404);
+    assert_eq!(missing_row["decision"]["matched"], 2);
     assert!(!server.status().to_string().contains("synthetic-secret"));
 }
 #[test]
@@ -249,10 +253,55 @@ fn the_first_route_matching_all_fields_wins_without_retaining_request_values() {
     assert!(send("A%20B", "delivery", "West+Coast", "{}").ends_with("second"));
     assert!(send("A%20B", "delivery", "East", body).ends_with("default"));
     let activity = m.status();
-    assert_eq!(activity["activity"].as_array().unwrap().len(), 5);
-    for value in ["000127", "pickup", "West", "A%20B", "East", "delivery"] {
+    let entries = activity["activity"].as_array().unwrap();
+    assert_eq!(entries.len(), 5);
+    assert_eq!(
+        entries[4]["decision"],
+        json!({"matched": 1, "conditions": 4, "firstMiss": null})
+    );
+    for (entry, (matched, count, condition, source)) in entries.iter().zip([
+        (3, 0, 2, "query"),
+        (2, 1, 4, "body"),
+        (2, 1, 1, "path"),
+        (2, 1, 3, "header"),
+    ]) {
+        assert_eq!(
+            entry["decision"],
+            json!({
+                "matched": matched, "conditions": count,
+                "firstMiss": {"route": 1, "condition": condition, "source": source}
+            })
+        );
+    }
+    for value in [
+        "000127", "pickup", "West", "A%20B", "East", "delivery", "region", "X-Mode", "sku",
+    ] {
         assert!(!activity.to_string().contains(value));
     }
+}
+
+#[test]
+fn unmatched_requests_explain_the_path_method_or_first_failed_condition_without_echoing_input() {
+    let route = fixed("/orders/:id", "answer", vec![conditional("query", "region", "demo")]);
+    let server = Mock::start(0, vec![route], vec![]).unwrap();
+    for (method, target, reason) in [
+        ("POST", "/private", "path"),
+        ("GET", "/orders/private", "method"),
+        ("POST", "/orders/private?region=private", "condition"),
+    ] {
+        assert!(ask(server.port(), method, target, "private").contains("No matching route"));
+        let status = server.status();
+        let entry = &status["activity"][0];
+        assert_eq!(entry["decision"]["reason"], reason);
+        assert_eq!(entry["status"], 404);
+        for value in ["private", "region", "demo", "synthetic-secret"] {
+            assert!(!status.to_string().contains(value));
+        }
+    }
+    assert_eq!(
+        server.status()["activity"][0]["decision"]["firstMiss"],
+        json!({"route":1, "condition":1, "source":"query"})
+    );
 }
 
 #[test]
@@ -292,4 +341,72 @@ fn match_exact_text_json_numbers_and_form_fields_and_reject_unsafe_rules() {
     let r=raw(server.port(),&format!("POST /check HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{form}",form.len()));
     assert!(r.ends_with("form matched"));
     assert!(ask(server.port(), "POST", "/check", "bad").contains("No matching route"));
+}
+
+fn scripted(path: &str, steps: Vec<(u16, &str)>) -> MockRoute {
+    let mut r = route("GET", path);
+    r.table = None;
+    r.sequence = Some(
+        steps
+            .into_iter()
+            .map(|(status, body)| ff_core::MockStep {
+                status,
+                body: body.into(),
+            })
+            .collect(),
+    );
+    r
+}
+
+#[test]
+fn a_sequence_answers_each_call_in_order_and_the_last_step_repeats() {
+    let server = Mock::start(
+        0,
+        vec![scripted("/orders", vec![(201, "created"), (409, "conflict")]), {
+            let mut plain = route("GET", "/other");
+            plain.table = None;
+            plain
+        }],
+        vec![],
+    )
+    .unwrap();
+    let p = server.port();
+    assert_eq!(ask(p, "GET", "/orders", ""), "created");
+    assert_eq!(ask(p, "GET", "/orders", ""), "conflict");
+    assert_eq!(ask(p, "GET", "/orders", ""), "conflict");
+    assert_eq!(ask(p, "GET", "/other", ""), "");
+    // The newest entry is first: the plain route answered last and reports no step.
+    assert!(server.status()["activity"][0]["decision"].get("step").is_none());
+    assert_eq!(server.status()["activity"][2]["decision"]["step"], json!(2));
+    assert_eq!(server.status()["activity"][3]["decision"]["step"], json!(1));
+    // The scenario reset returns to the first answer.
+    server.reset();
+    assert_eq!(ask(p, "GET", "/orders", ""), "created");
+}
+
+#[test]
+fn a_sequence_refuses_a_table_bad_statuses_and_wrong_sizes() {
+    let mut with_table = scripted("/orders", vec![(200, "ok")]);
+    with_table.table = Some("items".into());
+    assert!(Mock::start(
+        0,
+        vec![with_table],
+        vec![Table {
+            name: "items".into(),
+            rows: vec![]
+        }]
+    )
+    .is_err());
+    assert!(Mock::start(0, vec![scripted("/orders", vec![(200, "ok"), (99, "bad")])], vec![]).is_err());
+    let long = scripted("/orders", vec![(200, &"x".repeat(1 << 20)), (200, "y")]);
+    assert!(Mock::start(0, vec![long], vec![]).is_err());
+    let mut many = scripted("/orders", vec![(200, "ok")]);
+    many.sequence = Some(vec![
+        ff_core::MockStep {
+            status: 200,
+            body: String::new()
+        };
+        21
+    ]);
+    assert!(Mock::start(0, vec![many], vec![]).is_err());
 }

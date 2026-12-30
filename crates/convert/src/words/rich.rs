@@ -1,8 +1,8 @@
 //! Text pieces carry a source range index, never caller-supplied XML.
 //! Only known, visible paragraph runs can donate their properties.
 use super::{
-    append, bad, format, has, large, lists::Lists, privacy::Styles, rels, run, set, tree, x, xml, Block, Node, Parts,
-    Result, HEAD, REL, RELS, TYPES, W,
+    append, bad, format, has, large, lists::Lists, notes::Part, privacy::Styles, rels, run, set, tree, x, xml, Block,
+    Node, Parts, Result, REL, RELS, W,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -18,6 +18,8 @@ pub struct Piece {
     pub link: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub footnote: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endnote: Option<String>,
     /// Something in a header or footer that is worked out, such as the number of the page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub field: Option<String>,
@@ -25,7 +27,11 @@ pub struct Piece {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picture: Option<super::picture::Picture>,
 }
-const FOOT: &str = "word/footnotes.xml";
+impl Piece {
+    pub(super) fn note(&self) -> Option<&String> {
+        self.footnote.as_ref().or(self.endnote.as_ref())
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Extras {
@@ -33,13 +39,11 @@ pub(super) struct Extras {
     /// The pages of each section of the file, by the place where it stands.
     pub sections: HashMap<usize, super::page::Paper>,
     links: HashMap<String, String>,
-    notes: HashMap<i32, String>,
-    highest: i32,
+    footnotes: Part,
+    endnotes: Part,
     ids: HashSet<String>,
     link_ids: HashMap<String, String>,
-    reused_notes: HashSet<i32>,
     relationships: String,
-    footnotes: String,
 }
 pub(crate) fn safe_link(s: &str) -> bool {
     if s.len() > 2048
@@ -89,42 +93,13 @@ impl Extras {
                 }
             }
         }
-        if has(parts, FOOT) {
-            let raw = xml(parts, FOOT)?;
-            if raw.len() > 4 << 20 {
-                return Err(large());
-            }
-            let doc = tree(raw)?;
-            let hidden = styles.hidden(doc.root_element());
-            for n in doc
-                .root_element()
-                .children()
-                .filter(|n| n.has_tag_name((W, "footnote")))
-            {
-                let Some(id) = n.attribute((W, "id")).and_then(|i| i.parse::<i32>().ok()) else {
-                    continue;
-                };
-                out.highest = out.highest.max(id);
-                if n.descendants().any(|c| hidden.contains(c))
-                    || n.children().filter(|c| c.has_tag_name((W, "p"))).count() != 1
-                {
-                    continue;
-                }
-                let text: String = n
-                    .descendants()
-                    .filter(|n| n.has_tag_name((W, "t")))
-                    .filter_map(|n| n.text())
-                    .collect();
-                if !text.is_empty() && text.len() <= 4096 {
-                    out.notes.insert(id, text);
-                }
-            }
-        }
+        out.footnotes = Part::open(parts, styles, "footnote")?;
+        out.endnotes = Part::open(parts, styles, "endnote")?;
         Ok(out)
     }
     /// One target can be shared by thousands of small runs in the source.
     /// Bound the expanded stream before materialising its strings in the editable model.
-    pub fn check_budget(&self, body: Node<'_, '_>) -> Result<()> {
+    pub fn check_budget(&mut self, body: Node<'_, '_>) -> Result<()> {
         if body.children().filter(super::paragraph).take(10001).count() > 10000 {
             return Err(large());
         }
@@ -140,10 +115,11 @@ impl Extras {
                     .filter(|n| n.has_tag_name((W, "hyperlink")))
                     .and_then(|n| n.attribute((REL, "id")))
                     .and_then(|id| self.links.get(id))
+                    .map(String::as_str)
             } else if node.has_tag_name((W, "footnoteReference")) {
-                node.attribute((W, "id"))
-                    .and_then(|i| i.parse::<i32>().ok())
-                    .and_then(|id| self.notes.get(&id))
+                self.footnotes.count(node)
+            } else if node.has_tag_name((W, "endnoteReference")) {
+                self.endnotes.count(node)
             } else {
                 None
             };
@@ -152,20 +128,6 @@ impl Extras {
             }
         }
         Ok(())
-    }
-    /// Reuse a note only when it belongs to this same source paragraph and has
-    /// unchanged wording. Splitting a styled run cannot duplicate its reference.
-    fn keep_note(&mut self, run: Node<'_, '_>, original: Node<'_, '_>, text: &str) -> Option<i32> {
-        if !original.range().contains(&run.range().start) {
-            return None;
-        }
-        let container = run.parent().filter(|n| n.has_tag_name((W, "hyperlink"))).unwrap_or(run);
-        let reference = container
-            .next_sibling_element()?
-            .children()
-            .find(|n| n.has_tag_name((W, "footnoteReference")))?;
-        let id = reference.attribute((W, "id"))?.parse::<i32>().ok()?;
-        (self.notes.get(&id)? == text && self.reused_notes.insert(id)).then_some(id)
     }
     pub fn paragraph(&self, n: Node<'_, '_>, b: &mut Block) -> bool {
         if !n.has_tag_name((W, "p")) || n.lookup_namespace_uri(Some("w")) != Some(W) {
@@ -199,7 +161,7 @@ impl Extras {
                     link: link.cloned(),
                     ..Default::default()
                 };
-                let mut foot = false;
+                let mut reference = false;
                 for t in r.children().filter(Node::is_element) {
                     if t.has_tag_name((W, "rPr")) || t.has_tag_name((W, "lastRenderedPageBreak")) {
                         continue;
@@ -210,27 +172,28 @@ impl Extras {
                         piece.text.push('\n');
                     } else if t.has_tag_name((W, "tab")) {
                         piece.text.push('\t');
-                    } else if t.has_tag_name((W, "footnoteReference")) {
-                        let Some(text) = t
-                            .attribute((W, "id"))
-                            .and_then(|s| s.parse::<i32>().ok())
-                            .and_then(|id| self.notes.get(&id))
-                        else {
-                            return false;
-                        };
+                    } else if t.has_tag_name((W, "footnoteReference")) || t.has_tag_name((W, "endnoteReference")) {
                         let Some(last) = pieces.last_mut() else {
                             return false;
                         };
-                        if foot || last.footnote.is_some() {
+                        if link.is_some() || last.text.is_empty() || last.note().is_some() {
                             return false;
                         }
-                        last.footnote = Some(text.clone());
-                        foot = true;
+                        let (notes, slot) = if t.has_tag_name((W, "footnoteReference")) {
+                            (&self.footnotes, &mut last.footnote)
+                        } else {
+                            (&self.endnotes, &mut last.endnote)
+                        };
+                        let Some(text) = notes.get(t) else {
+                            return false;
+                        };
+                        *slot = Some(text.to_owned());
+                        reference = true;
                     } else {
                         return false;
                     }
                 }
-                if !foot {
+                if !reference {
                     pieces.push(piece);
                 } else if !piece.text.is_empty() {
                     return false;
@@ -239,7 +202,7 @@ impl Extras {
         }
         b.list = self.lists.get(n);
         b.format = format::read(n);
-        if pieces.len() > 1 || pieces.iter().any(|p| p.link.is_some() || p.footnote.is_some()) {
+        if pieces.len() > 1 || pieces.iter().any(|p| p.link.is_some() || p.note().is_some()) {
             b.runs = pieces;
             b.format = b
                 .format
@@ -273,62 +236,51 @@ impl Extras {
         ));
         Ok(id)
     }
-    fn note(&mut self, text: &str) -> Result<i32> {
-        if text.is_empty()
-            || text.len() > 4096
-            || text.chars().any(char::is_control)
-            || self.highest >= 2_000_000_000
-            || self.footnotes.len() >= 4 << 20
-        {
-            return Err(bad());
+    /// Editing only the note wording must not regenerate any of its paragraph's XML.
+    pub fn notes_only(&mut self, paragraph: Node<'_, '_>, old: &Block, new: &Block) -> Result<bool> {
+        if old.locked || old.runs.len() != new.runs.len() || !old.runs.iter().any(|p| p.note().is_some()) {
+            return Ok(false);
         }
-        self.highest += 1;
-        let id = self.highest;
-        self.footnotes.push_str(&format!(
-            r#"<w:footnote w:id="{id}"><w:p><w:r><w:footnoteRef/><w:tab/></w:r>{}</w:p></w:footnote>"#,
-            run(text, "", false)
-        ));
-        Ok(id)
+        let mut check = old.clone();
+        for (p, wanted) in check.runs.iter_mut().zip(&new.runs) {
+            if p.footnote.is_some() && wanted.footnote.is_some() {
+                p.footnote.clone_from(&wanted.footnote);
+            }
+            if p.endnote.is_some() && wanted.endnote.is_some() {
+                p.endnote.clone_from(&wanted.endnote);
+            }
+        }
+        if check != *new {
+            return Ok(false);
+        }
+        let mut signs = paragraph
+            .children()
+            .filter(|n| n.has_tag_name((W, "r")))
+            .flat_map(|n| n.children())
+            .filter(|n| n.has_tag_name((W, "footnoteReference")) || n.has_tag_name((W, "endnoteReference")));
+        for p in &new.runs {
+            if let Some(text) = p.note() {
+                let sign = signs.next().ok_or_else(bad)?;
+                if p.endnote.is_some() {
+                    self.endnotes.revise(sign, text)?;
+                } else {
+                    self.footnotes.revise(sign, text)?;
+                }
+            }
+        }
+        Ok(true)
     }
-    pub fn finish(self, parts: &mut Parts) -> Result<()> {
+    pub fn finish(self, parts: &mut Parts, output: Node<'_, '_>) -> Result<bool> {
         self.lists.finish(parts)?;
-        if self.relationships.is_empty() && self.footnotes.is_empty() {
-            return Ok(());
-        }
-        if !has(parts, RELS) {
-            set(parts, RELS, rels(&[]));
-        }
         if !self.relationships.is_empty() {
+            if !has(parts, RELS) {
+                set(parts, RELS, rels(&[]));
+            }
             append(parts, RELS, "Relationships", &self.relationships)?;
         }
-        if !self.footnotes.is_empty() {
-            if !has(parts, FOOT) {
-                if self.ids.contains("rNotes") || xml(parts, TYPES)?.contains("/word/footnotes.xml") {
-                    return Err(bad());
-                }
-                append(
-                    parts,
-                    RELS,
-                    "Relationships",
-                    &format!(r#"<Relationship Id="rNotes" Type="{REL}/footnotes" Target="footnotes.xml"/>"#),
-                )?;
-                append(
-                    parts,
-                    TYPES,
-                    "Types",
-                    r#"<Override PartName="/word/footnotes.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"/>"#,
-                )?;
-                set(
-                    parts,
-                    FOOT,
-                    format!(
-                        r#"{HEAD}<w:footnotes xmlns:w="{W}"><w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:footnote><w:footnote w:type="continuationSeparator" w:id="0"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:footnote></w:footnotes>"#
-                    ),
-                );
-            }
-            append(parts, FOOT, "w:footnotes", &self.footnotes)?;
-        }
-        Ok(())
+        let foot = self.footnotes.finish(parts, output, &self.ids)?;
+        let end = self.endnotes.finish(parts, output, &self.ids)?;
+        Ok(foot || end)
     }
 }
 
@@ -414,17 +366,17 @@ impl Writer<'_, '_> {
             } else {
                 out.push_str(&r);
             }
-            if let Some(note) = &p.footnote {
-                let id = match old
-                    .zip(original)
-                    .and_then(|(run, parent)| self.extras.keep_note(run, parent, note))
-                {
-                    Some(id) => id,
-                    None => self.extras.note(note)?,
+            if let Some(note) = p.note() {
+                if p.text.is_empty() || p.footnote.is_some() && p.endnote.is_some() {
+                    return Err(bad());
+                }
+                let notes = if p.endnote.is_some() {
+                    &mut self.extras.endnotes
+                } else {
+                    &mut self.extras.footnotes
                 };
-                let sign = format!(
-                    r#"<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:footnoteReference w:id="{id}"/></w:r>"#
-                );
+                let old = old.filter(|run| original.is_some_and(|n| n.range().contains(&run.range().start)));
+                let sign = notes.sign(note, old, src)?;
                 out.push_str(&self.around(change, &sign));
             }
             if out.len() > 12 << 20 {

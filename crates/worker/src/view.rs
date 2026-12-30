@@ -64,6 +64,7 @@ enum Open {
 #[derive(Default)]
 pub struct Viewer {
     table: crate::table::Window,
+    comparison: Option<crate::tools::Comparison>,
     docs: HashMap<String, Open>,
     sheets: Sheets,
     desks: HashMap<String, Desk>,
@@ -1119,6 +1120,17 @@ impl Viewer {
                     input,
                     pictures,
                     &params,
+                    out.as_deref(),
+                )?))
+            }
+            Ask::RunTool { kind, params, out, .. }
+                if matches!(kind.as_str(), "data.reconcile" | "data.page" | "data.export")
+                    && params.get("comparison").is_some() =>
+            {
+                just(Answer::Tool(crate::tools::Comparison::request(
+                    &mut self.comparison,
+                    &kind,
+                    params,
                     out.as_deref(),
                 )?))
             }

@@ -23,7 +23,7 @@ import type { IconName } from './icons';
 import { remembered } from './languages';
 import { forget } from './tiles';
 import { moving, refreshTransfers, transfers } from './transfers';
-import { returnTo } from './nextSteps';
+import { rememberOrigin } from './sendTo/route';
 import { runningRequest, visualRequest } from './search';
 import { carriedFile, decideOpen, directAction, type DocRef } from './navigate';
 import type { DataTable, RecoveredReview } from './data';
@@ -461,7 +461,7 @@ export function openReviewedTable(table: DataTable, file?: OpenedFile, asSheet =
     ...(asSheet ? { values: { asSheet: true } } : {}),
   });
   activeId.value = id;
-  returnTo.set(active.value, origin);
+  rememberOrigin({ id: origin });
 }
 /** Comparisons that came back from a crash and wait for their tab. */
 export const recoveredReviews = new Map<string, RecoveredReview>();

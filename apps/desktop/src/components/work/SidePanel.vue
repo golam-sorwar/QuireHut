@@ -2,6 +2,7 @@
 import { onBeforeUnmount, onMounted, ref, useId, watch } from 'vue';
 import { remembered } from './panels';
 import AppIcon from '@/components/AppIcon.vue';
+import { modals, useVisible } from '@/lib/shortcuts';
 
 /** With a name for its size, the panel can be made wider or narrower and keeps that for the next time. */
 const props = defineProps<{ title: string; size?: string }>();
@@ -23,31 +24,56 @@ const emit = defineEmits<{ close: [] }>();
 const panel = ref<HTMLElement>(),
   close = ref<HTMLButtonElement>();
 const id = useId();
+const visible = useVisible();
+const compact = matchMedia('(max-width: 1024px)');
+const drawer = ref(compact.matches);
 let opener: HTMLElement | null;
 
+function layout() {
+  if (
+    compact.matches &&
+    visible.value &&
+    !modals.open &&
+    panel.value?.querySelector('[role="separator"][aria-orientation="vertical"]:focus')
+  )
+    close.value?.focus();
+  drawer.value = compact.matches;
+}
 function enter() {
+  if (!visible.value || modals.open) return;
   const current = document.activeElement;
   if (current instanceof HTMLElement && current !== document.body && !panel.value?.contains(current)) opener = current;
   close.value?.focus();
 }
 function escape(event: KeyboardEvent) {
-  if (event.defaultPrevented || event.isComposing) return;
+  if (event.defaultPrevented || event.isComposing || !visible.value || modals.open) return;
   event.preventDefault();
   event.stopPropagation();
   emit('close');
 }
-onMounted(enter);
+onMounted(() => {
+  compact.addEventListener('change', layout);
+  enter();
+});
 watch(() => props.title, enter, { flush: 'post' });
 onBeforeUnmount(() => {
+  compact.removeEventListener('change', layout);
+  if (!visible.value || modals.open) return;
   if (document.activeElement !== document.body && !panel.value?.contains(document.activeElement)) return;
   if (opener?.isConnected) opener.focus();
 });
 </script>
 
 <template>
-  <aside ref="panel" :aria-labelledby="id" :style="width ? { width: `min(${width}px, 60%)` } : undefined" @keydown.esc="escape">
+  <aside
+    ref="panel"
+    :class="{ 'work-drawer': drawer }"
+    :aria-labelledby="id"
+    :style="width && !drawer ? { width: `min(${width}px, 60%)` } : undefined"
+    @keydown.esc="escape"
+  >
     <div
-      v-if="width"
+      v-if="width && !drawer"
       class="edge"
       role="separator"
       tabindex="0"
@@ -108,11 +134,22 @@ header {
   outline: none;
 }
 .scroll {
+  min-height: 0;
   padding: 16px;
 }
-@media (max-width: 1024px) {
-  aside {
-    width: min(280px, 100%);
-  }
+/* Keep the drawer in its own work area so a hidden tab hides it too. */
+:global(:where(:has(> aside.work-drawer))) {
+  position: relative;
+}
+aside.work-drawer {
+  position: absolute;
+  inset: 0 0 0 auto;
+  z-index: 20;
+  min-width: min(320px, 100%);
+  max-width: min(360px, 100%);
+  box-shadow: var(--shadow-2);
+}
+.work-drawer .scroll > :deep([role='separator'][aria-orientation='vertical']) {
+  display: none;
 }
 </style>

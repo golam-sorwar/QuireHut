@@ -127,29 +127,29 @@ fn attached(doc: &Document) -> Vec<(MdRange, String)> {
     });
     links.collect()
 }
-fn dropped(doc: &Document, code: &str, warnings: &mut Vec<Warning>) {
-    let lines = super::source::Offsets::new(doc.text());
+pub(super) fn dropped(doc: &Document, warnings: &mut Vec<Warning>) {
     let all = attached(doc);
+    if all.is_empty() {
+        return;
+    }
+    let lines = super::source::Offsets::new(doc.text());
     let list: Vec<String> = all
         .iter()
         .take(12)
         .map(|(r, to)| format!("line {}: {to}", lines.position(r.start as usize).0))
         .collect();
-    if !list.is_empty() {
-        let more = all.len().saturating_sub(list.len());
-        let more = if more > 0 {
-            format!("; {more} more")
-        } else {
-            String::new()
-        };
-        warnings.push(Warning::new(code, list.join("; ") + &more));
-    }
+    let more = all.len().saturating_sub(list.len());
+    let more = if more > 0 {
+        format!("; {more} more")
+    } else {
+        String::new()
+    };
+    warnings.push(Warning::new("md-links-dropped", list.join("; ") + &more));
 }
 
 /// One web page with its pictures and drawings inside. It holds no script and no address that loads anything.
 pub fn to_html(doc: &Document, options: &MarkdownOptions, beside: &mut Beside) -> Result<(Vec<u8>, Vec<Warning>)> {
-    let (page, mut w) = page(doc, options, beside, false)?;
-    dropped(doc, "md-links-dropped", &mut w);
+    let (page, w) = page(doc, options, beside, false)?;
     Ok((page.into_bytes(), w))
 }
 /// The page beside a folder with its pictures.
@@ -159,8 +159,7 @@ pub fn to_html_files(
     options: &MarkdownOptions,
     beside: &mut Beside,
 ) -> Result<(Files, Vec<Warning>)> {
-    let (page, mut w) = page(doc, options, beside, true)?;
-    dropped(doc, "md-links-dropped", &mut w);
+    let (page, w) = page(doc, options, beside, true)?;
     let mut files: Files = vec![(format!("{name}.html"), vec![])];
     let mut known: HashMap<&str, String> = HashMap::new();
     let mut out = String::with_capacity(page.len());
@@ -178,6 +177,7 @@ pub fn to_html_files(
                 "png" => "png",
                 "jpeg" | "jpg" => "jpg",
                 "gif" => "gif",
+                "webp" => "webp",
                 _ => return None,
             };
             let place = format!("assets/picture-{}.{ext}", files.len());
@@ -249,6 +249,36 @@ fn place_of(name: &str, taken: &Files) -> String {
     to
 }
 
+/// A picture can also be an attachment or share a name with a drawing source.
+/// Check its contents, not the spelling of the link.
+fn bundled(data: &[u8]) -> Result<Vec<u8>> {
+    use image::ImageFormat::{Gif, Jpeg, Png, WebP};
+    match image::guess_format(data) {
+        Ok(Jpeg | Png | Gif | WebP) => Ok(crate::markup::export_picture(data, false)?.1),
+        _ => Ok(data.to_vec()),
+    }
+}
+
+/// HTML pictures in the text aren't listed among Markdown's image links.
+fn bundle_assets(doc: &Document) -> impl Iterator<Item = (String, MdPlace)> + '_ {
+    let html = doc
+        .tree()
+        .blocks
+        .iter()
+        .flat_map(|b| &b.inlines)
+        .filter(|n| n.kind == ff_core::MdInlineKind::Html)
+        .flat_map(|n| super::safe::tags(&n.text).0)
+        .filter(|tag| tag.name == "img")
+        .flat_map(|tag| tag.attributes)
+        .filter(|(key, value)| key == "src" && parse::place(value) == MdPlace::Embedded)
+        .map(|(_, value)| (value, MdPlace::Embedded));
+    doc.tree()
+        .assets
+        .iter()
+        .map(|a| (a.address.clone(), a.place))
+        .chain(html)
+}
+
 /// The document with the files it uses in a folder beside it. Without any its bytes stay as they are.
 pub fn to_bundle(doc: &Document, name: &str, beside: &Beside) -> Result<(Files, Vec<Warning>)> {
     let mut files: Files = vec![(format!("{name}.md"), vec![])];
@@ -273,7 +303,7 @@ pub fn to_bundle(doc: &Document, name: &str, beside: &Beside) -> Result<(Files, 
         match places.entry(i) {
             std::collections::hash_map::Entry::Vacant(slot) => {
                 slot.insert(address.clone());
-                files.push((address, beside.files[i].1.clone()));
+                files.push((address, bundled(&beside.files[i].1)?));
             }
             std::collections::hash_map::Entry::Occupied(slot) if slot.get() != &address => {
                 missing.push(address);
@@ -281,10 +311,21 @@ pub fn to_bundle(doc: &Document, name: &str, beside: &Beside) -> Result<(Files, 
             _ => {}
         }
     }
-    let all = doc.tree().assets.iter().map(|a| (a.address.clone(), a.place));
-    let all = all.chain(attached(doc).into_iter().map(|a| (a.1, MdPlace::Local)));
+    let all = bundle_assets(doc).chain(attached(doc).into_iter().map(|a| (a.1, MdPlace::Local)));
     for (address, place) in all {
-        if place == MdPlace::Embedded || list.iter().any(|l| l.0 == address) {
+        if list.iter().any(|l| l.0 == address) {
+            continue;
+        }
+        if place == MdPlace::Embedded {
+            if address.get(..11).is_some_and(|s| s.eq_ignore_ascii_case("data:image/")) {
+                let data = super::desk::embedded(&address)?;
+                let (kind, clean, _) = crate::markup::export_picture(&data, false)?;
+                if data != clean {
+                    let to = place_of(&format!("picture-{}.{kind}", files.len()), &files);
+                    list.push((address, to.clone()));
+                    files.push((to, clean));
+                }
+            }
             continue;
         }
         let own = parse::file_name(&address);
@@ -300,11 +341,15 @@ pub fn to_bundle(doc: &Document, name: &str, beside: &Beside) -> Result<(Files, 
             }
             continue;
         };
-        let to = places.entry(i).or_insert_with(|| {
-            let to = place_of(&beside.files[i].0, &files);
-            files.push((to.clone(), beside.files[i].1.clone()));
-            to
-        });
+        let to = match places.entry(i) {
+            std::collections::hash_map::Entry::Occupied(slot) => slot.into_mut(),
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                let (name, data) = &beside.files[i];
+                let to = place_of(name, &files);
+                files.push((to.clone(), bundled(data)?));
+                slot.insert(to)
+            }
+        };
         // What follows the name of the file, such as a place inside of it, stays.
         let rest = address.find(['#', '?']).map_or("", |i| &address[i..]);
         let to = ff_core::file_address(to) + rest;
@@ -321,8 +366,22 @@ pub fn to_bundle(doc: &Document, name: &str, beside: &Beside) -> Result<(Files, 
     } else {
         let whole = MdRange::new(0, doc.text().len());
         let mut d = doc.clone();
-        let c = d.command_in(OffsetUnit::Utf8, whole, &MdCommand::Addresses { list })?;
+        let changes = MdCommand::Addresses { list };
+        let c = d.command_in(OffsetUnit::Utf8, whole, &changes)?;
         d.apply(&c)?;
+        // An unusual spelling can prevent an address from being rewritten.
+        if let MdCommand::Addresses { list } = changes {
+            let cleaned: std::collections::HashSet<_> = list
+                .into_iter()
+                .filter(|l| l.0.starts_with("data:image/"))
+                .map(|l| l.0)
+                .collect();
+            if !cleaned.is_empty() && bundle_assets(&d).any(|(a, _)| cleaned.contains(&a)) {
+                return Err(FfError::invalid(
+                    "An embedded picture could not be cleaned. Insert it as a file instead.",
+                ));
+            }
+        }
         d.save()?
     };
     let mut w = vec![];

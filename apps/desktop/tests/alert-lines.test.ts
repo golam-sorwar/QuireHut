@@ -10,7 +10,7 @@ import Planner from '@/notes/board/Planner.vue';
 import { readTasks, shift, today, update } from '@/notes/board/tasks';
 import { useDraft } from '@/notes/notebook';
 import { alerts, check, firstTimed, saveReminder } from '@/notes/reminders/schedule';
-import { finishBoth, matchTasks } from '@/notes/reminders/tasks';
+import { editTaskReminder, finishBoth, matchTasks } from '@/notes/reminders/tasks';
 import { tickTasks } from '@/notes/write/ticks';
 
 const { send, quiet } = vi.hoisted(() => ({ send: vi.fn(), quiet: vi.fn() }));
@@ -114,11 +114,11 @@ describe('alerts of tasks with the same title', () => {
     await matchTasks(note(text), { before: note(two) });
     expect(brief()).toEqual(want);
   });
-  it('knows them by their dates also when nobody can tell how the note was before', async () => {
+  it('recognises exact dates without a previous version but never adopts a replacement by elimination', async () => {
     await matchTasks(note(two.replace('01-12', '01-20')));
-    expect(brief()).toEqual(['1 2099-01-05 waiting', '2 2099-01-20 waiting']);
+    expect(brief()).toEqual(['1 2099-01-05 waiting', '2 2099-01-12 waiting']);
     await matchTasks(note(two.replace('[ ]', '[x]').replace('01-12', '01-20')));
-    expect(brief()).toEqual(['1 2099-01-05 done', '2 2099-01-20 waiting']);
+    expect(brief()).toEqual(['1 2099-01-05 done', '2 2099-01-12 waiting']);
   });
   it('Done on an alert ticks its own line', async () => {
     files.set('n', note('- [ ] Call mum 2099-01-12 15:00\n- [ ] Call mum 2026-01-05 15:00\n'));
@@ -128,18 +128,133 @@ describe('alerts of tasks with the same title', () => {
     expect(files.get('n')!.text).toBe('- [ ] Call mum 2099-01-12 15:00\n- [x] Call mum 2026-01-05 15:00\n');
     expect(brief()).toEqual(['1 2099-01-12 waiting', '2 2026-01-05 done']);
   });
-  it('Done on an alert ticks nothing when two lines could be meant', async () => {
-    files.set('n', note(two));
+  it.each([
+    ['two different dates', two],
+    ['one other date', '- [ ] Call mum 2099-01-05 15:00'],
+    ['two exact matches', '- [ ] Call mum 2026-01-05 15:00\n- [ ] Call mum 2026-01-05 15:00'],
+    ['a checked and unchecked copy', '- [x] Call mum 2026-01-05 15:00\n- [ ] Call mum 2026-01-05 15:00'],
+    ['a different repeat', '- [ ] Call mum 2026-01-05 15:00 @daily'],
+  ])('Done leaves both the checklist and the alert for review with %s', async (_, text) => {
+    files.set('n', note(text, { revision: 'external' }));
     saved = [alert('1', 'Call mum', '2026-01-05', { state: 'due', shown: ['2026-01-05'] })];
     await check();
-    await finishBoth(alerts.value[0]!);
+    await expect(finishBoth(alerts.value[0]!)).rejects.toThrow(/review/i);
+    expect(files.get('n')).toMatchObject({ text, revision: 'external' });
+    expect(brief()).toEqual(['1 2026-01-05 due']);
+  });
+  it('does not complete or move an alert by title after an external change', async () => {
+    saved = [alert('1', 'Call mum', '2099-01-05')];
+    await check();
+    await matchTasks(note('- [x] Call mum 2099-01-12 15:00'));
+    await matchTasks(note('- [ ] Call mum 2099-01-12 15:00'));
+    expect(brief()).toEqual(['1 2099-01-05 waiting']);
+  });
+  it('does not dismiss an alert when the note cannot be read', async () => {
+    await expect(finishBoth(alerts.value[0]!)).rejects.toThrow();
+    expect(brief()).toEqual(['1 2099-01-05 waiting', '2 2099-01-12 waiting']);
+  });
+  it('refuses a reminder edit that would make two older tasks indistinguishable', async () => {
+    files.set('n', note(two));
+    await expect(editTaskReminder({ ...alerts.value[0]!, date: '2099-01-12' }, '1')).rejects.toThrow(/review/i);
+    expect(brief()).toEqual(['1 2099-01-05 waiting', '2 2099-01-12 waiting']);
     expect(files.get('n')!.text).toBe(two);
-    expect(brief()).toEqual(['1 2026-01-05 done']);
   });
   it('a line that gets another title keeps its alert', async () => {
     await matchTasks(note(two.replace('mum', 'dad')), { before: note(two) });
     expect(saved.find((r) => r.id === 'task-1')).toMatchObject({ title: 'Call dad', date: '2099-01-05' });
     expect(saved.find((r) => r.id === 'task-2')).toMatchObject({ title: 'Call mum', date: '2099-01-12' });
+  });
+});
+
+describe('a reminder with a task id', () => {
+  const id = '40000000-1111-4499-8511-000000000002';
+  const line = `- [ ] Walk 2099-01-05 15:00 @id:${id}`;
+  beforeEach(async () => {
+    saved = [alert('line-' + id, 'Walk', '2099-01-05')];
+    await check();
+  });
+  it('rechecks the revision before matching an external edit or saving a dialog', async () => {
+    files.set('n', note(line, { revision: 'new' }));
+    await matchTasks(note(line.replace('[ ]', '[x]')), { external: true });
+    const edit = { ...alerts.value[0]!, title: 'Meet', time: '13:00', zone: 'Europe/Dublin' };
+    await expect(editTaskReminder(edit, 'old')).rejects.toThrow(/review/i);
+    expect(saved[0]).toMatchObject({ state: 'waiting', title: 'Walk' });
+    expect(files.get('n')!.text).toBe(line);
+    await editTaskReminder(edit, 'new');
+    expect(files.get('n')!.text).toBe(line.replace('Walk', 'Meet').replace('15:00', '13:00'));
+    expect(saved[0]).toMatchObject({ title: 'Meet', time: '13:00', zone: 'Europe/Dublin' });
+  });
+  it('finishes the latest due repeat after sleep without ringing again for each missed date', async () => {
+    const start = shift(today(), -8);
+    files.set('n', note(line.replace('2099-01-05', start) + ' @daily'));
+    saved = [alert('line-' + id, 'Walk', start, { repeat: 'daily' })];
+    await check();
+    const latest = saved[0]!.shown.at(-1)!;
+    await finishBoth(alerts.value[0]!);
+    expect(saved[0]).toMatchObject({ date: shift(latest, 1), state: 'waiting' });
+    expect(readTasks(files.get('n')!).map((t) => t.date)).toEqual([start, shift(latest, 1)]);
+  });
+  it('keeps a limited task rule through an alert edit and stops the alert at the last tick', async () => {
+    const marked = line + ' @every:2days:until=2099-01-07';
+    files.set('n', note(marked));
+    await editTaskReminder({ ...alerts.value[0]!, time: '16:00' }, '1');
+    expect(files.get('n')!.text).toContain('@every:2days:until=2099-01-07');
+    await finishBoth(alerts.value[0]!);
+    expect(saved).toMatchObject([{ state: 'waiting', date: '2099-01-07', time: '16:00', repeat: 'once' }]);
+    await finishBoth(alerts.value[0]!);
+    expect(saved).toMatchObject([{ state: 'done', repeat: 'once' }]);
+    expect(readTasks(files.get('n')!).map((t) => t.column)).toEqual(['Done', 'Done']);
+  });
+  it('does not apply an old Done to either copy of a custom series', async () => {
+    const marked = line + ' @every:2days:done';
+    files.set('n', note(marked + '\n' + marked));
+    await expect(finishBoth(alerts.value[0]!)).rejects.toThrow(/review/i);
+    expect(count).toBe(0);
+  });
+  it('advances a delayed interval alert once past the missed days without changing the original rhythm', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2028-03-01T16:00:00Z'));
+      const start = '2028-02-20';
+      files.set('n', note(line.replace('2099-01-05', start) + ' @every:3days'));
+      saved = [alert('line-' + id, 'Walk', start)];
+      await check();
+      await finishBoth(alerts.value[0]!);
+      expect(saved).toMatchObject([{ date: '2028-03-03', state: 'waiting' }]);
+      expect(readTasks(files.get('n')!).map((t) => t.date)).toEqual([start, '2028-03-03']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it('follows a rename, move and date change without taking another task of the old name', async () => {
+    const edited = note(`- [ ] Walk 2099-01-05 15:00\nWords\n- [ ] Run 2099-02-02 16:00 @id:${id}`, { revision: 'external' });
+    files.set('n', edited);
+    await matchTasks(edited);
+    expect(saved[0]).toMatchObject({ title: 'Run', date: '2099-02-02', time: '16:00' });
+    await finishBoth(alerts.value[0]!);
+    expect(files.get('n')!.text).toBe(edited.text.replace('[ ] Run', '[x] Run'));
+    expect(saved[0]!.state).toBe('done');
+  });
+  it.each([line + '\n' + line, line + '\n' + line.replace('Walk', 'Run'), line.split(' @')[0]!, line.replace('@id:', '@after:')])(
+    'refuses a missing or copied id: %s',
+    async (text) => {
+      const edited = note(text);
+      files.set('n', edited);
+      await matchTasks(edited);
+      await expect(finishBoth(alerts.value[0]!)).rejects.toThrow(/review/i);
+      expect(files.get('n')).toEqual(edited);
+      expect(saved[0]).toMatchObject({ title: 'Walk', state: 'waiting' });
+    },
+  );
+  it('preserves both ids on a rewrite and only finishes the task with its own reminder id', async () => {
+    const after = '40000000-1111-4499-8511-000000000003';
+    const n = note(line.replace('Walk', `Walk @after:${after}`) + `\n- [ ] Walk @id:${after}`);
+    const task = readTasks(n)[0]!;
+    expect(task).toMatchObject({ taskId: id, title: 'Walk', after });
+    expect(update(n, task, { time: '16:00' }).text).toBe(n.text.replace('15:00', '16:00'));
+    files.set('n', n);
+    await finishBoth(alerts.value[0]!);
+    expect(files.get('n')!.text).toBe(n.text.replace('[ ]', '[x]'));
   });
 });
 

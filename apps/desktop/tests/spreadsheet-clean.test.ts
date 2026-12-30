@@ -143,6 +143,23 @@ describe('Spreadsheet cleaning', () => {
     expect(view.text(4, 2)).toBe('  Alex   Bell ');
     expect(view.table).toBeNull();
   });
+  it('shows the saved steps and their changes again when the panel reopens', async () => {
+    const { view, w, press } = screen('clean');
+    await w.get('[aria-label="Action"]').setValue('spaces');
+    await w.get('[aria-label="Column"]').setValue('Customer');
+    await press('Preview changes');
+    await press('Apply 1 change');
+    expect(view.text(4, 2)).toBe('Alex Bell');
+    expect(view.mark).toBeNull();
+    const again = mount(Clean, { props: { view }, attachTo: document.body });
+    opened.push(() => again.unmount());
+    await nextTick();
+    await flushPromises();
+    expect(again.text()).toContain('1 row changed.');
+    expect(view.mark?.(4, 2)).toBe(true);
+    expect(view.preview?.(4, 2)).toBe('Alex Bell');
+    expect(requests('data.transform')).toHaveLength(1);
+  });
   it('replays the steps on another file and compares the two working copies without overwriting either', async () => {
     const { view, press } = screen('clean');
     await press('Load steps');

@@ -1,6 +1,6 @@
 //! New pictures of a spreadsheet that is not saved yet. The recovery copy only names them, and their bytes lie beside
 //! it. A picture goes when no recovery copy names it any more.
-use crate::{settings, Broker};
+use crate::{notebook::read_bytes, settings, Broker};
 use ff_core::{
     protocol::{Answer, Ask, Input},
     FfError, Result,
@@ -49,8 +49,10 @@ fn there(path: &Path) -> bool {
 }
 /// Removes the pictures that none of these recovery copies names. One that can't be read keeps all of them.
 pub(super) fn prune(config: &Path, drafts: &[PathBuf]) -> Result<()> {
-    let Ok(entries) = fs::read_dir(config.join("sheet-drafts")) else {
-        return Ok(());
+    let entries = match fs::read_dir(config.join("sheet-drafts")) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
     };
     let mut loose = Vec::new();
     for entry in entries {
@@ -60,17 +62,27 @@ pub(super) fn prune(config: &Path, drafts: &[PathBuf]) -> Result<()> {
             .to_str()
             .and_then(|n| n.strip_prefix("picture-"))
             .filter(|n| is_name(n));
-        if let Some(id) = id.filter(|_| entry.file_type().is_ok_and(|t| t.is_file())) {
-            loose.push((id.to_owned(), entry.path()));
+        if let Some(id) = id {
+            if entry.file_type()?.is_file() {
+                loose.push((id.to_owned(), entry.path()));
+            }
         }
     }
     for draft in drafts {
         if loose.is_empty() {
             return Ok(());
         }
-        let Ok(text) = fs::read_to_string(draft) else {
+        // An older writer may have escaped the name. A truncated but valid UTF-8 file proves nothing.
+        let Ok((_, bytes)) = read_bytes(draft, super::draft::MAX_BYTES) else {
             return Ok(());
         };
+        let Ok(record) = serde_json::from_slice::<Value>(&bytes) else {
+            return Ok(());
+        };
+        if !record.is_array() && !super::draft::known(&record) {
+            return Ok(());
+        }
+        let text = record.to_string();
         loose.retain(|(id, _)| !text.contains(id.as_str()));
     }
     for (_, path) in loose {
@@ -155,6 +167,26 @@ mod tests {
         prune(t.path(), &[]).unwrap();
         assert!(kept(t.path(), &steps).unwrap().is_empty());
         assert!(draft.exists());
+    }
+    #[test]
+    fn old_escaped_picture_names_and_truncated_drafts_survive_pruning() {
+        let t = tempfile::tempdir().unwrap();
+        let id = "a".repeat(32);
+        let other = "f".repeat(32);
+        keep(t.path(), &[(id.clone(), vec![1]), (other.clone(), vec![2])]).unwrap();
+        let draft = t.path().join("sheet-drafts/sheet-0000000000000000.json");
+        let drafts = std::slice::from_ref(&draft);
+        let old = json!({"edits":[],"steps":[{"op":"picture","source":id}]}).to_string();
+        fs::write(&draft, &old[..old.len() / 2]).unwrap();
+        prune(t.path(), drafts).unwrap();
+        assert!(place(t.path(), &id).exists() && place(t.path(), &other).exists());
+        fs::write(&draft, r#"{"edits":[],"version":2}"#).unwrap();
+        prune(t.path(), drafts).unwrap();
+        assert!(place(t.path(), &id).exists() && place(t.path(), &other).exists());
+        fs::write(&draft, old.replace(&id, &"\\u0061".repeat(32))).unwrap();
+        prune(t.path(), drafts).unwrap();
+        assert_eq!(fs::read(place(t.path(), &id)).unwrap(), [1]);
+        assert!(!place(t.path(), &other).exists());
     }
     #[test]
     fn a_name_can_not_lead_to_another_file() {

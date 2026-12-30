@@ -10,6 +10,7 @@ import type { Session } from '@/bindings/Session';
 import AppIcon from '@/components/AppIcon.vue';
 import FileList from '@/components/FileList.vue';
 import LanguageField from '@/components/LanguageField.vue';
+import OcrTransfer from '@/components/OcrTransfer.vue';
 import ResultPanel from '@/components/ResultPanel.vue';
 import TileSurface from '@/components/TileSurface.vue';
 import ToggleSwitch from '@/components/ToggleSwitch.vue';
@@ -17,7 +18,7 @@ import { call } from '@/lib/bridge';
 import { plural } from '@/lib/format';
 import { sourceReady } from '@/lib/job';
 import { isReady, languageName, profiles } from '@/lib/languages';
-import { addWord, checked, nextUnsure, settle, unsure } from '@/lib/review';
+import { addWord, checked, nextUnsure, settle, unchecked, unsure, wordLabel } from '@/lib/review';
 import {
   dropJob,
   ended,
@@ -56,6 +57,8 @@ const file = computed(() => files.value.find((f) => f.handle && !f.error)),
   pages = computed(() => (session.value?.info as PdfInfo | undefined)?.pages ?? []),
   now = computed(() => read.get(page.value)),
   current = computed(() => now.value?.words[word.value]),
+  pending = computed(() => !!current.value && text.value !== current.value.text),
+  uncheckedCount = computed(() => now.value?.words.filter(unchecked).length ?? 0),
   left = computed(() => now.value?.words.filter(unsure).length ?? 0),
   choice = computed(() => own.get(page.value) ?? { languages: languages.value, turn: '' });
 const saved = computed(() => {
@@ -120,7 +123,7 @@ async function go(n: number, again = false) {
         detect: detect.value,
         turn: c.turn === '' ? undefined : Number(c.turn),
       });
-      read.set(n, r);
+      if (mine === turn && !gone) read.set(n, r);
     } catch (e) {
       if (mine === turn) report(e);
     } finally {
@@ -335,7 +338,8 @@ onUnmounted(() => {
           tabindex="-1"
           :class="{ on: i === word, unsure: unsure(w), empty: !w.text }"
           :aria-label="w.text || 'Left out'"
-          :title="w.text || 'Left out'"
+          :aria-description="wordLabel(w)"
+          :title="w.text ? `${w.text} · ${wordLabel(w)}` : 'Left out'"
           :style="{
             left: `${w.area.x * zoom - 1}px`,
             top: `${w.area.y * zoom - 1}px`,
@@ -397,15 +401,13 @@ onUnmounted(() => {
                 ? 'This page hasn’t been read.'
                 : !now.words.length
                   ? 'No words were found on this page.'
-                  : left
-                    ? `${plural(left, 'uncertain word')} of ${now.words.length}`
-                    : `${plural(now.words.length, 'word')}, none uncertain`
+                  : `${plural(uncheckedCount, 'unchecked word')} · ${left ? plural(left, 'uncertain word') : 'none uncertain'}`
           }}
         </p>
         <form v-if="current" class="stack" @submit.prevent="accept">
           <canvas ref="crop" class="crop" role="img" aria-label="The word on the page" />
           <label class="field"
-            ><span class="label">Text of this word</span
+            ><span class="label">Text of this word · {{ pending ? 'Not confirmed' : wordLabel(current) }}</span
             ><input
               ref="field"
               v-model="text"
@@ -423,9 +425,28 @@ onUnmounted(() => {
           <p class="hint">Enter confirms. Shift and Enter goes back. Click any word on the page to change it.</p>
         </form>
         <p v-else-if="now?.words.length" class="hint">Click any word on the page to change it.</p>
+        <button
+          v-if="now && uncheckedCount"
+          type="button"
+          class="btn quiet"
+          aria-label="Next unchecked word"
+          :disabled="pending"
+          @click="select(nextUnsure(now, word, 1, true))"
+        >
+          Next unchecked word
+        </button>
         <button v-if="now" type="button" class="btn quiet" :aria-pressed="adding" @click="adding = !adding">
           {{ adding ? 'Drag over the missed word…' : 'Add a missed word' }}
         </button>
+        <OcrTransfer
+          v-if="now && file && !busy"
+          :key="page"
+          :id="id"
+          :file="file"
+          :page="now"
+          :pending="pending || adding"
+          :uncertain="left"
+        />
         <details>
           <summary>This page is different</summary>
           <div class="stack">

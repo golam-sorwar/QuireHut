@@ -85,12 +85,14 @@ describe('loading Developer Tools', () => {
     await w.get('[data-testid="tool-tab-utilities"]').trigger('click');
     expect(w.get('[data-testid="tool-tab-utilities"]').attributes('aria-selected')).toBe('true');
     expect((w.get('#u03-input').element as HTMLTextAreaElement).value).toBe('keep me');
+    expect(w.get('#u03-input').element.closest('[inert]')).not.toBeNull();
     expect(w.find('[role="status"].muted').exists()).toBe(false);
     await vi.advanceTimersByTimeAsync(250);
     expect(w.get('#devtool-panel').text()).toContain('Opening Dev Utilities…');
     vi.useRealTimers();
     slow.go();
     await vi.waitFor(() => expect(w.find('#u04-input').exists()).toBe(true));
+    expect(w.get('#u04-input').element.closest('[inert]')).toBeNull();
     expect(unsaved.get('late')!()).toBe(true);
     await w.get('[data-testid="tool-tab-text"]').trigger('click');
     expect((w.get('#u03-input').element as HTMLTextAreaElement).value).toBe('keep me');

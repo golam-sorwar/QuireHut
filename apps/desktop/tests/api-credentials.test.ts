@@ -26,6 +26,32 @@ function setup() {
   const get = () => prepare(readyRequest(p, 0), env, values);
   return { p, request, env, values, get };
 }
+it('keeps ordinary filters in the query only and never exempts a sign-in callback', () => {
+  const { p, request, get } = setup();
+  request.address = 'http://localhost/orders?state=open&statusCode=201';
+  request.query = [{ kind: 'plain', name: 'product_code', value: 'B-12' }];
+  expect(get().blocked).toBe(false);
+  expect(projectProblem(p)).toBe('');
+  expect(serializable(p).requests[0]?.query).toEqual(request.query);
+  request.headers = [{ kind: 'plain', name: 'state', value: 'open' }];
+  expect(get().blocked).toBe(true);
+  request.headers = [];
+  for (const path of [
+    'oauth/callback?state=open',
+    'orders?state=open&code=1234',
+    'orders?state=unrecognised-long-string',
+    'orders?token=open',
+  ]) {
+    request.address = 'http://localhost/' + path;
+    expect(get().blocked, path).toBe(true);
+    expect(projectProblem(p), path).toBeTruthy();
+  }
+});
+it('does not give a copied code sample a known secret pasted under an ordinary name', () => {
+  const { request, get } = setup();
+  request.query.push({ kind: 'plain', name: 'filter', value: marker });
+  expect(JSON.stringify(snippets(get().preview))).not.toContain(marker);
+});
 it('inherits the nearest folder without mutating the request and permits an explicit opt out', () => {
   const { p, request, get } = setup();
   const ready = get();

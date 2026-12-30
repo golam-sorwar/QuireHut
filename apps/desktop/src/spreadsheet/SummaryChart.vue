@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import SendTo from '@/components/work/SendTo.vue';
-import { computed, ref, toRefs } from 'vue';
+import { computed, ref, toRefs, useId } from 'vue';
 import { call } from '@/lib/bridge';
 import { readFailure } from './read';
 import { percent, plainChart, type ChartState, type Aggregate, type Config } from './summary';
+import ChartPatterns from './ChartPatterns.vue';
 import NumberTile from './NumberTile.vue';
 import { large } from './bigNumber';
 
@@ -98,6 +99,26 @@ const height = computed(() =>
         : 212,
 );
 const caption = computed(() => custom.value || props.title);
+const id = useId();
+const alt = ref('');
+const description = computed(() => {
+  const value = (n: number | null) => (n == null ? 'no value' : n.toLocaleString() + (percent(props.config.calc) ? '%' : ''));
+  return rows.value
+    .map((r) => {
+      const figures =
+        kind.value === 'Bar' && stacked.value
+          ? r.values.map((v, j) => `${props.data.columns[j] || '(Empty)'} ${value(v)}`).join(', ')
+          : value(r.total);
+      return `${r.label || '(Empty)'}: ${figures}.`;
+    })
+    .join(' ');
+});
+const patterns = computed(() => {
+  if (kind.value === 'Pie') return rows.value.map((_, i) => tone(i));
+  if (kind.value === 'Bar' && stacked.value) return props.data.columns.map((_, i) => tone(i));
+  return [];
+});
+const paint = (i: number) => `url(#${id}-${i})`;
 async function picture() {
   const now = drawing();
   if (!now) throw Error();
@@ -277,6 +298,9 @@ async function save() {
     <label
       >Title<input class="input" v-model="custom" maxlength="80" :placeholder="kind === 'Number' ? figure.name : title"
     /></label>
+    <label v-if="kind !== 'Number'"
+      >Alt text for SVG<input class="input" v-model="alt" maxlength="255" aria-label="Alt text for SVG" :placeholder="caption"
+    /></label>
     <div v-if="kind !== 'Number'" class="row">
       <label
         >Colours<select class="select" v-model="palette">
@@ -291,7 +315,8 @@ async function save() {
     v-else
     ref="chart"
     role="img"
-    :aria-label="caption"
+    :aria-label="alt.trim() || caption"
+    :aria-describedby="id"
     :viewBox="'0 0 320 ' + height"
     width="320"
     :height="height"
@@ -299,7 +324,9 @@ async function save() {
     font-family="sans-serif"
     font-size="12"
   >
-    <title>{{ caption }}</title>
+    <title>{{ alt.trim() || caption }}</title>
+    <desc :id="id">{{ description }}</desc>
+    <ChartPatterns v-if="patterns.length" :prefix="id" :colours="patterns" />
     <text x="8" y="18" font-weight="600" font-size="14">{{ caption.slice(0, 42) }}</text>
     <template v-if="kind === 'Bar'">
       <g v-for="(row, i) of rows" :key="i" :transform="'translate(0 ' + (36 + i * 36) + ')'">
@@ -314,7 +341,7 @@ async function save() {
             rx="3"
             :width="Math.max(0, px(value ?? 0) - px(0) - 1)"
             height="14"
-            :fill="tone(j)"
+            :fill="paint(j)"
           >
             <title>{{ data.columns[j] }} · {{ value }}</title>
           </rect>
@@ -335,7 +362,7 @@ async function save() {
           :key="i"
           :transform="'translate(' + (8 + (i % 3) * 104) + ' ' + (rows.length * 36 + 34 + 20 * Math.floor(i / 3)) + ')'"
         >
-          <rect width="9" height="9" rx="2" :fill="tone(i)" />
+          <rect width="9" height="9" rx="2" :fill="paint(i)" />
           <text x="14" y="9">{{ (c || '(Empty)').slice(0, 12) }}</text>
         </g>
       </template>
@@ -348,13 +375,12 @@ async function save() {
           r="34"
           fill="none"
           stroke-width="68"
-          :stroke="tone(i)"
+          :stroke="paint(i)"
           pathLength="100"
           :stroke-dasharray="part.value + ' ' + (100 - part.value)"
-          :stroke-dashoffset="-part.start"
-          transform="rotate(-90 78 106)"
+          :stroke-dashoffset="25 - part.start"
         />
-        <rect x="160" :y="32 + i * 18" width="10" height="10" :fill="tone(i)" />
+        <rect x="160" :y="32 + i * 18" width="10" height="10" :fill="paint(i)" />
         <text x="176" :y="41 + i * 18">{{ rows[i]!.label.slice(0, 12) }} {{ labels ? part.value.toFixed(1) + '%' : '' }}</text>
       </g>
     </g>
@@ -393,6 +419,13 @@ async function save() {
     </g>
   </svg>
   <p v-if="data.rows.length > 12 && kind !== 'Number'" class="muted">Chart shows up to the first 12 groups with values.</p>
+  <details v-if="kind !== 'Number' && description">
+    <summary>Data summary</summary>
+    <p>{{ description }}</p>
+  </details>
+  <p v-if="edit && kind !== 'Number'" class="hint">
+    The SVG includes alt text, a data summary and any patterns. The copy for Excel does not include these.
+  </p>
   <button v-if="edit" class="btn" @click="save">Save chart as SVG</button
   ><button
     class="btn"

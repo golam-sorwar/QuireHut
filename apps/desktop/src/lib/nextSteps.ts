@@ -1,13 +1,8 @@
-import { shallowReactive } from 'vue';
-
 export interface NextStep {
   label: string;
   tool?: string;
   compare?: boolean;
 }
-
-// Return links disappear with the destination tab and never go into settings.
-export const returnTo = shallowReactive(new WeakMap<object, string>());
 
 export function nextSteps(source: string, name: string): NextStep[] {
   const open = { label: 'Open' };

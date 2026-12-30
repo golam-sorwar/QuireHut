@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 import type { ApiStudioAsk } from '@/bindings/ApiStudioAsk';
 import { call } from '@/lib/bridge';
+import OriginalReview from './OriginalReview.vue';
 
 interface Part {
   body: string;
@@ -102,7 +103,9 @@ function list(remove?: Cookie) {
     'Couldn’t update cookies. Reopen this environment and try again.',
   );
 }
+const review = ref(false);
 function download() {
+  review.value = false;
   const { id, mime, binary } = props.response;
   if (!id) return;
   const suffixName = suffix[mime ?? ''] ?? (binary ? 'bin' : 'txt');
@@ -120,6 +123,7 @@ function download() {
 watch(
   () => [props.response, props.environment, props.tab],
   () => {
+    review.value = false;
     generation++;
     pending.value = false;
     failure.value = '';
@@ -190,7 +194,10 @@ watch(
             Next
           </button>
         </template>
-        <button v-if="response.id" type="button" class="btn download" :disabled="pending" @click="download">Download</button>
+        <button v-if="response.id" type="button" class="btn download" :disabled="pending" @click="review = true">
+          Download original
+        </button>
+        <OriginalReview v-if="review" action="Download" @close="review = false" @accept="download" />
       </div>
       <img
         v-if="preview"

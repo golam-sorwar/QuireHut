@@ -142,6 +142,8 @@
   --action: #00452f;
   --action-hover: #002e1f;
   --on-action: #ffffff;
+  --selected-bg: #000000;
+  --selected-ink: #ffffff;
   --tint: #ffffff;
   --tint-ink: #000000;
   --danger: #8c0000;
@@ -240,6 +242,7 @@ img {
 }
 .sr {
   position: absolute;
+  inset-inline-start: 0;
   width: 1px;
   height: 1px;
   overflow: hidden;
@@ -510,10 +513,14 @@ input::-webkit-inner-spin-button {
   color: var(--ink);
   box-shadow: var(--shadow-1);
 }
-[data-theme='contrast'] .seg > button[aria-checked='true'],
-[data-theme='contrast'] .seg > button[aria-selected='true'] {
-  background: #000;
-  color: #fff;
+/* Keep the pair together even when a view gives the selected radio its own panel colour. */
+:root[data-theme='contrast'] .seg > button[role='radio'][aria-checked='true'],
+:root[data-theme='contrast'] .seg > button[aria-selected='true'] {
+  background: var(--selected-bg);
+  color: var(--selected-ink);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  transition: none;
 }
 
 /*
@@ -716,14 +723,20 @@ input::-webkit-inner-spin-button {
   transition-duration: 0.01ms !important;
 }
 @media (forced-colors: active) {
+  :root,
+  :root[data-theme='contrast'] {
+    --selected-bg: Highlight;
+    --selected-ink: HighlightText;
+  }
   .btn,
   .seg > button,
   .icon-btn {
     border: 1px solid ButtonText;
   }
-  .seg > button[aria-checked='true'] {
-    background: Highlight;
-    color: HighlightText;
+  :root .seg[role='radiogroup'] > button[role='radio'][aria-checked='true'],
+  :root .seg > button[aria-selected='true'] {
+    background: var(--selected-bg);
+    color: var(--selected-ink);
     forced-color-adjust: none;
   }
 }

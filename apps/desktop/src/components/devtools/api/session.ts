@@ -18,6 +18,7 @@ import {
   serializable,
   storedRequest,
   type Secrets,
+  type SessionRequest,
 } from './request';
 import { rearrange } from './runner';
 import { assignFolder, duplicateRequest, relocate, treeRows, type TreeRow } from './tree';
@@ -40,7 +41,7 @@ export function createSession() {
   const credentials: Secrets = reactive(new Map());
   const selected = ref(0),
     environment = ref(0);
-  const request = computed(() => project.value.requests[selected.value]!);
+  const request = computed<SessionRequest>(() => project.value.requests[selected.value]!);
   const active = computed(() => project.value.environments[environment.value]!);
   // Use a fresh scope per environment object, even across imports with identical names.
   const scopes = new WeakMap<object, string>();

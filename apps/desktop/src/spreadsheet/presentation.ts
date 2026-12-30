@@ -27,7 +27,7 @@ export function fit(rows: string[][]) {
     for (const [r, row] of sample.entries()) {
       const raw = row[c] ?? '';
       let text = 0;
-      for (const ch of raw.slice(0, 64)) text += ch.charCodeAt(0) > 255 ? 14 : 8;
+      for (const ch of raw.slice(0, 64)) text += ch.charCodeAt(0) > 255 ? 14 : ch >= '0' && ch <= '9' ? 9 : 8;
       // Reserve extra room for system sans-serif rendering of ISO dates so they never clip mid-digit.
       const extra = r === 0 ? 40 : /^\d{4}-\d{2}-\d{2}/.test(raw) ? 36 : 18;
       w = Math.max(w, text + extra);

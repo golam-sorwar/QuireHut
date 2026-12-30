@@ -36,6 +36,8 @@ You can open JFIF pictures as JPEGs. Icons can contain several sizes. QuireHut o
 
 Use the conversions below for PDF, Office and Markdown files, or open files directly in **Spreadsheet Studio**, **Document Studio** and **Notes & Reminders**.
 
+After checking a scanned PDF, send the current page as text or a small table. A table needs the same number of words on each line. Check the headings, keep identifiers as text and select the numbers you want to use in calculations.
+
 | From | To | How |
 | --- | --- | --- |
 | Word (.docx), Excel (.xlsx), PowerPoint (.pptx), CSV, RTF, OpenDocument text and spreadsheets | PDF | Built in. If LibreOffice is on the computer, it is used instead because it keeps more of the layout |
@@ -57,11 +59,17 @@ To [make a scanned PDF searchable](guides/images-scans.md#make-a-scan-searchable
 
 ### Document Studio, Spreadsheet Studio and Notes
 
+Notebook backups are ZIP files. Unpack the copy into a new folder and open it as a Markdown folder. Keep the pictures beside the notes in their original folder.
+
+For a plain text file saved in UTF-8, **Edit as Word** starts a new DOCX copy with one paragraph per line. Keep the text file if its spacing matters.
+
 [Document Studio](help.md#document-studio) can edit selected words in a DOCX copy, including words with different fonts or colours in the same paragraph. Add links, footnotes, nested lists, tables and pictures. You can edit regular Word tables and change the page settings, headers and footers of every section. In [page view](help.md#writing-across-pages), use the ruler to set margins and paragraph indents. The contents list updates its page numbers as you type. The Word copy saves the list as a field. Check columns and final page breaks in **PDF preview**.
 
 Paste from Word or a web page to keep simple bold, italic and underlined text and supported links. If the formatting cannot be matched to the copied words, QuireHut uses plain text. Paste a block of spreadsheet cells to make a table.
 
-Create letters from a CSV, TSV or XLSX list. Review comments and suggestions travel in Word copies. PDF and text exports use the proposed words.
+Word copies contain the displayed spreadsheet values. Only QuireHut on this computer remembers how to refresh a linked table, with recent files on. Captions, cross-references and source lists added here are ordinary text.
+
+Create letters from a CSV, TSV or XLSX list. Word and PDF letters keep the paper size, text styles, simple headers and footers, page numbers and logos in line with the text. Letters leave out review marks. Ordinary Word copies keep review comments and suggestions. PDF and text exports use the proposed words.
 
 [Spreadsheet Studio](help.md#data-studio) opens CSV, TSV, XLSX, XLSM and ODS files. Start a blank workbook or edit cells directly. An edited CSV, TSV or single ODS sheet saves as a new XLSX workbook. For ODS, the copy contains the values and your changes. The original keeps its formulas, formatting and other sheets. Formatting you add to cells is saved in the Excel copy. For Excel files, **Save a copy** keeps supported workbook features and can preserve other sheets and charts. A macro workbook stays in XLSM format. QuireHut never runs macros.
 
@@ -75,13 +83,16 @@ A local request test can use rows from a CSV, TSV or XLSX file. Save the results
 
 ### JSON Studio
 
+Use JSON Patch with add, remove, replace, test, move and copy, or use Merge Patch. Review the result before applying it. A list inside a JSON document can also open as a spreadsheet. Keep the original to preserve the difference between missing values, nulls and literal text.
+
 JSON Studio opens UTF-8. [Text & Encoding](developer-tools.md#text-encoding), diagnostics and code batches also read UTF-16 LE and BE, Windows-1252 and ISO-8859-1. Text & Encoding can save in each of these formats. [Convert between JSON and YAML, TOML, simple XML, CSV or JSON Lines](developer-tools.md#convert-formats-or-generate-code). A table can be saved as CSV. Check the preview and warnings before saving.
 
 ### Test email and codes
 
 In [Email Sandbox](developer-tools.md#mail-projects), import individual messages as EML files or export the mailbox as an MBOX snapshot. Use **Dev tools → Download EML…** for just the opened message.
 
-[QR & Barcodes](developer-tools.md#qr-barcodes) saves QR codes, EAN-13 and Code 128 as SVG or PNG pictures. Choose **Save SVG…** or **Save PNG…** beside the preview. The separate **Save…** action saves text. **Check image** reads PNG and JPEG pictures. Open or paste CSV or a JSON array in **Batch** to check rows and [export PDF labels](developer-tools.md#plan-a-batch) on A4, US Letter or custom paper.
+[QR & Barcodes](developer-tools.md#qr-barcodes) saves QR codes, EAN-13, basic Code 39 and Code 128 as SVG or PNG pictures. Choose **Save SVG…** or **Save PNG…** beside the preview. The separate **Save…** action saves text. **Check image** reads PNG and JPEG pictures. Open or paste CSV or a JSON array in **Batch** to check rows and [export PDF labels](developer-tools.md#plan-a-batch) on A4, US Letter or custom paper.
+You can also save a ZIP of SVG or PNG pictures without captions.
 
 ### What Markdown keeps
 

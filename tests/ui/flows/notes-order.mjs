@@ -13,7 +13,10 @@ export default async function notesOrder({ page, view, home, answer, shot }) {
   const write = (name, text) => writeFileSync(join(folder, name + '.md'), text);
   const read = (name) => readFileSync(join(folder, name + '.md'), 'utf8');
   write('Trip', '---\ncreated: 2020-01-01\n---\n# Trip\n\nTrain at nine.\n');
-  write('Packing', `![Bag](assets/${picture})\n\nFor the [[Trip]] and [[trip|the way]].\n\n- [ ] Lamp\n`);
+  write(
+    'Packing',
+    `![Bag](assets/${picture})\n\nFor the [[Trip]] and [[trip|the way]].\n\n[Map](./Trip.md#day) and \`[Example](Trip.md)\`\n\n- [ ] Lamp\n`,
+  );
   write('Bread', 'Flour, water and a lamp to see by.\n');
   write('Soup', 'Onions.\n');
   const button = (name) => view().getByRole('button', { name, exact: true }).filter({ visible: true }).first();
@@ -54,7 +57,11 @@ export default async function notesOrder({ page, view, home, answer, shot }) {
   // A new title reaches the links in other notes.
   await view().getByRole('textbox', { name: 'Title' }).fill('Journey');
   await page.keyboard.press('Enter');
+  await view().getByRole('dialog', { name: 'Update links after renaming?' }).waitFor();
+  assert.ok(read('Packing').includes('[Map](./Trip.md#day)'), 'the preview has not changed the file');
+  await button('Update links').click();
   await until(() => read('Packing').includes('[[Journey]] and [[Journey|the way]]'), 'links follow the title');
+  assert.ok(read('Packing').includes('[Map](./Journey.md#day) and `[Example](Trip.md)`'));
   await view().getByText('Links in 1 note have the new title.').waitFor();
   assert.ok(readdirSync(folder).includes('Journey.md'));
 

@@ -8,6 +8,51 @@ const read = (s: string) => {
   return [title, date, time, repeat].filter((x) => x && x !== 'once').join(' | ');
 };
 describe('dates in plain words', () => {
+  it('shows a priority and the real last day of the month, including leap years', () => {
+    expect(plainDate('Pay fees end of month at 9 !high', new Date(2024, 1, 1))).toMatchObject({
+      title: 'Pay fees',
+      priority: 'high',
+      date: '2024-02-29',
+      time: '09:00',
+      repeat: 'once',
+    });
+    expect(plainDate('Review month-end low priority', now)).toMatchObject({
+      title: 'Review',
+      priority: 'low',
+      date: '2026-05-31',
+    });
+    expect(plainDate('Review every month-end low priority', new Date(2024, 1, 1))).toMatchObject({
+      title: 'Review',
+      date: '2024-02-29',
+      anchor: 31,
+      repeat: 'monthly',
+      priority: 'low',
+    });
+  });
+  it('takes a supported interval with its time, leaving unsupported rhythms entirely alone', () => {
+    expect(plainDate('Review every 2 months at 9', now)).toMatchObject({
+      title: 'Review',
+      date: '2026-05-21',
+      time: '09:00',
+      repeat: 'monthly',
+      interval: 2,
+    });
+    expect(plainDate('Call #work tomorrow every other week !high', now)).toMatchObject({
+      title: 'Call #work',
+      date: '2026-05-21',
+      repeat: 'weekly',
+      interval: 2,
+      priority: 'high',
+    });
+    for (const text of [
+      'Review every 2 hours at 9',
+      'Review every 0 weeks tomorrow',
+      'Review every 1000 days at 8',
+      'Review every 2 weeks until May 8',
+      'Review every 2 days except Friday',
+    ])
+      expect(plainDate(text, now)).toEqual({ title: text, date: '', time: '', repeat: 'once' });
+  });
   it.each([
     ['Call Aoife tomorrow at 3, every week', 'Call Aoife | 2026-05-21 | 15:00 | weekly'],
     ['Tomorrow at 9 call Aoife', 'call Aoife | 2026-05-21 | 09:00'],

@@ -208,10 +208,22 @@ function unnumbered(edge: Edge): Edge {
 const mapEdges = (edges: Edges, change: (e: Edge, kind: EdgeKind) => Edge): Edges =>
   Object.fromEntries(Object.entries(edges).map(([kind, e]) => [kind, e && change(e, kind as EdgeKind)]));
 function eachPaper(blocks: readonly Block[], setup: Paper, change: (p: Paper, section: number) => Paper): Block[] {
-  const count = papersOf(blocks, setup).length;
-  let next = blocks.slice();
-  for (let i = 0; i < count; i++) next = withPaper(next, setup, i, (p) => change(p, i));
+  let section = 0;
+  const next = blocks.map((b) => (b.ends ? { ...b, ends: change(b.ends, section++) } : b));
+  next[0] = { ...next[0]!, paper: change(next[0]!.paper ?? setup, section) };
   return next;
+}
+/** When even pages become separate, carry over each section's running text and links to previous sections.
+ * Moving numbers outside should fill unused blank parts. Turning on even pages explicitly restores them as they were. */
+export function separateEven(blocks: readonly Block[], setup: Paper, outside = false): Block[] {
+  const shown = (edges: Edges, i: number): Edges => {
+    if (edges.even && (!outside || !blank(edges.even))) return edges;
+    if (edges.usual) return { ...edges, even: edges.usual };
+    if (!i) return edges;
+    const { even: _, ...follows } = edges;
+    return follows;
+  };
+  return eachPaper(blocks, setup, (p, i) => ({ ...p, headers: shown(p.headers, i), footers: shown(p.footers, i) }));
 }
 export function removeNumbers(blocks: readonly Block[], setup: Paper): Block[] {
   return eachPaper(blocks, setup, (p) => ({
@@ -241,24 +253,14 @@ export function setNumbers(blocks: readonly Block[], setup: Paper, to: Numbers, 
     side: Side = to.side === 'outside' ? 'right' : to.side;
   let next = removeNumbers(blocks, setup);
   const held = was ?? next[0]!.book;
-  const begins = outside && !held?.evenPages;
+  if (outside && !held?.evenPages) next = separateEven(next, setup, outside);
   if (outside) next[0] = { ...next[0]!, book: { mirrored: false, ...held, evenPages: true } };
   const evenPages = outside || !!held?.evenPages;
   const all = papersOf(next, setup);
   // The choice is about the first section. One that counts in another way, such as i, ii, iii, goes on like that.
   const counted = all[0]!.numberFormat,
     format = to.format === 'decimal' ? undefined : to.format;
-  // Even pages that become a kind of their own go on with what they showed, so that only the number moves.
-  // Word leaves an empty one behind where they were different once. Only one with something in it is kept.
-  const shown = (edges: Edges, i: number): Edges => {
-    if (!begins || !blank(edges.even)) return edges;
-    if (edges.usual) return { ...edges, even: edges.usual };
-    if (!i) return edges;
-    const { even: _, ...follows } = edges;
-    return follows;
-  };
-  next = eachPaper(next, setup, (old, i) => {
-    const p: Paper = { ...old, headers: shown(old.headers, i), footers: shown(old.footers, i) };
+  next = eachPaper(next, setup, (p, i) => {
     const edges: Edges = { ...p[to.part] };
     const usual = edges.usual ?? (i ? undefined : emptyEdge());
     if (usual) edges.usual = add(usual, side, pieces);
@@ -267,7 +269,7 @@ export function setNumbers(blocks: readonly Block[], setup: Paper, to: Numbers, 
       if (even || !i) edges.even = add(even, outside ? 'left' : side, pieces);
     }
     const result: Paper = { ...p, [to.part]: edges };
-    if (old.numberFormat === counted) result.numberFormat = format;
+    if (p.numberFormat === counted) result.numberFormat = format;
     if (!i) {
       result.numberFrom = to.from;
       if (to.skipFirst) {

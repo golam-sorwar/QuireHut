@@ -6,27 +6,47 @@ import { asError, call } from '@/lib/bridge';
 import { endsIn, explain, note } from '@/lib/format';
 import { lists } from '@/spreadsheet/open';
 import ModalDialog from '@/components/ModalDialog.vue';
+import LetterCondition, { readCondition } from './LetterCondition.vue';
+import LetterRecipients from './LetterRecipients.vue';
+import LetterReminder from './LetterReminder.vue';
 import { paragraph as writable } from './layout';
 import type { Block } from './review';
 
+interface Scope {
+  sheet?: string;
+  rows?: number[];
+}
 interface List {
   listRevision: string;
   headers: string[];
   sheets: string[];
   sheet: string | null;
   count: number;
+  recipients: { sourceRow: number; name: string; id: string; hidden: boolean }[];
+  hiddenColumns: string[];
   warnings: Warning[];
 }
 interface Draft {
   sourceRow: number;
   lines: string[];
   missing: string[];
+  omitted: number[];
   name: string;
 }
-const props = defineProps<{ file?: OpenedFile; revision: string; blocks: Block[]; index: number; initial?: OpenedFile }>();
+const props = defineProps<{
+  file?: OpenedFile;
+  revision: string;
+  blocks: Block[];
+  index: number;
+  initial?: OpenedFile;
+  initialScope?: Scope;
+}>();
 const emit = defineEmits<{ close: []; change: [index: number, text: string] }>();
 const sheet = shallowRef<OpenedFile>(),
   list = shallowRef<List>(),
+  scoped = ref(false),
+  included = ref(new Set<number>()),
+  omissions = shallowRef<number[]>([]),
   drafts = shallowRef<Draft[]>([]);
 const format = ref('docx'),
   layout = ref('combined'),
@@ -41,21 +61,63 @@ const message = ref(''),
   job = ref(''),
   stopping = ref(false);
 const draft = computed(() => drafts.value[current.value]);
-const missing = computed(() => drafts.value.filter((d) => d.missing.length));
-const blank = computed(() => drafts.value.filter((d) => d.lines.every((line) => !line.trim())));
-const printable = computed(() => drafts.value.length && !blank.value.length && (!missing.value.length || allowMissing.value));
+const review = computed(() =>
+  drafts.value.map((d, i) => ({
+    ...list.value!.recipients[i]!,
+    missing: d.missing,
+    blank: d.lines.every((line) => !line.trim()),
+  })),
+);
+const selected = computed(() => review.value.filter((r) => included.value.has(r.sourceRow)));
+const missing = computed(() => selected.value.filter((r) => r.missing.length));
+const blank = computed(() => selected.value.find((r) => r.blank));
+const printable = computed(() => selected.value.length && !blank.value && (!missing.value.length || allowMissing.value));
+const paragraphs = computed(() => props.blocks.flatMap((b, i) => (writable(b) ? [i] : [])));
+const hiddenFields = computed(() => {
+  const used = new Set<string>();
+  if (layout.value === 'separate') used.add(field.value);
+  for (const i of paragraphs.value) {
+    const text = props.blocks[i]!.text;
+    const condition = readCondition(text);
+    if (condition) used.add(condition[2]!);
+    for (const match of text.matchAll(/\{\{([^{}]+)\}\}/g)) used.add(match[1]!.trim());
+  }
+  return list.value?.hiddenColumns.filter((key) => used.has(key)) ?? [];
+});
+const mismatch = 'The list no longer matches the selection. Choose the rows again in the spreadsheet.';
+let generation = 0;
 onMounted(() => {
-  if (props.initial) void load(props.initial);
+  if (props.initial) void load(props.initial, props.initialScope?.sheet, props.initialScope);
 });
 function reset() {
+  generation++;
   drafts.value = [];
+  omissions.value = [];
   current.value = 0;
   allowMissing.value = false;
   message.value = '';
 }
-watch([format, layout, field, omit, () => props.blocks], reset);
+watch([format, layout, field, omit, () => props.blocks, () => props.revision, () => props.file?.handle], reset);
+watch(included, () => {
+  omissions.value = [];
+  allowMissing.value = false;
+  message.value = '';
+});
+function stale() {
+  reset();
+  list.value = undefined;
+  message.value = 'The source changed. Open it again and preview the letters.';
+}
+watch(
+  [() => props.initial?.handle, () => props.initial?.revision, () => props.initialScope],
+  () => {
+    if (scoped.value) stale();
+  },
+  { deep: true },
+);
 function failure(e: unknown) {
   const err = asError(e);
+  if (err.code === 'inputChanged') return stale();
   if (err.code === 'cancelled') {
     message.value = 'Cancelled. No letters were saved.';
     return;
@@ -63,7 +125,7 @@ function failure(e: unknown) {
   const p = explain(err);
   message.value = p.title + ' ' + p.next;
 }
-async function load(file?: OpenedFile, name?: string) {
+async function load(file?: OpenedFile, name?: string, scope?: Scope) {
   if (busy.value) return;
   busy.value = 'Reading the list…';
   try {
@@ -72,18 +134,35 @@ async function load(file?: OpenedFile, name?: string) {
     reset();
     list.value = undefined;
     sheet.value = undefined;
+    scoped.value = !!scope;
     if (!endsIn(source.name, lists)) {
       message.value = 'Choose a CSV, TSV or XLSX file with column headings.';
       return;
     }
+    const token = generation;
+    const worksheet = endsIn(source.name, ['xlsx']) ? name : undefined;
     const next = (await call('runTool', {
       kind: 'words.list',
       handles: [source.handle],
-      params: { sheet: name ?? null },
+      params: { sheet: worksheet ?? null },
     })) as List;
+    if (token !== generation) return;
+    const byRow = new Map(next.recipients.map((r) => [r.sourceRow, r]));
+    const rows = scope?.rows;
+    if (
+      (worksheet !== undefined && worksheet !== next.sheet) ||
+      (name !== undefined && worksheet === undefined && name !== source.name) ||
+      byRow.size !== next.count ||
+      (rows !== undefined && (!rows.length || new Set(rows).size !== rows.length || rows.some((r) => !byRow.has(r))))
+    ) {
+      message.value = mismatch;
+      return;
+    }
+    if (rows) next.recipients = rows.map((r) => byRow.get(r)!);
+    included.value = new Set(next.recipients.filter((r) => scope || !r.hidden).map((r) => r.sourceRow));
     sheet.value = source;
     list.value = next;
-    field.value = next.headers[0] ?? '';
+    field.value = next.headers.find((h) => !next.hiddenColumns.includes(h)) ?? next.headers[0] ?? '';
   } catch (e) {
     failure(e);
   } finally {
@@ -101,15 +180,17 @@ function insert(key: string) {
     box.setSelectionRange(start + token.length, start + token.length);
   });
 }
-function request() {
+function request(sourceRows: number[]) {
   const handles = [...(props.file ? [props.file.handle] : []), sheet.value!.handle];
   return {
     handles,
     params: {
       sheet: list.value!.sheet,
+      sourceRows,
       listRevision: list.value!.listRevision,
       revision: props.revision,
-      blocks: props.blocks.filter(writable),
+      // The first block owns the paper, even when it is a picture or a protected object.
+      blocks: props.blocks,
       comments: false,
       layout: layout.value,
       format: format.value,
@@ -122,9 +203,17 @@ function request() {
 async function preview() {
   if (busy.value || !list.value) return;
   reset();
-  busy.value = 'Checking ' + list.value.count + ' rows…';
+  const token = generation;
+  const rows = list.value.recipients.map((r) => r.sourceRow);
+  busy.value = 'Checking ' + rows.length + ' rows…';
   try {
-    drafts.value = (await call('runTool', { kind: 'words.preview', ...request() })) as Draft[];
+    const result = (await call('runTool', { kind: 'words.preview', ...request(rows) })) as Draft[];
+    if (generation !== token) return;
+    if (result.length !== rows.length || result.some((d, i) => d.sourceRow !== rows[i])) {
+      message.value = mismatch;
+      return;
+    }
+    drafts.value = result;
   } catch (e) {
     failure(e);
   } finally {
@@ -133,20 +222,27 @@ async function preview() {
 }
 async function save() {
   if (busy.value || !printable.value) return;
+  const token = generation;
+  const rows = selected.value.map((r) => r.sourceRow);
+  omissions.value = [];
   message.value = '';
   busy.value = 'Choosing a destination…';
   try {
     const choice = await call('pickSave', {
       name: (layout.value === 'labels' ? 'Labels.' : 'Letters.') + (layout.value === 'separate' ? 'zip' : format.value),
     });
-    if (!choice) return;
+    if (!choice || token !== generation || !printable.value) return;
     job.value = choice.grant;
-    busy.value = 'Creating ' + drafts.value.length + ' letters…';
-    const result = (await call('runTool', { kind: 'words.letters', saveGrant: choice.grant, ...request() })) as {
+    busy.value = 'Creating ' + rows.length + ' letters…';
+    const result = (await call('runTool', { kind: 'words.letters', saveGrant: choice.grant, ...request(rows) })) as {
       count: number;
       warnings: Warning[];
     };
-    message.value = 'Saved ' + result.count + ' letters. ' + result.warnings.map((w) => note(w)).join(' ');
+    if (token !== generation) return;
+    if (result.count === rows.length)
+      omissions.value = review.value.filter((r) => !included.value.has(r.sourceRow)).map((r) => r.sourceRow);
+    message.value =
+      `Saved ${result.count} ${result.count === 1 ? 'letter' : 'letters'}. ` + result.warnings.map((w) => note(w)).join(' ');
   } catch (e) {
     failure(e);
   } finally {
@@ -166,16 +262,21 @@ async function cancel() {
     stopping.value = false;
   }
 }
-onBeforeUnmount(() => void cancel());
+onBeforeUnmount(() => {
+  generation++;
+  void cancel();
+});
 </script>
 <template>
   <ModalDialog wide title="Letters from a list" @close="!busy && emit('close')">
-    <div class="letters">
+    <div class="letters" :class="{ reviewing: !!draft }">
       <div class="options scroll">
         <button class="btn" :disabled="!!busy" @click="load()">Choose spreadsheet</button>
         <template v-if="list">
-          <p>{{ sheet?.name }} · {{ list.count }} rows</p>
-          <label v-if="list.sheets.length > 1"
+          <p>{{ sheet?.name }} · {{ list.recipients.length }} of {{ list.count }} rows</p>
+          <p v-if="scoped && list.sheet">Sheet: {{ list.sheet }}</p>
+          <small>Saved version {{ list.listRevision.slice(0, 8) }}</small>
+          <label v-if="!scoped && list.sheets.length > 1"
             >Sheet<select
               class="input"
               aria-label="Sheet"
@@ -205,8 +306,18 @@ onBeforeUnmount(() => void cancel());
               @input="emit('change', paragraph, ($event.target as HTMLTextAreaElement).value)"
             />
             <div class="fields">
-              <button v-for="key in list.headers" :key="key" class="btn" @click="insert(key)">{{ key }}</button>
+              <button v-for="key in list.headers" :key="key" class="btn" @click="insert(key)">
+                {{ key }}{{ list.hiddenColumns.includes(key) ? ' (hidden)' : '' }}
+              </button>
             </div>
+            <LetterCondition
+              v-if="writable(blocks[paragraph])"
+              :key="paragraph"
+              :text="blocks[paragraph]!.text"
+              :headers="list.headers"
+              :hidden="list.hiddenColumns"
+              @change="emit('change', paragraph, $event)"
+            />
             <label><input v-model="omit" type="checkbox" /> Leave out paragraphs with missing values</label>
             <label
               >Output<select v-model="layout" class="input" aria-label="Output">
@@ -230,12 +341,16 @@ onBeforeUnmount(() => void cancel());
         </template>
         <p class="muted" v-else>Choose an XLSX, CSV or TSV file with headings. Use up to 1,000 recipients.</p>
       </div>
+      <LetterRecipients v-if="draft" v-model="included" v-model:current="current" :rows="review" :busy="!!busy" />
       <section class="sample scroll">
         <h3>Letter preview</h3>
-        <p>
-          Letters use the current text and paragraph breaks. Formatting, tables, pictures, protected objects and review marks are
-          left out.
+        <p v-if="layout === 'labels'">Labels use plain text in two columns, without the document’s design.</p>
+        <p v-else>
+          This preview shows the words only. Letters keep your paper, text styles, simple headers and footers, and inline logos.
+          Pictures may be reduced.
         </p>
+        <p>Tables, protected text, hidden paragraphs, links, footnotes and review marks are left out.</p>
+        <p v-if="hiddenFields.length"><strong>Hidden columns used:</strong> {{ hiddenFields.join(', ') }}</p>
         <template v-if="draft">
           <div class="pager">
             <button class="btn" :disabled="!current" @click="current--">Previous</button>
@@ -244,19 +359,16 @@ onBeforeUnmount(() => void cancel());
             </select>
             <button class="btn" :disabled="current + 1 >= drafts.length" @click="current++">Next</button>
           </div>
+          <p v-if="!included.has(draft.sourceRow)">Not included in output.</p>
           <small v-if="layout === 'separate'">{{ draft.name }}</small>
+          <p v-if="draft.omitted.length">Omitted paragraphs: {{ draft.omitted.map((p) => paragraphs[p - 1]! + 1).join(', ') }}</p>
           <article>
             <p v-for="(line, i) in draft.lines" :key="i">{{ line }}</p>
           </article>
+          <p v-if="blank">Row {{ blank.sourceRow }} gives an empty letter. Untick the row or add text.</p>
           <section v-if="missing.length">
-            <h4>Missing values</h4>
-            <div class="missing scroll">
-              <button v-for="d in missing" :key="d.sourceRow" class="btn" @click="current = drafts.indexOf(d)">
-                Row {{ d.sourceRow }} · {{ d.missing.join(', ') }}
-              </button>
-            </div>
-            <p v-if="blank.length">Row {{ blank[0]!.sourceRow }} gives an empty letter. Add text or complete the list.</p>
-            <label v-else
+            <h4>Missing values · {{ missing.length }} included</h4>
+            <label v-if="!blank"
               ><input v-model="allowMissing" type="checkbox" aria-label="Continue with missing values" :disabled="!!busy" />
               Continue with missing values</label
             >
@@ -274,10 +386,11 @@ onBeforeUnmount(() => void cancel());
       <span role="status">{{ busy || message }}</span>
       <button v-if="job" class="btn" :disabled="stopping" @click="cancel">Cancel</button>
       <template v-else>
+        <LetterReminder v-if="list && omissions.length" :rows="omissions" :revision="list.listRevision" />
         <button class="btn" :disabled="!!busy" @click="emit('close')">Back to document</button>
         <button v-if="list" class="btn" :disabled="!!busy" @click="preview">Preview letters</button>
         <button v-if="draft" class="btn primary" :disabled="!!busy || !printable" @click="save">
-          Create {{ drafts.length }} letters
+          Create {{ selected.length }} {{ selected.length === 1 ? 'letter' : 'letters' }}
         </button>
       </template>
     </div>
@@ -287,9 +400,12 @@ onBeforeUnmount(() => void cancel());
 .letters {
   display: grid;
   grid-template-columns: minmax(265px, 36%) 1fr;
-  gap: 24px;
+  gap: var(--gap-3);
   min-height: 0;
-  max-height: 62vh;
+  flex: 1;
+}
+.reviewing {
+  grid-template-columns: minmax(230px, 26%) minmax(320px, 38%) minmax(0, 1fr);
 }
 .options,
 .sample {
@@ -301,7 +417,6 @@ onBeforeUnmount(() => void cancel());
 .sample {
   background: var(--sunken);
   border-radius: 8px;
-  padding: 24px;
 }
 article {
   white-space: pre-wrap;
@@ -348,8 +463,7 @@ textarea {
   gap: 8px;
   flex-wrap: wrap;
 }
-.fields,
-.missing {
+.fields {
   max-height: 100px;
   overflow: auto;
 }
@@ -360,7 +474,7 @@ textarea {
 .foot span {
   flex: 1;
 }
-@media (max-width: 720px) {
+@media (max-width: 940px) {
   .letters {
     display: block;
     overflow: auto;

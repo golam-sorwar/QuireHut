@@ -49,6 +49,9 @@ pub enum ApiStudioAsk {
     Reset {},
     Send {
         request: Box<ff_core::ApiRequest>,
+        #[serde(default)]
+        #[ts(optional)]
+        source: Option<crate::ApiHistorySource>,
         secrets: Vec<String>,
         #[serde(default)]
         #[ts(optional)]
@@ -59,6 +62,9 @@ pub enum ApiStudioAsk {
         #[serde(default)]
         #[ts(optional)]
         operation: Option<String>,
+        #[serde(default)]
+        #[ts(optional)]
+        omit_session_cookies: Option<bool>,
     },
     Cancel {
         operation: String,
@@ -169,16 +175,19 @@ impl Broker {
             }
             ApiStudioAsk::Send {
                 request,
+                source,
                 secrets,
                 uploads,
                 environment,
                 operation,
+                omit_session_cookies,
             } => Ok(Reply::Json(self.send_local(
-                *request,
+                (*request, source),
                 secrets,
                 uploads.as_deref().unwrap_or_default(),
                 environment.as_deref().unwrap_or_default(),
                 operation.as_deref().unwrap_or_default(),
+                omit_session_cookies.unwrap_or_default(),
             )?)),
             ApiStudioAsk::Preview { id, page } => Ok(Reply::Json(self.api_preview(&id, page)?)),
             ApiStudioAsk::Cancel { operation } => to_json(self.api_transfer.cancel(&operation)),

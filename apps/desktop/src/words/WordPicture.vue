@@ -1,11 +1,37 @@
 <script setup lang="ts">
-import { ref } from 'vue';
+import { ref, shallowRef, useTemplateRef } from 'vue';
+import PictureEdit from '@/components/PictureEdit.vue';
+import { pictureSide, wordBytes, wordPixels, type PictureCopy } from '@/lib/pictureEdit';
 import type { Picture } from './layout';
 const props = defineProps<{ picture: Picture; disabled: boolean }>();
 const emit = defineEmits<{ change: [picture: Picture, typed?: { place: string; before: string; after: string }] }>();
 const least = 48,
   most = 600;
 const pulled = ref<number>();
+const image = useTemplateRef<HTMLImageElement>('image'),
+  editing = shallowRef<Picture>();
+
+/** New Word pictures are already upright, still PNG copies prepared by the worker. */
+async function load(canvas: HTMLCanvasElement) {
+  const img = image.value,
+    picture = editing.value;
+  if (!img || !picture || picture.data.length > Math.ceil(wordBytes / 3) * 4) throw new Error();
+  const bytes = atob(picture.data).length;
+  if (bytes > wordBytes) throw new Error();
+  await img.decode();
+  const { naturalWidth: width, naturalHeight: height } = img;
+  if (!width || !height || Math.max(width, height) > pictureSide || width * height > wordPixels) throw new Error();
+  canvas.width = width;
+  canvas.height = height;
+  const at = canvas.getContext('2d');
+  if (!at) throw new Error();
+  at.drawImage(img, 0, 0);
+  return { width, height, bytes, wordWidth: picture.width };
+}
+function apply(copy: PictureCopy) {
+  if (props.disabled || props.picture !== editing.value || !copy.wordWidth) throw new Error();
+  emit('change', { ...props.picture, data: copy.data.slice('data:image/png;base64,'.length), width: copy.wordWidth });
+}
 let start: { x: number; width: number; scale: number } | undefined;
 function grab(e: PointerEvent) {
   const img = (e.currentTarget as HTMLElement).parentElement!.querySelector('img')!;
@@ -32,9 +58,10 @@ function cancel() {
 }
 </script>
 <template>
-  <figure tabindex="-1">
+  <figure tabindex="0">
     <span class="frame">
       <img
+        ref="image"
         :alt="picture.description"
         :src="'data:image/png;base64,' + picture.data"
         :width="pulled ?? picture.width"
@@ -72,7 +99,11 @@ function cancel() {
           :value="picture.description"
           @input="describe(($event.target as HTMLInputElement).value)"
       /></label>
+      <button type="button" class="btn" :disabled="disabled" @click="editing = picture">Crop and compress</button>
     </details>
+    <Teleport to="body">
+      <PictureEdit v-if="editing" :load="load" :apply="apply" @close="editing = undefined" />
+    </Teleport>
   </figure>
 </template>
 <style scoped>
