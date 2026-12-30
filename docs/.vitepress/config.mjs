@@ -146,6 +146,12 @@ export default defineConfig({
     }
   },
   themeConfig: {
+    notFound: {
+      title: 'This page is not here',
+      quote: 'The address may be old or mistyped. Search the guides at the top, or start again from the home page.',
+      linkText: 'Go to the home page',
+      linkLabel: 'Go to the home page'
+    },
     logo: { src: '/quirehut.png', width: 36, height: 36, alt: '' },
     // The main navigation is theme/NavMenu.vue.
     sidebar: {

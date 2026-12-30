@@ -7,6 +7,7 @@
 - Document Studio: page numbers set to **Outside, for a book** keep the header, the footer and words behind the text on even pages, in every section. A page colour and mirrored margins stay as well.
 - Document Studio: when a file already had its own header or footer for even pages, the message says that it shows now, and centre, left and right numbers reach those pages too.
 - Email Sandbox reads an HTML message with comments, scripts or styles that never close about as fast as any other message of its size. Before, one of 800 KB could take half a minute.
+- The website fits phones better, keeps the logo in shape, starts the download page with your own system, and puts the best answer first in both searches.
 
 ## 1.3.0 · Studios, notes and a Browser
 

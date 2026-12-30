@@ -1,12 +1,8 @@
 # QuireHut supported formats
 
-[Pictures](#pictures) · [Documents](#documents) · [Markdown](#what-markdown-keeps) · [Video and sound](#video-and-sound) · [File size limits](limits.md)
+[Pictures](#pictures) · [Documents](#documents) · [Markdown](#what-markdown-keeps) · [Video and sound](#video-and-sound) · [Files and Computer Care](#files-and-computer-care) · [File size limits](limits.md)
 
 Check the input and output columns before choosing a [tool](tools.md). For a file that will not open, see [troubleshooting](troubleshooting.md#a-file-or-language-is-unavailable).
-
-[QuireHut Computer Care](help.md#quirehut-computer-care) measures ordinary files of any format. Space on disk can differ from the size in a file list. **Compare file contents** reads matching-size files to find exact copies. **Similar photos** checks JPEG, PNG and WebP previews. **Space Map** checks local file names, dates and sizes. [Hidden space](help.md#understand-hidden-space) explains measured areas such as tool downloads, app data and disk images. The map can count an archive or a virtual disk without examining its contents. Choose one folder or drive for a closer look. **Make smaller** hands compatible files to the existing export tool. Opening those files requires a separate picker choice. For eligible matches, **Review copies** lets you name the one to keep before moving extras to Recovery. **Compare with an archive** compares entries and offers a separate content check. **Tidy Downloads** can move selected documents, pictures, videos and music into folders by kind. **Projects at rest** recognises some Python and Rust build files. **Check before sharing** looks for hidden details in a PDF or photo. Open the cleaning tool to prepare a new copy, then compare files of the same kind. A visual match never selects a file for removal. **Check copies** separately checks selected files of supported types, including PDFs, photos and videos, before offering to move extra copies to Recovery. See [review limits](limits.md#quirehut-computer-care).
-
-In **Files**, press Space on a file selected for renaming or packing. You can preview a picture, the first page of a PDF, DOCX, ODT, RTF, PPTX or ODP file, the first rows of a CSV, TSV, XLSX or XLSM file, or the start of a text file. See [preview limits](limits.md#files-and-folders).
 
 ## Pictures
 
@@ -140,6 +136,21 @@ Nothing else needs to be installed. If a file can't be saved in the format you c
 | Convert and extract audio | MP3, WAV, FLAC, AIFF, AAC, M4A, OGG, Opus | Convert an audio file or extract sound from a video |
 
 Developers and IT can read about [video encoders on each system](limitations-reference.md#video-encoders).
+
+## Files and Computer Care
+
+[Computer Care](help.md#quirehut-computer-care) works with files of any format, because it reads their names, dates and sizes. These parts look inside a file:
+
+- **Compare file contents** reads files of the same size to find exact copies.
+- **Similar photos** checks the previews of JPEG, PNG and WebP pictures. A picture that only looks alike is never chosen for removal.
+- **Compare with an archive** lists what is in an archive and can compare the contents too. **Space Map** counts an archive or a virtual disk as one file.
+- **Make smaller** passes a file to the tool for its format. You choose the file again there.
+- **Check before sharing** looks for hidden details in a PDF or a photo.
+- **Check copies** compares files you choose, such as PDFs, photos and videos.
+
+See [what each check can read](limits.md#quirehut-computer-care).
+
+In **Files**, press Space on a file selected for renaming or packing. You can preview a picture, the first page of a PDF, DOCX, ODT, RTF, PPTX or ODP file, the first rows of a CSV, TSV, XLSX or XLSM file, or the start of a text file. See [preview limits](limits.md#files-and-folders).
 
 ## Browser preview
 
