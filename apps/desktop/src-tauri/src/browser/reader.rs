@@ -439,6 +439,22 @@ fn render(base: &Url, text: &str, plain: bool) -> Result<String, &'static str> {
         // Do not choose between stories or expose text inside an excluded parent.
         if let [root] = story.nodes() {
             if !root.ancestors_it(Some(81)).any(|parent| excluded(&parent)) {
+                // MediaWiki puts language menus and page controls inside the main landmark.
+                if root.has_class("mw-body") {
+                    let content = story.select("#mw-content-text");
+                    let sections = story.children();
+                    let menus = sections
+                        .filter("header")
+                        .children()
+                        .filter("nav, .vector-dropdown")
+                        .add_selection(&sections.filter(".vector-page-toolbar, .vector-column-end"));
+                    if content.length() == 1
+                        && !menus.is_selection(&content)
+                        && !menus.is_selection(&content.ancestors(None))
+                    {
+                        menus.remove();
+                    }
+                }
                 let depth = root.ancestors_it(Some(81)).take_while(|p| !p.is("body")).count() + 1;
                 append(root, base, &mut out, depth, &mut visible)?;
             }
@@ -940,7 +956,20 @@ mod tests {
         let html = render(&base(), page, false).unwrap();
         assert!(html.contains("<h1>বাংলা</h1><p>Article</p>"));
         assert!(!html.contains("Languages") && !html.contains("Contact"));
+        let wiki = r#"<main class="mw-body"><header><nav>Contents</nav><h1 id="firstHeading">قراءة</h1>
+            <div class="vector-dropdown mw-portlet-lang">Languages</div></header>
+            <div class="vector-page-toolbar">Tools</div><div class="vector-column-end">Appearance</div>
+            <div id="mw-content-text"><p>كتاب</p><a href="/more">More</a></div></main>"#;
+        let html = render(&base(), wiki, false).unwrap();
+        let doc = Document::from(html.as_str());
+        assert_eq!(
+            doc.select("main").text().split_whitespace().collect::<String>(),
+            "قراءةكتابMore"
+        );
+        assert_eq!(doc.select("a").length(), 1);
         for body in [
+            r#"<main class="mw-body"><h1>One</h1><div class="vector-column-end">
+                <div id="mw-content-text"><a href="/more">Two</a></div></div></main>"#,
             "<article>One</article><article>Two</article>",
             "<p>One</p><main><script>hidden()</script></main><p>Two</p>",
             "<form><main><h1>hidden</h1></main></form><p>One</p><p>Two</p>",

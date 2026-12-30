@@ -275,6 +275,8 @@ def project_check(process, window, cycle, reset, draft):
             receive("draft")
             sleep(0.7)
             click(100, 215)
+            # A shortcut for a missing tab must leave the editor focused.
+            x("key", "ctrl+2")
             x("type", "--delay", "30", "Draft")
             for answer in ("Return", "Escape", "Leave"):
                 click(104, 304)
@@ -385,8 +387,15 @@ def project_check(process, window, cycle, reset, draft):
                 click(488, 224)
                 verify("Student", reload=True)
                 reset_second(True)
-                click(350, 84)
-                x("key", "ctrl+a")
+                # Returning from a focused page to the blank tab must leave the
+                # keyboard working without a click to focus the address bar.
+                x("key", "ctrl+1")
+                check_window(process, "Project session", 1)
+                click(180, 160)
+                x("key", "ctrl+2")
+                check_window(process, "New tab", 1)
+                x("type", "--delay", "30", "replace me")
+                x("key", "ctrl+l")
                 x("type", "--delay", "12", address)
                 x("key", "Return")
                 approve(1)
