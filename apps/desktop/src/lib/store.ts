@@ -64,6 +64,7 @@ const defaults: Settings = {
   careLoginReminder: undefined,
   careFolderChoice: undefined,
   careProtectedChoice: undefined,
+  careAutoReleaseDays: undefined,
   keepCareTotals: false,
   careTotals: [],
   pins: [],

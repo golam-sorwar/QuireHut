@@ -894,6 +894,53 @@ impl Cleanup {
             outcomes,
         })
     }
+
+    /// Release expired, rebuildable cache items held in Recovery when opted in (7 or 30 days).
+    /// Package downloads, thumbnails, copies, app leftovers and project files are never touched.
+    pub(crate) fn release_expired(&self, broker: &Broker, days: u32, now_ms: u64) -> Result<usize> {
+        if !matches!(days, 7 | 30) {
+            return Err(invalid());
+        }
+        let _guard = self.change.try_lock().map_err(|_| invalid())?;
+        if matches!(broker.config().join("system-care").try_exists(), Ok(false)) {
+            return Ok(0);
+        }
+        let root = vault(broker.config(), false)?;
+        let _lock = lock_vault(&root)?;
+        let cutoff = now_ms.saturating_sub(u64::from(days) * 86_400_000);
+        let mut released = 0;
+        for entry in fs::read_dir(&root.path)?.take(MAX_BATCHES + 2) {
+            let Ok(e) = entry else { continue };
+            if e.file_name() == "lock" {
+                continue;
+            }
+            let batch = e.file_name().to_string_lossy().to_string();
+            let Ok((dir, receipt)) = read_receipt(&root, &batch) else {
+                continue;
+            };
+            if receipt.when == 0 || receipt.when > cutoff {
+                continue;
+            }
+            for p in &receipt.picks {
+                if !p.kind.rebuildable()
+                    || p.keeper.is_some()
+                    || broker.care_ignored(&p.source)
+                    || broker.care_reference(&p.target.path())
+                {
+                    continue;
+                }
+                let Ok(held) = p.held(&dir) else { continue };
+                if matches!(held.path().try_exists(), Ok(false)) {
+                    continue;
+                }
+                if move_file::discard(&held).is_ok() {
+                    released += 1;
+                }
+            }
+            tidy(&dir);
+        }
+        Ok(released)
+    }
 }
 
 // Membership must be exact, even if a client supplied the same ID twice.
@@ -1598,5 +1645,99 @@ mod tests {
         let m_res = discard(&mixed_batch, &mixed_ids, "DELETE").unwrap();
         assert_eq!(m_res["outcomes"][0]["status"], "discarded");
         assert_eq!(m_res["outcomes"][1]["status"], "discarded");
+    }
+
+    #[test]
+    fn automatic_release_frees_only_expired_rebuildable_caches_when_enabled() {
+        use std::sync::Arc;
+        let d = tempfile::Builder::new().prefix("care-autorelease-").tempdir().unwrap();
+        let base = d.path().canonicalize().unwrap();
+        let broker = Broker::new(
+            Arc::new(QuietShell),
+            crate::Places {
+                worker: base.join("unused"),
+                config: base.join("config"),
+                cache: base.join("cache"),
+                version: "test".into(),
+            },
+        )
+        .unwrap();
+        let root = vault(broker.config(), true).unwrap();
+
+        let current_ms = now();
+        let old_ms = current_ms.saturating_sub(10 * 86_400_000);
+        let fresh_ms = current_ms.saturating_sub(2 * 86_400_000);
+
+        let keep_orig = base.join("orig.pdf");
+        fs::write(&keep_orig, b"important").unwrap();
+
+        let stage = |name: &str, kind: Kind, source: &str, when: u64, keeper: Option<Target>| {
+            let p = base.join(name);
+            fs::write(&p, b"important").unwrap();
+            let pick = Pick {
+                id: ff_jobs::id(),
+                target: Target::new(&p).unwrap(),
+                keeper,
+                kind,
+                source: source.into(),
+            };
+            let batch = ff_jobs::id();
+            let receipt = Receipt {
+                when,
+                picks: vec![pick],
+            };
+            let dir = journal(&root, &batch, &receipt).unwrap();
+            move_file::move_one(&receipt.picks[0].target, &receipt.picks[0].held(&dir).unwrap()).unwrap();
+            batch
+        };
+
+        let old_script = stage("s1", Kind::Script, "VS Code · compiled scripts", old_ms, None);
+        let old_browser = stage("b1", Kind::Chromium, "Chrome · Default", old_ms, None);
+        let fresh_script = stage("s2", Kind::Script, "VS Code · compiled scripts", fresh_ms, None);
+        let old_npm = stage("n1", Kind::Npm, "npm downloads", old_ms, None);
+        let old_copy = stage(
+            "c1.pdf",
+            Kind::Copy,
+            "Exact copy",
+            old_ms,
+            Some(Target::new(&keep_orig).unwrap()),
+        );
+        let old_leftover = stage("l1", Kind::Leftover, "Discord", old_ms, None);
+        let old_project = stage("p1", Kind::Project, "Rust · incremental builds", old_ms, None);
+
+        // Off by default: CareRecovery releases nothing.
+        let reply = broker.run(crate::Command::CareRecovery).unwrap();
+        let crate::Reply::Json(val) = reply else { panic!("json") };
+        assert_eq!(val["batches"].as_array().unwrap().len(), 7);
+
+        // Invalid day choices are rejected; 7 and 30 are accepted.
+        let mut bad = crate::Settings::default();
+        bad.care_auto_release_days = Some(14);
+        assert!(bad.check().is_err());
+
+        // Turn on 7-day automatic release via settings.
+        let mut on = crate::Settings::default();
+        on.care_auto_release_days = Some(7);
+        assert!(on.check().is_ok());
+        broker
+            .run(crate::Command::SetSettings {
+                settings: on,
+                review: None,
+            })
+            .unwrap();
+
+        let reply = broker.run(crate::Command::CareRecovery).unwrap();
+        let crate::Reply::Json(val) = reply else { panic!("json") };
+        let remaining: Vec<&str> = val["batches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| b["batch"].as_str().unwrap())
+            .collect();
+        assert!(!remaining.contains(&old_script.as_str()));
+        assert!(!remaining.contains(&old_browser.as_str()));
+        for kept in [&fresh_script, &old_npm, &old_copy, &old_leftover, &old_project] {
+            assert!(remaining.contains(&kept.as_str()), "must keep {kept}");
+        }
     }
 }

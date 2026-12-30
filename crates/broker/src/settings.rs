@@ -220,6 +220,9 @@ pub struct Settings {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub care_protected_choice: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub care_auto_release_days: Option<u32>,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -230,6 +233,7 @@ impl Default for Settings {
             care_login_reminder: None,
             care_folder_choice: None,
             care_protected_choice: None,
+            care_auto_release_days: None,
             keep_care_totals: false,
             care_totals: Vec::new(),
             theme: Theme::System,
@@ -338,6 +342,7 @@ impl Settings {
     pub fn check(&self) -> Result<()> {
         let ok = self.care_ignored.len() <= 100
             && self.care_ignored.iter().all(|s| s.len() <= 100 && source_label(s))
+            && self.care_auto_release_days.is_none_or(|d| matches!(d, 7 | 30))
             && self.care_totals.len() <= 24
             && self.care_totals.iter().all(CareTotals::fits)
             && self.care_readings.len() <= 12

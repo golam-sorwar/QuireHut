@@ -57,6 +57,9 @@ impl Kind {
             Self::Npm | Self::Pip | Self::Brew | Self::Cargo | Self::Composer | Self::Go
         )
     }
+    pub(super) fn rebuildable(self) -> bool {
+        matches!(self, Self::Script | Self::Chromium | Self::Firefox)
+    }
     fn days(self) -> u64 {
         match self {
             Self::Chromium | Self::Firefox => 7,

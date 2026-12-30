@@ -355,6 +355,21 @@ describe('cleanup review and recovery', () => {
     });
   });
 
+  it('lets the person choose automatic release after 7 or 30 days for rebuildable caches only', async () => {
+    const { panel, click } = open();
+    call.mockResolvedValueOnce(records);
+    await click('recovery');
+    const select = panel.get<HTMLSelectElement>(field('auto-release'));
+    expect(select.element.value).toBe('0');
+    expect(panel.text()).toContain('rebuild themselves');
+    await select.setValue('7');
+    await flushPromises();
+    expect(call).toHaveBeenLastCalledWith(
+      'setSettings',
+      expect.objectContaining({ settings: expect.objectContaining({ careAutoReleaseDays: 7 }) }),
+    );
+  });
+
   it('cancels the active check and dismisses a plan arriving after cancellation', async () => {
     const { panel, click } = open();
     let finish!: (value: CarePlan) => void;

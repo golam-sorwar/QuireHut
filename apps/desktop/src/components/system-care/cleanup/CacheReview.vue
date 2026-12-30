@@ -387,6 +387,11 @@ function toggle(indices: number[]) {
   const keep = selection.value.filter((n) => !skip.has(n));
   selection.value = chosen(indices) ? keep : [...keep, ...indices];
 }
+function setAutoRelease(event: Event) {
+  const value = Number((event.target as HTMLSelectElement).value);
+  const days = value === 7 || value === 30 ? value : undefined;
+  void saveSettings({ careAutoReleaseDays: days });
+}
 async function showRecovery() {
   try {
     await call('careShowRecovery');
@@ -798,6 +803,27 @@ async function confirm() {
       </div>
       <ChangeTimeline />
       <TidyDownloads :context="context" history-only />
+      <div class="care-actions">
+        <label class="row grow">
+          <span>Auto-release held caches</span>
+          <select
+            class="select"
+            data-testid="sc-auto-release"
+            aria-label="Auto-release held caches"
+            :value="settings.careAutoReleaseDays ?? 0"
+            :disabled="!enabled || !!savingSettings"
+            @change="setAutoRelease"
+          >
+            <option :value="0">Off</option>
+            <option :value="7">After 7 days</option>
+            <option :value="30">After 30 days</option>
+          </select>
+        </label>
+      </div>
+      <p class="hint">
+        Covers only caches that rebuild themselves (compiled scripts and browser page caches). Package downloads, copies, app
+        leftovers and project builds stay until you act.
+      </p>
       <p v-if="recovery.unavailable" class="care-note">
         {{ plural(recovery.unavailable, 'entry', 'entries') }} unavailable or changed. Only verified items are shown.
         <button type="button" class="btn" :disabled="!enabled" @click="showRecovery">
