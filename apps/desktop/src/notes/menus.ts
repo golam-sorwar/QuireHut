@@ -182,6 +182,8 @@ export interface Plan {
   refresh: () => void;
   restore: unknown;
   repeatMove: unknown;
+  /** A change of several notes that one Undo takes back together. */
+  grouped?: unknown;
 }
 /** The menus above Today, Board and Calendar. */
 export function taskMenus(plan: Plan | null, s: Studio, views: WorkAction[]): Menus {
@@ -192,7 +194,7 @@ export function taskMenus(plan: Plan | null, s: Studio, views: WorkAction[]): Me
       { label: 'Export calendar…', icon: 'export', run: () => plan?.exportCalendar() },
     ],
     Edit: [
-      { label: 'Undo task change', icon: 'undo', run: () => plan?.undo(), disabled: !plan?.restore },
+      { label: 'Undo task change', icon: 'undo', run: () => plan?.undo(), disabled: !(plan?.restore || plan?.grouped) },
       { label: 'Redo task change', icon: 'redo', run: () => plan?.redo(), disabled: !plan?.repeatMove },
     ],
     View: views,

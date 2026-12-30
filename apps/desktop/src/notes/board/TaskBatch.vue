@@ -9,6 +9,8 @@ const action = ref<'Done' | 'Doing' | 'To do' | 'Later' | 'Reschedule'>('Done');
 const date = ref(props.now);
 const most = ref(100);
 const selected = ref(new Set([props.tasks[0]!.key]));
+/** Reviewed tasks can come from several notes. Each line still shows its own change before anything is written. */
+const several = computed(() => new Set(props.tasks.map((task) => task.note)).size > 1);
 const preview = computed(() => {
   const edits = new Map<string, TaskEdit>();
   if (action.value === 'Reschedule' && !valid(date.value)) return { edits, error: 'Choose a date.' };
@@ -33,7 +35,13 @@ const preview = computed(() => {
 <template>
   <ModalDialog title="Change several tasks" @close="!busy && emit('close')">
     <div class="stack batch">
-      <p>Open tasks in {{ tasks[0]!.source }}. Check the changes below. One Undo restores the whole note.</p>
+      <p>
+        {{
+          several
+            ? 'Open tasks in several notes. Check the changes below. One Undo restores every note.'
+            : 'Open tasks in ' + tasks[0]!.source + '. Check the changes below. One Undo restores the whole note.'
+        }}
+      </p>
       <label
         >Action
         <select v-model="action" class="input" :disabled="busy">
@@ -49,7 +57,7 @@ const preview = computed(() => {
         <label v-for="task in tasks.slice(0, most)" :key="task.key" class="choice">
           <input type="checkbox" v-model="selected" :value="task.key" :disabled="busy" />
           <span
-            >{{ task.line
+            >{{ several ? task.source + ' · ' : '' }}{{ task.line
             }}<strong v-if="preview.edits.has(task.key)">→ {{ preview.edits.get(task.key)!.replacement }}</strong></span
           >
         </label>

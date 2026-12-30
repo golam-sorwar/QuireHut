@@ -36,6 +36,7 @@ export function remindTask(task: Task) {
     repeat: alarmRule(task),
     zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     note: task.note,
+    place: task.place,
     state: 'waiting',
     laterUntil: null,
     shown: [],
@@ -159,15 +160,31 @@ async function match(note: NoteFile, { before, renamed, reversed, external }: Ch
   };
   const loose: { r: Reminder; was?: Task; is?: Task }[] = [],
     steps: (() => Promise<unknown>)[] = [];
+  /** The place a task line carries, which the alert opens. It follows the line while the alert's own place came from
+   * this line; a place chosen for the alert itself is never replaced. */
+  const placeOf = (t: Task, r: Reminder) => {
+    if (t.place === r.place) return r.place;
+    const was = former.get(r.id)?.place;
+    return r.place === undefined || r.place === was ? t.place : r.place;
+  };
   const goOn = (r: Reminder, t: Task) => {
     const title = short(t.title),
       repeat = alarmRule(t),
-      time = t.time || null;
-    if (r.state !== 'done' && title === r.title && t.date === r.date && time === r.time && repeat === r.repeat) return;
+      time = t.time || null,
+      linePlace = byId(r) ? placeOf(t, r) : r.place;
+    if (
+      r.state !== 'done' &&
+      title === r.title &&
+      t.date === r.date &&
+      time === r.time &&
+      repeat === r.repeat &&
+      linePlace === r.place
+    )
+      return;
     // A task without a time rings at nine, so both are the same moment.
     const same = t.date === r.date && (time ?? '09:00') === (r.time ?? '09:00');
-    if (r.state === 'done' && same) steps.push(() => reopen({ ...r, title, time, repeat }));
-    else steps.push(() => saveReminder({ ...r, title, date: t.date, time, repeat }));
+    if (r.state === 'done' && same) steps.push(() => reopen({ ...r, title, time, repeat, place: linePlace }));
+    else steps.push(() => saveReminder({ ...r, title, date: t.date, time, repeat, place: linePlace }));
   };
   const checked = (r: Reminder, task: Task) => {
     // Without an open successor a one-off alarm has nothing more to follow.

@@ -1,12 +1,15 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
+import type { OpenedFile } from '@/bindings/OpenedFile';
 import { useWiki, type LinkedNote } from './wiki';
 import AppIcon from '@/components/AppIcon.vue';
+import ModalDialog from '@/components/ModalDialog.vue';
 import { call } from '@/lib/bridge';
 import { nameOf, problem } from '../notebook';
 import { openLinked } from '../jump';
 import { decodeLink, label, type Place } from './place';
 import LinkedTable from './LinkedTable.vue';
+import { readTable, tableSource } from '@/lib/sendTo/linkedTable';
 import { kept } from './firstPage';
 import { picture } from './previews';
 
@@ -35,6 +38,10 @@ function reset() {
   busy.value = false;
   repair.value = -1;
   error.value = '';
+  if (review.value) {
+    release(review.value.file);
+    review.value = undefined;
+  }
 }
 watch(() => props.note.id, reset);
 onBeforeUnmount(reset);
@@ -57,7 +64,10 @@ async function visit(index: number, raw: string, place: Place, find = false) {
       error.value =
         status === 'missing'
           ? place.name + ' was moved or deleted.'
-          : place.name + ' has changed. Choose the original file to open this link.';
+          : place.name +
+            (place.cells
+              ? ' has changed. Review the updated file before opening this link.'
+              : ' has changed. Choose the original file to open this link.');
     }
   } catch (e) {
     if (current()) error.value = problem(e);
@@ -101,6 +111,62 @@ function remove(index: number, raw: string) {
     'links',
     props.note.links.filter((_, i) => i !== index),
   );
+}
+
+/** A file that was edited outside can be linked again only after a look at what its cells now hold. */
+const review = shallowRef<{ index: number; raw: string; place: Place; file: OpenedFile; rows: string[][] }>();
+function release(file: OpenedFile) {
+  void call('forget', { handles: [file.handle] }).catch(() => {});
+}
+async function chooseUpdated(index: number, raw: string, place: Place) {
+  if (busy.value) return;
+  reset();
+  const mine = ++serial;
+  busy.value = true;
+  try {
+    if (!(await props.save())) return;
+    if (props.note.links[index] !== raw) return;
+    const [file] = await call('pickFiles', { many: false, kinds: ['file'], only: ['csv', 'tsv', 'xlsx', 'xlsm', 'ods'] });
+    if (!file || props.note.links[index] !== raw) {
+      if (file) release(file);
+      return;
+    }
+    const source = tableSource(place, file.name);
+    if (!source || file.error) {
+      error.value = 'Choose a readable file of the same format with the same sheet and cells.';
+      release(file);
+      return;
+    }
+    const rows = await readTable(file, source.sheet, source.cells, false, source.reading);
+    if (mine !== serial || props.note.links[index] !== raw) {
+      release(file);
+      return;
+    }
+    review.value = { index, raw, place, file, rows };
+  } catch (e) {
+    if (mine === serial) error.value = problem(e);
+  } finally {
+    if (mine === serial) busy.value = false;
+  }
+}
+async function applyReview() {
+  const plan = review.value;
+  if (!plan || busy.value) return;
+  const { index, raw, place, file } = plan;
+  busy.value = true;
+  try {
+    if (!(await props.save())) return;
+    if (props.note.links[index] !== raw) throw new Error('This link changed. Review the file again.');
+    const id = (await call('linkFile', { handle: file.handle })) as string;
+    if (!decodeLink(JSON.stringify({ version: 1, ...place, id }))) throw new Error('Choose smaller cells to link.');
+    replace(index, raw, { ...place, id });
+    review.value = undefined;
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : problem(e);
+  } finally {
+    release(file);
+    busy.value = false;
+  }
 }
 </script>
 <template>
@@ -157,6 +223,10 @@ function remove(index: number, raw: string) {
       <div v-if="repair === index" role="alert" class="row wrap repair">
         <p>{{ error }}</p>
         <button class="btn" type="button" :disabled="busy" @click="visit(index, raw, place, true)">Find the file</button>
+        <!-- A changed table can be trusted again only after its new cells are shown and confirmed. -->
+        <button v-if="place.cells" class="btn" type="button" :disabled="busy" @click="chooseUpdated(index, raw, place)">
+          Choose the updated file
+        </button>
         <button class="btn quiet" type="button" :disabled="busy" @click="remove(index, raw)">
           Keep the note without the link
         </button>
@@ -186,6 +256,24 @@ function remove(index: number, raw: string) {
       </button>
     </section>
   </template>
+  <ModalDialog v-if="review" title="Review the updated table" @close="reset()">
+    <p>Current: {{ label(review.place) }}</p>
+    <p>Chosen: {{ review.file.name }}</p>
+    <div class="snapshot">
+      <table>
+        <tbody>
+          <tr v-for="(row, i) of review.rows.slice(0, 8)" :key="i">
+            <td v-for="(value, j) of row" :key="j">{{ value }}</td>
+          </tr>
+        </tbody>
+      </table>
+      <p v-if="review.rows.length > 8" class="muted">The first eight rows are shown.</p>
+    </div>
+    <div class="row wrap">
+      <button class="btn" type="button" :disabled="busy" @click="applyReview">Link the updated file</button>
+      <button class="btn quiet" type="button" :disabled="busy" @click="reset()">Keep the old link</button>
+    </div>
+  </ModalDialog>
 </template>
 <style scoped>
 .linked {
@@ -268,6 +356,18 @@ h3 {
 .repair p {
   flex-basis: 100%;
   overflow-wrap: anywhere;
+}
+.snapshot {
+  max-height: 200px;
+  overflow: auto;
+}
+.snapshot table {
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.snapshot td {
+  border: 1px solid var(--line);
+  padding: 4px 8px;
 }
 img,
 .sample {

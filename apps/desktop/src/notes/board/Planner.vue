@@ -24,7 +24,7 @@ import {
   type TaskEdit,
 } from './tasks';
 import { folderOf, inside } from '../organize';
-import { decodeLink, label } from '../links/place';
+import { decodeLink, label, type Place } from '../links/place';
 import { useTasks } from './notebook';
 import { waiting } from './waiting';
 import { codes, custom, repeatName, taskDates, week } from './repeats';
@@ -52,6 +52,7 @@ const {
   loading,
   complete,
   restore,
+  grouped,
   undo,
   redo,
   repeatMove,
@@ -112,6 +113,12 @@ function toggleDay(index: number) {
   item.on = codes.filter((code, i) => selected.includes(code) !== (index === i)).join(',') || undefined;
 }
 const existing = shallowRef<Task>();
+/** The linked places of the note that the edited task can open by itself. */
+const taskPlaces = computed((): Place[] => {
+  const own = existing.value;
+  if (!own) return [];
+  return (byId.value.get(own.note)?.links ?? []).map(decodeLink).filter((p): p is Place => !!p);
+});
 const waits = computed(() => waiting(tasks.value).labels);
 const choice = ref('');
 const choiceLimit = ref(100);
@@ -178,7 +185,7 @@ function taskMenu(event: MouseEvent | KeyboardEvent) {
       divide: true,
       run: () => {
         issue.value = '';
-        batch.value = [task, ...filtered.value.filter((t) => t.note === task.note && t.key !== task.key && t.column !== 'Done')];
+        batch.value = [task, ...filtered.value.filter((t) => t.key !== task.key && t.column !== 'Done')];
       },
     });
   }
@@ -213,8 +220,8 @@ function edit(task: Task) {
   existing.value = task;
   issue.value = choice.value = '';
   choiceLimit.value = 100;
-  const { column, title, date, time, priority, repeat, anchor, interval, yearly, on, until, fromDone } = task;
-  draft.value = { column, title, date, time, priority, repeat, anchor, interval, yearly, on, until, fromDone };
+  const { column, title, date, time, priority, repeat, anchor, interval, yearly, on, until, fromDone, place } = task;
+  draft.value = { column, title, date, time, priority, repeat, anchor, interval, yearly, on, until, fromDone, place };
 }
 async function submit() {
   const item = draft.value;
@@ -428,6 +435,7 @@ defineExpose({
   refresh,
   undo: undoTask,
   restore,
+  grouped,
   count,
   busy,
   loading,
@@ -443,12 +451,12 @@ defineExpose({
     @keydown="taskMenu"
   >
     <ContextMenu ref="menu" label="Task actions" />
-    <div class="feedback row" v-if="error || status || restore || transfer || (!tasks.length && loading)">
+    <div class="feedback row" v-if="error || status || restore || grouped || transfer || (!tasks.length && loading)">
       <span v-if="error" role="alert">{{ error }}</span>
       <span v-else role="status">{{
-        status || (transfer ? 'Working on calendar…' : restore ? 'Task updated.' : 'Reading tasks…')
+        status || (transfer ? 'Working on calendar…' : restore || grouped ? 'Tasks updated.' : 'Reading tasks…')
       }}</span>
-      <button v-if="restore" class="btn" aria-label="Undo task change" type="button" @click="undoTask">Undo</button>
+      <button v-if="restore || grouped" class="btn" aria-label="Undo task change" type="button" @click="undoTask">Undo</button>
       <button
         v-if="error"
         class="btn"
@@ -685,6 +693,14 @@ defineExpose({
               >Uses visible IDs on both lines in this note. You can still mark either task done.</span
             >
             <span class="muted" v-else-if="choices.length">Open tasks that do not repeat, in note order.</span>
+          </label>
+          <label v-if="existing && taskPlaces.length">
+            Open a place
+            <select class="input" aria-label="Linked place" v-model="draft.place">
+              <option :value="undefined">This note only</option>
+              <option v-for="p in taskPlaces" :key="p.key" :value="p.key">{{ label(p) }}</option>
+            </select>
+            <span class="muted">The task and its reminder open this place.</span>
           </label>
           <button type="button" class="btn" v-if="existing && choices.length > choiceLimit" @click="choiceLimit += 200">
             Show more tasks to wait on

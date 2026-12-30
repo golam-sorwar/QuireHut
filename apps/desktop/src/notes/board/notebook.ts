@@ -45,6 +45,8 @@ export function useTasks(listed: (book: NoteList) => void) {
   type History = { before: NoteFile; after: NoteFile } & Pick<Way, 'together' | 'indentation' | 'links'>;
   const restore = shallowRef<History>(),
     repeatMove = shallowRef<History>();
+  /** Notes changed as one reviewed group of several. One Undo brings back all of them. */
+  const grouped = shallowRef<History[]>();
   // A derived index for this view only. Files and their revisions always decide the result.
   let cached = new Map<string, { revision: string; tasks: Task[] }>();
   async function refresh() {
@@ -156,7 +158,7 @@ export function useTasks(listed: (book: NoteList) => void) {
       if (!active) return after;
       cached.set(after.id, { revision: after.revision, tasks: readTasks(after) });
       window.clearTimeout(undoTimer);
-      restore.value = repeatMove.value = undefined;
+      restore.value = repeatMove.value = grouped.value = undefined;
       if (id && before.id !== after.id && !before.revision.startsWith('import-'))
         status.value = 'Saved as a new note. The original is unchanged.';
       else if (id) {
@@ -189,7 +191,9 @@ export function useTasks(listed: (book: NoteList) => void) {
   function waitOn(task: Task, target: Task | null) {
     return write(task.note, (n) => changeWait(n, task, target), { links: true });
   }
-  function together(edits: TaskEdit[]) {
+  /** One reviewed apply of several checked lines. Notes that are several get one group Undo. */
+  async function together(edits: TaskEdit[]) {
+    if (new Set(edits.map((edit) => edit.task.note)).size > 1) return several(edits);
     const id = edits[0]?.task.note;
     if (!id) return false;
     return write(id, (n) => applyChanges(n, edits), { together: true });
@@ -216,11 +220,119 @@ export function useTasks(listed: (book: NoteList) => void) {
       { undoing, reversed: true, together: action.together, indentation: action.indentation, links: action.links },
     );
   }
-  const undo = () => reverse(restore.value, true),
+  /** Whether a change of several lines can go ahead on a note with task reminders: only when it provably leaves every
+   * reminder its own line. Alerts that a line owns by its id keep that line, so no edited line may carry such an id and
+   * no reminder id may disappear. Alerts matched another way cannot be proven, so they keep the one-task rule. */
+  function keepsReminders(before: NoteFile, output: NoteFile, edits: TaskEdit[], stored: Reminder[]) {
+    const reminders = [...stored, ...alerts.value].filter((r) => r.note === before.id && ofTask(r));
+    if (!reminders.length) return true;
+    if (!reminders.every((r) => r.id.startsWith('task-line-'))) return false;
+    if (edits.some((edit) => edit.task.taskId && reminders.some((r) => r.id === 'task-line-' + edit.task.taskId))) return false;
+    const marked = (n: NoteFile) =>
+      new Set(
+        readTasks(n)
+          .filter((t) => t.taskId)
+          .map((t) => 'task-line-' + t.taskId),
+      );
+    const ids = marked(before);
+    const out = marked(output);
+    return !reminders.some((r) => !ids.has(r.id)) && [...ids].every((id) => out.has(id));
+  }
+
+  /** Applies reviewed edits to several notes as one group. Every note is checked against its latest saved words before
+   * the first one is written, and a stop in between takes back the notes that were already written. */
+  async function several(edits: TaskEdit[]) {
+    const groups = new Map<string, TaskEdit[]>();
+    for (const edit of edits) {
+      const list = groups.get(edit.task.note);
+      if (list) list.push(edit);
+      else groups.set(edit.task.note, [edit]);
+    }
+    if (busy.value || !groups.size) return false;
+    sequence++;
+    loading.value = false;
+    busy.value = true;
+    error.value = status.value = '';
+    try {
+      const stored = (await call('reminders', { ask: { act: 'list' } })) as Reminder[] | null;
+      if (!stored) throw new Error('The reminders could not be checked. Try again.');
+      const plan: { before: NoteFile; output: NoteFile }[] = [];
+      for (const [id, list] of groups) {
+        const before = await notebook<NoteFile>({ act: 'read', id });
+        if (before.revision.startsWith('import-')) throw new Error('Save the imported note before changing several tasks.');
+        const output = applyChanges(before, list);
+        if (!keepsReminders(before, output, list, stored))
+          throw new Error('In notes with task reminders, change one task at a time.');
+        plan.push({ before, output });
+      }
+      const done: History[] = [];
+      try {
+        for (const { before, output } of plan) {
+          const after = await saveNote(output);
+          done.push({ before, after, together: true });
+          cached.set(after.id, { revision: after.revision, tasks: readTasks(after) });
+        }
+      } catch (e) {
+        for (const { before, after } of [...done].reverse())
+          if (after.id === before.id) await saveNote({ ...after, text: before.text }).catch(() => {});
+        throw e;
+      }
+      if (!active) return true;
+      window.clearTimeout(undoTimer);
+      restore.value = repeatMove.value = undefined;
+      grouped.value = done;
+      return true;
+    } catch (e) {
+      error.value = e instanceof Error ? e.message : problem(e);
+      return false;
+    } finally {
+      busy.value = false;
+      await refresh();
+    }
+  }
+
+  /** Takes back a group of notes. Every note is checked before the first one is written, so a refused Undo changes
+   * nothing, and a reminder that arrived since keeps its line or stops the Undo. */
+  async function undoGroup() {
+    const history = grouped.value;
+    if (!history?.length || busy.value) return false;
+    sequence++;
+    loading.value = false;
+    busy.value = true;
+    error.value = status.value = '';
+    try {
+      const stored = (await call('reminders', { ask: { act: 'list' } })) as Reminder[] | null;
+      if (!stored) throw new Error('The reminders could not be checked. Try again.');
+      const plan: { before: NoteFile; after: NoteFile }[] = [];
+      for (const step of history) {
+        const now = await notebook<NoteFile>({ act: 'read', id: step.after.id });
+        if (now.revision !== step.after.revision) throw new Error('This note has changed. Open the note to review it.');
+        if (!keepsReminders(step.after, { ...now, text: step.before.text }, [], stored))
+          throw new Error('A reminder could lose its task. Open the note to review it.');
+        plan.push({ before: step.before, after: now });
+      }
+      for (const { before, after } of plan) {
+        const saved = await saveNote({ ...after, text: before.text });
+        cached.set(saved.id, { revision: saved.revision, tasks: readTasks(saved) });
+      }
+      if (!active) return true;
+      window.clearTimeout(undoTimer);
+      restore.value = repeatMove.value = grouped.value = undefined;
+      return true;
+    } catch (e) {
+      error.value = e instanceof Error ? e.message : problem(e);
+      return false;
+    } finally {
+      busy.value = false;
+      await refresh();
+    }
+  }
+  const undo = () => (grouped.value ? undoGroup() : reverse(restore.value, true)),
     redo = () => reverse(repeatMove.value, false);
   return {
     redo,
     repeatMove,
+    grouped,
     tasks,
     notes,
     error,

@@ -14,6 +14,8 @@ export interface Entry extends Rhythm {
   /** The other task's id. An empty string means the reference needs review. */
   after?: string;
   calendarUid?: string;
+  /** The key of a linked place in the same note, which this task alone opens. */
+  place?: string;
   title: string;
   time: string;
   priority: Priority;
@@ -58,6 +60,7 @@ export function taskLine(item: Entry, anchor = item.anchor ?? 0) {
   if (identity.test(item.title) || calendar.test(item.title)) throw new Error('Leave the task id out of the title.');
   if (reference(item.title).after !== undefined) throw new Error('Choose Waiting on instead of typing a link in the title.');
   if (item.after !== undefined && !uuid.test(item.after)) throw new Error('Review the waiting link in the note.');
+  if (item.place !== undefined && !uuid.test(item.place)) throw new Error('Choose a linked place from the note for this task.');
   if (item.date && !valid(item.date)) throw new Error('Choose a valid date.');
   if (item.time && !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(item.time)) throw new Error('Choose a valid time.');
   if ((item.time || item.repeat !== 'once') && !item.date) throw new Error('Choose a date for this task.');
@@ -74,6 +77,7 @@ export function taskLine(item: Entry, anchor = item.anchor ?? 0) {
     repeatMarker(item, anchor),
     item.taskId && '@id:' + item.taskId,
     item.calendarUid && '@uid:' + item.calendarUid,
+    item.place && '@at:' + item.place,
   ]
     .filter(Boolean)
     .join(' ');
@@ -88,6 +92,8 @@ const idPattern = '[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}';
 const uuid = new RegExp('^' + idPattern + '$');
 const identity = new RegExp('(?:^|\\s)@id:(' + idPattern + ')(?=\\s|$)');
 const calendar = /(?:^|\s)@uid:([a-zA-Z0-9._@+-]{1,255})(?=\s|$)/;
+/** The key of a linked place in the note, written on the task line that opens it. */
+const placeMark = new RegExp('(?:^|\\s)@at:(' + idPattern + ')(?=\\s|$)');
 /** A reference can never supply the identity of the line it stands on. Keep inline examples literal. */
 export function reference(text: string) {
   if (!text.includes('@after:')) return { text, after: undefined };
@@ -129,7 +135,9 @@ export function readTasks(note: Pick<NoteFile, 'id' | 'title' | 'text' | 'revisi
     const id = identity.exec(words)?.[1];
     const taskId = id && !identity.test(words.replace(identity, '')) ? id : undefined;
     const calendarUid = calendar.exec(words)?.[1];
-    const title = (taskId ? words.replace(identity, '') : words).replace(calendar, '').trim();
+    const at = placeMark.exec(words)?.[1];
+    const place = at && !placeMark.test(words.replace(placeMark, '')) ? at : undefined;
+    const title = (taskId ? words.replace(identity, '') : words).replace(calendar, '').replace(placeMark, '').trim();
     const indent = line.search(/\S/);
     while (stack.length && stack.at(-1)!.indent >= indent) stack.pop();
     const column = match[2] !== ' ' ? 'Done' : doing.test(text) ? 'Doing' : 'To do';
@@ -138,6 +146,7 @@ export function readTasks(note: Pick<NoteFile, 'id' | 'title' | 'text' | 'revisi
       taskId,
       after,
       calendarUid,
+      place,
       key: note.id + '-' + offset,
       note: note.id,
       source: note.title.trim() || 'Untitled',

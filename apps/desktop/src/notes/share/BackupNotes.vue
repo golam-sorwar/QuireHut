@@ -3,7 +3,8 @@ import { onBeforeUnmount, onMounted, ref, shallowRef } from 'vue';
 import ModalDialog from '@/components/ModalDialog.vue';
 import { asError, call } from '@/lib/bridge';
 import { bytes } from '@/lib/format';
-import { notebook, problem } from '../notebook';
+import { notebook, problem, type NoteList } from '../notebook';
+import { folderOf } from '../organize';
 
 interface Preview {
   token: string;
@@ -18,6 +19,8 @@ interface Preview {
 const props = defineProps<{ book: string; blocked: boolean }>();
 const emit = defineEmits<{ close: [] }>();
 const preview = shallowRef<Preview>();
+const folders = ref<string[]>([]);
+const chosen = ref('');
 const busy = ref(''),
   error = ref(''),
   saved = ref('');
@@ -31,7 +34,14 @@ async function review() {
   error.value = '';
   busy.value = 'Checking saved notes…';
   try {
-    preview.value = await notebook<Preview>({ act: 'previewBackup', book: props.book });
+    const book = await notebook<NoteList>({ act: 'list' });
+    if (gone) return;
+    folders.value = [...new Set(book.notes.map(folderOf).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+    preview.value = await notebook<Preview>({
+      act: 'previewBackup',
+      book: props.book,
+      ...(chosen.value ? { folder: chosen.value } : {}),
+    });
     limit.value = 80;
   } catch (e) {
     error.value = asError(e).code === 'inputChanged' ? 'Open the notebook folder again.' : problem(e);
@@ -72,9 +82,16 @@ async function save() {
       </template>
       <p v-else-if="blocked" role="alert">Close this window and save your changes before backing up.</p>
       <template v-else-if="preview">
+        <label v-if="folders.length"
+          >Export
+          <select class="input" aria-label="Notes to export" v-model="chosen" :disabled="!!busy" @change="review">
+            <option value="">The whole notebook</option>
+            <option v-for="name of folders" :key="name" :value="name">{{ name }}</option>
+          </select>
+        </label>
         <strong
-          >{{ preview.folder }} · {{ amount(preview.notes, 'note') }} · {{ amount(preview.pictures, 'picture') }} ·
-          {{ bytes(preview.bytes) }}</strong
+          >{{ chosen ? chosen + ' · ' : '' }}{{ preview.folder }} · {{ amount(preview.notes, 'note') }} ·
+          {{ amount(preview.pictures, 'picture') }} · {{ bytes(preview.bytes) }}</strong
         >
         <details v-if="preview.notes">
           <summary>Saved Markdown files</summary>
@@ -91,6 +108,7 @@ async function save() {
         <p>
           The ZIP keeps each saved note as written, including its links. It includes pictures added to the text and stored by
           Notes. Linked files are not copied. Their links may not work on another computer.
+          {{ chosen ? ' Only the notes in the chosen folder and their pictures go in.' : '' }}
         </p>
         <p>Deleted notes, previous versions, drafts, reminders, files starting with a dot and other folders stay out.</p>
         <p class="muted">The ZIP is not encrypted. Choose a new name outside the notebook. Existing files are never replaced.</p>

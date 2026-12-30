@@ -68,6 +68,9 @@ pub enum NotebookAsk {
     },
     PreviewBackup {
         book: String,
+        /// A folder of notes to export on its own. Nothing means the whole notebook.
+        #[ts(optional)]
+        folder: Option<String>,
     },
     Backup {
         token: String,
@@ -1037,7 +1040,7 @@ impl Broker {
                 last_note,
             } => self.remember_note(book, key, searches, last_note),
             NotebookAsk::PreviewImport { handles } => self.preview_notes(book, handles),
-            NotebookAsk::PreviewBackup { book: key } => book.preview_backup(&key),
+            NotebookAsk::PreviewBackup { book: key, folder } => book.preview_backup(&key, folder.as_deref()),
             NotebookAsk::Backup { token, grant } => {
                 let crate::store::Allowed::File(to) = self.allowed(&grant)? else {
                     return Err(FfError::invalid("Choose a new ZIP file."));

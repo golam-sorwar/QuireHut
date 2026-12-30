@@ -102,10 +102,21 @@ it('checks open tasks together in one note with one write and one undo, refusing
     const choose = async () => {
       await app.get('.card .name').trigger('contextmenu');
       await press('Choose several');
-      const boxes = document.querySelectorAll<HTMLInputElement>('[role=dialog] input[type=checkbox]');
-      expect(boxes).toHaveLength(2);
-      boxes[1]!.click();
-      await flushPromises();
+      expect(document.querySelectorAll<HTMLInputElement>('[role=dialog] input[type=checkbox]')).toHaveLength(3);
+      // One note stays one write: the change of several now offers other notes too, so leave Elsewhere out.
+      const set = async (text: string, on: boolean) => {
+        const label = [...document.querySelectorAll<HTMLLabelElement>('[role=dialog] label.choice')].find((l) =>
+          l.textContent?.includes(text),
+        )!;
+        const box = label.querySelector<HTMLInputElement>('input[type=checkbox]')!;
+        if (box.checked !== on) {
+          box.click();
+          await flushPromises();
+        }
+      };
+      await set('First', true);
+      await set('Second', true);
+      await set('Elsewhere', false);
       expect(document.querySelector('[role=dialog]')!.textContent).toContain('2099-01-12');
     };
     await choose();
