@@ -6,7 +6,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { pathToFileURL, fileURLToPath } from 'node:url';
 import { startHarness } from '../tests/ui/harness.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -18,11 +18,11 @@ function argValue(flag) {
   return i >= 0 ? process.argv[i + 1] : undefined;
 }
 
+// These paths are read only when the script runs, not when another test imports the reading helpers.
 const cli = argValue('--cli') ?? join(root, 'target', profile, `quirehut-cli${exe}`);
 const harness = argValue('--harness') ?? join(root, 'target', profile, `ff-harness${exe}`);
 const dist = join(root, 'apps/desktop/dist');
-
-assert.ok(existsSync(cli), `Missing CLI binary at ${cli}. Run cargo build first.`);
+const invoked = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
 
 // On macOS, deny all non-loopback network access via Apple Seatbelt sandbox.
 const macProfile = [
@@ -42,7 +42,8 @@ const offlineEnv = {
 
 // On Linux, isolate in a network namespace without external interfaces when permitted.
 let hasUnshareNet = false;
-if (process.platform === 'linux') {
+function enterOfflineNamespace() {
+  if (process.platform !== 'linux') return;
   // A Linux worker disables dumping, which also hides its descriptors from ordinary lsof.
   // Keep the observer and harness in a private user namespace, without host privileges.
   if (process.getuid() !== 0 && spawnSync('unshare', ['-r', 'true']).status === 0) {
@@ -102,51 +103,57 @@ function windowsListeners(rootPid) {
   });
 }
 
-function unixListeners(rootPid) {
-  const pids = new Set([rootPid]);
-  for (const pid of pids) {
-    const children = spawnSync('pgrep', ['-P', String(pid)], { encoding: 'utf8' });
-    if (children.error) throw children.error;
-    if (children.status === 1) continue; // No children.
-    assert.equal(children.status, 0, 'Could not enumerate worker processes');
-    for (const child of children.stdout.trim().split(/\s+/)) pids.add(Number(child));
+// A listed process can end between listing and reading, which makes lsof exit
+// with status 1 after printing what it could still read. Status 1 is part of a
+// normal reading here; the reading only stands once every living process it
+// asked about really appears in that output, so nothing else can hide there.
+function readLsof(args, pids) {
+  const run = spawnSync('lsof', [...args, '-p', pids.join(',')], { encoding: 'utf8' });
+  if (run.error) throw run.error;
+  assert.ok(run.status === 0 || run.status === 1, `Could not read the process tree: ${run.stderr}`);
+  return run.stdout ?? '';
+}
+
+// A short wait between readings, so a leaving process has time to settle.
+function hold(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+// Answers whether the process can still hold a descriptor. A zombie answers a
+// liveness probe, yet has nothing left to inspect, so it counts as ended.
+function living(pid) {
+  try {
+    process.kill(pid, 0);
+  } catch {
+    return false; // The process has ended and was reaped.
   }
-  assert(pids.size > 1, 'Expected a live worker');
-  // lsof -i silently omits processes it cannot inspect. Check visibility of their input pipes first.
-  const tree = [...pids].join(',');
-  const inputs = execFileSync('lsof', ['-nP', '+c', '0', '-a', '-p', tree, '-d', '0', '-Fpcf'], { encoding: 'utf8' });
-  // A worker can leave between enumerating the tree and reading it. Only a
-  // process that still exists without a readable descriptor could hide a
-  // socket from the listing below, so demand visibility from the living only.
-  const seen = new Set(
-    inputs
-      .split(/^p/m)
-      .slice(1)
-      .map((group) => Number(group.slice(0, group.search(/\r|\n|$/))))
-      .filter(Number.isInteger),
-  );
-  const alive = (pid) => {
-    try {
-      process.kill(pid, 0);
-    } catch {
-      return false;
-    }
-    // A zombie has nothing left to inspect, yet still answers a liveness probe.
-    if (!existsSync('/proc')) return true;
+  if (process.platform === 'linux') {
     try {
       const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
       return stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3) !== 'Z';
-    } catch {
-      return true;
+    } catch (error) {
+      return error.code !== 'ENOENT'; // A vanished process has ended; other failures stay alive.
     }
-  };
-  for (const pid of pids) {
-    if (seen.has(pid)) continue;
-    assert(!alive(pid), `Cannot inspect descriptors for process ${pid}`);
   }
-  const sockets = execFileSync('lsof', ['-nP', '-a', '-p', tree, '-i', '-FpfPnT', '-Ts'], {
-    encoding: 'utf8',
-  });
+  const stat = spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' });
+  return stat.status === 0 && !`${stat.stdout}`.trim().startsWith('Z');
+}
+
+// One reading of the worker tree. Reports which of the processes asked about
+// have ended since the listing, so the caller can read the tree again. A
+// process that stays but cannot be read, or any unexpected socket, fails the
+// check at once and is never retried.
+function inspectTree(pids) {
+  const inputs = readLsof(['-nP', '+c', '0', '-a', '-d', '0', '-Fpcf'], pids);
+  const seen = new Map();
+  for (const group of inputs.split(/^p/m).slice(1)) {
+    const pid = Number(group.slice(0, group.search(/\r|\n|$/)));
+    if (Number.isInteger(pid)) seen.set(pid, group.match(/^c(.+)$/m)?.[1] ?? '');
+  }
+  const missing = pids.filter((pid) => !seen.has(pid));
+  const stuck = missing.filter((pid) => living(pid));
+  assert.ok(stuck.length === 0, `Cannot inspect descriptors for process ${stuck[0]}`);
+  const sockets = readLsof(['-nP', '-a', '-i', '-FpfPnT', '-Ts'], pids);
   const listeners = [];
   for (const group of sockets.split(/^p/m).slice(1)) {
     const [pid, ...files] = group.split(/^f/m);
@@ -162,7 +169,42 @@ function unixListeners(rootPid) {
       listeners.push({ pid: Number(pid), name });
     }
   }
-  return listeners;
+  return { seen, listeners, left: missing };
+}
+
+function workerTree(rootPid) {
+  const pids = new Set([rootPid]);
+  for (const pid of pids) {
+    const children = spawnSync('pgrep', ['-P', String(pid)], { encoding: 'utf8' });
+    if (children.error) throw children.error;
+    if (children.status === 1) continue; // No children.
+    assert.equal(children.status, 0, 'Could not enumerate worker processes');
+    for (const child of children.stdout.trim().split(/\s+/)) pids.add(Number(child));
+  }
+  return pids;
+}
+
+function unixListeners(rootPid) {
+  for (let attempt = 1; attempt <= 5; attempt++) {
+    const listed = workerTree(rootPid);
+    assert(listed.size > 1, 'Expected a live worker');
+    // Processes that have ended, wholly or as zombies, cannot hold a socket.
+    // Leave them out instead of failing the check for a finished helper.
+    const inspectable = [...listed].filter((pid) => living(pid));
+    assert(inspectable.length > 0, 'Expected a live worker');
+    const { seen, listeners, left } = inspectTree(inspectable);
+    // A living worker must really have been inspected, not just listed.
+    assert.ok(
+      inspectable.some((pid) => seen.get(pid) === 'quirehut-worker'),
+      'Expected a live worker to inspect',
+    );
+    if (!left.length) return listeners;
+    // A helper left while it was being read, so the listing may also have
+    // missed a child started in the same moment. List the tree and read
+    // everything again; a socket finding above never reaches this line.
+    hold(150);
+  }
+  assert.ok(false, 'The worker tree kept changing while it was read');
 }
 
 const listenersFor = process.platform === 'win32' ? windowsListeners : unixListeners;
@@ -175,7 +217,8 @@ function assertNoExternalSockets(rootPid, port) {
   assert.deepEqual(listeners, [], 'Unexpected listening sockets');
 }
 
-const work = mkdtempSync(join(tmpdir(), 'qh-offline-'));
+async function main() {
+  const work = mkdtempSync(join(tmpdir(), 'qh-offline-'));
 const out = (name) => {
   const dir = join(work, 'out', name);
   mkdirSync(dir, { recursive: true });
@@ -428,3 +471,13 @@ with ZipFile('example.xlsx','a') as book:
   }
   rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 }
+}
+
+// The reading helpers are importable for a focused test; the full check runs only when this file is the program.
+if (invoked) {
+  assert.ok(existsSync(cli), `Missing CLI binary at ${cli}. Run cargo build first.`);
+  enterOfflineNamespace();
+  await main();
+}
+
+export { living, inspectTree, unixListeners };
