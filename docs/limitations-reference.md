@@ -197,6 +197,8 @@ The following restrictions describe trial code, not shipped availability. Reader
 
 Draft recovery pauses if the saved and current text conflict. Explicit replacement or discard checks the saved revision. A send to Markdown Studio is not a recovery receipt: the broker must confirm the matching transfer and durable text before Browser removes its matching copy. Newer Browser edits remain separate. With recovery off, save the Studio document yourself. Errors, unsupported storage and changes since the last checkpoint can prevent recovery.
 
+If a valid older bookmark fails the current privacy checks, Library shows only eligible entries and refuses writes to the original list. A malformed list remains unavailable. Clearing history can remove a recognised tab list, but does not turn off saving open tabs. Unrecognised or externally changed lists are protected from replacement.
+
 | Workflow | Current evidence and restrictions |
 | --- | --- |
 | Local web apps | Linux WebKitGTK only. Explicit HTTP on 127.0.0.1 or localhost with a permitted port. Require a marked HTML response and opt-in on each resource and same-origin WebSocket upgrade. Vite hot reload was tested with an opted-in project. Stop the session before reusing a port. |

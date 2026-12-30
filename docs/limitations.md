@@ -136,6 +136,8 @@ In the current development source, Browser is unavailable in public builds on Li
 
 The following Browser limits apply only to compatible local trial builds. Browser starts disabled and needs explicit enablement in **Settings → Manage Features**. Disabling it or resetting feature settings keeps saved Browser data. Reset leaves Browser off. Writing Assistant remains available independently for offline edits in Markdown Studio.
 
+If Library hides older bookmarks for privacy, the list is read-only. The original bookmarks stay on this device. Turn off **Offer open tabs next time** to stop saving open tabs after clearing history.
+
 In a trial build, Reader Mode shows text and links. Switching tabs can cancel a pending Reader request. QuireHut does not copy your login to your usual browser.
 
 Reader Mode identifies itself as QuireHut Reader and cannot open every site. Current Wikipedia compatibility is unverified. Use **Open in default browser** when a safe address is offered, and review it first. Private details may be removed, so it may not open the exact page. Reading pages on Windows still needs a check on a real computer. On Windows, Browser shortcuts work only after you click the toolbar. On a Mac and on Windows, a click in the other pane of a split does not select it. Choose its tab instead.

@@ -15,6 +15,8 @@ const FILE: &str = "bookmarks-v1.txt";
 const MAX_BYTES: usize = 256 * 1024;
 const RECENT: usize = 100;
 const UNAVAILABLE: &str = "Bookmarks are unavailable. Check your Browser data folder and reopen Browser.";
+const READ_ONLY: &str =
+    "Some older bookmarks are hidden for privacy. Bookmarks are read-only to keep the original list intact.";
 const CHANGED: &str = "Bookmarks changed elsewhere. Reopen Browser before saving.";
 const FULL: &str = "The bookmark list is too large to save. Remove an unused bookmark first.";
 const PRIVATE: &str = "Only public HTTPS addresses without private details can be bookmarked.";
@@ -25,6 +27,18 @@ type Result<T> = std::result::Result<T, &'static str>;
 // Restrict saved paths more than ordinary navigation. Encoded segments,
 // invitation links and opaque identifiers may carry access to a private page.
 pub(super) fn opaque(segment: &str) -> bool {
+    opaque_v1(segment)
+        || segment.to_ascii_lowercase().split(['.', '-', '_', '~']).any(|word| {
+            matches!(
+                word,
+                "join" | "share" | "shared" | "redirect" | "passcode" | "passphrase" | "pin"
+            )
+        })
+}
+
+// The original v1 writer refused these segments. They indicate invalid data,
+// not just a bookmark hidden by today's stricter privacy checks.
+fn opaque_v1(segment: &str) -> bool {
     let lower = segment.to_ascii_lowercase();
     segment.len() > 48
         || !segment
@@ -49,13 +63,6 @@ pub(super) fn opaque(segment: &str) -> bool {
                     | "nonce"
                     | "access"
                     | "sid"
-                    | "join"
-                    | "share"
-                    | "shared"
-                    | "redirect"
-                    | "passcode"
-                    | "passphrase"
-                    | "pin"
             ) || word.len() >= 24
                 || (word.len() >= 12 && word.bytes().all(|c| c.is_ascii_hexdigit()))
                 || word.bytes().filter(u8::is_ascii_digit).count() >= 6
@@ -107,6 +114,7 @@ struct Entry {
 pub(super) struct Library {
     root: Option<PathBuf>,
     present: bool,
+    read_only: bool,
     bookmarks: Vec<Entry>,
     history: Vec<Entry>,
     recording: bool,
@@ -118,6 +126,7 @@ impl Library {
         let mut library = Self {
             root: None,
             present: false,
+            read_only: false,
             bookmarks: Vec::new(),
             history: Vec::new(),
             recording: false,
@@ -128,7 +137,11 @@ impl Library {
                 library.root = Some(dir);
                 library.present = urls.is_some();
                 for url in urls.unwrap_or_default() {
-                    let entry = library.entry(url);
+                    let Some(address) = clean(&url) else {
+                        library.read_only = true;
+                        continue;
+                    };
+                    let entry = library.entry(address.into());
                     library.bookmarks.push(entry);
                 }
             }
@@ -158,6 +171,7 @@ impl Library {
             "saved": saved,
             "recording": self.recording,
             "available": self.root.is_some(),
+            "readOnly": self.read_only,
         })
     }
 
@@ -219,6 +233,9 @@ impl Library {
     }
 
     fn save(&mut self, next: Vec<Entry>) -> Result<()> {
+        if self.read_only {
+            return Err(READ_ONLY);
+        }
         let dir = self.root.as_deref().ok_or(UNAVAILABLE)?;
         let mut bytes = Vec::new();
         for entry in &next {
@@ -229,9 +246,15 @@ impl Library {
             }
         }
         let stage = stage(dir, &bytes)?;
-        // Refuse to overwrite a file modified or replaced since this window opened.
+        // Compare every row, including any hidden bookmark added elsewhere.
         let current = load(dir)?;
-        if current.is_some() != self.present || current.iter().flatten().ne(self.bookmarks.iter().map(|b| &b.url)) {
+        if current.is_some() != self.present
+            || current
+                .iter()
+                .flatten()
+                .map(Url::as_str)
+                .ne(self.bookmarks.iter().map(|b| b.url.as_str()))
+        {
             return Err(CHANGED);
         }
         publish(stage, dir.join(FILE), self.present)?;
@@ -348,7 +371,7 @@ pub(super) fn publish(stage: tempfile::NamedTempFile, path: PathBuf, replace: bo
     Ok(())
 }
 
-fn load(dir: &Path) -> Result<Option<Vec<String>>> {
+fn load(dir: &Path) -> Result<Option<Vec<Url>>> {
     let Some(bytes) = read(dir, FILE, MAX_BYTES)? else {
         return Ok(None);
     };
@@ -363,10 +386,17 @@ fn load(dir: &Path) -> Result<Option<Vec<String>>> {
             return Err(UNAVAILABLE);
         }
         let url = Url::parse(line).map_err(|_| UNAVAILABLE)?;
-        if clean(&url).is_none_or(|u| u.as_str() != line) {
+        if url.as_str() != line
+            || url.query().is_some()
+            || url.fragment().is_some()
+            || !reader::allowed(&url)
+            || url.domain().ok_or(UNAVAILABLE)?.split('.').any(opaque_v1)
+            || url.path_segments().ok_or(UNAVAILABLE)?.any(opaque_v1)
+            || !matches!(address::classify(line, ""), address::Intent::Read(_))
+        {
             return Err(UNAVAILABLE);
         }
-        urls.push(line.to_owned());
+        urls.push(url);
     }
     Ok(Some(urls))
 }
@@ -408,6 +438,7 @@ mod tests {
         let mut reopened = Library::new(Some(dir.clone()));
         let view = reopened.snapshot(Some(&page));
         assert_eq!(view["saved"], true);
+        assert_eq!(view["readOnly"], false);
         let id = view["bookmarks"][0]["id"].as_str().unwrap();
         assert_eq!(
             reopened.handle(&format!("visit-bookmark:{id}"), None).unwrap(),
@@ -484,6 +515,50 @@ mod tests {
     }
 
     #[test]
+    fn older_bookmarks_leave_only_safe_rows_available_for_review_and_never_get_rewritten() {
+        let (_home, dir) = root();
+        fs::create_dir(&dir).unwrap();
+        let file = dir.join(FILE);
+        let first = url("https://example.org/docs/start");
+        let second = url("https://example.org/news");
+        let legacy = url("https://example.org/getting-started");
+        fs::write(&file, format!("{first}\n{second}\n")).unwrap();
+        let mut stale = Library::new(Some(dir.clone()));
+        let original =
+            format!("{first}\n{legacy}\nhttps://example.org/share/abc\nhttps://accounts.example.org/\n{second}\n");
+        fs::write(&file, &original).unwrap();
+        assert_eq!(stale.handle("bookmark", Some(&first)), Err(CHANGED));
+
+        let mut library = Library::new(Some(dir.clone()));
+        let view = library.snapshot(Some(&legacy));
+        assert_eq!(view["available"], true);
+        assert_eq!(view["readOnly"], true);
+        assert_eq!(view["saved"], false);
+        assert_eq!(
+            view["bookmarks"],
+            json!([{"id":"1","url":first.as_str()}, {"id":"2","url":second.as_str()}])
+        );
+        assert!(library.saved(Some(&first)));
+        assert_eq!(library.handle("visit-bookmark:2", None), Ok(Some(second)));
+        assert_eq!(library.handle("visit-bookmark:3", None), Err(STALE));
+        assert_eq!(library.handle("forget-bookmark:1", None), Err(READ_ONLY));
+        assert_eq!(library.handle("bookmark", Some(&first)), Err(READ_ONLY));
+        assert_eq!(
+            library.handle("bookmark", Some(&url("https://example.org/new"))),
+            Err(READ_ONLY)
+        );
+        assert_eq!(library.handle("bookmark", Some(&legacy)), Err(PRIVATE));
+        assert_eq!(library.snapshot(None), view);
+        library.handle("history-on", None).unwrap();
+        library.visit(&legacy);
+        library.visit(&first);
+        assert_eq!(library.history.len(), 1);
+        assert_eq!(library.history[0].url, first.as_str());
+        assert_eq!(fs::read_to_string(&file).unwrap(), original);
+        assert_eq!(Library::new(Some(dir)).snapshot(None), view);
+    }
+
+    #[test]
     fn forgetting_a_bookmark_does_not_replace_a_newer_library() {
         let (_home, dir) = root();
         let mut library = Library::new(Some(dir.clone()));
@@ -517,15 +592,25 @@ mod tests {
         assert_eq!(stale.handle("bookmark", Some(&page)), Err(CHANGED));
         assert_eq!(fs::read_to_string(&file).unwrap(), another);
         assert!(stale.bookmarks.is_empty());
+        let mixed = format!("{another}https://example.org/getting-started\n");
         for malformed in [
             "https://example.org/incomplete".to_owned(),
             "https://example.org/path?private=yes\n".to_owned(),
+            format!("{mixed}https://example.org/getting-started\n"),
+            format!("{mixed}https://Example.org/\n"),
+            format!("{mixed}https://example.org/path#private\n"),
+            format!("{mixed}https://user:pass@example.org/\n"),
+            format!("{mixed}https://example.org/invite/abc\n"),
+            format!("{mixed}https://127.0.0.1/\n"),
+            format!("{mixed}not a URL\n"),
             another.repeat(2),
             "x".repeat(MAX_BYTES + 1),
         ] {
             fs::write(&file, &malformed).unwrap();
             let mut reopened = Library::new(Some(dir.clone()));
             assert_eq!(reopened.snapshot(None)["available"], false);
+            assert_eq!(reopened.snapshot(None)["readOnly"], false);
+            assert!(reopened.bookmarks.is_empty());
             assert!(reopened.handle("bookmark", Some(&page)).is_err());
             assert!(stale.handle("bookmark", Some(&page)).is_err());
             assert_eq!(fs::read_to_string(&file).unwrap(), malformed);

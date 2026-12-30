@@ -95,27 +95,58 @@ pub(super) fn sign_in(url: &Url) -> bool {
         || url.query_pairs().any(|(key, _)| callback(&key))
 }
 
-fn ordinary_site(url: &Url) -> Option<Url> {
-    library::clean(url)?.join("/").ok()
+// Only a sign-in can be skipped. An ordinary page replaces the previous
+// site even when its origin is unsafe and no handoff can be offered.
+enum Visit {
+    SignIn,
+    Page(Option<Url>),
+}
+
+fn visit(url: &Url) -> Visit {
+    let Ok(origin) = url.join("/") else {
+        return Visit::Page(None);
+    };
+    if url.as_str().len() > 4096 || !reader::allowed(&origin) {
+        return Visit::Page(None);
+    }
+    // A provider host is itself a sign-in. A callback path or query on
+    // another host must not let us skip an unsafe origin.
+    if sign_in(&origin) {
+        return Visit::SignIn;
+    }
+    let site = library::clean(&origin);
+    if site.is_some() && sign_in(url) {
+        return Visit::SignIn;
+    }
+    Visit::Page(site)
 }
 
 pub(super) fn handoff<V>(url: &Url, source: &super::readers::Tab<V>) -> Option<Url> {
-    let origin = url.join("/").ok()?;
-    if url.as_str().len() > 4096 || !reader::allowed(&origin) {
-        return None;
+    match visit(url) {
+        Visit::Page(Some(origin)) => return library::clean(url).or(Some(origin)),
+        Visit::Page(None) => return None,
+        Visit::SignIn => (),
     }
-    if sign_in(url) {
-        return match &source.project {
-            Some(project) => project.last_site.borrow().clone(),
-            None => source
-                .history
-                .get(..=source.index)?
-                .iter()
-                .rev()
-                .find_map(ordinary_site),
-        };
+    if let Some(project) = &source.project {
+        return project.last_site.borrow().clone();
     }
-    library::clean(url).or_else(|| library::clean(&origin))
+    for previous in source.history.get(..=source.index)?.iter().rev() {
+        if let Visit::Page(site) = visit(previous) {
+            return site;
+        }
+    }
+    None
+}
+
+#[cfg(any(test, feature = "project-preview"))]
+fn remember_site(last: &mut Option<Url>, status: &Status) {
+    if !status.failed && !status.loading {
+        match status.url.as_ref().map(visit) {
+            Some(Visit::SignIn) => (),
+            Some(Visit::Page(site)) => *last = site,
+            None => *last = None,
+        }
+    }
 }
 
 // New sessions propose only a safe route from the committed document.
@@ -194,12 +225,7 @@ impl Project {
     pub fn changed(&self) -> bool {
         let loaded = self.session.changed();
         if loaded && self.live() {
-            let status = self.status();
-            if !status.failed && !status.loading {
-                if let Some(site) = status.url.as_ref().and_then(ordinary_site) {
-                    self.last_site.replace(Some(site));
-                }
-            }
+            remember_site(&mut self.last_site.borrow_mut(), &self.status());
         }
         loaded
     }
@@ -317,7 +343,7 @@ mod route_tests {
             "https://example.org/?RelayState=sample",
         ] {
             let url = Url::parse(input).unwrap();
-            assert!(ordinary_site(&url).is_none());
+            assert!(matches!(visit(&url), Visit::SignIn));
             assert!(handoff(&url, tab).is_none());
         }
         let previous = Url::parse("https://class.example.org/lesson?view=sample").unwrap();
@@ -327,6 +353,65 @@ mod route_tests {
         tab.commit((), 3, Url::parse("https://later.example.org/").unwrap(), None);
         tab.index = 1;
         assert_eq!(handoff(&provider, tab).unwrap().as_str(), "https://class.example.org/");
+    }
+
+    #[test]
+    fn reader_and_preview_stop_at_the_latest_site_even_when_the_page_cannot_be_saved() {
+        let first = Url::parse("https://first.example.org/").unwrap();
+        let provider = Url::parse("https://accounts.example.org/sign-in?next=elsewhere").unwrap();
+        let callback = Url::parse("https://example.org/%63allback#state=sample").unwrap();
+        for (input, expected) in [
+            (
+                "https://second.example.org/getting-started",
+                Some("https://second.example.org/"),
+            ),
+            (
+                "https://second.example.org/share/abc?view=mine#private",
+                Some("https://second.example.org/"),
+            ),
+            ("https://123456.example.org/getting-started", None),
+            ("https://123456.example.org/sign-in", None),
+            ("https://token.example.org/", None),
+            ("https://user:pass@example.org/", None),
+            ("http://localhost:8089/", None),
+        ] {
+            let second = Url::parse(input).unwrap();
+            assert!(library::clean(&second).is_none());
+            let mut tabs = crate::browser::Tabs::default();
+            let tab = tabs.readers.active_mut();
+            let mut last = None;
+            for url in [&first, &second, &provider, &callback] {
+                tab.commit((), 1, url.clone(), None);
+                remember_site(
+                    &mut last,
+                    &Status {
+                        url: Some(url.clone()),
+                        ..Status::default()
+                    },
+                );
+            }
+            assert_eq!(handoff(&callback, tab).as_ref().map(Url::as_str), expected, "{input}");
+            assert_eq!(last.as_ref().map(Url::as_str), expected, "{input}");
+        }
+    }
+
+    #[test]
+    fn only_a_completed_preview_load_can_replace_the_site_before_sign_in() {
+        let first = Url::parse("https://first.example.org/").unwrap();
+        let mut last = Some(first.clone());
+        let mut status = Status {
+            url: Some(Url::parse("https://second.example.org/").unwrap()),
+            loading: true,
+            ..Status::default()
+        };
+        remember_site(&mut last, &status);
+        assert_eq!(last.as_ref(), Some(&first));
+        status.loading = false;
+        status.failed = true;
+        remember_site(&mut last, &status);
+        assert_eq!(last.as_ref(), Some(&first));
+        remember_site(&mut last, &Status::default());
+        assert!(last.is_none());
     }
 
     #[test]

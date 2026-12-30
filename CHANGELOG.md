@@ -4,6 +4,7 @@
 
 - Keep Browser unavailable in public builds on Linux, macOS and Windows, including Reader Mode. Compatible local trial builds start with Browser disabled and require explicit enablement. An earlier automatic enablement is not consent.
 - Keep saved Browser data when disabling Browser or resetting feature settings. Reset leaves Browser off. Writing Assistant remains independently available for offline edits in Markdown Studio.
+- Show eligible older bookmarks without rewriting a list that contains hidden addresses. Skip duplicate address suggestions when moving through them with the arrow keys.
 - Reuse the open Markdown document when sending the same loaded Reader article twice. Show whether Studio opened the text and whether it kept a recovery copy.
 - Retain one Browser draft in compatible trials when **Keep unfinished work** is on. Pause recovery on conflicting text and keep earlier Browser copies unchanged when recovery is turned off. Remove a transferred copy only after Markdown Studio confirms durable receipt for that exact draft; newer edits remain separate.
 - Review Browser drafts, temporary sessions and downloads before Quit, update installation, disable or feature reset. Keep open and Send to Studio cancel the action rather than forcing Browser to close. Sending keeps Browser open for review; a downloaded update remains ready.

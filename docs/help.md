@@ -767,9 +767,13 @@ In **Resources**, choose **Session** beside an interactive site or local project
 
 Use the star to bookmark an eligible public address. **Library** searches saved addresses and offers optional history for this session. Query strings and fragments are left out, so check an address before reopening it. Clearing history also clears recently closed addresses. It leaves the Back and Forward lists of open tabs intact.
 
+If an older bookmark may contain private details, **Library** hides it. You can still open the other bookmarks. The list becomes read-only to keep the original intact.
+
 On a new tab, choose **Customize** to show or hide favorite bookmarks and recently visited pages. To see recent pages, first turn on **Record history this session** in Library. Hiding shortcuts leaves your bookmarks and history unchanged.
 
-To find your tabs again after closing Browser, choose **Customize** and turn on **Offer open tabs next time**. The next window then offers them, and each one loads only when you open it. Private tabs, interactive sites and addresses with private details are left out. The choice starts off. Turning it off removes the saved list, and so does clearing history.
+To find your tabs again after closing Browser, choose **Customize** and turn on **Offer open tabs next time**. The next window then offers them, and each one loads only when you open it. Private tabs, interactive sites and addresses with private details are left out. The choice starts off.
+
+Clearing history removes the saved list. If the choice stays on, Browser can save eligible open tabs again. Turn it off to remove the list and stop saving tabs. Browser leaves a list it cannot recognise or safely change untouched.
 
 ### Read two tabs side by side
 
@@ -796,7 +800,8 @@ Use Command on macOS or Control on Windows and Linux. On Windows, click the tool
 | L | Focus the address bar |
 | T or Shift+P | Open a normal or private tab |
 | W or Shift+T | Close the current tab or review an eligible closed address |
-| D or H | Bookmark the page or open Library |
+| D | Bookmark the page |
+| H on Windows and Linux, Y on Mac | Open Library |
 | Shift+A | Find an open tab in Resources |
 | Shift+S | Open or close the split view |
 | F | Find text in an interactive or local project tab in the Linux preview |

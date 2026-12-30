@@ -53,6 +53,8 @@ describe('optional workspaces', () => {
     expect(card.text()).toContain('Unavailable');
     expect(card.text()).toContain('saved Browser data');
     expect(card.find('button').exists()).toBe(false);
+    expect(view.text()).not.toContain('Ollama');
+    expect(view.text()).toContain('source view');
     expect(featureReady('writing-assistant')).toBe(true);
     openTool('browser');
     expect(openBrowser).not.toHaveBeenCalled();

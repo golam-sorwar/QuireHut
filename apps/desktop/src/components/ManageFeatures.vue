@@ -85,6 +85,9 @@ function confirm() {
           Browser isn’t available in this build or on this system. Use your default browser instead. Your saved Browser data stays
           on this device.
         </p>
+        <p v-else-if="card.id === 'writing-assistant' && features.browser === 'unavailable'">
+          Select text in Markdown Studio’s source view and right-click to review a rewrite before replacing it.
+        </p>
         <p v-else>{{ card.summary }}</p>
         <template v-if="card.id === 'sample-guide'">
           <p class="meta">
@@ -99,6 +102,9 @@ function confirm() {
         </template>
         <p v-else-if="card.id === 'browser' && features.browser === 'unavailable'" class="meta">
           You can still use Writing Assistant in Markdown Studio.
+        </p>
+        <p v-else-if="card.id === 'writing-assistant' && features.browser === 'unavailable'" class="meta">
+          Edits use offline English rules. Built in · Disabling frees no storage.
         </p>
         <p v-else class="meta">{{ card.runtime }} Built in · Disabling frees no storage.</p>
         <div class="row wrap">

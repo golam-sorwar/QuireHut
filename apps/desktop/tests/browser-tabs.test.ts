@@ -163,7 +163,11 @@ describe('Reader keyboard navigation', () => {
 
   it('cycles only through local suggestions without submitting and ignores repeated Enter', () => {
     const { dom, el, address, render, library, sent, press } = setup();
-    render({ library: { ...library, recording: true, history: [{ id: '36', url: 'https://example.edu/' }] } });
+    const history = [
+      { id: '35', url: 'https://example.net/docs' },
+      { id: '36', url: 'https://example.edu/' },
+    ];
+    render({ library: { ...library, recording: true, history } });
     address.focus();
     address.value = 'exa';
     address.dispatchEvent(new dom.Event('input'));
@@ -1118,6 +1122,17 @@ describe('Browser tabs and library', () => {
     key('Escape', false);
     key('w');
     expect(sent).toEqual(['protect', 'unload', 'resources', 'close-Admin']);
+  });
+
+  it('offers safe older bookmarks for review without offering to rewrite the list', () => {
+    const { render, library, el, action, key, sent } = setup();
+    render({ libraryOpen: true, library: { ...library, readOnly: true } });
+    expect(el('#libraryStatus').textContent).toContain('read-only');
+    expect(el(action('visit-bookmark:25')).textContent).toContain('example.net');
+    expect(el(action('forget-bookmark:25'))).toBeNull();
+    expect(el('#bookmark').hidden).toBe(true);
+    key('d');
+    expect(sent).toEqual([]);
   });
 
   it('filters locally and asks before clearing history', () => {

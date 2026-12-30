@@ -141,6 +141,8 @@ Developers and IT can read about [video encoders on each system](limitations-ref
 
 In the current development source, Browser is unavailable in public builds on every system, including Reader Mode. The formats below apply only to compatible local trial builds after explicit enablement in **Settings → Manage Features**. This is not a published release announcement.
 
+Browser can read eligible bookmarks from an older list. If it hides any for privacy, the list stays read-only. An unreadable list stays untouched.
+
 In those builds, Reader Mode accepts public HTTPS pages and plain text in UTF-8. It displays text and links without running site scripts. The [Linux development preview](help.md#test-a-local-project-on-linux) also opens interactive HTTPS pages and local web projects that allow access. It is not in public installers.
 
 In interactive HTTPS tabs on Linux, the new-tab menu accepts ordinary public HTTPS links. You can review the destination and open it with a separate sign-in or in Reader Mode.

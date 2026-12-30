@@ -1382,11 +1382,11 @@ function listAddresses() {
       const visit = control('visit-' + kind + ':' + id, 'Review ' + url, 'globe', url, 'label');
       visit.dir = 'ltr';
       item.append(visit);
-      if (kind === 'bookmark') item.append(control('forget-bookmark:' + id, 'Remove bookmark ' + url, 'cross'));
+      if (kind === 'bookmark' && !state.library.readOnly) item.append(control('forget-bookmark:' + id, 'Remove bookmark ' + url, 'cross'));
       list.append(item);
     }
     if (!list.childElementCount) list.append(element('p', needle ? 'No matching addresses.' :
-      kind === 'bookmark' ? 'Use the star on a page to save it here.' : 'No recorded pages.'));
+      kind !== 'bookmark' ? 'No recorded pages.' : state.library.readOnly ? 'No bookmarks to show.' : 'Use the star on a page to save it here.'));
   }
 }
 byId('filter').oninput = () => {
@@ -1407,13 +1407,14 @@ function renderLibrary(next, visible, privateTab, web) {
   byId('library').hidden = !visible;
   byId('libraryButton').hidden = privateTab;
   byId('libraryButton').setAttribute('aria-pressed', String(visible));
-  byId('bookmark').hidden = privateTab || !web;
+  byId('bookmark').hidden = privateTab || !web || !!library.readOnly;
   updateBookmark(library.saved);
   byId('clearReview').hidden = true;
   if (!visible) byId('filter').value = '';
   listAddresses();
   if (!visible) return;
-  byId('libraryStatus').textContent = (library.available ? 'Bookmarks stay on this device. ' : 'Bookmarks are unavailable. ') +
+  byId('libraryStatus').textContent = (library.readOnly ? 'Some older bookmarks are hidden for privacy. The list is read-only to protect the original. ' :
+    library.available ? 'Bookmarks stay on this device. ' : 'Bookmarks are unavailable. ') +
     (library.recording ? 'Eligible pages stay in memory this session. Stopping or clearing also clears recently closed tabs.' : 'History is off. Recently closed public tabs can still be reopened this session.') +
     (next.session?.available === false ? ' Saving tabs is unavailable.' :
       next.session?.canRestore ? ' Restore or dismiss the previous session before saving new tabs.' :
@@ -1797,9 +1798,9 @@ function suggest(value, step = 0) {
   const history = library.recording ? library.history : [];
   let entry = library.bookmarks.find(match) ?? history.find(match);
   if (step) {
-    const choices = library.bookmarks.filter(match).concat(history.filter(match));
-    const index = choices.findIndex(item => item.url === previous);
-    if (choices.length) entry = choices[(index + step + choices.length) % choices.length];
+    const choices = [...new Set(library.bookmarks.concat(history).filter(match).map(item => item.url))];
+    const index = choices.indexOf(previous);
+    if (choices.length) entry = {url: choices[(index + step + choices.length) % choices.length]};
   }
   if (!entry || entry.url === value) return;
   complete.querySelector('span').textContent = entry.url;

@@ -1,5 +1,7 @@
 Search and open pages
 
+Browser is available only in trial builds on supported systems. Check Manage Features first. You can use Writing Assistant in Markdown Studio even when Browser is unavailable.
+
 Use the address bar to enter a web address or search. Choose the search engine beside it. Typing stays on this device. Check the destination before continuing. A search sends the terms to the chosen engine. Remove private details from a query or address first.
 
 Reader Mode opens public text without scripts or cookies. A compatible preview build also offers Browse for interactive sites. These sites can store cookies and connect to other services. For unsupported sign-ins, calls or downloads, review the destination and open it in your default browser. Sign-ins stay separate.
