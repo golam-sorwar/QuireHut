@@ -3,7 +3,7 @@
 
 use super::{
     cleanup,
-    installed::{self, entry_id, valid_owner_id, Belongs, Installed},
+    installed::{self, entry_id, valid_owner_id, Belongs, Installed, Known},
     label, ordinary, unavailable,
 };
 use ff_core::{FfError, Result};
@@ -209,7 +209,7 @@ fn find_related(
     app_name: &str,
     owner_id: &str,
     apps: &Installed,
-    known: &dyn Fn(&str) -> bool,
+    known: &dyn Fn(&str) -> Known,
     review: &str,
     reset: bool,
 ) -> Result<(CareRelatedReview, RelatedPlan)> {
@@ -322,7 +322,7 @@ impl RelatedPlan {
 /// What is on the computer right before files move.
 struct Now<'a> {
     apps: &'a Installed,
-    known: &'a dyn Fn(&str) -> bool,
+    known: &'a dyn Fn(&str) -> Known,
     /// Apps with the identifier of the reviewed one.
     copies: usize,
     running: bool,
@@ -372,7 +372,7 @@ fn find_orphans(
     home: &Path,
     places: &[(&str, &str)],
     apps: &Installed,
-    known: &dyn Fn(&str) -> bool,
+    known: &dyn Fn(&str) -> Known,
 ) -> (CareOrphans, HashMap<String, Target>) {
     let mut items = Vec::new();
     let mut targets = HashMap::new();
@@ -428,7 +428,7 @@ fn find_orphans(
 fn move_orphans(
     chosen: Vec<(String, Target)>,
     apps: &Installed,
-    known: &dyn Fn(&str) -> bool,
+    known: &dyn Fn(&str) -> Known,
     trash: Trash,
 ) -> Vec<CareRelatedOutcome> {
     chosen
@@ -533,8 +533,8 @@ mod tests {
     use super::*;
     use std::cell::RefCell;
 
-    fn unknown(_: &str) -> bool {
-        false
+    fn unknown(_: &str) -> Known {
+        Known::No
     }
     fn home() -> (tempfile::TempDir, PathBuf) {
         let d = tempfile::Builder::new().prefix("care-apps-").tempdir().unwrap();

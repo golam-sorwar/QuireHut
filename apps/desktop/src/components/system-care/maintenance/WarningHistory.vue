@@ -4,7 +4,7 @@ import type { CareMonitorStatus } from '@/bindings/CareMonitorStatus';
 import AppIcon from '@/components/AppIcon.vue';
 import { gib } from '@/lib/system-care/maintenance/model';
 import { historySeries, explainMissing, type Signal } from '@/lib/system-care/maintenance/history';
-import { plural } from '@/lib/format';
+import { bytes, plural } from '@/lib/format';
 
 const props = defineProps<{ status: CareMonitorStatus }>();
 const emit = defineEmits<{ review: [task: 'space' | 'performance'] }>();
@@ -36,7 +36,8 @@ function label(value: number) {
 function describe(p: ReturnType<typeof historySeries>['points'][number]) {
   if (p.value === null) return explainMissing(p.entry.reason, signal.value);
   const crossing = signal.value === 'space' ? 'low space' : 'high CPU';
-  return label(p.value) + ' · ' + (p.beyond ? crossing : 'within threshold');
+  // The threshold is chosen in GiB. A reading uses the same unit as everywhere else on this page.
+  return (signal.value === 'space' ? bytes(p.value) : label(p.value)) + ' · ' + (p.beyond ? crossing : 'within threshold');
 }
 watch(
   () => props.status.settings,

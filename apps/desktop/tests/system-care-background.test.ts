@@ -70,7 +70,7 @@ describe('Computer Care background monitoring', () => {
     await panel.setProps({ visible: false });
     acceptMonitor({ ...running, revision: 3, lowSpace: true, history: [{ at: 100, free: 0, cpu: null, reason: 'checked' }] });
     await panel.setProps({ visible: true });
-    expect(panel.get(field('latest')).text()).toContain('0 GiB free');
+    expect(panel.get(field('latest')).text()).toContain('Temporary drive 0 B free');
     expect(panel.get(field('warning')).text()).toContain('Low temporary space');
     read.mockResolvedValueOnce(state(4));
     await panel.get(field('stop')).trigger('click');
@@ -150,6 +150,19 @@ describe('Computer Care background monitoring', () => {
     const panel = mount(BackgroundMonitor, { props: { visible: true } });
     expect(panel.get(field('state')).text()).toBe('Off');
     expect(panel.get(field('latest')).text()).toMatch(/Home drive 7.*free.*12% CPU/);
+  });
+  it('shows the space of each drive once and in GB', async () => {
+    const reading = { at: 100, free: 42e9, homeFree: 42e9, oneDrive: true, cpu: null, reason: 'checked' };
+    acceptMonitor({ ...state(1, true), history: [reading] });
+    const panel = mount(BackgroundMonitor, { props: { visible: true } });
+    const words = () => panel.get(field('latest')).text();
+    expect(words().match(/free/g)).toHaveLength(1);
+    expect(words()).toMatch(/Home drive 42(\.0+)? GB free/);
+    expect(words()).not.toContain('GiB');
+    acceptMonitor({ ...state(2, true), history: [{ ...reading, free: 7e9, oneDrive: undefined }] });
+    await flushPromises();
+    expect(words()).toMatch(/Temporary drive 7(\.0+)? GB free · Home drive 42(\.0+)? GB free/);
+    expect(words()).not.toContain('GiB');
   });
   it('says what grew only from the same total of two complete checks a week apart', async () => {
     const day = 86_400_000;

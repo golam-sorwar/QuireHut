@@ -3464,7 +3464,7 @@ fn system_care_applies_only_the_previewed_cache_and_can_restore_before_discard()
     let p = a
         .call(json!({"do":"careCaches","id":"synthetic","browser":false}))
         .unwrap();
-    assert_eq!(p["items"][0]["open"], "Node");
+    assert_eq!(p["items"][0]["open"], serde_json::json!(["Node"]));
     let apply = json!({"do":"careApply","plan":p["plan"],"items":[p["items"][0]["id"]]});
     let answer = json!({"do":"careNothingInstalling","programs":["Node"]});
     let asked = || {

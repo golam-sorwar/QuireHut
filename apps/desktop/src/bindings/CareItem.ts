@@ -3,6 +3,6 @@ import type { CareProgram } from "./CareProgram";
 
 export type CareItem = { id: string, name: string, source: string, keeper: string | null, bytes: number, modified: number, 
 /**
- * This program is open and could be installing something into this cache.
+ * These programs are open and could be working with this cache or build folder.
  */
-open?: CareProgram, };
+open?: Array<CareProgram>, };

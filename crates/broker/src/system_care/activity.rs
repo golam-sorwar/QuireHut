@@ -1,4 +1,5 @@
 //! Two explicit, bounded observations. Never inspect arguments, environment or open documents.
+use super::cleanup::CareProgram;
 use serde::Serialize;
 use std::{
     collections::{HashMap, HashSet},
@@ -135,19 +136,19 @@ pub(super) type Processes = HashSet<(u32, u64)>;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum ToolActivity {
     Closed,
-    /// Only the program that runs the tool is open.
+    /// Only programs that can run the tool are open.
     /// The list can't say what such a process does, and its command line is not read.
-    Shared(Processes),
+    Shared(HashMap<CareProgram, Processes>),
     /// The tool itself runs, or the list could not be read.
     Open,
 }
 
-pub(super) fn tool_activity(own: &[&str], shared: &[&str]) -> ToolActivity {
+pub(super) fn tool_activity(own: &[&str], shared: &[CareProgram]) -> ToolActivity {
     let now = listed();
     if now.partial || now.items.is_empty() {
         return ToolActivity::Open;
     }
-    let mut found = HashSet::new();
+    let mut found = HashMap::<_, Processes>::new();
     for item in &now.items {
         let name = item.name.to_ascii_lowercase();
         let name = name.strip_suffix(".exe").unwrap_or(&name);
@@ -155,8 +156,8 @@ pub(super) fn tool_activity(own: &[&str], shared: &[&str]) -> ToolActivity {
         if own.contains(&name.split(' ').next().unwrap_or(name)) {
             return ToolActivity::Open;
         }
-        if shared.contains(&name) {
-            found.insert((item.pid, item.start));
+        if let Some(program) = shared.iter().find(|program| program.names().contains(&name)) {
+            found.entry(*program).or_default().insert((item.pid, item.start));
         }
     }
     if found.is_empty() {

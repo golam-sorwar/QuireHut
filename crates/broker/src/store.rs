@@ -126,6 +126,7 @@ pub struct Broker {
     cleanup: crate::system_care::cleanup::Cleanup,
     removals: crate::system_care::removal::Reviews,
     monitor: crate::system_care::monitor::Monitor,
+    release: crate::system_care::release::Release,
     /// Pages scanned since the start, for their names.
     scanned: AtomicU32,
     /// What a rename cut off by a crash got back at this start, until the window has been told.
@@ -376,6 +377,7 @@ impl Broker {
             cleanup: Default::default(),
             removals: Default::default(),
             monitor: Default::default(),
+            release: Default::default(),
             program: program.clone(),
             tables: Mutex::new(HashMap::new()),
             shell,
@@ -424,6 +426,8 @@ impl Broker {
             }
         });
         b.monitor.start(&b);
+        let on = b.lock().settings.care_auto_release_days.is_some();
+        b.release.start(&b, on);
         Ok(b)
     }
     /// Runs a rename with its folders noted for as long as their records last.
@@ -645,14 +649,11 @@ impl Broker {
     pub fn care_check_now(&self) {
         self.monitor.check_now(self);
     }
-    pub(crate) fn maybe_auto_release_caches(&self) {
+    /// Only for the background, which first makes sure that `at` can be believed.
+    pub(crate) fn release_held_caches(&self, at: u64) {
         let days = self.lock().settings.care_auto_release_days;
         if let Some(days) = days {
-            let now_ms = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis() as u64;
-            let _ = self.cleanup.release_expired(self, days, now_ms);
+            let _ = self.cleanup.release_expired(self, days, at);
         }
     }
     pub(crate) fn scratch_place(&self) -> ScratchPlace {
@@ -3610,6 +3611,7 @@ impl Broker {
                     }
                     state.settings = settings.clone();
                 }
+                self.release.set(settings.care_auto_release_days.is_some());
                 drop(drafts);
                 drop(articles);
                 if previous.keep_recents && !settings.keep_recents {
@@ -4106,10 +4108,7 @@ impl Broker {
                 self.cleanup.nothing_installing(&programs)?;
                 done()
             }
-            Command::CareRecovery => {
-                let days = self.lock().settings.care_auto_release_days;
-                to_json(self.cleanup.recovery_after_release(self, days)?)
-            }
+            Command::CareRecovery => to_json(self.cleanup.recovery(self.config())?),
             Command::CareShowRecovery => {
                 self.cleanup.show_recovery(self)?;
                 done()
@@ -4240,6 +4239,7 @@ impl Broker {
 
     fn shutdown(&self, confirmed: bool) {
         self.monitor.close();
+        self.release.set(false);
         if let Some(mail) = &*self.mail.lock().unwrap_or_else(|e| e.into_inner()) {
             mail.stop_all();
         }

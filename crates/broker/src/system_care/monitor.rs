@@ -24,7 +24,7 @@ const USUAL_MINIMUM_GIB: u16 = 2;
 /// After the start or a change of the options, the person gets time before the first decision.
 const SETTLE_MS: u64 = 5 * 60_000;
 /// How long the clock must run evenly after a jump before a decision follows it.
-const STEADY_MS: u64 = 15 * 60_000;
+pub(super) const STEADY_MS: u64 = 15 * 60_000;
 const LOW: &str = "Space is getting low. Open QuireHut to review it.";
 const FINISHED: &str = "Your weekly check is done. Open QuireHut to see it.";
 
@@ -122,7 +122,7 @@ fn due(last: Option<u64>, at: u64, every: u64) -> bool {
 }
 
 /// Time since QuireHut started, which no change of the clock moves. It can stand still during sleep.
-fn steady_now() -> u64 {
+pub(super) fn steady_now() -> u64 {
     static START: LazyLock<Instant> = LazyLock::new(Instant::now);
     START.elapsed().as_millis() as u64
 }
@@ -214,6 +214,10 @@ pub struct CareMonitorReading {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub home_free: Option<u64>,
+    /// Both free values are of the same drive.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub one_drive: Option<bool>,
     pub cpu: Option<u8>,
     #[serde(rename = "freeMemoryMiB", skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -288,13 +292,6 @@ struct State {
     doubted: Option<u64>,
 }
 
-/// What follows from one reading. At most one message.
-#[derive(Default)]
-struct Outcome {
-    message: Option<&'static str>,
-    weekly: bool,
-}
-
 #[derive(Default)]
 struct Shared {
     state: Mutex<State>,
@@ -356,20 +353,17 @@ impl Shared {
             // Never keep the broker alive during a wait or hold its locks during event delivery.
             let Some(broker) = owner.upgrade() else { return };
             let sample = observe(&broker, config, false);
-            let (status, outcome) = {
+            let (status, message) = {
                 let mut state = self.lock();
                 // An in-flight system call may complete after a stop or a new configuration.
                 if state.status.revision != revision || state.closed {
                     continue;
                 }
-                let outcome = state.finish(sample, &broker.config().join(CHECKS));
+                let message = state.finish(sample, &broker.config().join(CHECKS));
                 state.next = Instant::now().checked_add(state.pause(steady_now()));
-                (state.status.clone(), outcome)
+                (state.status.clone(), message)
             };
-            if outcome.weekly {
-                broker.maybe_auto_release_caches();
-            }
-            if let Some(words) = outcome.message {
+            if let Some(words) = message {
                 broker.shell.care_notify(words);
             }
             broker.shell.emit(Event::CareMonitor(Box::new(status)));
@@ -465,6 +459,7 @@ struct Sample {
     free: Option<u64>,
     /// Free and total space of the drive with the person's files.
     home: Option<(u64, u64)>,
+    one_drive: bool,
     /// An earlier processor value taken for this reading only.
     before: Option<(u64, u64)>,
     ticks: Option<(u64, u64)>,
@@ -485,6 +480,13 @@ fn hold(hour: Option<u8>, on_battery: Option<bool>) -> Option<&'static str> {
     }
 }
 
+/// Whether two readings of free and total space, taken together, describe the same drive. Volumes that share
+/// their space count as one. Other programs can write a little between the readings.
+fn one_drive(a: Option<(u64, u64)>, b: Option<(u64, u64)>) -> bool {
+    a.zip(b)
+        .is_some_and(|(a, b)| a.1 == b.1 && a.0.abs_diff(b.0) < 64 << 20)
+}
+
 fn observe(broker: &Broker, config: CareMonitorSettings, by_hand: bool) -> Sample {
     let mut sample = Sample {
         at: SystemTime::now()
@@ -494,6 +496,7 @@ fn observe(broker: &Broker, config: CareMonitorSettings, by_hand: bool) -> Sampl
         steady: steady_now(),
         free: None,
         home: None,
+        one_drive: false,
         before: None,
         ticks: None,
         free_memory_mib: None,
@@ -517,10 +520,12 @@ fn observe(broker: &Broker, config: CareMonitorSettings, by_hand: bool) -> Sampl
             return sample;
         }
         sample.free_memory_mib = super::memory(&computer).filter(|n| *n <= super::MAX_BYTES);
+        let mut scratch_total = None;
         if config.low_below().is_some() {
             let scratch = broker.scratch_place();
             if !scratch.missing {
                 sample.free = scratch.free.filter(|n| *n <= super::MAX_BYTES);
+                scratch_total = scratch.capacity;
             }
         }
         // The result always shows this drive, whatever the warnings look at.
@@ -528,6 +533,7 @@ fn observe(broker: &Broker, config: CareMonitorSettings, by_hand: bool) -> Sampl
             sample.home =
                 ff_export::disk::space(&home).filter(|(free, total)| free <= total && *total <= super::MAX_BYTES);
         }
+        sample.one_drive = one_drive(sample.free.zip(scratch_total), sample.home);
         if config.cpu_percent > 0 {
             sample.ticks = super::cpu::counters();
         }
@@ -587,15 +593,15 @@ impl State {
     }
 
     /// Records a reading and saves what a restart must know before anyone is told, so a message can't repeat.
-    fn finish(&mut self, sample: Sample, file: &Path) -> Outcome {
+    fn finish(&mut self, sample: Sample, file: &Path) -> Option<&'static str> {
         let before = self.checks.clone();
-        let outcome = self.record(sample);
+        let message = self.record(sample);
         if self.checks != before {
             // A full drive can refuse the file. The warning matters more then, and this session remembers it.
             let _ = settings::write(file, &self.checks);
         }
         self.show_checks();
-        outcome
+        message
     }
 
     /// The time until the next reading. A decision that only waits for time to pass gets its own.
@@ -637,7 +643,7 @@ impl State {
         true
     }
 
-    fn record(&mut self, sample: Sample) -> Outcome {
+    fn record(&mut self, sample: Sample) -> Option<&'static str> {
         let config = self.status.settings;
         let clock_runs = self.clock_runs(&sample);
         let gap =
@@ -678,6 +684,7 @@ impl State {
                 at: sample.at,
                 free: sample.free,
                 home_free,
+                one_drive: sample.one_drive.then_some(true),
                 cpu,
                 free_memory_mib: sample.free_memory_mib,
                 on_battery: sample.on_battery,
@@ -689,18 +696,16 @@ impl State {
         self.weekly(&sample, clock_runs)
     }
 
-    /// The weekly check, and low space that began since. Only the weekly check may release caches.
-    fn weekly(&mut self, sample: &Sample, clock_runs: bool) -> Outcome {
+    /// The weekly check, and low space that began since. Returns at most one message.
+    fn weekly(&mut self, sample: &Sample, clock_runs: bool) -> Option<&'static str> {
         let config = self.status.settings;
         self.status.weekly_wait = None;
-        let Some(limit) = config.low_below().filter(|_| config.weekly_on()) else {
-            return Outcome::default();
-        };
+        let limit = config.low_below().filter(|_| config.weekly_on())?;
         if sample.by_hand {
             if clock_runs {
                 self.checks.keep(sample.at, sample.home);
             }
-            return Outcome::default();
+            return None;
         }
         let readings = [sample.free, sample.home.map(|(free, _)| free)];
         let low = readings.iter().flatten().any(|n| *n < limit);
@@ -720,7 +725,7 @@ impl State {
         let due_now = due(self.checks.last_weekly_at, sample.at, WEEK_MS);
         if let Some(wait) = wait {
             self.status.weekly_wait = due_now.then(|| wait.into());
-            return Outcome::default();
+            return None;
         }
         let message = if due_now {
             self.checks.last_weekly_at = Some(sample.at);
@@ -736,10 +741,7 @@ impl State {
         if message.is_some() {
             self.checks.last_message_at = Some(sample.at);
         }
-        Outcome {
-            message,
-            weekly: due_now,
-        }
+        message
     }
 }
 
@@ -752,6 +754,7 @@ mod tests {
             steady: at,
             free,
             home: None,
+            one_drive: false,
             before: None,
             ticks,
             free_memory_mib: None,
@@ -858,6 +861,11 @@ mod tests {
         state
     }
 
+    /// Whether the reading at this time was the weekly check.
+    fn checked(state: &State, at: u64) -> bool {
+        state.checks.last_weekly_at == Some(at)
+    }
+
     /// Reads every five minutes for four weeks, with nights, battery, work and a restart each morning.
     #[test]
     fn simulated_weeks_send_one_message_for_each_check_and_delete_nothing() {
@@ -866,7 +874,7 @@ mod tests {
         fs::write(profile.path().join("held"), b"kept").unwrap();
         let start = 20_000 * DAY_MS;
         let mut state = weekly(profile.path());
-        let (mut told, mut releases) = (vec![], 0);
+        let (mut told, mut checks) = (vec![], 0);
         for step in 0..28 * 288_u64 {
             let at = start + step * 300_000;
             let (day, hour) = (step / 288, (step / 12 % 24) as u8);
@@ -886,9 +894,9 @@ mod tests {
             if hour == 12 {
                 now.reason = "work";
             }
-            let outcome = state.finish(now, &file);
-            releases += u32::from(outcome.weekly);
-            if let Some(words) = outcome.message {
+            let message = state.finish(now, &file);
+            checks += u32::from(checked(&state, at));
+            if let Some(words) = message {
                 assert!((13..=21).contains(&hour), "told at {hour}");
                 assert!(!words.contains(['/', '\\', '0']));
                 told.push((day, words));
@@ -899,7 +907,7 @@ mod tests {
             told,
             [(0, FINISHED), (7, FINISHED), (10, LOW), (14, LOW), (21, FINISHED)]
         );
-        assert_eq!(releases, 4, "caches may be released once for each weekly check");
+        assert_eq!(checks, 4);
         let mut names: Vec<_> = fs::read_dir(profile.path())
             .unwrap()
             .map(|e| e.unwrap().file_name().into_string().unwrap())
@@ -915,17 +923,17 @@ mod tests {
         let file = profile.path().join(CHECKS);
         let mut first = sample(WEEK_MS, Some(GIB), None);
         first.home = Some((GIB, 100 * GIB));
-        let outcome = weekly(profile.path()).finish(first, &file);
+        let message = weekly(profile.path()).finish(first, &file);
         // The first low reading already counts for the weekly check.
-        assert_eq!(outcome.message, Some(LOW));
+        assert_eq!(message, Some(LOW));
         for launch in 1..20 {
             let mut state = weekly(profile.path());
             assert_eq!(state.status.last_weekly_at, Some(WEEK_MS));
             for n in 0..3 {
                 let mut again = sample(WEEK_MS + (launch * 10 + n) * 60_000, Some(GIB), None);
                 again.home = Some((GIB, 100 * GIB));
-                let outcome = state.finish(again, &file);
-                assert!(outcome.message.is_none() && !outcome.weekly);
+                assert!(state.finish(again, &file).is_none());
+                assert!(checked(&state, WEEK_MS));
             }
         }
         fs::write(&file, b"{\"space\":[{\"at\":2,\"free\":9,\"total\":1}]}").unwrap();
@@ -941,13 +949,12 @@ mod tests {
         asked.home = Some((GIB, 100 * GIB));
         asked.before = Some((10, 100));
         asked.by_hand = true;
-        let outcome = state.finish(asked, &file);
-        assert!(outcome.message.is_none() && !outcome.weekly);
+        assert!(state.finish(asked, &file).is_none());
         assert_eq!(state.status.last_weekly_at, None);
         assert_eq!(state.status.history[0].cpu, Some(50));
         assert_eq!(state.status.forecast.as_ref().unwrap().readings, 1);
-        let outcome = state.finish(sample(WEEK_MS + 60_000, Some(50 * GIB), None), &file);
-        assert!(outcome.weekly);
+        state.finish(sample(WEEK_MS + 60_000, Some(50 * GIB), None), &file);
+        assert!(checked(&state, WEEK_MS + 60_000));
     }
 
     #[test]
@@ -969,15 +976,13 @@ mod tests {
                 "space" => {}
                 _ => now.hold = Some(wait),
             }
-            assert!(!state.finish(now, &file).weekly);
+            state.finish(now, &file);
+            assert_eq!(state.checks.last_weekly_at, None);
             assert_eq!(state.status.weekly_wait.as_deref(), Some(wait));
         }
         assert!(!file.exists());
-        assert!(
-            state
-                .finish(sample(WEEK_MS + 900_000, Some(50 * GIB), None), &file)
-                .weekly
-        );
+        state.finish(sample(WEEK_MS + 900_000, Some(50 * GIB), None), &file);
+        assert!(checked(&state, WEEK_MS + 900_000));
         assert_eq!(state.status.weekly_wait, None);
     }
 
@@ -998,14 +1003,15 @@ mod tests {
         state.begun = 7 * MIN;
         state.status.settings.interval_minutes = 60;
         for minute in 7..12 {
-            let outcome = state.finish(moment(WEEK_MS + minute * MIN, minute * MIN, GIB), &file);
-            assert!(outcome.message.is_none() && !outcome.weekly);
+            let message = state.finish(moment(WEEK_MS + minute * MIN, minute * MIN, GIB), &file);
+            assert_eq!((message, state.checks.last_weekly_at), (None, None));
             assert_eq!(state.status.weekly_wait.as_deref(), Some("start"));
             // A long schedule must not postpone the decision for people who open the app briefly.
             assert_eq!(state.pause(minute * MIN), Duration::from_millis((12 - minute) * MIN));
         }
-        let outcome = state.finish(moment(WEEK_MS + 12 * MIN, 12 * MIN, GIB), &file);
-        assert_eq!((outcome.message, outcome.weekly), (Some(LOW), true));
+        let message = state.finish(moment(WEEK_MS + 12 * MIN, 12 * MIN, GIB), &file);
+        assert_eq!(message, Some(LOW));
+        assert!(checked(&state, WEEK_MS + 12 * MIN));
         assert_eq!(state.pause(12 * MIN), Duration::from_secs(3600));
     }
 
@@ -1019,12 +1025,7 @@ mod tests {
         for step in 0..2 * 7 * 24 * 12 + 1 {
             let at = 100 * WEEK_MS + step * 5 * MIN;
             let free = if step > 0 && step / 36 % 2 == 0 { 3 } else { 9 } * GIB;
-            told.extend(
-                state
-                    .finish(moment(at, at, free), &file)
-                    .message
-                    .map(|m| (step / 288, m)),
-            );
+            told.extend(state.finish(moment(at, at, free), &file).map(|m| (step / 288, m)));
         }
         assert_eq!(told, [(0, FINISHED), (1, LOW), (7, LOW), (14, LOW)]);
     }
@@ -1066,12 +1067,14 @@ mod tests {
         for week in (1..4).rev() {
             state.checks.keep(start - week * WEEK_MS, Some((50 * GIB, 100 * GIB)));
         }
-        assert!(state.finish(moment(start, WEEK_MS, 50 * GIB), &file).weekly);
+        state.finish(moment(start, WEEK_MS, 50 * GIB), &file);
+        assert!(checked(&state, start));
         let mut saved = state.checks.clone();
         let mut decided = vec![];
         for minute in 1..=minutes {
-            let outcome = state.finish(moment(at + minute * MIN, WEEK_MS + minute * MIN, 50 * GIB), &file);
-            if outcome.weekly || outcome.message.is_some() {
+            let message = state.finish(moment(at + minute * MIN, WEEK_MS + minute * MIN, 50 * GIB), &file);
+            // Every weekly check tells its result.
+            if message.is_some() {
                 decided.push(minute);
             }
             if decided.is_empty() {
@@ -1106,14 +1109,15 @@ mod tests {
         let file = profile.path().join(CHECKS);
         let start = 100 * WEEK_MS;
         let mut state = weekly(profile.path());
-        assert!(state.finish(moment(start, WEEK_MS, 50 * GIB), &file).weekly);
+        state.finish(moment(start, WEEK_MS, 50 * GIB), &file);
+        assert!(checked(&state, start));
         let saved = Checks::read(&file);
         // After a restart the clock stands at 1970, and is right again ten minutes later.
         let mut state = weekly(profile.path());
         for minute in 0..60 {
             let at = if minute < 10 { 0 } else { start + DAY_MS } + minute * MIN;
-            let outcome = state.finish(moment(at, minute * MIN, 50 * GIB), &file);
-            assert!(outcome.message.is_none() && !outcome.weekly);
+            assert!(state.finish(moment(at, minute * MIN, 50 * GIB), &file).is_none());
+            assert!(checked(&state, start));
         }
         assert_eq!(Checks::read(&file), saved);
     }
@@ -1124,14 +1128,16 @@ mod tests {
         let file = profile.path().join(CHECKS);
         let mut state = weekly(profile.path());
         let ahead = 300 * WEEK_MS;
-        assert!(state.finish(moment(ahead, WEEK_MS, 50 * GIB), &file).weekly);
+        state.finish(moment(ahead, WEEK_MS, 50 * GIB), &file);
+        assert!(checked(&state, ahead));
         let saved = Checks::read(&file);
         // The clock is right after the restart, so no reading sees a jump.
         let mut state = weekly(profile.path());
         let mut decided = vec![];
         for minute in 0..60 {
-            let now = moment(100 * WEEK_MS + minute * MIN, minute * MIN, 50 * GIB);
-            if state.finish(now, &file).weekly {
+            let at = 100 * WEEK_MS + minute * MIN;
+            state.finish(moment(at, minute * MIN, 50 * GIB), &file);
+            if checked(&state, at) {
                 decided.push(minute);
             } else if decided.is_empty() {
                 assert_eq!(Checks::read(&file), saved);
@@ -1142,12 +1148,21 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_on_the_home_drive_is_not_a_second_drive() {
+        let home = Some((40 * GIB, 100 * GIB));
+        assert!(one_drive(Some((40 * GIB + 4096, 100 * GIB)), home));
+        assert!(!one_drive(Some((40 * GIB, 200 * GIB)), home));
+        assert!(!one_drive(Some((30 * GIB, 100 * GIB)), home));
+        assert!(!one_drive(None, home));
+    }
+
+    #[test]
     fn the_home_drive_warns_like_the_drive_for_work() {
         let mut state = State::default();
         for n in 1..=2 {
             let mut now = sample(n * 60_000, Some(50 * GIB), None);
             now.home = Some((GIB, 100 * GIB));
-            assert!(state.record(now).message.is_none(), "the weekly check is off");
+            assert!(state.record(now).is_none(), "the weekly check is off");
         }
         assert!(!state.status.low_space);
         assert_eq!(state.status.home_low_space, Some(true));

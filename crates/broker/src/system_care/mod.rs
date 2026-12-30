@@ -15,6 +15,7 @@ pub(crate) mod monitor;
 #[cfg(any(windows, target_os = "linux", test))]
 mod packages;
 pub(crate) mod permissions;
+pub(crate) mod release;
 pub(crate) mod removal;
 pub(crate) mod repairs;
 mod scan;

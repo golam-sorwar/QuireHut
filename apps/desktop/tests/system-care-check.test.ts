@@ -58,8 +58,8 @@ afterEach(() => {
 });
 describe('Care Check', () => {
   it('asks once about an open program, and again when another one started', async () => {
-    const gradle: CareItem = { ...sample, source: 'Gradle build cache', open: 'Java' };
-    const asked = { batch: '', outcomes: [{ id: 'a', name: gradle.name, bytes: 1024, status: 'ask', open: 'Java' }] };
+    const gradle: CareItem = { ...sample, source: 'Gradle build cache', open: ['Java'] };
+    const asked = { batch: '', outcomes: [{ id: 'a', name: gradle.name, bytes: 1024, status: 'ask', open: ['Java'] }] };
     let questions = 2;
     call.mockImplementation(async (name, args) => {
       if (name === 'careCaches') return args.browser ? { ...plan(web), items: [] } : plan(gradle);
@@ -89,6 +89,37 @@ describe('Care Check', () => {
     expect(call.mock.calls.filter(([name]) => name === 'careNothingInstalling')).toEqual([
       ['careNothingInstalling', { programs: ['Java'] }],
       ['careNothingInstalling', { programs: ['Java'] }],
+    ]);
+    expect(w.get('[data-testid=sc-check-outcome]').text()).toContain('1 held');
+  });
+  it('shows a build folder while Node is open, leaves it unselected and asks whether anything is building', async () => {
+    const build: CareItem = { ...sample, source: 'Project builds · demo', open: ['Node', 'Java'] };
+    const asked = { batch: '', outcomes: [{ id: 'a', name: build.name, bytes: 1024, status: 'ask', open: ['Node', 'Java'] }] };
+    let questions = 1;
+    call.mockImplementation(async (name, args) => {
+      if (name === 'careCaches') return args.browser ? { ...plan(web), items: [] } : plan(build);
+      if (name === 'careApply') return questions-- > 0 ? asked : { batch: 'batch-a', outcomes: [{ ...build, status: 'moved' }] };
+      return reply(name, args);
+    });
+    const w = open();
+    const press = async (id: string) => {
+      await w.get(`[data-testid=${id}]`).trigger('click');
+      await flushPromises();
+    };
+    await press('sc-start-check');
+    await press('sc-check-cleanup');
+    expect(w.get('[data-testid=sc-open-program]').text()).toContain(
+      'Node is open. If it is building or installing something now, wait until it has finished.',
+    );
+    expect(w.get<HTMLInputElement>('[data-testid=sc-check-item]').element.checked).toBe(false);
+    await w.get('[data-testid=sc-check-item]').setValue(true);
+    await press('sc-review-plan');
+    await press('sc-check-apply');
+    expect(w.get('[data-testid=sc-idle-question]').text()).toContain('Java is open.');
+    expect(w.get('[data-testid=sc-idle-yes]').text()).toBe('Nothing is building or installing');
+    await press('sc-idle-yes');
+    expect(call.mock.calls.filter(([name]) => name === 'careNothingInstalling')).toEqual([
+      ['careNothingInstalling', { programs: ['Node', 'Java'] }],
     ]);
     expect(w.get('[data-testid=sc-check-outcome]').text()).toContain('1 held');
   });

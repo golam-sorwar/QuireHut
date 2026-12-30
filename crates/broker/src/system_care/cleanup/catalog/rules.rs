@@ -111,25 +111,42 @@ const NODE: &[&str] = &["npm", "npx", "pnpm", "yarn"];
 /// A tool that installs packages or builds projects.
 pub(crate) struct Tool {
     own: &'static [&'static str],
-    /// The program that runs the tool, if the system lists the tool only under its name.
-    pub(crate) shared: Option<CareProgram>,
+    /// The programs that can run the tool, if the system lists the tool only under their name.
+    shared: &'static [CareProgram],
 }
 
 impl Tool {
     pub(crate) fn activity(&self) -> ToolActivity {
-        tool_activity(self.own, self.shared.map_or(&[], CareProgram::names))
+        tool_activity(self.own, self.shared)
     }
 }
 
-/// The tool that fills this source, if it is the cache of one.
+/// Build folders of all projects share their tools, whatever the project is called.
+const PROJECTS: &str = "Project builds";
+
+/// The part of a source name that decides about its tool.
+pub(crate) fn tool_source(source: &str) -> &str {
+    match source.split_once(" · ") {
+        Some((PROJECTS, _)) => PROJECTS,
+        _ => source,
+    }
+}
+
+/// The tool that fills this source, if it is the cache of one or a build folder.
 pub(crate) fn tool(source: &str) -> Option<Tool> {
+    if tool_source(source) == PROJECTS {
+        return Some(Tool {
+            own: BUILD_TOOLS,
+            shared: &[CareProgram::Node, CareProgram::Python, CareProgram::Java],
+        });
+    }
     let rule = rule_by_name(source)?;
-    let shared = match source {
-        "npm downloads" | "Yarn downloads" => Some(CareProgram::Node),
-        "pip downloads" => Some(CareProgram::Python),
-        "Gradle build cache" => Some(CareProgram::Java),
-        "Go build cache" | "golangci-lint cache" | "NuGet HTTP cache" | "CocoaPods cache" => None,
-        _ if rule.kind.package() => None,
+    let shared: &[CareProgram] = match source {
+        "npm downloads" | "Yarn downloads" => &[CareProgram::Node],
+        "pip downloads" => &[CareProgram::Python],
+        "Gradle build cache" => &[CareProgram::Java],
+        "Go build cache" | "golangci-lint cache" | "NuGet HTTP cache" | "CocoaPods cache" => &[],
+        _ if rule.kind.package() => &[],
         _ => return None,
     };
     Some(Tool {
@@ -1747,27 +1764,18 @@ const PROJECT_MANIFESTS: &[&str] = &[
 
 const PROJECT_BUILD_DIRS: &[&str] = &["node_modules", "target", "build", "dist", ".venv", ".next"];
 
-const BUILD_PROCESSES: &[&str] = &[
+/// Tools with a program name of their own. Node, Python and Java also run much else, so the person is asked.
+const BUILD_TOOLS: &[&str] = &[
     "cargo",
     "rustc",
-    "node",
     "npm",
+    "npx",
     "pnpm",
     "yarn",
     "bun",
     "deno",
-    "python",
-    "python3",
-    "python3.9",
-    "python3.10",
-    "python3.11",
-    "python3.12",
-    "python3.13",
-    "python3.14",
-    "python3.15",
     "pip",
     "uv",
-    "java",
     "gradle",
     "mvn",
     "go",
@@ -1837,7 +1845,11 @@ fn git_tracks_inside(project_root: &Path, folder: &str) -> std::result::Result<b
         pos = pos.checked_add(padded).ok_or(())?;
     }
     // The checksum ends the file. A split index keeps its other entries in a second file.
-    let mut rest = data.get(pos..data.len() - 20).ok_or(())?;
+    let mut rest = data
+        .len()
+        .checked_sub(20)
+        .and_then(|end| data.get(pos..end))
+        .ok_or(())?;
     while !rest.is_empty() {
         let head = rest.get(..8).ok_or(())?;
         if &head[..4] == b"link" {
@@ -2097,7 +2109,8 @@ pub(super) fn first_regular_file(dir: &Path) -> Option<PathBuf> {
 }
 
 /// Check whether `build_dir` (e.g. `<project>/node_modules`) meets all Phase 2.4 safety rules.
-pub(super) fn eligible_project_build_dir(build_dir: &Path, stop: &AtomicBool, check_processes: bool) -> Option<u64> {
+/// Whether a build may be running is a question for `Rules::tool_use`.
+pub(super) fn eligible_project_build_dir(build_dir: &Path, stop: &AtomicBool) -> Option<u64> {
     if !local(build_dir) || is_trap_path(build_dir) {
         return None;
     }
@@ -2126,21 +2139,13 @@ pub(super) fn eligible_project_build_dir(build_dir: &Path, stop: &AtomicBool, ch
     if git_tracks_inside(project_root, folder_name) != Ok(false) {
         return None;
     }
-    // 3. No active build running.
-    if check_processes && may_be_running(BUILD_PROCESSES) {
-        return None;
-    }
-    // 4. Contents hold no nested repo, env file or key, and all items are older than 30 days.
+    // 3. Contents hold no nested repo, env file or key, and all items are older than 30 days.
     let (bytes, latest) = folder_facts(build_dir, true, stop)?;
     quiet_since(latest, 30).then_some(bytes)
 }
 
 /// Automatically scan common project roots under `home` (bounded) for safe build folders.
-pub(super) fn discover_project_build_dirs(
-    home: &Path,
-    stop: &AtomicBool,
-    check_processes: bool,
-) -> (Vec<Pick>, CareSource) {
+pub(in super::super) fn discover_project_build_dirs(home: &Path, stop: &AtomicBool) -> (Vec<Pick>, CareSource) {
     let start = Instant::now();
     let mut picks = Vec::new();
     let mut seen_roots = std::collections::HashSet::new();
@@ -2164,7 +2169,7 @@ pub(super) fn discover_project_build_dirs(
     .collect();
     let mut visited = 0usize;
     let mut status = "Checked";
-    if check_processes && may_be_running(BUILD_PROCESSES) {
+    if tool(PROJECTS).is_some_and(|tool| tool.activity() == ToolActivity::Open) {
         roots.clear();
         status = "In use or locked";
     }
@@ -2187,12 +2192,12 @@ pub(super) fn discover_project_build_dirs(
                 .unwrap_or_else(|| "Project".into());
             for sub in PROJECT_BUILD_DIRS {
                 let candidate = dir.join(sub);
-                if let Some(bytes) = eligible_project_build_dir(&candidate, stop, false) {
+                if let Some(bytes) = eligible_project_build_dir(&candidate, stop) {
                     if let Some(sample) = first_regular_file(&candidate) {
                         if let Ok(target) = Target::new_folder(&candidate, bytes, &sample) {
                             picks.push(Pick {
                                 id: ff_jobs::id(),
-                                source: format!("Project builds · {project_name}"),
+                                source: format!("{PROJECTS} · {project_name}"),
                                 kind: Kind::ProjectFolder,
                                 target,
                                 keeper: None,
@@ -2223,7 +2228,7 @@ pub(super) fn discover_project_build_dirs(
     let source = CareSource {
         waiting: None,
         returns: None,
-        name: "Project builds".into(),
+        name: PROJECTS.into(),
         status: status.into(),
         count,
     };
@@ -2394,10 +2399,11 @@ mod tests {
         write_old(&nm.join("pkg/index.js"), b"module.exports = 1;");
         // Set folder mtimes back > 30 days too.
         let stop = AtomicBool::new(false);
+        crate::system_care::activity::set_test_programs(&[]);
 
         // Untouched, git-ignored, untracked, clean build folder IS eligible!
-        assert!(eligible_project_build_dir(&nm, &stop, false).is_some());
-        let (found, _) = discover_project_build_dirs(&home, &stop, false);
+        assert!(eligible_project_build_dir(&nm, &stop).is_some());
+        let (found, _) = discover_project_build_dirs(&home, &stop);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].kind, Kind::ProjectFolder);
         assert!(found[0].kind.trashable() && !found[0].kind.discardable());
@@ -2406,7 +2412,7 @@ mod tests {
         // Tracking even one file inside node_modules vetoes it.
         write_git_index(&proj, &["package.json", "node_modules/pkg/index.js"]);
         assert_eq!(git_tracks_inside(&proj, "node_modules"), Ok(true));
-        assert!(eligible_project_build_dir(&nm, &stop, false).is_none());
+        assert!(eligible_project_build_dir(&nm, &stop).is_none());
 
         // Restore clean git index, then add a secret .env inside node_modules -> must veto!
         write_git_index(&proj, &["package.json"]);
@@ -2428,7 +2434,7 @@ mod tests {
         let build = proj.join("build");
         write_old(&build.join("out.o"), b"obj");
         assert!(!git_ignores_folder(&proj, "build"));
-        assert!(eligible_project_build_dir(&build, &stop, false).is_none());
+        assert!(eligible_project_build_dir(&build, &stop).is_none());
     }
 
     #[test]
@@ -2442,17 +2448,17 @@ mod tests {
         write_git_index(&proj, &["package.json"]);
         write_old(&proj.join("dist/app.js"), b"built");
         write_old(&proj.join("src/pages/home.ts"), b"old source");
-        assert!(eligible_project_build_dir(&proj.join("dist"), &stop, false).is_some());
+        assert!(eligible_project_build_dir(&proj.join("dist"), &stop).is_some());
 
         // Only a file far below the project changed.
         fs::write(proj.join("src/pages/home.ts"), b"written yesterday").unwrap();
-        assert!(eligible_project_build_dir(&proj.join("dist"), &stop, false).is_none());
+        assert!(eligible_project_build_dir(&proj.join("dist"), &stop).is_none());
 
         write_old(&proj.join("src/pages/home.ts"), b"old source");
-        assert!(eligible_project_build_dir(&proj.join("dist"), &stop, false).is_some());
+        assert!(eligible_project_build_dir(&proj.join("dist"), &stop).is_some());
         fs::create_dir_all(proj.join(".git/logs")).unwrap();
         fs::write(proj.join(".git/logs/HEAD"), b"a new commit").unwrap();
-        assert!(eligible_project_build_dir(&proj.join("dist"), &stop, false).is_none());
+        assert!(eligible_project_build_dir(&proj.join("dist"), &stop).is_none());
     }
 
     #[test]
@@ -2472,6 +2478,14 @@ mod tests {
         split.extend_from_slice(&[0; 20]);
         fs::write(&path, split).unwrap();
         assert_eq!(git_tracks_inside(&proj, "build"), Err(()));
+
+        // A file that ends before its checksum refuses too.
+        for length in 12..20 {
+            let mut short = b"DIRC\0\0\0\x02\0\0\0\0".to_vec();
+            short.resize(length, 0);
+            fs::write(&path, short).unwrap();
+            assert_eq!(git_tracks_inside(&proj, "build"), Err(()), "{length} bytes");
+        }
 
         fs::write(&path, &whole).unwrap();
         fs::write(proj.join(".git/config"), "[extensions]\n\tobjectFormat = sha256\n").unwrap();

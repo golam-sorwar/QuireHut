@@ -3,6 +3,6 @@ import type { CareProgram } from "./CareProgram";
 
 export type CareOutcome = { id?: string, name: string, bytes: number, status: string, 
 /**
- * With `ask`: the program that the person has to look at first.
+ * With `ask`: the programs that the person has to look at first.
  */
-open?: CareProgram, };
+open?: Array<CareProgram>, };

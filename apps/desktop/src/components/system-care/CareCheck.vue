@@ -15,7 +15,7 @@ import { call } from '@/lib/bridge';
 import { acceptMonitor, background } from '@/lib/system-care/maintenance/background';
 import { browserCheck, waitingCaches, spaceLevel, warningLimit } from '@/lib/system-care/coverage';
 import IdleQuestion from './cleanup/IdleQuestion.vue';
-import { openProgram, openPrograms } from '@/lib/system-care/cleanup/idle';
+import { openNotes, openPrograms } from '@/lib/system-care/cleanup/idle';
 import CacheCoverage from './cleanup/CacheCoverage.vue';
 import { rooms, scene, steps, speed, hero, appCount, appLabel } from '@/lib/system-care/scenes';
 import { useCarePlan, shareCarePlan } from '@/lib/system-care/sharedPlan';
@@ -416,8 +416,8 @@ async function undoAll() {
       </button>
     </div>
     <CacheCoverage :drive="context.drive" :plans="[data.cleanup, data.privacy, data.folders]" />
-    <p v-for="program in openPrograms(rows.map((r) => r.item))" :key="program" class="care-note" data-testid="sc-open-program">
-      {{ openProgram(program) }} Its caches are not selected.
+    <p v-for="n in openNotes(rows.map((r) => r.item))" :key="n.program" class="care-note" data-testid="sc-open-program">
+      {{ n.words }} {{ n.builds ? 'Its caches and build folders are not selected.' : 'Its caches are not selected.' }}
     </p>
     <template v-if="!detailed">
       <div v-if="!groups.length" class="care-note">No eligible files in the locations checked.</div>

@@ -14,7 +14,7 @@ import CareIcon from '../CareIcon.vue';
 import { useCarePlan } from '@/lib/system-care/sharedPlan';
 import { appCount } from '@/lib/system-care/scenes';
 import IdleQuestion from './IdleQuestion.vue';
-import { openProgram, openPrograms, useIdle } from '@/lib/system-care/cleanup/idle';
+import { openNotes, useIdle } from '@/lib/system-care/cleanup/idle';
 import CacheCoverage from './CacheCoverage.vue';
 import ChangeTimeline from './ChangeTimeline.vue';
 import TidyDownloads from '../storage/TidyDownloads.vue';
@@ -658,7 +658,7 @@ async function confirm() {
         >
       </p>
       <CacheCoverage v-if="!copies && !leftover" :drive="context.drive" :plans="[plan]" />
-      <p v-for="program in openPrograms(plan.items)" :key="program" class="care-note">{{ openProgram(program) }}</p>
+      <p v-for="n in openNotes(plan.items)" :key="n.program" class="care-note">{{ n.words }}</p>
       <details v-if="plan.sources.length" :open="leftover">
         <summary>{{ leftover ? 'App cache check' : 'Cache locations checked' }}</summary>
         <ul class="care-list scroll" tabindex="0">
@@ -861,10 +861,11 @@ async function confirm() {
       </div>
       <p class="hint">
         Covers only caches that rebuild themselves, such as compiled scripts, browser page caches and build caches. Logs, reports,
-        temporary files, package downloads, copies, app leftovers and project builds stay until you act.
+        temporary files, package downloads, copies, app leftovers and project builds stay until you act. QuireHut frees expired
+        caches in the background, once your clock has run steadily for 15 minutes. Opening Recovery deletes nothing.
       </p>
       <p v-if="recovery.released" class="care-note" role="status" data-testid="sc-released">
-        {{ plural(recovery.released, 'held cache', 'held caches') }} released just now, as you chose above.
+        {{ plural(recovery.released, 'held cache', 'held caches') }} released since you opened QuireHut, as you chose above.
       </p>
       <p v-if="recovery.unavailable" class="care-note">
         {{ plural(recovery.unavailable, 'entry', 'entries') }} unavailable or changed. Only verified items are shown.

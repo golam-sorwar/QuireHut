@@ -9,7 +9,6 @@ import { fallingSpace } from '@/lib/system-care/performance/moments';
 import { bytes, plural } from '@/lib/format';
 import { settings as preferences } from '@/lib/store';
 import { grown } from '@/lib/system-care/maintenance/growth';
-import { gib } from '@/lib/system-care/maintenance/model';
 
 import WarningHistory from './WarningHistory.vue';
 import { previewThresholds } from '@/lib/system-care/maintenance/history';
@@ -123,8 +122,9 @@ function summary(reading: CareMonitorReading) {
   if (reading.reason === 'work') return 'Waiting for active jobs';
   if (reading.reason === 'power') return 'Waiting for confirmed external power';
   const readings = [];
-  if (settings?.minimumGiB || reading.free != null)
-    readings.push(reading.free == null ? 'Space unavailable' : bytes(reading.free) + ' · ' + gib(reading.free) + ' free');
+  // Often both folders are on one drive. Its space is shown once.
+  if (!reading.oneDrive && (settings?.minimumGiB || reading.free != null))
+    readings.push('Temporary drive ' + (reading.free == null ? 'unavailable' : bytes(reading.free) + ' free'));
   readings.push('Home drive ' + (reading.homeFree == null ? 'unavailable' : bytes(reading.homeFree) + ' free'));
   if (settings?.cpuPercent) readings.push(reading.cpu == null ? 'CPU pending or unavailable' : reading.cpu + '% CPU');
   return readings.join(' · ');

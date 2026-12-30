@@ -56,7 +56,7 @@ onMounted(check);
       </p>
       <p v-else-if="report.items.length" class="hint">
         No installed app was found for these names. They can hold settings or documents, so nothing is selected. A tool without a
-        window can also use such a folder. An app on a drive that is not connected can’t be seen.
+        window can also use such a folder. An app on a drive that is not connected can be missed, so connect your drives first.
       </p>
       <p v-if="!report.items.length">No such files were found.</p>
       <ul v-else>

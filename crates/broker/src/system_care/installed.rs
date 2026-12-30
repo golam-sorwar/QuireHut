@@ -106,6 +106,15 @@ fn object(path: &Path) -> Option<String> {
     path.canonicalize().ok().map(|p| p.to_string_lossy().into_owned())
 }
 
+/// What the system knows about an app that was not found in the usual places.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Known {
+    No,
+    /// The app was seen only on a drive that is not connected.
+    Away,
+    Yes,
+}
+
 #[derive(Default)]
 pub(super) struct Installed {
     /// An identifier in lower case, and the apps that contain it.
@@ -170,7 +179,7 @@ impl Installed {
 
     /// Whether an entry of the library belongs to `app`. `known` asks the system about an
     /// identifier that was not found in the usual places.
-    pub(super) fn belongs(&self, name: &str, app: &str, known: &dyn Fn(&str) -> bool) -> Belongs {
+    pub(super) fn belongs(&self, name: &str, app: &str, known: &dyn Fn(&str) -> Known) -> Belongs {
         let (entry, app) = (entry_id(name).to_ascii_lowercase(), app.to_ascii_lowercase());
         let own = |apps: &BTreeSet<String>| apps.iter().all(|a| *a == app);
         if entry == app {
@@ -189,7 +198,7 @@ impl Installed {
         // An app kept outside the usual places is found by asking for each longer name.
         let mut end = entry.len();
         while end > app.len() {
-            if known(&entry[..end]) && !self.ids.get(&entry[..end]).is_some_and(own) {
+            if known(&entry[..end]) != Known::No && !self.ids.get(&entry[..end]).is_some_and(own) {
                 return Belongs::Other;
             }
             end = entry[..end].rfind('.').unwrap_or(0);
@@ -202,17 +211,24 @@ impl Installed {
     }
 
     /// Whether nothing installed can own this identifier. `None` means it is not certain.
-    pub(super) fn orphan(&self, id: &str, known: &dyn Fn(&str) -> bool) -> Option<bool> {
+    pub(super) fn orphan(&self, id: &str, known: &dyn Fn(&str) -> Known) -> Option<bool> {
         let entry = id.to_ascii_lowercase();
         let mut end = entry.len();
+        let mut away = false;
         loop {
-            if self.ids.contains_key(&entry[..end]) || known(&entry[..end]) {
+            let known = known(&entry[..end]);
+            if self.ids.contains_key(&entry[..end]) || known == Known::Yes {
                 return Some(false);
             }
+            away |= known == Known::Away;
             match entry[..end].rfind('.') {
                 Some(at) => end = at,
                 None => break,
             }
+        }
+        // The app can come back with its drive and still need its files.
+        if away {
+            return None;
         }
         // The system brings these services. No app list can say whether a file of theirs is still needed.
         if self.system.iter().any(|name| entry == *name || begins(&entry, name)) {
@@ -234,9 +250,35 @@ impl Installed {
 #[cfg(target_os = "macos")]
 pub(super) use mac::{collect, places, read_bundle_id, running};
 
-/// Whether the system knows an app with this identifier anywhere, also on another connected drive.
-pub(super) fn known(id: &str) -> bool {
-    cfg!(windows) || places(id).iter().any(|p| p.exists() && !in_trash(p))
+/// Whether the system knows an app with this identifier anywhere, also on another drive.
+pub(super) fn known(id: &str) -> Known {
+    if cfg!(windows) {
+        Known::Yes
+    } else {
+        known_at(&places(id), Path::new("/Volumes"))
+    }
+}
+
+/// `volumes` holds one folder for each connected drive.
+fn known_at(places: &[PathBuf], volumes: &Path) -> Known {
+    let places = || places.iter().filter(|p| !in_trash(p));
+    if places().any(|p| p.exists()) {
+        Known::Yes
+    } else if places().any(|p| on_missing_drive(p, volumes)) {
+        Known::Away
+    } else {
+        Known::No
+    }
+}
+
+/// An empty folder can stay behind when a drive goes. It then lies on the drive of `volumes` itself.
+fn on_missing_drive(path: &Path, volumes: &Path) -> bool {
+    let Some(name) = path.strip_prefix(volumes).ok().and_then(|p| p.components().next()) else {
+        return false;
+    };
+    let drive = |path: &Path| object(path).and_then(|o| Some(o.split_once(':')?.0.to_owned()));
+    let found = drive(&volumes.join(name));
+    found.is_none() || found == drive(volumes)
 }
 
 #[cfg(target_os = "macos")]
@@ -602,8 +644,8 @@ pub(super) fn running(_: &str) -> bool {
 mod tests {
     use super::*;
 
-    fn unknown(_: &str) -> bool {
-        false
+    fn unknown(_: &str) -> Known {
+        Known::No
     }
 
     #[test]
@@ -621,7 +663,10 @@ mod tests {
         assert_eq!(of("com.example.BrowserTools"), Belongs::Other);
         assert_eq!(of("TEAM.com.example.Browser"), Belongs::Other);
         // An app outside the usual places is still another app.
-        let beta = |id: &str| id == "com.example.browser.beta";
+        let beta = |id: &str| match id {
+            "com.example.browser.beta" => Known::Yes,
+            _ => Known::No,
+        };
         assert_eq!(
             apps.belongs("com.example.Browser.beta.plist", "com.example.Browser", &beta),
             Belongs::Other
@@ -649,9 +694,34 @@ mod tests {
         assert_eq!(apps.orphan("md.example.Updater", &unknown), Some(false));
         // The same maker still has an app here.
         assert_eq!(apps.orphan("com.maker.updater", &unknown), None);
-        assert_eq!(apps.orphan("org.gone.Tool", &|id| id == "org.gone.tool"), Some(false));
+        let seen = |id: &str| if id == "org.gone.tool" { Known::Yes } else { Known::No };
+        assert_eq!(apps.orphan("org.gone.Tool", &seen), Some(false));
         apps.skipped.insert("Unread.app".into());
         assert_eq!(apps.orphan("org.gone.Tool", &unknown), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn files_of_an_app_on_a_drive_that_is_not_connected_are_never_sure() {
+        let d = tempfile::tempdir().unwrap();
+        let volumes = d.path().join("Volumes");
+        std::fs::create_dir_all(volumes.join("Left behind")).unwrap();
+        let app = |at: &str| vec![volumes.join(at).join("Studio.app")];
+        assert_eq!(known_at(&app("Backup"), &volumes), Known::Away);
+        assert_eq!(known_at(&app("Left behind"), &volumes), Known::Away);
+        // An app that was deleted from this computer or lies in a Trash is gone.
+        assert_eq!(known_at(&[d.path().join("Studio.app")], &volumes), Known::No);
+        assert_eq!(known_at(&app("Backup/.Trashes/501"), &volumes), Known::No);
+        assert_eq!(known_at(&[], &volumes), Known::No);
+
+        let apps = Installed::default();
+        let studio = |id: &str| match id {
+            "org.gone.studio" => known_at(&app("Backup"), &volumes),
+            _ => Known::No,
+        };
+        assert_eq!(apps.orphan("org.gone.Studio", &studio), None);
+        assert_eq!(apps.orphan("org.gone.Studio.helper", &studio), None);
+        assert_eq!(apps.orphan("org.gone.Other", &studio), Some(true));
     }
 
     #[test]

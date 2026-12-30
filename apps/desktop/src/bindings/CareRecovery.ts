@@ -3,6 +3,6 @@ import type { CareBatch } from "./CareBatch";
 
 export type CareRecovery = { batches: Array<CareBatch>, unavailable: number, 
 /**
- * Held caches that were deleted just now, because the person chose automatic release.
+ * Held caches that the automatic release freed since QuireHut was opened.
  */
 released: number, };

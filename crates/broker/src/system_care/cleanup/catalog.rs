@@ -601,21 +601,28 @@ pub(super) struct Rules {
 /// The processes that were open when the person said that nothing is installing.
 pub(super) type Idle = HashMap<CareProgram, Processes>;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) enum ToolUse {
     Free,
-    /// Only the person can say whether the open program is installing something.
-    Ask,
+    /// Only the person can say whether these open programs are installing or building something.
+    Ask(Vec<CareProgram>),
     Busy,
 }
 
-/// The program to name beside a cache that needs an answer first.
-pub(super) fn shared_program(source: &str) -> Option<CareProgram> {
-    let tool = rules::tool(source)?;
-    matches!(tool.activity(), ToolActivity::Shared(_))
-        .then_some(tool.shared)
-        .flatten()
+/// The programs to name beside a cache or build folder that needs an answer first.
+pub(super) fn open_programs(source: &str) -> Option<Vec<CareProgram>> {
+    match rules::tool(source)?.activity() {
+        ToolActivity::Shared(open) => Some(sorted(open.into_keys())),
+        _ => None,
+    }
 }
+
+fn sorted(programs: impl Iterator<Item = CareProgram>) -> Vec<CareProgram> {
+    let mut programs: Vec<_> = programs.collect();
+    programs.sort();
+    programs
+}
+
 impl Rules {
     pub(super) fn for_picks(items: &[Pick], idle: Idle) -> Self {
         let sources = items
@@ -660,19 +667,23 @@ impl Rules {
         };
         if let Some((name, at, found)) = &self.tool_sample {
             if name == &item.source && at.elapsed() < Duration::from_millis(250) {
-                return *found;
+                return found.clone();
             }
         }
         let found = match tool.activity() {
             ToolActivity::Closed => ToolUse::Free,
             ToolActivity::Open => ToolUse::Busy,
             // A process that started after the answer needs a new answer.
-            ToolActivity::Shared(now) => match tool.shared.and_then(|program| self.idle.get(&program)) {
-                Some(seen) if now.is_subset(seen) => ToolUse::Free,
-                _ => ToolUse::Ask,
-            },
+            ToolActivity::Shared(mut now) => {
+                now.retain(|program, open| !self.idle.get(program).is_some_and(|seen| open.is_subset(seen)));
+                if now.is_empty() {
+                    ToolUse::Free
+                } else {
+                    ToolUse::Ask(sorted(now.into_keys()))
+                }
+            }
         };
-        self.tool_sample = Some((item.source.clone(), Instant::now(), found));
+        self.tool_sample = Some((item.source.clone(), Instant::now(), found.clone()));
         found
     }
 
@@ -686,10 +697,11 @@ impl Rules {
     }
 
     pub(super) fn eligible(&mut self, item: &Pick) -> bool {
-        self.tool_use(item) == ToolUse::Free
-            && self.known(item)
+        self.known(item)
             && rules::rule_by_name(&item.source)
                 .is_none_or(|rule| rules::rule_accepts_content(rule, &item.target.path()))
+            // Reading a large folder takes time, so this comes last.
+            && self.tool_use(item) == ToolUse::Free
     }
 
     fn known(&mut self, item: &Pick) -> bool {
@@ -698,7 +710,7 @@ impl Rules {
         }
         if item.kind == Kind::ProjectFolder {
             let path = item.target.path();
-            return rules::eligible_project_build_dir(&path, &AtomicBool::new(false), true).is_some()
+            return rules::eligible_project_build_dir(&path, &AtomicBool::new(false)).is_some()
                 && item.target.open_dir().is_ok();
         }
         if item.kind == Kind::CacheFolder {
@@ -832,7 +844,7 @@ pub(super) fn folders(protected: bool, personal: bool, stop: &AtomicBool) -> Res
     result.picks.extend(picks);
     result.sources.extend(sources);
     if personal {
-        let (picks, source) = rules::discover_project_build_dirs(&home, stop, true);
+        let (picks, source) = rules::discover_project_build_dirs(&home, stop);
         result.picks.extend(picks);
         result.sources.push(source);
     } else {
@@ -1446,6 +1458,7 @@ mod tests {
         assert!(!held.path().exists());
         let rec = cleanup::Cleanup::default().recovery(&home).unwrap();
         assert_eq!((rec.batches.len(), rec.unavailable), (0, 0));
+        cleanup::capacity(&root, 1).unwrap();
         assert!(!dir.path.exists());
     }
 }

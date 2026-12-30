@@ -29,7 +29,7 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
         Mutex,
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -126,7 +126,7 @@ struct CacheWait {
 }
 
 /// A program that runs package and build tools, and much else.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub enum CareProgram {
     Node,
@@ -135,7 +135,7 @@ pub enum CareProgram {
 }
 
 impl CareProgram {
-    fn names(self) -> &'static [&'static str] {
+    pub(super) fn names(self) -> &'static [&'static str] {
         match self {
             Self::Node => &["node"],
             Self::Python => &[
@@ -163,10 +163,10 @@ struct CareItem {
     keeper: Option<String>,
     bytes: u64,
     modified: u64,
-    /// This program is open and could be installing something into this cache.
+    /// These programs are open and could be working with this cache or build folder.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
-    open: Option<CareProgram>,
+    open: Option<Vec<CareProgram>>,
 }
 
 #[derive(Serialize, TS)]
@@ -174,7 +174,7 @@ struct CareItem {
 pub(crate) struct CareRecovery {
     batches: Vec<CareBatch>,
     unavailable: usize,
-    /// Held caches that were deleted just now, because the person chose automatic release.
+    /// Held caches that the automatic release freed since QuireHut was opened.
     released: usize,
 }
 
@@ -218,10 +218,10 @@ struct CareOutcome {
     name: String,
     bytes: u64,
     status: String,
-    /// With `ask`: the program that the person has to look at first.
+    /// With `ask`: the programs that the person has to look at first.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
-    open: Option<CareProgram>,
+    open: Option<Vec<CareProgram>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -473,6 +473,8 @@ pub(crate) struct Cleanup {
     change: Mutex<()>,
     /// When the person said that a program installs nothing, and its processes at that time.
     idle: Mutex<HashMap<CareProgram, (Instant, Processes)>>,
+    /// How many held caches the automatic release freed.
+    released: AtomicUsize,
     /// Ends the comparison of large copies. What was not compared stays in place.
     stop: AtomicBool,
 }
@@ -583,9 +585,10 @@ impl Cleanup {
         let items = picks
             .iter()
             .map(|pick| CareItem {
-                open: *open
-                    .entry(pick.source.as_str())
-                    .or_insert_with(|| catalog::shared_program(&pick.source)),
+                open: open
+                    .entry(catalog::rules::tool_source(&pick.source))
+                    .or_insert_with_key(|source| catalog::open_programs(source))
+                    .clone(),
                 ..pick.item()
             })
             .collect();
@@ -612,17 +615,17 @@ impl Cleanup {
         })
     }
 
-    /// The person looked at these open programs and says that they install nothing. The answer
+    /// The person looked at these open programs and says that they install or build nothing. The answer
     /// covers only the processes of this moment, and only for as long as a review lasts.
     pub(crate) fn nothing_installing(&self, programs: &[CareProgram]) -> Result<()> {
+        let mut seen = match tool_activity(&[], programs) {
+            ToolActivity::Closed => HashMap::new(),
+            ToolActivity::Shared(seen) => seen,
+            ToolActivity::Open => return Err(FfError::invalid("the open programs could not be read")),
+        };
+        let mut idle = self.idle.lock().unwrap_or_else(|e| e.into_inner());
         for program in programs {
-            let seen = match tool_activity(&[], program.names()) {
-                ToolActivity::Closed => HashSet::new(),
-                ToolActivity::Shared(seen) => seen,
-                ToolActivity::Open => return Err(FfError::invalid("the open programs could not be read")),
-            };
-            let mut idle = self.idle.lock().unwrap_or_else(|e| e.into_inner());
-            idle.insert(*program, (Instant::now(), seen));
+            idle.insert(*program, (Instant::now(), seen.remove(program).unwrap_or_default()));
         }
         Ok(())
     }
@@ -640,7 +643,7 @@ impl Cleanup {
         let mut rules = catalog::Rules::for_tools(self.idle());
         let outcomes: Vec<_> = picks
             .map(|p| match rules.tool_use(p) {
-                ToolUse::Ask => outcome(p, "ask"),
+                ToolUse::Ask(open) => asking(p, open),
                 _ => outcome(p, "waiting"),
             })
             .collect();
@@ -912,20 +915,20 @@ impl Cleanup {
                     }
                 })
             })();
-            let status = if result.is_ok() {
+            let end = if result.is_ok() {
                 touched_parents.insert(p.target.parent.path.as_path());
-                "moved"
+                outcome(p, "moved")
             } else if fs::symlink_metadata(p.held(&dir)?.path()).is_ok() {
                 touched_parents.insert(p.target.parent.path.as_path());
-                "unverified"
+                outcome(p, "unverified")
             } else {
                 left_alone(&mut rules, p)
             };
             broker.shell.emit(crate::Event::CareProgress {
                 item: p.id.clone(),
-                status: status.into(),
+                status: end.status.clone(),
             });
-            outcomes.push(outcome(p, status));
+            outcomes.push(end);
         }
         // The receipt was synced before the first move; sync each touched folder once at the end.
         if !touched_parents.is_empty() {
@@ -960,29 +963,22 @@ impl Cleanup {
         Ok(())
     }
 
-    /// Release what is old enough, if that was chosen, and say how much it was.
-    pub(crate) fn recovery_after_release(&self, broker: &Broker, days: Option<u32>) -> Result<CareRecovery> {
-        let released = days.map_or(Ok(0), |days| self.release_expired(broker, days, now()));
-        let mut report = self.recovery(broker.config())?;
-        report.released = released.unwrap_or(0);
-        Ok(report)
-    }
-
+    /// Lists what is held. Nothing is ever deleted here.
     pub(crate) fn recovery(&self, config: &Path) -> Result<CareRecovery> {
         let _guard = self.change.try_lock().map_err(|_| invalid())?;
         let mut batches = vec![];
         let mut unavailable = 0;
+        let released = self.released.load(Relaxed);
         let mut available = MAX_HELD;
         if matches!(config.join("system-care").try_exists(), Ok(false)) {
             return Ok(CareRecovery {
                 batches,
                 unavailable,
-                released: 0,
+                released,
             });
         }
         let root = vault(config, false)?;
         let _lock = lock_vault(&root)?;
-        reconcile_empty(&root)?;
         for entry in fs::read_dir(&root.path)?.take(MAX_BATCHES + 2) {
             let Ok(e) = entry else {
                 unavailable += 1;
@@ -993,7 +989,10 @@ impl Cleanup {
             }
             let batch = e.file_name().to_string_lossy().to_string();
             let Ok((dir, receipt)) = read_receipt(&root, &batch) else {
-                unavailable += 1;
+                // A crash can leave an empty folder. The next move clears it away.
+                if !fs::read_dir(e.path()).is_ok_and(|mut it| it.next().is_none()) {
+                    unavailable += 1;
+                }
                 continue;
             };
             let mut items = vec![];
@@ -1041,7 +1040,7 @@ impl Cleanup {
         Ok(CareRecovery {
             batches,
             unavailable,
-            released: 0,
+            released,
         })
     }
 
@@ -1117,7 +1116,7 @@ impl Cleanup {
             }
             // Going back is always possible: it never replaces a file.
             if discard && rules.tool_use(p) != ToolUse::Free {
-                outcomes.push(outcome(p, left_alone(&mut rules, p)));
+                outcomes.push(left_alone(&mut rules, p));
                 continue;
             }
             let lease = (p.kind == Kind::Project).then(|| catalog::project_lease(p));
@@ -1194,7 +1193,10 @@ impl Cleanup {
             return Err(invalid());
         }
         let selected = checked_selection(ids, &receipt.picks)?;
-        if let Some(question) = self.question(receipt.picks.iter().filter(|p| selected.contains(p.id.as_str()))) {
+        // A build folder already left its project, so no build can be working with it.
+        let in_use = |p: &Pick| p.kind != Kind::ProjectFolder;
+        let chosen = receipt.picks.iter().filter(|p| selected.contains(p.id.as_str()));
+        if let Some(question) = self.question(chosen.filter(|p| in_use(p))) {
             return Ok(question);
         }
         let mut outcomes = Vec::with_capacity(ids.len());
@@ -1205,8 +1207,8 @@ impl Cleanup {
                 outcomes.push(outcome(p, "skipped"));
                 continue;
             }
-            if rules.tool_use(p) != ToolUse::Free {
-                outcomes.push(outcome(p, left_alone(&mut rules, p)));
+            if in_use(p) && rules.tool_use(p) != ToolUse::Free {
+                outcomes.push(left_alone(&mut rules, p));
                 continue;
             }
             let allowed = !self.stopped()
@@ -1256,6 +1258,7 @@ impl Cleanup {
 
     /// Release expired, rebuildable cache items held in Recovery when opted in (7 or 30 days).
     /// Package downloads, thumbnails, copies, app leftovers and project files are never touched.
+    /// `now_ms` must come from a clock that can be believed.
     pub(crate) fn release_expired(&self, broker: &Broker, days: u32, now_ms: u64) -> Result<usize> {
         if !matches!(days, 7 | 30) {
             return Err(invalid());
@@ -1277,7 +1280,8 @@ impl Cleanup {
             let Ok((dir, receipt)) = read_receipt(&root, &batch) else {
                 continue;
             };
-            if receipt.when == 0 || receipt.when > cutoff {
+            // A group from the future has no known age.
+            if receipt.when == 0 || receipt.when > now_ms || receipt.when > cutoff {
                 continue;
             }
             // Nobody is there to ask, so an earlier answer does not count here.
@@ -1306,6 +1310,7 @@ impl Cleanup {
             }
             tidy(&dir);
         }
+        self.released.fetch_add(released, Relaxed);
         Ok(released)
     }
 }
@@ -1324,9 +1329,8 @@ fn checked_selection<'a>(ids: &'a [String], picks: &[Pick]) -> Result<HashSet<&'
 
 fn capacity(root: &Root, requested: usize) -> Result<()> {
     root.check()?;
-    if fs::read_dir(&root.path)?.take(MAX_BATCHES + 1).count() > MAX_BATCHES {
-        reconcile_empty(root)?;
-    }
+    // Only a new move clears empty records away. Looking at Recovery never does.
+    reconcile_empty(root)?;
     // Count actual held objects, not old receipt entries already restored.
     // Unknown files consume the budget, but can never be silently discarded.
     let mut held = requested;
@@ -1381,26 +1385,30 @@ fn journal(root: &Root, batch: &str, receipt: &Receipt) -> Result<Root> {
 }
 
 /// Why an item stays where it is, when the check just before the change refused it.
-fn left_alone(rules: &mut catalog::Rules, p: &Pick) -> &'static str {
+fn left_alone(rules: &mut catalog::Rules, p: &Pick) -> CareOutcome {
     match rules.tool_use(p) {
-        ToolUse::Free => "skipped",
-        ToolUse::Ask => "ask",
-        ToolUse::Busy => "in-use",
+        ToolUse::Free => outcome(p, "skipped"),
+        ToolUse::Ask(open) => asking(p, open),
+        ToolUse::Busy => outcome(p, "in-use"),
+    }
+}
+
+fn asking(p: &Pick, open: Vec<CareProgram>) -> CareOutcome {
+    CareOutcome {
+        open: Some(open),
+        ..outcome(p, "ask")
     }
 }
 
 fn outcome(p: &Pick, status: &str) -> CareOutcome {
     CareOutcome {
-        open: (status == "ask")
-            .then(|| catalog::rules::tool(&p.source)?.shared)
-            .flatten(),
+        open: None,
         id: Some(p.id.clone()),
         name: p.item().name,
         bytes: p.target.size(),
         status: status.into(),
     }
 }
-
 fn new_directory(path: &Path) -> Result<Root> {
     #[cfg(unix)]
     {
@@ -1753,8 +1761,11 @@ mod tests {
         let journal = new_directory(&root.path.join(ff_jobs::id())).unwrap();
         settings::write(&journal.path.join("receipt.json"), &r).unwrap();
         let report = Cleanup::default().recovery(d.path()).unwrap();
+        assert_eq!((report.batches.len(), report.unavailable), (1, 0));
+        // Looking changes nothing. The next move clears the empty records away.
+        assert!(abandoned.path.exists() && journal.path.exists());
+        capacity(&root, 1).unwrap();
         assert!(!abandoned.path.exists() && !journal.path.exists());
-        assert_eq!(report.batches.len(), 1);
         assert!(report.batches[0].cache);
         assert_eq!(report.batches[0].items.len(), 1);
         assert_eq!(fs::read(d.path().join("two")).unwrap(), b"cache entry");
@@ -2050,7 +2061,7 @@ mod tests {
         assert_eq!(question["batch"], "");
         assert_eq!(question["outcomes"][0]["status"], "waiting");
         assert_eq!(question["outcomes"][1]["status"], "ask");
-        assert_eq!(question["outcomes"][1]["open"], "Node");
+        assert_eq!(question["outcomes"][1]["open"], serde_json::json!(["Node"]));
         let programs = vec![CareProgram::Node];
         broker.run(crate::Command::CareNothingInstalling { programs }).unwrap();
         let m_res = discard(&mixed_batch, &mixed_ids, "DELETE").unwrap();
@@ -2101,6 +2112,90 @@ mod tests {
     }
 
     #[test]
+    fn a_build_folder_needs_an_answer_while_node_is_open_and_stays_while_a_build_tool_runs() {
+        use super::super::activity::set_test_programs;
+        let d = tempfile::Builder::new().prefix("care-build-").tempdir().unwrap();
+        let base = d.path().canonicalize().unwrap();
+        let broker = Broker::new(
+            std::sync::Arc::new(QuietShell),
+            crate::Places {
+                worker: base.join("unused"),
+                config: base.join("config"),
+                cache: base.join("cache"),
+                version: "test".into(),
+            },
+        )
+        .unwrap();
+        let project = base.join("home/Projects/demo");
+        let put = |name: &str, data: &[u8]| {
+            let path = project.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, data).unwrap();
+            let file = File::options().write(true).open(&path).unwrap();
+            file.set_modified(UNIX_EPOCH + Duration::from_secs(100_000)).unwrap();
+        };
+        put("package.json", b"{}");
+        put(".gitignore", b"dist/\n");
+        put(".git/config", b"[core]\n");
+        put(".git/index", &[b"DIRC\0\0\0\x02\0\0\0\0".as_slice(), &[0; 20]].concat());
+        put("dist/app.js", b"made up");
+        let dist = project.join("dist");
+
+        let find = || catalog::rules::discover_project_build_dirs(&base.join("home"), &AtomicBool::new(false));
+        let review = |cleanup: &Cleanup| {
+            let plan = cleanup.remember(find().0, 0, false, vec![]).unwrap();
+            (plan.plan, plan.items[0].id.clone(), plan.items[0].open.clone())
+        };
+        let node = Some(vec![CareProgram::Node]);
+        let cleanup = Cleanup::default();
+        let apply = |plan: &str, id: &str| cleanup.apply(&broker, plan, vec![id.to_owned()]).unwrap();
+
+        // A build tool that runs keeps the folder out of the review.
+        set_test_programs(&["cargo"]);
+        assert_eq!((find().0.len(), find().1.status.as_str()), (0, "In use or locked"));
+
+        // Without an answer the folder is found, and stays.
+        set_test_programs(&["node"]);
+        let (plan, id, open) = review(&cleanup);
+        assert_eq!(open, node);
+        let asked = apply(&plan, &id);
+        assert!(asked.batch.is_empty() && dist.exists());
+        assert_eq!(
+            (asked.outcomes[0].status.as_str(), &asked.outcomes[0].open),
+            ("ask", &node)
+        );
+
+        // The answer covers neither another process nor another program.
+        cleanup.nothing_installing(&[CareProgram::Node]).unwrap();
+        set_test_programs(&["node", "node", "java"]);
+        let asked = apply(&plan, &id);
+        assert_eq!(asked.outcomes[0].open, Some(vec![CareProgram::Node, CareProgram::Java]));
+        assert!(dist.exists());
+
+        // A build tool that starts later still blocks, whatever was answered.
+        cleanup
+            .nothing_installing(&[CareProgram::Node, CareProgram::Java])
+            .unwrap();
+        set_test_programs(&["node", "cargo"]);
+        assert_eq!(apply(&plan, &id).outcomes[0].status, "in-use");
+        assert!(dist.exists());
+
+        set_test_programs(&["node"]);
+        let (plan, id, _) = review(&cleanup);
+        let moved = apply(&plan, &id);
+        assert_eq!(moved.outcomes[0].status, "moved");
+        assert!(!dist.exists() && project.join("package.json").exists());
+
+        // It left the project already, so an open program is no reason to keep it out of the Trash.
+        set_test_programs(&["cargo"]);
+        assert_eq!(
+            cleanup.trash(&broker, &moved.batch, &[id]).unwrap().outcomes[0].status,
+            "trashed"
+        );
+        take_test_trashed();
+    }
+
+    #[test]
     fn a_folder_stays_while_a_file_inside_is_open_or_a_reference() {
         let d = tempfile::Builder::new().prefix("care-open-inside-").tempdir().unwrap();
         let base = d.path().canonicalize().unwrap();
@@ -2130,7 +2225,7 @@ mod tests {
     }
 
     #[test]
-    fn automatic_release_frees_only_expired_rebuildable_caches_when_enabled() {
+    fn only_the_background_frees_expired_rebuildable_caches_and_opening_recovery_never_does() {
         use std::sync::Arc;
         let d = tempfile::Builder::new().prefix("care-autorelease-").tempdir().unwrap();
         let base = d.path().canonicalize().unwrap();
@@ -2187,10 +2282,24 @@ mod tests {
         let old_leftover = stage("l1", Kind::Leftover, "Discord", old_ms, None);
         let old_project = stage("p1", Kind::Project, "Rust · incremental builds", old_ms, None);
 
-        // Off by default: CareRecovery releases nothing.
-        let reply = broker.run(crate::Command::CareRecovery).unwrap();
-        let crate::Reply::Json(val) = reply else { panic!("json") };
-        assert_eq!(val["batches"].as_array().unwrap().len(), 7);
+        let ahead = stage(
+            "s3",
+            Kind::Script,
+            "VS Code · compiled scripts",
+            current_ms + 86_400_000,
+            None,
+        );
+        let listed = || {
+            let reply = broker.run(crate::Command::CareRecovery).unwrap();
+            let crate::Reply::Json(val) = reply else { panic!("json") };
+            val
+        };
+        assert_eq!(listed()["batches"].as_array().unwrap().len(), 8);
+
+        // Off by default: the background releases nothing.
+        assert_eq!(broker.care_monitor().settings.weekly, None);
+        broker.release_held_caches(current_ms);
+        assert_eq!(listed()["batches"].as_array().unwrap().len(), 8);
 
         // Invalid day choices are rejected; 7 and 30 are accepted.
         let bad = crate::Settings {
@@ -2212,8 +2321,23 @@ mod tests {
             })
             .unwrap();
 
-        let reply = broker.run(crate::Command::CareRecovery).unwrap();
-        let crate::Reply::Json(val) = reply else { panic!("json") };
+        // Opening Recovery shows expired caches and leaves them.
+        for _ in 0..2 {
+            let val = listed();
+            assert_eq!(val["batches"].as_array().unwrap().len(), 8);
+            assert_eq!(val["released"], 0);
+        }
+
+        // A clock that jumps ahead makes everything look expired. Nothing goes until it ran evenly again.
+        let (mut clock, minute) = (super::super::release::EvenClock::default(), 60_000);
+        clock.release(&broker, current_ms - 400 * 86_400_000, 0);
+        clock.release(&broker, current_ms, 20 * minute);
+        clock.release(&broker, current_ms + 10 * minute, 30 * minute);
+        assert_eq!(listed()["batches"].as_array().unwrap().len(), 8);
+
+        // The weekly check is off, and the background releases all the same.
+        clock.release(&broker, current_ms + 15 * minute, 35 * minute);
+        let val = listed();
         let remaining: Vec<&str> = val["batches"]
             .as_array()
             .unwrap()
@@ -2223,7 +2347,7 @@ mod tests {
         assert!(!remaining.contains(&old_script.as_str()));
         assert!(!remaining.contains(&old_browser.as_str()));
         assert_eq!(val["released"], 2, "the person is told what was released");
-        for kept in [&fresh_script, &old_npm, &old_copy, &old_leftover, &old_project] {
+        for kept in [&fresh_script, &old_npm, &old_copy, &old_leftover, &old_project, &ahead] {
             assert!(remaining.contains(&kept.as_str()), "must keep {kept}");
         }
     }

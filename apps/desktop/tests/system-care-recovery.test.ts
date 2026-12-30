@@ -65,7 +65,7 @@ afterEach(() => {
 describe('cleanup review and recovery', () => {
   it('leaves held downloads in Recovery when something may be installing', async () => {
     const held = { ...cache, source: 'npm downloads' };
-    const outcome = { id: held.id, name: held.name, bytes: held.bytes, status: 'ask', open: 'Node' };
+    const outcome = { id: held.id, name: held.name, bytes: held.bytes, status: 'ask', open: ['Node'] };
     call.mockImplementation(async (name) =>
       name === 'careRecovery'
         ? { ...records, batches: [{ batch: 'held', cache: true, when: 1, items: [held] }] }
@@ -287,7 +287,7 @@ describe('cleanup review and recovery', () => {
       batches: [{ batch: 'secret-copies', cache: false, when: 3000, items: [copy] }],
     });
     await click('recovery');
-    expect(panel.get(field('released')).text()).toContain('2 held caches released just now');
+    expect(panel.get(field('released')).text()).toContain('2 held caches released since you opened QuireHut');
     await click('trash-batch');
     call.mockResolvedValueOnce({ batch: 'secret-copies', outcomes: [{ ...copy, status: 'untrashed' }] });
     await click('clean-confirm');

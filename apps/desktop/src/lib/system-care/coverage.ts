@@ -33,7 +33,7 @@ export function waitingCaches(...plans: (CarePlan | null | undefined)[]) {
         const prefix = plan.limited || s.status === 'Partial' ? 'At least ' : '';
         return [
           ...(s.name === 'Project builds' && s.status === 'In use or locked'
-            ? ['Build folders of projects · Not checked. Quit Node, Python and other build tools, then check again.']
+            ? ['Build folders of projects · Not checked. Quit Cargo, npm and other build tools, then check again.']
             : []),
           ...(s.name === 'Project builds' && s.status === 'Partial'
             ? ['Build folders of projects · Only part of your project folders was checked.']
