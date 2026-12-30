@@ -659,20 +659,38 @@ def run(options, cycle, home):
             report(cycle=cycle, stage="blank-tab-panels")
         else:
             production_check(process, window, cycle, options.samples)
+
+        def reply(deadline):
+            # Read exactly one short frame. A buffered readline can hide the
+            # next heartbeat from select or block forever on a partial reply.
+            line = bytearray()
+            while len(line) < 64 and (left := deadline - monotonic()) > 0:
+                if not select.select([process.stdout], [], [], left)[0]:
+                    break
+                byte = os.read(process.stdout.fileno(), 1)
+                if not byte or byte == b"\n":
+                    return bytes(line) if byte else None
+                line.extend(byte)
+            return None
+
         close = monotonic()
         process.stdin.write(b"prepare:1\n")
         process.stdin.flush()
         review = bool(options.project or options.draft or options.links)
         if review:
-            if not select.select([process.stdout], [], [], 5)[0] or process.stdout.readline() != b"close:1:asking\n":
+            if reply(close + 5) != b"close:1:asking":
                 raise RuntimeError("Browser did not ask before ending temporary sessions")
             x("windowfocus", "--sync", window)
             x("key", "Tab", "Return")
-        if not select.select([process.stdout], [], [], 5)[0] or process.stdout.readline() != b"close:1:clear\n":
+        deadline = monotonic() + 5
+        answer = reply(deadline)
+        while review and answer == b"close:1:asking":
+            answer = reply(deadline)
+        if answer != b"close:1:clear":
             raise RuntimeError("Browser did not approve the close request")
         process.stdin.write(b"commit:1\n")
         process.stdin.flush()
-        if not select.select([process.stdout], [], [], 5)[0] or process.stdout.readline() != b"close:1:leaving\n":
+        if reply(monotonic() + 5) != b"close:1:leaving":
             raise RuntimeError("Browser did not confirm shutdown")
         if process.wait(timeout=10):
             raise RuntimeError(f"Browser exited with {process.returncode}")

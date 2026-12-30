@@ -75,6 +75,21 @@ class Measurements(unittest.TestCase):
         self.assertEqual(exit_row["stage"], "helper-exit")
         self.assertEqual(closed["remaining"], [])
 
+    def test_a_slow_close_review_can_send_more_than_one_heartbeat(self):
+        python = subprocess.Popen
+        self.probe.return_value.stdout = json.dumps({**TRIAL, "mode": "live", "features": {
+            **TRIAL["features"], "project-preview": True}})
+
+        def launch(command, **kwargs):
+            code = ("input(); print('ready', flush=True); input(); "
+                    "print('close:1:asking\\nclose:1:asking\\nclose:1:clear', flush=True); "
+                    "assert input() == 'commit:1'; print('close:1:leaving', flush=True)")
+            return python([sys.executable, "-c", code], **kwargs)
+
+        with patch.object(subprocess, "Popen", side_effect=launch), patch.object(collector, "project_check"):
+            self.cli("--project")
+        self.assertEqual(self.rows()[-1]["stage"], "closed")
+
     def test_exit_without_a_matching_commit_reply_is_not_a_clean_close(self):
         python = subprocess.Popen
 
