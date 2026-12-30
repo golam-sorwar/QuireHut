@@ -59,6 +59,10 @@ export const keyOf = (p: MdPart): string => `${p[0]}:${p[1]}`;
 const PAUSE = 1500;
 /** In large documents, group waiting words after this many milliseconds. */
 const SLOW = 200;
+const unconfirmed = {
+  code: 'verificationFailed',
+  detail: 'the latest text could not be confirmed. Keep this tab open and try saving again',
+};
 
 export class Desk {
   readonly session: string;
@@ -106,7 +110,7 @@ export class Desk {
   private sent = 0;
   private known = 0;
   /** What waits for a number of changes, and goes before everything that was written after them. */
-  private guests: { from: number; run: () => Promise<void> }[] = [];
+  private guests: { from: number; run: () => Promise<void>; reject: (error: unknown) => void }[] = [];
   private past: Past[] = [];
   private future: Past[] = [];
   /** Steps taken back that only the engine knew. */
@@ -126,6 +130,7 @@ export class Desk {
     this.lines.set(o.text);
     this.moods.reset();
     this.queue = [];
+    this.failed = false;
     this.known = this.made;
     this.past = [];
     this.future = [];
@@ -193,7 +198,6 @@ export class Desk {
     if (this.past.length > 5000) this.past.shift();
     this.future = [];
     this.behind = 0;
-    this.saved.value = false;
     this.send({ step: { step: 'change', change: c, before, joined: !!own }, made: [made] });
     return true;
   }
@@ -244,20 +248,16 @@ export class Desk {
   }
   /** Steps from before a crash are only known to the engine. */
   private async older(step: 'undo' | 'redo'): Promise<void> {
-    await this.flush();
+    const version = this.version.value;
+    while (this.running) await this.running;
+    // A newer edit or Redo moved the head of the local history while we waited.
+    if (this.failed || this.locked || version !== this.version.value) return;
     if (step === 'undo' ? !this.state.value.undo : !this.behind) return;
     this.frozen.value = true;
     try {
-      const r = await this.wish({ ask: 'steps', steps: [{ step }] });
-      if (r.answer.type !== 'patch' || !r.answer.data[1]) return;
-      const c = r.answer.data[1];
-      const m = this.make(c.edits);
-      this.follow(r.answer.data[0], [{ step: { step }, made: [m] }]);
-      this.selection.value = { ...c.selection };
-      this.behind += step === 'undo' ? 1 : -1;
-      this.saved.value = r.saved;
-    } catch (e) {
-      report(e);
+      // Keep saves behind this step too. Its edits arrive with the reply.
+      this.send({ step: { step }, made: [] });
+      await this.flush();
     } finally {
       this.frozen.value = false;
       this.marks();
@@ -266,6 +266,7 @@ export class Desk {
 
   // ---- the engine ----
   private send(w: Waiting): void {
+    this.saved.value = false;
     this.queue.push(w);
     this.made++;
     this.marks();
@@ -280,7 +281,19 @@ export class Desk {
   private async pump(): Promise<void> {
     // Keys that follow each other within one frame travel together.
     await new Promise((r) => setTimeout(r));
-    while (this.queue.length) {
+    while (this.failed || this.queue.length) {
+      if (this.failed) {
+        try {
+          await this.repair();
+        } catch {
+          // The source still holds every edit. Never apply offsets to an older copy.
+          this.queue = [];
+          if (!this.guests.length) report(unconfirmed);
+          return;
+        }
+        if (!this.failed) await this.serve();
+        continue;
+      }
       this.flying = this.queue.splice(0, 2000);
       this.sent = performance.now();
       try {
@@ -288,6 +301,14 @@ export class Desk {
         this.slow = performance.now() - this.sent > SLOW;
         const own = this.flying;
         this.flying = [];
+        const older = own[0]!;
+        if (!older.made.length) {
+          if (r.answer.type !== 'patch' || !r.answer.data[1]) throw unconfirmed;
+          const c = r.answer.data[1];
+          older.made.push(this.make(c.edits));
+          this.selection.value = { ...c.selection };
+          this.behind += older.step.step === 'undo' ? 1 : -1;
+        }
         this.known += own.length;
         if (r.answer.type === 'patch') this.follow(r.answer.data[0], own);
         else if (r.answer.type === 'frame') {
@@ -295,49 +316,56 @@ export class Desk {
           this.past = [];
           this.reframe(r.answer.data);
         }
-        this.failed = false;
         if (!this.queue.length) this.saved.value = r.saved;
         this.marks();
         await this.serve();
       } catch (e) {
         this.flying = [];
-        this.queue = [];
-        await this.repair(e);
-        this.known = this.made;
-        await this.serve();
-        return;
+        this.saved.value = false;
+        this.failed = true;
+        report(e);
       }
     }
   }
   private async serve(): Promise<void> {
+    if (this.failed) {
+      for (const g of this.guests.splice(0)) g.reject(unconfirmed);
+      return;
+    }
     const due = this.guests.filter((g) => g.from <= this.known);
     this.guests = this.guests.filter((g) => g.from > this.known);
     for (const g of due) await g.run();
   }
   /** Asks once the engine has what was written up to now. Neither the preview nor later letters come before it. */
   private next<T>(f: () => Promise<T>): Promise<T> {
+    if (this.failed) this.running ??= this.start();
     if (!this.running) return f();
-    return new Promise<T>((done, no) => this.guests.push({ from: this.made, run: () => f().then(done, no) }));
+    return new Promise<T>((done, no) => this.guests.push({ from: this.made, run: () => f().then(done, no), reject: no }));
   }
   /** The engine did not take a change. The text here is what counts, so all of it is sent once more. */
-  private async repair(e: unknown): Promise<void> {
-    if (this.failed) return;
-    this.failed = true;
-    report(e);
-    try {
-      const r = await this.wish({ ask: 'text' });
-      if (r.answer.type !== 'text') return;
-      const whole = change([{ range: { start: 0, end: r.answer.data.length }, text: this.lines.all() }], 0);
+  private async repair(): Promise<void> {
+    const r = await this.wish({ ask: 'text' });
+    if (r.answer.type !== 'text') throw unconfirmed;
+    const text = this.lines.all(),
+      made = this.made;
+    this.queue = [];
+    if (r.answer.data !== text) {
+      const whole = change([{ range: { start: 0, end: r.answer.data.length }, text }], 0);
       await this.wish({ ask: 'steps', steps: [{ step: 'change', change: whole, before: { start: 0, end: 0 }, joined: false }] });
-      const f = await this.wish({ ask: 'frame' });
-      this.past = [];
-      this.future = [];
-      if (f.answer.type === 'frame') this.reframe(f.answer.data);
-      this.failed = false;
-    } catch {
-      // Stays as it is; the next change tries again.
-      this.failed = false;
     }
+    const f = await this.wish({ ask: 'frame' });
+    if (f.answer.type !== 'frame') throw unconfirmed;
+    // A queued Undo refers to local history, not to the whole replacement.
+    // Take another snapshot if anything changed while the replacement was away.
+    if (made !== this.made) return;
+    this.known = made;
+    this.past = [];
+    this.future = [];
+    this.behind = 0;
+    this.pause();
+    this.reframe(f.answer.data);
+    this.saved.value = f.saved;
+    this.failed = false;
   }
   private follow(p: MdPatch, by: Waiting[]): void {
     const { parts } = this,
@@ -378,9 +406,14 @@ export class Desk {
   wish(wish: MdWish): Promise<MarkdownReply> {
     return ask<MarkdownReply>({ act: 'wish', session: this.session, wish });
   }
-  /** Resolves once the engine knows everything that was written. */
+  /** Waits for pending requests. Notes can still use the local source after a failure. */
   async flush(): Promise<void> {
     while (this.running) await this.running;
+  }
+  private async current(): Promise<void> {
+    if (this.failed) this.running ??= this.start();
+    await this.flush();
+    if (this.failed) throw unconfirmed;
   }
   /** Where a place of the tree is in the text as it is now. */
   ahead(at: number, after = true): number {
@@ -416,7 +449,7 @@ export class Desk {
   /** Lets the engine work out a change for the selection, and makes it. */
   async command(command: MdCommand, at = this.selection.value): Promise<boolean> {
     for (let i = 0; i < 3; i++) {
-      await this.flush();
+      await this.current();
       const v = this.version.value,
         r = await this.wish({ ask: 'command', at, command });
       if (r.answer.type === 'change' && v === this.version.value) return this.edit(r.answer.data);
@@ -437,8 +470,12 @@ export class Desk {
   private async store(f: () => Promise<MarkdownSaved>, copy = false): Promise<MarkdownSaved> {
     this.saving.value = true;
     try {
-      const v = this.version.value,
-        r = await this.next(f);
+      let v: number | undefined;
+      const r = await this.next(() => {
+        // A repair can include later typing. Only mark the version actually sent as saved.
+        if (this.known === this.made) v = this.version.value;
+        return f();
+      });
       if (r.state === 'saved' && !copy) {
         [this.name.value, this.folder.value] = [r.name, r.folder];
         if (v === this.version.value) this.saved.value = true;
@@ -457,11 +494,11 @@ export class Desk {
     return this.store(() => ask({ act: 'saveAs', session: this.session, grant, copy }), copy);
   }
   async moved(grant: string): Promise<[string, string][]> {
-    await this.flush();
+    await this.current();
     return ask({ act: 'moved', session: this.session, grant });
   }
   async compare(): Promise<MdCompared> {
-    await this.flush();
+    await this.current();
     return ask({ act: 'outside', session: this.session });
   }
   /** Goes on from the file as it is now, with the text as it is here. */
@@ -503,7 +540,7 @@ export class Desk {
   }
   /** Makes pages or another document of the present text. The result can only be saved while nothing changes. */
   async stage(steps: Operation[], extras: JobInput[] = []): Promise<string> {
-    await this.flush();
+    await this.current();
     const s = await ask<MarkdownStage>({ act: 'stage', session: this.session, steps, extras, resource: settings.resource });
     return s.job;
   }
@@ -512,7 +549,7 @@ export class Desk {
   }
   /** Nothing when the text, a file, a font or a setting is another one by now. */
   async saveStage(job: string, grant: string): Promise<Saved[] | null> {
-    await this.flush();
+    await this.current();
     const s = await ask<MarkdownStaged>({ act: 'saveStage', session: this.session, job, grant, conflict: 'number' });
     return s.stale ? null : s.files;
   }
