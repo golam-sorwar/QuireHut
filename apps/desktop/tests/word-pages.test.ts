@@ -330,6 +330,32 @@ it('keeps a header that the file had for even pages, and says that it shows now'
   ui.unmount();
 });
 
+it('numbers the even pages of a file that has its own, also in the middle', async () => {
+  const usual = edge({ left: [{ text: 'Odd' }] }, { part: 'rId8' }),
+    even = edge({ left: [{ text: 'Even' }] }, { part: 'rId9' });
+  const book = { mirrored: false, evenPages: true };
+  const { ui, saved } = await setup([line('One', { source: 0 })], { book, setup: paper({ footers: { usual, even } }) });
+  ui.findAllComponents(EdgeBand)
+    .find((e) => !e.props('copy') && e.props('part') === 'footers')!
+    .vm.$emit('numbers');
+  await flushPromises();
+  ui.findComponent(PageNumbers).vm.$emit('apply', {
+    part: 'footers',
+    side: 'middle',
+    look: 'plain',
+    format: 'decimal',
+    skipFirst: false,
+  });
+  await flushPromises();
+  expect(ui.text()).toContain('Page numbers added.');
+  const first = (await saved())[0]!;
+  expect(words(first.paper!, 'footers')).toEqual([['Odd', '{page}', '']]);
+  expect(words(first.paper!, 'footers', 'even')).toEqual([['Even', '{page}', '']]);
+  // The settings of the file itself were not asked to change.
+  expect(first.book).toBeUndefined();
+  ui.unmount();
+});
+
 it('brings an unsaved copy of an older window to the new settings', () => {
   const [first] = modernBlocks([
     {

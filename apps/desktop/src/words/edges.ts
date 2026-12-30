@@ -243,7 +243,7 @@ export function setNumbers(blocks: readonly Block[], setup: Paper, to: Numbers, 
   const held = was ?? next[0]!.book;
   const begins = outside && !held?.evenPages;
   if (outside) next[0] = { ...next[0]!, book: { mirrored: false, ...held, evenPages: true } };
-  const book = next[0]!.book;
+  const evenPages = outside || !!held?.evenPages;
   const all = papersOf(next, setup);
   // Even pages that become a kind of their own go on with what they showed, so that only the number moves.
   // Word leaves an empty one behind where they were different once. Only one with something in it is kept.
@@ -259,7 +259,7 @@ export function setNumbers(blocks: readonly Block[], setup: Paper, to: Numbers, 
     const edges: Edges = { ...p[to.part] };
     const usual = edges.usual ?? (i ? undefined : emptyEdge());
     if (usual) edges.usual = add(usual, side, pieces);
-    if (book?.evenPages) {
+    if (evenPages) {
       const even = edges.even ?? (i ? undefined : outside ? usual : undefined);
       if (even || !i) edges.even = add(even, outside ? 'left' : side, pieces);
     }
