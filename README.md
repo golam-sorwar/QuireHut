@@ -21,7 +21,7 @@ Work on PDFs, scans, pictures, video and sound. Edit workbooks in [Spreadsheet S
 
 [**Help me choose an installer →**](https://quirehut.golamsorwar.com/start.html) or pick your computer below to download the [latest release](https://github.com/golam-sorwar/QuireHut/releases/latest).
 
-| System | Download | Size (v1.3.0) |
+| System | Download | Size (v1.3.1) |
 | --- | --- | ---: |
 | **Windows** · PC with WebView2 | [Standard setup (.exe)](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-windows-x64-standard-setup.exe) | 143 MB |
 | **Windows** 10 or 11 · x64 | [Full offline setup (.exe)](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-windows-x64-setup.exe) | 442 MB |
