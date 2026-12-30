@@ -2,7 +2,7 @@
 
 ## Use Developer Tools
 
-Open [Developer Tools](developer-tools.md) to find the same eight sections as in the desktop app. Start with [JSON Studio](developer-tools.md#json-studio) to explore data and generate models, [compare settings and logs](developer-tools.md#logs-env-compare) or [inspect browser traffic](developer-tools.md#har-jwt-inspector).
+Open [Developer Tools](developer-tools.md) to find the eight built-in desktop utilities in v1.1.0 (plus **API Studio** coming in version 1.3.0). Start with [JSON Studio](developer-tools.md#json-studio) to explore data and generate models, [compare settings and logs](developer-tools.md#logs-env-compare) or [inspect browser traffic](developer-tools.md#har-jwt-inspector).
 
 To [test emails locally](developer-tools.md#test-emails-locally), start **Email Sandbox** and keep QuireHut running. The [command line](cli.md#inspect-local-test-email) can connect to that sandbox or start a separate temporary one without the desktop app.
 
@@ -43,6 +43,17 @@ npm run preview
 ```
 
 Follow the printed local URL. Run `npm run dev` for live editing. Keep screenshots synthetic and check both themes at a narrow width. Commit the Markdown and relevant source files. Generated output stays local.
+
+### Refreshing website release metadata
+
+When a new public release is published on GitHub, refresh the download snapshot from the release assets or GitHub release JSON, then rebuild and verify the site:
+
+```sh
+gh release view vX.Y.Z --json tagName,publishedAt,assets | node scripts/release-meta.mjs --gh-json -
+cd docs && npm run build
+```
+
+Updating `docs/.vitepress/release-assets.json` keeps the displayed version, installer sizes, Windows single- vs two-installer options, structured data and verification checks aligned in one place. Review `docs/.vitepress/theme/catalog.js` and `README.md` when newly released features move from upcoming to shipped.
 
 ## Test and submit
 

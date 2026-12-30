@@ -4,11 +4,11 @@ import { useData } from 'vitepress'
 import Icon from './Icon.vue'
 
 const kickers = {
-  help: ['book', 'Manual'],
-  tools: ['layers', 'Guides'],
+  help: ['book', 'Guides'],
+  tools: ['layers', 'Features & guides'],
   developers: ['code', 'For developers'],
   'developer-tools': ['code', 'Desktop guide'],
-  privacy: ['lock', 'Trust'],
+  privacy: ['lock', 'Privacy'],
   start: ['download', 'Get the app']
 }
 const { page } = useData()

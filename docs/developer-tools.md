@@ -237,6 +237,10 @@ Use the tabs above the input to move between these utilities and [Text & Encodin
 
 ## API Studio {#api-studio}
 
+::: info Upcoming in version 1.3.0
+**API Studio** is in development on `main` for version 1.3.0 and is not yet included in the downloadable **v1.1.0** release (which ships the eight Developer Tools above).
+:::
+
 Choose **Try an example** for a first answer: it opens three requests and a test server on this computer, ready for **Send**. Or choose **New project**, **Open project** or **Import**. The [command line](cli.md#run-a-local-api-project) can run a saved project against a local server with a row of data per run.
 
 The bar at the left leads to **Requests**, **Environments**, **Mock server**, **Live**, **Sample data** and **History**. Right-click it to hide what you don’t use. Each one shows its list beside the bar, with a search and, where you can add something, a **+**. Drag the edge of the list to change its width, or close it with **Show list**.

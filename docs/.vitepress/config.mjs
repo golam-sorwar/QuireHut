@@ -12,7 +12,7 @@ const group = (text, pages) => ({
 })
 
 const everydayPages = [
-  group('Get started', [['Download and install', 'start'], ['Download safety', 'download-safety'], ['Tool guides', 'tools'], ['User manual', 'help']]),
+  group('Get started', [['Download and install', 'start'], ['Download safety', 'download-safety'], ['Features & guides', 'tools'], ['User manual', 'help']]),
   group('Quick answers', [
     ['Shortcuts', 'shortcuts'], ['Troubleshooting', 'troubleshooting'], ['Supported formats', 'formats'],
     ['File limits', 'limits'], ['What it can’t do yet', 'limitations']
@@ -52,11 +52,13 @@ export default defineConfig({
     theme: { light: 'github-light', dark: 'github-dark-high-contrast' },
     config(md) {
       md.options.html = false
-      // Only the installer picker is a component. Keep raw HTML disabled in guides.
-      md.block.ruler.before('paragraph', 'downloads', (state, line, end, silent) => {
-        if (state.src.slice(state.bMarks[line], state.eMarks[line]) !== '<Downloads />') return false
+      // Only specific reviewed site components are allowed as blocks. Keep raw HTML disabled in guides.
+      const allowedBlocks = new Set(['<Downloads />', '<FeatureExplorer />', '<PlatformMatrix />'])
+      md.block.ruler.before('paragraph', 'site-components', (state, line, end, silent) => {
+        const raw = state.src.slice(state.bMarks[line], state.eMarks[line]).trim()
+        if (!allowedBlocks.has(raw)) return false
         if (!silent) {
-          state.push('html_block', '', 0).content = '<Downloads />'
+          state.push('html_block', '', 0).content = raw
           state.line = line + 1
         }
         return true

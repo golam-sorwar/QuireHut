@@ -4,6 +4,16 @@ QuireHut processes documents on your device. It requires no account and includes
 
 File tools work offline after installation. QuireHut is free to use under the [Apache 2.0 licence](https://github.com/golam-sorwar/QuireHut/blob/main/LICENSE). You can [inspect the source](https://github.com/golam-sorwar/QuireHut) and read the [security policy](https://github.com/golam-sorwar/QuireHut/blob/main/SECURITY.md).
 
+## At a glance: what connects and when
+
+| Area | Available in | Network behaviour |
+| --- | --- | --- |
+| PDF, picture, scan, Markdown, spreadsheet, video, audio, Computer Care and file tools | **v1.1.0** (current download) | **Offline.** Files stay on your computer. |
+| Checking for updates and downloading updates | **v1.1.0** (current download) | **Off by default.** Contacts GitHub Releases only when you press **Check for updates** or turn on automatic checks in **Settings → Updates**. |
+| Local test mail capture | **v1.1.0** (current download) | **This computer only.** Never delivers mail or opens outside links. |
+| Browser (Reader Mode) and Writing Assistant | **Upcoming in 1.3.0** | **Opt-in per action.** Starts on a local page; typing sends nothing. Reader Mode connects only after you confirm a destination. Local Ollama writing aid connects only to your chosen local service when you press **Generate**. |
+| Request editor external servers | **Upcoming in 1.3.0** | **Off by default.** Starts restricted to this computer; contacts another server only if you turn on **Allow requests to other servers** and review the destination. |
+
 ## Before opening sensitive material
 
 - Review **Settings → Privacy**. Turn off history if you do not want recently used files listed. Turning history off asks QuireHut to clear the existing lists. If removal fails, entries may return when you turn history back on.

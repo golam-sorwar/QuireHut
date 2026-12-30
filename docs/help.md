@@ -2,7 +2,7 @@
 
 Document processing happens on this computer. See [Privacy and local storage](privacy.md) for optional connections. Results are new files unless you choose Replace.
 
-This guide describes version 1.3.0. If yours is older, some tools are missing or look different. Check the [release notes](https://github.com/golam-sorwar/QuireHut/releases) for your version.
+This manual covers the current public download (**v1.1.0**) and notes features coming in **version 1.3.0** (in development). Sections marked **Upcoming in version 1.3.0** are not yet in the v1.1.0 installers. Check the [latest release notes](https://github.com/golam-sorwar/QuireHut/releases/latest) to see what is published today.
 
 [Step-by-step guides](tools.md) · [Edit a PDF](#edit-a-pdf) · [Fill and sign](tools.md#fill-and-sign-a-pdf) · [Compress a PDF](#compress-a-pdf) · [Scans](#recognise-text-in-scans) · [Bank statements](#bank-statements-to-excel) · [Markdown](#markdown-studio) · [Pictures](#compress-a-picture) · [Video and sound](#convert-video-or-extract-audio) · [Print](#print) · [Many files](#many-files) · [Problems](#when-something-is-missing)
 
@@ -474,6 +474,10 @@ Use **Try one file** to inspect a draft. The trial leaves your destination folde
 
 ## The four studios
 
+::: info Upcoming in version 1.3.0
+The shared four-studio layout (Spreadsheet Studio, Document Studio, Notes & Reminders and the request editor) is in development for version 1.3.0 and is not in the downloadable **v1.1.0** release yet.
+:::
+
 The studios for spreadsheets, documents, notes and requests have the same places. The name and what is saved stand at the top, then the menus and one row of tools. The last line shows facts about your work and, for spreadsheets and Word copies, the zoom.
 
 - Tools that do not fit wait behind **Show all tools** (•••). Every command is also in a menu. **Find a function** beside the menus searches them by name.
@@ -482,6 +486,10 @@ The studios for spreadsheets, documents, notes and requests have the same places
 - Drag the edge of a side panel to make it wider. It keeps that width. In a narrow window only one panel is open.
 
 ## Document Studio
+
+::: info Upcoming in version 1.3.0
+**Document Studio** is in development for version 1.3.0 and is not included in the downloadable **v1.1.0** installers yet. In v1.1.0, use **Word to PDF** or **PDF to Word** to convert documents.
+:::
 
 Open a document to read or change it. Press **Ctrl+F** (**⌘F** on Mac) to find a phrase. Fonts and page breaks can differ from the program that made it. See [supported documents](formats.md#documents) if a file needs LibreOffice.
 
@@ -527,6 +535,10 @@ Choose **Edit as PDF** to work on a PDF copy. **Export text** saves the text of 
 
 ## Notes & Reminders {#notes-and-reminders}
 
+::: info Upcoming in version 1.3.0
+**Notes & Reminders** is in development for version 1.3.0 and is not included in the downloadable **v1.1.0** installers yet.
+:::
+
 Choose a folder for your notebook. Use **New note** on Home or in search and start typing. The first line becomes the title until you write one. A note without a word is not kept. QuireHut saves after a pause. Wait for **Saved** before quitting. If another program changed the note, compare both versions and choose one, or keep both as two notes. Deleted notes can be restored from **Deleted**.
 
 ![A garden plan with ticked tasks and a table beside the list of notes](screenshots/notes.webp)
@@ -559,7 +571,11 @@ Use **Checklist** and tick items in the note. Choose **Remind me**, pick a date 
 
 QuireHut reminds you while it is running. Missed reminders appear when you open it. If you turn off desktop notifications, check Home or **Due** in Notes. To start quietly when you sign in, open **Tools → Start at login**. This option starts off. You can turn it off again in the same place.
 
-## Spreadsheet Studio {#data-studio}
+## Data Studio and Spreadsheet Studio {#data-studio}
+
+::: info Release note: Data Studio (v1.1.0) vs Spreadsheet Studio (upcoming 1.3.0)
+In the current public download (**v1.1.0**), this tool is named **Data Studio** and focuses on comparing two tables, filtering, cleaning, joining and exporting reports (described at the end of this section). Direct cell editing, Excel formulas, charts, slicers, saved views and printing arrive under the renamed **Spreadsheet Studio** in upcoming version 1.3.0.
+:::
 
 Search for **Data Studio** to open Spreadsheet Studio. Choose **Compare two files** for a new comparison. Your saved steps and mappings still work.
 
@@ -712,6 +728,10 @@ If the first folder holds only hidden or system files, nothing is deleted from t
 For ambiguous reconciliation dates, choose the date order for each table. Check unresolved dates before accepting the result.
 
 ## Browser and Writing Assistant
+
+::: info Upcoming in version 1.3.0
+**Browser** and **Writing Assistant** are in development for version 1.3.0 and are not included in the downloadable **v1.1.0** installers yet. Interactive browsing (**Browse**) is a Linux source-build preview only and is not included in any installer.
+:::
 
 Search for **Browser** on Home or open it from **All tools**. The separate window starts on a local new tab. Enter an address or search in the middle of the page or the address bar. Choose a search engine beside the address bar. Typing sends nothing. A completion comes from your bookmarks or session history. Click it or press the right arrow at the end of your text to accept it.
 

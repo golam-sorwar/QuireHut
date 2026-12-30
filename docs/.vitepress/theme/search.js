@@ -4,7 +4,7 @@ import { developerTools, sections } from './nav.js'
 const more = {
   start: ['download', 'Download and install'],
   'download-safety': ['shield', 'Download safety'],
-  tools: ['pen', 'Tool guides'],
+  tools: ['layers', 'Features & guides'],
   recognition: ['scan', 'Text recognition tests'],
   models: ['layers', 'Optional models'],
   'limitations-reference': ['help', 'Gaps and platforms'],
@@ -20,13 +20,15 @@ export const plain = text => (text ?? '')
   .replace(/&(?:#(\d+)|#x([\da-f]+)|(\w+));/gi, (all, ten, hex, name) => ten || hex ? String.fromCodePoint(ten ? +ten : parseInt(hex, 16)) : written[name] ?? all)
   .replace(/[\u200b\s]+/g, ' ').trim()
 
-// A named tool should open its instructions before secondary mentions in formats and limits.
-const toolNames = new Map(developerTools.map(([, title, , hash]) => [title.toLowerCase(), hash]))
-toolNames.set('developer tools', '#developer-tools-and-email-sandbox')
-toolNames.set('code from json', '#json-studio')
-toolNames.set('structured data', '#json-studio')
-toolNames.set('qr code', '#qr-barcodes')
-toolNames.set('barcode', '#qr-barcodes')
+// Named tools and common everyday queries open their canonical guide before secondary mentions.
+const preferredTargets = new Map(
+  developerTools.map(([, title, , hash]) => [title.toLowerCase(), '/developer-tools.html' + hash])
+)
+preferredTargets.set('developer tools', '/developer-tools.html#developer-tools-and-email-sandbox')
+preferredTargets.set('code from json', '/developer-tools.html#json-studio')
+preferredTargets.set('structured data', '/developer-tools.html#json-studio')
+preferredTargets.set('qr code', '/developer-tools.html#qr-barcodes')
+preferredTargets.set('barcode', '/developer-tools.html#qr-barcodes')
 for (const [section, terms] of Object.entries({
   'text-encoding': ['base64', 'unicode', 'url', 'html entities', 'pipeline', 'windows-1252', 'utf-16', 'iso-8859-1'],
   'dev-utilities': ['regex', 'uuid', 'unix time', 'timestamp', 'cron'],
@@ -35,13 +37,24 @@ for (const [section, terms] of Object.entries({
   'design-web-helpers': ['html preview', 'css units', 'gradient', 'wcag contrast'],
   'qr-barcodes': ['ean-13', 'code 128', 'check image', 'printable pdf labels']
 })) {
-  for (const term of terms) toolNames.set(term, '#' + section)
+  for (const term of terms) preferredTargets.set(term, '/developer-tools.html#' + section)
+}
+
+for (const [target, terms] of Object.entries({
+  '/tools.html#data-studio': ['data studio', 'spreadsheet studio'],
+  '/tools.html#compare-spreadsheets-offline': ['compare spreadsheets', 'compare spreadsheet', 'reconcile spreadsheets'],
+  '/tools.html#compress-a-pdf-to-500-kb': ['500 kb', 'compress pdf', 'compress a pdf'],
+  '/tools.html#make-a-scan-searchable': ['make a scan searchable', 'ocr'],
+  '/tools.html#capture-screenshots-and-record-your-screen': ['record sound', 'screen recording', 'computer sound'],
+  '/tools.html#quirehut-computer-care': ['computer care', 'system care', 'hidden space'],
+  '/start.html#install-on-macos': ['mac intel', 'apple silicon']
+})) {
+  for (const term of terms) preferredTargets.set(term, target)
 }
 
 export function preferTool(hits, query) {
-  const hash = toolNames.get(query.toLowerCase())
-  if (!hash) return hits
-  const id = '/developer-tools.html' + hash
+  const id = preferredTargets.get(query.trim().toLowerCase())
+  if (!id) return hits
   const target = hits.find(hit => hit.id === id)
   return target ? [target, ...hits.filter(hit => hit !== target)] : hits
 }

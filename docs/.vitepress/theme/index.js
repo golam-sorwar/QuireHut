@@ -72,6 +72,8 @@ export default {
   enhanceApp({ app, router }) {
     app.component('Welcome', defineAsyncComponent(() => import('./Welcome.vue')))
     app.component('Downloads', defineAsyncComponent(() => import('./Downloads.vue')))
+    app.component('FeatureExplorer', defineAsyncComponent(() => import('./FeatureExplorer.vue')))
+    app.component('PlatformMatrix', defineAsyncComponent(() => import('./PlatformMatrix.vue')))
     app.component('PageKicker', PageKicker)
     app.component('PageCards', PageCards)
     app.component('TechnicalNote', TechnicalNote)

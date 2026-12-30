@@ -38,6 +38,10 @@ You can open JFIF pictures as JPEGs. Icons can contain several sizes. QuireHut o
 
 ## Documents
 
+::: info Release note
+In **v1.1.0**, use **Data Studio** for comparing, cleaning and joining spreadsheets, and the conversion table below for Office, Markdown and PDF files. **Document Studio**, **Notes & Reminders**, full workbook editing in **Spreadsheet Studio**, and the **request editor** arrive in upcoming version 1.3.0.
+:::
+
 [Document Studio](help.md#document-studio) can edit selected words in a DOCX copy, including words with different fonts or colours in the same paragraph. Add links, footnotes, nested lists, tables and pictures. You can edit regular Word tables and change the page settings, headers and footers of every section. In [page view](help.md#writing-across-pages), use the ruler to set margins and paragraph indents. The contents list updates its page numbers as you type. The Word copy saves the list as a field. Check columns and final page breaks in **PDF preview**.
 
 Paste from Word or a web page to keep simple bold, italic and underlined text and supported links. If the formatting cannot be matched to the copied words, QuireHut uses plain text. Paste a block of spreadsheet cells to make a table.
@@ -126,8 +130,6 @@ The built-in [video and audio tools](tools.md#convert-video-or-extract-audio) ca
 - Transparent video can be saved as WebM or MOV.
 - Subtitles are read from SRT, WebVTT, ASS and SSA files and saved as SRT or WebVTT. Drawn ones use the fonts of the application, not the styles of the file.
 
-## Video and audio
-
 Nothing else needs to be installed. If a file can't be saved in the format you chose, the application says so.
 
 | Tool | Output formats | Uses |
@@ -138,6 +140,10 @@ Nothing else needs to be installed. If a file can't be saved in the format you c
 Developers and IT can read about [video encoders on each system](limitations-reference.md#video-encoders).
 
 ## Browser preview
+
+::: info Upcoming in version 1.3.0
+Browser and Writing Assistant are in development for version 1.3.0 and are not in the downloadable **v1.1.0** installers.
+:::
 
 Reader Mode accepts public HTTPS pages and plain text in UTF-8. It displays text and links without running site scripts. The [Linux development preview](help.md#test-a-local-project-on-linux) also opens interactive HTTPS pages and local web projects that allow access. It is not in the installers.
 

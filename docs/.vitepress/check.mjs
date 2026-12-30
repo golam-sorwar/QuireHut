@@ -5,6 +5,7 @@ import MiniSearch from 'minisearch'
 import config from './config.mjs'
 import { everyday, technical } from './audience.mjs'
 import { plain, preferTool } from './theme/search.js'
+import { href, sections } from './theme/nav.js'
 
 const dist = '.vitepress/dist'
 const files = new Set(readdirSync(dist, { recursive: true }).map(name => name.replaceAll('\\', '/')))
@@ -44,10 +45,26 @@ const catalogue = readFileSync('../apps/desktop/src/lib/devtools/catalogue.ts', 
 const tools = [...catalogue.matchAll(/^\s+title: ['"]([^'"]+)['"]/gm)].map(([, title]) => title)
 const guide = pages.get('developer-tools.html')
 const cards = guide.match(/<ul [^>]*id="other-tools"[^>]*>(.*?)<\/ul>/s)?.[1] ?? ''
-const shortcuts = [...cards.matchAll(/<a href="#([^"]+)"[^>]*>.*?<strong>([^<]+)<\/strong>/gs)]
+const allCardLinks = [...cards.matchAll(/<a href="([^"]+)"[^>]*>.*?<strong>([^<]+)<\/strong>/gs)]
+const seenCardTargets = new Set()
+const seenCardTitles = new Set()
+for (const [, rawHref, rawLabel] of allCardLinks) {
+  const normalized = new URL(rawHref, new URL('developer-tools.html', root)).href
+  const title = plain(rawLabel)
+  if (seenCardTargets.has(normalized) || seenCardTitles.has(title)) {
+    throw new Error('Duplicate Developer Tool card in developer-tools.html: ' + title + ' -> ' + rawHref)
+  }
+  seenCardTargets.add(normalized)
+  seenCardTitles.add(title)
+}
+const shortcuts = allCardLinks.map(([, rawHref, rawLabel]) => [
+  rawHref,
+  new URL(rawHref, new URL('developer-tools.html', root)).hash.slice(1),
+  rawLabel
+])
 const headings = [...guide.matchAll(/<h2 id="([^"]+)"[^>]*>(.*?)<\/h2>/gs)]
-if (!tools.length || shortcuts.length !== tools.length || headings.length !== tools.length) {
-  throw new Error('Expected one shortcut and heading per Developer Tool')
+if (!tools.length || allCardLinks.length !== tools.length || headings.length !== tools.length) {
+  throw new Error(`Expected ${tools.length} unique Developer Tool cards and headings, got ${allCardLinks.length} cards and ${headings.length} headings`)
 }
 // A section with no introductory text may be missing from the built search index.
 const chunk = [...files].find(file => /\/@localSearchIndexroot\.[^/]+\.js$/.test(file))
@@ -77,10 +94,53 @@ for (const [i, title] of tools.entries()) {
     if (preferTool(hits, query)[0]?.id !== target) throw new Error('Check search for ' + query)
   }
 }
-for (const id of ['developer-tools-and-email-sandbox', 'email-sandbox', 'test-emails-locally']) {
+for (const id of ['developer-tools-and-email-sandbox', 'email-sandbox', 'test-emails-locally', 'api-studio']) {
   if (!guide.includes('id="' + id + '"')) throw new Error('Missing Developer Tools bookmark #' + id)
 }
-console.log('Verified guides and shortcuts for', tools.length, 'Developer Tools')
+// Verify everyday queries, old & new spreadsheet names, and preserved anchors.
+const everydayQueries = [
+  ['Data Studio', '/tools.html#data-studio'],
+  ['Spreadsheet Studio', '/tools.html#data-studio'],
+  ['500 KB', '/tools.html#compress-a-pdf-to-500-kb'],
+  ['compare spreadsheets', '/tools.html#compare-spreadsheets-offline'],
+  ['record sound', '/tools.html#capture-screenshots-and-record-your-screen'],
+  ['Computer Care', '/tools.html#quirehut-computer-care'],
+  ['Mac Intel', '/start.html#install-on-macos']
+]
+for (const [query, expectedId] of everydayQueries) {
+  let hits = index.search(query, { combineWith: 'AND' })
+  if (!hits.length) hits = index.search(query)
+  const top = preferTool(hits, query)[0]?.id
+  if (top !== expectedId) {
+    throw new Error(`Expected search "${query}" to lead to ${expectedId}, got ${top ?? 'nothing'}`)
+  }
+}
+const preservedAnchors = {
+  'tools.html': ['pdfs-and-forms', 'compress-a-pdf-to-500-kb', 'pictures-and-scans', 'data-studio', 'compare-spreadsheets-offline', 'markdown-studio', 'capture-and-media', 'quirehut-computer-care', 'files-and-automation', 'upcoming-in-1-3-0'],
+  'help.html': ['edit-a-pdf', 'data-studio', 'document-studio', 'notes-and-reminders', 'quirehut-computer-care', 'browser-and-writing-assistant'],
+  'start.html': ['install-quirehut', 'compatibility', 'download-windows', 'download-macos', 'download-linux', 'check-the-download'],
+  'limitations.html': ['spreadsheets', 'spreadsheets-document-previews-and-notes']
+}
+for (const [file, ids] of Object.entries(preservedAnchors)) {
+  const html = pages.get(file)
+  for (const id of ids) {
+    if (!html?.includes('id="' + id + '"')) throw new Error(`Missing preserved anchor #${id} on ${file}`)
+  }
+}
+// Verify every top-level section overview is reachable in desktop navigation and wired in mobile navigation.
+const homeHtml = pages.get('index.html')
+const desktopNav = homeHtml.match(/<nav class="q-nav"[^>]*>.*?<\/nav>/s)?.[0] ?? ''
+const navScreenSource = readFileSync('.vitepress/theme/NavScreen.vue', 'utf8')
+if (!navScreenSource.includes('href(section.link)')) {
+  throw new Error('NavScreen.vue must render direct links to each section overview (section.link)')
+}
+for (const section of sections) {
+  const targetHref = href(section.link)
+  if (!desktopNav.includes('href="' + targetHref + '"')) {
+    throw new Error(`Desktop navigation is missing section overview link ${targetHref}`)
+  }
+}
+console.log('Verified guides, search aliases, preserved anchors and mobile nav for', tools.length, 'Developer Tools and', sections.length, 'sections')
 
 // Compare crawlable HTML with the actual sitemap, independently of the generator.
 const sitemap = readFileSync(join(dist, 'sitemap.xml'), 'utf8')

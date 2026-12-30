@@ -48,6 +48,10 @@ When comparing spreadsheets with `--date`, use `--left-dates` and `--right-dates
 
 ## Run a local API project
 
+::: info Upcoming in version 1.3.0
+`quirehut-cli api` is in development for version 1.3.0 and is not included in the downloadable **v1.1.0** installers yet.
+:::
+
 ```sh
 quirehut-cli api project.json --environment Local
 quirehut-cli api project.json --environment Local --data cases.csv --junit results.xml

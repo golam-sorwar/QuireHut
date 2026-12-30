@@ -4,6 +4,7 @@ import { withBase } from 'vitepress'
 import HeroScene from './HeroScene.vue'
 import HomeDevelopers from './HomeDevelopers.vue'
 import Icon from './Icon.vue'
+import release from '../release-assets.json'
 import pdf from '../../screenshots/show-pdf.webp'
 import data from '../../screenshots/show-data.webp'
 import video from '../../screenshots/show-video.webp'
@@ -19,11 +20,11 @@ import portrait from '../../screenshots/images-portrait.jpg'
 // The screens are the application itself, working on made-up files. Sizes and differences are what it
 // reported for those files, so change the words only together with the pictures.
 const tools = [
-  ['pdf', 'PDF editor', 'pdf', '/help.html#edit-a-pdf', 'PDF'],
-  ['images', 'Images', 'image', '/help.html#compress-a-picture', 'Images'],
-  ['data', 'Spreadsheet Studio', 'table', '/help.html#data-studio', 'Data'],
-  ['video', 'Video', 'media', '/help.html#convert-video-or-extract-audio', 'Video'],
-  ['email', 'Email Sandbox', 'mail', '/developer-tools.html#email-sandbox', 'Email']
+  ['pdf', 'PDF editor', 'pdf', '/help.html#edit-a-pdf'],
+  ['images', 'Images', 'image', '/help.html#compress-a-picture'],
+  ['data', 'Data Studio', 'table', '/tools.html#data-studio'],
+  ['video', 'Video & audio', 'media', '/help.html#convert-video-or-extract-audio'],
+  ['email', 'Email Sandbox', 'mail', '/developer-tools.html#email-sandbox']
 ]
 const current = ref('pdf')
 const controls = ref()
@@ -66,10 +67,10 @@ const videoTools = [
 ]
 
 const promises = [
-  ['globe', 'Works offline', 'Your documents are processed on your computer. No account needed.'],
-  ['shield', 'Originals stay put', 'Results are new files unless you choose Replace.'],
-  ['help', 'Honest warnings', 'If something could not be done or was lost, it tells you.'],
-  ['code', 'Open source', 'Apache 2.0. Read the code and use it at work or home.']
+  ['globe', 'Works offline', 'Document, picture, spreadsheet and media tools run locally on your computer.'],
+  ['shield', 'Originals stay put', 'Results save as new files unless you explicitly choose Replace.'],
+  ['help', 'Honest warnings', 'When a format or target size cannot keep everything, QuireHut tells you before saving.'],
+  ['code', 'Free & open source', 'Apache 2.0 licence. No account, subscription or usage quota.']
 ]
 
 const tasks = [
@@ -78,9 +79,9 @@ const tasks = [
   ['Fill and sign a PDF', 'Complete a form without printing a page.', 'fill-and-sign-a-pdf', 'sign'],
   ['Resize an image', 'The exact dimensions an application asks for.', 'resize-an-image', 'image'],
   ['Convert Markdown to PDF', 'Reports with tables and diagrams.', 'convert-markdown-to-pdf', 'text'],
-  ['Compare spreadsheets', 'Match orders to payments and review missing or changed rows.', 'compare-spreadsheets-offline', 'table', data, 'Spreadsheet Studio comparing orders and payments, with totals and changed rows', 2466, 1290],
+  ['Compare spreadsheets', 'Match orders to payments in Data Studio and review missing or changed rows.', 'compare-spreadsheets-offline', 'table', data, 'Data Studio comparing orders and payments, with totals and changed rows', 2466, 1290],
   ['Make a scan searchable', 'Find names and numbers in scanned letters or receipts.', 'make-a-scan-searchable', 'scan', scan, 'Corner handles around a photographed page', 2560, 1600],
-  ['Record your screen', 'Show a colleague how something is done.', 'capture-and-media', 'media'],
+  ['Record your screen', 'Capture screenshots or walkthrough videos on your desktop.', 'capture-and-media', 'media'],
   ['PDF table to Excel', 'Pull a table out and check uncertain cells.', 'convert-a-pdf-table-to-excel', 'table']
 ]
 
@@ -90,15 +91,15 @@ const journey = [
   ['disk', 'Save a copy', 'report-edited.pdf']
 ]
 const contacts = [
-  ['Uploading your files', 'Never'],
-  ['Account', 'Not needed'],
+  ['File & document processing', 'Local on your computer'],
+  ['Account or sign-in', 'Not needed'],
   ['Checking for updates', 'Off until you turn it on'],
   ['Background downloads', 'Off until you turn them on']
 ]
 const help = [
   ['book', 'User manual', 'Every tool, step by step', '/help.html'],
   ['keys', 'Keyboard shortcuts', 'Work faster without the mouse', '/shortcuts.html'],
-  ['record', 'Capture and record', 'Screenshots and screen videos', '/help.html#capture-and-record'],
+  ['gauge', 'Computer Care', 'Map space, caches and safe recovery', '/tools.html#quirehut-computer-care'],
   ['help', 'Troubleshooting', 'When something doesn’t work', '/troubleshooting.html'],
   ['chat', 'Report or suggest', 'Tell us about a problem or an idea', 'https://github.com/golam-sorwar/QuireHut/issues/new/choose']
 ]
@@ -109,17 +110,21 @@ const help = [
     <section class="q-hero" :class="{ 'q-paused': paused }" aria-labelledby="welcome">
       <HeroScene />
       <div class="q-wrap">
-        <h1 id="welcome">A private workshop<br>for <em>every file</em></h1>
-        <p class="q-lead">Edit PDFs, prepare images, reconcile spreadsheets, cut video and test email in one desktop app. QuireHut works offline, without an account.</p>
+        <p class="q-hero-badge">
+          <span class="q-hero-ver">{{ release.tag }}</span>
+          <span>Windows, macOS &amp; Linux</span>
+        </p>
+        <h1 id="welcome">Edit PDFs, resize photos and compare spreadsheets <em>on your computer</em></h1>
+        <p class="q-lead">QuireHut is a free, open-source desktop app for Windows, macOS and Linux. Work on PDFs, scans, pictures, spreadsheets, Markdown, video and local test mail offline — without an account.</p>
         <div class="q-actions">
           <a class="q-button q-button-main" :href="withBase('/start.html')"><Icon name="download" :size="18" />Download QuireHut</a>
-          <a class="q-button q-button-ghost" :href="withBase('/tools.html')">Explore tools<Icon name="arrow" :size="18" /></a>
+          <a class="q-button q-button-ghost" :href="withBase('/tools.html')">Explore features<Icon name="arrow" :size="18" /></a>
         </div>
-        <p class="q-platforms">Free and open source for Windows, macOS and Linux</p>
+        <p class="q-platforms">Desktop app · On a phone? Browse guides now or <a :href="withBase('/start.html')">copy the download link</a> for your computer.</p>
 
         <div ref="controls" class="q-tabs" role="tablist" aria-label="See each tool at work" @keydown="select">
           <button
-            v-for="[id, name, icon, , short] in tools"
+            v-for="[id, name, icon] in tools"
             :id="'tab-' + id"
             :key="id"
             type="button"
@@ -128,7 +133,7 @@ const help = [
             :aria-controls="'scene-' + id"
             :tabindex="current === id ? 0 : -1"
             @click="current = id"
-          ><Icon :name="icon" :size="18" /><span class="q-full">{{ name }}</span><span class="q-short">{{ short }}</span></button>
+          ><Icon :name="icon" :size="17" /><span>{{ name }}</span></button>
         </div>
 
         <div class="q-stage">
@@ -143,13 +148,20 @@ const help = [
 
           <div id="scene-images" class="q-scene q-scene-images" :class="{ on: current === 'images' }" :inert="current !== 'images' ? '' : undefined" role="tabpanel" aria-labelledby="tab-images">
             <div class="q-panel-box">
-              <div class="q-compare" :style="{ '--split': split + '%' }">
-                <img :src="after" alt="Part of a sample landscape after compression to 97 KB" width="1200" height="750" loading="lazy" decoding="async">
-                <img class="q-before" :src="before" alt="The same part of the 2.8 MB original" width="1200" height="750" loading="lazy" decoding="async">
-                <span class="q-tag q-tag-left">Original <b>2.8 MB</b></span>
-                <span class="q-tag q-tag-right">Compressed <b>97 KB</b></span>
-                <span class="q-handle" aria-hidden="true"></span>
-                <input v-model="split" type="range" min="0" max="100" aria-label="Compare the original with the compressed picture">
+              <div class="q-compare-wrap">
+                <div class="q-compare" :style="{ '--split': split + '%' }">
+                  <img :src="after" alt="Part of a sample landscape after compression to 97 KB" width="1200" height="750" loading="lazy" decoding="async">
+                  <img class="q-before" :src="before" alt="The same part of the 2.8 MB original" width="1200" height="750" loading="lazy" decoding="async">
+                  <span class="q-tag q-tag-left">Original <b>2.8 MB</b></span>
+                  <span class="q-tag q-tag-right">Compressed <b>97 KB</b></span>
+                  <span class="q-handle" aria-hidden="true"></span>
+                  <input v-model="split" type="range" min="0" max="100" aria-label="Compare the original with the compressed picture">
+                </div>
+                <div class="q-compare-presets" role="group" aria-label="Quick comparison positions">
+                  <button type="button" :aria-pressed="Number(split) === 100" @click="split = 100">Show original</button>
+                  <button type="button" :aria-pressed="Number(split) === 50" @click="split = 50">50 / 50</button>
+                  <button type="button" :aria-pressed="Number(split) === 0" @click="split = 0">Show compressed</button>
+                </div>
               </div>
               <div class="q-outputs">
                 <p><strong>One photo, every size you’re asked for</strong>Exact pixels or a file size limit, for one picture or a whole batch.</p>
@@ -165,7 +177,7 @@ const help = [
           <div id="scene-data" class="q-scene q-scene-data" :class="{ on: current === 'data' }" :inert="current !== 'data' ? '' : undefined" role="tabpanel" aria-labelledby="tab-data">
             <div class="q-panel-box">
               <div class="q-score">
-                <p><strong>24 orders against 23 payments</strong>Spreadsheet Studio pairs rows by order number. Earlier versions call this Data Studio.</p>
+                <p><strong>24 orders against 23 payments</strong>Data Studio pairs rows by order number so you can verify missing or changed entries. <em>(Renamed Spreadsheet Studio in upcoming 1.3.0.)</em></p>
                 <ul>
                   <li class="same"><b>19</b>match</li>
                   <li class="changed"><b>3</b>changed</li>
@@ -223,7 +235,7 @@ const help = [
 
     <section class="q-section q-wrap" aria-labelledby="what-would-you-like-to-do">
       <h2 id="what-would-you-like-to-do">What would you like to do?</h2>
-      <p class="q-sub">Plain step-by-step guides. No technical knowledge needed.</p>
+      <p class="q-sub">Plain step-by-step guides for {{ release.tag }}. No technical knowledge needed.</p>
       <div class="q-bento">
         <a v-for="[title, detail, id, icon, shot, alt, width, height] in tasks" :key="id" :class="{ wide: shot }" :href="withBase('/tools.html#' + id)">
           <span class="q-mark"><Icon :name="icon" :size="22" /></span>
@@ -232,14 +244,14 @@ const help = [
           <img v-if="shot" :src="shot" :alt="alt" :width="width" :height="height" loading="lazy" decoding="async">
         </a>
       </div>
-      <a class="q-more" :href="withBase('/tools.html')">All step-by-step guides <span aria-hidden="true">→</span></a>
+      <a class="q-more" :href="withBase('/tools.html')">Browse all features and guides <span aria-hidden="true">→</span></a>
     </section>
 
     <section class="q-wrap q-private-wrap" aria-labelledby="your-files-stay-on-your-computer">
       <div class="q-private">
         <div>
           <h2 id="your-files-stay-on-your-computer">Your files stay on your computer</h2>
-          <p>Edit a PDF, resize a photo or turn a table into Excel without uploading your work.</p>
+          <p>Edit a PDF, resize a photo or turn a table into Excel locally — without creating an account or sending documents to a cloud service.</p>
           <div class="q-actions">
             <a class="q-button" :href="withBase('/start.html')"><Icon name="download" />Download and install</a>
             <a class="q-button q-button-plain" :href="withBase('/privacy.html')">Privacy and local storage</a>

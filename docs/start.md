@@ -1,32 +1,30 @@
 # Download and install QuireHut {#install-quirehut}
 
-[Latest release notes](https://github.com/golam-sorwar/QuireHut/releases/latest) · [Download safety](download-safety.md) · [Previous releases](https://github.com/golam-sorwar/QuireHut/releases) · [Verify a download](#check-the-download) · [Installation help](troubleshooting.md#the-installer-shows-a-warning)
+Free, open-source desktop tools for Windows, macOS and Linux. Choose your system below, verify the download if you wish, and follow the short setup steps.
 
 <Downloads />
 
+## Does this work on my computer? {#compatibility}
+
+Check operating system, processor, installer choice and features that differ by platform before downloading.
+
+<PlatformMatrix />
+
 ## First-start warnings
 
-Windows and macOS may warn about an unknown publisher. Before you continue, [check the download](#check-the-download) and read the [download safety guide](download-safety.md). Keep your device protections on. Never override a malware or damaged-file alert.
-
-- **Linux:** All three downloads need a 64-bit Intel or AMD processor (x64). Use the `.deb` package on Ubuntu 24.04 or Debian 13 and later. On other recent Linux distributions, use the AppImage or the optional graphical setup archive above.
+Windows and macOS may warn about an unknown publisher because installers are not code-signed yet. Before you continue, [check the download](#check-the-download) and read the [download safety guide](download-safety.md). Keep your device protections on. Never override a malware or damaged-file alert.
 
 Stop immediately if a checksum does not match, the file came from an unfamiliar site, unexpected prompts appear, or your work or school device policy forbids unsigned software. If installation is blocked or confusing, [report the problem](https://github.com/golam-sorwar/QuireHut/issues/new/choose) using made-up example files only — never private documents.
 
 ## Install on Windows
 
-1. Choose an installer. Both contain the same app. **Standard** is listed from version 1.3.0.
-
-   | Installer | Choose it when | Filename |
-   | --- | --- | --- |
-   | **Standard** | You have Windows 11, or a Windows 10 PC with Microsoft WebView2. Setup checks this first and changes nothing if WebView2 is missing | `QuireHut-windows-x64-standard-setup.exe` |
-   | **Full offline** | You aren’t sure, the PC has no internet connection, or Standard asked for it | `QuireHut-windows-x64-setup.exe` |
-
+1. Download the 64-bit Windows installer above. The current public release ships one **Full offline** installer (`QuireHut-windows-x64-setup.exe`) that includes everything needed without an internet connection. *(A smaller **Standard** installer that uses existing Microsoft WebView2 is planned from version 1.3.0.)*
 2. [Check the file](#check-the-download), then double-click it. If Windows shows an unknown publisher warning, follow the [Windows safety steps](download-safety.md#open-on-windows-smartscreen).
 3. Follow the installer and open **QuireHut** from the Start menu.
 
 ## Install on macOS
 
-1. Open **Apple menu → About This Mac**. Match the chip to **Apple silicon** or **Intel** above.
+1. Open **Apple menu → About This Mac**. Look for **Chip** (choose **Apple silicon** for M1 or later) or **Processor** (choose **Intel**).
 2. [Check the download](#check-the-download), open the disk image and drag **QuireHut** into **Applications**.
 3. Open it from **Applications**. If you see an unidentified developer warning, follow the [Mac safety steps](download-safety.md#open-on-macos-sequoia-and-tahoe).
 
@@ -34,9 +32,13 @@ The [Mac terminal installer](https://github.com/golam-sorwar/QuireHut/blob/main/
 
 ## Install on Linux
 
-1. Choose the **Debian package** or **AppImage** above and [check the download](#check-the-download).
-2. Open the Debian package with your software installer. For an AppImage, open **Properties** and allow the file to run as a program.
-3. Launch QuireHut from the applications menu or double-click the AppImage.
+All three Linux downloads require a 64-bit Intel or AMD processor (x64).
+
+1. Choose the **Debian package** (`.deb`) for Ubuntu 24.04 or Debian 13 and later, the **AppImage** for other recent Linux distributions, or the **optional graphical setup** (`.tar.gz`, requires GTK 3 and Python 3 with PyGObject). [Check the download](#check-the-download).
+2. Open the `.deb` package with your software installer. For an AppImage, open **Properties** and allow the file to run as a program.
+3. Launch QuireHut from your applications menu or double-click the AppImage.
+
+Before scanning or recording on Linux, note two optional system requirements: direct hardware scanning uses **SANE**, and screen recording uses the **GStreamer “bad” and “libav”** plug-ins. See [troubleshooting](troubleshooting.md#linux-cannot-open-the-package) if a package or AppImage does not start.
 
 ## Check the download
 
@@ -78,17 +80,17 @@ Look in the folder you chose when saving. In tools that show a saved result, use
 
 ![The PDF editor showing a document and the selected paragraph](screenshots/edit-pdf.webp)
 
-To try another task, press **Ctrl+K** or **⌘K** and search for a tool such as **Compress PDF**. See the [step-by-step tool guides](tools.md).
+To try another task, press **Ctrl+K** or **⌘K** and search for a tool such as **Compress PDF**. See the [features and step-by-step guides](tools.md).
 
 ## Update and restart
 
 Save unfinished work. Open **Settings → Updates → Check for updates**. Automatic checks and background downloads start off. Review the release notes before choosing **Install and restart**. You can also [download a new installer](#install-quirehut).
 
-If two copies appear, [check which version you opened](troubleshooting.md). See the [update guide](help.md#updates). These guides describe the latest version. If a tool is missing, check for an update.
+If two copies appear, [check which version you opened](troubleshooting.md). See the [update guide](help.md#updates). Guides on this site clearly mark features that are still in development for the next release.
 
 ## Send feedback (no GitHub account needed)
 
-You can email [info@golamsorwar.com](mailto:info@golamsorwar.com) with feedback or questions without creating a GitHub account. Use the copy button in the footer below if you prefer to paste the address into your mail app.
+You can email [info@golamsorwar.com](mailto:info@golamsorwar.com) with feedback or questions without creating a GitHub account. Use the copy button above or in the footer if you prefer to paste the address into your mail app.
 
 - **Email (`info@golamsorwar.com`):** feedback, installation help or general questions without a GitHub account.
 - **[GitHub Issues](https://github.com/golam-sorwar/QuireHut/issues/new/choose):** repeatable bugs and feature ideas.
