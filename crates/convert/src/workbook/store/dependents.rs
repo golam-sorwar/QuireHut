@@ -137,7 +137,8 @@ impl Store {
             checked += 1;
             if let Some(text) = self.trace_formula(r, c) {
                 bytes += text.len();
-                match uses(tokens, &text, &sheet, target) {
+                let verdict = uses(tokens, &text, &sheet, target);
+                match verdict {
                     Some(true) => hits.push(format!("{}{}", column(c), self.source_row(r))),
                     Some(false) => {}
                     None => skipped += 1,

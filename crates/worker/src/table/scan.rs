@@ -103,15 +103,18 @@ mod tests {
         }});
         let mut hits = vec![];
         let mut skipped = 0u64;
-        while params["after"].as_u64().unwrap() < 8 {
+        // The search walks what the view hides after the visible rows: 5 stored
+        // rows across 2 columns. The plain reference hidden by the filter is
+        // found where the visible-only scan used to miss it.
+        while params["after"].as_u64().unwrap() < 10 {
             let page = window.run("table.find", &file, &params, None).unwrap();
-            assert_eq!(page["total"], 8);
+            assert_eq!(page["total"], 10);
             assert!(page["checked"].as_u64() > params["after"].as_u64());
             hits.extend(page["hits"].as_array().unwrap().iter().cloned());
             skipped += page["skipped"].as_u64().unwrap();
             params["after"] = page["checked"].clone();
         }
-        assert_eq!(json!(hits), json!(["B4", "B2"]));
+        assert_eq!(json!(hits), json!(["B4", "B2", "B3"]));
         assert_eq!(skipped, 1);
         assert!(window.run("table.find", &file, &params, None).is_err());
         params["after"] = json!(0);
