@@ -164,6 +164,24 @@ const steps = {
     assert.equal(await page.getByRole('button', { name: 'macOS', exact: true }).getAttribute('aria-pressed'), 'true')
     await page.goForward()
     await page.waitForURL(/images-scans\.html#compress-and-clean-photos/)
+    // The menu is a new visit: no old search, and the top of the page.
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await page.locator('.q-nav').getByRole('link', { name: 'Features', exact: true }).click()
+    await page.waitForURL(/tools\.html$/)
+    await page.locator('.q-feature-card').first().waitFor()
+    assert.equal(await page.locator('#qh-feature-search').inputValue(), '')
+    assert.equal(await page.evaluate(() => scrollY), 0)
+    // The whole list and the place in it come back.
+    await page.getByRole('button', { name: /^Show all/ }).click()
+    const last = page.locator('.q-feature-card').last()
+    await last.scrollIntoViewIfNeeded()
+    const place = await page.evaluate(() => scrollY)
+    assert(place > 1500)
+    await last.getByRole('link').first().click()
+    await page.waitForURL(/browser|writing|files|developer|guides/)
+    await page.goBack()
+    await page.waitForURL(/tools\.html\?all=1/)
+    await page.waitForFunction(place => Math.abs(scrollY - place) < 250, place)
   },
   async 'what is missing is said before anything else, in both searches'(page) {
     await page.setViewportSize({ width: 1280, height: 800 })

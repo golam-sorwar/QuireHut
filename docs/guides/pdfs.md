@@ -22,7 +22,7 @@ If no result fits while keeping selectable text, review **What you can do**. Reb
 
 ## Edit text and pages in a PDF {#edit-a-pdf}
 
-Correct a sentence or adjust layout without re-creating the document. Unchanged lines keep their original bytes and embedded fonts.
+Correct a sentence or adjust layout without re-creating the document. Lines you do not change stay exactly as they were, with their own font.
 
 - **Tools:** Open PDF → **Read and search**, **Edit**, **Add text and pictures**, **Highlight and comment**, **Find and replace text**, **Watermark PDF**, **Picture watermark for PDF**, **Page numbers**, **Page labels**
 
@@ -54,7 +54,7 @@ Complete application forms without printing or scanning.
 
 1. Select **Fill & Sign → Fill in**, type in the fields and press **Tab** to move between them.
 2. Review any missing required fields and choose **Apply**.
-3. For a visible mark, choose **Add a visual signature or initials**, draw or type your mark, place it on the page and choose **Add to page**.
+3. For a visible mark, choose **Add a visual signature or initials**, then **Draw or type visual mark**. Draw or type your signature, select **Use signature**, place it on the page and choose **Add to page**.
 4. Choose **Save a copy** and reopen it to verify every answer and signature.
 
 A visible mark does not verify identity. If the recipient requires a digital signature, use **Sign with a certificate** (`.p12` or `.pfx` file; system keychains are not used) as your final step. Use **Build a form** to add fillable fields, **Fill many copies of a form** to populate a form from CSV, or **Form data to a file** to export field values as CSV, JSON or XFDF. See [fill many forms from a spreadsheet](../help.md#fill-many-forms-from-a-spreadsheet).

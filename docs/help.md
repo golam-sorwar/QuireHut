@@ -2,7 +2,7 @@
 
 Document processing happens on this computer. See [Privacy and local storage](privacy.md) for optional connections. Results are new files unless you choose Replace.
 
-This manual documents the latest implemented QuireHut suite. Features requiring a newer version than the current public installer carry a short availability note. Check the [download page](start.md) or [What’s new](whats-new.md) to compare your installed version.
+This manual can be ahead of your version. If a tool is missing, compare your version with [What’s new](whats-new.md).
 
 **Looking for a shorter guide?** Start with a focused module guide: [PDFs & forms](guides/pdfs.md) · [Spreadsheet Studio](guides/spreadsheets.md) · [Document Studio](guides/documents.md) · [Notes & Reminders](guides/notes.md) · [Pictures, scans & OCR](guides/images-scans.md) · [Markdown Studio](guides/markdown.md) · [Video, audio & capture](guides/media-capture.md) · [Computer Care](guides/computer-care.md) · [Files & batches](guides/files-automation.md)
 
@@ -44,7 +44,7 @@ Choose **Compress PDF** and open a file. **What makes it large** lists pictures,
 
 After compression, move the divider or choose **Side by side**. Choose **200%** to inspect small print and pictures on the same page. The preview starts on the page with the largest estimated saving when that information is available. Check other pages too.
 
-For a size limit, choose **Custom target size**, pick a common size or type your own, then choose **At most** or **Under**. See [how to compress a PDF to 500 KB](tools.md#compress-a-pdf-to-500-kb). The clearest result that fits is kept. If none fits, **What you can do** offers the smallest size that was tested and other ways.
+For a size limit, choose **Custom target size**, pick a common size or type your own, then choose **At most** or **Under**. See [how to compress a PDF to 500 KB](guides/pdfs.md#compress-a-pdf-to-500-kb). The clearest result that fits is kept. If none fits, **What you can do** offers the smallest size that was tested and other ways.
 
 **Rebuild as page images** turns every page into a picture. It lists what your document would lose and starts only after you agree. **Recognise text in the new pages** makes them searchable again.
 
@@ -64,7 +64,7 @@ For offline image compression without cropping, start with a JPG, PNG or WebP pi
 2. Select **Size limit** and enter the **Largest file allowed**. For a limit below 200 KB, choose **Under** and enter 200 KB. The result then stays just below 200 KB.
 3. Compare the preview with the original. Check the measured size and choose **Save a copy**.
 
-If the image loses too much detail, check whether you can [resize the picture](tools.md#resize-an-image) before compressing it.
+If the image loses too much detail, check whether you can [resize the picture](guides/images-scans.md#resize-an-image) before compressing it.
 
 ![A divider compares the original portrait and the smaller JPG in Compress image](screenshots/compress.webp)
 
@@ -327,7 +327,7 @@ Choose a mode such as **Edit**, **Comment**, **Fill & Sign** or **Pages** on the
 
 To combine pages from several PDFs, open **Merge PDF**. Show the pages for a file and untick any to leave out. Move pages earlier or later with the arrow buttons or Alt and the left or right arrow. Hiding the pages keeps your choices. **Reset** restores the order and selection for that file.
 
-Open the PDF and select a mode. For an application form, follow [Fill and sign a PDF](tools.md#fill-and-sign-a-pdf). To combine files, start with [Merge](tools.md#merge-pdfs).
+Open the PDF and select a mode. For an application form, follow [Fill and sign a PDF](guides/pdfs.md#fill-and-sign-a-pdf). To combine files, start with [Merge](guides/pdfs.md#merge-pdfs).
 
 | Mode | Use it to |
 | --- | --- |
@@ -365,7 +365,7 @@ Saving or printing adds what you have typed or drawn but not yet added. If areas
 
 ## Bank statements to Excel
 
-Choose **PDF to Excel**, open the statement and choose **Convert**. When the layout is recognised as a statement, look for a sheet called Transactions with one row per entry. Check wrapped descriptions and dates printed once for several transactions. For other tables, [select the rows and columns yourself](tools.md#convert-a-pdf-table-to-excel).
+Choose **PDF to Excel**, open the statement and choose **Convert**. When the layout is recognised as a statement, look for a sheet called Transactions with one row per entry. Check wrapped descriptions and dates printed once for several transactions. For other tables, [select the rows and columns yourself](guides/pdfs.md#convert-a-pdf-table-to-excel).
 
 Where the statement prints a running balance, the balances are worked out again from the amounts. The sheet **To check** says whether all of them agree and names those that don’t. Nothing is corrected silently. For a scan, recognise the text first.
 
@@ -435,7 +435,7 @@ Choose a **Preset**, such as a draft, a booklet or a poster, or save your own se
 
 ## Recognise text in scans
 
-[Make a scanned PDF searchable](tools.md#make-a-scan-searchable) with optical character recognition (OCR). A typed cover page can hide the need for OCR later in a document. Search for **Recognise text** even if it is missing from the suggestions.
+[Make a scanned PDF searchable](guides/images-scans.md#make-a-scan-searchable) with optical character recognition (OCR). A typed cover page can hide the need for OCR later in a document. Search for **Recognise text** even if it is missing from the suggestions.
 
 60 languages are included. To add a rarer one, open **Settings**, **Text recognition**, choose **Add or remove a language**, then **Add files** or **Add a folder**. The application never downloads languages. [Preparing languages for a computer without internet](recognition.md#making-an-offline-bundle) is explained for IT.
 
@@ -497,7 +497,7 @@ Choose **Insert → Contents list** for a list of the headings. In page view, th
 
 ![A garden report with a table and a numbered list on a page in Document Studio](screenshots/document-studio.webp)
 
-#### Writing across pages
+### Writing across pages
 
 Pages appear as you type. The status line follows the page as you scroll. Use **Zoom** to fit the width or see a whole page. **View → Focus on writing** hides the tools. Press **Escape** to bring them back.
 
@@ -507,19 +507,19 @@ In page view, **View → Ruler** shows or hides the ruler. Drag a margin mark to
 
 Use **PDF preview** to check columns, long tables, tall pictures and where the printed pages end. **Original pages** shows the file before your changes.
 
-#### Paper, margins and sections
+### Paper, margins and sections
 
 Use the **Page setup** button or **File → Page setup**. A small picture shows the page while you type. Choose the paper, or your own width and height, and set the top, bottom, left and right margin one by one. **Look and columns** has columns, a watermark, a page colour and a border. **Use as standard** keeps the paper and margins for new documents.
 
 **Insert → Section break** starts a new section at the cursor. It can have other pages, such as one wide page for a table. Choose under **Use for** whether a setting is for the whole document, this section, or everything from the cursor on. Only the settings you change go to the other sections. For a book, choose **Mirrored** margins and give the binding some room.
 
-#### Header, footer and page numbers
+### Header, footer and page numbers
 
 Double-click at the top or bottom of the page, or use **Insert → Header** or **Footer**. Each line has a left, a middle and a right part. **Insert** there adds the page number, the date, the title, a picture or logo and more. **Options** makes a new picture smaller or larger. The tools for bold, size and colour work on the header while it is open. Press **Escape** to go back to the text.
 
 **Options** gives the first page, or odd and even pages, a header of their own. A new section goes on with the header before it until you clear **Same as the section before**. **Insert → Page numbers** chooses the place, the look and the number to start with. A header with a table stays as it is in the file. You can only remove it.
 
-#### Drafts
+### Drafts
 
 If QuireHut closed unexpectedly, reopen the same file or start a new document for an untitled draft. Check the recovery offer before discarding it.
 

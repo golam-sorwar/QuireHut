@@ -130,11 +130,11 @@ export const capabilities = [
       'Form data to a file',
       'Sign with a certificate'
     ],
-    summary: 'Fill AcroForm fields, build new form fields, fill many copies from CSV, export form data, place a visual signature or sign with a .p12/.pfx certificate.',
+    summary: 'Fill in form fields, build new ones, fill many copies from CSV, export form data, place a visual signature or sign with a .p12/.pfx certificate.',
     inputsOutputs: 'PDF (+ optional CSV) → signed PDF copy or form data (CSV, JSON, XFDF)',
     offlineNote: '100% offline',
     limitation: 'Older XFA forms cannot be filled. Digital signing uses certificate files rather than system keychains.',
-    keywords: ['fill form', 'fill or build a form', 'build a form', 'fill many copies of a form', 'form data to a file', 'sign pdf', 'signature', 'fill and sign', 'sign with a certificate', 'certificate', 'p12', 'pfx', 'xfdf'],
+    keywords: ['add signature', 'add my signature', 'fill form', 'fill or build a form', 'build a form', 'fill many copies of a form', 'form data to a file', 'sign pdf', 'signature', 'fill and sign', 'sign with a certificate', 'certificate', 'p12', 'pfx', 'xfdf'],
     link: '/guides/pdfs#fill-and-sign-a-pdf'
   },
   {
@@ -162,7 +162,7 @@ export const capabilities = [
     inputsOutputs: 'One or more PDFs → new PDF copy',
     offlineNote: '100% offline',
     limitation: 'Digital signatures on originals do not authenticate a newly combined file.',
-    keywords: ['merge', 'merge pdf', 'combine pdf', 'combine front and back scans', 'split', 'split pdf', 'extract pages', 'remove pages', 'rotate pages', 'crop pages', 'reorder pages', 'organise pages', 'change page size', 'several pages per sheet', 'n-up', 'new pdf'],
+    keywords: ['join pdf', 'combine files', 'delete pages', 'remove a page', 'merge', 'merge pdf', 'combine pdf', 'combine front and back scans', 'split', 'split pdf', 'extract pages', 'remove pages', 'rotate pages', 'crop pages', 'reorder pages', 'organise pages', 'change page size', 'several pages per sheet', 'n-up', 'new pdf'],
     link: '/guides/pdfs#merge-pdfs'
   },
   {
@@ -357,7 +357,7 @@ export const capabilities = [
     inputsOutputs: 'JPG, PNG, WebP, AVIF, TIFF, GIF, BMP, ICO, SVG → edited or converted copy',
     offlineNote: '100% offline',
     limitation: 'SVG and PSD are read-only (PSD composite preview only); HEIC cannot be written.',
-    keywords: ['compress image', 'shrink photo', 'convert', 'convert image', 'crop image', 'rotate and flip', 'light and colour', 'brightness', 'contrast', 'text shapes and blur', 'straighten a page photo', 'clean up scans', 'contact sheet', 'remove photo details', 'jpg', 'png', 'webp', 'avif', 'heic', 'exif', 'gps', 'blur'],
+    keywords: ['blur face', 'blur a photo', 'hide a face', 'compress image', 'shrink photo', 'convert', 'convert image', 'crop image', 'rotate and flip', 'light and colour', 'brightness', 'contrast', 'text shapes and blur', 'straighten a page photo', 'clean up scans', 'contact sheet', 'remove photo details', 'jpg', 'png', 'webp', 'avif', 'heic', 'exif', 'gps', 'blur'],
     link: '/guides/images-scans#compress-and-clean-photos'
   },
   {
@@ -410,7 +410,7 @@ export const capabilities = [
     appTools: ['Document Studio'],
     legacyAliases: ['Word Studio'],
     summary: 'Edit Word (.docx) copies in page view with a margin ruler, headers and footers, live contents lists, tracked suggestions, mail-merge letters, DOCX comparison and PDF preview.',
-    inputsOutputs: 'DOCX, PPTX, ODT, RTF, HTML, text (+ CSV/XLSX for letters) → DOCX copy, PDF, Markdown or text',
+    inputsOutputs: 'DOCX (+ CSV/XLSX for letters) → DOCX copy, PDF, Markdown or text. PPTX, ODT, RTF, HTML and text open for reading',
     offlineNote: '100% offline (LibreOffice optional for older .doc/.odp)',
     limitation: 'Complex Word objects and protected sections stay read-only. Check columns and final page breaks in PDF preview.',
     keywords: ['document studio', 'word studio', 'edit docx', 'edit word', 'word processor', 'mail merge', 'letters from a list', 'compare docx', 'page view', 'ruler'],
@@ -516,9 +516,9 @@ export const capabilities = [
     ],
     summary: 'Convert, compress, cut, split and join videos or songs, extract MP3/WAV/FLAC audio, add sound, save stills, manage subtitles, watermark, replace a green screen and repair clips.',
     inputsOutputs: 'MP4, MOV, MKV, WebM, AVI, GIF, MP3, WAV, FLAC, AAC, OGG, Opus',
-    offlineNote: '100% offline (built-in FFmpeg)',
+    offlineNote: '100% offline',
     limitation: 'HEVC phone videos can be copied with Original or have audio extracted, but cannot be converted or trimmed yet.',
-    keywords: ['video', 'audio', 'convert and compress video', 'convert and extract audio', 'convert video', 'compress video', 'cut video', 'trim video', 'split video', 'split audio', 'join videos', 'join audio', 'extract audio', 'add sound to a video', 'pictures from a video', 'mp4', 'mp3', 'webm', 'wav', 'subtitles', 'watermark video', 'replace a green screen', 'green screen', 'repair video or audio'],
+    keywords: ['crop video', 'm4a', 'mp3', 'cut video', 'video', 'audio', 'convert and compress video', 'convert and extract audio', 'convert video', 'compress video', 'cut video', 'trim video', 'split video', 'split audio', 'join videos', 'join audio', 'extract audio', 'add sound to a video', 'pictures from a video', 'mp4', 'mp3', 'webm', 'wav', 'subtitles', 'watermark video', 'replace a green screen', 'green screen', 'repair video or audio'],
     link: '/guides/media-capture#convert-video-or-extract-audio'
   },
 
@@ -786,7 +786,7 @@ export const unsupportedTopics = [
   {
     id: 'camera-raw',
     title: 'Camera RAW photos are not supported yet',
-    keywords: ['camera raw', 'raw photo', 'cr2', 'nef', 'arw', 'dng'],
+    keywords: ['camera raw', 'raw photo', 'raw photos', 'cr2', 'nef', 'arw', 'dng'],
     message: 'Develop RAW photos to JPG or TIFF in another program first, then resize, compress or convert them in QuireHut.',
     link: '/limitations#not-available',
     linkLabel: 'See picture limitations'
@@ -803,7 +803,7 @@ export const unsupportedTopics = [
     id: 'xfa-forms',
     title: 'XFA PDF forms cannot be filled',
     keywords: ['xfa', 'xfa form'],
-    message: 'QuireHut fills standard AcroForm PDF fields, but older XFA forms created with proprietary form designers cannot be filled here.',
+    message: 'QuireHut fills in ordinary PDF forms. Older XFA forms, made with some form designers, cannot be filled in here.',
     link: '/limitations#pdfs',
     linkLabel: 'Read PDF form limits'
   },
@@ -818,7 +818,7 @@ export const unsupportedTopics = [
   {
     id: 'ai-summary',
     title: 'No generative AI document summaries',
-    keywords: ['ai summary', 'auto summary', 'summarize', 'summarise', 'summary', 'llm'],
+    keywords: ['ai summary', 'auto summary', 'document summary', 'summarize', 'summarise', 'llm'],
     message: 'QuireHut does not invent summaries. Instead, Ask a document and Key sentences quote exact matching passages with page numbers locally.',
     link: '/limitations#not-available',
     linkLabel: 'See how Ask a document works'

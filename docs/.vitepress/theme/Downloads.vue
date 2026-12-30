@@ -73,7 +73,7 @@ const platforms = computed(() => [
     requirements: 'Windows 10 or 11 · 64-bit (x64)',
     icon: 'M3 4l8-1v8H3zm10-1 8-1v9h-8zM3 13h8v8l-8-1zm10 0h8v9l-8-1z',
     note: hasStandardWindows.value
-      ? 'Choose Standard if Microsoft WebView2 is already on your PC, or Full offline if you want everything bundled.'
+      ? 'Not sure, or no internet on that PC? Choose Full offline. Standard is smaller and works on Windows 11, and on Windows 10 with Microsoft WebView2.'
       : `Release ${release.tag} ships one complete Windows installer (Full offline) with everything included.`,
     files: [
       {

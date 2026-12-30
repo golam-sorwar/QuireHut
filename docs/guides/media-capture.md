@@ -9,7 +9,7 @@ Take screenshots or guided scrolling captures, record walkthrough videos, trim u
 ## Capture screenshots and record your screen {#capture-screenshots-and-record-your-screen}
 
 - **Tool:** **All tools → Capture and record**
-- **Outputs:** PNG, JPG or WebP screenshots; segmented crash-safe screen recordings
+- **Outputs:** PNG, JPG or WebP screenshots; screen recordings that are saved piece by piece, so a crash does not lose them
 
 1. Open **Capture and record**. For a still image, choose **Take a screen picture** (Area, Window, Display or **Guided scrolling capture** for tall pages). On a Mac you select an area directly on the screen. On Windows and Linux you pick a window or screen first, then cut out the area.
 2. For video, turn on **Record the microphone** if you want narration, pick a preset and choose **Start recording**.

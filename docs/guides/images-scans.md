@@ -38,8 +38,8 @@ Save photos at exact pixel dimensions — such as a 1200 × 630 web banner or a 
 - **Input / output:** JPG, PNG, WebP, AVIF, TIFF, GIF, BMP → resized copy (Camera RAW is not supported; opening HEIC photos depends on your system)
 
 1. Open **Resize image** and choose your photo. Pick a preset under **Ready-made sizes** (such as **ID photo upload, 600 × 600 px JPG under 200 KB**) or enter custom dimensions in **px**, **%**, **mm**, **cm** or **in**.
-2. Choose **Fill and crop** to trim edges cleanly or **Add borders** to keep the whole picture.
-3. Under **Export**, confirm the output format, optional **Size limit** and whether photo location details are stripped (location is removed by default).
+2. If width and height change together, select the link between **Width** and **Height** to set each one yourself. Choose **Fill and crop** to trim edges cleanly or **Add borders** to keep the whole picture.
+3. Under **Export**, confirm the output format, optional **Size limit** and whether photo location details are stripped (location is removed by default). Changing the format clears the size limit.
 4. Choose **Save a copy** and verify the saved dimensions and byte size before uploading.
 
 ## Compress, convert, edit and clean photos {#compress-and-clean-photos}

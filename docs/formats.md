@@ -22,7 +22,7 @@ Check the input and output columns before choosing a [tool](tools.md). For a fil
 
 You can open JFIF pictures as JPEGs. Icons can contain several sizes. QuireHut opens one picture from the icon. An icon containing a PNG without transparency opens when only one picture matches the selected size.
 
-**What a picture keeps.** Review the warnings before saving. For upload forms, check [image dimensions](tools.md#resize-an-image) as well as [file size](help.md#compress-a-picture).
+**What a picture keeps.** Review the warnings before saving. For upload forms, check [image dimensions](guides/images-scans.md#resize-an-image) as well as [file size](help.md#compress-a-picture).
 
 | | JPG | PNG | WebP | AVIF | TIFF | GIF, BMP, ICO |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -108,7 +108,7 @@ A web page holds no scripts and loads nothing. A PDF says what each part is, for
 
 For split positions, use spaces or semicolons between times. A comma between digits marks a decimal fraction. For example, `1,5 1:15,5` means 1.5 and 75.5 seconds. Seconds in a clock time and the middle minutes in an hour time must be below 60.
 
-The built-in [video and audio tools](tools.md#convert-video-or-extract-audio) can save these formats. The names in the table are the ways picture and sound are packed. You only need them if someone asks for a particular one.
+The built-in [video and audio tools](guides/media-capture.md#convert-video-or-extract-audio) can save these formats. The names in the table are the ways picture and sound are packed. You only need them if someone asks for a particular one.
 
 | Format | Picture | Sound |
 | --- | --- | --- |

@@ -4,8 +4,8 @@ import { join } from 'node:path'
 import MiniSearch from 'minisearch'
 import config from './config.mjs'
 import { everyday, technical } from './audience.mjs'
-import { CURRENT_VERSION, capabilities, isInRelease, longDate, unsupportedTopics } from './theme/catalog.js'
-import { searchCatalog } from './theme/featureSearch.js'
+import { CURRENT_VERSION, capabilities, isInRelease, longDate, platformSupport, unsupportedTopics } from './theme/catalog.js'
+import { normalizeText, searchCatalog } from './theme/featureSearch.js'
 import { groups, normalizeSearchQuery, notYet, plain, preferTool, sectionOf } from './theme/search.js'
 import { href, sections } from './theme/nav.js'
 
@@ -240,13 +240,21 @@ const appToolNames = new Set([
 ])
 const missingTools = []
 for (const toolName of appToolNames) {
-  const res = searchCatalog({ query: toolName, platform: 'all', category: 'all', releaseOnly: false })
-  if (!res.supported.length) missingTools.push(toolName)
+  const named = capabilities.some(item => [item.name, ...item.appTools ?? [], ...item.legacyAliases ?? [], ...item.keywords].some(name => normalizeText(name) === normalizeText(toolName)))
+  if (!named || !searchCatalog({ query: toolName }).supported.length) missingTools.push(toolName)
 }
 if (missingTools.length) {
   throw new Error(`Feature Explorer is missing ${missingTools.length} implemented app tools: ${missingTools.join(', ')}`)
 }
 
+// The letters of a format inside other words are no question about it: comb-ine f-iles, enro-llm-ent.
+for (const query of ['combine files', 'one file', 'merge into one file', 'online form', 'phone files', 'benefits form', 'calendar week', 'clear words', 'enrollment form', 'installment', 'spreadsheet summary', 'summary chart']) {
+  const [notice] = searchCatalog({ query }).unsupportedNotices
+  if (notice) throw new Error(`Searching “${query}” says: ${notice.title}`)
+}
+for (const [query, id] of [['join pdf', 'merge-split-pdf'], ['combine files', 'merge-split-pdf'], ['delete pages', 'merge-split-pdf'], ['add signature', 'fill-sign-pdf'], ['crop video', 'video-audio-tools'], ['m4a', 'video-audio-tools'], ['blur face', 'compress-convert-image']]) {
+  if (searchCatalog({ query }).supported[0]?.id !== id) throw new Error(`Searching “${query}” does not find ${id} first`)
+}
 const searchAssertions = [
   ['500kb', 'all', false, r => r.supported[0]?.id === 'compress-pdf' && r.supported[0]?.link === '/guides/pdfs#compress-a-pdf-to-500-kb', '500kb must find Compress PDF first'],
   ['7z', 'all', false, r => r.supported.length === 0 && r.unsupportedNotices.some(u => u.id === '7z-archives'), '7z must return 0 supported and an unsupported notice'],
@@ -311,13 +319,14 @@ for (const cap of capabilities) {
 // Which version is current, or still to come, may only come from release-assets.json. Written by hand it is
 // wrong after the next release, as in "Upcoming in 1.3.0" when 1.3.0 is out. This never depends on the
 // present version, so a new release can't break it. History such as "New in 1.3.0" is fine.
-const status = String.raw`(?:current(?:ly)?|latest|newest|upcoming|coming(?: soon)?|arriv(?:es?|ing)|in development|planned|not yet|not available|requires?|included in|ships? in|available in|preview|download)`
+const status = String.raw`(?:current(?:ly)?|latest|newest|upcoming|coming(?: soon)?|arriv(?:es?|ing)|in development|planned|not yet|not available|requires?|included in|ships? in|available in|describes?|is out|new version|released|preview|download)`
 // Only versions of QuireHut count, not those of the parts it uses.
 const own = [...readFileSync('../CHANGELOG.md', 'utf8').matchAll(/^## (\d+\.\d+\.\d+)/gm)].map(match => match[1])
 for (const version of ['1.1.0', '1.3.0']) if (!own.includes(version)) throw new Error('CHANGELOG.md does not list ' + version)
-const number = `\\*{0,2}v?(?:${own.join('|').replaceAll('.', '\\.')})\\b`
+// A version that does not exist yet counts when the text calls it a version.
+const number = `\\*{0,2}(?:v?(?:${own.join('|').replaceAll('.', '\\.')})|v\\d+\\.\\d+\\.\\d+|version \\d+\\.\\d+\\.\\d+)\\b`
 const byHand = new RegExp(`\\b${status}\\b[^.\\n|]{0,40}?(?<![\\w.])${number}|(?<![\\w.])${number}[^.\\n|]{0,40}?\\b${status}\\b`, 'i')
-for (const text of ['Upcoming in version 1.3.0', 'the current **v1.1.0** release', 'Requires 1.3.0', '1.3.0 is in development', 'Included in **v1.1.0**']) {
+for (const text of ['Upcoming in version 1.3.0', 'the current **v1.1.0** release', 'Requires 1.3.0', '1.3.0 is in development', 'Included in **v1.1.0**', 'This guide describes version 1.3.0', 'This is coming in version 9.4.0', 'The new version 1.3.0 is out now']) {
   if (!byHand.test(text)) throw new Error('The check for hand-written release status misses: ' + text)
 }
 for (const text of ['## New in 1.3.0', 'Fixed in 1.3.1', 'The work on 1.2.0 was never published']) {
@@ -507,5 +516,11 @@ for (const name of everyday) {
 for (const file of pages.keys()) {
   const name = file.replace('.html', '')
   if (name !== '404' && everyday.includes(name) === technical.includes(name)) throw new Error('Choose the readers of ' + file + ' in audience.mjs')
+}
+for (const item of [...capabilities.filter(item => item.category !== 'dev'), ...unsupportedTopics, ...platformSupport]) {
+  // What stands on the cards. Keywords may be technical, because people search for them.
+  const { keywords, legacyAliases, ...shown } = item
+  const found = JSON.stringify(shown).replace(/\bAPI Studio\b/g, '').match(new RegExp(inside.source + '|\\b(?:AcroForm|FFmpeg)\\b'))
+  if (found) throw new Error(`catalog.js, ${item.id} says “${found[0]}”. Use a word that people know`)
 }
 console.log('Verified plain words on', everyday.length, 'everyday pages, apart from', technical.length, 'technical pages')

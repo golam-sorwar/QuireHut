@@ -14,7 +14,10 @@ Keep private Markdown notes in a folder you choose, manage checklists and repeat
 1. Choose a notebook folder on your computer the first time you open **Notes & Reminders**.
 2. Start typing in the finished view; type `/` at the start of a line to insert headings, tables, checklists or files, and `[[` to link another note.
 3. Drop pictures or documents onto a note to embed or link them; click a picture and choose **Read the text in this picture** for offline text recognition.
-4. Deleted notes stay recoverable under **Deleted**, and earlier edits remain accessible from version history.
+4. For a reminder, choose **Remind me**, then **Pick a date** and **Save reminder**. The reminder opens your note.
+5. Deleted notes stay recoverable under **Deleted**, and earlier edits remain accessible from version history.
+
+**A letter with a date to remember:** open it in [Document Studio](documents.md), look for the date, choose **New note** and write the date down. Then set the reminder as above.
 
 ## Tasks, reminders & importing notes {#tasks-and-imports}
 

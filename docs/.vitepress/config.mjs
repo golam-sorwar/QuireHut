@@ -60,7 +60,7 @@ export default defineConfig({
   srcExclude: ['release-notes.md', 'signing.md', 'specification-notes.md'],
   // Render repository Markdown as text and code, including examples of template syntax.
   markdown: {
-    theme: { light: 'github-light', dark: 'github-dark-high-contrast' },
+    theme: { light: 'github-light-high-contrast', dark: 'github-dark-high-contrast' },
     config(md) {
       md.options.html = false
       // Only specific reviewed site components are allowed as blocks. Keep raw HTML disabled in guides.

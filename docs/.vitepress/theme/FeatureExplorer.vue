@@ -1,13 +1,11 @@
 <script setup>
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { withBase } from 'vitepress'
 import Icon from './Icon.vue'
 import { href } from './nav.js'
 import { CURRENT_RELEASE, capabilities, categories, isInRelease, platformFilters } from './catalog.js'
 import { searchCatalog } from './featureSearch.js'
 
-const STORAGE_KEY = 'quirehut-features-state'
-const SCROLL_KEY = 'quirehut-features-scroll'
 const DEFAULT_LIMIT = 8
 
 const query = ref('')
@@ -50,29 +48,14 @@ const statusLabel = {
   experimental: 'Not tried on a real computer yet'
 }
 
-function readStateFromUrlOrStorage() {
-  if (typeof window === 'undefined') return
+// The address holds everything, so the back button brings it back and a fresh visit starts clean.
+function readAddress() {
   const params = new URLSearchParams(window.location.search)
-  const hasParams = params.has('q') || params.has('cat') || params.has('os') || params.has('rel')
-  if (hasParams) {
-    query.value = params.get('q') || ''
-    category.value = categories.some(c => c.id === params.get('cat')) ? params.get('cat') : 'all'
-    platform.value = platformFilters.some(p => p.id === params.get('os')) ? params.get('os') : 'all'
-    releaseOnly.value = someUnreleased && params.get('rel') === '1'
-    return
-  }
-  try {
-    const saved = JSON.parse(sessionStorage.getItem(STORAGE_KEY) || 'null')
-    if (saved && typeof saved === 'object') {
-      query.value = typeof saved.q === 'string' ? saved.q : ''
-      category.value = categories.some(c => c.id === saved.cat) ? saved.cat : 'all'
-      platform.value = platformFilters.some(p => p.id === saved.os) ? saved.os : 'all'
-      releaseOnly.value = someUnreleased && Boolean(saved.rel)
-      showAll.value = Boolean(saved.showAll)
-    }
-  } catch {
-    // Ignore storage errors in private browsing.
-  }
+  query.value = params.get('q') || ''
+  category.value = categories.some(c => c.id === params.get('cat')) ? params.get('cat') : 'all'
+  platform.value = platformFilters.some(p => p.id === params.get('os')) ? params.get('os') : 'all'
+  releaseOnly.value = someUnreleased && params.get('rel') === '1'
+  showAll.value = params.get('all') === '1'
 }
 
 function syncState() {
@@ -86,23 +69,9 @@ function syncState() {
   else url.searchParams.delete('os')
   if (releaseOnly.value) url.searchParams.set('rel', '1')
   else url.searchParams.delete('rel')
-  window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash)
-  try {
-    sessionStorage.setItem(
-      STORAGE_KEY,
-      JSON.stringify({ q: query.value, cat: category.value, os: platform.value, rel: releaseOnly.value, showAll: showAll.value })
-    )
-  } catch {
-    // Ignore storage errors.
-  }
-}
-
-function saveScroll() {
-  try {
-    sessionStorage.setItem(SCROLL_KEY, String(Math.round(window.scrollY)))
-  } catch {
-    // Ignore storage errors.
-  }
+  if (showAll.value) url.searchParams.set('all', '1')
+  else url.searchParams.delete('all')
+  if (url.href !== window.location.href) window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash)
 }
 
 function reset() {
@@ -115,31 +84,21 @@ function reset() {
 
 watch([query, category, platform, releaseOnly, showAll], syncState)
 
-function onPopState() {
-  readStateFromUrlOrStorage()
-}
-
-onMounted(() => {
-  readStateFromUrlOrStorage()
+onMounted(async () => {
+  readAddress()
   hydrated = true
   syncState()
-  window.addEventListener('popstate', onPopState)
-  // Restore scroll when returning from a guide without a hash target.
-  if (!window.location.hash) {
-    try {
-      const y = Number(sessionStorage.getItem(SCROLL_KEY) || 0)
-      if (y > 0) {
-        sessionStorage.removeItem(SCROLL_KEY)
-        requestAnimationFrame(() => window.scrollTo({ top: y }))
-      }
-    } catch {
-      // Ignore storage errors.
-    }
+  window.addEventListener('popstate', readAddress)
+  // Coming back from a guide: the place is kept with the address, but the longer list only stands now.
+  const place = window.history.state?.scrollPosition
+  if (place && !window.location.hash) {
+    await nextTick()
+    requestAnimationFrame(() => window.scrollTo({ top: place }))
   }
 })
 
 onUnmounted(() => {
-  window.removeEventListener('popstate', onPopState)
+  window.removeEventListener('popstate', readAddress)
 })
 </script>
 
@@ -224,7 +183,7 @@ onUnmounted(() => {
           <strong>{{ notice.title }}</strong>
           <p>{{ notice.message }}</p>
         </div>
-        <a :href="withBase(href(notice.link))" @click="saveScroll">{{ notice.linkLabel }} →</a>
+        <a :href="withBase(href(notice.link))">{{ notice.linkLabel }} →</a>
       </div>
     </div>
 
@@ -236,17 +195,18 @@ onUnmounted(() => {
           <strong>{{ item.name }}</strong>
           <p>{{ item.platformReason }}</p>
         </div>
-        <a :href="withBase(href(item.link))" @click="saveScroll">See platform details →</a>
+        <a :href="withBase(href(item.link))">See platform details →</a>
       </div>
     </div>
 
     <!-- What was found. The whole card opens the guide, with one link for the keyboard. -->
+    <h2 class="visually-hidden">Results</h2>
     <ul v-if="visibleSupported.length" class="q-feature-grid">
       <li v-for="item in visibleSupported" :key="item.id" class="q-feature-card">
         <div class="q-feature-head">
           <span class="q-chip"><Icon :name="item.icon" :size="18" /></span>
           <div class="q-feature-title-wrap">
-            <h3><a :href="withBase(href(item.link))" @click="saveScroll">{{ item.name }}</a></h3>
+            <h3><a :href="withBase(href(item.link))">{{ item.name }}</a></h3>
             <p class="q-feature-path"><template v-if="item.matchedTool && item.matchedTool !== item.name">Tool: {{ item.matchedTool }}</template><template v-else>{{ item.path }}</template></p>
           </div>
           <span v-if="item.requiresVersion" class="qh-pill qh-pill-upcoming">Not in the download yet</span>
@@ -296,7 +256,7 @@ onUnmounted(() => {
           <strong>{{ item.name }}</strong>
           <p>{{ item.summary }}</p>
         </div>
-        <a :href="withBase(href(item.link))" @click="saveScroll">Open guide →</a>
+        <a :href="withBase(href(item.link))">Open guide →</a>
       </div>
     </div>
 
@@ -503,6 +463,12 @@ onUnmounted(() => {
   white-space: nowrap;
 }
 
+h2.visually-hidden {
+  position: absolute;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
 .q-feature-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

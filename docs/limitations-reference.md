@@ -1,6 +1,6 @@
 # Technical gaps and platform details
 
-The [everyday page](limitations.md) says the same in plain words. These notes describe version 1.3.0. Check the [published release notes](https://github.com/golam-sorwar/QuireHut/releases) for your version.
+The [everyday page](limitations.md) says the same in plain words. These notes follow the newest code, which can be ahead of your version. Check the [published release notes](https://github.com/golam-sorwar/QuireHut/releases) for your version.
 
 ## Not built
 

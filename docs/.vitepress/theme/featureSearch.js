@@ -88,9 +88,8 @@ function matchUnsupported(qNorm, qCompact) {
   if (!qNorm) return []
   return unsupportedTopics.filter(topic =>
     topic.keywords.some(kw => {
-      const kNorm = normalizeText(kw)
-      const kCompact = compactText(kw)
-      return qNorm === kNorm || qCompact === kCompact || qNorm.includes(kNorm) || (kCompact.length >= 3 && qCompact.includes(kCompact))
+      // Whole words only: “combine files” holds the letters of NEF.
+      return qCompact === compactText(kw) || ` ${qNorm} `.includes(` ${normalizeText(kw)} `)
     })
   )
 }

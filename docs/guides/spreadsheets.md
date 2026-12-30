@@ -16,6 +16,8 @@ Spreadsheet Studio was called Data Studio in earlier versions. Edit multi-sheet 
 3. Use **Summary** and **Chart** to group totals by month/quarter/year, add editable Excel charts, filter with **Data → Slicer for this column**, or keep named filters under **Data → Save this view…**.
 4. Choose **File → Print** to preview page breaks and repeated headings, then **Save a copy** to keep formulas and formatting intact.
 
+**Find an order and save only some rows:** search for the order number. Then filter a column, for example to one campus, and choose **Save a copy → Visible rows**. Check the count, pick Excel or CSV and give the file a new name. This copy keeps the values, not the formulas or colours.
+
 ## Compare two spreadsheets offline {#compare-spreadsheets-offline}
 
 Match an orders export (`orders.csv`) against a payments export (`payments.csv`) to spot unpaid orders, changed totals or unexpected payments.
