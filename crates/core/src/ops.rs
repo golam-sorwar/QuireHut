@@ -1,8 +1,8 @@
 //! Every processing command as constrained data. The editor, quick tools, batch
 //! jobs and the command line all submit these same values.
 use crate::{
-    BoxKind, CommentFormat, CompareOptions, OcrPage, OcrProfile, OfficeOptions, PageLook, PrintSetup, RebuiltLine,
-    ReportFormat, ReviewStatus, TableOptions,
+    BoxKind, CommentFormat, CompareOptions, FfError, OcrPage, OcrProfile, OfficeOptions, PageLook, PrintSetup,
+    RebuiltLine, ReportFormat, Result, ReviewStatus, StudioPlan, TableOptions,
 };
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -21,6 +21,21 @@ fn half() -> f32 {
 }
 fn one() -> f32 {
     1.0
+}
+fn pad() -> f32 {
+    0.05
+}
+
+const MOST_POINTS: usize = 20_000;
+const MOST_SCROLL_STEPS: usize = 2_000;
+const MOST_SCROLL_INDEX: u32 = 1_000_000;
+const MOST_FRAME_INPUT: usize = 64;
+
+fn colour_ok(s: &str) -> bool {
+    let Some(h) = s.strip_prefix('#') else {
+        return false;
+    };
+    matches!(h.len(), 3 | 6 | 8) && h.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 /// The place on the following page for the end of a paragraph, chosen by a person.
@@ -302,7 +317,12 @@ choice!(ShapeKind {
     Ellipse,
     Line,
     Arrow,
-    Polyline
+    Polyline,
+    Highlight,
+    Step,
+    Callout,
+    Spotlight,
+    Magnify
 });
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -480,6 +500,24 @@ impl Default for Screen {
     }
 }
 
+/// What fills the space around a picture in a frame.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(untagged)]
+#[ts(export)]
+pub enum FrameBackground {
+    /// One colour.
+    Colour(String),
+    /// Two colours that run into each other from left to right.
+    Gradient([String; 2]),
+    /// Another input of the job, counted from 1.
+    Input(usize),
+}
+impl Default for FrameBackground {
+    fn default() -> Self {
+        Self::Colour("#ffffff".into())
+    }
+}
+
 /// Something drawn behind a separated subject.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
@@ -613,6 +651,10 @@ pub enum Operation {
         #[ts(type = "Record<string, unknown>")]
         settings: serde_json::Value,
     },
+    /// Renders a take from the recording studio into a finished video.
+    RenderTake {
+        plan: StudioPlan,
+    },
     // ---- images ----
     Orient {
         mode: OrientMode,
@@ -709,6 +751,34 @@ pub enum Operation {
         #[serde(default = "one")]
         #[ts(as = "Option<_>")]
         opacity: f32,
+        /// Words shown with a step or callout.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        text: Option<String>,
+    },
+    /// Puts a picture in a frame. Space and corner are fractions of its shorter side.
+    Frame {
+        #[serde(default)]
+        #[ts(as = "Option<_>")]
+        background: FrameBackground,
+        #[serde(default = "pad")]
+        #[ts(as = "Option<_>")]
+        padding: f32,
+        #[serde(default)]
+        #[ts(as = "Option<_>")]
+        corner: f32,
+        #[serde(default)]
+        #[ts(as = "Option<_>")]
+        shadow: bool,
+        #[serde(default)]
+        #[ts(as = "Option<_>")]
+        shape: ShapeKind,
+    },
+    /// Joins pictures of a scrolling capture into one picture. None joins all steps.
+    JoinScroll {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        steps: Option<Vec<u32>>,
     },
     /// Straightens a photographed sheet. Corners are fractions, clockwise from the top left; none finds them.
     StraightenPage {
@@ -1621,6 +1691,72 @@ pub enum Kind {
 }
 
 impl Operation {
+    /// Checks the limits of every value before any work begins.
+    pub fn check(&self) -> Result<()> {
+        use Operation::*;
+        let fits = match self {
+            ShapeOverlay {
+                kind,
+                points,
+                colour,
+                width,
+                fill,
+                opacity,
+                text,
+            } => {
+                let words = match text {
+                    Some(t) => {
+                        matches!(kind, ShapeKind::Step | ShapeKind::Callout)
+                            && !t.trim().is_empty()
+                            && t.len() <= 2000
+                            && !t.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
+                    }
+                    None => true,
+                };
+                (2..=MOST_POINTS).contains(&points.len())
+                    && points.iter().all(|p| p.x.is_finite() && p.y.is_finite())
+                    && colour_ok(colour)
+                    && fill.as_deref().is_none_or(colour_ok)
+                    && width.is_finite()
+                    && (0.0..=0.5).contains(width)
+                    && opacity.is_finite()
+                    && (0.0..=1.0).contains(opacity)
+                    && words
+            }
+            Frame {
+                background,
+                padding,
+                corner,
+                shadow: _,
+                shape,
+            } => {
+                let behind = match background {
+                    FrameBackground::Colour(c) => colour_ok(c),
+                    FrameBackground::Gradient([a, b]) => colour_ok(a) && colour_ok(b),
+                    FrameBackground::Input(input) => (1..=MOST_FRAME_INPUT).contains(input),
+                };
+                behind
+                    && padding.is_finite()
+                    && (0.0..=1.0).contains(padding)
+                    && corner.is_finite()
+                    && (0.0..=0.5).contains(corner)
+                    && matches!(shape, ShapeKind::Rectangle | ShapeKind::Ellipse)
+            }
+            RenderTake { plan } => plan.check().is_ok(),
+            JoinScroll { steps } => match steps {
+                Some(list) => {
+                    (1..=MOST_SCROLL_STEPS).contains(&list.len()) && list.iter().all(|n| *n <= MOST_SCROLL_INDEX)
+                }
+                None => true,
+            },
+            _ => true,
+        };
+        if fits {
+            Ok(())
+        } else {
+            Err(FfError::invalid("a step is out of range"))
+        }
+    }
     /// Results that must always be a new file, so an earlier version is never lost or silently exposed.
     pub fn sensitive(&self) -> bool {
         matches!(
@@ -1689,6 +1825,8 @@ impl Operation {
             | Obscure { .. }
             | TextOverlay { .. }
             | ShapeOverlay { .. }
+            | Frame { .. }
+            | JoinScroll { .. }
             | StraightenPage { .. }
             | CleanPage { .. }
             | TidyPage { .. }
@@ -1715,6 +1853,7 @@ impl Operation {
             | FindPassages { .. }
             | KeySentences { .. } => (Kind::Pdf, Kind::File),
             Media { .. } => (Kind::Media, Kind::File),
+            RenderTake { .. } => (Kind::Media, Kind::Media),
             OcrData { .. } | Translate { .. } => (Kind::File, Kind::File),
             OfficeToPdf { .. } | MarkupToPdf { .. } => (Kind::Document, Kind::Pdf),
             PublishMarkdown { .. } => (Kind::Document, Kind::File),

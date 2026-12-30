@@ -18,6 +18,7 @@ import type { FieldRule } from "./FieldRule";
 import type { FieldValue } from "./FieldValue";
 import type { Filter } from "./Filter";
 import type { FormDataFormat } from "./FormDataFormat";
+import type { FrameBackground } from "./FrameBackground";
 import type { ImageFormat } from "./ImageFormat";
 import type { MarkdownOptions } from "./MarkdownOptions";
 import type { MaskEdge } from "./MaskEdge";
@@ -56,13 +57,14 @@ import type { Screen } from "./Screen";
 import type { Secret } from "./Secret";
 import type { ShapeKind } from "./ShapeKind";
 import type { SplitBy } from "./SplitBy";
+import type { StudioPlan } from "./StudioPlan";
 import type { TableOptions } from "./TableOptions";
 import type { TextAlign } from "./TextAlign";
 import type { TextFit } from "./TextFit";
 import type { TextStyle } from "./TextStyle";
 import type { TranslationFormat } from "./TranslationFormat";
 
-export type Operation = { "op": "media", format: string, settings: Record<string, unknown>, } | { "op": "orient", mode: OrientMode, } | { "op": "crop", x: number, y: number, width: number, height: number, } | { "op": "crop-to-ratio", width: number, height: number, anchor?: Anchor, } | { "op": "resize", width?: number, height?: number, percent?: number, 
+export type Operation = { "op": "media", format: string, settings: Record<string, unknown>, } | { "op": "render-take", plan: StudioPlan, } | { "op": "orient", mode: OrientMode, } | { "op": "crop", x: number, y: number, width: number, height: number, } | { "op": "crop-to-ratio", width: number, height: number, anchor?: Anchor, } | { "op": "resize", width?: number, height?: number, percent?: number, 
 /**
  * Longest or shortest edge in pixels; an alternative to width/height.
  */
@@ -70,7 +72,11 @@ longest?: number, shortest?: number, mode?: ResizeMode, anchor?: Anchor,
 /**
  * Focal point as 0..1 fractions; overrides the anchor for cover.
  */
-focus?: Point, background?: string, filter?: Filter, neverUpscale?: boolean, autoSwap?: boolean, } | { "op": "canvas", width: number, height: number, anchor?: Anchor, background?: string, } | { "op": "rotate", degrees: number, background?: string, } | { "op": "flip", axis: Axis, } | { "op": "adjust", settings: Adjust, } | { "op": "obscure", areas: Array<Area>, mode: ObscureMode, colour?: string, } | { "op": "text-overlay", text: string, x: number, y: number, size: number, colour: string, opacity?: number, angle?: number, tile?: boolean, bold?: boolean, } | { "op": "shape-overlay", kind: ShapeKind, points: Array<Point>, colour: string, width: number, fill?: string, opacity?: number, } | { "op": "straighten-page", corners?: Array<Point>, } | { "op": "clean-page", look: ScanLook, } | { "op": "tidy-page", 
+focus?: Point, background?: string, filter?: Filter, neverUpscale?: boolean, autoSwap?: boolean, } | { "op": "canvas", width: number, height: number, anchor?: Anchor, background?: string, } | { "op": "rotate", degrees: number, background?: string, } | { "op": "flip", axis: Axis, } | { "op": "adjust", settings: Adjust, } | { "op": "obscure", areas: Array<Area>, mode: ObscureMode, colour?: string, } | { "op": "text-overlay", text: string, x: number, y: number, size: number, colour: string, opacity?: number, angle?: number, tile?: boolean, bold?: boolean, } | { "op": "shape-overlay", kind: ShapeKind, points: Array<Point>, colour: string, width: number, fill?: string, opacity?: number, 
+/**
+ * Words shown with a step or callout.
+ */
+text?: string, } | { "op": "frame", background?: FrameBackground, padding?: number, corner?: number, shadow?: boolean, shape?: ShapeKind, } | { "op": "join-scroll", steps?: Array<number>, } | { "op": "straighten-page", corners?: Array<Point>, } | { "op": "clean-page", look: ScanLook, } | { "op": "tidy-page", 
 /**
  * Turns a page that lies sideways or upside down, by its letters.
  */

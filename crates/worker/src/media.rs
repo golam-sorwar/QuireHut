@@ -9,6 +9,7 @@ mod mend;
 mod settings;
 mod source;
 mod streams;
+pub(crate) mod studio;
 
 use ff_core::{
     protocol::{Input, Produced, Work},

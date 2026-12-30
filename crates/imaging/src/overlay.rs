@@ -165,6 +165,7 @@ pub fn shape(pic: &mut Picture, op: &Operation) -> Result<()> {
         width,
         fill,
         opacity,
+        ..
     } = op
     else {
         unreachable!()

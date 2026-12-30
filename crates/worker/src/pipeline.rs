@@ -5,7 +5,7 @@ use ff_convert::{
 };
 use ff_core::protocol::{Input, Produced, Work};
 use ff_core::{pages::parse_set, *};
-use ff_imaging::{decode, solve, Frame, Picture};
+use ff_imaging::{decode, solve, Picture};
 use ff_pdf::{
     annot, archive, clean, compare, compress, draw, edit, facts, fields, forms, images, impose, inspect, object,
     outline, pages, protect, redact, reflow, salvage, sign, split, Doc, Pdfium,
@@ -139,6 +139,9 @@ impl Context<'_> {
 }
 
 pub fn run(work: &Work, progress: &(dyn Fn(&str, u32, Option<u32>) + Sync)) -> Result<Vec<Produced>> {
+    if let Some(Operation::RenderTake { plan }) = work.steps.first() {
+        return crate::media::studio::render(work, plan, progress);
+    }
     if let [Operation::Media { format, settings }] = work.steps.as_slice() {
         return crate::media::run(work, format, settings, progress);
     }
@@ -1077,7 +1080,7 @@ fn pdf_step(c: &mut Context, mut d: Box<Doc>, op: &Operation) -> Result<Value> {
                 c.say("rendering", i, Some(list.len()));
                 let img = v.render(p, *dpi)?;
                 let pic = Picture {
-                    frames: vec![Frame {
+                    frames: vec![ff_imaging::Frame {
                         image: image::DynamicImage::ImageRgba8(img),
                         delay_ms: 0,
                     }],
