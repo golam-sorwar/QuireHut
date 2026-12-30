@@ -353,7 +353,7 @@
     clearTimeout(receiptTimer);
     transfer = next;
     closedNotice = next === 'closed' ? message : '';
-    if (closedNotice && document.activeElement === sendToStudio) draft.focus();
+    if ((ownerNotice || closedNotice) && document.activeElement === sendToStudio) draft.focus();
     sendToStudio.hidden = !enabled || !!ownerNotice || !!closedNotice;
     const label = {pending:'Waiting…',show:'Show in Studio',retry:'Retry'}[next];
     sendToStudio.textContent = label || sendLabel;
@@ -375,7 +375,8 @@
   }
   window.writingDisconnected = message => {
     ownerNotice = message;
-    sendToStudio.hidden = sendOnClose.hidden = true;
+    if (document.activeElement === sendOnClose) get('keepDraft').focus();
+    sendOnClose.hidden = true;
     studioAction('send');
     closeStudioNotice.textContent = message;
   };
