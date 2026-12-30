@@ -55,6 +55,12 @@ The Linux desktop uses `zbus` 5.19.2 to handle unknown D-Bus headers safely (RUS
 
 ## Browser and writing boundary
 
+The private-service and address rules (A1 and A8 in the repository’s specification notes) apply before any new mode can be enabled. Public content must make no connections to private destinations, including through frames, forms, workers, redirects, sockets or changed DNS answers. Blocking access to a reply is insufficient. Keep the mode off if the engine cannot enforce this. Local requires a separately typed and approved project origin, temporary storage and no access to QuireHut services or Ollama. The trusted writing action is separate.
+
+Check opening independently from retention and transfer. Apply the same address rules to bookmarks, recents, restore records, source links, download metadata and external handoffs. Never log raw addresses or page content. For a sign-in, use only the last ordinary public HTTPS site root in that tab and profile, or refuse. No query values are approved for retention in the current trial.
+
+Only approved Personal and Work profiles may keep separate engine stores across sessions. Cookies, cache, site storage, permissions and recovery data must not cross profiles. This does not authorise disk history. Current interactive trials have temporary stores only.
+
 A blank tab and typing are local. Reader Mode uses a fresh HTTPS client with public DNS answers pinned to port 443. It identifies itself with `QuireHutReader/<version> (+https://github.com/golam-sorwar/QuireHut)` rather than impersonating another browser. It excludes proxies, cookies, automatic redirects and secondary resources. Pages are reconstructed from inert text with approved formatting. Links carry a document revision. The helper ignores navigation from inactive or replaced views. The main window keeps its local content policy.
 
 The current development source forces Browser off in public release builds on Linux, macOS and Windows, including Reader Mode. This does not describe or certify an already published installer. Compatible local trials require an explicit enable choice and the native runtime gate. macOS remains unavailable without an approved engine floor. The following boundaries describe trial code, not shipped availability.

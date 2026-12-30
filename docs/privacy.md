@@ -52,6 +52,12 @@ File tools keep working offline. You control these optional connections.
 
 In the current development source, Browser is unavailable in public builds on Linux, macOS and Windows, including Reader Mode. This is not a notice of a published release. The Browser connections below require a compatible local trial build and explicit enablement in **Settings → Manage Features**. An earlier automatic enablement is not consent. Writing Assistant remains independently available for offline edits in Markdown Studio.
 
+Public websites must not reach services on your computer or private network. Only you can start a separate local project session by entering and approving its address. A page cannot use QuireHut’s own services or reach the writing model.
+
+Opening an address does not mean Browser can keep or share it. Browser may shorten it to just the site name or leave it out. For a sign-in, Browser may offer the last ordinary site you visited in that tab. It will not pass along the sign-in link. Check the destination before you approve it.
+
+Personal and Work profiles are not available in these trials. If approved, each could keep its own cookies and site data between visits, separately from the other. Clearing browsing history would not sign you out. Private and local sessions must stay temporary.
+
 Disabling Browser or resetting feature settings asks an open Browser to close first. **Keep open** cancels the change. Reset leaves Browser off. Neither choice erases bookmarks, saved tab addresses, site choices or downloaded files. A retained Browser draft also stays unless you separately discard it or complete a confirmed transfer. Temporary sign-ins and website edits end when Browser closes.
 
 - **Browser in a trial build** starts with a local page. Typing sends nothing. Completions use local bookmarks and session history. Opening a destination shares the request and normal connection information with the site or search engine, which may keep it. **Reader Mode** omits scripts, cookies and external images, and identifies itself as QuireHut Reader with the app version. **Open in default browser** uses that browser’s own settings and sign-ins. Review the address shown: private details may be removed, or opening may be unavailable. Cookies and sign-in state are never transferred.
