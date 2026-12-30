@@ -3,7 +3,11 @@
 //! multi-segment takes via the offline media pipeline before preview/save/copy, and are saved like
 //! every other result. The window never sees where they are kept.
 use crate::{store::missing, Broker, Visit};
-use ff_core::{recipe::Conflict, FfError, Result};
+use ff_core::{
+    capture::{GuidePlan, MarkPlan, StudioPlan, TakeDetails, TakePart, MAX_RECORD_MS},
+    recipe::Conflict,
+    FfError, Result,
+};
 use ff_export::{publish, Outcome};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -32,6 +36,161 @@ enum Verdict {
     Unverified,
 }
 const MANIFEST_SCHEMA: u32 = 2;
+/// Largest note file a take keeps beside its manifest.
+const NOTE_LIMIT: u64 = 4 << 20;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NoteKind {
+    Parts,
+    Details,
+    Marks,
+    Studio,
+    Guide,
+    Words,
+    Preview,
+}
+impl NoteKind {
+    fn parse(kind: &str) -> Result<Self> {
+        match kind {
+            "parts" | "parts.json" => Ok(Self::Parts),
+            "details" | "details.json" => Ok(Self::Details),
+            "marks" | "marks.json" => Ok(Self::Marks),
+            "studio" | "studio.json" => Ok(Self::Studio),
+            "guide" | "guide.json" => Ok(Self::Guide),
+            "words" | "words.json" => Ok(Self::Words),
+            "preview" | "preview.webp" => Ok(Self::Preview),
+            _ => Err(FfError::invalid("unknown take file")),
+        }
+    }
+    fn filename(self) -> &'static str {
+        match self {
+            Self::Parts => "parts.json",
+            Self::Details => "details.json",
+            Self::Marks => "marks.json",
+            Self::Studio => "studio.json",
+            Self::Guide => "guide.json",
+            Self::Words => "words.json",
+            Self::Preview => "preview.webp",
+        }
+    }
+}
+
+fn made_from(kind: &str) -> Result<Made> {
+    match kind {
+        "png" => Ok(Made::Png),
+        "mp4" => Ok(Made::Mp4),
+        "webm" => Ok(Made::Webm),
+        _ => Err(FfError::invalid("capture kind")),
+    }
+}
+
+fn plain_handle(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= 200
+        && !text.chars().any(char::is_control)
+        && !text.contains('/')
+        && !text.contains('\\')
+        && !text.contains("..")
+}
+
+fn check_parts(parts: &[TakePart]) -> Result<()> {
+    let fits = parts.len() <= 256
+        && parts.iter().all(|p| {
+            plain_handle(&p.file)
+                && p.start_ms <= MAX_RECORD_MS
+                && p.duration_ms <= MAX_RECORD_MS
+                && p.start_ms
+                    .checked_add(p.duration_ms)
+                    .is_some_and(|end| end <= MAX_RECORD_MS)
+        });
+    if fits {
+        Ok(())
+    } else {
+        Err(FfError::invalid("the take parts are out of range"))
+    }
+}
+
+fn valid_words(value: &serde_json::Value) -> bool {
+    let words = match value {
+        serde_json::Value::Array(words) => words,
+        serde_json::Value::Object(map) => match map.get("words") {
+            Some(serde_json::Value::Array(words)) => words,
+            _ => return false,
+        },
+        _ => return false,
+    };
+    words.iter().all(|word| match word {
+        serde_json::Value::String(text) => text.len() <= 2000,
+        serde_json::Value::Object(map) => map
+            .get("text")
+            .and_then(|t| t.as_str())
+            .is_some_and(|text| text.len() <= 2000),
+        _ => false,
+    })
+}
+
+fn check_note(kind: NoteKind, body: &[u8]) -> Result<()> {
+    let bad = || FfError::invalid("the take file is not valid");
+    match kind {
+        NoteKind::Parts => {
+            let parts: Vec<TakePart> = serde_json::from_slice(body).map_err(|_| bad())?;
+            check_parts(&parts)?;
+        }
+        NoteKind::Details => {
+            let details: TakeDetails = serde_json::from_slice(body).map_err(|_| bad())?;
+            details.check()?;
+        }
+        NoteKind::Marks => {
+            let marks: MarkPlan = serde_json::from_slice(body).map_err(|_| bad())?;
+            marks.check()?;
+        }
+        NoteKind::Studio => {
+            let studio: StudioPlan = serde_json::from_slice(body).map_err(|_| bad())?;
+            studio.check()?;
+        }
+        NoteKind::Guide => {
+            let guide: GuidePlan = serde_json::from_slice(body).map_err(|_| bad())?;
+            guide.check()?;
+        }
+        NoteKind::Words => {
+            let value: serde_json::Value = serde_json::from_slice(body).map_err(|_| bad())?;
+            if !valid_words(&value) {
+                return Err(bad());
+            }
+        }
+        NoteKind::Preview => {
+            if body.len() < 12 || &body[..4] != b"RIFF" || &body[8..12] != b"WEBP" {
+                return Err(FfError::damaged("the take preview is not a picture"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn write_note(folder: &Path, kind: NoteKind, body: &[u8]) -> Result<()> {
+    if body.len() as u64 > NOTE_LIMIT {
+        return Err(FfError::invalid("the take file is too large"));
+    }
+    check_note(kind, body)?;
+    crate::settings::write_with(&folder.join(kind.filename()), |f| {
+        f.write_all(body)?;
+        Ok(())
+    })
+}
+
+fn note_bytes(folder: &Path, kind: NoteKind) -> Option<Vec<u8>> {
+    let path = folder.join(kind.filename());
+    let meta = fs::metadata(&path).ok()?;
+    if !meta.is_file() || meta.len() > NOTE_LIMIT {
+        return None;
+    }
+    fs::read(path).ok()
+}
+
+fn note_json<T: serde::de::DeserializeOwned>(folder: &Path, kind: NoteKind) -> Option<T> {
+    let bytes = note_bytes(folder, kind)?;
+    serde_json::from_slice(&bytes).ok()
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -191,6 +350,18 @@ enum Step {
     },
     /// Reports scratch volume free space and current take counts.
     Status {},
+    /// Saves one of the small files kept beside a take's manifest.
+    Note {
+        take: String,
+        kind: String,
+        #[serde(default)]
+        body: Option<serde_json::Value>,
+    },
+    /// Reads one of the small files kept beside a take's manifest.
+    Notes {
+        take: String,
+        kind: String,
+    },
     Drop {
         take: String,
         /// Set only by the owner that is discarding this take. A live recording refuses a drop without it.
@@ -574,12 +745,7 @@ impl Broker {
     /// Imports an already-written native capture file (such as a macOS screenshot) into a managed take
     /// without exposing any filesystem path to the interface.
     pub fn import_capture(&self, source: &Path, made_kind: &str, label: Option<String>) -> Result<serde_json::Value> {
-        let made = match made_kind {
-            "png" => Made::Png,
-            "mp4" => Made::Mp4,
-            "webm" => Made::Webm,
-            _ => return Err(FfError::invalid("capture kind")),
-        };
+        let made = made_from(made_kind)?;
         self.whole(source, made)?;
         let take = ff_jobs::id();
         let root = self.prepare_captures()?;
@@ -620,6 +786,81 @@ impl Broker {
         };
         write_manifest(&folder, &manifest)?;
         let file = self.add(vec![dst]).pop();
+        Ok(serde_json::json!({
+            "take": take,
+            "file": file,
+            "width": width,
+            "height": height,
+            "bytes": bytes,
+        }))
+    }
+
+    /// Starts a take that native capture code fills directly inside the returned folder. Rust only.
+    pub fn begin_native_take(&self, made_kind: &str, label: Option<String>) -> Result<(String, PathBuf)> {
+        let made = made_from(made_kind)?;
+        let take = ff_jobs::id();
+        let root = self.prepare_captures()?;
+        let folder = root.join(format!("take-{take}"));
+        fs::create_dir(&folder)?;
+        fs::File::create_new(folder.join(made.name()))?;
+        let now = now_secs();
+        let manifest = TakeManifest {
+            schema: MANIFEST_SCHEMA,
+            take: take.clone(),
+            made,
+            status: "recording".into(),
+            run_id: self.capture_run(),
+            created_at: now,
+            bytes: 0,
+            segments: 1,
+            segment_records: vec![SegmentRecord {
+                index: 0,
+                filename: made.segment_name(0),
+                bytes: 0,
+                complete: false,
+                created_at: now,
+            }],
+            duration_ms: 0,
+            width: 0,
+            height: 0,
+            label: label.unwrap_or_default(),
+            bookmarks: Vec::new(),
+            lost_segments: Vec::new(),
+            saved_name: None,
+        };
+        write_manifest(&folder, &manifest)?;
+        Ok((take, folder))
+    }
+
+    /// Seals a native take after checking its main file is whole, and records its parts. Rust only.
+    pub fn finish_native_take(&self, take: &str, parts: Vec<TakePart>) -> Result<serde_json::Value> {
+        check_parts(&parts)?;
+        let (first, made, folder) = self.taken_file(take)?;
+        self.whole(&first, made)?;
+        if !parts.is_empty() {
+            let body = serde_json::to_vec(&parts).map_err(|_| FfError::invalid("the take parts are not valid"))?;
+            write_note(&folder, NoteKind::Parts, &body)?;
+        }
+        let bytes = fs::metadata(&first)?.len();
+        let (width, height) = if made == Made::Png {
+            image::image_dimensions(&first).unwrap_or((0, 0))
+        } else {
+            (0, 0)
+        };
+        if let Some(mut manifest) = read_manifest(&folder) {
+            manifest.status = "unsaved".into();
+            manifest.bytes = bytes;
+            manifest.width = width;
+            manifest.height = height;
+            for rec in &mut manifest.segment_records {
+                rec.complete = rec.index == 0;
+                if rec.index == 0 {
+                    rec.bytes = bytes;
+                }
+            }
+            write_manifest(&folder, &manifest)?;
+        }
+        let file = self.add(vec![first]).pop();
         Ok(serde_json::json!({
             "take": take,
             "file": file,
@@ -927,9 +1168,17 @@ impl Broker {
                                     manifest.status = "incomplete".into();
                                 }
                             }
+                            let details: TakeDetails = note_json(&folder, NoteKind::Details).unwrap_or_default();
+                            let parts: Vec<TakePart> = note_json(&folder, NoteKind::Parts).unwrap_or_default();
+                            let preview = folder.join(NoteKind::Preview.filename()).is_file();
                             items.push(serde_json::json!({
                                 "take": take_id,
                                 "kind": manifest.made.kind(),
+                                "title": details.title,
+                                "tags": details.tags,
+                                "favourite": details.favourite,
+                                "parts": parts,
+                                "preview": preview,
                                 "made": manifest.made,
                                 "status": manifest.status,
                                 "active": is_active,
@@ -1018,6 +1267,52 @@ impl Broker {
                     "takesCount": total,
                     "unsavedCount": unsaved,
                 }))
+            }
+            Step::Note { take, kind, body } => {
+                let kind = NoteKind::parse(&kind)?;
+                let folder = self.take_folder(&take)?;
+                let payload = match body {
+                    None | Some(serde_json::Value::Null) => bytes.to_vec(),
+                    Some(serde_json::Value::String(text)) if kind != NoteKind::Preview => text.into_bytes(),
+                    Some(serde_json::Value::Array(list)) if kind == NoteKind::Preview => {
+                        let mut raw = Vec::with_capacity(list.len());
+                        for item in list {
+                            let n = item
+                                .as_u64()
+                                .filter(|n| *n <= 255)
+                                .ok_or_else(|| FfError::invalid("unknown take file"))?;
+                            raw.push(n as u8);
+                        }
+                        raw
+                    }
+                    Some(value) => {
+                        serde_json::to_vec(&value).map_err(|_| FfError::invalid("the take file is not valid"))?
+                    }
+                };
+                write_note(&folder, kind, &payload)?;
+                Ok(serde_json::Value::Null)
+            }
+            Step::Notes { take, kind } => {
+                let kind = NoteKind::parse(&kind)?;
+                let folder = self.take_folder(&take)?;
+                let path = folder.join(kind.filename());
+                if !path.is_file() {
+                    return Ok(serde_json::Value::Null);
+                }
+                if kind == NoteKind::Preview {
+                    let Some(raw) = note_bytes(&folder, kind) else {
+                        return Err(FfError::damaged("the take preview is damaged"));
+                    };
+                    if raw.len() < 12 || &raw[..4] != b"RIFF" || &raw[8..12] != b"WEBP" {
+                        return Err(FfError::damaged("the take preview is damaged"));
+                    }
+                    return serde_json::to_value(self.add(vec![path]).pop()).map_err(|_| FfError::invalid("reply"));
+                }
+                let Some(raw) = note_bytes(&folder, kind) else {
+                    return Err(FfError::damaged("the take file is damaged"));
+                };
+                check_note(kind, &raw).map_err(|_| FfError::damaged("the take file is damaged"))?;
+                serde_json::from_slice(&raw).map_err(|_| FfError::damaged("the take file is damaged"))
             }
             Step::Drop { take, release } => {
                 let folder = self.take_folder(&take)?;

@@ -529,3 +529,166 @@ fn another_window_cannot_release_an_active_recording() {
         }
     }
 }
+
+#[test]
+fn a_damaged_extra_file_never_hides_the_main_file() {
+    let a = App::new();
+    let take = a.start("png");
+    let img = RgbaImage::from_fn(4, 3, |_, _| Rgba([12, 34, 56, 255]));
+    let mut png = Cursor::new(Vec::new());
+    img.write_to(&mut png, ImageFormat::Png).unwrap();
+    a.piece(&take, 0, png.get_ref()).unwrap();
+    let folder = folder_of(&a, &take);
+    std::fs::write(folder.join("details.json"), b"{not json").unwrap();
+    std::fs::write(folder.join("parts.json"), b"[wrong]").unwrap();
+    std::fs::write(folder.join("preview.webp"), b"broken").unwrap();
+
+    let list = a.take(json!({"step":"list"}), &[]).unwrap();
+    let entry = list.as_array().unwrap().iter().find(|x| x["take"] == take).unwrap();
+    assert_eq!(entry["title"], "");
+    assert_eq!(entry["tags"], json!([]));
+    assert_eq!(entry["favourite"], false);
+    assert_eq!(entry["parts"], json!([]));
+    assert_eq!(entry["preview"], true);
+
+    assert!(a
+        .take(json!({"step":"notes","take":take,"kind":"details"}), &[])
+        .is_err());
+    assert!(a
+        .take(json!({"step":"notes","take":take,"kind":"preview"}), &[])
+        .is_err());
+    let file = a.take(json!({"step":"keep","take":take}), &[]).unwrap();
+    assert_eq!(file["name"], "Screen picture.png");
+}
+
+#[test]
+fn a_name_with_a_path_is_refused() {
+    let a = App::new();
+    let take = a.start("png");
+    for kind in [
+        "../take.json",
+        "../details.json",
+        "parts/../../x",
+        "..\\take.json",
+        "other.json",
+    ] {
+        assert!(
+            a.take(json!({"step":"note","take":take,"kind":kind,"body":{}}), &[])
+                .is_err(),
+            "{kind}"
+        );
+    }
+    let bad_part = json!([{"kind":"screen","file":"../escape.webm","startMs":0,"durationMs":10}]);
+    assert!(a
+        .take(json!({"step":"note","take":take,"kind":"parts","body":bad_part}), &[])
+        .is_err());
+    assert!(folder_of(&a, &take).join("take.json").is_file());
+    assert!(!a.dir.path().join("cache/captures/details.json").exists());
+}
+
+#[test]
+fn discarding_a_take_removes_every_file_beside_its_manifest() {
+    let a = App::new();
+    let take = a.start("png");
+    let details = json!({"version":1,"title":"Demo","tags":["a"],"favourite":true,"source":"capture"});
+    a.take(json!({"step":"note","take":take,"kind":"details","body":details}), &[])
+        .unwrap();
+    let parts = json!([{"kind":"screen","file":"part-screen","startMs":0,"durationMs":100}]);
+    a.take(json!({"step":"note","take":take,"kind":"parts","body":parts}), &[])
+        .unwrap();
+    let mut webp = b"RIFF".to_vec();
+    webp.extend_from_slice(&[0, 0, 0, 0, b'W', b'E', b'B', b'P']);
+    a.take(json!({"step":"note","take":take,"kind":"preview.webp"}), &webp)
+        .unwrap();
+    let folder = folder_of(&a, &take);
+    for name in ["details.json", "parts.json", "preview.webp"] {
+        assert!(folder.join(name).is_file(), "{name}");
+    }
+    a.take(json!({"step":"drop","take":take,"release":true}), &[]).unwrap();
+    assert!(!folder.exists());
+}
+
+#[test]
+fn take_json_keeps_the_same_fields_after_extra_files_are_saved() {
+    let a = App::new();
+    let take = a.start("png");
+    let details = json!({"version":1,"title":"Demo","tags":["a"],"favourite":true,"source":"capture"});
+    a.take(json!({"step":"note","take":take,"kind":"details","body":details}), &[])
+        .unwrap();
+    let file = folder_of(&a, &take).join("take.json");
+    let manifest: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+    let mut keys: Vec<&str> = manifest.as_object().unwrap().keys().map(|k| k.as_str()).collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        vec![
+            "bookmarks",
+            "bytes",
+            "createdAt",
+            "durationMs",
+            "height",
+            "label",
+            "lostSegments",
+            "made",
+            "runId",
+            "savedName",
+            "schema",
+            "segmentRecords",
+            "segments",
+            "status",
+            "take",
+            "width",
+        ]
+    );
+    assert_eq!(manifest["schema"], 2);
+}
+
+#[test]
+fn extra_files_are_read_back_and_refuse_wrong_or_oversized_bodies() {
+    let a = App::new();
+    let take = a.start("png");
+    let details = json!({"version":1,"title":"Demo","tags":["a"],"favourite":true,"source":"capture"});
+    a.take(
+        json!({"step":"note","take":take,"kind":"details"}),
+        &serde_json::to_vec(&details).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        a.take(json!({"step":"notes","take":take,"kind":"details.json"}), &[])
+            .unwrap(),
+        details
+    );
+    assert!(a
+        .take(
+            json!({"step":"note","take":take,"kind":"details"}),
+            b"{\"version\":1,\"tags\":\"no\"}"
+        )
+        .is_err());
+    let huge = vec![b' '; (4 << 20) + 1];
+    assert!(a
+        .take(json!({"step":"note","take":take,"kind":"details"}), &huge)
+        .is_err());
+    let list = a.take(json!({"step":"list"}), &[]).unwrap();
+    let entry = list.as_array().unwrap().iter().find(|x| x["take"] == take).unwrap();
+    assert_eq!(entry["title"], "Demo");
+    assert_eq!(entry["tags"], json!(["a"]));
+    assert_eq!(entry["favourite"], true);
+}
+
+#[test]
+fn a_native_take_is_checked_before_it_is_finished() {
+    let a = App::new();
+    let (take, folder) = a.b.begin_native_take("png", Some("Native".into())).unwrap();
+    assert!(a.b.finish_native_take(&take, vec![]).is_err());
+    let img = RgbaImage::from_fn(4, 3, |_, _| Rgba([1, 2, 3, 255]));
+    img.save(folder.join("Screen picture.png")).unwrap();
+    let done = a.b.finish_native_take(&take, vec![]).unwrap();
+    assert_eq!(done["take"], take);
+    assert_eq!(done["width"], 4);
+    assert_eq!(done["height"], 3);
+    assert_eq!(
+        a.take(json!({"step":"notes","take":take,"kind":"details"}), &[])
+            .unwrap(),
+        Value::Null
+    );
+}
