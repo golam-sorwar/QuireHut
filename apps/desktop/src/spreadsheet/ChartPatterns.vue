@@ -14,6 +14,10 @@ const marks = [
   'M0 6L4 2L8 6',
   'M2 0v8M6 0v8',
   'M4 1L7 4L4 7L1 4Z',
+  'M0 1h8M0 7h8',
+  'M1 7L4 1L7 7',
+  'M2 2h4v4h-4Z',
+  'M0 4a4 4 0 1 0 8 0a4 4 0 1 0 -8 0',
 ];
 </script>
 <template>

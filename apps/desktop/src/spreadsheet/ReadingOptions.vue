@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { columnName } from '@/components/grid/grid';
 import SidePanel from '@/components/work/SidePanel.vue';
 import type { Edit } from './edit';
-import { numberForms, readingPreview, reason, type ColumnReading, type FileReading } from './read';
+import { keepReading, keptReading, numberForms, readingPreview, reason, type ColumnReading, type FileReading } from './read';
 import type { SheetView } from './view';
 import { defaultImportOptions, type DataImportOptions } from '@/lib/data';
 const props = defineProps<{ view: SheetView; notices: string[]; applyImport?: (edits: Edit[]) => void | Promise<void> }>();
@@ -24,6 +24,21 @@ const reread = computed(
 const file = ref<FileReading>('keep');
 const column = ref(props.view.columns[props.view.selection.firstColumn - 1] ?? 1);
 const columns = ref<Record<number, ColumnReading>>({});
+// The recorded exceptions of this file come back after a fresh read, so a person
+// sees the same choices. They stay only where each column kept its heading.
+const heads = () => props.view.columns.map((c) => props.view.text(props.view.heading, c));
+if (delimited) {
+  const kept = keptReading(props.view.file?.handle, heads());
+  if (kept) {
+    file.value = kept.file;
+    columns.value = kept.columns;
+    // The panel shows the column the person was reading, also after a fresh read.
+    if (props.view.columns.includes(kept.at)) column.value = kept.at;
+  }
+}
+onBeforeUnmount(() => {
+  if (delimited && !props.view.table) keepReading(props.view.file?.handle, heads(), file.value, columns.value, column.value);
+});
 const choice = computed<ColumnReading | 'file'>({
   get: () => columns.value[column.value] ?? 'file',
   set: (value) => {
@@ -140,7 +155,7 @@ async function apply() {
               <option value="dmy">Day, month, year</option>
             </select>
           </label>
-          <p v-if="reread" class="hint">Read again before choosing how to read each column. Column choices will reset.</p>
+          <p v-if="reread" class="hint">Read again before choosing how to read each column. Choices stay with the columns that keep their heading.</p>
           <template v-else-if="view.columns.length">
             <label class="stack"
               >Numbers in this file

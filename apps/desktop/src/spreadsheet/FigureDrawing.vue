@@ -40,7 +40,24 @@ const view = computed(() =>
 );
 const filled = computed(() => ['Column', 'Bar', 'Stacked', 'Pie'].includes(props.look.kind));
 const fill = (key: string) => `url(#${id}-${key})`;
-const dashes = ['none', '5 4', '1 4', '7 4 1 4', '12 4', '1 3 1 6', '8 3 3 3', '3 3 3 7'];
+const dashes = [
+  'none',
+  '5 4',
+  '1 4',
+  '7 4 1 4',
+  '12 4',
+  '1 3 1 6',
+  '8 3 3 3',
+  '3 3 3 7',
+  '2 2',
+  '4 4',
+  '1 5',
+  '9 3',
+  '2 3 6 3',
+  '5 2 1 2 5 2',
+  '14 2',
+  '6 2 1 2 1 2',
+];
 const shapes = [
   'M-5 0a5 5 0 1 0 10 0a5 5 0 1 0 -10 0',
   'M-5 -5h10v10h-10Z',
@@ -50,6 +67,14 @@ const shapes = [
   'M-6 -5H6L0 6Z',
   'M-6 -3H6V3H-6Z',
   'M-3 -6H3V6H-3Z',
+  'M-5 -5L5 5M5 -5L-5 5',
+  'M0 -6v12',
+  'M-5 -6L5 -6L0 0L5 6L-5 6Z',
+  'M2 -5v10L-5 0Z',
+  'M-5 -5h5v10h-5Z',
+  'M-5 -5L5 5L5 -5L-5 5Z',
+  'M0 -6L4.8 -1.9L3 4.8L-3 4.8L-4.8 -1.9Z',
+  'M-3 -6h6v4h-6ZM-3 2h6v4h-6Z',
 ];
 const words = computed(() => {
   const kind = kinds.find(([k]) => k === props.look.kind)![1];

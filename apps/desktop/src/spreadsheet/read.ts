@@ -71,6 +71,31 @@ export function readingPreview(sheet: SheetContent, file: FileReading, columns: 
   return { changes, kept, examples, overflow: false };
 }
 
+/** The reading exceptions of one open file, until it is closed. Keyed by its handle. */
+const recorded = new Map<string, { file: FileReading; columns: Record<number, ColumnReading>; heads: string[]; at: number }>();
+
+/** A fresh read keeps the recorded exceptions where every column is still the same one. */
+export function keepReading(
+  handle: string | undefined,
+  heads: string[],
+  file: FileReading,
+  columns: Record<number, ColumnReading>,
+  at: number,
+) {
+  if (!handle) return;
+  recorded.set(handle, { file, columns: { ...columns }, heads: [...heads], at });
+}
+
+export function keptReading(handle: string | undefined, heads: string[]) {
+  const saved = handle ? recorded.get(handle) : undefined;
+  if (!saved || saved.heads.length !== heads.length || saved.heads.some((h, i) => h !== heads[i])) return;
+  return { file: saved.file, columns: { ...saved.columns }, at: saved.at };
+}
+
+export function dropReading(handle: string | undefined) {
+  if (handle) recorded.delete(handle);
+}
+
 export async function summary(file: OpenedFile, options: DataImportOptions = defaultImportOptions()) {
   if (file.error) throw file.error;
   return (await call('runTool', { kind: 'sheet.summary', handles: [file.handle], params: { options } })) as WorkbookSummary;

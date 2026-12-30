@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { SheetContent } from '@/bindings/SheetContent';
 import ReadingOptions from '@/spreadsheet/ReadingOptions.vue';
 import { createEditor } from '@/spreadsheet/edit';
-import { readingPreview } from '@/spreadsheet/read';
+import { readingPreview, dropReading } from '@/spreadsheet/read';
 import { sheetView } from '@/spreadsheet/view';
 import { sheet } from './workspace-examples';
 
@@ -47,6 +47,7 @@ function example(
 const close: (() => void)[] = [];
 afterEach(() => {
   close.splice(0).forEach((fn) => fn());
+  dropReading('picked');
   call.mockReset();
 });
 
@@ -119,6 +120,59 @@ it('saves an explicit date even when the delimited reader already recognised its
   call.mockResolvedValueOnce({ results: [] });
   await editor.restore(changes.map(({ edit }) => edit));
   expect(editor.params().edits).toEqual([{ row: 4, column: 1, kind: 'date', value: '2026-04-03' }]);
+});
+
+it('carries recorded column exceptions through a fresh read that keeps every heading', async () => {
+  const first = example();
+  const w = mount(ReadingOptions, { props: { view: first, notices: [] } });
+  close.push(() => w.unmount());
+  await w.get('[aria-label="Numbers in this file"]').setValue('comma');
+  await w.get('[aria-label="Column"]').setValue('4');
+  await w.get('[aria-label="Read column as"]').setValue('dmy');
+  w.unmount();
+  close.pop();
+  // The same file is read again with another separator. Every column keeps its heading.
+  const again = example([
+    ['ID', 'Amount', 'Amount', 'Date', 'Version'],
+    ['1', '2', '3', '03/04/2026', '1.10'],
+  ]);
+  const fresh = mount(ReadingOptions, { props: { view: again, notices: [] } });
+  close.push(() => fresh.unmount());
+  const value = (label: string) => (fresh.get<HTMLSelectElement>(`[aria-label="${label}"]`).element.value);
+  expect(value('Numbers in this file')).toBe('comma');
+  expect(value('Column')).toBe('4');
+  expect(fresh.get('[aria-label="Column"]').text()).toContain('Custom');
+  expect(value('Read column as')).toBe('dmy');
+  expect(fresh.get('[role=status]').text()).toContain('changed');
+});
+
+it('drops recorded column exceptions when a heading changes or a column is gone', async () => {
+  const first = example();
+  const w = mount(ReadingOptions, { props: { view: first, notices: [] } });
+  close.push(() => w.unmount());
+  await w.get('[aria-label="Numbers in this file"]').setValue('comma');
+  await w.get('[aria-label="Column"]').setValue('4');
+  await w.get('[aria-label="Read column as"]').setValue('dmy');
+  w.unmount();
+  close.pop();
+  const changed = example([
+    ['ID', 'Total', 'Amount', 'When', 'Version'],
+    ['1', '2', '3', '03/04/2026', '1.10'],
+  ]);
+  const fresh = mount(ReadingOptions, { props: { view: changed, notices: [] } });
+  close.push(() => fresh.unmount());
+  expect(fresh.get<HTMLSelectElement>('[aria-label="Numbers in this file"]').element.value).toBe('keep');
+  await fresh.get('[aria-label="Column"]').setValue('4');
+  expect(fresh.get<HTMLSelectElement>('[aria-label="Read column as"]').element.value).toBe('file');
+  fresh.unmount();
+  close.pop();
+  const shorter = example([
+    ['ID', 'Amount', 'Amount'],
+    ['1', '2', '3'],
+  ]);
+  const last = mount(ReadingOptions, { props: { view: shorter, notices: [] } });
+  close.push(() => last.unmount());
+  expect(last.get<HTMLSelectElement>('[aria-label="Numbers in this file"]').element.value).toBe('keep');
 });
 
 it('never applies old column positions after a separator change or a failed check', async () => {

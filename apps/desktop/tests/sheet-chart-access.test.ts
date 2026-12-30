@@ -109,6 +109,27 @@ it('connects keyboard focus to the same summary as chart settings, separately fo
   panel.unmount();
 });
 
+it('keeps sixteen same-coloured series apart by their mark, dash or shape alone', () => {
+  const series = Array.from({ length: 16 }, (_, i) => ({ name: `S${i + 1}`, values: [1, 2, 3] }));
+  const many = { ...data, series };
+  const same = { ...look, colours: Array.from({ length: 16 }, () => '#404040') };
+  const line = mount(FigureDrawing, { props: { look: { ...same, kind: 'Line' }, data: many, width: 640, height: 320 } });
+  expect(new Set(line.findAll('path.line').map((l) => l.attributes('stroke-dasharray'))).size).toBe(16);
+  line.unmount();
+  const column = mount(FigureDrawing, { props: { look: { ...same, kind: 'Column' }, data: many, width: 640, height: 320 } });
+  const key = column.findAll('g rect').map((r) => r.attributes('fill'));
+  expect(key).toHaveLength(16);
+  const tiles = key.map((fill) => column.find(`pattern[id="${fill!.slice(5, -1)}"]`));
+  expect(tiles.every((tile) => tile.exists())).toBe(true);
+  // One series keeps the plain tile; every other tile carries its own mark.
+  expect(tiles.filter((tile) => tile.find('path').exists())).toHaveLength(15);
+  expect(new Set(tiles.filter((tile) => tile.find('path').exists()).map((tile) => tile.find('path').attributes('d'))).size).toBe(15);
+  column.unmount();
+  const scatter = mount(FigureDrawing, { props: { look: { ...same, kind: 'Scatter' }, data: many, width: 640, height: 320 } });
+  expect(new Set(scatter.findAll('path[data-tip]').map((p) => p.attributes('d'))).size).toBe(16);
+  scatter.unmount();
+});
+
 it('saves patterns, alt text and only the plotted groups in SVG, without claiming they are saved in Excel', async () => {
   const w = mount(SummaryChart, {
     props: {

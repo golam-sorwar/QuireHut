@@ -69,7 +69,22 @@ watch(
     steps.value = stored?.steps ?? [];
     disabled.value = stored?.disabled ?? new Set();
     editing.value = undefined;
-    if (stored) view.table = stored.table;
+    if (stored) {
+      view.table = stored.table;
+      // The steps were saved with their changes. A returning person sees them again
+      // without running anything, from the same tables that were checked before.
+      if (stored.original && stored.table && stored.steps.length) {
+        void nextTick(() => {
+          if (props.view !== view || busy.value || preview.value) return;
+          const diff = changes(stored.original, stored.table, stored.steps, view.columns);
+          if (!diff.count) return;
+          preview.value = { ...diff, before: stored.original, after: stored.table, steps: stored.steps };
+          view.mark = diff.mark;
+          view.preview = diff.preview;
+          status.value = diff.count.toLocaleString() + (diff.count === 1 ? ' row changed.' : ' rows changed.');
+        });
+      }
+    }
   },
   { immediate: true, flush: 'sync' },
 );

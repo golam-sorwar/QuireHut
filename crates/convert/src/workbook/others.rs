@@ -8,6 +8,7 @@ use crate::{
     builtin::{
         ink::Ink,
         ods,
+        pack::{tree, Pack, Step},
         sheet::{Sheet, Value},
     },
     data, office,
@@ -182,6 +183,25 @@ fn dimensions(sheet: &Sheet) -> SheetInfo {
     }
 }
 
+/// A linked sheet in an OpenDocument file points at another file. Its cells are not
+/// stored here, so they cannot be read, and a saved copy would leave the link out.
+/// Cell hyperlinks keep working and say nothing about a data link, so only a table
+/// that carries an outside address counts.
+fn linked_tables(bytes: &[u8]) -> bool {
+    let Ok(mut pack) = Pack::open(bytes) else { return false };
+    let Some(content) = pack.text("content.xml") else {
+        return false;
+    };
+    let Ok(doc) = tree(&content) else { return false };
+    let Some(body) = doc.root_element().path("body/spreadsheet") else {
+        return false;
+    };
+    let linked = body
+        .kids("table")
+        .any(|t| t.at("href").is_some_and(|h| !h.starts_with('#')));
+    linked
+}
+
 pub(super) fn ods(input: impl Read, name: &str, sheet: &str, preview: bool) -> Result<Store> {
     let bytes = bytes(input)?;
     let macros = office::check_archive(&bytes)?;
@@ -206,6 +226,9 @@ pub(super) fn ods(input: impl Read, name: &str, sheet: &str, preview: bool) -> R
         .push("Only printable sheets and their saved values are shown. Check formulas in the original file.".into());
     if macros {
         s.summary.notices.push(super::MACRO_NOTICE.into());
+    }
+    if linked_tables(&bytes) {
+        s.summary.notices.push("External links are not updated.".into());
     }
     s.sheet.name = source.name.clone();
     s.sheet.hidden_rows = source

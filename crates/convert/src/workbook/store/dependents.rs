@@ -4,7 +4,7 @@ use crate::{builtin::xlsx, ooxml::column};
 use ff_core::{FfError, Result};
 use regex::Regex;
 use serde_json::{json, Value};
-use std::{sync::OnceLock, time::Instant};
+use std::{collections::HashSet, sync::OnceLock, time::Instant};
 
 const CELLS: usize = 1_000_000;
 const FORMULA: usize = 1024;
@@ -102,9 +102,22 @@ impl Store {
     }
 
     /// One cancellable page in view order. Only source addresses leave the worker.
+    /// A formula keeps working in a row the view hides or a column that is folded away,
+    /// so the search also walks what the view leaves out, after the cells it shows.
     pub fn dependents(&self, order: &[u32], cols: &[usize], address: &str, after: usize) -> Result<Value> {
         let bad = || FfError::invalid("Select a cell and check its references again.");
-        let total = order.len().checked_mul(cols.len()).ok_or_else(bad)?;
+        let shown: HashSet<u32> = order.iter().copied().collect();
+        let mut rows = order.to_vec();
+        rows.extend((0..self.rows() as u32).filter(|r| !shown.contains(r)));
+        let open: HashSet<usize> = cols.iter().copied().collect();
+        let mut scan = cols.to_vec();
+        scan.extend(
+            self.hidden_columns()
+                .iter()
+                .map(|c| c - 1)
+                .filter(|c| !open.contains(c)),
+        );
+        let total = rows.len().checked_mul(scan.len()).ok_or_else(bad)?;
         let limit = total.min(CELLS);
         if address.len() > 10 || after >= limit {
             return Err(bad());
@@ -119,8 +132,8 @@ impl Store {
         let (mut checked, mut skipped, mut bytes) = (after, 0, 0);
         let mut hits = Vec::new();
         while checked < limit.min(after + 8192) {
-            let r = order[checked / cols.len()] as usize;
-            let c = cols[checked % cols.len()];
+            let r = rows[checked / scan.len()] as usize;
+            let c = scan[checked % scan.len()];
             checked += 1;
             if let Some(text) = self.trace_formula(r, c) {
                 bytes += text.len();
@@ -173,6 +186,40 @@ mod tests {
         assert_eq!(page["limited"], true);
         assert_eq!(page["hits"], json!(["ALL1000"]));
         assert!(store.dependents(&order, &cols, "A1", CELLS).is_err());
+    }
+
+    #[test]
+    fn a_dependent_in_a_hidden_row_or_column_is_reported_like_a_visible_one() {
+        use crate::ooxml;
+        use std::io::Cursor;
+        let book = format!(
+            r#"<workbook xmlns:r="{}"><sheets><sheet name="List" r:id="a"/></sheets></workbook>"#,
+            ooxml::REL
+        );
+        let rels = ooxml::rels(&[("a", "worksheet", "worksheets/one.xml")]);
+        let sheet = r#"<worksheet><cols><col min="2" max="2" width="9" hidden="1" customWidth="1"/></cols><sheetData>
+            <row r="1"><c r="A1"><v>3</v></c><c r="B1"><f>A1+1</f><v>4</v></c></row>
+            <row r="2" hidden="1"><c r="A2"><f>A1*2</f><v>6</v></c></row>
+            <row r="3"><c r="C3"><f>A1</f><v>3</v></c></row>
+        </sheetData></worksheet>"#;
+        let data = ooxml::package(&[
+            ("xl/workbook.xml".into(), book.into_bytes()),
+            ("xl/_rels/workbook.xml.rels".into(), rels.into_bytes()),
+            ("xl/worksheets/one.xml".into(), sheet.as_bytes().to_vec()),
+        ])
+        .unwrap();
+        let store = Store::open(Cursor::new(data), "list.xlsx", "", &Default::default()).unwrap();
+        assert!(store.hidden_rows().contains(&2));
+        assert!(store.hidden_columns().contains(&2));
+        let visible = (0..store.rows() as u32)
+            .filter(|r| !store.hidden_rows().contains(&(*r as usize + 1)))
+            .collect::<Vec<_>>();
+        let cols = (0..store.columns())
+            .filter(|c| !store.hidden_columns().contains(&(c + 1)))
+            .collect::<Vec<_>>();
+        let page = store.dependents(&visible, &cols, "A1", 0).unwrap();
+        assert_eq!(page["hits"], json!(["B1", "C3", "A2"]));
+        assert_eq!(page["total"], 9);
     }
 
     #[test]
