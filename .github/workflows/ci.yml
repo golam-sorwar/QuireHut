@@ -1030,7 +1030,8 @@ jobs:
         run: node .github/ci-parallel-runner.mjs tests
       - name: Project preview security tests
         if: github.event_name == 'workflow_dispatch' && runner.os == 'Linux'
-        run: node .github/ci-report.mjs run "Project preview security tests" -- cargo test --config .github/ci-profile.toml --locked -p quirehut-desktop --features quirehut-desktop/project-preview browser::
+        run: >-
+          node .github/ci-report.mjs run "Project preview security tests" -- cargo test --config .github/ci-profile.toml --locked -p quirehut-desktop --features quirehut-desktop/project-preview browser::
       - *times
       - name: Write summary
         if: always()
