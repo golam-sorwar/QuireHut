@@ -1,6 +1,7 @@
 import { flushPromises, mount } from '@vue/test-utils';
 import { beforeEach, expect, it, vi } from 'vitest';
 import SavedViews from '@/spreadsheet/SavedViews.vue';
+import { clearedHistory, saveSettings, settings } from '@/lib/store';
 import { useKept } from '@/spreadsheet/kept';
 import { newName, readViews, said, same, saved, shown, type SavedView } from '@/spreadsheet/views';
 import type { MenuEntry } from '@/components/work/action';
@@ -18,6 +19,41 @@ beforeEach(() => {
   });
 });
 const rome = [{ col: 1, op: 'equals', value: 'Rome' }];
+
+it('does not write deleted views back while the spreadsheet stays open, and keeps those that were not deleted', async () => {
+  const views = { List: [{ id: 'a', name: 'Only Rome', filters: rome, sort: [], columns: null, headings: { 1: 'City' } }] };
+  const kept = async () => {
+    store = { views };
+    const own = useKept(file);
+    await own.ready;
+    expect(own.data.value).toEqual({ views });
+    return own;
+  };
+  const turnOff = async (why?: object) => {
+    const answer = call.getMockImplementation()!;
+    call.mockImplementation(async (name: string, args) => {
+      if (name !== 'setSettings') return answer(name, args);
+      if (why) throw why;
+      store = null;
+    });
+    await saveSettings({ keepRecents: false }, undefined, () => {});
+    settings.keepRecents = true;
+  };
+  let own = await kept();
+  store = null;
+  clearedHistory.value++;
+  await own.set('numbers', 'comma');
+  expect(store).toEqual({ numbers: 'comma' });
+  own = await kept();
+  await turnOff();
+  await own.set('numbers', 'comma');
+  expect(store).toEqual({ numbers: 'comma' });
+  // When the history can't be turned off, nothing was deleted.
+  own = await kept();
+  await turnOff({ code: 'inputChanged' });
+  await own.set('numbers', 'comma');
+  expect(store).toEqual({ views, numbers: 'comma' });
+});
 
 it('keeps a view by the columns of the file and finds them again when one is hidden', () => {
   const v = saved([{ col: 2, op: 'greater', value: '5' }], [{ col: 1, desc: true }], [1, 3], ['City', 'Amount']);

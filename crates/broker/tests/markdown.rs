@@ -290,7 +290,9 @@ fn a_transfer_must_name_one_received_revision_and_one_text() {
     changed["text"] = json!("different");
     assert!(a.ask("new", changed).is_err());
     assert_eq!(a.b.unsaved(), 1);
+    assert!(a.b.markdown_open(&id(&o)));
     a.ask("close", json!({"session":id(&o)})).unwrap();
+    assert!(!a.b.markdown_open(&id(&o)));
     assert!(a.ask("new", article()).is_err());
     assert_eq!(a.b.unsaved(), 0);
     assert!(!a.path("cache/unsaved").exists());

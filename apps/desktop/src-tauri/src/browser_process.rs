@@ -489,6 +489,9 @@ impl DesktopFeatures {
             let _ = writeln!(live.input, "cancel:{}", live.attempt);
             while live.replies.try_recv().is_ok() {}
         }
+        // A Studio tab can be discarded during the question. A receipt that had
+        // to wait for this pipe can report opening, but cannot clear Browser's copy.
+        self.recovery_generation.fetch_add(1, Ordering::AcqRel);
         result
     }
 
@@ -519,22 +522,21 @@ impl DesktopFeatures {
         self.recovery_generation.load(Ordering::Acquire)
     }
 
-    pub fn receipt(&self, receipt: &serde_json::Value, generation: u64) {
+    pub fn receipt(&self, receipt: &serde_json::Value, generation: u64, still_open: impl FnOnce() -> bool) {
         let (Some(id), Some(revision)) = (receipt["id"].as_str(), receipt["revision"].as_u64()) else {
             return;
         };
-        if id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()) {
-            if let Ok(mut slot) = self.session.try_lock() {
-                if let Some(live) = slot.as_mut() {
-                    // A settings change can clear Studio recovery while its reply is in flight.
-                    let kind = match receipt["durable"].as_bool() {
-                        Some(true) if generation == self.recovery_generation() => "durable",
-                        Some(_) => "opened",
-                        None => "refused",
-                    };
-                    let _ = writeln!(live.input, "{kind}:{id}:{revision}");
-                }
-            }
+        if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return;
+        }
+        let Ok(mut slot) = self.session.lock() else { return };
+        if let Some(live) = slot.as_mut() {
+            let kind = match receipt["durable"].as_bool().filter(|_| still_open()) {
+                Some(true) if generation == self.recovery_generation() => "durable",
+                Some(_) => "opened",
+                None => "refused",
+            };
+            let _ = writeln!(live.input, "{kind}:{id}:{revision}");
         }
     }
 
@@ -738,18 +740,48 @@ mod tests {
         let (_end, exited) = mpsc::sync_channel(1);
         let (reply, replies) = mpsc::channel();
         reply.send("close:1:asking".into()).unwrap();
-        let state = DesktopFeatures::new(Default::default());
+        let state = Arc::new(DesktopFeatures::new(Default::default()));
+        let receiving = state.clone();
+        let (ask, asked) = mpsc::channel();
+        let (done, delivered) = mpsc::channel();
+        let recovered = reply.clone();
+        let studio = std::thread::spawn(move || {
+            asked.recv().unwrap();
+            recovered.send("close:1:stay".into()).unwrap();
+            let receipt = serde_json::json!({"id":"0123456789abcdef0123456789abcdef", "revision":7, "durable":true});
+            receiving.receipt(&receipt, 0, || true);
+            let _ = done.send(());
+        });
         let child = Arc::new(Mutex::new(child));
         *state.session.lock().unwrap() = Some(Session {
             input,
             child: child.clone(),
-            ask: Box::new(|| MessageDialogResult::Cancel),
+            ask: Box::new(move || {
+                // Browser came back and sent a draft while the native question was still open.
+                ask.send(()).unwrap();
+                let _ = delivered.recv_timeout(Duration::from_millis(200));
+                MessageDialogResult::Cancel
+            }),
             exited,
             replies,
             attempt: 0,
         });
         assert_eq!(state.close(), Err(STAY));
+        studio.join().unwrap();
         assert!(child.lock().unwrap().try_wait().unwrap().is_none());
+        // A delayed answer cannot clear the draft: its Studio tab could already be gone.
+        // A fresh transfer with no question in its way can still confirm recovery.
+        state.receipt(
+            &serde_json::json!({"id":"a".repeat(32), "revision":8, "durable":true}),
+            state.recovery_generation(),
+            || true,
+        );
+        // A retry can refer to an existing tab discarded before delivery, even without Quit.
+        state.receipt(
+            &serde_json::json!({"id":"b".repeat(32), "revision":9, "durable":true}),
+            state.recovery_generation(),
+            || false,
+        );
         reply.send("close:1:clear".into()).unwrap();
         reply.send("close:2:asking".into()).unwrap();
         reply.send("close:2:stay".into()).unwrap();
@@ -760,8 +792,8 @@ mod tests {
         let child = Arc::into_inner(child).unwrap().into_inner().unwrap();
         let output = child.wait_with_output().unwrap();
         assert_eq!(
-            output.stdout,
-            b"prepare:1\ncancel:1\nprepare:2\ncancel:2\nprepare:3\ncancel:3\n"
+            String::from_utf8(output.stdout).unwrap(),
+            "prepare:1\ncancel:1\nopened:0123456789abcdef0123456789abcdef:7\ndurable:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:8\nrefused:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb:9\nprepare:2\ncancel:2\nprepare:3\ncancel:3\n"
         );
     }
 

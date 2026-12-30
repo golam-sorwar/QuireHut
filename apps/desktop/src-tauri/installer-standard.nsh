@@ -6,6 +6,7 @@
 !define FULL_OFFLINE_NAME "QuireHut-windows-x64-setup.exe"
 !define FULL_OFFLINE_URL "https://github.com/golam-sorwar/QuireHut/releases/latest"
 !define BROWSER_WEBVIEW2_MIN "101.0.1210.39"
+!define BROWSER_UPGRADE "Browser and Reader Mode are unavailable in this version. If upgrading from 1.3.0 or 1.3.1, copy important addresses, save drafts and articles as files, then close Browser before installing."
 
 Var QuireHutRuntimeChecked
 
@@ -50,9 +51,9 @@ Function CheckQuireHutRuntime
   Push $R1
   ${VersionCompare} $R0 "${BROWSER_WEBVIEW2_MIN}" $R1
   ${If} $R1 == "2"
-    DetailPrint "Microsoft WebView2 $R0 is older than Browser's minimum (${BROWSER_WEBVIEW2_MIN}). Offline tools can still be installed. Ask your administrator to update WebView2. Updating WebView2 will not enable Browser in this version. Setup will not download or update WebView2."
+    DetailPrint "Microsoft WebView2 $R0 is older than the minimum for local Browser trials (${BROWSER_WEBVIEW2_MIN}). Offline tools can still be installed. Ask your administrator to update WebView2. Updating WebView2 will not enable Browser in this version. Setup will not download or update WebView2. ${BROWSER_UPGRADE}"
     ${IfNot} ${Silent}
-      MessageBox MB_OK|MB_ICONEXCLAMATION "Microsoft WebView2 $R0 is older than Browser's minimum (${BROWSER_WEBVIEW2_MIN}).$\r$\n$\r$\nOffline tools can still be installed. Ask your administrator to update WebView2. Updating WebView2 will not enable Browser in this version.$\r$\n$\r$\nSetup will not download or update WebView2."
+      MessageBox MB_OK|MB_ICONEXCLAMATION "Microsoft WebView2 $R0 is older than the minimum for local Browser trials (${BROWSER_WEBVIEW2_MIN}).$\r$\n$\r$\nOffline tools can still be installed. Ask your administrator to update WebView2. Updating WebView2 will not enable Browser in this version. Setup will not download or update WebView2.$\r$\n$\r$\n${BROWSER_UPGRADE}"
     ${EndIf}
   ${EndIf}
   Pop $R1

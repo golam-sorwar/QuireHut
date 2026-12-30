@@ -55,6 +55,8 @@ Undo affects the open document. To check a file on disk, [find the saved copy](h
 | Strike through or highlight in a note | ⌘⇧X, ⌘⇧H | Ctrl+Shift+X, Ctrl+Shift+H |
 | Tick the task in the current line of a note, or open it again | ⌘Enter | Ctrl+Enter |
 | Move a paragraph or list item of a note | ⌥↑, ⌥↓ | Alt+↑, Alt+↓ |
+| Go to the tools of the picture at the cursor of a note, and back | ⇧F10, Escape | Shift+F10 or the menu key, Escape |
+| Go to the tools of the link at the cursor of a note, and back | ⌘K, Escape | Ctrl+K, Escape |
 | Choose several notes in the list | ⌘ click, ⇧ click | Ctrl+click, Shift+click |
 | Choose all notes while choosing several | ⌘A | Ctrl+A |
 | Stop choosing notes | Escape | Escape |
@@ -83,6 +85,8 @@ In [JSON Studio](developer-tools.md#json-studio), use these keys while working i
 
 ## Browser
 
+Public releases after 1.3.1 disable Browser on every system. The table covers [Browser in 1.3.0 and 1.3.1](help.md#browser-and-writing-assistant) and compatible local trials on Linux and Windows.
+
 These shortcuts apply only while the separate **QuireHut Browser** window has focus. In the main QuireHut window, ⌘K / Ctrl+K stays reserved for **Find a tool** and ⌘H / Ctrl+H stays reserved for **Markdown: replace**. On Windows, click the Browser toolbar first when a page has the focus. On a Mac, ⌘H opens the Library here, so hide the window from the Dock instead.
 
 | Action | macOS | Windows and Linux |
@@ -103,7 +107,10 @@ These shortcuts apply only while the separate **QuireHut Browser** window has fo
 | Open or close split view | ⌘⇧S | Ctrl+Shift+S |
 | Zoom in / out / reset | ⌘+ / ⌘- / ⌘0 | Ctrl++ / Ctrl+- / Ctrl+0 |
 | Close panel, find bar, or cancel review | Escape | Escape |
-In [the request editor](developer-tools.md#api-studio), these keys work anywhere in the project.
+
+### API Studio {#request-editor}
+
+These keys work anywhere in a project of [API Studio](developer-tools.md#api-studio).
 
 | Action | macOS | Windows and Linux |
 | --- | --- | --- |

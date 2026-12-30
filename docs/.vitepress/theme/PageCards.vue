@@ -10,13 +10,7 @@ const pages = {
     ['pdf', 'Edit a PDF', 'Change text, pages and pictures', '/help#edit-a-pdf'],
     ['image', 'Compress a picture', 'Smaller files with a preview', '/help#compress-a-picture'],
     ['text', 'Markdown Studio', 'Write, preview and export', '/help#markdown-studio'],
-    ['table', 'Spreadsheet Studio', 'Edit a table or find what changed', '/help#data-studio']
-  ],
-  tools: [
-    ['pdf', 'Compress to 500 KB', 'For portals with an upload limit', '/tools#compress-a-pdf-to-500-kb'],
-    ['sign', 'Fill and sign', 'No printer needed', '/tools#fill-and-sign-a-pdf'],
-    ['scan', 'Searchable scans', 'Find names and numbers', '/tools#make-a-scan-searchable'],
-    ['table', 'Compare spreadsheets', 'Orders against payments', '/tools#compare-spreadsheets-offline']
+    ['table', 'Spreadsheet Studio', 'Compare and clean spreadsheets', '/help#data-studio']
   ],
   developers: [
     ['mail', 'Email Sandbox', 'Capture test mail locally', '/developer-tools#test-emails-locally'],

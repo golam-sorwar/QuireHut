@@ -153,6 +153,8 @@ test('an old runtime explains the Browser-only limit without blocking offline to
           assert.match(result.details[0], /Setup will not download or update WebView2/);
           for (const text of [...result.details, ...result.messages]) {
             assert.match(text, /administrator/);
+            assert.match(text, /Browser trials/);
+            assert.match(text, /1\.3\.0 or 1\.3\.1.*copy.*addresses.*save.*drafts.*articles.*close Browser/i);
             assert.match(text, /Updating WebView2 will not enable Browser in this version/);
             assert.doesNotMatch(text, /setup\.exe|releases\/latest|full offline/i);
           }

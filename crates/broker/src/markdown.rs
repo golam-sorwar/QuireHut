@@ -450,6 +450,10 @@ impl Broker {
     fn paper(&self, s: &str) -> Result<Arc<Mutex<Paper>>> {
         lock(&self.papers).get(s).cloned().ok_or_else(|| missing("document"))
     }
+    /// A retry can return a session that Studio closes before the receipt reaches Browser.
+    pub fn markdown_open(&self, session: &str) -> bool {
+        lock(&self.papers).contains_key(session)
+    }
     pub(crate) fn papers_unsaved(&self) -> usize {
         let all: Vec<_> = lock(&self.papers).values().cloned().collect();
         all.iter().filter(|p| !lock(p).is_saved()).count()

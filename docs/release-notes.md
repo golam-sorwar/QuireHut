@@ -2,28 +2,28 @@ Free PDF, picture and video tools that work on your computer. Your files stay lo
 
 ## Unreleased
 
-**Before upgrading from 1.3.0:** Copy the addresses you need from Browser. Save important drafts and any articles you sent to Markdown Studio as files. Then close Browser before installing the update.
+**Before upgrading from 1.3.0 or 1.3.1:** Copy the addresses you need from Browser. Save important drafts and any articles you sent to Markdown Studio as files. Then close Browser before installing the update.
 
-Version 1.3.0 enabled Reader Mode by default. The next public release disables Browser, including Reader Mode, on every system. Your bookmarks, saved tab addresses and preferences stay on this device. You can’t manage them in Browser after the update, and they won’t transfer to another browser automatically.
+Versions 1.3.0 and 1.3.1 enabled Reader Mode by default. Public releases after 1.3.1 disable Browser, including Reader Mode, on every system. Your bookmarks, saved tab addresses and preferences stay on this device. You can’t manage them in Browser after the update, and they won’t transfer to another browser automatically.
 
-- Browser drafts in 1.3.0 are temporary. Only compatible local trials on Linux and Windows offer Browser draft recovery. These trials require you to enable Browser yourself. Tabs are flat, with an underline marking the selected tab.
+- Browser drafts in 1.3.0 and 1.3.1 are temporary. Only compatible local trials on Linux and Windows let you enable Browser. Their draft recovery can’t restore those temporary drafts. Tabs are flat, with an underline marking the selected tab.
 - Writing Assistant remains available for offline edits in Markdown Studio without Browser. Disabling Browser or resetting feature settings keeps saved Browser data. Reset leaves Browser off.
 - Native Quit and window close use the same unsaved-work checks. Asking again does not confirm **Close anyway**. With **Keep unfinished work** on, an unexpected shutdown leaves retained recovery copies available for the next start.
 - Local mail and mock services reject requests carrying browser information. The separate test service restricts page commands and keeps native controls for its test driver. These are not services for sharing over a network.
 
 ## Download
 
-The downloads and approximate sizes below are for **1.3.0**. Verify the actual file size and checksum on the release page before installing.
+Sizes below are approximate (those of 1.3.0). Verify the actual file size and checksum on the release page before installing.
 
 | Your computer | Download | Approx. size | Then |
 | --- | --- | --- | --- |
-| **Windows 10 or 11** (not sure, or no internet) | [**Download Full offline** (.exe)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.3.0/QuireHut-windows-x64-setup.exe) | 442 MB | Open the file |
-| **Windows 11**, or 10 with WebView2 | [**Download Standard** (.exe)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.3.0/QuireHut-windows-x64-standard-setup.exe) | 143 MB | Open the file |
-| **Mac with Apple silicon** (M1 or later) | [**Download for Apple silicon** (.dmg)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.3.0/QuireHut-macos-apple-silicon.dmg) | 136 MB | Drag the application to *Applications* |
-| **Mac with Intel** | [**Download for Intel Mac** (.dmg)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.3.0/QuireHut-macos-intel.dmg) | 147 MB | Drag the application to *Applications* |
-| **Ubuntu 24.04, Debian 13** or later | [**Download for Ubuntu and Debian** (.deb)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.3.0/QuireHut-linux-x64.deb) | 137 MB | `sudo apt install ./QuireHut-linux-x64.deb` |
-| **Other recent Linux** | [**Download the AppImage**](https://github.com/golam-sorwar/QuireHut/releases/download/v1.3.0/QuireHut-linux-x64.AppImage) | 234 MB | `chmod +x` the file and open it |
-| Linux x64 with GTK 3 and Python 3 (PyGObject) | [Graphical setup (.tar.gz)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.3.0/QuireHut-linux-x64-setup.tar.gz) | 233 MB | Extract the archive, then run `python3 QuireHut-Setup/install.py` |
+| **Windows 10 or 11** (not sure, or no internet) | [**Download Full offline** (.exe)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.3.1/QuireHut-windows-x64-setup.exe) | ~442 MB | Open the file |
+| **Windows 11**, or 10 with WebView2 | [**Download Standard** (.exe)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.3.1/QuireHut-windows-x64-standard-setup.exe) | ~143 MB | Open the file |
+| **Mac with Apple silicon** (M1 or later) | [**Download for Apple silicon** (.dmg)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.3.1/QuireHut-macos-apple-silicon.dmg) | ~136 MB | Drag the application to *Applications* |
+| **Mac with Intel** | [**Download for Intel Mac** (.dmg)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.3.1/QuireHut-macos-intel.dmg) | ~147 MB | Drag the application to *Applications* |
+| **Ubuntu 24.04, Debian 13** or later | [**Download for Ubuntu and Debian** (.deb)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.3.1/QuireHut-linux-x64.deb) | ~137 MB | `sudo apt install ./QuireHut-linux-x64.deb` |
+| **Other recent Linux** | [**Download the AppImage**](https://github.com/golam-sorwar/QuireHut/releases/download/v1.3.1/QuireHut-linux-x64.AppImage) | ~234 MB | `chmod +x` the file and open it |
+| Linux x64 with GTK 3 and Python 3 (PyGObject) | [Graphical setup (.tar.gz)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.3.1/QuireHut-linux-x64-setup.tar.gz) | ~233 MB | Extract the archive, then run `python3 QuireHut-Setup/install.py` |
 
 Both Windows files install the same app. Standard uses the Microsoft WebView2 already on the PC. If it is missing, Standard says so and changes nothing.
 
@@ -31,14 +31,14 @@ Not sure which Mac you have? Open **Apple menu → About This Mac**. "Chip: Appl
 
 ## Supporting files
 
-The release has 18 files. Everyday users only need one installer above plus [SHA256SUMS.txt](https://github.com/golam-sorwar/QuireHut/releases/download/v1.3.0/SHA256SUMS.txt) to verify it. The release also includes:
+The release has 18 files. Everyday users only need one installer above plus [SHA256SUMS.txt](https://github.com/golam-sorwar/QuireHut/releases/download/v1.3.1/SHA256SUMS.txt) to verify it. The release also includes:
 
 - **Update packages and signatures** (`QuireHut-macos-apple-silicon.app.tar.gz`, `QuireHut-macos-intel.app.tar.gz`, `latest.json` and the six `.sig` files) used by **Settings → Updates**.
 - **Source archive** (`QuireHut-media-source.tar`) containing the corresponding source for bundled media engines.
 
 ## The first start
 
-Windows and macOS may display an unknown publisher warning. Keep your system's protections turned on and check the file's SHA-256 checksum against [SHA256SUMS.txt](https://github.com/golam-sorwar/QuireHut/releases/download/v1.3.0/SHA256SUMS.txt) from the same release before opening it.
+Windows and macOS may display an unknown publisher warning. Keep your system's protections turned on and check the file's SHA-256 checksum against [SHA256SUMS.txt](https://github.com/golam-sorwar/QuireHut/releases/download/v1.3.1/SHA256SUMS.txt) from the same release before opening it.
 
 - **Windows (PowerShell):** `Get-FileHash .\QuireHut-windows-x64-setup.exe -Algorithm SHA256` (or `QuireHut-windows-x64-standard-setup.exe`)
 - **macOS (Terminal):** `shasum -a 256 QuireHut-macos-apple-silicon.dmg` (or `QuireHut-macos-intel.dmg`)
@@ -50,6 +50,19 @@ Continue only if the checksum matches, you trust the source and your device poli
 - **Mac (disk image):** drag **QuireHut** into *Applications* and open it once. At *"QuireHut" Not Opened*, choose **Done** (not *Move to Trash*). Then open **System Settings → Privacy & Security**, scroll down and choose **Open Anyway**.
 
 **When to stop:** do not open the file if its SHA-256 does not match `SHA256SUMS.txt`, if you downloaded it from an unfamiliar source, or if your system reports a different warning such as malware. See the [download safety guide](https://github.com/golam-sorwar/QuireHut/blob/main/docs/download-safety.md) and the [install guide](https://github.com/golam-sorwar/QuireHut#install).
+
+## New in 1.3.1
+
+Repairs after a careful second look at 1.3.0. There are no new tools. If you have 1.3.0, this update is worth installing.
+
+- **Your work:** text you are still typing in a cell stays in its own row. An open quick note is saved before an update or a Quit from a menu. If it can't be saved, QuireHut stays open and says so. Closing asks about unsaved work again after a note could not be saved.
+- **Document Studio:** page numbers keep headers and footers on even pages, and keep how later sections count. A section break after a cover page can be saved. Editing a header keeps its content controls around words.
+- **Spreadsheet Studio:** a new table in a sheet with buttons or tick boxes from Excel is written where the file format wants it. Making ordinary cells of a table also takes away its slicers and its link to a source. In a sheet with more than 20,000 groups, grouping rows keeps the later ones.
+- **Notes & Reminders:** picture and link tools work from the keyboard. An import says when a long footnote was shortened or a moving picture stands still.
+- **Email Sandbox:** a message with comments that never close no longer takes half a minute to open.
+- **History:** **Clear history** says that saved spreadsheet views go too, and **Clear private notes** leaves them alone.
+
+The repaired files were checked with LibreOffice and other readers, not with Word or Excel.
 
 ## New in 1.3.0
 

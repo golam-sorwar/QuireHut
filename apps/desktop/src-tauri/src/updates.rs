@@ -385,10 +385,6 @@ pub async fn install_update(
         features.resume();
         return Err(error);
     }
-    if !quick::finish(&app).await {
-        features.resume();
-        return Err("work");
-    }
     let Ok(_lifetime) = features.installation_lock() else {
         features.resume();
         return Err("browser");
@@ -398,6 +394,12 @@ pub async fn install_update(
     #[cfg(target_os = "linux")]
     let image = app.env().appimage.map(std::path::PathBuf::from);
     state.installing.store(true, Ordering::Release);
+    // Windows ends this program inside the installer, so an open quick note is kept before anything is replaced.
+    if !crate::quick::finish(&app).await {
+        state.installing.store(false, Ordering::Release);
+        features.resume();
+        return Err("note");
+    }
     let result = tauri::async_runtime::spawn_blocking(move || {
         let bytes = package_bytes(&file)?;
         let ready = || {
@@ -453,23 +455,45 @@ pub async fn install_update(
     Ok(())
 }
 
+/// Whether a new version is taking the place of this one.
+pub fn installing<R: tauri::Runtime>(app: &AppHandle<R>) -> bool {
+    app.state::<Updates>().installing.load(Ordering::Acquire)
+}
+
+const QUIT: &str = "quit-app";
+/// The Quit of the system ends the program at once, without a question and without keeping a quick note. This one
+/// goes the way of the window's own button.
+fn own_quit<R: tauri::Runtime>(app: &AppHandle<R>, menu: &Menu<R>) -> tauri::Result<()> {
+    let abrupt = PredefinedMenuItem::quit(app, None)?.text()?;
+    for entry in menu.items()? {
+        let Some(list) = entry.as_submenu() else { continue };
+        for (at, item) in list.items()?.iter().enumerate() {
+            let Some(old) = item.as_predefined_menuitem() else {
+                continue;
+            };
+            if old.text()? == abrupt {
+                list.remove_at(at)?;
+                list.insert(
+                    &MenuItem::with_id(app, QUIT, "Quit QuireHut", true, Some("CmdOrCtrl+Q"))?,
+                    at,
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let menu = Menu::default(app)?;
-    #[cfg(any(target_os = "linux", windows))]
+    own_quit(app, &menu)?;
+    #[cfg(target_os = "linux")]
     {
-        // GTK has no default Quit item. The Windows one posts WM_QUIT directly,
-        // bypassing the window close question. Keep Close and route Quit through the app.
-        #[cfg(windows)]
-        menu.remove_at(0)?;
+        // GTK has no default Quit item to replace.
         let file = Submenu::with_items(
             app,
             "File",
             true,
-            &[
-                #[cfg(windows)]
-                &PredefinedMenuItem::close_window(app, None)?,
-                &MenuItem::with_id(app, "quit-app", "Quit QuireHut", true, Some("Ctrl+Q"))?,
-            ],
+            &[&MenuItem::with_id(app, QUIT, "Quit QuireHut", true, Some("Ctrl+Q"))?],
         )?;
         menu.prepend(&file)?;
     }
@@ -516,9 +540,8 @@ pub fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     Ok(menu)
 }
 pub fn menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
-    if event.id.as_ref() == "quit-app" {
-        crate::request_quit(app);
-        return;
+    if event.id.as_ref() == QUIT {
+        return crate::quit(app);
     }
     // Tray events reach this handler too. Dispatch the shared action only here.
     if event.id.as_ref() == crate::tray::OPEN_BROWSER {
@@ -552,9 +575,7 @@ pub fn menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
         }
         return;
     }
-    if matches!(event.id.as_ref(), "updates" | "check-updates")
-        && !app.state::<Updates>().installing.load(Ordering::Acquire)
-    {
+    if matches!(event.id.as_ref(), "updates" | "check-updates") && !installing(app) {
         crate::tray::show(app);
         let _ = app.emit("open-updates", event.id.as_ref() == "check-updates");
     }
@@ -611,6 +632,50 @@ mod tests {
             config.endpoints[0].as_str(),
             "https://github.com/golam-sorwar/QuireHut/releases/latest/download/latest.json"
         );
+    }
+
+    /// A menu needs the main thread on macOS, which a test does not have there.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_menu_has_no_quit_that_ends_the_program_at_once() {
+        let app = tauri::test::mock_app();
+        let app = app.handle();
+        let menu = || -> tauri::Result<Menu<_>> {
+            let first = [
+                &PredefinedMenuItem::copy(app, None)? as &dyn tauri::menu::IsMenuItem<_>,
+                &PredefinedMenuItem::quit(app, None)?,
+                &PredefinedMenuItem::paste(app, None)?,
+            ];
+            Menu::with_items(app, &[&Submenu::with_items(app, "QuireHut", true, &first)?])
+        };
+        let menu = menu().unwrap();
+        own_quit(app, &menu).unwrap();
+        let list = menu.items().unwrap()[0].as_submenu().unwrap().items().unwrap();
+        assert_eq!(list.len(), 3);
+        assert!(list[0].as_predefined_menuitem().is_some() && list[2].as_predefined_menuitem().is_some());
+        assert_eq!(list[1].id().as_ref(), QUIT);
+        assert_eq!(list[1].as_menuitem().unwrap().text().unwrap(), "Quit QuireHut");
+    }
+
+    /// These need a window and a published package, so no test can call them. This notices a way out that forgets
+    /// the open quick note.
+    #[test]
+    fn every_way_to_end_keeps_an_open_quick_note_first() {
+        let part = |file: &'static str, from: &str| {
+            let rest = file.split_once(from).unwrap().1;
+            rest.split_once("\n}\n").unwrap().0
+        };
+        let own = include_str!("updates.rs");
+        let install = part(own, "\npub async fn install_update(");
+        let keeps = install.find("crate::quick::finish(&app).await").unwrap();
+        for later in ["replace_appimage(", ".install(bytes)", "app.request_restart()"] {
+            assert!(keeps < install.find(later).unwrap(), "{later}");
+        }
+        assert!(part(own, "\npub fn menu(").contains("own_quit(app, &menu)"));
+        assert!(part(own, "\npub fn menu_event(").contains("crate::quit(app)"));
+        assert!(include_str!("tray.rs").contains("\"quit\" => crate::quit(app)"));
+        let quit = part(include_str!("main.rs"), "\nfn quit(");
+        assert!(quit.contains("w.close()") && quit.contains("leave(app.clone())") && !quit.contains("exit("));
     }
 
     #[test]

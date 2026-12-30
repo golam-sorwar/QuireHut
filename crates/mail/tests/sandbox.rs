@@ -1,13 +1,28 @@
 //! Real loopback SMTP capture, REST API, validation, simulations and persistence tests.
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use ff_mail::*;
+use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+/// A port that nobody uses and that this program did not hand out before. The system may
+/// offer a port again as soon as it is closed, but a project needs two different ones.
 fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    static GIVEN: Mutex<BTreeSet<u16>> = Mutex::new(BTreeSet::new());
+    loop {
+        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        if GIVEN.lock().unwrap().insert(port) {
+            return port;
+        }
+    }
+}
+
+#[test]
+fn a_test_never_gets_the_same_port_twice() {
+    let ports: BTreeSet<u16> = (0..2000).map(|_| free_port()).collect();
+    assert_eq!(ports.len(), 2000);
 }
 
 fn read_reply(r: &mut BufReader<TcpStream>) -> (u16, String) {
@@ -719,11 +734,11 @@ fn the_mailbox_and_its_journals_are_private_even_after_upgrade() {
     }
 }
 
-fn free_ipv6_port() -> Option<u16> {
-    TcpListener::bind("[::1]:0")
-        .ok()
-        .and_then(|l| l.local_addr().ok())
-        .map(|a| a.port())
+/// Two different ports. Both stay open until both are known.
+fn free_ipv6_ports() -> Option<(u16, u16)> {
+    let one = TcpListener::bind("[::1]:0").ok()?;
+    let two = TcpListener::bind("[::1]:0").ok()?;
+    Some((one.local_addr().ok()?.port(), two.local_addr().ok()?.port()))
 }
 
 #[test]
@@ -1039,7 +1054,7 @@ fn retention_preview_protects_starred_messages_and_mbox_streams_stable_snapshot(
 
 #[test]
 fn ipv6_loopback_listener_and_api_work_when_available() {
-    let (Some(smtp_p), Some(api_p)) = (free_ipv6_port(), free_ipv6_port()) else {
+    let Some((smtp_p, api_p)) = free_ipv6_ports() else {
         return;
     };
     let dir = tempfile::tempdir().unwrap();

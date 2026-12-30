@@ -1,4 +1,4 @@
-# What QuireHut can't do yet
+# What QuireHut can't do yet {#what-quirehut-cant-do-yet}
 
 Check this page before an important task. Keep your original and look over the saved copy. These notes can be ahead of your version, so compare them with the [release notes](https://github.com/golam-sorwar/QuireHut/releases).
 
@@ -9,7 +9,7 @@ Check this page before an important task. Keep your original and look over the s
 | Written answers or summaries of a document | **Ask a document** and **Key sentences** quote the document itself, with page numbers |
 | Scanning directly on Windows | Scan with your scanner's own program, or take a photo, then open the file |
 | Camera RAW photos | Save the photo as JPG or TIFF in another program first |
-| Opening a web address | Save the page in your browser, then open the file |
+| Using websites that need a sign-in, or converting a page from its address | Save the page in your usual browser and open the file in QuireHut |
 | 7z archives | Unpack them with another program. ZIP and TAR work |
 | Sending files between a phone and this computer | Use a cable, a memory stick or your usual service |
 | Languages other than English in the menus | None yet. Your documents can be in other languages |
@@ -30,29 +30,38 @@ Check this page before an important task. Keep your original and look over the s
 
 ## Pictures and scans
 
-- **iPhone photos (HEIC)** can be opened but not saved in that format. On Windows and Mac this depends on your system.
+- **iPhone photos (HEIC)** can be opened but not saved in that format. This depends on your system.
 - **Removing a background** is a guess around hair, glass and smoke. Use the brush to correct it.
 - **Enlarging** invents fine detail. Don't rely on it for faces, small print or evidence.
 - **Reading text in pictures** works for printed text, not handwriting. Small, blurred or shaded text loses letters.
 - **Photoshop files** open as one finished picture, without layers.
 - **Icons** open at one size. An icon containing a PNG without transparency opens only when one picture matches the selected size.
 
-## Spreadsheets, document previews and notes
+## Spreadsheets {#spreadsheets}
+
+When you compare or clean tables:
+
+- Check the date order before comparing, so `01/02` means the same in both files.
+- An unclear amount such as `13,734` is listed for you to decide. It is not guessed or added to totals.
+- Check currency totals yourself when amounts use several currencies.
+
+### Editing spreadsheets, documents and notes {#spreadsheets-document-previews-and-notes}
 
 - **Spreadsheet Studio** keeps protected cells and unsupported objects unchanged. Save a copy and reopen it to check changes to the layout. On very large Excel sheets, some layout and formula changes are unavailable. Deleting a row or column used by a formula changes that reference to `#REF!`, as in Excel. Turned text is cut off on screen when its row is low, as all rows have one height here. A sheet with the newer kind of comments, which are conversations, keeps them unchanged. In a workbook with a sheet over 32 MB unpacked, links, comments, charts and most other layout changes don't work. Values, merged cells, lists and simple colour rules do. Rows can be added and removed there when no other part of the workbook uses the cells of that sheet, such as a formula on another sheet, a name, a link, a filter or a picture. Printing leaves out charts and prints up to 50,000 cells at a time. A table keeps its heading row and at least one row and column. It has no row of totals here, and a cell typed below it does not join it by itself. A table made in Excel with colours of its own keeps them in the file and is shown without them. A sheet protected with a password can be read here, but its protection can't be turned off. A long fill works with simple formulas in one column of a text table. Check flagged results, especially when another sheet depends on them. Macros stay off. An export of all rows includes hidden data. Table exports keep the values and leave out formatting and formulas.
 - **Saved views of a spreadsheet.** Excel files keep a view only when Excel would show the same rows. Other views stay on this computer. Views from Excel that sort or filter by colour, or show the ten largest values, are counted but can’t be opened here. A sheet with views in the workbook can’t be duplicated or deleted until you delete them.
-- **Slicers.** The buttons that filter a spreadsheet belong to the window. They are not saved into the file. Slicers made in Excel stay in the file, but can’t be used here.
+- **Slicers.** The buttons that filter a spreadsheet belong to the window. They are not saved into the file. Slicers made in Excel stay in the file, but can’t be used here. They go when their table becomes ordinary cells.
 - **Large number.** Excel has no such chart. In an Excel file the number becomes ordinary cells with formulas. Everywhere else it stays on the screen or becomes a picture.
 - **Form of numbers in a spreadsheet.** A decimal comma counts for typing, pasting and reading in the table. Formulas, rules, the summary, printing and exports keep the form of the file. Dates that the file shows in a form of its own stay that way. The choice stays on this computer and needs history.
 - **Calculate now.** Only Excel files can wait with their formulas. Adding or moving rows, columns and sheets, and a few other changes to the workbook, calculate it at once.
 - **Rules, names and pages of a workbook.** Some rules and lists of newer Excel versions, such as a list from another sheet, are not shown or applied here. They stay in the file until you remove the rules or the check of those cells. **Check typed values** says when a sheet has such checks. Rows and columns can't be added or removed in such a sheet. A print area with several parts, whole columns or a formula stays in the file but is not shown, and so do unusual repeated rows. Paste special shows a date as year, month and day. A chart from another program is tied to one cell when you move it, so it no longer grows with the rows.
 - **Document Studio** edits text and formatting in supported paragraphs and tables. Complex objects, protected parts and some existing comments stay read-only. The writing view shows page breaks, margins and headers. Check columns, tall objects and final page breaks in **PDF preview**. A header with a table can only be kept or removed. A picture that is already in a header can be removed but not resized, and page numbers have no chapter number. A contents list made by Word is kept but not updated here. Text pasted from another program can lose styling. A linked table can refresh while the document stays open. After saving and reopening you have a copy of the values. Page breaks can differ. A letter leaves out paragraphs containing hidden text. A Word copy can still contain that text.
-- **Notes & Reminders** imports text and supported pictures. Check the preview for missing items. Charts, comments, speaker notes, headers and hidden parts of a file are left out. Older files such as .doc and .xls, files with a password and scans without text can't be imported as they are. Pictures that a web page loads from the internet are never fetched. Rich formatting and some links may change. Undo applies only to the last unchanged import in the open notebook. Notes can open a note from a reminder. It can reopen linked pages and cells while the file is available. If a link no longer works, open the file and link it again. Alerts need QuireHut to be running. Missed reminders appear when you reopen it. A sudden stop can lose the last few letters if they are still being saved. Wait for **Saved** before quitting.
+- **Notes & Reminders** imports text and supported pictures. Check the preview for missing items. Charts, comments, speaker notes, headers and hidden parts of a file are left out. Older files such as .doc and .xls, files with a password and scans without text can't be imported as they are. A moving GIF from a Word file, presentation or web page becomes a still picture. Pictures that a web page loads from the internet are never fetched. Rich formatting and some links may change. Undo applies only to the last unchanged import in the open notebook. Notes can open a note from a reminder. It can reopen linked pages and cells while the file is available. If a link no longer works, open the file and link it again. Alerts need QuireHut to be running. Missed reminders appear when you reopen it. A sudden stop can lose the last few letters if they are still being saved. Wait for **Saved** before quitting.
 - **Writing in a note.** Formulas, web page code and very large tables appear as they are written. Headings can't be folded. Pictures from the web are never loaded, and pictures outside the notebook's own picture folder aren't shown. Print and other formats leave them out too.
 - **Links and files in notes.** When you rename a note, links stay as they are if two notes have the same name. An attached file is linked and not copied. Of a moving picture only the first one is kept. The search finds words in a picture after its note was open for a few seconds, and not when they are hard to read. If another program replaces a picture, its old words are found until the next start. You can't record sound in a note itself. Pictures larger than 8 MB come in as a copy of up to 4,096 pixels a side. Some Linux desktops don’t allow keys that work in every program.
+- **Quitting with a quick note open.** On a Mac, **Quit** in the Dock menu ends QuireHut at once, without a question and without saving the small window. Use **⌘Q** or **Quit QuireHut** in a menu instead. Signing out or shutting down the computer can end QuireHut in the same way.
 - **The note list.** Notes can't be sorted by the day they were made. Files that can't be read are counted and left alone, and so is a second copy of the same note.
 - **Tasks in plain words** work in English. Tasks repeat every day, weekday, week or month. There is no end date for a repeat and no early alert. If you delete a task from its note, its reminder stays until you finish it.
-- [The request editor](developer-tools.md#api-studio) needs your permission to contact another server. The test server and webhook inbox only accept requests on this computer. Imported scripts never run. Check skipped steps and fill in secret fields again.
+- [API Studio](developer-tools.md#api-studio) needs your permission to contact another server. The test server and webhook inbox only accept requests on this computer. Imported scripts never run. Check skipped steps and fill in secret fields again.
 
 ## Office files and Markdown
 
@@ -61,12 +70,6 @@ Check this page before an important task. Keep your original and look over the s
 - **Opening Markdown.** Use **Open files…**, or **Open with** in your file manager. On Linux, the portable AppImage alone may not appear in the menu. Use the setup wizard or the Debian package to add it.
 - **Markdown.** Some kinds of diagrams aren't supported and appear as text. [See which ones work](diagrams.md).
 - **Translation** is for understanding a text. Don't use it for contracts or medical advice without someone who reads both languages.
-
-## Spreadsheets
-
-- Check the date order before comparing, so 01/02 means the same in both files.
-- An unclear amount such as 13,734 is listed for you to decide. It is not guessed or added to totals.
-- Check currency totals yourself when amounts use several currencies.
 
 ## Video, sound and recording
 
@@ -132,9 +135,9 @@ Developers and IT can read the [technical details of these gaps](limitations-ref
 
 ## Browser preview
 
-Version 1.3.0 enabled Reader Mode by default. The next public release disables Browser, including Reader Mode, on every system. Use your usual browser instead.
+Versions 1.3.0 and 1.3.1 enabled Reader Mode by default. Public releases after 1.3.1 disable Browser, including Reader Mode, on every system. Use your usual browser instead.
 
-**[Before upgrading from 1.3.0](help.md#browser-and-writing-assistant)**, copy the addresses you need, save important drafts and articles sent to Markdown Studio as files, then close Browser. Drafts in 1.3.0 are temporary. Bookmarks, saved tab addresses and preferences stay on this device, but you can’t manage them in Browser after the update. They won’t transfer to another browser automatically.
+**[Before upgrading from 1.3.0 or 1.3.1](help.md#browser-and-writing-assistant)**, copy the addresses you need, save important drafts and articles sent to Markdown Studio as files, then close Browser. Drafts in both versions are temporary. Bookmarks, saved tab addresses and preferences stay on this device, but you can’t manage them in Browser after the update. They won’t transfer to another browser automatically.
 
 The following Browser limits apply only to compatible local trials on Linux and Windows. There is no Mac trial. Browser starts disabled. Turn it on in **Settings → Manage Features**. Disabling it or resetting feature settings keeps saved Browser data. Reset leaves Browser off. Writing Assistant remains available independently for offline edits in Markdown Studio.
 
@@ -144,7 +147,7 @@ In a trial build, Reader Mode shows text and links. Switching tabs can cancel a 
 
 Markdown Studio does not keep merged table cells from Reader. Tables with a few unusually wide rows may appear as lists.
 
-Reader Mode identifies itself as QuireHut Reader and cannot open every site. Current Wikipedia compatibility is unverified. Use **Open in default browser** when a safe address is offered, and review it first. Private details may be removed, so it may not open the exact page. Reading pages on Windows still needs a check on a real computer. On Windows, Browser shortcuts work only after you click the toolbar. On Windows and in version 1.3.0 on Mac, choose the other tab to switch panes in split view. Clicking the pane does not select it.
+Reader Mode identifies itself as QuireHut Reader and cannot open every site. Current Wikipedia compatibility is unverified. Use **Open in default browser** when a safe address is offered, and review it first. Private details may be removed, so it may not open the exact page. Reading pages on Windows still needs a check on a real computer. On Windows, Browser shortcuts work only after you click the toolbar. On Windows and in versions 1.3.0 and 1.3.1 on Mac, choose the other tab to switch panes in split view. Clicking the pane does not select it.
 
 The Linux preview is not in the installers. Developers can build it from source. It opens some interactive sites. Each tab starts a temporary session. Closing it clears that session. Save drafts first. A site can warn you before navigation, but some sites never do. Calls, camera, microphone and notifications are blocked. Only simple file controls on public pages can open the system picker. A site may receive a file as soon as you select it. Only direct attachment links in **Browse** support [saving a download](help.md#save-a-download-in-the-linux-preview).
 

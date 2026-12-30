@@ -726,6 +726,7 @@ export function closeTab(id: string, sure = false): void {
   handovers.delete(id);
   reviewedTables.delete(id);
   recoveredReviews.delete(id);
+  if (receiving && id.startsWith('markdown-')) closedDuringHandoff.add(id);
   written.delete(id);
   if (originId.value === id) {
     originId.value = '';
@@ -876,6 +877,7 @@ export const working = computed(() => activeJobs.value.length + activeTransfers.
 /** Closing the window: at once when nothing would be lost, otherwise after a question. */
 export const leaving = ref<{ unsaved: string[]; working: boolean; snapshot: string; background?: boolean } | null>(null);
 let receiving = 0;
+const closedDuringHandoff = new Set<string>();
 function leaveQuestion() {
   const pages = tabs.map((t) => ({
     id: t.id,
@@ -924,7 +926,13 @@ async function finishLeave(approved: string) {
   try {
     await windowDo('leave');
   } catch (error) {
-    notify('QuireHut stayed open', String(error));
+    if (error === 'note') {
+      notify(
+        'QuireHut is still open',
+        'A quick note couldn’t be saved. Save or discard it in its window, then close again.',
+        'error',
+      );
+    } else notify('QuireHut stayed open', String(error));
   } finally {
     stop();
     delete page.quireHutLeaveReady;
@@ -1037,6 +1045,8 @@ export async function start(): Promise<void> {
       })) as MarkdownOpened;
       // A question can appear while the document is made. It keeps its place in front.
       while (dialogPending()) await waitForDialog();
+      // A retry can return the very session the person just discarded.
+      if (closedDuringHandoff.has(`markdown-${opened.session}`)) return;
       openMarkdown(opened);
       // A retry can claim an earlier run's draft without going through Home.
       await refreshLeftovers();
@@ -1044,6 +1054,7 @@ export async function start(): Promise<void> {
       report(e);
     } finally {
       receiving--;
+      if (!receiving) closedDuringHandoff.clear();
     }
   });
   onVisit(() => void refreshHistory());
@@ -1087,6 +1098,8 @@ export async function tellRestoredNames(): Promise<void> {
 }
 export const careProgress = ref<{ item: string; status: string }>();
 export const savingSettings = ref(0);
+/** Counts how often the history was deleted, for open files that still know what went with it. */
+export const clearedHistory = ref(0);
 export async function saveSettings(patch: Partial<Settings>, review?: PlaceReview, failed = report): Promise<void> {
   savingSettings.value++;
   const old = { ...settings };
@@ -1094,6 +1107,7 @@ export async function saveSettings(patch: Partial<Settings>, review?: PlaceRevie
   try {
     await call('setSettings', { settings: { ...settings }, review });
     if (patch.keepUnsaved === false) leftovers.value = [];
+    if (patch.keepRecents === false) clearedHistory.value++;
   } catch (e) {
     Object.assign(settings, old);
     failed(e);

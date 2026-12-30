@@ -214,6 +214,8 @@ export function pagesOf(editor: WordEditor, name: ComputedRef<string>) {
     const said = ['Page numbers added.'];
     if (closedTo(all, to.part, next[0]?.book ?? book.value))
       said.push(`Pages with a ${place} that can’t be changed here have none.`);
+    if (all.some((p) => p.numberFormat !== all[0]!.numberFormat))
+      said.push('Sections that count their pages in another way still do.');
     const own = to.side === 'outside' ? unusedEven(blocks.value, setup.value, book.value) : [];
     if (own.length) {
       const names = own.map((part) => (part === 'headers' ? 'header' : 'footer')).join(' and ');
@@ -229,21 +231,25 @@ export function pagesOf(editor: WordEditor, name: ComputedRef<string>) {
 
   // ---- settings of the pages ----
   const watermark = computed(() => watermarkOf(papers.value, here.value));
+  /** What the file has here is no paragraph, so no section can end in it. */
+  const apart = (b: Block) => !!editor.looks.of(b)?.apart;
+  const LINE = ' An empty line was added, because a section can only end in a paragraph.';
   /** Whether a new section can start at the cursor. */
   const divides = computed(() => index.value > 0 && !blocks.value[index.value - 1]?.ends);
   function apply(to: Paper, nextBook: Book, mark: string, scope: Scope) {
     const before = blocks.value,
       cut = scope === 'here' && divides.value,
       section = here.value + (cut ? 1 : 0);
-    let next = setPaper(before, setup.value, index.value, scope, to);
+    let next = setPaper(before, setup.value, index.value, scope, to, apart);
     if (JSON.stringify(nextBook) !== JSON.stringify(book.value)) next[0] = { ...next[0]!, book: nextBook };
     if (mark !== watermark.value) {
       const meant = (i: number) => scope === 'all' || (scope === 'section' ? i === section : i >= section);
       next = setWatermark(next, setup.value, meant, mark, nextBook);
     }
     change(next);
-    if (next.length > before.length) focus(index.value + 1);
-    message.value = 'Page setup applied.';
+    const grown = next.length > before.length;
+    if (grown) focus(index.value + 1);
+    message.value = 'Page setup applied.' + (grown ? LINE : '');
   }
   /** One margin of the section at the cursor. */
   function margin(side: 'left' | 'right', to: number) {
@@ -255,10 +261,11 @@ export function pagesOf(editor: WordEditor, name: ComputedRef<string>) {
       message.value = 'Put the cursor in the paragraph where the new section begins.';
       return;
     }
-    const grown = blocks.value.length;
-    change(setPaper(blocks.value, setup.value, index.value, 'here', papers.value[here.value]!));
-    focus(index.value + blocks.value.length - grown);
-    message.value = 'New section. Page setup, header and footer can be its own.';
+    const before = blocks.value.length;
+    change(setPaper(blocks.value, setup.value, index.value, 'here', papers.value[here.value]!, apart));
+    const grown = blocks.value.length - before;
+    focus(index.value + grown);
+    message.value = 'New section. Page setup, header and footer can be its own.' + (grown ? LINE : '');
   }
   /** Takes away the end of the section before this block. Its text then has the pages of the section that follows. */
   function unite(i: number) {

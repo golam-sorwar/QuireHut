@@ -345,6 +345,7 @@
     // Modal dialogs escape their parent's inert state, including an open suggestion.
     for (const dialog of document.querySelectorAll('dialog')) dialog.inert = frozen;
     draft.readOnly = frozen || !enabled;
+    result.readOnly = frozen || pending;
   }
   window.cancelDraftClose = prompt => {
     if (activePrompt === undefined || activePrompt !== prompt) return;
@@ -449,7 +450,7 @@
     if (busy) get('fallbackRules').hidden = true;
     for (const control of [provider,action,model,language,instruction,get('generate')]) control.disabled = busy || !!target?.stale || !!target?.warning;
     get('replaceText').disabled = get('copySuggestion').disabled = busy;
-    result.readOnly = busy;
+    result.readOnly = busy || document.body.inert;
     get('replaceText').classList.toggle('primary',!get('suggestionField').hidden);
     get('generate').classList.toggle('primary',get('suggestionField').hidden);
     get('generate').textContent = busy ? (target?.applying ? 'Replacing…' : 'Generating…') : get('suggestionField').hidden ? 'Generate' : 'Regenerate';

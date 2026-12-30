@@ -194,7 +194,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                 let message = match outcome {
                     Some(true) => "Opened in Markdown Studio. A recovery copy is available.",
                     Some(false) => "Opened in Markdown Studio. Save your document before closing.",
-                    None => "Markdown Studio could not open this text. Check the main window and try sending again.",
+                    None => "Markdown Studio could not confirm this text. Keep a copy before closing.",
                 };
                 let durable = outcome == Some(true);
                 if pad.receipt(&id, revision, durable) {

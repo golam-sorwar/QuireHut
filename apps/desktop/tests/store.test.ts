@@ -116,7 +116,15 @@ describe('tabs', () => {
     expect(store.tabs).toHaveLength(2);
     expect(store.activeId.value).toBe(id);
     expect(store.written.has(id)).toBe(false);
+    store.closeTab(id);
+    expect(store.closing.value).toMatchObject({ id });
+    bridge.studio({ title: '記事.md', markdown: '# 記事' });
+    await tick();
     store.closeTab(id, true);
+    store.closing.value = null;
+    await tick();
+    expect(store.tabs).toHaveLength(1);
+    expect(store.written.has(id)).toBe(false);
   });
   it('stops offering a draft recovered by a Browser retry but keeps other recovery choices', async () => {
     const article = { id: 'old/article', name: 'Draft.md', changes: 1, when: 1 };

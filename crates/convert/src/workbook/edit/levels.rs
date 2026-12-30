@@ -56,6 +56,7 @@ struct Lines {
 impl Lines {
     fn read(root: El, rows: bool) -> Result<Self> {
         let (mut levels, mut hidden) = (Levels::default(), vec![]);
+        levels.whole = true;
         let side = if rows { "summaryBelow" } else { "summaryRight" };
         levels.before = root
             .path("sheetPr/outlinePr")
@@ -264,4 +265,63 @@ pub(super) fn between(above: Option<El>, below: Option<El>) -> usize {
         .unwrap_or(0)
         .min(level(below).unwrap_or(0))
         .min(super::super::outline::DEEPEST)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{super::advanced_tests::steps, *};
+    #[test]
+    fn the_last_groups_of_a_very_long_sheet_keep_their_levels() {
+        const SHEET: &str = "xl/worksheets/sheet1.xml";
+        // Every second row is a group of its own, which is more than the screen reads.
+        let ends = 40_010;
+        let mut rows: String = (1..=ends)
+            .map(|n| match n % 2 {
+                0 => format!(r#"<row r="{n}" outlineLevel="1"/>"#),
+                _ => format!(r#"<row r="{n}"/>"#),
+            })
+            .collect();
+        for (n, level) in [(1, 0), (2, 2), (3, 3), (4, 3), (5, 1), (6, 0)] {
+            let mark = if n == 5 { r#" collapsed="1""# } else { "" };
+            rows.push_str(&format!(r#"<row r="{}" outlineLevel="{level}"{mark}/>"#, ends + n));
+        }
+        let parts = super::super::advanced_tests::parts_of(&from_text(b"A\n1\n", "csv", &Default::default()).unwrap());
+        let parts = parts.into_iter().map(|(name, text)| {
+            let text = match name.as_str() {
+                SHEET => {
+                    let (start, end) = (text.find("<sheetData>").unwrap(), text.find("</sheetData>").unwrap());
+                    format!("{}<sheetData>{rows}{}", &text[..start], &text[end..])
+                }
+                _ => text,
+            };
+            (name, text.into_bytes())
+        });
+        let source = crate::ooxml::package(&parts.collect::<Vec<_>>()).unwrap();
+        let after = |step: Value| {
+            let file = steps(&source, "Data", json!([step])).unwrap();
+            let src = read_text(&mut Book::open(&file).unwrap(), SHEET).unwrap();
+            let doc = tree(&src).unwrap();
+            let root = doc.root_element();
+            let rows = root.kid("sheetData").unwrap().kids("row");
+            let said: Vec<_> = rows
+                .filter(|r| r.whole("r").unwrap() > ends)
+                .map(|r| (r.whole("outlineLevel").unwrap_or(0), r.at("collapsed").is_some_and(on)))
+                .collect();
+            let deepest = root.path("sheetFormatPr").and_then(|f| f.whole("outlineLevelRow"));
+            (said, deepest)
+        };
+        let (first, last) = (ends + 1, ends + 6);
+        let own = json!({"op":"group","rows":true,"first":first,"last":last});
+        let (said, deepest) = after(own.clone());
+        let deeper = [(1, false), (3, false), (4, false), (4, false), (2, true), (1, false)];
+        assert_eq!((said.as_slice(), deepest), (deeper.as_slice(), Some(4)));
+        let mut back = own;
+        back["off"] = json!(true);
+        let (said, deepest) = after(back);
+        let less = [(0, false), (1, false), (2, false), (2, false), (0, true), (0, false)];
+        assert_eq!((said.as_slice(), deepest), (less.as_slice(), Some(2)));
+        // Folding some of the rows changes no level.
+        let (said, _) = after(json!({"op":"fold","rows":true,"first":first + 2,"last":first + 3,"closed":true}));
+        assert_eq!(said.iter().map(|s| s.0).collect::<Vec<_>>(), [0, 2, 3, 3, 1, 0]);
+    }
 }

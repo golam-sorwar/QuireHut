@@ -4,7 +4,7 @@ outline: 2
 
 # Developer Tools {#developer-tools-and-email-sandbox}
 
-Open **All tools → Developer Tools**. Choose a tool from the list or type a task such as **Base64** or **cron** in **Search tools**. The shortcuts below follow the app’s order. The two text shortcuts share one set of tabs. Logs, settings, browser recordings and tokens share another. Switch tabs to return to a draft.
+Open **All tools → Developer Tools**. Choose a tool from the list or type a task such as **Base64** or **cron** in **Search tools**. The nine shortcuts below follow the app’s order. The two text shortcuts share one set of tabs. Logs, settings, browser recordings and tokens share another. Switch tabs to return to a draft.
 
 If your copy has **Structured Data** and **Code from JSON** as separate tools, those tasks now share [JSON Studio](#json-studio). Check the [release notes](https://github.com/golam-sorwar/QuireHut/releases) for your version.
 
@@ -16,7 +16,7 @@ Try **Load example** before pasting your own data. It replaces the example field
 
 JSON Studio combines **Structured Data** and **Code from JSON**. Choose **Load example** to explore two orders. For your own data, paste into **Input**, drop one UTF-8 file or choose **Open**. Switch views to work on the same data. The original stays on the left until you edit it or choose **Use as input**.
 
-In **Table**, select **Open in Spreadsheet Studio** to pass the filtered rows and visible columns into a new tab. Text such as `00042` and long numeric identifiers retain their digits. **Create sample data** makes five rows using the table shape. Select **Email Sandbox**, choose a running local project and use **Send sample email** for a generated address. **Show original data** returns to the source.
+In **Table**, select **Open in Spreadsheet Studio** to pass the filtered rows and visible columns into a new tab (keeping leading zeros such as `00042` and long numeric identifiers). **Create sample data** makes five rows using the table shape, **Send sample email** delivers to a running local Email Sandbox project, and **Show original data** returns to the source.
 
 ![JSON Studio with the nine tools in the sidebar and an order formatted beside its source](screenshots/json-studio.png)
 

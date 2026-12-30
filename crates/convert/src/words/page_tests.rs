@@ -396,6 +396,304 @@ fn a_header_of_a_section_in_a_box_does_not_change_with_another_section() {
 }
 
 #[test]
+fn a_section_that_ends_after_a_cover_page_can_be_saved() {
+    let cover = r#"<w:sdt><w:sdtPr><w:docPartObj><w:docPartGallery w:val="Cover Pages"/><w:docPartUnique/></w:docPartObj></w:sdtPr><w:sdtContent><w:p><w:r><w:t>Cover</w:t></w:r></w:p><w:p><w:r><w:br w:type="page"/></w:r></w:p></w:sdtContent></w:sdt>"#;
+    let nested = "<w:tbl><w:tr><w:tc><w:tbl><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl><w:p/></w:tc></w:tr></w:tbl>";
+    let source = file(&(cover.to_owned() + &p("One") + nested + &p("Two")), &[]);
+    let state = read(Some(&source)).unwrap();
+    // The page is told which parts are no paragraphs, so that it puts an empty one behind them.
+    let looks = serde_json::to_value(state.styles.as_ref().unwrap()).unwrap();
+    let apart: Vec<_> = (0..4).map(|i| looks["blocks"][i]["apart"] == true).collect();
+    assert_eq!(apart, [true, false, true, false]);
+    for at in [1, 3] {
+        // Neither the box nor the table can hold the end itself.
+        let mut state = read(Some(&source)).unwrap();
+        state.blocks[at - 1].ends.clone_from(&state.setup);
+        assert!(write(Some(&source), &state, true).is_err());
+        let mut state = read(Some(&source)).unwrap();
+        let ends = Block {
+            ends: state.setup.clone(),
+            ..Default::default()
+        };
+        state.blocks.insert(at, ends);
+        let saved = write(Some(&source), &state, true).unwrap();
+        let main = main_of(&saved);
+        assert!(main.contains(cover) && main.contains(nested));
+        let again = read(Some(&saved)).unwrap();
+        assert_eq!(again.blocks.iter().position(|b| b.ends.is_some()), Some(at));
+    }
+}
+
+#[test]
+fn a_header_that_changes_keeps_its_content_controls() {
+    let r = |text: &str| format!(r#"<w:r><w:t xml:space="preserve">{text}</w:t></w:r>"#);
+    let sdt = |props: &str, inside: &str| {
+        format!("<w:sdt><w:sdtPr>{props}</w:sdtPr><w:sdtContent>{inside}</w:sdtContent></w:sdt>")
+    };
+    let day =
+        r#"<w:tag w:val="day"/><w:date w:fullDate="2026-01-02T00:00:00Z"><w:dateFormat w:val="M/d/yyyy"/></w:date>"#;
+    let hint = r#"<w:tag w:val="who"/><w:showingPlcHdr/><w:text/>"#;
+    let empty = sdt(r#"<w:tag w:val="empty"/>"#, "<w:r><w:t/></w:r>");
+    let first = format!(
+        "<w:p>{}{}{}{}{empty}</w:p>",
+        r("Of "),
+        sdt(day, &r("1/2/2026")),
+        r(" by "),
+        sdt(hint, &r("Your name"))
+    );
+    let outer = |inside: &str| sdt(r#"<w:tag w:val="outer"/>"#, inside);
+    let box_ = r#"<w:tag w:val="both"/>"#;
+    let head = first.clone() + &outer(&sdt(box_, &(p("Second") + &p("Third")))) + &format!("<w:p>{}</w:p>", r("Last"));
+    let end = r#"<w:sectPr><w:headerReference w:type="default" r:id="rId1"/></w:sectPr>"#;
+    let source = file(&(p("Text") + end), &[("header", &head)]);
+    assert_eq!(setup(&source).headers.usual.unwrap().lines.len(), 4);
+    let saved = |change: &dyn Fn(&mut Vec<edges::Line>)| {
+        let file = with(&source, |p| change(&mut p.headers.usual.as_mut().unwrap().lines));
+        let words = words_of(&setup(&file).headers);
+        (part(&file, "word/header1.xml"), words)
+    };
+    // Another line changes: everything else keeps its bytes.
+    let (xml, _) = saved(&|l| l[3].left[0].text = "End".into());
+    assert!(xml.contains(&head.replace("Last", "End")), "{xml}");
+    // Words beside a control stay beside it.
+    let (xml, words) = saved(&|l| l[0].left[2].text = " from ".into());
+    assert!(xml.contains(&head.replace(" by ", " from ")), "{xml}");
+    assert!(words.starts_with("Of 1/2/2026 from Your name|"), "{words}");
+    // A bold date is still the same date.
+    let bold = format::Appearance {
+        bold: Some(true),
+        ..Default::default()
+    };
+    let (xml, _) = saved(&|l| l[0].left[1].format = Some(bold.clone()));
+    let at = xml.find(&format!("<w:sdtPr>{day}</w:sdtPr>")).expect(&xml);
+    assert!(xml[at..].split("</w:sdt>").next().unwrap().contains("<w:b"));
+    // With other words it is no hint any more, and not the day that was chosen.
+    let (xml, _) = saved(&|l| {
+        l[0].left[1].text = "Soon".into();
+        l[0].left[3].text = "Ann".into();
+    });
+    assert!(!xml.contains("fullDate") && !xml.contains("showingPlcHdr"), "{xml}");
+    assert!(xml.contains("M/d/yyyy") && xml.contains("<w:text/>") && xml.contains(&empty));
+    // A new line in a box is in it, and one that is gone leaves the others there.
+    let (xml, words) = saved(&|l| {
+        let mut new = edges::Line::default();
+        new.left.push(rich::Piece {
+            text: "New".into(),
+            ..Default::default()
+        });
+        l.insert(2, new);
+    });
+    assert!(
+        xml.contains(&(first.clone() + "<w:sdt><w:sdtPr><w:tag w:val=\"outer\"/>")),
+        "{xml}"
+    );
+    let inside = xml.split(box_).nth(1).unwrap().split("</w:sdt>").next().unwrap();
+    assert!(
+        inside.contains("Second") && inside.contains("New") && inside.contains("Third"),
+        "{xml}"
+    );
+    assert!(words.contains("New"));
+    let (xml, _) = saved(&|l| drop(l.remove(1)));
+    assert!(xml.contains(&outer(&sdt(box_, &p("Third")))), "{xml}");
+}
+
+#[test]
+fn a_control_around_a_watermark_or_around_two_parts_of_a_line_stays() {
+    let end = r#"<w:sectPr><w:headerReference w:type="default" r:id="rId1"/></w:sectPr>"#;
+    let t = |text: &str| format!(r#"<w:r><w:t xml:space="preserve">{text}</w:t></w:r>"#);
+    let sdt = |tag: &str, inside: &str| {
+        format!(r#"<w:sdt><w:sdtPr><w:tag w:val="{tag}"/></w:sdtPr><w:sdtContent>{inside}</w:sdtContent></w:sdt>"#)
+    };
+    let mark = r#"<w:r><w:pict><v:shape xmlns:v="urn:schemas-microsoft-com:vml"><v:textpath string="DRAFT"/></v:shape></w:pict></w:r>"#;
+    let (mark, tab) = (sdt("mark", mark), "<w:r><w:tab/></w:r>");
+    let stops =
+        r#"<w:pPr><w:tabs><w:tab w:val="center" w:pos="4513"/><w:tab w:val="right" w:pos="9026"/></w:tabs></w:pPr>"#;
+    let both = sdt("both", &(t("Left") + tab + &t("Middle")));
+    let head = format!("<w:p>{stops}{mark}{both}{tab}{}</w:p>", t("Right"));
+    let source = file(&(p("Text") + end), &[("header", &head)]);
+    let edge = setup(&source).headers.usual.unwrap();
+    assert_eq!(edge.watermark.as_deref(), Some("DRAFT"));
+    let saved = with(&source, |p| {
+        p.headers.usual.as_mut().unwrap().lines[0].right[0].text = "End".into()
+    });
+    let xml = part(&saved, "word/header1.xml");
+    assert!(xml.contains(&head.replace("Right", "End")), "{xml}");
+    // Another watermark is one of its own. The words keep their control.
+    let saved = with(&source, |p| {
+        p.headers.usual.as_mut().unwrap().watermark = Some("Copy".into())
+    });
+    let xml = part(&saved, "word/header1.xml");
+    assert!(
+        xml.contains(&both) && xml.contains("\"Copy\"") && !xml.contains("DRAFT"),
+        "{xml}"
+    );
+}
+
+#[test]
+fn nested_controls_of_a_header_are_never_written_twice() {
+    let end = r#"<w:sectPr><w:headerReference w:type="default" r:id="rId1"/></w:sectPr>"#;
+    let t = |text: &str| format!(r#"<w:r><w:t xml:space="preserve">{text}</w:t></w:r>"#);
+    let sdt = |props: &str, inside: &str| {
+        format!("<w:sdt><w:sdtPr>{props}</w:sdtPr><w:sdtContent>{inside}</w:sdtContent></w:sdt>")
+    };
+    let nested = |inside: &str| sdt(r#"<w:tag w:val="o"/>"#, &sdt(r#"<w:tag w:val="i"/>"#, inside));
+    let mark = r#"<w:r><w:pict><v:shape xmlns:v="urn:schemas-microsoft-com:vml"><v:textpath string="DRAFT"/></v:shape></w:pict></w:r>"#;
+    let place = r#"<w:bookmarkStart w:id="7" w:name="here"/>"#;
+    let changed = |head: &str, times: usize| {
+        let mut source = file(&(p("Text") + end), &[("header", &format!("<w:p>{head}</w:p>"))]);
+        for i in 0..times {
+            source = with(&source, |p| {
+                let line = &mut p.headers.usual.as_mut().unwrap().lines[0];
+                line.left.last_mut().unwrap().text = format!("End {i}");
+            });
+        }
+        (part(&source, "word/header1.xml"), words_of(&setup(&source).headers))
+    };
+    let once = |xml: &str| {
+        for tag in ["\"o\"", "\"i\""] {
+            assert!(xml.matches(tag).count() <= 1, "{xml}");
+        }
+    };
+    // Around a watermark and words, around a watermark and a place, and around nothing.
+    let (xml, words) = changed(&(nested(&(mark.to_owned() + &t("Inner"))) + &t(" Tail")), 2);
+    once(&xml);
+    assert_eq!(
+        (xml.matches("Inner").count(), xml.matches("DRAFT").count()),
+        (1, 1),
+        "{xml}"
+    );
+    assert!(words.contains("InnerEnd 1"), "{words}");
+    let marked = format!(r#"{place}{mark}<w:bookmarkEnd w:id="7"/>"#);
+    let (xml, _) = changed(&(nested(&marked) + &t("Tail")), 2);
+    once(&xml);
+    assert_eq!(
+        (xml.matches(place).count(), xml.matches("DRAFT").count()),
+        (1, 1),
+        "{xml}"
+    );
+    let (xml, _) = changed(&(t("Word") + &nested("<w:r><w:t/></w:r>")), 3);
+    once(&xml);
+    assert!(xml.contains(&nested("<w:r><w:t/></w:r>")), "{xml}");
+}
+
+#[test]
+fn a_hint_in_a_header_takes_in_no_tab_and_ends_with_new_words() {
+    let end = r#"<w:sectPr><w:headerReference w:type="default" r:id="rId1"/></w:sectPr>"#;
+    let t = |text: &str| format!(r#"<w:r><w:t xml:space="preserve">{text}</w:t></w:r>"#);
+    let sdt = |props: &str, inside: &str| {
+        format!("<w:sdt><w:sdtPr>{props}</w:sdtPr><w:sdtContent>{inside}</w:sdtContent></w:sdt>")
+    };
+    let hint = sdt("<w:showingPlcHdr/><w:text/>", &t("Your name"));
+    let head = format!("<w:p>{}<w:r><w:tab/></w:r>{hint}</w:p>", t("Name:"));
+    let source = file(&(p("Text") + end), &[("header", &head)]);
+    let saved = with(&source, |p| {
+        p.headers.usual.as_mut().unwrap().lines[0].left[0].text = "Who:".into()
+    });
+    let xml = part(&saved, "word/header1.xml");
+    let before = xml.split(&hint).next().filter(|b| *b != xml).expect(&xml);
+    assert!(before.contains("<w:tab/>") && before.contains("Who:"), "{xml}");
+    assert_eq!(xml.matches("<w:tab/>").count(), 1);
+    // A page number in the middle of a day, and a line in the middle of a hint, are words of the person.
+    let day = sdt(r#"<w:date w:fullDate="2026-01-02T00:00:00Z"/>"#, &t("1/2/2026"));
+    let source = file(&(p("Text") + end), &[("header", &format!("<w:p>{day}</w:p>"))]);
+    let saved = with(&source, |p| {
+        let left = &mut p.headers.usual.as_mut().unwrap().lines[0].left;
+        let mut rest = left[0].clone();
+        left[0].text = "1/2/".into();
+        rest.text = "2026".into();
+        left.push(rich::Piece {
+            text: "1".into(),
+            field: Some("page".into()),
+            ..Default::default()
+        });
+        left.push(rest);
+    });
+    let xml = part(&saved, "word/header1.xml");
+    assert!(xml.contains("PAGE") && !xml.contains("fullDate"), "{xml}");
+    let both = sdt("<w:showingPlcHdr/>", &(p("One") + &p("Two")));
+    let source = file(&(p("Text") + end), &[("header", &both)]);
+    let saved = with(&source, |p| {
+        let lines = &mut p.headers.usual.as_mut().unwrap().lines;
+        lines.insert(1, edges::Line::default());
+    });
+    let xml = part(&saved, "word/header1.xml");
+    assert!(xml.contains("One") && !xml.contains("showingPlcHdr"), "{xml}");
+    // A line above it changes nothing in it, also when it has a line without words.
+    let three = sdt("<w:showingPlcHdr/>", &(p("One") + "<w:p/>" + &p("Two")));
+    let source = file(&(p("Text") + end), &[("header", &(p("Top") + &three))]);
+    let saved = with(&source, |p| {
+        let lines = &mut p.headers.usual.as_mut().unwrap().lines;
+        let mut new = edges::Line::default();
+        new.left.push(rich::Piece {
+            text: "New".into(),
+            ..Default::default()
+        });
+        lines.insert(1, new);
+    });
+    let xml = part(&saved, "word/header1.xml");
+    assert!(xml.contains("New") && xml.contains("showingPlcHdr"), "{xml}");
+}
+
+#[test]
+fn a_date_whose_form_comes_from_another_field_gets_no_broken_code() {
+    let sign = |kind: &str| format!(r#"<w:r><w:fldChar w:fldCharType="{kind}"/></w:r>"#);
+    let code = |text: &str| format!(r#"<w:r><w:instrText xml:space="preserve">{text}</w:instrText></w:r>"#);
+    let field = [
+        sign("begin"),
+        code(r#" DATE \@ ""#),
+        sign("begin"),
+        code(" DOCPROPERTY Form "),
+        sign("end"),
+        code(r#"" "#),
+        sign("separate"),
+        "<w:r><w:t>1/2/2026</w:t></w:r>".into(),
+        sign("end"),
+    ]
+    .concat();
+    let end = r#"<w:sectPr><w:headerReference w:type="default" r:id="rId1"/></w:sectPr>"#;
+    let source = file(&(p("Text") + end), &[("header", &format!("<w:p>{field}</w:p>"))]);
+    let saved = with(&source, |p| {
+        p.headers.usual.as_mut().unwrap().lines[0].left[0].format = Some(format::Appearance {
+            bold: Some(true),
+            ..Default::default()
+        })
+    });
+    let xml = part(&saved, "word/header1.xml");
+    assert!(xml.contains("DATE") && !xml.contains("DOCPROPERTY Form ?"), "{xml}");
+}
+
+#[test]
+fn a_date_in_a_header_keeps_its_form_when_it_gets_another_look() {
+    let code = r#" DATE \@ "M/d/yyyy" "#;
+    let long = format!(
+        r#"<w:r><w:fldChar w:fldCharType="begin" w:fldLock="1"/></w:r><w:r><w:instrText xml:space="preserve">{code}</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>1/2/2026</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>"#
+    );
+    let quoted = code.replace('"', "&quot;");
+    let short = format!(r#"<w:fldSimple w:instr="{quoted}"><w:r><w:t>1/2/2026</w:t></w:r></w:fldSimple>"#);
+    let end = r#"<w:sectPr><w:headerReference w:type="default" r:id="rId1"/></w:sectPr>"#;
+    for (field, lock) in [(long, " w:fldLock=\"1\""), (short, "")] {
+        let source = file(&(p("Text") + end), &[("header", &format!("<w:p>{field}</w:p>"))]);
+        let saved = with(&source, |p| {
+            let piece = &mut p.headers.usual.as_mut().unwrap().lines[0].left[0];
+            assert_eq!(
+                (piece.field.as_deref(), piece.text.as_str()),
+                (Some("date"), "1/2/2026")
+            );
+            piece.format = Some(format::Appearance {
+                italic: Some(true),
+                ..Default::default()
+            });
+        });
+        let xml = part(&saved, "word/header1.xml");
+        assert!(
+            xml.contains(&format!("<w:fldSimple w:instr=\"{quoted}\"{lock}>")),
+            "{xml}"
+        );
+        assert!(xml.contains("<w:i") && xml.contains("1/2/2026"), "{xml}");
+    }
+}
+
+#[test]
 fn columns_of_different_widths_keep_them_when_only_the_line_between_changes() {
     let cols = r#"<w:cols w:num="2" w:space="700" w:equalWidth="0"><w:col w:w="3000" w:space="700"/><w:col w:w="5000"/></w:cols>"#;
     let source = file(&(p("Text") + &format!("<w:sectPr>{cols}</w:sectPr>")), &[]);

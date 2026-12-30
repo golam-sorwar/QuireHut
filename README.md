@@ -15,17 +15,15 @@
 
 <a id="install"></a>
 
-### New in version 1.3.0
-
-Open CSV, TSV, XLSX, XLSM and ODS files in [Spreadsheet Studio](docs/help.md#data-studio). Edit a budget, calculate formulas, group filtered rows and save editable Excel charts. Send a selection to a note or a Word document. [Document Studio](docs/help.md#document-studio) shows page breaks as you write. Adjust margins and paragraph indents on the ruler, insert pictures and tables, create letters from a list or edit a PDF copy. Check the final layout in **PDF preview**. [Notes & Reminders](docs/help.md#notes-and-reminders) keeps notes, tasks, versions and linked tables in your folder. [API Studio](docs/developer-tools.md#api-studio) tests requests on this computer and can contact other servers with your permission. The [command line](docs/cli.md#run-a-local-api-project) runs saved local requests once per table row.
+Work on PDFs, scans, pictures, video and sound. Edit workbooks in [Spreadsheet Studio](docs/help.md#data-studio), Word copies in [Document Studio](docs/help.md#document-studio) and your own notes in [Notes & Reminders](docs/help.md#notes-and-reminders). Test requests in [API Studio](docs/developer-tools.md#api-studio). [See what’s new](https://quirehut.golamsorwar.com/whats-new.html) in each version.
 
 ## Download
 
-**Before upgrading from 1.3.0:** Copy the addresses you need from [Browser](docs/help.md#browser-and-writing-assistant). Save important drafts and any articles you sent to Markdown Studio as files, then close Browser before installing. The next public release disables Browser, including Reader Mode, on every system.
+**Before upgrading from 1.3.0 or 1.3.1:** Copy the addresses you need from [Browser](docs/help.md#browser-and-writing-assistant). Save important drafts and any articles you sent to Markdown Studio as files, then close Browser before installing. Public releases after 1.3.1 disable Browser, including Reader Mode, on every system.
 
 [**Help me choose an installer →**](https://quirehut.golamsorwar.com/start.html) or pick your computer below to download the [latest release](https://github.com/golam-sorwar/QuireHut/releases/latest).
 
-| System | Download | Size (v1.3.0) |
+| System | Download | Size (v1.3.1) |
 | --- | --- | ---: |
 | **Windows** · PC with WebView2 | [Standard setup (.exe)](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-windows-x64-standard-setup.exe) | 143 MB |
 | **Windows** 10 or 11 · x64 | [Full offline setup (.exe)](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-windows-x64-setup.exe) | 442 MB |
@@ -35,7 +33,7 @@ Open CSV, TSV, XLSX, XLSM and ODS files in [Spreadsheet Studio](docs/help.md#dat
 | **Linux** · Other recent versions · x64 | [AppImage](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-linux-x64.AppImage) | 234 MB |
 | **Linux** · Guided install · x64 | [Setup (.tar.gz)](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-linux-x64-setup.tar.gz) | 233 MB |
 
-**Which Windows installer?** From version 1.3.0 there are two for the same app. **Standard** is smaller and needs Microsoft WebView2, which Windows 11 includes. **Full offline** brings everything along. If you aren’t sure, choose **Full offline**. The [download page](https://quirehut.golamsorwar.com/start.html#install-on-windows) lists each one once it is published.
+**Which Windows installer?** There are two for the same app. **Standard** is smaller and needs Microsoft WebView2, which Windows 11 includes. **Full offline** brings everything along. If you aren’t sure, choose **Full offline**.
 
 <a id="opening-it-on-a-mac"></a>
 
@@ -96,9 +94,9 @@ Choose the Debian package for Ubuntu 24.04 or Debian 13 and later. On other rece
       Notes are Markdown files in a folder you choose. Reminders arrive while QuireHut is running.
     </td>
     <td width="50%" valign="top">
-      <strong><a href="docs/developer-tools.md">Test an API or an email</a></strong><br>
-      <img src="docs/screenshots/json-studio.png" alt="Developer Tools with nine tools in the list and an order formatted in JSON Studio"><br>
-      Nine Developer Tools, including API Studio, JSON Studio and Email Sandbox.
+      <strong><a href="docs/developer-tools.md">Inspect JSON and test email</a></strong><br>
+      <img src="docs/screenshots/json-studio.png" alt="Developer Tools showing JSON Studio formatting an order"><br>
+      Nine Developer Tools, including JSON Studio, Email Sandbox and API Studio.
     </td>
   </tr>
 </table>
@@ -109,7 +107,7 @@ Choose the Debian package for Ubuntu 24.04 or Debian 13 and later. On other rece
 
 ### Browser and Writing Assistant
 
-Version 1.3.0 enabled Reader Mode by default. Its Browser drafts are temporary. After the upgrade, bookmarks, saved tab addresses and preferences stay on this device. You can’t manage them in Browser, and QuireHut won’t transfer them to your usual browser automatically.
+Versions 1.3.0 and 1.3.1 enabled Reader Mode by default. In both versions, Browser drafts last only until you close the window. After upgrading past 1.3.1, bookmarks, saved tab addresses and preferences stay on this device. You can’t manage them in Browser, and QuireHut won’t transfer them to your usual browser automatically.
 
 **Writing Assistant** remains available for offline edits in Markdown Studio. In compatible local trials on Linux and Windows, enable Browser in **Settings → Manage Features** to use Browser drafts or the optional local Ollama action. These trials are unavailable on Mac.
 
@@ -129,7 +127,7 @@ Some PDFs can’t reach that size. [See your options](docs/tools.md#compress-a-p
 
 ## For developers and IT
 
-**Try the built-in tools.** Open **All tools → Developer Tools**. Choose **Load example** in [JSON Studio](https://quirehut.golamsorwar.com/developer-tools.html#json-studio) to explore two orders, or [test email locally](https://quirehut.golamsorwar.com/developer-tools.html#test-emails-locally) in Email Sandbox without delivering it. [Explore all nine tools](docs/developer-tools.md).
+**Try the built-in tools.** Open **All tools → Developer Tools**. Choose **Load example** in [JSON Studio](https://quirehut.golamsorwar.com/developer-tools.html#json-studio) to explore two orders, or [test email locally](https://quirehut.golamsorwar.com/developer-tools.html#test-emails-locally) in Email Sandbox without delivering it. [Explore all Developer Tools](docs/developer-tools.md).
 
 ### Command line
 

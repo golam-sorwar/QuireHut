@@ -1,6 +1,19 @@
-import { describe, expect, it } from 'vitest';
+import { flushPromises, mount } from '@vue/test-utils';
+import { describe, expect, it, vi } from 'vitest';
 import type { HistoryItem } from '@/bindings/HistoryItem';
 import { byDay } from '@/lib/history';
+
+const calls = vi.hoisted(() => [] as string[]);
+const listed = vi.hoisted(() => ({ items: [] as unknown[] }));
+vi.mock('@/lib/bridge', async (real) => ({
+  ...(await real<typeof import('@/lib/bridge')>()),
+  call: async (name: string) => {
+    calls.push(name);
+    if (name === 'clearHistory') listed.items = [];
+    return name === 'history' ? listed.items : null;
+  },
+}));
+import HistoryView from '@/views/HistoryView.vue';
 
 const now = new Date(2026, 2, 1, 9, 0);
 const item = (id: string, d: Date | null): HistoryItem => ({
@@ -26,5 +39,31 @@ describe('days of the history', () => {
     expect(d.map((x) => x.list.map((h) => h.id).join())).toEqual(['a', 'b,c', 'd', 'e']);
     expect([d[0]!.name, d[1]!.name, d[3]!.name]).toEqual(['Today', 'Yesterday', 'Earlier']);
     expect(d[2]!.name).toContain('2025');
+  });
+});
+
+describe('clearing the history', () => {
+  it('says that saved spreadsheet views go too, before anything is removed', async () => {
+    listed.items = [item('a', now), item('b', now)];
+    const w = mount(HistoryView, { attachTo: document.body });
+    await flushPromises();
+    const button = () => w.findAll('.page-head .btn').find((b) => b.text() === 'Clear history')!;
+    await button().trigger('click');
+    const question = w.get('[role=dialog]');
+    expect(question.text()).toContain('2 entries will be removed');
+    expect(question.text()).toContain('Spreadsheet views saved only on this computer');
+    for (const more of ['form of numbers', 'API Studio', 'note you opened last', 'can’t undo'])
+      expect(question.text()).toContain(more);
+    await question
+      .findAll('button')
+      .find((b) => b.text() === 'Cancel')!
+      .trigger('click');
+    expect(calls).not.toContain('clearHistory');
+    await button().trigger('click');
+    await w.get('[role=dialog] .btn.primary').trigger('click');
+    await flushPromises();
+    expect(calls).toContain('clearHistory');
+    expect(w.text()).toContain('Nothing here yet');
+    w.unmount();
   });
 });

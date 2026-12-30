@@ -459,12 +459,15 @@ describe('Browser Writing Assistant', () => {
     dom.checkDraft('window', '', '11', true);
     click('discardDraft');
     expect(el('rewritePopup').inert).toBe(true);
+    const suggestionField = el('suggestion') as HTMLTextAreaElement;
+    expect(suggestionField.readOnly).toBe(true);
     click('replaceText');
     expect(draft.value).toBe(original);
     dom.ownerDisconnected();
     expect(dom.document.body.inert).toBe(true);
     dom.cancelDraftClose('11');
     expect(el('rewritePopup').inert).toBe(false);
+    expect(suggestionField.readOnly).toBe(false);
     click('copySuggestion');
     click('cancelRewrite');
     click('copyDraft');

@@ -1,0 +1,56 @@
+# What’s new in QuireHut
+
+<ReleaseSummary />
+
+## Fixed in 1.3.1 {#new-in-1-3-1}
+
+<AvailabilityNotice min="1.3.1" />
+
+- **Spreadsheet Studio:** Text you are still typing stays in its own row. Sorting and filtering wait until you finish the cell.
+- **Spreadsheet Studio:** Making ordinary cells of a table also takes away its slicers and its link to a source. In a sheet with more than 20,000 groups, grouping rows keeps the later ones.
+- **Document Studio:** Page numbers set to **Outside, for a book** keep the header and footer on even pages. Later sections keep their own way of counting.
+- **Document Studio:** A section break after a cover page can be saved, and editing a header keeps its content controls around words.
+- **Closing the app:** An open quick note is saved before an update or a Quit from a menu. If it can’t be saved, QuireHut stays open and says so. It asks about unsaved work again after a note could not be saved.
+- **Notes & Reminders:** Use the tools of a picture or a link from the keyboard. An import says when a long footnote was shortened or a moving picture stands still.
+- **History:** **Clear history** says that saved spreadsheet views go too. **Clear private notes** leaves them alone.
+- **Email Sandbox:** Messages with comments that never close no longer take much longer to open.
+
+## New in 1.3.0 {#new-in-1-3-0}
+
+This version also has the work on 1.2.0, which was never published.
+
+### Spreadsheet Studio
+
+Data Studio is now **Spreadsheet Studio**. Edit cells on several sheets, write formulas, and add dropdowns, tick boxes, colour rules and Excel charts. Filter with slicers, save a view with a name, and see the pages before you print. Comparing two tables works as before. [Open the guide](guides/spreadsheets.md)
+
+![A garden budget with totals and a chart in Spreadsheet Studio](screenshots/spreadsheet-studio.webp)
+
+### Document Studio
+
+Open a Word file and write in a copy, with page breaks, a ruler, headers, footers and page numbers. Suggest changes, compare two versions, or make letters from a list. The file you opened stays as it is. [Open the guide](guides/documents.md)
+
+![A garden report with a table and a numbered list on a page in Document Studio](screenshots/document-studio.webp)
+
+### Notes & Reminders
+
+Keep notes as Markdown files in a folder you choose. Tick off tasks, plan them on a board or a calendar, and bring in notes from Word, Evernote, Google Keep or Notion. Reminders arrive while QuireHut is running. [Open the guide](guides/notes.md)
+
+![A garden plan with ticked tasks and a table beside the list of notes](screenshots/notes.webp)
+
+### Also new
+
+- **API Studio:** Test a server on your computer, with example requests, a test server and imports from other tools. Requests to other servers stay off until you allow them. [Open the guide](developer-tools.md#api-studio)
+- **Browser:** Read public web pages in a separate window without their scripts. [Read about the Browser](help.md#browser-and-writing-assistant)
+- **Writing Assistant:** Check selected text offline, or use an Ollama service of your own. It starts off.
+- **Send to:** Move work between tools, such as a table from a PDF into a spreadsheet or a selection into a note.
+- **A smaller Windows installer:** **Standard** uses the Microsoft WebView2 that Windows 11 already has. [Choose an installer](start.md)
+
+## New in 1.1.0 {#new-in-1-1-0}
+
+- **QuireHut Computer Care:** See what fills your disk, find copies and similar photos, tidy Downloads and undo moves in Recovery. [Open the guide](guides/computer-care.md)
+
+## Earlier versions and updates {#how-to-stay-up-to-date}
+
+The [release page on GitHub](https://github.com/golam-sorwar/QuireHut/releases) has the notes and files of every version. The [changelog](https://github.com/golam-sorwar/QuireHut/blob/main/CHANGELOG.md) lists every change.
+
+QuireHut does not look for updates until you ask. Open **Settings → Updates → Check for updates** when you want to know.

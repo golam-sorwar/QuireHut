@@ -69,19 +69,30 @@ async fn call(
         let transfer = (command["do"] == "markdown" && command["ask"]["act"] == "new")
             .then(|| command["ask"].get("transfer").cloned())
             .flatten();
-        run(broker, command).await.inspect_err(|_| {
-            if let Some(transfer) = transfer {
-                features.receipt(&transfer, generation);
-            }
-        })
+        let result = run(broker, command).await;
+        let receipt = match &result {
+            Ok(Reply::Json(v)) => v
+                .get("receipt")
+                .map(|r| (r.clone(), v["session"].as_str().map(str::to_owned))),
+            Err(_) => transfer.map(|r| (r, None)),
+            _ => None,
+        };
+        if let Some((receipt, session)) = receipt {
+            // Keep the async runtime free while a native close question holds the pipe.
+            // Do not expose a new tab for disposal before returning its receipt.
+            let browser = features.inner().clone();
+            let broker = app.inner().clone();
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                browser.receipt(&receipt, generation, || {
+                    session.is_some_and(|id| broker.markdown_open(&id))
+                })
+            })
+            .await;
+        }
+        result
     };
     match result? {
-        Reply::Json(v) => {
-            if let Some(receipt) = v.get("receipt") {
-                features.receipt(receipt, generation);
-            }
-            Ok(v)
-        }
+        Reply::Json(v) => Ok(v),
         Reply::Pixels(_) => Err(FfError::invalid("command")),
     }
 }
@@ -140,7 +151,10 @@ async fn finish_leave<R: tauri::Runtime>(
     note: impl std::future::Future<Output = bool>,
 ) -> Result<(), &'static str> {
     if !note.await {
-        return Err("Finish your quick note before closing.");
+        return Err("note");
+    }
+    if updates::installing(app) {
+        return Err("An update is being installed.");
     }
     let browser = app.state::<Arc<browser_process::DesktopFeatures>>().inner().clone();
     let broker = app.state::<Arc<Broker>>();
@@ -166,6 +180,14 @@ async fn finish_leave<R: tauri::Runtime>(
     app.exit(0);
     Ok(())
 }
+
+fn quit(app: &tauri::AppHandle) {
+    match app.get_webview_window("main") {
+        Some(w) => drop(w.close()),
+        None => drop(tauri::async_runtime::spawn(leave(app.clone()))),
+    }
+}
+
 /// The interface is asking the person first. Answers whether work could go on without the window.
 #[tauri::command]
 fn stay(app: tauri::AppHandle) -> bool {
@@ -237,6 +259,7 @@ fn initial_state<R: tauri::Runtime>(builder: tauri::Builder<R>, files: Vec<PathB
     builder
         .manage(Waiting(Mutex::new(Some(files))))
         .manage(Leaving::default())
+        .manage(quick::Answers::default())
         .manage(api_send::Session::default())
         .manage(updates::Updates::default())
         .manage(capture::CaptureSession::default())
@@ -371,9 +394,7 @@ fn main() {
 }
 
 fn request_quit<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
-    if !app.state::<updates::Updates>().installing.load(Ordering::Acquire)
-        && !app.state::<Leaving>().0.load(Ordering::Acquire)
-    {
+    if !updates::installing(app) && !app.state::<Leaving>().0.load(Ordering::Acquire) {
         let _ = app.emit_to("main", "leave", ());
     }
 }

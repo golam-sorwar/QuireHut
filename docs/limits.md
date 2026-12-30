@@ -26,7 +26,7 @@ Large batches wait their turn. **Settings → General → Speed** decides how ma
 - The answer to a request of up to 100,000 characters can go to a note. Open a longer one as a sheet, or save it as a file.
 - Edit a Word copy up to 32 MB with up to 10,000 paragraphs and objects and 2,097,152 bytes of text. Very detailed formatting can reach the limit sooner. Split longer documents. Use up to 1,000 recipients per letter list.
 - In Document Studio, the ruler lets you indent a paragraph by up to 4 inches. On a narrow page the mark can stop sooner to leave room for text.
-- Bring in up to 2,000 notes and 32 MB at a time. Split larger exports. A table in an imported file keeps its first 1,000 rows and 50 columns, and one note takes up to 100 pictures. A note keeps up to 50 earlier versions for 30 days.
+- Bring in up to 2,000 notes and 32 MB at a time. Split larger exports. A table in an imported file keeps its first 1,000 rows and 50 columns, a footnote its first 4,096 letters, and one note takes up to 100 pictures. A note keeps up to 50 earlier versions for 30 days.
 
 ## JSON Studio
 
@@ -153,6 +153,8 @@ A **Largest file allowed** that you set is never exceeded. If a picture can't be
 If a file still doesn't open, see [troubleshooting](troubleshooting.md) or [what QuireHut can't do yet](limitations.md).
 
 ## Browser preview
+
+These limits apply to [local Browser trials on Linux and Windows](help.md#browser-and-writing-assistant). Public releases after 1.3.1 disable Browser, including Reader Mode, on every system.
 
 Reader Mode reads up to 1,048,576 bytes per web page and rejects unusually complex pages. Open larger pages in your usual browser. For writing, select up to 16,384 text units at a time. Some characters use two units. Suggestions can contain twice as many units. Choose a smaller passage if the limit is reached. These checks protect memory and keep editing responsive.
 

@@ -6,6 +6,7 @@ const bridge = vi.hoisted(() => ({
   reply: {} as Record<string, (a: never) => unknown>,
   calls: [] as [string, unknown][],
   close: () => {},
+  ends: true,
 }));
 vi.mock('@/lib/bridge', async (real) => ({
   ...(await real<typeof import('@/lib/bridge')>()),
@@ -15,6 +16,7 @@ vi.mock('@/lib/bridge', async (real) => ({
   },
   windowDo: (what: string) => {
     bridge.calls.push([what, null]);
+    if (what === 'leave' && !bridge.ends) return Promise.reject('note');
     return Promise.resolve();
   },
   windowStays: () => Promise.resolve(true),
@@ -207,6 +209,29 @@ describe('closing while something is under way', () => {
     busy = false;
     store.closeTab('t');
     expect(store.tabs).toHaveLength(1);
+  });
+
+  it('says that it stays open when a quick note could not be saved, and closes once it can', async () => {
+    tool();
+    store.running.set('t', () => true);
+    bridge.close();
+    expect(store.leaving.value).not.toBeNull();
+    bridge.ends = false;
+    await store.confirmLeave();
+    // The question is answered, so it does not stay in the way.
+    expect(store.leaving.value).toBeNull();
+    const said = store.notices.at(-1)!;
+    expect(said).toMatchObject({ title: 'QuireHut is still open', tone: 'error' });
+    expect(said.text).toContain('Save or discard it');
+    store.running.clear();
+    store.closeTab('t');
+    bridge.ends = true;
+    bridge.calls.length = 0;
+    const before = store.notices.length;
+    bridge.close();
+    await flushPromises();
+    expect(bridge.calls).toContainEqual(['leave', null]);
+    expect(store.notices).toHaveLength(before);
   });
 
   it('asks before fields laid out on a form are dropped', async () => {

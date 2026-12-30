@@ -6,7 +6,7 @@ use serde::Serialize;
 
 /// As many levels as Excel has.
 pub(super) const DEEPEST: usize = 7;
-/// Runs of equal levels that are read. A sheet with more shows no groups, and the file keeps them.
+/// Runs of equal levels that are read for the screen. A sheet with more shows no groups, and the file keeps them.
 const RUNS: usize = 20_000;
 /// Groups that are shown, because each change of the sheet tells them again.
 const GROUPS: usize = 2000;
@@ -29,16 +29,18 @@ struct Run {
 pub(super) struct Levels {
     /// In their order, without those of level zero.
     runs: Vec<Run>,
-    /// The lines beside a folded group.
+    /// The lines beside a folded group, in their order.
     marks: Vec<usize>,
     /// The line that sums a group up stands before it.
     pub before: bool,
+    /// Every run is read, however many there are. A change of the file writes levels again and may not lose any.
+    pub whole: bool,
     full: bool,
 }
 impl Levels {
     /// Adds what the file says of the next rows or columns.
     pub fn read(&mut self, first: usize, last: usize, level: usize, mark: bool) {
-        if self.runs.len() + self.marks.len() >= RUNS {
+        if !self.whole && self.runs.len() + self.marks.len() >= RUNS {
             self.full = true;
             return;
         }
@@ -72,7 +74,8 @@ impl Levels {
         }
     }
     fn marked(&self, first: usize, last: usize) -> bool {
-        self.beside(first, last).is_some_and(|n| self.marks.contains(&n))
+        self.beside(first, last)
+            .is_some_and(|n| self.marks.binary_search(&n).is_ok())
     }
     /// `hidden` has the lines that are not shown, in their order.
     pub fn groups(&self, hidden: &[usize]) -> Vec<Group> {
@@ -176,7 +179,7 @@ impl Levels {
         self.runs.iter().map(|r| r.level).max().unwrap_or(0)
     }
     pub fn marks_line(&self, line: usize) -> bool {
-        self.marks.contains(&line)
+        self.marks.binary_search(&line).is_ok()
     }
     /// Follows a row or column that is added, taken away or moved, as the file does.
     pub fn follow(&mut self, change: Change) {
@@ -248,6 +251,7 @@ impl Levels {
             }
             _ => false,
         });
+        self.marks.sort_unstable();
     }
     /// Folds a group away or shows it again. What is folded inside of it stays folded.
     pub fn fold(&mut self, first: usize, last: usize, closed: bool, hidden: &mut Vec<usize>) {

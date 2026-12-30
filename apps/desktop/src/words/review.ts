@@ -149,6 +149,8 @@ export interface BlockLook {
   turns?: boolean;
   /** The paragraph holds nothing else, so it can go away with its page break. */
   alone?: boolean;
+  /** It is no paragraph but a table, or a box such as a cover page. A section can only end behind it. */
+  apart?: boolean;
 }
 export interface PageLook {
   widthPt: number;

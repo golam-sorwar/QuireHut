@@ -174,12 +174,7 @@ fn build(app: &AppHandle) -> tauri::Result<Tray> {
                 b.stop_all();
                 update(app);
             }
-            // As the button of the window: the page asks first when something would be lost, and is shown for that.
-            "quit" => {
-                if let Some(w) = app.get_webview_window("main") {
-                    let _ = w.close();
-                }
-            }
+            "quit" => crate::quit(app),
             _ => {}
         }
     })

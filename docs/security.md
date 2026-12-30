@@ -2,7 +2,7 @@
 
 [Report a suspected vulnerability privately](https://github.com/golam-sorwar/QuireHut/security/advisories/new). For storage choices and update preferences, see [Privacy](privacy.md).
 
-These safeguards describe version 1.3.0. They depend on the platform and cannot guarantee safe handling of every file. Work on a copy and verify sensitive results independently.
+These safeguards depend on the platform and cannot guarantee safe handling of every file. Work on a copy and verify sensitive results independently.
 
 ## What the application protects against
 

@@ -144,6 +144,58 @@ it('adds, changes and removes page numbers without touching other words', () => 
   expect([1, 26, 27].map((n) => numberWord(n, 'lowerLetter'))).toEqual(['a', 'z', 'aa']);
 });
 
+it('changes how pages count only in the sections that counted like the first', async () => {
+  const sections = (first?: string, second?: string, third?: string) => [
+    line('one', { ends: paper({ numberFormat: first }), paper: paper({ numberFormat: third }) }),
+    line('two', { ends: paper({ numberFormat: second }) }),
+    line('three'),
+  ];
+  const formats = (blocks: Block[], format: string) =>
+    papersOf(
+      setNumbers(blocks, paper(), { part: 'footers', side: 'middle', look: 'plain', format, skipFirst: false }),
+      paper(),
+    ).map((p) => p.numberFormat);
+  // Another place for the number leaves every way of counting alone.
+  expect(formats(sections('lowerRoman', undefined, 'upperLetter'), 'lowerRoman')).toEqual([
+    'lowerRoman',
+    undefined,
+    'upperLetter',
+  ]);
+  expect(formats(sections('lowerRoman', undefined, 'lowerRoman'), 'upperRoman')).toEqual(['upperRoman', undefined, 'upperRoman']);
+  expect(formats(sections(undefined, undefined, 'lowerRoman'), 'upperLetter')).toEqual([
+    'upperLetter',
+    'upperLetter',
+    'lowerRoman',
+  ]);
+  expect(formats(sections('numberInDash', 'lowerRoman', undefined), 'numberInDash')).toEqual([
+    'numberInDash',
+    'lowerRoman',
+    undefined,
+  ]);
+
+  const { ui } = await setup(sections('lowerRoman', undefined, 'lowerRoman'));
+  const number = async (format: string) => {
+    ui.findAllComponents(EdgeBand)
+      .find((e) => !e.props('copy') && e.props('part') === 'footers')!
+      .vm.$emit('numbers');
+    await flushPromises();
+    ui.findComponent(PageNumbers).vm.$emit('apply', {
+      part: 'footers',
+      side: 'middle',
+      look: 'plain',
+      format,
+      skipFirst: false,
+    });
+    await flushPromises();
+  };
+  await number('upperRoman');
+  expect(ui.text()).toContain('Page numbers added. Sections that count their pages in another way still do.');
+  await number('decimal');
+  expect(ui.text()).toContain('Page numbers added.');
+  expect(ui.text()).not.toContain('still do.');
+  ui.unmount();
+});
+
 it('keeps the header and footer of even pages when the numbers go outside', () => {
   const head = (text: string) => ({ usual: edge({ left: [{ text }] }, { watermark: 'Draft' }) });
   const foot = (text: string) => ({ usual: edge({ middle: [{ text }] }) });
@@ -396,6 +448,33 @@ async function setup(blocks: Block[], more = {}) {
   };
   return { ui, saved };
 }
+
+it('ends a section behind a cover page with a line of its own', async () => {
+  const blocks = [line('Cover', { source: 0, locked: true }), line('One', { source: 1 }), line('Two', { source: 2 })];
+  const { ui, saved } = await setup(blocks, { styles: { blocks: [{ apart: true }, {}, {}] } });
+  const divide = async (at: number) => {
+    await ui.get(`[data-at="${at}"]`).trigger('focus');
+    await ui.get(`[data-at="${at}"]`).trigger('click');
+    (ui.vm as unknown as { $: { setupState: { sheets: { divide: () => void } } } }).$.setupState.sheets.divide();
+    await flushPromises();
+  };
+  await divide(1);
+  expect(ui.text()).toContain('New section.');
+  expect(ui.text()).toContain('An empty line was added');
+  let now = await saved();
+  expect(now.map((b) => [b.text, !!b.ends, b.source])).toEqual([
+    ['Cover', false, 0],
+    ['', true, undefined],
+    ['One', false, 1],
+    ['Two', false, 2],
+  ]);
+  // A paragraph ends a section by itself.
+  await divide(3);
+  expect(ui.text()).not.toContain('An empty line');
+  now = await saved();
+  expect(now.map((b) => !!b.ends)).toEqual([false, true, true, false]);
+  ui.unmount();
+});
 
 it('writes a header on the page, with undo and the tools for text', async () => {
   const { ui, saved } = await setup([line('One', { source: 0 })]);

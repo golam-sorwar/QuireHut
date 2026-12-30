@@ -86,7 +86,7 @@ Other subcommands include `show`, `raw`, `attachments`, `attachment` (pass `--re
 
 ## Find the command
 
-After installing the `.deb`, the command is ready to use. On other systems it stands beside the application:
+After installing the `.deb`, the command is ready to use. The AppImage and the setup archive for Linux do not add the command to your system. On Windows and macOS it stands beside the application:
 
 | System | Path |
 | --- | --- |

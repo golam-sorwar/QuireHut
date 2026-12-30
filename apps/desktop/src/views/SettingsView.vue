@@ -498,7 +498,7 @@ const parts = computed(() => {
                     :model-value="settings.keepRecents"
                     @update:model-value="changeHistory"
                     label="Keep a list of files you opened and saved"
-                    hint="Turning this off deletes the list, saved reading positions and private reading notes on this computer."
+                    hint="Turning this off deletes the list, saved reading positions, private reading notes, the request history of API Studio, the form of numbers chosen for a file and spreadsheet views saved only on this computer."
                   />
                   <ToggleSwitch
                     v-model="unsavedKept"
@@ -705,7 +705,10 @@ const parts = computed(() => {
         {{ plural(pending.earlier.notes, 'earlier note') }} saved under {{ plural(pending.earlier.files, 'file name') }} will be
         deleted.
       </p>
-      <p v-if="pending.turnOff">Your file list and saved reading positions will also be deleted.</p>
+      <p v-if="pending.turnOff">
+        Your file list, saved reading positions, the request history of API Studio, the form of numbers chosen for a file and
+        spreadsheet views saved only on this computer will also be deleted.
+      </p>
       <p v-else>Your saved reading positions will also be deleted.</p>
       <p>Your files stay unchanged. You can’t undo this.</p>
       <div class="actions">

@@ -2,9 +2,11 @@
 
 Document processing happens on this computer. See [Privacy and local storage](privacy.md) for optional connections. Results are new files unless you choose Replace.
 
-This guide describes version 1.3.0. If yours is older, some tools are missing or look different. Check the [release notes](https://github.com/golam-sorwar/QuireHut/releases) for your version.
+This manual can be ahead of your version. If a tool is missing, compare your version with [What’s new](whats-new.md).
 
-[Step-by-step guides](tools.md) · [Edit a PDF](#edit-a-pdf) · [Fill and sign](tools.md#fill-and-sign-a-pdf) · [Compress a PDF](#compress-a-pdf) · [Scans](#recognise-text-in-scans) · [Bank statements](#bank-statements-to-excel) · [Markdown](#markdown-studio) · [Pictures](#compress-a-picture) · [Video and sound](#convert-video-or-extract-audio) · [Print](#print) · [Many files](#many-files) · [Problems](#when-something-is-missing)
+**Looking for a shorter guide?** Start with a focused module guide: [PDFs & forms](guides/pdfs.md) · [Spreadsheet Studio](guides/spreadsheets.md) · [Document Studio](guides/documents.md) · [Notes & Reminders](guides/notes.md) · [Pictures, scans & OCR](guides/images-scans.md) · [Markdown Studio](guides/markdown.md) · [Video, audio & capture](guides/media-capture.md) · [Computer Care](guides/computer-care.md) · [Files & batches](guides/files-automation.md)
+
+**Jump inside this manual:** [Edit a PDF](#edit-a-pdf) · [Redact a PDF](#redact-a-pdf) · [Compress a PDF](#compress-a-pdf) · [Scans](#recognise-text-in-scans) · [Bank statements](#bank-statements-to-excel) · [Markdown](#markdown-studio) · [Pictures](#compress-a-picture) · [Video and sound](#convert-video-or-extract-audio) · [Print](#print) · [Many files](#many-files) · [Problems](#when-something-is-missing)
 
 ## Start
 
@@ -12,7 +14,7 @@ On **Home**, choose **Open files…**, drop a file on the window or press **Ctrl
 
 Right-click a supported file in your file manager and choose **Open with → QuireHut**. On Mac, you can also Control-click in Finder. If QuireHut is already your default for that kind of file, double-click it. If QuireHut is missing from the menu, use **Open files…**.
 
-PDFs and pictures open in separate tabs. Markdown files open in **Markdown Studio**. To put a picture in a note, drop it on the open note or on the Markdown source. CSV, TSV and XLSX files open in [Spreadsheet Studio](#data-studio). Word files, presentations, web pages and plain text open in [Document Studio](#document-studio). Search for **Word to PDF** or **Excel to PDF** to convert directly. Video and audio files go to their conversion tools. You can review the files before starting a conversion.
+PDFs and pictures open in separate tabs. Markdown files open in **Markdown Studio** (drop a picture on the open note or Markdown source to insert it). CSV, TSV, XLSX, XLSM and ODS files open in [Spreadsheet Studio](#data-studio). Word files, presentations, web pages and plain text open in [Document Studio](#document-studio). Search for **Word to PDF** or **Excel to PDF** to convert directly. Video and audio files go to their conversion tools so you can review settings before starting. Opening more than five files offers **Batch** or opening all.
 
 Check the suggested tool, file, format and size before running. If a word was missed or the results are unexpected, search by tool name or browse **All tools**. For a visible signature, search for “add my signature”. For a digital signature with a certificate, choose **Sign with a certificate**. You can fill existing fields in **Fill & Sign**.
 
@@ -42,7 +44,7 @@ Choose **Compress PDF** and open a file. **What makes it large** lists pictures,
 
 After compression, move the divider or choose **Side by side**. Choose **200%** to inspect small print and pictures on the same page. The preview starts on the page with the largest estimated saving when that information is available. Check other pages too.
 
-For a size limit, choose **Custom target size**, pick a common size or type your own, then choose **At most** or **Under**. See [how to compress a PDF to 500 KB](tools.md#compress-a-pdf-to-500-kb). The clearest result that fits is kept. If none fits, **What you can do** offers the smallest size that was tested and other ways.
+For a size limit, choose **Custom target size**, pick a common size or type your own, then choose **At most** or **Under**. See [how to compress a PDF to 500 KB](guides/pdfs.md#compress-a-pdf-to-500-kb). The clearest result that fits is kept. If none fits, **What you can do** offers the smallest size that was tested and other ways.
 
 **Rebuild as page images** turns every page into a picture. It lists what your document would lose and starts only after you agree. **Recognise text in the new pages** makes them searchable again.
 
@@ -62,7 +64,7 @@ For offline image compression without cropping, start with a JPG, PNG or WebP pi
 2. Select **Size limit** and enter the **Largest file allowed**. For a limit below 200 KB, choose **Under** and enter 200 KB. The result then stays just below 200 KB.
 3. Compare the preview with the original. Check the measured size and choose **Save a copy**.
 
-If the image loses too much detail, check whether you can [resize the picture](tools.md#resize-an-image) before compressing it.
+If the image loses too much detail, check whether you can [resize the picture](guides/images-scans.md#resize-an-image) before compressing it.
 
 ![A divider compares the original portrait and the smaller JPG in Compress image](screenshots/compress.webp)
 
@@ -214,7 +216,7 @@ Choose an app to explore **Overview**, **Files**, **Startup** and **Remove**. Lo
 
 In **Apps → Compare apps**, select up to eight apps to check for shared helpers or data. Check running names for signs of activity. Matching names are clues. They cannot prove who owns a file or which app is running.
 
-1. Choose **Apps → Uninstall apps**. Select the installed app and choose **Review uninstall**. Check the name, installation scope and method. Save your work, back up data you need and quit the app and its helpers.
+1. Open **Apps → Your apps**. Select the app, open **Remove** and choose **Review uninstall**. Check the name, installation scope and method. Save your work, back up data you need and quit the app and its helpers.
 2. For direct removal, check the impact and tick the confirmation. Confirm **Move to Trash** on a Mac. Windows Installer and Flatpak also require the exact app name. Confirm within five minutes. When direct removal is unavailable, choose **Show in Finder** or **Show app folder** if offered. Otherwise use **Open app manager** or **Continue manually** and follow your operating system or publisher’s instructions. Keep the same review open.
 3. Finish any installer prompts. Choose **Verify removal** in that review before changing the selection. If the result is uncertain, check the system’s app list before trying again. A request can still be in progress.
 
@@ -241,7 +243,7 @@ If the reviewed app is absent from the checked locations, **Check leftovers** ma
 
 Open **Speed** for a short observation. The ten busiest groups are only part of the measured programs. A sustained warning needs several readings. In **Speed**, open **Just now** to compare recent samples. In **Running apps**, compare processor and memory use. Take another reading to see what changed. Apps with the same name can appear together. A short check can miss a spike.
 
-In **Speed → See what’s busy**, choose **Start checking** and **Mark slowdown** to compare processor use and active workers before and after a delay. The timeline compares processor use, available memory, free space on the temporary drive and power when measured. The processor chart needs two readings. Choose **Keep for comparison** to compare another run. Choose **Free unused previews** to release idle previews. Files load again when you return to them. Open **Adjust job speed** to preview a change before choosing **Save speed**. Active files continue. You can restore the previous choice here until the speed changes again or the tab closes.
+In **Speed → See what’s busy**, choose **Start checking**, then **It was slow just now** when it happens, to compare processor use and active workers before and after a delay. The timeline compares processor use, available memory, free space on the temporary drive and power when measured. The processor chart needs two readings. Choose **Keep for comparison** to compare another run. Choose **Free unused previews** to release idle previews. Files load again when you return to them. Open **Adjust job speed** to preview a change before choosing **Save speed**. Active files continue. You can restore the previous choice here until the speed changes again or the tab closes.
 
 Use **Speed → Protect my work** to try a different job speed during a call, recording, edit or export. Take the first reading, review the suggested change and repeat the same work after changing speed. Decide whether to keep it. This affects new QuireHut work only.
 
@@ -257,7 +259,7 @@ For a call, recording, presentation or trip, open **Get ready**. **Help someone*
 
 After your first check, you can choose whether to get low-space warnings. Choosing **Yes** checks space for your work every five minutes while the app is open. It never changes files. For more choices, use **Fix it**.
 
-1. Open **Fix it → Get warnings → Choose warnings**. Select a frequency and a threshold for free space on the temporary drive, CPU use or both. You can pause overnight or require external power.
+1. Open **Fix it → Get warnings** and choose **Turn on warnings**, or **Adjust** to select a frequency and a threshold for free space on the temporary drive, CPU use or both. You can pause overnight or require external power.
 2. Choose **Enable background checks**. This replaces the panel timer. Checks continue when you leave QuireHut Computer Care or minimise QuireHut. They wait for active jobs to finish.
 3. Look for an alert in QuireHut or check the tray menu where available. Select a tray reading to open the matching section. Space, processor, memory and power readings can be unavailable or out of date. Open **Recent checks** for readings and reasons a check was skipped. Select a bar on the chart to inspect a reading. Two consecutive readings raise or clear a warning. A full drive warns immediately.
 4. Choose **Adjust** to preview how many earlier readings would have crossed a new threshold. Save your changes or choose **Turn off** to stop. Changing settings clears the readings. Quitting stops checks. If enabled, they resume the next time QuireHut starts. A warning never starts cleanup.
@@ -325,7 +327,7 @@ Choose a mode such as **Edit**, **Comment**, **Fill & Sign** or **Pages** on the
 
 To combine pages from several PDFs, open **Merge PDF**. Show the pages for a file and untick any to leave out. Move pages earlier or later with the arrow buttons or Alt and the left or right arrow. Hiding the pages keeps your choices. **Reset** restores the order and selection for that file.
 
-Open the PDF and select a mode. For an application form, follow [Fill and sign a PDF](tools.md#fill-and-sign-a-pdf). To combine files, start with [Merge](tools.md#merge-pdfs).
+Open the PDF and select a mode. For an application form, follow [Fill and sign a PDF](guides/pdfs.md#fill-and-sign-a-pdf). To combine files, start with [Merge](guides/pdfs.md#merge-pdfs).
 
 | Mode | Use it to |
 | --- | --- |
@@ -342,7 +344,9 @@ Text that can't be changed safely says why.
 
 Saving or printing adds what you have typed or drawn but not yet added. If areas are still marked for redaction, QuireHut asks first whether to remove their content.
 
-**Covering is not removing.** A black box or a highlight leaves the text in the file. Only Redact removes it. Redacted documents become pictures, so they can't be searched afterwards.
+### Redact a PDF {#redact-a-pdf}
+
+**Covering is not removing.** A black box or a highlight leaves the text in the file. Open the PDF, switch to **Redact**, mark every sensitive area and choose **Remove marked content**. QuireHut rebuilds redacted pages as images and searches the result before saving so removed text cannot be copied or found. Save a copy and verify it by searching for a redacted word. See also the [focused PDF redaction guide](guides/pdfs.md#redact-a-pdf).
 
 ### Change what is already on the page
 
@@ -361,7 +365,7 @@ Saving or printing adds what you have typed or drawn but not yet added. If areas
 
 ## Bank statements to Excel
 
-Choose **PDF to Excel**, open the statement and choose **Convert**. When the layout is recognised as a statement, look for a sheet called Transactions with one row per entry. Check wrapped descriptions and dates printed once for several transactions. For other tables, [select the rows and columns yourself](tools.md#convert-a-pdf-table-to-excel).
+Choose **PDF to Excel**, open the statement and choose **Convert**. When the layout is recognised as a statement, look for a sheet called Transactions with one row per entry. Check wrapped descriptions and dates printed once for several transactions. For other tables, [select the rows and columns yourself](guides/pdfs.md#convert-a-pdf-table-to-excel).
 
 Where the statement prints a running balance, the balances are worked out again from the amounts. The sheet **To check** says whether all of them agree and names those that don’t. Nothing is corrected silently. For a scan, recognise the text first.
 
@@ -413,7 +417,7 @@ Diagrams, charts and maps in fences such as ```` ```mermaid ```` are drawn. [Dia
 
 While a scan or export starts, wait for the result before submitting again. After a partial export, check which pages were saved before closing.
 
-Choose **Scan from a device** and what you scan. On Linux this needs the SANE scanner software. Scanners on a network aren’t searched. Use **Test connection** to ask the scanner for its options without feeding a sheet, and **Refresh** to look again without losing your choices.
+Choose **Scan from a device** and what you scan. On a Mac and on Linux this needs the free SANE scanner software. Scanners on a network aren’t searched. Use **Test connection** to ask the scanner for its options without feeding a sheet, and **Refresh** to look again without losing your choices.
 
 - **Parts of the glass:** choose **Quick preview…**, draw around each part and choose **Scan**. **Photos on the glass** finds separate photos by itself.
 - **ID card:** scan the front, turn the card over and scan the other side. Both go on one A4 or Letter page in their real size.
@@ -427,11 +431,11 @@ Choose **Scan from a device** and what you scan. On Linux this needs the SANE sc
 
 **Stop after this file** lets the current file finish and leaves the rest pending. Passing a document to the system dialog does not tell QuireHut whether you printed or cancelled it. Submission to a queue does not confirm paper output. Check the printer before trying again.
 
-Choose a **Preset**, such as a draft, a booklet or a poster, or save your own settings as one. For a printer that prints one side, choose **Turn the pile by hand** under **Two-sided**, try two sheets with the calibration guide, and follow the reload steps. Page shortcuts include the current, selected, odd and even pages. Turn **Form values** off to hide filled answers from the printout. **Print several files** queues documents in order with a total, proof copy and explicit retry. The preview warns when pages would be cut off and the sheet count is the true physical count.
+Choose a **Preset**, such as a draft, a booklet or a poster, or save your own settings as one. For a printer that prints one side, choose **Turn the pile by hand** under **Two-sided** (on Mac and Linux), try two sheets with the calibration guide, and follow the reload steps. Page shortcuts include the current, selected, odd and even pages. Turn **Form values** off to hide filled answers from the printout. **Print several files** queues documents in order with a total, proof copy and explicit retry. The preview warns when pages would be cut off and the sheet count is the true physical count.
 
 ## Recognise text in scans
 
-[Make a scanned PDF searchable](tools.md#make-a-scan-searchable) with optical character recognition (OCR). A typed cover page can hide the need for OCR later in a document. Search for **Recognise text** even if it is missing from the suggestions.
+[Make a scanned PDF searchable](guides/images-scans.md#make-a-scan-searchable) with optical character recognition (OCR). A typed cover page can hide the need for OCR later in a document. Search for **Recognise text** even if it is missing from the suggestions.
 
 60 languages are included. To add a rarer one, open **Settings**, **Text recognition**, choose **Add or remove a language**, then **Add files** or **Add a folder**. The application never downloads languages. [Preparing languages for a computer without internet](recognition.md#making-an-offline-bundle) is explained for IT.
 
@@ -493,7 +497,7 @@ Choose **Insert → Contents list** for a list of the headings. In page view, th
 
 ![A garden report with a table and a numbered list on a page in Document Studio](screenshots/document-studio.webp)
 
-#### Writing across pages
+### Writing across pages
 
 Pages appear as you type. The status line follows the page as you scroll. Use **Zoom** to fit the width or see a whole page. **View → Focus on writing** hides the tools. Press **Escape** to bring them back.
 
@@ -503,19 +507,19 @@ In page view, **View → Ruler** shows or hides the ruler. Drag a margin mark to
 
 Use **PDF preview** to check columns, long tables, tall pictures and where the printed pages end. **Original pages** shows the file before your changes.
 
-#### Paper, margins and sections
+### Paper, margins and sections
 
 Use the **Page setup** button or **File → Page setup**. A small picture shows the page while you type. Choose the paper, or your own width and height, and set the top, bottom, left and right margin one by one. **Look and columns** has columns, a watermark, a page colour and a border. **Use as standard** keeps the paper and margins for new documents.
 
 **Insert → Section break** starts a new section at the cursor. It can have other pages, such as one wide page for a table. Choose under **Use for** whether a setting is for the whole document, this section, or everything from the cursor on. Only the settings you change go to the other sections. For a book, choose **Mirrored** margins and give the binding some room.
 
-#### Header, footer and page numbers
+### Header, footer and page numbers
 
 Double-click at the top or bottom of the page, or use **Insert → Header** or **Footer**. Each line has a left, a middle and a right part. **Insert** there adds the page number, the date, the title, a picture or logo and more. **Options** makes a new picture smaller or larger. The tools for bold, size and colour work on the header while it is open. Press **Escape** to go back to the text.
 
 **Options** gives the first page, or odd and even pages, a header of their own. A new section goes on with the header before it until you clear **Same as the section before**. **Insert → Page numbers** chooses the place, the look and the number to start with. A header with a table stays as it is in the file. You can only remove it.
 
-#### Drafts
+### Drafts
 
 If QuireHut closed unexpectedly, reopen the same file or start a new document for an untitled draft. Check the recovery offer before discarding it.
 
@@ -535,7 +539,7 @@ You write in the finished look. Click a tick, a table cell or a heading and chan
 
 Drop pictures and other files on the open note, or choose **Insert → File**. A picture is copied into the notebook. A picture that is too large comes in as a smaller copy, and your file stays as it is. For a Word, Excel, PowerPoint, web or text file you choose: put its content in the note, or keep it as an attached file. Several files can become a note each. **Settings → General** keeps your answer. A PDF becomes a card with its first page. An attached file is linked, so keep it where it is.
 
-Click a picture to see its tools. Drag its corner or the slider to resize it, add a caption, put it beside the picture above, or look at it in full size. **Read the text in this picture** offers to copy the text or put it below. It works on this computer. QuireHut also reads the pictures of an open note after a few seconds without typing, so the search finds a note by the words in them. These words stay in QuireHut’s settings on this computer. They go away at the next start after the picture was deleted or replaced. A sound or video recording can be attached like any other file.
+Click a picture to see its tools. Drag its corner or the slider to resize it, add a caption, put it beside the picture above, or look at it in full size. From the keyboard, move the cursor to the picture and press **Shift+F10** or the menu key, or choose **Format → Picture tools**. **Escape** goes back to the text. **Read the text in this picture** offers to copy the text or put it below. It works on this computer. QuireHut also reads the pictures of an open note after a few seconds without typing, so the search finds a note by the words in them. These words stay in QuireHut’s settings on this computer. They go away at the next start after the picture was deleted or replaced. A sound or video recording can be attached like any other file.
 
 **Insert** also starts a note from a template, such as a meeting, a shopping list or a visit. To make your own, open a note and choose **Tools → Use as a template**.
 
@@ -549,7 +553,7 @@ Use **File → Version history** to preview an earlier note before restoring it.
 
 Sort the list by change or by title with the button above it. To work on several notes, choose **Choose several notes** or hold **Ctrl** (**⌘** on Mac) and click them. You can then move, tag, pin, print or delete them together. If you rename a note, the links to it get the new name when you leave the title.
 
-Choose **Quick note** from the tray or the File menu in Notes. Type a thought and choose **Add to today** to collect it on the daily page. You can also paste a picture or add a drawing. To write a note while you work in another program, choose keys for **Quick note from any program** in **Settings → Shortcuts**. A small window opens over the other program while QuireHut is running. It keeps your words when you close it. If it can’t save them, QuireHut stays open and the window says so. If another program takes the keys, QuireHut tells you when it starts.
+Choose **Quick note** from the tray or the File menu in Notes. Type a thought and choose **Add to today** to collect it on the daily page. You can also paste a picture or add a drawing. To write a note while you work in another program, choose keys for **Quick note from any program** in **Settings → Shortcuts**. A small window opens over the other program while QuireHut is running. It keeps your words when you close it. The same happens when you quit QuireHut or install an update. If it can’t save them, QuireHut stays open, nothing is installed, and the window says so. Fix the folder or choose **Discard**, then try again. If another program takes the keys, QuireHut tells you when it starts.
 
 **Today**, **Board** and **Calendar** use the tasks in your notes. Moving a task or ticking it changes the checklist. Drag a task in the calendar to give it another day.
 
@@ -561,7 +565,28 @@ QuireHut reminds you while it is running. Missed reminders appear when you open 
 
 ## Spreadsheet Studio {#data-studio}
 
-Search for **Data Studio** to open Spreadsheet Studio. Choose **Compare two files** for a new comparison. Your saved steps and mappings still work.
+### Compare, clean and transform tables {#data-studio-released}
+
+Compare two tables (such as a bank export and your own list), filter, clean or join rows offline. A table can be CSV, TSV, Excel, JSON, XML, HTML, Markdown, or cells you paste. Your original files are never changed.
+
+1. Under **1. Open**, choose the first and second tables. HTML and Markdown use the first table. If a JSON or XML file has several levels, choose **Records are under** after it opens.
+2. Under **2. Match columns**, tick **Identifies a row** for at least one matching pair of columns. Rows are compared exactly unless you open the rules for dates, amounts and phone numbers.
+3. Under **3. Review**, inspect rows that changed, are missing or can't be matched for sure. Nothing is decided for you.
+4. Choose **Save results** (**4. Save**) to save CSV exceptions, an Excel workbook or a JSON report. Choose **Save mapping profile** to reuse column rules.
+
+A table you checked under **Choose tables in a PDF** can be opened here with its cells. The other tabs join, filter and clean a table.
+
+In **Transform**, choose **Apply preview** before comparing. **Save steps** keeps one side’s steps as JSON, including search and filter values. It leaves out table rows. A report or a column mapping does not save these steps. Use **Load steps**, check the columns and apply the preview again.
+
+With **Keep unfinished work** on, Home can offer unsaved steps after an unexpected shutdown. Steps that were waiting still need **Apply preview**. Recovery copies can contain pasted rows, filters and replacements. For sensitive data, turn off **Keep local recovery copies for this tab** in Transform before adding steps. Detection of sensitive fields can miss private values. Save important steps separately.
+
+Dates follow the chosen date convention, so `01/02/2025` read as day/month or month/day is compared by calendar day, not by its letters. Amounts such as 1,234.50, 2,300.00, $250, USD 250 and (40.00) are read with a dot as the decimal mark. One that could mean two numbers, such as 13,734 or 12,50, is left out of the totals and transforms and listed rather than guessed as 13.734. Save an Excel or JSON report to keep your review decisions.
+
+**Check currency totals manually.** Earlier versions such as 0.6.0 could group a sign such as `$` under the default currency. Verify each currency against the source files, especially when amounts have missing or mixed currency codes.
+
+### Edit workbooks, formulas and charts {#upcoming-spreadsheet-studio}
+
+Search for **Spreadsheet Studio** (or **Data Studio**) to open the studio. Choose **Compare two files** for a new comparison. Your saved steps and mappings still work.
 
 Choose **New spreadsheet** for a blank grid or **Open spreadsheet** for a CSV, TSV, XLSX, XLSM or ODS file. Only these files can be chosen. Larger files show their first rows while the rest load. Wait for the row count before editing. Use **Add to note** to link a selection to a note.
 
@@ -577,7 +602,7 @@ In an Excel file, **Data → Check typed values** decides what may be typed into
 
 **Insert → Tick boxes** puts a box into each selected cell. Click it, or press **Space** to tick all selected cells. A formula counts a ticked cell as `TRUE`. **Insert → Dropdown list** gives the selected cells values to choose from, and each value can have its own colour. Open the list with the arrow in the cell or with **Alt+↓**. Both are saved in the Excel copy. An older Excel shows `TRUE` and `FALSE` instead of the boxes.
 
-**Insert → Table** turns cells of an Excel file into a table. Select them with their headings, or one of them to take all filled cells around it. Titles above them are left out. Give it a name and a look. Under **Columns**, choose what a column holds, such as money, dates, tick boxes or a list, or filter by it. Rows and columns that you add inside the table belong to it. For cells below or beside it, select the new size from the heading row down and choose **Change to**. Each heading needs a word of its own. **Make ordinary cells** takes the table away and leaves the contents.
+**Insert → Table** turns cells of an Excel file into a table. Select them with their headings, or one of them to take all filled cells around it. Titles above them are left out. Give it a name and a look. Under **Columns**, choose what a column holds, such as money, dates, tick boxes or a list, or filter by it. Rows and columns that you add inside the table belong to it. For cells below or beside it, select the new size from the heading row down and choose **Change to**. Each heading needs a word of its own. **Make ordinary cells** takes the table away and leaves the contents. Slicers from Excel and a link to a source, such as a database, go with the table.
 
 **Data → Split text into columns** divides a column at a comma, a space or another character. **Data → Remove duplicates** takes out rows that are in the selection twice. **Preview** shows the parts, or how many rows are repeated, before anything changes. Show hidden columns before you remove duplicates, so that each row stays together.
 
@@ -603,7 +628,7 @@ In a CSV or TSV file with headings in the first row, choose **Summary → Values
 
 To keep a table beside a note, select a small range in the original order and choose **Add to note → Include a table I can refresh**. In the note, choose **Refresh**. If the file changed, choose the updated file and check the differences. **Update table** accepts them. Cancel to keep the previous values.
 
-Filter and sort, then choose **Data → Save this view…** and give the view a name. The **Saved views** button in the toolbar leads back to it, and **All rows** shows everything again. After you change the filter, the same menu can put what is shown into the view, rename the view or delete it. In an Excel file the view goes into the workbook when you save a copy, and Excel 365 lists it under **View → Sheet View**. Some filters can’t be said in Excel’s way, and CSV and ODS files have no place for views. Those views stay on this computer, and the window says so before you save. Turning history off removes them. Saving a view never changes a cell.
+Filter and sort, then choose **Data → Save this view…** and give the view a name. The **Saved views** button in the toolbar leads back to it, and **All rows** shows everything again. After you change the filter, the same menu can put what is shown into the view, rename the view or delete it. In an Excel file the view goes into the workbook when you save a copy, and Excel 365 lists it under **View → Sheet View**. Some filters can’t be said in Excel’s way, and CSV and ODS files have no place for views. Those views stay on this computer, and the window says so before you save. Clearing history or turning it off removes them. Saving a view never changes a cell.
 
 **Data → Slicer for this column** puts a button for each value of the selected column beside the table. One click shows the rows with that value. Hold **Ctrl** or **⌘**, or turn on **Choose several**, to choose more than one. Each button says how many rows it has, and values that the other filters leave without rows are pale. A summary or chart that is open follows. **Show all** takes the choice back. Slicers belong to the window and are not written into the file. Slicers that Excel made stay in the file but are not shown here.
 
@@ -619,26 +644,9 @@ In **Clean**, preview changes before applying them. **Combine and reshape** can 
 
 To change how a file is read after cleaning, undo the cleaning steps first. Choose **Compare** with a range selected. After checking the second table, use **Back to sheet** to return to the same selection and filters.
 
-In **Transform**, choose **Apply preview** before comparing. **Save steps** keeps one side’s steps as JSON, including search and filter values. It leaves out table rows. A report or a column mapping does not save these steps. Use **Load steps**, check the columns and apply the preview again.
-
-With **Keep unfinished work** on, Home can offer unsaved steps after an unexpected shutdown. Steps that were waiting still need **Apply preview**. Recovery copies can contain pasted rows, filters and replacements. For sensitive data, turn off **Keep local recovery copies for this tab** in Transform before adding steps. Detection of sensitive fields can miss private values. Save important steps separately.
-
-Finds what differs between two tables, such as a bank export and your own list. A table can be CSV, TSV, Excel, JSON, XML, HTML, Markdown, or cells you paste.
-
-1. Choose the first and second tables under **Open**. HTML and Markdown use the first table. If a JSON or XML file has several levels, choose **Records are under** after it opens.
-2. **Match columns.** Tick **Identifies a row** for at least one matching pair of columns. Rows are compared exactly unless you open the rules for dates, amounts and phone numbers.
-3. **Review** the rows that changed, are missing or can't be matched for sure. Nothing is decided for you.
-4. Choose **Save results**. Use **Save CSV exceptions** for exceptions only or **Save Excel workbook** for the report. Choose **Save mapping profile** to reuse the column rules.
-
-A table you checked under **Choose tables in a PDF** can be opened here with its cells. The other tabs join, filter and clean a table. Your files are never changed.
-
-Dates follow the chosen date convention, so `01/02/2025` read as day/month or month/day is compared by calendar day, not by its letters. Amounts such as 1,234.50, 2,300.00, $250, USD 250 and (40.00) are read with a dot as the decimal mark. One that could mean two numbers, such as 13,734 or 12,50, is left out of the totals and transforms and listed rather than guessed as 13.734. Save an Excel or JSON report to keep your review decisions.
-
-**Check currency totals manually.** Earlier versions such as 0.6.0 could group a sign such as `$` under the default currency. Verify each currency against the source files, especially when amounts have missing or mixed currency codes.
-
 ## Updates
 
-**Before installing an update from 1.3.0**, [copy your Browser addresses and save important drafts and sent articles as files](#browser-and-writing-assistant). Then close Browser. The next public release disables Browser and Reader Mode on every system.
+**Before upgrading from 1.3.0 or 1.3.1**, [copy your Browser addresses and save important drafts and sent articles as files](#browser-and-writing-assistant). Then close Browser. Public releases after 1.3.1 disable Browser and Reader Mode on every system.
 
 Open **Settings → Updates** to check for a newer version by hand. QuireHut contacts GitHub Releases only when you ask, or once a day if **Check automatically** is on. Both network options are off by default. **Download in the background** downloads an offered update while you keep working; you still choose when to install it.
 
@@ -665,19 +673,15 @@ To copy a card or a drive, use [Copy files safely](#copy-a-card-stick-or-folder-
 
 ## Developer Tools
 
-[The request editor](developer-tools.md#api-studio) creates sample records and tests requests on this computer. To contact another server, choose **Environments → Allow requests to other servers**. Check the destination before sending.
+Open **All tools → Developer Tools** to use nine local utilities: **JSON Studio**, **Text & Encoding**, **Logs & .env Compare**, **HAR & JWT Inspector**, **Email Sandbox**, **QR & Barcodes**, **Design & Web Helpers**, **Dev Utilities** and [**API Studio**](developer-tools.md#api-studio).
 
 In any Developer Tool, including **Email Sandbox**, choose **Expand workspace** at the top right for more room. Choose **Restore workspace** or press Escape to return.
 
-Open [JSON Studio](developer-tools.md#json-studio) to work on one set of data. Choose **Load example** to try it. Switch between views without losing the input. **Review fixes** shows proposed changes before you accept them. **Save…** writes the result to a file you choose.
-
-In JSON Studio, switch to **Table** and choose **Open in Spreadsheet Studio** to work with the rows and columns you are showing. **Create sample data** makes five example rows. Choose **Show original data** to switch back. To test email, choose a running Email Sandbox project and press **Send sample email**. The sample stays on this computer.
+Open [JSON Studio](developer-tools.md#json-studio) to work on one set of data. Choose **Load example** to try it. Switch between views without losing the input. **Review fixes** shows proposed changes before you accept them. **Save…** writes the result to a file you choose. In **Table**, choose **Open in Spreadsheet Studio**, **Create sample data**, **Show original data** or **Send sample email** into a running local Email Sandbox project.
 
 [Text & Encoding](developer-tools.md#text-encoding) shares tabs with [Dev Utilities](developer-tools.md#dev-utilities). Under **Options**, choose how to read or save older text files. Use **Save input as…** to change the encoding alone. [Logs & .env Compare](developer-tools.md#logs-env-compare) and [HAR & JWT Inspector](developer-tools.md#har-jwt-inspector) share another row. Open a large log in sections, then choose **Save all matches…** to include the whole file in the search. Check sensitive details before sharing a result.
 
-To copy a test email into a note or document, open the message and choose **Dev tools → Send to**. This option copies the entire plain text, including any codes or private details in it. Check the text before saving. Attachments and message headers stay behind. The option appears only when the email has plain text.
-
-To [preview a test email](developer-tools.md#test-emails-locally), open **Email Sandbox**. To [make a QR code](developer-tools.md#qr-barcodes), choose **QR & Barcodes**. Use **Check image** to read a saved code from a picture. For [printable labels](developer-tools.md#plan-a-batch), choose **Batch**, review the layout and choose **Export PDF…**. [Browse all Developer Tools](developer-tools.md).
+To copy a test email into a note or document, open the message and choose **Dev tools → Send to** (copies plain text only, without headers or attachments). To [preview a test email](developer-tools.md#test-emails-locally), open **Email Sandbox**. To [make a QR code](developer-tools.md#qr-barcodes), choose **QR & Barcodes**. Use **Check image** to read a saved code from a picture. For [printable labels](developer-tools.md#plan-a-batch), choose **Batch**, review the layout and choose **Export PDF…**. [Browse all Developer Tools](developer-tools.md).
 
 ## Capture
 
@@ -696,7 +700,7 @@ Wait for the recording to finish saving before closing the tab. Cancelling disca
 | --- | --- |
 | This older or rarer format can't be read | Files ending in .doc, .xls, .ppt or .odp. Save them as .docx, .xlsx or .pptx in the program they were made with |
 | A language for text recognition is missing | Add its file in Settings, Text recognition |
-| A video is stored as HEVC | Choose Original to copy it into another format. To convert it, record with the phone's setting for the most compatible format |
+| A video is stored as HEVC | Choose Original to copy it into another format, or extract its audio. To convert or trim it, record with the phone's setting for the most compatible format |
 | HEIC can't be opened | This computer has no support for iPhone photos in HEIC format. Export the photo as JPG from your phone |
 
 ## Your data
@@ -727,12 +731,12 @@ For ambiguous reconciliation dates, choose the date order for each table. Check 
 
 ## Browser and Writing Assistant
 
-Version 1.3.0 enabled Reader Mode by default. The next public release disables Browser, including Reader Mode, on Linux, Mac and Windows. **Settings → Manage Features** shows **Unavailable in this version**.
+Versions 1.3.0 and 1.3.1 enabled Reader Mode by default. Public releases after 1.3.1 disable Browser, including Reader Mode, on Linux, Mac and Windows. **Settings → Manage Features** shows **Unavailable in this version**.
 
-**Before upgrading from 1.3.0:**
+**Before upgrading from 1.3.0 or 1.3.1:**
 
 1. Open **Browser** from **All tools**. Copy the addresses you need from your tabs and **Bookmarks and history** to a file or your usual browser.
-2. Browser drafts in 1.3.0 last only while the window is open. Choose **Copy draft** and paste the text into a document, or choose **Send to Markdown Studio**. Save important drafts and any articles you sent to Markdown Studio as files. Sending alone doesn’t save a file.
+2. In both versions, Browser drafts last only while the window is open. Choose **Copy draft** and paste the text into a document, or choose **Send to Markdown Studio**. Save important drafts and any articles you sent to Markdown Studio as files. Sending alone doesn’t save a file.
 3. Close Browser before installing the update.
 
 Your bookmarks, saved tab addresses and preferences stay on this device. You can’t manage them in the disabled Browser. QuireHut doesn’t transfer them to another browser automatically.
@@ -741,7 +745,7 @@ Writing Assistant remains available independently. Enable **Writing Assistant** 
 
 ### Try Browser on Linux or Windows
 
-The Browser instructions below apply to compatible local trials, not the next public release. These trials are unavailable on Mac. Browser starts **Off**. Choose **Enable** in **Settings → Manage Features**. When the card says **Enabled**, choose **Open** to start Browser. An earlier automatic enablement does not count as your choice.
+The Browser instructions below apply only to compatible local trials. These trials are unavailable on Mac. Browser starts **Off**. Choose **Enable** in **Settings → Manage Features**. When the card says **Enabled**, choose **Open** to start Browser. An earlier automatic enablement does not count as your choice.
 
 Disabling Browser or choosing **Reset feature settings…** asks an open Browser to close first. **Keep open** cancels the change. Saved bookmarks, tab addresses, site choices and any retained draft stay on this device unless you separately discard them. Downloaded files stay where you saved them. Reset leaves Browser off, returns Writing Assistant to **Setup needed** and restores the built-in guide. Temporary sign-ins and website edits cannot be restored.
 
@@ -819,7 +823,7 @@ In Markdown Studio, select words in the source and choose **Send to** on the bot
 
 ### Keyboard shortcuts in Browser
 
-Use Control on Windows and Linux. On Windows, click the toolbar first. If you still use **1.3.0 on Mac**, use Command instead or choose the action from the menu bar. Current trials don’t run on Mac.
+Use Control on Windows and Linux. On Windows, click the toolbar first. If you still use **1.3.0 or 1.3.1 on Mac**, use Command instead or choose the action from the menu bar. Current trials don’t run on Mac.
 
 | Shortcut with Command or Control | Action |
 | --- | --- |
@@ -868,6 +872,6 @@ For offline writing without Browser, enable **Writing Assistant** in **Settings 
 
 The Linux preview, which is not in the installers, adds experimental right-click rewriting in supported plain website inputs and text areas, including local projects. Native replacement and Undo still need verification. Private tabs and sensitive fields are excluded. If the selection has changed or the editor is unsupported, use **Copy** or work in the Browser draft. In Markdown Studio, select plain text in the source view and choose **Rewrite** for offline edits.
 
-In a trial build only, **Keep unfinished work** lets Browser keep one local draft after a pause and restore it next time. It can’t recover a temporary draft from 1.3.0. Check the recovery message. If a different draft is already saved, recovery pauses to protect both copies. Copy the text you need before choosing **Replace saved copy with this draft**. **Retry saving** tries again after an error. Turning recovery off stops new Browser draft copies but leaves an earlier copy unchanged. **Discard and close** discards current writing and can remove the matching copy saved by that window; an earlier copy may remain. Save important text yourself; website fields and temporary sign-ins are not recovered.
+In a trial build only, **Keep unfinished work** lets Browser keep one local draft after a pause and restore it next time. It can’t recover a temporary draft from 1.3.0 or 1.3.1. Check the recovery message. If a different draft is already saved, recovery pauses to protect both copies. Copy the text you need before choosing **Replace saved copy with this draft**. **Retry saving** tries again after an error. Turning recovery off stops new Browser draft copies but leaves an earlier copy unchanged. **Discard and close** discards current writing and can remove the matching copy saved by that window; an earlier copy may remain. Save important text yourself; website fields and temporary sign-ins are not recovered.
 
 **Manage Features** can disable either tool independently. Only the local copy of the **Browser guide** can be removed and reinstalled offline. Its original stays in the application.

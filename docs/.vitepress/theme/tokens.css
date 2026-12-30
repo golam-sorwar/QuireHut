@@ -1,0 +1,217 @@
+/* QuireHut Website Design System Tokens & Shared Primitives.
+ * Centralises colour, typography, spacing, radius, elevation and shared UI primitives
+ * so every page and future module stays visually consistent in light and dark themes.
+ */
+
+:root {
+  /* Brand palette (from the QuireHut emblem) */
+  --q-forest: #0d5c36;
+  --q-forest-hover: #0a4b2c;
+  --q-mint: #4ed98a;
+  --q-mint-hover: #7be5a9;
+  --q-navy: #1b263b;
+  --q-ink: #0e1626;
+  --q-amber: #f09a00;
+  --q-amber-deep: #8f5700;
+
+  /* Semantic surfaces & borders (light) */
+  --qh-bg: #ffffff;
+  --qh-surface: #f7faf8;
+  --qh-surface-subtle: #eff6f2;
+  --qh-surface-elevated: #ffffff;
+  --qh-border: #dce6e0;
+  --qh-border-strong: #c2d4ca;
+
+  /* Semantic text (light) */
+  --qh-ink: #131d2f;
+  --qh-ink-muted: #4a576d;
+  --qh-ink-subtle: #647188;
+
+  /* Semantic accents (light) */
+  --qh-accent: #0d5c36;
+  --qh-accent-hover: #0a4b2c;
+  --qh-accent-soft: #0d5c3612;
+  --qh-accent-ink: #ffffff;
+  --qh-amber-bg: #fff8ea;
+  --qh-amber-border: #e9c273;
+  --qh-amber-ink: #7d4a00;
+
+  /* Typography scale */
+  --q-mono: ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'Liberation Mono', monospace;
+  --qh-text-xs: 12px;
+  --qh-text-sm: 13.5px;
+  --qh-text-base: 15.5px;
+  --qh-text-lg: 18px;
+  --qh-text-xl: clamp(22px, 2.6vw, 28px);
+  --qh-text-2xl: clamp(26px, 3.2vw, 36px);
+  --qh-text-hero: clamp(32px, 4.6vw, 56px);
+  --qh-measure: 66ch;
+
+  /* Spacing scale (4px rhythm) */
+  --qh-space-1: 4px;
+  --qh-space-2: 8px;
+  --qh-space-3: 12px;
+  --qh-space-4: 16px;
+  --qh-space-5: 20px;
+  --qh-space-6: 24px;
+  --qh-space-8: 32px;
+  --qh-space-10: 40px;
+  --qh-space-12: 48px;
+  --qh-space-16: 64px;
+
+  /* Radii */
+  --qh-radius-sm: 8px;
+  --qh-radius-md: 12px;
+  --qh-radius-lg: 16px;
+  --qh-radius-xl: 22px;
+  --qh-radius-pill: 999px;
+
+  /* Elevation */
+  --qh-shadow-sm: 0 1px 2px #131d2f0a;
+  --qh-shadow-md: 0 1px 2px #131d2f0d, 0 10px 28px -12px #131d2f1f;
+  --qh-shadow-window: 0 0 0 1px #131d2f14, 0 24px 60px -24px #0d3a2540;
+  --q-frame: var(--qh-shadow-window);
+  --q-shadow: var(--qh-shadow-md);
+
+  /* Map VitePress variables to design system tokens */
+  --vp-code-lang-color: var(--qh-ink-muted);
+  --vp-c-brand-1: var(--qh-accent);
+  --vp-c-brand-2: #127143;
+  --vp-c-brand-3: var(--qh-accent);
+  --vp-c-brand-soft: var(--qh-accent-soft);
+  --vp-c-text-1: var(--qh-ink);
+  --vp-c-text-2: var(--qh-ink-muted);
+  --vp-c-bg: var(--qh-bg);
+  --vp-c-bg-soft: var(--qh-surface);
+  --vp-c-bg-alt: var(--qh-surface-subtle);
+  --vp-c-bg-elv: var(--qh-surface-elevated);
+  --vp-c-divider: var(--qh-border);
+  --vp-nav-height: 68px;
+}
+
+.dark {
+  --q-amber-deep: #ffc15a;
+  --qh-bg: #0c1320;
+  --qh-surface: #131c2e;
+  --qh-surface-subtle: #182338;
+  --qh-surface-elevated: #172236;
+  --qh-border: #25334d;
+  --qh-border-strong: #354769;
+
+  --qh-ink: #eef3fb;
+  --qh-ink-muted: #aebad0;
+  --qh-ink-subtle: #8b99b5;
+
+  --qh-accent: #4ed98a;
+  --qh-accent-hover: #7be5a9;
+  --qh-accent-soft: #4ed98a18;
+  --qh-accent-ink: #0b1320;
+  --qh-amber-bg: #2a2011;
+  --qh-amber-border: #694c19;
+  --qh-amber-ink: #ffc86b;
+
+  --qh-shadow-sm: 0 1px 2px #0006;
+  --qh-shadow-md: 0 12px 32px -14px #000a;
+  --qh-shadow-window: 0 0 0 1px #ffffff1f, 0 28px 64px -24px #000c;
+  --q-frame: var(--qh-shadow-window);
+  --q-shadow: var(--qh-shadow-md);
+
+  --vp-c-bg: var(--qh-bg);
+  --vp-c-bg-alt: #09101b;
+  --vp-c-bg-soft: var(--qh-surface);
+  --vp-c-bg-elv: var(--qh-surface-elevated);
+  --vp-c-text-1: var(--qh-ink);
+  --vp-c-text-2: var(--qh-ink-muted);
+  --vp-c-brand-1: var(--qh-accent);
+  --vp-c-brand-2: var(--qh-accent-hover);
+  --vp-c-brand-soft: var(--qh-accent-soft);
+  --vp-c-divider: var(--qh-border);
+}
+
+/* Shared reusable primitives */
+.qh-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 10px;
+  border-radius: var(--qh-radius-pill);
+  font-size: var(--qh-text-xs);
+  font-weight: 650;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+.qh-pill-brand {
+  background: var(--qh-accent);
+  color: var(--qh-accent-ink);
+}
+.qh-pill-subtle {
+  border: 1px solid var(--qh-border);
+  background: var(--qh-bg);
+  color: var(--qh-ink-muted);
+}
+.qh-pill-upcoming {
+  border: 1px solid var(--qh-amber-border);
+  background: var(--qh-amber-bg);
+  color: var(--qh-amber-ink);
+}
+
+.qh-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 20px;
+  border: 1px solid transparent;
+  border-radius: var(--qh-radius-pill);
+  font-size: 14.5px;
+  font-weight: 650;
+  line-height: 1.25;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.15s ease;
+}
+.qh-btn:hover {
+  transform: translateY(-1px);
+}
+.qh-btn-primary,
+.vp-doc a.qh-btn-primary {
+  background: var(--qh-accent);
+  color: var(--qh-accent-ink);
+  text-decoration: none;
+}
+.qh-btn-primary:hover,
+.vp-doc a.qh-btn-primary:hover {
+  background: var(--qh-accent-hover);
+  color: var(--qh-accent-ink);
+  text-decoration: none;
+}
+.qh-btn-secondary,
+.vp-doc a.qh-btn-secondary {
+  border-color: var(--qh-border-strong);
+  background: var(--qh-bg);
+  color: var(--qh-ink);
+  text-decoration: none;
+}
+.qh-btn-secondary:hover,
+.vp-doc a.qh-btn-secondary:hover {
+  border-color: var(--qh-accent);
+  color: var(--qh-accent);
+  text-decoration: none;
+}
+
+.qh-surface {
+  border: 1px solid var(--qh-border);
+  border-radius: var(--qh-radius-lg);
+  background: var(--qh-surface);
+}
+
+/* Accessible horizontal scroll wrapper for wide markdown tables */
+.vp-doc table {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  border-collapse: collapse;
+}
