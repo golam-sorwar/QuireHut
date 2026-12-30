@@ -167,6 +167,10 @@ function store(most = 1000) {
         _info: { durationMs?: number; width?: number; height?: number; label?: string; bookmarks?: number[] },
       ) => {},
     ),
+    note: vi.fn(async (_take: string, _kind: string, _body: unknown) => null),
+    notes: vi.fn(async (_take: string, _kind: string): Promise<unknown> => null),
+    picture: vi.fn(async (take: string) => picture(`${take}.png`, `picture-${take}`)),
+    forgetWords: vi.fn(async () => 0),
   };
   return sink satisfies Sink;
 }
@@ -777,6 +781,8 @@ describe('the page', () => {
     // The stand-in stream is not a real one, which the test browser would refuse.
     Object.defineProperty(HTMLMediaElement.prototype, 'srcObject', { configurable: true, writable: true, value: null });
     settings.ocrLanguages = ['eng'];
+    settings.capture.searchText = false;
+    settings.capture.storeTitles = true;
     bridge.call.mockReset().mockImplementation(async (name: string) => {
       if (name === 'pickFiles') return [picture('photo.png')];
       if (name === 'open') return { session: 's1', info: { type: 'image' }, warnings: [] };
@@ -1710,6 +1716,273 @@ describe('the page', () => {
     await settle();
     expect(at(w, 'recording-meter').find('[role=meter]').exists()).toBe(true);
     expect(at(w, 'recording-timer').text()).toMatch(/^\d\d:\d\d$/);
+  });
+  it('keeps title, tags and favourite in details.json and searches by title, tag, kind and date', async () => {
+    const entries: TakeEntry[] = [
+      {
+        take: 'named',
+        kind: 'screenshot',
+        made: 'png',
+        status: 'saved',
+        createdAt: 1767225600,
+        bytes: 128,
+        segments: 1,
+        durationMs: 0,
+        width: 160,
+        height: 90,
+        label: 'Screenshot (area)',
+        preview: true,
+      },
+      {
+        take: 'other',
+        kind: 'recording',
+        made: 'webm',
+        status: 'saved',
+        createdAt: 1767312000,
+        bytes: 256,
+        segments: 1,
+        durationMs: 4000,
+        width: 320,
+        height: 180,
+        label: 'Screen recording',
+        preview: true,
+      },
+    ];
+    const sink = { ...store(), list: vi.fn(async () => entries), preview: vi.fn(async () => {}) };
+    const w = page(world().host, sink);
+    await settle();
+    await at(w, 'take-named').find('.pick').trigger('click');
+    await settle();
+    await w.find('input[aria-label="Title for this capture"]').setValue('Quarterly invoice');
+    await w.find('input[aria-label="Title for this capture"]').trigger('change');
+    await w.find('[aria-label="Add to favourites"]').trigger('click');
+    await w.find('input[aria-label="Add a tag to this capture"]').setValue('work');
+    await w
+      .findAll('button')
+      .find((b) => b.text() === 'Add')!
+      .trigger('click');
+    await settle();
+
+    const details = sink.note.mock.calls.filter((call) => call[1] === 'details').at(-1)?.[2] as Record<string, unknown>;
+    expect(details).toMatchObject({ version: 1, title: 'Quarterly invoice', tags: ['work'], favourite: true });
+    expect(entries[0]!.title).toBe('Quarterly invoice');
+
+    const search = w.find('input[aria-label="Search captures"]');
+    for (const [query, expected] of [
+      ['invoice', ['take-named']],
+      ['work', ['take-named']],
+      ['recording', ['take-other']],
+      ['picture', ['take-named']],
+      ['2026-01-01', ['take-named']],
+      ['2026-01-02', ['take-other']],
+    ] as const) {
+      await search.setValue(query);
+      await settle();
+      const shown = w.findAll('.tray-item').map((tile) => tile.attributes('data-testid'));
+      expect(shown).toEqual(expected);
+    }
+    w.unmount();
+  });
+
+  it('finds a word in a made-up picture and reads pictures one at a time', async () => {
+    const entries: TakeEntry[] = [
+      {
+        take: 'shot-a',
+        kind: 'screenshot',
+        made: 'png',
+        status: 'saved',
+        createdAt: 1767225600,
+        bytes: 128,
+        segments: 1,
+        durationMs: 0,
+        width: 320,
+        height: 180,
+        label: 'Screenshot (area)',
+        preview: true,
+        words: false,
+      },
+      {
+        take: 'shot-b',
+        kind: 'screenshot',
+        made: 'png',
+        status: 'saved',
+        createdAt: 1767225601,
+        bytes: 128,
+        segments: 1,
+        durationMs: 0,
+        width: 320,
+        height: 180,
+        label: 'Screenshot (area)',
+        preview: true,
+        words: false,
+      },
+    ];
+    let release!: (page: unknown) => void;
+    const calls: string[] = [];
+    const sink = { ...store(), list: vi.fn(async () => entries), preview: vi.fn(async () => {}) };
+    bridge.call.mockImplementation(async (name: string, arg?: unknown) => {
+      if (name === 'setSettings') return null;
+      if (name === 'recognise') {
+        const handle = (arg as { handle?: string })?.handle ?? '';
+        calls.push(handle);
+        if (handle === 'picture-shot-a') {
+          return new Promise((ok) => (release = ok));
+        }
+        return { words: [{ text: 'receipt', block: 0, line: 0, space: true, confidence: 0.99 }] };
+      }
+      return null;
+    });
+    settings.capture.searchText = true;
+    const w = page(world().host, sink);
+    await settle();
+    const ours = () => calls.filter((handle) => handle.startsWith('picture-'));
+    expect(ours()).toEqual(['picture-shot-a']);
+    release({ words: [{ text: 'invoice', block: 0, line: 0, space: true, confidence: 0.99 }] });
+    await settle();
+    await settle();
+    expect(ours()).toEqual(['picture-shot-a', 'picture-shot-b']);
+    expect(sink.note).toHaveBeenCalledWith(
+      'shot-a',
+      'words',
+      expect.objectContaining({ words: [expect.objectContaining({ text: 'invoice' })] }),
+    );
+
+    const search = w.find('input[aria-label="Search captures"]');
+    await search.setValue('invoice');
+    await settle();
+    expect(w.findAll('.tray-item').map((t) => t.attributes('data-testid'))).toEqual(['take-shot-a']);
+    await search.setValue('receipt');
+    await settle();
+    expect(w.findAll('.tray-item').map((t) => t.attributes('data-testid'))).toEqual(['take-shot-b']);
+    w.unmount();
+  });
+
+  it('offers to delete every stored words file when search text is turned off', async () => {
+    const entries: TakeEntry[] = [
+      {
+        take: 'shot-a',
+        kind: 'screenshot',
+        made: 'png',
+        status: 'saved',
+        createdAt: 1767225600,
+        bytes: 128,
+        segments: 1,
+        durationMs: 0,
+        width: 320,
+        height: 180,
+        label: 'Shot',
+        preview: true,
+        words: true,
+      },
+    ];
+    const sink = {
+      ...store(),
+      list: vi.fn(async () => entries),
+      preview: vi.fn(async () => {}),
+      notes: vi.fn(async () => ({ words: [{ text: 'stored word' }] })),
+    };
+    settings.capture.searchText = true;
+    const w = page(world().host, sink);
+    await settle();
+    await w.find('.studio-head .titles button[data-title="View"]').trigger('click');
+    const item = w.findAll('[role="menuitem"], .menu button, button').find((b) => b.text().includes('Search text in pictures'));
+    expect(item).toBeDefined();
+    await item!.trigger('click');
+    await settle();
+    expect(w.text()).toContain('Delete stored words?');
+    await at(w, 'delete-words').trigger('click');
+    await settle();
+    expect(sink.forgetWords).toHaveBeenCalledTimes(1);
+    expect(settings.capture.searchText).toBe(false);
+    expect(w.text()).not.toContain('Delete stored words?');
+    w.unmount();
+  });
+
+  it('keeps search responsive with a thousand takes while it reads stored words', async () => {
+    const entries: TakeEntry[] = Array.from({ length: 1000 }, (_, i) => ({
+      take: `t${i}`,
+      kind: 'screenshot',
+      made: 'png',
+      status: 'saved',
+      createdAt: 1767225600 + i,
+      bytes: 64,
+      segments: 1,
+      durationMs: 0,
+      width: 160,
+      height: 90,
+      label: `Shot ${i}`,
+      title: i === 750 ? 'Needle in a haystack' : `Capture ${i}`,
+      tags: i === 750 ? ['urgent'] : [],
+      favourite: false,
+      preview: true,
+      words: true,
+    }));
+    let pending = 0;
+    const sink = {
+      ...store(),
+      list: vi.fn(async () => entries),
+      preview: vi.fn(async () => {}),
+      notes: vi.fn(
+        () =>
+          new Promise<unknown>((ok) => {
+            pending++;
+            if (pending === 1) setTimeout(() => ok({ words: [{ text: 'slow' }] }), 0);
+          }),
+      ),
+    };
+    settings.capture.searchText = true;
+    const w = page(world().host, sink);
+    await settle();
+    const search = w.find('input[aria-label="Search captures"]');
+    const started = performance.now();
+    await search.setValue('needle');
+    const elapsed = performance.now() - started;
+    await settle();
+    expect(elapsed).toBeLessThan(250);
+    expect((search.element as HTMLInputElement).value).toBe('needle');
+    expect(w.findAll('.tray-item').map((t) => t.attributes('data-testid'))).toEqual(['take-t750']);
+    w.unmount();
+  });
+
+  it('stores a window title only when that setting is on', async () => {
+    const shared = new Stream([new Track('video')]);
+    Object.defineProperty(shared.getTracks()[0]!, 'label', { value: 'Tax return - Window' });
+    const host = { ...world().host, devices: { getDisplayMedia: vi.fn(async () => shared as unknown as MediaStream) } };
+    const withTitle = store();
+    const w1 = page(host, withTitle);
+    await settle();
+    await w1
+      .findAll('.tool-row .tool')
+      .find((b) => b.attributes('aria-label') === 'Window')!
+      .trigger('click');
+    await settle();
+    await at(w1, 'take-picture').trigger('click');
+    await settle();
+    expect(
+      withTitle.note.mock.calls.some((c) => c[1] === 'details' && (c[2] as { title?: string }).title === 'Tax return - Window'),
+    ).toBe(true);
+    w1.unmount();
+
+    const sharedAgain = new Stream([new Track('video')]);
+    Object.defineProperty(sharedAgain.getTracks()[0]!, 'label', { value: 'Tax return - Window' });
+    const host2 = { ...world().host, devices: { getDisplayMedia: vi.fn(async () => sharedAgain as unknown as MediaStream) } };
+    settings.capture.storeTitles = false;
+    const withoutTitle = store();
+    const w2 = page(host2, withoutTitle);
+    await settle();
+    await w2
+      .findAll('.tool-row .tool')
+      .find((b) => b.attributes('aria-label') === 'Window')!
+      .trigger('click');
+    await settle();
+    await at(w2, 'take-picture').trigger('click');
+    await settle();
+    expect(
+      withoutTitle.note.mock.calls.some(
+        (c) => c[1] === 'details' && (c[2] as { title?: string }).title === 'Tax return - Window',
+      ),
+    ).toBe(false);
+    w2.unmount();
   });
 });
 

@@ -15,13 +15,14 @@ import InspectOptions from '@/capture/inspect/InspectOptions.vue';
 import InspectStage from '@/capture/inspect/InspectStage.vue';
 import CapturePlaces from '@/capture/library/CapturePlaces.vue';
 import RecentTray from '@/capture/library/RecentTray.vue';
-import { isFavourite, tagCounts, toggleFavourite } from '@/capture/library/meta';
+import { detailsOf, tagCounts } from '@/capture/library/meta';
 import RecordOptions from '@/capture/record/RecordOptions.vue';
 import RecordStage from '@/capture/record/RecordStage.vue';
 import ShotOptions from '@/capture/shot/ShotOptions.vue';
 import ShotStage, { type ShotSource } from '@/capture/shot/ShotStage.vue';
 import { useCaptureSession } from '@/capture/session';
 import { useTakes } from '@/capture/takes';
+import { useTakeWords } from '@/capture/words';
 import ChosenCapture from '@/capture/ui/ChosenCapture.vue';
 import RecordingTime from '@/capture/ui/RecordingTime.vue';
 import {
@@ -43,7 +44,7 @@ import {
 } from '@/lib/capture';
 import { bytes } from '@/lib/format';
 import { combo, label } from '@/lib/shortcuts';
-import { activeId, unsaved } from '@/lib/store';
+import { activeId, notify, saveSettings, settings, unsaved } from '@/lib/store';
 import type { IconName } from '@/lib/icons';
 
 type Mode = 'screenshot' | 'record' | 'inspect';
@@ -129,6 +130,26 @@ const takes = useTakes(sink, session, {
   pictureCanvas: (take) => inspectStage.value?.canvasFor(take) ?? null,
 });
 
+const words = useTakeWords(sink, takes);
+const searchWords = computed(() => (settings.capture.searchText ? words.words.value : {}));
+const deleteWordsOpen = ref(false);
+
+function setCaptureSetting<K extends keyof typeof settings.capture>(key: K, value: (typeof settings.capture)[K]) {
+  void saveSettings({ capture: { ...settings.capture, [key]: value } });
+}
+function toggleSearchText() {
+  const next = !settings.capture.searchText;
+  setCaptureSetting('searchText', next);
+  if (!next && (takes.hasWords() || Object.keys(words.words.value).length > 0)) deleteWordsOpen.value = true;
+}
+function toggleStoreTitles() {
+  setCaptureSetting('storeTitles', !settings.capture.storeTitles);
+}
+async function deleteStoredWords() {
+  deleteWordsOpen.value = false;
+  if (await words.forgetAll()) notify('Deleted', 'Stored picture words were removed.');
+}
+
 const showPicture = (file: OpenedFile, take?: string, alreadySaved = false) => inspectStage.value?.show(file, take, alreadySaved);
 
 /* ── Library places, counts and chosen capture ── */
@@ -139,6 +160,9 @@ interface TakeSummary {
   status: string;
   label: string;
   bytes: number;
+  title: string;
+  tags: string[];
+  favourite: boolean;
 }
 const allTakes = computed<TakeSummary[]>(() => {
   const map = new Map<string, TakeSummary>();
@@ -149,6 +173,7 @@ const allTakes = computed<TakeSummary[]>(() => {
       status: disk.status,
       label: disk.label || (disk.kind === 'screenshot' ? 'Screenshot' : 'Recording'),
       bytes: disk.bytes ?? 0,
+      ...detailsOf(disk),
     });
   for (const item of takes.sessionTakes)
     map.set(item.take, {
@@ -157,6 +182,7 @@ const allTakes = computed<TakeSummary[]>(() => {
       status: item.status,
       label: item.label,
       bytes: item.bytes ?? 0,
+      ...detailsOf(item),
     });
   return [...map.values()];
 });
@@ -169,11 +195,11 @@ const counts = computed<Record<string, number>>(() => {
     pictures: list.filter((item) => item.kind === 'screenshot').length,
     videos: list.filter((item) => item.kind === 'recording').length,
     guides: list.filter((item) => /scroll/i.test(item.label)).length,
-    favourites: list.filter((item) => isFavourite(item.take)).length,
+    favourites: list.filter((item) => item.favourite).length,
     unsaved: list.filter((item) => item.status !== 'saved').length,
   };
 });
-const tags = computed(() => tagCounts(allTakes.value.map((item) => item.take)));
+const tags = computed(() => tagCounts(allTakes.value));
 const chosen = computed(() => allTakes.value.find((item) => item.take === selectedTake.value));
 const hasChosen = computed(() => !!chosen.value);
 
@@ -376,10 +402,10 @@ const menus = computed<Record<string, readonly MenuEntry[]>>(() => {
         disabled: !picture || inspectStage.value?.inspect.reading,
       },
       {
-        label: 'Add to favourites',
+        label: takes.metaOf(selectedTake.value).favourite ? 'Remove from favourites' : 'Add to favourites',
         icon: 'star',
-        checked: isFavourite(selectedTake.value),
-        run: () => toggleFavourite(selectedTake.value),
+        checked: takes.metaOf(selectedTake.value).favourite,
+        run: () => takes.toggleFavourite(selectedTake.value),
         disabled: !hasChosen.value,
       },
     ],
@@ -451,6 +477,8 @@ const menus = computed<Record<string, readonly MenuEntry[]>>(() => {
       { label: 'Captures side panel', checked: panelOpen.value, run: () => (panelOpen.value = !panelOpen.value) },
       { label: 'Capture library', checked: recentOpen.value, run: () => (recentOpen.value = !recentOpen.value) },
       { label: 'Search captures', icon: 'search', run: focusSearch },
+      { label: 'Search text in pictures', checked: settings.capture.searchText, run: toggleSearchText },
+      { label: 'Store window titles', checked: settings.capture.storeTitles, run: toggleStoreTitles },
       { label: 'All captures', checked: !placeTag.value && place.value === 'all', run: () => pickPlace('all'), divide: true },
       { label: 'Unsaved captures', checked: place.value === 'unsaved', run: () => pickPlace('unsaved') },
       { label: 'Favourites', checked: place.value === 'favourites', run: () => pickPlace('favourites') },
@@ -657,6 +685,7 @@ onBeforeUnmount(() => {
             :of="place"
             :tag="placeTag"
             :query="query"
+            :words="searchWords"
             :selected="selectedTake"
             :loading="loadingTakes"
             @select="selectTake"
@@ -739,6 +768,15 @@ onBeforeUnmount(() => {
       <div class="actions">
         <button type="button" class="btn danger" @click="takes.confirmDiscardTarget">Discard it</button>
         <button type="button" class="btn primary" autofocus @click="takes.discardTarget = null">Keep it</button>
+      </div>
+    </ModalDialog>
+    <ModalDialog v-if="deleteWordsOpen" title="Delete stored words?" @close="deleteWordsOpen = false">
+      <p class="muted">Search text in pictures is off. Delete the words saved from your pictures?</p>
+      <div class="actions">
+        <button type="button" class="btn quiet" @click="deleteWordsOpen = false">Keep words</button>
+        <button type="button" class="btn danger" data-testid="delete-words" @click="deleteStoredWords">
+          Delete stored words
+        </button>
       </div>
     </ModalDialog>
   </section>

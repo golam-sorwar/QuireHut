@@ -7,7 +7,7 @@ import type { MenuEntry } from '@/components/work/action';
 import { mediaUrl } from '@/lib/clip';
 import { duration, type TakeEntry } from '@/lib/capture';
 import { bytes } from '@/lib/format';
-import { isFavourite, tagsOf } from './meta';
+import { dateWords, detailsOf, kindWords } from './meta';
 import type { CaptureTakes, SessionTake } from '../takes';
 
 const open = defineModel<boolean>('open', { default: true });
@@ -19,8 +19,9 @@ const props = withDefaults(
     query?: string;
     selected?: string;
     loading?: boolean;
+    words?: Record<string, string>;
   }>(),
-  { of: 'all', tag: '', query: '', selected: '', loading: false },
+  { of: 'all', tag: '', query: '', selected: '', loading: false, words: () => ({}) },
 );
 const emit = defineEmits<{ select: [take: string] }>();
 const takes = props.takes;
@@ -30,6 +31,12 @@ interface Tile {
   kind: 'screenshot' | 'recording';
   status: string;
   label: string;
+  baseLabel: string;
+  title: string;
+  tags: string[];
+  favourite: boolean;
+  createdAt: number;
+  made: string;
   width: number;
   height: number;
   durationMs: number;
@@ -42,52 +49,82 @@ interface Tile {
 const guide = (label: string) => /scroll/i.test(label);
 const previewUrl = (take: string) => mediaUrl(`take/${take}/preview`);
 
-function matches(label: string, kind: 'screenshot' | 'recording', take: string): boolean {
-  const words = props.query.trim().toLowerCase();
-  if (words && !(label + ' ' + take + ' ' + tagsOf(take).join(' ')).toLowerCase().includes(words)) return false;
-  if (props.tag) return tagsOf(take).includes(props.tag);
-  if (props.of === 'pictures') return kind === 'screenshot';
-  if (props.of === 'videos') return kind === 'recording';
-  if (props.of === 'guides') return guide(label);
-  if (props.of === 'favourites') return isFavourite(take);
+function matches(item: Tile): boolean {
+  const words = props.query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (words.length) {
+    const haystack = [
+      item.title,
+      item.baseLabel,
+      item.take,
+      item.tags.join(' '),
+      kindWords(item.kind),
+      item.made,
+      dateWords(item.createdAt),
+      props.words[item.take] ?? '',
+    ]
+      .join(' ')
+      .toLowerCase();
+    if (!words.every((word) => haystack.includes(word))) return false;
+  }
+  if (props.tag) return item.tags.includes(props.tag);
+  if (props.of === 'pictures') return item.kind === 'screenshot';
+  if (props.of === 'videos') return item.kind === 'recording';
+  if (props.of === 'guides') return guide(item.baseLabel);
+  if (props.of === 'favourites') return item.favourite;
   return true;
 }
 
 const session = computed<Tile[]>(() =>
   props.takes.sessionTakes
-    .filter((item) => matches(item.label, item.kind, item.take))
-    .map((item) => ({
-      take: item.take,
-      kind: item.kind,
-      status: item.status,
-      label: item.label,
-      width: item.width ?? 0,
-      height: item.height ?? 0,
-      durationMs: item.durationMs ?? 0,
-      bytes: item.bytes ?? 0,
-      session: item,
-      preview: item.preview !== false,
-    })),
+    .map((item) => {
+      const meta = detailsOf(item);
+      return {
+        take: item.take,
+        kind: item.kind,
+        status: item.status,
+        baseLabel: item.label,
+        label: meta.title || item.label,
+        title: meta.title,
+        tags: meta.tags,
+        favourite: meta.favourite,
+        createdAt: item.createdAt,
+        made: '',
+        width: item.width ?? 0,
+        height: item.height ?? 0,
+        durationMs: item.durationMs ?? 0,
+        bytes: item.bytes ?? 0,
+        session: item,
+        preview: item.preview !== false,
+      };
+    })
+    .filter(matches),
 );
 const disk = computed<Tile[]>(() =>
   props.takes.diskTakes
-    .filter(
-      (item) =>
-        !props.takes.sessionTakes.some((s) => s.take === item.take) &&
-        matches(item.label || (item.kind === 'screenshot' ? 'Screenshot' : 'Recording'), item.kind, item.take),
-    )
-    .map((item) => ({
-      take: item.take,
-      kind: item.kind,
-      status: item.status,
-      label: item.label || (item.kind === 'screenshot' ? 'Screenshot' : 'Recording'),
-      width: item.width || 0,
-      height: item.height || 0,
-      durationMs: item.durationMs || 0,
-      bytes: item.bytes || 0,
-      disk: item,
-      preview: item.preview === true,
-    })),
+    .filter((item) => !props.takes.sessionTakes.some((s) => s.take === item.take))
+    .map((item) => {
+      const meta = detailsOf(item);
+      const baseLabel = item.label || (item.kind === 'screenshot' ? 'Screenshot' : 'Recording');
+      return {
+        take: item.take,
+        kind: item.kind,
+        status: item.status,
+        baseLabel,
+        label: meta.title || baseLabel,
+        title: meta.title,
+        tags: meta.tags,
+        favourite: meta.favourite,
+        createdAt: item.createdAt,
+        made: item.made,
+        width: item.width || 0,
+        height: item.height || 0,
+        durationMs: item.durationMs || 0,
+        bytes: item.bytes || 0,
+        disk: item,
+        preview: item.preview === true,
+      };
+    })
+    .filter(matches),
 );
 const items = computed(() => [...session.value, ...disk.value]);
 const shown = computed(() => items.value.length);
@@ -396,9 +433,7 @@ function showMore(event: MouseEvent, item: Tile) {
                 <span class="row facts">
                   <span class="pill" :class="item.status">{{ item.status }}</span>
                   <span v-if="item.width && item.height" class="muted num dims">{{ item.width }} × {{ item.height }}</span>
-                  <span v-if="isFavourite(item.take)" class="star" aria-label="Favourite"
-                    ><AppIcon name="star" :size="12"
-                  /></span>
+                  <span v-if="item.favourite" class="star" aria-label="Favourite"><AppIcon name="star" :size="12" /></span>
                 </span>
               </span>
             </button>

@@ -193,6 +193,12 @@ fn note_json<T: serde::de::DeserializeOwned>(folder: &Path, kind: NoteKind) -> O
     serde_json::from_slice(&bytes).ok()
 }
 
+/// Whether a take has stored words, without reading them for a listing.
+fn has_words(folder: &Path) -> bool {
+    let path = folder.join(NoteKind::Words.filename());
+    fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.len() > 1 && m.len() <= NOTE_LIMIT)
+}
+
 /// Whether a take has a whole stored preview, without reading the whole file for a listing.
 fn has_preview(folder: &Path) -> bool {
     let path = folder.join(NoteKind::Preview.filename());
@@ -383,6 +389,12 @@ enum Step {
         take: String,
         kind: String,
     },
+    /// Opens the picture of a finished take so the existing text reader can run on it.
+    Picture {
+        take: String,
+    },
+    /// Removes every stored words file saved beside local takes.
+    ForgetWords {},
     /// Makes the small stored picture of a finished take, or repairs a damaged one.
     Preview {
         take: String,
@@ -1247,6 +1259,7 @@ impl Broker {
                                 "title": details.title,
                                 "tags": details.tags,
                                 "favourite": details.favourite,
+                                "words": has_words(&folder),
                                 "parts": parts,
                                 "preview": preview,
                                 "made": manifest.made,
@@ -1386,6 +1399,43 @@ impl Broker {
                 };
                 check_note(kind, &raw).map_err(|_| FfError::damaged("the take file is damaged"))?;
                 serde_json::from_slice(&raw).map_err(|_| FfError::damaged("the take file is damaged"))
+            }
+            Step::Picture { take } => {
+                let (_first, made, folder) = self.taken_file(&take)?;
+                if self.live_take(&folder) {
+                    return Err(FfError::invalid("this recording is still in progress"));
+                }
+                if made != Made::Png {
+                    return Err(FfError::invalid("only a picture can be read"));
+                }
+                let (output, _lost) = self.resolve_output(&folder, made)?;
+                self.whole(&output, made)?;
+                serde_json::to_value(self.add(vec![output]).pop()).map_err(|_| FfError::invalid("reply"))
+            }
+            Step::ForgetWords {} => {
+                let mut removed = 0u64;
+                for root in self.capture_roots().chain(std::iter::once(self.scratch.clone())) {
+                    if !fs::symlink_metadata(&root).is_ok_and(|m| m.is_dir()) {
+                        continue;
+                    }
+                    let Ok(entries) = fs::read_dir(&root) else {
+                        continue;
+                    };
+                    for entry in entries.flatten() {
+                        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                            continue;
+                        };
+                        if !name.starts_with("take-") || !entry.file_type().is_ok_and(|t| t.is_dir()) {
+                            continue;
+                        }
+                        let path = entry.path().join(NoteKind::Words.filename());
+                        if fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
+                            fs::remove_file(path)?;
+                            removed += 1;
+                        }
+                    }
+                }
+                Ok(serde_json::json!(removed))
             }
             Step::Preview { take } => {
                 let (_first, made, folder) = self.taken_file(&take)?;

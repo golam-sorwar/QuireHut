@@ -760,6 +760,139 @@ fn a_take_preview_is_served_by_id_and_a_made_up_id_gives_nothing() {
 }
 
 #[test]
+fn details_and_words_are_kept_listed_and_every_words_file_can_be_forgotten() {
+    let a = App::new();
+    let mut takes = Vec::new();
+    for _ in 0..2 {
+        let take = a.start("png");
+        let img = RgbaImage::from_fn(8, 6, |x, y| Rgba([(x * 20) as u8, (y * 20) as u8, 90, 255]));
+        let mut png = Cursor::new(Vec::new());
+        img.write_to(&mut png, ImageFormat::Png).unwrap();
+        a.piece(&take, 0, png.get_ref()).unwrap();
+        a.take(json!({"step":"keep","take":take}), &[]).unwrap();
+        takes.push(take);
+    }
+    let first = &takes[0];
+    let second = &takes[1];
+    let details = json!({"version":1,"title":"Invoice","tags":["work"],"favourite":true,"source":"capture"});
+    a.take(json!({"step":"note","take":first,"kind":"details","body":details}), &[])
+        .unwrap();
+    let words = json!({"page":0,"words":[{"text":"Invoice"},{"text":"48213"}]});
+    for take in &takes {
+        a.take(json!({"step":"note","take":take,"kind":"words","body":words}), &[])
+            .unwrap();
+    }
+    let list = a.take(json!({"step":"list"}), &[]).unwrap();
+    let entry = list.as_array().unwrap().iter().find(|x| x["take"] == *first).unwrap();
+    assert_eq!(entry["title"], "Invoice");
+    assert_eq!(entry["tags"], json!(["work"]));
+    assert_eq!(entry["favourite"], true);
+    assert_eq!(entry["words"], true);
+    let entry = list.as_array().unwrap().iter().find(|x| x["take"] == *second).unwrap();
+    assert_eq!(entry["words"], true);
+
+    assert_eq!(
+        a.take(json!({"step":"notes","take":first,"kind":"words"}), &[])
+            .unwrap(),
+        words
+    );
+    let opened = a.take(json!({"step":"picture","take":first}), &[]).unwrap();
+    assert_eq!(opened["name"], "Screen picture.png");
+    // A words file accepts text lines and refuses a malformed value.
+    a.take(
+        json!({"step":"note","take":first,"kind":"words","body":["Invoice","48213"]}),
+        &[],
+    )
+    .unwrap();
+    assert!(a
+        .take(
+            json!({"step":"note","take":first,"kind":"words","body":{"words":"no"}}),
+            &[]
+        )
+        .is_err());
+
+    // A recording has no picture for the text reader.
+    let movie = a.start("webm");
+    a.piece(&movie, 0, WEBM).unwrap();
+    assert!(a.take(json!({"step":"picture","take":movie}), &[]).is_err());
+
+    let removed = a.take(json!({"step":"forgetwords"}), &[]).unwrap();
+    assert_eq!(removed, 2);
+    for take in &takes {
+        let folder = folder_of(&a, take);
+        assert!(!folder.join("words.json").exists());
+    }
+    assert!(folder_of(&a, first).join("details.json").is_file());
+    assert_eq!(a.take(json!({"step":"forgetwords"}), &[]).unwrap(), 0);
+    let list = a.take(json!({"step":"list"}), &[]).unwrap();
+    assert!(list.as_array().unwrap().iter().all(|entry| entry["words"] == false));
+}
+
+#[test]
+fn a_word_read_from_a_made_up_picture_is_kept_for_search() {
+    let a = App::new();
+    let mut d = ff_pdf::Doc::blank();
+    let page = ff_pdf::pages::blank_page(&mut d, 595.0, 300.0, None).unwrap();
+    d.set_pages(&[page]).unwrap();
+    ff_pdf::draw::add_text(
+        &mut d,
+        0,
+        &ff_core::Area {
+            x: 60.0,
+            y: 90.0,
+            w: 470.0,
+            h: 70.0,
+        },
+        "Invoice 48213",
+        36.0,
+        "#000000",
+        true,
+    )
+    .unwrap();
+    let rendered = ff_pdf::Pdfium::get()
+        .unwrap()
+        .open(d.save().unwrap(), None)
+        .unwrap()
+        .render(0, 200.0)
+        .unwrap();
+    let mut png = Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(rendered)
+        .write_to(&mut png, ImageFormat::Png)
+        .unwrap();
+    let take = a.start("png");
+    a.piece(&take, 0, png.get_ref()).unwrap();
+    a.take(json!({"step":"keep","take":take}), &[]).unwrap();
+
+    let opened = a.take(json!({"step":"picture","take":take}), &[]).unwrap();
+    let page = a.call(json!({
+        "do":"recognise",
+        "handle":opened["handle"],
+        "page":0,
+        "languages":["eng"],
+        "profile":"any"
+    }));
+    let said = page["words"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|w| w["text"].as_str())
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    assert!(said.contains("invoice") || said.contains("48213"), "{said}");
+    a.take(json!({"step":"note","take":take,"kind":"words","body":page}), &[])
+        .unwrap();
+    let list = a.take(json!({"step":"list"}), &[]).unwrap();
+    let entry = list.as_array().unwrap().iter().find(|x| x["take"] == take).unwrap();
+    assert_eq!(entry["words"], true);
+    let stored = a.take(json!({"step":"notes","take":take,"kind":"words"}), &[]).unwrap();
+    assert_eq!(
+        stored["words"].as_array().unwrap().len(),
+        page["words"].as_array().unwrap().len()
+    );
+}
+
+#[test]
 fn a_native_take_is_checked_before_it_is_finished() {
     let a = App::new();
     let (take, folder) = a.b.begin_native_take("png", Some("Native".into())).unwrap();

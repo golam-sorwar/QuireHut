@@ -4,6 +4,7 @@ import type { OpenedFile } from '@/bindings/OpenedFile';
 import { call } from '@/lib/bridge';
 import type { CaptureStorageStatus, Sink, TakeEntry, TakeStatus } from '@/lib/capture';
 import { notify, report } from '@/lib/store';
+import { detailsBody, detailsOf, type CaptureMeta } from './library/meta';
 import type { CaptureSession } from './session';
 
 export interface SessionTake {
@@ -20,6 +21,10 @@ export interface SessionTake {
   bookmarks?: number[];
   copied?: boolean;
   preview?: boolean;
+  title?: string;
+  tags?: string[];
+  favourite?: boolean;
+  words?: boolean;
 }
 
 export interface TakeHooks {
@@ -119,11 +124,103 @@ export function useTakes(sink: Sink, session: CaptureSession, hooks: TakeHooks) 
     void fillPreviews();
   }
 
+  function takeItem(take: string): SessionTake | TakeEntry | undefined {
+    return sessionTakes.value.find((t) => t.take === take) ?? diskTakes.value.find((t) => t.take === take);
+  }
+
+  function takeList(): (SessionTake | TakeEntry)[] {
+    const seen = new Set<string>();
+    const out: (SessionTake | TakeEntry)[] = [];
+    for (const item of [...sessionTakes.value, ...diskTakes.value]) {
+      if (seen.has(item.take)) continue;
+      seen.add(item.take);
+      out.push(item);
+    }
+    return out;
+  }
+
+  function metaOf(take: string | undefined): CaptureMeta {
+    return detailsOf(take ? takeItem(take) : undefined);
+  }
+
+  function applyDetails(take: string, meta: CaptureMeta) {
+    for (const item of [...sessionTakes.value, ...diskTakes.value]) {
+      if (item.take !== take) continue;
+      item.title = meta.title;
+      item.tags = [...meta.tags];
+      item.favourite = meta.favourite;
+    }
+  }
+
+  async function writeDetails(take: string, meta: CaptureMeta) {
+    const next = { title: meta.title.trim().slice(0, 200), tags: [...new Set(meta.tags)], favourite: !!meta.favourite };
+    applyDetails(take, next);
+    if (!sink.note) return;
+    try {
+      await sink.note(take, 'details', detailsBody(next));
+    } catch (e) {
+      report(e);
+    }
+  }
+
+  function setTitle(take: string, value: string) {
+    if (!take) return;
+    const current = metaOf(take);
+    const title = value.trim().slice(0, 200);
+    if (current.title === title) return;
+    void writeDetails(take, { ...current, title });
+  }
+
+  function toggleFavourite(take: string | undefined) {
+    if (!take) return;
+    const current = metaOf(take);
+    void writeDetails(take, { ...current, favourite: !current.favourite });
+  }
+
+  function addTag(take: string | undefined, value: string): boolean {
+    const tag = value.trim().slice(0, 32);
+    if (!take || !tag) return false;
+    const current = metaOf(take);
+    if (current.tags.includes(tag) || current.tags.length >= 50) return false;
+    void writeDetails(take, { ...current, tags: [...current.tags, tag] });
+    return true;
+  }
+
+  function removeTag(take: string | undefined, tag: string) {
+    if (!take) return;
+    const current = metaOf(take);
+    void writeDetails(take, { ...current, tags: current.tags.filter((item) => item !== tag) });
+  }
+
+  function markWords(take: string, has: boolean) {
+    for (const item of [...sessionTakes.value, ...diskTakes.value]) {
+      if (item.take === take) item.words = has;
+    }
+  }
+
+  function hasWords(): boolean {
+    return takeList().some((item) => item.words === true);
+  }
+
+  async function forgetAllWords(): Promise<boolean> {
+    for (const item of [...sessionTakes.value, ...diskTakes.value]) item.words = false;
+    if (!sink.forgetWords) return true;
+    try {
+      await sink.forgetWords();
+      return true;
+    } catch (e) {
+      report(e);
+      return false;
+    }
+  }
+
   function registerTake(entry: SessionTake) {
     if (entry.preview === undefined) entry.preview = true;
+    if (entry.words === undefined) entry.words = false;
     const idx = sessionTakes.value.findIndex((t) => t.take === entry.take);
     if (idx >= 0) sessionTakes.value[idx] = entry;
     else sessionTakes.value.unshift(entry);
+    if (entry.title) void writeDetails(entry.take, { ...detailsOf(entry), title: entry.title });
     void refreshStorage();
   }
 
@@ -277,6 +374,10 @@ export function useTakes(sink: Sink, session: CaptureSession, hooks: TakeHooks) 
         bytes: entry.bytes || undefined,
         label: entry.label || (entry.kind === 'screenshot' ? 'Recovered screenshot' : 'Recovered recording'),
         bookmarks: entry.bookmarks ? [...entry.bookmarks] : undefined,
+        title: entry.title,
+        tags: entry.tags ? [...entry.tags] : undefined,
+        favourite: entry.favourite,
+        words: entry.words,
       });
       if (entry.kind === 'screenshot') {
         await hooks.openInspect(res.file, entry.take, entry.status === 'saved');
@@ -302,6 +403,16 @@ export function useTakes(sink: Sink, session: CaptureSession, hooks: TakeHooks) 
     previewFailed,
     previewTake,
     refreshStorage,
+    takeItem,
+    takeList,
+    metaOf,
+    setTitle,
+    toggleFavourite,
+    addTag,
+    removeTag,
+    markWords,
+    hasWords,
+    forgetAllWords,
     registerTake,
     saveTake,
     copyTake,

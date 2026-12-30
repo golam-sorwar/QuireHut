@@ -1,9 +1,8 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import AppIcon from '@/components/AppIcon.vue';
 import { duration } from '@/lib/capture';
 import { bytes } from '@/lib/format';
-import { addTag, isFavourite, removeTag, tagsOf, toggleFavourite } from '../library/meta';
 import type { CaptureTakes } from '../takes';
 
 const props = defineProps<{ takes: CaptureTakes; take: string }>();
@@ -18,12 +17,24 @@ const width = computed(() => set.value?.width ?? disk.value?.width ?? 0);
 const height = computed(() => set.value?.height ?? disk.value?.height ?? 0);
 const durationMs = computed(() => set.value?.durationMs ?? disk.value?.durationMs ?? 0);
 const size = computed(() => set.value?.bytes ?? disk.value?.bytes ?? 0);
-const favourite = computed(() => isFavourite(props.take));
-const tags = computed(() => tagsOf(props.take));
+const meta = computed(() => props.takes.metaOf(props.take));
+const favourite = computed(() => meta.value.favourite);
+const tags = computed(() => meta.value.tags);
+const customTitle = computed(() => meta.value.title);
+const titleDraft = ref(customTitle.value);
+watch(customTitle, (value) => {
+  if (value !== titleDraft.value.trim()) titleDraft.value = value;
+});
+const displayLabel = computed(() => customTitle.value || label.value);
 const newTag = ref('');
 
 function add() {
-  if (addTag(props.take, newTag.value)) newTag.value = '';
+  if (props.takes.addTag(props.take, newTag.value)) newTag.value = '';
+}
+function saveTitle() {
+  const value = titleDraft.value.trim();
+  titleDraft.value = value;
+  props.takes.setTitle(props.take, value);
 }
 </script>
 
@@ -34,7 +45,7 @@ function add() {
         ><AppIcon :name="kind === 'recording' ? 'video' : /scroll/i.test(label) ? 'layers' : 'image'" :size="18"
       /></span>
       <div class="grow">
-        <strong class="clip" :title="label">{{ label }}</strong>
+        <strong class="clip" :title="displayLabel">{{ displayLabel }}</strong>
         <p class="muted small">
           <span class="pill" :class="status">{{ status }}</span>
           <template v-if="width && height"> · {{ width }} × {{ height }}</template>
@@ -48,7 +59,7 @@ function add() {
         :aria-label="favourite ? 'Remove from favourites' : 'Add to favourites'"
         :title="favourite ? 'Remove from favourites' : 'Add to favourites'"
         :aria-pressed="favourite"
-        @click="toggleFavourite(take)"
+        @click="takes.toggleFavourite(take)"
       >
         <AppIcon name="star" :size="18" />
       </button>
@@ -75,6 +86,20 @@ function add() {
     </template>
 
     <label class="stack tag-entry">
+      <span class="muted small">Title</span>
+      <input
+        v-model="titleDraft"
+        class="input grow"
+        type="text"
+        maxlength="200"
+        placeholder="Add a title"
+        aria-label="Title for this capture"
+        @change="saveTitle"
+        @blur="saveTitle"
+        @keydown.enter.prevent="saveTitle"
+      />
+    </label>
+    <label class="stack tag-entry">
       <span class="muted small">Tags</span>
       <div class="row">
         <input
@@ -97,7 +122,7 @@ function add() {
           class="icon-btn"
           :aria-label="`Remove tag ${tag}`"
           :title="`Remove tag ${tag}`"
-          @click="removeTag(take, tag)"
+          @click="takes.removeTag(take, tag)"
         >
           <AppIcon name="close" :size="12" />
         </button>

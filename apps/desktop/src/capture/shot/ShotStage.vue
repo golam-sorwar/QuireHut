@@ -7,7 +7,7 @@ import type { OpenedFile } from '@/bindings/OpenedFile';
 import { native, nativeCaptureShot, type NativeCaptureCapabilities } from '@/lib/bridge';
 import { mediaProblem, takePicture, type Host, type Screen, type Sink } from '@/lib/capture';
 import { createStitchStream, type StitchResult, type StitchStream } from '@/lib/stitch';
-import { notify, report } from '@/lib/store';
+import { notify, report, settings } from '@/lib/store';
 import type { CaptureTakes } from '../takes';
 
 type Can = { picture: string; record: string; microphone: string; sound: string; area: string };
@@ -100,6 +100,7 @@ async function shoot() {
     );
     if (!shot) return;
     if (gone) return void sink.drop(shot.take);
+    const windowTitle = shotSource.value === 'window' && settings.capture.storeTitles ? shot.label : undefined;
     takes.registerTake({
       take: shot.take,
       kind: 'screenshot',
@@ -107,6 +108,7 @@ async function shoot() {
       status: 'unsaved',
       createdAt: Date.now(),
       label: `Screenshot (${shotSource.value})`,
+      ...(windowTitle ? { title: windowTitle } : {}),
     });
     await props.show(shot.file, shot.take, false);
     emit('inspect');

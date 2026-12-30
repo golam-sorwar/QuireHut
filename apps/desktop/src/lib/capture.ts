@@ -275,6 +275,10 @@ export interface TakeEntry {
   lostSegments?: number[];
   savedName?: string | null;
   preview?: boolean;
+  title?: string;
+  tags?: string[];
+  favourite?: boolean;
+  words?: boolean;
 }
 
 export interface CaptureStorageStatus {
@@ -301,6 +305,10 @@ export interface Sink {
   copy?(take: string, file?: boolean): Promise<{ copied: boolean }>;
   list?(): Promise<TakeEntry[]>;
   preview?(take: string): Promise<unknown>;
+  note?(take: string, kind: string, body: unknown): Promise<unknown>;
+  notes?(take: string, kind: string): Promise<unknown>;
+  picture?(take: string): Promise<OpenedFile>;
+  forgetWords?(): Promise<number>;
   recover?(take: string): Promise<{ take: string; file: OpenedFile | null; manifest?: TakeEntry | null }>;
   meta?(
     take: string,
@@ -318,6 +326,10 @@ export const application: Sink = {
   copy: (id, file = false) => take({ step: 'copy', take: id, file }),
   list: () => take({ step: 'list' }),
   preview: (id) => take({ step: 'preview', take: id }),
+  note: (id, kind, body) => take({ step: 'note', take: id, kind, body }),
+  notes: (id, kind) => take({ step: 'notes', take: id, kind }),
+  picture: (id) => take({ step: 'picture', take: id }),
+  forgetWords: () => take({ step: 'forgetwords' }),
   recover: (id) => take({ step: 'recover', take: id }),
   meta: (id, info) => take({ step: 'meta', take: id, ...info }),
   status: () => take({ step: 'status' }),
@@ -342,6 +354,8 @@ function writeProblem(e: unknown): string {
 export interface Shot {
   take: string;
   file: OpenedFile;
+  /** The name the shared screen or window was offered under. */
+  label?: string;
 }
 const pause = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
 /**
@@ -366,10 +380,12 @@ export async function takePicture(
     if (abandoned()) return null;
     if (stream.getTracks().some((t) => t.readyState === 'ended')) throw new DOMException('sharing stopped', 'AbortError');
     const bytes = await screen.png();
+    const offered = stream.getVideoTracks()[0]?.label?.trim() ?? '';
+    const label = offered && offered.length <= 200 ? offered : undefined;
     const { take: id } = await sink.start('png');
     try {
       await handOver(sink, id, 0, bytes);
-      return { take: id, file: await sink.keep(id) };
+      return { take: id, file: await sink.keep(id), label };
     } catch (e) {
       await sink.drop(id).catch(() => undefined);
       throw e;
