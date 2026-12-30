@@ -128,10 +128,10 @@ Open **Computer Care** from Home. Searching for the old name still finds the sam
 
 1. Choose **Check this computer**. Watch the six steps. **Stop** ends the check. An important gap can show **Not fully checked**. Expand **Detailed** for smaller gaps even when the headline says **All good**. A normal login item alone needs no attention.
 2. Open the review. Check the selected groups. QuireHut can select older compiled scripts that a supported editor makes again. Personal files and downloads start unselected. **Why is this here?** explains a group. **Individual files** lets you search and sort. **Always leave this** protects a source in future reviews. Manage exceptions in **Ignore list**.
-3. You can add choices from **Clean up**, **Space**, **Apps** and **Privacy**. Choose **Review plan** to see what would move and which copy stays. Close the apps using those files, then confirm the amount to move to Recovery. Files that changed during review stay in place. Removing an app always has a separate confirmation.
-4. Choose **Undo move** for one group or **Undo all moves** for several. A move frees no space. **Free this space now** opens a separate review for eligible caches. Permanent deletion requires typing **DELETE**. Compare the free space readings afterwards. Other work can affect the result.
+3. You can add choices from **Clean up**, **Space**, **Apps** and **Privacy**. Choose **Review plan** to see what would move and which copy stays. Close the apps using those files, then choose **Clean**. Files that changed during review stay in place. Removing an app always has a separate confirmation.
+4. Choose **Undo move** for one group or **Undo all moves** for several. Choose **Free space now** for caches: compiled scripts and browser page caches use one confirm button, while package downloads still ask you to type **DELETE**. For extra copies, app leftovers and project builds, choose **Move to Trash** (or **Move to Recycle Bin** on Windows) and open Trash to empty it when ready. QuireHut never empties Trash. Compare the free space readings afterwards. Other work can affect the result.
 
-**Safety Net → Open Recovery** shows your available groups. Choose **Restore all verified files…** to review several together. Close the apps and stop any builds first. Files that cannot safely return stay in Recovery. **Changes this session** keeps recent outcomes in this window. Clearing that list leaves your files and undo records alone.
+**Safety Net → Open Recovery** shows your available groups. Choose **Restore all verified files…** to review several together, or turn on **Auto-release held caches** (7 or 30 days) to automatically free expired caches that rebuild themselves. Close the apps and stop any builds first. Files that cannot safely return stay in Recovery. **Changes this session** keeps recent outcomes in this window. Clearing that list leaves your files and undo records alone.
 
 **History** in the results or **Safety Net** can remember dates and totals on this computer. Saving starts only when you turn it on. Clear saved readings there. The folder readings you save under **Space** are separate.
 
@@ -142,7 +142,7 @@ Choose **Device info** to check the macOS version, Windows build or Linux kernel
 ### Review downloads, projects and Trash
 
 - Choose **Developer & AI tools** to see selected model, editor, chat and download sizes. A model may be the only copy. Use the owning app to manage it. Conversations, sign-ins and local models stay outside the cleanup selection.
-- Choose **One project** to check a folder you select. Keep **Include subfolders** on for sizes. In **Projects at rest**, review selected Python or Rust build files. Stop builds and close the editor first. Choose only the files you want to move. A future build can take longer. These files can only be restored from Recovery. Check other build and dependency folders in the project’s own tools.
+- Choose **One project** to check a folder you select. Keep **Include subfolders** on for sizes. In **Projects at rest**, review selected Python or Rust build files. Stop builds and close the editor first. Choose only the files you want to move. A future build can take longer. From Recovery, you can restore these files or move them to Trash to reclaim space once you empty Trash. Check other build and dependency folders in the project’s own tools.
 - **Review Trash** estimates what is already in your system bin. On Mac, the size check needs your choice to include protected app data. You can always open Trash directly. Use the system window to review or restore files. QuireHut never empties it.
 
 ### Choose what Computer Care can check
@@ -206,7 +206,7 @@ In **Privacy**, review private names in a folder. You can separately choose a PD
 2. Check the result for each item. **Recovery uses the same drive. Moving files there frees no space.**
 3. Choose **Undo move…**, or return to **Safety Net → Open Recovery** after a restart. Expand a group and choose **Restore file** for one item or **Restore…** for the batch. If another file has taken a name, the held file stays in Recovery.
 
-Only standard and browser cache batches offer **Review deletion…**. Check the entire batch before typing **DELETE** and choosing **Delete permanently**. This cannot be undone. The result shows the change in free space when available. Other work may change the reading. Recovery keeps app leftovers and extra copies available for restoration.
+Only standard and browser cache batches offer **Review deletion…**. Compiled scripts and browser page caches confirm with one button; package downloads still ask you to type **DELETE**. This cannot be undone. The result shows the change in free space when available. Other work may change the reading. For extra copies, app leftovers and project builds, Recovery lets you restore files or send them to your system Trash so emptying Trash frees the space.
 
 ### Review an app before removing it
 

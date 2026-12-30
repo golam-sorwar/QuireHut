@@ -103,7 +103,7 @@ Check suggested repairs before applying them. Changing formats can change the or
 
 **Care Check** covers recognised locations. A missing reading stays unknown. A small gap can appear under **Detailed** even when the headline says **All good**. The review can miss custom downloads, active profiles and files on other drives. A project folder name cannot prove its contents are safe to remove. Project files, model files and unverified thumbnails stay protected. Trash estimates cover the home bin on Mac and Linux, and supported local drives on Windows.
 
-**Recovery takes space on the same drive.** A move can fail if a file is in use, has changed or is on another drive. If a folder is missing or a name is taken, restoration can leave files in Recovery. Extra copies and app leftovers can only be restored here. Permanent deletion of standard and browser cache batches is final.
+**Recovery takes space on the same drive.** A move can fail if a file is in use, has changed or is on another drive. If a folder is missing or a name is taken, restoration can leave files in Recovery. Extra copies, app leftovers and project builds can be restored or moved to your system Trash from Recovery; space returns only when you empty Trash, and QuireHut never empties it. Permanent deletion of standard and browser cache batches is final. Optional automatic release (off at first) applies only to held caches that rebuild themselves.
 
 **Space Map** measures selected locations on the drive that holds your home folder. With your permission it can check more of that folder and show apps found on connected drives. The map can miss cloud files, redirected folders, protected data and files beyond a check limit. [Hidden space](help.md#understand-hidden-space) explains part of the measured total. It can include essential data. **Not identified** can include other accounts, snapshots and shared data. A goal can select more or less than you need. Check the groups before moving anything.
 
@@ -111,7 +111,7 @@ Check suggested repairs before applying them. Changing formats can change the or
 
 **Ask Care** recognises some phrases. It can take you to a screen, but cannot change your files. Sorting Downloads only moves supported local files at the top of Downloads. It can leave empty folders. A changed file or a name in use can prevent undo. A private document check can miss things or flag an ordinary name. The size of a waiting job is only a starting point. Check your backup app before relying on a backup.
 
-**Project builds** may be in use or have changed since the preview. Most project files stay outside cleanup. A move to Recovery cannot free space. Rebuilding or changing the project may prevent a restore.
+**Project builds** may be in use or have changed since the preview. Most project files stay outside cleanup. Moving them to Recovery keeps them for undo; move them to Trash and empty Trash to reclaim space. Rebuilding or changing the project may prevent a restore.
 
 **File and drive checks** can miss apps. On Windows a drive check looks for apps running from that drive. An empty list cannot tell you it is safe to unplug it. Some drives and backup tools do not report their status. A backup date cannot confirm that a file can be restored.
 
