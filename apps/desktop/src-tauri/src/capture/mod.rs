@@ -1,5 +1,6 @@
 //! Native screen capture commands, monitor discovery, floating recording controller and shared session state.
 pub mod card;
+pub mod drag;
 pub mod engine;
 #[cfg(debug_assertions)]
 mod fake;
@@ -10,6 +11,7 @@ mod linux;
 mod mac;
 pub mod overlay;
 pub mod pins;
+pub mod replay;
 mod session;
 #[cfg(any(target_os = "windows", test))]
 mod windows;
