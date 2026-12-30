@@ -396,6 +396,35 @@ fn a_header_of_a_section_in_a_box_does_not_change_with_another_section() {
 }
 
 #[test]
+fn a_section_that_ends_after_a_cover_page_can_be_saved() {
+    let cover = r#"<w:sdt><w:sdtPr><w:docPartObj><w:docPartGallery w:val="Cover Pages"/><w:docPartUnique/></w:docPartObj></w:sdtPr><w:sdtContent><w:p><w:r><w:t>Cover</w:t></w:r></w:p><w:p><w:r><w:br w:type="page"/></w:r></w:p></w:sdtContent></w:sdt>"#;
+    let nested = "<w:tbl><w:tr><w:tc><w:tbl><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl><w:p/></w:tc></w:tr></w:tbl>";
+    let source = file(&(cover.to_owned() + &p("One") + nested + &p("Two")), &[]);
+    let state = read(Some(&source)).unwrap();
+    // The page is told which parts are no paragraphs, so that it puts an empty one behind them.
+    let looks = serde_json::to_value(state.styles.as_ref().unwrap()).unwrap();
+    let apart: Vec<_> = (0..4).map(|i| looks["blocks"][i]["apart"] == true).collect();
+    assert_eq!(apart, [true, false, true, false]);
+    for at in [1, 3] {
+        // Neither the box nor the table can hold the end itself.
+        let mut state = read(Some(&source)).unwrap();
+        state.blocks[at - 1].ends.clone_from(&state.setup);
+        assert!(write(Some(&source), &state, true).is_err());
+        let mut state = read(Some(&source)).unwrap();
+        let ends = Block {
+            ends: state.setup.clone(),
+            ..Default::default()
+        };
+        state.blocks.insert(at, ends);
+        let saved = write(Some(&source), &state, true).unwrap();
+        let main = main_of(&saved);
+        assert!(main.contains(cover) && main.contains(nested));
+        let again = read(Some(&saved)).unwrap();
+        assert_eq!(again.blocks.iter().position(|b| b.ends.is_some()), Some(at));
+    }
+}
+
+#[test]
 fn columns_of_different_widths_keep_them_when_only_the_line_between_changes() {
     let cols = r#"<w:cols w:num="2" w:space="700" w:equalWidth="0"><w:col w:w="3000" w:space="700"/><w:col w:w="5000"/></w:cols>"#;
     let source = file(&(p("Text") + &format!("<w:sectPr>{cols}</w:sectPr>")), &[]);

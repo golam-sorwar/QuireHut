@@ -449,6 +449,33 @@ async function setup(blocks: Block[], more = {}) {
   return { ui, saved };
 }
 
+it('ends a section behind a cover page with a line of its own', async () => {
+  const blocks = [line('Cover', { source: 0, locked: true }), line('One', { source: 1 }), line('Two', { source: 2 })];
+  const { ui, saved } = await setup(blocks, { styles: { blocks: [{ apart: true }, {}, {}] } });
+  const divide = async (at: number) => {
+    await ui.get(`[data-at="${at}"]`).trigger('focus');
+    await ui.get(`[data-at="${at}"]`).trigger('click');
+    (ui.vm as unknown as { $: { setupState: { sheets: { divide: () => void } } } }).$.setupState.sheets.divide();
+    await flushPromises();
+  };
+  await divide(1);
+  expect(ui.text()).toContain('New section.');
+  expect(ui.text()).toContain('An empty line was added');
+  let now = await saved();
+  expect(now.map((b) => [b.text, !!b.ends, b.source])).toEqual([
+    ['Cover', false, 0],
+    ['', true, undefined],
+    ['One', false, 1],
+    ['Two', false, 2],
+  ]);
+  // A paragraph ends a section by itself.
+  await divide(3);
+  expect(ui.text()).not.toContain('An empty line');
+  now = await saved();
+  expect(now.map((b) => !!b.ends)).toEqual([false, true, true, false]);
+  ui.unmount();
+});
+
 it('writes a header on the page, with undo and the tools for text', async () => {
   const { ui, saved } = await setup([line('One', { source: 0 })]);
   await ui.get('[aria-label=Header]').trigger('dblclick');
