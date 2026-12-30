@@ -135,7 +135,9 @@ for (const mode of ['missing-argument', 'missing-reference']) {
 
 test('the release probes the separate AppImage before passing it to the setup test', () => {
   const workflow = readFileSync(join(root, '.github/workflows/release.yml'), 'utf8');
-  const step = workflow.split('- name: Test the Linux setup wizard')[1].split('- *try')[0];
+  const [setup, wizard] = workflow.split('  try-linux:')[1].split('- name: Test the Linux setup wizard');
+  assert.match(setup, /apt-get .*install .*\blibegl1\b/);
+  const step = wizard.split('- *try')[0];
   assert.match(step, /import \{ checkBrowserBuild \} from '\.\/scripts\/package\.mjs'/);
   assert.match(step, /checkBrowserBuild\(`\$\{process\.env\.GITHUB_WORKSPACE\}\/installers\/QuireHut-linux-x64\.AppImage`\)/);
   assert.match(step, /test-linux-setup\.py" "\$GITHUB_WORKSPACE\/installers\/QuireHut-linux-x64\.AppImage"/);

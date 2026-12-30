@@ -19,6 +19,7 @@ vi.mock('@/lib/clipboard', async (real) => ({
   copyText: vi.fn().mockResolvedValue(true),
 }));
 afterEach(() => {
+  vi.useRealTimers();
   document.body.innerHTML = '';
   unsaved.clear();
   savers.clear();
@@ -455,15 +456,19 @@ describe('a workbook with rules', () => {
       one.unmount();
     }
   });
-  it('writes the chosen value also while the cell is being read again', async () => {
+  it('keeps the list ready for the keyboard and accepts a choice during a later read', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const cell = { text: 'Open', raw: 'Open', kind: 'text', formula: null, look: 0 };
     const w = await open({}, { check: { kind: 'list', choices: [{ text: 'Open' }, { text: 'Closed' }] }, cell });
+    expect(w.find('[aria-label="Choose cell value"]').exists()).toBe(true);
+    const answer = call.getMockImplementation()!;
+    call.mockImplementation((name, p) => (p.kind === 'table.cell' ? new Promise(() => {}) : answer(name, p)));
+    await vi.advanceTimersByTimeAsync(100);
     await w.get('[role=grid]').trigger('keydown', { key: 'ArrowDown', altKey: true });
     await flushPromises();
     const values = [...document.querySelectorAll<HTMLElement>('[aria-label="Values"] button')];
     expect(values.map((b) => b.textContent!.trim())).toEqual(['Open', 'Closed']);
-    const answer = call.getMockImplementation()!;
-    call.mockImplementation((name, p) => (p.kind === 'table.cell' ? new Promise(() => {}) : answer(name, p)));
+    expect(document.activeElement).toBe(values[0]);
     w.getComponent(WorkGrid).vm.$emit('update:selection', { firstRow: 1, lastRow: 1, firstColumn: 1, lastColumn: 1 });
     await flushPromises();
     expect(w.find('[aria-label="Choose cell value"]').exists()).toBe(false);
