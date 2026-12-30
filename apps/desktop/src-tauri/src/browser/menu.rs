@@ -160,18 +160,30 @@ mod tests {
 
     #[test]
     fn every_menu_item_has_its_own_shortcut_and_reaches_its_own_action() {
-        let items: Vec<&Item> = [std::slice::from_ref(&QUIT), FILE, UNDO, FIND, VIEW, TABS]
-            .into_iter()
-            .flatten()
-            .collect();
-        for item in &items {
-            assert_eq!(find(&accelerator(item)), Some((item.1, item.2)), "{}", item.0);
+        let mut used = std::collections::HashSet::new();
+        let items = [std::slice::from_ref(&QUIT), FILE, UNDO, FIND, VIEW, TABS];
+        for item in items.into_iter().flatten() {
+            let id = accelerator(item);
+            assert_eq!(find(&id), Some((item.1, item.2)), "{}", item.0);
             #[cfg(target_os = "macos")]
-            assert!(accelerator(item).parse::<KeyAccelerator>().is_ok(), "{}", item.0);
+            assert!(id.parse::<KeyAccelerator>().is_ok(), "{}", item.0);
+            assert!(used.insert(id), "Duplicate shortcut for {}", item.0);
         }
-        // Cut, Copy, Paste, Select All and Minimise keep the keys every Mac app uses.
         assert_eq!(find("cmd+y"), Some(("y", false)));
-        for taken in ["cmd+x", "cmd+c", "cmd+v", "cmd+a", "cmd+m", "cmd+h"] {
+        assert_eq!(find("cmd+shift+n"), Some(("n", true)));
+        assert_eq!(find("ctrl+Tab"), Some(("Tab", false)));
+        assert_eq!(find("ctrl+shift+Tab"), Some(("Tab", true)));
+        // Leave editing, Minimise, Hide and the app switcher to macOS.
+        for taken in [
+            "cmd+x",
+            "cmd+c",
+            "cmd+v",
+            "cmd+a",
+            "cmd+m",
+            "cmd+h",
+            "cmd+Tab",
+            "cmd+shift+Tab",
+        ] {
             assert_eq!(find(taken), None);
         }
     }

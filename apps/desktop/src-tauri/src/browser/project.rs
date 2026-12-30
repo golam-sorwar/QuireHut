@@ -63,15 +63,19 @@ pub(super) fn sign_in(url: &Url) -> bool {
                 | "signin"
                 | "sso"
                 | "webauthn"
-        )
+        ) || super::address::sign_in_credential(word)
     };
     let endpoint = |part: &str, route: bool| {
-        let lower = part.to_ascii_lowercase();
+        let lower = part.to_ascii_lowercase().replace('-', "_");
         lower.split(|c: char| !c.is_ascii_alphanumeric()).any(marker)
             || lower.split('/').any(|part| matches!(part.trim(), "sign in" | "log in"))
             || lower.contains("access_token")
             || lower.contains("id_token")
-            || ["sign-in", "sign_in", "log-in", "log_in"].into_iter().any(|s| {
+            || lower.contains("refresh_token")
+            || lower.contains("client_secret")
+            || lower.contains("/passkey")
+            || lower.contains("/webauthn")
+            || ["sign_in", "log_in"].into_iter().any(|s| {
                 // A page name such as blog-index can span the same letters.
                 lower.match_indices(s).any(|(i, _)| {
                     !route
@@ -82,16 +86,14 @@ pub(super) fn sign_in(url: &Url) -> bool {
     };
     let callback = |key: &str, value: &str| {
         endpoint(key, false)
-            || match key.to_ascii_lowercase().as_str() {
-                "client_id" | "redirect_uri" | "response_type" | "code" | "state" | "refresh_token" | "relaystate" => {
-                    true
-                }
+            || match key.to_ascii_lowercase().replace(['-', '_'], "").as_str() {
+                "clientid" | "redirecturi" | "responsetype" | "code" | "state" | "relaystate" => true,
                 // A route can name the sign-in endpoint instead of the path.
                 // Search words about signing in are not a sign-in transition.
                 "action" | "mode" | "route" | "path" | "page" | "view" | "screen" | "controller" | "module"
                 | "method" | "operation" | "op" | "do" | "task" | "command" | "cmd" | "flow" | "step" | "intent"
-                | "prompt" | "type" | "next" | "target" | "redirect" | "redirect_to" | "redirect_url" | "return"
-                | "return_to" | "return_url" | "returnurl" | "continue" | "destination" => endpoint(value, true),
+                | "prompt" | "type" | "next" | "target" | "redirect" | "redirectto" | "redirecturl" | "return"
+                | "returnto" | "returnurl" | "continue" | "destination" => endpoint(value, true),
                 _ => false,
             }
     };
@@ -104,12 +106,24 @@ pub(super) fn sign_in(url: &Url) -> bool {
             .query_pairs()
             .any(|(key, value)| callback(&key, &value) || endpoint(&value, false))
     };
+    // A bare topic in a public collection is not a security-key action.
+    // Keep provider hosts, extra path steps and any supplied parameters out.
+    let article = url.query().is_none()
+        && url.fragment().is_none()
+        && matches!(
+            url.path().rsplit_once('/'),
+            Some((
+                "/articles" | "/blog" | "/guides" | "/papers" | "/topics",
+                "passkey" | "passkeys" | "webauthn"
+            ))
+        )
+        && reader::allowed(url);
     url.domain().is_some_and(|host| endpoint(host, false))
-        || endpoint(url.path(), false)
+        || (!article && endpoint(url.path(), false))
         || (url.path().contains('%') && encoded(url.path()))
-        || url
-            .fragment()
-            .is_some_and(|part| endpoint(part, false) || encoded(part))
+        || url.fragment().is_some_and(|part| {
+            endpoint(part, false) || encoded(part) || part.split_once('?').is_some_and(|(_, query)| encoded(query))
+        })
         || url.query_pairs().any(|(key, value)| callback(&key, &value))
 }
 
@@ -391,8 +405,23 @@ mod route_tests {
             "?page=sign_in",
             "?screen=log+in",
             "?prompt=login",
+            "?accessToken=sample",
+            "?lang=en&%69dToken=sample",
+            "?refreshToken=sample",
+            "?clientSecret=sample",
+            "?client_secret=sample",
+            "?clientId=sample",
+            "?redirectUri=sample",
+            "?responseType=sample",
+            "?returnTo=%2Flogin",
+            "?redirectUrl=%2Fsign-in",
+            "?route=%2Frefresh-token%2Fsample",
+            "#accessToken=sample",
+            "#/finish?code=sample",
+            "/%69dToken/sample",
         ] {
             let url = portal.join(query).unwrap();
+            assert!(library::clean(&url).is_none(), "{query}");
             for previous in [None, Some(first.clone())] {
                 let mut tabs = crate::browser::Tabs::default();
                 let tab = tabs.readers.active_mut();
@@ -418,12 +447,43 @@ mod route_tests {
             "?q=login",
             "?action=search&query=sign-in",
             "?mode=search&term=oauth2",
+            "?q=accessToken",
+            "?returnTo=articles",
+            "?view=validTokens",
             "?page=blog-index",
             "?view=design-introduction",
         ] {
             let search = portal.join(query).unwrap();
             assert_eq!(handoff(&search, tabs.readers.active()).as_ref(), Some(&portal));
         }
+    }
+
+    #[test]
+    fn a_public_security_article_is_not_a_passkey_prompt() {
+        let mut tabs = crate::browser::Tabs::default();
+        let tab = tabs.readers.active_mut();
+        let first = Url::parse("https://first.example.org/").unwrap();
+        tab.commit((), 1, first.clone(), None);
+        for path in ["/articles/passkeys", "/blog/passkey", "/guides/webauthn"] {
+            let article = Url::parse(&format!("https://news.example.org{path}")).unwrap();
+            assert_eq!(handoff(&article, tab).as_ref(), Some(&article));
+            assert!(super::super::site_prefs::handoff_reason(&article).is_none());
+        }
+        for input in [
+            "https://news.example.org/settings/passkeys",
+            "https://news.example.org/articles/passkeys/register",
+            "https://news.example.org/articles/passkeys?action=login",
+            "https://news.example.org/articles/passkeys#idToken=sample",
+            "https://accounts.example.org/articles/passkeys",
+        ] {
+            let url = Url::parse(input).unwrap();
+            assert!(library::clean(&url).is_none());
+            assert_eq!(handoff(&url, tab).as_ref(), Some(&first));
+            assert!(super::super::site_prefs::handoff_reason(&url).is_some());
+        }
+        let private = Url::parse("https://user:pass@news.example.org/articles/passkeys").unwrap();
+        assert!(sign_in(&private));
+        assert!(handoff(&private, tab).is_none());
     }
 
     #[test]

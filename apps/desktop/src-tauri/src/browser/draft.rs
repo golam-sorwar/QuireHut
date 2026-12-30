@@ -116,9 +116,9 @@ impl Pad {
         self.reconciled.is_none() && self.store.as_ref().and_then(DraftStore::saved).is_some()
     }
 
-    pub(super) fn report_checkpoint(&self, toolbar: &wry::WebView, attempted: u64) {
+    pub(super) fn report_checkpoint(&self, toolbar: &wry::WebView, attempted: u64, deferred: bool) {
         let saved = self.reconciled.as_ref().map_or(0, |(revision, _)| *revision);
-        let _ = toolbar.evaluate_script(&format!("window.draftCheckpoint?.({attempted},{saved})"));
+        let _ = toolbar.evaluate_script(&format!("window.draftCheckpoint?.({attempted},{saved},{deferred})"));
     }
 
     pub(super) fn save(&mut self, root: Option<&Path>, revision: u64, text: &str) -> Result<()> {

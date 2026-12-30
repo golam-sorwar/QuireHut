@@ -161,14 +161,24 @@ impl Navigation {
     }
 
     pub fn reload(&mut self, tabs: &mut Tabs<WebView>) {
-        let t = tabs.readers.active();
+        let t = tabs.readers.active_mut();
         if let Some(project) = &t.project {
             project.navigate(Movement::Reload);
             return;
         }
-        if let Some(url) = t.url().cloned() {
-            self.review(Intent::Read(url), Some(t.index), t);
+        if t.url().is_some() {
+            self.review_history(t.index, t);
             tabs.selected = None;
+        }
+    }
+
+    fn review_history<V>(&mut self, target: usize, tab: &mut Tab<V>) {
+        if let Some(url) = tab.history.get(target).cloned() {
+            // Resolve sign-in against the history at that entry, not a later
+            // page. Only a completed read may move the tab's current position.
+            let current = std::mem::replace(&mut tab.index, target);
+            self.review(Intent::Read(url), Some(target), tab);
+            tab.index = current;
         }
     }
 
@@ -398,9 +408,18 @@ impl Navigation {
             }
             Intent::Read(url) | Intent::Search(url) | Intent::External(url) => url,
         };
+        // A restored address isn't a visit in this session. Keep a direct
+        // sign-in separate so it can't inherit that address even after loading.
+        let new_tab =
+            index.is_none() && source.document == 0 && source.url().is_some() && super::project::sign_in(&url);
+        let handoff = if new_tab {
+            None
+        } else {
+            super::project::handoff(&url, source)
+        };
         self.pending = Some(Review {
             source: source.id,
-            handoff: super::project::handoff(&url, source),
+            handoff,
             // Reload and history also arrive here as ordinary reads.
             sensitive_search: !external && super::address::search_needs_confirmation(&url),
             url,
@@ -408,7 +427,7 @@ impl Navigation {
             remembered: false,
             index,
             session: None,
-            new_tab: false,
+            new_tab,
         });
     }
 
@@ -430,6 +449,55 @@ impl Navigation {
         Some(destination)
     }
 
+    fn finish_read<V>(
+        &mut self,
+        tabs: &mut Tabs<V>,
+        id: u64,
+        result: Result<String, &'static str>,
+        view: impl FnOnce(String, u64, u64) -> super::Result<V>,
+    ) -> bool {
+        let source = tabs.readers.active();
+        let Some(review) = self.pending.as_ref().filter(|r| r.source == source.id) else {
+            return false;
+        };
+        let html = match result {
+            Ok(html) => html,
+            Err(error) => {
+                self.message = error;
+                return false;
+            }
+        };
+        let markdown = (!source.private).then(|| reader::html_to_markdown(&review.url, &html));
+        // A retry or a receipt can arrive during the fetch. Check now, before
+        // binding the view's callbacks to the tab that will own the page.
+        let separate = source.unconfirmed_article();
+        let suspended = source.suspended;
+        if separate {
+            tabs.start(source.private);
+        }
+        let target = tabs.readers.active().id;
+        let Ok(webview) = view(html, id, target) else {
+            if separate {
+                tabs.tab("select-tab", review.source);
+                tabs.tab("close-tab", target);
+                tabs.readers.active_mut().suspended = suspended;
+                tabs.selected = None;
+            }
+            self.message = "Reading view could not start.";
+            return false;
+        };
+        let Some(review) = self.pending.take() else {
+            return false;
+        };
+        let tab = tabs.readers.active_mut();
+        // A history position belongs only to the original tab.
+        tab.commit(webview, id, review.url, if separate { None } else { review.index });
+        tab.markdown = markdown;
+        tabs.reveal();
+        self.cancel();
+        true
+    }
+
     pub fn handle(
         &mut self,
         req: Request,
@@ -437,7 +505,7 @@ impl Navigation {
         library: &mut Library,
         host: &super::Host,
         proxy: &EventLoopProxy<Action>,
-        view: impl FnOnce(String, u64) -> super::Result<WebView>,
+        view: impl FnOnce(String, u64, u64) -> super::Result<WebView>,
     ) {
         match req {
             Request::ReviewSearch(id) => {
@@ -498,16 +566,14 @@ impl Navigation {
                 if !tabs.in_reader() {
                     return;
                 }
-                let t = tabs.readers.active();
+                let t = tabs.readers.active_mut();
                 let back = matches!(req, Request::Back);
                 if let Some(project) = &t.project {
                     project.navigate(if back { Movement::Back } else { Movement::Forward });
                     return;
                 }
                 let target = if back { t.index.saturating_sub(1) } else { t.index + 1 };
-                if let Some(url) = t.history.get(target).cloned() {
-                    self.review(Intent::Read(url), Some(target), t);
-                }
+                self.review_history(target, t);
             }
             Request::Local(id) | Request::Browse(id) | Request::Fresh(id) => {
                 let allowed = if matches!(req, Request::Local(_)) {
@@ -570,7 +636,7 @@ impl Navigation {
                 }
                 let url = review.url.clone();
                 // Reader Mode owns a separate inert view, never the web session.
-                if tabs.readers.active().project.is_some() {
+                if review.new_tab || tabs.readers.active().project.is_some() {
                     tabs.start(tabs.private());
                     review.source = tabs.readers.active().id;
                     review.handoff = super::project::handoff(&url, tabs.readers.active());
@@ -593,34 +659,20 @@ impl Navigation {
                 if id != self.serial || self.task.take().is_none() {
                     return;
                 }
-                let html = match result {
-                    Ok(html) => html,
-                    Err(error) => {
-                        self.message = error;
-                        return;
-                    }
-                };
-                let markdown = self
-                    .pending
-                    .as_ref()
-                    .filter(|_| !tabs.readers.active().private)
-                    .map(|r| reader::html_to_markdown(&r.url, &html));
-                let Ok(webview) = view(html, id) else {
-                    self.message = "Reading view could not start.";
+                if !self.finish_read(tabs, id, result, view) {
                     return;
-                };
-                let Some(review) = self.pending.take() else { return };
+                }
                 let t = tabs.readers.active_mut();
-                if t.zoom != 100 && webview.zoom(f64::from(t.zoom) / 100.).is_err() {
+                if t.zoom != 100
+                    && t.view
+                        .as_ref()
+                        .is_some_and(|v| v.zoom(f64::from(t.zoom) / 100.).is_err())
+                {
                     t.zoom = 100;
                 }
-                if !t.private {
-                    library.visit(&review.url);
+                if let Some(url) = t.url().filter(|_| !t.private) {
+                    library.visit(url);
                 }
-                t.commit(webview, id, review.url, review.index);
-                t.markdown = markdown;
-                tabs.reveal();
-                self.cancel();
             }
             Request::Cancel => {
                 if tabs.selected == Some(Page::Web) {
@@ -805,6 +857,64 @@ mod tests {
     }
 
     #[test]
+    fn going_back_to_sign_in_never_offers_a_later_site() {
+        for previous in [None, Some("https://first.example.org/guide?topic=trees")] {
+            let mut tabs = Tabs::default();
+            let mut nav = Navigation::default();
+            let tab = tabs.readers.active_mut();
+            if let Some(site) = previous {
+                tab.commit((), 1, Url::parse(site).unwrap(), None);
+            }
+            let sign_in = Url::parse("https://accounts.example.org/signin").unwrap();
+            tab.commit((), 2, sign_in, None);
+            let target = tab.index;
+            let later = Url::parse("https://later.example.org/home").unwrap();
+            tab.commit((), 3, later.clone(), None);
+            nav.review_history(target, tab);
+            let first = nav.serial;
+            assert!(nav.take_handoff(first, &tabs).is_none());
+            let expected = previous.map(|_| "https://first.example.org/");
+            assert_eq!(nav.snapshot(&tabs)["review"].as_str(), expected);
+            assert!(nav.take_handoff(first, &tabs).is_none());
+            let approval = nav.serial;
+            assert_eq!(nav.take_handoff(approval, &tabs).as_ref().map(Url::as_str), expected);
+            assert!(nav.take_handoff(approval, &tabs).is_none());
+            assert_eq!(tabs.readers.active().url(), Some(&later));
+        }
+    }
+
+    #[test]
+    fn a_restored_address_is_not_a_visit_before_sign_in() {
+        let mut tabs = Tabs::<()>::default();
+        let mut nav = Navigation::default();
+        let site = tabs
+            .restore_session(crate::browser::session::SavedSession {
+                tabs: vec![crate::browser::session::SavedTab {
+                    url: "https://first.example.org/help".into(),
+                    title: "first.example.org".into(),
+                    pinned: false,
+                    suspended: true,
+                }],
+                active: 0,
+                split: None,
+            })
+            .unwrap();
+        nav.revisit(site.clone(), &mut tabs);
+        nav.cancel();
+        let sign_in = Url::parse("https://accounts.example.org/signin").unwrap();
+        nav.review(Intent::Read(sign_in.clone()), None, tabs.readers.active());
+        assert!(nav.link_review());
+        nav.remember(true);
+        assert!(nav.snapshot(&tabs)["review"].is_null());
+        assert!(nav.take_handoff(nav.serial, &tabs).is_none());
+        nav.cancel();
+        assert_eq!(tabs.readers.active().url(), Some(&site));
+        tabs.readers.active_mut().commit((), 4, site, Some(0));
+        nav.review(Intent::External(sign_in), None, tabs.readers.active());
+        assert_eq!(nav.snapshot(&tabs)["review"], "https://first.example.org/");
+    }
+
+    #[test]
     fn sign_in_uses_only_the_originating_panes_last_ordinary_site() {
         let mut tabs = Tabs::default();
         let mut nav = Navigation::default();
@@ -956,6 +1066,91 @@ mod tests {
         assert_eq!(nav.snapshot(&tabs)["external"], true);
         nav.cancel();
         assert_eq!(nav.snapshot(&tabs)["remembered"], false);
+    }
+
+    #[test]
+    fn a_history_read_keeps_the_unconfirmed_article_in_its_own_tab() {
+        use super::super::readers::{ArticleState, ArticleTransfer};
+        for (target, state) in [(0, ArticleState::Retry), (2, ArticleState::Opened)] {
+            let mut tabs = Tabs::default();
+            let mut nav = Navigation::default();
+            let tab = tabs.readers.active_mut();
+            for (i, page) in [(5, "before"), (6, "current"), (7, "after")] {
+                let url = Url::parse(&format!("https://example.org/{page}")).unwrap();
+                tab.commit((i, tab.id), i, url, None);
+            }
+            tab.commit((8, tab.id), 8, tab.history[1].clone(), Some(1));
+            tab.markdown = Some("Original".into());
+            tab.transfer = Some(ArticleTransfer {
+                id: "sent".into(),
+                state,
+            });
+            let history = tab.history.clone();
+            nav.review_history(target, tab);
+            assert_eq!(tabs.readers.slots.len(), 1);
+            let id = nav.serial;
+            let result = Ok("<main>Replacement</main>".into());
+            assert!(nav.finish_read(&mut tabs, id, result, |_, doc, tab| Ok((doc, tab))));
+            assert_eq!(tabs.readers.slots.len(), 2);
+            let original = &tabs.readers.slots[0];
+            assert_eq!(original.document, 8);
+            assert_eq!(original.markdown.as_deref(), Some("Original"));
+            assert_eq!(original.transfer.as_ref().unwrap().id, "sent");
+            assert_eq!(original.index, 1);
+            assert_eq!(original.history, history);
+            let active = tabs.readers.active();
+            assert_eq!(active.view, Some((id, active.id)));
+            assert_eq!(active.index, 0);
+            assert_eq!(active.history, [history[target].clone()]);
+            assert!(active.transfer.is_none());
+            assert!(active.markdown.as_ref().unwrap().contains("Replacement"));
+            assert!(nav.stale(&Request::Confirm(id, false), &tabs));
+        }
+    }
+
+    #[test]
+    fn a_wake_read_rechecks_the_transfer_after_failures_and_late_receipts() {
+        use super::super::draft::Receipt;
+        use super::super::readers::{ArticleState, ArticleTransfer};
+        for (receipt, count) in [
+            (Receipt::Opened, 2),
+            (Receipt::Unconfirmed, 2),
+            (Receipt::Durable, 1),
+            (Receipt::Closed, 1),
+        ] {
+            let mut tabs = Tabs::default();
+            let mut nav = Navigation::default();
+            let tab = tabs.readers.active_mut();
+            let url = Url::parse("https://example.org/current").unwrap();
+            tab.commit((), 8, url.clone(), None);
+            tab.markdown = Some("Original".into());
+            tab.transfer = Some(ArticleTransfer {
+                id: "sent".into(),
+                state: ArticleState::Retry,
+            });
+            tab.unload();
+            nav.revisit(url.clone(), &mut tabs);
+            let id = nav.serial;
+            assert!(!nav.finish_read(&mut tabs, id, Err("offline"), |_, _, _| unreachable!()));
+            assert!(!nav.finish_read(&mut tabs, id, Ok(String::new()), |_, _, _| Err("view".into())));
+            assert_eq!(tabs.readers.slots.len(), 1);
+            assert_eq!(tabs.readers.active().document, 8);
+            assert!(tabs.readers.active().suspended);
+            assert_eq!(nav.studio_review(tabs.readers.active().id), Some(&url));
+            // A retry can start while the approved read is in flight.
+            tabs.send_article(1, 8, nav.studio_review(1)).unwrap();
+            assert!(tabs.readers.active().article_deadline().is_some());
+            assert_eq!(tabs.article_receipt("sent", 8, receipt), Some(1));
+            assert!(nav.finish_read(&mut tabs, id, Ok("<main>New</main>".into()), |_, _, _| Ok(())));
+            assert_eq!(tabs.readers.slots.len(), count);
+            if count == 2 {
+                let source = &tabs.readers.slots[0];
+                assert_eq!(source.document, 8);
+                assert_eq!(source.markdown.as_deref(), Some("Original"));
+                assert!(source.view.is_none());
+            }
+            assert_eq!(tabs.readers.active().history, [url]);
+        }
     }
 
     #[test]

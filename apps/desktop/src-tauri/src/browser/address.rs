@@ -25,6 +25,10 @@ fn invisible(c: char) -> bool {
         || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
 }
 
+pub(super) fn sign_in_credential(word: &str) -> bool {
+    matches!(word, "accesstoken" | "idtoken" | "refreshtoken" | "clientsecret")
+}
+
 fn sensitive(text: &str) -> bool {
     const MARKERS: &[&str] = &[
         "token",
@@ -53,6 +57,7 @@ fn sensitive(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     lower.split(|c: char| !c.is_ascii_alphanumeric()).any(|part| {
         MARKERS.contains(&part)
+            || sign_in_credential(part)
             || part.starts_with("eyj")
             || part.starts_with("akia")
             || (part.len() >= 24 && part.bytes().any(|b| b.is_ascii_digit()))
@@ -70,9 +75,10 @@ pub fn search_needs_confirmation(url: &Url) -> bool {
 }
 
 pub(super) fn safe_heading(text: &str) -> bool {
-    !text.contains(['@', '?', '#', '=', '/'])
+    let lower = search_comparison(text);
+    !lower.contains(['@', '?', '#', '=', '/', '\\'])
         && !text.chars().any(invisible)
-        && !sensitive(&search_comparison(text))
+        && !sensitive(&lower)
         && !looks_private(text)
 }
 
@@ -178,11 +184,10 @@ fn search_word(word: &str) -> bool {
     word.chars().any(char::is_alphanumeric)
 }
 
-fn search(input: &str, engine: &str) -> Intent {
-    // False negatives are safer than turning an unknown local identifier into
-    // a search. The caller still presents the query and engine before sending.
+fn local_label(part: &str) -> bool {
     const LOCAL: &[&str] = &[
         "localhost",
+        "broadcasthost",
         "local",
         "localdomain",
         "internal",
@@ -197,6 +202,18 @@ fn search(input: &str, engine: &str) -> Intent {
         "printer",
         "fileserver",
     ];
+    let label = part.trim_end_matches(char::is_numeric);
+    let suffix = &part[label.len()..];
+    LOCAL.contains(&label)
+        || (!label.is_empty() && suffix.len() > 1 && suffix.starts_with('0'))
+        || part
+            .strip_prefix("0x")
+            .is_some_and(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+fn search(input: &str, engine: &str) -> Intent {
+    // False negatives are safer than turning an unknown local identifier into
+    // a search. The caller still presents the query and engine before sending.
     const PASSWORD_TOPICS: &[&str] = &[
         "manager",
         "managers",
@@ -240,21 +257,39 @@ fn search(input: &str, engine: &str) -> Intent {
         if !topic && (sensitive(word) || (lower != word && sensitive(&lower))) {
             return PRIVATE;
         }
+        // A Unicode spelling can hide a local name, so also check the
+        // canonical host label the address bar would navigate to.
+        let mut forms = vec![lower.clone()];
+        if !lower.is_ascii() {
+            if let Some(domain) = Url::parse(&format!("https://{bare}"))
+                .ok()
+                .and_then(|url| url.domain().map(str::to_owned))
+            {
+                forms.push(search_comparison(&domain));
+            }
+        }
         if (single
             && (word.contains('-')
                 || (word.contains(char::is_numeric) && !short_number(word))
-                || matches!(
-                    lower.trim_matches(|c: char| !c.is_alphanumeric()),
-                    "home" | "private" | "admin" | "server" | "proxy" | "workstation"
-                )))
-            || lower.split(|c: char| !c.is_alphanumeric()).any(|part| {
-                let label = part.trim_end_matches(char::is_numeric);
-                let suffix = &part[label.len()..];
-                LOCAL.contains(&label)
-                    || (!label.is_empty() && suffix.len() > 1 && suffix.starts_with('0'))
-                    || part
-                        .strip_prefix("0x")
-                        .is_some_and(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()))
+                || forms.iter().any(|form| {
+                    matches!(
+                        form.trim_matches(|c: char| !c.is_alphanumeric()),
+                        "home" | "private" | "admin" | "server" | "proxy" | "workstation"
+                    )
+                })))
+            // A zero-padded machine number can follow a hyphen as in db-01.
+            || forms.iter().any(|form| {
+                form.match_indices("-0").any(|(i, _)| {
+                    form[..i].ends_with(char::is_alphabetic) && form[i + 2..].starts_with(char::is_numeric)
+                })
+            })
+            || forms.iter().any(|form| {
+                form.split(|c: char| !c.is_alphanumeric()).any(|part| {
+                    // Use the same host spelling as navigation, without resolving it.
+                    local_label(part)
+                        || (!part.is_ascii() && Url::parse(&format!("https://{part}"))
+                            .is_ok_and(|url| url.domain().is_some_and(local_label)))
+                })
             })
         {
             return Intent::Reject("For a local site, enter its full address. Nothing was sent.");
@@ -355,7 +390,18 @@ pub fn submitted(input: &str, engine: &str) -> Intent {
     search(word, engine)
 }
 
+/// The shape a saved v1 address always had. Name rules tighten over time,
+/// so a saved list is validated without them and never becomes unreadable
+/// because a newer rule would refuse one of its entries today.
+pub(super) fn saved(input: &str) -> bool {
+    matches!(address_intent(input, "", false), Intent::Read(_))
+}
+
 pub fn classify(input: &str, engine: &str) -> Intent {
+    address_intent(input, engine, true)
+}
+
+fn address_intent(input: &str, engine: &str, filter_names: bool) -> Intent {
     if input.contains(['\\', '@']) {
         return PRIVATE;
     }
@@ -389,7 +435,7 @@ pub fn classify(input: &str, engine: &str) -> Intent {
     if let Some(intent) = encoded_search(&url) {
         return intent;
     }
-    if sensitive(input)
+    if filter_names && sensitive(input)
         || (!explicit && looks_like_file(host))
         || url.port() == Some(0)
         || host.ends_with('.')
@@ -610,6 +656,13 @@ mod tests {
             "server!",
             "(db01)",
             "check (db01)",
+            "check (db-01)",
+            "look up ℓocalhost",
+            "localhoſt",
+            "ſerver",
+            "ℎome",
+            "check db-⓪①",
+            "broadcasthost",
             "payroll?users",
             "find printer, please",
             "check 0x7f000001",
@@ -646,6 +699,8 @@ mod tests {
         for (_, endpoint) in ENGINES {
             for query in [
                 "lang=en&q=localhost",
+                "q=loca%E2%84%93host",
+                "q=check+db-01",
                 "%71=office.local",
                 "q=birds&q=router",
                 "q=birds&%71=192.168.0.1",
@@ -657,6 +712,31 @@ mod tests {
             let ordinary = format!("{endpoint}?lang=en&q=class+notes");
             assert!(matches!(classify(&ordinary, ""), Intent::Read(url) if url.as_str() == ordinary));
         }
+    }
+
+    #[test]
+    fn joined_credential_names_cannot_carry_values_into_searches_or_saved_sites() {
+        for marker in ["accessToken", "idToken", "refreshToken", "clientSecret"] {
+            let site = Url::parse(&format!("https://{marker}-sample.example.org/guide")).unwrap();
+            assert!(super::super::library::clean(&site).is_none(), "{marker}");
+            let query = format!("{marker} sample");
+            assert!(matches!(submitted(&query, "google"), Intent::Reject(_)), "{marker}");
+            assert!(!safe_heading(&query), "{marker}");
+        }
+    }
+
+    #[test]
+    fn studio_titles_exclude_paths_and_full_width_address_details() {
+        for title in [
+            "member＠example.org",
+            r"C:\docs\private",
+            "form？user＝someone",
+            "page＃short",
+            "room／sample",
+        ] {
+            assert!(!safe_heading(title), "{title}");
+        }
+        assert!(safe_heading("東京のガイド"));
     }
 
     #[test]

@@ -137,7 +137,9 @@
     #allTabs {scroll-padding-top:44px;padding-top:0}
     #allTabs .filter {position:sticky;top:0;z-index:1;padding:5px 0;background:var(--card)}
     #allTabs .bar {height:34px;margin:0}
+    #allTabs p:empty {padding:0}
     #allTabs [aria-current=true] {background:var(--soft);color:var(--accent)}
+    #allTabs [aria-current=true]::after {content:"";flex:none;width:5px;height:10px;border:solid currentColor;border-width:0 2px 2px 0;transform:rotate(45deg);margin:0 4px 3px auto}
     .tab.asleep .label { font-style:italic }
     #message:not(:empty) {margin-bottom:16px}
     .tab button { padding:6px 4px 6px 10px; height:30px;font-weight:500 }
@@ -463,9 +465,9 @@
 <div id="sitePopup" class="popup" role="group" aria-label="Site information"></div>
 <div id="allTabs" class="popup" role="group" aria-label="All tabs">
   <div class="filter">
-    <label class="bar"><svg aria-hidden="true"><use href="#search"/></svg><input id="quickFilter" aria-label="Search tabs" placeholder="Search tabs" autocomplete="off" spellcheck="false"></label>
+    <label class="bar"><svg aria-hidden="true"><use href="#search"/></svg><input id="quickFilter" aria-label="Search tabs" placeholder="Search tabs" dir="auto" autocomplete="off" spellcheck="false"></label>
   </div>
-  <p hidden>No matching tabs.</p>
+  <p role="status"></p>
 </div>
 <div id="extraTools" class="popup" role="group" aria-label="More actions">
   <button data-action="new"><svg aria-hidden="true"><use href="#plus"/></svg>New tab<kbd></kbd></button>
@@ -735,6 +737,8 @@
 <script>
 const byId = id => document.getElementById(id);
 const mac = /Mac|iPhone|iPad/.test(navigator.platform);
+// Match the native menu. macOS keeps Command-Tab for switching apps.
+const shortcutModifier = key => mac && key !== 'Tab' ? 'metaKey' : 'ctrlKey';
 const modKey = mac ? '⌘' : 'Ctrl+';
 const shiftMod = mac ? '⌘⇧' : 'Ctrl+Shift+';
 const historyKey = mac ? 'Y' : 'H';
@@ -883,7 +887,8 @@ function openPopup(node, anchor) {
   positionPopup();
   if (node !== matches) {
     node.scrollTop = 0;
-    node.querySelector('button:not([hidden]):not(:disabled)')?.focus({preventScroll:true});
+    const first = node === allTabs ? quickFilter : node.querySelector('button:not([hidden]):not(:disabled)');
+    first?.focus({preventScroll:true});
   }
   reportChrome();
 }
@@ -895,21 +900,58 @@ for (const kbd of extraTools.querySelectorAll('kbd')) {
 moreTools.onclick = () => popup === extraTools ? closePopup(true) : openPopup(extraTools, moreTools);
 const allTabs = byId('allTabs');
 const quickFilter = byId('quickFilter');
+const tabStatus = allTabs.querySelector('p');
+function filterAllTabs() {
+  // Reader exposes the site name, not a history of full addresses.
+  const term = quickFilter.value.trim().toLowerCase().replace(/^https:\/\/([^/?#]+)\/?$/, '$1');
+  const privateTab = !!tabStrip.querySelector('.active.private');
+  let found = false;
+  for (const button of allTabs.querySelectorAll('button')) {
+    const tab = tabNodes.get(button.dataset.action);
+    const hidden = !!term && (tab.classList.contains('private') !== privateTab || !button.textContent.toLowerCase().includes(term));
+    if (button.hidden !== hidden) button.hidden = hidden;
+    if (!hidden) found = true;
+  }
+  const message = found ? '' : 'No matching tabs.';
+  if (tabStatus.textContent !== message) tabStatus.textContent = message;
+}
+function renderAllTabs() {
+  // Use only the strip's privacy-filtered labels. Keep unchanged rows in place
+  // so background updates don't interrupt typing or reset the scroll position.
+  const focused = document.activeElement?.closest('#allTabs button')?.dataset.action;
+  const rows = new Map();
+  for (const button of allTabs.querySelectorAll('button')) {
+    const action = button.dataset.action;
+    if (tabNodes.get(action)?.firstElementChild.title === button.title) rows.set(action, button);
+    else button.remove();
+  }
+  let previous = tabStatus;
+  let target;
+  for (const [action, tab] of tabNodes) {
+    const label = tab.firstElementChild;
+    let button = rows.get(action);
+    if (!button) {
+      const icon = label.querySelector('use').getAttribute('href').slice(1);
+      button = control(action, label.title, icon, label.querySelector('span').textContent);
+      button.querySelector('span').dir = 'auto';
+    }
+    const current = label.getAttribute('aria-selected');
+    if (button.getAttribute('aria-current') !== current) button.setAttribute('aria-current', current);
+    if (previous.nextElementSibling !== button) allTabs.insertBefore(button, previous.nextElementSibling);
+    previous = button;
+    if (focused === action) target = button;
+  }
+  filterAllTabs();
+  if (focused) (target && !target.hidden ? target : quickFilter).focus({preventScroll:true});
+}
 byId('resources').onclick = () => {
   if (popup === allTabs) return closePopup(true);
-  for (const tab of byId('tabs').querySelectorAll('.label')) {
-    const button = control(tab.dataset.action,tab.title,tab.querySelector('use').getAttribute('href').slice(1),tab.querySelector('span').textContent);
-    button.setAttribute('aria-current',tab.getAttribute('aria-selected'));
-    allTabs.append(button);
-  }
-  allTabs.querySelector('p').hidden = true;
+  renderAllTabs();
   openPopup(allTabs,byId('resources'));
-  quickFilter.focus({preventScroll:true});
 };
 quickFilter.oninput = () => {
-  const term = quickFilter.value.trim().toLowerCase();
-  for (const button of allTabs.querySelectorAll('button')) button.hidden = !button.textContent.toLowerCase().includes(term);
-  allTabs.querySelector('p').hidden = !!allTabs.querySelector('button:not([hidden])');
+  filterAllTabs();
+  allTabs.scrollTop = 0;
   reportChrome();
 };
 quickFilter.onkeydown = event => {
@@ -922,7 +964,7 @@ for (const kind of ['pointerdown','focusin']) document.addEventListener(kind, ev
   if (popup && !popupAnchor.contains(event.target) && !popup.contains(event.target)) closePopup();
 });
 document.addEventListener('keydown', event => {
-  if (!popup || popup === matches || event.isComposing || event.defaultPrevented) return;
+  if (!popup || popup === matches || event.isComposing || event.keyCode === 229 || event.defaultPrevented) return;
   if (event.key === 'Escape') {
     event.preventDefault();
     closePopup(true);
@@ -1325,6 +1367,10 @@ function renderTabs(next) {
   }
   if (focused && !target?.contains(document.activeElement)) target?.firstElementChild.focus({preventScroll:true});
   if (moved || selected !== active) revealTab(target);
+  if (popup === allTabs) {
+    renderAllTabs();
+    reportChrome();
+  }
 }
 const downloadButton = byId('downloadButton');
 const downloadLabels = {choosing:'Save as…', receiving:'Downloading', verifying:'Verifying', done:'Saved', failed:'Failed', cancelled:'Cancelled'};
@@ -2551,7 +2597,7 @@ document.addEventListener('keydown', event => {
   if (event.isComposing || !state || event.defaultPrevented || document.querySelector('dialog[open]')) return;
   const field = event.target === address || event.target === startSearch ? event.target : null;
   // WebKit can end composition before the Enter that chose the candidate.
-  if (field && event.keyCode === 229) return;
+  if ((field || event.target === quickFilter) && event.keyCode === 229) return;
   if (event.key === 'F6' && !event.ctrlKey && !event.metaKey && !event.altKey) {
     event.preventDefault();
     cycleFocus(event.shiftKey);
@@ -2585,7 +2631,7 @@ document.addEventListener('keydown', event => {
     else if (state.nav.review || state.nav.loading || state.nav.message) send('cancel');
     else return;
     event.preventDefault();
-  } else if ((event.ctrlKey || event.metaKey) && !event.altKey) {
+  } else if (!event.altKey && event.ctrlKey !== event.metaKey && event[shortcutModifier(event.key)]) {
     const current = state.readers?.find(reader => reader.current);
     const key = event.key.toLowerCase();
     if (/^[1-9]$/.test(key) && !event.shiftKey) {
@@ -2636,7 +2682,7 @@ window.pressKey = (key, shiftKey) => {
     return;
   }
   const target = dialog ?? document.activeElement ?? document.body;
-  const event = new KeyboardEvent('keydown', {key, shiftKey, ctrlKey: true, bubbles: true, cancelable: true});
+  const event = new KeyboardEvent('keydown', {key, shiftKey, [shortcutModifier(key)]: true, bubbles: true, cancelable: true});
   if (target.dispatchEvent(event) && key === 'z') document.execCommand(shiftKey ? 'redo' : 'undo');
 };
 send('ready');

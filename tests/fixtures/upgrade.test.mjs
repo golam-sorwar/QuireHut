@@ -1,7 +1,19 @@
 import { test } from 'node:test';
-import { rejects, throws } from 'node:assert/strict';
+import { deepEqual, equal, ok, rejects, throws } from 'node:assert/strict';
+import subprocess from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { checkProfile, manifests, verifyInstaller } from './upgrade.mjs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  checkBrowserFiles,
+  checkBrowserLaunch,
+  checkProfile,
+  manifests,
+  seedBrowserUpgrade,
+  verifyInstaller,
+} from './upgrade.mjs';
 
 const digest = (data) => createHash('sha256').update(data).digest('hex');
 test('only the exact previous installer from the pinned checksum list can run', async () => {
@@ -24,4 +36,75 @@ test('new settings and visits can be added without losing old settings or histor
     throws(() => checkProfile(settings, changed, [entry], [entry]));
   for (const changed of [[], [entry, entry], [{ ...entry, at: 0 }], [{ ...entry, id: 'other' }]])
     throws(() => checkProfile(settings, settings, [entry], changed));
+});
+
+function profile(t) {
+  const config = mkdtempSync(join(tmpdir(), 'upgrade & (trial) '));
+  t.after(() => rmSync(config, { recursive: true, force: true }));
+  return config;
+}
+
+test('the Browser upgrade keeps explicit consent, active Writing and every prior file', (t) => {
+  const config = profile(t);
+  const previous = seedBrowserUpgrade(config, '1.3.3');
+  const registry = join(config, 'features', 'registry');
+  const header = readFileSync(registry);
+  equal(header.length, 512);
+  const choices = JSON.parse(header);
+  deepEqual(choices, {
+    schema: 1,
+    version: '1.3.3+browser-opt-in',
+    browser: 'ready',
+    'writing-assistant': 'ready',
+    'sample-guide': 'removed',
+  });
+  const check = () => checkBrowserFiles(config, previous);
+  check();
+  for (const change of [{ version: '1.3.3' }, { browser: 'disabled' }, { 'writing-assistant': 'setup' }]) {
+    writeFileSync(registry, JSON.stringify({ ...choices, ...change }).padEnd(512));
+    throws(check, /preferences changed/);
+  }
+  writeFileSync(registry, header);
+  const extra = join(config, 'browser', 'draft.lock');
+  writeFileSync(extra, '');
+  throws(check, /file list changed/);
+  rmSync(extra);
+  const draft = join(config, 'browser', 'draft.json');
+  utimesSync(draft, 1, 1);
+  throws(check, /Browser file changed/);
+  writeFileSync(draft, 'changed');
+  throws(check, /Browser file changed/);
+  rmSync(draft);
+  throws(check, /file list changed/);
+});
+
+test('the off build must exit silently on a valid Browser handshake without creating storage', (t) => {
+  const config = profile(t);
+  const browser = join(config, 'browser');
+  const program = join(config, 'QuireHut');
+  const probe = t.mock.method(subprocess, 'execFileSync', () => '');
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  const run = () => checkBrowserLaunch(program, config);
+  run();
+  const [file, args, options] = probe.mock.calls[0].arguments;
+  equal(file, program);
+  deepEqual(args, ['--offline-browser']);
+  equal(options.input, 'quirehut-browser-v1\n');
+  equal(options.env.QUIREHUT_BROWSER_HOME, join(realpathSync(config), 'browser'));
+  equal(options.env.APPIMAGE_EXTRACT_AND_RUN, '1');
+  ok(!options.shell && options.timeout > 0 && options.maxBuffer > 0);
+  probe.mock.mockImplementation(() => 'ready\n');
+  throws(run, /replied/);
+  probe.mock.mockImplementation(() => {
+    mkdirSync(browser);
+    return '';
+  });
+  throws(run, /Unexpected Browser storage/);
+  rmSync(browser, { recursive: true });
+  writeFileSync(join(config, 'browser.lock'), '');
+  throws(run, /Unexpected Browser storage/);
 });

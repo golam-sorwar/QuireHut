@@ -184,6 +184,15 @@ impl<V> Tabs<V> {
 
     pub fn prompt(&self, action: &Action) -> Option<&'static str> {
         match action {
+            Action::Reader(readers::Command::Tab("close-tab", id))
+                if self
+                    .readers
+                    .slots
+                    .iter()
+                    .any(|t| t.id == *id && t.unconfirmed_article()) =>
+            {
+                Some("article")
+            }
             Action::Reader(readers::Command::Tab("reset-tab", id)) if self.can_reset_session(*id) => {
                 Some("reset-session")
             }
@@ -425,6 +434,8 @@ mod tests {
     #[test]
     fn a_pending_article_blocks_both_unload_controls_and_pressure_but_not_explicit_close() {
         let (mut tabs, _, id) = sending();
+        let close = Action::Reader(readers::Command::Tab("close-tab", 1));
+        assert_eq!(tabs.prompt(&close), Some("article"));
         tabs.selected = None;
         let next = tauri::Url::parse("https://example.org/next").unwrap();
         let mut snapshot = tabs.snapshot();
@@ -497,8 +508,11 @@ mod tests {
     fn a_revoked_receipt_keeps_the_article_until_a_new_confirmation_arrives() {
         let (mut tabs, _, id) = sending();
         tabs.article_receipt(&id, 8, Receipt::Durable);
+        let close = Action::Reader(readers::Command::Tab("close-tab", 1));
+        assert_eq!(tabs.prompt(&close), None);
         tabs.article_recovery_off();
         tabs.start(false);
+        assert_eq!(tabs.prompt(&close), Some("article"));
         tabs.tab("suspend-tab", 1);
         let tab = &tabs.readers.slots[0];
         assert!(!tab.loaded() && tab.markdown.is_some());
