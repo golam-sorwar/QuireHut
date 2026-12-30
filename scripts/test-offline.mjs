@@ -2,11 +2,12 @@
 // Exercises local tool families. Only a network trace can rule out short-lived connection attempts.
 // Usage: node scripts/test-offline.mjs [--cli /path/to/quirehut-cli] [--harness /path/to/ff-harness]
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { startHarness } from '../tests/ui/harness.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const exe = process.platform === 'win32' ? '.exe' : '';
@@ -64,20 +65,39 @@ function runOffline(bin, args, cwd, useMacSandbox = false) {
   return execFileSync(bin, args, { cwd, env: offlineEnv, encoding: 'utf8' });
 }
 
-// The harness and this test client must share a loopback interface.
-function assertNoExternalSockets(rootPid) {
-  if (process.platform !== 'darwin' && process.platform !== 'linux') return;
-  const pids = execFileSync('ps', ['-axo', 'pid=,ppid='], { encoding: 'utf8' })
-    .trim().split('\n').map((l) => l.trim().split(/\s+/).map(Number))
-    .filter(([pid, ppid]) => pid === rootPid || ppid === rootPid)
-    .map(([pid]) => pid);
-  assert.ok(pids.includes(rootPid), 'The harness stopped before its sockets could be checked');
-  const sockets = execFileSync('lsof', ['-nP', '-a', '-p', pids.join(','), '-i', '-Fn'], { encoding: 'utf8' });
-  const names = sockets.split('\n').filter((s) => s.startsWith('n'));
-  assert.ok(names.length, 'Expected the harness loopback listener');
-  for (const name of names)
-    for (const endpoint of name.slice(1).split('->'))
-      assert.match(endpoint, /^(?:127\.0\.0\.1|\[::1\]):\d+$/, 'Unexpected non-loopback socket');
+// These snapshots cover the harness and its descendants, not short-lived attempts between checks.
+const canCheckSockets = process.platform === 'darwin' || process.platform === 'linux';
+function assertNoExternalSockets(rootPid, port) {
+  const pids = new Set([rootPid]);
+  for (const pid of pids) {
+    const children = spawnSync('pgrep', ['-P', String(pid)], { encoding: 'utf8' });
+    if (children.error) throw children.error;
+    if (children.status === 1) continue; // No children.
+    assert.equal(children.status, 0, 'Could not enumerate worker processes');
+    for (const child of children.stdout.trim().split(/\s+/)) pids.add(Number(child));
+  }
+  const sockets = execFileSync('lsof', ['-nP', '-a', '-p', [...pids].join(','), '-i', '-FpfPnT', '-Ts'], {
+    encoding: 'utf8',
+  });
+  let foundHarness = false;
+  const unexpected = [];
+  for (const group of sockets.split(/^p/m).slice(1)) {
+    const [pid, ...files] = group.split(/^f/m);
+    for (const file of files) {
+      const name = file.match(/^n(.+)$/m)?.[1];
+      assert.ok(name, 'Could not read socket endpoints');
+      const endpoints = name.split('->');
+      for (const endpoint of endpoints)
+        assert.match(endpoint, /^(?:127\.0\.0\.1|\[::1\]):\d+$/, 'Unexpected non-loopback socket');
+      if (endpoints.length === 2) continue;
+      // A bound datagram socket is not the harness listener either.
+      assert.ok(/^PTCP$/m.test(file) && /^TST=LISTEN$/m.test(file), 'Unexpected unconnected socket');
+      if (!foundHarness && Number(pid) === rootPid && name === `127.0.0.1:${port}`) foundHarness = true;
+      else unexpected.push({ pid: Number(pid), name });
+    }
+  }
+  assert.ok(foundHarness, 'Expected the harness loopback listener');
+  assert.deepEqual(unexpected, [], 'Unexpected listening sockets');
 }
 
 const work = mkdtempSync(join(tmpdir(), 'qh-offline-'));
@@ -231,19 +251,12 @@ with ZipFile('example.xlsx','a') as book:
     const port = 4896;
     const worker = join(dirname(cli), `quirehut-worker${exe}`);
     assert.ok(existsSync(worker), 'Worker missing beside the CLI');
-    server = spawn(harness, [dist, join(work, 'state'), String(port), worker], {
-      cwd: work, env: offlineEnv, stdio: ['ignore', 'pipe', 'inherit'],
-    });
-    await new Promise((ok, no) => {
-      server.once('error', no);
-      server.once('exit', (code) => no(new Error(`ff-harness exited early (${code})`)));
-      server.stdout.once('data', ok);
-    });
+    const driver = await startHarness(harness, dist, join(work, 'state'), port, { worker, cwd: work, env: offlineEnv });
+    server = driver.server;
     const post = async (path, body) => {
-      const r = await fetch(`http://127.0.0.1:${port}${path}`, { method: 'POST', body: JSON.stringify(body) });
-      const data = await r.json();
-      if (!r.ok) throw new Error(`${path} failed: ${JSON.stringify(data)}`);
-      return data;
+      const r = await driver.request(path, body);
+      if (!r.ok) throw new Error(`${path} failed (${r.status})`);
+      return r.json();
     };
 
     // First start without internet: capabilities and default update settings (off)
@@ -304,16 +317,24 @@ with ZipFile('example.xlsx','a') as book:
       assert.equal(view.status.apiRunning, false, 'Email Sandbox API must not start before asked');
     }
     const { project } = await post('/call', { do: 'mailNewProject', name: 'Local test' });
+    if (canCheckSockets) assertNoExternalSockets(server.pid, port);
+    else console.warn(`Socket snapshots not checked on ${process.platform}.`);
     await post('/call', { do: 'mailStartSmtp', project: project.id });
     try {
       const sample = await post('/call', { do: 'mailSendSample', project: project.id, to: 'sample@example.test' });
       assert.equal(sample.accepted, true);
-      assertNoExternalSockets(server.pid);
+      // The disposable project's SMTP listener must be detected, and it must be the only extra one.
+      if (canCheckSockets) {
+        assert.throws(() => assertNoExternalSockets(server.pid, port), {
+          code: 'ERR_ASSERTION',
+          actual: [{ pid: server.pid, name: `127.0.0.1:${project.smtpPort}` }],
+        });
+      }
     } finally {
       await post('/call', { do: 'mailStopSmtp', project: project.id });
     }
     record('Test Email', 'capture a sample on loopback only');
-    assertNoExternalSockets(server.pid);
+    if (canCheckSockets) assertNoExternalSockets(server.pid, port);
   }
 
   console.log(`\nLocal checks passed (${results.length} checks). External connection attempts were not counted.`);

@@ -1,9 +1,10 @@
 /** Starts the real application core behind a local page and drives it in Chromium. */
-import { spawn, execFileSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, rmSync, existsSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createRequire } from 'node:module';
+import { startHarness } from './harness.mjs';
 const { chromium } = createRequire(import.meta.url)('playwright');
 export const root = resolve(import.meta.dirname, '../..');
 
@@ -21,22 +22,16 @@ export async function launch({
     out = join(home, 'out');
   mkdirSync(out);
   if (!existsSync(join(fx, 'survey.pdf'))) execFileSync('python3', [join(root, 'tests/fixtures/make.py'), fx]);
+  let server, request, url, browser;
   const start = async () => {
-    const s = spawn(
+    ({ server, request, url } = await startHarness(
       join(root, 'target', process.env.FF_PROFILE ?? 'debug', 'ff-harness'),
-      [join(root, 'apps/desktop/dist'), join(home, 'state'), String(port)],
-      {
-        stdio: ['ignore', 'pipe', 'inherit'],
-        ...(isolatedCare ? { env: { ...process.env, HOME: realpathSync(home), USERPROFILE: realpathSync(home) } } : {}),
-      },
-    );
-    await new Promise((ok, no) => {
-      s.stdout.once('data', ok);
-      s.once('exit', () => no(new Error('the harness stopped')));
-    });
-    return s;
+      join(root, 'apps/desktop/dist'),
+      join(home, 'state'),
+      port,
+      isolatedCare ? { env: { ...process.env, HOME: realpathSync(home), USERPROFILE: realpathSync(home) } } : {},
+    ));
   };
-  let server, browser;
   const close = async () => {
     try {
       await browser?.close();
@@ -50,9 +45,8 @@ export async function launch({
     }
   };
   try {
-    server = await start();
-    const url = `http://127.0.0.1:${port}`,
-      post = async (p, b) => (await fetch(url + p, { method: 'POST', body: JSON.stringify(b) })).json();
+    await start();
+    const post = async (p, b) => (await request(p, b)).json();
     const now = await post('/call', { do: 'settings' });
     await post('/call', {
       do: 'setSettings',
@@ -75,14 +69,17 @@ export async function launch({
       if (m.type() === 'error' && !/400/.test(m.text())) errors.push(m.text());
     });
     page.on('request', (r) => {
-      if (!r.url().startsWith(url) && !r.url().startsWith('data:') && !r.url().startsWith('blob:')) remote.push(r.url());
+      const target = new URL(r.url());
+      if (target.protocol !== 'data:' && target.protocol !== 'blob:' && target.origin !== new URL(url).origin) remote.push(r.url());
     });
     // The page recovers from a stopped worker with a message, which a flow could otherwise pass over.
     page.on('response', async (r) => {
       if (r.status() !== 400) return;
-      const said = await r.text().catch(() => '');
-      refused.push(`${(r.request().postData() ?? '').slice(0, 300)} → ${said.slice(0, 200)}`);
-      if (/workerCrashed|\"internal/.test(said)) errors.push(`${r.request().postData()} failed`);
+      // Do not print the arguments or error detail: either can contain private data.
+      const name = r.url() === url + '/call' ? r.request().postDataJSON()?.do : 'request';
+      const error = await r.json().catch(() => null);
+      refused.push(`${name} → ${error?.code ?? 'refused'}`);
+      if (error?.code === 'workerCrashed' || error?.code === 'internal') errors.push(`${name} failed`);
     });
     // Messages leave by themselves, so they are kept for the report of a failed flow.
     const notices = [],
@@ -136,7 +133,7 @@ export async function launch({
         const gone = new Promise((ok) => server.once('exit', ok));
         server.kill('SIGKILL');
         await gone;
-        server = await start();
+        await start();
         await page.goto(url);
         await page.getByRole('heading', { level: 1 }).waitFor();
       },

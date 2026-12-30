@@ -1,22 +1,21 @@
 #!/usr/bin/env node
 // Measures the engine on this computer with generated files and prints a Markdown table.
 // Needs release builds: `cargo build --release -p ff-harness -p ff-worker` and Python with Pillow.
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { openSync, closeSync, writeFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { cpus, tmpdir, totalmem } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { blocks, kept, resident } from './growth.mjs';
+import { startHarness } from '../tests/ui/harness.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const home = mkdtempSync(join(tmpdir(), 'ff-measure-'));
-const url = 'http://127.0.0.1:4890';
 const post = async (path, body) => {
-  const r = await fetch(url + path, { method: 'POST', body: JSON.stringify(body) });
+  const r = await request(path, body);
+  if (!r.ok) throw new Error(`${path} failed (${r.status})`);
   const type = r.headers.get('content-type') ?? '';
-  const value = type.includes('json') ? await r.json() : new Uint8Array(await r.arrayBuffer());
-  if (!r.ok) throw new Error(JSON.stringify(value));
-  return value;
+  return type.includes('json') ? r.json() : new Uint8Array(await r.arrayBuffer());
 };
 const call = (command, args = {}) => post('/call', { do: command, ...args });
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
@@ -67,7 +66,7 @@ const macFamily = (pid) => {
 };
 const family = process.platform === 'darwin' ? macFamily : process.platform === 'linux' ? linuxFamily : null;
 const profile = process.env.FF_PROFILE === 'debug' ? 'debug' : 'release';
-let server;
+let server, request;
 // Run separately with --sheets so a long scan does not warm the media benchmarks.
 // Every request goes through the actual broker and window worker. No user files.
 async function measureSheets() {
@@ -182,14 +181,12 @@ pages[0].save(d + "/long.pdf", save_all=True, append_images=pages[1:], resolutio
       home,
     ]);
   mkdirSync(join(home, 'out'));
-  server = spawn(join(root, 'target', profile, 'ff-harness'), [join(root, 'apps/desktop/dist'), join(home, 'state'), '4890'], {
-    stdio: ['ignore', 'pipe', 'inherit'],
-  });
-  await new Promise((ok, no) => {
-    server.once('error', no);
-    server.once('exit', (code) => no(new Error(`The harness exited before listening (${code})`)));
-    server.stdout.once('data', ok);
-  });
+  ({ server, request } = await startHarness(
+    join(root, 'target', profile, 'ff-harness'),
+    join(root, 'apps/desktop/dist'),
+    join(home, 'state'),
+    4890,
+  ));
 
   if (sheets) await measureSheets();
   else await measureMedia();
@@ -210,7 +207,7 @@ async function measureMedia() {
     for (;;) {
       const r = await call('snapshot', { job });
       if (['completed', 'failed', 'cancelled'].includes(r.state)) {
-        if (r.state !== 'completed') throw new Error(JSON.stringify(r));
+        if (r.state !== 'completed') throw new Error(`Measurement job ${r.state}`);
         return r;
       }
       await sleep(10);
