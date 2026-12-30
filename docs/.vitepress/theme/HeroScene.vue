@@ -2,17 +2,22 @@
 import Icon from './Icon.vue'
 
 // The four pieces are those of the QuireHut house logo, drawn softly around the hero.
-// File cards drift gently down both outer edges behind the showcase window:
-// [label, icon, accent, left, durationSeconds, delaySeconds].
+// Twelve format cards representing the full suite drift down both outer edges in two depth planes:
+// [label, icon, accent, depth, left, durationSeconds, delaySeconds].
 const sheets = [
-  ['PDF', 'pdf', 'forest', '4%', 16, 0],
-  ['DOCX', 'text', 'amber', '13%', 20, -8],
-  ['CSV', 'table', 'navy', '8%', 18, -13],
-  ['MP4', 'media', 'forest', '2%', 22, -17],
-  ['EML', 'mail', 'amber', '92%', 17, -4],
-  ['XLSX', 'table', 'forest', '83%', 19, -11],
-  ['MD', 'text', 'navy', '88%', 21, -16],
-  ['PNG', 'image', 'forest', '95%', 23, -9]
+  ['PDF', 'pdf', 'forest', 'near', '3.5%', 17, 0],
+  ['DOCX', 'text', 'navy', 'near', '12%', 21, -7],
+  ['XLSX', 'table', 'forest', 'near', '6%', 19, -12],
+  ['MD', 'book', 'amber', 'far', '16%', 25, -4],
+  ['PNG', 'image', 'amber', 'far', '1.5%', 24, -15],
+  ['MP4', 'media', 'navy', 'far', '10.5%', 26, -2],
+
+  ['JSON', 'code', 'navy', 'near', '93.5%', 18, -3],
+  ['EML', 'mail', 'amber', 'near', '84.5%', 22, -10],
+  ['CSV', 'table', 'forest', 'near', '91%', 20, -16],
+  ['OCR', 'scan', 'forest', 'far', '80.5%', 25, -6],
+  ['ZIP', 'layers', 'navy', 'far', '96%', 24, -13],
+  ['API', 'globe', 'amber', 'far', '86.5%', 27, -2]
 ]
 </script>
 
@@ -36,13 +41,15 @@ const sheets = [
         <path fill="#f09a00" d="M853 656H1066Q1066 960 853 1088Z" />
         <path class="q-sheen" fill="#c77400" d="M853 790 1010 936Q950 1030 853 1088Z" />
       </g>
+      <circle class="q-spark q-spark-1" cx="427" cy="624" r="7" fill="#4ed98a" />
+      <circle class="q-spark q-spark-2" cx="853" cy="624" r="7" fill="#f09a00" />
     </svg>
     <span
-      v-for="[name, icon, colour, left, seconds, start] in sheets"
+      v-for="[name, icon, colour, depth, left, seconds, start] in sheets"
       :key="name"
       class="q-sheet"
-      :class="'is-' + colour"
+      :class="['is-' + colour, 'is-' + depth]"
       :style="{ left, animationDuration: seconds + 's', animationDelay: start + 's' }"
-    ><Icon :name="icon" :size="22" />{{ name }}</span>
+    ><Icon :name="icon" :size="depth === 'far' ? 18 : 22" />{{ name }}</span>
   </div>
 </template>
