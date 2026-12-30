@@ -23,8 +23,8 @@
 - Check named replacements and clock changes in Developer Tools. Map label columns and save Code 39 barcodes or a ZIP of individual SVG or PNG pictures.
 - Compare an imported API description with the open project and add only new requests. Existing edits and checks stay in place.
 - Check API connections and automatic updates in Privacy. Pin Developer Tools for the session. Compare plain and formatted email, inspect message parts and find missing images without contacting a website.
-- Reopen an unchanged Word copy to refresh a linked spreadsheet table on this computer. Add numbered references, review moved paragraphs and restore wording from an earlier copy.
-- Insert numbered captions and cross-references as editable text. Check the numbers after rearranging pictures or tables.
+- Reopen an unchanged Word copy to refresh a linked spreadsheet table on this computer. Add numbered references, review moved, new and missing paragraphs and restore wording or a missing paragraph from an earlier copy.
+- Insert numbered captions and cross-references as editable text. The numbers count again when paragraphs change place or go away; check cross-references and citations in the text after rearranging.
 - Review the week, filter tasks by tags and see what another task is waiting for. Find formulas that refer to a cell on the current sheet.
 - Check which values an API request needs and review incomplete answers without losing the server’s status.
 - Check recognised words beside a scan before sending the page as text or a small table. Adjust paragraph spacing and save selected pages of a document as a PDF.
@@ -35,6 +35,9 @@
 - Find studio commands from the keyboard, move tabs without dragging and return through linked work. Show a document beside a spreadsheet, review replacements and check what a document contains before sharing.
 - Recover unfinished Quick notes when recovery is enabled. Find unfiled notes, restore a paragraph from a previous version and check which task a reminder belongs to after an outside edit.
 - Compare repeated records before joining files. Check regional number and date choices before changing cells. Review interrupted requests in History before deciding whether to try again.
+- Find formulas that use a cell in hidden rows and folded-away columns too, and go to a result there with a clear word when it stays hidden.
+- Keep the reading choices of a delimited file across reading it again when the columns keep their headings, and show the changes of saved cleaning steps again when their panel reopens.
+- Warn about a linked sheet in an OpenDocument workbook when opening it, as with outside links in Excel files.
 
 ## 1.3.3 · Keep earlier files and work across retries
 
