@@ -1330,7 +1330,7 @@ test('CI links with faster linkers in every command that compiles, and no instal
   ok(!/profile\.release|\blto\b/.test(profile));
   // Other settings in one of them would compile every library once more.
   const commands = [...workflow.matchAll(/ -- cargo (?:build|clippy|test) .*/g)].map(([command]) => command);
-  strictEqual(commands.length, 5);
+  strictEqual(commands.length, 7);
   for (const command of commands) ok(/ --config \.github\/ci-profile\.toml /.test(command), command);
   // The Rust tests, doctests and Linux builds now run from the parallel runner, which keeps the same profile.
   match(workflow, /node \.github\/ci-parallel-runner\.mjs tests/);
@@ -1597,15 +1597,46 @@ test('Linux lint restores the libraries of main, reads Linux once and then only 
   ok(cache < clippy);
   ok(format < clippy && clippy < targets && targets < platform);
   for (const step of [format, clippy, targets, platform]) ok(!/continue-on-error|^        if:/m.test(steps[step]), steps[step]);
-  // The step "Clippy" has read the whole workspace for Linux. Nothing in the workflow compiles that a second time:
-  // the script is started once, with the option that leaves this system out, and no other step names the Linux target.
+  // The default Linux workspace is linted once. The preview check selects only the desktop package;
+  // the platform script leaves this system out, and no other step names the Linux target.
   strictEqual(workflow.split('platform-clippy.mjs').length, 2);
-  strictEqual(jobs['lint-linux'].split('cargo clippy ').length, 2);
+  strictEqual(steps.filter((step) => /cargo clippy .*--workspace /.test(step)).length, 1);
   ok(!/--target[ =]x86_64-unknown-linux-gnu/.test(workflow));
   // Windows keeps its own native Clippy and does not repeat the cross-target check.
   const windows = stepsOf(jobs['lint-windows']);
   ok(windows.some((step) => /cargo clippy --config \.github\/ci-profile\.toml --locked --workspace --all-targets -- -D warnings/.test(step)));
   ok(!/platform-clippy/.test(jobs['lint-windows']));
+});
+
+test('project preview lints and security tests run once on manual Linux jobs only', () => {
+  const jobs = jobsOf(workflow);
+  const checks = [
+    ['lint-linux', 'Project preview Clippy', 'Clippy',
+      'cargo clippy --config .github/ci-profile.toml --locked -p quirehut-desktop --all-targets --features quirehut-desktop/project-preview -- -D warnings'],
+    ['test', 'Project preview security tests', 'Rust tests',
+      'cargo test --config .github/ci-profile.toml --locked -p quirehut-desktop --features quirehut-desktop/project-preview browser::'],
+  ];
+  for (const [job, name, after, command] of checks) {
+    const steps = stepsOf(jobs[job]);
+    const selected = steps.filter((step) => valueOf(step, 'name') === name);
+    strictEqual(selected.length, 1, name);
+    const step = selected[0];
+    // A trailing colon ends a YAML key when the command is a plain scalar.
+    ok(!/^ +run: .*: *$/m.test(step), name);
+    strictEqual(valueOf(step, 'run'), `node .github/ci-report.mjs run "${name}" -- ${command}`);
+    strictEqual(valueOf(step, 'if'), "github.event_name == 'workflow_dispatch' && runner.os == 'Linux'");
+    ok(!/continue-on-error/.test(step));
+    strictEqual(steps.indexOf(step), steps.findIndex((other) => valueOf(other, 'name') === after) + 1);
+    const runs = new Function('github', 'runner', `return (${valueOf(step, 'if')})`);
+    for (const event of ['workflow_dispatch', 'pull_request', 'push', 'schedule', ''])
+      for (const os of ['Linux', 'macOS', 'Windows', ''])
+        strictEqual(runs({ event_name: event }, { os }), event === 'workflow_dispatch' && os === 'Linux', `${name}: ${event} ${os}`);
+  }
+  const preview = Object.entries(jobs).flatMap(([job, source]) =>
+    stepsOf(source).filter((step) => step.includes('quirehut-desktop/project-preview')).map((step) => [job, valueOf(step, 'name')]),
+  );
+  deepStrictEqual(preview, checks.map(([job, name]) => [job, name]));
+  strictEqual(workflow.split('quirehut-desktop/project-preview').length, 3);
 });
 
 test('the tests start beside the lints, and only scope and preflight can hold them back', () => {
@@ -1726,7 +1757,7 @@ test('workflow outputs written by printf end with actual newlines', () => {
   }
 });
 
-test('every build of the tests compiles the whole workspace', () => {
+test('default test builds compile the workspace and preview security tests select only the desktop', () => {
   // The features name one package, and tests start programs of others. A build of the selected packages alone
   // stops with "none of the selected packages contains these features", or leaves out a program that a test starts.
   const runner = readFileSync('.github/ci-parallel-runner.mjs', 'utf8');
@@ -1734,8 +1765,11 @@ test('every build of the tests compiles the whole workspace', () => {
     ...[...workflow.matchAll(/cargo (?:build|test) --config [^\n]*/g)].map((m) => m[0]),
     ...[...runner.matchAll(/\[\s*'(?:build|test)',\s*'--config'[^\]]*\]/g)].map((m) => m[0]),
   ];
-  strictEqual(builds.length, 5);
-  for (const build of builds) ok(build.includes('--workspace'), build);
+  strictEqual(builds.length, 6);
+  strictEqual(builds.filter((build) => build.includes('--workspace')).length, 5);
+  deepStrictEqual(builds.filter((build) => !build.includes('--workspace')), [
+    'cargo test --config .github/ci-profile.toml --locked -p quirehut-desktop --features quirehut-desktop/project-preview browser::',
+  ]);
 });
 
 test('a production run keeps its Rust libraries when a test fails, but never an unfinished build', () => {
@@ -1749,7 +1783,8 @@ test('a production run keeps its Rust libraries when a test fails, but never an 
   ok(keep < at('name: Rust tests'));
   // Every system builds in these two steps, and no other step of the job compiles the workspace.
   for (const name of ['Build the programs', 'Build the tests']) ok(!/runner\.os/.test(valueOf(steps[at('name: ' + name)], 'if') ?? ''), name);
-  strictEqual(steps.filter((step) => /cargo (?:build|test) |ci-parallel-runner\.mjs build/.test(step)).length, 2);
+  strictEqual(steps.filter((step) => /cargo (?:build|test) [^\n]*--workspace|ci-parallel-runner\.mjs build/.test(step)).length, 2);
+  strictEqual(steps.filter((step) => /cargo (?:build|test) |ci-parallel-runner\.mjs build/.test(step)).length, 3);
   match(steps[keep], /\n        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs\/heads\/main'\n/);
   match(steps[keep], /run: echo "CACHE_ON_FAILURE=true" >> "\$GITHUB_ENV"/);
   strictEqual(workflow.split('CACHE_ON_FAILURE').length, 2);

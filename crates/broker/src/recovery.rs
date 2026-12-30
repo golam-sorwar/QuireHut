@@ -10,9 +10,11 @@ use ff_core::{
 use ff_export::Identity;
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashMap,
     fs,
     io::{self, BufRead, BufReader, BufWriter, Read, Write},
     path::{Path, PathBuf},
+    sync::{Mutex, RwLock, RwLockReadGuard},
     time::{SystemTime, UNIX_EPOCH},
 };
 use ts_rs::TS;
@@ -59,6 +61,8 @@ pub struct Kept {
 pub struct Draft {
     pub path: Option<PathBuf>,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) article: Option<crate::markdown::Article>,
     /// A mark of the file as it was read or written last.
     pub known: Option<u64>,
     pub agreed: Option<bool>,
@@ -148,6 +152,9 @@ impl Drop for ReviewParts {
 pub struct Recovery {
     root: PathBuf,
     run: String,
+    pub(crate) writers: RwLock<()>,
+    /// A closed or discarded transfer stays taken for this run, even without a recovery copy.
+    pub(crate) articles: Mutex<HashMap<String, String>>,
 }
 fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
@@ -173,7 +180,13 @@ impl Recovery {
         Self {
             root: cache.join("unsaved"),
             run: run.into(),
+            writers: RwLock::default(),
+            articles: Mutex::default(),
         }
+    }
+    /// Check the preference under this guard so opting out waits for earlier writes.
+    pub(crate) fn writing(&self) -> RwLockReadGuard<'_, ()> {
+        self.writers.read().unwrap_or_else(|e| e.into_inner())
     }
     pub fn root(&self) -> &Path {
         &self.root
@@ -229,7 +242,12 @@ impl Recovery {
     }
 
     pub(crate) fn clear_inactive(&self, work: &Path) -> Result<()> {
-        self.end();
+        // The current run still holds its workspace lock, so the loop below skips it.
+        if let Err(e) = fs::remove_dir_all(self.own()) {
+            if e.kind() != io::ErrorKind::NotFound {
+                return Err(e.into());
+            }
+        }
         if !self.root.try_exists()? {
             return Ok(());
         }
@@ -258,20 +276,77 @@ impl Recovery {
         fs::write(&part, out)?;
         Ok(fs::rename(part, self.own().join(format!("{s}-log")))?)
     }
-    /// Adds steps, so that a long document is not written again for every letter.
-    pub fn add_steps(&self, s: &str, steps: &[MdStep]) -> Result<()> {
+    /// Returns false when a previous opt-out removed the log and a full copy is needed.
+    pub fn add_steps(&self, s: &str, steps: &[MdStep]) -> Result<bool> {
         let mut out = vec![];
         for x in steps {
             out.extend(line(x)?);
         }
-        let mut f = fs::OpenOptions::new()
+        let mut f = match fs::OpenOptions::new()
             .append(true)
-            .open(self.own().join(format!("{s}-log")))?;
-        Ok(f.write_all(&out)?)
+            .open(self.own().join(format!("{s}-log")))
+        {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+            result => result?,
+        };
+        f.write_all(&out)?;
+        Ok(true)
     }
     pub fn has_draft(&self, id: &str) -> bool {
         self.split(id)
             .is_ok_and(|(dir, s)| dir.join(format!("{s}-log")).is_file())
+    }
+    /// Check only the requested article, never a different draft with the same title.
+    pub(crate) fn previous_article(&self, key: &str) -> Result<Option<String>> {
+        let runs = match fs::read_dir(&self.root) {
+            Ok(runs) => runs,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        let mut found = None;
+        for (i, run) in runs.enumerate() {
+            if i >= 10_000 {
+                return Err(FfError::invalid("too many recovery folders to check"));
+            }
+            let run = run?;
+            let name = run.file_name().to_string_lossy().into_owned();
+            if !plain(&name) || name == self.run || !run.file_type()?.is_dir() {
+                continue;
+            }
+            let dir = run.path();
+            match dir.join(format!("{key}-log")).symlink_metadata() {
+                Ok(m) if m.is_file() => {}
+                Ok(_) => return Err(FfError::InputChanged),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e.into()),
+            }
+            if !dir.join(format!("{key}-base")).symlink_metadata()?.is_file() {
+                return Err(FfError::InputChanged);
+            }
+            let work = self.root.with_file_name("work").join(&name);
+            if ff_jobs::notes::goes_on(&work) || found.is_some() {
+                return Err(FfError::invalid("this article is already in another session"));
+            }
+            found = Some(format!("{name}/{key}"));
+        }
+        Ok(found)
+    }
+    /// A checkpoint with later edits is not proof that recovery will show the received text.
+    pub(crate) fn confirms_article(&self, key: &str, article: &crate::markdown::Article, text: &[u8]) -> bool {
+        let dir = self.own();
+        let log = dir.join(format!("{key}-log"));
+        let base = dir.join(format!("{key}-base"));
+        if !log.symlink_metadata().is_ok_and(|m| m.is_file() && m.len() <= 1 << 20) {
+            return false;
+        }
+        let Ok(header) = fs::read(log) else { return false };
+        let Some(line) = header.strip_suffix(b"\n") else {
+            return false;
+        };
+        !line.contains(&b'\n')
+            && serde_json::from_slice::<Draft>(line).is_ok_and(|d| d.article.as_ref() == Some(article))
+            && fs::symlink_metadata(&base).is_ok_and(|m| m.is_file() && m.len() == text.len() as u64)
+            && fs::read(base).is_ok_and(|bytes| bytes == text)
     }
     /// The notes on a document, its copy, and the steps. A last line that was cut off is left out.
     pub fn draft(&self, id: &str) -> Result<(Draft, PathBuf, Vec<MdStep>)> {
@@ -544,6 +619,18 @@ impl Recovery {
             .ok_or_else(|| FfError::invalid("the document is no longer available"))
     }
     pub fn forget(&self, id: &str) -> Result<()> {
+        let (dir, s) = self.split(id)?;
+        if s.starts_with("studio") {
+            let mut articles = self.articles.lock().unwrap_or_else(|e| e.into_inner());
+            if dir.join(format!("{s}-log")).is_file() {
+                articles.entry(s.into()).or_default();
+            }
+        }
+        Self::remove(&dir, s);
+        Ok(())
+    }
+    /// The replacement already owns the transfer under the article lock.
+    pub(crate) fn replaced_draft(&self, id: &str) -> Result<()> {
         let (dir, s) = self.split(id)?;
         Self::remove(&dir, s);
         Ok(())

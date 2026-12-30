@@ -94,9 +94,9 @@ test('adding a stray file larger than 3 MiB fails and reports its exact filename
 
 test('a shrinking installer cannot hide another download growing past three MB', (t) => {
   const { pkgDir, baseline } = makeFixture(t);
-  const args = ['--package', pkgDir, '--target', 'windows-x64', '--baseline', baseline, '--max-growth-bytes', '3000000'];
-  const standard = join(pkgDir, 'standard.exe');
-  const full = join(pkgDir, 'full.exe');
+  const args = ['--package', pkgDir, '--target', 'windows-x64', '--baseline', baseline];
+  const standard = join(pkgDir, 'QuireHut-windows-x64-standard-setup.exe');
+  const full = join(pkgDir, 'QuireHut-windows-x64-setup.exe');
   writeFileSync(standard, Buffer.alloc(1000));
   writeFileSync(full, Buffer.alloc(4000000));
   assert.equal(runGuard([...args, '--update']).status, 0);
@@ -106,8 +106,55 @@ test('a shrinking installer cannot hide another download growing past three MB',
   writeFileSync(standard, Buffer.alloc(3001001));
   const result = runGuard(args);
   assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /standard\.exe.*3000001/);
+  assert.match(result.stderr, /standard-setup\.exe.*3000001/);
+  assert.notEqual(runGuard([...args, '--max-growth-mib', '3']).status, 0);
   assert.equal(runGuard([...args, '--reason', 'Added offline format support']).status, 0);
+
+  writeFileSync(standard, Buffer.alloc(2001000));
+  writeFileSync(full, Buffer.alloc(5000001));
+  const combined = runGuard([...args, '--max-growth-bytes', '3000000']);
+  assert.equal(combined.status, 1);
+  assert.match(combined.stderr, /windows-x64" grew by \+3000001/);
+});
+
+test('a growth reason cannot excuse a missing installer or a missing size for a new installer', (t) => {
+  const { pkgDir, baseline } = makeFixture(t);
+  const args = ['--package', pkgDir, '--target', 'macos-intel', '--baseline', baseline];
+  const check = [...args, '--allow-missing-baseline', '--reason', 'Approved growth'];
+  const image = join(pkgDir, 'QuireHut-macos-intel.dmg');
+  writeFileSync(image, 'image');
+  const missing = runGuard(check);
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /no baseline recorded.*macos-intel/i);
+  assert.equal(runGuard([...args, '--update']).status, 0);
+  const extra = join(pkgDir, 'extra.dmg');
+  writeFileSync(extra, 'new');
+  const added = runGuard(check);
+  assert.equal(added.status, 1);
+  assert.match(added.stderr, /baseline.*extra\.dmg/i);
+  rmSync(extra);
+  writeFileSync(image, '');
+  assert.equal(runGuard(check).status, 1);
+  rmSync(image);
+  const removed = runGuard(check);
+  assert.equal(removed.status, 1);
+  assert.match(removed.stderr, /missing.*QuireHut-macos-intel\.dmg/i);
+});
+
+test('release targets require every collected installer even if it is absent from both lists', (t) => {
+  const { work, baseline } = makeFixture(t);
+  const dir = join(work, 'installers');
+  mkdirSync(dir);
+  const args = ['--package', dir, '--target', 'windows-x64', '--baseline', baseline];
+  writeFileSync(join(dir, 'QuireHut-windows-x64-setup.exe'), 'offline');
+  assert.equal(runGuard([...args, '--update']).status, 0);
+  const missing = runGuard(args);
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /missing.*QuireHut-windows-x64-standard-setup\.exe/i);
+  writeFileSync(join(dir, 'QuireHut-windows-x64-standard-setup.exe'), 'standard');
+  const unmatched = runGuard([...args, '--reason', 'Approved growth']);
+  assert.equal(unmatched.status, 1);
+  assert.match(unmatched.stderr, /baseline.*QuireHut-windows-x64-standard-setup\.exe/i);
 });
 
 test('growth at or below 3 MiB passes cleanly', (t) => {

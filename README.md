@@ -19,6 +19,8 @@ Work on PDFs, scans, pictures, video and sound. Edit workbooks in [Spreadsheet S
 
 ## Download
 
+**Before upgrading from 1.3.0 or 1.3.1:** Copy the addresses you need from [Browser](docs/help.md#browser-and-writing-assistant). Save important drafts and any articles you sent to Markdown Studio as files, then close Browser before installing. Public releases after 1.3.1 disable Browser, including Reader Mode, on every system.
+
 [**Help me choose an installer →**](https://quirehut.golamsorwar.com/start.html) or pick your computer below to download the [latest release](https://github.com/golam-sorwar/QuireHut/releases/latest).
 
 | System | Download | Size (v1.3.1) |
@@ -105,9 +107,11 @@ Choose the Debian package for Ubuntu 24.04 or Debian 13 and later. On other rece
 
 ### Browser and Writing Assistant
 
-Search for [Browser](docs/help.md#browser-and-writing-assistant) on Home to find something on the web, bookmark a page or read public HTTPS content in **Reader Mode**. The window starts locally. Review a destination before connecting. For sign-ins and interactive sites, use **Open in default browser**. The downloads on every system work this way. Interactive pages are a [preview for developers](docs/help.md#test-a-local-project-on-linux) who build QuireHut on Linux themselves.
+Versions 1.3.0 and 1.3.1 enabled Reader Mode by default. In both versions, Browser drafts last only until you close the window. After upgrading past 1.3.1, bookmarks, saved tab addresses and preferences stay on this device. You can’t manage them in Browser, and QuireHut won’t transfer them to your usual browser automatically.
 
-Enable **Writing Assistant** in Settings to review selected text in a Browser draft or Markdown Studio. Basic edits work offline. In Browser, you can choose your own running Ollama service.
+**Writing Assistant** remains available for offline edits in Markdown Studio. In compatible local trials on Linux and Windows, enable Browser in **Settings → Manage Features** to use Browser drafts or the optional local Ollama action. These trials are unavailable on Mac.
+
+In a trial build, **Keep unfinished work** can retain one Browser draft. Check its recovery message or send it to Markdown Studio and save it. Website edits and temporary sign-ins are not recovered. Browser close review also applies before quitting, installing an update, disabling Browser or resetting features; **Keep open** and **Send to Studio** cancel that action.
 
 ## First steps
 

@@ -8,7 +8,7 @@
 //!    or notifications).
 //! 3. Expose zero desktop IPC bridges, custom schemes, or document handles to page content.
 use super::{
-    address::{classify, Intent},
+    address::{classify, search_needs_confirmation, Intent},
     project::{Movement, Status},
     reader, Action, Host,
 };
@@ -22,17 +22,56 @@ mod linux;
 mod stub;
 
 /// Minimum WebView2 runtime version required for fail-closed per-tab isolation on Windows.
-#[cfg(test)]
+#[cfg(any(test, windows))]
 pub const MIN_WEBVIEW2_VERSION: (u32, u32, u32, u32) = (101, 0, 1210, 39);
 
 /// Minimum WebKitGTK version required for named-world selection and native Save dialogs on Linux.
-#[cfg(all(target_os = "linux", feature = "project-preview"))]
+#[cfg(target_os = "linux")]
 pub const MIN_WEBKITGTK_VERSION: (u32, u32) = (2, 40);
 
 /// Returns true iff a detected WebView2 runtime version meets the fail-closed minimum gate.
-#[cfg(test)]
+#[cfg(any(test, windows))]
 pub fn webview2_version_supported(version: (u32, u32, u32, u32)) -> bool {
     version >= MIN_WEBVIEW2_VERSION
+}
+
+#[cfg(any(target_os = "linux", windows, test))]
+fn version_parts<const N: usize>(version: &str) -> Option<[u32; N]> {
+    let mut parts = version.split('.');
+    let mut numbers = [0; N];
+    for number in &mut numbers {
+        let part = parts.next()?;
+        if !part.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        *number = part.parse().ok()?;
+    }
+    parts.next().is_none().then_some(numbers)
+}
+
+pub(crate) fn reader_available() -> bool {
+    if env!("QUIREHUT_BROWSER_MODE") == "off" {
+        return false;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        wry::webview_version()
+            .ok()
+            .and_then(|v| version_parts(&v))
+            .is_some_and(|[major, minor, _]| (major, minor) >= MIN_WEBKITGTK_VERSION)
+    }
+    #[cfg(windows)]
+    {
+        wry::webview_version()
+            .ok()
+            .and_then(|v| version_parts(&v))
+            .is_some_and(|[a, b, c, d]| webview2_version_supported((a, b, c, d)))
+    }
+    // No approved WebKit bundle floor yet. Its version is not a macOS version.
+    #[cfg(not(any(target_os = "linux", windows)))]
+    {
+        false
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -150,6 +189,26 @@ fn valid_local_project_path(path: &str) -> bool {
         )
 }
 
+// A destination eligible for toolbar review is not necessarily safe for a page to open.
+fn public_destination(url: &Url) -> Option<Intent> {
+    if !reader::allowed(url) {
+        return None;
+    }
+    let intent = classify(url.as_str(), "");
+    match &intent {
+        // Reordered parameters or an escaped q can hide a sensitive query
+        // from the exact search format. They cannot receive a search review.
+        Intent::Read(target) if target == url && !search_needs_confirmation(url) => Some(intent),
+        Intent::Search(target) if target == url => Some(intent),
+        _ => None,
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "project-preview"))]
+pub(super) fn public_navigation(url: &Url) -> bool {
+    matches!(public_destination(url), Some(Intent::Read(_)))
+}
+
 impl SessionSpec {
     /// Centralized fail-closed validation called by every `NativeSessionBackend::open`.
     pub(crate) fn validate(&self) -> std::result::Result<(), BackendError> {
@@ -176,9 +235,7 @@ impl SessionSpec {
                 }
             }
             SessionMode::PublicBrowse => {
-                let ok = reader::allowed(&self.url)
-                    && matches!(classify(self.url.as_str(), ""), Intent::Read(_) | Intent::Search(_));
-                if !ok {
+                if public_destination(&self.url).is_none() {
                     return Err(BackendError("URL is not a permitted public HTTPS destination.".into()));
                 }
             }
@@ -199,11 +256,9 @@ pub trait NativeSessionBackend {
 }
 
 /// UI-thread-bound (`!Send`, `?Sync`) isolated native browsing session.
+/// Each adapter must handle every operation, including refusal and cancellation.
 pub trait NativeSession {
     fn mode(&self) -> SessionMode;
-    fn live(&self) -> bool {
-        self.mode() == SessionMode::PublicBrowse
-    }
     fn status(&self) -> Status;
     fn origin(&self) -> String;
     fn navigate(&self, url: &Url) -> bool;
@@ -220,36 +275,34 @@ pub trait NativeSession {
     fn downloading(&self) -> bool;
     #[cfg(feature = "project-preview")]
     fn cancel_download(&self, id: u64);
-
-    fn download_snapshot(&self) -> serde_json::Value {
-        serde_json::Value::Null
-    }
+    fn download_snapshot(&self) -> serde_json::Value;
     #[cfg(feature = "project-preview")]
-    fn dismiss_download(&self, _id: u64) {}
+    fn dismiss_download(&self, id: u64);
     #[cfg(feature = "project-preview")]
-    fn acknowledge_download(&self) {}
+    fn acknowledge_download(&self);
     #[cfg(feature = "project-preview")]
-    fn find(&self, _command: &str) {}
+    fn find(&self, command: &str);
     #[cfg(feature = "project-preview")]
-    fn take_origin_change(&self) -> bool {
-        false
-    }
+    fn take_origin_change(&self) -> bool;
     #[cfg(feature = "project-preview")]
-    fn changed(&self) -> bool {
-        false
-    }
+    fn changed(&self) -> bool;
     #[cfg(feature = "project-preview")]
-    fn focus_content(&self) {}
+    fn focus_content(&self);
     #[cfg(feature = "project-preview")]
-    fn link_revision_current(&self, _revision: u64) -> bool {
-        false
-    }
+    fn link_revision_current(&self, revision: u64) -> bool;
     #[cfg(feature = "project-preview")]
-    fn read_site_selection(&self, _serial: u64, _proxy: EventLoopProxy<Action>) {}
+    fn read_site_selection(&self, serial: u64, proxy: EventLoopProxy<Action>);
     #[cfg(feature = "project-preview")]
-    fn finish_site_selection(&self, _serial: u64, _replacement: Option<String>, _proxy: EventLoopProxy<Action>) {}
+    fn finish_site_selection(&self, serial: u64, replacement: Option<String>, proxy: EventLoopProxy<Action>);
     #[cfg(target_os = "linux")]
-    fn reorder_in(&self, _container: &gtk::Box, _position: i32) {}
+    fn reorder_in(&self, container: &gtk::Box, position: i32);
+}
+
+impl dyn NativeSession {
+    // An adapter cannot promote a local project to public browsing.
+    pub fn live(&self) -> bool {
+        self.mode() == SessionMode::PublicBrowse
+    }
 }
 
 pub(crate) fn active() -> &'static dyn NativeSessionBackend {
@@ -271,6 +324,16 @@ mod tests {
 
     #[test]
     fn webview2_version_gate_fails_closed_below_minimum() {
+        assert_eq!(version_parts("101.0.1210.39"), Some([101, 0, 1210, 39]));
+        for invalid in [
+            "",
+            "101.0.1210",
+            "101.0.1210.39 beta",
+            "101.0.1210.39.1",
+            "101.+0.1210.39",
+        ] {
+            assert_eq!(version_parts::<4>(invalid), None);
+        }
         assert!(!webview2_version_supported((100, 0, 1185, 50)));
         assert!(!webview2_version_supported((101, 0, 1210, 38)));
         assert!(webview2_version_supported((101, 0, 1210, 39)));

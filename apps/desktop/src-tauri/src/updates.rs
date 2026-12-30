@@ -1,4 +1,5 @@
 //! Only the native shell can reach GitHub. The webview never supplies a URL, key, path or package.
+use crate::{browser_process::DesktopFeatures, quick};
 use ff_broker::Broker;
 use serde::Serialize;
 use std::{
@@ -13,7 +14,7 @@ use std::{
 use tauri::utils::{config::BundleType, platform::bundle_type};
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem, Submenu, HELP_SUBMENU_ID},
-    AppHandle, Emitter, Manager, State,
+    AppHandle, Emitter, Listener, Manager, State, WebviewWindow,
 };
 use tauri_plugin_updater::{Error, Update, UpdaterExt};
 use tokio::sync::oneshot;
@@ -330,22 +331,64 @@ fn replace_appimage(program: &std::path::Path, bytes: &[u8], ready: impl FnOnce(
     directory.sync_all().map_err(|_| "durability")
 }
 
+async fn close_browser<R: tauri::Runtime>(
+    main: &WebviewWindow<R>,
+    close: impl FnOnce() -> Result<()> + Send + 'static,
+) -> Result<()> {
+    // A last transfer can still be waiting for its tab when the helper exits.
+    // Let Studio receive it and require a fresh install decision.
+    let (sent, mut handoff) = oneshot::channel();
+    let listener = main.once("browser-studio-handoff", move |_| {
+        let _ = sent.send(());
+    });
+    let closed = tauri::async_runtime::spawn_blocking(close).await;
+    main.unlisten(listener);
+    if !matches!(closed, Ok(Ok(()))) {
+        return Err("browser");
+    }
+    if handoff.try_recv().is_ok() {
+        return Err("work");
+    }
+    Ok(())
+}
+
+fn check_work(broker: &Broker) -> Result<()> {
+    if broker.unsaved() != 0 || broker.busy() != 0 || broker.work().files != 0 {
+        return Err("work");
+    }
+    Ok(())
+}
+
 #[tauri::command]
-pub async fn install_update(app: AppHandle, state: State<'_, Updates>, broker: State<'_, Arc<Broker>>) -> Result<()> {
+pub async fn install_update(
+    app: AppHandle,
+    state: State<'_, Updates>,
+    broker: State<'_, Arc<Broker>>,
+    features: State<'_, Arc<DesktopFeatures>>,
+) -> Result<()> {
     if !supported() {
         return Err("development");
     }
     let mut slot = state.package.try_lock().map_err(|_| "busy")?;
     let package = slot.as_mut().ok_or("expired")?;
-    if broker.unsaved() != 0 || broker.busy() != 0 || broker.work().files != 0 {
-        return Err("work");
-    }
+    check_work(&broker)?;
     let file = package
         .file
         .as_ref()
         .ok_or("expired")?
         .try_clone()
         .map_err(|_| "storage")?;
+    let main = app.get_webview_window("main").ok_or("work")?;
+    let browser = features.inner().clone();
+    // Keep Studio available for a final send while Browser asks about a draft.
+    if let Err(error) = close_browser(&main, move || browser.close()).await {
+        features.resume();
+        return Err(error);
+    }
+    let Ok(_lifetime) = features.installation_lock() else {
+        features.resume();
+        return Err("browser");
+    };
     let release = package.release.clone();
     let b = broker.inner().clone();
     #[cfg(target_os = "linux")]
@@ -354,16 +397,23 @@ pub async fn install_update(app: AppHandle, state: State<'_, Updates>, broker: S
     // Windows ends this program inside the installer, so an open quick note is kept before anything is replaced.
     if !crate::quick::finish(&app).await {
         state.installing.store(false, Ordering::Release);
+        features.resume();
         return Err("note");
     }
     let result = tauri::async_runtime::spawn_blocking(move || {
         let bytes = package_bytes(&file)?;
         let ready = || {
-            if b.unsaved() != 0 || b.busy() != 0 || b.work().files != 0 {
-                Err("work")
-            } else {
-                Ok(())
+            // Windows can exit inside install. Ask the page about local edits before handing over.
+            let (answer, reply) = std::sync::mpsc::sync_channel(1);
+            main.eval_with_callback("window.quireHutUpdateReady?.() === true", move |value| {
+                let _ = answer.try_send(value == "true");
+            })
+            .map_err(|_| "work")?;
+            if reply.recv_timeout(Duration::from_secs(3)) != Ok(true) || main.get_webview_window(quick::LABEL).is_some()
+            {
+                return Err("work");
             }
+            check_work(&b)
         };
         #[cfg(target_os = "linux")]
         if matches!(bundle_type(), Some(BundleType::AppImage)) {
@@ -398,6 +448,7 @@ pub async fn install_update(app: AppHandle, state: State<'_, Updates>, broker: S
             package.file = None;
         }
         state.installing.store(false, Ordering::Release);
+        features.resume();
     }
     result?;
     app.request_restart();
@@ -422,8 +473,10 @@ fn own_quit<R: tauri::Runtime>(app: &AppHandle<R>, menu: &Menu<R>) -> tauri::Res
             };
             if old.text()? == abrupt {
                 list.remove_at(at)?;
-                let keys = cfg!(target_os = "macos").then_some("CmdOrCtrl+Q");
-                list.insert(&MenuItem::with_id(app, QUIT, "Quit QuireHut", true, keys)?, at)?;
+                list.insert(
+                    &MenuItem::with_id(app, QUIT, "Quit QuireHut", true, Some("CmdOrCtrl+Q"))?,
+                    at,
+                )?;
             }
         }
     }
@@ -433,6 +486,17 @@ fn own_quit<R: tauri::Runtime>(app: &AppHandle<R>, menu: &Menu<R>) -> tauri::Res
 pub fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let menu = Menu::default(app)?;
     own_quit(app, &menu)?;
+    #[cfg(target_os = "linux")]
+    {
+        // GTK has no default Quit item to replace.
+        let file = Submenu::with_items(
+            app,
+            "File",
+            true,
+            &[&MenuItem::with_id(app, QUIT, "Quit QuireHut", true, Some("Ctrl+Q"))?],
+        )?;
+        menu.prepend(&file)?;
+    }
     if let Some(item) = menu.get(HELP_SUBMENU_ID) {
         if let Some(help) = item.as_submenu() {
             help.append(&MenuItem::with_id(
@@ -479,6 +543,18 @@ pub fn menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
     if event.id.as_ref() == QUIT {
         return crate::quit(app);
     }
+    // Tray events reach this handler too. Dispatch the shared action only here.
+    if event.id.as_ref() == crate::tray::OPEN_BROWSER {
+        use tauri_plugin_dialog::DialogExt;
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            if let Err(message) = crate::browser_process::open_browser(app.clone(), app.state()).await {
+                crate::tray::refresh_browser(&app);
+                app.dialog().message(message).title("Browser").show(|_| {});
+            }
+        });
+        return;
+    }
     if let Some(action) = event.id.as_ref().strip_prefix("capture:") {
         if action == "show-main" {
             if let Some(w) = app.get_webview_window("main") {
@@ -511,6 +587,28 @@ mod tests {
     use std::io::Read;
     #[cfg(any(target_os = "macos", all(target_os = "linux", target_arch = "x86_64")))]
     use std::io::Seek;
+
+    #[test]
+    fn a_cancelled_close_or_last_studio_transfer_stops_installation() {
+        let app = tauri::test::mock_app();
+        let main = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .unwrap();
+        tauri::async_runtime::block_on(async {
+            for reason in ["cancelled", "timeout"] {
+                assert_eq!(close_browser(&main, move || Err(reason)).await, Err("browser"));
+            }
+            let handle = app.handle().clone();
+            let sent = close_browser(&main, move || {
+                handle.emit_to("main", "browser-studio-handoff", ()).unwrap();
+                Ok(())
+            })
+            .await;
+            assert_eq!(sent, Err("work"));
+            assert_eq!(close_browser(&main, || Ok(())).await, Ok(()));
+        });
+    }
+
     #[test]
     fn only_a_versioned_github_asset_is_allowed() {
         #[cfg(all(target_os = "windows", target_arch = "x86_64"))]

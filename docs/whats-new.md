@@ -2,6 +2,16 @@
 
 <ReleaseSummary />
 
+## Changes in 1.3.2 {#new-in-1-3-2}
+
+<AvailabilityNotice min="1.3.2" />
+
+**Before upgrading from 1.3.0 or 1.3.1**, copy important addresses from Browser, save drafts and articles as files, then close Browser. Version 1.3.2 disables Browser and Reader Mode on every system. Saved bookmarks, tab addresses and preferences stay on this computer, but you won’t be able to open them in Browser. [Read the upgrade advice](help.md#browser-and-writing-assistant)
+
+- **Unfinished work:** Choosing Quit a second time no longer counts as permission to discard work. If QuireHut cannot clear recovery copies, it tells you and keeps the previous setting.
+- **Writing Assistant:** You can still rewrite selected text offline in Markdown Studio.
+- **API Studio:** The webhook inbox asks for a new token each time you start it. Use **Copy token** to set up your local test client. [Read the guide](developer-tools.md#api-studio)
+
 ## Fixed in 1.3.1 {#new-in-1-3-1}
 
 <AvailabilityNotice min="1.3.1" />

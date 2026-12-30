@@ -20,9 +20,9 @@ const cards = [
     key: 'browser',
     icon: 'browser',
     name: 'Browser',
-    summary: 'Search, save bookmarks and open pages in Reader Mode. Browse runs interactive sites where supported.',
+    summary: 'Read public articles in Reader Mode without page scripts or cookies. Review each address before connecting.',
     runtime:
-      'Review the destination before connecting. Interactive browsing and local projects require a compatible preview build. Temporary sign-ins end when you close their tabs.',
+      'Enabling Browser opens no pages. Disabling it keeps your saved data. Interactive sites and local projects need a compatible preview build.',
   },
   {
     id: 'writing-assistant',
@@ -43,7 +43,14 @@ const cards = [
     runtime: '',
   },
 ] as const;
-const labels = { ready: 'Ready', disabled: 'Disabled', setup: 'Setup needed', removed: 'Removed', repair: 'Repair needed' };
+const browserLabels = { ready: 'Enabled', disabled: 'Off', unavailable: 'Unavailable in this version' };
+const labels = {
+  ready: 'Ready',
+  disabled: 'Disabled',
+  setup: 'Setup needed',
+  removed: 'Removed',
+  repair: 'Repair needed',
+};
 async function change(id: Feature, action: Change) {
   if (changing.value) return;
   await refreshFeatures(id, action);
@@ -70,9 +77,18 @@ function confirm() {
         <header class="row wrap">
           <span class="symbol"><AppIcon :name="card.icon" :size="19" /></span>
           <h3 class="grow">{{ card.name }}</h3>
-          <span class="state" :class="{ ready: features[card.key] === 'ready' }">{{ labels[features[card.key]] }}</span>
+          <span class="state" :class="{ ready: features[card.key] === 'ready' }">
+            {{ card.id === 'browser' ? browserLabels[features.browser] : labels[features[card.key]] }}
+          </span>
         </header>
-        <p>{{ card.summary }}</p>
+        <p v-if="card.id === 'browser' && features.browser === 'unavailable'">
+          Browser isn’t available in this build or on this system. Use your default browser instead. Your saved Browser data stays
+          on this device.
+        </p>
+        <p v-else-if="card.id === 'writing-assistant' && features.browser === 'unavailable'">
+          Select text in Markdown Studio’s source view and right-click to review a rewrite before replacing it.
+        </p>
+        <p v-else>{{ card.summary }}</p>
         <template v-if="card.id === 'sample-guide'">
           <p class="meta">
             {{ features.guideBytes.toLocaleString() }} bytes installed · {{ features.guideSourceBytes.toLocaleString() }} source
@@ -84,6 +100,12 @@ function confirm() {
             <p class="notes">{{ features.guideText }}</p>
           </details>
         </template>
+        <p v-else-if="card.id === 'browser' && features.browser === 'unavailable'" class="meta">
+          You can still use Writing Assistant in Markdown Studio.
+        </p>
+        <p v-else-if="card.id === 'writing-assistant' && features.browser === 'unavailable'" class="meta">
+          Edits use offline English rules. Built in · Disabling frees no storage.
+        </p>
         <p v-else class="meta">{{ card.runtime }} Built in · Disabling frees no storage.</p>
         <div class="row wrap">
           <button
@@ -142,15 +164,16 @@ function confirm() {
       @close="pending = undefined"
     >
       <p v-if="pending === 'reset'">
-        Restore default feature settings (Browser ready, Writing Assistant needing setup, and the built-in Browser guide
-        restored). Any open Browser window will close and its temporary sessions and drafts will be discarded.
+        Restore default feature settings. Browser stays off, Writing Assistant needs setup and the built-in guide returns. Saved
+        Browser data stays on this device unless you separately discard a draft. An open Browser asks you to review work first.
       </p>
       <p v-else-if="pending === 'sample-guide'">
         Remove {{ features?.guideBytes.toLocaleString() }} bytes of local guide text. Disk space recovered may vary. The built-in
         copy stays available for offline restore.
       </p>
       <p v-else-if="pending === 'browser'">
-        Save your work first. Closing Browser ends all temporary sessions and discards any drafts in that window.
+        Browser asks you to review drafts, temporary sessions and downloads before closing. Keep open or Send to Studio cancels
+        disabling. Saved Browser data stays on this device unless you separately discard a draft.
       </p>
       <p v-else>Cancel pending suggestions in Browser and Markdown Studio. Your existing text stays unchanged.</p>
       <div class="actions">

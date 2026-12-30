@@ -16,11 +16,8 @@ vi.mock('@/lib/bridge', async (real) => ({
   },
   windowDo: (what: string) => {
     bridge.calls.push([what, null]);
+    if (what === 'leave' && !bridge.ends) return Promise.reject('note');
     return Promise.resolve();
-  },
-  windowLeaves: () => {
-    bridge.calls.push(['leave', null]);
-    return Promise.resolve(bridge.ends);
   },
   windowStays: () => Promise.resolve(true),
   listen: (_: unknown, close: () => void) => {
@@ -220,15 +217,14 @@ describe('closing while something is under way', () => {
     bridge.close();
     expect(store.leaving.value).not.toBeNull();
     bridge.ends = false;
-    await store.end();
+    await store.confirmLeave();
     // The question is answered, so it does not stay in the way.
     expect(store.leaving.value).toBeNull();
     const said = store.notices.at(-1)!;
     expect(said).toMatchObject({ title: 'QuireHut is still open', tone: 'error' });
     expect(said.text).toContain('Save or discard it');
-    store.closeTab('t');
     store.running.clear();
-    store.tabs.splice(1);
+    store.closeTab('t');
     bridge.ends = true;
     bridge.calls.length = 0;
     const before = store.notices.length;

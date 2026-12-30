@@ -1,6 +1,19 @@
 use super::*;
 use std::net::TcpListener;
 
+pub(super) async fn local_reply(address: std::net::SocketAddr, request: &str) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut client = tokio::net::TcpStream::connect(address).await.unwrap();
+    client.write_all(request.as_bytes()).await.unwrap();
+    client.shutdown().await.unwrap();
+    let mut reply = String::new();
+    tokio::time::timeout(Duration::from_secs(2), client.read_to_string(&mut reply))
+        .await
+        .unwrap()
+        .unwrap();
+    reply
+}
+
 fn send() -> Action {
     serde_json::from_value(
         serde_json::json!({"intent":"send","target":"https://api.example.invalid","protected":false}),

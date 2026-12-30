@@ -437,6 +437,9 @@ jobs:
         run: cargo fmt --all --check
       - name: Clippy
         run: node .github/ci-report.mjs run Clippy -- cargo clippy --config .github/ci-profile.toml --locked --workspace --all-targets --features ff-worker/heif -- -D warnings
+      - name: Project preview Clippy
+        if: github.event_name == 'workflow_dispatch' && runner.os == 'Linux'
+        run: node .github/ci-report.mjs run "Project preview Clippy" -- cargo clippy --config .github/ci-profile.toml --locked -p quirehut-desktop --all-targets --features quirehut-desktop/project-preview -- -D warnings
       # The standard libraries of the other systems let this machine read the crates written only in Rust for them.
       - name: Standard libraries of the other systems
         run: rustup target add --toolchain 1.100.1 aarch64-apple-darwin x86_64-apple-darwin x86_64-pc-windows-msvc
@@ -1025,6 +1028,10 @@ jobs:
           # everything else there. The other systems have no such workflows and run all their tasks here.
           PART: ${{ runner.os == 'Linux' && 'rust' || '' }}
         run: node .github/ci-parallel-runner.mjs tests
+      - name: Project preview security tests
+        if: github.event_name == 'workflow_dispatch' && runner.os == 'Linux'
+        run: >-
+          node .github/ci-report.mjs run "Project preview security tests" -- cargo test --config .github/ci-profile.toml --locked -p quirehut-desktop --features quirehut-desktop/project-preview browser::
       - *times
       - name: Write summary
         if: always()

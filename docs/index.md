@@ -18,7 +18,9 @@ Yes. The [Apache 2.0 licence](https://github.com/golam-sorwar/QuireHut/blob/main
 :::
 
 ::: details What is in the download?
-Everything on this site, unless a note beside it says otherwise: the PDF editor with forms, signing and redaction, text recognition for scans, picture tools, Spreadsheet Studio, Document Studio, Notes & Reminders, Markdown Studio, video and sound tools, screen capture, Computer Care, file and batch tools, a Browser with a reading view, and nine Developer Tools. [See what’s new](whats-new.md) in each version.
+The installer includes the PDF editor with forms, signing and redaction, text recognition for scans, picture tools, Spreadsheet Studio, Document Studio, Notes & Reminders, Markdown Studio, video and sound tools, screen capture, Computer Care, file and batch tools, and nine Developer Tools. [See what’s new](whats-new.md) in each version.
+
+Public releases after 1.3.1 disable Browser, including Reader Mode, on every system. [Save your Browser work before upgrading from 1.3.0 or 1.3.1](help.md#browser-and-writing-assistant). Writing Assistant still works offline in Markdown Studio.
 :::
 
 ::: details Will my original file change?

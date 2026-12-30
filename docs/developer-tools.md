@@ -287,6 +287,14 @@ For **GraphQL**, choose it as the body type and press **Schema → Read fields f
 
 Create mock routes from an OpenAPI import or a response. Add conditions on the path, query, headers or body. Put specific rules first because the first match wins. Other programs on this computer can contact a running mock server. Use made-up data. Changes to records last until you reset or stop it.
 
+The mock server and Email Sandbox REST API require a matching loopback Host and reject browser and forwarding metadata, including same-origin browser requests. Use a local test client, not a website, proxy or Browser project session. These services have no separate client token. Mock routes cannot override the protected browser-policy response headers. SMTP captures local test mail and rejects HTTP traffic; it is not a webhook endpoint.
+
 ### Live connections
 
-Choose **Live** in the desktop app to connect to a WebSocket or receive server events. Filter or save messages. Binary messages show their size. For an incoming request, choose **Webhook inbox**, choose a response and start the listener. It accepts requests from this computer only. Preparing a replay creates a draft. Review it before sending. Stop listeners when finished.
+Choose **Live** in the desktop app to connect to a WebSocket or receive server events. Filter or save messages. Binary messages show their size.
+
+For an incoming request, choose **Webhook inbox**, choose a response and start the listener. Copy its address, then choose **Copy token**. Set `X-QuireHut-Token` to that token in your local test client's request headers. Do not put it in the address or body. Every start creates a new token, so copy it again and update your client after restarting the listener. Old tokens no longer work.
+
+The inbox accepts local test clients only. It requires a matching loopback Host and the current token, and rejects Origin, Referer and Sec-Fetch headers. It is not a public webhook URL or a browser endpoint. Unlike the mock server and Email Sandbox REST API, it has a per-start token; do not assume those services use this header. The token stays in memory and is masked in message capture and exports. Keep it out of shared examples and clipboard history.
+
+Preparing a replay creates a draft. Review it and supply any credentials before sending. Stop listeners when finished.

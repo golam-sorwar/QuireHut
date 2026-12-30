@@ -154,8 +154,14 @@ In **Files**, press Space on a file selected for renaming or packing. You can pr
 
 ## Browser preview
 
-Reader Mode accepts public HTTPS pages and plain text in UTF-8. It displays text and links without running site scripts. The [Linux development preview](help.md#test-a-local-project-on-linux) also opens interactive HTTPS pages and local web projects that allow access. It is not in the installers.
+Public releases after 1.3.1 disable Browser, including Reader Mode, on every system. [Save your work before upgrading from 1.3.0 or 1.3.1](help.md#browser-and-writing-assistant). The formats below apply only to compatible local trials on Linux and Windows after you enable Browser in **Settings → Manage Features**.
+
+Browser can read eligible bookmarks from an older list. If it hides any for privacy, the list stays read-only. An unreadable list stays untouched.
+
+In those builds, Reader Mode accepts public HTTPS pages and plain text in UTF-8. It displays text and links without running site scripts. The [Linux development preview](help.md#test-a-local-project-on-linux) also opens interactive HTTPS pages and local web projects that allow access. It is not in public installers.
+
+**Send to Studio** copies article tables as Markdown tables or, when a few rows are much wider than the others, as lists. Merged cells can change the layout.
 
 In interactive HTTPS tabs on Linux, the new-tab menu accepts ordinary public HTTPS links. You can review the destination and open it with a separate sign-in or in Reader Mode.
 
-Writing Assistant works with plain text in a Browser draft. The Linux preview also offers rewriting in some website text boxes. Markdown Studio uses offline edits. For rich text, check the formatting after pasting a suggestion.
+Writing Assistant remains available for offline plain-text edits in Markdown Studio without Browser. A Browser draft requires an enabled trial build. With **Keep unfinished work** on, one Browser draft can be recovered locally. **Send to Studio** opens it as Markdown; check the receipt and save important text. If Browser loses contact with QuireHut, copy the text into a document instead. Website fields and sign-ins are not recovered. The Linux preview also offers rewriting in some website text boxes. For rich text, check the formatting after pasting a suggestion.

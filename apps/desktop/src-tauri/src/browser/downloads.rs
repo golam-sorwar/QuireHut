@@ -1,12 +1,14 @@
 //! One user-approved, main-frame HTTPS attachment per live tab. The page
 //! never chooses a path. WebKit writes to private staging after Save.
 use super::{
-    download_file::{suggested, Staging},
+    backend::public_navigation,
+    download_file::{can_record_source, numbered_copy, suggested, Staging},
     reader, Action,
 };
 use gtk::prelude::*;
 use std::{
     cell::{Cell, RefCell},
+    io::{self, ErrorKind},
     rc::Rc,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -59,6 +61,22 @@ struct Grant {
     clicked: Instant,
 }
 impl Grant {
+    fn direct_link(
+        uri: &str,
+        method: Option<&str>,
+        kind: NavigationType,
+        gesture: bool,
+        redirect: bool,
+    ) -> Option<Self> {
+        if kind != NavigationType::LinkClicked || !gesture || redirect || method != Some("GET") {
+            return None;
+        }
+        Some(Self {
+            url: download_url(uri)?,
+            clicked: Instant::now(),
+        })
+    }
+
     fn matches(&self, url: &Url) -> bool {
         self.clicked.elapsed() < Duration::from_secs(30) && &self.url == url && reader::allowed(url)
     }
@@ -77,9 +95,21 @@ fn public_get(request: &webkit2gtk::URIRequest) -> Option<Url> {
     if request.http_method().as_deref() != Some("GET") {
         return None;
     }
-    let mut url = Url::parse(&request.uri()?).ok()?;
+    download_url(&request.uri()?)
+}
+
+fn download_url(uri: &str) -> Option<Url> {
+    if uri.len() > 4096 {
+        return None;
+    }
+    let mut url = Url::parse(uri).ok()?;
+    if !can_record_source(&url) {
+        return None;
+    }
+    // Check callbacks before removing the fragment, then check the exact
+    // network destination. An attachment click cannot approve a search.
     url.set_fragment(None);
-    reader::allowed(&url).then_some(url)
+    public_navigation(&url).then_some(url)
 }
 
 fn attachment(value: &str) -> bool {
@@ -112,22 +142,23 @@ impl Downloads {
         state
     }
 
-    pub fn navigation(&self, page: &WebView, action: &mut NavigationAction) {
+    pub fn navigation(&self, page: &WebView, action: &mut NavigationAction, uri: &str, method: Option<&str>) -> bool {
         self.click.take();
         self.allowed.take();
-        if page.is_drawable()
-            && action.navigation_type() == NavigationType::LinkClicked
-            && action.is_user_gesture()
-            && !action.is_redirect()
-            && !self.busy()
-        {
-            if let Some(url) = action.request().as_ref().and_then(public_get) {
-                self.click.replace(Some(Grant {
-                    url,
-                    clicked: Instant::now(),
-                }));
-            }
+        if !page.is_drawable() || self.busy() {
+            return false;
         }
+        let Some(grant) = Grant::direct_link(
+            uri,
+            method,
+            action.navigation_type(),
+            action.is_user_gesture(),
+            action.is_redirect(),
+        ) else {
+            return false;
+        };
+        self.click.replace(Some(grant));
+        true
     }
 
     /// Consume a response only for an explicit attachment. Ordinary content
@@ -157,10 +188,9 @@ impl Downloads {
             && headers
                 .one("Content-Encoding")
                 .is_none_or(|v| v.eq_ignore_ascii_case("identity"))
-            && link
-                .as_ref()
-                .zip(url.as_ref())
-                .is_some_and(|(grant, url)| grant.matches(url));
+            && link.as_ref().zip(url.as_ref()).is_some_and(|(grant, url)| {
+                grant.matches(url) && response.uri().and_then(|s| download_url(&s)).as_ref() == Some(url)
+            });
         if accepted {
             self.allowed.replace(link);
             policy.download();
@@ -204,7 +234,7 @@ impl Downloads {
         let Some(response) = download.response() else {
             return false;
         };
-        if response.uri().and_then(|s| Url::parse(&s).ok()).as_ref() != Some(url) {
+        if response.uri().and_then(|s| download_url(&s)).as_ref() != Some(url) {
             return false;
         }
         let total = match response.http_headers().and_then(|h| h.one("Content-Length")) {
@@ -244,24 +274,25 @@ impl Downloads {
             last: Instant::now(),
         }));
         let weak = Rc::downgrade(self);
+        let source = page.downgrade();
         chooser.connect_response(move |dialog, answer| {
             let Some(owner) = weak.upgrade() else { return };
             if !owner
                 .work
                 .borrow()
                 .as_ref()
-                .is_some_and(|w| Arc::ptr_eq(&w.stop, &stop))
+                .is_some_and(|w| Arc::ptr_eq(&w.stop, &stop) && w.dialog.as_ref() == Some(dialog))
             {
                 return;
             }
-            if answer != gtk::ResponseType::Accept {
+            if answer != gtk::ResponseType::Accept || !source.upgrade().is_some_and(|page| page.is_drawable()) {
                 owner.cancel();
                 return;
             }
             if let Err(e) = owner.destination(dialog) {
                 owner.end(
                     Phase::Failed,
-                    if e.kind() == std::io::ErrorKind::AlreadyExists {
+                    if e.kind() == ErrorKind::AlreadyExists {
                         "A file already has this name. Choose a different name."
                     } else {
                         WRITE_ERROR
@@ -299,9 +330,31 @@ impl Downloads {
         true
     }
 
-    fn destination(&self, dialog: &gtk::FileChooserNative) -> std::io::Result<()> {
-        let path = dialog.filename().ok_or(std::io::ErrorKind::InvalidInput)?;
-        let file = Staging::new(&path)?;
+    fn destination(&self, dialog: &gtk::FileChooserNative) -> io::Result<()> {
+        let path = dialog.filename().ok_or(ErrorKind::InvalidInput)?;
+        let mut file = match Staging::new(&path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+                // Keep the same pending transfer. Do not give WebKit a URI
+                // until the person accepts a free name in the native chooser.
+                let name = numbered_copy(&path)?;
+                if !dialog.set_current_folder(path.parent().ok_or(ErrorKind::InvalidInput)?) {
+                    return Err(e);
+                }
+                let title = {
+                    let mut state = self.work.borrow_mut();
+                    let Some(work) = state.as_mut() else { return Ok(()) };
+                    work.status.name.clone_from(&name);
+                    format!("Name in use. Save a copy from {}", work.status.origin)
+                };
+                dialog.set_title(&title);
+                dialog.set_current_name(&name);
+                self.notify();
+                dialog.show();
+                return Ok(());
+            }
+            Err(e) => return Err(e),
+        };
         let uri = file.uri()?;
         let transfer = {
             let mut state = self.work.borrow_mut();
@@ -366,13 +419,13 @@ impl Downloads {
         self.work.borrow().as_ref().and_then(|w| w.transfer.as_ref()) == Some(item)
     }
     fn end(&self, phase: Phase, message: &'static str) {
-        let (dialog, transfer) = {
+        let (dialog, transfer, file) = {
             let mut state = self.work.borrow_mut();
             let Some(work) = state.as_mut() else { return };
             work.stop.store(true, Ordering::Release);
             work.status.phase = phase;
             work.status.message = message;
-            (work.dialog.take(), work.transfer.take())
+            (work.dialog.take(), work.transfer.take(), work.file.take())
         };
         if let Some(dialog) = dialog {
             dialog.hide();
@@ -380,9 +433,8 @@ impl Downloads {
         if let Some(item) = transfer {
             item.cancel();
         }
-        if let Some(work) = self.work.borrow_mut().as_mut() {
-            work.file.take();
-        }
+        // Native cancellation can dispatch callbacks. Clean only this transfer.
+        drop(file);
         self.notify();
     }
     pub fn busy(&self) -> bool {
@@ -425,6 +477,37 @@ impl Downloads {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_download_needs_a_recordable_origin_before_the_fragment_is_removed() {
+        for input in [
+            "https://123456.example.org/report.pdf",
+            "https://example.org/report#id_token=sample",
+            "https://example.org/report#%73tate=sample",
+            "https://example.org/report?ticket=sample#page=4",
+            "https://www.google.com/search?q=backup+codes#page=4",
+            "https://example.org/report?%73tate=sample",
+            "https://example.org/%63allback/report",
+        ] {
+            assert!(download_url(input).is_none(), "{input}");
+        }
+        let ordinary = "https://files.example.org/files/report.pdf?part=2";
+        assert_eq!(download_url(&format!("{ordinary}#page=4")).unwrap().as_str(), ordinary);
+    }
+
+    #[test]
+    fn only_a_direct_link_can_request_an_attachment_with_a_fragment() {
+        let uri = "https://files.example.org/report.pdf?part=2#page=4";
+        let link = NavigationType::LinkClicked;
+        assert!(!public_navigation(&Url::parse(uri).unwrap()));
+        let grant = Grant::direct_link(uri, Some("GET"), link, true, false).unwrap();
+        assert!(grant.matches(&Url::parse("https://files.example.org/report.pdf?part=2").unwrap()));
+        assert!(Grant::direct_link(uri, Some("GET"), link, true, true).is_none());
+        assert!(Grant::direct_link(uri, Some("GET"), link, false, false).is_none());
+        assert!(Grant::direct_link(uri, Some("POST"), link, true, false).is_none());
+        assert!(Grant::direct_link(uri, Some("GET"), NavigationType::Reload, true, false).is_none());
+    }
+
     #[test]
     fn a_grant_binds_the_exact_live_https_request() {
         let url = Url::parse("https://example.org/doc?id=1").unwrap();

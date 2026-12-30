@@ -5,7 +5,7 @@ use super::{
     library::Library,
     project::Movement,
     reader,
-    readers::Command,
+    readers::{Command, Tab},
     Action, Page, Tabs,
 };
 use tao::event_loop::EventLoopProxy;
@@ -17,12 +17,13 @@ pub enum Request {
     Follow(u64, String),
     #[cfg(feature = "project-preview")]
     Link(u64, u64, Url),
+    ReviewSearch(u64),
     Confirm(u64, bool),
     Local(u64),
     Browse(u64),
     Fresh(u64),
     Finished(u64, Result<String, &'static str>),
-    External,
+    External(u64),
     Back,
     Forward,
     Cancel,
@@ -34,12 +35,13 @@ pub fn parse(input: &str) -> Option<Request> {
     }
     match input {
         "cancel" => Some(Request::Cancel),
-        "external" => Some(Request::External),
         "back" => Some(Request::Back),
         "forward" => Some(Request::Forward),
         _ => {
             let (action, body) = input.split_once(':')?;
             match action {
+                "external" => Some(Request::External(body.parse().ok()?)),
+                "search-review" => Some(Request::ReviewSearch(body.parse().ok()?)),
                 "fresh" => Some(Request::Fresh(body.parse().ok()?)),
                 "browse" => Some(Request::Browse(body.parse().ok()?)),
                 "local" => Some(Request::Local(body.parse().ok()?)),
@@ -67,17 +69,28 @@ fn linked(input: &str) -> Option<Url> {
 }
 
 struct Review {
+    source: u64,
     url: Url,
+    handoff: Option<Url>,
+    sensitive_search: bool,
     external: bool,
     remembered: bool,
     index: Option<usize>,
     session: Option<u64>,
-    new_tab_from: Option<u64>,
+    new_tab: bool,
 }
 
 impl Review {
     fn outside(&self) -> bool {
-        self.external || self.remembered
+        !self.sensitive_search && (self.external || self.remembered)
+    }
+
+    fn destination(&self) -> Option<&Url> {
+        if self.outside() {
+            self.handoff.as_ref()
+        } else {
+            Some(&self.url)
+        }
     }
 }
 
@@ -93,15 +106,35 @@ impl Navigation {
     pub fn stale<V>(&self, req: &Request, tabs: &Tabs<V>) -> bool {
         match req {
             Request::Finished(id, _) => *id != self.serial || self.task.is_none(),
-            Request::Confirm(id, _) | Request::Local(id) | Request::Browse(id) | Request::Fresh(id) => {
+            Request::ReviewSearch(id)
+            | Request::Confirm(id, _)
+            | Request::Local(id)
+            | Request::Browse(id)
+            | Request::Fresh(id) => {
                 *id != self.serial
+                    || self
+                        .pending
+                        .as_ref()
+                        .is_some_and(|p| p.sensitive_search != matches!(req, Request::ReviewSearch(_)))
                     || self.task.is_some()
-                    || self.pending.is_none()
-                    || self.pending.as_ref().and_then(|p| p.new_tab_from).is_some_and(|id| {
-                        tabs.readers.active().id != id || tabs.selected.is_some() || tabs.resources || tabs.library_open
-                    })
+                    || tabs.selected.is_some()
+                    || tabs.dialog
+                    || tabs.resources
+                    || tabs.library_open
+                    || self
+                        .pending
+                        .as_ref()
+                        .is_none_or(|p| p.source != tabs.readers.active().id)
                     || (self.session().is_some() && !self.can_resume(tabs))
                     || (matches!(req, Request::Fresh(_)) && !self.can_resume(tabs))
+            }
+            Request::External(id) => {
+                tabs.selected != Some(Page::Web)
+                    || tabs.dialog
+                    || tabs.resources
+                    || tabs.library_open
+                    || *id != tabs.readers.active().id
+                    || self.pending.is_some()
             }
             #[cfg(feature = "project-preview")]
             Request::Link(id, revision, _) => {
@@ -134,12 +167,17 @@ impl Navigation {
             return;
         }
         if let Some(url) = t.url().cloned() {
-            self.review(Intent::Read(url), Some(t.index));
+            self.review(Intent::Read(url), Some(t.index), t);
             tabs.selected = None;
         }
     }
 
-    pub fn controls(&mut self, cmd: Command, tabs: &mut Tabs<WebView>, library: &mut Library) {
+    pub fn controls(
+        &mut self,
+        cmd: Command,
+        tabs: &mut Tabs<WebView>,
+        library: &mut Library,
+    ) -> Result<(), &'static str> {
         let url = match cmd {
             Command::New(private) => {
                 tabs.start(private);
@@ -163,7 +201,7 @@ impl Navigation {
             Command::Tab(op, id) => tabs.tab(op, id),
             Command::Zoom(delta) => {
                 if tabs.selected != Some(Page::Web) {
-                    return;
+                    return Ok(());
                 }
                 let t = tabs.readers.active_mut();
                 let zoom = if delta == 0 {
@@ -202,7 +240,7 @@ impl Navigation {
                 None
             }
             Command::RestoreSession | Command::DismissSession => None,
-            _ if tabs.private() => return,
+            _ if tabs.private() => return Ok(()),
             Command::Library => {
                 tabs.resources = false;
                 tabs.library_open = !tabs.library_open;
@@ -218,21 +256,13 @@ impl Navigation {
                 } else {
                     None
                 };
-                match library.handle(&key, current) {
-                    Ok(url) => url,
-                    Err(message) => {
-                        self.message = message;
-                        tabs.resources = false;
-                        tabs.library_open = false;
-                        tabs.selected = None;
-                        None
-                    }
-                }
+                library.handle(&key, current)?
             }
         };
         if let Some(url) = url {
             self.revisit(url, tabs);
         }
+        Ok(())
     }
 
     /// Reviews an address that is already known. The tab that holds it keeps
@@ -248,18 +278,21 @@ impl Navigation {
         } else {
             Intent::Read(url)
         };
-        self.review(intent, index);
+        self.review(intent, index, t);
         tabs.resources = false;
         tabs.library_open = false;
         tabs.selected = None;
     }
     pub fn link_review(&self) -> bool {
-        self.pending.as_ref().is_some_and(|p| p.new_tab_from.is_some())
+        self.pending.as_ref().is_some_and(|p| p.new_tab)
     }
     /// Applies the saved choice for the site under review, whichever way the
     /// review began. Taking the choice back offers the other ways again.
     pub fn remember(&mut self, always_external: bool) {
-        if let Some(pending) = self.pending.as_mut() {
+        if let Some(pending) = self.pending.as_mut().filter(|_| self.task.is_none()) {
+            if pending.remembered != always_external {
+                self.serial = self.serial.wrapping_add(1);
+            }
             pending.remembered = always_external;
         }
     }
@@ -281,19 +314,40 @@ impl Navigation {
         let t = tabs.readers.active();
         let project = t.project.as_ref().filter(|_| tabs.selected == Some(Page::Web));
         let status = project.map(|p| p.status()).unwrap_or_default();
+        let pending = self.pending.as_ref().filter(|p| p.source == t.id);
+        let local = self.local_allowed(tabs);
+        let destination = pending.and_then(|p| if local { Some(&p.url) } else { p.destination() });
+        let handoff = pending.is_some_and(Review::outside) && !local && destination.is_some();
+        let sign_in = pending.is_some_and(|p| super::project::sign_in(&p.url));
+        let message = if sign_in && destination.is_none() {
+            "The site before sign-in is unknown. Enter its address in your default browser."
+        } else if pending.is_some() && destination.is_none() {
+            "No safe public HTTPS address is available. Enter the site address in your default browser."
+        } else if status.blocked {
+            "Link or pop-up blocked. You can review the current site for your default browser."
+        } else if status.failed {
+            "Page couldn’t load. Check the site or try Reader Mode."
+        } else {
+            self.message
+        };
         serde_json::json!({
-            "current": project.map(|p|p.origin()).or_else(||tabs.in_reader().then(|| t.url()).flatten().map(ToString::to_string)),
+            "current": project.map(|p|p.origin()).or_else(||(tabs.selected == Some(Page::Web)).then(|| t.url()).flatten().map(ToString::to_string)),
             "interactive": self.interactive_allowed(tabs),
             "reuse": self.can_resume(tabs),
             "newTab":self.link_review(),
             "serial":self.serial,
             "loading":self.task.is_some() || status.loading,
             "blocked":status.blocked,
-            "message":if status.blocked {"Link or pop-up blocked. You can review the current site for your default browser."} else if status.failed {"Page couldn’t load. Check the site or try Reader Mode."} else {self.message},
-            "review":self.pending.as_ref().map(|p|p.url.as_str()),
-            "local":self.local_allowed(tabs),
-            "external":self.pending.as_ref().is_some_and(Review::outside),
-            "remembered":self.pending.as_ref().is_some_and(|p|p.remembered),
+            "message":message,
+            "review":destination.map(Url::as_str),
+            "sensitiveSearch":pending.is_some_and(|p| p.sensitive_search),
+            "local":local,
+            "external":pending.is_some_and(Review::outside),
+            "canHandoff":pending.is_some_and(|p|p.handoff.is_some()),
+            "handoff":handoff,
+            "signIn":sign_in,
+            "shortened":handoff && pending.is_some_and(|p|Some(&p.url) != destination),
+            "remembered":pending.is_some_and(|p|p.remembered),
             "back":status.back || tabs.in_reader() && t.index>0, "forward":status.forward || tabs.in_reader() && t.index+1<t.history.len()
         })
     }
@@ -322,10 +376,10 @@ impl Navigation {
             && self
                 .pending
                 .as_ref()
-                .is_some_and(|p| p.external && super::project::Project::supported(&p.url))
+                .is_some_and(|p| p.external && p.url.scheme() == "http" && super::project::Project::supported(&p.url))
     }
 
-    fn review(&mut self, intent: Intent, index: Option<usize>) {
+    fn review<V>(&mut self, intent: Intent, index: Option<usize>, source: &Tab<V>) {
         self.cancel();
         let external = matches!(intent, Intent::External(_));
         let url = match intent {
@@ -340,13 +394,35 @@ impl Navigation {
             Intent::Read(url) | Intent::Search(url) | Intent::External(url) => url,
         };
         self.pending = Some(Review {
+            source: source.id,
+            handoff: super::project::handoff(&url, source),
+            // Reload and history also arrive here as ordinary reads.
+            sensitive_search: !external && super::address::search_needs_confirmation(&url),
             url,
             external,
             remembered: false,
             index,
             session: None,
-            new_tab_from: None,
+            new_tab: false,
         });
+    }
+
+    // The first click from an internal review only requests a separate review.
+    // Consume the exact displayed destination before invoking the system opener.
+    fn take_handoff<V>(&mut self, id: u64, tabs: &Tabs<V>) -> Option<Url> {
+        if self.stale(&Request::Confirm(id, true), tabs) {
+            return None;
+        }
+        let pending = self.pending.as_mut()?;
+        if !pending.outside() {
+            pending.external = true;
+            self.message = "";
+            self.serial = self.serial.wrapping_add(1);
+            return None;
+        }
+        let destination = pending.destination()?.clone();
+        self.cancel();
+        Some(destination)
     }
 
     pub fn handle(
@@ -359,6 +435,14 @@ impl Navigation {
         view: impl FnOnce(String, u64) -> super::Result<WebView>,
     ) {
         match req {
+            Request::ReviewSearch(id) => {
+                if !self.stale(&Request::ReviewSearch(id), tabs) {
+                    if let Some(p) = self.pending.as_mut() {
+                        p.sensitive_search = false;
+                        self.serial = self.serial.wrapping_add(1);
+                    }
+                }
+            }
             Request::Submit(input, engine) => {
                 let intent = super::address::submitted(&input, &engine);
                 let current = tabs.readers.active();
@@ -370,62 +454,54 @@ impl Navigation {
                 if !tabs.in_reader() || (current.project.is_some() && !reuse) {
                     tabs.start(tabs.private());
                 }
-                self.review(intent, None);
+                self.review(intent, None, tabs.readers.active());
                 if let Some(review) = self.pending.as_mut().filter(|_| reuse) {
                     review.session = Some(tabs.readers.active().id);
                 }
             }
             #[cfg(feature = "project-preview")]
-            Request::Link(id, _, url) => {
+            Request::Link(_, _, url) => {
                 // Retain the source until confirmation. Browse and Reader both
                 // allocate a new tab with the source's private setting.
-                self.review(Intent::Read(url), None);
+                self.review(Intent::Read(url), None, tabs.readers.active());
                 if let Some(review) = self.pending.as_mut() {
-                    review.new_tab_from = Some(id);
+                    review.new_tab = true;
                 }
             }
             Request::Follow(document, link) => {
                 tabs.readers.focus_document(document);
                 if let Some(url) = linked(&link) {
-                    self.review(Intent::Read(url), None)
+                    self.review(Intent::Read(url), None, tabs.readers.active())
                 } else {
                     self.message = "This link is unavailable in reading view.";
                 }
             }
-            Request::External | Request::Back | Request::Forward => {
+            Request::External(_) => {
+                let t = tabs.readers.active();
+                let current = match &t.project {
+                    Some(project) if project.live() => project.status().url,
+                    Some(_) => None,
+                    None => t.url().cloned(),
+                };
+                if let Some(url) = current {
+                    self.review(Intent::External(url), None, t);
+                } else {
+                    self.message = "No safe address is available. Enter the site address in your default browser.";
+                }
+            }
+            Request::Back | Request::Forward => {
                 if !tabs.in_reader() {
                     return;
                 }
                 let t = tabs.readers.active();
+                let back = matches!(req, Request::Back);
                 if let Some(project) = &t.project {
-                    match req {
-                        Request::Back => project.navigate(Movement::Back),
-                        Request::Forward => project.navigate(Movement::Forward),
-                        _ => {
-                            if let Some(url) = project.duplicate_url().filter(reader::allowed) {
-                                self.review(Intent::External(url), None);
-                                tabs.selected = None;
-                            } else {
-                                self.message =
-                                    "No safe address is available. Enter the site address in your default browser.";
-                                tabs.selected = None;
-                            }
-                        }
-                    }
+                    project.navigate(if back { Movement::Back } else { Movement::Forward });
                     return;
                 }
-                let target = match req {
-                    Request::Back => t.index.saturating_sub(1),
-                    Request::Forward => t.index + 1,
-                    _ => t.index,
-                };
+                let target = if back { t.index.saturating_sub(1) } else { t.index + 1 };
                 if let Some(url) = t.history.get(target).cloned() {
-                    let intent = if matches!(req, Request::External) {
-                        Intent::External(url)
-                    } else {
-                        Intent::Read(url)
-                    };
-                    self.review(intent, Some(target));
+                    self.review(Intent::Read(url), Some(target), t);
                 }
             }
             Request::Local(id) | Request::Browse(id) | Request::Fresh(id) => {
@@ -470,20 +546,20 @@ impl Navigation {
                 tab.project = Some(project);
                 tabs.reveal();
             }
-            Request::Confirm(id, outside) => {
+            Request::Confirm(id, true) => {
+                let Some(destination) = self.take_handoff(id, tabs) else {
+                    return;
+                };
+                tabs.reveal();
+                if tauri_plugin_opener::open_url(destination.as_str(), None::<&str>).is_err() {
+                    self.message = "The default browser could not open this address.";
+                }
+            }
+            Request::Confirm(id, false) => {
                 if id != self.serial || self.task.is_some() {
                     return;
                 }
                 let Some(review) = self.pending.as_mut() else { return };
-                if outside {
-                    let result = tauri_plugin_opener::open_url(review.url.as_str(), None::<&str>);
-                    self.cancel();
-                    tabs.reveal();
-                    if result.is_err() {
-                        self.message = "The default browser could not open this address.";
-                    }
-                    return;
-                }
                 if review.outside() {
                     return;
                 }
@@ -491,8 +567,10 @@ impl Navigation {
                 // Reader Mode owns a separate inert view, never the web session.
                 if tabs.readers.active().project.is_some() {
                     tabs.start(tabs.private());
+                    review.source = tabs.readers.active().id;
+                    review.handoff = super::project::handoff(&url, tabs.readers.active());
                     review.session = None;
-                    review.new_tab_from = None;
+                    review.new_tab = false;
                 }
                 let channel = proxy.clone();
                 self.message = "";
@@ -521,10 +599,7 @@ impl Navigation {
                     .pending
                     .as_ref()
                     .filter(|_| !tabs.readers.active().private)
-                    .map(|r| {
-                        let title = r.url.host_str().unwrap_or("Reader article");
-                        reader::html_to_markdown(title, &r.url, &html)
-                    });
+                    .map(|r| reader::html_to_markdown(&r.url, &html));
                 let Ok(webview) = view(html, id) else {
                     self.message = "Reading view could not start.";
                     return;
@@ -566,6 +641,22 @@ impl Navigation {
 mod tests {
     use super::*;
     #[test]
+    fn a_refused_bookmark_keeps_the_page_or_library_open() {
+        let mut nav = Navigation::default();
+        let mut tabs = Tabs::default();
+        let mut library = Library::new(None);
+        tabs.selected = Some(Page::Web);
+        for open in [false, true] {
+            tabs.library_open = open;
+            let cmd = Command::Saved("bookmark".into());
+            assert!(nav.controls(cmd, &mut tabs, &mut library).is_err());
+            assert_eq!(tabs.selected, Some(Page::Web));
+            assert_eq!(tabs.library_open, open);
+            assert!(!nav.reviewing());
+        }
+    }
+
+    #[test]
     fn links_can_only_propose_public_https_destinations() {
         let good = "qh-reader://open/?url=https%3A%2F%2Fwww.rust-lang.org%2F";
         assert_eq!(linked(good).unwrap().as_str(), "https://www.rust-lang.org/");
@@ -579,6 +670,9 @@ mod tests {
             assert!(linked(bad).is_none());
         }
         assert!(parse("outside:https://example.org").is_none());
+        assert!(parse("external").is_none());
+        assert!(parse("external:https://example.org").is_none());
+        assert!(matches!(parse("external:13"), Some(Request::External(13))));
         assert!(parse("browse:https://example.org").is_none());
         assert!(parse("fresh:https://example.org").is_none());
         assert!(matches!(parse("fresh:45"), Some(Request::Fresh(45))));
@@ -606,7 +700,7 @@ mod tests {
         tabs.readers.active_mut().commit((), 8, url, None);
         tabs.reveal();
         assert!(nav.stale(&follow, &tabs));
-        nav.review(classify("www.rust-lang.org", ""), None);
+        nav.review(classify("www.rust-lang.org", ""), None, tabs.readers.active());
         let id = nav.serial;
         nav.cancel();
         assert!(nav.stale(&Request::Finished(id, Ok("old".into())), &tabs));
@@ -615,10 +709,112 @@ mod tests {
     }
 
     #[test]
+    fn a_reviewed_address_is_not_permission_to_keep_its_host_in_an_article() {
+        let tabs = Tabs::<()>::default();
+        let mut nav = Navigation::default();
+        for input in [
+            "https://123456.example.org/",
+            "https://idp.example.org/",
+            "https://example.org/?client_id=sample",
+        ] {
+            nav.review(classify(input, ""), None, tabs.readers.active());
+            let url = nav.pending_url().unwrap();
+            assert_eq!(url.as_str(), input);
+            let markdown = reader::html_to_markdown(url, "<main><p>Body</p></main>");
+            assert_eq!(markdown, "# Reader article\n\nBody");
+        }
+    }
+
+    #[test]
+    fn only_one_approval_of_the_cleaned_review_can_reach_the_opener() {
+        let tabs = Tabs::<()>::default();
+        let mut nav = Navigation::default();
+        for (path, expected) in [
+            ("/guide", "https://example.org/guide"),
+            ("/guide?topic=sample#section", "https://example.org/guide"),
+            ("/invite/short", "https://example.org/"),
+            ("/reset/ticket", "https://example.org/"),
+            ("/%72eset/demo", "https://example.org/"),
+            ("/4c7bf192ac58", "https://example.org/"),
+        ] {
+            let url = Url::parse(&format!("https://example.org{path}")).unwrap();
+            nav.review(Intent::Read(url.clone()), None, tabs.readers.active());
+            let first = nav.serial;
+            assert_eq!(nav.snapshot(&tabs)["review"], url.as_str());
+            assert!(nav.take_handoff(first, &tabs).is_none());
+            assert!(nav.take_handoff(first, &tabs).is_none());
+            let review = nav.snapshot(&tabs);
+            assert_eq!(review["handoff"], true);
+            assert_eq!(review["review"], expected);
+            assert_eq!(review["shortened"], url.as_str() != expected);
+            let approval = nav.serial;
+            assert_eq!(nav.take_handoff(approval, &tabs).unwrap().as_str(), review["review"]);
+            assert!(nav.take_handoff(approval, &tabs).is_none());
+        }
+    }
+
+    #[test]
+    fn an_unavailable_handoff_never_falls_back_to_the_original_address() {
+        let tabs = Tabs::<()>::default();
+        let mut nav = Navigation::default();
+        for input in [
+            "http://example.org/",
+            "https://localhost/",
+            "https://example.org:8443/",
+            "https://user:password@example.org/",
+            "https://accounts.example.org/",
+            "https://example.org/oauth2/authorize?redirect_uri=https://other.example.org/",
+        ] {
+            nav.review(
+                Intent::External(Url::parse(input).unwrap()),
+                None,
+                tabs.readers.active(),
+            );
+            let snapshot = nav.snapshot(&tabs);
+            assert!(snapshot["review"].is_null(), "{input}");
+            assert_ne!(snapshot["message"], "");
+            assert_eq!(snapshot["canHandoff"], false);
+            assert!(nav.take_handoff(nav.serial, &tabs).is_none());
+        }
+    }
+
+    #[test]
+    fn sign_in_uses_only_the_originating_panes_last_ordinary_site() {
+        let mut tabs = Tabs::default();
+        let mut nav = Navigation::default();
+        let first = tabs.readers.active().id;
+        let site = Url::parse("https://first.example.org/class?view=mine").unwrap();
+        let provider = Url::parse("https://accounts.example.org/signin?next=elsewhere").unwrap();
+        tabs.readers.active_mut().commit((), 1, site, None);
+        tabs.readers.active_mut().commit((), 2, provider.clone(), None);
+        tabs.start(false);
+        let other = Url::parse("https://other.example.org/").unwrap();
+        tabs.readers.active_mut().commit((), 3, other, None);
+        tabs.reveal();
+        assert!(tabs.readers.toggle_split());
+        assert!(nav.stale(&Request::External(first), &tabs));
+        tabs.readers.focus_document(2);
+        assert!(!nav.stale(&Request::External(first), &tabs));
+        nav.review(Intent::External(provider.clone()), None, tabs.readers.active());
+        tabs.selected = None;
+        let review = nav.snapshot(&tabs);
+        assert_eq!(review["review"], "https://first.example.org/");
+        assert_eq!(review["signIn"], true);
+        assert_eq!(review["shortened"], true);
+        assert!(!review.to_string().contains("elsewhere"));
+        assert!(tabs.readers.swap_split());
+        assert!(nav.take_handoff(nav.serial, &tabs).is_none());
+        tabs.start(true);
+        nav.review(Intent::External(provider), None, tabs.readers.active());
+        assert!(nav.snapshot(&tabs)["review"].is_null());
+        assert!(nav.take_handoff(nav.serial, &tabs).is_none());
+    }
+
+    #[test]
     fn approvals_cannot_move_a_browsing_session_to_another_tab() {
         let mut tabs = Tabs::<()>::default();
         let mut nav = Navigation::default();
-        nav.review(classify("https://example.org/inbox", ""), None);
+        nav.review(classify("https://example.org/inbox", ""), None, tabs.readers.active());
         let id = nav.serial;
         assert!(nav.stale(&Request::Fresh(id), &tabs));
         nav.pending.as_mut().unwrap().session = Some(tabs.readers.active().id);
@@ -634,8 +830,8 @@ mod tests {
         let mut tabs = Tabs::<()>::default();
         let mut nav = Navigation::default();
         assert!(parse("link:1:https://example.org").is_none());
-        nav.review(classify("https://example.org/page", ""), None);
-        nav.pending.as_mut().unwrap().new_tab_from = Some(tabs.readers.active().id);
+        nav.review(classify("https://example.org/page", ""), None, tabs.readers.active());
+        nav.pending.as_mut().unwrap().new_tab = true;
         let id = nav.serial;
         assert_eq!(nav.snapshot(&tabs)["newTab"], true);
         assert_eq!(nav.snapshot(&tabs)["reuse"], false);
@@ -653,7 +849,7 @@ mod tests {
     fn local_projects_need_a_live_nonprivate_review() {
         let mut nav = Navigation::default();
         let mut tabs = Tabs::<()>::default();
-        nav.review(classify("127.0.0.1:8000/class", ""), None);
+        nav.review(classify("127.0.0.1:8000/class", ""), None, tabs.readers.active());
         let request = Request::Local(nav.serial);
         assert!(!nav.stale(&request, &tabs));
         tabs.start(true);
@@ -668,24 +864,68 @@ mod tests {
             "localhost:8025",
             "https://example.org/",
         ] {
-            nav.review(classify(address, ""), None);
+            nav.review(classify(address, ""), None, tabs.readers.active());
             assert!(!nav.local_allowed(&tabs));
         }
+    }
+    #[test]
+    fn normalized_and_revisited_searches_need_the_same_explicit_warning() {
+        let mut nav = Navigation::default();
+        let tabs = Tabs::<()>::default();
+        let url = Url::parse("https://www.google.com/search?q=backup+codes").unwrap();
+        for intent in [
+            classify("https://WWW.GOOGLE.COM/search?q=backup+codes", ""),
+            classify("www.google.com/search?q=backup+codes", ""),
+            classify("https://www.google.com:443/search?q=backup+codes", ""),
+            Intent::Read(url.clone()),
+        ] {
+            nav.review(intent, None, tabs.readers.active());
+            assert_eq!(nav.snapshot(&tabs)["review"], url.as_str());
+            assert!(nav.stale(&Request::Browse(nav.serial), &tabs));
+            assert!(nav.stale(&Request::Confirm(nav.serial, false), &tabs));
+            assert!(!nav.stale(&Request::ReviewSearch(nav.serial), &tabs));
+        }
+    }
+
+    #[test]
+    fn a_saved_preference_cannot_hide_the_search_under_review() {
+        let mut nav = Navigation::default();
+        let tabs = Tabs::<()>::default();
+        let url = Url::parse("https://www.google.com/search?q=passcode+123456").unwrap();
+        nav.review(Intent::Search(url.clone()), None, tabs.readers.active());
+        nav.remember(true);
+        let snapshot = nav.snapshot(&tabs);
+        assert_eq!(snapshot["sensitiveSearch"], true);
+        assert_eq!(snapshot["review"], url.as_str());
+        assert_eq!(snapshot["external"], false);
+        assert!(nav.take_handoff(nav.serial, &tabs).is_none());
     }
     #[test]
     fn remembered_site_reviews_serialize_their_reason_in_the_snapshot() {
         let mut nav = Navigation::default();
         let tabs = Tabs::<()>::default();
         assert_eq!(nav.snapshot(&tabs)["remembered"], false);
-        nav.review(classify("https://mail.google.com/", ""), None);
+        nav.review(
+            classify("https://mail.google.com/?view=sample", ""),
+            None,
+            tabs.readers.active(),
+        );
         assert_eq!(nav.snapshot(&tabs)["remembered"], false);
+        let old = nav.serial;
         nav.remember(true);
         let snapshot = nav.snapshot(&tabs);
+        assert!(nav.take_handoff(old, &tabs).is_none());
+        assert_eq!(snapshot["review"], "https://mail.google.com/");
+        assert_eq!(snapshot["shortened"], true);
         assert_eq!(snapshot["external"], true);
         assert_eq!(snapshot["remembered"], true);
         nav.remember(false);
         assert_eq!(nav.snapshot(&tabs)["external"], false);
-        nav.review(Intent::External(Url::parse("https://example.org/").unwrap()), None);
+        nav.review(
+            Intent::External(Url::parse("https://example.org/").unwrap()),
+            None,
+            tabs.readers.active(),
+        );
         nav.remember(false);
         assert_eq!(nav.snapshot(&tabs)["external"], true);
         nav.cancel();
@@ -718,7 +958,8 @@ mod tests {
     #[test]
     fn cancelled_reviews_have_no_remaining_authority() {
         let mut nav = Navigation::default();
-        nav.review(classify("www.rust-lang.org", ""), None);
+        let tabs = Tabs::<()>::default();
+        nav.review(classify("www.rust-lang.org", ""), None, tabs.readers.active());
         assert!(nav.pending.is_some());
         assert!(nav.task.is_none());
         let id = nav.serial;

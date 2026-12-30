@@ -400,6 +400,9 @@ describe('messages', () => {
     const damaged = explain({ code: 'invalidRequest', detail: 'could not read saved places' });
     expect(damaged.title).toBe('Saved notes couldn’t be read');
     expect(damaged.next).toContain('Settings');
+    const partial = explain({ code: 'invalidRequest', detail: 'recovery cleanup failed' });
+    expect(partial.next).toContain('Some copies may already be gone');
+    expect(partial.next).toContain('Save open work');
     const locked = explain({ code: 'io', detail: 'saved notes are not available' });
     expect(locked.title).toBe('Saved notes can’t be opened right now');
     expect(locked.next).toContain('Try again');

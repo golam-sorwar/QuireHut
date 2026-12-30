@@ -2,6 +2,7 @@
 // Installs a finished installer on a throw-away machine and uses it: `node scripts/try-package.mjs windows-x64`.
 // Meant for build servers. It changes the computer it runs on.
 import { duplicateLibraries } from './size-guard.mjs';
+import { checkBrowserBuild } from './package.mjs';
 import { measureIdle } from '../tests/fixtures/mac-idle.mjs';
 import { downloadInstaller } from './installer-download.mjs';
 import { checkProfile } from '../tests/fixtures/upgrade.mjs';
@@ -92,6 +93,7 @@ if (platform === 'linux') {
   checkProfile(kept, settings(), visits, history());
   writeFileSync(join(served, 'SHA256SUMS.txt'), `${createHash('sha256').update(data).digest('hex')}  ${n}\n`);
   install();
+  checkBrowserBuild(app);
   // A stale release link must not replace a newer install.
   const installedVersion = () => execFileSync('plutil', ['-extract', 'CFBundleShortVersionString', 'raw', info], { encoding: 'utf8' }).trim();
   assert.equal(installedVersion(), expectedVersion, 'installer copied a different version');
@@ -141,6 +143,7 @@ if (platform === 'linux') {
     );
   // The earlier installation already has a CLI, so existence alone cannot prove an upgrade.
   run(file('-standard-setup.exe'), ['/S']);
+  checkBrowserBuild(app);
   assert.equal(execFileSync(cli, ['--version'], { encoding: 'utf8' }).trim(), `quirehut-cli ${expectedVersion}`);
   checkProfile(kept, settings(), visits, history());
   const standardPrograms = installedPrograms();
@@ -158,6 +161,7 @@ if (platform === 'linux') {
   const extensions = config.bundle.fileAssociations.flatMap((type) => type.ext.map((ext) => `.${ext}`));
   assert.deepEqual(registered.types.sort(), extensions.sort());
 }
+checkBrowserBuild(app);
 console.log(readdirSync(dir).filter((f) => /quirehut/i.test(f)));
 assert.equal(execFileSync(cli, ['--version'], { encoding: 'utf8' }).trim(), `quirehut-cli ${expectedVersion}`);
 checkProfile(kept, settings(), visits, history());
@@ -257,6 +261,7 @@ async function open(app, ...files) {
 }
 if (platform === 'linux') {
   run('chmod', ['+x', file('.AppImage')]);
+  checkBrowserBuild(file('.AppImage'));
   close(await open(file('.AppImage'), page));
   await wait(2000);
   checkProfile(kept, settings(), visits, history());

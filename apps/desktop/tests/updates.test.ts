@@ -133,6 +133,45 @@ it('requires confirmation and rechecks unsaved work and pending settings writes 
   expect(u.error).toContain('Installation failed');
 });
 
+it('keeps the verified download when Browser stays open and requires confirmation to retry', async () => {
+  Object.assign(u, { offer, phase: 'ready', confirm: true });
+  bridge.run.mockRejectedValueOnce('browser');
+  await installUpdate();
+  expect(u.phase).toBe('ready');
+  expect(u.error).toContain('Close Browser');
+  expect(u.confirm).toBe(false);
+  await installUpdate();
+  expect(bridge.run).toHaveBeenCalledExactlyOnceWith('install');
+  u.confirm = true;
+  bridge.run.mockResolvedValueOnce(null);
+  await installUpdate();
+  expect(bridge.run.mock.calls).toEqual([['install'], ['install']]);
+  expect(u.phase).toBe('installing');
+});
+
+it('rechecks the page after Browser closes, including work the broker cannot see', async () => {
+  openUpdates();
+  Object.assign(u, { offer, phase: 'ready', confirm: true });
+  const page = window as Window & { quireHutUpdateReady?: () => boolean };
+  let finish!: () => void;
+  bridge.run.mockImplementationOnce(() => new Promise((_, reject) => (finish = () => reject('work'))));
+  const attempt = installUpdate();
+  expect(page.quireHutUpdateReady?.()).toBe(true);
+  tabs.push({ id: 'article', kind: 'tool', title: 'Article.md', tool: 'markdown-studio', files: [] });
+  activeId.value = 'article';
+  expect(page.quireHutUpdateReady?.()).toBe(false);
+  activeId.value = 'settings';
+  savingSettings.value = 1;
+  expect(page.quireHutUpdateReady?.()).toBe(false);
+  savingSettings.value = 0;
+  unsaved.set('settings', () => true);
+  expect(page.quireHutUpdateReady?.()).toBe(false);
+  finish();
+  await attempt;
+  expect(page.quireHutUpdateReady).toBeUndefined();
+  expect(u.phase).toBe('ready');
+});
+
 it('starts a background download when downloads are turned on for an offered update', async () => {
   stop = await startUpdates();
   u.offer = offer;

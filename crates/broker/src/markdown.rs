@@ -17,6 +17,8 @@ use ff_core::{
 use ff_export::{names, publish, Identity};
 use serde::{Deserialize, Serialize};
 use std::{
+    borrow::Cow,
+    collections::HashMap,
     fs,
     hash::{Hash, Hasher},
     path::{Component, Path, PathBuf},
@@ -28,6 +30,7 @@ use ts_rs::TS;
 /// Text in the list of steps. Beyond this the present text becomes the new beginning.
 const LOG: usize = 24 << 20;
 const PAPERS: usize = 200;
+const FULL: &str = "close some documents first";
 /// Longest source of one drawing. Larger data belongs into a file beside the document.
 const DRAWN: usize = 2 << 20;
 const EVERY: Duration = Duration::from_secs(2);
@@ -37,6 +40,46 @@ pub const KINDS: [&str; 5] = ["md", "markdown", "mdown", "mkd", "txt"];
 const PICTURES: [&str; 11] = [
     "png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff", "avif", "heic", "ico",
 ];
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export)]
+pub struct MarkdownTransfer {
+    pub id: String,
+    pub revision: u64,
+}
+impl MarkdownTransfer {
+    fn valid(&self) -> bool {
+        self.id.len() == 32 && self.id.bytes().all(|b| b.is_ascii_hexdigit()) && self.revision < 1 << 53
+    }
+    fn key(&self) -> String {
+        // Recovery can find this draft in an earlier run without using a caller-supplied session handle.
+        format!("studio{}", self.id.to_ascii_lowercase())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[ts(export)]
+pub struct MarkdownReceipt {
+    pub id: String,
+    pub revision: u64,
+    pub durable: bool,
+}
+
+#[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub(crate) struct Article {
+    transfer: MarkdownTransfer,
+    /// A new undo base or an outside reload must not change what a retry is allowed to send.
+    digest: String,
+}
+impl Article {
+    fn check(&self, transfer: &MarkdownTransfer, base: &Path, bytes: &[u8], original: &[u8]) -> Result<()> {
+        if &self.transfer != transfer || original != bytes || ff_export::sha256_file(base)? != self.digest {
+            return Err(FfError::InputChanged);
+        }
+        Ok(())
+    }
+}
 
 #[derive(Debug, Clone, Deserialize, TS)]
 #[serde(
@@ -54,6 +97,12 @@ pub enum MarkdownAsk {
     New {
         name: String,
         text: String,
+        /// Received text has no saved original, unlike a note or a template.
+        #[serde(default)]
+        #[ts(as = "Option<_>")]
+        received: bool,
+        #[serde(default)]
+        transfer: Option<MarkdownTransfer>,
     },
     Wish {
         session: String,
@@ -194,6 +243,9 @@ pub struct MarkdownOpened {
     pub saved: bool,
     pub frame: MdFrame,
     pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub receipt: Option<MarkdownReceipt>,
 }
 #[derive(Debug, Clone, Serialize, TS)]
 #[ts(export)]
@@ -266,12 +318,18 @@ pub(crate) struct Paper {
     saved: u64,
     /// The draft on disk holds the steps up to now.
     kept: bool,
+    article: Option<Article>,
     folders: Vec<PathBuf>,
     files: Vec<PathBuf>,
     /// The notebook a text without a file of its own came from, so that its pictures are found.
     notebook: Option<PathBuf>,
 }
 impl Paper {
+    fn draft_key<'a>(&self, session: &'a str) -> Cow<'a, str> {
+        self.article
+            .as_ref()
+            .map_or(Cow::Borrowed(session), |a| Cow::Owned(a.transfer.key()))
+    }
     fn state(&self) -> u64 {
         self.done.last().copied().unwrap_or(0)
     }
@@ -392,6 +450,10 @@ impl Broker {
     fn paper(&self, s: &str) -> Result<Arc<Mutex<Paper>>> {
         lock(&self.papers).get(s).cloned().ok_or_else(|| missing("document"))
     }
+    /// A retry can return a session that Studio closes before the receipt reaches Browser.
+    pub fn markdown_open(&self, session: &str) -> bool {
+        lock(&self.papers).contains_key(session)
+    }
     pub(crate) fn papers_unsaved(&self) -> usize {
         let all: Vec<_> = lock(&self.papers).values().cloned().collect();
         all.iter().filter(|p| !lock(p).is_saved()).count()
@@ -444,11 +506,15 @@ impl Broker {
                 saved: p.is_saved(),
                 frame: *frame,
                 text,
+                receipt: None,
             }),
             _ => Err(FfError::WorkerCrashed),
         }
     }
     fn blank(&self, name: String, bytes: &[u8]) -> Result<Paper> {
+        if lock(&self.papers).len() >= PAPERS {
+            return Err(FfError::invalid(FULL));
+        }
         let base = self.private(bytes)?;
         Ok(Paper {
             name,
@@ -466,34 +532,48 @@ impl Broker {
             next: 0,
             saved: 0,
             kept: false,
+            article: None,
             folders: vec![],
             files: vec![],
             notebook: None,
         })
     }
     /// Shows a document for the first time and remembers it.
-    fn enter(&self, p: Paper) -> Result<MarkdownOpened> {
-        if lock(&self.papers).len() >= PAPERS {
-            return Err(FfError::invalid("close some documents first"));
-        }
+    fn enter(&self, mut p: Paper, received: bool) -> Result<MarkdownOpened> {
         let id = ff_jobs::id();
-        let r = self
-            .told(&id, &p, MdAsk::Wish(MdWish::Assets))
-            .and_then(|_| self.frame(&id, &p));
-        match r {
+        let opened = (|| {
+            if received {
+                // Even undoing every edit returns to text that has never been saved.
+                p.saved = u64::MAX;
+                let _writing = self.recovery.writing();
+                if self.keeps_unsaved() {
+                    let key = p.draft_key(&id);
+                    self.write_draft(&key, &p)?;
+                    self.recovery.settle(&key)?;
+                    p.kept = true;
+                }
+            }
+            self.told(&id, &p, MdAsk::Wish(MdWish::Assets))?;
+            self.frame(&id, &p)
+        })();
+        let error = match opened {
             Ok(o) => {
-                lock(&self.papers).insert(id, Arc::new(Mutex::new(p)));
-                Ok(o)
+                // Another document may have taken the last place while the worker read this one.
+                let mut papers = lock(&self.papers);
+                if papers.len() < PAPERS {
+                    papers.insert(id, Arc::new(Mutex::new(p)));
+                    return Ok(o);
+                }
+                FfError::invalid(FULL)
             }
-            Err(e) => {
-                self.leave(&id, &p);
-                Err(e)
-            }
-        }
+            Err(e) => e,
+        };
+        self.leave(&id, &p);
+        Err(error)
     }
     fn leave(&self, id: &str, p: &Paper) {
         self.stages.leave(id);
-        self.recovery.drop(id);
+        self.recovery.drop(&p.draft_key(id));
         for f in [&p.base, &p.last] {
             let _ = fs::remove_file(f);
         }
@@ -566,42 +646,77 @@ impl Broker {
 
     /// Writes down what is not saved, so that a crash loses nothing. Adds only what is new.
     fn keep_draft(&self, id: &str, p: &mut Paper, new: &[MdStep]) {
+        let _writing = self.recovery.writing();
         if p.is_saved() || !self.keeps_unsaved() {
             if p.kept {
-                self.recovery.drop(id);
+                self.recovery.drop(&p.draft_key(id));
                 p.kept = false;
             }
             return;
         }
         // Writing goes on when the note cannot be made, for example on a full disk.
-        p.kept = if p.kept {
-            self.recovery.add_steps(id, new).is_ok()
-        } else {
-            let d = Draft {
-                path: p.path.clone(),
-                name: p.name.clone(),
-                known: p.known.as_ref().map(|k| k.1),
-                agreed: p.agreed,
-                folders: p.folders.clone(),
-                files: p.files.clone(),
-                when: 0,
-            };
-            self.recovery.keep_draft(id, d, &p.base, &p.log).is_ok()
+        let key = p.draft_key(id);
+        if p.kept {
+            match self.recovery.add_steps(&key, new) {
+                Ok(true) => return,
+                Ok(false) => (),
+                Err(_) => {
+                    p.kept = false;
+                    return;
+                }
+            }
+        }
+        p.kept = self.write_draft(&key, p).is_ok();
+    }
+    fn write_draft(&self, id: &str, p: &Paper) -> Result<()> {
+        let d = Draft {
+            path: p.path.clone(),
+            name: p.name.clone(),
+            article: p.article.clone(),
+            known: p.known.as_ref().map(|k| k.1),
+            agreed: p.agreed,
+            folders: p.folders.clone(),
+            files: p.files.clone(),
+            when: 0,
         };
+        self.recovery.keep_draft(id, d, &p.base, &p.log)
     }
     /// Forgets a recovered draft only once the one that takes its place is on the disk. When that
     /// can't be done, the old draft stays and is offered again.
     fn hand_over_draft(&self, session: &str, p: &mut Paper, old: &str) -> Result<()> {
         self.keep_draft(session, p, &[]);
-        let replaced = p.kept && self.recovery.settle(session).is_ok();
-        if replaced || !self.keeps_unsaved() {
-            self.recovery.forget(old)?;
+        p.kept = p.kept && self.recovery.settle(&p.draft_key(session)).is_ok();
+        if p.kept || !self.keeps_unsaved() {
+            self.recovery.replaced_draft(old)?;
         }
         Ok(())
     }
     pub(crate) fn recover_draft(&self, id: &str) -> Result<Reply> {
+        let o = self.restore_draft(id, &mut lock(&self.recovery.articles), None)?;
+        to_json(serde_json::json!({ "markdown": o }))
+    }
+    fn restore_draft(
+        &self,
+        id: &str,
+        articles: &mut HashMap<String, String>,
+        retry: Option<(&MarkdownTransfer, &[u8])>,
+    ) -> Result<MarkdownOpened> {
         let (d, base, steps) = self.recovery.draft(id)?;
-        let mut p = self.blank(d.name, &fs::read(base)?)?;
+        let key = id.split_once('/').ok_or(FfError::InputChanged)?.1;
+        let (_, original) = read(&base)?;
+        if let Some(article) = &d.article {
+            if !article.transfer.valid() || article.transfer.key() != key || articles.contains_key(key) {
+                return Err(FfError::InputChanged);
+            }
+            if let Some((transfer, bytes)) = retry {
+                article.check(transfer, &base, bytes, &original)?;
+            }
+        } else if retry.is_some() || key.starts_with("studio") {
+            return Err(FfError::InputChanged);
+        }
+        let mut p = self.blank(d.name, &original)?;
+        drop(original);
+        p.article = d.article;
         // The file may be gone or changed; then saving asks as usual.
         p.known = d.path.as_deref().and_then(|f| {
             let (i, b) = read(f).ok()?;
@@ -615,10 +730,68 @@ impl Broker {
         (p.path, p.agreed, p.folders, p.files) = (d.path, d.agreed, d.folders, d.files);
         steps.iter().for_each(|s| p.note(s));
         p.saved = u64::MAX;
-        let o = self.enter(p)?;
+        let o = self.enter(p, false)?;
         let own = self.paper(&o.session)?;
         self.hand_over_draft(&o.session, &mut lock(&own), id)?;
-        to_json(serde_json::json!({ "markdown": o }))
+        if key.starts_with("studio") {
+            articles.insert(key.into(), o.session.clone());
+        }
+        Ok(o)
+    }
+
+    fn receive_article(&self, transfer: MarkdownTransfer, name: String, bytes: &[u8]) -> Result<MarkdownOpened> {
+        let key = transfer.key();
+        // A retry may race the first send or a manual recovery. Only one can claim a transfer.
+        let mut articles = lock(&self.recovery.articles);
+        let mut o = if let Some(session) = articles.get(&key) {
+            let own = self.paper(session)?;
+            let p = lock(&own);
+            let article = p.article.as_ref().ok_or(FfError::InputChanged)?;
+            article.check(&transfer, &p.base, bytes, &read(&p.base)?.1)?;
+            self.frame(session, &p)?
+        } else {
+            if articles.len() >= 10_000 {
+                return Err(FfError::invalid("too many article transfers in this session"));
+            }
+            let previous = if self.keeps_unsaved() {
+                self.recovery.previous_article(&key)?
+            } else {
+                None
+            };
+            if let Some(old) = previous {
+                self.restore_draft(&old, &mut articles, Some((&transfer, bytes)))?
+            } else {
+                let mut p = self.blank(name, bytes)?;
+                let digest = ff_export::sha256_file(&p.base).inspect_err(|_| {
+                    let _ = fs::remove_file(&p.base);
+                })?;
+                p.article = Some(Article {
+                    transfer: transfer.clone(),
+                    digest,
+                });
+                let opened = self.enter(p, true)?;
+                articles.insert(key.clone(), opened.session.clone());
+                opened
+            }
+        };
+        let own = self.paper(&o.session)?;
+        let keeping = self.keeps_unsaved();
+        let p = lock(&own);
+        let article = p.article.as_ref().ok_or(FfError::InputChanged)?;
+        let saved = || {
+            p.path.as_deref().is_some_and(|path| {
+                p.known
+                    .as_ref()
+                    .is_some_and(|(identity, _)| read(path).is_ok_and(|(i, b)| *identity == i && b == bytes))
+            })
+        };
+        let durable = keeping && ((p.kept && self.recovery.confirms_article(&key, article, bytes)) || saved());
+        o.receipt = Some(MarkdownReceipt {
+            id: transfer.id,
+            revision: transfer.revision,
+            durable,
+        });
+        Ok(o)
     }
 
     /// Clear the editor recovery copy only for the exact text that the notebook saved.
@@ -795,15 +968,26 @@ impl Broker {
                 f.identity.check(&f.path)?;
                 let mut p = self.blank(f.name, b"")?;
                 self.load(&mut p, f.path.clone())?;
-                let o = self.enter(p)?;
+                let o = self.enter(p, false)?;
                 self.history.add(&[f.path], Visit::Opened);
                 to_json(o)
             }
-            MarkdownAsk::New { name, text } => {
+            MarkdownAsk::New {
+                name,
+                text,
+                received,
+                transfer,
+            } => {
                 if name.is_empty() || name.len() > 200 || text.len() > 32 << 20 {
                     return Err(FfError::invalid("use a shorter name"));
                 }
-                to_json(self.enter(self.blank(name, text.as_bytes())?)?)
+                if let Some(transfer) = transfer {
+                    if !received || text.is_empty() || !transfer.valid() {
+                        return Err(FfError::invalid("invalid article transfer"));
+                    }
+                    return to_json(self.receive_article(transfer, name, text.as_bytes())?);
+                }
+                to_json(self.enter(self.blank(name, text.as_bytes())?, received && !text.is_empty())?)
             }
             MarkdownAsk::Formula { formula } => {
                 let ask = Ask::Markdown {

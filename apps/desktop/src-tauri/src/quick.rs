@@ -117,7 +117,11 @@ pub fn start(app: &AppHandle) {
         // A note begun now would be lost when the new version starts. The large window says what is going on.
         if updates::installing(app) {
             tray::show(app);
-        } else {
+        } else if !app
+            .state::<crate::Leaving>()
+            .0
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
             open(app);
         }
     });
@@ -158,7 +162,7 @@ fn open(app: &AppHandle) {
 }
 
 /// Lets the small window keep its words before the application ends. False when it can't, and says so there.
-/// A window that does not answer at all is closed by the second request, so that the application can always end.
+/// Repeated silence does not mean the window saved its contents.
 pub async fn finish(app: &AppHandle) -> bool {
     let answers = app.state::<Answers>();
     let ask = || {
@@ -167,13 +171,7 @@ pub async fn finish(app: &AppHandle) -> bool {
     let gone = || app.get_webview_window(LABEL).is_none();
     match kept(&answers, ask, gone, 40).await {
         Kept::Gone => return true,
-        Kept::Held => {}
-        Kept::Stuck => {
-            if let Some(w) = app.get_webview_window(LABEL) {
-                let _ = w.destroy();
-            }
-            return true;
-        }
+        Kept::Held | Kept::Stuck => {}
     }
     open(app);
     false

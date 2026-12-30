@@ -238,6 +238,17 @@ impl Drop for Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_replace_returns_text_to_the_editor() {
+        let request = r#"{"text":"replace: this phrase","action":"shorten","model":""}"#;
+        assert!(matches!(command(&format!("rewrite:{request}")), Some(Event::Generate(raw)) if raw == request));
+        assert!(matches!(command("dismiss"), Some(Event::Finish(None))));
+        assert!(matches!(command("cancel-writing"), Some(Event::Cancel)));
+        let edited = "  বাংলা: <b>€15</b>\n🌿  ";
+        assert!(matches!(command(&format!("replace:{edited}")), Some(Event::Finish(Some(text))) if text == edited));
+    }
+
     #[test]
     fn restrict_selection_commands_and_invalidate_late_replies() {
         for input in ["enable", "writing-on", "replace:", "replace:  ", "close", "generate"] {

@@ -507,8 +507,12 @@ impl Broker {
     pub(crate) fn keep_note_recents(&self) -> bool {
         self.lock().settings.keep_recents
     }
-    pub(crate) fn keeps_unsaved(&self) -> bool {
+    pub fn keeps_unsaved(&self) -> bool {
         self.lock().settings.keep_unsaved
+    }
+    pub fn appearance(&self) -> (crate::Theme, crate::Motion) {
+        let state = self.lock();
+        (state.settings.theme, state.settings.motion)
     }
     /// Refuses work that can't fit in a folder, for the parts of the app outside this crate.
     pub fn room(at: &Path, needed: u64) -> Result<()> {
@@ -651,7 +655,9 @@ impl Broker {
         transfer::prepare(&from, &self.folder(&r.to)?, r.conflict, r.remove, r.hidden)
     }
     pub fn unsaved(&self) -> usize {
-        self.lock().sessions.values().filter(|s| s.at != s.saved_at).count() + self.papers_unsaved()
+        // An editor can hold a paper while it reads the recovery preference.
+        let documents = self.lock().sessions.values().filter(|s| s.at != s.saved_at).count();
+        documents + self.papers_unsaved()
     }
 
     /// Registers files the user chose, dropped or passed on start-up.
@@ -1021,6 +1027,7 @@ impl Broker {
         let _ = self.try_keep(s);
     }
     fn try_keep(&self, s: &str) -> Result<()> {
+        let _writing = self.recovery.writing();
         let it = {
             let st = self.lock();
             st.sessions
@@ -1067,6 +1074,7 @@ impl Broker {
                 .pop()
                 .filter(|f| !f.handle.is_empty())
                 .ok_or_else(|| missing("media"))?;
+            let _writing = self.recovery.writing();
             if self.keeps_unsaved() {
                 self.recovery.keep_media(&ff_jobs::id(), &target)?;
             }
@@ -1118,6 +1126,7 @@ impl Broker {
         if !recovery::plain(review) {
             return Err(FfError::invalid("unsaved comparison"));
         }
+        let _writing = self.recovery.writing();
         // An empty review with its comparison remembers an undone decision.
         // An empty list alone clears the checkpoint after a save or close.
         if (decisions.is_empty() && from.is_none()) || !self.keeps_unsaved() {
@@ -1318,8 +1327,11 @@ impl Broker {
                 let n = self.scanned.fetch_add(1, Relaxed) + 1;
                 let to = keep.join(format!("Scanned page {n:03}.png"));
                 fs::rename(&p.file, &to)?;
-                if self.keeps_unsaved() {
-                    self.recovery.keep_media(&id(), &to)?;
+                {
+                    let _writing = self.recovery.writing();
+                    if self.keeps_unsaved() {
+                        self.recovery.keep_media(&id(), &to)?;
+                    }
                 }
                 let file = self
                     .add(vec![to])
@@ -3457,33 +3469,58 @@ impl Broker {
             Command::Settings => to_json(&self.lock().settings),
             Command::SetSettings { settings, review } => {
                 settings.check()?;
+                // Never acknowledge a durable transfer halfway through clearing recovery.
+                let articles = self.recovery.articles.lock().unwrap_or_else(|e| e.into_inner());
                 let previous = self.lock().settings.clone();
                 let _turn = if previous.keep_recents && !settings.keep_recents {
                     Some(self.reading.approve(review.as_ref())?)
                 } else {
                     None
                 };
-                write(&self.config().join("settings.json"), &settings)?;
-                self.queue.set_limit(settings.resource);
-                if previous.keep_unsaved && !settings.keep_unsaved {
-                    self.recovery.clear_inactive(&self.places.cache.join("work"))?;
-                    self.batches.end_all();
-                    self.drop_word_drafts()?;
-                }
-                if previous.keep_unsaved != settings.keep_unsaved {
-                    self.transfers
-                        .keep_notes(settings.keep_unsaved.then(|| self.copies.clone()));
+                // Hold the writers until the new preference is visible. A failed cleanup
+                // must not silently disable recovery the next time the app starts.
+                let drafts = (!settings.keep_unsaved).then(|| {
+                    (
+                        self.recovery.writers.write().unwrap_or_else(|e| e.into_inner()),
+                        self.word_drafts.lock().unwrap_or_else(|e| e.into_inner()),
+                        self.api_draft.lock().unwrap_or_else(|e| e.into_inner()),
+                    )
+                });
+                let path = self.config().join("settings.json");
+                write(&path, &settings)?;
+                if !settings.keep_unsaved {
+                    let clear = || -> Result<()> {
+                        crate::api_studio::clear_draft(self.config())?;
+                        crate::sheet::draft::prune(self.config(), true)?;
+                        if previous.keep_unsaved {
+                            crate::word_draft::prune(self.config(), true)?;
+                            self.recovery.clear_inactive(&self.places.cache.join("work"))?;
+                        }
+                        Ok(())
+                    };
+                    if clear().is_err() {
+                        write(&path, &previous)?;
+                        return Err(FfError::invalid("recovery cleanup failed"));
+                    }
                 }
                 if previous.keep_recents != settings.keep_recents {
                     let kept = self.reading.keep(settings.keep_recents);
                     if let Err(e) = kept.and_then(|()| self.api_history.keep(settings.keep_recents)) {
-                        write(&self.config().join("settings.json"), &previous)?;
+                        write(&path, &previous)?;
                         return Err(e);
                     }
                     self.history.keep(settings.keep_recents);
                     if !settings.keep_recents {
                         self.clear_note_recents()?;
                     }
+                }
+                self.queue.set_limit(settings.resource);
+                if previous.keep_unsaved && !settings.keep_unsaved {
+                    self.batches.end_all();
+                }
+                if previous.keep_unsaved != settings.keep_unsaved {
+                    self.transfers
+                        .keep_notes(settings.keep_unsaved.then(|| self.copies.clone()));
                 }
                 {
                     // Invalidate capabilities before publishing a narrower choice. No
@@ -3505,14 +3542,11 @@ impl Broker {
                     }
                     state.settings = settings.clone();
                 }
+                drop(drafts);
+                drop(articles);
                 if previous.keep_recents && !settings.keep_recents {
                     self.clear_note_recents()?;
                     crate::sheet::kept::clear(self.config())?;
-                }
-                if !settings.keep_unsaved {
-                    let _guard = self.api_draft.lock().unwrap_or_else(|e| e.into_inner());
-                    crate::api_studio::clear_draft(self.config())?;
-                    crate::sheet::draft::prune(self.config(), true)?;
                 }
                 self.shell.emit(Event::SettingsChanged(Box::new(settings)));
                 done()
@@ -4033,15 +4067,23 @@ impl Broker {
             }
         }
     }
-    /// Ends all work and removes private files.
+    /// Stops workers and removes temporary files. An exit alone is not permission to discard drafts.
     pub fn close(&self) {
+        self.shutdown(false);
+    }
+
+    /// Use only after the window confirmed that work was saved or the person chose to discard it.
+    pub fn close_cleanly(&self) {
+        self.shutdown(true);
+    }
+
+    fn shutdown(&self, confirmed: bool) {
         self.monitor.close();
         if let Some(mail) = &*self.mail.lock().unwrap_or_else(|e| e.into_inner()) {
             mail.stop_all();
         }
         self.transfers.close();
         self.queue.close();
-        self.batches.end_all();
         for (_, w) in self.tables.lock().unwrap_or_else(|e| e.into_inner()).drain() {
             w.cancel();
             w.end();
@@ -4049,7 +4091,11 @@ impl Broker {
         self.viewer.end();
         self.thumbs.end();
         self.writer.end();
-        self.recovery.end();
+        // The document count alone misses scanned pages and table reviews.
+        if confirmed || !self.keeps_unsaved() {
+            self.batches.end_all();
+            self.recovery.end();
+        }
         self.checks.end();
         self.compares.end();
         self.sheets.end();

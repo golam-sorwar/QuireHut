@@ -646,9 +646,11 @@ To change how a file is read after cleaning, undo the cleaning steps first. Choo
 
 ## Updates
 
+**Before upgrading from 1.3.0 or 1.3.1**, [copy your Browser addresses and save important drafts and sent articles as files](#browser-and-writing-assistant). Then close Browser. Public releases after 1.3.1 disable Browser and Reader Mode on every system.
+
 Open **Settings → Updates** to check for a newer version by hand. QuireHut contacts GitHub Releases only when you ask, or once a day if **Check automatically** is on. Both network options are off by default. **Download in the background** downloads an offered update while you keep working; you still choose when to install it.
 
-The section shows the new version and its release notes, download progress and **Cancel**. Before installing, QuireHut checks that the update is genuine, asks you to confirm, and stops if a running job, transfer or unsaved change would be lost. **Install and restart** keeps your settings and leaves your files as they are. If an update fails, follow the message on screen. If QuireHut says the drive could not confirm the change, the new copy may already be in place. Check the drive before restarting. Use **Help → Update Settings…** (⌘⌥U on Mac, Ctrl+Alt+U elsewhere) or **Help → Check for Updates…** (⌘⇧U on Mac, Ctrl+Shift+U elsewhere).
+The section shows the new version and its release notes, download progress and **Cancel**. Before installing, QuireHut checks that the update is genuine, asks you to confirm, and stops if a running job, transfer or unsaved change would be lost. An open Browser in a trial build must also finish its close review. Choosing **Keep open** or **Send to Studio** cancels installation; review the work and choose to install again. The downloaded update stays ready. **Install and restart** keeps your settings and leaves your files as they are. If an update fails, follow the message on screen. If QuireHut says the drive could not confirm the change, the new copy may already be in place. Check the drive before restarting. Use **Help → Update Settings…** (⌘⌥U on Mac, Ctrl+Alt+U elsewhere) or **Help → Check for Updates…** (⌘⇧U on Mac, Ctrl+Shift+U elsewhere).
 
 A cancelled download stays cancelled until you press **Download update** or a newer version appears. QuireHut checks for free disk space before it downloads and before it installs.
 
@@ -707,7 +709,19 @@ Temporary results use a private folder. Recovery copies can outlive a session, d
 
 ### Recovery and sync safety
 
+Closing the main window or choosing **Quit** checks for unsaved work and running tasks. On Linux and Windows, use **File → Quit QuireHut** or Ctrl+Q. On Mac, use ⌘Q. If a warning appears, choose **Keep open** to return and save. **Close anyway** confirms discarding the listed work. Asking to quit again does not confirm it for you.
+
+An open Browser in a trial build has its own close review for drafts, temporary sessions and downloads. **Keep open** cancels quitting. **Send to Studio** sends only the Browser draft and keeps Browser open; review and save the new document before asking to quit again. Website edits and sign-ins are not transferred.
+
+If Browser hasn’t answered after three seconds, choose **Wait** to give it more time or **Cancel** to stop the request. **Force close Browser** stops downloads and can lose unsaved work. QuireHut stays open. Reopen Browser to check the last saved draft, if any, before trying to quit, install an update, disable Browser or reset features again.
+
+If Browser loses contact with QuireHut, choose **Keep open** and copy your writing to a file. Browser can no longer save recovery copies or send text to Studio. Close the disconnected window before opening Browser again.
+
 When **Keep unfinished work** is on, Home offers individual scanned pages from an interrupted session. Open **Recent captures** for recordings. No scan or recording runs again automatically. A recording that was cut off may not play. Turning recovery off clears edit and scan recovery copies.
+
+If QuireHut cannot clear all the copies, it tries to restore your previous setting. It cannot bring back copies already removed. Save open work before trying again.
+
+An unexpected shutdown leaves retained recovery copies for the next start when **Keep unfinished work** is on. Recovery is not a saved file and may not include the latest change. Save important work yourself.
 
 A mirror checks that it can read the source and makes copies before deleting files. Review any skipped files or conflicts. If the folders changed, compare them again. For archives, clearing the selection means **Extract all**.
 
@@ -717,13 +731,35 @@ For ambiguous reconciliation dates, choose the date order for each table. Check 
 
 ## Browser and Writing Assistant
 
-Search for **Browser** on Home or open it from **All tools**. The separate window starts on a local new tab. Enter an address or search in the middle of the page or the address bar. Choose a search engine beside the address bar. Typing sends nothing. A completion comes from your bookmarks or session history. Click it or press the right arrow at the end of your text to accept it.
+Versions 1.3.0 and 1.3.1 enabled Reader Mode by default. Public releases after 1.3.1 disable Browser, including Reader Mode, on Linux, Mac and Windows. **Settings → Manage Features** shows **Unavailable in this version**.
+
+**Before upgrading from 1.3.0 or 1.3.1:**
+
+1. Open **Browser** from **All tools**. Copy the addresses you need from your tabs and **Bookmarks and history** to a file or your usual browser.
+2. In both versions, Browser drafts last only while the window is open. Choose **Copy draft** and paste the text into a document, or choose **Send to Markdown Studio**. Save important drafts and any articles you sent to Markdown Studio as files. Sending alone doesn’t save a file.
+3. Close Browser before installing the update.
+
+Your bookmarks, saved tab addresses and preferences stay on this device. You can’t manage them in the disabled Browser. QuireHut doesn’t transfer them to another browser automatically.
+
+Writing Assistant remains available independently. Enable **Writing Assistant** in **Settings → Manage Features**, select plain text in Markdown Studio’s source view and choose **Rewrite** for offline edits.
+
+### Try Browser on Linux or Windows
+
+The Browser instructions below apply only to compatible local trials. These trials are unavailable on Mac. Browser starts **Off**. Choose **Enable** in **Settings → Manage Features**. When the card says **Enabled**, choose **Open** to start Browser. An earlier automatic enablement does not count as your choice.
+
+Disabling Browser or choosing **Reset feature settings…** asks an open Browser to close first. **Keep open** cancels the change. Saved bookmarks, tab addresses, site choices and any retained draft stay on this device unless you separately discard them. Downloaded files stay where you saved them. Reset leaves Browser off, returns Writing Assistant to **Setup needed** and restores the built-in guide. Temporary sign-ins and website edits cannot be restored.
+
+In an enabled trial build, search for **Browser** on Home or open it from **All tools**. The separate window starts on a local new tab. Choose **More → Return to QuireHut** to bring the main window forward.
+
+Enter an address or search in the middle of the page or the address bar. Typing sends nothing. Use the up and down arrows to move through local bookmarks, session history and open tabs. Click a suggestion or press the right arrow at the end of your text to accept it. Escape restores the address. Select the information icon beside the site name to check the connection.
+
+Choose **More → Browser settings** to search for a setting, change the search engine or choose a theme. In Reader Mode, use the book beside the address to adjust line spacing and reading width. Use **More → Zoom** to change the size of the text in this tab.
 
 Press Enter and check the destination. Remove private details before continuing.
 
-- **Reader Mode** shows text and links from public HTTPS pages without site scripts, cookies or external images. A link to another place on the same page shows as plain text. A link to a place on another page opens that page from the top.
-- **Open in default browser** uses that browser’s own sign-ins and privacy settings. QuireHut does not transfer your cookies. Use this option for unsupported downloads, meetings, sign-ins and complex attachment forms.
-- **Browse** is missing from the installers on every system. It appears only in the Linux preview, which developers [build themselves](#test-a-local-project-on-linux). It is offered for eligible HTTPS sites. It runs JavaScript and uses temporary cookies and site storage in a separate session for each tab. Sites may contact other services. Interactive browsing on macOS and Windows, real account sign-ins and website compatibility remain unverified.
+- **Reader Mode** shows text and links from public HTTPS pages without site scripts, cookies or external images. When the page marks a single main section or article, Reader tries to show just that part. For example, it skips the language menu on Wikipedia pages it recognises. Some formatting and surrounding text may be missing. A link to another place on the same page shows as plain text. A link to a place on another page opens that page from the top.
+- **Open in default browser** uses that browser’s own sign-ins and privacy settings. Review the displayed address; a safer site address may replace private details, so it may not open the exact page. If no safe address is available, the action is unavailable. QuireHut does not transfer your cookies. Use this option for unsupported downloads, meetings, sign-ins and complex attachment forms.
+- **Browse** is missing from the installers on every system. It appears only in the Linux preview, which developers [build themselves](#test-a-local-project-on-linux). It is offered for eligible HTTPS sites. It runs JavaScript and uses temporary cookies and site storage in a separate session for each tab. Sites may contact other services. Real account sign-ins and website compatibility remain unverified.
 
 In the Linux preview, a simple file input on a public page can open a system picker. Confirm the site before choosing **Share with site**. A page may send the file immediately. Embedded forms and local project pages cannot use this picker. QuireHut does not submit a message for you.
 
@@ -739,7 +775,9 @@ Use **Open in default browser** if no dialog appears. Redirects, generated links
 
 ### Tabs and bookmarks
 
-Choose **+** for a new tab or the lock for a **Private tab**. Private tabs skip bookmarks, history, recently closed addresses and Writing Assistant. The site and your network can still see your requests.
+In trial builds, tabs sit in a flat row. An underline marks the selected tab.
+
+Choose **+** for a new tab or **More → New private tab** for a private one. Private tabs skip bookmarks, history, recently closed addresses and Writing Assistant. The site and your network can still see your requests.
 
 In an interactive HTTPS tab in the Linux preview, enter an address or search and choose **Browse in this tab** to keep using its cookies and site storage. Save any unfinished edits first. Choose **New session** to leave that page open and start with separate storage. **Reader Mode** opens a separate reading tab.
 
@@ -755,36 +793,45 @@ To check the current page with another account, choose **Open another session**.
 
 In **Resources**, choose **Session** beside an interactive site or local project. Give it a name to distinguish it from other tabs on the same site. Clear the name to restore the default. **Reset session** returns that tab to a blank page. It ends sign-ins and discards unsaved work and site data for every website in that tab. Finish or cancel its download first. Other tabs, saved files, bookmarks and browsing history are separate.
 
-Use the star to bookmark an eligible public address. **Library** searches saved addresses and offers optional history for this session. Query strings and fragments are left out, so check an address before reopening it. Clearing history also clears recently closed addresses. It leaves the Back and Forward lists of open tabs intact.
+Use the star to bookmark an eligible public address. Open the Library from **More → Bookmarks and history** to search saved addresses or turn on history for this session. Query strings and fragments are left out, so check an address before reopening it. Some paths cannot be saved. Clearing history also clears recently closed addresses. It leaves the Back and Forward lists of open tabs intact.
 
-On a new tab, choose **Customize** to show or hide favorite bookmarks and recently visited pages. To see recent pages, first turn on **Record history this session** in Library. Hiding shortcuts leaves your bookmarks and history unchanged.
+If an older bookmark may contain private details, **Library** hides it. You can still open the other bookmarks. The list becomes read-only to keep the original intact.
 
-To find your tabs again after closing Browser, choose **Customize** and turn on **Offer open tabs next time**. The next window then offers them, and each one loads only when you open it. Private tabs, interactive sites and addresses with private details are left out. The choice starts off. Turning it off removes the saved list, and so does clearing history.
+On a new tab, **Add shortcut** saves a bookmark. Drag shortcuts to reorder them, or right-click to edit, move or remove one. Changes also apply to the Library and optional bookmarks bar. Choose **Customize new tab** to start with a blank page or hide favorites and recent pages. To see recent pages, first turn on **Record history this session** in Library. Hiding shortcuts leaves your bookmarks and history unchanged.
+
+To find your tabs again after closing Browser, open **Browser settings** and turn on **Offer open tabs next time**. The next window then offers them, and each one loads only when you open it. Private tabs, interactive sites and addresses with private details are left out. The choice starts off.
+
+Clearing history removes the saved list. If the choice stays on, Browser can save eligible open tabs again. Turn it off to remove the list and stop saving tabs. Browser leaves a list it cannot recognise or safely change untouched.
 
 ### Read two tabs side by side
 
-Open two tabs, then choose the split button in the toolbar. Both pages stay in view. **Swap panes** changes their sides and **Close split** returns to one page. The toolbar belongs to the current tab. To use it for the other pane, choose that tab. On Linux you can also click the pane. A private tab can only be paired with another private tab.
+Open two tabs, then choose **More → Split view**. Both pages stay in view. **Swap panes** changes their sides and **Close split** returns to one page. The toolbar belongs to the current tab. To use it for the other pane, choose that tab. On Linux you can also click the pane. A private tab can only be paired with another private tab.
 
 ### Darken a page
 
-Choose the moon to darken the current site. Browser remembers the choice for that site only. Pictures keep their colours, so a dark logo can be hard to see. The contrast theme leaves pages as they are. Private tabs do not offer this. To remove a saved choice, open **Library** and look under **Site preferences and permissions**.
+Choose **More → Darken page** to darken the current site. Browser remembers the choice for that site only. Pictures keep their colours, so a dark logo can be hard to see. The contrast theme leaves pages as they are. Private tabs do not offer this. To remove a saved choice, open **Bookmarks and history** and look under **Site preferences and permissions**.
 
 ### Continue in Markdown Studio
 
-In Reader Mode, choose **Send to Studio** to open the whole article as a new Markdown document in the main window. The draft includes a source address only when safe to save, without the query or fragment. Browser says so if the article is too long to send. You can also send a draft from Writing Assistant. Private tabs cannot send anything.
+In Reader Mode, choose **More → Send to Markdown Studio** to open the whole article as a new Markdown document in the main window. Sending again from the same loaded article returns to the open document without replacing your edits. Reload the article to send a fresh copy. The draft includes a source address only when safe to save, without the query or fragment. Browser may suggest the site name or **Reader article** instead of a private heading. Check the text and filename before sharing. You can also send a draft from Writing Assistant. Private tabs cannot send anything.
+
+If a table has more columns than headings, Studio leaves the extra headings blank. If a few rows are much wider than the rest, you may see a list with one item per row. Check the layout of tables with merged cells before sharing.
+
+Wait for Browser to confirm that Markdown Studio opened the draft. With **Keep unfinished work** on, Browser reports whether a recovery copy is available. Opening a tab alone is not proof of recovery. If the message asks you to save, save the document before closing. A confirmed transfer can remove the matching Browser recovery copy; newer edits stay separate.
 
 In Markdown Studio, select words in the source and choose **Send to** on the bottom bar. Choose **Notes & Reminders** or **Document Studio** to copy just those words. You can use this with an article from Reader Mode too.
 
 ### Keyboard shortcuts in Browser
 
-Use Command on macOS or Control on Windows and Linux. On Windows, click the toolbar first. On a Mac, the menu bar lists the same shortcuts.
+Use Control on Windows and Linux. On Windows, click the toolbar first. If you still use **1.3.0 or 1.3.1 on Mac**, use Command instead or choose the action from the menu bar. Current trials don’t run on Mac.
 
 | Shortcut with Command or Control | Action |
 | --- | --- |
 | L | Focus the address bar |
 | T or Shift+P | Open a normal or private tab |
 | W or Shift+T | Close the current tab or review an eligible closed address |
-| D or H | Bookmark the page or open Library |
+| D | Bookmark the page |
+| H | Open Library |
 | Shift+A | Find an open tab in Resources |
 | Shift+S | Open or close the split view |
 | F | Find text in an interactive or local project tab in the Linux preview |
@@ -794,7 +841,9 @@ In **Find in page**, press Enter to search and again to move to the next match. 
 
 ### Manage memory
 
-Open **Resources** to search and switch tabs, change their order, pin, duplicate or close them. Pinning keeps a tab at the front. **Keep active** protects a reader page from unloading. To release an eligible background page immediately, choose **Unload**. Review its address when you return. The content may have changed.
+Use the down arrow at the end of the tab strip to search open tabs. Drag a tab to move it or right-click it for more actions. With the tab focused, Shift+F10 opens the same menu. Middle-click closes a tab.
+
+Open **More → Tabs and resources** to manage tabs and memory. Pinning keeps a tab at the front. **Keep active** protects a reader page from unloading. To release an eligible background page immediately, choose **Unload**. Review its address when you return. The content may have changed.
 
 In **Memory settings**, choose **Keep loaded** to turn off automatic unloading. **Balanced** aims for five loaded tabs and considers pages inactive after 15 minutes. **Save memory** aims for two loaded tabs and waits three minutes. On Linux you can also set a soft memory budget. Use zero to turn it off.
 
@@ -802,7 +851,7 @@ Only inactive Reader Mode pages with safe reload addresses can unload automatica
 
 ### Test a local project on Linux
 
-This developer preview is not in any installer, including the Linux ones. To try it, build QuireHut from source on Linux. It requires the **project-preview** build option, WebKitGTK 2.40 or later with sandbox support, Bubblewrap and xdg-dbus-proxy. If you only see **Open in default browser**, use that option for your project.
+This developer preview is not in any public installer, including the Linux ones. It requires a compatible local development build on Linux with the **project-preview** build option, WebKitGTK 2.40 or later with sandbox support, Bubblewrap and xdg-dbus-proxy. Release builds reject Browser trial options. Enable Browser explicitly in **Settings → Manage Features**. If Browser is unavailable, use your usual browser for your project.
 
 1. Run a trusted local HTTP project. Its first page must be HTML and each response must include the header `QuireHut-Project: allow`. To try the included development fixture, run `python3 scripts/browser-fixture.py` from the source folder.
 2. Enter the printed address in a normal Browser tab. Check the project and port before choosing **Open isolated session**. This sends the first request. The page can run scripts and make requests to that project.
@@ -813,12 +862,16 @@ Use fictional accounts. The project header cannot prove the identity of a local 
 
 ### Rephrase a selection
 
-1. Enable **Writing Assistant** in **Settings → Manage Features**. Open a normal new tab in Browser and choose the pen for a temporary draft.
+For offline writing without Browser, enable **Writing Assistant** in **Settings → Manage Features**, select plain text in Markdown Studio’s source view and choose **Rewrite**. The following steps need an enabled Browser trial build.
+
+1. Enable **Writing Assistant** in **Settings → Manage Features**. Open a normal new tab in Browser and choose **More → Writing Assistant** for a draft. You can pin the pen to the toolbar in **Browser settings** on wider windows.
 2. Select the words you want to change. Right-click and choose **Rephrase**, or choose **Rewrite** in the draft. Check **Original selection**.
 3. Choose **Basic edits** for simple offline English edits. For local AI, choose **Local Ollama** and enter a model name already installed in your running service. Only use a local service you trust. It could pass your text on.
 4. Choose **Generate**. Check names, amounts, links and dates. Edit the suggestion, choose **Regenerate** for another attempt or **Cancel** to keep your text.
 5. Choose **Replace** to change the selection. Use **Undo** to restore it. **Copy** lets you use the suggestion elsewhere. You decide when to send your reply.
 
-The Linux preview, which is not in the installers, adds experimental right-click rewriting in supported plain website inputs and text areas, including local projects. Native replacement and Undo still need verification. Private tabs and sensitive fields are excluded. If the selection has changed or the editor is unsupported, use **Copy** or work in the temporary draft. In Markdown Studio, select plain text in the source view and choose **Rewrite** for offline edits.
+The Linux preview, which is not in the installers, adds experimental right-click rewriting in supported plain website inputs and text areas, including local projects. Native replacement and Undo still need verification. Private tabs and sensitive fields are excluded. If the selection has changed or the editor is unsupported, use **Copy** or work in the Browser draft. In Markdown Studio, select plain text in the source view and choose **Rewrite** for offline edits.
 
-Copy any important draft before closing Browser or disabling it. **Manage Features** can disable either tool independently. Only the local copy of the **Browser guide** can be removed and reinstalled offline. Its original stays in the application.
+In a trial build only, **Keep unfinished work** lets Browser keep one local draft after a pause and restore it next time. It can’t recover a temporary draft from 1.3.0 or 1.3.1. Check the recovery message. If a different draft is already saved, recovery pauses to protect both copies. Copy the text you need before choosing **Replace saved copy with this draft**. **Retry saving** tries again after an error. Turning recovery off stops new Browser draft copies but leaves an earlier copy unchanged. **Discard and close** discards current writing and can remove the matching copy saved by that window; an earlier copy may remain. Save important text yourself; website fields and temporary sign-ins are not recovered.
+
+**Manage Features** can disable either tool independently. Only the local copy of the **Browser guide** can be removed and reinstalled offline. Its original stays in the application.

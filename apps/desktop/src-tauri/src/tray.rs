@@ -5,18 +5,62 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tauri::{
-    menu::{Menu, MenuItem, PredefinedMenuItem, Submenu},
+    menu::{Menu, MenuItem, MenuItemKind, PredefinedMenuItem, Submenu, WINDOW_SUBMENU_ID},
     tray::TrayIconBuilder,
     AppHandle, Emitter, Manager, Wry,
 };
 
 /// Kept while the controls are shown.
 pub struct Tray {
+    menu: Menu<Wry>,
     state: MenuItem<Wry>,
     care: Submenu<Wry>,
     facts: Vec<MenuItem<Wry>>,
     pause: MenuItem<Wry>,
     stop: MenuItem<Wry>,
+}
+
+pub const OPEN_BROWSER: &str = "open-browser";
+
+fn sync_browser_item<T>(
+    ready: bool,
+    current: Option<T>,
+    add: impl FnOnce() -> tauri::Result<()>,
+    remove: impl FnOnce(T) -> tauri::Result<()>,
+) -> tauri::Result<()> {
+    match (ready, current) {
+        (true, None) => add(),
+        (false, Some(item)) => remove(item),
+        _ => Ok(()),
+    }
+}
+
+/// Change both menus in place. The tray can be absent, and Linux cannot replace its menu.
+pub fn refresh_browser(app: &AppHandle) {
+    let handle = app.clone();
+    // Read the current choice and apply it in one turn, even if two requests finish together.
+    let _ = app.run_on_main_thread(move || {
+        let ready = handle
+            .try_state::<Arc<crate::browser_process::DesktopFeatures>>()
+            .is_some_and(|state| state.browser_ready());
+        let item = || MenuItem::with_id(&handle, OPEN_BROWSER, "Open Browser", true, None::<&str>);
+        if let Some(MenuItemKind::Submenu(window)) = handle.menu().and_then(|menu| menu.get(WINDOW_SUBMENU_ID)) {
+            let _ = sync_browser_item(
+                ready,
+                window.get(OPEN_BROWSER),
+                || window.prepend(&item()?),
+                |row| window.remove(&row),
+            );
+        }
+        if let Some(tray) = handle.try_state::<Tray>() {
+            let _ = sync_browser_item(
+                ready,
+                tray.menu.get(OPEN_BROWSER),
+                || tray.menu.prepend(&item()?),
+                |row| tray.menu.remove(&row),
+            );
+        }
+    });
 }
 
 pub fn show(app: &AppHandle) {
@@ -74,6 +118,7 @@ fn build(app: &AppHandle) -> tauri::Result<Tray> {
         facts.push(row);
     }
     let t = Tray {
+        menu: Menu::new(app)?,
         care,
         facts,
         state: item("state", &words(Work::default()), false)?,
@@ -87,22 +132,19 @@ fn build(app: &AppHandle) -> tauri::Result<Tray> {
         item("quit", "Quit QuireHut", true)?,
     );
     let line = || PredefinedMenuItem::separator(app);
-    let menu = Menu::with_items(
-        app,
-        &[
-            &t.state,
-            &t.care,
-            &quick,
-            &reminders,
-            &open,
-            &line()?,
-            &t.pause,
-            &t.stop,
-            &line()?,
-            &quit,
-        ],
-    )?;
-    let mut tray = TrayIconBuilder::with_id("main").menu(&menu).tooltip("QuireHut");
+    t.menu.append_items(&[
+        &t.state,
+        &t.care,
+        &quick,
+        &reminders,
+        &open,
+        &line()?,
+        &t.pause,
+        &t.stop,
+        &line()?,
+        &quit,
+    ])?;
+    let mut tray = TrayIconBuilder::with_id("main").menu(&t.menu).tooltip("QuireHut");
     if let Some(i) = app.default_window_icon() {
         tray = tray.icon(i.clone());
     }
@@ -275,6 +317,29 @@ pub fn here(app: &AppHandle) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refreshing_the_browser_choice_never_duplicates_or_leaves_a_disabled_item() {
+        let rows = std::cell::Cell::new(0);
+        for ready in [false, true, true, false, false, true] {
+            sync_browser_item(
+                ready,
+                (rows.get() > 0).then_some(OPEN_BROWSER),
+                || {
+                    rows.set(rows.get() + 1);
+                    Ok(())
+                },
+                |id| {
+                    assert_eq!(id, OPEN_BROWSER);
+                    rows.set(rows.get() - 1);
+                    Ok(())
+                },
+            )
+            .unwrap();
+            assert_eq!(rows.get(), i32::from(ready));
+        }
+    }
+
     #[test]
     fn system_care_reports_attention_before_normal_monitoring() {
         let mut status = ff_broker::CareMonitorStatus::default();

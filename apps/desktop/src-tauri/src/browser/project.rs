@@ -29,11 +29,133 @@ pub(super) enum Movement {
 pub(super) struct Project {
     start: Url,
     session: Box<dyn NativeSession>,
+    last_site: std::cell::RefCell<Option<Url>>,
+}
+
+// A sign-in endpoint isn't the site the person was visiting. Never take a
+// return address from the provider, including one in its query or fragment.
+pub(super) fn sign_in(url: &Url) -> bool {
+    let marker = |word: &str| {
+        matches!(
+            word,
+            "accounts"
+                | "auth"
+                | "auth0"
+                | "authenticate"
+                | "authentication"
+                | "authorize"
+                | "authorization"
+                | "callback"
+                | "identity"
+                | "idp"
+                | "login"
+                | "logon"
+                | "oauth"
+                | "oauth2"
+                | "oidc"
+                | "openid"
+                | "passkey"
+                | "passkeys"
+                | "saml"
+                | "saml2"
+                | "samlrequest"
+                | "samlresponse"
+                | "signin"
+                | "sso"
+                | "webauthn"
+        )
+    };
+    let endpoint = |part: &str| {
+        let lower = part.to_ascii_lowercase();
+        lower.split(|c: char| !c.is_ascii_alphanumeric()).any(marker)
+            || ["sign-in", "sign_in", "log-in", "log_in", "access_token", "id_token"]
+                .into_iter()
+                .any(|s| lower.contains(s))
+    };
+    let callback = |key: &str| {
+        endpoint(key)
+            || matches!(
+                key.to_ascii_lowercase().as_str(),
+                "client_id" | "redirect_uri" | "response_type" | "code" | "state" | "refresh_token" | "relaystate"
+            )
+    };
+    // Check escaped path markers and fragment parameters with the same URL
+    // decoder as query keys. Never follow an embedded return address.
+    let encoded = |part: &str| {
+        let mut parsed = url.clone();
+        parsed.set_query(Some(part));
+        parsed
+            .query_pairs()
+            .any(|(key, value)| callback(&key) || endpoint(&value))
+    };
+    url.domain().is_some_and(endpoint)
+        || endpoint(url.path())
+        || (url.path().contains('%') && encoded(url.path()))
+        || url.fragment().is_some_and(|part| endpoint(part) || encoded(part))
+        || url.query_pairs().any(|(key, _)| callback(&key))
+}
+
+// Only a sign-in can be skipped. An ordinary page replaces the previous
+// site even when its origin is unsafe and no handoff can be offered.
+enum Visit {
+    SignIn,
+    Page(Option<Url>),
+}
+
+fn visit(url: &Url) -> Visit {
+    let Ok(origin) = url.join("/") else {
+        return Visit::Page(None);
+    };
+    if url.as_str().len() > 4096 || !reader::allowed(&origin) {
+        return Visit::Page(None);
+    }
+    // A provider host is itself a sign-in. A callback path or query on
+    // another host must not let us skip an unsafe origin.
+    if sign_in(&origin) {
+        return Visit::SignIn;
+    }
+    let site = library::clean(&origin);
+    if site.is_some() && sign_in(url) {
+        return Visit::SignIn;
+    }
+    Visit::Page(site)
+}
+
+pub(super) fn handoff<V>(url: &Url, source: &super::readers::Tab<V>) -> Option<Url> {
+    match visit(url) {
+        Visit::Page(Some(origin)) => return library::clean(url).or(Some(origin)),
+        Visit::Page(None) => return None,
+        Visit::SignIn => (),
+    }
+    if let Some(project) = &source.project {
+        return project.last_site.borrow().clone();
+    }
+    for previous in source.history.get(..=source.index)?.iter().rev() {
+        if let Visit::Page(site) = visit(previous) {
+            return site;
+        }
+    }
+    None
+}
+
+#[cfg(any(test, feature = "project-preview"))]
+fn remember_site(last: &mut Option<Url>, status: &Status) {
+    if !status.failed && !status.loading {
+        match status.url.as_ref().map(visit) {
+            Some(Visit::SignIn) => (),
+            Some(Visit::Page(site)) => *last = site,
+            None => *last = None,
+        }
+    }
 }
 
 // New sessions propose only a safe route from the committed document.
 // Keep session-bearing queries, fragments and opaque paths in the source.
 fn route(start: &Url, current: &Url) -> Option<Url> {
+    // Removing the callback parameters first could make a return site look ordinary.
+    if sign_in(current) {
+        return None;
+    }
     let mut address = current.clone();
     address.set_query(None);
     address.set_fragment(None);
@@ -104,7 +226,11 @@ impl Project {
     }
 
     #[cfg(feature = "project-preview")]
-    pub fn changed(&self) -> bool {
+    pub fn changed(&self, status: &Status) -> bool {
+        // Same-document navigation can leave a sign-in route without another load.
+        if self.live() {
+            remember_site(&mut self.last_site.borrow_mut(), status);
+        }
         self.session.changed()
     }
 
@@ -177,6 +303,7 @@ impl Project {
         Ok(Self {
             start: url.join("/")?,
             session,
+            last_site: Default::default(),
         })
     }
 
@@ -202,11 +329,113 @@ impl Project {
 #[cfg(test)]
 mod route_tests {
     use super::*;
+
+    #[test]
+    fn a_sign_in_cannot_supply_its_own_return_site() {
+        let mut tabs = crate::browser::Tabs::default();
+        tabs.start(true);
+        let tab = tabs.readers.active_mut();
+        for input in [
+            "https://login.example.org/",
+            "https://example.org/sign-in",
+            "https://example.org/oidc/callback?code=sample",
+            "https://example.org/start?redirect_uri=https://other.example.org/",
+            "https://example.org/#access_token=sample",
+            "https://example.org/%63allback",
+            "https://example.org/#%73tate=sample",
+            "https://example.org/?%69d_token=sample",
+            "https://example.org/?RelayState=sample",
+        ] {
+            let url = Url::parse(input).unwrap();
+            assert!(matches!(visit(&url), Visit::SignIn));
+            assert!(handoff(&url, tab).is_none());
+        }
+        let previous = Url::parse("https://class.example.org/lesson?view=sample").unwrap();
+        let provider = Url::parse("https://example.org/oauth2/authorize").unwrap();
+        tab.commit((), 1, previous, None);
+        tab.commit((), 2, provider.clone(), None);
+        tab.commit((), 3, Url::parse("https://later.example.org/").unwrap(), None);
+        tab.index = 1;
+        assert_eq!(handoff(&provider, tab).unwrap().as_str(), "https://class.example.org/");
+    }
+
+    #[test]
+    fn reader_and_preview_stop_at_the_latest_site_even_when_the_page_cannot_be_saved() {
+        let first = Url::parse("https://first.example.org/").unwrap();
+        let provider = Url::parse("https://accounts.example.org/sign-in?next=elsewhere").unwrap();
+        let callback = Url::parse("https://example.org/%63allback#state=sample").unwrap();
+        for (input, expected) in [
+            (
+                "https://second.example.org/getting-started",
+                Some("https://second.example.org/"),
+            ),
+            (
+                "https://second.example.org/share/abc?view=mine#private",
+                Some("https://second.example.org/"),
+            ),
+            ("https://123456.example.org/getting-started", None),
+            ("https://123456.example.org/sign-in", None),
+            ("https://token.example.org/", None),
+            ("https://user:pass@example.org/", None),
+            ("http://localhost:8089/", None),
+        ] {
+            let second = Url::parse(input).unwrap();
+            assert!(library::clean(&second).is_none());
+            let mut tabs = crate::browser::Tabs::default();
+            let tab = tabs.readers.active_mut();
+            let mut last = None;
+            for url in [&first, &second, &provider, &callback] {
+                tab.commit((), 1, url.clone(), None);
+                remember_site(
+                    &mut last,
+                    &Status {
+                        url: Some(url.clone()),
+                        ..Status::default()
+                    },
+                );
+            }
+            assert_eq!(handoff(&callback, tab).as_ref().map(Url::as_str), expected, "{input}");
+            assert_eq!(last.as_ref().map(Url::as_str), expected, "{input}");
+        }
+    }
+
+    #[test]
+    fn only_a_completed_preview_load_can_replace_the_site_before_sign_in() {
+        let first = Url::parse("https://first.example.org/").unwrap();
+        let mut last = Some(first.clone());
+        let mut status = Status {
+            url: Some(Url::parse("https://second.example.org/").unwrap()),
+            loading: true,
+            ..Status::default()
+        };
+        remember_site(&mut last, &status);
+        assert_eq!(last.as_ref(), Some(&first));
+        status.loading = false;
+        status.failed = true;
+        remember_site(&mut last, &status);
+        assert_eq!(last.as_ref(), Some(&first));
+        status.failed = false;
+        for route in [
+            "https://second.example.org/signin",
+            "https://second.example.org/dashboard",
+            "https://accounts.example.org/sign-in",
+        ] {
+            status.url = Some(Url::parse(route).unwrap());
+            remember_site(&mut last, &status);
+        }
+        assert_eq!(last.as_ref().map(Url::as_str), Some("https://second.example.org/"));
+        remember_site(&mut last, &Status::default());
+        assert!(last.is_none());
+    }
+
     #[test]
     fn new_sessions_use_the_committed_route_without_replaying_secrets() {
         let start = Url::parse("https://example.org/first").unwrap();
         let now = Url::parse("https://other.example.org/inbox?view=mine#message").unwrap();
         assert_eq!(route(&start, &now).unwrap().as_str(), "https://other.example.org/inbox");
+        for callback in ["?client_id=sample", "#%73tate=sample", "/%63allback", "/login/short"] {
+            assert!(route(&start, &now.join(callback).unwrap()).is_none(), "{callback}");
+        }
         let token = now.join("/reset/ticket").unwrap();
         assert_eq!(route(&start, &token).unwrap().as_str(), "https://other.example.org/");
         let local = Url::parse("http://localhost:8089/class").unwrap();

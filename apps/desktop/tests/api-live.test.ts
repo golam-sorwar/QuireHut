@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
 import { reactive } from 'vue';
 import * as bridge from '@/lib/bridge';
+import * as devtools from '@/lib/devtools';
 import { blankProject } from '@/components/devtools/api/request';
 import Live from '@/components/devtools/api/Live.vue';
 import * as transport from '@/components/devtools/api/live';
@@ -9,6 +10,7 @@ import { safeMessage, replay, type LiveMessage } from '@/components/devtools/api
 
 const line = (id: number, text = 'sample ' + id): LiveMessage => ({ id, at: 1700000000000 + id, kind: 'received', text });
 const input = { ...line(1, '{"number":42}'), method: 'POST', path: '/hooks/visits' };
+const inboxToken = 'synthetic-inbox-value';
 afterEach(() => {
   vi.restoreAllMocks();
   vi.useRealTimers();
@@ -18,7 +20,7 @@ function setup() {
     credentials = reactive(new Map());
   vi.spyOn(bridge, 'native', 'get').mockReturnValue(true);
   const invoke = vi.spyOn(transport, 'live').mockImplementation(async (ask) => {
-    if (ask.act === 'inbox') return { connected: true, port: 4528, messages: [input] };
+    if (ask.act === 'inbox') return { connected: true, port: 4528, inboxToken, messages: [input] };
     if (ask.act === 'read') return { connected: true, messages: [line(10001, 'fresh')] };
     if (ask.act === 'send') return { connected: true, messages: [{ ...line(10002, ask.text), kind: 'sent' }] };
     if (ask.act === 'stop') return { connected: false, messages: [] };
@@ -90,6 +92,46 @@ it('sets the webhook reply, inspects a delivery and prepares a local request for
   }
   expect(invoke).toHaveBeenCalledWith(expect.objectContaining({ act: 'stop' }));
 });
+it('copies the inbox token only on request and keeps it out of messages, files and replays', async () => {
+  vi.useFakeTimers();
+  const { w, press, invoke } = setup();
+  const copy = vi.spyOn(devtools, 'copyToClipboard').mockResolvedValue({ ok: true });
+  const call = vi.spyOn(bridge, 'call').mockResolvedValueOnce({ grant: 'out' }).mockResolvedValueOnce(null);
+  invoke.mockResolvedValueOnce({ connected: true, port: 4528, inboxToken, messages: [] }).mockResolvedValueOnce({
+    connected: true,
+    port: 4528,
+    latest: 1,
+    messages: [{ ...line(1, '[private message]'), kind: 'webhook' }],
+  });
+  try {
+    await press('Webhook inbox');
+    await press('Start inbox');
+    await vi.advanceTimersByTimeAsync(400);
+    await flushPromises();
+    expect(w.text()).toContain('X-QuireHut-Token');
+    expect(w.text()).toContain('Message hidden for privacy.');
+    expect(w.html()).not.toContain(inboxToken);
+    expect(copy).not.toHaveBeenCalled();
+    await press('Copy address');
+    expect(copy).toHaveBeenLastCalledWith('http://127.0.0.1:4528', true);
+    await press('Copy token');
+    expect(copy).toHaveBeenLastCalledWith(inboxToken, true);
+    await w.get('[data-message]').trigger('click');
+    expect(w.text()).not.toContain('Send again');
+    await press('Stop inbox');
+    expect(w.text()).not.toContain('Copy token');
+    await press('Save messages');
+    expect(call).toHaveBeenCalledWith('runTool', expect.anything());
+    const saved = call.mock.calls.find(([name]) => name === 'runTool')?.[1] as any;
+    expect(JSON.parse(saved.params.content)).toMatchObject({ text: 'Message hidden for privacy.' });
+    expect(JSON.parse(saved.params.content)).not.toHaveProperty('method');
+    expect(JSON.parse(saved.params.content)).not.toHaveProperty('path');
+    expect(JSON.stringify(call.mock.calls)).not.toContain(inboxToken);
+    expect(JSON.stringify(invoke.mock.calls)).not.toContain(inboxToken);
+  } finally {
+    w.unmount();
+  }
+});
 it('sends event stream headers only on Connect and stops polling after Stop', async () => {
   vi.useFakeTimers();
   const { w, press, invoke, field } = setup();
@@ -143,6 +185,11 @@ it('does not turn webhook content into environment substitutions on replay', () 
   expect(replay({ ...input, path: '/hooks/{{name}}' })).toBeNull();
   expect(replay({ ...input, text: '[private message]' })).toBeNull();
   expect(replay({ ...input, text: '[binary message]' })).toBeNull();
+  const hidden = safeMessage({ ...input, text: '[private message]' }, []);
+  expect(hidden.text).toBe('Message hidden for privacy.');
+  expect(hidden).not.toHaveProperty('method');
+  expect(hidden).not.toHaveProperty('path');
+  expect(replay(hidden)).toBeNull();
   expect(replay({ ...input, text: '{"payload":"{{key}}"}' })).toBeNull();
   expect(replay({ ...input, text: '{"safe":{}}' })?.format).toBe('json');
 });

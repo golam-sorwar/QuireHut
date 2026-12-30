@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.3.2 · Protect unfinished work and local services
+
+- Before updating from 1.3.0 or 1.3.1, copy important addresses, save drafts and articles as files and close Browser. Public builds after 1.3.1 disable Browser and Reader Mode on every system. Saved bookmarks, tab addresses and preferences stay on your computer, but you cannot manage them in Browser. Only compatible local trials on Linux and Windows let you enable Browser.
+- Give pages more room in Browser trials. Flat tabs use a solid underline for the active tab. Search open tabs, right-click tabs for actions and use **More → Browser settings** for the theme, search engine, shortcuts, bookmarks bar and Reader layout.
+- Update intact copies of the Browser guide from 1.3.0 and 1.3.1 without asking for a repair. A disabled or removed guide stays that way.
+- Keep the open article in view if Browser cannot save a bookmark. Leave rejected sources and likely private headings out of suggested Studio filenames.
+- Keep saved Browser data when disabling Browser or resetting feature settings. Reset leaves Browser off. Writing Assistant remains independently available for offline edits in Markdown Studio.
+- Show eligible older bookmarks without rewriting a list that contains hidden addresses. Skip duplicate address suggestions when moving through them with the arrow keys.
+- Keep shortcuts working after switching from a page to a blank tab in the Linux trial. Skip Wikipedia’s language and page menus when Reader Mode recognises the article layout.
+- Keep values visible in Markdown Studio when a Reader table has fewer headings than columns. Send unusually sparse tables as lists so the preview still shows the rest of the article.
+- Reuse the open Markdown document when sending the same loaded Reader article twice. Show whether Studio opened the text and whether it kept a recovery copy.
+- Retain one Browser draft in compatible trials when **Keep unfinished work** is on. Pause recovery on conflicting text and keep earlier Browser copies unchanged when recovery is turned off. Remove a transferred copy only after Markdown Studio confirms durable receipt for that exact draft; newer edits remain separate.
+- Review Browser drafts, temporary sessions and downloads before Quit, update installation, disable or feature reset. Keep open and Send to Studio cancel the action rather than forcing Browser to close. Sending keeps Browser open for review; a downloaded update remains ready.
+- Choose whether to wait, cancel or force Browser to close if it stops answering a close request. If Browser loses contact with QuireHut, it asks you to copy your writing instead of offering to send it to Studio.
+- Identify Reader Mode requests as QuireHut Reader. Open only the reviewed safe address in the default browser, with no fallback to a rejected address or transfer of sign-in state.
+- Route native Quit and window close through the same unsaved-work checks. Repeating Quit does not approve discarding work. Preserve retained recovery copies on an unexpected shutdown when **Keep unfinished work** is on.
+- Restore the previous recovery setting if clearing copies fails. Warn that some copies may already be gone.
+- Restrict Email Sandbox and mock HTTP services to local test clients. Reject browser and proxy request metadata, and stop SMTP connections that send HTTP.
+- Require a new webhook inbox token on every start. Use **Copy token** and send it in the `X-QuireHut-Token` header from a local test client. The inbox rejects browser-origin metadata and masks the token in captured messages and exports. The mock server and Email Sandbox REST API do not use this token.
+- Keep the unshipped test harness local. Require a matching page origin for page commands and a separate test-driver token for native dialog answers, file injection and shell controls.
+
 ## 1.3.1 · Fixes after a review
 
 - Spreadsheet Studio: text you are still typing into a cell stays in its own record. **Apply filter** and the sort buttons wait until the cell is finished. Anything else that would change the order or the filter, such as a saved view, says "Finish the current cell first."

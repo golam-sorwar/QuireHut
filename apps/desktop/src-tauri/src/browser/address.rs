@@ -13,6 +13,12 @@ pub enum Intent {
 
 const EDIT: Intent = Intent::Reject("Check the address or enter a few search words. Nothing was sent.");
 const PRIVATE: Intent = Intent::Reject("Remove private details, file paths or credentials before trying again.");
+const SPACES: [char; 2] = [' ', '\u{3000}'];
+const ENGINES: &[(&str, &str)] = &[
+    ("duckduckgo", "https://html.duckduckgo.com/html/"),
+    ("google", "https://www.google.com/search"),
+    ("bing", "https://www.bing.com/search"),
+];
 
 fn invisible(c: char) -> bool {
     c.is_control()
@@ -56,32 +62,228 @@ fn sensitive(text: &str) -> bool {
         || lower.contains("github_pat")
 }
 
+/// Check the decoded query of an Intent::Search before offering to send it.
+/// These are warning signs, not exceptions to the credential rejection above.
+pub fn search_needs_confirmation(url: &Url) -> bool {
+    url.query_pairs()
+        .any(|(key, query)| key == "q" && looks_private(&query))
+}
+
+pub(super) fn safe_heading(text: &str) -> bool {
+    !text.contains(['@', '?', '#', '=', '/'])
+        && !text.chars().any(invisible)
+        && !sensitive(&search_comparison(text))
+        && !looks_private(text)
+}
+
+fn looks_private(query: &str) -> bool {
+    let lower = search_comparison(query);
+    let mut previous = "";
+    for word in lower.split(|c: char| !c.is_alphanumeric()).filter(|s| !s.is_empty()) {
+        if matches!(word, "passphrase" | "passcode" | "pin" | "cvv")
+            || matches!(
+                (previous, word),
+                ("api" | "access" | "private" | "recovery", "key" | "keys")
+                    | (
+                        "verification" | "security" | "login" | "backup" | "recovery" | "reset" | "time" | "onetime",
+                        "code" | "codes"
+                    )
+                    | ("seed" | "recovery", "phrase")
+                    | ("card", "number")
+            )
+            || (word.is_ascii() && (word.len() >= 20 || (word.len() >= 12 && word.bytes().any(|b| b.is_ascii_digit()))))
+        {
+            return true;
+        }
+        previous = word;
+    }
+    query.chars().filter(|c| c.is_numeric()).count() >= 6
+        || query.split(SPACES).any(|part| {
+            part.len() >= 8
+                && part.bytes().any(|b| b.is_ascii_uppercase())
+                && part.bytes().any(|b| b.is_ascii_lowercase())
+                && part.bytes().any(|b| b.is_ascii_digit())
+                && part.bytes().any(|b| b.is_ascii_punctuation())
+        })
+}
+
+// Alphabetic includes some dependent vowels but misses other marks, such as
+// viramas, Thai tones and Japanese dakuten. Require a base for both kinds.
+fn mark(c: char) -> bool {
+    matches!(c as u32,
+        0x0300..=0x034e | 0x0350..=0x036f | 0x0610..=0x061a | 0x064b..=0x065f | 0x0670 |
+        0x0900..=0x0903 | 0x093a..=0x093c | 0x093e..=0x094f | 0x0951..=0x0957 | 0x0962..=0x0963 |
+        0x0981..=0x0983 | 0x09bc | 0x09be..=0x09c4 | 0x09c7..=0x09c8 | 0x09cb..=0x09cd | 0x09d7 |
+        0x09e2..=0x09e3 | 0x09fe | 0x0e31 | 0x0e34..=0x0e3a | 0x0e47..=0x0e4e | 0x3099..=0x309a)
+}
+
+// Check full-width ASCII and marked letters without changing the query sent.
+fn search_comparison(text: &str) -> String {
+    text.chars()
+        .filter(|&c| !mark(c))
+        .map(|c| match c {
+            '\u{ff01}'..='\u{ff5e}' => char::from((c as u32 - 0xfee0) as u8).to_ascii_lowercase(),
+            _ => c.to_ascii_lowercase(),
+        })
+        .collect()
+}
+
+// Two short decimal parts can also be an abbreviated IPv4 address. Accept
+// them only in a phrase or after the person has chosen a search explicitly.
+fn short_number(word: &str) -> bool {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if word.len() > 1 && word.starts_with('0') && !word.starts_with("0.") {
+        return false;
+    }
+    match word.split_once('.') {
+        Some((whole, fraction)) => whole.len() <= 2 && word.len() <= 6 && digits(whole) && digits(fraction),
+        None => word.len() <= 5 && digits(word),
+    }
+}
+
+fn punctuation(c: char) -> bool {
+    "'’‘\"“”!?+&,;()–—…،؛؟、！？।".contains(c)
+}
+
+fn search_word(word: &str) -> bool {
+    if word.chars().count() > 32
+        || word.chars().filter(|c| c.is_numeric()).count() >= 6
+        || word.trim_end_matches('?').contains('?')
+    {
+        return false;
+    }
+    if short_number(word) || matches!(word, "&" | "–" | "—" | "-") {
+        return true;
+    }
+    let arabic_letter = |c: char| matches!(c as u32, 0x0620..=0x063f | 0x0641..=0x064a | 0x0671..=0x06d3);
+    let mut base = None;
+    let mut chars = word.chars().peekable();
+    while let Some(c) = chars.next() {
+        if mark(c) {
+            if base.is_none() {
+                return false;
+            }
+            continue;
+        }
+        // A Persian half-space belongs between letters, never in an address.
+        if c == '\u{200c}' {
+            if !base.is_some_and(arabic_letter) || !chars.peek().copied().is_some_and(arabic_letter) {
+                return false;
+            }
+        } else if !c.is_alphanumeric() && c != '-' && !punctuation(c) {
+            return false;
+        }
+        base = c.is_alphabetic().then_some(c);
+    }
+    word.chars().any(char::is_alphanumeric)
+}
+
 fn search(input: &str, engine: &str) -> Intent {
     // False negatives are safer than turning an unknown local identifier into
     // a search. The caller still presents the query and engine before sending.
-    if input.is_empty()
-        || !input
-            .chars()
-            .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '+' | '?'))
-        || input.split_whitespace().any(|word| {
-            word.chars().count() > 32
-                || word.chars().filter(char::is_ascii_digit).count() >= 6
-                || !word.chars().any(char::is_alphanumeric)
-        })
-        || !input.chars().any(char::is_alphabetic)
-    {
+    const LOCAL: &[&str] = &[
+        "localhost",
+        "local",
+        "localdomain",
+        "internal",
+        "intranet",
+        "corp",
+        "lan",
+        "vpn",
+        "router",
+        "gateway",
+        "loopback",
+        "nas",
+        "printer",
+        "fileserver",
+    ];
+    const PASSWORD_TOPICS: &[&str] = &[
+        "manager",
+        "managers",
+        "management",
+        "generator",
+        "generators",
+        "policy",
+        "policies",
+        "security",
+        "recovery",
+        "reset",
+        "strength",
+        "storage",
+        "requirements",
+    ];
+    if !input.chars().any(char::is_alphabetic) && !short_number(input) {
         return EDIT;
     }
-    let Ok(mut url) = Url::parse(match engine {
-        "duckduckgo" => "https://html.duckduckgo.com/html/",
-        "google" => "https://www.google.com/search",
-        "bing" => "https://www.bing.com/search",
-        _ => return Intent::Reject("Choose a supported search engine."),
-    }) else {
+    let single = !input.contains(SPACES);
+    let mut words = input.split(SPACES).filter(|w| !w.is_empty()).peekable();
+    while let Some(word) = words.next() {
+        // A sentence may end with a stop, but a stop between labels is an
+        // address or file name. Never discard punctuation from the query.
+        let bare = if single {
+            word.strip_suffix('。')
+        } else {
+            word.strip_suffix(['.', '。', ':'])
+        }
+        .unwrap_or(word);
+        if !search_word(bare) {
+            return EDIT;
+        }
+        let lower = search_comparison(word);
+        // Distinguish a security topic from an assignment or an unknown
+        // value. Check every other word, including the topic noun, as usual.
+        let topic = word.eq_ignore_ascii_case("password")
+            && words.peek().is_some_and(|next| {
+                let noun = next.trim_end_matches(|c| punctuation(c) || c == '.');
+                PASSWORD_TOPICS.iter().any(|topic| noun.eq_ignore_ascii_case(topic))
+            });
+        if !topic && (sensitive(word) || (lower != word && sensitive(&lower))) {
+            return PRIVATE;
+        }
+        if (single
+            && (word.contains('-')
+                || (word.contains(char::is_numeric) && !short_number(word))
+                || matches!(
+                    lower.trim_matches(|c: char| !c.is_alphanumeric()),
+                    "home" | "private" | "admin" | "server" | "proxy" | "workstation"
+                )))
+            || lower.split(|c: char| !c.is_alphanumeric()).any(|part| {
+                let label = part.trim_end_matches(char::is_numeric);
+                let suffix = &part[label.len()..];
+                LOCAL.contains(&label)
+                    || (!label.is_empty() && suffix.len() > 1 && suffix.starts_with('0'))
+                    || part
+                        .strip_prefix("0x")
+                        .is_some_and(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()))
+            })
+        {
+            return Intent::Reject("For a local site, enter its full address. Nothing was sent.");
+        }
+    }
+    let Some((_, endpoint)) = ENGINES.iter().find(|(name, _)| *name == engine) else {
+        return Intent::Reject("Choose a supported search engine.");
+    };
+    let Ok(mut url) = Url::parse(endpoint) else {
         return EDIT;
     };
     url.query_pairs_mut().append_pair("q", input);
     Intent::Search(url)
+}
+
+// Live checks the encoded URL a second time. Keep the query rules (including
+// Persian half-spaces) confined to the exact destinations we can produce.
+fn encoded_search(url: &Url) -> Option<Intent> {
+    let input = url.as_str();
+    let (endpoint, _) = input.split_once("?q=")?;
+    let (name, _) = ENGINES.iter().find(|(_, url)| *url == endpoint)?;
+    let (_, query) = url.query_pairs().next()?;
+    match search(query.trim_matches(SPACES), name) {
+        Intent::Search(candidate) if candidate.as_str() != input && !search_needs_confirmation(url) => None,
+        Intent::Search(candidate) if candidate.as_str() != input => Some(PRIVATE),
+        Intent::Search(candidate) if search_needs_confirmation(&candidate) => Some(Intent::Search(candidate)),
+        Intent::Search(candidate) => Some(Intent::Read(candidate)),
+        _ => Some(PRIVATE),
+    }
 }
 
 fn public_name(host: &str) -> bool {
@@ -132,32 +334,34 @@ fn service_url(url: &Url) -> bool {
 /// query. The same text from a link, saved address or redirect stays invalid.
 /// Nothing resolves or connects until the separate destination review.
 pub fn submitted(input: &str, engine: &str) -> Intent {
-    let word = input.trim_matches(' ');
-    if word.is_empty() || !word.chars().all(char::is_alphabetic) {
+    let word = input.trim_matches(SPACES);
+    if short_number(word) {
+        return Intent::Reject("To search for this number, type “? ” before it. Nothing was sent.");
+    }
+    if word.is_empty()
+        || !word
+            .trim_end_matches('。')
+            .chars()
+            .all(|c| c.is_alphabetic() || mark(c) || c == '\u{200c}' || punctuation(c))
+    {
         return classify(input, engine);
-    }
-    if sensitive(word) || word.chars().any(invisible) {
-        return PRIVATE;
-    }
-    if matches!(
-        word.to_ascii_lowercase().as_str(),
-        "localhost" | "local" | "localdomain" | "internal" | "intranet" | "corp" | "lan" | "vpn" | "router" | "gateway"
-    ) {
-        return Intent::Reject("For a local site, enter its full address. Nothing was sent.");
     }
     search(word, engine)
 }
 
 pub fn classify(input: &str, engine: &str) -> Intent {
-    if input.chars().any(invisible) || input.contains(['\\', '@']) || sensitive(input) {
+    if input.contains(['\\', '@']) {
         return PRIVATE;
     }
-    let input = input.trim();
+    let input = input.trim_matches(SPACES);
     if let Some(words) = input.strip_prefix("? ") {
-        return search(words.trim(), engine);
+        return search(words.trim_matches(SPACES), engine);
     }
     if input.contains(char::is_whitespace) {
         return search(input, engine);
+    }
+    if input.chars().any(invisible) {
+        return PRIVATE;
     }
     let explicit = input
         .split_once("://")
@@ -176,7 +380,11 @@ pub fn classify(input: &str, engine: &str) -> Intent {
     }
     let Ok(mut url) = Url::parse(&text) else { return EDIT };
     let Some(host) = url.host_str() else { return EDIT };
-    if (!explicit && looks_like_file(host))
+    if let Some(intent) = encoded_search(&url) {
+        return intent;
+    }
+    if sensitive(input)
+        || (!explicit && looks_like_file(host))
         || url.port() == Some(0)
         || host.ends_with('.')
         || host.ends_with(".localhost")
@@ -340,6 +548,217 @@ mod tests {
             classify("Laravel error", "https://other.invalid"),
             Intent::Reject(_)
         ));
+    }
+
+    #[test]
+    fn punctuation_and_mixed_scripts_survive_a_search_and_live_destination_review() {
+        for query in [
+            "don't",
+            "O’Connor",
+            "What’s new, Tokyo?",
+            "“Bread & butter” (easy!)",
+            "বাংলা: কী খবর?",
+            "東京、京都。",
+            "كتاب Rust، كيف أبدأ؟",
+            "ภาษาไทย – English",
+            "می\u{200c}روم، Tokyo!",
+            "password manager",
+            "best Password generators?",
+            "password recovery tips",
+        ] {
+            for input in [query.to_owned(), format!("? {query}")] {
+                let Intent::Search(url) = submitted(&input, "bing") else {
+                    panic!("{input}");
+                };
+                assert_eq!(url.query_pairs().count(), 1);
+                assert_eq!(url.query_pairs().next().unwrap().1, query);
+                assert!(!search_needs_confirmation(&url), "{query}");
+                assert!(
+                    matches!(classify(url.as_str(), ""), Intent::Read(_) | Intent::Search(_)),
+                    "{query}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn short_numbers_need_a_deliberate_search_choice() {
+        for number in ["10.5", "3.14", "0.25", "42", "2025"] {
+            let Intent::Reject(message) = submitted(number, "google") else {
+                panic!("{number}");
+            };
+            assert!(message.contains("? "));
+            let Intent::Search(url) = submitted(&format!("? {number}"), "google") else {
+                panic!("{number}");
+            };
+            assert_eq!(url.query_pairs().next().unwrap().1, number);
+            assert!(!search_needs_confirmation(&url));
+        }
+        assert!(matches!(submitted("version 10.5", "bing"), Intent::Search(_)));
+    }
+
+    #[test]
+    fn punctuation_does_not_hide_hosts_paths_or_credentials() {
+        for input in [
+            "‘localhost’",
+            "server!",
+            "(db01)",
+            "check (db01)",
+            "payroll?users",
+            "find printer, please",
+            "check 0x7f000001",
+            "check (office.local)",
+            "read notes.pdf.",
+            "read /tmp/report",
+            "192.168.0.10",
+            "10.0.1",
+            "127.1",
+            "0177.1",
+            "10.5:8000",
+            "[::1]",
+            "password hunter2",
+            "password: manager",
+            "password manager Bearer test",
+            "password manager token=example",
+            "password manager passwo\u{301}rd",
+            "https://www.google.com/search?q=password+test",
+            "https://www.google.com/search?q=password+manager&token=example",
+            "https://www.google.com/search?q=192.168.0.1",
+            "https://example.org/search?q=password+manager",
+        ] {
+            for candidate in [input.to_owned(), format!("? {input}")] {
+                assert!(
+                    matches!(submitted(&candidate, "bing"), Intent::Reject(_)),
+                    "{candidate}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn punctuation_does_not_hide_likely_secrets() {
+        for query in ["sample Rain!Bird7", "backup codes", "my PIN: 1234", "recovery—phrase"] {
+            let Intent::Search(url) = submitted(query, "google") else {
+                panic!("{query}");
+            };
+            assert!(search_needs_confirmation(&url), "{query}");
+            assert!(matches!(classify(url.as_str(), ""), Intent::Search(_)));
+        }
+    }
+
+    #[test]
+    fn searches_preserve_attached_marks_and_word_boundaries() {
+        for word in [
+            "বাংলাদেশ",
+            "প্রশ্ন",
+            "か\u{3099}っこう",
+            "น้ำ",
+            "می\u{200c}روم",
+            "हिन्दी",
+            "عَرَبِيّ",
+            "cafe\u{301}",
+        ] {
+            assert!(matches!(classify(word, "google"), Intent::Reject(_)));
+            for query in [word.to_owned(), format!("{word} 東京"), format!("東京　{word}")] {
+                for input in [query.clone(), format!("? {query}")] {
+                    let Intent::Search(url) = submitted(&input, "google") else {
+                        panic!("{input}");
+                    };
+                    assert_eq!(url.origin().ascii_serialization(), "https://www.google.com");
+                    assert_eq!(url.query_pairs().count(), 1);
+                    assert_eq!(url.query_pairs().next().unwrap().1, query);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn even_explicit_searches_refuse_local_identifiers_and_private_details() {
+        for input in [
+            "LocalHost",
+            "intranet",
+            "router",
+            "NAS",
+            "printer",
+            "release-abc",
+            "db01",
+            "ip6-localhost",
+            "home",
+            "server",
+            "ＬｏｃａｌＨＯＳＴ",
+            "loca\u{301}lhost",
+            "passwo\u{301}rd",
+            "Ｔｏｋｅｎ",
+            "localhost help",
+            "find nas-01",
+            "0x7f000001",
+            "192.168.1.1",
+            "[fd00::1]",
+            "office.local",
+            "বাংলা user@example.org",
+            "password বাংলা",
+            "code ১২৩৪৫৬",
+            "\u{301}rust",
+            "東京 \u{94d}",
+            "local\u{200c}host",
+            "a\u{200d}b",
+            "a\u{034f}b",
+            "a\nword",
+            "word\u{202e}",
+        ] {
+            for candidate in [input.to_owned(), format!("? {input}")] {
+                assert!(
+                    matches!(submitted(&candidate, "bing"), Intent::Reject(_)),
+                    "{candidate}"
+                );
+                assert!(matches!(classify(&candidate, "bing"), Intent::Reject(_)), "{candidate}");
+            }
+        }
+        assert!(matches!(
+            submitted("https://می\u{200c}روم.org", "bing"),
+            Intent::Reject(_)
+        ));
+    }
+
+    #[test]
+    fn plausible_secrets_need_an_extra_choice_but_credentials_are_never_offered() {
+        for query in [
+            "API  key",
+            "recovery phrase",
+            "private key",
+            "my PIN 1234",
+            "ＰＩＮ",
+            "verification code",
+            "sample AbcDefghijk2",
+            "card ১২৩ ৪৫৬",
+        ] {
+            let Intent::Search(url) = submitted(query, "duckduckgo") else {
+                panic!("{query}");
+            };
+            assert!(search_needs_confirmation(&url), "{query}");
+        }
+        for query in [
+            "C++ Laravel error",
+            "Tokyo 2025",
+            "বাংলা প্রশ্ন",
+            "か\u{3099}っこう",
+            "हिन्दी",
+            "می\u{200c}روم",
+        ] {
+            let Intent::Search(url) = submitted(query, "bing") else {
+                panic!("{query}");
+            };
+            assert!(!search_needs_confirmation(&url), "{query}");
+        }
+        for query in [
+            "Bearer example",
+            "API-key 123",
+            "my password",
+            "? otp 123456",
+            "https://user:pass@example.org",
+        ] {
+            assert!(matches!(submitted(query, "google"), Intent::Reject(_)), "{query}");
+        }
     }
 
     #[test]

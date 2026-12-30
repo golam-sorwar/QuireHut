@@ -173,6 +173,11 @@ export function explain(e: FfError): { title: string; next: string; stays?: bool
     case 'signedDocument':
       return { title: 'This document is signed', next: 'Save your changes as a new copy. The signed original stays as it is.' };
     case 'invalidRequest':
+      if (e.detail === 'recovery cleanup failed')
+        return {
+          title: 'Some recovery copies couldn’t be cleared',
+          next: 'Your setting stayed the same. Some copies may already be gone. Save open work before trying again.',
+        };
       if (e.detail === 'could not read saved places')
         return {
           title: 'Saved notes couldn’t be read',

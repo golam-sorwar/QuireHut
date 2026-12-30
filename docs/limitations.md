@@ -9,7 +9,7 @@ Check this page before an important task. Keep your original and look over the s
 | Written answers or summaries of a document | **Ask a document** and **Key sentences** quote the document itself, with page numbers |
 | Scanning directly on Windows | Scan with your scanner's own program, or take a photo, then open the file |
 | Camera RAW photos | Save the photo as JPG or TIFF in another program first |
-| Using websites that need a sign-in, or converting a page from its address | **Browser** shows the text of public pages. For the rest, save the page in your usual browser and open the file |
+| Using websites that need a sign-in, or converting a page from its address | Save the page in your usual browser and open the file in QuireHut |
 | 7z archives | Unpack them with another program. ZIP and TAR work |
 | Sending files between a phone and this computer | Use a cable, a memory stick or your usual service |
 | Languages other than English in the menus | None yet. Your documents can be in other languages |
@@ -135,12 +135,32 @@ Developers and IT can read the [technical details of these gaps](limitations-ref
 
 ## Browser preview
 
-The standard Browser shows text and links in Reader Mode. Switching tabs can cancel a pending Reader request. Use your usual browser for sign-ins, downloads, meetings and screen sharing. QuireHut does not copy your login.
+Versions 1.3.0 and 1.3.1 enabled Reader Mode by default. Public releases after 1.3.1 disable Browser, including Reader Mode, on every system. Use your usual browser instead.
 
-Reader Mode cannot open every site. Some, such as Wikipedia, refuse it. **Open in default browser** still works there. Reading pages on Windows still needs a check on a real computer. On Windows, Browser shortcuts work only after you click the toolbar. On a Mac and on Windows, a click in the other pane of a split does not select it. Choose its tab instead.
+**[Before upgrading from 1.3.0 or 1.3.1](help.md#browser-and-writing-assistant)**, copy the addresses you need, save important drafts and articles sent to Markdown Studio as files, then close Browser. Drafts in both versions are temporary. Bookmarks, saved tab addresses and preferences stay on this device, but you can’t manage them in Browser after the update. They won’t transfer to another browser automatically.
+
+The following Browser limits apply only to compatible local trials on Linux and Windows. There is no Mac trial. Browser starts disabled. Turn it on in **Settings → Manage Features**. Disabling it or resetting feature settings keeps saved Browser data. Reset leaves Browser off. Writing Assistant remains available independently for offline edits in Markdown Studio.
+
+If Library hides older bookmarks for privacy, the list is read-only. The original bookmarks stay on this device. Turn off **Offer open tabs next time** to stop saving open tabs after clearing history.
+
+In a trial build, Reader Mode shows text and links. Switching tabs can cancel a pending Reader request. QuireHut does not copy your login to your usual browser.
+
+Markdown Studio does not keep merged table cells from Reader. Tables with a few unusually wide rows may appear as lists.
+
+Reader Mode identifies itself as QuireHut Reader and cannot open every site. Current Wikipedia compatibility is unverified. Use **Open in default browser** when a safe address is offered, and review it first. Private details may be removed, so it may not open the exact page. Reading pages on Windows still needs a check on a real computer. On Windows, Browser shortcuts work only after you click the toolbar. On Windows and in versions 1.3.0 and 1.3.1 on Mac, choose the other tab to switch panes in split view. Clicking the pane does not select it.
 
 The Linux preview is not in the installers. Developers can build it from source. It opens some interactive sites. Each tab starts a temporary session. Closing it clears that session. Save drafts first. A site can warn you before navigation, but some sites never do. Calls, camera, microphone and notifications are blocked. Only simple file controls on public pages can open the system picker. A site may receive a file as soon as you select it. Only direct attachment links in **Browse** support [saving a download](help.md#save-a-download-in-the-linux-preview).
 
 In the Linux preview, opening a link in a new tab starts a separate sign-in. If the link needs your current account, use the original tab. Some private and encoded addresses are unavailable in the new-tab menu.
 
-Right-click rewriting supports some plain text fields. Use the temporary draft for other fields and review the result before pasting. Browser and Writing Assistant can each be disabled. Only the guide can be removed and reinstalled separately.
+Right-click rewriting supports some plain text fields. Use the Browser draft for other fields and review the result before pasting. With **Keep unfinished work** on, one Browser draft can be recovered. Turning recovery off leaves an earlier Browser copy unchanged. Website fields and sign-ins cannot be recovered. Save important text yourself.
+
+Browser and Writing Assistant can each be disabled. Closing Browser, quitting, installing an update, disabling Browser or resetting features can ask you to review its work. **Keep open** cancels the action. **Send to Studio** sends only the Browser draft and keeps Browser open; review and save it before trying again. Only the guide can be removed and reinstalled separately.
+
+If Browser stops answering, [wait or cancel](help.md#recovery-and-sync-safety) to protect your work. Forcing Browser to close can lose any changes since the last recovery copy. If Browser loses contact with QuireHut, copy your text before closing it.
+
+## Local test services
+
+Email Sandbox and the mock server are for local test programs, not website access or sharing with other computers. Their web interfaces reject requests carrying browser information. Use made-up data. Other local programs can still access a running service. Stop it when finished.
+
+The webhook inbox is also local, but needs the token from **Copy token** in your test client's request headers. Copy a new token every time you start the inbox. See the [connection instructions](developer-tools.md#live-connections). The mock server and Email Sandbox do not use this token.

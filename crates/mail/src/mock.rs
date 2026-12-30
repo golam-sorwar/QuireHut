@@ -2,7 +2,7 @@
 #[path = "mock_rules.rs"]
 mod rules;
 use crate::{
-    api::{parse_query, read_http_line, respond},
+    api::{parse_query, read_local_head, respond},
     invalid,
 };
 use ff_core::{ApiField, MockRoute, Result};
@@ -77,6 +77,7 @@ impl Mock {
                     || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
                     || value.chars().any(char::is_control)
                     || key.starts_with("access-control-")
+                    || key.starts_with("cross-origin-")
                     || matches!(
                         key.as_str(),
                         "connection"
@@ -85,7 +86,18 @@ impl Mock {
                             | "set-cookie"
                             | "authorization"
                             | "proxy-authorization"
+                            | "cache-control"
                             | "content-security-policy"
+                            | "content-security-policy-report-only"
+                            | "x-content-type-options"
+                            | "x-frame-options"
+                            | "referrer-policy"
+                            | "quirehut-project"
+                            | "link"
+                            | "alt-svc"
+                            | "report-to"
+                            | "reporting-endpoints"
+                            | "nel"
                             | "refresh"
                             | "location"
                             | "upgrade"
@@ -167,72 +179,22 @@ struct Request {
     body: Vec<u8>,
 }
 fn read(socket: &TcpStream) -> std::result::Result<Request, u16> {
-    let port = socket.local_addr().map_err(|_| 400u16)?.port();
-    let mut input = BufReader::new(socket.try_clone().map_err(|_| 400u16)?);
-    let start = Instant::now();
-    let mut line = || read_http_line(&mut input, 16384).ok().flatten().ok_or(400u16);
-    let first = line()?;
-    let words: Vec<_> = first.split_whitespace().collect();
-    let [method, target, "HTTP/1.1" | "HTTP/1.0"] = words.as_slice() else {
-        return Err(400);
-    };
-    if !target.starts_with('/') || target.starts_with("//") || !method.bytes().all(|c| c.is_ascii_uppercase()) {
-        return Err(400);
-    }
-    let (path, query) = target.split_once('?').unwrap_or((target, ""));
-    let mut length = None;
-    let mut host = false;
+    let local = socket.local_addr().map_err(|_| 400u16)?;
+    let mut input = BufReader::new(socket);
     let mut headers = HashMap::new();
-    let mut bytes = 0;
-    loop {
-        let header = line()?;
-        bytes += header.len();
-        if bytes > 65536 || start.elapsed() > Duration::from_secs(5) {
-            return Err(400);
-        }
-        if header == "\r\n" {
-            break;
-        }
-        let (name, value) = header.split_once(':').ok_or(400u16)?;
-        if name.is_empty() || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-') {
-            return Err(400);
-        }
-        let value = value.trim();
-        let key = name.to_ascii_lowercase();
-        match key.as_str() {
-            "host" => {
-                let authority = value.to_ascii_lowercase();
-                let name = authority.strip_suffix(&format!(":{port}")).unwrap_or(&authority);
-                if host || !matches!(name, "127.0.0.1" | "localhost") {
-                    return Err(403);
-                }
-                host = true;
-            }
-            "origin" | "sec-fetch-site" | "sec-fetch-mode" | "referer" => return Err(403),
-            "transfer-encoding" | "expect" => return Err(400),
-            "content-length" => {
-                if length.is_some() {
-                    return Err(400);
-                }
-                let n = value.parse::<usize>().map_err(|_| 400u16)?;
-                if n > 1 << 20 {
-                    return Err(413);
-                }
-                length = Some(n)
-            }
-            _ => {}
-        }
+    let (method, target, length) = read_local_head(&mut input, local, |key, value| {
         if !rules::private(&key) {
             headers.entry(key).or_insert_with(|| value.to_owned());
         }
+    })?;
+    if length > 1 << 20 {
+        return Err(413);
     }
-    if !host {
-        return Err(403);
-    }
-    let mut body = vec![0; length.unwrap_or(0)];
+    let (path, query) = target.split_once('?').unwrap_or((&target, ""));
+    let mut body = vec![0; length];
     input.read_exact(&mut body).map_err(|_| 400u16)?;
     Ok(Request {
-        method: method.to_string(),
+        method,
         path: path.into(),
         query: parse_query(query),
         headers,

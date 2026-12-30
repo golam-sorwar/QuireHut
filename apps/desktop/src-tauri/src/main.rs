@@ -16,8 +16,10 @@ use ff_core::FfError;
 use shell::Desktop;
 use std::{
     path::PathBuf,
-    sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
 };
 #[cfg(target_os = "linux")]
 use tauri::webview::{PermissionKind, PermissionResponse};
@@ -26,39 +28,8 @@ use tauri::{ipc, Emitter, Manager, State, WebviewWindow, WindowEvent};
 type App<'a> = State<'a, Arc<Broker>>;
 /// Files handed over by the system before the interface was listening; `None` once it is.
 struct Waiting(Mutex<Option<Vec<PathBuf>>>);
-/// When the interface was asked whether the window may close, until it answers.
-struct Leaving(Mutex<Option<Instant>>);
-
-impl Leaving {
-    /// A request to close the window. True when the interface was asked a while ago and still has not answered:
-    /// it is stuck, and the window closes. Otherwise it is asked.
-    fn stuck(&self, now: Instant) -> bool {
-        let mut asked = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if asked.is_some_and(|t| now.saturating_duration_since(t) > Duration::from_millis(1500)) {
-            return true;
-        }
-        asked.get_or_insert(now);
-        false
-    }
-    /// The interface answered, so the next request to close asks it again.
-    fn answered(&self) {
-        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    }
-    /// The interface let the application end. Tells whether it does: a quick note that could not keep its
-    /// words holds it back, and the interface has answered all the same.
-    fn ends(&self, kept: bool) -> bool {
-        if !kept {
-            self.answered();
-        }
-        kept
-    }
-    /// The interface let the application end, and `finish` tells whether the quick note kept its words.
-    /// Agreeing is an answer at once: a request to close that comes while the note is still busy asks again.
-    async fn agreed(&self, finish: impl std::future::Future<Output = bool>) -> bool {
-        self.answered();
-        self.ends(finish.await)
-    }
-}
+#[derive(Default)]
+struct Leaving(AtomicBool);
 
 impl Waiting {
     fn take(&self) -> Vec<PathBuf> {
@@ -79,13 +50,48 @@ async fn run(b: Arc<Broker>, command: serde_json::Value) -> Result<Reply, FfErro
 #[tauri::command]
 async fn call(
     app: App<'_>,
+    features: State<'_, Arc<browser_process::DesktopFeatures>>,
     updates: State<'_, updates::Updates>,
     command: serde_json::Value,
 ) -> Result<serde_json::Value, FfError> {
     if updates.installing.load(std::sync::atomic::Ordering::Acquire) {
         return Err(FfError::invalid("installing update"));
     }
-    match run(app.inner().clone(), command).await? {
+    let broker = app.inner().clone();
+    let generation = features.recovery_generation();
+    let result = if command["do"] == "setSettings" {
+        let browser = features.inner().clone();
+        let settings = serde_json::from_value(command).map_err(|_| FfError::invalid("command"))?;
+        tauri::async_runtime::spawn_blocking(move || browser.settings(&broker, settings))
+            .await
+            .map_err(|_| FfError::WorkerCrashed)?
+    } else {
+        let transfer = (command["do"] == "markdown" && command["ask"]["act"] == "new")
+            .then(|| command["ask"].get("transfer").cloned())
+            .flatten();
+        let result = run(broker, command).await;
+        let receipt = match &result {
+            Ok(Reply::Json(v)) => v
+                .get("receipt")
+                .map(|r| (r.clone(), v["session"].as_str().map(str::to_owned))),
+            Err(_) => transfer.map(|r| (r, None)),
+            _ => None,
+        };
+        if let Some((receipt, session)) = receipt {
+            // Keep the async runtime free while a native close question holds the pipe.
+            // Do not expose a new tab for disposal before returning its receipt.
+            let browser = features.inner().clone();
+            let broker = app.inner().clone();
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                browser.receipt(&receipt, generation, || {
+                    session.is_some_and(|id| broker.markdown_open(&id))
+                })
+            })
+            .await;
+        }
+        result
+    };
+    match result? {
         Reply::Json(v) => Ok(v),
         Reply::Pixels(_) => Err(FfError::invalid("command")),
     }
@@ -134,29 +140,57 @@ async fn ready(app: App<'_>, waiting: State<'_, Waiting>, window: WebviewWindow)
         .await
         .map_err(|_| FfError::WorkerCrashed)
 }
-/// The person agreed to close, or nothing was unsaved. False when a quick note holds the application back.
+/// The person agreed to close, or nothing was unsaved.
 #[tauri::command]
-async fn leave(app: tauri::AppHandle) -> bool {
-    let leaving = app.state::<Leaving>();
-    let ends = leaving.agreed(quick::finish(&app)).await;
-    // An update may have begun while the note was saved. It starts QuireHut again by itself.
-    if ends && !updates::installing(&app) {
-        app.exit(0);
-    }
-    ends
+async fn leave(app: tauri::AppHandle) -> Result<(), &'static str> {
+    finish_leave(&app, quick::finish(&app)).await
 }
-/// Every Quit goes this way, as the button of the window does: the page asks first when something would be lost, and
-/// is shown for that. A window that did not answer is gone already, and then only a quick note can still be open.
+
+async fn finish_leave<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    note: impl std::future::Future<Output = bool>,
+) -> Result<(), &'static str> {
+    if !note.await {
+        return Err("note");
+    }
+    if updates::installing(app) {
+        return Err("An update is being installed.");
+    }
+    let browser = app.state::<Arc<browser_process::DesktopFeatures>>().inner().clone();
+    let broker = app.state::<Arc<Broker>>();
+    let unsaved = broker.unsaved();
+    tauri::async_runtime::spawn_blocking(move || browser.close())
+        .await
+        .map_err(|_| "Browser could not close.")??;
+    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    if let Some(main) = app.get_webview_window("main") {
+        let _ = main.eval_with_callback("window.quireHutLeaveReady?.() === true", move |value| {
+            let _ = tx.try_send(value == "true");
+        });
+    }
+    let approved = tokio::time::timeout(std::time::Duration::from_secs(3), rx.recv()).await;
+    if !matches!(approved, Ok(Some(true)))
+        || broker.unsaved() > unsaved
+        || app.get_webview_window(quick::LABEL).is_some()
+    {
+        app.state::<Arc<browser_process::DesktopFeatures>>().resume();
+        return Err("New work arrived. Check it before closing.");
+    }
+    app.state::<Leaving>().0.store(true, Ordering::Release);
+    app.exit(0);
+    Ok(())
+}
+
 fn quit(app: &tauri::AppHandle) {
     match app.get_webview_window("main") {
         Some(w) => drop(w.close()),
         None => drop(tauri::async_runtime::spawn(leave(app.clone()))),
     }
 }
+
 /// The interface is asking the person first. Answers whether work could go on without the window.
 #[tauri::command]
-fn stay(app: tauri::AppHandle, leaving: State<'_, Leaving>) -> bool {
-    leaving.answered();
+fn stay(app: tauri::AppHandle) -> bool {
     tray::show(&app);
     tray::here(&app)
 }
@@ -224,7 +258,7 @@ fn arguments(list: impl Iterator<Item = impl AsRef<std::ffi::OsStr>>, folder: Pa
 fn initial_state<R: tauri::Runtime>(builder: tauri::Builder<R>, files: Vec<PathBuf>) -> tauri::Builder<R> {
     builder
         .manage(Waiting(Mutex::new(Some(files))))
-        .manage(Leaving(Mutex::new(None)))
+        .manage(Leaving::default())
         .manage(quick::Answers::default())
         .manage(api_send::Session::default())
         .manage(updates::Updates::default())
@@ -278,6 +312,7 @@ fn main() {
             };
             app.manage(Broker::new(Arc::new(Desktop(app.handle().clone())), places)?);
             tray::start(app.handle());
+            tray::refresh_browser(app.handle());
             quick::start(app.handle());
             Ok(())
         })
@@ -293,18 +328,9 @@ fn main() {
                 let files = paths.clone();
                 tauri::async_runtime::spawn_blocking(move || b.dropped(files));
             }
-            WindowEvent::CloseRequested { api, .. } => {
-                if updates::installing(w.app_handle()) {
-                    api.prevent_close();
-                    return;
-                }
-                // The interface checks for unsaved work and answers with `leave` or `stay`.
-                // If it is stuck and does not answer, asking a second time closes the window.
-                if w.state::<Leaving>().stuck(Instant::now()) {
-                    return;
-                }
+            WindowEvent::CloseRequested { api, .. } if w.label() == "main" => {
                 api.prevent_close();
-                let _ = w.emit("leave", ());
+                request_quit(w.app_handle());
             }
             _ => {}
         })
@@ -349,81 +375,75 @@ fn main() {
             tray::show(app);
             hand_over(app, urls.into_iter().filter_map(local_file).collect())
         }
-        // Keep native Quit from interrupting replacement. Tauri's restart has an explicit exit code.
+        // Menu, Dock and keyboard Quit must ask just like the window. An approved
+        // exit or updater restart has an explicit code and must not ask twice.
         tauri::RunEvent::ExitRequested { code: None, api, .. } => {
-            if updates::installing(app) {
-                api.prevent_exit();
-            }
+            api.prevent_exit();
+            request_quit(app);
         }
         tauri::RunEvent::Exit => {
-            app.state::<Arc<browser_process::DesktopFeatures>>().close();
-            app.state::<Arc<Broker>>().close();
+            let broker = app.state::<Arc<Broker>>();
+            if app.state::<Leaving>().0.load(Ordering::Acquire) {
+                broker.close_cleanly();
+            } else {
+                broker.close();
+            }
         }
         _ => {}
     });
 }
 
+fn request_quit<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    if !updates::installing(app) && !app.state::<Leaving>().0.load(Ordering::Acquire) {
+        let _ = app.emit_to("main", "leave", ());
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::Leaving;
-    use std::{
-        sync::Mutex,
-        time::{Duration, Instant},
-    };
-
     #[test]
-    fn a_window_that_was_held_back_asks_again_before_it_closes() {
-        let leaving = Leaving(Mutex::new(None));
-        let first = Instant::now();
-        let later = |seconds| first + Duration::from_secs(seconds);
-        assert!(!leaving.stuck(first));
-        // Nothing was unsaved, but a quick note could not keep its words, so the application stays.
-        assert!(!leaving.ends(false));
-        // Work that came after that must be asked about, however much later the window is closed.
-        assert!(!leaving.stuck(later(60)));
-        assert!(leaving.ends(true));
-    }
-
-    #[test]
-    fn a_window_that_agreed_to_close_has_answered_while_a_quick_note_is_kept() {
-        let leaving = Leaving(Mutex::new(None));
-        let first = Instant::now();
-        let later = |millis| first + Duration::from_millis(millis);
-        assert!(!leaving.stuck(first));
-        let ends = tauri::async_runtime::block_on(leaving.agreed(async {
-            // The note may take two seconds. A request in that time asks the interface, which is not stuck.
-            assert!(!leaving.stuck(later(1700)));
+    fn repeated_quit_requests_ask_the_main_window_and_never_approve_discard() {
+        use super::*;
+        use tauri::{
+            test::{mock_builder, mock_context, noop_assets},
+            Listener,
+        };
+        let app = initial_state(mock_builder(), vec![])
+            .build(mock_context(noop_assets()))
+            .unwrap();
+        let main = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        main.listen("leave", move |_| tx.send(()).unwrap());
+        request_quit(app.handle());
+        request_quit(app.handle());
+        assert_eq!(rx.try_iter().count(), 2);
+        // A second Quit while a note is saving or after it failed must ask again.
+        let result = tauri::async_runtime::block_on(finish_leave(app.handle(), async {
+            request_quit(app.handle());
+            assert!(rx.try_recv().is_ok());
             false
         }));
-        // The note could not keep its words, so the application stays and the next request asks again.
-        assert!(!ends);
-        assert!(!leaving.stuck(later(60_000)));
-        assert!(tauri::async_runtime::block_on(leaving.agreed(async { true })));
+        assert!(result.is_err());
+        request_quit(app.handle());
+        assert!(rx.try_recv().is_ok());
+        assert!(!app.state::<Leaving>().0.load(Ordering::Acquire));
+        app.state::<updates::Updates>()
+            .installing
+            .store(true, Ordering::Release);
+        request_quit(app.handle());
+        assert!(rx.try_recv().is_err());
     }
 
-    /// The command itself needs a window, so no test can call it. This notices one that decides on its own.
     #[test]
     fn closing_goes_through_the_one_decision() {
         let main = include_str!("main.rs");
         let command = main.split_once("\nasync fn leave(").unwrap().1;
         let body = command.split_once("\n}\n").unwrap().0;
-        assert!(body.contains(".agreed(quick::finish(&app)).await"), "{body}");
+        assert!(body.contains("finish_leave(&app, quick::finish(&app)).await"), "{body}");
         assert_eq!(body.matches("quick::finish").count(), 1, "{body}");
-        assert_eq!(body.matches("app.exit(").count(), 1, "{body}");
-    }
-
-    #[test]
-    fn a_window_that_does_not_answer_closes_at_the_second_request() {
-        let leaving = Leaving(Mutex::new(None));
-        let first = Instant::now();
-        let later = |millis| first + Duration::from_millis(millis);
-        assert!(!leaving.stuck(first));
-        // A second click right away is not yet a sign that the interface is stuck.
-        assert!(!leaving.stuck(later(500)));
-        assert!(leaving.stuck(later(2000)));
-        // Once it answers that the window stays, the next request asks again.
-        leaving.answered();
-        assert!(!leaving.stuck(later(9000)));
+        assert!(!body.contains("app.exit("), "{body}");
     }
 
     /// The tests in a browser reach the commands without the window, so they can't see one that is refused there.

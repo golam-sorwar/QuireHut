@@ -1,19 +1,21 @@
 // @vitest-environment node
 import {
   Window,
+  type HTMLButtonElement,
   type HTMLElement,
   type HTMLInputElement,
   type HTMLOptionElement,
   type HTMLSelectElement,
   type HTMLTextAreaElement,
 } from 'happy-dom';
-import { describe, expect, it, onTestFinished } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import toolbar from '../src-tauri/src/browser/controls.html?raw';
 import writing from '../src-tauri/src/browser/writing.html?raw';
 
 const selection = 'can you please check this payment before friday';
 const original = 'Keep 🌿 বাংলা.\n' + selection + '\nشكرا María';
 const suggestion = 'Could you please check this payment before Friday?';
+const transferId = '0123456789abcdef0123456789abcdef';
 
 function setup(writingEnabled = true, local = true) {
   function block(): never {
@@ -32,6 +34,10 @@ function setup(writingEnabled = true, local = true) {
     rewriteApplied(): void;
     rewriteResult(value: { text: string; error: string }): void;
     closeWriting(): void;
+    draftRecovery(enabled: boolean, saved: { revision: number; text: string; transferId: string } | null, notice: string): void;
+    draftReceipt(revision: number, durable: boolean, message: string): void;
+    cancelDraftClose(prompt: string): void;
+    ownerDisconnected(): void;
     checkDraft(
       mode?:
         | 'window'
@@ -47,6 +53,8 @@ function setup(writingEnabled = true, local = true) {
         | 'downloads'
         | 'reset-session',
       session?: string,
+      prompt?: string,
+      watch?: boolean,
     ): void;
   };
   onTestFinished(() => dom.close());
@@ -55,10 +63,27 @@ function setup(writingEnabled = true, local = true) {
   // Execute just the two checked-in scripts, with neither a native bridge nor a provider.
   dom.document.write(toolbar.replace('<!--WRITING-->', () => writing));
   for (const script of dom.document.querySelectorAll('script')) dom.eval(script.textContent);
+  // The helper numbers each prompt, including local tab closes.
+  const check = dom.checkDraft;
+  let serial = 0;
+  dom.checkDraft = (mode, session, prompt = String(++serial), watch = false) => check(mode, session, prompt, watch);
   const el = <T extends HTMLElement = HTMLElement>(id: string) => dom.document.querySelector<T>('#' + id)!;
   const click = (id: string) => el(id).click();
   const draft = el<HTMLTextAreaElement>('draft');
-  const render = (writing: boolean, ollama: boolean) =>
+  const edit = (text: string) => {
+    draft.value = text;
+    draft.dispatchEvent(new dom.Event('input'));
+  };
+  const copied: string[] = [];
+  Object.assign(dom.document, {
+    execCommand(command: string) {
+      const field = dom.document.activeElement;
+      if (command !== 'copy' || !(field instanceof dom.HTMLTextAreaElement)) return false;
+      copied.push(field.value.slice(field.selectionStart, field.selectionEnd));
+      return true;
+    },
+  });
+  const render = (writing: boolean, ollama: boolean, overrides: object = {}) =>
     dom.render(
       {
         writing,
@@ -79,6 +104,7 @@ function setup(writingEnabled = true, local = true) {
           back: false,
           forward: false,
         },
+        ...overrides,
       },
       false,
     );
@@ -97,10 +123,402 @@ function setup(writingEnabled = true, local = true) {
     return el<HTMLInputElement>('modelName');
   };
   const reply = (text = suggestion, error = '') => dom.rewriteResult({ text, error });
-  return { dom, el, click, draft, sent, render, select, localModel, reply };
+  return { dom, el, click, draft, edit, sent, copied, render, select, localModel, reply };
+}
+
+function timedPad() {
+  const pad = setup();
+  // The toolbar runs in its own window, outside Vitest's global clock.
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+  Object.assign(pad.dom, { setTimeout, clearTimeout, setInterval, clearInterval });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  return pad;
 }
 
 describe('Browser Writing Assistant', () => {
+  it('restores once, saves exact edits on pause and leaves time to persist within five seconds of continuous typing', () => {
+    const { dom, draft, edit, sent } = timedPad();
+    dom.draftRecovery(true, { revision: 8, text: original, transferId }, 'Recovered your draft.');
+    expect(draft.value).toBe(original);
+    const matched = `match-draft:8:${transferId}`;
+    vi.advanceTimersByTime(5000);
+    expect(sent).toEqual(['ready', matched]);
+    const text = '  🌱:বাংলা\n\t ';
+    edit('first');
+    vi.advanceTimersByTime(250);
+    edit(text);
+    expect(sent).toEqual(['ready', matched]);
+    vi.advanceTimersByTime(1000);
+    expect(sent).toEqual(['ready', matched, `save-draft:10:${text}`]);
+    for (let i = 1; i <= 40; i++) {
+      edit(String(i));
+      vi.advanceTimersByTime(250);
+    }
+    vi.advanceTimersByTime(5000);
+    expect(sent.slice(3)).toEqual(['save-draft:26:16', 'save-draft:42:32', 'save-draft:50:40']);
+    edit('');
+    vi.advanceTimersByTime(1000);
+    expect(sent.at(-1)).toBe('save-draft:51:');
+  });
+
+  it('checkpoints accepted replacements and undo but not suggestions', () => {
+    const { dom, select, click, reply, sent } = timedPad();
+    dom.draftRecovery(true, null, '');
+    select();
+    click('reviewDraft');
+    click('generate');
+    reply();
+    vi.advanceTimersByTime(5000);
+    expect(sent).toHaveLength(2);
+    click('replaceText');
+    vi.advanceTimersByTime(1000);
+    click('undoDraft');
+    vi.advanceTimersByTime(1000);
+    expect(sent.slice(2)).toEqual([`save-draft:1:${original.replace(selection, suggestion)}`, `save-draft:2:${original}`]);
+  });
+
+  it.each(['new words', ''])('protects both copies when a late restore finds a touched draft: %j', (text) => {
+    const { dom, draft, edit, sent, click, el } = timedPad();
+    edit('typing');
+    edit(text);
+    dom.draftRecovery(true, { revision: 12, text: original, transferId }, '');
+    expect(draft.value).toBe(text);
+    expect(el('replaceSavedDraft').hidden).toBe(false);
+    dom.checkDraft();
+    expect(el('closeDraft').hasAttribute('open')).toBe(true);
+    expect(el('closeRecoveryNotice').textContent).toContain('paused');
+    dom.cancelDraftClose('1');
+    edit('later');
+    vi.advanceTimersByTime(6000);
+    dom.checkDraft();
+    expect(sent).toEqual(['ready']);
+    click('keepDraft');
+    click('replaceSavedDraft');
+    expect(sent.slice(1)).toEqual(['keep-draft:2', `match-draft:12:${transferId}`, 'save-draft:14:later']);
+    expect(draft.value).toBe('later');
+  });
+
+  it('shows recovery failure, retries the current draft and never erases newer edits on a late receipt', () => {
+    const { dom, click, draft, edit, el, sent } = timedPad();
+    dom.draftRecovery(true, null, '');
+    edit(original);
+    vi.advanceTimersByTime(1000);
+    dom.draftRecovery(true, null, 'Could not save <b>draft</b>.');
+    expect(el('recoveryNotice').textContent).toContain('Could not save <b>draft</b>.');
+    expect(el('recoveryNotice').querySelector('b')).toBeNull();
+    expect(el('retryDraft').hidden).toBe(false);
+    click('retryDraft');
+    expect(sent).toEqual(['ready', `save-draft:1:${original}`, `save-draft:1:${original}`]);
+    click('sendDraftStudio');
+    edit('new words');
+    dom.draftReceipt(1, true, 'Sent to Markdown Studio.');
+    expect(sent.at(-1)).toBe(`send-draft-studio:1:${original}`);
+    expect(el('draftNotice').textContent).toContain('Sent to Markdown Studio.');
+    expect(draft.value).toBe('new words');
+    vi.advanceTimersByTime(1000);
+    expect(sent.at(-1)).toBe('save-draft:2:new words');
+    expect(sent.some((message) => message.startsWith('ack-draft:'))).toBe(false);
+  });
+
+  it('flushes the same revision before sending and acknowledges only a durable current receipt', () => {
+    const { dom, click, draft, edit, el, sent, copied } = timedPad();
+    dom.draftRecovery(true, { revision: 9, text: original, transferId }, '');
+    const text = '  :\n' + original + '\t ';
+    edit(text);
+    click('sendDraftStudio');
+    expect(sent).toEqual(['ready', `match-draft:9:${transferId}`, `save-draft:10:${text}`, `send-draft-studio:10:${text}`]);
+    dom.draftReceipt(10, false, 'Studio could not keep this draft.');
+    expect(sent).toHaveLength(4);
+    click('sendDraftStudio');
+    dom.draftReceipt(10, true, 'Sent to Markdown Studio.');
+    vi.advanceTimersByTime(6000);
+    expect(sent.slice(4)).toEqual([`send-draft-studio:10:${text}`, 'ack-draft:10']);
+    expect(el('draftNotice').textContent).toBe('Sent to Markdown Studio.');
+    expect(draft.value).toBe(text);
+    expect(copied).toEqual([]);
+  });
+
+  it('never restores or implicitly discards an existing copy with recovery off', () => {
+    const { dom, sent, draft, el } = setup();
+    dom.draftRecovery(false, { revision: 2, text: original, transferId }, '');
+    expect(draft.value).toBe('');
+    expect(el('recoveryNotice').textContent).toMatch(/off.*unchanged/i);
+    dom.checkDraft();
+    expect(el('closeDraft').hasAttribute('open')).toBe(true);
+    expect(sent).toEqual(['ready']);
+  });
+
+  it('cancels pending edits when recovery goes off and sends without checkpointing', () => {
+    const { dom, edit, sent, click } = timedPad();
+    dom.draftRecovery(true, null, '');
+    edit('one');
+    dom.draftRecovery(false, null, '');
+    vi.advanceTimersByTime(5000);
+    edit('   ');
+    vi.advanceTimersByTime(5000);
+    dom.checkDraft();
+    click('sendDraftOnClose');
+    expect(sent).toEqual(['ready', 'keep-draft:1', 'send-draft-studio:2:   ']);
+  });
+
+  it('keeps a recovery record out of a Private tab even if it arrives late', () => {
+    const { dom, draft, render, sent } = timedPad();
+    render(true, true, { readers: [{ id: '7', current: true, private: true, blank: true }] });
+    dom.draftRecovery(true, { revision: 9, text: original, transferId }, '');
+    expect(draft.value).toBe('');
+    vi.advanceTimersByTime(6000);
+    expect(sent).toEqual(['ready']);
+    render(false, false);
+    expect(draft.value).toBe('');
+    render(true, true);
+    expect(draft.value).toBe(original);
+    expect(sent).toEqual(['ready', `match-draft:9:${transferId}`]);
+  });
+
+  it('drops a deferred restore if recovery is turned off while Writing is disabled', () => {
+    const { dom, draft, render, click, sent, el } = setup(false, false);
+    dom.draftRecovery(true, { revision: 9, text: original, transferId }, '');
+    click('writingButton');
+    expect(el('draftPanel').hidden).toBe(true);
+    expect(draft.value).toBe('');
+    dom.draftRecovery(false, null, '');
+    render(true, true);
+    expect(draft.value).toBe('');
+    expect(sent).toEqual(['ready']);
+  });
+
+  it('names the flushed revision only on a deliberate window discard, never on a tab close', () => {
+    const { dom, edit, click, sent } = timedPad();
+    dom.draftRecovery(true, null, '');
+    edit('A');
+    dom.checkDraft('tab');
+    click('discardDraft');
+    edit('B');
+    dom.checkDraft();
+    click('discardDraft');
+    expect(sent).toEqual(['ready', 'save-draft:1:A', 'discard-draft:1:0', 'save-draft:2:B', 'discard-draft:2:2']);
+  });
+
+  it('keeps a restored draft available for copy and deliberate discard after disabling Writing', () => {
+    const { dom, draft, render, click, sent, copied, el } = timedPad();
+    dom.draftRecovery(true, { revision: 9, text: original, transferId }, '');
+    render(false, false);
+    click('writingButton');
+    expect(el('scratch').hidden).toBe(false);
+    expect(el('draftPanel').hidden).toBe(false);
+    expect(draft.readOnly).toBe(true);
+    expect(el('reviewDraft').hidden).toBe(true);
+    expect(el('sendDraftStudio').hidden).toBe(true);
+    click('copyDraft');
+    expect(copied).toEqual([original]);
+    dom.checkDraft();
+    expect(el('sendDraftOnClose').hidden).toBe(true);
+    click('discardDraft');
+    expect(sent).toEqual(['ready', `match-draft:9:${transferId}`, 'discard-draft:1:9']);
+  });
+
+  it.each([false, true])('preserves checkpoint A when discarding B after recovery resumes (Private: %s)', (privateTab) => {
+    const { dom, edit, render, sent, click, el, draft } = timedPad();
+    dom.draftRecovery(true, null, '');
+    edit('A');
+    vi.advanceTimersByTime(1000);
+    dom.draftRecovery(false, null, '');
+    edit('B');
+    if (privateTab) render(true, true, { readers: [{ id: '1', current: true, private: true, blank: true }] });
+    dom.draftRecovery(true, { revision: 1, text: 'A', transferId }, '');
+    render(true, true);
+    vi.advanceTimersByTime(6000);
+    expect(draft.value).toBe('B');
+    expect(el('replaceSavedDraft').hidden).toBe(false);
+    dom.checkDraft();
+    click('discardDraft');
+    expect(sent).toEqual(['ready', 'save-draft:1:A', 'discard-draft:1:0']);
+  });
+
+  it('never authorizes a different copy found by Retry until Replace is chosen', () => {
+    const { dom, edit, sent, click, el } = timedPad();
+    dom.draftRecovery(true, null, '');
+    edit('typing');
+    edit('B');
+    vi.advanceTimersByTime(1000);
+    dom.draftRecovery(true, null, 'Locked.');
+    click('retryDraft');
+    dom.draftRecovery(true, { revision: 1, text: 'A', transferId }, '');
+    edit('C');
+    click('retryDraft');
+    vi.advanceTimersByTime(6000);
+    expect(sent).toEqual(['ready', 'save-draft:2:B', 'save-draft:2:B']);
+    expect(el('recoveryNotice').textContent).toContain('paused');
+    click('replaceSavedDraft');
+    expect(sent.slice(3)).toEqual([`match-draft:1:${transferId}`, 'save-draft:3:C']);
+  });
+
+  it('suspends pending checkpoints and refuses sends in Private, then resumes on a public tab', () => {
+    const { dom, edit, render, sent, el, click, draft } = timedPad();
+    dom.draftRecovery(true, null, '');
+    edit(original);
+    render(true, true, { readers: [{ id: '7', current: true, private: true, blank: true }] });
+    vi.advanceTimersByTime(6000);
+    dom.checkDraft();
+    expect(el('sendDraftOnClose').hidden).toBe(true);
+    click('sendDraftOnClose');
+    click('sendDraftStudio');
+    expect(sent).toEqual(['ready']);
+    click('keepDraft');
+    render(true, true);
+    vi.advanceTimersByTime(1000);
+    expect(sent).toEqual(['ready', 'keep-draft:1', `save-draft:1:${original}`]);
+    expect(draft.value).toBe(original);
+  });
+
+  it.each(['window', 'all', 'projects', 'sites', 'downloads'] as const)(
+    'flushes before %s and keeps Browser open before sending an exact draft without copying it',
+    (mode) => {
+      const { dom, draft, click, edit, sent, copied, el } = timedPad();
+      const text = '  : \n' + original + '\n  ';
+      dom.draftRecovery(true, null, '');
+      edit(text);
+      dom.checkDraft(mode);
+      expect(sent).toEqual(['ready', `save-draft:1:${text}`]);
+      expect(el('sendDraftOnClose').hidden).toBe(false);
+      click('sendDraftOnClose');
+      expect(el('closeDraft').hasAttribute('open')).toBe(false);
+      vi.advanceTimersByTime(6000);
+      expect(sent.slice(2)).toEqual(['keep-draft:1', `send-draft-studio:1:${text}`]);
+      dom.draftReceipt(1, false, 'Studio could not keep this draft.');
+      expect(el('draftNotice').textContent).toContain('Studio could not keep this draft.');
+      expect(draft.value).toBe(text);
+      expect(copied).toEqual([]);
+    },
+  );
+
+  it('reports a live prompt every second and ignores old replies and cancellations', () => {
+    const { dom, el, edit, click, sent } = timedPad();
+    edit('draft');
+    dom.checkDraft('window', '', '42', true);
+    const oldDiscard = el('discardDraft').onclick!;
+    vi.advanceTimersByTime(2999);
+    expect(sent).toEqual(['ready', 'asking-draft:42', 'asking-draft:42', 'asking-draft:42']);
+    dom.cancelDraftClose('42');
+    vi.advanceTimersByTime(3000);
+    expect(sent).toHaveLength(4);
+    dom.checkDraft('window', '', '43', true);
+    dom.cancelDraftClose('42');
+    oldDiscard.call(el('discardDraft'), new dom.MouseEvent('click'));
+    expect(el('closeDraft').hasAttribute('open')).toBe(true);
+    vi.advanceTimersByTime(1000);
+    click('keepDraft');
+    vi.advanceTimersByTime(2000);
+    expect(sent.slice(4)).toEqual(['asking-draft:43', 'asking-draft:43', 'keep-draft:43']);
+    dom.checkDraft('window', '', '44', true);
+    click('discardDraft');
+    vi.advanceTimersByTime(2000);
+    expect(sent.slice(7)).toEqual(['asking-draft:44', 'discard-draft:44:0']);
+  });
+
+  it.each(['', original])('freezes an owner exit before posting approval and releases only its token: %j', (text) => {
+    const { dom, draft, edit, click, render, sent } = timedPad();
+    const body = dom.document.body;
+    const approvals: boolean[] = [];
+    Object.assign(dom, {
+      ipc: {
+        postMessage(command: string) {
+          if (command.startsWith('discard-draft:')) approvals.push(body.inert && draft.readOnly);
+          sent.push(command);
+        },
+      },
+    });
+    if (text) edit(text);
+    dom.checkDraft('window', '', '101', true);
+    if (text) click('discardDraft');
+    expect(approvals).toEqual([true]);
+    render(true, true);
+    dom.checkDraft('window', '', '102', true);
+    dom.cancelDraftClose('102');
+    vi.advanceTimersByTime(3000);
+    expect(body.inert).toBe(true);
+    expect(draft.readOnly).toBe(true);
+    expect(sent.slice(1)).toEqual(text ? ['asking-draft:101', 'discard-draft:101:0'] : ['discard-draft:101:0']);
+    dom.cancelDraftClose('101');
+    expect(body.inert).toBe(false);
+    expect(draft.readOnly).toBe(false);
+    expect(draft.value).toBe(text);
+    dom.checkDraft();
+    if (text) click('discardDraft');
+    expect(approvals).toEqual([true, false]);
+  });
+
+  it('keeps a pending suggestion and draft available to copy after cancelling a frozen exit', () => {
+    const { dom, el, select, click, reply, draft, copied } = timedPad();
+    select();
+    click('reviewDraft');
+    click('generate');
+    reply();
+    dom.checkDraft('window', '', '11', true);
+    click('discardDraft');
+    expect(el('rewritePopup').inert).toBe(true);
+    const suggestionField = el('suggestion') as HTMLTextAreaElement;
+    expect(suggestionField.readOnly).toBe(true);
+    click('replaceText');
+    expect(draft.value).toBe(original);
+    dom.ownerDisconnected();
+    expect(dom.document.body.inert).toBe(true);
+    dom.cancelDraftClose('11');
+    expect(el('rewritePopup').inert).toBe(false);
+    expect(suggestionField.readOnly).toBe(false);
+    click('copySuggestion');
+    click('cancelRewrite');
+    click('copyDraft');
+    expect(copied).toEqual([suggestion, original]);
+    expect(draft.readOnly).toBe(false);
+  });
+
+  it('withdraws Send from an open prompt and future prompts without losing edits or copy after a tab switch', () => {
+    const { dom, el, edit, draft, click, sent, render, copied } = setup();
+    edit(original);
+    dom.checkDraft();
+    expect(el('sendDraftOnClose').hidden).toBe(false);
+    dom.ownerDisconnected();
+    const keepAndCopy = () => {
+      expect(el('sendDraftOnClose').hidden).toBe(true);
+      expect(el('closeDraft').textContent).toMatch(/copy unsaved work/i);
+      expect(el('closeDraftMessage').textContent).not.toContain('Send to Studio');
+      click('sendDraftOnClose');
+      click('keepDraft');
+      click('writingButton');
+      expect(el('sendDraftStudio').hidden).toBe(true);
+      click('sendDraftStudio');
+      expect(draft.readOnly).toBe(false);
+      click('copyDraft');
+    };
+    keepAndCopy();
+    edit(original + '!');
+    render(true, true, { readers: [{ id: '7', current: true, private: true, blank: true }] });
+    render(true, true);
+    dom.checkDraft('sites');
+    keepAndCopy();
+    expect(copied).toEqual([original, original + '!']);
+    expect(sent).toEqual(['ready', 'keep-draft:1', 'keep-draft:2']);
+  });
+
+  it('cancels a parent close without approving it or reusing an earlier discard', () => {
+    const { dom, el, click, sent, edit } = setup();
+    edit(original);
+    dom.checkDraft('reload');
+    expect(el('sendDraftOnClose').hidden).toBe(true);
+    click('discardDraft');
+    dom.checkDraft();
+    dom.cancelDraftClose('2');
+    click('discardDraft');
+    expect(el('closeDraft').hasAttribute('open')).toBe(false);
+    expect(sent).toEqual(['ready', 'discard-draft:1:0']);
+    dom.checkDraft();
+    el('closeDraft').dispatchEvent(new dom.Event('cancel', { cancelable: true }));
+    expect(sent.at(-1)).toBe('keep-draft:3');
+  });
+
   it('asks before discarding a draft even when the writing box is hidden', async () => {
     const { dom, select, click, draft, sent, el } = setup();
     select();
@@ -109,20 +527,20 @@ describe('Browser Writing Assistant', () => {
     expect(el('closeDraft').hasAttribute('open')).toBe(true);
     click('keepDraft');
     await dom.happyDOM.waitUntilComplete();
-    expect(sent.at(-1)).toBe('keep-draft');
+    expect(sent.at(-1)).toBe('keep-draft:1');
     expect(draft.value).toBe(original);
     dom.checkDraft();
     click('discardDraft');
     await dom.happyDOM.waitUntilComplete();
     expect(el('closeDraft').hasAttribute('open')).toBe(false);
-    expect(sent).toEqual(['ready', 'keep-draft', 'discard-draft']);
+    expect(sent).toEqual(['ready', 'keep-draft:1', 'discard-draft:2:0']);
   });
 
   it('only skips an empty draft check when no practice replies need protection', () => {
     const { dom, sent, el } = setup();
     dom.checkDraft();
     expect(el('closeDraft').hasAttribute('open')).toBe(false);
-    expect(sent).toEqual(['ready', 'discard-draft']);
+    expect(sent).toEqual(['ready', 'discard-draft:1:0']);
   });
 
   it('explains the scope of a session reset and defaults to keeping the tab', async () => {
@@ -136,11 +554,11 @@ describe('Browser Writing Assistant', () => {
     expect(el('discardDraft').textContent).toBe('Reset session');
     click('keepDraft');
     await dom.happyDOM.waitUntilComplete();
-    expect(sent).toEqual(['ready', 'keep-draft']);
+    expect(sent).toEqual(['ready', 'keep-draft:1']);
     dom.checkDraft('reset-session', 'Session 4');
     click('discardDraft');
     await dom.happyDOM.waitUntilComplete();
-    expect(sent).toEqual(['ready', 'keep-draft', 'discard-draft']);
+    expect(sent).toEqual(['ready', 'keep-draft:1', 'discard-draft:2:0']);
     expect(draft.value).toBe(original);
   });
 
@@ -157,14 +575,14 @@ describe('Browser Writing Assistant', () => {
       expect(sent).toEqual(['ready']);
       click('discardDraft');
       await dom.happyDOM.waitUntilComplete();
-      expect(sent).toEqual(['ready', 'discard-draft']);
+      expect(sent).toEqual(['ready', 'discard-draft:1:0']);
       draft.value = original;
       dom.checkDraft(mode);
       dom.checkDraft('window');
       expect(el('closeDraftTitle').textContent).toContain('download');
       click('keepDraft');
       await dom.happyDOM.waitUntilComplete();
-      expect(sent).toEqual(['ready', 'discard-draft', 'keep-draft']);
+      expect(sent).toEqual(['ready', 'discard-draft:1:0', 'keep-draft:2']);
       expect(draft.value).toBe(original);
       expect(el('closeDraft').hasAttribute('open')).toBe(false);
     },
@@ -178,7 +596,7 @@ describe('Browser Writing Assistant', () => {
     expect(el('closeDraftMessage').textContent).toContain('unsaved');
     click('keepDraft');
     await dom.happyDOM.waitUntilComplete();
-    expect(sent).toEqual(['ready', 'keep-draft']);
+    expect(sent).toEqual(['ready', 'keep-draft:1']);
   });
 
   it.each(['all', 'tab', 'reload'] as const)(
@@ -193,14 +611,14 @@ describe('Browser Writing Assistant', () => {
       click('discardDraft');
       await dom.happyDOM.waitUntilComplete();
       expect(el('closeDraft').hasAttribute('open')).toBe(false);
-      expect(sent).toEqual(['ready', 'discard-draft']);
+      expect(sent).toEqual(['ready', 'discard-draft:1:0']);
       draft.value = original;
       dom.checkDraft(mode);
       expect(el('closeDraft').hasAttribute('open')).toBe(true);
       expect(el('closeDraft').textContent?.includes('Browser draft')).toBe(mode === 'all');
       click('keepDraft');
       await dom.happyDOM.waitUntilComplete();
-      expect(sent).toEqual(['ready', 'discard-draft', 'keep-draft']);
+      expect(sent).toEqual(['ready', 'discard-draft:1:0', 'keep-draft:2']);
       expect(draft.value).toBe(original);
     },
   );
@@ -214,6 +632,86 @@ describe('Browser Writing Assistant', () => {
     expect(el('rewritePopup').hasAttribute('open')).toBe(false);
     render(true, false);
     expect(el('localOption').hidden).toBe(true);
+    dom.rewriteSelection({ text: selection, editable: true });
+    expect(el('provider').hidden).toBe(true);
+    expect(el('modelHint').hidden).toBe(true);
+    expect(sent).toEqual(['ready']);
+  });
+
+  it('offers only the actions for the selected mode and clears model-only results on switching back', () => {
+    const { dom, select, click, el, sent, localModel, reply } = setup();
+    select();
+    click('reviewDraft');
+    const action = el<HTMLSelectElement>('rewriteAction');
+    const choices = () => Array.from(action.querySelectorAll<HTMLOptionElement>('option:not([hidden])'), (item) => item.value);
+    expect(choices()).toEqual(['rewrite', 'shorten']);
+    localModel().value = 'example';
+    expect(choices()).toEqual(['rewrite', 'shorten', 'grammar', 'professional', 'friendly', 'expand', 'translate', 'custom']);
+    action.value = 'friendly';
+    action.dispatchEvent(new dom.Event('change'));
+    click('generate');
+    reply();
+    const provider = el<HTMLSelectElement>('provider');
+    provider.value = 'basic';
+    provider.dispatchEvent(new dom.Event('change'));
+    expect(choices()).toEqual(['rewrite', 'shorten']);
+    expect(action.value).toBe('rewrite');
+    expect(el('suggestionField').hidden).toBe(true);
+    expect(el('wordDiff').textContent).toBe('');
+    expect(el('replaceText').hidden).toBe(true);
+    expect(sent).toHaveLength(2);
+  });
+
+  it('focuses the action and then the editable suggestion, with removed words before their replacements', () => {
+    const { dom, select, click, el, draft, reply, sent } = setup();
+    select();
+    click('reviewDraft');
+    expect(dom.document.activeElement).toBe(el('rewriteAction'));
+    click('generate');
+    reply(selection.replace('friday', 'Monday'));
+    expect(dom.document.activeElement).toBe(el('suggestion'));
+    const diff = el('wordDiff');
+    expect(diff.tabIndex).toBe(0);
+    expect(diff.querySelector('del')?.textContent).toBe('friday');
+    expect(diff.querySelector('del + ins')?.textContent).toBe('Monday');
+    el('rewritePopup').dispatchEvent(new dom.Event('cancel', { cancelable: true }));
+    expect(dom.document.activeElement).toBe(draft);
+    expect(draft.value).toBe(original);
+    expect(sent.at(-1)).toBe('cancel-writing');
+  });
+
+  it('starts at the beginning of a long suggestion and explains when it cannot highlight the changes', () => {
+    const { select, click, el, draft, reply } = setup();
+    select();
+    click('reviewDraft');
+    click('generate');
+    const text = 'one two three four '.repeat(1000);
+    reply(text);
+    const result = el<HTMLTextAreaElement>('suggestion');
+    expect(result.value).toBe(text);
+    expect(result.selectionStart).toBe(0);
+    expect(el('wordDiff').textContent).toContain('Too much text to highlight');
+    expect(draft.value).toBe(original);
+  });
+
+  it('does not echo a blocked selection in the review panel or enable it by changing mode', () => {
+    const { dom, el, localModel, sent } = setup();
+    dom.rewriteSelection({ text: 'api_key: example', editable: true, site: true });
+    expect(el<HTMLTextAreaElement>('originalText').value).toBe('');
+    localModel();
+    expect(el('writerNotice').textContent).toMatch(/private/);
+    expect(el<HTMLButtonElement>('generate').disabled).toBe(true);
+    expect(sent).toEqual(['ready']);
+  });
+
+  it('copies only the selected passage unless Copy draft is chosen', () => {
+    const { dom, select, draft, click, copied, sent } = setup();
+    select();
+    draft.dispatchEvent(new dom.MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    click('copySelection');
+    expect(copied).toEqual([selection]);
+    click('copyDraft');
+    expect(copied).toEqual([selection, original]);
     expect(sent).toEqual(['ready']);
   });
 
@@ -233,6 +731,66 @@ describe('Browser Writing Assistant', () => {
     expect(draft.value).toBe(original.replace(selection, text));
     draft.dispatchEvent(new dom.KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true }));
     expect(draft.value).toBe(original);
+  });
+
+  it('shortens offline, updates the difference as edited and undoes only the accepted passage', () => {
+    const { dom, select, draft, el, click, copied, sent, reply } = setup(true, false);
+    select();
+    draft.dispatchEvent(new dom.MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    click('shorten');
+    expect(el<HTMLTextAreaElement>('originalText').value).toBe(selection);
+    expect(el<HTMLSelectElement>('rewriteAction').value).toBe('shorten');
+    expect(sent).toEqual(['ready']);
+    click('generate');
+    const request = 'rewrite:' + JSON.stringify({ text: selection, action: 'shorten', model: '' });
+    expect(sent).toEqual(['ready', request]);
+    reply('Please check this payment before Friday');
+    const result = el<HTMLTextAreaElement>('suggestion');
+    const diff = el('wordDiff');
+    expect(result.readOnly).toBe(false);
+    expect(diff.querySelector('del')).not.toBeNull();
+    expect(diff.textContent).toContain('Friday');
+    const edited = 'Check <b>€15</b> on Monday.';
+    result.value = edited;
+    result.dispatchEvent(new dom.Event('input'));
+    expect(diff.textContent).not.toContain('Friday');
+    expect(diff.textContent).toContain('<b>€15</b>');
+    expect(diff.querySelector('b')).toBeNull();
+    expect(el('newDetails').textContent).toContain('Monday');
+    expect(copied).toEqual([]);
+    click('copySuggestion');
+    expect(copied).toEqual([edited]);
+    expect(draft.value).toBe(original);
+    click('replaceText');
+    expect(draft.value).toBe(original.replace(selection, edited));
+    expect(el<HTMLButtonElement>('undoDraft').disabled).toBe(false);
+    // The simulated textarea selects through the end of the draft for 'select'.
+    // Check the requested range as well as the restored value.
+    const undo = vi.spyOn(draft, 'setRangeText');
+    const start = original.indexOf(selection);
+    click('undoDraft');
+    expect(undo).toHaveBeenCalledExactlyOnceWith(selection, start, start + edited.length, 'select');
+    expect(draft.value).toBe(original);
+    expect(el<HTMLButtonElement>('undoDraft').disabled).toBe(true);
+    expect(sent).toEqual(['ready', request]);
+  });
+
+  it('refuses a different occurrence of the same words even after a suggestion is ready', () => {
+    const { select, click, draft, sent, copied, reply } = setup();
+    select();
+    const repeated = selection + '\n' + selection;
+    draft.value = repeated;
+    draft.setSelectionRange(0, selection.length);
+    click('reviewDraft');
+    click('generate');
+    reply();
+    draft.setSelectionRange(selection.length + 1, repeated.length);
+    click('replaceText');
+    click('generate');
+    expect(draft.value).toBe(repeated);
+    expect(sent).toHaveLength(2);
+    click('copySuggestion');
+    expect(copied).toEqual([suggestion]);
   });
 
   it('requires an installed model name, discloses loopback and never retries or switches providers on failure', () => {
@@ -255,6 +813,62 @@ describe('Browser Writing Assistant', () => {
     expect(draft.value).toBe(original);
   });
 
+  it('regenerates from the reviewed selection and keeps a manual edit when the model fails', () => {
+    const { dom, select, click, draft, el, localModel, sent, reply, copied } = setup();
+    select();
+    click('reviewDraft');
+    localModel().value = 'example:1b';
+    click('generate');
+    reply();
+    const result = el<HTMLTextAreaElement>('suggestion');
+    const edited = 'Please check on Monday.';
+    result.value = edited;
+    result.dispatchEvent(new dom.Event('input'));
+    click('generate');
+    expect(result.readOnly).toBe(true);
+    click('replaceText');
+    click('copySuggestion');
+    expect(copied).toEqual([]);
+    reply('', 'Local generation timed out.');
+    const request = 'rewrite:' + JSON.stringify({ text: selection, action: 'rewrite', model: 'example:1b' });
+    expect(sent).toEqual(['ready', request, request]);
+    expect(el('writerNotice').textContent).toContain('timed out');
+    expect(result.readOnly).toBe(false);
+    expect(result.value).toBe(edited);
+    click('copySuggestion');
+    expect(copied).toEqual([edited]);
+    expect(draft.value).toBe(original);
+  });
+
+  it('refuses site review in a Private tab and drops the previous local model choice', () => {
+    const { dom, render, el, click, sent, localModel, reply } = setup();
+    const site = (isPrivate: boolean) =>
+      render(true, true, {
+        active: 'Web',
+        siteSelection: true,
+        readers: [{ id: '7', current: true, live: true, loaded: true, private: isPrivate, title: 'example.org' }],
+      });
+    const review = { text: selection, editable: true, site: true };
+    site(false);
+    dom.rewriteSelection(review);
+    expect(el('rewritePopup').hasAttribute('open')).toBe(true);
+    localModel().value = 'example:1b';
+    site(true);
+    dom.rewriteSelection(review);
+    click('generate');
+    reply();
+    click('replaceText');
+    expect(el('writingButton').hidden).toBe(true);
+    expect(el('rewritePopup').hasAttribute('open')).toBe(false);
+    expect(el<HTMLTextAreaElement>('originalText').value).toBe('');
+    expect(el<HTMLTextAreaElement>('suggestion').value).toBe('');
+    site(false);
+    dom.rewriteSelection(review);
+    expect(el<HTMLSelectElement>('provider').value).toBe('basic');
+    expect(el<HTMLInputElement>('modelName').value).toBe('');
+    expect(sent).toEqual(['ready']);
+  });
+
   it.each(['cancel', 'navigate', 'disable', 'edit', 'selection'])('cannot replace a stale selection after %s', (why) => {
     const { dom, select, click, draft, el, reply, render } = setup();
     select();
@@ -273,12 +887,15 @@ describe('Browser Writing Assistant', () => {
   });
 
   it('allows Copy on a read-only sample and sends a replacement only for an explicitly accepted edit', () => {
-    const { dom, click, el, reply, sent } = setup();
+    const { dom, click, el, reply, sent, copied } = setup();
     dom.rewriteSelection({ text: selection, editable: false });
     click('generate');
     reply();
     expect(el('copySuggestion').hidden).toBe(false);
     expect(el('replaceText').hidden).toBe(true);
+    click('copySuggestion');
+    expect(copied).toEqual([suggestion]);
+    click('replaceText');
     click('cancelRewrite');
     expect(sent.at(-1)).toBe('dismiss');
     dom.rewriteSelection({ text: selection, editable: true });
@@ -297,7 +914,7 @@ describe('Browser Writing Assistant', () => {
     expect(el('closeDraft').textContent).not.toMatch(/practice|project/);
     click('keepDraft');
     await dom.happyDOM.waitUntilComplete();
-    expect(sent).toEqual(['ready', 'keep-draft']);
+    expect(sent).toEqual(['ready', 'keep-draft:1']);
   });
 
   it.each(['grammar', 'shorten', 'friendly', 'professional', 'expand', 'translate', 'custom'])(
@@ -363,7 +980,7 @@ describe('Browser Writing Assistant', () => {
   });
 
   it('keeps a website suggestion for copying if replacement is stale', () => {
-    const { dom, click, el, reply, sent } = setup();
+    const { dom, click, el, reply, sent, copied } = setup();
     dom.rewriteSelection({ text: selection, editable: true, site: true });
     click('generate');
     reply();
@@ -375,6 +992,8 @@ describe('Browser Writing Assistant', () => {
     expect(el('copySuggestion').hidden).toBe(false);
     expect(el<HTMLTextAreaElement>('suggestion').value).toBe(suggestion);
     const before = sent.length;
+    click('copySuggestion');
+    expect(copied).toEqual([suggestion]);
     click('replaceText');
     click('generate');
     expect(sent.length).toBe(before);
@@ -440,7 +1059,7 @@ describe('Browser Writing Assistant', () => {
     draft.dispatchEvent(new dom.Event('input'));
 
     click('sendDraftStudio');
-    expect(sent.at(-1)).toBe('send-draft-studio:can you please send the report on monday');
+    expect(sent.at(-1)).toBe('send-draft-studio:1:can you please send the report on monday');
 
     // Open rewrite dialog on selected draft text
     draft.setSelectionRange(0, draft.value.length);
@@ -459,6 +1078,18 @@ describe('Browser Writing Assistant', () => {
     dom.rewriteResult({ text: '', error: 'Local Ollama is not running.' });
     expect(el('fallbackRules').hidden).toBe(false);
 
+    click('cancelRewrite');
+    draft.setSelectionRange(0, draft.value.length);
+    click('reviewDraft');
+    expect(el('fallbackRules').hidden).toBe(true);
+    click('generate');
+    dom.rewriteResult({ text: '', error: 'Local Ollama is not running.' });
+    click('generate');
+    const requests = sent.length;
+    click('fallbackRules');
+    expect(sent).toHaveLength(requests);
+    expect(provider.value).toBe('local');
+    dom.rewriteResult({ text: '', error: 'Local Ollama is not running.' });
     click('fallbackRules');
     expect(provider.value).toBe('basic');
     expect(el('engineBadge').textContent).toBe('Offline Rules');

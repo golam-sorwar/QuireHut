@@ -14,8 +14,9 @@ path = "src/main.rs"
 
 [features]
 # Developer validation only until the native sandbox and packaging gates pass.
-browser-fixtures = []
-project-preview = ["dep:javascriptcore-rs", "tokio/io-util", "dep:hyper", "dep:hyper-util", "dep:http-body-util"]
+browser-reader = []
+browser-fixtures = ["browser-reader"]
+project-preview = ["browser-reader", "dep:javascriptcore-rs", "tokio/io-util", "dep:hyper", "dep:hyper-util", "dep:http-body-util"]
 
 [dependencies]
 ff-broker = { path = "../../../crates/broker" }
@@ -59,6 +60,8 @@ libc = "0.2"
 tauri = { version = "2", features = ["test"] }
 
 [build-dependencies]
+serde.workspace = true
+serde_json.workspace = true
 tauri-build = { version = "2", features = [] }
 
 [target.'cfg(target_os = "macos")'.dependencies]

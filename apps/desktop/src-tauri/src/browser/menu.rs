@@ -10,7 +10,7 @@ type Item = (&'static str, &'static str, bool);
 const QUIT: Item = ("Quit QuireHut Browser", "q", false);
 const FILE: &[Item] = &[
     ("New Tab", "t", false),
-    ("New Private Tab", "p", true),
+    ("New Private Tab", "n", true),
     ("Reopen Closed Tab", "t", true),
     ("Close Tab", "w", false),
 ];
@@ -21,7 +21,7 @@ const VIEW: &[Item] = &[
     ("Go to Address", "l", false),
     ("Reload", "r", false),
     ("Bookmark Page", "d", false),
-    ("Bookmarks and History", "h", false),
+    ("Bookmarks and History", "y", false),
     ("Tabs and Resources", "a", true),
     ("Split View", "s", true),
     ("Zoom In", "+", false),
@@ -69,9 +69,9 @@ pub(super) fn install(proxy: tao::event_loop::EventLoopProxy<Action>) -> super::
         Ok(())
     }
     let line = PredefinedMenuItem::separator();
-    // Command-H opens Bookmarks and history, so the usual Hide item is left out.
     let app = Submenu::new("QuireHut Browser", true);
     app.append_items(&[
+        &PredefinedMenuItem::hide(None),
         &PredefinedMenuItem::hide_others(None),
         &PredefinedMenuItem::show_all(None),
         &line,
@@ -170,7 +170,8 @@ mod tests {
             assert!(accelerator(item).parse::<KeyAccelerator>().is_ok(), "{}", item.0);
         }
         // Cut, Copy, Paste, Select All and Minimise keep the keys every Mac app uses.
-        for taken in ["cmd+x", "cmd+c", "cmd+v", "cmd+a", "cmd+m"] {
+        assert_eq!(find("cmd+y"), Some(("y", false)));
+        for taken in ["cmd+x", "cmd+c", "cmd+v", "cmd+a", "cmd+m", "cmd+h"] {
             assert_eq!(find(taken), None);
         }
     }

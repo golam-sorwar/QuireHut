@@ -1,10 +1,10 @@
 // @vitest-environment node
-import { Window, type HTMLElement, type HTMLInputElement, type HTMLTextAreaElement } from 'happy-dom';
+import { Window, type HTMLElement, type HTMLInputElement, type HTMLSelectElement, type HTMLTextAreaElement } from 'happy-dom';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import toolbar from '../src-tauri/src/browser/controls.html?raw';
 import writing from '../src-tauri/src/browser/writing.html?raw';
 
-function setup() {
+function setup(platform?: string, observed?: Map<HTMLElement, () => void>) {
   const block = (): never => {
     throw new Error('The toolbar cannot fetch content');
   };
@@ -18,6 +18,8 @@ function setup() {
     render(snapshot: object, failed: boolean): void;
     updateResources(snapshot: object): void;
     updatePage(snapshot: object): void;
+    articleReceipt(message: string): void;
+    ownerDisconnected(): void;
     updateOrigin(snapshot: object): void;
     downloadChanged(event: { id: string; download: object | null }): void;
     pressKey(key: string, shift: boolean): void;
@@ -26,15 +28,36 @@ function setup() {
   };
   onTestFinished(() => dom.close());
   const sent: string[] = [];
+  if (platform) Object.defineProperty(dom.navigator, 'platform', { value: platform });
+  if (observed) {
+    Object.defineProperty(dom, 'ResizeObserver', {
+      value: class {
+        constructor(private readonly notify: () => void) {}
+        observe(node: HTMLElement) {
+          observed.set(node, this.notify);
+        }
+      },
+    });
+  }
   Object.assign(dom, { ipc: { postMessage: (command: string) => sent.push(command) } });
   dom.document.write(toolbar.replace('<!--WRITING-->', () => writing));
   for (const script of dom.document.querySelectorAll('script')) dom.eval(script.textContent);
   const el = (selector: string) => dom.document.querySelector<HTMLElement>(selector)!;
   const click = (selector: string) => el(selector).click();
   const action = (name: string) => '[data-action="' + name + '"]';
+  const tabMenu = (id: string) => {
+    el('#tabs ' + action('select-tab:' + id)).dispatchEvent(
+      new dom.MouseEvent('contextmenu', { bubbles: true, cancelable: true }),
+    );
+    return el('#tabMenu.open');
+  };
   const address = el('#address') as HTMLInputElement;
   const key = (key: string, ctrlKey = true, shiftKey = false) =>
     address.dispatchEvent(new dom.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ctrlKey, shiftKey }));
+  const press = (key: string, shiftKey = false) =>
+    dom.document.activeElement!.dispatchEvent(
+      new dom.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, shiftKey }),
+    );
   const reader = {
     id: '47',
     title: 'example.org',
@@ -61,6 +84,8 @@ function setup() {
     message: '',
     review: null,
     external: false,
+    canHandoff: false,
+    handoff: false,
     back: false,
     forward: false,
   };
@@ -82,8 +107,295 @@ function setup() {
   render();
   expect(sent).toEqual(['ready']);
   sent.length = 0;
-  return { dom, sent, click, el, action, key, address, reader, readers, nav, library, render };
+  return { dom, sent, click, el, action, tabMenu, key, press, address, reader, readers, nav, library, render };
 }
+
+describe('Reader keyboard navigation', () => {
+  it('cycles in both directions through visible regions without opening a tab or submitting an address', () => {
+    const { dom, el, press, address, reader, render, sent, nav } = setup();
+    const blank = { active: null, nav: { ...nav, current: null }, readers: [{ ...reader, blank: true, loaded: false }] };
+    render(blank);
+    expect(dom.document.activeElement === address).toBe(true);
+    for (const selector of ['#startSearch', '#tabs [role="tab"]', '#address']) {
+      expect(press('F6')).toBe(false);
+      expect(dom.document.activeElement === el(selector)).toBe(true);
+    }
+    render({ ...blank, sessionNotice: 'Could not save tabs.' });
+    press('F6');
+    expect(dom.document.activeElement === el('#message')).toBe(true);
+    press('F6');
+    render({ ...blank, sessionNotice: 'Try again.' });
+    expect(dom.document.activeElement === el('#startSearch')).toBe(true);
+    press('F6', true);
+    expect(dom.document.activeElement === el('#message')).toBe(true);
+    press('F6', true);
+    expect(dom.document.activeElement === address).toBe(true);
+    render({ ...blank, blankStart: true });
+    press('F6', true);
+    expect(dom.document.activeElement === el('#tabs [role="tab"]')).toBe(true);
+    press('F6', true);
+    expect(dom.document.activeElement === address).toBe(true);
+    expect(sent).toEqual([]);
+  });
+
+  it('hands focus to the page once and returns from the page without using stale toolbar focus', () => {
+    const { dom, el, press, address, render, sent } = setup();
+    render({ studioNotice: 'Sent to Markdown Studio.' });
+    address.focus();
+    press('F6');
+    expect(dom.document.activeElement === el('#studioStatus')).toBe(true);
+    press('F6');
+    expect(sent).toEqual(['focus-page']);
+    dom.pressKey('F6', false);
+    expect(dom.document.activeElement === el('#tabs [role="tab"]')).toBe(true);
+    press('F6', true);
+    expect(sent).toEqual(['focus-page', 'focus-page']);
+    dom.pressKey('F6', true);
+    expect(dom.document.activeElement === el('#studioStatus')).toBe(true);
+    render();
+    dom.pressKey('F6', true);
+    expect(dom.document.activeElement === address).toBe(true);
+    el('#closeDraft').setAttribute('open', '');
+    dom.pressKey('F6', false);
+    expect(dom.document.activeElement === address).toBe(true);
+  });
+
+  it('restores both address fields and dismisses a suggestion with one Escape, except during composition', () => {
+    const { dom, el, address, render, sent, press, nav } = setup();
+    render({ active: null, nav: { ...nav, current: null } });
+    const start = el('#startSearch') as HTMLInputElement;
+    start.focus();
+    start.value = 'exa';
+    start.dispatchEvent(new dom.Event('input'));
+    expect(el('#complete').hidden).toBe(false);
+    start.dispatchEvent(new dom.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, isComposing: true }));
+    expect(start.value).toBe('exa');
+    press('Escape');
+    expect(start.value).toBe('');
+    expect(address.value).toBe('');
+    expect(el('#complete').hidden).toBe(true);
+    render();
+    address.focus();
+    address.value = 'exa';
+    address.dispatchEvent(new dom.Event('input'));
+    press('Escape');
+    expect(address.value).toBe(nav.current);
+    expect(sent).toEqual([]);
+  });
+
+  it('filters All tabs locally and switches by ID once without opening a destination', () => {
+    const { click, el, dom, press, sent } = setup();
+    click('#resources');
+    const filter = el('#quickFilter') as HTMLInputElement;
+    expect(dom.document.activeElement === filter).toBe(true);
+    filter.value = '.net';
+    filter.dispatchEvent(new dom.Event('input'));
+    expect(el('#allTabs [aria-current="true"]').hidden).toBe(true);
+    filter.dispatchEvent(new dom.KeyboardEvent('keydown', { key: 'Enter', isComposing: true }));
+    expect(sent).toEqual([]);
+    expect(press('Enter')).toBe(false);
+    expect(sent).toEqual(['select-tab:52']);
+    expect(el('#resources').getAttribute('aria-expanded')).toBe('false');
+    expect(filter.value).toBe('');
+  });
+
+  it('searches settings over a page and restores browsing when the panel closes', () => {
+    const { click, el, dom, sent, render, nav, press } = setup();
+    render({ active: null, nav: { ...nav, loading: true } });
+    click('#moreTools');
+    click('#openSettings');
+    render();
+    expect(sent).toEqual(['overlay-open']);
+    const filter = el('#settingsSearch') as HTMLInputElement;
+    expect(dom.document.activeElement === filter).toBe(true);
+    filter.value = 'line spacing';
+    filter.dispatchEvent(new dom.Event('input'));
+    expect(el('#browserTheme').closest('.group')?.hasAttribute('hidden')).toBe(true);
+    expect(el('#readerSpacing').closest('.group')?.hasAttribute('hidden')).toBe(false);
+    const spacing = el('#readerSpacing') as HTMLSelectElement;
+    spacing.value = 'loose';
+    spacing.dispatchEvent(new dom.Event('change'));
+    render({ readerSpacing: 'loose' });
+    expect(el('#preferences').hidden).toBe(true);
+    press('Escape');
+    expect(filter.value).toBe('');
+    expect(el('#preferences').hidden).toBe(false);
+    press('Escape');
+    expect(sent).toEqual(['overlay-open', 'reader-spacing:loose', 'overlay-close']);
+  });
+
+  it('keeps the unfinished address on a blank tab when settings change', () => {
+    const { click, render, nav, address, el, dom } = setup();
+    const blank = { active: null, nav: { ...nav, current: null }, blankStart: true };
+    render(blank);
+    address.value = 'unfinished search';
+    address.dispatchEvent(new dom.Event('input'));
+    click('#openSettings');
+    render({ ...blank, searchEngine: 'bing' });
+    click('#closeSettings');
+    expect(address.value).toBe('unfinished search');
+    render({ ...blank, blankStart: false });
+    expect((el('#startSearch') as HTMLInputElement).value).toBe(address.value);
+  });
+
+  it('moves a shortcut by pointer without also opening it', () => {
+    const { dom, el, render, library, sent } = setup();
+    const bookmarks = [...library.bookmarks, { id: '31', url: 'https://example.org/other' }];
+    render({ bookmarksBar: true, library: { ...library, bookmarks } });
+    const source = el('#bookmarkShelf button');
+    Object.defineProperty(dom.document, 'elementFromPoint', {
+      value: (x: number) => (x === 100 ? el('#bookmarkShelf button:last-child') : el('#bookmarkShelf')),
+    });
+    const drag = (move: number, end: number) => {
+      for (const [type, clientX] of [
+        ['pointerdown', 0],
+        ['pointermove', move],
+        ['pointerup', end],
+      ] as const) {
+        source.dispatchEvent(new dom.PointerEvent(type, { pointerId: 1, bubbles: true, button: 0, clientX }));
+      }
+      source.dispatchEvent(new dom.MouseEvent('click', { bubbles: true, detail: 1 }));
+    };
+    drag(3, 3);
+    drag(100, 120);
+    expect(sent).toEqual([]);
+    drag(100, 100);
+    expect(sent).toEqual(['move-bookmark:25:31']);
+  });
+
+  it('saves a shortcut once on Enter and leaves no shortcuts on a private tab', () => {
+    const { click, el, sent, press, render, nav, reader, dom } = setup();
+    const blank = { active: null, nav: { ...nav, current: null }, bookmarksBar: true };
+    render(blank);
+    click('#addShortcut');
+    const field = el('#shortcutAddress') as HTMLInputElement;
+    field.value = 'https://example.org/guide';
+    expect(press('Enter')).toBe(false);
+    expect(el('#shortcutEditor').hasAttribute('open')).toBe(false);
+    expect(sent).toEqual(['overlay-open', 'overlay-close', 'add-bookmark:https://example.org/guide']);
+    expect(el('#bookmarkShelf').hidden).toBe(false);
+    render({ ...blank, readers: [{ ...reader, private: true }] });
+    expect(el('#bookmarkShelf').textContent).toBe('');
+    expect(el('#favoriteLinks .links').textContent).toBe('');
+    expect(el('#erase').hidden).toBe(true);
+    click('#openSettings');
+    const filter = el('#settingsSearch') as HTMLInputElement;
+    filter.value = 'new tabs and startup';
+    filter.dispatchEvent(new dom.Event('input'));
+    expect(el('#preferences').hidden).toBe(true);
+    expect(el('#noSettings').hidden).toBe(false);
+  });
+
+  it('cycles only through local suggestions without submitting and ignores repeated Enter', () => {
+    const { dom, el, address, render, library, sent, press } = setup();
+    const history = [
+      { id: '35', url: 'https://example.net/docs' },
+      { id: '36', url: 'https://example.edu/' },
+    ];
+    render({ library: { ...library, recording: true, history } });
+    address.focus();
+    address.value = 'exa';
+    address.dispatchEvent(new dom.Event('input'));
+    press('ArrowDown');
+    expect(el('#complete').textContent).toBe('https://example.edu/');
+    press('ArrowUp');
+    expect(el('#complete').textContent).toBe('https://example.net/docs');
+    expect(address.value).toBe('exa');
+    expect(sent).toEqual([]);
+    render({ library: { ...library, recording: true, history: [{ id: '37', url: 'https://example.net/docs/intro' }] } });
+    address.value = 'https://example.net/docs';
+    address.dispatchEvent(new dom.Event('input'));
+    expect(el('#complete').textContent).toBe('https://example.net/docs/intro');
+    const engine = el('#engine') as HTMLSelectElement;
+    engine.value = 'bing';
+    engine.dispatchEvent(new dom.Event('change'));
+    address.value = 'বাংলা 日本語 العربية ภาษาไทย فارسی 10.5';
+    address.dispatchEvent(new dom.Event('input'));
+    press('Enter');
+    address.dispatchEvent(new dom.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, repeat: true }));
+    expect(sent).toEqual(['engine:bing', 'visit:bing:' + address.value]);
+  });
+
+  it('leaves declined search words editable only in the originating tab', () => {
+    const { dom, el, address, render, reader, nav, sent, press } = setup();
+    const blank = { active: null, readers: [{ ...reader, loaded: false, blank: true }], nav: { ...nav, current: null } };
+    const search = { ...blank.nav, review: 'https://www.bing.com/search?q=synthetic+example', sensitiveSearch: true };
+    render(blank);
+    render({ ...blank, nav: search });
+    expect(el('#reviewSummary').textContent).toContain('www.bing.com');
+    press('Escape');
+    render(blank);
+    expect(dom.document.activeElement === address).toBe(true);
+    expect(address.value).toBe('synthetic example');
+    expect(address.title).not.toContain('synthetic');
+    render({ ...blank, nav: search });
+    render({ ...blank, readers: [{ ...reader, id: '88', private: true }] });
+    expect(address.value).toBe('');
+    expect(sent).toEqual(['cancel']);
+  });
+
+  it('keeps both shortcuts for private tabs and avoids treating them as a new ordinary window', () => {
+    const { key, sent } = setup();
+    key('n', true, true);
+    key('p', true, true);
+    expect(key('n')).toBe(true);
+    expect(sent).toEqual(['new-private', 'new-private']);
+  });
+
+  it('warns about Private visits before opening and returns to More on cancellation', () => {
+    const { dom, el, reader, render, sent, press, nav } = setup();
+    const readers = [{ ...reader, private: true }];
+    render({ readers });
+    el('#moreTools').click();
+    el('#external').focus();
+    el('#external').click();
+    const handoff = { ...nav, review: nav.current, handoff: true, external: true, canHandoff: true, serial: 2 };
+    render({ readers, active: null, nav: handoff });
+    expect(el('#reviewSummary').textContent).toContain('may keep a record');
+    expect(el('#question').getAttribute('aria-describedby')).toContain('reviewSummary');
+    press('Escape');
+    render({ readers });
+    expect(dom.document.activeElement === el('#moreTools')).toBe(true);
+    expect(el('#moreTools').getAttribute('aria-expanded')).toBe('false');
+    expect(sent).toEqual(['external:47', 'cancel']);
+    render({ active: null, nav: handoff });
+    expect(el('#reviewSummary').textContent).not.toContain('Private');
+  });
+
+  it('keeps an edited review unapproved on a repeat update and returns focus when closing More', () => {
+    const { dom, el, nav, render, address, sent, click, press } = setup();
+    click('#moreTools');
+    expect(el('#moreTools').getAttribute('aria-expanded')).toBe('true');
+    press('Escape');
+    expect(dom.document.activeElement === el('#moreTools')).toBe(true);
+    expect(el('#moreTools').getAttribute('aria-expanded')).toBe('false');
+    const review = { active: null, nav: { ...nav, review: nav.current, serial: 3 } };
+    render(review);
+    address.focus();
+    address.value = 'edited';
+    address.dispatchEvent(new dom.Event('input'));
+    render({ ...review, sessionNotice: 'Notice' });
+    expect(dom.document.activeElement === address).toBe(true);
+    expect(address.value).toBe('edited');
+    click('#read');
+    press('Escape');
+    expect(address.value).toBe(nav.current);
+    click('#read');
+    expect(sent).toEqual([]);
+    press('Escape');
+    expect(sent).toEqual(['cancel']);
+  });
+
+  it('reserves Command-H for Hide and uses Command-Y for history on a Mac', () => {
+    const { dom, address, sent, el } = setup('MacIntel');
+    const cmd = (key: string) =>
+      address.dispatchEvent(new dom.KeyboardEvent('keydown', { key, metaKey: true, bubbles: true, cancelable: true }));
+    expect(cmd('h')).toBe(true);
+    expect(cmd('y')).toBe(false);
+    expect(el('#libraryButton').title).toContain('⌘Y');
+    expect(sent).toEqual(['library']);
+  });
+});
 
 describe('Temporary browser sessions', () => {
   it('distinguishes unnamed sessions and keeps names separate from trusted addresses when navigating', () => {
@@ -422,14 +734,41 @@ describe('Browser tabs and library', () => {
     render({ ...blank, showFavorites: false, showRecent: true });
     expect(el('#favoriteLinks').hidden).toBe(true);
     expect(el('#recentLinks').textContent).toContain('example.edu/school');
+    click('#closeSettings');
     click('#recentLinks ' + action('visit-history:37'));
-    expect(sent).toEqual(['visit-bookmark:25', 'favorites-off', 'recent-on', 'visit-history:37']);
+    expect(sent).toEqual([
+      'visit-bookmark:25',
+      'overlay-open',
+      'favorites-off',
+      'recent-on',
+      'overlay-close',
+      'visit-history:37',
+    ]);
     render({ ...blank, readers: [{ ...blank.readers[0], private: true }], showRecent: true });
     expect(el('#home').textContent).not.toContain('example.edu');
     address.value = 'exa';
     address.dispatchEvent(new dom.Event('input'));
     expect(el('#complete').hidden).toBe(true);
     expect(el('#complete').textContent).toBe('');
+  });
+
+  it.each(['#address', '#startSearch'])('waits for a separate Enter after composing text in %s', (selector) => {
+    const { dom, el, nav, render, sent } = setup();
+    render({ active: null, nav: { ...nav, current: null } });
+    const field = el(selector) as HTMLInputElement;
+    field.focus();
+    field.value = '東京 বাংলা 서울';
+    field.dispatchEvent(new dom.InputEvent('input', { isComposing: true }));
+    const enter = { key: 'Enter', bubbles: true, cancelable: true };
+    for (const ime of [{ isComposing: true }, { keyCode: 229 }]) {
+      const event = new dom.KeyboardEvent('keydown', { ...enter, ...ime });
+      field.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(false);
+      expect(sent).toEqual([]);
+    }
+    field.dispatchEvent(new dom.InputEvent('input'));
+    field.dispatchEvent(new dom.KeyboardEvent('keydown', enter));
+    expect(sent).toEqual(['visit:duckduckgo:東京 বাংলা 서울']);
   });
 
   it('offers interactive browsing only after native permission and retains Reader Mode as an alternative', () => {
@@ -510,14 +849,18 @@ describe('Browser tabs and library', () => {
     expect(sent).toEqual([]);
     click('#loadIssue');
     click('#issueReview');
-    expect(sent).toEqual(['external']);
+    expect(sent).toEqual(['external:47']);
     expect(el('#issueBar').hidden).toBe(true);
-    render({ active: null, readers: [live], nav: { ...nav, review: nav.current, external: true, serial: 24 } });
+    render({
+      active: null,
+      readers: [live],
+      nav: { ...nav, review: nav.current, external: true, handoff: true, canHandoff: true, serial: 24 },
+    });
     expect(el('#destination').textContent).toBe(nav.current);
     expect(el('#loadIssue').hidden).toBe(true);
-    expect(sent).toEqual(['external']);
+    expect(sent).toEqual(['external:47']);
     click('#outside');
-    expect(sent).toEqual(['external', 'outside:24']);
+    expect(sent).toEqual(['external:47', 'outside:24']);
   });
 
   it('retires failure details when navigating, switching tabs or entering another tool', () => {
@@ -757,15 +1100,20 @@ describe('Browser tabs and library', () => {
     click('#outside');
     expect(sent).toEqual(['visit:duckduckgo:' + review, 'local:16']);
     render({ active: null, nav: { ...pending, serial: 17 } });
+    expect(el('#outside').hidden).toBe(true);
+    expect(el('#moreWays').hidden).toBe(true);
     click('#outside');
-    expect(sent.at(-1)).toBe('outside:17');
+    expect(sent).toEqual(['visit:duckduckgo:' + review, 'local:16']);
   });
 
-  it('keeps localhost external when isolation is unavailable or this tab is private', () => {
+  it('offers no external fallback when isolation is unavailable or this tab is private', () => {
     const { el, sent, render, nav, click, reader } = setup();
-    const pending = { ...nav, external: true, review: 'http://localhost:8000/' };
+    const pending = { ...nav, external: true, message: 'No safe public HTTPS address is available.' };
     render({ active: null, nav: pending });
-    expect(el('#outsideOnly').hidden).toBe(false);
+    expect(el('#review').hidden).toBe(true);
+    expect(el('#message').textContent).toBe(pending.message);
+    expect(el('#outside').hidden).toBe(true);
+    click('#outside');
     expect(el('#local').hidden).toBe(true);
     click('#local');
     render({ active: null, nav: { ...pending, local: true }, readers: [{ ...reader, private: true }] });
@@ -774,6 +1122,7 @@ describe('Browser tabs and library', () => {
     expect(el('#writingButton').hidden).toBe(true);
     expect(el('.tab.active').textContent).toContain('Private');
     click('#local');
+    click('#outside');
     expect(sent).toEqual([]);
   });
 
@@ -817,7 +1166,9 @@ describe('Browser tabs and library', () => {
     render();
     expect(el('#another').hidden).toBe(true);
     expect(el('#http').hidden).toBe(true);
-    expect(el('#addressIcon').hasAttribute('hidden')).toBe(false);
+    expect(el('#addressIcon').hasAttribute('hidden')).toBe(true);
+    expect(el('#siteInfo').hidden).toBe(false);
+    expect(el('#domain strong').textContent).toBe('example.org');
     expect(el('#bookmark').hidden).toBe(false);
     expect(el('#writingButton').hidden).toBe(false);
     click('#another');
@@ -914,6 +1265,17 @@ describe('Browser tabs and library', () => {
     expect(sent).toEqual(['protect', 'unload', 'resources', 'close-Admin']);
   });
 
+  it('offers safe older bookmarks for review without offering to rewrite the list', () => {
+    const { render, library, el, action, key, sent } = setup();
+    render({ libraryOpen: true, library: { ...library, readOnly: true } });
+    expect(el('#libraryStatus').textContent).toContain('read-only');
+    expect(el(action('visit-bookmark:25')).textContent).toContain('example.net');
+    expect(el(action('forget-bookmark:25'))).toBeNull();
+    expect(el('#bookmark').hidden).toBe(true);
+    key('d');
+    expect(sent).toEqual([]);
+  });
+
   it('filters locally and asks before clearing history', () => {
     const { dom, render, library, click, el, key, sent, action } = setup();
     render({
@@ -933,6 +1295,40 @@ describe('Browser tabs and library', () => {
     click(action('clear-history'));
     click(action('history-off'));
     expect(sent).toEqual(['clear-history', 'history-off']);
+  });
+
+  it('protects kept, pinned and split tabs from both manual unload actions', () => {
+    const { render, reader, el, action, sent, dom } = setup();
+    const background = { ...reader, current: false, canSuspend: true };
+    const readers = [
+      reader,
+      { ...background, id: '1', keep: true },
+      { ...background, id: '2', pinned: true },
+      { ...background, id: '3', split: true },
+    ];
+    render({ resources: true, readers });
+    for (const id of ['1', '2', '3']) {
+      expect(dom.document.querySelector(action('suspend-tab:' + id))).toBeNull();
+      const unload = el(action('unload-tab:' + id));
+      expect(unload.hasAttribute('disabled')).toBe(true);
+      unload.click();
+    }
+    expect(sent).toEqual([]);
+    expect(el('#list ' + action('select-tab:2')).textContent).toContain('Pinned');
+    expect(el(action('keep-tab:1')).getAttribute('aria-pressed')).toBe('true');
+    expect(el('#unloadHelp').textContent).toContain('Keep active');
+    expect(el('#unloadHelp').textContent).toContain('reload');
+  });
+
+  it('keeps focus on the same tab in Resources after unloading it', () => {
+    const { dom, render, readers, action, el, sent } = setup();
+    render({ resources: true, readers });
+    const unload = el(action('unload-tab:52'));
+    unload.focus();
+    unload.click();
+    expect(sent).toEqual(['unload-tab:52']);
+    render({ resources: true, readers: [readers[0], { ...readers[1], loaded: false, eligible: false }] });
+    expect(dom.document.activeElement).toBe(el('#list ' + action('select-tab:52')));
   });
 
   it('only offers unloading a loaded, unprotected background page', () => {
@@ -998,10 +1394,12 @@ describe('Browser chrome Slice 1 theme, a11y, fixture gating, and streamlined re
   it('syncs QuireHut data-theme tokens including light, dark, contrast, and system fallback', () => {
     const { dom, render } = setup();
     expect(dom.document.documentElement.dataset.theme).toBe('system');
-    render({ theme: 'dark' });
+    render({ theme: 'dark', motion: 'reduced' });
     expect(dom.document.documentElement.dataset.theme).toBe('dark');
-    render({ theme: 'contrast' });
+    expect(dom.document.documentElement.dataset.motion).toBe('reduced');
+    render({ theme: 'contrast', motion: 'system' });
     expect(dom.document.documentElement.dataset.theme).toBe('contrast');
+    expect(dom.document.documentElement.dataset.motion).toBe('system');
     render({ theme: 'light' });
     expect(dom.document.documentElement.dataset.theme).toBe('light');
     render({ theme: 'invalid-theme' });
@@ -1053,6 +1451,181 @@ describe('Browser chrome Slice 1 theme, a11y, fixture gating, and streamlined re
     expect(unselectedTabs[1]?.getAttribute('tabindex')).toBe('-1');
   });
 
+  it('keeps tab nodes and keyboard focus through loading changes, reordering and background redirects', () => {
+    const { dom, el, render, reader, nav, press, sent } = setup();
+    const readers = Array.from({ length: 100 }, (_, i) => ({ ...reader, live: true, current: i === 0, id: String(i + 1) }));
+    render({ readers });
+    const first = el('#tabs .label');
+    first.focus();
+    press('End');
+    const last = el('#tabs .tab:last-child .label');
+    dom.updateOrigin({ id: '100', origin: 'https://redirect.example.org' });
+    expect(last.textContent).toContain('redirect.example.org');
+    expect(dom.document.activeElement === last).toBe(true);
+    expect(last.getAttribute('tabindex')).toBe('0');
+    expect(el('#tabs .label') === first).toBe(true);
+    for (const loading of [true, false]) {
+      dom.updatePage({ id: '1', nav: { ...nav, loading }, saved: false });
+      expect(first.getAttribute('aria-busy')).toBe(String(loading));
+      expect(first.closest('.tab')?.classList.contains('loading')).toBe(loading);
+    }
+    render({ readers: [...readers].reverse() });
+    expect(el('#tabs .label') === last).toBe(true);
+    expect(dom.document.activeElement === last).toBe(true);
+    expect(el('#tabs').querySelector('img, [href^="http"]')).toBeNull();
+    expect(sent).toEqual([]);
+  });
+
+  it('opens tab actions from the keyboard without activating a background tab and dismisses them on Escape', () => {
+    const { el, dom, press, action, sent } = setup();
+    const tab = el('#tabs ' + action('select-tab:52'));
+    tab.focus();
+    expect(press('F10', true)).toBe(false);
+    const menu = el('#tabMenu');
+    expect(menu.getAttribute('role')).toBe('menu');
+    const items = menu.querySelectorAll('[role="menuitem"]');
+    expect(dom.document.activeElement === items[0]).toBe(true);
+    press('ArrowUp');
+    expect(dom.document.activeElement === items[items.length - 1]).toBe(true);
+    press('ArrowDown');
+    expect(dom.document.activeElement === items[0]).toBe(true);
+    press('Escape');
+    expect(menu.classList.contains('open')).toBe(false);
+    expect(dom.document.activeElement === tab).toBe(true);
+    expect(sent).toEqual([]);
+    press('ContextMenu');
+    el('#tabMenu ' + action('pin-tab:52')).click();
+    expect(menu.classList.contains('open')).toBe(false);
+    expect(sent).toEqual(['pin-tab:52']);
+    press('Delete');
+    expect(sent.at(-1)).toBe('close-tab:52');
+    tab.dispatchEvent(new dom.MouseEvent('auxclick', { button: 1, bubbles: true }));
+    expect(sent).toEqual(['pin-tab:52', 'close-tab:52', 'close-tab:52']);
+  });
+
+  it('offers only compatible tab actions, keeping private and protected sessions out of the menu', () => {
+    const { render, reader, el, action, tabMenu, sent } = setup();
+    const live = { ...reader, live: true, muted: true };
+    const hidden = { ...live, id: '2', current: false, private: true, origin: 'https://secret.example.org', label: 'Secret' };
+    const pinned = { ...reader, id: '3', current: false, pinned: true, canSuspend: true };
+    render({ readers: [pinned, live, hidden], canReopen: true });
+    expect(el('#tabs').outerHTML).not.toContain('secret.example.org');
+    const menu = tabMenu('2');
+    for (const command of ['duplicate-tab:2', 'mute-tab:2', 'split-tab:2', 'bookmark', 'reopen']) {
+      expect(menu.querySelector(action(command))).toBeNull();
+    }
+    expect(menu.textContent).not.toContain('Secret');
+    tabMenu('3');
+    expect(menu.querySelector(action('suspend-tab:3'))).toBeNull();
+    expect(menu.querySelector(action('right-tab:3'))).toBeNull();
+    expect(menu.querySelector(action('pin-tab:3'))?.textContent).toContain('Unpin');
+    el('#tabMenu ' + action('split-tab:3')).click();
+    tabMenu('47');
+    expect(menu.querySelector(action('keep-tab:47'))).toBeNull();
+    expect(menu.querySelector(action('mute-tab:47'))?.textContent).toContain('Unmute');
+    el('#tabMenu ' + action('mute-tab:47')).click();
+    tabMenu('47');
+    el('#tabMenu ' + action('bookmark')).click();
+    tabMenu('47');
+    el('#tabMenu ' + action('reopen')).click();
+    tabMenu('47');
+    render({ readers: [{ ...reader, private: true }] });
+    expect(menu.classList.contains('open')).toBe(false);
+    expect(tabMenu('47').querySelector(action('bookmark'))).toBeNull();
+    expect(sent).toEqual(['split-tab:3', 'mute-tab:47', 'bookmark', 'reopen']);
+  });
+
+  it('only groups closes of unprotected background tabs that need no session or download prompt', () => {
+    const { reader, render, sent, tabMenu, el } = setup();
+    const background = { ...reader, id: '1', current: false };
+    const readers = [{ ...background, pinned: true, id: '3' }, background, reader, { ...background, id: '2' }];
+    render({ readers });
+    tabMenu('47');
+    el('#tabMenu [aria-label="Close tabs to the right"]').click();
+    expect(sent).toEqual(['close-tab:2']);
+    tabMenu('47');
+    el('#tabMenu [aria-label="Close other tabs"]').click();
+    expect(sent).toEqual(['close-tab:2', 'close-tab:1', 'close-tab:2']);
+    for (const flag of ['live', 'local', 'private', 'keep', 'split', 'download']) {
+      render({ readers: [...readers, { ...background, id: '4', [flag]: true }] });
+      const menu = tabMenu('47');
+      expect(menu.textContent).not.toContain('Close other tabs');
+      expect(menu.textContent).not.toContain('Close tabs to the right');
+    }
+  });
+
+  it('scrolls an overflowing strip without changing selection or taking focus from the address', () => {
+    const { dom, sent, el, address, render, readers } = setup();
+    const strip = el('#tabs');
+    address.focus();
+    Object.defineProperties(strip, {
+      scrollWidth: { value: 400 },
+      clientWidth: { value: 200 },
+      getBoundingClientRect: { value: () => ({ left: 40, right: 240 }) },
+    });
+    Object.defineProperty(el('#tabs .tab:last-child'), 'getBoundingClientRect', { value: () => ({ left: 180, right: 320 }) });
+    render({ readers: readers.map((tab) => ({ ...tab, current: !tab.current })) });
+    expect(strip.scrollLeft).toBe(80);
+    strip.dispatchEvent(new dom.WheelEvent('wheel', { deltaY: -20, cancelable: true }));
+    expect(strip.scrollLeft).toBe(60);
+    strip.dispatchEvent(Object.assign(new dom.WheelEvent('wheel', { deltaY: -20, cancelable: true }), { ctrlKey: true }));
+    expect(strip.scrollLeft).toBe(60);
+    expect(dom.document.activeElement === address).toBe(true);
+    expect(sent).toEqual([]);
+  });
+
+  it('keeps the hundredth tab visible when split badges or Find leave less space', () => {
+    const observed = new Map<HTMLElement, () => void>();
+    const { dom, el, reader, render, click } = setup(undefined, observed);
+    const readers = Array.from({ length: 100 }, (_, i) => ({ ...reader, live: true, current: i === 99, id: String(i + 1) }));
+    render({ readers });
+    const strip = el('#tabs');
+    const active = el('#tabs .tab:last-child');
+    expect(active.classList.contains('active')).toBe(true);
+    let width = 480;
+    let end = 11000;
+    Object.defineProperties(strip, {
+      scrollWidth: { get: () => end },
+      clientWidth: { get: () => width },
+      getBoundingClientRect: { value: () => ({ left: 0, right: width }) },
+    });
+    Object.defineProperty(active, 'getBoundingClientRect', {
+      value: () => ({ left: end - 110 - strip.scrollLeft, right: end - strip.scrollLeft }),
+    });
+    strip.scrollLeft = end - width;
+    end += 47;
+    render({ readers: readers.map((tab, i) => ({ ...tab, split: i === 0 })) });
+    expect(strip.scrollLeft).toBe(end - width);
+    click('#findButton');
+    width = 220;
+    observed.get(strip)?.();
+    expect(strip.scrollLeft).toBe(end - width);
+    expect(dom.document.activeElement === el('#findText')).toBe(true);
+  });
+
+  it('reorders by native tab ID only within one pinned group and never activates the dragged tab', () => {
+    const { dom, el, render, reader, action, sent } = setup();
+    render({
+      readers: [{ ...reader, id: '1', pinned: true }, ...['2', '3', '4'].map((id) => ({ ...reader, id, current: false }))],
+    });
+    const source = el('#tabs ' + action('select-tab:2'));
+    const drag = (id: string) => {
+      const target = el('#tabs ' + action('select-tab:' + id));
+      Object.defineProperty(dom.document, 'elementFromPoint', { configurable: true, value: () => target });
+      for (const type of ['pointerdown', 'pointermove', 'pointerup']) {
+        source.dispatchEvent(
+          new dom.PointerEvent(type, { pointerId: 1, bubbles: true, button: 0, clientX: type === 'pointerdown' ? 0 : 100 }),
+        );
+      }
+      source.dispatchEvent(new dom.MouseEvent('click', { bubbles: true, detail: 1 }));
+    };
+    drag('1');
+    expect(sent).toEqual([]);
+    drag('4');
+    expect(sent).toEqual(['right-tab:2', 'right-tab:2']);
+    expect(el('#tabs .tab:nth-child(2) .label') === source).toBe(true);
+  });
+
   it('hides fixture-only Unload guide button and disables Alt+U outside fixture builds', () => {
     const { dom, el, sent, render } = setup();
     render({ examples: false, resources: true, eligible: true, loaded: ['Guide'] });
@@ -1066,7 +1639,7 @@ describe('Browser chrome Slice 1 theme, a11y, fixture gating, and streamlined re
     const { el, nav, render } = setup();
     render({
       active: null,
-      nav: { ...nav, review: 'https://example.org/docs', interactive: true, external: false, serial: 5 },
+      nav: { ...nav, review: 'https://example.org/docs', interactive: true, canHandoff: true, serial: 5 },
     });
     expect(el('#review').hidden).toBe(false);
     expect(el('#reviewSummary').textContent).toContain('Browse runs scripts');
@@ -1080,10 +1653,110 @@ describe('Browser chrome Slice 1 theme, a11y, fixture gating, and streamlined re
 
     render({
       active: null,
-      nav: { ...nav, review: 'https://accounts.google.com/', interactive: false, external: true, serial: 6 },
+      nav: { ...nav, review: 'https://example.org/docs', handoff: true, canHandoff: true, external: true, serial: 6 },
     });
     expect(el('#primaryActions').contains(el('#outside'))).toBe(true);
     expect(el('#moreWays').hidden).toBe(true);
+  });
+
+  it('defaults to not sending a sensitive search and requires a new review before opening it', () => {
+    const { dom, el, click, nav, render, sent, address } = setup();
+    const review = 'https://example.org/search?q=sample%3Dfictional';
+    const search = { ...nav, review, interactive: true, reuse: true, canHandoff: true, sensitiveSearch: true, serial: 31 };
+    render({ active: null, nav: search });
+    expect(el('#destination').textContent).toBe(review);
+    expect(el('#question').textContent).toContain('secret');
+    expect(el('#reviewSummary').textContent).toContain('search engine');
+    expect(dom.document.activeElement).toBe(el('#cancelReview'));
+    expect(el('#cancelReview').textContent).toBe("Don't send");
+    expect(el('#search-review').textContent).toBe('Review search');
+    for (const id of ['read', 'browse', 'fresh', 'local', 'outside']) {
+      expect(el('#' + id).hidden).toBe(true);
+      click('#' + id);
+    }
+    expect(el('#moreWays').hidden).toBe(true);
+    expect(sent).toEqual([]);
+    click('#cancelReview');
+    expect(sent).toEqual(['cancel']);
+    render({ active: null, nav: { ...search, serial: 32 } });
+    address.value = 'edited';
+    address.dispatchEvent(new dom.Event('input'));
+    click('#search-review');
+    expect(sent).toEqual(['cancel']);
+    render({ active: null, nav: { ...search, serial: 33 } });
+    click('#search-review');
+    click('#search-review');
+    render({ active: null, nav: { ...search, sensitiveSearch: false, serial: 34 } });
+    expect(el('#search-review').hidden).toBe(true);
+    expect(el('#cancelReview').textContent).toBe('Cancel');
+    expect(dom.document.activeElement).toBe(el('#question'));
+    expect(sent).toEqual(['cancel', 'search-review:33']);
+    click('#read');
+    expect(sent).toEqual(['cancel', 'search-review:33', 'read:34']);
+  });
+
+  it('requires a new approval of the exact address after requesting a default browser review', () => {
+    const { dom, el, address, nav, render, sent, click } = setup();
+    const original = { ...nav, review: 'https://example.org/guide?topic=sample', serial: 7 };
+    render({ active: null, nav: original });
+    expect(el('#outside').hidden).toBe(true);
+    expect(el('#moreWays').hidden).toBe(true);
+    click('#outside');
+    expect(sent).toEqual([]);
+    render({ active: null, nav: { ...original, canHandoff: true } });
+    expect(el('#outside').hidden).toBe(false);
+    expect(el('#outside').textContent).toBe('Review in default browser…');
+    click('#outside');
+    click('#outside');
+    const review = 'https://example.org/guide';
+    const approved = { ...nav, canHandoff: true, handoff: true, external: true, shortened: true, review, serial: 8 };
+    render({ active: null, nav: approved });
+    expect(dom.document.activeElement).toBe(el('#question'));
+    expect(el('#destination').textContent).toBe(review);
+    expect(address.value).toBe(review);
+    expect(el('#reviewSummary').textContent).toContain('shortened');
+    expect(el('#outside').textContent).toBe('Open in default browser');
+    expect(el('#read').hidden).toBe(true);
+    expect(sent).toEqual(['outside:7']);
+    click('#outside');
+    click('#outside');
+    expect(sent).toEqual(['outside:7', 'outside:8']);
+    render({ active: null, nav: { ...approved, serial: 9 } });
+    address.value = original.review;
+    address.dispatchEvent(new dom.Event('input'));
+    click('#outside');
+    expect(sent).toEqual(['outside:7', 'outside:8']);
+  });
+
+  it('requests review for the current tab and only offers the previous site’s home page for sign-in', () => {
+    const { dom, el, reader, nav, render, sent, click } = setup();
+    click('#external');
+    const readers = [{ ...reader, live: true, id: '51' }];
+    const sitePrefs = { currentHost: 'accounts.example.org', handoffReason: 'Sign in in your default browser.' };
+    render({ readers, nav, sitePrefs });
+    expect(el('#external').hidden).toBe(false);
+    expect(el('#handoffBar').hidden).toBe(false);
+    click('#handoffOpen');
+    const review = 'https://previous.example.org/';
+    render({
+      active: null,
+      readers,
+      sitePrefs,
+      nav: { ...nav, review, serial: 22, external: true, handoff: true, canHandoff: true, signIn: true, shortened: true },
+    });
+    expect(el('#handoffBar').hidden).toBe(true);
+    expect(el('#destination').textContent).toBe(review);
+    expect(el('#reviewSummary').textContent).toContain('previous site’s home page');
+    click('#handoffOpen');
+    click('#external');
+    expect(sent).toEqual(['external:47', 'external:51']);
+    click('#outside');
+    expect(sent.at(-1)).toBe('outside:22');
+    render({ readers });
+    dom.updatePage({ id: '51', nav, sitePrefs, saved: false });
+    expect(el('#handoffBar').hidden).toBe(false);
+    dom.updatePage({ id: '51', nav, sitePrefs: { currentHost: 'example.org' }, saved: false });
+    expect(el('#handoffBar').hidden).toBe(true);
   });
 
   it('reserves Mod+K for the main app, uses Mod+L for address focus, and exposes toolbar shortcut hints', () => {
@@ -1128,10 +1801,12 @@ describe('Browser chrome Slice 1 theme, a11y, fixture gating, and streamlined re
   });
 
   it('drops the article action on private, inactive and superseded pages', () => {
-    const { el, render, reader, sent } = setup();
+    const { dom, el, render, reader, sent } = setup();
     const source = { studioSource: '47:3', readers: [reader] };
     render(source);
     expect(el('#sendStudio').dataset.action).toBe('send-studio:47:3');
+    dom.articleReceipt('Opened in Markdown Studio.');
+    expect(el('#studioStatus').textContent).toBe('Opened in Markdown Studio.');
     for (const change of [
       { readers: [{ ...reader, private: true }] },
       { readers: [{ ...reader, id: '52' }] },
@@ -1143,7 +1818,30 @@ describe('Browser chrome Slice 1 theme, a11y, fixture gating, and streamlined re
       expect(el('#sendStudio').hidden).toBe(true);
       expect(el('#sendStudio').dataset.action).toBeUndefined();
       el('#sendStudio').click();
+      dom.articleReceipt('Late receipt');
+      expect(el('#studioStatus').textContent).not.toContain('Late receipt');
     }
+    expect(sent).toEqual([]);
+  });
+
+  it('removes the article action on disconnect and keeps the copy warning across tab changes', () => {
+    const { dom, el, render, reader, sent } = setup();
+    render({ studioSource: '47:3' });
+    expect(el('#sendStudio').hidden).toBe(false);
+    dom.ownerDisconnected();
+    const check = () => {
+      expect(el('#sendStudio').hidden).toBe(true);
+      expect(el('#sendStudio').dataset.action).toBeUndefined();
+      el('#sendStudio').click();
+      dom.articleReceipt('Late receipt');
+      expect(el('#studioStatus').hidden).toBe(false);
+      expect(el('#studioStatus').textContent).toMatch(/copy unsaved work/i);
+    };
+    check();
+    render({ active: null, readers: [] });
+    check();
+    render({ studioSource: '52:4', readers: [{ ...reader, id: '52' }] });
+    check();
     expect(sent).toEqual([]);
   });
 
@@ -1179,9 +1877,8 @@ describe('Browser chrome Slice 1 theme, a11y, fixture gating, and streamlined re
     expect(el('#handoffReason').textContent).toContain('Google sign-in');
     expect(el('#message').textContent).toBe('Sent to Markdown Studio.');
 
-    // Handoff CTA triggers direct external IPC
     el('#handoffOpen').click();
-    expect(sent.at(-1)).toBe('external');
+    expect(sent.at(-1)).toBe('external:1');
 
     const remember = el('#alwaysExternal') as unknown as HTMLInputElement;
     remember.checked = true;
@@ -1230,7 +1927,15 @@ describe('Browser chrome Slice 1 theme, a11y, fixture gating, and streamlined re
     render({
       active: null,
       readers,
-      nav: { ...nav, review: 'https://mail.google.com/', external: true, remembered: true, serial: 9 },
+      nav: {
+        ...nav,
+        review: 'https://mail.google.com/',
+        external: true,
+        canHandoff: true,
+        handoff: true,
+        remembered: true,
+        serial: 9,
+      },
     });
     expect(el('#reviewSummary').textContent).toContain('always open this site in your default browser');
   });
@@ -1327,8 +2032,8 @@ describe('Browser chrome Slice 1 theme, a11y, fixture gating, and streamlined re
     expect(active()).toBe(el('#library h1'));
   });
 
-  it('supports manual tab suspend/wake from the tab strip and configurable idle minutes', () => {
-    const { dom, el, nav, sent, render, reader } = setup();
+  it('explains unloading and reloading in the tab menu and accepts custom idle minutes', () => {
+    const { dom, el, nav, sent, render, reader, tabMenu } = setup();
     render({
       active: 'Web',
       resources: true,
@@ -1342,14 +2047,16 @@ describe('Browser chrome Slice 1 theme, a11y, fixture gating, and streamlined re
       nav: { ...nav, current: 'https://docs.example.org/' },
     });
 
-    const sleepBtn = dom.document.querySelector('#tabs [data-action="suspend-tab:2"]') as HTMLButtonElement | null;
-    const wakeBtn = dom.document.querySelector('#tabs [data-action="wake-tab:3"]') as HTMLButtonElement | null;
-    expect(sleepBtn).not.toBeNull();
-    expect(sleepBtn!.getAttribute('aria-label')).toContain('Suspend');
+    expect(el('#tabs').querySelector('.tabAction, [data-action^="suspend-"], [data-action^="wake-"]')).toBeNull();
+    const unloadBtn = tabMenu('2').querySelector<HTMLElement>('[data-action="suspend-tab:2"]');
+    expect(unloadBtn).not.toBeNull();
+    expect(unloadBtn!.textContent).toBe('Unload');
+    expect(unloadBtn!.getAttribute('aria-label')).toContain('Unload');
+    expect(unloadBtn!.title).toContain('reload');
+    unloadBtn!.click();
+    const wakeBtn = tabMenu('3').querySelector<HTMLElement>('[data-action="wake-tab:3"]');
     expect(wakeBtn).not.toBeNull();
-    expect(wakeBtn!.getAttribute('aria-label')).toContain('Wake');
-
-    sleepBtn!.click();
+    expect(wakeBtn!.getAttribute('aria-label')).toContain('Reload');
     wakeBtn!.click();
 
     const idleInput = el('#idleMinutes') as unknown as HTMLInputElement;
@@ -1360,6 +2067,57 @@ describe('Browser chrome Slice 1 theme, a11y, fixture gating, and streamlined re
     expect(sent).toContain('suspend-tab:2');
     expect(sent).toContain('wake-tab:3');
     expect(sent).toContain('idle:5');
+  });
+
+  it('can restore readable tabs without claiming a protected session can be saved or dismissed', () => {
+    const { el, nav, render, sent, click } = setup();
+    const session = { enabled: true, available: false, canRestore: true, tabCount: 2 };
+    const sessionNotice = 'Only part of the saved session could be read.';
+    const sitePrefs = { available: false, notice: 'Site preferences could not be read.' };
+    render({ active: null, session, sessionNotice, sitePrefs, nav });
+    expect(el('#sessionRestore').hidden).toBe(false);
+    expect(el('#message').textContent).toContain(sessionNotice);
+    expect(el('#message').textContent).toContain(sitePrefs.notice);
+    expect(el('#dismissSessionBtn').hasAttribute('disabled')).toBe(true);
+    click('#dismissSessionBtn');
+    click('#restoreSessionBtn');
+    expect(sent).toEqual(['restore-session']);
+    render({ active: null, session, sitePrefs, libraryOpen: true });
+    expect(el('#libraryStatus').textContent).not.toContain('Addresses of open tabs are kept');
+    expect(el('#libraryStatus').textContent).toContain('unavailable');
+    expect(el('#sitePrefsList').textContent).toContain('unavailable');
+    render({ active: null, session });
+    click('#customize');
+    click('#reopenTabs');
+    expect(sent.at(-1)).toBe('reopen-off');
+    render({ active: null, session: { available: false, enabled: false } });
+    expect(el('#reopenTabs').hasAttribute('disabled')).toBe(true);
+    expect(el('#reopenHelp').textContent).toContain('unavailable');
+  });
+
+  it('reports site preference failures alongside other notices and keeps them out of private tabs', () => {
+    const { dom, el, reader, nav, render } = setup();
+    const sitePrefs = {
+      available: false,
+      currentHost: 'example.org',
+      handoffReason: 'Use your browser.',
+      notice: 'Site preferences could not be saved.',
+    };
+    const sessionNotice = 'Open tabs could not be saved.';
+    render({ sitePrefs, sessionNotice });
+    expect(el('#studioStatus').hidden).toBe(false);
+    expect(el('#studioStatus').textContent).toContain(sitePrefs.notice);
+    expect(el('#studioStatus').textContent).toContain(sessionNotice);
+    expect(el('#darkenButton').hasAttribute('disabled')).toBe(true);
+    expect(el('#alwaysExternal').hasAttribute('disabled')).toBe(true);
+    render({ readers: [{ ...reader, live: true }] });
+    dom.updatePage({ id: reader.id, nav, sitePrefs, saved: false });
+    expect(el('#studioStatus').textContent).toBe(sitePrefs.notice);
+    dom.updatePage({ id: reader.id, nav, sitePrefs: { available: true, notice: null }, saved: false });
+    expect(el('#studioStatus').hidden).toBe(true);
+    render({ sitePrefs, sessionNotice, readers: [{ ...reader, private: true }] });
+    expect(el('#studioStatus').hidden).toBe(true);
+    expect(el('#message').textContent).toBe('');
   });
 
   it('offers session restore on non-private Home/Library and hides it in private tabs', () => {
@@ -1538,18 +2296,20 @@ describe('Browser chrome Slice 1 theme, a11y, fixture gating, and streamlined re
     expect(dom.document.activeElement).toBe(el('#library h1'));
   });
 
-  it('keeps keyboard focus on the tab strip after Sleep and Wake and guards cleared idleMinutes', () => {
-    const { dom, el, nav, sent, render, reader } = setup();
+  it('keeps keyboard focus on the tab strip after Unload and Reload and guards cleared idleMinutes', () => {
+    const { dom, el, nav, sent, render, reader, press } = setup();
     const baseReaders = [
       { ...reader, id: '1', title: 'docs.example.org', current: true, loaded: true, canSuspend: false },
       { ...reader, id: '2', title: 'wiki.example.org', current: false, loaded: true, canSuspend: true },
     ];
     render({ active: 'Web', resources: false, readers: baseReaders, nav: { ...nav, current: 'https://docs.example.org/' } });
 
-    // Focus Sleep on tab 2, click it, then re-render tab 2 as suspended -> focus lands on Wake for tab 2.
-    const sleepBtn = dom.document.querySelector('#tabs [data-action="suspend-tab:2"]') as unknown as HTMLButtonElement;
-    sleepBtn.focus();
-    sleepBtn.click();
+    const tab = el('#tabs [data-action="select-tab:2"]');
+    tab.focus();
+    press('F10', true);
+    const unloadBtn = el('#tabMenu [data-action="suspend-tab:2"]');
+    unloadBtn.focus();
+    unloadBtn.click();
     render({
       active: 'Web',
       resources: false,
@@ -1568,10 +2328,10 @@ describe('Browser chrome Slice 1 theme, a11y, fixture gating, and streamlined re
       ],
       nav: { ...nav, current: 'https://docs.example.org/' },
     });
-    const wakeBtn = dom.document.querySelector('#tabs [data-action="wake-tab:2"]') as unknown as HTMLButtonElement;
-    expect(dom.document.activeElement).toBe(wakeBtn);
-
-    // Click Wake on tab 2, then re-render tab 2 as active -> focus lands on tab 2's main tab button.
+    expect(dom.document.activeElement).toBe(tab);
+    press('F10', true);
+    const wakeBtn = el('#tabMenu [data-action="wake-tab:2"]');
+    wakeBtn.focus();
     wakeBtn.click();
     render({
       active: 'Web',

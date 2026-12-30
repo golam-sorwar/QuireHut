@@ -16,6 +16,7 @@ export interface LiveMessage {
 export interface Snapshot {
   connected: boolean;
   port?: number | null;
+  inboxToken?: string;
   latest?: number;
   messages: LiveMessage[];
   error?: string | null;
@@ -60,6 +61,7 @@ export function safeMessage(message: LiveMessage, secrets: string[]): LiveMessag
   const item: LiveMessage = { id, kind: kind === 'sent' ? 'sent' : 'received', at, text };
   if (
     text.length > 1024 * 1024 ||
+    text === '[private message]' ||
     privateMessage(text, secrets) ||
     (path && (unsafePath(path) || path.split('/').some((segment) => privateMessage(segment, secrets))))
   ) {

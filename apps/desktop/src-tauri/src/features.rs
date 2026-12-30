@@ -10,10 +10,10 @@ use std::{
 };
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+// Old builds wrote ready without asking. Keep schema 1 readable on downgrade:
+// only a version with this build metadata records an explicit Browser choice.
+const OPT_IN: &str = "+browser-opt-in";
 const GUIDE: &str = include_str!("browser-guide.txt");
-// The preview and current build can have the same version. Upgrade only
-// the exact old payload and keep the original sample-guide registry ID.
-const OLD_GUIDE_SHA256: &str = "8277e55caabda3637c275686aa22406ccdb2bae149ce887ab8ea96bccf79464b";
 const FILE: &str = "registry";
 const UNAVAILABLE: &str = "Feature settings could not be read. Check your account permissions.";
 const DAMAGED: &str = "Feature settings are damaged and could not be read. Reset feature settings to restore defaults.";
@@ -31,6 +31,14 @@ enum State {
     Disabled,
     Setup,
     Removed,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum BrowserStatus {
+    Unavailable,
+    Disabled,
+    Ready,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -51,7 +59,7 @@ struct Record {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
-    browser: State,
+    browser: BrowserStatus,
     writing: State,
     guide: &'static str,
     guide_bytes: usize,
@@ -66,7 +74,7 @@ impl Record {
             choices: Choices {
                 schema: 1,
                 version: VERSION.to_owned(),
-                browser: State::Ready,
+                browser: State::Disabled,
                 writing_assistant: State::Setup,
                 sample_guide: State::Ready,
             },
@@ -75,6 +83,10 @@ impl Record {
     }
 
     fn read(path: &Path) -> Result<Self, String> {
+        Self::decode(&Self::bytes(path)?)
+    }
+
+    fn bytes(path: &Path) -> Result<Vec<u8>, String> {
         let metadata = fs::symlink_metadata(path).map_err(|_| DAMAGED)?;
         if !metadata.is_file() || linked(&metadata) || metadata.len() > MAX_RECORD as u64 {
             return Err(DAMAGED.into());
@@ -83,10 +95,14 @@ impl Record {
         File::open(path)
             .and_then(|file| file.take(MAX_RECORD as u64 + 1).read_to_end(&mut bytes))
             .map_err(|_| UNAVAILABLE)?;
-        if bytes.len() < HEADER || bytes.len() > MAX_RECORD {
+        if bytes.len() > MAX_RECORD {
             return Err(DAMAGED.into());
         }
-        let choices: Choices = serde_json::from_slice(&bytes[..HEADER]).map_err(|_| DAMAGED)?;
+        Ok(bytes)
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self, String> {
+        let mut choices: Choices = serde_json::from_slice(bytes.get(..HEADER).ok_or(DAMAGED)?).map_err(|_| DAMAGED)?;
         if choices.schema != 1
             || choices.version.is_empty()
             || !matches!(choices.browser, State::Ready | State::Disabled)
@@ -96,9 +112,12 @@ impl Record {
         {
             return Err(DAMAGED.into());
         }
+        if !choices.version.ends_with(OPT_IN) {
+            choices.browser = State::Disabled;
+        }
         Ok(Self {
             choices,
-            payload: bytes.split_off(HEADER),
+            payload: bytes[HEADER..].to_vec(),
         })
     }
 
@@ -109,10 +128,14 @@ impl Record {
         }
         bytes.resize(HEADER, b' ');
         bytes.extend_from_slice(&self.payload);
+        Self::replace(dir, &bytes)
+    }
+
+    fn replace(dir: &Path, bytes: &[u8]) -> Result<(), String> {
         let mut stage = tempfile::NamedTempFile::new_in(dir).map_err(|_| WRITE_ERROR)?;
         let mut check = Vec::with_capacity(bytes.len());
         stage
-            .write_all(&bytes)
+            .write_all(bytes)
             .and_then(|()| stage.as_file().sync_all())
             .and_then(|()| stage.rewind())
             .and_then(|()| stage.as_file().take(bytes.len() as u64 + 1).read_to_end(&mut check))
@@ -124,6 +147,13 @@ impl Record {
         Ok(())
     }
 
+    fn stamp(&mut self) {
+        self.choices.version = VERSION.to_owned();
+        if self.choices.browser == State::Ready {
+            self.choices.version.push_str(OPT_IN);
+        }
+    }
+
     fn snapshot(&self) -> Snapshot {
         let guide = match self.choices.sample_guide {
             State::Removed => "removed",
@@ -132,7 +162,13 @@ impl Record {
             _ => "disabled",
         };
         Snapshot {
-            browser: self.choices.browser,
+            browser: if !crate::browser::reader_available() {
+                BrowserStatus::Unavailable
+            } else if self.choices.browser == State::Ready {
+                BrowserStatus::Ready
+            } else {
+                BrowserStatus::Disabled
+            },
             writing: self.choices.writing_assistant,
             guide,
             guide_bytes: self.payload.len(),
@@ -148,7 +184,7 @@ impl Record {
         let guide = self.snapshot().guide;
         let c = &mut self.choices;
         match (id, action) {
-            ("browser", "enable") if c.browser == Disabled => c.browser = Ready,
+            ("browser", "enable") if c.browser == Disabled && crate::browser::reader_available() => c.browser = Ready,
             ("browser", "disable") if c.browser == Ready => c.browser = Disabled,
             ("writing-assistant", "enable") if matches!(c.writing_assistant, Setup | Disabled) => {
                 c.writing_assistant = Ready
@@ -167,7 +203,7 @@ impl Record {
             ("sample-guide", "repair") if guide == "repair" => self.payload = GUIDE.as_bytes().to_vec(),
             _ => return Err("This change is unavailable. Reopen Manage Features and try again.".into()),
         }
-        c.version = VERSION.to_owned();
+        self.stamp();
         Ok(())
     }
 }
@@ -201,11 +237,70 @@ impl Registry {
     }
 
     pub fn browser_ready(&self) -> bool {
-        self.status().is_ok_and(|s| s.browser == State::Ready)
+        self.status().is_ok_and(|s| s.browser == BrowserStatus::Ready)
     }
 
     pub fn change(&self, id: &str, action: &str) -> Result<Snapshot, String> {
         self.transaction(Some((id, action)))
+    }
+
+    // Save before allowing the helper to discard anything. Keep other changes
+    // out until the helper confirms it closed or we restore the old choices.
+    pub fn close_browser(
+        &self,
+        reset: bool,
+        commit: impl FnOnce() -> Result<(), &'static str>,
+    ) -> Result<Snapshot, String> {
+        let root = self.0.lock().map_err(|_| UNAVAILABLE)?;
+        let dir = root.join("features");
+        for path in [&*root, &dir] {
+            let meta = fs::symlink_metadata(path).map_err(|_| UNAVAILABLE)?;
+            if !meta.is_dir() || linked(&meta) {
+                return Err(UNAVAILABLE.into());
+            }
+        }
+        // An oversized damaged record can be reset without ever reading it.
+        // Keep a link to that file until the helper confirms its exit.
+        let file = dir.join(FILE);
+        let mut oversized = None;
+        let before = match fs::symlink_metadata(&file) {
+            Ok(meta) if !meta.is_file() || linked(&meta) => return Err(UNAVAILABLE.into()),
+            Ok(meta) if reset && meta.len() > MAX_RECORD as u64 => {
+                let backup = tempfile::tempdir_in(&dir).map_err(|_| WRITE_ERROR)?;
+                fs::hard_link(&file, backup.path().join(FILE)).map_err(|_| WRITE_ERROR)?;
+                oversized = Some(backup);
+                None
+            }
+            Ok(_) => Some(Record::bytes(&file)?),
+            Err(e) if reset && e.kind() == ErrorKind::NotFound => None,
+            Err(_) => return Err(UNAVAILABLE.into()),
+        };
+        let next = if reset {
+            Record::fresh()
+        } else {
+            let mut next = Record::decode(before.as_deref().ok_or(DAMAGED)?)?;
+            next.change("browser", "disable")?;
+            next
+        };
+        next.write(&dir)?;
+        if let Err(error) = commit() {
+            let restored = if let Some(backup) = oversized {
+                let result = fs::rename(backup.path().join(FILE), &file);
+                if result.is_err() {
+                    let _ = backup.keep();
+                }
+                result.is_ok()
+            } else if let Some(bytes) = before {
+                Record::replace(&dir, &bytes).is_ok()
+            } else {
+                fs::remove_file(file).is_ok()
+            };
+            if !restored {
+                return Err("Browser did not confirm closing. Check your feature settings before continuing.".into());
+            }
+            return Err(error.into());
+        }
+        Ok(next.snapshot())
     }
 
     pub fn reset_feature_settings(&self) -> Result<Snapshot, String> {
@@ -278,16 +373,25 @@ impl Registry {
             _ => return Err(UNAVAILABLE.into()),
         }
         let mut record = Record::read(&dir.join(FILE))?;
-        let upgrade = record.choices.sample_guide != State::Removed
-            && record.payload.len() == 4393
-            && Sha256::digest(&record.payload)
+        // A preview can share a release's version. Only replace an exact copy
+        // of the sample guide or the Browser guide shipped in 1.3.0.
+        let previous = match record.payload.len() {
+            4393 => Some("8277e55caabda3637c275686aa22406ccdb2bae149ce887ab8ea96bccf79464b"),
+            2424 => Some("7fb47966da74dc49b705896020f8bcc802658f0f729d728411698370d3e460e8"),
+            2601 => Some("9ab5f4f42fd7abe1c19031022df44ccc2402dc5760ef54bd7b16fff9408602d9"),
+            _ => None,
+        };
+        let upgrade = previous.is_some_and(|hash| {
+            Sha256::digest(&record.payload)
                 .iter()
                 .map(|b| format!("{b:02x}"))
                 .collect::<String>()
-                == OLD_GUIDE_SHA256;
-        if upgrade {
+                == hash
+        });
+        // Repair validates the copy still on disk after a failed upgrade.
+        if upgrade && change != Some(("sample-guide", "repair")) {
             record.payload = GUIDE.as_bytes().to_vec();
-            record.choices.version = VERSION.to_owned();
+            record.stamp();
         }
         if let Some((id, action)) = change {
             record.change(id, action)?;
@@ -319,9 +423,16 @@ mod tests {
         let (_home, registry, file) = setup();
         let state = serde_json::to_value(registry.status().unwrap()).unwrap();
         assert_eq!(state["writing"], "setup");
-        assert_eq!(state["browser"], "ready");
+        assert_eq!(
+            state["browser"],
+            if crate::browser::reader_available() {
+                "disabled"
+            } else {
+                "unavailable"
+            }
+        );
         assert_eq!(state["guideText"], GUIDE);
-        registry.change("browser", "disable").unwrap();
+        assert!(!registry.browser_ready());
         let enabled = registry.change("writing-assistant", "enable").unwrap();
         assert!(enabled.writing == State::Ready && !registry.browser_ready());
         let bytes = fs::read(&file).unwrap();
@@ -333,10 +444,35 @@ mod tests {
         ] {
             assert!(registry.change(id, action).is_err());
         }
-        assert_eq!(fs::read(file).unwrap(), bytes);
+        assert_eq!(fs::read(&file).unwrap(), bytes);
+        if !crate::browser::reader_available() {
+            assert!(registry.change("browser", "enable").is_err());
+            assert_eq!(fs::read(file).unwrap(), bytes);
+            return;
+        }
         registry.change("browser", "enable").unwrap();
         registry.change("writing-assistant", "disable").unwrap();
         assert!(registry.browser_ready());
+        registry.change("browser", "disable").unwrap();
+        assert!(!registry.browser_ready());
+    }
+
+    #[test]
+    fn automatic_ready_is_not_consent_even_on_the_same_version() {
+        let (_home, registry, file) = setup();
+        let mut old = Record::fresh();
+        old.choices.browser = State::Ready;
+        old.choices.writing_assistant = State::Ready;
+        old.write(file.parent().unwrap()).unwrap();
+        assert!(!registry.browser_ready());
+        assert!(registry.writing_ready());
+        registry.change("sample-guide", "remove").unwrap();
+        assert!(Record::read(&file).unwrap().choices.browser == State::Disabled);
+        old.stamp();
+        old.write(file.parent().unwrap()).unwrap();
+        assert_eq!(registry.browser_ready(), crate::browser::reader_available());
+        registry.reset_feature_settings().unwrap();
+        assert!(!registry.browser_ready());
     }
 
     #[test]
@@ -348,7 +484,6 @@ mod tests {
         assert!(disabled.guide_text.is_none());
         assert_eq!(size(), installed);
         registry.change("sample-guide", "enable").unwrap();
-        registry.change("browser", "disable").unwrap();
         let removed = registry.change("sample-guide", "remove").unwrap();
         assert_eq!(removed.guide_bytes, 0);
         assert_eq!(installed - size(), GUIDE.len() as u64);
@@ -369,17 +504,33 @@ mod tests {
 
     #[test]
     fn only_the_verified_previous_guide_upgrades_and_never_enables_a_tool() {
+        for guide in [
+            include_bytes!("sample-guide.txt").as_slice(),
+            include_bytes!("browser-guide-1.3.0.txt").as_slice(),
+        ] {
+            check_guide_upgrade(guide);
+        }
+    }
+
+    fn check_guide_upgrade(guide: &[u8]) {
         let (_home, registry, file) = setup();
         let dir = file.parent().unwrap();
-        registry.change("browser", "disable").unwrap();
         registry.change("writing-assistant", "disable").unwrap();
         let mut previous = Record::read(&file).unwrap();
-        previous.payload = include_bytes!("sample-guide.txt").to_vec();
+        previous.payload = guide.to_vec();
+        previous.choices.version = "1.3.0".into();
+        previous.choices.browser = State::Ready;
         previous.choices.sample_guide = State::Disabled;
         previous.write(dir).unwrap();
         let updated = registry.status().unwrap();
         assert_eq!(updated.guide, "disabled");
         assert!(updated.guide_text.is_none());
+        assert_eq!(Record::read(&file).unwrap().payload, GUIDE.as_bytes());
+        assert!(!registry.browser_ready() && !registry.writing_ready());
+
+        // A failed automatic write leaves this same guide on disk and offers Repair.
+        previous.write(dir).unwrap();
+        assert_eq!(registry.change("sample-guide", "repair").unwrap().guide, "disabled");
         assert_eq!(Record::read(&file).unwrap().payload, GUIDE.as_bytes());
         assert!(!registry.browser_ready() && !registry.writing_ready());
 
@@ -415,7 +566,6 @@ mod tests {
     #[test]
     fn interrupted_writes_and_broken_records_never_turn_features_back_on() {
         let (_home, registry, file) = setup();
-        registry.change("browser", "disable").unwrap();
         fs::write(file.with_extension("tmp"), b"unfinished").unwrap();
         assert!(!registry.browser_ready());
         let mut incompatible = Record::read(&file).unwrap();
@@ -452,13 +602,33 @@ mod tests {
     }
 
     #[test]
+    fn a_running_browser_can_reset_a_damaged_record_and_cancel_without_changing_it() {
+        let (_home, registry, file) = setup();
+        for original in [Some(b"{".to_vec()), Some(vec![9; MAX_RECORD + 1]), None] {
+            if let Some(bytes) = &original {
+                fs::write(&file, bytes).unwrap();
+            } else {
+                fs::remove_file(&file).unwrap();
+            }
+            assert_eq!(
+                registry.close_browser(true, || Err("cancelled")).err().as_deref(),
+                Some("cancelled")
+            );
+            assert_eq!(fs::read(&file).ok(), original);
+            registry.close_browser(true, || Ok(())).unwrap();
+            assert_eq!(registry.status().unwrap().guide_text, Some(GUIDE));
+            assert!(!registry.browser_ready());
+        }
+    }
+
+    #[test]
     fn reset_feature_settings_recovers_damaged_and_missing_records() {
         let (_home, registry, file) = setup();
         for malformed in [vec![0; MAX_RECORD + 1], b"{".to_vec(), b"bad".to_vec()] {
             fs::write(&file, &malformed).unwrap();
             assert!(registry.status().is_err());
             let recovered = serde_json::to_value(registry.reset_feature_settings().unwrap()).unwrap();
-            assert_eq!(recovered["browser"], "ready");
+            assert_ne!(recovered["browser"], "ready");
             assert_eq!(recovered["writing"], "setup");
             assert_eq!(recovered["guide"], "ready");
             assert_eq!(recovered["guideText"], GUIDE);
@@ -466,7 +636,7 @@ mod tests {
         fs::remove_file(&file).unwrap();
         assert!(registry.status().is_err());
         let recovered = serde_json::to_value(registry.reset_feature_settings().unwrap()).unwrap();
-        assert_eq!(recovered["browser"], "ready");
+        assert_ne!(recovered["browser"], "ready");
         assert!(file.exists());
     }
 

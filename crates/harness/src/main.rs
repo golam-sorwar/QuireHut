@@ -1,9 +1,12 @@
-//! Usage: ff-harness <dist> <state folder> <port> [installed worker]. Dialog answers are queued through `/shell`.
+//! Usage: ff-harness [--token-stdin] <dist> <state folder> <port> [installed worker].
+//! Only the test driver can queue dialog answers through `/shell`.
+mod request;
+
 use ff_broker::{Broker, Event, Places, Reply, Shell};
 use serde_json::{json, Value};
 use std::{
     collections::VecDeque,
-    io::{BufRead, BufReader, Read, Write},
+    io::{BufReader, Read, Write},
     net::{TcpListener, TcpStream},
     path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex},
@@ -72,9 +75,26 @@ fn js(v: Value, code: u16) -> Answer {
 }
 
 fn main() {
-    let a: Vec<String> = std::env::args().collect();
-    let (dist, state) = (PathBuf::from(&a[1]), PathBuf::from(&a[2]));
-    let worker = a.get(4).map(PathBuf::from).unwrap_or_else(|| {
+    let mut args = std::env::args().skip(1).peekable();
+    let token = if args.next_if(|s| s == "--token-stdin").is_some() {
+        let Some(token) = request::read_token(std::io::stdin().lock()) else {
+            eprintln!("Invalid harness token.");
+            std::process::exit(1);
+        };
+        Some(token)
+    } else {
+        None
+    };
+    let (Some(dist), Some(state), Some(port)) = (
+        args.next(),
+        args.next(),
+        args.next().and_then(|s| s.parse::<u16>().ok()),
+    ) else {
+        eprintln!("Usage: ff-harness [--token-stdin] <dist> <state folder> <port> [installed worker]");
+        std::process::exit(1);
+    };
+    let (dist, state) = (PathBuf::from(dist), PathBuf::from(state));
+    let worker = args.next().map(PathBuf::from).unwrap_or_else(|| {
         std::env::current_exe()
             .unwrap()
             .with_file_name(format!("quirehut-worker{}", std::env::consts::EXE_SUFFIX))
@@ -90,12 +110,13 @@ fn main() {
         },
     )
     .unwrap();
-    let server = TcpListener::bind(format!("127.0.0.1:{}", a[3])).unwrap();
+    let server = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).unwrap();
+    let port = server.local_addr().unwrap().port();
     println!("ready");
     // One thread and one request per connection: slow calls and event polling never hold up another request.
     for c in server.incoming().flatten() {
-        let (b, shell, dist) = (b.clone(), shell.clone(), dist.clone());
-        std::thread::spawn(move || serve(c, &b, |url, body| answer(&b, &shell, &dist, url, body)));
+        let (b, shell, dist, token) = (b.clone(), shell.clone(), dist.clone(), token.clone());
+        std::thread::spawn(move || serve(c, &b, &shell, &dist, port, token.as_deref()));
     }
 }
 
@@ -114,42 +135,32 @@ fn play(mut c: TcpStream, b: &Broker, handle: &str, range: Option<&str>) -> Opti
     c.write_all(&part.data).ok()
 }
 
-fn serve(mut c: TcpStream, b: &Broker, f: impl Fn(&str, &str) -> Answer) -> Option<()> {
+fn serve(c: TcpStream, b: &Broker, shell: &Bridge, dist: &Path, port: u16, token: Option<&str>) -> Option<()> {
+    c.set_read_timeout(Some(Duration::from_secs(10))).ok()?;
     let mut r = BufReader::new(c.try_clone().ok()?);
-    let mut line = String::new();
-    r.read_line(&mut line).ok()?;
-    let url = line.split_whitespace().nth(1)?.split('?').next()?.to_owned();
-    let mut length = 0;
-    let mut range = None;
-    let mut take = None;
-    loop {
-        line.clear();
-        r.read_line(&mut line).ok()?;
-        let Some((k, v)) = line.split_once(':') else { break };
-        if k.eq_ignore_ascii_case("content-length") {
-            length = v.trim().parse().ok()?;
-        } else if k.eq_ignore_ascii_case("range") {
-            range = Some(v.trim().to_owned());
-        } else if k.eq_ignore_ascii_case("x-take") {
-            take = Some(v.trim().to_owned());
-        }
+    let Some(req) = request::read(&mut r, port, token) else {
+        return reply(c, js(json!({"code":"invalidRequest"}), 403));
+    };
+    if let Some(handle) = req.path.strip_prefix("/ffmedia/") {
+        return play(c, b, handle, req.range.as_deref());
     }
-    let mut body = vec![0; length];
+    let mut body = vec![0; req.length];
     r.read_exact(&mut body).ok()?;
-    if let Some(handle) = url.strip_prefix("/ffmedia/") {
-        return play(c, b, handle, range.as_deref());
-    }
-    let Answer(code, kind, data) = match take {
+    let result = match req.take {
         // Pieces are bytes, not text.
-        Some(ask) if url == "/take" => match b.take(&ask, &body) {
+        Some(ask) => match b.take(&ask, &body) {
             Ok(v) => js(v, 200),
             Err(e) => js(serde_json::to_value(e).unwrap(), 400),
         },
-        _ => f(&url, &String::from_utf8(body).ok()?),
+        None => answer(b, shell, dist, &req.path, &String::from_utf8(body).ok()?),
     };
+    reply(c, result)
+}
+
+fn reply(mut c: TcpStream, Answer(code, kind, data): Answer) -> Option<()> {
     write!(
         c,
-        "HTTP/1.1 {code} Reply\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nContent-Security-Policy: {CSP}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {code} Reply\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nContent-Security-Policy: {CSP}; frame-ancestors 'none'\r\nConnection: close\r\n\r\n",
         data.len()
     )
     .ok()?;
@@ -179,20 +190,15 @@ fn answer(b: &Broker, shell: &Bridge, dist: &Path, url: &str, body: &str) -> Ans
                 .unwrap();
             js(json!(g.get(from..).unwrap_or(&[])), 200)
         }
-        "/shell" => {
-            shell
-                .answers
-                .lock()
-                .unwrap()
-                .push_back(serde_json::from_str(body).unwrap());
-            js(Value::Null, 200)
-        }
-        "/drop" => {
-            b.dropped(serde_json::from_str(body).unwrap());
-            js(Value::Null, 200)
-        }
-        "/open" => {
-            b.opened(serde_json::from_str(body).unwrap());
+        "/shell" | "/drop" | "/open" => {
+            let Ok(paths) = serde_json::from_str(body) else {
+                return js(Value::Null, 400);
+            };
+            match url {
+                "/shell" => shell.answers.lock().unwrap().push_back(paths),
+                "/drop" => b.dropped(paths),
+                _ => b.opened(paths),
+            }
             js(Value::Null, 200)
         }
         "/quick-note" if body == "null" => {
@@ -200,7 +206,10 @@ fn answer(b: &Broker, shell: &Bridge, dist: &Path, url: &str, body: &str) -> Ans
             js(Value::Null, 200)
         }
         "/clip" => {
-            *shell.clip.lock().unwrap() = serde_json::from_str(body).unwrap();
+            let Ok(clip) = serde_json::from_str(body) else {
+                return js(Value::Null, 400);
+            };
+            *shell.clip.lock().unwrap() = clip;
             js(Value::Null, 200)
         }
         "/log" => js(json!(*shell.log.lock().unwrap()), 200),
@@ -218,7 +227,7 @@ fn answer(b: &Broker, shell: &Bridge, dist: &Path, url: &str, body: &str) -> Ans
                 _ => "application/octet-stream",
             };
             match std::fs::read(&p) {
-                Ok(d) if !u.contains("..") => Answer(200, kind, d),
+                Ok(d) => Answer(200, kind, d),
                 _ => js(Value::Null, 404),
             }
         }

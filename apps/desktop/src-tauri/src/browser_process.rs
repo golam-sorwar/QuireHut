@@ -4,9 +4,13 @@ use crate::features::{Registry, Snapshot};
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{ChildStdin, Command, Stdio};
-use std::sync::{mpsc, Arc, Mutex};
-use std::time::Duration;
-use tauri::Emitter;
+use std::sync::{
+    atomic::{AtomicBool, AtomicU64, Ordering},
+    mpsc, Arc, Mutex,
+};
+use std::time::{Duration, Instant};
+use tauri::{Emitter, Manager};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
 
 const SWITCH: &str = "--offline-browser";
 const HELLO: &[u8] = b"quirehut-browser-v1\n";
@@ -21,6 +25,14 @@ const TOO_LONG: &str = "This is too long for Markdown Studio. Nothing was sent."
 pub struct StudioHandoff {
     pub title: String,
     pub markdown: String,
+    transfer: Transfer,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Transfer {
+    id: String,
+    revision: u64,
 }
 
 fn clean_text(input: &str) -> String {
@@ -44,14 +56,39 @@ fn clean_title(input: &str) -> String {
     }
 }
 
+pub(crate) fn transfer_id() -> Result<String, &'static str> {
+    let mut bytes = [0; 16];
+    getrandom::fill(&mut bytes).map_err(|_| "Could not prepare the transfer. Try again.")?;
+    Ok(format!("{:032x}", u128::from_be_bytes(bytes)))
+}
+
 /// The whole text, or the reason why nothing was sent. Never a part of it.
-pub(crate) fn encode_studio_handoff(title: &str, markdown: &str) -> Result<String, &'static str> {
-    let md = clean_text(markdown);
-    if md.is_empty() {
+pub(crate) fn encode_studio_handoff(
+    title: &str,
+    markdown: &str,
+    id: &str,
+    revision: u64,
+) -> Result<String, &'static str> {
+    encode(clean_title(title), clean_text(markdown), id, revision)
+}
+
+pub(crate) fn encode_draft(text: &str, id: &str, revision: u64) -> Result<String, &'static str> {
+    encode("Browser draft.md".into(), text.to_owned(), id, revision)
+}
+
+fn encode(title: String, markdown: String, id: &str, revision: u64) -> Result<String, &'static str> {
+    if markdown.trim().is_empty() {
         return Err(NOTHING);
     }
-    let title = clean_title(title);
-    let payload = serde_json::to_string(&StudioHandoff { title, markdown: md }).map_err(|_| NOTHING)?;
+    let handoff = StudioHandoff {
+        title,
+        markdown,
+        transfer: Transfer {
+            id: id.to_owned(),
+            revision,
+        },
+    };
+    let payload = serde_json::to_string(&handoff).map_err(|_| NOTHING)?;
     if payload.len() + STUDIO_PREFIX.len() + 1 > MAX_STUDIO_HANDOFF_BYTES {
         return Err(TOO_LONG);
     }
@@ -64,62 +101,121 @@ pub(crate) fn parse_studio_handoff(line: &str) -> Option<StudioHandoff> {
     }
     let json = line.strip_suffix('\n')?.strip_prefix(STUDIO_PREFIX)?;
     let parsed: StudioHandoff = serde_json::from_str(json).ok()?;
-    let markdown = clean_text(&parsed.markdown);
-    if markdown.is_empty() {
+    let t = &parsed.transfer;
+    if t.id.len() != 32
+        || !t.id.bytes().all(|b| b.is_ascii_hexdigit())
+        || !(1..1 << 53).contains(&t.revision)
+        || parsed.markdown.trim().is_empty()
+    {
         return None;
     }
     Some(StudioHandoff {
         title: clean_title(&parsed.title),
-        markdown,
+        ..parsed
     })
 }
 const START_ERROR: &str = "Browser could not start. Check the system web engine and try again.";
-const STOP_ERROR: &str = "Close the Browser window and try again.";
+const STOP_ERROR: &str = "Browser is not responding. Wait and try again. Forcing it to close may lose unsaved writing.";
+const STAY: &str = "Browser stayed open. Nothing was closed.";
+const FORCED: &str = "Browser closed. Check your work before trying again.";
+const WAIT: &str = "Wait";
+const FORCE: &str = "Force close Browser";
+const SILENCE: Duration = Duration::from_secs(3);
+
+// The helper can outlive its parent, even when recovery is off. Never replace
+// the executable or open another writer while that helper is still running.
+fn lifetime(root: &std::path::Path) -> Result<std::fs::File, &'static str> {
+    let mut options = std::fs::File::options();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(3);
+    }
+    let file = options.open(root.join("browser.lock")).map_err(|_| STOP_ERROR)?;
+    file.try_lock().map_err(|_| STOP_ERROR)?;
+    Ok(file)
+}
 
 pub fn dispatch() -> bool {
+    if std::env::args_os()
+        .skip(1)
+        .eq([std::ffi::OsStr::new("--browser-build-info")])
+    {
+        let info = serde_json::json!({"os": std::env::consts::OS, "mode": env!("QUIREHUT_BROWSER_MODE"),
+            "features": {"browser-reader": cfg!(feature = "browser-reader"),
+                "browser-fixtures": cfg!(feature = "browser-fixtures"), "project-preview": cfg!(feature = "project-preview")}});
+        let mut out = std::io::stdout().lock();
+        let _ = writeln!(out, "{info}").and_then(|()| out.flush());
+        return true;
+    }
     if std::env::args_os().skip(1).ne([std::ffi::OsStr::new(SWITCH)]) {
         return false;
     }
+    if !crate::browser::reader_available() {
+        return true;
+    }
+    let Some(root) = std::env::var_os("QUIREHUT_BROWSER_HOME").map(std::path::PathBuf::from) else {
+        return true;
+    };
+    std::env::remove_var("QUIREHUT_BROWSER_HOME");
+    let Some(parent) = root.parent() else { return true };
+    if !root.is_absolute() || root != parent.join("browser") || !Registry::new(parent.to_owned()).browser_ready() {
+        return true;
+    }
     let mut hello = [0; HELLO.len()];
     if std::io::stdin().read_exact(&mut hello).is_ok() && hello == HELLO {
-        let root = std::env::var_os("QUIREHUT_BROWSER_HOME").map(std::path::PathBuf::from);
-        std::env::remove_var("QUIREHUT_BROWSER_HOME");
-        let _ = crate::browser::run(root);
+        let Ok(_lifetime) = lifetime(parent) else { return true };
+        let _ = crate::browser::run(Some(root));
     }
     true
 }
 
-type Helper = Arc<Mutex<Starting>>;
-
-/// Waits without keeping the lock, so that a hung helper can still be stopped.
-fn wait_for(child: &Helper) {
-    while child.lock().is_ok_and(|mut c| matches!(c.0.try_wait(), Ok(None))) {
-        std::thread::sleep(Duration::from_millis(20));
-    }
-}
-
-struct Starting(std::process::Child);
-impl Drop for Starting {
-    fn drop(&mut self) {
-        if !matches!(self.0.try_wait(), Ok(Some(_))) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
+fn frames(mut reader: impl BufRead, mut receive: impl FnMut(&str)) {
+    let mut bytes = Vec::new();
+    loop {
+        bytes.clear();
+        match reader
+            .by_ref()
+            .take(MAX_STUDIO_HANDOFF_BYTES as u64 + 1)
+            .read_until(b'\n', &mut bytes)
+        {
+            Ok(0) | Err(_) => return,
+            Ok(_) if !bytes.ends_with(b"\n") => {
+                // Never interpret the tail of a rejected frame as a second command.
+                if reader.skip_until(b'\n').is_err() {
+                    return;
+                }
+            }
+            Ok(n) if n <= MAX_STUDIO_HANDOFF_BYTES => {
+                if let Ok(line) = std::str::from_utf8(&bytes) {
+                    receive(line);
+                }
+            }
+            _ => {}
         }
     }
 }
 
 struct Session {
     input: ChildStdin,
-    exited: mpsc::Receiver<()>,
-    child: Helper,
+    child: Arc<Mutex<std::process::Child>>,
+    ask: Box<dyn FnMut() -> MessageDialogResult + Send>,
+    exited: mpsc::Receiver<bool>,
+    replies: mpsc::Receiver<String>,
+    attempt: u64,
 }
 impl Session {
     fn launch(
         writing: bool,
-        theme: Option<&str>,
         root: &std::path::Path,
         app: Option<tauri::AppHandle>,
-    ) -> Result<Self, &'static str> {
+    ) -> Result<(Self, mpsc::Receiver<()>), &'static str> {
         let mut cmd = Command::new(std::env::current_exe().map_err(|_| START_ERROR)?);
         cmd.env_clear()
             .arg(SWITCH)
@@ -168,63 +264,77 @@ impl Session {
         if let Ok(parent) = root.canonicalize() {
             cmd.env("QUIREHUT_BROWSER_HOME", parent.join("browser"));
         }
-        let mut child = Starting(cmd.spawn().map_err(|_| START_ERROR)?);
-        let mut input = child.0.stdin.take().ok_or(START_ERROR)?;
-        let output = child.0.stdout.take().ok_or(START_ERROR)?;
+        let mut child = cmd.spawn().map_err(|_| START_ERROR)?;
+        let mut input = child.stdin.take().ok_or(START_ERROR)?;
+        let output = child.stdout.take().ok_or(START_ERROR)?;
+        let child = Arc::new(Mutex::new(child));
+        let process = child.clone();
+        let owner = app.clone();
         let (start, ready) = mpsc::sync_channel(1);
-        let (handover, running) = mpsc::sync_channel::<Helper>(1);
+        let (reply, replies) = mpsc::sync_channel(8);
         let (end, exited) = mpsc::sync_channel(1);
-        // Keep ownership here until the window signals readiness. If the
-        // engine stalls, dropping Starting closes the process and its pipes.
+        let broker = app
+            .as_ref()
+            .map(|a| a.state::<Arc<ff_broker::Broker>>().inner().clone());
         std::thread::Builder::new()
             .name("browser-lifetime".into())
             .spawn(move || {
-                let mut reader = BufReader::new(output);
-                let mut answer = [0; 6];
-                if reader.read_exact(&mut answer).is_ok() && &answer == b"ready\n" && start.send(()).is_ok() {
-                    if let Ok(child) = running.recv() {
-                        let mut line = String::new();
-                        loop {
-                            line.clear();
-                            match reader
-                                .by_ref()
-                                .take(MAX_STUDIO_HANDOFF_BYTES as u64 + 2)
-                                .read_line(&mut line)
-                            {
-                                Ok(0) | Err(_) => break,
-                                // Never interpret the tail of an oversized frame as a new transfer.
-                                Ok(_) if !line.ends_with('\n') => {
-                                    if reader.skip_until(b'\n').is_err() {
-                                        break;
-                                    }
-                                }
-                                Ok(_) => {
-                                    if let Some(handoff) = parse_studio_handoff(&line) {
-                                        if let Some(handle) = &app {
-                                            let _ = handle.emit_to("main", "browser-studio-handoff", handoff);
-                                        }
-                                    }
-                                }
-                            }
+                frames(BufReader::new(output), |line| {
+                    if line == "ready\n" {
+                        let _ = start.try_send(());
+                    } else if line == "return-to-app\n" {
+                        if let Some(handle) = &app {
+                            crate::tray::show(handle);
                         }
-                        wait_for(&child);
-                        let _ = end.send(());
+                    } else if line.starts_with("close:") && line.len() < 64 {
+                        // Only heartbeats can be dropped while the native dialog is open.
+                        let answer = line.trim_end().to_owned();
+                        if answer.ends_with(":asking") {
+                            let _ = reply.try_send(answer);
+                        } else {
+                            let _ = reply.send(answer);
+                        }
+                    } else if let (Some(handle), Some(handoff)) = (&app, parse_studio_handoff(line)) {
+                        let _ = handle.emit_to("main", "browser-studio-handoff", handoff);
                     }
+                });
+                // Pipe EOF is not proof that a Windows installer can replace the executable.
+                let Ok(mut child) = process.lock() else { return };
+                if let Ok(status) = child.wait() {
+                    let _ = end.send(status.success());
                 }
             })
             .map_err(|_| START_ERROR)?;
         input.write_all(HELLO).map_err(|_| START_ERROR)?;
-        ready.recv_timeout(Duration::from_secs(12)).map_err(|_| START_ERROR)?;
-        let child = Arc::new(Mutex::new(child));
-        handover.send(child.clone()).map_err(|_| START_ERROR)?;
-        let mut session = Self { input, exited, child };
-        if let Some(theme) = sanitize_theme(theme) {
-            session.set_theme(theme).map_err(|_| START_ERROR)?;
+        let mut session = Self {
+            input,
+            child,
+            ask: Box::new(move || {
+                let Some(main) = owner.as_ref().and_then(|app| app.get_webview_window("main")) else {
+                    return MessageDialogResult::Cancel;
+                };
+                main.dialog()
+                    .message("Browser hasn’t answered yet.\n\nForcing it to close stops downloads and loses unsaved website edits. Only the last saved draft, if any, can be recovered. QuireHut will stay open.")
+                    .title("QuireHut Browser")
+                    .parent(&main)
+                    .kind(MessageDialogKind::Warning)
+                    .buttons(MessageDialogButtons::YesNoCancelCustom(WAIT.into(), FORCE.into(), "Cancel".into()))
+                    .blocking_show_with_result()
+            }),
+            exited,
+            replies,
+            attempt: 0,
+        };
+        if let Some(broker) = &broker {
+            session.set_appearance(broker).map_err(|_| START_ERROR)?;
         }
         if writing {
             session.set_writing(true).map_err(|_| START_ERROR)?;
         }
-        Ok(session)
+        if broker.is_some_and(|b| b.keeps_unsaved()) {
+            session.input.write_all(b"recovery-on\n").map_err(|_| START_ERROR)?;
+        }
+        Ok((session, ready))
     }
 
     fn set_writing(&mut self, enabled: bool) -> std::io::Result<()> {
@@ -232,8 +342,58 @@ impl Session {
             .write_all(if enabled { b"writing-on\n" } else { b"writing-off\n" })
     }
 
-    fn set_theme(&mut self, theme: &str) -> std::io::Result<()> {
-        self.input.write_all(format!("theme:{theme}\n").as_bytes())
+    fn set_appearance(&mut self, broker: &ff_broker::Broker) -> std::io::Result<()> {
+        writeln!(
+            self.input,
+            "appearance:{}",
+            serde_json::to_string(&broker.appearance())?
+        )
+    }
+
+    fn prepare(&mut self, exited: &mut bool) -> Result<(), &'static str> {
+        self.attempt += 1;
+        let id = self.attempt;
+        writeln!(self.input, "prepare:{id}").map_err(|_| STOP_ERROR)?;
+        let prefix = format!("close:{id}:");
+        let mut deadline = Instant::now() + SILENCE;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let answer = match self.replies.recv_timeout(remaining) {
+                Ok(answer) => answer,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Err(STOP_ERROR),
+                Err(mpsc::RecvTimeoutError::Timeout) => match (self.ask)() {
+                    MessageDialogResult::Custom(choice) if choice == WAIT => {
+                        deadline = Instant::now() + SILENCE;
+                        continue;
+                    }
+                    MessageDialogResult::Custom(choice) if choice == FORCE => {
+                        // Allow a heartbeat already on its way from a recovered prompt.
+                        match self.replies.recv_timeout(Duration::from_millis(1250)) {
+                            Ok(_) => return Err(STAY),
+                            Err(mpsc::RecvTimeoutError::Disconnected) => return Err(STOP_ERROR),
+                            Err(mpsc::RecvTimeoutError::Timeout) => {}
+                        }
+                        // Never wait on the reaper or target a recycled process id.
+                        let mut child = self.child.try_lock().map_err(|_| STOP_ERROR)?;
+                        if child.try_wait().map_err(|_| STOP_ERROR)?.is_some() {
+                            return Err(STOP_ERROR);
+                        }
+                        child.kill().map_err(|_| STOP_ERROR)?;
+                        drop(child);
+                        self.exited.recv_timeout(SILENCE).map_err(|_| STOP_ERROR)?;
+                        *exited = true;
+                        return Err(FORCED);
+                    }
+                    _ => return Err(STAY),
+                },
+            };
+            match answer.strip_prefix(&prefix) {
+                Some("clear") => return Ok(()),
+                Some("stay") => return Err(STAY),
+                Some("asking") => deadline = Instant::now() + SILENCE,
+                _ => continue,
+            }
+        }
     }
 }
 
@@ -241,6 +401,8 @@ pub struct DesktopFeatures {
     registry: Registry,
     root: std::path::PathBuf,
     session: Mutex<Option<Session>>,
+    closing: AtomicBool,
+    recovery_generation: AtomicU64,
 }
 impl DesktopFeatures {
     pub fn new(root: std::path::PathBuf) -> Self {
@@ -248,52 +410,48 @@ impl DesktopFeatures {
             registry: Registry::new(root.clone()),
             root,
             session: Mutex::default(),
+            closing: AtomicBool::new(false),
+            recovery_generation: AtomicU64::new(0),
         }
     }
-    fn open(&self, theme: Option<&str>, app: Option<tauri::AppHandle>) -> Result<(), String> {
-        let mut session = self.session.lock().map_err(|_| START_ERROR)?;
-        if !self.registry.browser_ready() {
+    pub fn browser_ready(&self) -> bool {
+        self.registry.browser_ready()
+    }
+    fn open(&self, app: Option<tauri::AppHandle>) -> Result<(), String> {
+        let mut session = self.session.try_lock().map_err(|_| STAY)?;
+        if self.closing.load(Ordering::Acquire) || !self.browser_ready() {
             return Err("Browser is disabled or needs repair.".into());
         }
         if let Some(live) = session.as_mut() {
             match live.exited.try_recv() {
                 Err(mpsc::TryRecvError::Empty) => {
-                    if let Some(theme) = sanitize_theme(theme) {
-                        let _ = live.set_theme(theme);
-                    }
-                    if live.input.write_all(b"focus\n").is_ok() {
-                        return Ok(());
-                    }
-                    *session = None;
+                    return live.input.write_all(b"focus\n").map_err(|_| STOP_ERROR.to_owned());
                 }
-                Ok(()) | Err(mpsc::TryRecvError::Disconnected) => {
+                Err(mpsc::TryRecvError::Disconnected) => return Err(STOP_ERROR.into()),
+                Ok(_) => {
                     *session = None;
                 }
             }
         }
-        *session = Some(Session::launch(self.registry.writing_ready(), theme, &self.root, app)?);
-        Ok(())
+        let (live, ready) = Session::launch(self.registry.writing_ready(), &self.root, app)?;
+        *session = Some(live);
+        drop(session);
+        ready.recv_timeout(SILENCE).map_err(|_| STOP_ERROR.to_owned())
     }
     fn manage(&self, id: Option<&str>, action: Option<&str>) -> Result<Snapshot, String> {
         match (id, action) {
             (None, None) => self.registry.status(),
-            (None, Some("reset")) => {
-                let mut session = self.session.lock().map_err(|_| STOP_ERROR)?;
-                stop(&mut session)?;
-                self.registry.reset_feature_settings()
-            }
-            (Some("browser"), Some("disable")) => {
-                let mut session = self.session.lock().map_err(|_| STOP_ERROR)?;
-                stop(&mut session)?;
-                self.registry.change("browser", "disable")
-            }
+            (None, Some("reset")) | (Some("browser"), Some("disable")) => self.stop(|commit| match commit {
+                Some(commit) => self.registry.close_browser(id.is_none(), commit),
+                None if id.is_none() => self.registry.reset_feature_settings(),
+                None => self.registry.change("browser", "disable"),
+            }),
             (Some("writing-assistant"), Some(action)) => {
-                let mut session = self.session.lock().map_err(|_| STOP_ERROR)?;
+                let mut session = self.session.try_lock().map_err(|_| STAY)?;
                 let status = self.registry.change("writing-assistant", action)?;
                 if let Some(live) = session.as_mut() {
-                    if live.set_writing(self.registry.writing_ready()).is_err() {
-                        stop(&mut session)?;
-                    }
+                    live.set_writing(self.registry.writing_ready())
+                        .map_err(|_| STOP_ERROR)?;
                 }
                 Ok(status)
             }
@@ -302,62 +460,139 @@ impl DesktopFeatures {
         }
     }
 
-    pub fn close(&self) {
-        if let Ok(mut session) = self.session.lock() {
-            let _ = stop(&mut session);
+    fn stop<T>(
+        &self,
+        finish: impl FnOnce(Option<&mut dyn FnMut() -> Result<(), &'static str>>) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let mut slot = self.session.try_lock().map_err(|_| STAY)?;
+        let Some(live) = slot.as_mut() else { return finish(None) };
+        if live.exited.try_recv().is_ok() {
+            *slot = None;
+            return finish(None);
         }
+        let mut exited = false;
+        let result = live.prepare(&mut exited).map_err(String::from).and_then(|()| {
+            finish(Some(&mut || {
+                writeln!(live.input, "commit:{}", live.attempt).map_err(|_| STOP_ERROR)?;
+                let reply = live.replies.recv_timeout(SILENCE).map_err(|_| STOP_ERROR)?;
+                if reply != format!("close:{}:leaving", live.attempt) {
+                    return Err(STOP_ERROR);
+                }
+                let success = live.exited.recv_timeout(SILENCE).map_err(|_| STOP_ERROR)?;
+                exited = true;
+                success.then_some(()).ok_or(STOP_ERROR)
+            }))
+        });
+        if exited {
+            *slot = None;
+        } else {
+            let _ = writeln!(live.input, "cancel:{}", live.attempt);
+            while live.replies.try_recv().is_ok() {}
+        }
+        // A Studio tab can be discarded during the question. A receipt that had
+        // to wait for this pipe can report opening, but cannot clear Browser's copy.
+        self.recovery_generation.fetch_add(1, Ordering::AcqRel);
+        result
     }
-}
 
-fn sanitize_theme(theme: Option<&str>) -> Option<&'static str> {
-    match theme {
-        Some("light") => Some("light"),
-        Some("dark") => Some("dark"),
-        Some("contrast") => Some("contrast"),
-        Some("system") => Some("system"),
-        _ => None,
+    pub fn close(&self) -> Result<(), &'static str> {
+        if self.closing.swap(true, Ordering::AcqRel) {
+            return Err(STAY);
+        }
+        self.stop(|commit| commit.map_or(Ok(()), |close| close().map_err(String::from)))
+            .map_err(|why| {
+                self.resume();
+                match why.as_str() {
+                    STAY => STAY,
+                    FORCED => FORCED,
+                    _ => STOP_ERROR,
+                }
+            })
     }
-}
 
-fn stop(session: &mut Option<Session>) -> Result<(), String> {
-    if let Some(live) = session.as_mut() {
-        match live.exited.try_recv() {
-            Ok(()) | Err(mpsc::TryRecvError::Disconnected) => {
-                *session = None;
-                return Ok(());
-            }
-            Err(mpsc::TryRecvError::Empty) => {}
+    pub fn resume(&self) {
+        self.closing.store(false, Ordering::Release);
+    }
+
+    pub fn installation_lock(&self) -> Result<std::fs::File, &'static str> {
+        lifetime(&self.root)
+    }
+
+    pub fn recovery_generation(&self) -> u64 {
+        self.recovery_generation.load(Ordering::Acquire)
+    }
+
+    pub fn receipt(&self, receipt: &serde_json::Value, generation: u64, still_open: impl FnOnce() -> bool) {
+        let (Some(id), Some(revision)) = (receipt["id"].as_str(), receipt["revision"].as_u64()) else {
+            return;
+        };
+        if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return;
         }
-        if live.input.write_all(b"close\n").is_err()
-            && !matches!(live.exited.try_recv(), Err(mpsc::TryRecvError::Empty))
-        {
-            *session = None;
-            return Ok(());
-        }
-        // A helper that ignores the request hangs, and its window can't be closed by hand either.
-        if let Err(mpsc::RecvTimeoutError::Timeout) = live.exited.recv_timeout(Duration::from_secs(3)) {
-            live.child
-                .lock()
-                .map_err(|_| STOP_ERROR)?
-                .0
-                .kill()
-                .map_err(|_| STOP_ERROR)?;
+        let Ok(mut slot) = self.session.lock() else { return };
+        if let Some(live) = slot.as_mut() {
+            let kind = match receipt["durable"].as_bool().filter(|_| still_open()) {
+                Some(true) if generation == self.recovery_generation() => "durable",
+                Some(_) => "opened",
+                None => "refused",
+            };
+            let _ = writeln!(live.input, "{kind}:{id}:{revision}");
         }
     }
-    *session = None;
-    Ok(())
+
+    pub fn settings(
+        &self,
+        broker: &ff_broker::Broker,
+        command: ff_broker::Command,
+    ) -> Result<ff_broker::Reply, ff_core::FfError> {
+        use ff_core::FfError;
+        // Launch reads the same preference under this lock. Pause writes before
+        // clearing recovery and restore them if the settings change failed.
+        let mut slot = self.session.try_lock().map_err(|_| FfError::invalid(STAY))?;
+        if slot.as_ref().is_some_and(|live| live.exited.try_recv().is_ok()) {
+            *slot = None;
+        }
+        let before = broker.keeps_unsaved();
+        let appearance = broker.appearance();
+        let disabling =
+            before && matches!(&command, ff_broker::Command::SetSettings { settings, .. } if !settings.keep_unsaved);
+        if let Some(live) = slot.as_mut().filter(|_| disabling) {
+            live.input
+                .write_all(b"recovery-off\n")
+                .map_err(|_| FfError::invalid(STOP_ERROR))?;
+        }
+        let result = broker.run(command);
+        // Even a failed disable can have removed a checkpoint, including
+        // between closing a helper and retrying its transfer in a new one.
+        if disabling || before != broker.keeps_unsaved() {
+            self.recovery_generation.fetch_add(1, Ordering::Release);
+        }
+        let Some(live) = slot.as_mut() else { return result };
+        if broker.keeps_unsaved() && (!before || disabling) {
+            live.input
+                .write_all(b"recovery-on\n")
+                .map_err(|_| FfError::invalid(STOP_ERROR))?;
+        }
+        if appearance != broker.appearance() {
+            live.set_appearance(broker).map_err(|_| FfError::invalid(STOP_ERROR))?;
+        }
+        result
+    }
 }
 
 #[tauri::command]
 pub async fn manage_features(
+    app: tauri::AppHandle,
     state: tauri::State<'_, std::sync::Arc<DesktopFeatures>>,
     id: Option<String>,
     action: Option<String>,
 ) -> Result<Snapshot, String> {
     let state = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || state.manage(id.as_deref(), action.as_deref()))
+    let status = tauri::async_runtime::spawn_blocking(move || state.manage(id.as_deref(), action.as_deref()))
         .await
-        .map_err(|_| STOP_ERROR)?
+        .map_err(|_| STOP_ERROR)??;
+    crate::tray::refresh_browser(&app);
+    Ok(status)
 }
 #[tauri::command]
 pub async fn rewrite_offline(
@@ -376,10 +611,9 @@ pub async fn rewrite_offline(
 pub async fn open_browser(
     app: tauri::AppHandle,
     state: tauri::State<'_, std::sync::Arc<DesktopFeatures>>,
-    theme: Option<String>,
 ) -> Result<(), String> {
     let state = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || state.open(theme.as_deref(), Some(app)))
+    tauri::async_runtime::spawn_blocking(move || state.open(Some(app)))
         .await
         .map_err(|_| START_ERROR)?
 }
@@ -387,12 +621,23 @@ pub async fn open_browser(
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn article(title: &str, text: &str) -> Result<String, &'static str> {
+        encode_studio_handoff(title, text, "0123456789abcdef0123456789abcdef", 7)
+    }
+
     #[test]
     fn disabled_browser_rejects_direct_launch_and_partial_changes() {
         let root = tempfile::tempdir().unwrap();
         let state = DesktopFeatures::new(root.path().to_owned());
-        state.manage(Some("browser"), Some("disable")).unwrap();
-        assert!(state.open(None, None).is_err());
+        assert!(state.open(None).is_err());
+        let folder = root.path().join("browser");
+        assert!(!folder.exists());
+        std::fs::create_dir(&folder).unwrap();
+        let saved = folder.join("session");
+        std::fs::write(&saved, b"keep").unwrap();
+        state.manage(None, Some("reset")).unwrap();
+        assert!(state.open(None).is_err());
+        assert_eq!(std::fs::read(saved).unwrap(), b"keep");
         assert!(state.manage(None, Some("enable")).is_err());
         assert!(state.manage(Some("browser"), None).is_err());
         assert!(state.session.lock().unwrap().is_none());
@@ -413,19 +658,41 @@ mod tests {
             .unwrap();
         let input = child.stdin.take().unwrap();
         let _ = child.wait();
-        let child = Arc::new(Mutex::new(Starting(child)));
         let (end, exited) = mpsc::sync_channel(1);
-        end.send(()).unwrap();
-        let mut session = Some(Session { input, exited, child });
+        end.send(true).unwrap();
+        let state = DesktopFeatures::new(Default::default());
+        *state.session.lock().unwrap() = Some(Session {
+            input,
+            child: Arc::new(Mutex::new(child)),
+            ask: Box::new(|| panic!("already exited")),
+            exited,
+            replies: mpsc::channel().1,
+            attempt: 0,
+        });
 
         let started = std::time::Instant::now();
-        assert!(stop(&mut session).is_ok());
-        assert!(session.is_none());
+        assert!(state.close().is_ok());
+        assert!(state.session.lock().unwrap().is_none());
         assert!(
             started.elapsed() < Duration::from_millis(500),
             "stop() stalled for {:?} on an already-exited child",
             started.elapsed()
         );
+    }
+
+    #[test]
+    fn an_orphan_helper_blocks_replacement_even_without_a_draft() {
+        let root = tempfile::tempdir().unwrap();
+        let helper = lifetime(root.path()).unwrap();
+        let restarted = DesktopFeatures::new(root.path().to_owned());
+        restarted.close().unwrap();
+        assert!(restarted.installation_lock().is_err());
+        assert!(!root.path().join("browser").exists());
+        drop(helper);
+        let installing = restarted.installation_lock().unwrap();
+        assert!(lifetime(root.path()).is_err());
+        drop(installing);
+        assert!(lifetime(root.path()).is_ok());
     }
 
     #[test]
@@ -443,38 +710,211 @@ mod tests {
             .unwrap();
         let input = child.stdin.take().unwrap();
         let _ = child.wait();
-        let child = Arc::new(Mutex::new(Starting(child)));
         let (end, exited) = mpsc::sync_channel(1);
         drop(end);
-        let mut session = Some(Session { input, exited, child });
+        let state = DesktopFeatures::new(Default::default());
+        *state.session.lock().unwrap() = Some(Session {
+            input,
+            child: Arc::new(Mutex::new(child)),
+            ask: Box::new(|| panic!("disconnected")),
+            exited,
+            replies: mpsc::channel().1,
+            attempt: 0,
+        });
 
         let started = std::time::Instant::now();
-        assert!(stop(&mut session).is_ok());
-        assert!(session.is_none());
+        assert_eq!(state.close(), Err(STOP_ERROR));
+        assert!(state.session.lock().unwrap().is_some());
         assert!(started.elapsed() < Duration::from_millis(500));
     }
 
     #[cfg(unix)]
     #[test]
-    fn a_helper_that_ignores_the_request_to_close_is_ended() {
-        let mut child = Command::new("/bin/sleep")
-            .arg("60")
+    fn silence_or_a_failed_save_never_approves_discard() {
+        let mut child = Command::new("cat")
             .stdin(Stdio::piped())
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .spawn()
             .unwrap();
         let input = child.stdin.take().unwrap();
-        let child = Arc::new(Mutex::new(Starting(child)));
-        let (end, exited) = mpsc::sync_channel(1);
-        let watched = child.clone();
-        let watcher = std::thread::spawn(move || {
-            wait_for(&watched);
-            let _ = end.send(());
+        let (_end, exited) = mpsc::sync_channel(1);
+        let (reply, replies) = mpsc::channel();
+        reply.send("close:1:asking".into()).unwrap();
+        let state = Arc::new(DesktopFeatures::new(Default::default()));
+        let receiving = state.clone();
+        let (ask, asked) = mpsc::channel();
+        let (done, delivered) = mpsc::channel();
+        let recovered = reply.clone();
+        let studio = std::thread::spawn(move || {
+            asked.recv().unwrap();
+            recovered.send("close:1:stay".into()).unwrap();
+            let receipt = serde_json::json!({"id":"0123456789abcdef0123456789abcdef", "revision":7, "durable":true});
+            receiving.receipt(&receipt, 0, || true);
+            let _ = done.send(());
         });
-        let mut session = Some(Session { input, exited, child });
-        assert!(stop(&mut session).is_ok());
-        assert!(session.is_none());
-        watcher.join().unwrap();
+        let child = Arc::new(Mutex::new(child));
+        *state.session.lock().unwrap() = Some(Session {
+            input,
+            child: child.clone(),
+            ask: Box::new(move || {
+                // Browser came back and sent a draft while the native question was still open.
+                ask.send(()).unwrap();
+                let _ = delivered.recv_timeout(Duration::from_millis(200));
+                MessageDialogResult::Cancel
+            }),
+            exited,
+            replies,
+            attempt: 0,
+        });
+        assert_eq!(state.close(), Err(STAY));
+        studio.join().unwrap();
+        assert!(child.lock().unwrap().try_wait().unwrap().is_none());
+        // A delayed answer cannot clear the draft: its Studio tab could already be gone.
+        // A fresh transfer with no question in its way can still confirm recovery.
+        state.receipt(
+            &serde_json::json!({"id":"a".repeat(32), "revision":8, "durable":true}),
+            state.recovery_generation(),
+            || true,
+        );
+        // A retry can refer to an existing tab discarded before delivery, even without Quit.
+        state.receipt(
+            &serde_json::json!({"id":"b".repeat(32), "revision":9, "durable":true}),
+            state.recovery_generation(),
+            || false,
+        );
+        reply.send("close:1:clear".into()).unwrap();
+        reply.send("close:2:asking".into()).unwrap();
+        reply.send("close:2:stay".into()).unwrap();
+        assert_eq!(state.close(), Err(STAY));
+        reply.send("close:3:clear".into()).unwrap();
+        assert_eq!(state.stop::<()>(|_| Err("disk full".into())), Err("disk full".into()));
+        drop(state);
+        let child = Arc::into_inner(child).unwrap().into_inner().unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            "prepare:1\ncancel:1\nopened:0123456789abcdef0123456789abcdef:7\ndurable:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:8\nrefused:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb:9\nprepare:2\ncancel:2\nprepare:3\ncancel:3\n"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn forcing_close_cancels_reset_and_spares_a_recovered_browser() {
+        let root = tempfile::tempdir().unwrap();
+        let state = DesktopFeatures::new(root.path().to_owned());
+        state.manage(Some("writing-assistant"), Some("enable")).unwrap();
+        let mut child = Command::new("cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let input = child.stdin.take().unwrap();
+        let mut output = child.stdout.take().unwrap();
+        let child = Arc::new(Mutex::new(child));
+        let (end, exited) = mpsc::channel();
+        let (reply, replies) = mpsc::channel();
+        let mut recovered = true;
+        *state.session.lock().unwrap() = Some(Session {
+            input,
+            child: child.clone(),
+            ask: Box::new(move || {
+                if recovered {
+                    reply.send("close:1:asking".into()).unwrap();
+                    recovered = false;
+                }
+                MessageDialogResult::Custom(FORCE.into())
+            }),
+            exited,
+            replies,
+            attempt: 0,
+        });
+        assert_eq!(state.close(), Err(STAY));
+        assert!(child.lock().unwrap().try_wait().unwrap().is_none());
+        let helper = std::thread::spawn(move || {
+            let mut commands = String::new();
+            output.read_to_string(&mut commands).unwrap();
+            let success = child.lock().unwrap().wait().unwrap().success();
+            end.send(success).unwrap();
+            assert!(!success);
+            assert_eq!(commands, "prepare:1\ncancel:1\nprepare:2\n");
+        });
+        assert_eq!(state.manage(None, Some("reset")).err().as_deref(), Some(FORCED));
+        assert!(state.registry.writing_ready());
+        helper.join().unwrap();
+        state.close().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reset_requires_the_same_close_reply_and_a_successful_exit() {
+        for (ack, success) in [(None, true), (Some(9), true), (Some(1), false), (Some(1), true)] {
+            let root = tempfile::tempdir().unwrap();
+            let state = DesktopFeatures::new(root.path().to_owned());
+            state.manage(Some("writing-assistant"), Some("enable")).unwrap();
+            let mut child = Command::new("cat")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let input = child.stdin.take().unwrap();
+            let mut output = BufReader::new(child.stdout.take().unwrap()).lines();
+            let (end, exited) = mpsc::channel();
+            let (reply, replies) = mpsc::channel();
+            let child = Arc::new(Mutex::new(child));
+            *state.session.lock().unwrap() = Some(Session {
+                input,
+                child: child.clone(),
+                ask: Box::new(|| panic!("responsive")),
+                exited,
+                replies,
+                attempt: 0,
+            });
+            let helper = std::thread::spawn(move || {
+                assert_eq!(output.next().unwrap().unwrap(), "prepare:1");
+                reply.send("close:1:clear".into()).unwrap();
+                assert_eq!(output.next().unwrap().unwrap(), "commit:1");
+                if let Some(id) = ack {
+                    reply.send(format!("close:{id}:leaving")).unwrap();
+                }
+                end.send(success).unwrap();
+            });
+            let confirmed = ack == Some(1) && success;
+            assert_eq!(state.manage(None, Some("reset")).is_ok(), confirmed);
+            assert_eq!(state.registry.writing_ready(), !confirmed);
+            helper.join().unwrap();
+            drop(state);
+            let _ = child.lock().unwrap().wait().unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_pipe_accepts_eight_mib_and_recovers_after_an_oversized_message() {
+        let mut child = Command::new("cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        let writer = std::thread::spawn(move || {
+            let overhead = article("a", "x").unwrap().len() - 1;
+            let exact = article("a", &"y".repeat(MAX_STUDIO_HANDOFF_BYTES - overhead)).unwrap();
+            input.write_all(exact.as_bytes()).unwrap();
+            input.write_all(&vec![b'a'; MAX_STUDIO_HANDOFF_BYTES + 1]).unwrap();
+            input.write_all(b"close:1:clear\nclose:1:stay\n").unwrap();
+        });
+        let mut sizes = vec![];
+        frames(BufReader::new(child.stdout.take().unwrap()), |line| {
+            if sizes.is_empty() {
+                assert!(parse_studio_handoff(line).is_some());
+            } else {
+                assert_eq!(line, "close:1:stay\n");
+            }
+            sizes.push(line.len());
+        });
+        writer.join().unwrap();
+        assert!(child.wait().unwrap().success());
+        assert_eq!(sizes, [MAX_STUDIO_HANDOFF_BYTES, 13]);
     }
 
     #[test]
@@ -485,7 +925,7 @@ mod tests {
         std::fs::write(root.path().join("features").join("registry"), b"{").unwrap();
         assert!(state.manage(None, None).is_err());
         let reset = serde_json::to_value(state.manage(None, Some("reset")).unwrap()).unwrap();
-        assert_eq!(reset["browser"], "ready");
+        assert_ne!(reset["browser"], "ready");
         assert_eq!(reset["writing"], "setup");
         assert!(state.manage(None, Some("enable")).is_err());
     }
@@ -501,14 +941,14 @@ mod tests {
             "../folder\\file: name.md".into(),
             " ".into(),
         ] {
-            let frame = encode_studio_handoff(&title, "Review me").unwrap();
+            let frame = article(&title, "Review me").unwrap();
             let received = parse_studio_handoff(&frame).unwrap();
             assert_eq!(received.title, clean_title(&title));
             assert!(received.title.len() <= 200);
             assert!(received.title.ends_with(".md"));
             assert!(!received.title.contains(['/', '\\', ':']));
             assert!(!received.title.starts_with('.'));
-            assert_eq!(encode_studio_handoff(&received.title, "Review me").unwrap(), frame);
+            assert_eq!(article(&received.title, "Review me").unwrap(), frame);
         }
         assert_eq!(clean_title(&"一".repeat(70)), format!("{}.md", "一".repeat(65)));
         assert_eq!(clean_title(&"a".repeat(120)), format!("{}.md", "a".repeat(120)));
@@ -516,7 +956,7 @@ mod tests {
 
     #[test]
     fn studio_handoff_round_trips_sanitizes_and_enforces_bounds() {
-        let frame = encode_studio_handoff("Docs\x07\nTitle", "# Hello\x00\nWorld").unwrap();
+        let frame = article("Docs\x07\nTitle", "# Hello\x00\nWorld").unwrap();
         assert!(frame.starts_with("studio:"));
         assert!(frame.ends_with('\n'));
         assert!(parse_studio_handoff(frame.trim_end()).is_none());
@@ -529,13 +969,13 @@ mod tests {
         assert_eq!(parsed.title, "Docs Title.md");
         assert_eq!(parsed.markdown, "# Hello\nWorld");
 
-        assert_eq!(encode_studio_handoff("Empty", "   "), Err(NOTHING));
+        assert_eq!(article("Empty", "   "), Err(NOTHING));
         // Quotes double in size on the way. Everything still arrives.
         let long = "\"line\"\n".repeat(200_000);
-        let sent = encode_studio_handoff("Long", &long).unwrap();
+        let sent = article("Long", &long).unwrap();
         assert_eq!(parse_studio_handoff(&sent).unwrap().markdown, long.trim());
         let too_long = "x".repeat(MAX_STUDIO_HANDOFF_BYTES);
-        assert_eq!(encode_studio_handoff("Long", &too_long), Err(TOO_LONG));
+        assert_eq!(article("Long", &too_long), Err(TOO_LONG));
         let huge = format!(
             "studio:{{\"title\":\"a.md\",\"markdown\":\"{}\"}}\n",
             "x".repeat(MAX_STUDIO_HANDOFF_BYTES + 10)

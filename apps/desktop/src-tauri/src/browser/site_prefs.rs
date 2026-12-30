@@ -1,13 +1,10 @@
 //! Per-site Browser preferences (remembered external-browser hosts and opt-in
 //! Darken page hosts) plus known system-browser-only host detection.
 //! Stored atomically with symlink/reparse-point refusal.
+use super::library;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{
-    fs::{self, File},
-    io::{ErrorKind, Read, Seek, Write},
-    path::{Path, PathBuf},
-};
+use std::path::PathBuf;
 use tauri::Url;
 
 const FILE: &str = "site-prefs.json";
@@ -15,13 +12,13 @@ const MAX_BYTES: usize = 32 * 1024;
 const MAX_HOSTS: usize = 256;
 
 const UNAVAILABLE: &str = "Site preferences could not be saved. Check permissions and try again.";
+const UNREADABLE: &str = "Site preferences could not be read. Check the Browser data folder and reopen Browser.";
+const CHANGED: &str = "Site preferences changed elsewhere. Reopen Browser before saving.";
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct StoredPrefs {
-    #[serde(default)]
     always_external: Vec<String>,
-    #[serde(default)]
     darkened: Vec<String>,
 }
 
@@ -82,236 +79,160 @@ pub(super) fn normalized_host(url: &Url) -> Option<String> {
 }
 
 pub(super) fn valid_host(host: &str) -> bool {
-    !host.is_empty()
-        && host.len() <= 253
-        && host
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'-'))
-        && !host.starts_with('.')
-        && !host.ends_with('.')
-        && !host.contains("..")
+    host.len() <= 253
+        && host.split('.').all(|label| {
+            (1..=63).contains(&label.len())
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
 }
 
-fn linked(metadata: &fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        if metadata.file_attributes() & 0x400 != 0 {
-            return true;
-        }
-    }
-    metadata.is_symlink()
-}
-
-fn check_dir(dir: &Path, create: bool) -> Result<(), &'static str> {
-    let parent = dir.parent().ok_or(UNAVAILABLE)?;
-    if create {
-        fs::create_dir_all(parent).map_err(|_| UNAVAILABLE)?;
-    }
-    let base = fs::symlink_metadata(parent).map_err(|_| UNAVAILABLE)?;
-    if !base.is_dir() || linked(&base) {
-        return Err(UNAVAILABLE);
-    }
-    match fs::symlink_metadata(dir) {
-        Ok(meta) if meta.is_dir() && !linked(&meta) => Ok(()),
-        Err(e) if e.kind() == ErrorKind::NotFound && create => {
-            fs::create_dir(dir).map_err(|_| UNAVAILABLE)?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
-            }
-            Ok(())
-        }
-        _ => Err(UNAVAILABLE),
-    }
-}
-
+#[derive(Default)]
 pub(super) struct SitePrefs {
     root: Option<PathBuf>,
-    always_external: Vec<String>,
-    darkened: Vec<String>,
+    original: Option<Vec<u8>>,
+    stored: StoredPrefs,
+    notice: Option<&'static str>,
 }
 
 impl SitePrefs {
     pub(super) fn new(dir: Option<PathBuf>) -> Self {
-        let mut prefs = Self {
-            root: dir.clone(),
-            always_external: Vec::new(),
-            darkened: Vec::new(),
+        let Some(dir) = dir else {
+            return Self::default();
         };
-        if let Some(dir) = dir {
-            if let Ok(stored) = Self::load(&dir) {
-                prefs.always_external = stored
-                    .always_external
-                    .into_iter()
-                    .map(|h| h.to_ascii_lowercase())
-                    .filter(|h| valid_host(h))
-                    .take(MAX_HOSTS)
-                    .collect();
-                prefs.darkened = stored
-                    .darkened
-                    .into_iter()
-                    .map(|h| h.to_ascii_lowercase())
-                    .filter(|h| valid_host(h))
-                    .take(MAX_HOSTS)
-                    .collect();
+        Self::load(dir).unwrap_or_else(|| Self {
+            notice: Some(UNREADABLE),
+            ..Self::default()
+        })
+    }
+
+    fn load(dir: PathBuf) -> Option<Self> {
+        let original = library::read(&dir, FILE, MAX_BYTES).ok()?;
+        let mut stored: StoredPrefs = match &original {
+            Some(bytes) => serde_json::from_slice(bytes).ok()?,
+            None => StoredPrefs::default(),
+        };
+        // A filtered or truncated list is not safe to write back, even on reset.
+        for hosts in [&mut stored.always_external, &mut stored.darkened] {
+            if hosts.len() > MAX_HOSTS {
+                return None;
+            }
+            let mut seen = std::collections::HashSet::new();
+            for host in hosts {
+                host.make_ascii_lowercase();
+                if !valid_host(host) || !seen.insert(host.as_str()) {
+                    return None;
+                }
             }
         }
-        prefs
+        Some(Self {
+            root: Some(dir),
+            original,
+            stored,
+            notice: None,
+        })
     }
 
-    fn load(dir: &Path) -> Result<StoredPrefs, &'static str> {
-        check_dir(dir, false)?;
-        let path = dir.join(FILE);
-        let meta = fs::symlink_metadata(&path).map_err(|_| UNAVAILABLE)?;
-        if !meta.is_file() || linked(&meta) || meta.len() > MAX_BYTES as u64 {
-            return Err(UNAVAILABLE);
-        }
-        let mut bytes = Vec::new();
-        File::open(&path)
-            .and_then(|f| f.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes))
-            .map_err(|_| UNAVAILABLE)?;
-        if bytes.len() > MAX_BYTES {
-            return Err(UNAVAILABLE);
-        }
-        serde_json::from_slice(&bytes).map_err(|_| UNAVAILABLE)
+    fn change(&mut self, edit: impl FnOnce(&mut StoredPrefs) -> Result<(), &'static str>) -> Result<(), &'static str> {
+        let mut next = self.stored.clone();
+        let result = edit(&mut next).and_then(|()| self.save(next));
+        self.notice = result.err();
+        result
     }
 
-    fn save(&self) -> Result<(), &'static str> {
-        let Some(dir) = self.root.as_deref() else {
-            return Ok(());
+    fn save(&mut self, next: StoredPrefs) -> Result<(), &'static str> {
+        let dir = self.root.as_deref().ok_or(UNAVAILABLE)?;
+        let pending = if self.stored == next {
+            None
+        } else {
+            let bytes = serde_json::to_vec(&next).map_err(|_| UNAVAILABLE)?;
+            if bytes.len() > MAX_BYTES {
+                return Err(UNAVAILABLE);
+            }
+            Some((library::stage(dir, &bytes).map_err(|_| UNAVAILABLE)?, bytes))
         };
-        check_dir(dir, true)?;
-        let path = dir.join(FILE);
-        match fs::symlink_metadata(&path) {
-            Ok(meta) if linked(&meta) || !meta.is_file() => return Err(UNAVAILABLE),
-            Ok(_) => {}
-            Err(e) if e.kind() == ErrorKind::NotFound => {}
-            Err(_) => return Err(UNAVAILABLE),
+        if library::read(dir, FILE, MAX_BYTES).map_err(|_| UNAVAILABLE)? != self.original {
+            return Err(CHANGED);
         }
-        let stored = StoredPrefs {
-            always_external: self.always_external.clone(),
-            darkened: self.darkened.clone(),
-        };
-        let bytes = serde_json::to_vec(&stored).map_err(|_| UNAVAILABLE)?;
-        if bytes.len() > MAX_BYTES {
-            return Err(UNAVAILABLE);
+        if let Some((stage, bytes)) = pending {
+            library::publish(stage, dir.join(FILE), self.original.is_some()).map_err(|_| UNAVAILABLE)?;
+            self.original = Some(bytes);
+            self.stored = next;
         }
-        let mut stage = tempfile::NamedTempFile::new_in(dir).map_err(|_| UNAVAILABLE)?;
-        let mut check = Vec::with_capacity(bytes.len());
-        stage
-            .write_all(&bytes)
-            .and_then(|()| stage.as_file().sync_all())
-            .and_then(|()| stage.rewind())
-            .and_then(|()| stage.as_file().take(bytes.len() as u64 + 1).read_to_end(&mut check))
-            .map_err(|_| UNAVAILABLE)?;
-        if check != bytes {
-            return Err(UNAVAILABLE);
-        }
-        stage.persist(path).map_err(|_| UNAVAILABLE)?;
         Ok(())
     }
 
     pub(super) fn is_always_external(&self, url: &Url) -> bool {
-        normalized_host(url).is_some_and(|h| self.always_external.contains(&h))
+        normalized_host(url).is_some_and(|h| self.stored.always_external.contains(&h))
     }
 
     pub(super) fn set_always_external(&mut self, host: &str, enabled: bool) -> Result<(), &'static str> {
+        self.change(|next| Self::set(&mut next.always_external, host, enabled))
+    }
+
+    fn set(hosts: &mut Vec<String>, host: &str, enabled: bool) -> Result<(), &'static str> {
         let host = host.trim().to_ascii_lowercase();
         if !valid_host(&host) {
             return Err(UNAVAILABLE);
         }
-        let prev = self.always_external.clone();
-        self.always_external.retain(|h| h != &host);
+        // An older choice must remain removable even if its host can no longer be saved.
+        if enabled
+            && Url::parse(&format!("https://{host}/"))
+                .ok()
+                .and_then(|url| library::clean(&url))
+                .is_none()
+        {
+            return Err("Browser cannot remember preferences for this site.");
+        }
+        hosts.retain(|h| h != &host);
         if enabled {
-            if self.always_external.len() >= MAX_HOSTS {
-                self.always_external = prev;
+            if hosts.len() >= MAX_HOSTS {
                 return Err(UNAVAILABLE);
             }
-            self.always_external.insert(0, host);
-        }
-        if let Err(err) = self.save() {
-            self.always_external = prev;
-            return Err(err);
+            hosts.insert(0, host);
         }
         Ok(())
     }
 
     pub(super) fn darkened_hosts(&self) -> &[String] {
-        &self.darkened
+        &self.stored.darkened
     }
 
     pub(super) fn is_darkened(&self, url: &Url) -> bool {
-        normalized_host(url).is_some_and(|h| self.darkened.contains(&h))
+        normalized_host(url).is_some_and(|h| self.stored.darkened.contains(&h))
     }
 
     pub(super) fn set_darkened(&mut self, host: &str, enabled: bool) -> Result<(), &'static str> {
         let host = host.trim().to_ascii_lowercase();
-        if !valid_host(&host) {
-            return Err(UNAVAILABLE);
-        }
         if enabled && is_canvas_app(&host) {
             return Ok(());
         }
-        let prev = self.darkened.clone();
-        self.darkened.retain(|h| h != &host);
-        if enabled {
-            if self.darkened.len() >= MAX_HOSTS {
-                self.darkened = prev;
-                return Err(UNAVAILABLE);
-            }
-            self.darkened.insert(0, host);
-        }
-        if let Err(err) = self.save() {
-            self.darkened = prev;
-            return Err(err);
-        }
-        Ok(())
+        self.change(|next| Self::set(&mut next.darkened, &host, enabled))
     }
 
     pub(super) fn clear_host(&mut self, host: &str) -> Result<(), &'static str> {
-        let host = host.trim().to_ascii_lowercase();
-        if !valid_host(&host) {
-            return Err(UNAVAILABLE);
-        }
-        let prev_ext = self.always_external.clone();
-        let prev_dark = self.darkened.clone();
-        self.always_external.retain(|h| h != &host);
-        self.darkened.retain(|h| h != &host);
-        if self.always_external == prev_ext && self.darkened == prev_dark {
-            return Ok(());
-        }
-        if let Err(err) = self.save() {
-            self.always_external = prev_ext;
-            self.darkened = prev_dark;
-            return Err(err);
-        }
-        Ok(())
+        self.change(|next| {
+            Self::set(&mut next.always_external, host, false)?;
+            Self::set(&mut next.darkened, host, false)
+        })
     }
 
     pub(super) fn clear_all(&mut self) -> Result<(), &'static str> {
-        if self.always_external.is_empty() && self.darkened.is_empty() {
-            return Ok(());
-        }
-        let prev_ext = self.always_external.clone();
-        let prev_dark = self.darkened.clone();
-        self.always_external.clear();
-        self.darkened.clear();
-        if let Err(err) = self.save() {
-            self.always_external = prev_ext;
-            self.darkened = prev_dark;
-            return Err(err);
-        }
-        Ok(())
+        self.change(|next| {
+            *next = StoredPrefs::default();
+            Ok(())
+        })
     }
 
     fn site_summaries(&self) -> Vec<Value> {
         let mut hosts = std::collections::BTreeSet::new();
-        for h in &self.always_external {
+        for h in &self.stored.always_external {
             hosts.insert(h.as_str());
         }
-        for h in &self.darkened {
+        for h in &self.stored.darkened {
             hosts.insert(h.as_str());
         }
         hosts
@@ -319,8 +240,8 @@ impl SitePrefs {
             .map(|h| {
                 json!({
                     "host": h,
-                    "alwaysExternal": self.always_external.iter().any(|x| x == h),
-                    "darkened": self.darkened.iter().any(|x| x == h),
+                    "alwaysExternal": self.stored.always_external.iter().any(|x| x == h),
+                    "darkened": self.stored.darkened.iter().any(|x| x == h),
                 })
             })
             .collect()
@@ -328,43 +249,26 @@ impl SitePrefs {
 
     pub(super) fn toggle_darkened(&mut self, host: &str) -> Result<bool, &'static str> {
         let host = host.trim().to_ascii_lowercase();
-        if !valid_host(&host) {
-            return Err(UNAVAILABLE);
-        }
-        let prev = self.darkened.clone();
-        let enabled = if let Some(idx) = self.darkened.iter().position(|h| h == &host) {
-            self.darkened.remove(idx);
-            false
-        } else {
-            if is_canvas_app(&host) {
-                return Ok(false);
-            }
-            if self.darkened.len() >= MAX_HOSTS {
-                return Err(UNAVAILABLE);
-            }
-            self.darkened.insert(0, host);
-            true
-        };
-        if let Err(err) = self.save() {
-            self.darkened = prev;
-            return Err(err);
-        }
-        Ok(enabled)
+        self.set_darkened(&host, !self.stored.darkened.contains(&host))?;
+        Ok(self.stored.darkened.contains(&host))
     }
 
     pub(super) fn snapshot(&self, current: Option<&Url>) -> Value {
         let host = current.and_then(normalized_host);
         let remembered = host
             .as_deref()
-            .is_some_and(|h| self.always_external.iter().any(|x| x == h));
+            .is_some_and(|h| self.stored.always_external.iter().any(|x| x == h));
         let reason = current
             .and_then(handoff_reason)
             .or_else(|| remembered.then_some("You chose to always open this site in your default browser."));
-        let darkened = host.as_deref().is_some_and(|h| self.darkened.iter().any(|x| x == h));
+        let darkened = host
+            .as_deref()
+            .is_some_and(|h| self.stored.darkened.iter().any(|x| x == h));
         let canvas = host.as_deref().is_some_and(is_canvas_app);
         json!({
-            "alwaysExternal": self.always_external,
-            "darkened": self.darkened,
+            "alwaysExternal": self.stored.always_external,
+            "darkened": self.stored.darkened,
+            "notice": self.notice,
             "sites": self.site_summaries(),
             "permissions": {
                 "camera": "denied",
@@ -389,6 +293,7 @@ impl SitePrefs {
         let mut snapshot = self.snapshot(current);
         if private {
             let builtin = current.and_then(handoff_reason);
+            snapshot["notice"] = Value::Null;
             snapshot["currentAlwaysExternal"] = false.into();
             snapshot["currentDarkened"] = false.into();
             snapshot["handoffReason"] = builtin.into();
@@ -403,6 +308,7 @@ impl SitePrefs {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn detects_known_system_browser_only_hosts_and_paths() {
@@ -424,7 +330,8 @@ mod tests {
     #[test]
     fn persists_remembered_external_hosts_and_darken_toggles_atomically() {
         let home = tempfile::tempdir().unwrap();
-        let mut prefs = SitePrefs::new(Some(home.path().to_owned()));
+        let dir = home.path().canonicalize().unwrap();
+        let mut prefs = SitePrefs::new(Some(dir.clone()));
         let gmail = Url::parse("https://mail.google.com/").unwrap();
         let docs = Url::parse("https://example.org/docs").unwrap();
 
@@ -434,22 +341,48 @@ mod tests {
         assert!(prefs.toggle_darkened("example.org").unwrap());
         assert!(prefs.is_darkened(&docs));
 
-        let reloaded = SitePrefs::new(Some(home.path().to_owned()));
+        let reloaded = SitePrefs::new(Some(dir.clone()));
         assert!(reloaded.is_always_external(&gmail));
         assert!(reloaded.is_darkened(&docs));
 
         let mut prefs2 = reloaded;
         prefs2.set_always_external("mail.google.com", false).unwrap();
         assert!(!prefs2.toggle_darkened("example.org").unwrap());
-        let final_reload = SitePrefs::new(Some(home.path().to_owned()));
+        let final_reload = SitePrefs::new(Some(dir));
         assert!(!final_reload.is_always_external(&gmail));
         assert!(!final_reload.is_darkened(&docs));
     }
 
     #[test]
+    fn private_hosts_cannot_be_added_but_an_older_choice_can_be_removed() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().canonicalize().unwrap();
+        let file = dir.join(FILE);
+        let mut prefs = SitePrefs::new(Some(dir.clone()));
+        for host in [
+            "123456.example.org",
+            "idp.example.org",
+            "token.example.org",
+            "localhost",
+            "127.0.0.1",
+        ] {
+            assert!(prefs.toggle_darkened(host).is_err());
+            assert!(prefs.set_always_external(host, true).is_err());
+        }
+        assert!(!file.exists());
+        let older =
+            json!({"alwaysExternal": ["123456.example.org"], "darkened": ["example.org", "123456.example.org"]});
+        fs::write(&file, older.to_string()).unwrap();
+        let mut prefs = SitePrefs::new(Some(dir));
+        prefs.clear_host("123456.example.org").unwrap();
+        let saved: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        assert_eq!(saved, json!({"alwaysExternal": [], "darkened": ["example.org"]}));
+    }
+
+    #[test]
     fn private_tabs_do_not_apply_saved_site_preferences() {
         let home = tempfile::tempdir().unwrap();
-        let mut prefs = SitePrefs::new(Some(home.path().to_owned()));
+        let mut prefs = SitePrefs::new(Some(home.path().canonicalize().unwrap()));
         prefs.set_always_external("example.org", true).unwrap();
         prefs.toggle_darkened("example.org").unwrap();
         let docs = Url::parse("https://example.org/docs").unwrap();
@@ -482,7 +415,8 @@ mod tests {
     #[test]
     fn site_summaries_and_reset_clear_all_persist_cleanly() {
         let home = tempfile::tempdir().unwrap();
-        let mut prefs = SitePrefs::new(Some(home.path().to_owned()));
+        let dir = home.path().canonicalize().unwrap();
+        let mut prefs = SitePrefs::new(Some(dir.clone()));
         prefs.set_always_external("mail.example.org", true).unwrap();
         prefs.set_darkened("mail.example.org", true).unwrap();
         prefs.set_darkened("docs.example.org", true).unwrap();
@@ -501,11 +435,72 @@ mod tests {
         assert_eq!(prefs.snapshot_for(None, false)["sites"].as_array().unwrap().len(), 1);
 
         prefs.clear_all().unwrap();
-        let reloaded = SitePrefs::new(Some(home.path().to_owned()));
+        let reloaded = SitePrefs::new(Some(dir));
         assert!(reloaded.snapshot_for(None, false)["sites"]
             .as_array()
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn damaged_or_unrecognised_preferences_survive_edits_and_resets() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().canonicalize().unwrap();
+        let file = dir.join(FILE);
+        let many: Vec<_> = (0..=MAX_HOSTS).map(|i| format!("site{i}.org")).collect();
+        for text in [
+            "{".to_owned(),
+            json!({"alwaysExternal": [], "darkened": [], "newSetting": true}).to_string(),
+            json!({"alwaysExternal": ["example.org", "bad host"], "darkened": []}).to_string(),
+            json!({"alwaysExternal": ["-broken.org"], "darkened": []}).to_string(),
+            json!({"alwaysExternal": [], "darkened": ["example.org", "Example.org"]}).to_string(),
+            json!({"alwaysExternal": many, "darkened": []}).to_string(),
+            "x".repeat(MAX_BYTES + 1),
+        ] {
+            fs::write(&file, &text).unwrap();
+            let mut prefs = SitePrefs::new(Some(dir.clone()));
+            assert_eq!(prefs.snapshot(None)["available"], false);
+            assert_eq!(prefs.snapshot(None)["notice"], UNREADABLE);
+            assert!(prefs.clear_host("example.org").is_err());
+            assert!(prefs.clear_all().is_err());
+            assert!(prefs.toggle_darkened("example.org").is_err());
+            assert!(prefs.set_always_external("example.org", true).is_err());
+            assert_eq!(prefs.snapshot(None)["sites"], json!([]));
+            assert_eq!(fs::read_to_string(&file).unwrap(), text);
+        }
+    }
+
+    #[test]
+    fn a_newer_site_list_survives_reset_and_the_failure_is_visible() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().canonicalize().unwrap().join("browser");
+        let mut prefs = SitePrefs::new(Some(dir.clone()));
+        prefs.clear_all().unwrap();
+        assert!(!dir.exists());
+        prefs.set_always_external("example.org", true).unwrap();
+        let mut other = SitePrefs::new(Some(dir.clone()));
+        other.toggle_darkened("example.org").unwrap();
+        let file = dir.join(FILE);
+        let newer = fs::read(&file).unwrap();
+        assert_eq!(prefs.clear_all(), Err(CHANGED));
+        assert_eq!(prefs.clear_host("example.org"), Err(CHANGED));
+        assert_eq!(prefs.toggle_darkened("example.org"), Err(CHANGED));
+        assert_eq!(prefs.snapshot(None)["alwaysExternal"], json!(["example.org"]));
+        assert!(prefs.darkened_hosts().is_empty());
+        assert_eq!(prefs.snapshot_for(None, false)["notice"], CHANGED);
+        assert!(prefs.snapshot_for(None, true)["notice"].is_null());
+        assert_eq!(fs::read(&file).unwrap(), newer);
+        fs::remove_file(&file).unwrap();
+        assert_eq!(prefs.clear_all(), Err(CHANGED));
+        assert!(!file.exists());
+    }
+
+    #[test]
+    fn a_missing_data_folder_cannot_report_an_unsaved_change_as_saved() {
+        let mut prefs = SitePrefs::new(None);
+        assert_eq!(prefs.set_darkened("example.org", true), Err(UNAVAILABLE));
+        assert_eq!(prefs.snapshot(None)["notice"], UNAVAILABLE);
+        assert!(prefs.darkened_hosts().is_empty());
     }
 
     #[cfg(unix)]
@@ -513,7 +508,7 @@ mod tests {
     fn refuses_symlinked_site_prefs_file() {
         use std::os::unix::fs::symlink;
         let home = tempfile::tempdir().unwrap();
-        let dir = home.path().join("browser");
+        let dir = home.path().canonicalize().unwrap().join("browser");
         fs::create_dir_all(&dir).unwrap();
         let target = home.path().join("outside");
         fs::write(&target, b"untouched").unwrap();

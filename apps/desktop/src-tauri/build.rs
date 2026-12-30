@@ -1,4 +1,37 @@
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BrowserManifest {
+    linux: String,
+    macos: String,
+    windows: String,
+}
+
 fn main() {
+    let manifest: BrowserManifest = serde_json::from_str(include_str!("../../../packaging/browser.json"))
+        .expect("Invalid Browser release manifest");
+    let target = std::env::var("CARGO_CFG_TARGET_OS").expect("Cargo supplies the target system");
+    let mode = if cfg!(feature = "project-preview") {
+        assert_eq!(target, "linux", "The interactive preview requires Linux");
+        "live"
+    } else if cfg!(feature = "browser-reader") {
+        "reader"
+    } else {
+        "off"
+    };
+    // Trial features are local only. No public Browser state has been approved.
+    assert!(
+        manifest.linux == "off" && manifest.macos == "off" && manifest.windows == "off",
+        "Browser needs an approved release gate before enablement"
+    );
+    if std::env::var("PROFILE").as_deref() == Ok("release") {
+        assert_eq!(mode, "off", "Browser features differ from the release manifest");
+        assert!(
+            std::env::var_os("CARGO_FEATURE_BROWSER_FIXTURES").is_none(),
+            "Practice tabs cannot ship"
+        );
+    }
+    println!("cargo:rustc-env=QUIREHUT_BROWSER_MODE={mode}");
+
     // Only these commands exist; the interface receives nothing else from the native side.
     tauri_build::try_build(
         tauri_build::Attributes::new().app_manifest(tauri_build::AppManifest::new().commands(&[

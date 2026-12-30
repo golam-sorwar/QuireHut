@@ -449,6 +449,7 @@ export function unpack(b: ArrayBuffer): Pixels {
 export interface StudioHandoff {
   title: string;
   markdown: string;
+  transfer: { id: string; revision: number };
 }
 
 export async function listenStudioHandoff(heard: (handoff: StudioHandoff) => void): Promise<void> {
@@ -476,14 +477,10 @@ export async function listen(heard: (e: AppEvent) => void, leaving: () => void):
     }
   })();
 }
-/** Window requests: shown and listening, go on without the window, print this page. */
-export async function windowDo(what: 'ready' | 'hide' | 'print'): Promise<void> {
+/** Window requests: shown and listening, close now, keep open, go on without the window, print this page. */
+export async function windowDo(what: 'ready' | 'leave' | 'hide' | 'print'): Promise<void> {
   if (native) await (await import('@tauri-apps/api/core')).invoke(what);
   else if (what === 'print') window.print();
-}
-/** Ends the application. False when an open quick note could not be saved, which holds it back. */
-export async function windowLeaves(): Promise<boolean> {
-  return !native || (await import('@tauri-apps/api/core')).invoke<boolean>('leave');
 }
 /**
  * One step of handing over a screen picture or recording that the page made. Its bytes go as they are,
@@ -674,8 +671,7 @@ export async function rewriteOffline(text: string, action: 'rewrite' | 'shorten'
 
 export async function openBrowser() {
   const { invoke } = await import('@tauri-apps/api/core');
-  const theme = typeof document !== 'undefined' ? document.documentElement.dataset.theme : undefined;
-  return invoke<void>('open_browser', theme ? { theme } : {});
+  return invoke<void>('open_browser');
 }
 
 /** The keys that open the small window over other programs. False when they can't be used there. */

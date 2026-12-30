@@ -2,6 +2,7 @@
 // Builds installers for this computer: `node scripts/package.mjs [bundle,…]`.
 // On a Mac, Tauri signs and notarises when the owner's keys are in the environment. See docs/signing.md.
 import { duplicateLibraries } from './size-guard.mjs';
+import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -9,143 +10,193 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const pins = JSON.parse(readFileSync(join(root, 'packaging/engines.json'), 'utf8'));
-const app = join(root, 'apps/desktop');
-const shell = join(app, 'src-tauri');
-const { platform } = process;
-// Match release.yml on a Mac without an Apple certificate. The installer verifies the complete bundle.
-if (platform === 'darwin' && !process.env.APPLE_SIGNING_IDENTITY && !process.env.APPLE_CERTIFICATE)
-  process.env.APPLE_SIGNING_IDENTITY = '-';
 // Without a shell, which would read the spaces and signs in the name of a folder as its own.
 const run = (file, args, cwd = root) => execFileSync(file, args, { cwd, stdio: 'inherit' });
-const node = (...args) => run(process.execPath, args);
-// The program itself, as Windows can only start the shims of pnpm through a shell.
-const tauri = (...args) => run(process.execPath, [join(app, 'node_modules/@tauri-apps/cli/tauri.js'), ...args], app);
-const triple = /host: (\S+)/.exec(execFileSync('rustc', ['-vV'], { encoding: 'utf8' }))[1];
-const exe = platform === 'win32' ? '.exe' : '';
 
-// HEIC uses the system's libheif on Linux and the codec of the system itself elsewhere.
-const heif = (process.env.FF_HEIF ?? (platform === 'linux' ? '1' : '0')) === '1';
-
-node('scripts/setup.mjs');
-node('scripts/tesseract.mjs');
-node('scripts/models.mjs', 'bundle', join('vendor', 'models'), 'restore', 'restore-gentle');
-node('scripts/ffmpeg.mjs');
-node('scripts/notices.mjs');
-
-// Build paths would otherwise reveal the builder's user name through panic messages.
-const cargoHome = process.env.CARGO_HOME ?? join(homedir(), '.cargo');
-// The encoded form, since the plain one is cut at every space in a path.
-const given = process.env.CARGO_ENCODED_RUSTFLAGS?.split('\x1f') ?? process.env.RUSTFLAGS?.split(/\s+/) ?? [];
-process.env.CARGO_ENCODED_RUSTFLAGS = [...given, `--remap-path-prefix=${root}=/app`, `--remap-path-prefix=${cargoHome}=/cargo`]
-  .filter(Boolean)
-  .join('\x1f');
-delete process.env.RUSTFLAGS;
-mkdirSync(join(shell, 'binaries'), { recursive: true });
-copyFileSync(join(root, 'vendor/tesseract', `quirehut-tesseract${exe}`), join(shell, 'binaries', `quirehut-tesseract-${triple}${exe}`));
-
-// Beside the application, where the bundler also signs them on a Mac.
-const mediaPrograms = ['quirehut-ffmpeg', 'quirehut-ffprobe'];
-for (const name of mediaPrograms) copyFileSync(join(root, 'vendor/ffmpeg', name + exe), join(shell, 'binaries', `${name}-${triple}${exe}`));
-
-// Paths in the bundle configuration are relative to src-tauri.
-const top = '../../../';
-const resources = {
-  [`${top}THIRD_PARTY_NOTICES.md`]: 'THIRD_PARTY_NOTICES.md',
-  [`${top}NOTICE`]: 'NOTICE',
-  [`${top}LICENSE`]: 'LICENSE',
-  [`${top}assets/fonts/LICENSE-Liberation.txt`]: 'licences/Liberation.txt',
-  [`${top}assets/fonts/LICENSE-Noto.txt`]: 'licences/Noto.txt',
-  [`${top}vendor/pdfium/LICENSE`]: 'engines/LICENSE-pdfium',
-  [`${top}vendor/models/u2netp.onnx`]: 'engines/u2netp.onnx',
-  [`${top}vendor/models/LICENCES.txt`]: 'licences/Models.txt',
-  [`${top}vendor/models/restore/realesr-general-x4v3.onnx`]: 'engines/realesr-general-x4v3.onnx',
-  [`${top}vendor/models/restore-gentle/realesr-general-wdn-x4v3.onnx`]: 'engines/realesr-general-wdn-x4v3.onnx',
-  [`${top}vendor/tesseract/LICENSE-tesseract`]: 'engines/LICENSE-tesseract',
-  [`${top}vendor/tesseract/LICENSE-leptonica`]: 'engines/LICENSE-leptonica',
-  [`${top}vendor/ffmpeg/LICENSES.txt`]: 'engines/ffmpeg/LICENSES.txt',
-  [`${top}vendor/ffmpeg/BUILD.txt`]: 'engines/ffmpeg/BUILD.txt',
-};
-for (const id of pins.languages.split(' '))
-  resources[`${top}vendor/tesseract/tessdata/${id}.traineddata`] = `engines/tessdata/${id}.traineddata`;
-if (platform === 'linux') resources[`${top}vendor/pdfium/lib/libpdfium.so`] = 'engines/libpdfium.so';
-if (platform === 'win32') resources[`${top}vendor/pdfium/bin/pdfium.dll`] = 'engines/pdfium.dll';
-const programs = ['quirehut-worker', 'quirehut-cli', 'quirehut-tesseract', ...mediaPrograms];
-const bundle = { externalBin: programs.map((n) => `binaries/${n}`), resources };
-if (platform === 'darwin') bundle.macOS = { frameworks: [`${top}vendor/pdfium/lib/libpdfium.dylib`] };
-if (platform === 'linux' && heif) bundle.linux = { deb: { depends: ['libheif1 (>= 1.17)'] } };
-const config = (name, bundle) => {
-  const at = join(shell, 'binaries', name);
-  writeFileSync(at, JSON.stringify({ bundle }));
-  return at;
-};
-
-// All programs are compiled together, so that shared parts are compiled once. The bundler's list of
-// programs comes afterwards, because the application's build looks for them before they are made.
-const { externalBin, ...early } = bundle;
-const packages = ['ff-worker', 'ff-cli', 'quirehut-desktop'].flatMap((p) => ['-p', p]);
-// The release check drives the installed worker. The harness stays outside the bundle.
-if (process.env.CI) packages.push('-p', 'ff-harness');
-const features = heif ? ['--features', 'ff-worker/heif'] : [];
-tauri('build', '--no-bundle', '--config', config('build.json', early), '--', '--locked', ...packages, ...features);
-for (const name of ['quirehut-worker', 'quirehut-cli']) {
-  copyFileSync(join(root, 'target/release', name + exe), join(shell, 'binaries', `${name}-${triple}${exe}`));
+// These records contain only simple names and flags. A repeated key must not hide a trial feature.
+function checkRecord(text, expected, message) {
+  const record = JSON.parse(text);
+  assert.deepEqual(record, expected, message);
+  assert.equal(text.replace(/[ \t\r\n]/g, ''), JSON.stringify(record), message);
+  return record;
 }
 
-const wanted = process.argv[2] ?? { linux: 'deb,appimage', darwin: 'app,dmg', win32: 'nsis' }[platform];
-const requested = wanted.split(',').map((s) => s.trim()).filter(Boolean);
-// A separate dmg-only Tauri call rebuilds the app, signs every helper again and then deletes the app.
-const localMac = platform === 'darwin' && !process.env.APPLE_CERTIFICATE;
-if (localMac && requested.includes('dmg') && !requested.includes('app')) requested.unshift('app');
-tauri('bundle', '--config', config('bundle.json', bundle), '--bundles', requested.join(','));
-if (platform === 'win32' && requested.includes('nsis')) {
-  // Build the smaller Standard installer without the embedded WebView2 runtime alongside the full offline one.
-  const nsisDir = join(root, 'target/release/bundle/nsis');
-  const fullStage = mkdtempSync(join(root, 'target/release/bundle/.nsis-full-'));
-  const standardDir = join(root, 'target/release/bundle/nsis-standard');
-  const fullFiles = readdirSync(nsisDir).filter((f) => f.endsWith('.exe'));
-  if (fullFiles.length !== 1) throw new Error(`Expected one full offline Windows installer, found: ${fullFiles.join(', ')}`);
-  copyFileSync(join(nsisDir, fullFiles[0]), join(fullStage, fullFiles[0]));
-  try {
-    const standardBundle = {
-      ...bundle,
-      windows: {
-        webviewInstallMode: { type: 'skip' },
-        nsis: { installerHooks: 'installer-standard.nsh' },
-      },
-    };
-    tauri('bundle', '--config', config('bundle-standard.json', standardBundle), '--bundles', 'nsis');
-    const stdFiles = readdirSync(nsisDir).filter((f) => f.endsWith('.exe'));
-    if (stdFiles.length !== 1) throw new Error(`Expected one standard Windows installer, found: ${stdFiles.join(', ')}`);
-    rmSync(standardDir, { recursive: true, force: true });
-    mkdirSync(standardDir, { recursive: true });
-    const stdName = stdFiles[0].replace(/-setup\.exe$/i, '-standard-setup.exe');
-    renameSync(join(nsisDir, stdFiles[0]), join(standardDir, stdName));
-    copyFileSync(join(fullStage, fullFiles[0]), join(nsisDir, fullFiles[0]));
-  } finally {
-    rmSync(fullStage, { recursive: true, force: true });
+/** Check the executable itself, not the features we asked Cargo to build. */
+export function checkBrowserBuild(executable) {
+  const os = { linux: 'linux', darwin: 'macos', win32: 'windows' }[process.platform];
+  assert.ok(os, 'No Browser release policy for this system');
+  const manifest = checkRecord(
+    readFileSync(join(root, 'packaging/browser.json'), 'utf8'),
+    { linux: 'off', macos: 'off', windows: 'off' },
+    'Browser has no approved release mode except off',
+  );
+  // Pass no signing credentials. The portable Linux runtime needs to work without FUSE.
+  const { PATH, SystemRoot, TEMP, TMP, TMPDIR } = process.env;
+  const report = execFileSync(executable, ['--browser-build-info'], {
+    env: { PATH, SystemRoot, TEMP, TMP, TMPDIR, APPIMAGE_EXTRACT_AND_RUN: '1' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+    windowsHide: true,
+    encoding: 'utf8',
+    timeout: 30000,
+    killSignal: 'SIGKILL',
+    maxBuffer: 4096,
+  });
+  checkRecord(
+    report,
+    { os, mode: manifest[os], features: { 'browser-reader': false, 'browser-fixtures': false, 'project-preview': false } },
+    `Unexpected Browser build in ${executable}`,
+  );
+}
+
+if (import.meta.main) {
+  const pins = JSON.parse(readFileSync(join(root, 'packaging/engines.json'), 'utf8'));
+  const app = join(root, 'apps/desktop');
+  const shell = join(app, 'src-tauri');
+  const { platform } = process;
+  // Match release.yml on a Mac without an Apple certificate. The installer verifies the complete bundle.
+  if (platform === 'darwin' && !process.env.APPLE_SIGNING_IDENTITY && !process.env.APPLE_CERTIFICATE)
+    process.env.APPLE_SIGNING_IDENTITY = '-';
+  const node = (...args) => run(process.execPath, args);
+  // The program itself, as Windows can only start the shims of pnpm through a shell.
+  const tauri = (...args) => run(process.execPath, [join(app, 'node_modules/@tauri-apps/cli/tauri.js'), ...args], app);
+  const triple = /host: (\S+)/.exec(execFileSync('rustc', ['-vV'], { encoding: 'utf8' }))[1];
+  const exe = platform === 'win32' ? '.exe' : '';
+
+  // HEIC uses the system's libheif on Linux and the codec of the system itself elsewhere.
+  const heif = (process.env.FF_HEIF ?? (platform === 'linux' ? '1' : '0')) === '1';
+
+  node('scripts/setup.mjs');
+  node('scripts/tesseract.mjs');
+  node('scripts/models.mjs', 'bundle', join('vendor', 'models'), 'restore', 'restore-gentle');
+  node('scripts/ffmpeg.mjs');
+  node('scripts/notices.mjs');
+
+  // Build paths would otherwise reveal the builder's user name through panic messages.
+  const cargoHome = process.env.CARGO_HOME ?? join(homedir(), '.cargo');
+  // The encoded form, since the plain one is cut at every space in a path.
+  const given = process.env.CARGO_ENCODED_RUSTFLAGS?.split('\x1f') ?? process.env.RUSTFLAGS?.split(/\s+/) ?? [];
+  process.env.CARGO_ENCODED_RUSTFLAGS = [...given, `--remap-path-prefix=${root}=/app`, `--remap-path-prefix=${cargoHome}=/cargo`]
+    .filter(Boolean)
+    .join('\x1f');
+  delete process.env.RUSTFLAGS;
+  mkdirSync(join(shell, 'binaries'), { recursive: true });
+  copyFileSync(
+    join(root, 'vendor/tesseract', `quirehut-tesseract${exe}`),
+    join(shell, 'binaries', `quirehut-tesseract-${triple}${exe}`),
+  );
+
+  // Beside the application, where the bundler also signs them on a Mac.
+  const mediaPrograms = ['quirehut-ffmpeg', 'quirehut-ffprobe'];
+  for (const name of mediaPrograms)
+    copyFileSync(join(root, 'vendor/ffmpeg', name + exe), join(shell, 'binaries', `${name}-${triple}${exe}`));
+
+  // Paths in the bundle configuration are relative to src-tauri.
+  const top = '../../../';
+  const resources = {
+    [`${top}THIRD_PARTY_NOTICES.md`]: 'THIRD_PARTY_NOTICES.md',
+    [`${top}NOTICE`]: 'NOTICE',
+    [`${top}LICENSE`]: 'LICENSE',
+    [`${top}assets/fonts/LICENSE-Liberation.txt`]: 'licences/Liberation.txt',
+    [`${top}assets/fonts/LICENSE-Noto.txt`]: 'licences/Noto.txt',
+    [`${top}vendor/pdfium/LICENSE`]: 'engines/LICENSE-pdfium',
+    [`${top}vendor/models/u2netp.onnx`]: 'engines/u2netp.onnx',
+    [`${top}vendor/models/LICENCES.txt`]: 'licences/Models.txt',
+    [`${top}vendor/models/restore/realesr-general-x4v3.onnx`]: 'engines/realesr-general-x4v3.onnx',
+    [`${top}vendor/models/restore-gentle/realesr-general-wdn-x4v3.onnx`]: 'engines/realesr-general-wdn-x4v3.onnx',
+    [`${top}vendor/tesseract/LICENSE-tesseract`]: 'engines/LICENSE-tesseract',
+    [`${top}vendor/tesseract/LICENSE-leptonica`]: 'engines/LICENSE-leptonica',
+    [`${top}vendor/ffmpeg/LICENSES.txt`]: 'engines/ffmpeg/LICENSES.txt',
+    [`${top}vendor/ffmpeg/BUILD.txt`]: 'engines/ffmpeg/BUILD.txt',
+  };
+  for (const id of pins.languages.split(' '))
+    resources[`${top}vendor/tesseract/tessdata/${id}.traineddata`] = `engines/tessdata/${id}.traineddata`;
+  if (platform === 'linux') resources[`${top}vendor/pdfium/lib/libpdfium.so`] = 'engines/libpdfium.so';
+  if (platform === 'win32') resources[`${top}vendor/pdfium/bin/pdfium.dll`] = 'engines/pdfium.dll';
+  const programs = ['quirehut-worker', 'quirehut-cli', 'quirehut-tesseract', ...mediaPrograms];
+  const bundle = { externalBin: programs.map((n) => `binaries/${n}`), resources };
+  if (platform === 'darwin') bundle.macOS = { frameworks: [`${top}vendor/pdfium/lib/libpdfium.dylib`] };
+  if (platform === 'linux' && heif) bundle.linux = { deb: { depends: ['libheif1 (>= 1.17)'] } };
+  const config = (name, bundle) => {
+    const at = join(shell, 'binaries', name);
+    writeFileSync(at, JSON.stringify({ bundle }));
+    return at;
+  };
+
+  // All programs are compiled together, so that shared parts are compiled once. The bundler's list of
+  // programs comes afterwards, because the application's build looks for them before they are made.
+  const { externalBin, ...early } = bundle;
+  const packages = ['ff-worker', 'ff-cli', 'quirehut-desktop'].flatMap((p) => ['-p', p]);
+  // The release check drives the installed worker. The harness stays outside the bundle.
+  if (process.env.CI) packages.push('-p', 'ff-harness');
+  const features = heif ? ['--features', 'ff-worker/heif'] : [];
+  tauri('build', '--no-bundle', '--config', config('build.json', early), '--', '--locked', ...packages, ...features);
+  for (const name of ['quirehut-worker', 'quirehut-cli']) {
+    copyFileSync(join(root, 'target/release', name + exe), join(shell, 'binaries', `${name}-${triple}${exe}`));
   }
-}
-if (localMac && requested.includes('app')) {
-  const identity = process.env.APPLE_SIGNING_IDENTITY || '-';
-  const appBundle = join(root, 'target/release/bundle/macos/QuireHut.app');
-  const macosBin = join(appBundle, 'Contents/MacOS');
-  const workerEntitlements = join(shell, 'entitlements-worker.plist');
-  const appEntitlements = join(shell, 'entitlements.plist');
-  const signArgs = (extra, target) => ['--force', '--options', 'runtime', '--sign', identity, ...extra, target];
-  // Re-sign sidecars with least-privilege entitlements (Tauri applies one plist to every executable).
-  run('codesign', signArgs(['--entitlements', workerEntitlements], join(macosBin, 'quirehut-worker')));
-  for (const name of ['quirehut-cli', 'quirehut-tesseract', ...mediaPrograms]) {
-    run('codesign', signArgs([], join(macosBin, name)));
+
+  function bundleApp(name, options, formats) {
+    checkBrowserBuild(join(root, 'target/release', `QuireHut${exe}`));
+    tauri('bundle', '--config', config(name, options), '--bundles', formats);
   }
-  run('codesign', signArgs(['--entitlements', appEntitlements], appBundle));
-  run('codesign', ['--verify', '--deep', '--strict', appBundle]);
-  if (requested.includes('dmg')) updateImage(appBundle, identity);
-}
-// Leave any image that Tauri already signed and notarised intact.
-if (platform === 'linux') {
-  if (requested.includes('deb')) repackDeb();
-  if (requested.includes('appimage')) await repackAppImage();
+
+  const wanted = process.argv[2] ?? { linux: 'deb,appimage', darwin: 'app,dmg', win32: 'nsis' }[platform];
+  const requested = wanted
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  // A separate dmg-only Tauri call rebuilds the app, signs every helper again and then deletes the app.
+  const localMac = platform === 'darwin' && !process.env.APPLE_CERTIFICATE;
+  if (localMac && requested.includes('dmg') && !requested.includes('app')) requested.unshift('app');
+  bundleApp('bundle.json', bundle, requested.join(','));
+  if (platform === 'win32' && requested.includes('nsis')) {
+    // Build the smaller Standard installer without the embedded WebView2 runtime alongside the full offline one.
+    const nsisDir = join(root, 'target/release/bundle/nsis');
+    const fullStage = mkdtempSync(join(root, 'target/release/bundle/.nsis-full-'));
+    const standardDir = join(root, 'target/release/bundle/nsis-standard');
+    const fullFiles = readdirSync(nsisDir).filter((f) => f.endsWith('.exe'));
+    if (fullFiles.length !== 1) throw new Error(`Expected one full offline Windows installer, found: ${fullFiles.join(', ')}`);
+    copyFileSync(join(nsisDir, fullFiles[0]), join(fullStage, fullFiles[0]));
+    try {
+      const standardBundle = {
+        ...bundle,
+        windows: {
+          webviewInstallMode: { type: 'skip' },
+          nsis: { installerHooks: 'installer-standard.nsh' },
+        },
+      };
+      bundleApp('bundle-standard.json', standardBundle, 'nsis');
+      const stdFiles = readdirSync(nsisDir).filter((f) => f.endsWith('.exe'));
+      if (stdFiles.length !== 1) throw new Error(`Expected one standard Windows installer, found: ${stdFiles.join(', ')}`);
+      rmSync(standardDir, { recursive: true, force: true });
+      mkdirSync(standardDir, { recursive: true });
+      const stdName = stdFiles[0].replace(/-setup\.exe$/i, '-standard-setup.exe');
+      renameSync(join(nsisDir, stdFiles[0]), join(standardDir, stdName));
+      copyFileSync(join(fullStage, fullFiles[0]), join(nsisDir, fullFiles[0]));
+    } finally {
+      rmSync(fullStage, { recursive: true, force: true });
+    }
+  }
+  if (localMac && requested.includes('app')) {
+    const identity = process.env.APPLE_SIGNING_IDENTITY || '-';
+    const appBundle = join(root, 'target/release/bundle/macos/QuireHut.app');
+    const macosBin = join(appBundle, 'Contents/MacOS');
+    const workerEntitlements = join(shell, 'entitlements-worker.plist');
+    const appEntitlements = join(shell, 'entitlements.plist');
+    const signArgs = (extra, target) => ['--force', '--options', 'runtime', '--sign', identity, ...extra, target];
+    // Re-sign sidecars with least-privilege entitlements (Tauri applies one plist to every executable).
+    run('codesign', signArgs(['--entitlements', workerEntitlements], join(macosBin, 'quirehut-worker')));
+    for (const name of ['quirehut-cli', 'quirehut-tesseract', ...mediaPrograms]) {
+      run('codesign', signArgs([], join(macosBin, name)));
+    }
+    run('codesign', signArgs(['--entitlements', appEntitlements], appBundle));
+    run('codesign', ['--verify', '--deep', '--strict', appBundle]);
+    if (requested.includes('dmg')) updateImage(appBundle, identity);
+  }
+  // Leave any image that Tauri already signed and notarised intact.
+  if (platform === 'linux') {
+    if (requested.includes('deb')) repackDeb();
+    if (requested.includes('appimage')) await repackAppImage();
+  }
 }
 
 // Keep the Finder layout and licence from Tauri. Write to a shadow so the original image stays

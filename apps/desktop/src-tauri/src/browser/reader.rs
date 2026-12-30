@@ -1,7 +1,9 @@
 //! A single, explicitly approved HTTPS read. The engine receives a new inert
 //! document. It never navigates to the source or sees its response headers.
 use dom_query::{Document, NodeRef};
-use reqwest::{header, Client};
+use reqwest::{header, Client, StatusCode};
+use std::error::Error;
+use std::io::{self, ErrorKind};
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 use tauri::Url;
@@ -9,9 +11,14 @@ use tauri::Url;
 // Bound the HTML parser's input, nesting, and expansion from relative links.
 const MAX_BYTES: usize = 1024 * 1024;
 const MAX_TAGS: usize = 8192;
-const TOO_LARGE: &str = "This page is too large or complex for text view.";
+const OVER_LIMIT: &str = "This page exceeds the 1 MiB limit for Reader Mode. Try your default browser.";
+const TOO_LARGE: &str = "This page is too complex for Reader Mode. Try your default browser.";
 const UNSUPPORTED: &str = "Text view supports UTF-8 web pages and plain text.";
-const BLOCKED: &str = "Choose a public HTTPS address without credentials or a custom port.";
+const BLOCKED: &str = "Destination blocked. Choose a public HTTPS address without credentials or a custom port.";
+const DNS_FAILED: &str = "Could not look up the site name. Check the address and your connection.";
+const REFUSED: &str = "The connection was refused. Check the address or try again later.";
+const OFFLINE: &str = "You may be offline. Check your network connection and try again.";
+const TIMEOUT: &str = "The request timed out. Check your connection or try again later.";
 const UNAVAILABLE: &str = "Could not reach this site securely. Check the address and your connection.";
 
 pub fn allowed(url: &Url) -> bool {
@@ -108,7 +115,10 @@ fn public(ip: IpAddr) -> bool {
 
 pub(super) fn destinations(addresses: impl Iterator<Item = SocketAddr>) -> Result<Vec<SocketAddr>, &'static str> {
     let found: Vec<_> = addresses.take(65).collect();
-    if found.is_empty() || found.len() > 64 || found.iter().any(|a| a.port() != 443 || !public(a.ip())) {
+    if found.is_empty() {
+        return Err(DNS_FAILED);
+    }
+    if found.len() > 64 || found.iter().any(|a| a.port() != 443 || !public(a.ip())) {
         return Err(BLOCKED);
     }
     Ok(found)
@@ -118,8 +128,61 @@ pub(super) fn destinations(addresses: impl Iterator<Item = SocketAddr>) -> Resul
 struct NoFallback;
 impl reqwest::dns::Resolve for NoFallback {
     fn resolve(&self, _: reqwest::dns::Name) -> reqwest::dns::Resolving {
-        Box::pin(async { Err(BLOCKED.into()) })
+        Box::pin(async { Err(io::Error::from(ErrorKind::PermissionDenied).into()) })
     }
+}
+
+fn network_error(kind: ErrorKind) -> Option<&'static str> {
+    match kind {
+        ErrorKind::TimedOut => Some(TIMEOUT),
+        ErrorKind::NetworkDown
+        | ErrorKind::NetworkUnreachable
+        | ErrorKind::HostUnreachable
+        | ErrorKind::NotConnected => Some(OFFLINE),
+        ErrorKind::PermissionDenied => Some(BLOCKED),
+        _ => None,
+    }
+}
+
+fn lookup_error(error: io::Error) -> &'static str {
+    network_error(error.kind()).unwrap_or(DNS_FAILED)
+}
+
+// The HTTP client wraps socket errors. Never display a URL or a server's error text.
+fn transport_error(error: reqwest::Error) -> &'static str {
+    if error.is_timeout() {
+        return TIMEOUT;
+    }
+    let mut cause = error.source();
+    while let Some(err) = cause {
+        if let Some(io) = err.downcast_ref::<io::Error>() {
+            if io.kind() == ErrorKind::ConnectionRefused {
+                return REFUSED;
+            }
+            if let Some(message) = network_error(io.kind()) {
+                return message;
+            }
+        }
+        cause = err.source();
+    }
+    UNAVAILABLE
+}
+
+fn request(url: &Url) -> reqwest::Request {
+    use header::HeaderValue;
+    let mut request = reqwest::Request::new(reqwest::Method::GET, url.clone());
+    let headers = request.headers_mut();
+    headers.insert(
+        header::USER_AGENT,
+        HeaderValue::from_static(concat!(
+            "QuireHutReader/",
+            env!("CARGO_PKG_VERSION"),
+            " (+https://github.com/golam-sorwar/QuireHut)"
+        )),
+    );
+    headers.insert(header::ACCEPT, HeaderValue::from_static("text/html, text/plain"));
+    headers.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("identity"));
+    request
 }
 
 pub async fn read(mut url: Url) -> Result<String, &'static str> {
@@ -133,8 +196,8 @@ pub async fn read(mut url: Url) -> Result<String, &'static str> {
     let name = format!("{domain}.");
     let answers = tokio::time::timeout(Duration::from_secs(5), tokio::net::lookup_host((name.as_str(), 443)))
         .await
-        .map_err(|_| UNAVAILABLE)?
-        .map_err(|_| UNAVAILABLE)?;
+        .map_err(|_| TIMEOUT)?
+        .map_err(lookup_error)?;
     let addresses = destinations(answers)?;
     let client = Client::builder()
         .https_only(true)
@@ -152,40 +215,43 @@ pub async fn read(mut url: Url) -> Result<String, &'static str> {
         .timeout(Duration::from_secs(20))
         .build()
         .map_err(|_| UNAVAILABLE)?;
-    let mut res = client
-        .get(url.clone())
-        .header(header::ACCEPT, "text/html, text/plain")
-        .header(header::ACCEPT_ENCODING, "identity")
-        .send()
-        .await
-        .map_err(|_| UNAVAILABLE)?;
+    let res = client.execute(request(&url)).await.map_err(transport_error)?;
     if !res.remote_addr().is_some_and(|peer| addresses.contains(&peer)) {
         return Err(BLOCKED);
     }
+    page(&url, res).await
+}
+
+async fn page(url: &Url, mut res: reqwest::Response) -> Result<String, &'static str> {
     if res.status().is_redirection() {
         let target = res
             .headers()
             .get(header::LOCATION)
             .and_then(|v| v.to_str().ok())
-            .and_then(|s| ticket(&url, s))
+            .and_then(|s| ticket(url, s))
             .ok_or("This site requested a redirect that text view cannot open.")?;
         return Ok(format!("{START}<h1>Redirect requested</h1><p>This site points to another address. Review it before continuing.</p><a href=\"{target}\">Review destination</a>{END}"));
     }
-    if res.status() != reqwest::StatusCode::OK {
-        return Err("The site did not return a readable page.");
+    match res.status() {
+        StatusCode::OK => {}
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
+            return Err("The site refused access to Reader Mode. Try your default browser.");
+        }
+        StatusCode::REQUEST_TIMEOUT | StatusCode::GATEWAY_TIMEOUT => return Err(TIMEOUT),
+        _ => return Err("The site did not return a readable page."),
     }
     let plain = plain_text(res.headers())?;
     if res.content_length().is_some_and(|n| n > MAX_BYTES as u64) {
-        return Err(TOO_LARGE);
+        return Err(OVER_LIMIT);
     }
     let mut bytes = Vec::new();
-    while let Some(chunk) = res.chunk().await.map_err(|_| UNAVAILABLE)? {
+    while let Some(chunk) = res.chunk().await.map_err(transport_error)? {
         if chunk.len() > MAX_BYTES - bytes.len() {
-            return Err(TOO_LARGE);
+            return Err(OVER_LIMIT);
         }
         bytes.extend_from_slice(&chunk);
     }
-    render(&url, std::str::from_utf8(&bytes).map_err(|_| UNSUPPORTED)?, plain)
+    render(url, std::str::from_utf8(&bytes).map_err(|_| UNSUPPORTED)?, plain)
 }
 
 fn plain_text(headers: &header::HeaderMap) -> Result<bool, &'static str> {
@@ -222,18 +288,17 @@ const START: &str = r#"<!doctype html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
 :root{color-scheme:light dark;--ink:#1b263b;--link:#0d5c36;--paper:#fcfdfc;--soft:#ecf4ef}
-@media(prefers-color-scheme:dark){:root{--ink:#e0eae5;--link:#65e8a4;--paper:#151e22;--soft:#233334}}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--ink:#e0eae5;--link:#65e8a4;--paper:#151e22;--soft:#233334}}
+:root[data-theme=dark]{color-scheme:dark;--ink:#e0eae5;--link:#65e8a4;--paper:#151e22;--soft:#233334}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=contrast]{color-scheme:light;--ink:#000;--link:#00452f;--paper:#fff;--soft:#eee}
 body{margin:0 auto;padding:clamp(16px,5vw,56px);max-width:70ch;font:17px/1.65 system-ui,sans-serif;overflow-wrap:anywhere;color:var(--ink);background:var(--paper)}
 h1,h2,h3,h4,h5,h6{line-height:1.24;letter-spacing:-.02em;margin:1.4em 0 .45em}
+main>:first-child{margin-top:0}
 a{color:var(--link);text-underline-offset:.2em}a:focus-visible{outline:2px solid;outline-offset:3px}
 pre,code,blockquote{background:var(--soft);border-radius:6px;white-space:pre-wrap}
 pre,blockquote{padding:1em;margin:1em 0}code{font-size:.9em}table{display:block;overflow:auto;border-collapse:collapse}
 th,td{text-align:start;padding:.4em;border:1px solid var(--soft)}
-@media(prefers-color-scheme:light){
-html.qh-darken{filter:invert(.9) hue-rotate(180deg);background:var(--paper)}
-html.qh-darken :is(img,video,picture,svg){filter:invert(1) hue-rotate(180deg)}
-}
-@media(forced-colors:active){html.qh-darken,html.qh-darken :is(img,video,picture,svg){filter:none}}
 </style></head><body><main dir="auto">"#;
 const END: &str = "</main></body></html>";
 
@@ -259,6 +324,10 @@ fn ticket(base: &Url, href: &str) -> Option<String> {
     // A place within a page may carry private details, so it is never sent on.
     // Without it, a link to this same page would lead nowhere.
     if dest.fragment().is_some() {
+        // A sign-in return address must not become an ordinary link in the draft.
+        if super::project::sign_in(&dest) {
+            return None;
+        }
         dest.set_fragment(None);
         let mut here = base.clone();
         here.set_fragment(None);
@@ -270,6 +339,31 @@ fn ticket(base: &Url, href: &str) -> Option<String> {
     let mut link = Url::parse("qh-reader://open/").ok()?;
     link.query_pairs_mut().append_pair("url", dest.as_str());
     Some(link.into())
+}
+
+fn excluded(node: &NodeRef<'_>) -> bool {
+    node.has_attr("hidden")
+        || matches!(
+            node.node_name().as_deref(),
+            Some(
+                "script"
+                    | "style"
+                    | "noscript"
+                    | "iframe"
+                    | "template"
+                    | "svg"
+                    | "math"
+                    | "object"
+                    | "embed"
+                    | "audio"
+                    | "video"
+                    | "canvas"
+                    | "form"
+                    | "textarea"
+                    | "select"
+                    | "button"
+            )
+        )
 }
 
 fn append(
@@ -288,10 +382,11 @@ fn append(
         escape(&text, out);
         return Ok(());
     }
+    if excluded(node) {
+        return Ok(());
+    }
     let Some(name) = node.node_name() else { return Ok(()) };
     let tag = match name.as_ref() {
-        "script" | "style" | "noscript" | "iframe" | "template" | "svg" | "math" | "object" | "embed" | "audio"
-        | "video" | "canvas" | "form" | "textarea" | "select" | "button" => return Ok(()),
         "a" => {
             if let Some(link) = node.attr("href").and_then(|href| ticket(base, &href)) {
                 out.push_str("<a href=\"");
@@ -328,7 +423,7 @@ fn append(
 
 fn render(base: &Url, text: &str, plain: bool) -> Result<String, &'static str> {
     if text.len() > MAX_BYTES {
-        return Err(TOO_LARGE);
+        return Err(OVER_LIMIT);
     }
     let mut out = String::from(START);
     if plain {
@@ -341,14 +436,44 @@ fn render(base: &Url, text: &str, plain: bool) -> Result<String, &'static str> {
         }
         let doc = Document::from(text);
         let body = doc.select_single("body");
+        let mut story = body.select("main, [role=main]");
+        if story.length() == 0 {
+            story = body.select("article");
+        }
         let mut visible = false;
-        append(
-            body.nodes().first().ok_or(UNSUPPORTED)?,
-            base,
-            &mut out,
-            0,
-            &mut visible,
-        )?;
+        // Do not choose between stories or expose text inside an excluded parent.
+        if let [root] = story.nodes() {
+            if !root.ancestors_it(Some(81)).any(|parent| excluded(&parent)) {
+                // MediaWiki puts language menus and page controls inside the main landmark.
+                if root.has_class("mw-body") {
+                    let content = story.select("#mw-content-text");
+                    let sections = story.children();
+                    let menus = sections
+                        .filter("header")
+                        .children()
+                        .filter("nav, .vector-dropdown")
+                        .add_selection(&sections.filter(".vector-page-toolbar, .vector-column-end"));
+                    if content.length() == 1
+                        && !menus.is_selection(&content)
+                        && !menus.is_selection(&content.ancestors(None))
+                    {
+                        menus.remove();
+                    }
+                }
+                let depth = root.ancestors_it(Some(81)).take_while(|p| !p.is("body")).count() + 1;
+                append(root, base, &mut out, depth, &mut visible)?;
+            }
+        }
+        if !visible {
+            out.truncate(START.len());
+            append(
+                body.nodes().first().ok_or(UNSUPPORTED)?,
+                base,
+                &mut out,
+                0,
+                &mut visible,
+            )?;
+        }
         if !visible {
             return Err("This page has no readable text. It may require scripts or sign-in.");
         }
@@ -363,9 +488,7 @@ fn render(base: &Url, text: &str, plain: bool) -> Result<String, &'static str> {
 /// The same limits as in the document itself, sent as a header as well.
 pub(super) const POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; object-src 'none'; frame-ancestors 'none'";
 
-/// Title for a Studio handoff in plain words: the article's extracted `<h1>`
-/// (the first level-one heading after the `Source:` line), else the leading
-/// document title, else `fallback`.
+/// An article heading can contain private details that do not belong in a filename.
 pub(super) fn studio_title(markdown: &str, fallback: &str) -> String {
     let heading = |line: &str| {
         let mut title = String::new();
@@ -379,40 +502,31 @@ pub(super) fn studio_title(markdown: &str, fallback: &str) -> String {
         }
         Some(title.trim().to_owned()).filter(|title| !title.is_empty())
     };
-    let mut lines = markdown.lines();
-    let leading = lines.next().and_then(heading);
-    let extracted = lines.skip_while(|line| !line.starts_with("Source: ")).find_map(heading);
-    extracted.or(leading).unwrap_or_else(|| fallback.to_owned())
+    markdown
+        .lines()
+        .find_map(heading)
+        .filter(|title| super::address::safe_heading(title))
+        .unwrap_or_else(|| fallback.to_owned())
 }
 
 /// Turns the rebuilt text of a page into Markdown for Markdown Studio. Nothing
 /// is left out, and no word of the page becomes markup.
-pub(super) fn html_to_markdown(fallback_title: &str, url: &Url, html: &str) -> String {
+pub(super) fn html_to_markdown(url: &Url, html: &str) -> String {
     let doc = Document::from(html);
     let main = doc.select_single("main");
-    let page_title = doc
-        .select_single("title")
-        .nodes()
-        .first()
-        .map(|n| n.text().trim().to_owned())
-        .filter(|t| !t.is_empty())
-        .or_else(|| {
-            doc.select_single("main h1")
-                .nodes()
-                .first()
-                .map(|n| n.text().trim().to_owned())
-                .filter(|t| !t.is_empty())
-        })
-        .unwrap_or_else(|| fallback_title.trim().to_owned());
-
     let mut out = String::new();
-    if !page_title.is_empty() {
+    // Recovery can keep both the source and the heading.
+    let source = super::library::clean(url);
+    // The article body already carries its heading, including any inline formatting.
+    if main.select("h1").length() == 0 {
         out.push_str("# ");
-        append_text(&page_title, &mut out);
+        append_text(
+            source.as_ref().and_then(Url::host_str).unwrap_or("Reader article"),
+            &mut out,
+        );
         out.push_str("\n\n");
     }
-    // Recovery may persist this draft. Use the same address rules as bookmarks.
-    if let Some(source) = super::library::clean(url) {
+    if let Some(source) = source {
         out.push_str("Source: ");
         out.push_str(source.as_str());
         out.push_str("\n\n");
@@ -563,11 +677,24 @@ fn append_markdown(node: &NodeRef<'_>, out: &mut String) {
         "table" => {
             let mut rows: Vec<Vec<String>> = Vec::new();
             collect_table_rows(node, &mut rows);
-            if let Some(first) = rows.first() {
+            if let Some(cols) = rows.iter().map(Vec::len).max() {
                 block(out);
-                let cols = first.len().max(1);
+                // Studio fills every missing cell. Keep the total proportional to the
+                // source across all tables, even when just one row is very wide.
+                if cols * rows.len() > 8 * rows.iter().map(Vec::len).sum::<usize>() {
+                    for row in rows {
+                        // Delimit even a single cell so it cannot become a Studio directive.
+                        out.push_str("- \\| ");
+                        out.push_str(&row.join(" \\| "));
+                        out.push_str(" \\|\n");
+                    }
+                    out.push('\n');
+                    return;
+                }
+                // Markdown drops cells beyond the header width. Only pad the header.
+                rows[0].resize(cols, String::new());
                 out.push_str("| ");
-                out.push_str(&first.join(" | "));
+                out.push_str(&rows[0].join(" | "));
                 out.push_str(" |\n| ");
                 out.push_str(&vec!["---"; cols].join(" | "));
                 out.push_str(" |\n");
@@ -646,6 +773,96 @@ mod tests {
         Url::parse("https://example.org/docs/start").unwrap()
     }
 
+    fn response(status: StatusCode, body: impl Into<reqwest::Body>) -> reqwest::Response {
+        tauri::http::Response::builder()
+            .status(status)
+            .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+            .body(body)
+            .unwrap()
+            .into()
+    }
+
+    #[test]
+    fn the_reader_identifies_itself_without_sending_session_headers() {
+        let req = request(&base());
+        let headers = req.headers();
+        assert_eq!(req.method(), reqwest::Method::GET);
+        assert_eq!(
+            headers[header::USER_AGENT].to_str().unwrap(),
+            format!(
+                "QuireHutReader/{} (+https://github.com/golam-sorwar/QuireHut)",
+                env!("CARGO_PKG_VERSION")
+            )
+        );
+        assert_eq!(headers[header::ACCEPT_ENCODING], "identity");
+        for key in [
+            header::COOKIE,
+            header::AUTHORIZATION,
+            header::PROXY_AUTHORIZATION,
+            header::REFERER,
+        ] {
+            assert!(!headers.contains_key(key));
+        }
+    }
+
+    #[tokio::test]
+    async fn the_one_mib_limit_counts_bytes_even_when_the_size_is_unknown() {
+        let exact = "é".repeat(512 * 1024);
+        let fixed = response(StatusCode::OK, exact.clone());
+        assert_eq!(fixed.content_length(), Some(1_048_576));
+        assert!(page(&base(), fixed).await.unwrap().contains(&exact));
+        let over = response(StatusCode::OK, format!("{exact}x"));
+        assert_eq!(page(&base(), over).await, Err(OVER_LIMIT));
+
+        let (first, rest) = exact.as_bytes().split_at(1);
+        for extra in [false, true] {
+            let mut chunks = vec![Ok::<_, io::Error>(first.to_vec()), Ok(rest.to_vec())];
+            if extra {
+                chunks.push(Ok(vec![b'x']));
+            }
+            let body = reqwest::Body::wrap_stream(futures_util::stream::iter(chunks));
+            let streamed = response(StatusCode::OK, body);
+            assert_eq!(streamed.content_length(), None);
+            let result = page(&base(), streamed).await;
+            if extra {
+                assert_eq!(result, Err(OVER_LIMIT));
+            } else {
+                assert!(result.unwrap().contains(&exact));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn lookup_and_transport_failures_never_expose_the_underlying_error() {
+        assert_eq!(lookup_error(ErrorKind::NotFound.into()), DNS_FAILED);
+        assert_eq!(lookup_error(ErrorKind::ConnectionRefused.into()), DNS_FAILED);
+        assert_eq!(lookup_error(ErrorKind::NetworkDown.into()), OFFLINE);
+        assert_eq!(lookup_error(ErrorKind::TimedOut.into()), TIMEOUT);
+        for (kind, expected) in [
+            (ErrorKind::ConnectionRefused, REFUSED),
+            (ErrorKind::NetworkUnreachable, OFFLINE),
+            (ErrorKind::HostUnreachable, OFFLINE),
+            (ErrorKind::TimedOut, TIMEOUT),
+            (ErrorKind::PermissionDenied, BLOCKED),
+            (ErrorKind::InvalidData, UNAVAILABLE),
+        ] {
+            let chunks = [Ok("partial"), Err(io::Error::new(kind, "private details"))];
+            let body = reqwest::Body::wrap_stream(futures_util::stream::iter(chunks));
+            assert_eq!(page(&base(), response(StatusCode::OK, body)).await, Err(expected));
+        }
+    }
+
+    #[tokio::test]
+    async fn site_refusals_and_timeouts_do_not_render_the_error_page() {
+        for status in [StatusCode::UNAUTHORIZED, StatusCode::FORBIDDEN] {
+            let reason = page(&base(), response(status, "private details")).await.unwrap_err();
+            assert!(reason.contains("site refused access"));
+        }
+        for status in [StatusCode::REQUEST_TIMEOUT, StatusCode::GATEWAY_TIMEOUT] {
+            assert_eq!(page(&base(), response(status, "private details")).await, Err(TIMEOUT));
+        }
+    }
+
     #[test]
     fn only_public_https_names_can_reach_resolution() {
         assert!(allowed(&base()));
@@ -675,7 +892,8 @@ mod tests {
         let good = "1.1.1.1:443".parse::<SocketAddr>().unwrap();
         assert_eq!(destinations([good].into_iter()).unwrap(), [good]);
         assert!(public("2606:4700:4700::1111".parse().unwrap()));
-        assert!(destinations(std::iter::empty()).is_err());
+        assert_eq!(destinations(std::iter::empty()), Err(DNS_FAILED));
+        assert_eq!(destinations([good; 65].into_iter()), Err(BLOCKED));
         for address in [
             "0.0.0.0",
             "127.0.0.1",
@@ -698,7 +916,7 @@ mod tests {
             "2002::1",
         ] {
             let other = SocketAddr::new(address.parse().unwrap(), 443);
-            assert!(destinations([good, other].into_iter()).is_err(), "{address}");
+            assert_eq!(destinations([good, other].into_iter()), Err(BLOCKED), "{address}");
         }
     }
 
@@ -756,6 +974,35 @@ mod tests {
     }
 
     #[test]
+    fn reader_prefers_one_article_landmark_without_losing_unmarked_or_multiple_stories() {
+        let page = "<nav>Languages</nav><main><h1>বাংলা</h1><p>Article</p></main><footer>Contact</footer>";
+        let html = render(&base(), page, false).unwrap();
+        assert!(html.contains("<h1>বাংলা</h1><p>Article</p>"));
+        assert!(!html.contains("Languages") && !html.contains("Contact"));
+        let wiki = r#"<main class="mw-body"><header><nav>Contents</nav><h1 id="firstHeading">قراءة</h1>
+            <div class="vector-dropdown mw-portlet-lang">Languages</div></header>
+            <div class="vector-page-toolbar">Tools</div><div class="vector-column-end">Appearance</div>
+            <div id="mw-content-text"><p>كتاب</p><a href="/more">More</a></div></main>"#;
+        let html = render(&base(), wiki, false).unwrap();
+        let doc = Document::from(html.as_str());
+        assert_eq!(
+            doc.select("main").text().split_whitespace().collect::<String>(),
+            "قراءةكتابMore"
+        );
+        assert_eq!(doc.select("a").length(), 1);
+        for body in [
+            r#"<main class="mw-body"><h1>One</h1><div class="vector-column-end">
+                <div id="mw-content-text"><a href="/more">Two</a></div></div></main>"#,
+            "<article>One</article><article>Two</article>",
+            "<p>One</p><main><script>hidden()</script></main><p>Two</p>",
+            "<form><main><h1>hidden</h1></main></form><p>One</p><p>Two</p>",
+        ] {
+            let html = render(&base(), body, false).unwrap();
+            assert!(html.contains("One") && html.contains("Two") && !html.contains("hidden"));
+        }
+    }
+
+    #[test]
     fn attachments_encodings_and_pathological_documents_fail_closed() {
         assert!(render(&base(), "<script>text()</script><div> </div>", false).is_err());
         let mut h = header::HeaderMap::new();
@@ -787,8 +1034,8 @@ mod tests {
             false,
         )
         .unwrap();
-        let md = html_to_markdown("example.org", &url, &html);
-        assert!(md.contains("# Real Guide Title"));
+        let md = html_to_markdown(&url, &html);
+        assert_eq!(md.matches("# Real Guide Title").count(), 1);
         assert!(md.contains("Source: https://example.org/guide"));
         assert!(md.contains("[the docs](https://example.org/docs)"));
         assert!(md.contains("1. First"));
@@ -801,7 +1048,41 @@ mod tests {
 
     fn studio(body: &str) -> String {
         let html = render(&base(), body, false).unwrap();
-        html_to_markdown("example.org", &base(), &html)
+        html_to_markdown(&base(), &html)
+    }
+
+    #[test]
+    fn a_sign_in_fragment_never_turns_into_an_ordinary_studio_link() {
+        let md = studio(
+            r#"<a href="https://other.example.org/account#id_token=sample">Account</a> <a href="/guide#%73tate=sample">Return</a> <a href="/docs#section">Docs</a>"#,
+        );
+        assert!(md.ends_with("Account Return [Docs](https://example.org/docs)"), "{md}");
+    }
+
+    #[test]
+    fn studio_keeps_columns_that_start_below_a_short_heading() {
+        let md = studio(
+            "<table><tr><th colspan='2'>দোয়েল</th></tr><tr><td>পাখি</td></tr>\
+             <tr><td>শ্রেণী</td><td>পক্ষী</td></tr></table>",
+        );
+        assert!(md.contains("| দোয়েল |  |\n| --- | --- |"));
+        assert!(md.contains("| শ্রেণী | পক্ষী |"));
+    }
+
+    #[test]
+    fn sparse_tables_keep_their_values_without_expanding_the_preview() {
+        let table = format!(
+            "<table><tr><th>Title<tr><td>{{:toc}}<tr><td>:::{{#refs}}:::{}<tr>{}<td>Last</table>",
+            "<tr><td>Short".repeat(498),
+            "<td>Wide".repeat(500)
+        );
+        let md = studio(&format!("{}<p>After the tables</p>", table.repeat(4)));
+        assert_eq!(md.matches(r"- \| {:toc} \|").count(), 4);
+        assert_eq!(md.matches(r"- \| :::{#refs}::: \|").count(), 4);
+        assert_eq!(md.matches("Short").count(), 4 * 498);
+        assert_eq!(md.matches("Wide").count(), 2000);
+        assert_eq!(md.matches("Last").count(), 4);
+        assert!(md.ends_with("\n\nAfter the tables"));
     }
 
     #[test]
@@ -813,12 +1094,12 @@ mod tests {
             false,
         )
         .unwrap();
-        let md = html_to_markdown("example.org", &url, &html);
+        let md = html_to_markdown(&url, &html);
         assert!(md.contains("Source: https://example.org/guide\n"));
         assert!(md.contains("Join Book [Guide](https://example.org/guide)"));
         assert!(!md.contains("hidden") && !md.contains("private"));
         let invite = Url::parse("https://example.org/invite/hidden").unwrap();
-        assert!(!html_to_markdown("example.org", &invite, &html).contains("Source: "));
+        assert!(!html_to_markdown(&invite, &html).contains("Source: "));
     }
 
     #[test]
@@ -888,10 +1169,9 @@ mod tests {
             false,
         )
         .unwrap();
-        let md = html_to_markdown("example.org", &url, &html);
+        let md = html_to_markdown(&url, &html);
         assert_eq!(studio_title(&md, "example.org"), "Real Guide Title");
         let untitled = html_to_markdown(
-            "example.org",
             &url,
             &render(&url, "<html><body><h2>Section</h2><p>Body</p></body></html>", false).unwrap(),
         );
