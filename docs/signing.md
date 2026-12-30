@@ -12,7 +12,7 @@ GitHub reads the variable when it queues a workflow. To stop work already in pro
 
 - Disable `owner-merge.yml` to stop a pending merge, including one with a release freeze override.
 - Disable `recover.yml` to stop automatic retries. Recovery also checks that the workflow it would retry is enabled. The release workflow repeats only a CI run that it started itself; disable `prepare-release.yml` or `ci.yml` to stop that too.
-- Disable both `prepare-release.yml` and `release.yml` to stop preparation, draft creation, publication and download page updates. A manual release uses `release.yml` directly.
+- Disable both `prepare-release.yml` and `release.yml` to stop preparation, draft creation and publication. Any build of the website shows the latest public release, so disable `pages.yml` as well to keep the download page as it is. A manual release uses `release.yml` directly.
 
 These checks read the current workflow state before the relevant writes. If GitHub cannot confirm the expected workflow is active, the write stops. The controller can still cancel a failed build. Ordinary pull request checks are independent.
 
@@ -40,15 +40,11 @@ The Linux and Windows installers are built in one job and tried in another, `try
 
 The installer checks on disposable runners use checksum-pinned earlier releases. They open synthetic documents in 1.0.0, install the candidate and check the settings and file history again. They also check the candidate with a separate legacy profile. These checks do not establish that a live update works on every user device.
 
-Before the first automated release, set up the download metadata PR once.
-
-1. In **Settings → Environments**, create `release-metadata`. Under **Deployment branches and tags**, select **Selected branches and tags** and allow only the branch `main`.
-2. Create a fine-grained personal access token for the repository owner. Limit access to QuireHut. Grant **Actions** read access and **Contents** and **Pull requests** read and write access. Keep the existing review rules. When code-owner review is required, a second eligible code owner must review the PR. Its author cannot approve it.
-3. Save the token as the environment secret `RELEASE_PR_TOKEN` in `release-metadata`. Keep it out of repository and organisation secrets. The website job needs this credential to open the PR under the owner’s identity.
+After publishing, the job `website` starts one build of the website and waits until the public download page shows the new version and all its files. The build reads the latest public release itself, so no change to `main` and no personal token is needed.
 
 Every run ends with the job `report`. Its first lines say that the version is public, with a link, or that it is not. After a failure they name the first failure, the affected job with a link and the next action. The controller writes the same verdict at the top of its own summary and reads the release once more for it, also after a failure. The job `report` holds no permission. It uses what the controller found and looks once at the public address of the checksum list, so it also answers after a cancelled run. A run can be marked as failed although its version is public, for example when the owner published by hand afterwards. The report then says that the version is public. A promotion in **release** ends with the same statement.
 
-Publication and the website have separate results in the report. Without the token, the website step stops before writing a branch. The metadata PR changes the README sizes and the download index, follows the normal checks and independent approval rules and waits for Pages. After a timeout, use **Re-run failed jobs** on the original release run. If the metadata PR is already merged and its commit is still at the tip of `main`, the website job verifies the files and Pages without writing anything. A later unrelated commit stops this check.
+Publication and the website have separate results in the report. If the website could not be built or does not show the version in time, use **Re-run failed jobs** on the original release run. This publishes nothing again. **Actions → Documentation → Run workflow** on `main` also builds the website for the version that is public now.
 
 ## Trial builds and releases
 
@@ -144,7 +140,7 @@ Updater verification is free and independent of operating system certificates. T
 
 Before drafting a release, add a `## New in X.Y.Z` section to `docs/release-notes.md` matching the desktop package version. The workflow signs and verifies both Mac archives, both Windows setup executables, AppImage and Debian package. `scripts/updates.mjs` builds `latest.json` from these assets and their signatures. A release has exactly 18 files: seven installers, two Mac update archives, six signatures, the source archive of the media engine, `latest.json` and `SHA256SUMS.txt`. Any other list is refused. Check the draft contains the manifest and all six matching packages before you promote the draft. Promotion creates the `vX.Y.Z` tag.
 
-After publishing a release, refresh `docs/.vitepress/release-assets.json` with `node scripts/release-meta.mjs --dir <folder> --version X.Y.Z --published YYYY-MM-DD` (or `--gh-json <file>`) so download sizes and dates on the website match the published files without runtime API calls. Update the version and approximate sizes in the README download table at the same time. The website lists the Standard installer for Windows only once this file has it, so there is no link to a file that is not public yet.
+The published website takes its version, date and download sizes from the latest public release each time it is built. `docs/.vitepress/release-assets.json` is the copy for builds on your computer and for pull requests. Refresh it with `node scripts/release-meta.mjs --dir <folder> --version X.Y.Z --published YYYY-MM-DD` (or `--gh-json <file>`), and update the approximate sizes in the README when they change noticeably. The website lists the Standard installer for Windows only when the release has it, so there is no link to a file that is not public yet.
 
 ## macOS
 
