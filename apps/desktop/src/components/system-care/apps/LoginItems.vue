@@ -41,6 +41,9 @@ async function change(item: CareLoginItem, confirmed = false) {
       <button type="button" class="btn quiet" @click="emit('close')">Close</button>
     </div>
     <p class="hint">Only items of your account are listed. Items that the system manages are in its own settings.</p>
+    <p v-if="items?.some((item) => item.source !== 'Launch agent')" class="hint">
+      Turn an item on again before you close this list to put it back exactly. Later, its entry can differ a little from before.
+    </p>
     <p v-if="note" role="status">{{ note }}</p>
     <p v-if="items && !items.length">No login items of your own were found.</p>
     <ul v-if="items?.length">

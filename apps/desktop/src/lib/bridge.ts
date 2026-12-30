@@ -269,6 +269,7 @@ interface Results {
   careCopies: CarePlan | null;
   careApply: CareResult;
   careDismiss: null;
+  careNothingInstalling: null;
   careRecovery: CareRecovery;
   careShowRecovery: null;
   careRestore: CareResult;

@@ -3,7 +3,10 @@
 //! Every rule names its place, file pattern, minimum age, app processes that
 //! must be closed, risk, what comes back and how it is freed.
 
-use super::{local, ordinary, CareSource, Kind, Pick, Source, Target};
+use super::{
+    super::super::activity::{may_be_running, tool_activity, ToolActivity},
+    local, ordinary, CareProgram, CareSource, Kind, Pick, Source, Target,
+};
 use std::{
     fs,
     io::Read,
@@ -103,36 +106,36 @@ pub(crate) struct Rule {
     pub needs_protected: bool,
 }
 
-/// npm, pnpm and Yarn are scripts. The system lists them under the program that runs them.
-const NODE: &[&str] = &["npm", "npx", "pnpm", "yarn", "node"];
-const PYTHON: &[&str] = &[
-    "pip",
-    "pip3",
-    "python",
-    "python3",
-    "python3.9",
-    "python3.10",
-    "python3.11",
-    "python3.12",
-    "python3.13",
-    "python3.14",
-    "python3.15",
-];
+const NODE: &[&str] = &["npm", "npx", "pnpm", "yarn"];
 
-/// The programs of a tool that installs packages or builds projects, if the source is its cache.
-pub(crate) fn tool_programs(source: &str) -> Option<&'static [&'static str]> {
+/// A tool that installs packages or builds projects.
+pub(crate) struct Tool {
+    own: &'static [&'static str],
+    /// The program that runs the tool, if the system lists the tool only under its name.
+    pub(crate) shared: Option<CareProgram>,
+}
+
+impl Tool {
+    pub(crate) fn activity(&self) -> ToolActivity {
+        tool_activity(self.own, self.shared.map_or(&[], CareProgram::names))
+    }
+}
+
+/// The tool that fills this source, if it is the cache of one.
+pub(crate) fn tool(source: &str) -> Option<Tool> {
     let rule = rule_by_name(source)?;
-    (rule.kind.package()
-        || matches!(
-            source,
-            "Go build cache"
-                | "golangci-lint cache"
-                | "Gradle build cache"
-                | "NuGet HTTP cache"
-                | "Yarn downloads"
-                | "CocoaPods cache"
-        ))
-    .then_some(rule.app_processes)
+    let shared = match source {
+        "npm downloads" | "Yarn downloads" => Some(CareProgram::Node),
+        "pip downloads" => Some(CareProgram::Python),
+        "Gradle build cache" => Some(CareProgram::Java),
+        "Go build cache" | "golangci-lint cache" | "NuGet HTTP cache" | "CocoaPods cache" => None,
+        _ if rule.kind.package() => None,
+        _ => return None,
+    };
+    Some(Tool {
+        own: rule.app_processes,
+        shared,
+    })
 }
 
 /// Reviewed safe cleanup sources across macOS, Windows and Linux.
@@ -1112,7 +1115,7 @@ pub(crate) const RULES: &[Rule] = &[
         kind: Kind::Pip,
         pattern: Pattern::PackageDownload,
         min_days: 30,
-        app_processes: PYTHON,
+        app_processes: &["pip", "pip3"],
         risk: Risk::AtACost,
         what_comes_back: "pip downloads wheels again if needed.",
         disposal: Disposal::TypedDelete,
@@ -1126,7 +1129,7 @@ pub(crate) const RULES: &[Rule] = &[
         kind: Kind::Pip,
         pattern: Pattern::PackageDownload,
         min_days: 30,
-        app_processes: PYTHON,
+        app_processes: &["pip", "pip3"],
         risk: Risk::AtACost,
         what_comes_back: "pip downloads wheels again if needed.",
         disposal: Disposal::TypedDelete,
@@ -1140,7 +1143,7 @@ pub(crate) const RULES: &[Rule] = &[
         kind: Kind::Pip,
         pattern: Pattern::PackageDownload,
         min_days: 30,
-        app_processes: PYTHON,
+        app_processes: &["pip", "pip3"],
         risk: Risk::AtACost,
         what_comes_back: "pip downloads wheels again if needed.",
         disposal: Disposal::TypedDelete,
@@ -1308,7 +1311,7 @@ pub(crate) const RULES: &[Rule] = &[
         kind: Kind::SafeCache,
         pattern: Pattern::HashedBuildFiles,
         min_days: 30,
-        app_processes: &["gradle", "java"],
+        app_processes: &["gradle"],
         risk: Risk::Rebuilds,
         what_comes_back: "Gradle builds these results again.",
         disposal: Disposal::OneClickDelete,
@@ -2017,7 +2020,10 @@ pub(super) fn discover_cache_folders(home: &Path, protected: bool, stop: &Atomic
             "Permission needed"
         } else if !local(&place) {
             "Missing"
-        } else if super::super::super::activity::may_be_running(rule.app_processes) {
+        } else if tool(rule.name).map_or_else(
+            || may_be_running(rule.app_processes),
+            |tool| tool.activity() == ToolActivity::Open,
+        ) {
             "In use or locked"
         } else if let Ok(entries) = fs::read_dir(&place) {
             let mut status = "Checked";
@@ -2121,7 +2127,7 @@ pub(super) fn eligible_project_build_dir(build_dir: &Path, stop: &AtomicBool, ch
         return None;
     }
     // 3. No active build running.
-    if check_processes && super::super::super::activity::may_be_running(BUILD_PROCESSES) {
+    if check_processes && may_be_running(BUILD_PROCESSES) {
         return None;
     }
     // 4. Contents hold no nested repo, env file or key, and all items are older than 30 days.
@@ -2158,7 +2164,7 @@ pub(super) fn discover_project_build_dirs(
     .collect();
     let mut visited = 0usize;
     let mut status = "Checked";
-    if check_processes && super::super::super::activity::may_be_running(BUILD_PROCESSES) {
+    if check_processes && may_be_running(BUILD_PROCESSES) {
         roots.clear();
         status = "In use or locked";
     }

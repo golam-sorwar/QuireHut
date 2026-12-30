@@ -25,7 +25,9 @@ pub use publish::{MarkdownFormat, MarkdownStage, MarkdownStaged, Publishing};
 pub use recovery::Unsaved;
 pub use settings::{Motion, SavedRecipe, Settings, Theme, WatchRule};
 pub use store::{Broker, Work};
-pub use system_care::cleanup::{care_answer, CareQuestion};
+#[doc(hidden)]
+pub use system_care::activity::pretend_programs;
+pub use system_care::cleanup::{care_answer, CareProgram, CareQuestion};
 pub use system_care::monitor::{CareMonitorSettings, CareMonitorStatus};
 pub use unfinished::Unfinished;
 

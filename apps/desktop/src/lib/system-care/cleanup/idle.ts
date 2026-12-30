@@ -1,0 +1,61 @@
+import { shallowRef } from 'vue';
+import type { CareItem } from '@/bindings/CareItem';
+import type { CareProgram } from '@/bindings/CareProgram';
+import type { CareResult } from '@/bindings/CareResult';
+import { call } from '@/lib/bridge';
+
+const work: Record<CareProgram, string> = {
+  Node: 'npm, pnpm or Yarn is installing something',
+  Python: 'pip is installing something',
+  Java: 'Gradle is building something',
+};
+export function openProgram(program: CareProgram) {
+  return `${program} is open. If ${work[program]} now, wait until it has finished.`;
+}
+export function openPrograms(items: readonly CareItem[]) {
+  return [...new Set(items.flatMap((item) => item.open ?? []))];
+}
+
+/**
+ * Asks about programs that could be installing something. The engine changes nothing before the
+ * answer, and asks again when another such program started since then.
+ */
+export function useIdle() {
+  const question = shallowRef<{ programs: CareProgram[]; again: boolean }>();
+  let reply: ((idle: boolean) => void) | undefined;
+  function answer(idle: boolean) {
+    question.value = undefined;
+    reply?.(idle);
+    reply = undefined;
+  }
+  async function run(items: CareItem[], change: (items: CareItem[]) => Promise<CareResult>): Promise<CareResult> {
+    const told = new Set<CareProgram>();
+    const left: CareResult['outcomes'] = [];
+    let todo = items;
+    let result: CareResult = { batch: '', outcomes: [] };
+    while (todo.length) {
+      result = await change(todo);
+      const asked = result.batch ? [] : result.outcomes.filter((o) => o.status === 'ask');
+      if (!asked.length) break;
+      const programs = [...new Set(asked.flatMap((o) => o.open ?? []))];
+      const idle = await new Promise<boolean>((resolve) => {
+        reply = resolve;
+        question.value = { programs, again: programs.some((p) => told.has(p)) };
+      });
+      if (idle) {
+        await call('careNothingInstalling', { programs });
+        programs.forEach((p) => told.add(p));
+        continue;
+      }
+      const skip = new Set(asked.map((o) => o.id));
+      left.push(...asked);
+      todo = todo.filter((item) => !skip.has(item.id));
+      result = { batch: '', outcomes: [] };
+    }
+    if (!left.length) return result;
+    // One outcome for each chosen item, in the order of the choice.
+    const known = new Map([...left, ...result.outcomes].map((o) => [o.id, o]));
+    return { ...result, outcomes: items.flatMap((item) => known.get(item.id) ?? []) };
+  }
+  return { question, answer, run };
+}

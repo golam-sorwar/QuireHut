@@ -1,7 +1,7 @@
 //! Two explicit, bounded observations. Never inspect arguments, environment or open documents.
 use serde::Serialize;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::Mutex,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -125,41 +125,92 @@ fn running_in(running: &Snapshot, names: &[&str]) -> bool {
 /// matching process is found or the whole process list failed, not when an
 /// unrelated process exited or had an undisplayable name.
 pub(super) fn may_be_running(names: &[&str]) -> bool {
-    #[cfg(test)]
-    if let Some(open) = TEST_PROGRAMS.with(|list| list.borrow().clone()) {
-        return running_in(&open.into(), names);
+    running_in(&listed(), names)
+}
+
+/// Each process with its start, so a number that is used again counts as another process.
+pub(super) type Processes = HashSet<(u32, u64)>;
+
+/// What the process list says about a tool that installs packages or builds projects.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum ToolActivity {
+    Closed,
+    /// Only the program that runs the tool is open.
+    /// The list can't say what such a process does, and its command line is not read.
+    Shared(Processes),
+    /// The tool itself runs, or the list could not be read.
+    Open,
+}
+
+pub(super) fn tool_activity(own: &[&str], shared: &[&str]) -> ToolActivity {
+    let now = listed();
+    if now.partial || now.items.is_empty() {
+        return ToolActivity::Open;
     }
-    running_in(&capture(), names)
+    let mut found = HashSet::new();
+    for item in &now.items {
+        let name = item.name.to_ascii_lowercase();
+        let name = name.strip_suffix(".exe").unwrap_or(&name);
+        // Linux shows the title that a tool gives itself, such as `npm install`.
+        if own.contains(&name.split(' ').next().unwrap_or(name)) {
+            return ToolActivity::Open;
+        }
+        if shared.contains(&name) {
+            found.insert((item.pid, item.start));
+        }
+    }
+    if found.is_empty() {
+        ToolActivity::Closed
+    } else {
+        ToolActivity::Shared(found)
+    }
+}
+
+/// Made-up programs for tests in another process. The application never sets them.
+static MADE_UP: std::sync::Mutex<Option<Vec<String>>> = std::sync::Mutex::new(None);
+
+/// Let the checks before a cache moves see only these programs, whatever is open on the computer.
+#[doc(hidden)]
+pub fn pretend_programs(names: &[&str]) {
+    let names = names.iter().map(|name| (*name).to_owned()).collect();
+    *MADE_UP.lock().unwrap_or_else(|e| e.into_inner()) = Some(names);
 }
 
 #[cfg(test)]
 thread_local! {
-    static TEST_PROGRAMS: std::cell::RefCell<Option<Vec<&'static str>>> = const { std::cell::RefCell::new(None) };
+    static TEST_PROGRAMS: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Pretend that only these programs run, whatever is open on the computer that runs the tests.
+/// The same for one test, because tests of this crate run side by side.
 #[cfg(test)]
-pub(super) fn set_test_programs(names: &[&'static str]) {
-    let list = names.iter().copied().chain(["unrelated-program"]).collect();
+pub(super) fn set_test_programs(names: &[&str]) {
+    let list = names.iter().map(|name| (*name).to_owned()).collect();
     TEST_PROGRAMS.with(|slot| *slot.borrow_mut() = Some(list));
 }
 
-#[cfg(test)]
-impl From<Vec<&'static str>> for Snapshot {
-    fn from(names: Vec<&'static str>) -> Self {
-        let mut all = Self::default();
-        for (at, name) in names.into_iter().enumerate() {
-            all.record(Some(Reading {
-                pid: at as u32 + 1,
-                parent: 1,
-                start: 1,
-                name: name.into(),
-                time: 0,
-                memory: None,
-            }));
-        }
-        all
+fn listed() -> Snapshot {
+    #[cfg(test)]
+    if let Some(names) = TEST_PROGRAMS.with(|list| list.borrow().clone()) {
+        return made_up(&names);
     }
+    let names = MADE_UP.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    names.map_or_else(capture, |names| made_up(&names))
+}
+
+/// The place in the list stands for the process, so one more of a name is a new process.
+fn made_up(names: &[String]) -> Snapshot {
+    let mut all = Snapshot::default();
+    for (name, pid) in names.iter().map(String::as_str).chain(["unrelated-program"]).zip(1..) {
+        all.record(Some(Reading {
+            pid,
+            parent: 1,
+            start: 1,
+            name: name.into(),
+            time: 0,
+            memory: None,
+        }));
+    }
+    all
 }
 
 fn combine(first: Snapshot, last: Snapshot, elapsed: Duration, capacity: Option<f64>) -> CareActivity {

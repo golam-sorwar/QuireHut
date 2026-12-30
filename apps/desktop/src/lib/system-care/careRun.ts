@@ -19,6 +19,7 @@ import {
   type Observations,
 } from './check';
 import { needsTypedDelete } from './cleanup/impact';
+import { useIdle } from './cleanup/idle';
 import { freshness } from './maintenance/model';
 
 type Stage = 'welcome' | 'checking' | 'stopped' | 'results' | 'review' | 'confirm' | 'moving' | 'finished' | 'expired';
@@ -47,6 +48,9 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
   const rows = computed(() => eligibleRows(data.value, settings.careIgnored));
   const chosen = computed(() => new Set(keys.value));
   const selection = computed(() => rows.value.filter((row) => row.allowed && chosen.value.has(row.item.id)));
+  /** An open program such as Node is asked about on its own, so nothing has to be closed for it. */
+  const needsClosed = computed(() => selection.value.some((row) => !row.item.open));
+  const idle = useIdle();
   const amount = computed(() => total(selection.value.map((r) => r.item)));
   const finished = computed(() =>
     cards.value
@@ -153,6 +157,7 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
   );
   onBeforeUnmount(() => {
     opened = false;
+    idle.answer(false);
     if (!pending.value) release();
   });
   async function start(priority?: Section) {
@@ -209,7 +214,9 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
       if (loginNames) newLogins.value = [...now].filter((t) => !loginNames!.has(t)).length;
       loginNames = now;
     }
-    keys.value = rows.value.filter((r) => r.kind === 'cleanup' && r.safety === 'Rebuilds itself').map((r) => r.item.id);
+    keys.value = rows.value
+      .filter((r) => r.kind === 'cleanup' && r.safety === 'Rebuilds itself' && !r.item.open)
+      .map((r) => r.item.id);
     request({
       type: 'checked',
       ...(result.apps ? { apps: result.apps } : {}),
@@ -228,7 +235,7 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
   }
   let halted = false;
   async function apply() {
-    if (stage.value !== 'confirm' || !confirmed.value || !valid() || !selection.value.length) return;
+    if (stage.value !== 'confirm' || (needsClosed.value && !confirmed.value) || !valid() || !selection.value.length) return;
     parts.value = kinds.flatMap((kind) => {
       const items = selection.value.filter((r) => r.kind === kind).map((r) => r.item);
       return items.length
@@ -269,7 +276,10 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
           continue;
         }
 
-        const response = await call('careApply', { plan: plan.plan, items: part.items.map((i) => i.id) });
+        const response = await idle.run(part.items, (items) =>
+          call('careApply', { plan: plan.plan, items: items.map((i) => i.id) }),
+        );
+        if (!response.batch) dismiss(plan);
         const { done, skipped, failed } = summarise(response, part.items, 'moved');
         part.moved = done;
         part.failed = failed;
@@ -292,6 +302,7 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
   function stopMoves() {
     if (stage.value !== 'moving') return;
     halted = true;
+    idle.answer(false);
     void call('cancelSystemCare', { id: 'care-moves' }).catch(() => {});
   }
   async function finish(index: number, action: 'restore' | 'discard' | 'trash', word: string, refreshAfter = true) {
@@ -321,28 +332,34 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
         items.some((i) => protectedSource(i.source, settings.careIgnored)))
     )
       return;
-    const args = { batch: part.batch, items: items.map((item) => item.id) };
+    const { batch } = part;
+    let left: CareItem[] = [];
     part.pending = action;
     message.value = '';
     try {
-      const response =
-        action === 'discard'
-          ? await call('careDiscardCache', { ...args, confirmation: word })
+      const response = await idle.run(items, (some) => {
+        const args = { batch, items: some.map((item) => item.id) };
+        return action === 'discard'
+          ? call('careDiscardCache', { ...args, confirmation: word })
           : action === 'trash'
-            ? await call('careTrashItems', args)
-            : await call('careRestore', args);
+            ? call('careTrashItems', args)
+            : call('careRestore', args);
+      });
       const expected = action === 'discard' ? 'discarded' : action === 'trash' ? 'trashed' : 'restored';
       const { done, skipped, failed } = summarise(response, items, expected);
       if (action === 'discard') part.discarded.push(...done);
       else if (action === 'trash') part.trashed.push(...done);
       else part.restored.push(...done);
-      part.skipped.push(...skipped);
+      // What waits for an open program stays in Recovery and can be freed later.
+      const asked = new Set(response.outcomes.filter((o) => o.status === 'ask').map((o) => o.id));
+      left = skipped.filter((item) => asked.has(item.id));
+      part.skipped.push(...skipped.filter((item) => !asked.has(item.id)));
       part.failed.push(...failed);
       part.report = response;
     } catch {
       part.failed.push(...items);
     } finally {
-      part.moved = [];
+      part.moved = left;
       part.pending = null;
       if (part.failed.length || part.skipped.length)
         message.value = part.report?.outcomes.some((o) => o.status === 'untrashed')
@@ -398,6 +415,8 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
     summary,
     rows,
     selection,
+    needsClosed,
+    idle,
     amount,
     finished,
     parts,

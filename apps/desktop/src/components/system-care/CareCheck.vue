@@ -14,6 +14,8 @@ import CareIcon from './CareIcon.vue';
 import { call } from '@/lib/bridge';
 import { acceptMonitor, background } from '@/lib/system-care/maintenance/background';
 import { browserCheck, waitingCaches, spaceLevel, warningLimit } from '@/lib/system-care/coverage';
+import IdleQuestion from './cleanup/IdleQuestion.vue';
+import { openProgram, openPrograms } from '@/lib/system-care/cleanup/idle';
 import CacheCoverage from './cleanup/CacheCoverage.vue';
 import { rooms, scene, steps, speed, hero, appCount, appLabel } from '@/lib/system-care/scenes';
 import { useCarePlan, shareCarePlan } from '@/lib/system-care/sharedPlan';
@@ -44,6 +46,8 @@ const {
   summary,
   rows,
   selection,
+  needsClosed,
+  idle,
   amount,
   finished,
   parts,
@@ -412,6 +416,9 @@ async function undoAll() {
       </button>
     </div>
     <CacheCoverage :drive="context.drive" :plans="[data.cleanup, data.privacy, data.folders]" />
+    <p v-for="program in openPrograms(rows.map((r) => r.item))" :key="program" class="care-note" data-testid="sc-open-program">
+      {{ openProgram(program) }} Its caches are not selected.
+    </p>
     <template v-if="!detailed">
       <div v-if="!groups.length" class="care-note">No eligible files in the locations checked.</div>
       <div v-for="g in groups" :key="g.key" class="group" :class="{ marked: g.picked }">
@@ -504,13 +511,19 @@ async function undoAll() {
     <p v-for="g in pickedGroups" :key="g.key">{{ g.name }} · {{ g.picked }} selected · {{ explain(g.kind, g.name) }}</p>
     <p class="hint">Apps may need to download these again. Nothing is permanently deleted.</p>
     <template v-if="stage === 'confirm'">
-      <label class="row"
-        ><input type="checkbox" v-model="confirmed" data-testid="sc-check-closed" />I’ve closed the apps and browsers using these
-        files.</label
+      <label v-if="needsClosed" class="row"
+        ><input type="checkbox" v-model="confirmed" data-testid="sc-check-closed" />I’ve closed the
+        {{ openPrograms(selection.map((r) => r.item)).length ? 'other apps' : 'apps' }} and browsers using these files.</label
       >
       <div class="care-actions">
         <button type="button" class="btn" @click="stage = 'results'">Back to results</button>
-        <button type="button" class="btn primary" :disabled="changing || !confirmed" data-testid="sc-check-apply" @click="apply">
+        <button
+          type="button"
+          class="btn primary"
+          :disabled="changing || (needsClosed && !confirmed)"
+          data-testid="sc-check-apply"
+          @click="apply"
+        >
           Clean {{ bytes(amount) }}
         </button>
       </div>
@@ -651,6 +664,7 @@ async function undoAll() {
       </div>
     </article>
   </template>
+  <IdleQuestion v-if="idle.question.value" :question="idle.question.value" @answer="idle.answer" />
   <p v-if="message" role="alert" class="care-note">{{ message }}</p>
   <ModalDialog v-if="batch" title="Free space now?" @close="close">
     <p>

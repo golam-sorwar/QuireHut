@@ -66,8 +66,8 @@ it('names the package tool to close', () => {
     sources: [source('npm downloads', 5e6), source('Yarn downloads')],
   };
   const lines = waitingCaches(plan as never);
-  expect(lines[0]).toContain('Close npm and other programs that use Node and check again');
-  expect(lines[1]).toContain('Close Yarn');
+  expect(lines[0]).toContain('Close npm, pnpm and Yarn and check again');
+  expect(lines[1]).toContain('Close npm, pnpm and Yarn');
   const item = { id: 'a', name: 'x', source: 'Cargo downloads', bytes: 1 } as never;
   expect(busyTools([item], [{ id: 'a', status: 'in-use' }])).toContain('Close Cargo, then try again');
   expect(busyTools([item], [{ id: 'a', status: 'moved' }])).toBe('');

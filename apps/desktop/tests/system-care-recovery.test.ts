@@ -63,6 +63,30 @@ afterEach(() => {
 });
 
 describe('cleanup review and recovery', () => {
+  it('leaves held downloads in Recovery when something may be installing', async () => {
+    const held = { ...cache, source: 'npm downloads' };
+    const outcome = { id: held.id, name: held.name, bytes: held.bytes, status: 'ask', open: 'Node' };
+    call.mockImplementation(async (name) =>
+      name === 'careRecovery'
+        ? { ...records, batches: [{ batch: 'held', cache: true, when: 1, items: [held] }] }
+        : name === 'careDiscardCache'
+          ? { batch: '', outcomes: [outcome] }
+          : null,
+    );
+    const { panel, click } = open();
+    await click('recovery');
+    await click('discard');
+    await panel.get(field('discard-word')).setValue('DELETE');
+    await click('clean-confirm');
+    expect(panel.get(field('idle-question')).text()).toContain(
+      'Node is open. If npm, pnpm or Yarn is installing something now, wait until it has finished.',
+    );
+    await click('idle-no');
+    expect(panel.get(field('clean-results')).text()).toContain('Something may be installing');
+    expect(call.mock.calls.some(([name]) => name === 'careNothingInstalling')).toBe(false);
+    expect(call.mock.calls.filter(([name]) => name === 'careDiscardCache')).toHaveLength(1);
+  });
+
   it('returns to Safety Net after inspecting Recovery without showing cleanup tools', async () => {
     call.mockResolvedValueOnce(records);
     const panel = mount(CacheReview, { props: { safety: true, context: { ...context, guidedTask: 'recovery' } } });

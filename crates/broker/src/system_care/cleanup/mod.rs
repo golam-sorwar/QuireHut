@@ -13,9 +13,10 @@ pub(crate) fn rule_known(label: &str) -> bool {
     catalog::rules::rule_by_name(label).is_some()
 }
 
+use super::activity::{tool_activity, Processes, ToolActivity};
 use super::{label, ordinary, MAX_BYTES};
 use crate::{settings, Broker};
-use catalog::{discover, Kind};
+use catalog::{discover, Kind, ToolUse};
 use ff_core::{FfError, Result};
 use ff_export::{
     transfer::{open_inside, Root},
@@ -124,6 +125,35 @@ struct CacheWait {
     locked: u64,
 }
 
+/// A program that runs package and build tools, and much else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub enum CareProgram {
+    Node,
+    Python,
+    Java,
+}
+
+impl CareProgram {
+    fn names(self) -> &'static [&'static str] {
+        match self {
+            Self::Node => &["node"],
+            Self::Python => &[
+                "python",
+                "python3",
+                "python3.9",
+                "python3.10",
+                "python3.11",
+                "python3.12",
+                "python3.13",
+                "python3.14",
+                "python3.15",
+            ],
+            Self::Java => &["java"],
+        }
+    }
+}
+
 #[derive(Serialize, TS)]
 #[ts(export)]
 struct CareItem {
@@ -133,6 +163,10 @@ struct CareItem {
     keeper: Option<String>,
     bytes: u64,
     modified: u64,
+    /// This program is open and could be installing something into this cache.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    open: Option<CareProgram>,
 }
 
 #[derive(Serialize, TS)]
@@ -184,6 +218,10 @@ struct CareOutcome {
     name: String,
     bytes: u64,
     status: String,
+    /// With `ask`: the program that the person has to look at first.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    open: Option<CareProgram>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -379,6 +417,7 @@ impl Pick {
                 .modified()
                 .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                 .map_or(0, |t| t.as_millis() as u64),
+            open: None,
         }
     }
 
@@ -432,6 +471,8 @@ pub(crate) struct Cleanup {
     tidy: tidy::Tidy,
     plans: Mutex<HashMap<String, Pending>>,
     change: Mutex<()>,
+    /// When the person said that a program installs nothing, and its processes at that time.
+    idle: Mutex<HashMap<CareProgram, (Instant, Processes)>>,
     /// Ends the comparison of large copies. What was not compared stays in place.
     stop: AtomicBool,
 }
@@ -538,7 +579,16 @@ impl Cleanup {
             .filter(|pick| identities.insert(pick.target.identity.file_key()))
             .collect();
         let plan = ff_jobs::id();
-        let items = picks.iter().map(Pick::item).collect();
+        let mut open = HashMap::new();
+        let items = picks
+            .iter()
+            .map(|pick| CareItem {
+                open: *open
+                    .entry(pick.source.as_str())
+                    .or_insert_with(|| catalog::shared_program(&pick.source)),
+                ..pick.item()
+            })
+            .collect();
         if !picks.is_empty() {
             let mut plans = self.plans.lock().unwrap_or_else(|e| e.into_inner());
             plans.retain(|_, p| !p.expired());
@@ -559,6 +609,47 @@ impl Cleanup {
             skipped,
             limited,
             sources,
+        })
+    }
+
+    /// The person looked at these open programs and says that they install nothing. The answer
+    /// covers only the processes of this moment, and only for as long as a review lasts.
+    pub(crate) fn nothing_installing(&self, programs: &[CareProgram]) -> Result<()> {
+        for program in programs {
+            let seen = match tool_activity(&[], program.names()) {
+                ToolActivity::Closed => HashSet::new(),
+                ToolActivity::Shared(seen) => seen,
+                ToolActivity::Open => return Err(FfError::invalid("the open programs could not be read")),
+            };
+            let mut idle = self.idle.lock().unwrap_or_else(|e| e.into_inner());
+            idle.insert(*program, (Instant::now(), seen));
+        }
+        Ok(())
+    }
+
+    fn idle(&self) -> catalog::Idle {
+        let idle = self.idle.lock().unwrap_or_else(|e| e.into_inner());
+        idle.iter()
+            .filter(|(_, (at, _))| at.elapsed() < COPY_LIFETIME)
+            .map(|(program, (_, seen))| (*program, seen.clone()))
+            .collect()
+    }
+
+    /// A result without a batch: nothing changed, because the person has to answer first.
+    fn question<'a>(&self, picks: impl Iterator<Item = &'a Pick>) -> Option<CareResult> {
+        let mut rules = catalog::Rules::for_tools(self.idle());
+        let outcomes: Vec<_> = picks
+            .map(|p| match rules.tool_use(p) {
+                ToolUse::Ask => outcome(p, "ask"),
+                _ => outcome(p, "waiting"),
+            })
+            .collect();
+        outcomes.iter().any(|o| o.status == "ask").then(|| CareResult {
+            batch: String::new(),
+            outcomes,
+            available_change: None,
+            available_before: None,
+            available_after: None,
         })
     }
 
@@ -745,6 +836,15 @@ impl Cleanup {
             return Err(invalid());
         }
         let selected = checked_selection(&items, &p.picks)?;
+        if let Some(question) = self.question(p.picks.iter().filter(|p| selected.contains(p.id.as_str()))) {
+            // The review stays open for the answer.
+            grant.run(|| {
+                let mut plans = self.plans.lock().unwrap_or_else(|e| e.into_inner());
+                plans.insert(plan.to_owned(), p);
+                Ok(())
+            })?;
+            return Ok(question);
+        }
         let picks = p
             .picks
             .into_iter()
@@ -768,7 +868,7 @@ impl Cleanup {
         let batch = ff_jobs::id();
         let receipt = Receipt { when: now(), picks };
         let dir = journal(&root, &batch, &receipt)?;
-        let mut rules = catalog::Rules::for_picks(&receipt.picks);
+        let mut rules = catalog::Rules::for_picks(&receipt.picks, self.idle());
         let mut outcomes = Vec::with_capacity(receipt.picks.len());
         let mut touched_parents = HashSet::new();
         for p in &receipt.picks {
@@ -818,10 +918,8 @@ impl Cleanup {
             } else if fs::symlink_metadata(p.held(&dir)?.path()).is_ok() {
                 touched_parents.insert(p.target.parent.path.as_path());
                 "unverified"
-            } else if rules.tool_runs(p) {
-                "in-use"
             } else {
-                "skipped"
+                left_alone(&mut rules, p)
             };
             broker.shell.emit(crate::Event::CareProgress {
                 item: p.id.clone(),
@@ -1003,8 +1101,13 @@ impl Cleanup {
                 return Err(FfError::invalid("confirm removal"));
             }
         }
+        if discard {
+            if let Some(question) = self.question(receipt.picks.iter().filter(|p| selected.contains(p.id.as_str()))) {
+                return Ok(question);
+            }
+        }
         let mut outcomes = Vec::with_capacity(ids.len());
-        let mut rules = catalog::Rules::for_picks(&receipt.picks);
+        let mut rules = catalog::Rules::for_picks(&receipt.picks, self.idle());
         let mut restored_parents = HashSet::new();
         for p in receipt.picks.iter().filter(|p| selected.contains(p.id.as_str())) {
             let held = p.held(&dir)?;
@@ -1012,8 +1115,9 @@ impl Cleanup {
                 outcomes.push(outcome(p, "skipped"));
                 continue;
             }
-            if rules.tool_runs(p) {
-                outcomes.push(outcome(p, "in-use"));
+            // Going back is always possible: it never replaces a file.
+            if discard && rules.tool_use(p) != ToolUse::Free {
+                outcomes.push(outcome(p, left_alone(&mut rules, p)));
                 continue;
             }
             let lease = (p.kind == Kind::Project).then(|| catalog::project_lease(p));
@@ -1090,16 +1194,19 @@ impl Cleanup {
             return Err(invalid());
         }
         let selected = checked_selection(ids, &receipt.picks)?;
+        if let Some(question) = self.question(receipt.picks.iter().filter(|p| selected.contains(p.id.as_str()))) {
+            return Ok(question);
+        }
         let mut outcomes = Vec::with_capacity(ids.len());
-        let mut rules = catalog::Rules::for_picks(&receipt.picks);
+        let mut rules = catalog::Rules::for_picks(&receipt.picks, self.idle());
         for p in receipt.picks.iter().filter(|p| selected.contains(p.id.as_str())) {
             let held = p.held(&dir)?;
             if matches!(held.path().try_exists(), Ok(false)) {
                 outcomes.push(outcome(p, "skipped"));
                 continue;
             }
-            if rules.tool_runs(p) {
-                outcomes.push(outcome(p, "in-use"));
+            if rules.tool_use(p) != ToolUse::Free {
+                outcomes.push(outcome(p, left_alone(&mut rules, p)));
                 continue;
             }
             let allowed = !self.stopped()
@@ -1173,13 +1280,14 @@ impl Cleanup {
             if receipt.when == 0 || receipt.when > cutoff {
                 continue;
             }
-            let mut rules = catalog::Rules::for_picks(&receipt.picks);
+            // Nobody is there to ask, so an earlier answer does not count here.
+            let mut rules = catalog::Rules::for_tools(catalog::Idle::new());
             for p in &receipt.picks {
                 if !catalog::released_later(p)
                     || p.keeper.is_some()
                     || broker.care_ignored(&p.source)
                     || broker.care_reference(&p.target.path())
-                    || rules.tool_runs(p)
+                    || rules.tool_use(p) != ToolUse::Free
                 {
                     continue;
                 }
@@ -1272,8 +1380,20 @@ fn journal(root: &Root, batch: &str, receipt: &Receipt) -> Result<Root> {
     Ok(dir)
 }
 
+/// Why an item stays where it is, when the check just before the change refused it.
+fn left_alone(rules: &mut catalog::Rules, p: &Pick) -> &'static str {
+    match rules.tool_use(p) {
+        ToolUse::Free => "skipped",
+        ToolUse::Ask => "ask",
+        ToolUse::Busy => "in-use",
+    }
+}
+
 fn outcome(p: &Pick, status: &str) -> CareOutcome {
     CareOutcome {
+        open: (status == "ask")
+            .then(|| catalog::rules::tool(&p.source)?.shared)
+            .flatten(),
         id: Some(p.id.clone()),
         name: p.item().name,
         bytes: p.target.size(),
@@ -1920,14 +2040,64 @@ mod tests {
         // Any batch selecting a package download refuses "CONFIRM" and still requires "DELETE".
         assert!(discard(&mixed_batch, &mixed_ids, "CONFIRM").is_err());
         assert!(discard(&mixed_batch, &[mixed_ids[1].clone()], "CONFIRM").is_err());
-        // A package tool that runs keeps its cache in Recovery. The other item is not held back.
-        super::super::activity::set_test_programs(&["npm"]);
+        use super::super::activity::set_test_programs;
+        set_test_programs(&["npm"]);
         let busy = discard(&mixed_batch, &mixed_ids[1..], "DELETE").unwrap();
         assert_eq!(busy["outcomes"][0]["status"], "in-use");
-        super::super::activity::set_test_programs(&[]);
+        // Node alone is a question. Nothing of the batch changes before the answer.
+        set_test_programs(&["node"]);
+        let question = discard(&mixed_batch, &mixed_ids, "DELETE").unwrap();
+        assert_eq!(question["batch"], "");
+        assert_eq!(question["outcomes"][0]["status"], "waiting");
+        assert_eq!(question["outcomes"][1]["status"], "ask");
+        assert_eq!(question["outcomes"][1]["open"], "Node");
+        let programs = vec![CareProgram::Node];
+        broker.run(crate::Command::CareNothingInstalling { programs }).unwrap();
         let m_res = discard(&mixed_batch, &mixed_ids, "DELETE").unwrap();
         assert_eq!(m_res["outcomes"][0]["status"], "discarded");
         assert_eq!(m_res["outcomes"][1]["status"], "discarded");
+    }
+
+    #[test]
+    fn the_automatic_release_waits_for_an_open_shared_program_even_after_an_answer() {
+        use super::super::activity::set_test_programs;
+        let d = tempfile::Builder::new().prefix("care-release-java-").tempdir().unwrap();
+        let base = d.path().canonicalize().unwrap();
+        let broker = Broker::new(
+            std::sync::Arc::new(QuietShell),
+            crate::Places {
+                worker: base.join("unused"),
+                config: base.join("config"),
+                cache: base.join("cache"),
+                version: "test".into(),
+            },
+        )
+        .unwrap();
+        let root = vault(broker.config(), true).unwrap();
+        let file = base.join("0123456789abcdef0123456789abcdef");
+        fs::write(&file, b"made up").unwrap();
+        let receipt = Receipt {
+            when: now().saturating_sub(10 * 86_400_000),
+            picks: vec![Pick {
+                id: ff_jobs::id(),
+                target: Target::new(&file).unwrap(),
+                keeper: None,
+                kind: Kind::SafeCache,
+                source: "Gradle build cache".into(),
+            }],
+        };
+        let dir = journal(&root, &ff_jobs::id(), &receipt).unwrap();
+        let held = receipt.picks[0].held(&dir).unwrap();
+        move_file::move_one(&receipt.picks[0].target, &held).unwrap();
+
+        let cleanup = Cleanup::default();
+        set_test_programs(&["java"]);
+        cleanup.nothing_installing(&[CareProgram::Java]).unwrap();
+        assert_eq!(cleanup.release_expired(&broker, 7, now()).unwrap(), 0);
+        assert!(held.path().exists());
+        set_test_programs(&[]);
+        assert_eq!(cleanup.release_expired(&broker, 7, now()).unwrap(), 1);
+        assert!(!held.path().exists());
     }
 
     #[test]

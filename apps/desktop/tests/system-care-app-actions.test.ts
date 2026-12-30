@@ -133,6 +133,7 @@ it('asks before a protective login item is turned off and undoes it with one cli
   await flushPromises();
   await wrapper.get('[aria-label="Turn off Sample Backup"]').trigger('click');
   expect(sent('careSetLoginItem')).toHaveLength(0);
+  expect(wrapper.text()).not.toContain('before you close this list');
   expect(wrapper.get('[role=alert]').text()).toContain('May stop your backups.');
   await wrapper.get(id('sc-login-confirm')).trigger('click');
   await flushPromises();
@@ -140,6 +141,13 @@ it('asks before a protective login item is turned off and undoes it with one cli
   await wrapper.get('[aria-label="Turn on Sample Backup"]').trigger('click');
   await flushPromises();
   expect(call).toHaveBeenLastCalledWith('careSetLoginItem', { token: 'a', enabled: true, confirmed: false });
+});
+
+it('says before a change that an entry on Linux or Windows may not go back exactly', async () => {
+  call.mockResolvedValueOnce([{ token: 'a', name: 'Sample', source: 'Autostart', enabled: true }]);
+  const wrapper = mount(LoginItems);
+  await flushPromises();
+  expect(wrapper.text()).toContain('Turn an item on again before you close this list to put it back exactly.');
 });
 
 it('selects no file without an app and gives no action when an app was not read', async () => {

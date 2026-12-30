@@ -272,7 +272,7 @@ export function summarise(result: CareResult, items: CareItem[], expected: 'move
     const row = result.outcomes[i];
     if (!row || row.id !== item.id || row.name !== item.name || row.bytes !== item.bytes) failed.push(item);
     else if (row.status === expected) done.push(item);
-    else if (['conflict', 'skipped', 'untrashed', 'in-use'].includes(row.status)) skipped.push(item);
+    else if (['conflict', 'skipped', 'untrashed', 'in-use', 'ask'].includes(row.status)) skipped.push(item);
     else failed.push(item);
   });
   return { done, skipped, failed };

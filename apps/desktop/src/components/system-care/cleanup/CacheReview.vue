@@ -13,6 +13,8 @@ import { destinations, type Destination } from '@/lib/system-care/guide';
 import CareIcon from '../CareIcon.vue';
 import { useCarePlan } from '@/lib/system-care/sharedPlan';
 import { appCount } from '@/lib/system-care/scenes';
+import IdleQuestion from './IdleQuestion.vue';
+import { openProgram, openPrograms, useIdle } from '@/lib/system-care/cleanup/idle';
 import CacheCoverage from './CacheCoverage.vue';
 import ChangeTimeline from './ChangeTimeline.vue';
 import TidyDownloads from '../storage/TidyDownloads.vue';
@@ -115,6 +117,13 @@ const undo = shallowRef<Batch | null>(null);
 const message = ref('');
 const confirmation = shallowRef<Change | null>(null);
 const closed = ref(false);
+const { question, answer, run: whenIdle } = useIdle();
+/** An open program such as Node is asked about on its own, so nothing has to be closed for it. */
+const needsClosed = computed(() => {
+  const change = confirmation.value;
+  if (!change || (!change.cache && !change.leftover && !change.project)) return false;
+  return change.action !== 'move' || change.items.some((item) => !item.open);
+});
 const word = ref('');
 const leftover = computed(() => props.leftoverPlan !== undefined);
 const enabled = computed(
@@ -151,7 +160,7 @@ const ready = computed(() => {
   if (!enabled.value || !change?.items.length) return false;
   if (change.action === 'discard') return canDiscard(change) && (!needsTypedDelete(change.items) || word.value === 'DELETE');
   if (change.action === 'trash') return canTrash(change);
-  return (!change.cache && !change.leftover && !change.project) || closed.value;
+  return !needsClosed.value || closed.value;
 });
 const metric = computed(() => {
   if (plan.value) return { value: bytes(total(plan.value.items)), caption: 'Available to review' };
@@ -257,6 +266,7 @@ const status: Record<string, string> = {
   skipped: 'Skipped · Check Recovery',
   untrashed: 'Trash did not take it · Still in Recovery',
   'in-use': 'Left alone · Close the tool that uses it first',
+  ask: 'Left alone · Something may be installing',
   unverified: 'Change unverified · Inspect Recovery',
   discarded: 'Permanently deleted',
 };
@@ -312,6 +322,7 @@ function clear() {
 
 function leave() {
   visit++;
+  answer(false);
   clear();
 }
 
@@ -460,8 +471,7 @@ async function restoreGroups(groups: CareBatch[], current: number): Promise<Care
           id: item.id,
           name: item.source + ' · ' + item.name,
           bytes: item.bytes,
-          status:
-            verified && ['restored', 'conflict', 'skipped', 'in-use'].includes(outcome.status) ? outcome.status : 'unverified',
+          status: verified && ['restored', 'conflict', 'skipped'].includes(outcome.status) ? outcome.status : 'unverified',
         });
       }
     } catch {
@@ -474,6 +484,7 @@ async function restoreGroups(groups: CareBatch[], current: number): Promise<Care
 /** What already moved stays moved. Everything else stays in place. */
 function stopMoves() {
   stopped = true;
+  answer(false);
   void call('cancelSystemCare', { id: 'care-moves' }).catch(() => {});
 }
 let stopped = false;
@@ -492,18 +503,23 @@ async function confirm() {
   try {
     const reply =
       change.action === 'move'
-        ? await call('careApply', { plan: change.plan, items: change.items.map((item) => item.id) })
+        ? await whenIdle(change.items, (items) => call('careApply', { plan: change.plan, items: items.map((item) => item.id) }))
         : change.action === 'restore'
           ? change.groups
             ? await restoreGroups(change.groups, current)
             : await call('careRestore', { batch: change.batch, items: change.items.map((item) => item.id) })
           : change.action === 'trash'
-            ? await call('careTrashItems', { batch: change.batch, items: change.items.map((item) => item.id) })
-            : await call('careDiscardCache', {
-                batch: change.batch,
-                items: change.items.map((item) => item.id),
-                confirmation: needsTypedDelete(change.items) ? 'DELETE' : 'CONFIRM',
-              });
+            ? await whenIdle(change.items, (items) =>
+                call('careTrashItems', { batch: change.batch, items: items.map((item) => item.id) }),
+              )
+            : await whenIdle(change.items, (items) =>
+                call('careDiscardCache', {
+                  batch: change.batch,
+                  items: items.map((item) => item.id),
+                  confirmation: needsTypedDelete(change.items) ? 'DELETE' : 'CONFIRM',
+                }),
+              );
+    if (change.action === 'move' && !reply.batch) void call('careDismiss', { plan: change.plan }).catch(() => {});
     if (current !== visit) return;
     result.value = reply;
     message.value = busyTools(change.items, reply.outcomes);
@@ -608,6 +624,7 @@ async function confirm() {
       </button>
       <button v-else-if="changing" type="button" class="btn" data-testid="sc-changing-stop" @click="stopMoves">Stop</button>
     </div>
+    <IdleQuestion v-if="question" :question="question" @answer="answer" />
     <p v-if="message" class="care-note" role="alert">{{ message }}</p>
     <div v-if="message && !plan && !result" class="care-actions">
       <button
@@ -641,6 +658,7 @@ async function confirm() {
         >
       </p>
       <CacheCoverage v-if="!copies && !leftover" :drive="context.drive" :plans="[plan]" />
+      <p v-for="program in openPrograms(plan.items)" :key="program" class="care-note">{{ openProgram(program) }}</p>
       <details v-if="plan.sources.length" :open="leftover">
         <summary>{{ leftover ? 'App cache check' : 'Cache locations checked' }}</summary>
         <ul class="care-list scroll" tabindex="0">
@@ -958,7 +976,7 @@ async function confirm() {
           <span
             class="badge"
             :class="
-              ['conflict', 'skipped', 'untrashed', 'in-use'].includes(item.status) || item.status === 'unverified'
+              ['conflict', 'skipped', 'untrashed', 'in-use', 'ask'].includes(item.status) || item.status === 'unverified'
                 ? 'warn'
                 : 'good'
             "
@@ -1067,7 +1085,7 @@ async function confirm() {
         </p>
         <p v-else-if="restoringOne">Restore this file to its original folder. If its name is in use, it will stay in Recovery.</p>
         <p v-else>Restore the entire batch to its original folders. If a name is in use, that file will stay in Recovery.</p>
-        <label v-if="confirmation.cache || confirmation.leftover || confirmation.project" class="row">
+        <label v-if="needsClosed" class="row">
           <input type="checkbox" v-model="closed" data-testid="sc-clean-closed" />
           <span>I’ve closed the apps and background tools using these caches.</span>
         </label>

@@ -328,14 +328,9 @@ const flows = {
       writeFileSync(join(target, 'Measure.pdf'), Buffer.alloc(size));
     }
     // Only the isolated test account has these invented cache contents.
-    // It belongs to Go, because this script runs in Node and so keeps the cache of npm in place.
-    const modules = join(home, 'go', 'pkg', 'mod');
-    const cacheDir = join(modules, 'cache', 'download', 'github.com', 'demo', 'unit', '@v');
-    const cacheFile = join(cacheDir, 'v1.2.3.zip');
+    const cacheDir = join(home, '.npm', '_cacache', 'content-v2', 'sha512', 'aa', 'bb');
+    const cacheFile = join(cacheDir, 'c'.repeat(124));
     mkdirSync(cacheDir, { recursive: true });
-    mkdirSync(join(modules, 'github.com', 'demo', 'unit@v1.2.3'), { recursive: true });
-    writeFileSync(join(modules, 'github.com', 'demo', 'unit@v1.2.3', 'go.mod'), 'module');
-    for (const end of ['info', 'mod', 'ziphash']) writeFileSync(join(cacheDir, 'v1.2.3.' + end), 'metadata');
     writeFileSync(cacheFile, 'A synthetic package cache');
     utimesSync(cacheFile, 100000, 100000);
     const original = digest(cacheFile);

@@ -237,7 +237,7 @@ mod tests {
 
     #[test]
     fn a_running_package_tool_keeps_its_downloads_and_a_closed_one_does_not() {
-        use crate::system_care::activity::set_test_programs;
+        use crate::system_care::activity::{set_test_programs, ToolActivity};
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().canonicalize().unwrap();
         let npm = sources(&home, false).into_iter().find(|s| s.kind == Kind::Npm).unwrap();
@@ -248,35 +248,44 @@ mod tests {
         handle.set_modified(UNIX_EPOCH + Duration::from_secs(100_000)).unwrap();
         let check = || scan(sources(&home, false), &AtomicBool::new(false)).unwrap();
 
-        // Every tool blocks its own cache, also under the name of the program that runs it.
-        for (source, program) in [
-            ("npm downloads", "node"),
+        // A tool with a name of its own blocks its cache. Another tool is no reason to wait.
+        for (program, status, count) in [
+            ("npm", "In use or locked", 0),
+            ("npm install", "In use or locked", 0),
+            ("cargo", "Checked", 1),
+            ("node", "Checked", 1),
+        ] {
+            set_test_programs(&[program]);
+            let found = check();
+            let source = found.sources.iter().find(|s| s.name == "npm downloads").unwrap();
+            assert_eq!(
+                (source.status.as_str(), found.picks.len()),
+                (status, count),
+                "{program}"
+            );
+        }
+        for (source, own) in [
             ("Yarn downloads", "yarn"),
-            ("pip downloads", "python3.12"),
-            ("Homebrew downloads", "ruby"),
+            ("pip downloads", "pip"),
+            ("Homebrew downloads", "brew"),
             ("Cargo downloads", "cargo"),
             ("Composer downloads", "php"),
-            ("Go module downloads", "go"),
             ("Go build cache", "go"),
-            ("Gradle build cache", "java"),
+            ("Gradle build cache", "gradle"),
         ] {
-            let names = super::super::rules::tool_programs(source).unwrap();
-            assert!(names.contains(&program), "{source}");
+            set_test_programs(&[own]);
+            let tool = super::super::rules::tool(source).unwrap();
+            assert_eq!(tool.activity(), ToolActivity::Open, "{source}");
         }
 
-        set_test_programs(&["cargo"]);
+        // The tool can start after the review, so the check just before the move counts.
+        set_test_programs(&[]);
         let found = check();
-        assert_eq!(found.picks.len(), 1, "another tool is no reason to wait");
         assert!(eligible_at(&home, &found.picks[0]));
-
-        // It started after the review, so the check just before the move stops it.
-        set_test_programs(&["node"]);
+        set_test_programs(&["npm"]);
         assert!(!eligible_at(&home, &found.picks[0]));
-        let busy = check();
-        assert!(busy.picks.is_empty());
-        let source = busy.sources.iter().find(|s| s.name == "npm downloads").unwrap();
-        assert_eq!(source.status, "In use or locked");
-        assert_eq!(source.waiting.as_ref().unwrap().locked, 7);
+        set_test_programs(&["node"]);
+        assert!(!eligible_at(&home, &found.picks[0]), "Node alone needs an answer first");
     }
 
     #[test]

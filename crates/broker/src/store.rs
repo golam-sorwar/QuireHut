@@ -4102,6 +4102,10 @@ impl Broker {
                 self.cleanup.dismiss(&plan);
                 done()
             }
+            Command::CareNothingInstalling { programs } => {
+                self.cleanup.nothing_installing(&programs)?;
+                done()
+            }
             Command::CareRecovery => {
                 let days = self.lock().settings.care_auto_release_days;
                 to_json(self.cleanup.recovery_after_release(self, days)?)

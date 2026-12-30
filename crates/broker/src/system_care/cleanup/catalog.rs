@@ -4,12 +4,16 @@ mod downloads;
 mod extra;
 mod project;
 pub(crate) mod rules;
-use super::{invalid, leftovers, ordinary, CacheWait, CareSource, Pick, Target, MAX_ITEMS};
+use super::{
+    super::activity::{Processes, ToolActivity},
+    invalid, leftovers, ordinary, CacheWait, CareProgram, CareSource, Pick, Target, MAX_ITEMS,
+};
 pub(crate) use extra::extra_sources;
 use ff_core::{FfError, Result};
 pub(super) use project::{project_lease, project_restore};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashMap,
     fs,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering::Relaxed},
@@ -292,10 +296,6 @@ impl Source {
                 Some(rule) => rule.app_processes,
                 None => return true,
             },
-            kind if kind.package() => match rules::tool_programs(&self.label) {
-                Some(names) => names,
-                None => return true,
-            },
             _ => return false,
         };
         super::super::activity::may_be_running(names)
@@ -308,9 +308,16 @@ impl Source {
     /// The original browsers mark their open profiles with lock files. Everything else is only
     /// known to be closed when none of its programs run.
     fn needs_closed_app(&self) -> bool {
-        matches!(self.kind, Kind::Script | Kind::SafeCache)
-            || self.kind.package()
+        matches!(self.kind, Kind::Script | Kind::SafeCache) && rules::tool(&self.label).is_none()
             || self.kind == Kind::Chromium && self.in_table()
+    }
+
+    fn in_use(&self) -> bool {
+        self.locked()
+            || match rules::tool(&self.label) {
+                Some(tool) => tool.activity() == ToolActivity::Open,
+                None => self.needs_closed_app() && self.app_busy(),
+            }
     }
 
     fn accepts(&self, p: &Path) -> bool {
@@ -583,13 +590,34 @@ pub(super) fn home() -> Result<PathBuf> {
 
 // Resolve the catalogue once per operation rather than enumerating every
 // other browser profile for each of thousands of selected entries.
+#[derive(Default)]
 pub(super) struct Rules {
     sources: Vec<Source>,
     editor_sample: Option<(String, Instant, bool)>,
-    tool_sample: Option<(String, Instant, bool)>,
+    tool_sample: Option<(String, Instant, ToolUse)>,
+    idle: Idle,
+}
+
+/// The processes that were open when the person said that nothing is installing.
+pub(super) type Idle = HashMap<CareProgram, Processes>;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ToolUse {
+    Free,
+    /// Only the person can say whether the open program is installing something.
+    Ask,
+    Busy,
+}
+
+/// The program to name beside a cache that needs an answer first.
+pub(super) fn shared_program(source: &str) -> Option<CareProgram> {
+    let tool = rules::tool(source)?;
+    matches!(tool.activity(), ToolActivity::Shared(_))
+        .then_some(tool.shared)
+        .flatten()
 }
 impl Rules {
-    pub(super) fn for_picks(items: &[Pick]) -> Self {
+    pub(super) fn for_picks(items: &[Pick], idle: Idle) -> Self {
         let sources = items
             .first()
             .zip(home().ok())
@@ -597,8 +625,8 @@ impl Rules {
             .unwrap_or_default();
         Self {
             sources,
-            editor_sample: None,
-            tool_sample: None,
+            idle,
+            ..Self::default()
         }
     }
 
@@ -617,19 +645,35 @@ impl Rules {
         }
     }
 
-    /// Whether the package or build tool that owns this cache may be running.
-    pub(super) fn tool_runs(&mut self, item: &Pick) -> bool {
-        let Some(names) = rules::tool_programs(&item.source) else {
-            return false;
+    /// For a question before anything changes. It can't approve a move.
+    pub(super) fn for_tools(idle: Idle) -> Self {
+        Self {
+            idle,
+            ..Self::default()
+        }
+    }
+
+    /// Whether the package or build tool that owns this cache may be working with it.
+    pub(super) fn tool_use(&mut self, item: &Pick) -> ToolUse {
+        let Some(tool) = rules::tool(&item.source) else {
+            return ToolUse::Free;
         };
-        if let Some((name, at, runs)) = &self.tool_sample {
+        if let Some((name, at, found)) = &self.tool_sample {
             if name == &item.source && at.elapsed() < Duration::from_millis(250) {
-                return *runs;
+                return *found;
             }
         }
-        let runs = super::super::activity::may_be_running(names);
-        self.tool_sample = Some((item.source.clone(), Instant::now(), runs));
-        runs
+        let found = match tool.activity() {
+            ToolActivity::Closed => ToolUse::Free,
+            ToolActivity::Open => ToolUse::Busy,
+            // A process that started after the answer needs a new answer.
+            ToolActivity::Shared(now) => match tool.shared.and_then(|program| self.idle.get(&program)) {
+                Some(seen) if now.is_subset(seen) => ToolUse::Free,
+                _ => ToolUse::Ask,
+            },
+        };
+        self.tool_sample = Some((item.source.clone(), Instant::now(), found));
+        found
     }
 
     /// Whether a held item may go back to its own place.
@@ -642,7 +686,8 @@ impl Rules {
     }
 
     pub(super) fn eligible(&mut self, item: &Pick) -> bool {
-        self.known(item)
+        self.tool_use(item) == ToolUse::Free
+            && self.known(item)
             && rules::rule_by_name(&item.source)
                 .is_none_or(|rule| rules::rule_accepts_content(rule, &item.target.path()))
     }
@@ -745,8 +790,7 @@ pub(super) fn released_later(item: &Pick) -> bool {
 pub(super) fn eligible_at(home: &Path, item: &Pick) -> bool {
     Rules {
         sources: Rules::resolve(home, item),
-        editor_sample: None,
-        tool_sample: None,
+        ..Rules::default()
     }
     .eligible(item)
 }
@@ -849,7 +893,7 @@ impl Walk {
                 } else {
                     "Partial"
                 }
-            } else if source.locked() || source.needs_closed_app() && source.app_busy() {
+            } else if source.in_use() {
                 if source.verified() {
                     pending.push((source.dir.clone(), 0));
                 }
@@ -860,7 +904,7 @@ impl Walk {
                 pending.push((source.dir.clone(), 0));
                 "Checked"
             }
-        } else if source.locked() || source.needs_closed_app() && source.app_busy() {
+        } else if source.in_use() {
             // Metadata only. A locked walk never creates a selectable item, even
             // when a later read error changes its display status to Partial.
             if source.verified() {

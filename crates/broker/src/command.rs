@@ -896,6 +896,10 @@ pub enum Command {
     CareDismiss {
         plan: String,
     },
+    /// The person looked at these open programs, and none of them installs anything now.
+    CareNothingInstalling {
+        programs: Vec<crate::CareProgram>,
+    },
     CareRecovery,
     CareShowRecovery,
     CareRestore {
