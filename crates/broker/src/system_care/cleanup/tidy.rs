@@ -315,6 +315,8 @@ impl Position {
             parent: root.clone(),
             leaf: self.leaf.clone(),
             identity: self.identity.clone(),
+            dir: None,
+            bytes: None,
         };
         let sorted = Target {
             parent: self.destination.clone(),

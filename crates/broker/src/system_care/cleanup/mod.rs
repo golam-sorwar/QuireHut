@@ -180,6 +180,10 @@ struct Target {
     parent: Root,
     leaf: String,
     identity: Identity,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dir: Option<Root>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bytes: Option<u64>,
 }
 
 impl Target {
@@ -209,9 +213,65 @@ impl Target {
             return Err(changed());
         }
         let identity = Identity::of(&p).map_err(|_| changed())?;
-        let item = Self { parent, leaf, identity };
+        let item = Self {
+            parent,
+            leaf,
+            identity,
+            dir: None,
+            bytes: None,
+        };
         item.open()?;
         Ok(item)
+    }
+
+    fn new_dir(path: &Path, bytes: u64) -> Result<Self> {
+        let leaf = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(invalid)?
+            .to_string();
+        let base = path.parent().ok_or_else(invalid)?;
+        if !catalog::local(base) || !catalog::local(path) || !move_file::leaf_safe(&leaf) || bytes > MAX_BYTES {
+            return Err(changed());
+        }
+        let parent = Root::new(base).map_err(|_| changed())?;
+        let p = parent.path.join(&leaf);
+        let dir = Root::new(&p).map_err(|_| changed())?;
+        let identity = Identity::of(&p.join("index")).map_err(|_| changed())?;
+        let item = Self {
+            parent,
+            leaf,
+            identity,
+            dir: Some(dir),
+            bytes: Some(bytes),
+        };
+        item.open_dir()?;
+        Ok(item)
+    }
+
+    fn size(&self) -> u64 {
+        self.bytes.unwrap_or(self.identity.len)
+    }
+
+    fn open_dir(&self) -> Result<()> {
+        self.parent.check()?;
+        let path = self.path();
+        if path.file_name().and_then(|n| n.to_str()) != Some(self.leaf.as_str())
+            || self.identity.file_key().is_none()
+            || self.parent.path.canonicalize().ok().as_ref() != Some(&self.parent.path)
+            || !fs::symlink_metadata(&path).is_ok_and(|m| ordinary(&m) && m.is_dir())
+        {
+            return Err(changed());
+        }
+        if let Some(dir) = &self.dir {
+            dir.check()?;
+            if dir.path != path {
+                return Err(changed());
+            }
+        }
+        self.identity.check(&path.join("index"))?;
+        self.parent.check()?;
+        Ok(())
     }
 
     fn path(&self) -> PathBuf {
@@ -262,6 +322,8 @@ impl Pick {
     fn item(&self) -> CareItem {
         let name = if matches!(self.kind, Kind::Copy | Kind::Project) {
             self.target.title()
+        } else if self.kind.is_folder() {
+            format!("Cache folder {}", self.id.get(..6).unwrap_or("…"))
         } else {
             format!("Cache item {}", self.id.get(..6).unwrap_or("…"))
         };
@@ -270,7 +332,7 @@ impl Pick {
             name,
             source: self.source.clone(),
             keeper: self.keeper.as_ref().map(Target::title),
-            bytes: self.target.identity.len,
+            bytes: self.target.size(),
             modified: self
                 .target
                 .identity
@@ -290,10 +352,12 @@ impl Pick {
             leaf: match self.kind {
                 Kind::Copy => format!("copy-{}", self.id),
                 Kind::Project => format!("project-{}", self.id),
-                Kind::Leftover => format!("leftover-{}", self.id),
+                Kind::Leftover | Kind::LeftoverBlock => format!("leftover-{}", self.id),
                 _ => self.id.clone(),
             },
             identity: self.target.identity.clone(),
+            dir: None,
+            bytes: self.target.bytes,
         })
     }
 }
@@ -362,7 +426,10 @@ impl Permit<'_> {
 }
 
 fn protected_source(kind: Kind) -> bool {
-    matches!(kind, Kind::Chromium | Kind::Firefox | Kind::Script | Kind::Leftover)
+    matches!(
+        kind,
+        Kind::Chromium | Kind::ChromiumBlock | Kind::Firefox | Kind::Script | Kind::Leftover | Kind::LeftoverBlock
+    )
 }
 
 fn compare(a: &Target, b: &Target, stop: &AtomicBool) -> Result<bool> {
@@ -615,7 +682,7 @@ impl Cleanup {
         // Another installation sharing its cache may have returned since preview.
         if picks
             .first()
-            .is_some_and(|p| p.kind == Kind::Leftover && !super::absent(&p.source))
+            .is_some_and(|p| matches!(p.kind, Kind::Leftover | Kind::LeftoverBlock) && !super::absent(&p.source))
         {
             return Err(changed());
         }
@@ -654,7 +721,14 @@ impl Cleanup {
                 } else {
                     None
                 };
-                grant.run(|| move_file::move_one(&p.target, &p.held(&dir)?))
+                grant.run(|| {
+                    let dest = p.held(&dir)?;
+                    if p.kind.is_folder() {
+                        move_file::move_dir(&p.target, &dest)
+                    } else {
+                        move_file::move_one(&p.target, &dest)
+                    }
+                })
             })();
             let status = if result.is_ok() {
                 touched_parents.insert(p.target.parent.path.as_path());
@@ -732,7 +806,9 @@ impl Cleanup {
                 }
                 if available == 0 {
                     unavailable += 1;
-                } else if held.open().is_ok() {
+                } else if (p.kind.is_folder() && held.open_dir().is_ok())
+                    || (!p.kind.is_folder() && held.open().is_ok())
+                {
                     items.push(p.item());
                     available -= 1;
                 } else if !matches!(held.path().try_exists(), Ok(false)) {
@@ -745,7 +821,11 @@ impl Cleanup {
                     when: receipt.when,
                     cache: receipt.picks.iter().all(|p| p.kind.discardable()),
                     project: receipt.picks.iter().all(|p| p.kind == Kind::Project).then_some(true),
-                    leftover: receipt.picks.iter().all(|p| p.kind == Kind::Leftover).then_some(true),
+                    leftover: receipt
+                        .picks
+                        .iter()
+                        .all(|p| matches!(p.kind, Kind::Leftover | Kind::LeftoverBlock))
+                        .then_some(true),
                     items,
                 });
             }
@@ -820,7 +900,11 @@ impl Cleanup {
                 if p.kind != Kind::Thumbnail
                     && !broker.care_ignored(&p.source)
                     && !broker.care_reference(&p.target.path())
-                    && move_file::discard(&held).is_ok()
+                    && if p.kind.is_folder() {
+                        move_file::discard_block_dir(&held).is_ok()
+                    } else {
+                        move_file::discard(&held).is_ok()
+                    }
                 {
                     "discarded"
                 } else {
@@ -832,6 +916,8 @@ impl Cleanup {
                     move_file::user_file(&p.target)
                 } else if p.kind == Kind::Project {
                     matches!(&lease, Some(Some(_))) && catalog::project_restore(p, &held)
+                } else if p.kind.is_folder() {
+                    catalog::blockfile_cache(&held.path()).is_some()
                 } else {
                     rules.eligible(p)
                 })
@@ -840,7 +926,11 @@ impl Cleanup {
             } else if !matches!(fs::symlink_metadata(p.target.path()),Err(e) if e.kind()==std::io::ErrorKind::NotFound)
             {
                 "conflict"
-            } else if move_file::move_one(&held, &p.target).is_ok() {
+            } else if if p.kind.is_folder() {
+                move_file::move_dir(&held, &p.target).is_ok()
+            } else {
+                move_file::move_one(&held, &p.target).is_ok()
+            } {
                 restored_parents.insert(p.target.parent.path.as_path());
                 "restored"
             } else {
@@ -896,7 +986,12 @@ impl Cleanup {
                 } else {
                     true
                 };
-            let status = if allowed && move_file::trash(&held, &p.target).is_ok() {
+            let status = if allowed
+                && if p.kind.is_folder() {
+                    move_file::trash_block_dir(&held, &p.target).is_ok()
+                } else {
+                    move_file::trash(&held, &p.target).is_ok()
+                } {
                 "trashed"
             } else {
                 "skipped"
@@ -951,7 +1046,12 @@ impl Cleanup {
                 if matches!(held.path().try_exists(), Ok(false)) {
                     continue;
                 }
-                if move_file::discard(&held).is_ok() {
+                let discarded = if p.kind.is_folder() {
+                    move_file::discard_block_dir(&held).is_ok()
+                } else {
+                    move_file::discard(&held).is_ok()
+                };
+                if discarded {
                     released += 1;
                 }
             }
@@ -1034,7 +1134,7 @@ fn outcome(p: &Pick, status: &str) -> CareOutcome {
     CareOutcome {
         id: Some(p.id.clone()),
         name: p.item().name,
-        bytes: p.target.identity.len,
+        bytes: p.target.size(),
         status: status.into(),
     }
 }
@@ -1782,12 +1882,12 @@ mod tests {
         let receipt = Receipt { when: now(), picks };
         let dir = journal(&root, &batch, &receipt).unwrap();
 
-        let before = move_file::DIR_SYNCS.load(Relaxed);
+        let before = move_file::dir_sync_count();
         // Simulate stopping halfway through the batch before the final directory sync.
         for p in &receipt.picks[..32] {
             move_file::move_one(&p.target, &p.held(&dir).unwrap()).unwrap();
         }
-        let after_half = move_file::DIR_SYNCS.load(Relaxed);
+        let after_half = move_file::dir_sync_count();
         // Recovery still sees the 32 completed moves after a crash before the final sync.
         let report = Cleanup::default().recovery(&base).unwrap();
         assert_eq!(report.unavailable, 0);
@@ -1801,9 +1901,9 @@ mod tests {
         }
         move_file::sync(&dir.path).unwrap();
         move_file::sync(&src).unwrap();
-        let total_syncs = move_file::DIR_SYNCS.load(Relaxed) - before;
+        let total_syncs = move_file::dir_sync_count() - before;
         assert!(
-            after_half == before && total_syncs <= 4,
+            after_half == before && total_syncs == 2,
             "expected no per-file syncs; got {total_syncs} syncs for 64 moves"
         );
         // Restore one item from the batch and verify identical bytes.

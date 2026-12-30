@@ -147,7 +147,14 @@ pub(super) fn directory(root: &ff_export::transfer::Root) -> Result<File> {
 }
 
 #[cfg(test)]
-pub(super) static DIR_SYNCS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+thread_local! {
+    static DIR_SYNCS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn dir_sync_count() -> usize {
+    DIR_SYNCS.with(std::cell::Cell::get)
+}
 
 #[cfg(unix)]
 fn exclusive(from: &Target, to: &Target) -> Result<()> {
@@ -237,6 +244,327 @@ pub(super) fn move_one(from: &Target, to: &Target) -> Result<()> {
     Ok(())
 }
 
+/// Move a verified cache folder atomically as one unit without overwriting.
+pub(super) fn move_dir(from: &Target, to: &Target) -> Result<()> {
+    if !plain(from) || !plain(to) || from.identity != to.identity {
+        return Err(invalid());
+    }
+    from.open_dir()?;
+    to.parent.check()?;
+    if !matches!(fs::symlink_metadata(to.path()), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+        return Err(changed());
+    }
+    exclusive(from, to)?;
+    let moved = to.path();
+    if !fs::symlink_metadata(&moved).is_ok_and(|m| super::ordinary(&m) && m.is_dir())
+        || from.identity.check(&moved.join("index")).is_err()
+    {
+        return Err(changed());
+    }
+    Ok(())
+}
+
+/// Remove a verified Chromium block-file cache folder from Recovery file by file.
+/// Never falls back to blind recursive removal.
+pub(super) fn discard_block_dir(held: &Target) -> Result<()> {
+    if !plain(held) || !super::valid_id(&held.leaf) || held.identity.file_key().is_none() {
+        return Err(invalid());
+    }
+    held.open_dir()?;
+    let dir = held.path();
+    if super::catalog::blockfile_cache(&dir).is_none() {
+        return Err(changed());
+    }
+    let mut files = Vec::new();
+    for entry in fs::read_dir(&dir)? {
+        let entry = entry?;
+        files.push(Target::new(&entry.path())?);
+    }
+    for file in &files {
+        remove_verified(file)?;
+    }
+    fs::remove_dir(&dir)?;
+    if !matches!(fs::symlink_metadata(&dir), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+        return Err(changed());
+    }
+    Ok(())
+}
+
+/// Move a verified Chromium block-file leftover folder from Recovery to the system Trash.
+pub(super) fn trash_block_dir(held: &Target, original: &Target) -> Result<()> {
+    if !plain(held) || !leaf_safe(&original.leaf) || held.identity.file_key().is_none() {
+        return Err(invalid());
+    }
+    held.open_dir()?;
+    if super::catalog::blockfile_cache(&held.path()).is_none() {
+        return Err(changed());
+    }
+    trash_dir_verified(held, original)?;
+    if !matches!(fs::symlink_metadata(held.path()), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+        return Err(changed());
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn trash_dir_verified(held: &Target, original: &Target) -> Result<()> {
+    use objc2::rc::autoreleasepool;
+    use objc2_foundation::{NSFileManager, NSURL};
+
+    let stage_path = held.parent.path.join(format!("trash-{}", held.leaf));
+    let stage_root = super::new_directory(&stage_path)?;
+    let staged = Target {
+        parent: stage_root.clone(),
+        leaf: original.leaf.clone(),
+        identity: held.identity.clone(),
+        dir: None,
+        bytes: held.bytes,
+    };
+    if let Err(err) = move_dir(held, &staged) {
+        let _ = fs::remove_dir(&stage_root.path);
+        return Err(err);
+    }
+    let staged_path = staged.path();
+    let result: Result<Option<std::path::PathBuf>> = autoreleasepool(|_| {
+        let url = NSURL::from_directory_path(&staged_path).ok_or_else(changed)?;
+        if url.to_file_path().as_deref() != Some(staged_path.as_path()) {
+            return Err(changed());
+        }
+        let reference = url
+            .fileReferenceURL()
+            .filter(|r| r.isFileReferenceURL())
+            .ok_or_else(changed)?;
+        staged.identity.check(&staged_path.join("index"))?;
+        let mut resulting = None;
+        NSFileManager::defaultManager()
+            .trashItemAtURL_resultingItemURL_error(&reference, Some(&mut resulting))
+            .map_err(|_| changed())?;
+        Ok(resulting.and_then(|u| u.to_file_path()))
+    });
+    match result {
+        Ok(dest) => {
+            #[cfg(test)]
+            if let Some(path) = dest {
+                TEST_TRASHED.with(|list| list.borrow_mut().push(path));
+            }
+            let _ = dest;
+            let _ = fs::remove_dir(&stage_root.path);
+            Ok(())
+        }
+        Err(err) => {
+            let _ = move_dir(&staged, held);
+            let _ = fs::remove_dir(&stage_root.path);
+            Err(err)
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn trash_dir_verified(held: &Target, original: &Target) -> Result<()> {
+    use std::{
+        io::Write,
+        os::unix::{
+            ffi::OsStrExt,
+            fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+        },
+        path::PathBuf,
+    };
+
+    let trash_root = {
+        #[cfg(test)]
+        let custom = TEST_TRASH_ROOT.with(|slot| slot.borrow().clone());
+        #[cfg(not(test))]
+        let custom: Option<PathBuf> = None;
+        match custom {
+            Some(path) => path,
+            None => {
+                let home = super::catalog::home()?;
+                let data = std::env::var_os("XDG_DATA_HOME")
+                    .filter(|p| !p.is_empty())
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| home.join(".local/share"));
+                if !data.starts_with(&home) {
+                    return Err(changed());
+                }
+                data.join("Trash")
+            }
+        }
+    };
+    let ensure_dir = |dir: &Path| -> Result<ff_export::transfer::Root> {
+        if matches!(fs::symlink_metadata(dir), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+            if let Some(parent) = dir.parent() {
+                if !super::catalog::local(parent) {
+                    return Err(changed());
+                }
+            }
+            fs::DirBuilder::new().mode(0o700).create(dir)?;
+        }
+        let m = fs::symlink_metadata(dir)?;
+        // SAFETY: geteuid has no arguments or preconditions.
+        if !super::ordinary(&m) || !m.is_dir() || m.uid() != unsafe { libc::geteuid() } || m.mode() & 0o022 != 0 {
+            return Err(changed());
+        }
+        ff_export::transfer::Root::new(dir)
+    };
+    let root = ensure_dir(&trash_root)?;
+    let files_root = ensure_dir(&root.path.join("files"))?;
+    let info_root = ensure_dir(&root.path.join("info"))?;
+    if fs::symlink_metadata(&files_root.path)?.dev() != fs::symlink_metadata(&held.parent.path)?.dev() {
+        return Err(changed());
+    }
+    let encoded_path = {
+        let mut out = String::new();
+        for &b in original.path().as_os_str().as_bytes() {
+            if b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.' | b'~') {
+                out.push(char::from(b));
+            } else {
+                use std::fmt::Write as _;
+                let _ = write!(out, "%{b:02X}");
+            }
+        }
+        out
+    };
+    let info_body = format!("[Trash Info]\nPath={encoded_path}\nDeletionDate=1970-01-01T00:00:00\n");
+    let mut chosen = None;
+    for attempt in 0..100u32 {
+        let candidate = if attempt == 0 {
+            original.leaf.clone()
+        } else {
+            format!("{} ({attempt})", original.leaf)
+        };
+        if !leaf_safe(&candidate) {
+            return Err(invalid());
+        }
+        let info_path = info_root.path.join(format!("{candidate}.trashinfo"));
+        if !matches!(fs::symlink_metadata(files_root.path.join(&candidate)), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+        {
+            continue;
+        }
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&info_path)
+        {
+            Ok(mut f) => {
+                if f.write_all(info_body.as_bytes()).is_err() || f.sync_all().is_err() {
+                    let _ = fs::remove_file(&info_path);
+                    return Err(changed());
+                }
+                chosen = Some((candidate, info_path));
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return Err(changed()),
+        }
+    }
+    let Some((candidate, info_path)) = chosen else {
+        return Err(changed());
+    };
+    let dest = Target {
+        parent: files_root,
+        leaf: candidate,
+        identity: held.identity.clone(),
+        dir: None,
+        bytes: held.bytes,
+    };
+    if let Err(err) = move_dir(held, &dest) {
+        let _ = fs::remove_file(&info_path);
+        return Err(err);
+    }
+    #[cfg(test)]
+    TEST_TRASHED.with(|list| list.borrow_mut().push(dest.path()));
+    let _ = sync(&info_root.path);
+    Ok(())
+}
+
+#[cfg(windows)]
+fn trash_dir_verified(held: &Target, original: &Target) -> Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::{
+        core::PCWSTR,
+        Win32::{
+            System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_APARTMENTTHREADED},
+            UI::Shell::{
+                FileOperation, IFileOperation, IShellItem, SHCreateItemFromParsingName, FOFX_RECYCLEONDELETE,
+                FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_NO_CONNECTED_ELEMENTS, FOF_SILENT,
+            },
+        },
+    };
+    let stage_path = held.parent.path.join(format!("trash-{}", held.leaf));
+    let stage_root = super::new_directory(&stage_path)?;
+    let staged = Target {
+        parent: stage_root.clone(),
+        leaf: original.leaf.clone(),
+        identity: held.identity.clone(),
+        dir: None,
+        bytes: held.bytes,
+    };
+    if let Err(err) = move_dir(held, &staged) {
+        let _ = fs::remove_dir(&stage_root.path);
+        return Err(err);
+    }
+    let staged_path = staged.path();
+    let plain_path = staged_path
+        .to_str()
+        .and_then(|s| s.strip_prefix(r"\\?\"))
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| staged_path.clone());
+    if !super::super::apps::fixed_drive(&plain_path) || staged.identity.check(&plain_path.join("index")).is_err() {
+        let _ = move_dir(&staged, held);
+        let _ = fs::remove_dir(&stage_root.path);
+        return Err(changed());
+    }
+    let wide: Vec<u16> = plain_path.as_os_str().encode_wide().chain([0]).collect();
+    let result = std::thread::spawn(move || -> Result<()> {
+        // SAFETY: STA apartment initialized and uninitialized on this dedicated thread.
+        unsafe {
+            if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_err() {
+                return Err(changed());
+            }
+            struct Guard;
+            impl Drop for Guard {
+                fn drop(&mut self) {
+                    // SAFETY: balances the matching successful CoInitializeEx on this thread.
+                    unsafe { CoUninitialize() };
+                }
+            }
+            let _guard = Guard;
+            let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL).map_err(|_| changed())?;
+            op.SetOperationFlags(
+                FOF_ALLOWUNDO
+                    | FOF_SILENT
+                    | FOF_NOCONFIRMATION
+                    | FOF_NOERRORUI
+                    | FOF_NO_CONNECTED_ELEMENTS
+                    | FOFX_RECYCLEONDELETE,
+            )
+            .map_err(|_| changed())?;
+            let item: IShellItem =
+                SHCreateItemFromParsingName(PCWSTR::from_raw(wide.as_ptr()), None).map_err(|_| changed())?;
+            op.DeleteItem(&item, None).map_err(|_| changed())?;
+            op.PerformOperations().map_err(|_| changed())?;
+            if op.GetAnyOperationsAborted().map_err(|_| changed())?.as_bool() {
+                return Err(changed());
+            }
+            Ok(())
+        }
+    })
+    .join()
+    .map_err(|_| changed())?;
+
+    if result.is_ok()
+        && matches!(fs::symlink_metadata(&staged_path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+    {
+        let _ = fs::remove_dir(&stage_root.path);
+        Ok(())
+    } else {
+        let _ = move_dir(&staged, held);
+        let _ = fs::remove_dir(&stage_root.path);
+        Err(changed())
+    }
+}
+
 fn pending(held: &Target) -> Target {
     Target {
         leaf: format!("pending-{}", held.leaf),
@@ -280,9 +608,15 @@ pub(super) fn reconcile_staged_trash(held: &Target, original_leaf: &str) -> Resu
         parent: stage_root,
         leaf: original_leaf.to_owned(),
         identity: held.identity.clone(),
+        dir: None,
+        bytes: held.bytes,
     };
-    if matches!(fs::symlink_metadata(staged.path()), Ok(_)) {
-        move_one(&staged, held)?;
+    if let Ok(m) = fs::symlink_metadata(staged.path()) {
+        if m.is_dir() {
+            move_dir(&staged, held)?;
+        } else {
+            move_one(&staged, held)?;
+        }
     }
     let _ = fs::remove_dir(&stage_dir);
     Ok(())
@@ -313,6 +647,8 @@ fn stage_for_trash(held: &Target, original_leaf: &str) -> Result<(ff_export::tra
         parent: stage_root.clone(),
         leaf: original_leaf.to_owned(),
         identity: held.identity.clone(),
+        dir: None,
+        bytes: held.bytes,
     };
     if let Err(err) = move_one(held, &staged) {
         let _ = fs::remove_dir(&stage_root.path);
@@ -529,6 +865,8 @@ fn trash_verified(held: &Target, original: &Target) -> Result<()> {
         parent: files_root,
         leaf: candidate,
         identity: held.identity.clone(),
+        dir: None,
+        bytes: held.bytes,
     };
     if let Err(err) = move_one(held, &dest) {
         let _ = fs::remove_file(&info_path);
@@ -703,7 +1041,7 @@ fn remove_verified(held: &Target) -> Result<()> {
 
 pub(super) fn sync(_path: &Path) -> Result<()> {
     #[cfg(test)]
-    DIR_SYNCS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    DIR_SYNCS.with(|c| c.set(c.get() + 1));
     #[cfg(unix)]
     File::open(_path)?.sync_all()?;
     Ok(())
