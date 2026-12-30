@@ -457,13 +457,7 @@ fn copy_inner(
         key,
     };
     if plan.remove {
-        match remove_proven(&parent, e, &hex(&own), plan.to, &saved, &landed, tick) {
-            Ok(()) => done.state = FileState::Moved,
-            Err(x) => {
-                check_copy(plan.to, &saved, &landed)?;
-                (done.state, done.note) = (FileState::Kept, Some(x));
-            }
-        }
+        (done.state, done.note) = remove_proven(&parent, e, &hex(&own), plan.to, &saved, &landed, tick)?;
     }
     Ok(done)
 }
@@ -507,11 +501,25 @@ pub fn verify_saved(
 
 /// Finishes a move that stopped after its copy was proven and before its original was removed. `copy` is what
 /// [`verify_saved`] has just returned for `digest`. The original has to pass every check of a first attempt.
-pub fn finish_move(e: &Entry, to: &Root, saved: &Path, digest: &str, copy: &Identity, tick: Tick) -> Result<()> {
-    let (parent, _) = open_inside(&e.root, &e.rel)?;
-    remove_proven(&parent, e, digest, to, saved, copy, tick)
+/// An error means that the copy is no longer proven and has to be made again.
+pub fn finish_move(
+    e: &Entry,
+    to: &Root,
+    saved: &Path,
+    digest: &str,
+    copy: &Identity,
+    tick: Tick,
+) -> Result<(FileState, Option<FfError>)> {
+    match open_inside(&e.root, &e.rel) {
+        Ok((parent, _)) => remove_proven(&parent, e, digest, to, saved, copy, tick),
+        Err(x) => {
+            check_copy(to, saved, copy)?;
+            Ok((FileState::Kept, Some(x)))
+        }
+    }
 }
 
+/// Removes the original, or says why it stayed. An error means that the copy is no longer proven.
 fn remove_proven(
     parent: &File,
     e: &Entry,
@@ -520,11 +528,18 @@ fn remove_proven(
     saved: &Path,
     copy: &Identity,
     tick: Tick,
-) -> Result<()> {
+) -> Result<(FileState, Option<FfError>)> {
     // An earlier attempt may have made these folders and ended before they were on the drive.
     let inside = saved.parent().unwrap_or(Path::new(""));
-    inside.ancestors().try_for_each(|a| sync_folder(&to.path.join(a)))?;
-    remove(parent, e, own, copy, tick, || check_copy(to, saved, copy))
+    let safe = inside.ancestors().try_for_each(|a| sync_folder(&to.path.join(a)));
+    let check = || check_copy(to, saved, copy);
+    match safe.and_then(|()| remove(parent, e, own, copy, tick, check)) {
+        Ok(()) => Ok((FileState::Moved, None)),
+        Err(x) => {
+            check()?;
+            Ok((FileState::Kept, Some(x)))
+        }
+    }
 }
 
 /// Deletes an original whose copy was proven, after reading it once more.

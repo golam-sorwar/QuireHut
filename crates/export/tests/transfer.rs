@@ -208,7 +208,14 @@ fn moving_removes_only_what_was_proven_and_did_not_change() {
 /// A move that stopped between the proven copy and the removal goes on only while both are what they were.
 #[test]
 fn a_stopped_move_is_finished_only_with_the_proven_copy_and_the_same_original() {
-    for spoil in ["nothing", "original", "copy", "copy is the original", "stopped again"] {
+    for spoil in [
+        "nothing",
+        "original",
+        "copy",
+        "copy is the original",
+        "stopped again",
+        "copy while reading",
+    ] {
         let p = Place::new();
         p.put("card/a.txt", vec![1u8; 100]);
         let e = p.list().entries.remove(0);
@@ -224,7 +231,7 @@ fn a_stopped_move_is_finished_only_with_the_proven_copy_and_the_same_original() 
         assert_eq!((d.state, d.note), (FileState::Kept, Some(FfError::Cancelled)));
         let (to, saved, digest) = (Root::new(&p.at("disk")).unwrap(), d.saved.unwrap(), d.digest.unwrap());
         let there = p.at("disk").join(&saved);
-        let proven = verify_saved(&to, &saved, &digest, &mut |_| Ok(())).unwrap();
+        let mut proven = verify_saved(&to, &saved, &digest, &mut |_| Ok(())).unwrap();
         // Two changes within one tick of the system's clock have the same time.
         std::thread::sleep(std::time::Duration::from_millis(50));
         match spoil {
@@ -233,19 +240,28 @@ fn a_stopped_move_is_finished_only_with_the_proven_copy_and_the_same_original() 
             "copy is the original" => {
                 fs::remove_file(&there).unwrap();
                 fs::hard_link(p.at("card/a.txt"), &there).unwrap();
+                proven = verify_saved(&to, &saved, &digest, &mut |_| Ok(())).unwrap();
             }
             _ => {}
         }
         let r = finish_move(&e, &to, &saved, &digest, &proven, &mut |_, _| {
+            if spoil == "copy while reading" {
+                fs::remove_file(&there).unwrap();
+            }
             if spoil == "stopped again" {
                 Err(FfError::Cancelled)
             } else {
                 Ok(())
             }
         });
-        assert_eq!(r.is_ok(), spoil == "nothing", "{spoil}: {r:?}");
+        match spoil {
+            "nothing" => assert_eq!(r, Ok((FileState::Moved, None))),
+            "copy" | "copy while reading" => assert!(r.is_err(), "{spoil}: a lost copy is not a copy"),
+            "stopped again" => assert_eq!(r, Ok((FileState::Kept, Some(FfError::Cancelled)))),
+            _ => assert!(matches!(r, Ok((FileState::Kept, Some(_)))), "{spoil}: {r:?}"),
+        }
         assert_eq!(p.at("card/a.txt").exists(), spoil != "nothing", "{spoil}");
-        assert!(there.exists(), "{spoil}");
+        assert_eq!(there.exists(), spoil != "copy while reading", "{spoil}");
     }
 }
 

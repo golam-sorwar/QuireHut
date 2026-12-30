@@ -518,6 +518,8 @@ impl Transfers {
             if state == FileState::Failed || state == FileState::Skipped && conflict.is_some() || !state.finished() {
                 r.again(i);
                 recognise(e);
+            } else if state == FileState::Kept {
+                recognise(e);
             }
         }
         r.entries = Arc::new(entries);
@@ -545,11 +547,16 @@ impl Transfers {
         drop(s);
         Ok(report::write(format, &rows, &left, unnamed))
     }
-    /// Files that still have to be copied, in all transfers that go on.
+    /// Files that still have to be copied, in all transfers that go on. At least one each: the last original of a
+    /// move may still have to be removed.
     pub fn active(&self) -> usize {
         let s = self.0.lock();
         let open = |r: &&Run| !r.state.finished() && r.state != TransferState::Halted;
-        s.runs.values().filter(open).map(|r| r.entries.len() - r.done).sum()
+        s.runs
+            .values()
+            .filter(open)
+            .map(|r| (r.entries.len() - r.done).max(1))
+            .sum()
     }
     /// Whether everything that could go on is paused. `None` when there is nothing.
     pub fn paused(&self) -> Option<bool> {
@@ -636,7 +643,7 @@ impl Transfers {
             transfer::clear_staged(&to, &h);
         }
         for (e, r) in entries.iter_mut().zip(&rows) {
-            if !r.state.finished() {
+            if !r.state.finished() || r.state == FileState::Kept {
                 recognise(e);
             }
         }
@@ -852,22 +859,22 @@ impl Inner {
                         drop(s);
                         let r =
                             transfer::finish_move(&e, &root, &rel, &digest, &identity, &mut |_, _| self.permission(id));
-                        let stopped = r == Err(FfError::Cancelled);
                         let mut s = self.lock();
                         let Some(run) = s.runs.get_mut(id) else { return };
-                        let row = &mut run.rows[i];
-                        (row.state, row.error) = match r {
-                            Ok(()) => (FileState::Moved, None),
-                            Err(e) => (FileState::Kept, Some(e)),
-                        };
-                        let row = row.clone();
-                        drop(s);
-                        self.note_over(id, i, &row);
-                        if stopped {
-                            end = Some((TransferState::Cancelled, None));
-                            break;
+                        if let Ok((state, error)) = r {
+                            let stopped = error == Some(FfError::Cancelled);
+                            (run.rows[i].state, run.rows[i].error) = (state, error);
+                            let row = run.rows[i].clone();
+                            drop(s);
+                            self.note_over(id, i, &row);
+                            if stopped {
+                                end = Some((TransferState::Cancelled, None));
+                                break;
+                            }
+                            continue;
                         }
-                        continue;
+                        // The copy went away or changed meanwhile, so this file begins again.
+                        run.again(i);
                     }
                     Err(FfError::Cancelled) => {
                         end = Some((TransferState::Cancelled, None));

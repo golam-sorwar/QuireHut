@@ -191,12 +191,45 @@ fn a_move_closed_before_its_original_went_is_finished_after_the_next_start() {
     assert_eq!(fs::read(next.at("disk/card/in/000.bin")).unwrap(), vec![0u8; 64 << 20]);
 }
 
+/// A drive gives its files other numbers when it is connected again. A new file with the same time stands for that.
+#[test]
+fn a_stopped_move_is_finished_after_its_files_got_other_numbers() {
+    let number_again = |p: &Place| {
+        let (old, new) = (p.at("card/in/000.bin"), p.at("card/new.bin"));
+        fs::copy(&old, &new).unwrap();
+        let time = fs::metadata(&old).unwrap().modified().unwrap();
+        let f = fs::OpenOptions::new().write(true).open(&new).unwrap();
+        f.set_modified(time).unwrap();
+        drop(f);
+        fs::rename(&new, &old).unwrap();
+    };
+    let (p, id) = cancelled_before_the_original_went();
+    number_again(&p);
+    p.t.retry(&id, None).unwrap();
+    assert_eq!(p.over(&id).state, TransferState::Completed);
+    assert!(!p.at("card/in/000.bin").exists(), "tried again");
+
+    let (p, _) = stopped_before_the_original_went(|p, _| p.t.close());
+    number_again(&p);
+    let t = Transfers::new(Some(notes(p.dir.path(), "run2")), Box::new(|_| {}));
+    let next = Place {
+        t,
+        heard: Heard::default(),
+        dir: p.dir,
+    };
+    let id = next.t.resume(&next.t.interrupted()[0].id).unwrap();
+    assert_eq!(next.over(&id).state, TransferState::Completed);
+    assert!(!next.at("card/in/000.bin").exists(), "after the next start");
+}
+
 #[test]
 fn trying_a_cancelled_move_again_keeps_an_original_that_changed_since() {
     let (p, id) = cancelled_before_the_original_went();
     fs::write(p.at("card/in/000.bin"), "written after cancelling").unwrap();
     p.t.retry(&id, None).unwrap();
     assert!(p.over(&id).state.finished());
+    let row = p.t.rows(&id, 0, 1, false).unwrap().remove(0);
+    assert_eq!((row.state, row.error), (FileState::Kept, Some(FfError::InputChanged)));
     assert_eq!(fs::read(p.at("card/in/000.bin")).unwrap(), b"written after cancelling");
     assert_eq!(fs::read(p.at("disk/card/in/000.bin")).unwrap(), vec![0u8; 64 << 20]);
 }
