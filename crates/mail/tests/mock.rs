@@ -86,6 +86,52 @@ fn browser_origins_repeated_lengths_large_bodies_and_bad_hosts_are_rejected() {
     let r = raw(m.port(), "X\r\n\r\n");
     assert!(r.starts_with("HTTP/1.1 400 "));
 }
+
+#[test]
+fn browser_requests_do_not_change_mock_records_or_activity() {
+    let m = start();
+    let r = raw(
+        m.port(),
+        "DELETE /items/1 HTTP/1.1\r\nHost: localhost\r\nSec-Fetch-Dest: empty\r\n\r\n",
+    );
+    assert!(r.starts_with("HTTP/1.1 403 "));
+    assert!(r.contains("Cross-Origin-Resource-Policy: same-origin\r\n"));
+    assert_eq!(m.status()["activity"], json!([]));
+    assert!(ask(m.port(), "GET", "/items/1", "").contains("\"id\":1"));
+}
+
+#[test]
+fn mock_headers_cannot_opt_in_to_web_access_or_override_response_protections() {
+    for name in [
+        "QuireHut-Project",
+        "cross-ORIGIN-Resource-Policy",
+        "Cache-Control",
+        "Referrer-Policy",
+        "X-Frame-Options",
+        "X-Content-Type-Options",
+        "Access-Control-Allow-Origin",
+        "Content-Security-Policy",
+        "Link",
+    ] {
+        let mut r = fixed("/check", "answer", vec![]);
+        r.headers.push(ff_core::ApiField::Plain {
+            name: name.into(),
+            value: "allow".into(),
+        });
+        assert!(Mock::start(0, vec![r], vec![]).is_err(), "{name}");
+    }
+    let mut r = fixed("/check", "answer", vec![]);
+    r.headers.push(ff_core::ApiField::Plain {
+        name: "X-Example".into(),
+        value: "test".into(),
+    });
+    let m = Mock::start(0, vec![r], vec![]).unwrap();
+    let reply = raw(m.port(), "POST /check HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    assert!(reply.contains("X-Example: test\r\n"));
+    assert!(reply.contains("Cross-Origin-Resource-Policy: same-origin\r\n"));
+    assert!(reply.ends_with("answer"));
+}
+
 #[test]
 fn busy_port_is_refused_and_stop_interrupts_delay() {
     let mut r = route("GET", "/wait");

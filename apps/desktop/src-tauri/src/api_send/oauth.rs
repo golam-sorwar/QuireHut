@@ -1,5 +1,6 @@
 //! Only the system browser and the token endpoint see the authorization code.
 //! Tokens never cross the desktop bridge.
+use super::live::{local_request, serve_local, Endpoint};
 use super::{confirm, denied, invalid, local, origin, shown, target, transport_error, Access, Session};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use ff_core::{ApiSignIn, FfError, Result};
@@ -15,17 +16,13 @@ pub(super) struct Token {
 fn failed() -> FfError {
     FfError::invalid("Sign-in did not finish. Check the client settings and try again.")
 }
-fn random() -> Result<String> {
+pub(super) fn random() -> Result<String> {
     let mut bytes = [0; 32];
     getrandom::fill(&mut bytes).map_err(|_| failed())?;
     Ok(URL_SAFE_NO_PAD.encode(bytes))
 }
 
-fn returned(line: &str, state: &str) -> Result<String> {
-    let path = line
-        .strip_prefix("GET ")
-        .and_then(|s| s.strip_suffix(" HTTP/1.1"))
-        .ok_or_else(failed)?;
+fn returned(path: &str, state: &str) -> Result<String> {
     if !path.starts_with("/return?") {
         return Err(failed());
     }
@@ -47,39 +44,22 @@ fn returned(line: &str, state: &str) -> Result<String> {
 }
 
 async fn callback(listener: tokio::net::TcpListener, state: &str) -> Result<String> {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    loop {
-        let (mut socket, peer) = listener.accept().await.map_err(|_| failed())?;
-        if !peer.ip().is_loopback() {
-            continue;
-        }
-        let mut data = Vec::new();
-        let mut buf = [0; 1024];
-        while data.len() <= 16384 && !data.windows(4).any(|s| s == b"\r\n\r\n") {
-            let n = tokio::time::timeout(Duration::from_secs(3), socket.read(&mut buf))
-                .await
-                .map_err(|_| failed())?
-                .map_err(|_| failed())?;
-            if n == 0 {
-                break;
-            }
-            data.extend_from_slice(&buf[..n]);
-        }
-        let line = std::str::from_utf8(&data)
-            .ok()
-            .and_then(|s| s.lines().next())
-            .unwrap_or_default();
-        let code = returned(line, state);
-        let message = if code.is_ok() {
-            "Return to QuireHut to finish signing in."
+    use tokio::io::AsyncWriteExt;
+    serve_local(listener, Duration::from_secs(3), |mut socket| async move {
+        let code = local_request(&mut socket, Endpoint::SignIn)
+            .await
+            .and_then(|(_, path, _)| returned(&path, state));
+        let (status, message) = if code.is_ok() {
+            ("200 OK", "Return to QuireHut to finish signing in.")
         } else {
-            "No sign-in was accepted. Return to QuireHut."
+            ("400 Bad Request", "No sign-in was accepted. Return to QuireHut.")
         };
-        let _=socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{message}").as_bytes()).await;
-        if code.is_ok() {
-            return code;
-        }
-    }
+        let reply = format!("HTTP/1.1 {status}\r\nContent-Type: text/plain\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n{message}");
+        let _ = socket.write_all(reply.as_bytes()).await;
+        code.ok()
+    })
+    .await
+    .map_err(|_| failed())
 }
 
 fn key(config: &ApiSignIn, environment: &str, resource: &str) -> Result<String> {
@@ -256,18 +236,48 @@ mod tests {
     use super::*;
     #[test]
     fn the_browser_return_checks_state_and_rejects_repeated_fields() {
-        assert_eq!(
-            returned("GET /return?state=nonce&code=sample HTTP/1.1", "nonce").unwrap(),
-            "sample"
-        );
+        assert_eq!(returned("/return?state=nonce&code=sample", "nonce").unwrap(), "sample");
         for url in [
-            "GET /return?state=wrong&code=a HTTP/1.1",
-            "GET /return?state=nonce&code=a&code=b HTTP/1.1",
-            "GET /return?state=nonce&error=denied HTTP/1.1",
-            "POST /return?state=nonce&code=abc HTTP/1.1",
+            "/return?state=wrong&code=a",
+            "/return?code=a",
+            "/return?state=nonce&code=",
+            "/return?state=nonce&code=a&code=b",
+            "/return?state=nonce&%73tate=nonce&code=a",
+            "/return?state=nonce&code=a&error=denied",
+            "/return/?state=nonce&code=a",
         ] {
             assert!(returned(url, "nonce").is_err())
         }
+    }
+    #[tokio::test]
+    async fn idle_or_invalid_clients_do_not_consume_the_browser_return() {
+        use super::super::tests::local_reply;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let sign_in = tokio::spawn(callback(listener, "nonce"));
+        let _idle = tokio::net::TcpStream::connect(address).await.unwrap();
+        let path = "/return?state=nonce&code=sample";
+        let host = format!("Host: {address}");
+        for request in [
+            format!("GET {path} HTTP/1.1\r\n\r\n"),
+            format!("GET {path} HTTP/1.1\r\nHost: example.invalid\r\n\r\n"),
+            format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:0\r\n\r\n"),
+            format!("GET {path} HTTP/1.1\r\n{host}\r\n{host}\r\n\r\n"),
+            format!("GET {path} HTTP/1.1\r\n{host}\r\n"),
+            format!("POST {path} HTTP/1.1\r\n{host}\r\n\r\n"),
+            format!("GET {path}#extra HTTP/1.1\r\n{host}\r\n\r\n"),
+            format!("GET /other{path} HTTP/1.1\r\n{host}\r\n\r\n"),
+            format!("GET /return?state=wrong&code=sample HTTP/1.1\r\n{host}\r\n\r\n"),
+        ] {
+            let reply = local_reply(address, &request).await;
+            assert!(reply.starts_with("HTTP/1.1 400"));
+            assert!(!reply.contains("nonce") && !reply.contains("sample"));
+        }
+        let request = format!("GET {path} HTTP/1.1\r\n{host}\r\nSec-Fetch-Site: cross-site\r\nSec-Fetch-Mode: navigate\r\nReferer: https://example.invalid/\r\n\r\n");
+        let reply = local_reply(address, &request).await;
+        assert!(reply.starts_with("HTTP/1.1 200"));
+        assert!(!reply.contains("nonce") && !reply.contains("sample"));
+        assert_eq!(sign_in.await.unwrap().unwrap(), "sample");
     }
     #[test]
     fn tokens_are_bound_to_environment_resource_and_slot() {

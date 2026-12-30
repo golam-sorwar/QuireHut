@@ -646,6 +646,8 @@ fn rest_api_lists_searches_waits_downloads_and_manages_simulations() {
         "Host: localhost\r\nHost: foreign.example",
         "Host: localhost\r\nOrigin: null",
         "Host: localhost\r\nSec-Fetch-Site: cross-site",
+        "Host: localhost\r\nReferer: http://localhost/",
+        "Host: localhost\r\nSec-Fetch-Dest: document",
         "X-Test: missing-host",
     ] {
         for request in [
@@ -1831,6 +1833,10 @@ Content-Transfer-Encoding: base64\r\n\
     s.read_to_string(&mut resp).unwrap();
     let headers = resp.split("\r\n\r\n").next().unwrap_or("");
     assert!(headers.contains("Content-Security-Policy: default-src 'none'; sandbox"));
+    assert!(headers.contains("frame-ancestors 'none'"));
+    assert!(headers.contains("Cross-Origin-Resource-Policy: same-origin"));
+    assert!(headers.contains("X-Frame-Options: DENY"));
+    assert!(headers.contains("Referrer-Policy: no-referrer"));
     assert!(headers.contains("X-Content-Type-Options: nosniff"));
     assert!(headers.contains("Cache-Control: no-store"));
     assert!(headers.contains("Content-Disposition: attachment;"));
@@ -2039,6 +2045,25 @@ fn a_connection_that_ends_before_the_closing_line_delivers_nothing() {
         assert_eq!(read_reply(&mut client.r).0, 0, "{end:?}");
     }
     assert_eq!(service.inbox("default", MailInboxQuery::default()).unwrap().total, 0);
+    service.stop_all();
+}
+
+#[test]
+fn http_closes_the_smtp_session_but_message_text_can_contain_http() {
+    let (_dir, service, project, _) = start_service();
+    for line in ["GET / HTTP/1.1", "POST / HTTP/1.0", "PRI * HTTP/2.0", "Host: localhost"] {
+        let mut client = Client::new(project.smtp_port);
+        assert_eq!(client.say(&format!("{line}\r\nNOOP")), 500);
+        assert_eq!(client.r.read_line(&mut String::new()).unwrap(), 0, "{line}");
+    }
+    assert!(service.attempts("default", 10).unwrap().is_empty());
+    let mut client = Client::new(project.smtp_port);
+    client.start();
+    assert_eq!(
+        client.say("Subject: Sample\r\n\r\nGET / HTTP/1.1\r\nHost: localhost\r\n."),
+        250
+    );
+    assert_eq!(service.inbox("default", MailInboxQuery::default()).unwrap().total, 1);
     service.stop_all();
 }
 

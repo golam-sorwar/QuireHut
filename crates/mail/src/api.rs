@@ -7,7 +7,7 @@ use ff_core::FfError;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -18,7 +18,7 @@ const MAX_BODY_BYTES: usize = 1 << 20;
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub fn serve(listener: TcpListener, service: Arc<MailService>, project: MailProject, stop: Arc<AtomicBool>) {
-    if listener.set_nonblocking(true).is_err() {
+    if !listener.local_addr().is_ok_and(|a| a.ip().is_loopback()) || listener.set_nonblocking(true).is_err() {
         return;
     }
     let connections = Arc::new(());
@@ -225,7 +225,10 @@ fn safe_attachment_content_type(declared: &str) -> String {
 
 pub(crate) fn respond(stream: &mut TcpStream, code: u16, kind: &str, body: &[u8], extra: &str) {
     let head = format!(
-        "HTTP/1.1 {code} {}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; sandbox\r\n{extra}\r\n",
+        "HTTP/1.1 {code} {}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\
+         Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n\
+         Content-Security-Policy: default-src 'none'; sandbox; frame-ancestors 'none'; base-uri 'none'; form-action 'none'\r\n\
+         Cross-Origin-Resource-Policy: same-origin\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\n{extra}\r\n",
         reason(code),
         body.len()
     );
@@ -262,39 +265,113 @@ fn error_reply(stream: &mut TcpStream, code: u16, e: &FfError) {
     );
 }
 
-pub(crate) fn read_http_line(reader: &mut BufReader<TcpStream>, max: usize) -> std::io::Result<Option<String>> {
-    let mut buf = Vec::new();
-    loop {
-        let (count, cut) = {
-            let available = reader.fill_buf()?;
-            if available.is_empty() {
-                return if buf.is_empty() {
-                    Ok(None)
-                } else {
-                    Ok(Some(String::from_utf8_lossy(&buf).into_owned()))
-                };
-            }
-            if let Some(pos) = available.iter().position(|b| *b == b'\n') {
-                let take = pos + 1;
-                if buf.len() + take > max {
-                    return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "line too long"));
-                }
-                buf.extend_from_slice(&available[..take]);
-                (take, true)
-            } else {
-                let len = available.len();
-                if buf.len() + len > max {
-                    return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "line too long"));
-                }
-                buf.extend_from_slice(available);
-                (len, false)
-            }
-        };
-        reader.consume(count);
-        if cut {
-            return Ok(Some(String::from_utf8_lossy(&buf).into_owned()));
+fn local_authority(value: &str, local: SocketAddr) -> bool {
+    let host = value.strip_suffix(&format!(":{}", local.port())).unwrap_or(value);
+    if host.eq_ignore_ascii_case("localhost") {
+        return local.ip().is_loopback();
+    }
+    match local.ip() {
+        IpAddr::V4(ip) => ip.is_loopback() && host.parse() == Ok(ip),
+        IpAddr::V6(ip) => {
+            ip.is_loopback()
+                && host
+                    .strip_prefix('[')
+                    .and_then(|s| s.strip_suffix(']'))
+                    .is_some_and(|s| s.parse() == Ok(ip))
         }
     }
+}
+
+// Navigations need not send Origin. Reject browser metadata even for a same-origin request.
+fn browser_header(key: &str, value: &str) -> bool {
+    matches!(
+        key,
+        "origin" | "referer" | "upgrade" | "upgrade-insecure-requests" | "forwarded"
+    ) || key.starts_with("sec-")
+        || key.starts_with("access-control-request-")
+        || key.starts_with("x-forwarded-")
+        || key == "user-agent" && value.to_ascii_lowercase().starts_with("mozilla/")
+}
+
+/// Both local servers check the complete request head before reading a body or choosing a route.
+pub(crate) fn read_local_head(
+    reader: &mut impl BufRead,
+    local: SocketAddr,
+    mut header: impl FnMut(String, &str),
+) -> std::result::Result<(String, String, usize), u16> {
+    let start = Instant::now();
+    let mut line = || {
+        let mut text = String::new();
+        (&mut *reader).take(16 << 10).read_line(&mut text).map_err(|_| 400u16)?;
+        if !text.ends_with("\r\n") || start.elapsed() > Duration::from_secs(5) {
+            return Err(400u16);
+        }
+        text.truncate(text.len() - 2);
+        Ok(text)
+    };
+    let first = line()?;
+    let mut parts = first.split(' ');
+    let (Some(method), Some(target), Some("HTTP/1.1" | "HTTP/1.0"), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return Err(400);
+    };
+    if method.is_empty() || !method.bytes().all(|c| c.is_ascii_uppercase()) {
+        return Err(400);
+    }
+    if !target.starts_with('/')
+        || target.starts_with("//")
+        || target.contains(['#', '\\'])
+        || target.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err(403);
+    }
+    let mut host = false;
+    let mut length = None;
+    let mut bytes = 0;
+    loop {
+        let field = line()?;
+        bytes += field.len() + 2;
+        if bytes > 64 << 10 {
+            return Err(400);
+        }
+        if field.is_empty() {
+            break;
+        }
+        let (name, value) = field.split_once(':').ok_or(400u16)?;
+        if name.is_empty()
+            || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+            || value.chars().any(|c| c.is_control() && c != '\t')
+        {
+            return Err(400);
+        }
+        let key = name.to_ascii_lowercase();
+        let value = value.trim_matches([' ', '\t']);
+        if browser_header(&key, value) {
+            return Err(403);
+        }
+        match key.as_str() {
+            "host" => {
+                if host || !local_authority(value, local) {
+                    return Err(403);
+                }
+                host = true;
+            }
+            "transfer-encoding" | "expect" => return Err(400),
+            "content-length" => {
+                if length.is_some() || !value.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err(400);
+                }
+                length = Some(value.parse().map_err(|_| 400u16)?);
+            }
+            _ => {}
+        }
+        header(key, value);
+    }
+    if !host {
+        return Err(403);
+    }
+    Ok((method.into(), target.into(), length.unwrap_or_default()))
 }
 
 fn serve_request(
@@ -312,74 +389,19 @@ fn serve_request(
     if !wait_for_client(&mut reader, &stop, READ_TIMEOUT)? {
         return Ok(());
     }
-    let Some(line) = read_http_line(&mut reader, 16 << 10)? else {
-        return Ok(());
+    let (method, target, length) = match read_local_head(&mut reader, writer.local_addr()?, |_, _| {}) {
+        Ok(head) => head,
+        Err(status) => {
+            json_reply(
+                &mut writer,
+                status,
+                &json!({"error":"Use the loopback address and a local test client."}),
+            );
+            return Ok(());
+        }
     };
-    let mut parts = line.split_whitespace();
-    let method = parts.next().unwrap_or("GET").to_ascii_uppercase();
-    let target = parts.next().unwrap_or("/").to_string();
     let (path, query_text) = target.split_once('?').unwrap_or((&target, ""));
     let query = parse_query(query_text);
-    // Local programs do not send browser metadata. A browser navigation can
-    // omit Origin, so check the authority independently before reading any body.
-    let port = writer.local_addr()?.port();
-    let mut length = None;
-    let mut host = false;
-    let mut bytes = 0;
-    let allowed = loop {
-        let Some(line) = read_http_line(&mut reader, 16 << 10)? else {
-            break false;
-        };
-        bytes += line.len();
-        if bytes > 64 << 10 {
-            break false;
-        }
-        if line == "\r\n" || line == "\n" {
-            break host;
-        }
-        let Some((name, value)) = line.split_once(':') else {
-            break false;
-        };
-        if name.trim() != name || name.is_empty() {
-            break false;
-        }
-        let value = value.trim();
-        match name.to_ascii_lowercase().as_str() {
-            "host" => {
-                if host {
-                    break false;
-                }
-                let authority = value.to_ascii_lowercase();
-                let local = authority.strip_suffix(&format!(":{port}")).unwrap_or(&authority);
-                if !matches!(local, "localhost" | "127.0.0.1" | "[::1]")
-                    && !local.parse::<std::net::Ipv4Addr>().is_ok_and(|ip| ip.is_loopback())
-                {
-                    break false;
-                }
-                host = true;
-            }
-            "origin" | "transfer-encoding" | "sec-fetch-site" | "sec-fetch-mode" => break false,
-            "content-length" => {
-                if length.is_some() {
-                    break false;
-                }
-                let Ok(n) = value.parse::<usize>() else {
-                    break false;
-                };
-                length = Some(n);
-            }
-            _ => {}
-        }
-    };
-    if !allowed {
-        json_reply(
-            &mut writer,
-            403,
-            &json!({"error":"Use the loopback address and a local test client."}),
-        );
-        return Ok(());
-    }
-    let length = length.unwrap_or_default();
     if length > MAX_BODY_BYTES {
         json_reply(&mut writer, 400, &json!({"error": "request body too large"}));
         return Ok(());
@@ -625,6 +647,62 @@ fn serve_request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_requests_match_the_listener_and_leave_the_body_for_the_route() {
+        for (address, host) in [
+            ("127.0.0.1:8100", "LOCALHOST"),
+            ("127.0.0.2:8100", "127.0.0.2:8100"),
+            ("[::1]:8100", "[::1]:8100"),
+        ] {
+            let text = format!(
+                "POST /a?q=b HTTP/1.1\r\nHost: {host}\r\nUser-Agent: quirehut-cli\r\nContent-Length: 2\r\n\r\n{{}}"
+            );
+            let mut input = text.as_bytes();
+            let head = read_local_head(&mut input, address.parse().unwrap(), |_, _| {}).unwrap();
+            assert_eq!(head, ("POST".into(), "/a?q=b".into(), 2));
+            assert_eq!(input, b"{}");
+        }
+    }
+
+    #[test]
+    fn only_complete_local_requests_without_browser_or_proxy_metadata_are_accepted() {
+        let local = "127.0.0.1:8100".parse().unwrap();
+        for field in [
+            "Referer: http://localhost:8100/",
+            "sEC-FEtch-Dest: document",
+            "Sec-Fetch-User: ?1",
+            "Sec-CH-UA: test",
+            "Upgrade-Insecure-Requests: 1",
+            "User-Agent: Mozilla/5.0",
+            "Access-Control-Request-Method: GET",
+            "Upgrade: websocket",
+            "Forwarded: host=example.invalid",
+            "X-Forwarded-For: 127.0.0.1",
+        ] {
+            let text = format!("GET / HTTP/1.1\r\nHost: localhost:8100\r\n{field}\r\n\r\n");
+            assert_eq!(
+                read_local_head(&mut text.as_bytes(), local, |_, _| {}),
+                Err(403),
+                "{field}"
+            );
+        }
+        for head in [
+            "GET //example.invalid/ HTTP/1.1\r\nHost: localhost",
+            "GET http://localhost/ HTTP/1.1\r\nHost: localhost",
+            "GET / HTTP/1.1 extra\r\nHost: localhost",
+            "GET / HTTP/1.1\r\nHost: 127.0.0.2",
+            "GET / HTTP/1.1\r\nHost: localhost\r\nContent-Length: +1",
+            "GET / HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked",
+            "GET / HTTP/1.1\r\nHost: localhost\r\nX-Test: x\ry",
+        ] {
+            let text = format!("{head}\r\n\r\n");
+            assert!(
+                read_local_head(&mut text.as_bytes(), local, |_, _| {}).is_err(),
+                "{head}"
+            );
+        }
+    }
 
     #[test]
     fn safe_attachment_content_type_rejects_header_injection_and_invalid_values() {

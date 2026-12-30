@@ -2,6 +2,7 @@
 use super::{denied, invalid, Session};
 use ff_broker::ApiRedactor;
 use ff_core::{ApiField, FfError, Result};
+use futures_util::{stream::FuturesUnordered, StreamExt};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
@@ -287,10 +288,42 @@ pub(super) async fn socket(
         }
     }
 }
-async fn receive(stream: &mut TcpStream, log: &Log, status: u16, body: &str) -> Result<()> {
+
+// A browser can open an idle socket before making the real request. Bound the
+// work per client and drop every outstanding socket when the listener stops.
+pub(super) async fn serve_local<T, F: std::future::Future<Output = Option<T>>>(
+    listener: TcpListener,
+    limit: Duration,
+    handle: impl Fn(TcpStream) -> F,
+) -> Result<T> {
+    let mut clients = FuturesUnordered::new();
+    loop {
+        tokio::select! {
+            result = clients.next(), if !clients.is_empty() => {
+                if let Some(Ok(Some(value))) = result {
+                    return Ok(value);
+                }
+            }
+            accepted = listener.accept(), if clients.len() < 8 => {
+                let (client, _) = accepted?;
+                clients.push(tokio::time::timeout(limit, handle(client)));
+            }
+        }
+    }
+}
+
+pub(super) enum Endpoint<'a> {
+    Inbox(&'a str),
+    SignIn,
+}
+
+pub(super) async fn local_request(stream: &mut TcpStream, endpoint: Endpoint<'_>) -> Result<(String, String, Vec<u8>)> {
     if !stream.peer_addr()?.ip().is_loopback() {
         return Err(denied());
     }
+    let address = stream.local_addr()?;
+    let inbox = matches!(endpoint, Endpoint::Inbox(_));
+    let limit = if inbox { 32768 } else { 16384 };
     let mut bytes = Vec::new();
     let mut buffer = [0; 4096];
     let end = loop {
@@ -298,51 +331,102 @@ async fn receive(stream: &mut TcpStream, log: &Log, status: u16, body: &str) -> 
         if n == 0 {
             return Err(bad());
         }
+        let from = bytes.len().saturating_sub(3);
         bytes.extend_from_slice(&buffer[..n]);
-        if let Some(i) = bytes.windows(4).position(|s| s == b"\r\n\r\n") {
-            break i + 4;
+        if let Some(i) = bytes[from..].windows(4).position(|s| s == b"\r\n\r\n") {
+            break from + i + 4;
         }
-        if bytes.len() > 32768 {
+        if bytes.len() >= limit {
             return Err(too_big());
         }
     };
-    let head = std::str::from_utf8(&bytes[..end]).map_err(|_| bad())?;
-    let mut lines = head.lines();
-    let mut first = lines.next().ok_or_else(bad)?.split_whitespace();
+    if end > limit {
+        return Err(too_big());
+    }
+    let head = std::str::from_utf8(&bytes[..end - 4]).map_err(|_| bad())?;
+    let mut lines = head.split("\r\n");
+    let mut first = lines.next().ok_or_else(bad)?.split(' ');
     let method = first.next().ok_or_else(bad)?.to_owned();
-    let path = first
-        .next()
-        .and_then(|s| s.split('?').next())
-        .ok_or_else(bad)?
-        .to_owned();
-    if !matches!(
-        method.as_str(),
-        "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS"
-    ) || !path.starts_with('/')
-        || path.starts_with("//")
-        || path.len() > 4096
-        || path.contains('\\')
+    let target = first.next().ok_or_else(bad)?;
+    if first.next() != Some("HTTP/1.1")
+        || first.next().is_some()
+        || !target.starts_with('/')
+        || target.starts_with("//")
+        || target.contains(['\\', '#'])
+        || !target.bytes().all(|b| b.is_ascii_graphic())
     {
         return Err(bad());
     }
+    let target = match endpoint {
+        Endpoint::SignIn if method == "GET" => target.to_owned(),
+        Endpoint::Inbox(_)
+            if matches!(
+                method.as_str(),
+                "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS"
+            ) =>
+        {
+            let path = target.split_once('?').map_or(target, |(path, _)| path);
+            if path.len() > 4096 {
+                return Err(too_big());
+            }
+            path.to_owned()
+        }
+        _ => return Err(bad()),
+    };
     let mut length = None;
-    for line in lines.filter(|s| !s.is_empty()) {
+    let mut host = false;
+    let mut token = None;
+    for line in lines {
         let (key, value) = line.split_once(':').ok_or_else(bad)?;
-        match key.trim().to_ascii_lowercase().as_str() {
-            "content-length" if length.is_none() => length = Some(value.trim().parse::<usize>().map_err(|_| bad())?),
-            "content-length" | "transfer-encoding" => return Err(bad()),
+        let key = super::HeaderName::from_bytes(key.as_bytes()).map_err(|_| bad())?;
+        if value.bytes().any(|b| b.is_ascii_control() && b != b'\t') {
+            return Err(bad());
+        }
+        let value = value.trim_matches([' ', '\t']);
+        match key.as_str() {
+            "host" if !host => {
+                host = value == address.to_string()
+                    || (inbox && value.eq_ignore_ascii_case(&format!("localhost:{}", address.port())))
+                    || (address.port() == 80 && value == "127.0.0.1");
+                if !host {
+                    return Err(denied());
+                }
+            }
+            "x-quirehut-token" if token.is_none() => token = Some(value),
+            "content-length" if length.is_none() && value.bytes().all(|b| b.is_ascii_digit()) => {
+                length = Some(value.parse::<usize>().map_err(|_| bad())?)
+            }
+            "host" | "x-quirehut-token" | "content-length" | "transfer-encoding" | "expect" => return Err(bad()),
+            // Only sign-in expects a browser navigation, often from another site.
+            name if inbox && (matches!(name, "origin" | "referer") || name.starts_with("sec-fetch-")) => {
+                return Err(denied())
+            }
             _ => {}
         }
     }
+    if !host || matches!(endpoint, Endpoint::Inbox(expected) if token != Some(expected)) {
+        return Err(denied());
+    }
     let n = length.unwrap_or_default();
-    if n > MAX {
+    if n > MAX || (!inbox && n != 0) || bytes.len() > end + n {
         return Err(too_big());
     }
-    let start = bytes.len().min(end + n);
-    bytes.resize(end + n, 0);
-    stream.read_exact(&mut bytes[start..]).await?;
-    let message = std::str::from_utf8(&bytes[end..]).unwrap_or("[binary message]");
-    log.push("webhook", message, Some((&method, &path)));
+    let mut payload = bytes.split_off(end);
+    let start = payload.len();
+    payload.resize(n, 0);
+    stream.read_exact(&mut payload[start..]).await?;
+    Ok((method, target, payload))
+}
+
+async fn receive(stream: &mut TcpStream, token: &str, log: &Log, status: u16, body: &str) -> Result<()> {
+    let (method, path, payload) = local_request(stream, Endpoint::Inbox(token)).await?;
+    let message = std::str::from_utf8(&payload).unwrap_or("[binary message]");
+    // A partially redacted delivery must not become a different request on replay.
+    if message.contains(token) || path.contains(token) {
+        log.push("webhook", "[private message]", None);
+    } else {
+        log.push("webhook", message, Some((&method, &path)));
+    }
     let body = if method == "HEAD" || matches!(status, 204 | 304) {
         ""
     } else {
@@ -352,18 +436,17 @@ async fn receive(stream: &mut TcpStream, log: &Log, status: u16, body: &str) -> 
     stream.write_all(reply.as_bytes()).await?;
     Ok(())
 }
-async fn inbox(listener: TcpListener, log: Log, status: u16, body: String) -> Result<()> {
-    loop {
-        let (mut client, _) = listener.accept().await?;
-        if !matches!(
-            tokio::time::timeout(Duration::from_secs(5), receive(&mut client, &log, status, &body)).await,
-            Ok(Ok(()))
-        ) {
+async fn inbox(listener: TcpListener, token: String, log: Log, status: u16, body: String) -> Result<()> {
+    let (token, log, body) = (token.as_str(), &log, body.as_str());
+    serve_local(listener, Duration::from_secs(5), |mut client| async move {
+        if receive(&mut client, token, log, status, body).await.is_err() {
             let _ = client
                 .write_all(b"HTTP/1.1 400 Bad request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
                 .await;
         }
-    }
+        None
+    })
+    .await
 }
 
 #[derive(Deserialize)]
@@ -415,6 +498,16 @@ impl Hub {
     }
     pub(super) fn clear(&self) {
         self.lock().clear()
+    }
+    fn start_inbox(&self, id: String, listener: TcpListener, status: u16, body: String) -> Result<Value> {
+        let token = super::oauth::random().map_err(|_| bad())?;
+        let log = Log::new(std::slice::from_ref(&token))?;
+        log.lock().port = Some(listener.local_addr()?.port());
+        let task = inbox(listener, token.clone(), log.clone(), status, body);
+        let mut summary = self.start(id, log, None, task)?;
+        // Return it once to the initiating view, never in a log snapshot.
+        summary["inboxToken"] = Value::String(token);
+        Ok(summary)
     }
     fn start(
         &self,
@@ -490,9 +583,7 @@ pub(crate) async fn api_live(
             let listener = TcpListener::bind(("127.0.0.1", port))
                 .await
                 .map_err(|_| FfError::invalid("This port is unavailable. Choose a different port."))?;
-            let log = Log::new(&[])?;
-            log.lock().port = Some(listener.local_addr()?.port());
-            hub.start(operation, log.clone(), None, inbox(listener, log, status, body))
+            hub.start_inbox(operation, listener, status, body)
         }
         Ask::Connect {
             protocol,
@@ -607,23 +698,72 @@ mod tests {
         assert_eq!(log.read(0)["messages"].as_array().unwrap().len(), 1);
     }
     #[tokio::test]
-    async fn inbox_accepts_only_a_loopback_peer_and_hides_credentials() {
+    async fn inbox_accepts_only_local_clients_with_its_current_token_and_hides_credentials() {
+        use super::super::tests::local_reply;
+        let hub = Hub::default();
+        let first = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let previous = hub.start_inbox("test".into(), first, 200, String::new()).unwrap();
+        let old = previous["inboxToken"].as_str().unwrap();
+        hub.clear();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        let log = Log::new(&[]).unwrap();
-        let copy = log.clone();
-        let task = tokio::spawn(async move {
-            let (mut client, _) = listener.accept().await.unwrap();
-            receive(&mut client, &copy, 202, "accepted").await.unwrap();
-        });
-        let mut client = TcpStream::connect(address).await.unwrap();
-        client.write_all(b"POST /hook?token=synthetic HTTP/1.1\r\nAuthorization: Bearer synthetic\r\nHost: localhost\r\nContent-Length: 3\r\n\r\none").await.unwrap();
-        let mut reply = String::new();
-        client.read_to_string(&mut reply).await.unwrap();
-        task.await.unwrap();
+        let summary = hub
+            .start_inbox("test".into(), listener, 202, "accepted".into())
+            .unwrap();
+        let token = summary["inboxToken"].as_str().unwrap();
+        assert!(token != old && token.len() >= 32);
+        let log = hub.lock()["test"].log.clone();
+        let _idle = TcpStream::connect(address).await.unwrap();
+        let host = format!("Host: {address}");
+        let auth = format!("X-QuireHut-Token: {token}");
+        let headers = format!("{host}\r\n{auth}");
+        for fields in [
+            host.clone(),
+            auth.clone(),
+            format!("{host}\r\nX-QuireHut-Token: {old}"),
+            format!("Host: example.invalid\r\n{auth}"),
+            format!("Host: 127.0.0.1:0\r\n{auth}"),
+            format!("{headers}\r\n{host}"),
+            format!("{headers}\r\n{auth}"),
+            format!("{headers}\r\nOrigin: null"),
+            format!("{headers}\r\nReferer: http://example.invalid/"),
+            format!("{headers}\r\nsEc-Fetch-Site: same-origin"),
+            format!("{headers}\r\nSec-Fetch-Mode: navigate"),
+            format!("{headers}\r\nContent-Length: 0\r\nContent-Length: 0"),
+            format!("{headers}\r\nTransfer-Encoding: chunked"),
+        ] {
+            let request = format!("POST /hook HTTP/1.1\r\n{fields}\r\n\r\n");
+            let reply = local_reply(address, &request).await;
+            assert!(reply.starts_with("HTTP/1.1 400"));
+            assert!(!reply.contains(token) && !reply.contains("accepted"));
+        }
+        assert_eq!(log.read(0)["latest"], 0);
+        let request = format!("POST /hook?token=synthetic HTTP/1.1\r\nAuthorization: Bearer synthetic\r\n{headers}\r\nContent-Length: 3\r\n\r\none");
+        let reply = local_reply(address, &request).await;
         assert!(reply.starts_with("HTTP/1.1 202") && reply.ends_with("accepted"));
-        assert!(!log.read(0).to_string().contains("synthetic"));
-        assert_eq!(log.read(0)["messages"][0]["path"], "/hook");
+        for (path, payload) in [
+            ("/hook".to_owned(), token.to_owned()),
+            (format!("/{token}"), "one".to_owned()),
+            (format!("/{token}"), token.to_owned()),
+            ("/hook".to_owned(), format!("{{\"value\":\"{token}\"}}")),
+        ] {
+            let echo = format!(
+                "POST {path} HTTP/1.1\r\n{headers}\r\nContent-Length: {}\r\n\r\n{payload}",
+                payload.len()
+            );
+            assert!(local_reply(address, &echo).await.starts_with("HTTP/1.1 202"));
+        }
+        let snapshot = log.read(0);
+        assert!(!snapshot.to_string().contains("synthetic"));
+        assert!(!snapshot.to_string().contains(token));
+        assert_eq!(snapshot["messages"][0]["path"], "/hook");
+        assert_eq!(snapshot["messages"][0]["text"], "one");
+        for message in snapshot["messages"].as_array().unwrap().iter().skip(1) {
+            assert_eq!(message["text"], "[private message]");
+            assert!(message.get("method").is_none());
+            assert!(message.get("path").is_none());
+        }
+        assert_eq!(snapshot["messages"].as_array().unwrap().len(), 5);
     }
     #[tokio::test]
     async fn websocket_client_masks_frames_and_rejects_bad_server_frames() {

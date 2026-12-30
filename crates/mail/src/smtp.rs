@@ -92,13 +92,16 @@ pub(crate) fn serve_live(
     project: LiveProject,
     stop: Arc<AtomicBool>,
 ) {
-    if listener.set_nonblocking(true).is_err() {
+    if !listener.local_addr().is_ok_and(|a| a.ip().is_loopback()) || listener.set_nonblocking(true).is_err() {
         return;
     }
     let connections = Arc::new(());
     while !stop.load(Ordering::Relaxed) {
         match listener.accept() {
             Ok((stream, peer)) => {
+                if !peer.ip().is_loopback() {
+                    continue;
+                }
                 if Arc::strong_count(&connections) > MAX_CONNECTIONS {
                     let mut s = stream;
                     let _ = s.write_all(b"421 4.7.0 Too many connections\r\n");
@@ -460,6 +463,20 @@ fn handle_client(
         let mut split = trimmed.splitn(2, char::is_whitespace);
         let cmd = split.next().unwrap_or("").to_ascii_uppercase();
         let arg = split.next().unwrap_or("").trim().to_string();
+        // Stop at the protocol mismatch. No part of a web request is an SMTP transaction.
+        if matches!(
+            cmd.as_str(),
+            "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS" | "CONNECT" | "TRACE"
+        ) || cmd.contains(':')
+            || cmd.starts_with("HTTP/")
+            || arg
+                .split_ascii_whitespace()
+                .next_back()
+                .is_some_and(|word| word.starts_with("HTTP/"))
+        {
+            write_line(&mut writer, "500 5.5.2 Use SMTP on this port")?;
+            break;
+        }
         let project = current.snapshot();
         match cmd.as_str() {
             "EHLO" => {

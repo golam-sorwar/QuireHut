@@ -62,7 +62,8 @@ const clock = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-d
 const sizeOf = (text: string) => bytes(new TextEncoder().encode(text).length);
 let timer: ReturnType<typeof setTimeout> | undefined,
   after = 0,
-  used = 0;
+  used = 0,
+  inboxToken = '';
 function reset() {
   messages.value = [];
   selected.value = undefined;
@@ -82,6 +83,7 @@ function disconnect() {
   clearTimeout(timer);
   const id = operation.value;
   operation.value = '';
+  inboxToken = '';
   activePort.value = 0;
   busy.value = false;
   if (id)
@@ -94,10 +96,11 @@ function receive(id: string, snapshot: Snapshot) {
   const before = after;
   const follow = !box.value || box.value.scrollHeight - box.value.scrollTop - box.value.clientHeight < rowHeight * 2;
   const incoming: LiveMessage[] = [];
+  const secrets = inboxToken ? [...ready.value.secrets, inboxToken] : ready.value.secrets;
   for (const raw of snapshot.messages) {
     if (raw.id <= after) continue;
     after = raw.id;
-    const safe = safeMessage(raw, ready.value.secrets);
+    const safe = safeMessage(raw, secrets);
     incoming.push(safe);
     used += safe.text.length + (safe.path?.length ?? 0);
   }
@@ -206,6 +209,10 @@ async function connect() {
       if (result.connected) void live({ act: 'stop', operation: id }).catch(() => {});
       return;
     }
+    if (mode.value === 'inbox') {
+      if (!result.inboxToken) throw Error('Missing inbox token.');
+      inboxToken = result.inboxToken;
+    }
     schedule(id, receive(id, result));
   } catch {
     if (operation.value === id) {
@@ -264,6 +271,12 @@ async function copy() {
   message.value = (await copyToClipboard(address.value, true)).ok
     ? 'Copied inbox address.'
     : 'Select the inbox address to copy it.';
+}
+async function copyToken() {
+  if (!inboxToken) return;
+  const id = operation.value;
+  const { ok } = await copyToClipboard(inboxToken, true);
+  if (operation.value === id) message.value = ok ? 'Copied the inbox token.' : 'Couldn’t copy the token. Try again.';
 }
 watch(query, () => {
   scroll.value = 0;
@@ -421,6 +434,10 @@ onBeforeUnmount(() => {
         <summary>Headers · {{ headers.length }}</summary>
         <FieldList :fields="headers" :secrets="credentials" label="Live header" />
       </details>
+      <div v-else-if="mode === 'inbox' && activePort" class="line">
+        <span class="hint grow">Set the X-QuireHut-Token header in your local app. The token changes each time you start.</span>
+        <button class="btn" type="button" @click="copyToken">Copy token</button>
+      </div>
       <p v-else-if="mode === 'inbox' && !activePort" class="hint">Use port 0 to choose a free port on this computer.</p>
       <p v-if="problem" role="alert" class="problem">{{ problem }}</p>
       <p v-else-if="message" role="status" class="hint">{{ message }}</p>
