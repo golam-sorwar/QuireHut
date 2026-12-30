@@ -138,9 +138,11 @@ const extraAnchors = {
   'tools.html': ['tool-guides', 'pdfs-and-forms', 'compress-a-pdf-to-500-kb', 'pictures-and-scans', 'data-studio', 'compare-spreadsheets-offline', 'markdown-studio', 'capture-and-media', 'quirehut-computer-care', 'files-and-automation', 'upcoming-in-1-3-0'],
   'formats.html': ['video-and-audio'],
   'whats-new.html': ['current-public-release-v1-1-0', 'upcoming-1-3-0'],
-  'guides/pdfs.html': ['compress-a-pdf-to-500-kb', 'edit-a-pdf', 'redact-a-pdf', 'fill-and-sign-a-pdf', 'merge-pdfs', 'convert-a-pdf-table-to-excel', 'print-documents'],
-  'guides/images-scans.html': ['make-a-scan-searchable', 'scan-from-a-device', 'resize-an-image'],
-  'guides/spreadsheets.html': ['compare-spreadsheets-offline', 'upcoming-spreadsheet-studio'],
+  'guides/pdfs.html': ['compress-a-pdf-to-500-kb', 'edit-a-pdf', 'redact-a-pdf', 'fill-and-sign-a-pdf', 'merge-pdfs', 'convert-pdfs-and-office', 'convert-a-pdf-table-to-excel', 'check-and-protect', 'print-documents'],
+  'guides/spreadsheets.html': ['edit-workbooks', 'compare-spreadsheets-offline', 'upcoming-spreadsheet-studio'],
+  'guides/documents.html': ['edit-word-document', 'letters-and-compare'],
+  'guides/notes.html': ['local-notes', 'tasks-and-imports'],
+  'guides/images-scans.html': ['make-a-scan-searchable', 'scan-from-a-device', 'resize-an-image', 'compress-and-clean-photos'],
   'guides/media-capture.html': ['capture-screenshots-and-record-your-screen', 'platform-recording-differences', 'convert-video-or-extract-audio'],
   'help.html': ['edit-a-pdf', 'redact-a-pdf', 'data-studio', 'document-studio', 'notes-and-reminders', 'quirehut-computer-care', 'browser-and-writing-assistant'],
   'start.html': ['install-quirehut', 'compatibility', 'download-windows', 'download-macos', 'download-linux', 'check-the-download'],
@@ -153,7 +155,7 @@ for (const [file, ids] of Object.entries(extraAnchors)) {
   }
 }
 
-// Validate structured capability catalog integrity and search/platform filtering regression cases.
+// Validate structured capability catalog integrity, 100% app tool coverage (origin/main), and search/platform regressions.
 const seenCapIds = new Set()
 const seenCapNames = new Set()
 for (const cap of [...capabilities, ...unsupportedTopics]) {
@@ -171,23 +173,54 @@ for (const cap of [...capabilities, ...unsupportedTopics]) {
     throw new Error(`Capability ${cap.id} links to missing destination ${cap.link}`)
   }
 }
+
+// Extract EVERY static + dynamic implemented tool name from apps/desktop registries and assert 100% discoverability!
+const toolsSrc = readFileSync('../apps/desktop/src/lib/tools.ts', 'utf8')
+const toolsBody = toolsSrc.slice(toolsSrc.indexOf('export const tools: Tool[] = ['))
+const mediaSrc = readFileSync('../apps/desktop/src/lib/media.ts', 'utf8')
+const appToolNames = new Set([
+  ...[...toolsBody.matchAll(/^\s+name:\s*['"]([^'"]+)['"]/gm)].map(m => m[1]),
+  ...[...toolsBody.matchAll(/^  (?:simple|office)\(\s*\n?\s*['"][^'"]+['"],\s*\n?\s*['"]([^'"]+)['"]/gm)].map(m => m[1]),
+  ...[...toolsBody.matchAll(/^  images\(\s*['"][^'"]+['"],\s*['"][^'"]+['"],\s*['"]([^'"]+)['"]/gm)].map(m => 'PDF to ' + m[1]),
+  'Convert and compress video', 'Convert and extract audio',
+  'Split video', 'Split audio', 'Join videos', 'Join audio',
+  ...[...mediaSrc.matchAll(/^\s+name:\s*['"]([^'"]+)['"]/gm)].map(m => m[1]),
+  ...tools
+])
+const missingTools = []
+for (const toolName of appToolNames) {
+  const res = searchCatalog({ query: toolName, platform: 'all', category: 'all', releaseOnly: false })
+  if (!res.supported.length) missingTools.push(toolName)
+}
+if (missingTools.length) {
+  throw new Error(`Feature Explorer is missing ${missingTools.length} implemented app tools: ${missingTools.join(', ')}`)
+}
+
 const searchAssertions = [
-  ['500kb', 'all', r => r.supported[0]?.id === 'compress-pdf', '500kb must find Compress PDF first'],
-  ['7z', 'all', r => r.supported.length === 0 && r.unsupportedNotices.some(u => u.id === '7z-archives'), '7z must return 0 supported and an unsupported notice'],
-  ['API Studio', 'all', r => r.supported.length === 0 && r.upcomingMatches.some(u => u.id === 'api-studio-130'), 'API Studio must return upcoming 1.3.0 only'],
-  ['computer sound', 'macos', r => r.supported.length === 0 && r.unavailableForPlatform.some(u => u.id === 'record-computer-audio'), 'computer sound on macOS must be flagged unavailable'],
-  ['redact', 'all', r => r.supported[0]?.id === 'redact-pdf' && r.supported[0]?.link === '/guides/pdfs#redact-a-pdf', 'redact must open #redact-a-pdf'],
-  ['print', 'all', r => r.supported[0]?.id === 'print-pdf' && !r.supported.some(c => c.id === 'ocr-scans'), 'print must exclude OCR'],
-  ['JSON Studio', 'all', r => r.supported[0]?.id === 'json-studio', 'JSON Studio must be directly discoverable'],
-  ['scanner', 'windows', r => r.supported.length === 0 && r.unavailableForPlatform.some(u => u.id === 'scan-from-device'), 'direct scanner on Windows must be flagged unavailable'],
-  ['Data Studio', 'all', r => r.supported[0]?.id === 'data-studio-compare', 'Data Studio must open released comparison first'],
-  ['Spreadsheet Studio', 'all', r => r.upcomingMatches.some(u => u.id === 'spreadsheet-studio-130'), 'Spreadsheet Studio must surface upcoming 1.3.0 entry']
+  ['500kb', 'all', false, r => r.supported[0]?.id === 'compress-pdf' && r.supported[0]?.link === '/guides/pdfs#compress-a-pdf-to-500-kb', '500kb must find Compress PDF first'],
+  ['7z', 'all', false, r => r.supported.length === 0 && r.unsupportedNotices.some(u => u.id === '7z-archives'), '7z must return 0 supported and an unsupported notice'],
+  ['PDF to Word', 'all', false, r => r.supported[0]?.link === '/guides/pdfs#convert-pdfs-and-office', 'PDF to Word must open #convert-pdfs-and-office'],
+  ['Word to PDF', 'all', false, r => r.supported[0]?.link === '/guides/pdfs#convert-pdfs-and-office', 'Word to PDF must open #convert-pdfs-and-office'],
+  ['Excel to PDF', 'all', false, r => r.supported[0]?.link === '/guides/pdfs#convert-pdfs-and-office', 'Excel to PDF must open #convert-pdfs-and-office'],
+  ['Protect PDF', 'all', false, r => r.supported[0]?.link === '/guides/pdfs#check-and-protect', 'Protect PDF must open #check-and-protect'],
+  ['Password', 'all', false, r => r.supported[0]?.link === '/guides/pdfs#check-and-protect', 'Password must open #check-and-protect'],
+  ['API Studio', 'all', false, r => r.supported[0]?.id === 'api-studio' && r.supported[0]?.link === '/developer-tools#api-studio', 'API Studio must be discoverable in latest suite'],
+  ['API Studio', 'all', true, r => r.supported.length === 0 && r.upcomingMatches.some(u => u.id === 'api-studio'), 'API Studio must be flagged as requiring 1.3.0 when filtering to v1.1.0 download'],
+  ['computer sound', 'macos', false, r => r.supported.length === 0 && r.unavailableForPlatform.some(u => u.id === 'record-computer-audio'), 'computer sound on macOS must be flagged unavailable'],
+  ['redact', 'all', false, r => r.supported[0]?.id === 'redact-pdf' && r.supported[0]?.link === '/guides/pdfs#redact-a-pdf', 'redact must open #redact-a-pdf'],
+  ['print', 'all', false, r => r.supported[0]?.id === 'print-pdf' && !r.supported.some(c => c.id === 'ocr-scans'), 'print must exclude OCR'],
+  ['JSON Studio', 'all', false, r => r.supported[0]?.id === 'json-studio', 'JSON Studio must be directly discoverable'],
+  ['scanner', 'windows', false, r => r.supported.length === 0 && r.unavailableForPlatform.some(u => u.id === 'scan-from-device'), 'direct scanner on Windows must be flagged unavailable'],
+  ['Spreadsheet Studio', 'all', false, r => r.supported[0]?.id === 'spreadsheet-studio' && r.supported[0]?.link === '/guides/spreadsheets#compare-spreadsheets-offline', 'Spreadsheet Studio must open spreadsheets guide'],
+  ['Data Studio', 'all', false, r => r.supported[0]?.id === 'spreadsheet-studio', 'Legacy alias Data Studio must resolve to Spreadsheet Studio'],
+  ['Document Studio', 'all', false, r => r.supported[0]?.id === 'document-studio' && r.supported[0]?.link === '/guides/documents#edit-word-document', 'Document Studio must open documents guide'],
+  ['Notes & Reminders', 'all', false, r => r.supported[0]?.id === 'notes-reminders' && r.supported[0]?.link === '/guides/notes#local-notes', 'Notes & Reminders must open notes guide']
 ]
-for (const [q, platform, checkFn, msg] of searchAssertions) {
-  const res = searchCatalog({ query: q, platform, category: 'all' })
+for (const [q, platform, releaseOnly, checkFn, msg] of searchAssertions) {
+  const res = searchCatalog({ query: q, platform, category: 'all', releaseOnly })
   if (!checkFn(res)) throw new Error(`Feature search regression failed: ${msg}`)
 }
-console.log('Verified', historicalChecked, 'historical anchors,', capabilities.length + unsupportedTopics.length, 'catalog entries and', searchAssertions.length, 'feature search regression checks')
+console.log('Verified', historicalChecked, 'historical anchors,', appToolNames.size, 'implemented app tools (100% coverage),', capabilities.length + unsupportedTopics.length, 'catalog entries and', searchAssertions.length, 'feature search regression checks')
 // Verify every top-level section overview is reachable in desktop navigation and wired in mobile navigation.
 const homeHtml = pages.get('index.html')
 const desktopNav = homeHtml.match(/<nav class="q-nav"[^>]*>.*?<\/nav>/s)?.[0] ?? ''

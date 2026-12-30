@@ -2,23 +2,19 @@
 
 Document processing happens on this computer. See [Privacy and local storage](privacy.md) for optional connections. Results are new files unless you choose Replace.
 
-This manual covers the current public download (**v1.1.0**) and notes features coming in **version 1.3.0** (in development). Sections marked **Upcoming in version 1.3.0** are not yet in the v1.1.0 installers. Check the [latest release notes](https://github.com/golam-sorwar/QuireHut/releases/latest) to see what is published today.
+This manual documents the latest implemented QuireHut suite. Features requiring a newer version than the current public installer carry a short availability note. Check the [download page](start.md) or [What’s new](whats-new.md) to compare your installed version.
 
-**Looking for a shorter guide?** Start with a focused module guide: [PDFs & forms](guides/pdfs.md) · [Pictures, scans & OCR](guides/images-scans.md) · [Data Studio & spreadsheets](guides/spreadsheets.md) · [Markdown Studio](guides/markdown.md) · [Video, audio & capture](guides/media-capture.md) · [Computer Care](guides/computer-care.md) · [Files & batches](guides/files-automation.md)
+**Looking for a shorter guide?** Start with a focused module guide: [PDFs & forms](guides/pdfs.md) · [Spreadsheet Studio](guides/spreadsheets.md) · [Document Studio](guides/documents.md) · [Notes & Reminders](guides/notes.md) · [Pictures, scans & OCR](guides/images-scans.md) · [Markdown Studio](guides/markdown.md) · [Video, audio & capture](guides/media-capture.md) · [Computer Care](guides/computer-care.md) · [Files & batches](guides/files-automation.md)
 
 **Jump inside this manual:** [Edit a PDF](#edit-a-pdf) · [Redact a PDF](#redact-a-pdf) · [Compress a PDF](#compress-a-pdf) · [Scans](#recognise-text-in-scans) · [Bank statements](#bank-statements-to-excel) · [Markdown](#markdown-studio) · [Pictures](#compress-a-picture) · [Video and sound](#convert-video-or-extract-audio) · [Print](#print) · [Many files](#many-files) · [Problems](#when-something-is-missing)
 
 ## Start
 
-On **Home**, choose **Open files…**, drop a file on the window or press **Ctrl+O** (**⌘O** on Mac). Search for a task such as “smaller”, “compress PDF” or “PDF to Word”. Press **Ctrl+K** (**⌘K** on Mac) to find a tool from another tab.
+On **Home**, choose **Open files…**, drop a file on the window or press **Ctrl+O** (**⌘O** on Mac). Search for a task such as “smaller” or “PDF to Word”. Press **Ctrl+K** (**⌘K** on Mac) to find a tool from another tab. Type “Word studio” to find **Document Studio**.
 
 Right-click a supported file in your file manager and choose **Open with → QuireHut**. On Mac, you can also Control-click in Finder. If QuireHut is already your default for that kind of file, double-click it. If QuireHut is missing from the menu, use **Open files…**.
 
-In **v1.1.0**, PDFs and pictures open in separate tabs, Markdown files open in **Markdown Studio** (drop a picture on the open note or Markdown source to insert it), and CSV, TSV and XLSX files open in [Data Studio](#data-studio). Search for **Word to PDF** or **Excel to PDF** to convert Office files directly. Video and audio files open in their conversion tools so you can review settings before starting.
-
-::: info Upcoming in version 1.3.0
-In version 1.3.0, **Data Studio** expands into **Spreadsheet Studio** with full cell editing, and Word files, presentations, web pages and plain text open in **Document Studio** (searchable as “Word studio”).
-:::
+PDFs and pictures open in separate tabs. Markdown files open in **Markdown Studio** (drop a picture on the open note or Markdown source to insert it). CSV, TSV, XLSX, XLSM and ODS files open in [Spreadsheet Studio](#data-studio). Word files, presentations, web pages and plain text open in [Document Studio](#document-studio). *(In v1.1.0, opening Office or spreadsheet files from **Open files…** opens **Documents to PDF**; open **Data Studio** directly for table work.)* Search for **Word to PDF** or **Excel to PDF** to convert directly. Video and audio files go to their conversion tools so you can review settings before starting. Opening more than five files offers **Batch** or opening all.
 
 Check the suggested tool, file, format and size before running. If a word was missed or the results are unexpected, search by tool name or browse **All tools**. For a visible signature, search for “add my signature”. For a digital signature with a certificate, choose **Sign with a certificate**. You can fill existing fields in **Fill & Sign**.
 
@@ -30,7 +26,7 @@ The sidebar is **Home**, **All tools** and **History**, with **Settings** at the
 
 ![QuireHut home and tool shortcuts](screenshots/home-light.webp)
 
-Try **bank statement** in search to reach **PDF to Excel**. For **remove duplicates**, start in **Data Studio** *(renamed Spreadsheet Studio in upcoming 1.3.0)*. With history on, you can reopen recent CSV and Excel files there. A tool tab shows the file name or the number of files.
+Try **bank statement** in search to reach **PDF to Excel**. For **remove duplicates**, start in **Spreadsheet Studio** *(Data Studio in v1.1.0)*. With history on, you can reopen recent CSV and Excel files there. A tool tab shows the file name or the number of files.
 
 ### Save and find a copy
 
@@ -38,7 +34,7 @@ Try **bank statement** in search to reach **PDF to Excel**. For **remove duplica
 - **Conversion tools** show a result before you save it. Read warnings and choose **Save as…** for a single result or the button showing the number of files for several. Keep the tab open until saving finishes.
 - **After saving**, use the folder icon (**Show in folder**) beside a saved result when available. Otherwise, check the folder you chose or look in **History** if enabled.
 
-When a result offers **Next steps**, choose where to take it. For example, after **PDF to Excel**, choose **Open in Data Studio** *(Spreadsheet Studio in upcoming 1.3.0)* to review the table or **Compare** to pick a second table. **Back** returns to the earlier tab. Leave it open until you have saved any results you want to keep.
+When a result offers **Next steps**, choose where to take it. For example, after **PDF to Excel**, choose **Open in Spreadsheet Studio** to review the table or **Compare** to pick a second table. **Back** returns to the earlier tab. Leave it open until you have saved any results you want to keep.
 
 See [keyboard shortcuts](shortcuts.md) and [what stays on disk](privacy.md#what-can-remain-on-disk).
 
@@ -482,9 +478,7 @@ Use **Try one file** to inspect a draft. The trial leaves your destination folde
 
 ## The four studios
 
-::: info Upcoming in version 1.3.0
-The shared four-studio layout (Spreadsheet Studio, Document Studio, Notes & Reminders and the request editor) is in development for version 1.3.0 and is not in the downloadable **v1.1.0** release yet.
-:::
+<AvailabilityNotice min="1.3.0" />
 
 The studios for spreadsheets, documents, notes and requests have the same places. The name and what is saved stand at the top, then the menus and one row of tools. The last line shows facts about your work and, for spreadsheets and Word copies, the zoom.
 
@@ -495,9 +489,7 @@ The studios for spreadsheets, documents, notes and requests have the same places
 
 ## Document Studio
 
-::: info Upcoming in version 1.3.0
-**Document Studio** is in development for version 1.3.0 and is not included in the downloadable **v1.1.0** installers yet. In v1.1.0, use **Word to PDF** or **PDF to Word** to convert documents.
-:::
+<AvailabilityNotice min="1.3.0" note="Use Documents to PDF or PDF to Word for Office conversions in v1.1.0." />
 
 Open a document to read or change it. Press **Ctrl+F** (**⌘F** on Mac) to find a phrase. Fonts and page breaks can differ from the program that made it. See [supported documents](formats.md#documents) if a file needs LibreOffice.
 
@@ -543,9 +535,7 @@ Choose **Edit as PDF** to work on a PDF copy. **Export text** saves the text of 
 
 ## Notes & Reminders {#notes-and-reminders}
 
-::: info Upcoming in version 1.3.0
-**Notes & Reminders** is in development for version 1.3.0 and is not included in the downloadable **v1.1.0** installers yet.
-:::
+<AvailabilityNotice min="1.3.0" />
 
 Choose a folder for your notebook. Use **New note** on Home or in search and start typing. The first line becomes the title until you write one. A note without a word is not kept. QuireHut saves after a pause. Wait for **Saved** before quitting. If another program changed the note, compare both versions and choose one, or keep both as two notes. Deleted notes can be restored from **Deleted**.
 
@@ -579,16 +569,18 @@ Use **Checklist** and tick items in the note. Choose **Remind me**, pick a date 
 
 QuireHut reminds you while it is running. Missed reminders appear when you open it. If you turn off desktop notifications, check Home or **Due** in Notes. To start quietly when you sign in, open **Tools → Start at login**. This option starts off. You can turn it off again in the same place.
 
-## Data Studio and Spreadsheet Studio {#data-studio}
+## Spreadsheet Studio {#data-studio}
 
-### Released in v1.1.0: Data Studio (compare, clean and transform tables) {#data-studio-released}
+<AvailabilityNotice min="1.3.0" note="Table comparison, cleaning and joining ship in v1.1.0 as Data Studio (column labelled Key instead of Identifies a row)." />
 
-In the current public download (**v1.1.0**), open **Data Studio** to compare two tables (such as a bank export and your own list), filter, clean or join rows offline. A table can be CSV, TSV, Excel, JSON, XML, HTML, Markdown, or cells you paste. Your original files are never changed.
+### Compare, clean and transform tables {#data-studio-released}
 
-1. Choose the first and second tables under **Open**. HTML and Markdown use the first table. If a JSON or XML file has several levels, choose **Records are under** after it opens.
-2. **Match columns.** Tick **Identifies a row** for at least one matching pair of columns. Rows are compared exactly unless you open the rules for dates, amounts and phone numbers.
-3. **Review** the rows that changed, are missing or can't be matched for sure. Nothing is decided for you.
-4. Choose **Save results**. Use **Save CSV exceptions** for exceptions only or **Save Excel workbook** for the report. Choose **Save mapping profile** to reuse the column rules.
+Compare two tables (such as a bank export and your own list), filter, clean or join rows offline. A table can be CSV, TSV, Excel, JSON, XML, HTML, Markdown, or cells you paste. Your original files are never changed.
+
+1. Under **1. Open**, choose the first and second tables. HTML and Markdown use the first table. If a JSON or XML file has several levels, choose **Records are under** after it opens.
+2. Under **2. Match columns**, tick **Identifies a row** *(labelled **Key** in v1.1.0 Data Studio)* for at least one matching pair of columns. Rows are compared exactly unless you open the rules for dates, amounts and phone numbers.
+3. Under **3. Review**, inspect rows that changed, are missing or can't be matched for sure. Nothing is decided for you.
+4. Choose **Save results** (**4. Save**) to save CSV exceptions, an Excel workbook or a JSON report. Choose **Save mapping profile** *(**Save profile** in v1.1.0)* to reuse column rules.
 
 A table you checked under **Choose tables in a PDF** can be opened here with its cells. The other tabs join, filter and clean a table.
 
@@ -600,13 +592,9 @@ Dates follow the chosen date convention, so `01/02/2025` read as day/month or mo
 
 **Check currency totals manually.** Earlier versions such as 0.6.0 could group a sign such as `$` under the default currency. Verify each currency against the source files, especially when amounts have missing or mixed currency codes.
 
-### Upcoming in version 1.3.0: Spreadsheet Studio cell and workbook editing {#upcoming-spreadsheet-studio}
+### Edit workbooks, formulas and charts {#upcoming-spreadsheet-studio}
 
-::: info Not in the v1.1.0 installers yet
-Direct cell editing, Excel formulas, charts, slicers, saved views and spreadsheet printing arrive under the renamed **Spreadsheet Studio** in upcoming version 1.3.0.
-:::
-
-Search for **Data Studio** to open Spreadsheet Studio. Choose **Compare two files** for a new comparison. Your saved steps and mappings still work.
+Search for **Spreadsheet Studio** (or **Data Studio**) to open the studio. Choose **Compare two files** for a new comparison. Your saved steps and mappings still work.
 
 Choose **New spreadsheet** for a blank grid or **Open spreadsheet** for a CSV, TSV, XLSX, XLSM or ODS file. Only these files can be chosen. Larger files show their first rows while the rest load. Wait for the row count before editing. Use **Add to note** to link a selection to a note.
 
@@ -691,19 +679,17 @@ To copy a card or a drive, use [Copy files safely](#copy-a-card-stick-or-folder-
 
 ## Developer Tools
 
-In **v1.1.0**, **All tools → Developer Tools** includes eight local utilities: **JSON Studio**, **Text & Encoding**, **Logs & .env Compare**, **HAR & JWT Inspector**, **Email Sandbox**, **QR & Barcodes**, **Design & Web Helpers** and **Dev Utilities**.
+Open **All tools → Developer Tools** to use nine local utilities: **JSON Studio**, **Text & Encoding**, **Logs & .env Compare**, **HAR & JWT Inspector**, **Email Sandbox**, **QR & Barcodes**, **Design & Web Helpers**, **Dev Utilities** and [the request editor](developer-tools.md#api-studio).
+
+<AvailabilityNotice min="1.3.0" note="The first eight Developer Tools are included in v1.1.0; the request editor and Spreadsheet Studio/Notes hand-offs arrive in 1.3.0." />
 
 In any Developer Tool, including **Email Sandbox**, choose **Expand workspace** at the top right for more room. Choose **Restore workspace** or press Escape to return.
 
-Open [JSON Studio](developer-tools.md#json-studio) to work on one set of data. Choose **Load example** to try it. Switch between views without losing the input. **Review fixes** shows proposed changes before you accept them. **Save…** writes the result to a file you choose.
+Open [JSON Studio](developer-tools.md#json-studio) to work on one set of data. Choose **Load example** to try it. Switch between views without losing the input. **Review fixes** shows proposed changes before you accept them. **Save…** writes the result to a file you choose. In **Table**, choose **Open in Spreadsheet Studio**, **Create sample data**, **Show original data** or **Send sample email** into a running local Email Sandbox project.
 
 [Text & Encoding](developer-tools.md#text-encoding) shares tabs with [Dev Utilities](developer-tools.md#dev-utilities). Under **Options**, choose how to read or save older text files. Use **Save input as…** to change the encoding alone. [Logs & .env Compare](developer-tools.md#logs-env-compare) and [HAR & JWT Inspector](developer-tools.md#har-jwt-inspector) share another row. Open a large log in sections, then choose **Save all matches…** to include the whole file in the search. Check sensitive details before sharing a result.
 
-To [preview a test email](developer-tools.md#test-emails-locally), open **Email Sandbox**. To [make a QR code](developer-tools.md#qr-barcodes), choose **QR & Barcodes**. Use **Check image** to read a saved code from a picture. For [printable labels](developer-tools.md#plan-a-batch), choose **Batch**, review the layout and choose **Export PDF…**. [Browse all Developer Tools](developer-tools.md).
-
-::: info Upcoming in version 1.3.0
-Version 1.3.0 adds [the request editor](developer-tools.md#api-studio) (for testing local servers, or other servers only after you enable **Environments → Allow requests to other servers**), **Table → Open in Spreadsheet Studio**, **Create sample data**, **Send sample email** from JSON Studio, and **Dev tools → Send to** from Email Sandbox into a note or document (which copies plain text only, without headers or attachments).
-:::
+To copy a test email into a note or document, open the message and choose **Dev tools → Send to** (copies plain text only, without headers or attachments). To [preview a test email](developer-tools.md#test-emails-locally), open **Email Sandbox**. To [make a QR code](developer-tools.md#qr-barcodes), choose **QR & Barcodes**. Use **Check image** to read a saved code from a picture. For [printable labels](developer-tools.md#plan-a-batch), choose **Batch**, review the layout and choose **Export PDF…**. [Browse all Developer Tools](developer-tools.md).
 
 ## Capture
 
@@ -741,9 +727,7 @@ For ambiguous reconciliation dates, choose the date order for each table. Check 
 
 ## Browser and Writing Assistant
 
-::: info Upcoming in version 1.3.0
-**Browser** and **Writing Assistant** are in development for version 1.3.0 and are not included in the downloadable **v1.1.0** installers yet. Interactive browsing (**Browse**) is a Linux source-build preview only and is not included in any installer.
-:::
+<AvailabilityNotice min="1.3.0" note="Interactive Browse is a Linux source-build preview only and is excluded from installers." />
 
 Search for **Browser** on Home or open it from **All tools**. The separate window starts on a local new tab. Enter an address or search in the middle of the page or the address bar. Choose a search engine beside the address bar. Typing sends nothing. A completion comes from your bookmarks or session history. Click it or press the right arrow at the end of your text to accept it.
 

@@ -15,8 +15,10 @@ const everydayPages = [
   group('Get started', [['Download and install', 'start'], ['Download safety', 'download-safety'], ['Features', 'tools'], ['What’s new', 'whats-new']]),
   group('Module guides', [
     ['PDFs & forms', 'guides/pdfs'],
+    ['Spreadsheet Studio', 'guides/spreadsheets'],
+    ['Document Studio', 'guides/documents'],
+    ['Notes & Reminders', 'guides/notes'],
     ['Pictures, scans & OCR', 'guides/images-scans'],
-    ['Data Studio & spreadsheets', 'guides/spreadsheets'],
     ['Markdown Studio', 'guides/markdown'],
     ['Video, audio & capture', 'guides/media-capture'],
     ['Computer Care', 'guides/computer-care'],
@@ -63,9 +65,10 @@ export default defineConfig({
       md.options.html = false
       // Only specific reviewed site components are allowed as blocks. Keep raw HTML disabled in guides.
       const allowedBlocks = new Set(['<Downloads />', '<FeatureExplorer />', '<PlatformMatrix />'])
+      const isAllowedBlock = raw => allowedBlocks.has(raw) || /^<AvailabilityNotice(?:\s+[^<>]*)?\s*\/>$/.test(raw)
       md.block.ruler.before('paragraph', 'site-components', (state, line, end, silent) => {
         const raw = state.src.slice(state.bMarks[line], state.eMarks[line]).trim()
-        if (!allowedBlocks.has(raw)) return false
+        if (!isAllowedBlock(raw)) return false
         if (!silent) {
           state.push('html_block', '', 0).content = raw
           state.line = line + 1

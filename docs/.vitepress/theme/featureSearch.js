@@ -1,6 +1,6 @@
 // Pure, deterministic capability search and platform filtering engine.
 // Tested directly by docs/.vitepress/check.mjs and used by FeatureExplorer.vue.
-import { capabilities, unsupportedTopics } from './catalog.js'
+import { capabilities, isInCurrentRelease, unsupportedTopics } from './catalog.js'
 
 export function normalizeText(raw) {
   return String(raw ?? '')
@@ -19,27 +19,30 @@ function scoreCapability(item, qNorm, qCompact, tokens) {
   const nameNorm = normalizeText(item.name)
   const nameCompact = compactText(item.name)
   const idNorm = normalizeText(item.id)
+  const toolNorms = [...(item.appTools || []), ...(item.legacyAliases || [])].map(normalizeText)
+  const toolCompacts = [...(item.appTools || []), ...(item.legacyAliases || [])].map(compactText)
   const kwNorms = item.keywords.map(normalizeText)
   const kwCompacts = item.keywords.map(compactText)
   const summaryNorm = normalizeText(item.summary)
   const ioNorm = normalizeText(item.inputsOutputs)
   const pathNorm = normalizeText(item.path)
 
-  // Exact full match on name, id or keyword ranks strictly first.
+  // Exact full match on name, exact app tool name, id or keyword ranks strictly first.
   if (nameNorm === qNorm || nameCompact === qCompact || idNorm === qNorm) return 100
+  if (toolNorms.includes(qNorm) || toolCompacts.includes(qCompact)) return 98
   if (kwNorms.includes(qNorm) || kwCompacts.includes(qCompact)) return 90
 
-  // Starts-with match on name or keyword.
-  if (nameNorm.startsWith(qNorm) || kwNorms.some(k => k.startsWith(qNorm))) return 75
+  // Starts-with match on name, app tool name or keyword.
+  if (nameNorm.startsWith(qNorm) || toolNorms.some(t => t.startsWith(qNorm)) || kwNorms.some(k => k.startsWith(qNorm))) return 78
 
   // Multi-word / compact token matching across POSITIVE fields only (never limitation prose!).
-  const positiveHay = [nameNorm, idNorm, ...kwNorms, summaryNorm, ioNorm, pathNorm].join(' ')
+  const positiveHay = [nameNorm, idNorm, ...toolNorms, ...kwNorms, summaryNorm, ioNorm, pathNorm].join(' ')
   const positiveCompact = compactText(positiveHay)
   if (qCompact.length >= 3 && positiveCompact.includes(qCompact)) {
-    // Prefer whole-word boundary matches in name/keywords over substring inside another word (e.g. "print" != "printed").
+    // Prefer whole-word boundary matches in name/appTools/keywords over substring inside another word (e.g. "print" != "printed").
     const wordRe = new RegExp(`(?:^|\\s)${qNorm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:$|\\s)`)
-    if (wordRe.test(nameNorm) || kwNorms.some(k => wordRe.test(k))) return 65
-    if (kwCompacts.some(k => k === qCompact || k.startsWith(qCompact))) return 60
+    if (wordRe.test(nameNorm) || toolNorms.some(t => wordRe.test(t)) || kwNorms.some(k => wordRe.test(k))) return 68
+    if (toolCompacts.some(t => t === qCompact || t.startsWith(qCompact)) || kwCompacts.some(k => k === qCompact || k.startsWith(qCompact))) return 60
     if (wordRe.test(positiveHay)) return 45
     // Allow compact unit match like "500kb" against "500 kb" or "600x600".
     if (/\d/.test(qCompact)) return 55
@@ -50,7 +53,11 @@ function scoreCapability(item, qNorm, qCompact, tokens) {
   let score = 0
   for (const token of tokens) {
     const tCompact = token.replace(/\s+/g, '')
-    if (kwNorms.some(k => k === token || k.split(' ').includes(token)) || nameNorm.split(' ').includes(token)) {
+    if (
+      toolNorms.some(t => t === token || t.split(' ').includes(token)) ||
+      kwNorms.some(k => k === token || k.split(' ').includes(token)) ||
+      nameNorm.split(' ').includes(token)
+    ) {
       score += 18
     } else if (positiveWords.some(w => w === token)) {
       score += 12
@@ -76,7 +83,7 @@ function matchUnsupported(qNorm, qCompact) {
   )
 }
 
-export function searchCatalog({ query = '', category = 'all', platform = 'all' } = {}) {
+export function searchCatalog({ query = '', category = 'all', platform = 'all', releaseOnly = false } = {}) {
   const qNorm = normalizeText(query)
   const qCompact = compactText(query)
   const tokens = qNorm ? qNorm.split(' ').filter(Boolean) : []
@@ -91,9 +98,16 @@ export function searchCatalog({ query = '', category = 'all', platform = 'all' }
     const score = qNorm ? scoreCapability(item, qNorm, qCompact, tokens) : 1
     if (score <= 0) continue
 
-    if (item.status === 'upcoming') {
-      // Surface upcoming features when explicitly searched, or separately when browsing.
-      upcomingMatches.push({ ...item, _score: score })
+    const inRelease = isInCurrentRelease(item.minVersion || '1.1.0')
+    const enriched = {
+      ...item,
+      _score: score,
+      inCurrentRelease: inRelease,
+      requiresVersion: inRelease ? null : (item.minVersion || '1.3.0')
+    }
+
+    if (releaseOnly && !inRelease) {
+      if (qNorm) upcomingMatches.push(enriched)
       continue
     }
 
@@ -102,8 +116,7 @@ export function searchCatalog({ query = '', category = 'all', platform = 'all' }
       if (state === 'unavailable') {
         if (qNorm) {
           unavailableForPlatform.push({
-            ...item,
-            _score: score,
+            ...enriched,
             platformReason: item.platformNotes?.[platform] || `${item.name} is not available on ${platform}.`
           })
         }
@@ -111,7 +124,7 @@ export function searchCatalog({ query = '', category = 'all', platform = 'all' }
       }
     }
 
-    supported.push({ ...item, _score: score })
+    supported.push(enriched)
   }
 
   const byScore = (a, b) => b._score - a._score

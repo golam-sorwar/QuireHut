@@ -1,5 +1,19 @@
 <script setup>
 import { platformSupport } from './catalog.js'
+
+function choose(anchor, event) {
+  event.stopPropagation()
+  if (typeof window === 'undefined') return
+  if (window.location.hash === anchor) {
+    event.preventDefault()
+    const el = document.getElementById(anchor.slice(1))
+    if (el) {
+      const navHeight = (document.querySelector('.VPNavBar')?.getBoundingClientRect().height || 64) +
+        (document.querySelector('.VPLocalNav')?.getBoundingClientRect().height || 0)
+      window.scrollTo({ top: Math.max(0, el.getBoundingClientRect().top + window.scrollY - navHeight - 16), behavior: 'auto' })
+    }
+  }
+}
 </script>
 
 <template>
@@ -10,7 +24,7 @@ import { platformSupport } from './catalog.js'
           <strong>{{ item.name }}</strong>
           <small>{{ item.os }} · {{ item.cpu }}</small>
         </div>
-        <a :href="item.anchor" @click.stop>Choose {{ item.name }}</a>
+        <a :href="item.anchor" @click="choose(item.anchor, $event)">Choose {{ item.name }}</a>
       </summary>
       <dl class="q-matrix-list">
         <div>

@@ -3,7 +3,8 @@
 export const everyday = [
   'index', 'start', 'download-safety', 'tools', 'whats-new', 'help', 'shortcuts',
   'troubleshooting', 'formats', 'limits', 'limitations', 'privacy',
-  'guides/pdfs', 'guides/images-scans', 'guides/spreadsheets', 'guides/markdown',
+  'guides/pdfs', 'guides/spreadsheets', 'guides/documents', 'guides/notes',
+  'guides/images-scans', 'guides/markdown',
   'guides/media-capture', 'guides/computer-care', 'guides/files-automation'
 ]
 export const technical = [

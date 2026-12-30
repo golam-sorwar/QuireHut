@@ -3,10 +3,12 @@ import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { withBase } from 'vitepress'
 import HeroScene from './HeroScene.vue'
 import Icon from './Icon.vue'
-import release from '../release-assets.json'
+import { CURRENT_RELEASE, isInCurrentRelease } from './catalog.js'
 import pdf from '../../screenshots/show-pdf.webp'
-import video from '../../screenshots/show-video.webp'
-import mail from '../../screenshots/email-sandbox.png'
+import spreadsheet from '../../screenshots/spreadsheet-studio.webp'
+import documentShot from '../../screenshots/document-studio.webp'
+import notesShot from '../../screenshots/notes.webp'
+import jsonShot from '../../screenshots/json-studio.png'
 import before from '../../screenshots/images-before.jpg'
 import after from '../../screenshots/images-after.jpg'
 import banner from '../../screenshots/images-banner.jpg'
@@ -14,13 +16,15 @@ import square from '../../screenshots/images-square.jpg'
 import portrait from '../../screenshots/images-portrait.jpg'
 
 const DOWNLOAD_URL = 'https://quirehut.golamsorwar.com/start.html'
+const has130 = isInCurrentRelease('1.3.0')
 
 const tools = [
   ['pdf', 'PDF editor', 'pdf', '/guides/pdfs.html#edit-a-pdf'],
+  ['data', 'Spreadsheets', 'table', '/guides/spreadsheets.html'],
+  ['docs', 'Documents', 'text', '/guides/documents.html'],
+  ['notes', 'Notes', 'book', '/guides/notes.html'],
   ['images', 'Images', 'image', '/guides/images-scans.html#resize-an-image'],
-  ['data', 'Data Studio', 'table', '/guides/spreadsheets.html#compare-spreadsheets-offline'],
-  ['video', 'Video & audio', 'media', '/guides/media-capture.html#convert-video-or-extract-audio'],
-  ['email', 'Email Sandbox', 'mail', '/developer-tools.html#email-sandbox']
+  ['dev', 'Developer Tools', 'code', '/developer-tools.html']
 ]
 const current = ref('pdf')
 const controls = ref()
@@ -67,37 +71,21 @@ const outputs = [
   [square, 'Form upload', '600 × 600', '14 KB', 600, 600],
   [portrait, 'Portrait', '480 × 600', '11 KB', 480, 600]
 ]
-const rows = [
-  ['same', 'INV-2042', 'Bramble & Co', '589.25', '589.25', 'Match'],
-  ['changed', 'INV-2043', 'Cedar Works', '998.50', '953.50', '−45.00'],
-  ['missing', 'INV-2045', 'Elm Studio', '1817.00', '', 'Not paid'],
-  ['changed', 'INV-2050', 'Juniper Labs', '1477.50', '1490.00', '+12.50'],
-  ['missing', 'INV-2058', 'Rowan Cycles', '2365.75', '', 'Not paid'],
-  ['extra', 'INV-2090', 'Zinnia Events', '', '640.00', 'No order']
-]
-const videoTools = [
-  ['Convert and compress', 'Change format or fit a size'],
-  ['Cut and split', 'Remove ranges, divide by chapters'],
-  ['Join clips', 'Put videos or songs together'],
-  ['Add or extract sound', 'Music, speech or the soundtrack'],
-  ['Subtitles', 'Draw, add, move or save'],
-  ['Record your screen', 'With sound where supported']
-]
 
 const promises = [
-  ['globe', 'Works offline', 'File tools run locally on your computer with no account.'],
-  ['shield', 'Originals stay safe', 'Results save as new copies unless you choose Replace.'],
-  ['help', 'Honest warnings', 'Tells you upfront if a format or limit cannot keep everything.'],
-  ['code', 'Free & open source', 'Apache 2.0 licence. No subscriptions or quotas.']
+  ['globe', 'Works offline', 'Documents, spreadsheets, notes and media stay on your computer with no account.'],
+  ['shield', 'Originals stay safe', 'Results save as new copies unless you explicitly choose Replace.'],
+  ['help', 'Honest warnings', 'Tells you upfront if a format or limit cannot preserve everything.'],
+  ['code', 'Free & open source', 'Apache 2.0 licence. No subscriptions, cloud lock-in or usage quotas.']
 ]
 
 const tasks = [
-  ['Compress a PDF to 500 KB', 'Hit strict upload limits and check small print at 200% zoom.', '/guides/pdfs.html#compress-a-pdf-to-500-kb', 'pdf'],
-  ['Compare two spreadsheets', 'Match orders against payments in Data Studio and export exceptions.', '/guides/spreadsheets.html#compare-spreadsheets-offline', 'table'],
-  ['Make a scan searchable', 'Run offline OCR in 60 bundled languages and straighten phone photos.', '/guides/images-scans.html#make-a-scan-searchable', 'scan'],
-  ['Redact or sign a PDF', 'Permanently remove sensitive text, fill forms or sign with a certificate.', '/guides/pdfs.html#redact-a-pdf', 'sign'],
-  ['Cut video & extract audio', 'Trim clips, convert formats, manage subtitles or record your screen.', '/guides/media-capture.html#convert-video-or-extract-audio', 'media'],
-  ['Map storage & clean caches', 'Find hidden space and duplicate files with reversible Safety Net recovery.', '/guides/computer-care.html', 'gauge']
+  ['PDFs, forms & redaction', 'Edit text in place, compress to 500 KB, redact permanently, fill forms and convert Office files.', '/guides/pdfs.html', 'pdf'],
+  ['Spreadsheet Studio', 'Edit Excel workbooks, write formulas and charts, or compare two spreadsheets offline.', '/guides/spreadsheets.html', 'table'],
+  ['Document Studio & Notes', 'Edit Word copies in page view with mail-merge letters, and keep local Markdown notes & reminders.', '/guides/documents.html', 'text'],
+  ['Pictures, scans & OCR', 'Make scans searchable in 60 bundled languages, resize ID photos and remove backgrounds.', '/guides/images-scans.html', 'scan'],
+  ['Video, audio & capture', 'Take screenshots, record your screen, trim or convert video, manage subtitles and extract audio.', '/guides/media-capture.html', 'media'],
+  ['Computer Care & files', 'Map disk space and duplicates with Safety Net recovery, bulk rename and run batch recipes.', '/guides/computer-care.html', 'gauge']
 ]
 
 const journey = [
@@ -106,20 +94,20 @@ const journey = [
   ['disk', 'Save a copy', 'report-edited.pdf']
 ]
 const contacts = [
-  ['Document & file processing', 'Local on your computer'],
+  ['Documents, spreadsheets & notes', 'Local on your computer'],
   ['Account or sign-in', 'Not needed'],
   ['Update checks', 'Off until you turn them on'],
-  ['Background downloads', 'Off until you turn them on']
+  ['Optional network features', 'Off until you explicitly opt in']
 ]
 const devLinks = [
-  ['layers', 'Developer Tools', 'JSON Studio, Email Sandbox, QR labels & more', '/developer-tools.html'],
-  ['terminal', 'Command line', 'Script batches and local test mail with quirehut-cli', '/cli.html'],
+  ['layers', 'Developer Tools', 'JSON Studio, Email Sandbox, API Studio, QR labels & more', '/developer-tools.html'],
+  ['terminal', 'Command line', 'Script batches, local test mail and API suites with quirehut-cli', '/cli.html'],
   ['code', 'Architecture', 'How the Rust engines and isolated workers fit together', '/architecture.html'],
   ['shield', 'Security model', 'Safeguards, platform differences and private reporting', '/security.html']
 ]
 const help = [
-  ['book', 'Complete user manual', 'Every tool, setting by setting', '/help.html'],
-  ['layers', 'What’s new', 'Current release and upcoming 1.3.0 preview', '/whats-new.html'],
+  ['book', 'Complete user manual', 'Every studio and setting in detail', '/help.html'],
+  ['layers', 'What’s new', 'Published download and latest studios', '/whats-new.html'],
   ['keys', 'Keyboard shortcuts', 'Work faster from the keyboard', '/shortcuts.html'],
   ['help', 'Troubleshooting', 'Fix installer warnings and file issues', '/troubleshooting.html']
 ]
@@ -131,12 +119,12 @@ const help = [
       <HeroScene />
       <div class="q-wrap">
         <a class="q-hero-badge" :href="withBase('/whats-new.html')">
-          <span class="q-hero-ver">{{ release.tag }}</span>
+          <span class="q-hero-ver">{{ CURRENT_RELEASE }}</span>
           <span>Windows, macOS &amp; Linux</span>
           <Icon name="arrow" :size="14" />
         </a>
-        <h1 id="welcome">Private desktop tools<br>for <em>everyday files</em></h1>
-        <p class="q-lead">Edit PDFs, resize photos, compare spreadsheets, trim video and check disk space offline — free and open source, without an account.</p>
+        <h1 id="welcome">Private desktop suite<br>for <em>everyday work</em></h1>
+        <p class="q-lead">Edit PDFs, spreadsheets, Word documents, notes, photos, video and disk space offline — free and open source, without an account.</p>
         <div class="q-actions">
           <a class="q-button q-button-main" :href="withBase('/start.html')"><Icon name="download" :size="18" />Download QuireHut</a>
           <a class="q-button q-button-ghost" :href="withBase('/tools.html')">Explore features<Icon name="arrow" :size="18" /></a>
@@ -149,7 +137,7 @@ const help = [
           </button>
         </div>
 
-        <div ref="controls" class="q-tabs" role="tablist" aria-label="See each tool at work" @keydown="select">
+        <div ref="controls" class="q-tabs" role="tablist" aria-label="See each studio at work" @keydown="select">
           <button
             v-for="[id, name, icon] in tools"
             :id="'tab-' + id"
@@ -171,6 +159,30 @@ const help = [
             <p class="q-note q-note-a"><strong>Type into the page</strong>Rewrite a paragraph where it stands</p>
             <p class="q-note q-note-b"><strong>Keep the look</strong>Set font, size, colour and spacing</p>
             <p class="q-note q-note-c"><strong>Manage pages</strong>Reorder, rotate, insert or delete</p>
+          </div>
+
+          <div id="scene-data" class="q-scene q-scene-pdf" :class="{ on: current === 'data' }" :inert="current !== 'data' ? '' : undefined" role="tabpanel" aria-labelledby="tab-data">
+            <a class="q-window" :href="spreadsheet" target="_blank" rel="noopener" aria-label="Enlarge the Spreadsheet Studio screenshot">
+              <img :src="spreadsheet" alt="A garden budget workbook with totals, formulas and a chart in Spreadsheet Studio" width="2560" height="1600" loading="lazy" decoding="async">
+            </a>
+            <p class="q-note q-note-a"><strong>Formulas &amp; charts</strong>Edit multi-sheet Excel workbooks offline</p>
+            <p class="q-note q-note-b"><strong>Compare tables</strong>Spot missing payments and changed rows</p>
+          </div>
+
+          <div id="scene-docs" class="q-scene q-scene-pdf" :class="{ on: current === 'docs' }" :inert="current !== 'docs' ? '' : undefined" role="tabpanel" aria-labelledby="tab-docs">
+            <a class="q-window" :href="documentShot" target="_blank" rel="noopener" aria-label="Enlarge the Document Studio screenshot">
+              <img :src="documentShot" alt="A garden report with a table and a numbered list on a page in Document Studio" width="2560" height="1600" loading="lazy" decoding="async">
+            </a>
+            <p class="q-note q-note-a"><strong>Real page view</strong>Margins, headers, contents list and PDF preview</p>
+            <p class="q-note q-note-b"><strong>Word copies</strong>Tracked suggestions and mail-merge letters</p>
+          </div>
+
+          <div id="scene-notes" class="q-scene q-scene-pdf" :class="{ on: current === 'notes' }" :inert="current !== 'notes' ? '' : undefined" role="tabpanel" aria-labelledby="tab-notes">
+            <a class="q-window" :href="notesShot" target="_blank" rel="noopener" aria-label="Enlarge the Notes and Reminders screenshot">
+              <img :src="notesShot" alt="A garden plan with ticked tasks and a table beside the list of notes in Notes and Reminders" width="2560" height="1600" loading="lazy" decoding="async">
+            </a>
+            <p class="q-note q-note-a"><strong>Plain local files</strong>Markdown notes stored in your chosen folder</p>
+            <p class="q-note q-note-b"><strong>Tasks &amp; links</strong>Reminders that jump back to PDF pages or cells</p>
           </div>
 
           <div id="scene-images" class="q-scene q-scene-images" :class="{ on: current === 'images' }" :inert="current !== 'images' ? '' : undefined" role="tabpanel" aria-labelledby="tab-images">
@@ -201,52 +213,19 @@ const help = [
             </div>
           </div>
 
-          <div id="scene-data" class="q-scene q-scene-data" :class="{ on: current === 'data' }" :inert="current !== 'data' ? '' : undefined" role="tabpanel" aria-labelledby="tab-data">
-            <div class="q-panel-box">
-              <div class="q-score">
-                <p><strong>24 orders against 23 payments</strong>Data Studio pairs rows by order number so you can verify missing or changed entries. <em>(Expanded into Spreadsheet Studio in upcoming 1.3.0.)</em></p>
-                <ul>
-                  <li class="same"><b>19</b>match</li>
-                  <li class="changed"><b>3</b>changed</li>
-                  <li class="missing"><b>2</b>not paid</li>
-                  <li class="extra"><b>1</b>no order</li>
-                </ul>
-              </div>
-              <table class="q-diff">
-                <thead><tr><th scope="col">Order</th><th scope="col">orders.csv</th><th scope="col">payments.csv</th><th scope="col">Result</th></tr></thead>
-                <tbody>
-                  <tr v-for="[kind, id, name, left, right, result] in rows" :key="id" :class="kind">
-                    <th scope="row">{{ id }}<small>{{ name }}</small></th>
-                    <td>{{ left || '—' }}</td><td>{{ right || '—' }}</td><td><span>{{ result }}</span></td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-          <div id="scene-video" class="q-scene q-scene-video" :class="{ on: current === 'video' }" :inert="current !== 'video' ? '' : undefined" role="tabpanel" aria-labelledby="tab-video">
-            <a class="q-window" :href="video" target="_blank" rel="noopener" aria-label="Enlarge the video tool screenshot">
-              <img :src="video" alt="Video converter with a preview, a timeline with two ranges removed and format settings" width="2466" height="1840" loading="lazy" decoding="async">
+          <div id="scene-dev" class="q-scene q-scene-pdf" :class="{ on: current === 'dev' }" :inert="current !== 'dev' ? '' : undefined" role="tabpanel" aria-labelledby="tab-dev">
+            <a class="q-window" :href="jsonShot" target="_blank" rel="noopener" aria-label="Enlarge the Developer Tools screenshot">
+              <img :src="jsonShot" alt="Developer Tools showing JSON Studio formatting an order beside the nine local developer utilities" width="2560" height="1600" loading="lazy" decoding="async">
             </a>
-            <ul>
-              <li v-for="[title, detail] in videoTools" :key="title"><strong>{{ title }}</strong>{{ detail }}</li>
-            </ul>
-          </div>
-
-          <div id="scene-email" class="q-scene q-scene-email" :class="{ on: current === 'email' }" :inert="current !== 'email' ? '' : undefined" role="tabpanel" aria-labelledby="tab-email">
-            <ol class="q-flow">
-              <li><Icon name="code" :size="20" /><strong>Your app sends mail</strong><span>A sign-up, invoice or reset</span></li>
-              <li class="q-catch"><Icon name="shield" :size="20" /><strong>QuireHut catches it</strong><span>Locally on the port you choose</span></li>
-              <li><Icon name="mail" :size="20" /><strong>You inspect it here</strong><span>Check widths, links and codes</span></li>
-            </ol>
-            <a class="q-window" :href="mail" target="_blank" rel="noopener" aria-label="Enlarge the Email Sandbox screenshot">
-              <img :src="mail" alt="The same captured sample email at desktop and mobile widths in Email Sandbox" width="2560" height="1600" loading="lazy" decoding="async">
-            </a>
-            <p class="q-safe"><Icon name="lock" :size="16" />Nothing is ever delivered to a real person, whatever address your app uses.</p>
+            <p class="q-note q-note-a"><strong>Nine local utilities</strong>JSON Studio, Email Sandbox, API Studio, QR labels &amp; more</p>
+            <p class="q-note q-note-b"><strong>Masked by default</strong>Secrets stay hidden in copied logs, HAR and .env diffs</p>
           </div>
         </div>
         <p class="q-guide-link">
           <a v-for="[id, name, , anchor] in tools" v-show="current === id" :key="id" :href="withBase(anchor)">Read the {{ name }} guide<Icon name="arrow" :size="16" /></a>
+          <span v-if="!has130 && ['data', 'docs', 'notes', 'dev'].includes(current)" class="q-avail-hint">
+            · Some new studios require 1.3.0 (<a :href="withBase('/whats-new.html')">see release status</a>)
+          </span>
         </p>
       </div>
     </section>
@@ -264,8 +243,8 @@ const help = [
     <section class="q-section q-wrap" aria-labelledby="what-would-you-like-to-do">
       <div class="q-section-bar">
         <div>
-          <h2 id="what-would-you-like-to-do">What would you like to do?</h2>
-          <p class="q-sub">Focused guides for {{ release.tag }}. Plain steps, real limits.</p>
+          <h2 id="what-would-you-like-to-do">Everything in one desktop suite</h2>
+          <p class="q-sub">Focused guides with real workflows, platform notes and clear limits.</p>
         </div>
         <a class="q-more" :href="withBase('/tools.html')">Search all features <span aria-hidden="true">→</span></a>
       </div>
@@ -282,7 +261,7 @@ const help = [
       <div class="q-private">
         <div>
           <h2 id="your-files-stay-on-your-computer">Your files stay on your computer</h2>
-          <p>Work on PDFs, photos, spreadsheets and media locally without creating an account or uploading your documents.</p>
+          <p>Work on PDFs, spreadsheets, Word documents, notes, photos and media locally without creating an account or uploading your files.</p>
           <div class="q-actions">
             <a class="q-button" :href="withBase('/start.html')"><Icon name="download" />Download and install</a>
             <a class="q-button q-button-plain" :href="withBase('/privacy.html')">Privacy and storage</a>
@@ -318,7 +297,7 @@ const help = [
         <div class="q-section-bar">
           <div>
             <h2 id="for-developers">Built for developers &amp; IT too</h2>
-            <p class="q-sub">Eight local Developer Tools in {{ release.tag }} plus command-line automation and open-source Rust engines.</p>
+            <p class="q-sub">Nine local Developer Tools plus command-line automation and open-source Rust engines.</p>
           </div>
           <a class="q-more" :href="withBase('/developers.html')">Developer overview <span aria-hidden="true">→</span></a>
         </div>

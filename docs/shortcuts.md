@@ -1,6 +1,6 @@
 # Keyboard shortcuts
 
-Use these default shortcuts while QuireHut is open. On Mac, ⌘ means Command, ⇧ means Shift and ⌥ means Option. Sections marked **Upcoming in version 1.3.0** apply to studios in development and are not in the **v1.1.0** installers yet.
+Use these default shortcuts while QuireHut is open. On Mac, ⌘ means Command, ⇧ means Shift and ⌥ means Option.
 
 | Action | macOS | Windows and Linux |
 | --- | --- | --- |
@@ -28,9 +28,7 @@ Undo affects the open document. To check a file on disk, [find the saved copy](h
 
 ## Spreadsheets, document previews and notes
 
-::: info Upcoming in version 1.3.0
-Cell editing, Word copies and Notes & Reminders arrive in upcoming version 1.3.0. In the current **v1.1.0** download, **Data Studio** supports **⌘F** / **Ctrl+F** for finding values in a table comparison.
-:::
+<AvailabilityNotice min="1.3.0" note="In v1.1.0 Data Studio, use ⌘F / Ctrl+F to search a table." />
 
 | Action | macOS | Windows and Linux |
 | --- | --- | --- |
@@ -87,9 +85,7 @@ In [JSON Studio](developer-tools.md#json-studio), use these keys while working i
 
 ## Browser
 
-::: info Upcoming in version 1.3.0
-**Browser** and the **request editor** below are in development for version 1.3.0 and are not included in the downloadable **v1.1.0** installers.
-:::
+<AvailabilityNotice min="1.3.0" />
 
 These shortcuts apply only while the separate **QuireHut Browser** window has focus. In the main QuireHut window, ⌘K / Ctrl+K stays reserved for **Find a tool** and ⌘H / Ctrl+H stays reserved for **Markdown: replace**. On Windows, click the Browser toolbar first when a page has the focus. On a Mac, ⌘H opens the Library here, so hide the window from the Dock instead.
 
@@ -112,7 +108,9 @@ These shortcuts apply only while the separate **QuireHut Browser** window has fo
 | Zoom in / out / reset | ⌘+ / ⌘- / ⌘0 | Ctrl++ / Ctrl+- / Ctrl+0 |
 | Close panel, find bar, or cancel review | Escape | Escape |
 
-### Request editor (upcoming in 1.3.0)
+### Request editor
+
+<AvailabilityNotice min="1.3.0" />
 
 In [the request editor](developer-tools.md#api-studio), these keys work anywhere in the project.
 

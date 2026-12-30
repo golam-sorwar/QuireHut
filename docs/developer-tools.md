@@ -4,7 +4,7 @@ outline: 2
 
 # Developer Tools {#developer-tools-and-email-sandbox}
 
-Open **All tools → Developer Tools**. Choose a tool from the list or type a task such as **Base64** or **cron** in **Search tools**. The current public download (**v1.1.0**) includes the first **eight** tools below, in the app’s order; **API Studio** is the ninth tool arriving in upcoming version **1.3.0**. The two text shortcuts share one set of tabs. Logs, settings, browser recordings and tokens share another. Switch tabs to return to a draft.
+Open **All tools → Developer Tools**. Choose a tool from the list or type a task such as **Base64** or **cron** in **Search tools**. The nine shortcuts below follow the app’s order. The two text shortcuts share one set of tabs. Logs, settings, browser recordings and tokens share another. Switch tabs to return to a draft.
 
 If your copy has **Structured Data** and **Code from JSON** as separate tools, those tasks now share [JSON Studio](#json-studio). Check the [release notes](https://github.com/golam-sorwar/QuireHut/releases) for your version.
 
@@ -16,11 +16,11 @@ Try **Load example** before pasting your own data. It replaces the example field
 
 JSON Studio combines **Structured Data** and **Code from JSON**. Choose **Load example** to explore two orders. For your own data, paste into **Input**, drop one UTF-8 file or choose **Open**. Switch views to work on the same data. The original stays on the left until you edit it or choose **Use as input**.
 
-![JSON Studio with the eight v1.1.0 Developer Tools in the sidebar and an order formatted beside its source](screenshots/json-studio.png)
+In **Table**, select **Open in Spreadsheet Studio** to pass the filtered rows and visible columns into a new tab (keeping leading zeros such as `00042` and long numeric identifiers). **Create sample data** makes five rows using the table shape, **Send sample email** delivers to a running local Email Sandbox project, and **Show original data** returns to the source.
 
-::: info Upcoming in version 1.3.0
-In version 1.3.0, the **Table** view adds **Open in Spreadsheet Studio** (keeping leading zeros such as `00042` and long numeric identifiers), **Create sample data** for five generated rows, **Show original data**, and **Send sample email** directly into a running local Email Sandbox project.
-:::
+![JSON Studio with the nine tools in the sidebar and an order formatted beside its source](screenshots/json-studio.png)
+
+<AvailabilityNotice min="1.3.0" note="JSON Studio ships in v1.1.0; Table hand-offs into Spreadsheet Studio and Email Sandbox require 1.3.0." />
 
 ### Format and check JSON
 
@@ -239,9 +239,7 @@ Use the tabs above the input to move between these utilities and [Text & Encodin
 
 ## API Studio {#api-studio}
 
-::: info Upcoming in version 1.3.0
-**API Studio** is in development on `main` for version 1.3.0 and is not yet included in the downloadable **v1.1.0** release (which ships the eight Developer Tools above).
-:::
+<AvailabilityNotice min="1.3.0" note="The first eight Developer Tools are included in v1.1.0." />
 
 Choose **Try an example** for a first answer: it opens three requests and a test server on this computer, ready for **Send**. Or choose **New project**, **Open project** or **Import**. The [command line](cli.md#run-a-local-api-project) can run a saved project against a local server with a row of data per run.
 

@@ -351,9 +351,11 @@ html:has(.q-search[open]) { overflow: hidden }
 .q-window { display: block; overflow: hidden; border-radius: 14px; background: var(--vp-c-bg); box-shadow: var(--q-frame); cursor: zoom-in }
 .q-window img { display: block; width: 100%; height: auto }
 .q-panel-box { display: grid; overflow: hidden; border-radius: 20px; background: var(--vp-c-bg); color: var(--vp-c-text-1); box-shadow: var(--q-frame) }
-.q-guide-link { min-height: 30px; margin-top: 26px }
+.q-guide-link { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px; min-height: 30px; margin-top: 22px }
 .q-guide-link a { display: inline-flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 600; color: var(--vp-c-brand-1) }
 .q-guide-link a:hover { text-decoration: underline; text-underline-offset: 4px }
+.q-avail-hint { font-size: 13.5px; color: var(--vp-c-text-2) }
+.q-avail-hint a { font-size: 13.5px; text-decoration: underline; text-underline-offset: 3px }
 
 /* PDF: the application, with notes resting on its edges */
 .q-scene-pdf { padding: 0 34px }

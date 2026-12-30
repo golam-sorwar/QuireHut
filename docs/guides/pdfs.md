@@ -24,11 +24,12 @@ If no result fits while keeping selectable text, review **What you can do**. Reb
 
 Correct a sentence or adjust layout without re-creating the document. Unchanged lines keep their original bytes and embedded fonts.
 
-- **Tool:** Open PDF → **Edit** (or **Pages** to reorder, rotate, insert or delete)
+- **Tools:** Open PDF → **Read and search**, **Edit**, **Add text and pictures**, **Highlight and comment**, **Find and replace text**, **Watermark PDF**, **Picture watermark for PDF**, **Page numbers**, **Page labels**
 
 1. Open the PDF and choose **Edit → Type** to click into a paragraph, or **Select** to move, resize or delete text, pictures and shapes.
-2. Keep **Layout: Preserve** to leave other items in place, or switch to **Flexible** and review the preview before clicking **Apply**.
-3. Choose **Save a copy** and compare line endings, page breaks and fonts against your original.
+2. Use **Find and replace text** to inspect every match before changing words, or **Highlight and comment** to mark notes.
+3. Keep **Layout: Preserve** to leave other items in place, or switch to **Flexible** and review the preview before clicking **Apply**.
+4. Choose **Save a copy** and compare line endings, page breaks and fonts against your original.
 
 Vertical writing cannot be edited, and tables edit one cell at a time. [Full PDF editor reference](../help.md#edit-a-pdf)
 
@@ -56,21 +57,33 @@ Complete application forms without printing or scanning.
 3. For a visible mark, choose **Add a visual signature or initials**, draw or type your mark, place it on the page and choose **Add to page**.
 4. Choose **Save a copy** and reopen it to verify every answer and signature.
 
-A visible mark does not verify identity. If the recipient requires a digital signature, use **Sign with a certificate** (`.p12` or `.pfx` file; system keychains are not used) as your final step. To fill many copies from a CSV list, see [fill many forms from a spreadsheet](../help.md#fill-many-forms-from-a-spreadsheet).
+A visible mark does not verify identity. If the recipient requires a digital signature, use **Sign with a certificate** (`.p12` or `.pfx` file; system keychains are not used) as your final step. Use **Build a form** to add fillable fields, **Fill many copies of a form** to populate a form from CSV, or **Form data to a file** to export field values as CSV, JSON or XFDF. See [fill many forms from a spreadsheet](../help.md#fill-many-forms-from-a-spreadsheet).
 
 ![The name and news columns mapped to fields for four copies of a PDF form](../screenshots/forms.webp)
 
 ## Merge, split and organise PDFs {#merge-pdfs}
 
-Combine a cover letter with supporting documents, extract specific pages, or rotate and crop pages.
+Combine a cover letter with supporting documents, pair front-and-back scans, extract or remove specific pages, resize pages or put several pages on one sheet.
 
-- **Tool:** **All tools → Merge** (or **Split**, **Extract pages**, **Organise pages**)
+- **Tools:** **All tools → Merge**, **Combine front and back scans**, **Split**, **Extract pages**, **Remove pages**, **Rotate pages**, **Crop pages**, **Organise pages**, **Change page size**, **Several pages per sheet**, **New PDF**
 
 1. Open **Merge** and choose your files. Drag files or use arrows to set the order.
 2. Leave **Start each file on a front page** off unless you need duplex front pages.
 3. Choose **Merge**, then **Save as…**, and verify page order in the combined copy.
 
 Keep digitally signed originals separately — their signatures do not authenticate a newly combined file.
+
+## Convert PDFs, Word, Excel, slides and web pages {#convert-pdfs-and-office}
+
+Turn Office documents, web pages, plain text or pictures into PDFs, or convert an existing PDF into Word, PowerPoint, Markdown, plain text, HTML, images or archival PDF/A-2b — all locally on your computer.
+
+- **To PDF:** **Documents to PDF** (Word `.docx`, `.odt`, `.rtf`), **Spreadsheet to PDF** (`.xlsx`, `.ods`, `.csv`), **Slides to PDF** (`.pptx`), **Web page or text to PDF**, **Images to PDF**, **PDF for archiving** (PDF/A-2b) and **PDF to greyscale**.
+- **From PDF:** **PDF to Word**, **PDF to PowerPoint**, **PDF to Markdown**, **PDF to text**, **PDF to web page**, **PDF to JPG / PNG / WebP** and **Extract pictures**.
+- **Requirements:** Modern formats (`.docx`, `.xlsx`, `.pptx`, `.odt`, `.rtf`, `.csv`, HTML, text) convert with built-in engines; older `.doc`, `.xls`, `.ppt` and `.odp` files require LibreOffice on your computer.
+
+1. Open the conversion tool from **All tools** (for example, **PDF to Word** or **Documents to PDF**) and add your file(s).
+2. Review format options and warnings (PDF-to-Word and PDF-to-PowerPoint layouts are approximate; scripts and remote assets are stripped from HTML).
+3. Choose **Convert**, then **Save as…**, and reopen the new copy to verify layout. [Check all supported document formats](../formats.md#documents)
 
 ## Convert a PDF table or statement to Excel {#convert-a-pdf-table-to-excel}
 
@@ -83,12 +96,14 @@ Pull structured rows out of a PDF report or bank statement so you can check tota
 2. If a table was missed, choose **Mark a table**, switch between **Columns** and **Rows** and drag lines onto cell edges.
 3. Choose **Create Excel file**, save the workbook and inspect both the data sheet and the **To check** sheet for uncertain cells or running-balance warnings.
 
-## Check, protect and compare documents {#check-and-protect}
+## Check, protect and compare PDFs {#check-and-protect}
 
-- **Check document:** Inspect every page for scans, hidden text (white, tiny, clipped or covered) and signatures.
-- **Clean before sharing:** Strip metadata and hidden details into a new copy.
-- **Protect PDF:** Encrypt with an open password (a forgotten password cannot be recovered).
-- **Compare documents:** Review differences between two PDF or Word copies.
+- **Protect PDF:** Encrypt a new PDF copy with an open password and permission settings. Passwords are never saved or logged — a forgotten password cannot be recovered.
+- **Remove password:** Save an unlocked copy of a PDF whose password you know.
+- **Clean before sharing & Title and details:** Strip metadata, comments and hidden details into a clean copy, or edit the document title and author fields.
+- **Flatten & Repair PDF:** Flatten form fields and annotations into page content, or recover readable pages from a damaged PDF.
+- **Check document & List comments:** Inspect every page for scans, hidden text (white, tiny, clipped or covered) and signatures, or export a list of comments.
+- **Compare documents:** Compare two **PDF** files side by side to review text and visual changes. *(For comparing Word `.docx` copies, use [Document Studio](documents.md#letters-and-compare).)*
 
 ## Print and booklet presets {#print-documents}
 

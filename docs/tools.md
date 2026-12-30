@@ -1,6 +1,6 @@
 # Features {#tool-guides}
 
-Search or filter every capability in the current public download (**v1.1.0**), or jump into a focused module guide below.
+Search or filter every implemented QuireHut capability by task, operating system or release availability, or open a focused module guide below.
 
 <FeatureExplorer />
 
@@ -13,7 +13,21 @@ Search or filter every capability in the current public download (**v1.1.0**), o
 #### [Merge, split and organise PDFs](guides/pdfs.md#merge-pdfs) {#merge-pdfs}
 #### [Convert a PDF table or statement to Excel](guides/pdfs.md#convert-a-pdf-table-to-excel) {#convert-a-pdf-table-to-excel}
 
-Also in this guide: [Edit text and pages](guides/pdfs.md#edit-a-pdf) · [Redact a PDF permanently](guides/pdfs.md#redact-a-pdf) · [Print and booklet presets](guides/pdfs.md#print-documents)
+Also in this guide: [Edit text and pages](guides/pdfs.md#edit-a-pdf) · [Redact a PDF permanently](guides/pdfs.md#redact-a-pdf) · [Convert PDF, Word, Excel & slides](guides/pdfs.md#convert-pdfs-and-office) · [Protect, check & compare PDFs](guides/pdfs.md#check-and-protect) · [Print and booklet presets](guides/pdfs.md#print-documents)
+
+### Spreadsheet Studio (formerly Data Studio) {#data-studio}
+
+#### [Edit workbooks & compare spreadsheets offline](guides/spreadsheets.md#compare-spreadsheets-offline) {#compare-spreadsheets-offline}
+#### [Find an order and save one campus](guides/spreadsheets.md#edit-workbooks) {#find-an-order-and-save-one-campus}
+
+Edit multi-sheet Excel workbooks with formulas, charts, slicers and saved views, or compare two spreadsheets offline.
+
+### Document Studio & Notes {#upcoming-in-1-3-0}
+
+#### [Edit Word documents and create mail-merge letters](guides/documents.md#edit-word-document) {#edit-word-document-guide}
+#### [Read a letter and set a reminder](guides/notes.md#local-notes) {#read-a-letter-and-set-a-reminder}
+
+[Document Studio guide](guides/documents.md) · [Notes & Reminders guide](guides/notes.md)
 
 ### Pictures and scans {#pictures-and-scans}
 
@@ -21,13 +35,7 @@ Also in this guide: [Edit text and pages](guides/pdfs.md#edit-a-pdf) · [Redact 
 #### [Resize an image](guides/images-scans.md#resize-an-image) {#resize-an-image}
 #### [Prepare an application photo (600 × 600 px under 200 KB)](guides/images-scans.md#resize-an-image) {#prepare-an-application-photo}
 
-Also in this guide: [Scan from a connected scanner](guides/images-scans.md#scan-from-a-device) · [Remove background and enlarge](guides/images-scans.md#remove-background-and-enlarge)
-
-### Data Studio (spreadsheets) {#data-studio}
-
-#### [Compare spreadsheets offline (orders vs payments in v1.1.0)](guides/spreadsheets.md#compare-spreadsheets-offline) {#compare-spreadsheets-offline}
-
-In **v1.1.0**, open **Data Studio** to compare, filter, clean and join spreadsheets offline. *(Renamed **Spreadsheet Studio** with full cell and chart editing in upcoming 1.3.0.)*
+Also in this guide: [Scan from a connected scanner](guides/images-scans.md#scan-from-a-device) · [Compress, convert & edit photos](guides/images-scans.md#compress-and-clean-photos) · [Remove background and enlarge](guides/images-scans.md#remove-background-and-enlarge)
 
 ### Markdown Studio {#markdown-studio}
 
@@ -46,15 +54,6 @@ Check [Windows, macOS and Linux recording differences](guides/media-capture.md#p
 
 [Space Map, Hidden space and duplicate finder](guides/computer-care.md#space-map-and-duplicates) · [Cleanup, Apps, Privacy and Safety Net Recovery](guides/computer-care.md#cleanup-apps-and-recovery)
 
-### Files and automation {#files-and-automation}
+### Files, automation & developer tools {#files-and-automation}
 
 [Bulk rename, folder sync and ZIP/TAR archives](guides/files-automation.md#files-rename-and-sync) · [Batch jobs, recipes, safe copy and upload checks](guides/files-automation.md#batch-and-safe-copy) · [Developer Tools](developer-tools.md)
-
-## Upcoming in version 1.3.0 {#upcoming-in-1-3-0}
-
-::: info Not in the v1.1.0 installers yet
-These workflows belong to studios in development for version 1.3.0. See [What’s new](whats-new.md#upcoming-1-3-0).
-:::
-
-#### [Find an order and save one campus (Spreadsheet Studio 1.3.0)](help.md#data-studio) {#find-an-order-and-save-one-campus}
-#### [Read a letter and set a reminder (Document Studio & Notes 1.3.0)](help.md#document-studio) {#read-a-letter-and-set-a-reminder}

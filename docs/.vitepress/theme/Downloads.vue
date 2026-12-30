@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { withBase } from 'vitepress'
 import Icon from './Icon.vue'
 import release from '../release-assets.json'
@@ -143,27 +143,49 @@ const hashToName = {
   '#download-linux': 'Linux'
 }
 
-function syncFromHash() {
-  if (typeof window === 'undefined') return
-  const mapped = hashToName[window.location.hash]
-  if (mapped) selected.value = mapped
-  else if (!window.location.hash) selected.value = ''
+function scrollToSection(id) {
+  if (typeof document === 'undefined' || !id) return
+  nextTick(() => {
+    requestAnimationFrame(() => {
+      const el = document.getElementById(id)
+      if (!el) return
+      const navHeight = (document.querySelector('.VPNavBar')?.getBoundingClientRect().height || 64) +
+        (document.querySelector('.VPLocalNav')?.getBoundingClientRect().height || 0)
+      const top = el.getBoundingClientRect().top + window.scrollY - navHeight - 16
+      window.scrollTo({ top: Math.max(0, top), behavior: 'auto' })
+    })
+  })
 }
 
-function choosePlatform(name) {
-  selected.value = name
+function syncFromHash(shouldScroll = false) {
+  if (typeof window === 'undefined') return
+  const hash = window.location.hash
+  const mapped = hashToName[hash]
+  if (mapped) {
+    selected.value = mapped
+    if (shouldScroll) scrollToSection(hash.slice(1))
+  } else if (!hash) {
+    selected.value = ''
+  }
+}
+
+function choosePlatform(os, event) {
+  selected.value = os.name
+  const targetHash = '#download-' + os.id
+  if (window.location.hash === targetHash) {
+    event?.preventDefault()
+    scrollToSection('download-' + os.id)
+  } else {
+    // Let the anchor update location.hash naturally, then guarantee exact scroll position after render.
+    scrollToSection('download-' + os.id)
+  }
 }
 
 const highlighted = computed(() => selected.value || (suggested.value !== 'mobile' ? suggested.value : ''))
 
-// Order platforms so the detected/selected one appears first on desktop, keeping DOM links intact.
-const orderedPlatforms = computed(() => {
-  const list = platforms.value
-  if (!highlighted.value) return list
-  const active = list.find(p => p.name === highlighted.value)
-  if (!active) return list
-  return [active, ...list.filter(p => p.name !== highlighted.value)]
-})
+function onHashOrPop() {
+  syncFromHash(true)
+}
 
 onMounted(() => {
   canShare.value = typeof navigator.share === 'function'
@@ -173,17 +195,17 @@ onMounted(() => {
   } else if (/Windows NT/.test(agent)) suggested.value = 'Windows'
   else if (/Macintosh/.test(agent)) suggested.value = 'macOS'
   else if (/Linux/.test(agent)) suggested.value = 'Linux'
-  syncFromHash()
-  window.addEventListener('hashchange', syncFromHash)
-  window.addEventListener('popstate', syncFromHash)
+  syncFromHash(Boolean(hashToName[window.location.hash]))
+  window.addEventListener('hashchange', onHashOrPop)
+  window.addEventListener('popstate', onHashOrPop)
 })
 
 onBeforeUnmount(() => {
   clearTimeout(copyTimer)
   clearTimeout(linkTimer)
   if (typeof window !== 'undefined') {
-    window.removeEventListener('hashchange', syncFromHash)
-    window.removeEventListener('popstate', syncFromHash)
+    window.removeEventListener('hashchange', onHashOrPop)
+    window.removeEventListener('popstate', onHashOrPop)
   }
 })
 </script>
@@ -225,7 +247,7 @@ onBeforeUnmount(() => {
         :key="os.id"
         :href="'#download-' + os.id"
         :class="{ current: highlighted === os.name }"
-        @click="choosePlatform(os.name)"
+        @click="choosePlatform(os, $event)"
       >
         {{ os.name }}
         <span v-if="suggested === os.name" class="jump-badge">Detected</span>
@@ -233,7 +255,7 @@ onBeforeUnmount(() => {
     </nav>
 
     <section
-      v-for="os in orderedPlatforms"
+      v-for="os in platforms"
       :id="'download-' + os.id"
       :key="os.name"
       :aria-labelledby="'download-heading-' + os.id"
@@ -386,7 +408,7 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  min-height: 40px;
+  min-height: 44px;
   padding: 0 14px;
   border: 1px solid var(--qh-border);
   border-radius: var(--qh-radius-pill);
@@ -411,7 +433,7 @@ onBeforeUnmount(() => {
 }
 
 .downloads section {
-  scroll-margin-top: 88px;
+  scroll-margin-top: 128px;
   border: 1px solid var(--qh-border);
   border-radius: var(--qh-radius-lg);
   padding: 18px;

@@ -5,7 +5,6 @@ import Icon from './Icon.vue'
 import { href } from './nav.js'
 import {
   CURRENT_RELEASE,
-  UPCOMING_VERSION,
   categories,
   platformFilters
 } from './catalog.js'
@@ -18,6 +17,7 @@ const DEFAULT_LIMIT = 8
 const query = ref('')
 const category = ref('all')
 const platform = ref('all')
+const releaseOnly = ref(false)
 const showAll = ref(false)
 let hydrated = false
 
@@ -25,12 +25,13 @@ const results = computed(() =>
   searchCatalog({
     query: query.value,
     category: category.value,
-    platform: platform.value
+    platform: platform.value,
+    releaseOnly: releaseOnly.value
   })
 )
 
 const hasFilters = computed(() =>
-  Boolean(query.value.trim() || category.value !== 'all' || platform.value !== 'all')
+  Boolean(query.value.trim() || category.value !== 'all' || platform.value !== 'all' || releaseOnly.value)
 )
 
 const visibleSupported = computed(() => {
@@ -52,11 +53,12 @@ const statusLabel = {
 function readStateFromUrlOrStorage() {
   if (typeof window === 'undefined') return
   const params = new URLSearchParams(window.location.search)
-  const hasParams = params.has('q') || params.has('cat') || params.has('os')
+  const hasParams = params.has('q') || params.has('cat') || params.has('os') || params.has('rel')
   if (hasParams) {
     query.value = params.get('q') || ''
     category.value = categories.some(c => c.id === params.get('cat')) ? params.get('cat') : 'all'
     platform.value = platformFilters.some(p => p.id === params.get('os')) ? params.get('os') : 'all'
+    releaseOnly.value = params.get('rel') === '1'
     return
   }
   try {
@@ -65,6 +67,7 @@ function readStateFromUrlOrStorage() {
       query.value = typeof saved.q === 'string' ? saved.q : ''
       category.value = categories.some(c => c.id === saved.cat) ? saved.cat : 'all'
       platform.value = platformFilters.some(p => p.id === saved.os) ? saved.os : 'all'
+      releaseOnly.value = Boolean(saved.rel)
       showAll.value = Boolean(saved.showAll)
     }
   } catch {
@@ -81,11 +84,13 @@ function syncState() {
   else url.searchParams.delete('cat')
   if (platform.value !== 'all') url.searchParams.set('os', platform.value)
   else url.searchParams.delete('os')
+  if (releaseOnly.value) url.searchParams.set('rel', '1')
+  else url.searchParams.delete('rel')
   window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash)
   try {
     sessionStorage.setItem(
       STORAGE_KEY,
-      JSON.stringify({ q: query.value, cat: category.value, os: platform.value, showAll: showAll.value })
+      JSON.stringify({ q: query.value, cat: category.value, os: platform.value, rel: releaseOnly.value, showAll: showAll.value })
     )
   } catch {
     // Ignore storage errors.
@@ -104,10 +109,11 @@ function reset() {
   query.value = ''
   category.value = 'all'
   platform.value = 'all'
+  releaseOnly.value = false
   showAll.value = false
 }
 
-watch([query, category, platform, showAll], syncState)
+watch([query, category, platform, releaseOnly, showAll], syncState)
 
 function onPopState() {
   readStateFromUrlOrStorage()
@@ -181,6 +187,13 @@ onUnmounted(() => {
             <option v-for="cat in categories" :key="cat.id" :value="cat.id">{{ cat.label }}</option>
           </select>
         </label>
+
+        <button
+          type="button"
+          class="q-pill-btn q-release-toggle"
+          :aria-pressed="releaseOnly"
+          @click="releaseOnly = !releaseOnly"
+        >In {{ CURRENT_RELEASE }} download</button>
       </div>
     </div>
 
@@ -189,10 +202,11 @@ onUnmounted(() => {
         <template v-if="results.supported.length">
           <strong>{{ results.supported.length }}</strong>
           {{ results.supported.length === 1 ? 'capability' : 'capabilities' }}
-          in {{ CURRENT_RELEASE }}<template v-if="platform !== 'all'"> for {{ platformLabel[platform] }}</template>
+          <template v-if="releaseOnly">in {{ CURRENT_RELEASE }}</template>
+          <template v-if="platform !== 'all'"> for {{ platformLabel[platform] }}</template>
         </template>
         <template v-else>
-          No released {{ CURRENT_RELEASE }} capability matches “{{ results.query }}”<template v-if="platform !== 'all'"> on {{ platformLabel[platform] }}</template>
+          No matching capability for “{{ results.query }}”<template v-if="platform !== 'all'"> on {{ platformLabel[platform] }}</template><template v-if="releaseOnly"> in {{ CURRENT_RELEASE }}</template>
         </template>
       </p>
       <button v-if="hasFilters" type="button" class="q-reset-btn" @click="reset">Reset filters</button>
@@ -231,7 +245,8 @@ onUnmounted(() => {
             <h3>{{ item.name }}</h3>
             <p class="q-feature-path">{{ item.path }}</p>
           </div>
-          <span v-if="item.status === 'optional'" class="qh-pill qh-pill-subtle">Optional setup</span>
+          <span v-if="item.requiresVersion" class="qh-pill qh-pill-upcoming">Requires {{ item.requiresVersion }}</span>
+          <span v-else-if="item.status === 'optional'" class="qh-pill qh-pill-subtle">Optional setup</span>
         </div>
 
         <p class="q-feature-summary">{{ item.summary }}</p>
@@ -269,19 +284,19 @@ onUnmounted(() => {
 
     <div v-if="hiddenCount > 0" class="q-more-wrap">
       <button type="button" class="qh-btn qh-btn-secondary" @click="showAll = true">
-        Show all {{ results.supported.length }} capabilities in {{ CURRENT_RELEASE }} (+{{ hiddenCount }} more)
+        Show all {{ results.supported.length }} capabilities (+{{ hiddenCount }} more)
       </button>
     </div>
 
-    <!-- Upcoming 1.3.0 matches shown explicitly when searched -->
-    <div v-if="results.query && results.upcomingMatches.length" class="q-notice-stack" role="region" aria-label="Upcoming in 1.3.0">
+    <!-- Shown when "In current download" filter hides an implemented next-release capability -->
+    <div v-if="results.query && results.upcomingMatches.length" class="q-notice-stack" role="region" aria-label="Requires newer release">
       <div v-for="item in results.upcomingMatches" :key="item.id" class="q-status-card is-upcoming">
         <div>
-          <span class="qh-pill qh-pill-upcoming">Upcoming in {{ UPCOMING_VERSION }} · Not in {{ CURRENT_RELEASE }}</span>
+          <span class="qh-pill qh-pill-upcoming">Requires {{ item.requiresVersion }} · Current download is {{ CURRENT_RELEASE }}</span>
           <strong>{{ item.name }}</strong>
           <p>{{ item.summary }}</p>
         </div>
-        <a :href="withBase(href(item.link))" @click="saveScroll">Read {{ UPCOMING_VERSION }} preview →</a>
+        <a :href="withBase(href(item.link))" @click="saveScroll">Open guide →</a>
       </div>
     </div>
 
@@ -295,27 +310,6 @@ onUnmounted(() => {
       <p>Try simpler words, reset filters, or check <a :href="withBase('/limitations.html')">what QuireHut can’t do yet</a>.</p>
       <button type="button" class="q-reset-btn" @click="reset">Show all features</button>
     </div>
-
-    <!-- Compact collapsible upcoming 1.3.0 preview list when browsing without a query -->
-    <details v-if="!results.query && results.upcomingMatches.length" class="q-upcoming-box">
-      <summary>
-        <span>
-          <strong>In development for version {{ UPCOMING_VERSION }}</strong>
-          <small>{{ results.upcomingMatches.length }} upcoming studios — not included in {{ CURRENT_RELEASE }} installers yet</small>
-        </span>
-        <Icon name="chevron" :size="18" />
-      </summary>
-      <ul class="q-upcoming-list">
-        <li v-for="item in results.upcomingMatches" :key="item.id">
-          <span class="q-chip"><Icon :name="item.icon" :size="17" /></span>
-          <div>
-            <strong>{{ item.name }} <span class="qh-pill qh-pill-upcoming">Upcoming {{ UPCOMING_VERSION }}</span></strong>
-            <p>{{ item.summary }}</p>
-            <a :href="withBase(href(item.link))" @click="saveScroll">Preview details →</a>
-          </div>
-        </li>
-      </ul>
-    </details>
   </section>
 </template>
 

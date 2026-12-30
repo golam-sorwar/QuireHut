@@ -1,5 +1,6 @@
 import DefaultTheme from 'vitepress/theme'
 import { defineAsyncComponent, h, inject, onMounted, onUnmounted } from 'vue'
+import AvailabilityNotice from './AvailabilityNotice.vue'
 import ImageLightbox from './ImageLightbox.vue'
 import NavMenu from './NavMenu.vue'
 import NavScreen from './NavScreen.vue'
@@ -72,6 +73,7 @@ export default {
     'layout-bottom': () => [h(SiteFooter), h(ImageLightbox)]
   }),
   enhanceApp({ app, router }) {
+    app.component('AvailabilityNotice', AvailabilityNotice)
     app.component('Welcome', defineAsyncComponent(() => import('./Welcome.vue')))
     app.component('Downloads', defineAsyncComponent(() => import('./Downloads.vue')))
     app.component('FeatureExplorer', defineAsyncComponent(() => import('./FeatureExplorer.vue')))

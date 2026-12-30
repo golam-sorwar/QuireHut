@@ -17,7 +17,7 @@ Add an invisible text layer to scanned letters, receipts or handouts so you can 
 2. Select **Languages in the document**. Leave **Redo earlier recognition** off to work only on pages without text.
 3. Choose **Recognise text**, then **Save as…**. Open the saved PDF and search for a word visible on a scanned page.
 
-Text recognition can misread names or small/shadowed print. Use **Check recognised text** to review uncertain words before relying on them. [OCR language tests](../recognition.md)
+Text recognition can misread names or small/shadowed print. Use **Check recognised text** to review uncertain words, or **Text and positions from scans** to export words with their page coordinates before relying on them. [OCR language tests](../recognition.md)
 
 ## Scan directly from a scanner {#scan-from-a-device}
 
@@ -43,12 +43,13 @@ Save photos at exact pixel dimensions — such as a 1200 × 630 web banner or a 
 3. Under **Export**, confirm the output format, optional **Size limit** and whether photo location details are stripped (location is removed by default).
 4. Choose **Save a copy** and verify the saved dimensions and byte size before uploading.
 
-## Compress, convert and clean photos {#compress-and-clean-photos}
+## Compress, convert, edit and clean photos {#compress-and-clean-photos}
 
 - **Compress image:** Shrink JPG, PNG or WebP files toward a target file size and inspect pixel-level changes at 100%, 200% or 400% with **Divider**, **Side by side** or **Difference** view.
 - **Convert:** Switch between JPG, PNG, WebP, AVIF, TIFF, GIF, BMP and ICO with clear warnings if transparency, animation or HDR changes.
-- **Remove photo details:** Strip GPS location and camera metadata into a clean copy.
-- **Straighten a page photo & Clean up scans:** Drag corners around a photographed page, level skew and remove punch holes.
+- **Crop image, Rotate and flip, Light and colour & Text, shapes and blur:** Trim edges, rotate or mirror photos, adjust exposure and colour, or add callouts and solid/blurred areas inside the picture editor.
+- **Straighten a page photo & Clean up scans:** Drag corners around a photographed page, level skew and remove punch holes or dark borders.
+- **Contact sheet & Remove photo details:** Arrange a folder of pictures onto a printable sheet, or strip GPS location and camera metadata into a clean copy.
 
 ![A divider compares the original portrait and the smaller JPG in Compress image](../screenshots/compress.webp)
 

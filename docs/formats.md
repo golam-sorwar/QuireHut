@@ -38,7 +38,7 @@ You can open JFIF pictures as JPEGs. Icons can contain several sizes. QuireHut o
 
 ## Documents
 
-In the current public download (**v1.1.0**), use **Data Studio** to compare, filter, clean and join CSV, TSV, Excel, JSON, XML, HTML and Markdown tables, and use the conversions below for PDF, Office and Markdown files.
+Use the conversions below for PDF, Office and Markdown files, or open files directly in **Spreadsheet Studio**, **Document Studio** and **Notes & Reminders**.
 
 | From | To | How |
 | --- | --- | --- |
@@ -59,11 +59,9 @@ In the current public download (**v1.1.0**), use **Data Studio** to compare, fil
 
 To [make a scanned PDF searchable](guides/images-scans.md#make-a-scan-searchable), select the languages in the document. Most common languages are included.
 
-### Upcoming in version 1.3.0: Document Studio, Spreadsheet Studio and Notes
+### Document Studio, Spreadsheet Studio and Notes
 
-::: info Not in the v1.1.0 installers yet
-The formats below belong to **Document Studio**, full workbook editing in **Spreadsheet Studio**, **Notes & Reminders**, and the **request editor**, all in development for version 1.3.0.
-:::
+<AvailabilityNotice min="1.3.0" note="Table comparisons in Data Studio and the conversions above are included in v1.1.0." />
 
 [Document Studio](help.md#document-studio) can edit selected words in a DOCX copy, including words with different fonts or colours in the same paragraph. Add links, footnotes, nested lists, tables and pictures. You can edit regular Word tables and change the page settings, headers and footers of every section. In [page view](help.md#writing-across-pages), use the ruler to set margins and paragraph indents. The contents list updates its page numbers as you type. The Word copy saves the list as a field. Check columns and final page breaks in **PDF preview**.
 
@@ -147,9 +145,7 @@ Developers and IT can read about [video encoders on each system](limitations-ref
 
 ## Browser preview
 
-::: info Upcoming in version 1.3.0
-Browser and Writing Assistant are in development for version 1.3.0 and are not in the downloadable **v1.1.0** installers.
-:::
+<AvailabilityNotice min="1.3.0" />
 
 Reader Mode accepts public HTTPS pages and plain text in UTF-8. It displays text and links without running site scripts. The [Linux development preview](help.md#test-a-local-project-on-linux) also opens interactive HTTPS pages and local web projects that allow access. It is not in the installers.
 

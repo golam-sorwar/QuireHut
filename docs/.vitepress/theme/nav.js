@@ -6,12 +6,14 @@ export const sections = [
     id: 'tools',
     text: 'Features',
     link: '/tools',
-    summary: 'Search individual tools by task or platform and open focused guides.',
+    summary: 'Search individual tools across PDFs, spreadsheets, documents, notes, media and developer utilities.',
     pages: [
       'tools',
       'guides/pdfs',
-      'guides/images-scans',
       'guides/spreadsheets',
+      'guides/documents',
+      'guides/notes',
+      'guides/images-scans',
       'guides/markdown',
       'guides/media-capture',
       'guides/computer-care',
@@ -19,13 +21,13 @@ export const sections = [
     ],
     items: [
       ['layers', 'All features', 'Search by task, file type or platform', '/tools'],
-      ['pdf', 'PDFs and forms', 'Compress, redact, edit, sign and merge', '/guides/pdfs'],
+      ['pdf', 'PDFs and forms', 'Compress, redact, edit, convert and sign', '/guides/pdfs'],
+      ['table', 'Spreadsheet Studio', 'Edit workbooks, formulas, charts and compare', '/guides/spreadsheets'],
+      ['text', 'Document Studio', 'Edit Word copies, letters and PDF previews', '/guides/documents'],
+      ['book', 'Notes & Reminders', 'Local Markdown notes, checklists and alerts', '/guides/notes'],
       ['image', 'Pictures and scans', 'Resize, crop, OCR and straighten', '/guides/images-scans'],
-      ['table', 'Data Studio', 'Compare and clean spreadsheets offline', '/guides/spreadsheets'],
-      ['text', 'Markdown Studio', 'Write reports and export to PDF', '/guides/markdown'],
       ['media', 'Video, audio & capture', 'Record, cut, convert and extract sound', '/guides/media-capture'],
-      ['gauge', 'Computer Care', 'Space map, caches and safe recovery', '/guides/computer-care'],
-      ['layers', 'Files and automation', 'Batch jobs, safe copy and recipes', '/guides/files-automation']
+      ['gauge', 'Computer Care & files', 'Space map, caches, safe copy and batches', '/guides/computer-care']
     ]
   },
   {
@@ -92,5 +94,5 @@ export const developerTools = [
   ['scan', 'QR & Barcodes', 'Create codes and print PDF labels', '#qr-barcodes'],
   ['pen', 'Design & Web Helpers', 'Preview HTML and check contrast', '#design-web-helpers'],
   ['terminal', 'Dev Utilities', 'Regex, UUIDs, Unix time and cron', '#dev-utilities'],
-  ['code', 'API Studio', 'Upcoming in 1.3.0: test local servers and requests', '#api-studio']
+  ['code', 'API Studio', 'Test local servers, mocks and opt-in requests', '#api-studio']
 ]
