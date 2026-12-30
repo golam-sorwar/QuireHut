@@ -1,6 +1,6 @@
 //! What the reader promises about unusual, damaged and hostile messages.
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use ff_mail::mime::{parse_mail, split_headers, MAX_HEADER_BYTES, MAX_PARTS};
+use ff_mail::mime::{parse_mail, split_headers, ParsedMail, MAX_HEADER_BYTES, MAX_PARTS};
 use ff_mail::validate::{activation_links, inspect_links, reset_links};
 use std::time::{Duration, Instant};
 
@@ -274,6 +274,138 @@ fn text_made_from_html_leaves_out_styles_scripts_and_comments() {
     );
     assert_eq!(mail.text, "Top Hello Jane, it’s €5 &lt; &unknown; R&D");
     assert_eq!(mail.preview, "Top Hello Jane, it’s €5 &lt; &unknown; R&D");
+}
+
+fn html_mail(html: &str) -> ParsedMail {
+    parse_mail(format!("Content-Type: text/html; charset=utf-8\r\n\r\n{html}").as_bytes())
+}
+
+#[test]
+fn text_made_from_html_leaves_out_hidden_parts_however_they_are_written() {
+    for (html, text) in [
+        ("<p>One</p><!-- a note --><p>Two</p>", "One\n Two"),
+        ("<p>One</p><!--\r\n<p>hidden > text</p>\r\n--><p>Two</p>", "One\n Two"),
+        ("A<!-- x -->B<!-- y -->C", "A B C"),
+        ("A<!---->B", "A B"),
+        ("A<!-->B-->C", "A C"),
+        ("<p>One</p><script>var a = \"<p>no</p>\";</script><p>Two</p>", "One\n Two"),
+        ("<SCRIPT type=\"text/javascript\" src=x>alert(1)</Script\n ><p>Two</p>", "Two"),
+        ("<style media=\"all\">p{color:red}</style>Text", "Text"),
+        ("<STYLE>b{}</STYLE >Text", "Text"),
+        (
+            "<html><head><meta charset=utf-8><title>Subject</title><style>a{}</style></head><body>Body</body></html>",
+            "Body",
+        ),
+        ("<HEAD\nlang=en><link rel=x></HEAD\t>Body", "Body"),
+        ("<title>Hidden</title>Shown", "Shown"),
+        ("<TiTlE lang=en>x</tItLe   >Y", "Y"),
+        // A longer name is another element, and its text is shown.
+        (
+            "<header>Top</header><heading>x</heading><styled>y</styled><titles>z</titles><scripts>w</scripts>",
+            "Top x y z w",
+        ),
+        ("<script\u{e9}>x</script\u{e9}>y", "x y"),
+        // The part that opens first decides where the hidden text ends.
+        ("<script>a<!-- b -->c</script>D", "D"),
+        ("<!-- <script>a</script> -->E", "E"),
+        ("<style>a</style>b</style>c", "b c"),
+        ("<script>var s = \"</script>\";</script>After", "\"; After"),
+        ("<script/>x</script>y", "y"),
+        ("<script>a</script foo>b</script>c", "c"),
+        ("<p>Gr\u{fc}\u{df}e</p><style>\u{e9}{}</style><p>\u{20ac}5</p>", "Gr\u{fc}\u{df}e\n \u{20ac}5"),
+        (
+            "<head><title>T</title></head><body><!-- a --><style>b{}</style><script>c()</script><p>Text</p><!-- d --></body>",
+            "Text",
+        ),
+    ] {
+        assert_eq!(html_mail(html).text, text, "{html:?}");
+    }
+}
+
+/// A browser hides everything after such an opening. The reader shows it, so that no text of a damaged message is lost.
+#[test]
+fn an_opening_that_is_never_closed_hides_nothing_after_it() {
+    for (html, text) in [
+        ("<p>Before</p><!-- never closed <p>After</p>", "Before\n After"),
+        (
+            "<p>Before</p><!-- never closed, no tag after",
+            "Before\n<!-- never closed, no tag after",
+        ),
+        (
+            "<p>Before</p><script>var a = 1; <p>After</p>",
+            "Before\n var a = 1; After",
+        ),
+        ("<p>Before</p><style>p{} <p>After</p>", "Before\n p{} After"),
+        ("<head><title>T<p>After</p>", "T After"),
+        ("<p>Before</p><script src=x", "Before\n<script src=x"),
+        ("<p>Before</p><title lang=en After", "Before\n<title lang=en After"),
+        // Parts that do close after it are still left out.
+        ("<!-- open <p>One</p><style>p{}</style><p>Two</p>", "One\n Two"),
+        ("<!-- a -->One<!-- b Two", "One<!-- b Two"),
+        ("<script>a</script>One<script>b Two", "One b Two"),
+        ("<style>a{}</style>One<head>Two<title>Three", "One Two Three"),
+    ] {
+        assert_eq!(html_mail(html).text, text, "{html:?}");
+    }
+}
+
+#[test]
+fn the_text_of_a_link_leaves_out_hidden_parts_too() {
+    let mail = html_mail(
+        "<a href=\"https://example.test/a\">Go <!-- hidden --><b>now</b><style>x{}</style></a> \
+<a href=\"https://example.test/b\"><!-- open Read</a> \
+<a href=\"https://example.test/c\"><script>x()</script>More</a> \
+<a href=\"https://example.test/d\"><title>t Read <!-- a -->on</a>",
+    );
+    let texts: Vec<&str> = mail.links.iter().map(|link| link.text.as_str()).collect();
+    assert_eq!(texts, ["Go now", "<!-- open Read", "More", "t Read on"]);
+}
+
+/// An opening that never closes, before parts that do close, once sent every later search to the end of the
+/// message, so the time grew with the square of the size. The time is compared with an ordinary message of the
+/// same size, so that the speed of the machine matters little.
+#[test]
+fn html_with_openings_that_never_close_is_read_about_as_fast_as_ordinary_html() {
+    const SIZE: usize = 512 * 1024;
+    let message = |lead: &str, unit: &str, tail: &str| {
+        format!(
+            "Content-Type: text/html\r\n\r\n{lead}{}{tail}",
+            unit.repeat(SIZE / unit.len())
+        )
+    };
+    let time = |raw: &str| {
+        let started = Instant::now();
+        parse_mail(raw.as_bytes());
+        started.elapsed()
+    };
+    let ordinary = message("", "<p>Hello <b>Jane</b>, your code is 123456.</p>\r\n", "");
+    for (lead, unit, tail) in [
+        ("", "<!-- note ", ""),
+        ("", "<script>x ", ""),
+        ("", "<style x", ""),
+        ("", "<!-- a <style>b</style> ", ""),
+        ("", "<!-- \u{e9} <style>b</style> ", ""),
+        ("", "<script>a <!-- b --> ", ""),
+        ("", "<style x <!-- b --> ", ""),
+        ("", "<head>a <!-- b --> ", ""),
+        ("", "<title>a <!-- b --> ", ""),
+        ("<a href=https://example.test/>", "<!-- a <style>b</style> ", "</a>"),
+    ] {
+        let hostile = message(lead, unit, tail);
+        // The best of three taken in turn, so that one busy moment does not decide.
+        let (mut usual, mut took) = (Duration::MAX, Duration::MAX);
+        for _ in 0..3 {
+            usual = usual.min(time(&ordinary));
+            took = took.min(time(&hostile));
+            if took <= usual * 10 {
+                break;
+            }
+        }
+        assert!(
+            took <= usual * 10,
+            "{unit:?} took {took:?}, an ordinary message {usual:?}"
+        );
+    }
 }
 
 #[test]

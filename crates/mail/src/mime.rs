@@ -854,8 +854,76 @@ pub(crate) fn decode_entities(text: &str) -> String {
     out
 }
 
+/// Where something is first found at or after a point. The points asked for never go back, so an answer holds
+/// until they pass it, and the text is searched once however many openings ask.
+#[derive(Default)]
+struct Ahead {
+    asked: bool,
+    found: Option<(usize, usize)>,
+}
+
+impl Ahead {
+    fn at_or_after(&mut self, at: usize, search: impl FnOnce() -> Option<(usize, usize)>) -> Option<(usize, usize)> {
+        if !self.asked || self.found.is_some_and(|(start, _)| start < at) {
+            self.found = search();
+            self.asked = true;
+        }
+        self.found
+    }
+}
+
+/// The elements whose content a reader never sees: the last letters of each name, and its closing tag. Those
+/// letters tell an opening apart, because a pattern that takes capitals for small letters also takes `ſ` for the
+/// `s` that starts a name.
+const HIDDEN_ELEMENTS: [(&[u8], &str); 4] = [
+    (b"ipt", r"(?i)</script\s*>"),
+    (b"yle", r"(?i)</style\s*>"),
+    (b"ead", r"(?i)</head\s*>"),
+    (b"tle", r"(?i)</title\s*>"),
+];
+
+/// Puts one blank where a comment, style, script, head or title was. An opening without its closing stays, with
+/// the text after it. The time grows with the size, because every search for a closing goes on where the last ended.
+fn without_hidden(html: &str) -> String {
+    static OPENING: OnceLock<Option<Regex>> = OnceLock::new();
+    static CLOSINGS: [OnceLock<Option<Regex>>; 4] =
+        [OnceLock::new(), OnceLock::new(), OnceLock::new(), OnceLock::new()];
+    let Some(opening) = regex(&OPENING, r"(?i)<(?:!--|(?:script|style|head|title)\b)") else {
+        return html.to_string();
+    };
+    let mut comment_end = Ahead::default();
+    let mut tag_end = Ahead::default();
+    let mut closings: [Ahead; 4] = Default::default();
+    let mut out = String::with_capacity(html.len());
+    let (mut kept, mut at) = (0, 0);
+    while let Some(found) = opening.find_at(html, at) {
+        at = found.end();
+        let name = found.as_str().as_bytes();
+        let element = HIDDEN_ELEMENTS.iter().position(|(last, _)| {
+            name.len() > last.len() && name[name.len() - last.len()..].eq_ignore_ascii_case(last)
+        });
+        let hidden = match element {
+            None => comment_end.at_or_after(at, || html[at..].find("-->").map(|i| (at + i, at + i + 3))),
+            Some(n) => tag_end
+                .at_or_after(at, || html[at..].find('>').map(|i| (at + i, at + i + 1)))
+                .and_then(|(_, inside)| {
+                    closings[n].at_or_after(inside, || {
+                        let closing = regex(&CLOSINGS[n], HIDDEN_ELEMENTS[n].1)?.find_at(html, inside)?;
+                        Some((closing.start(), closing.end()))
+                    })
+                }),
+        };
+        if let Some((_, end)) = hidden {
+            out.push_str(&html[kept..found.start()]);
+            out.push(' ');
+            (kept, at) = (end, end);
+        }
+    }
+    out.push_str(&html[kept..]);
+    out
+}
+
 fn plain_from_html(html: &str) -> String {
-    static HIDDEN: OnceLock<Option<Regex>> = OnceLock::new();
     static BREAK: OnceLock<Option<Regex>> = OnceLock::new();
     static BLOCK: OnceLock<Option<Regex>> = OnceLock::new();
     static TAG: OnceLock<Option<Regex>> = OnceLock::new();
@@ -865,9 +933,7 @@ fn plain_from_html(html: &str) -> String {
         Some(re) => re.replace_all(text, by).into_owned(),
         None => text.to_string(),
     };
-    // What a reader never sees: comments, styles, scripts and the head.
-    let hidden = r"(?is)<!--.*?-->|<script\b[^>]*>.*?</script\s*>|<style\b[^>]*>.*?</style\s*>|<head\b[^>]*>.*?</head\s*>|<title\b[^>]*>.*?</title\s*>";
-    let s = replace(html, regex(&HIDDEN, hidden), " ");
+    let s = without_hidden(html);
     let s = replace(&s, regex(&BREAK, r"(?i)<br\s*/?>"), "\n");
     let s = replace(&s, regex(&BLOCK, r"(?i)</(p|div|tr|li|h[1-6])>"), "\n");
     let s = decode_entities(&replace(&s, regex(&TAG, r"(?s)<[^>]+>"), " "));
@@ -1113,5 +1179,71 @@ Content-Transfer-Encoding: quoted-printable\r\n\
             "\u{FFFD}\u{FFFD}\u{FFFD}\u{FFFD}\u{FFFD}"
         );
         assert_eq!(decode_bytes(&[0x80, 0xE9], Some("iso-8859-1")), "\u{0080}é");
+    }
+
+    /// One pattern over the whole text says plainly what is hidden. It takes too long for a long hostile message,
+    /// but it is a second reader for short ones.
+    #[test]
+    fn hidden_parts_are_the_ones_that_one_pattern_over_the_whole_text_finds() {
+        let pattern = r"(?is)<!--.*?-->|<script\b[^>]*>.*?</script\s*>|<style\b[^>]*>.*?</style\s*>|<head\b[^>]*>.*?</head\s*>|<title\b[^>]*>.*?</title\s*>";
+        let whole = Regex::new(pattern).unwrap();
+        let pieces = [
+            "<!--",
+            "-->",
+            "<!-->",
+            "--",
+            "-",
+            "!",
+            "<",
+            ">",
+            "<script",
+            "<script>",
+            "<SCRIPT type=x>",
+            "<script/>",
+            "</script>",
+            "</SCRIPT \n>",
+            "</script",
+            "</script x>",
+            "<style>",
+            "<Style a='>'>",
+            "</style>",
+            "</STYLE\t>",
+            "<head>",
+            "<HEAD lang=en",
+            "</head>",
+            "</Head >",
+            "<header>",
+            "</header>",
+            "<title>",
+            "</title>",
+            "</TITLE  >",
+            "<titles>",
+            "<\u{17f}tyle>",
+            "<\u{17f}cript x",
+            "</\u{17f}cript>",
+            "<script\u{e9}>",
+            "<head\u{301}>",
+            "<p>",
+            "</p>",
+            " ",
+            "\r\n",
+            "text",
+            "\u{e9}",
+            "\u{20ac}",
+        ];
+        let mut state = 0x2545_F491_4F6C_DD1Du64;
+        let mut next = |below: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % below as u64) as usize
+        };
+        for _ in 0..50_000 {
+            let mut html = String::new();
+            for _ in 0..next(16) {
+                html.push_str(pieces[next(pieces.len())]);
+            }
+            assert_eq!(without_hidden(&html), whole.replace_all(&html, " "), "{html:?}");
+        }
     }
 }
