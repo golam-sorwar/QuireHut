@@ -2,6 +2,7 @@
 
 ## Unreleased · Work across studios
 
+- When a typed request that names several steps cannot be fully understood, the search box says so beside the closest tools instead of staying quiet.
 - Go to a spreadsheet range and review the visible cells before filling or clearing them. Find the keyboard shortcuts in View.
 - Expand nested JSON lists in a reusable recipe. Check the row count after each step.
 - Preview task priority and repeat dates before saving. Repeat on chosen weekdays or from the day you finish.

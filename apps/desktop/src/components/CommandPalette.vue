@@ -160,7 +160,8 @@ const groups = computed(() => {
   return groups;
 });
 const found = computed(() => groups.value.flatMap((g) => g.rows));
-const missed = computed(() => (!found.value.length || found.value.some((r) => 'command' in r) ? searched.value.missed : ''));
+// An instruction that failed to parse says so beside the tool rows it found.
+const missed = computed(() => searched.value.missed);
 watch([query, found], ([q, list], [last, previous]) => {
   // A provider can finish while someone is moving through the list with the keyboard.
   const key = previous[at.value]?.key;

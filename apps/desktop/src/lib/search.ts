@@ -499,5 +499,11 @@ export function findAnything(query: string, installed: string[] = [], usual: str
     const related = closest(query);
     if (related.length) return { rows: related.map((tool) => ({ key: tool.id, tool })), closest: true, missed: reading.missed };
   }
-  return { rows: [...there, ...rows], missed: tools.length || there.length ? '' : reading.missed };
+  // A joined instruction that failed to parse still says so beside the tools it
+  // found; a bare name keeps quiet about the parser.
+  const joined = /\s(?:and|then)\s/.test(q);
+  return {
+    rows: [...there, ...rows],
+    missed: joined ? reading.missed : tools.length || there.length ? '' : reading.missed,
+  };
 }
