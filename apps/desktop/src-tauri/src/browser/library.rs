@@ -454,7 +454,7 @@ fn load(dir: &Path) -> Result<Option<Vec<Url>>> {
             || !reader::allowed(&url)
             || url.domain().ok_or(UNAVAILABLE)?.split('.').any(opaque_v1)
             || url.path_segments().ok_or(UNAVAILABLE)?.any(opaque_v1)
-            || !matches!(address::classify(line, ""), address::Intent::Read(_))
+            || !address::saved(line)
         {
             return Err(UNAVAILABLE);
         }
@@ -475,6 +475,29 @@ mod tests {
 
     fn url(text: &str) -> Url {
         Url::parse(text).unwrap()
+    }
+
+    #[test]
+    fn older_saved_names_stay_readable_after_tighter_rules() {
+        let (_home, dir) = root();
+        fs::create_dir_all(&dir).unwrap();
+        // The second name was valid when it was saved; a newer rule refuses
+        // it today. The whole list must not become unreadable because of it.
+        fs::write(
+            dir.join(FILE),
+            "https://example.org/news\nhttps://example.org/idToken\n",
+        )
+        .unwrap();
+        // The list stays readable: the entry a newer rule would refuse today
+        // is hidden and the library is read-only, so the file keeps its bytes.
+        let library = Library::new(Some(dir.clone()));
+        let view = library.snapshot(None);
+        assert_eq!(view["bookmarks"].as_array().map(|list| list.len()), Some(1));
+        assert_eq!(view["readOnly"], true);
+        assert_eq!(
+            fs::read_to_string(dir.join(FILE)).unwrap(),
+            "https://example.org/news\nhttps://example.org/idToken\n"
+        );
     }
 
     #[test]

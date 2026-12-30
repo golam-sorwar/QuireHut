@@ -257,22 +257,39 @@ fn search(input: &str, engine: &str) -> Intent {
         if !topic && (sensitive(word) || (lower != word && sensitive(&lower))) {
             return PRIVATE;
         }
+        // A Unicode spelling can hide a local name, so also check the
+        // canonical host label the address bar would navigate to.
+        let mut forms = vec![lower.clone()];
+        if !lower.is_ascii() {
+            if let Some(domain) = Url::parse(&format!("https://{bare}"))
+                .ok()
+                .and_then(|url| url.domain().map(str::to_owned))
+            {
+                forms.push(search_comparison(&domain));
+            }
+        }
         if (single
             && (word.contains('-')
                 || (word.contains(char::is_numeric) && !short_number(word))
-                || matches!(
-                    lower.trim_matches(|c: char| !c.is_alphanumeric()),
-                    "home" | "private" | "admin" | "server" | "proxy" | "workstation"
-                )))
+                || forms.iter().any(|form| {
+                    matches!(
+                        form.trim_matches(|c: char| !c.is_alphanumeric()),
+                        "home" | "private" | "admin" | "server" | "proxy" | "workstation"
+                    )
+                })))
             // A zero-padded machine number can follow a hyphen as in db-01.
-            || lower.match_indices("-0").any(|(i, _)| {
-                lower[..i].ends_with(char::is_alphabetic) && lower[i + 2..].starts_with(char::is_numeric)
+            || forms.iter().any(|form| {
+                form.match_indices("-0").any(|(i, _)| {
+                    form[..i].ends_with(char::is_alphabetic) && form[i + 2..].starts_with(char::is_numeric)
+                })
             })
-            || lower.split(|c: char| !c.is_alphanumeric()).any(|part| {
-                // Use the same host spelling as navigation, without resolving it.
-                local_label(part)
-                    || (!part.is_ascii() && Url::parse(&format!("https://{part}"))
-                        .is_ok_and(|url| url.domain().is_some_and(local_label)))
+            || forms.iter().any(|form| {
+                form.split(|c: char| !c.is_alphanumeric()).any(|part| {
+                    // Use the same host spelling as navigation, without resolving it.
+                    local_label(part)
+                        || (!part.is_ascii() && Url::parse(&format!("https://{part}"))
+                            .is_ok_and(|url| url.domain().is_some_and(local_label)))
+                })
             })
         {
             return Intent::Reject("For a local site, enter its full address. Nothing was sent.");
@@ -373,7 +390,18 @@ pub fn submitted(input: &str, engine: &str) -> Intent {
     search(word, engine)
 }
 
+/// The shape a saved v1 address always had. Name rules tighten over time,
+/// so a saved list is validated without them and never becomes unreadable
+/// because a newer rule would refuse one of its entries today.
+pub(super) fn saved(input: &str) -> bool {
+    matches!(address_intent(input, "", false), Intent::Read(_))
+}
+
 pub fn classify(input: &str, engine: &str) -> Intent {
+    address_intent(input, engine, true)
+}
+
+fn address_intent(input: &str, engine: &str, filter_names: bool) -> Intent {
     if input.contains(['\\', '@']) {
         return PRIVATE;
     }
@@ -407,7 +435,7 @@ pub fn classify(input: &str, engine: &str) -> Intent {
     if let Some(intent) = encoded_search(&url) {
         return intent;
     }
-    if sensitive(input)
+    if filter_names && sensitive(input)
         || (!explicit && looks_like_file(host))
         || url.port() == Some(0)
         || host.ends_with('.')
@@ -631,6 +659,9 @@ mod tests {
             "check (db-01)",
             "look up ℓocalhost",
             "localhoſt",
+            "ſerver",
+            "ℎome",
+            "check db-⓪①",
             "broadcasthost",
             "payroll?users",
             "find printer, please",

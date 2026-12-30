@@ -209,7 +209,14 @@ fn read(dir: &Path) -> Result<Option<Preferences>, ()> {
     if bytes.len() as u64 > MAX_BYTES {
         return Err(());
     }
-    serde_json::from_slice(&bytes).map(Some).map_err(|_| ())
+    // A saved list keeps only the object shape the settings dialog writes.
+    // Other shapes never existed in a valid file, so treat them as damage
+    // and keep the original bytes instead of guessing their meaning.
+    let value = serde_json::from_slice::<serde_json::Value>(&bytes).map_err(|_| ())?;
+    if !value.is_object() {
+        return Err(());
+    }
+    serde_json::from_value(value).map(Some).map_err(|_| ())
 }
 
 #[derive(Default)]
@@ -797,6 +804,19 @@ mod tests {
         reopened.load_resources(Some(&dir));
         reopened.resource_snapshot(&mut snap);
         assert_eq!(snap["idleMinutes"], 1);
+    }
+
+    #[test]
+    fn a_positional_file_never_turns_session_reopening_on() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().canonicalize().unwrap();
+        let array = r#"["balanced",0,0,true,false,true]"#;
+        fs::write(dir.join(FILE), array).unwrap();
+        let mut tabs = Tabs::<()>::default();
+        tabs.load_resources(Some(&dir));
+        assert!(!tabs.reopens());
+        // The unrecognised file keeps its bytes instead of being replaced.
+        assert_eq!(fs::read_to_string(dir.join(FILE)).unwrap(), array);
     }
 
     #[test]
