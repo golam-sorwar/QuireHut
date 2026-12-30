@@ -118,6 +118,8 @@ In the Linux preview, opening a website link in another tab requires a user gest
 
 Reader Mode sends an honest `QuireHutReader/<version> (+https://github.com/golam-sorwar/QuireHut)` User-Agent. External handoff opens only the reviewed safe address, which may omit private details or use a site root. If no safe address exists, handoff is unavailable rather than falling back to the rejected original. No sign-in state is transferred.
 
+Reader bounds the number of empty cells a table can add to Markdown Studio. It sends unusually sparse tables as lists so a short article cannot fill the preview with empty cells.
+
 With **Keep unfinished work** on, a non-private Browser draft can remain in its private local data folder. Turning recovery off stops new copies without deleting an earlier Browser draft. A conflicting saved draft pauses recovery until explicit replacement. A transfer to Markdown Studio removes the matching Browser recovery record only after the broker confirms durable receipt for that exact transfer and revision; newer edits stay separate. Opening a tab alone is not proof of recovery. Explicit discard checks the saved revision before removal. Website fields and sign-ins are not recovered. Disabling Browser and resetting features are not general data-erasure actions.
 
 Read the [Browser security notes](docs/security.md#browser-and-writing-boundary) for routing and permission limits. Verify behavior on each shipped engine before enabling it. An isolated helper is still a user process. Private pipes cannot protect against a malicious executable running as that user. Report a profile crossover, private-service request, unrequested disclosure, surviving relay or unexpected permission grant privately.

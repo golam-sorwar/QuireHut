@@ -789,6 +789,8 @@ Choose the moon to darken the current site. Browser remembers the choice for tha
 
 In Reader Mode, choose **Send to Studio** to open the whole article as a new Markdown document in the main window. Sending again from the same loaded article returns to the open document without replacing your edits. Reload the article to send a fresh copy. The draft includes a source address only when safe to save, without the query or fragment. Browser says so if the article is too long to send. You can also send a draft from Writing Assistant. Private tabs cannot send anything.
 
+If a table has more columns than headings, Studio leaves the extra headings blank. If a few rows are much wider than the rest, you may see a list with one item per row. Check the layout of tables with merged cells before sharing.
+
 Wait for Browser to confirm that Markdown Studio opened the draft. With **Keep unfinished work** on, Browser reports whether a recovery copy is available. Opening a tab alone is not proof of recovery. If the message asks you to save, save the document before closing. A confirmed transfer can remove the matching Browser recovery copy; newer edits stay separate.
 
 In Markdown Studio, select words in the source and choose **Send to** on the bottom bar. Choose **Notes & Reminders** or **Document Studio** to copy just those words. You can use this with an article from Reader Mode too.
