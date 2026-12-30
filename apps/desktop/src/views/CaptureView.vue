@@ -5,6 +5,7 @@ import AppIcon from '@/components/AppIcon.vue';
 import ModalDialog from '@/components/ModalDialog.vue';
 import SegmentedControl from '@/components/SegmentedControl.vue';
 import type { MenuEntry } from '@/components/work/action';
+import NoticeLine from '@/components/work/NoticeLine.vue';
 import SidePanel from '@/components/work/SidePanel.vue';
 import StatusBar from '@/components/work/StatusBar.vue';
 import StudioHeader from '@/components/work/StudioHeader.vue';
@@ -39,12 +40,13 @@ import {
   registerCaptureOwner,
   support,
   webview,
+  type CaptureCleanupItem,
   type Host,
   type Sink,
 } from '@/lib/capture';
-import { bytes } from '@/lib/format';
+import { bytes, plural } from '@/lib/format';
 import { combo, label } from '@/lib/shortcuts';
-import { activeId, notify, saveSettings, settings, unsaved } from '@/lib/store';
+import { activeId, notify, report, saveSettings, settings, unsaved } from '@/lib/store';
 import type { IconName } from '@/lib/icons';
 
 type Mode = 'screenshot' | 'record' | 'inspect';
@@ -145,6 +147,50 @@ function toggleSearchText() {
 function toggleStoreTitles() {
   setCaptureSetting('storeTitles', !settings.capture.storeTitles);
 }
+interface CleanPlan {
+  days: number;
+  items: CaptureCleanupItem[];
+  count: number;
+  bytes: number;
+}
+const cleanPlan = ref<CleanPlan | null>(null);
+async function chooseCleanAge(days: number) {
+  if (!days) {
+    cleanPlan.value = null;
+    setCaptureSetting('cleanAfterDays', 0);
+    return;
+  }
+  if (!sink.cleanPreview) {
+    setCaptureSetting('cleanAfterDays', days);
+    return;
+  }
+  try {
+    const plan = await sink.cleanPreview(days);
+    const items = plan.items ?? [];
+    cleanPlan.value = {
+      days,
+      items,
+      count: plan.count ?? items.length,
+      bytes: plan.bytes ?? items.reduce((sum, item) => sum + (item.bytes ?? 0), 0),
+    };
+  } catch (e) {
+    report(e);
+  }
+}
+async function confirmCleanAge() {
+  const plan = cleanPlan.value;
+  if (!plan) return;
+  cleanPlan.value = null;
+  setCaptureSetting('cleanAfterDays', plan.days);
+  if (sink.clean && plan.items.length) {
+    try {
+      await sink.clean(plan.days);
+    } catch (e) {
+      report(e);
+    }
+  }
+  await takes.refreshStorage();
+}
 async function deleteStoredWords() {
   deleteWordsOpen.value = false;
   if (await words.forgetAll()) notify('Deleted', 'Stored picture words were removed.');
@@ -188,6 +234,7 @@ const allTakes = computed<TakeSummary[]>(() => {
 });
 const countLabel = computed(() => (allTakes.value.length === 1 ? '1 capture' : `${allTakes.value.length} captures`));
 const totalBytes = computed(() => allTakes.value.reduce((sum, item) => sum + (item.bytes || 0), 0));
+const spaceUsed = computed(() => takes.storageStatus?.usedBytes ?? totalBytes.value);
 const counts = computed<Record<string, number>>(() => {
   const list = allTakes.value;
   return {
@@ -479,6 +526,16 @@ const menus = computed<Record<string, readonly MenuEntry[]>>(() => {
       { label: 'Search captures', icon: 'search', run: focusSearch },
       { label: 'Search text in pictures', checked: settings.capture.searchText, run: toggleSearchText },
       { label: 'Store window titles', checked: settings.capture.storeTitles, run: toggleStoreTitles },
+      {
+        label: 'Clean up captures after',
+        divide: true,
+        items: [
+          { label: 'Never', checked: settings.capture.cleanAfterDays === 0, run: () => void chooseCleanAge(0) },
+          { label: '7 days', checked: settings.capture.cleanAfterDays === 7, run: () => void chooseCleanAge(7) },
+          { label: '30 days', checked: settings.capture.cleanAfterDays === 30, run: () => void chooseCleanAge(30) },
+          { label: '90 days', checked: settings.capture.cleanAfterDays === 90, run: () => void chooseCleanAge(90) },
+        ],
+      },
       { label: 'All captures', checked: !placeTag.value && place.value === 'all', run: () => pickPlace('all'), divide: true },
       { label: 'Unsaved captures', checked: place.value === 'unsaved', run: () => pickPlace('unsaved') },
       { label: 'Favourites', checked: place.value === 'favourites', run: () => pickPlace('favourites') },
@@ -549,6 +606,13 @@ onMounted(async () => {
     monitors.value = await nativeCaptureMonitors();
   }
   void takes.refreshStorage().finally(() => (loadingTakes.value = false));
+  const cleanDays = settings.capture.cleanAfterDays;
+  if ([7, 30, 90].includes(cleanDays) && sink.clean) {
+    void sink
+      .clean(cleanDays)
+      .then(() => takes.refreshStorage())
+      .catch(() => undefined);
+  }
 });
 
 unsaved.set(
@@ -741,10 +805,19 @@ onBeforeUnmount(() => {
       </SidePanel>
     </div>
 
+    <NoticeLine
+      v-if="takes.undoOffer"
+      class="undo-line"
+      tone="info"
+      data-testid="undo-discard"
+      :message="takes.undoOffer.message"
+      :action="{ label: 'Undo', run: () => void takes.undoDiscard() }"
+    />
+
     <StatusBar>
       <span class="row status-facts">
         <span class="clip" role="status">{{ countLabel }}</span>
-        <span class="clip muted">{{ bytes(totalBytes) }} used</span>
+        <span class="clip muted num" data-testid="space-used">{{ bytes(spaceUsed) }} used</span>
       </span>
       <template #right>
         <span v-if="recordingLabel !== 'Not recording'" class="row recording-state">
@@ -768,6 +841,30 @@ onBeforeUnmount(() => {
       <div class="actions">
         <button type="button" class="btn danger" @click="takes.confirmDiscardTarget">Discard it</button>
         <button type="button" class="btn primary" autofocus @click="takes.discardTarget = null">Keep it</button>
+      </div>
+    </ModalDialog>
+    <ModalDialog v-if="cleanPlan" title="Remove old captures?" @close="cleanPlan = null">
+      <p class="muted">
+        <template v-if="cleanPlan.count">
+          {{ plural(cleanPlan.count, 'capture') }} older than {{ plural(cleanPlan.days, 'day') }} ({{ bytes(cleanPlan.bytes) }})
+          will be removed. Favourites, unsaved recordings and captures in use stay.
+        </template>
+        <template v-else>
+          No captures are older than {{ plural(cleanPlan.days, 'day') }}. Favourites, unsaved recordings and captures in use stay.
+        </template>
+      </p>
+      <ul v-if="cleanPlan.items.length" class="cleanup-list scroll">
+        <li v-for="item in cleanPlan.items.slice(0, 20)" :key="item.take" class="row">
+          <span class="clip grow">{{ item.title || (item.kind === 'recording' ? 'Recording' : 'Screenshot') }}</span>
+          <span v-if="item.bytes" class="muted num">{{ bytes(item.bytes) }}</span>
+        </li>
+        <li v-if="cleanPlan.items.length > 20" class="muted">and {{ cleanPlan.items.length - 20 }} more</li>
+      </ul>
+      <div class="actions">
+        <button type="button" class="btn quiet" @click="cleanPlan = null">Keep captures</button>
+        <button type="button" class="btn danger" data-testid="confirm-cleanup" @click="confirmCleanAge">
+          {{ cleanPlan.count ? 'Remove old captures' : 'Save setting' }}
+        </button>
       </div>
     </ModalDialog>
     <ModalDialog v-if="deleteWordsOpen" title="Delete stored words?" @close="deleteWordsOpen = false">
@@ -802,6 +899,22 @@ onBeforeUnmount(() => {
   padding: 0 8px;
   font-size: 12px;
   white-space: nowrap;
+}
+.undo-line {
+  margin: 0 var(--gap-3);
+}
+.cleanup-list {
+  display: grid;
+  gap: var(--gap-1);
+  max-height: 180px;
+  margin: var(--gap-2) 0;
+  padding: 0;
+  font-size: 13px;
+  list-style: none;
+}
+.cleanup-list li {
+  gap: var(--gap-3);
+  min-width: 0;
 }
 .regions {
   display: grid;

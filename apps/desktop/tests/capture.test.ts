@@ -783,6 +783,7 @@ describe('the page', () => {
     settings.ocrLanguages = ['eng'];
     settings.capture.searchText = false;
     settings.capture.storeTitles = true;
+    settings.capture.cleanAfterDays = 0;
     bridge.call.mockReset().mockImplementation(async (name: string) => {
       if (name === 'pickFiles') return [picture('photo.png')];
       if (name === 'open') return { session: 's1', info: { type: 'image' }, warnings: [] };
@@ -1983,6 +1984,106 @@ describe('the page', () => {
       ),
     ).toBe(false);
     w2.unmount();
+  });
+
+  it('shows the space captures use in the status bar', async () => {
+    const sink = {
+      ...store(),
+      list: vi.fn(async () => []),
+      preview: vi.fn(async () => undefined),
+      status: vi.fn(async () => ({
+        freeBytes: 100_000,
+        spareBytes: 200,
+        segmentLimit: 512,
+        takesCount: 2,
+        unsavedCount: 0,
+        usedBytes: 123_456,
+      })),
+    };
+    const w = page(world().host, sink);
+    await settle();
+    expect(at(w, 'space-used').text()).toBe('123 KB used');
+    w.unmount();
+  });
+
+  it('shows what clean-up will remove before the first clean-up and saves the age', async () => {
+    const plan = { items: [{ take: 'old', title: 'Old report', kind: 'screenshot', bytes: 2048 }], count: 1, bytes: 2048 };
+    const sink = {
+      ...store(),
+      list: vi.fn(async () => []),
+      preview: vi.fn(async () => undefined),
+      cleanPreview: vi.fn(async () => plan),
+      clean: vi.fn(async () => ({ ...plan, removed: 1 })),
+    };
+    const w = page(world().host, sink);
+    await settle();
+    await w.find('.studio-head .titles button[data-title="View"]').trigger('click');
+    const group = w.findAll('button').find((b) => b.text().includes('Clean up captures after'));
+    expect(group).toBeDefined();
+    await group!.trigger('click');
+    const seven = w.findAll('button').find((b) => b.text() === '7 days');
+    expect(seven).toBeDefined();
+    await seven!.trigger('click');
+    await settle();
+    expect(sink.cleanPreview).toHaveBeenCalledWith(7);
+    expect(w.text()).toContain('Remove old captures?');
+    expect(w.text()).toContain('Old report');
+    expect(settings.capture.cleanAfterDays).toBe(0);
+    await at(w, 'confirm-cleanup').trigger('click');
+    await settle();
+    expect(sink.clean).toHaveBeenCalledWith(7);
+    expect(settings.capture.cleanAfterDays).toBe(7);
+    expect(w.text()).not.toContain('Remove old captures?');
+    w.unmount();
+  });
+
+  it('offers undo for ten seconds after a discard and restores the capture', async () => {
+    const sink = {
+      ...store(),
+      list: vi.fn(async () => []),
+      preview: vi.fn(async () => undefined),
+      restore: vi.fn(async () => undefined),
+      purgeDiscarded: vi.fn(async () => 1),
+    };
+    sink.keep.mockResolvedValue(picture('Screen picture.png', 'shot'));
+    const w = page(world().host, sink);
+    await settle();
+    await at(w, 'take-picture').trigger('click');
+    await settle();
+    await at(w, 'discard-picture').trigger('click');
+    await settle();
+    expect(sink.drop).toHaveBeenCalledWith('take1');
+    expect(at(w, 'undo-discard').exists()).toBe(true);
+    await at(w, 'undo-discard').find('button').trigger('click');
+    await settle();
+    expect(sink.restore).toHaveBeenCalledWith('take1');
+    expect(at(w, 'undo-discard').exists()).toBe(false);
+    w.unmount();
+  });
+
+  it('removes a discarded capture after the ten second undo window', async () => {
+    const sink = {
+      ...store(),
+      list: vi.fn(async () => []),
+      preview: vi.fn(async () => undefined),
+      purgeDiscarded: vi.fn(async () => 1),
+    };
+    sink.keep.mockResolvedValue(picture('Screen picture.png', 'shot'));
+    const w = page(world().host, sink);
+    await settle();
+    await at(w, 'take-picture').trigger('click');
+    await settle();
+    vi.useFakeTimers();
+    await at(w, 'discard-picture').trigger('click');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(at(w, 'undo-discard').exists()).toBe(true);
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(sink.purgeDiscarded).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(2);
+    expect(sink.purgeDiscarded).toHaveBeenCalledTimes(1);
+    expect(at(w, 'undo-discard').exists()).toBe(false);
+    vi.useRealTimers();
+    w.unmount();
   });
 });
 

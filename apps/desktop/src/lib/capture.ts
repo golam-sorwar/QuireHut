@@ -287,6 +287,22 @@ export interface CaptureStorageStatus {
   segmentLimit: number;
   takesCount: number;
   unsavedCount: number;
+  usedBytes?: number;
+}
+
+export interface CaptureCleanupItem {
+  take: string;
+  title?: string;
+  kind?: string;
+  bytes?: number;
+  createdAt?: number;
+}
+
+export interface CaptureCleanupPlan {
+  items: CaptureCleanupItem[];
+  count?: number;
+  bytes?: number;
+  removed?: number;
 }
 
 export interface Sink {
@@ -316,6 +332,14 @@ export interface Sink {
   ): Promise<void>;
   status?(): Promise<CaptureStorageStatus>;
   segment?(take: string): Promise<{ segment: number; segments: number; bytes: number }>;
+  /** Brings back a recently discarded capture while its undo offer is shown. */
+  restore?(take: string): Promise<void>;
+  /** Finishes removals for discarded captures whose undo window has passed. */
+  purgeDiscarded?(): Promise<unknown>;
+  /** Lists the captures an age in days would remove. */
+  cleanPreview?(days: number): Promise<CaptureCleanupPlan>;
+  /** Removes the captures an age in days allows, returning what went. */
+  clean?(days: number): Promise<CaptureCleanupPlan>;
 }
 export const application: Sink = {
   start: (made, label) => take({ step: 'start', made, ...(label ? { label } : {}) }),
@@ -334,6 +358,10 @@ export const application: Sink = {
   meta: (id, info) => take({ step: 'meta', take: id, ...info }),
   status: () => take({ step: 'status' }),
   segment: (id) => take({ step: 'segment', take: id }),
+  restore: (id) => take({ step: 'restore', take: id }),
+  purgeDiscarded: () => take({ step: 'purge' }),
+  cleanPreview: (days) => take({ step: 'cleanpreview', days }),
+  clean: (days) => take({ step: 'clean', days }),
 };
 const PIECE = 4 << 20;
 async function handOver(sink: Sink, id: string, at: number, bytes: Uint8Array, segment?: number): Promise<void> {

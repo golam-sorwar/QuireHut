@@ -21,7 +21,6 @@ const props = defineProps<{
   files?: OpenedFile[];
 }>();
 const emit = defineEmits<{ inspect: [] }>();
-const sink = props.sink;
 const takes = props.takes;
 let gone = false;
 
@@ -46,14 +45,12 @@ function forgetPicture(dropTake = true) {
   const p = picture.value;
   if (!p) return;
   closeSession(p.session);
-  if (dropTake && p.take && !takes.handed.has(p.take)) {
-    const idx = takes.sessionTakes.findIndex((t) => t.take === p.take);
-    if (idx >= 0) takes.sessionTakes.splice(idx, 1);
-    void sink.drop(p.take).catch(() => undefined);
-  }
   picture.value = null;
   problem.value = '';
   clearTools();
+  if (dropTake && p.take && !takes.handed.has(p.take)) {
+    void takes.discardTake(p.take);
+  }
 }
 
 async function show(file: OpenedFile, take?: string, alreadySaved = false) {

@@ -111,6 +111,7 @@ export function useTakes(sink: Sink, session: CaptureSession, hooks: TakeHooks) 
   });
   onBeforeUnmount(() => {
     gone = true;
+    clearUndoTimer();
     document.removeEventListener('visibilitychange', onVisibility);
   });
 
@@ -283,6 +284,57 @@ export function useTakes(sink: Sink, session: CaptureSession, hooks: TakeHooks) 
   }
 
   const discardTarget = ref<string | null>(null);
+  const undoOffer = ref<{ take: string; message: string } | null>(null);
+  let undoTimer: ReturnType<typeof setTimeout> | undefined;
+  const UNDO_MS = 10_000;
+
+  function clearUndoTimer() {
+    if (undoTimer !== undefined) {
+      clearTimeout(undoTimer);
+      undoTimer = undefined;
+    }
+  }
+
+  async function settleUndo() {
+    clearUndoTimer();
+    undoOffer.value = null;
+    try {
+      await sink.purgeDiscarded?.();
+    } catch {
+      // Removal repeats at the next start.
+    }
+  }
+
+  /** Finishes an earlier offer before another discard starts. */
+  function prepareDiscard(): Promise<void> | void {
+    if (undoOffer.value) return settleUndo();
+    clearUndoTimer();
+  }
+
+  function offerUndo(take: string, message = 'Capture discarded. It will be removed in 10 seconds.') {
+    if (!take) return;
+    clearUndoTimer();
+    undoOffer.value = { take, message };
+    undoTimer = setTimeout(() => {
+      undoTimer = undefined;
+      undoOffer.value = null;
+      void sink.purgeDiscarded?.().catch(() => undefined);
+    }, UNDO_MS);
+  }
+
+  async function undoDiscard() {
+    const offer = undoOffer.value;
+    if (!offer) return;
+    clearUndoTimer();
+    undoOffer.value = null;
+    if (!sink.restore) return;
+    try {
+      await sink.restore(offer.take);
+    } catch (e) {
+      report(e);
+    }
+    await refreshStorage();
+  }
 
   function askDiscard(take: string) {
     if (!take) return;
@@ -295,19 +347,32 @@ export function useTakes(sink: Sink, session: CaptureSession, hooks: TakeHooks) 
 
   async function discardTake(take: string) {
     if (running.value && rec.take === take) return;
+    const pending = prepareDiscard();
+    if (pending) await pending;
     const idx = sessionTakes.value.findIndex((t) => t.take === take);
     if (idx >= 0) sessionTakes.value.splice(idx, 1);
     hooks.forgetPicture(take);
     // Only the recorder that owns this id may be reset. Another take is removed by itself.
     if (!running.value && rec.take === take && rec.result?.take === take) {
-      if (handed.has(take)) recorder.reset();
-      else await recorder.cancel();
+      if (handed.has(take)) {
+        recorder.reset();
+      } else {
+        await recorder.cancel();
+        offerUndo(take, 'Recording discarded. It will be removed in 10 seconds.');
+      }
       void refreshStorage();
       return;
     }
     if (rec.result?.take === take && rec.take !== take) rec.result = null;
     if (!handed.has(take)) {
-      await sink.drop(take).catch(() => undefined);
+      let dropped = false;
+      try {
+        await sink.drop(take);
+        dropped = true;
+      } catch {
+        // The capture stays when the native side refuses it.
+      }
+      if (dropped) offerUndo(take);
     }
     void refreshStorage();
   }
@@ -399,6 +464,10 @@ export function useTakes(sink: Sink, session: CaptureSession, hooks: TakeHooks) 
     unsavedCount,
     savingTakes,
     discardTarget,
+    undoOffer,
+    prepareDiscard,
+    offerUndo,
+    undoDiscard,
     canPreview,
     previewFailed,
     previewTake,

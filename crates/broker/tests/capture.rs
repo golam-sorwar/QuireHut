@@ -892,6 +892,190 @@ fn a_word_read_from_a_made_up_picture_is_kept_for_search() {
     );
 }
 
+fn made_png() -> Vec<u8> {
+    let img = RgbaImage::from_fn(4, 3, |_, _| Rgba([20, 40, 60, 255]));
+    let mut png = Cursor::new(Vec::new());
+    img.write_to(&mut png, ImageFormat::Png).unwrap();
+    png.into_inner()
+}
+
+fn save_png(a: &App, name: &str) -> String {
+    let take = a.start("png");
+    a.piece(&take, 0, &made_png()).unwrap();
+    let to = a.choose(name);
+    a.take(json!({"step":"save","take":take}), &[]).unwrap();
+    assert!(to.is_file());
+    take
+}
+
+fn set_created(a: &App, take: &str, at: u64) {
+    let path = folder_of(a, take).join("take.json");
+    let mut manifest: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    manifest["createdAt"] = json!(at);
+    std::fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+}
+
+#[test]
+fn a_favourite_survives_clean_up_and_unsaved_or_active_takes_stay() {
+    let a = App::new();
+    let favourite = save_png(&a, "favourite.png");
+    let plain = save_png(&a, "plain.png");
+    let details = json!({"version":1,"title":"Keep me","tags":[],"favourite":true,"source":"capture"});
+    a.take(
+        json!({"step":"note","take":favourite,"kind":"details","body":details}),
+        &[],
+    )
+    .unwrap();
+    let unsaved = a.start("png");
+    a.piece(&unsaved, 0, &made_png()).unwrap();
+    a.take(json!({"step":"keep","take":unsaved}), &[]).unwrap();
+    let active = a.start("webm");
+    a.piece(&active, 0, WEBM).unwrap();
+    for take in [&favourite, &plain, &unsaved, &active] {
+        set_created(&a, take, 1);
+    }
+    assert_eq!(
+        a.take(json!({"step":"cleanpreview","days":0}), &[]).unwrap()["items"],
+        json!([])
+    );
+    let preview = a.take(json!({"step":"cleanpreview","days":7}), &[]).unwrap();
+    let listed: Vec<_> = preview["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["take"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(listed, vec![plain.clone()], "{preview}");
+
+    let cleaned = a.take(json!({"step":"clean","days":7}), &[]).unwrap();
+    assert_eq!(cleaned["removed"], 1);
+    assert!(!folder_of(&a, &plain).exists());
+    assert!(folder_of(&a, &favourite).join("details.json").is_file());
+    assert!(folder_of(&a, &unsaved).is_dir());
+    assert!(folder_of(&a, &active).is_dir());
+    let list = a.take(json!({"step":"list"}), &[]).unwrap();
+    let takes: Vec<_> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["take"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(takes.contains(&favourite));
+    assert!(takes.contains(&unsaved));
+    assert!(takes.contains(&active));
+    assert!(!takes.contains(&plain));
+}
+
+#[test]
+fn undo_brings_back_every_file_and_a_restart_removes_leftover_discards() {
+    let a = App::new();
+    let take = a.start("png");
+    a.piece(&take, 0, &made_png()).unwrap();
+    a.take(json!({"step":"keep","take":take}), &[]).unwrap();
+    let details = json!({"version":1,"title":"Undo me","tags":["x"],"favourite":false,"source":"capture"});
+    a.take(json!({"step":"note","take":take,"kind":"details","body":details}), &[])
+        .unwrap();
+    let parts = json!([{"kind":"screen","file":"part-screen","startMs":0,"durationMs":100}]);
+    a.take(json!({"step":"note","take":take,"kind":"parts","body":parts}), &[])
+        .unwrap();
+    let mut webp = b"RIFF".to_vec();
+    webp.extend_from_slice(&[0, 0, 0, 0, b'W', b'E', b'B', b'P']);
+    a.take(json!({"step":"note","take":take,"kind":"preview.webp"}), &webp)
+        .unwrap();
+    let folder = folder_of(&a, &take);
+    let names = [
+        "Screen picture.png",
+        "take.json",
+        "details.json",
+        "parts.json",
+        "preview.webp",
+    ];
+    let before: Vec<Vec<u8>> = names
+        .iter()
+        .map(|name| std::fs::read(folder.join(name)).unwrap())
+        .collect();
+
+    a.take(json!({"step":"drop","take":take}), &[]).unwrap();
+    assert!(!folder.exists());
+    let discarded = folder.parent().unwrap().join("discarded").join(format!("take-{take}"));
+    for name in names {
+        assert!(discarded.join(name).is_file(), "{name}");
+    }
+    assert!(a
+        .take(json!({"step":"list"}), &[])
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .is_empty());
+
+    a.take(json!({"step":"restore","take":take}), &[]).unwrap();
+    assert!(!discarded.exists());
+    for (name, bytes) in names.iter().zip(before.iter()) {
+        assert_eq!(&std::fs::read(folder.join(name)).unwrap(), bytes, "{name}");
+    }
+    assert_eq!(
+        a.take(json!({"step":"list"}), &[]).unwrap().as_array().unwrap().len(),
+        1
+    );
+
+    a.take(json!({"step":"drop","take":take}), &[]).unwrap();
+    let purged = a.take(json!({"step":"purge"}), &[]).unwrap();
+    assert_eq!(purged["removed"], 1);
+    assert!(!discarded.exists());
+
+    // A discard left waiting when the app closed is removed at the next start.
+    let last = a.start("png");
+    a.piece(&last, 0, &made_png()).unwrap();
+    a.take(json!({"step":"drop","take":last,"release":true}), &[]).unwrap();
+    let left = folder.parent().unwrap().join("discarded").join(format!("take-{last}"));
+    assert!(left.is_dir());
+    let _restarted = Broker::new(
+        a.shell.clone(),
+        Places {
+            worker: Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../target/debug")
+                .join(format!("quirehut-worker{}", std::env::consts::EXE_SUFFIX)),
+            config: a.dir.path().join("restart-config"),
+            cache: a.dir.path().join("cache"),
+            version: "test".into(),
+        },
+    )
+    .unwrap();
+    assert!(!left.exists());
+}
+
+#[test]
+fn a_take_being_recorded_is_not_discarded_from_another_window() {
+    let a = App::new();
+    let take = a.start("webm");
+    let other = Broker::new(
+        a.shell.clone(),
+        Places {
+            worker: Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../target/debug")
+                .join(format!("quirehut-worker{}", std::env::consts::EXE_SUFFIX)),
+            config: a.dir.path().join("other-config"),
+            cache: a.dir.path().join("cache"),
+            version: "test".into(),
+        },
+    )
+    .unwrap();
+    assert!(other
+        .take(&json!({"step":"drop","take":take}).to_string(), &[])
+        .is_err());
+    assert!(other
+        .take(&json!({"step":"drop","take":take,"release":true}).to_string(), &[])
+        .is_err());
+    a.piece(&take, 0, b"still recording").unwrap();
+    assert!(folder_of(&a, &take).join("Screen recording.webm").is_file());
+    assert!(!folder_of(&a, &take)
+        .parent()
+        .unwrap()
+        .join("discarded")
+        .join(format!("take-{take}"))
+        .exists());
+}
+
 #[test]
 fn a_native_take_is_checked_before_it_is_finished() {
     let a = App::new();

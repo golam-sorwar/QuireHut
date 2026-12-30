@@ -152,14 +152,20 @@ const middle = ([w, h]: [number, number]): Area => ({
   h: Math.max(1, Math.round(h / 2)),
 });
 
-function discardRecording() {
+async function discardRecording() {
   const take = rec.result?.take;
+  const handedOut = !!take && handed.has(take);
+  const pending = takes.prepareDiscard();
+  if (pending) await pending;
   if (take) {
     const idx = takes.sessionTakes.findIndex((t) => t.take === take);
     if (idx >= 0) takes.sessionTakes.splice(idx, 1);
   }
-  if (rec.result && handed.has(rec.result.take)) recorder.reset();
-  else void recorder.cancel();
+  if (rec.result && handedOut) recorder.reset();
+  else {
+    await recorder.cancel();
+    if (take && !handedOut) takes.offerUndo(take, 'Recording discarded. It will be removed in 10 seconds.');
+  }
   void takes.refreshStorage();
 }
 

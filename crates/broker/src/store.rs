@@ -423,6 +423,8 @@ impl Broker {
             }
         });
         b.monitor.start(&b);
+        // A discard that was waiting for undo when the app closed is finished at the next start.
+        let _ = b.purge_discarded();
         Ok(b)
     }
     /// Runs a rename with its folders noted for as long as their records last.

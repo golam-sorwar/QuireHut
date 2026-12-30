@@ -405,6 +405,20 @@ enum Step {
         #[serde(default)]
         release: bool,
     },
+    /// Brings a recently discarded take back from `discarded`.
+    Restore {
+        take: String,
+    },
+    /// Removes discarded takes left behind, including after a crash.
+    Purge {},
+    /// Lists the takes old enough to remove for a clean-up age in days.
+    CleanPreview {
+        days: u32,
+    },
+    /// Removes takes old enough for a clean-up age in days, sparing favourites, unsaved takes and active takes.
+    Clean {
+        days: u32,
+    },
 }
 
 fn now_secs() -> u64 {
@@ -456,6 +470,36 @@ fn total_take_bytes(folder: &Path, made: Made, manifest: Option<&TakeManifest>) 
     segment_paths(folder, made, manifest)
         .into_iter()
         .filter_map(|(_, p)| fs::metadata(p).ok().map(|m| m.len()))
+        .sum()
+}
+
+fn valid_take(take: &str) -> bool {
+    take.len() == 32 && take.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Bytes held under a take or discarded folder, without following links.
+fn folder_bytes(path: &Path, depth: u8) -> u64 {
+    if depth == 0 {
+        return 0;
+    }
+    let Ok(entries) = fs::read_dir(path) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .take(10_000)
+        .map(|entry| {
+            let Ok(kind) = entry.file_type() else {
+                return 0;
+            };
+            if kind.is_file() {
+                entry.metadata().map(|m| m.len()).unwrap_or(0)
+            } else if kind.is_dir() {
+                folder_bytes(&entry.path(), depth - 1)
+            } else {
+                0
+            }
+        })
         .sum()
 }
 
@@ -531,7 +575,7 @@ impl Broker {
     }
 
     fn take_folder(&self, take: &str) -> Result<PathBuf> {
-        if take.len() != 32 || !take.bytes().all(|b| b.is_ascii_hexdigit()) {
+        if !valid_take(take) {
             return Err(missing("recording"));
         }
         for root in self.capture_roots().chain(std::iter::once(self.scratch.clone())) {
@@ -546,6 +590,132 @@ impl Broker {
             }
         }
         Err(missing("recording"))
+    }
+
+    fn capture_roots_all(&self) -> Vec<PathBuf> {
+        let mut roots = self.capture_roots().collect::<Vec<_>>();
+        if !roots.iter().any(|r| r == &self.scratch) {
+            roots.push(self.scratch.clone());
+        }
+        roots
+    }
+
+    fn ensure_discarded(&self, root: &Path) -> Result<PathBuf> {
+        let discarded = root.join("discarded");
+        match fs::create_dir(&discarded) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e.into()),
+        }
+        if !fs::symlink_metadata(&discarded).is_ok_and(|m| m.is_dir()) {
+            return Err(FfError::invalid("the discarded folder is not available"));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&discarded, fs::Permissions::from_mode(0o700))?;
+        }
+        Ok(discarded)
+    }
+
+    /// Removes every folder waiting for discard removal.
+    pub(crate) fn purge_discarded(&self) -> Result<usize> {
+        let mut removed = 0usize;
+        for root in self.capture_roots_all() {
+            let discarded = root.join("discarded");
+            if !fs::symlink_metadata(&discarded).is_ok_and(|m| m.is_dir()) {
+                continue;
+            }
+            let Ok(entries) = fs::read_dir(&discarded) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let Ok(kind) = entry.file_type() else {
+                    continue;
+                };
+                if kind.is_dir() {
+                    fs::remove_dir_all(path)?;
+                    removed += 1;
+                } else if kind.is_file() {
+                    fs::remove_file(path)?;
+                    removed += 1;
+                }
+            }
+        }
+        Ok(removed)
+    }
+
+    fn clean_candidates(&self, days: u32) -> Vec<(PathBuf, serde_json::Value)> {
+        if days == 0 {
+            return Vec::new();
+        }
+        let now = now_secs();
+        let age = days as u64 * 86_400;
+        let mut out = Vec::new();
+        for root in self.capture_roots() {
+            if !fs::symlink_metadata(&root).is_ok_and(|m| m.is_dir()) {
+                continue;
+            }
+            let Ok(entries) = fs::read_dir(&root) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                if !entry.file_type().is_ok_and(|t| t.is_dir()) {
+                    continue;
+                }
+                let folder = entry.path();
+                let Some(take) = folder
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .and_then(|s| s.strip_prefix("take-"))
+                    .filter(|s| valid_take(s))
+                    .map(str::to_owned)
+                else {
+                    continue;
+                };
+                let Some(manifest) = read_manifest(&folder) else {
+                    continue;
+                };
+                // Only saved takes can go; favourites and anything still in use stay.
+                if manifest.status != "saved" || self.active_capture(&manifest) {
+                    continue;
+                }
+                let details: TakeDetails = note_json(&folder, NoteKind::Details).unwrap_or_default();
+                if details.favourite {
+                    continue;
+                }
+                if now.saturating_sub(manifest.created_at) < age {
+                    continue;
+                }
+                let bytes = if manifest.bytes > 0 {
+                    manifest.bytes
+                } else {
+                    total_take_bytes(&folder, manifest.made, Some(&manifest))
+                };
+                let title = if details.title.is_empty() {
+                    manifest.label.clone()
+                } else {
+                    details.title
+                };
+                out.push((
+                    folder,
+                    serde_json::json!({
+                        "take": take,
+                        "title": title,
+                        "kind": manifest.made.kind(),
+                        "bytes": bytes,
+                        "createdAt": manifest.created_at,
+                    }),
+                ));
+            }
+        }
+        out.sort_by(|a, b| {
+            let ta = a.1["createdAt"].as_u64().unwrap_or(0);
+            let tb = b.1["createdAt"].as_u64().unwrap_or(0);
+            ta.cmp(&tb)
+        });
+        out
     }
 
     /// Asks the worker for a new preview, then moves it into place only when it is a whole picture.
@@ -1327,6 +1497,7 @@ impl Broker {
                 let free = ff_export::disk::free(&root);
                 let mut total = 0usize;
                 let mut unsaved = 0usize;
+                let mut used_bytes = 0u64;
                 for root in self.capture_roots() {
                     if !fs::symlink_metadata(&root).is_ok_and(|m| m.is_dir()) {
                         continue;
@@ -1338,11 +1509,16 @@ impl Broker {
                         if !entry.file_type().is_ok_and(|t| t.is_dir()) {
                             continue;
                         }
+                        if entry.file_name() == "discarded" {
+                            used_bytes = used_bytes.saturating_add(folder_bytes(&entry.path(), 2));
+                            continue;
+                        }
                         if let Some(m) = read_manifest(&entry.path()) {
                             total += 1;
                             if m.status != "saved" {
                                 unsaved += 1;
                             }
+                            used_bytes = used_bytes.saturating_add(folder_bytes(&entry.path(), 3));
                         }
                     }
                 }
@@ -1352,6 +1528,7 @@ impl Broker {
                     "segmentLimit": SEGMENT_LIMIT,
                     "takesCount": total,
                     "unsavedCount": unsaved,
+                    "usedBytes": used_bytes,
                 }))
             }
             Step::Note { take, kind, body } => {
@@ -1452,9 +1629,73 @@ impl Broker {
                     return Err(FfError::invalid("this recording is still in progress"));
                 }
                 if folder.exists() {
-                    fs::remove_dir_all(folder)?;
+                    let root = folder
+                        .parent()
+                        .ok_or_else(|| FfError::invalid("this take cannot be discarded"))?;
+                    let discarded = self.ensure_discarded(root)?;
+                    let to = discarded.join(format!("take-{take}"));
+                    if fs::symlink_metadata(&to).is_ok() {
+                        fs::remove_dir_all(&to)?;
+                    }
+                    fs::rename(&folder, &to)?;
                 }
-                Ok(serde_json::Value::Null)
+                Ok(serde_json::json!({
+                    "discarded": true,
+                    "take": take,
+                    "undoMs": 10_000,
+                }))
+            }
+            Step::Restore { take } => {
+                if !valid_take(&take) {
+                    return Err(missing("recording"));
+                }
+                for root in self.capture_roots_all() {
+                    let discarded = root.join("discarded").join(format!("take-{take}"));
+                    if !fs::symlink_metadata(&discarded).is_ok_and(|m| m.is_dir()) {
+                        continue;
+                    }
+                    let target = root.join(format!("take-{take}"));
+                    if fs::symlink_metadata(&target).is_ok() {
+                        return Err(FfError::invalid("this capture is already there"));
+                    }
+                    fs::rename(&discarded, &target)?;
+                    return Ok(serde_json::json!({
+                        "restored": true,
+                        "take": take,
+                    }));
+                }
+                Err(missing("recording"))
+            }
+            Step::Purge {} => {
+                let removed = self.purge_discarded()?;
+                Ok(serde_json::json!({ "removed": removed }))
+            }
+            Step::CleanPreview { days } => {
+                let items: Vec<_> = self.clean_candidates(days).into_iter().map(|(_, item)| item).collect();
+                let bytes: u64 = items.iter().filter_map(|i| i["bytes"].as_u64()).sum();
+                let count = items.len();
+                Ok(serde_json::json!({
+                    "items": items,
+                    "count": count,
+                    "bytes": bytes,
+                }))
+            }
+            Step::Clean { days } => {
+                let candidates = self.clean_candidates(days);
+                let mut items = Vec::new();
+                let mut bytes = 0u64;
+                for (folder, item) in candidates {
+                    bytes = bytes.saturating_add(item["bytes"].as_u64().unwrap_or(0));
+                    fs::remove_dir_all(&folder)?;
+                    items.push(item);
+                }
+                let count = items.len();
+                Ok(serde_json::json!({
+                    "items": items,
+                    "count": count,
+                    "bytes": bytes,
+                    "removed": count,
+                }))
             }
         }
     }
