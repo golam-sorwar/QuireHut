@@ -229,7 +229,8 @@ function add(edge: Edge | undefined, side: Side, pieces: Piece[]): Edge {
   else if (next.lines.length < MOST_LINES) next.lines = [...next.lines, { ...emptyLine(), [side]: pieces }];
   return next;
 }
-export function setNumbers(blocks: readonly Block[], setup: Paper, to: Numbers): Block[] {
+/** `was` is what holds for all pages until now. A file that was only opened has it beside the blocks. */
+export function setNumbers(blocks: readonly Block[], setup: Paper, to: Numbers, was?: Book): Block[] {
   const [before, between] = numberLooks[to.look];
   const pieces: Piece[] = [
     ...(before ? [{ text: before }] : []),
@@ -239,14 +240,26 @@ export function setNumbers(blocks: readonly Block[], setup: Paper, to: Numbers):
   const outside = to.side === 'outside',
     side: Side = to.side === 'outside' ? 'right' : to.side;
   let next = removeNumbers(blocks, setup);
-  if (outside) next[0] = { ...next[0]!, book: { mirrored: false, ...next[0]!.book, evenPages: true } };
-  const book = next[0]!.book;
+  const held = was ?? next[0]!.book;
+  const begins = outside && !held?.evenPages;
+  if (outside) next[0] = { ...next[0]!, book: { mirrored: false, ...held, evenPages: true } };
+  const evenPages = outside || !!held?.evenPages;
   const all = papersOf(next, setup);
-  next = eachPaper(next, setup, (p, i) => {
+  // Even pages that become a kind of their own go on with what they showed, so that only the number moves.
+  // Word leaves an empty one behind where they were different once. Only one with something in it is kept.
+  const shown = (edges: Edges, i: number): Edges => {
+    if (!begins || !blank(edges.even)) return edges;
+    if (edges.usual) return { ...edges, even: edges.usual };
+    if (!i) return edges;
+    const { even: _, ...follows } = edges;
+    return follows;
+  };
+  next = eachPaper(next, setup, (old, i) => {
+    const p: Paper = { ...old, headers: shown(old.headers, i), footers: shown(old.footers, i) };
     const edges: Edges = { ...p[to.part] };
     const usual = edges.usual ?? (i ? undefined : emptyEdge());
     if (usual) edges.usual = add(usual, side, pieces);
-    if (book?.evenPages) {
+    if (evenPages) {
       const even = edges.even ?? (i ? undefined : outside ? usual : undefined);
       if (even || !i) edges.even = add(even, outside ? 'left' : side, pieces);
     }
@@ -266,6 +279,13 @@ export function setNumbers(blocks: readonly Block[], setup: Paper, to: Numbers):
     return result;
   });
   return next;
+}
+/** The headers and footers for even pages that a file holds without showing them. Numbers on the outside bring them
+ * back as they are. */
+export function unusedEven(blocks: readonly Block[], setup: Paper, book?: Book): Part[] {
+  if (book?.evenPages) return [];
+  const papers = papersOf(removeNumbers(blocks, setup), setup);
+  return (['headers', 'footers'] as const).filter((part) => papers.some((p) => !blank(p[part].even)));
 }
 /** Whether a page has a header or footer here that can only be replaced as a whole, so that no number fits in. */
 export const closedTo = (papers: readonly Paper[], part: Part, book?: Book) =>
