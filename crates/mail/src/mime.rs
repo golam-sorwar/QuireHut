@@ -854,8 +854,106 @@ pub(crate) fn decode_entities(text: &str) -> String {
     out
 }
 
+/// Where something is first found at or after a point. The points asked for never go back, so an answer holds
+/// until they pass it, and the text is searched once however many openings ask.
+#[derive(Default)]
+struct Ahead {
+    asked: bool,
+    found: Option<(usize, usize)>,
+}
+
+impl Ahead {
+    fn at_or_after(&mut self, at: usize, search: impl FnOnce() -> Option<(usize, usize)>) -> Option<(usize, usize)> {
+        if !self.asked || self.found.is_some_and(|(start, _)| start < at) {
+            self.found = search();
+            self.asked = true;
+        }
+        self.found
+    }
+}
+
+/// The elements whose content a reader never sees, each with its closing tag.
+const HIDDEN_ELEMENTS: [(&str, &str); 4] = [
+    ("script", r"(?i)</script\s*>"),
+    ("style", r"(?i)</style\s*>"),
+    ("head", r"(?i)</head\s*>"),
+    ("title", r"(?i)</title\s*>"),
+];
+
+/// Whether a character belongs to a word, as a pattern counts it: letters, marks, digits and joining characters
+/// of every script.
+fn in_a_word(c: char) -> bool {
+    static WORD: OnceLock<Option<Regex>> = OnceLock::new();
+    if c.is_ascii() {
+        return c.is_ascii_alphanumeric() || c == '_';
+    }
+    regex(&WORD, r"\w").is_some_and(|word| word.is_match(c.encode_utf8(&mut [0; 4])))
+}
+
+/// What opens with the `<` before this text, and how long its name is: a comment, or the place of a hidden element
+/// in the list. Capitals count as small letters and `ſ` as `s`, as in a pattern that ignores case. A longer name,
+/// such as `header`, is another element.
+fn hidden_opening(after: &str) -> Option<(Option<usize>, usize)> {
+    let first = after.chars().next()?;
+    let rest = &after.as_bytes()[first.len_utf8()..];
+    let first = match first {
+        '!' => return rest.starts_with(b"--").then_some((None, 3)),
+        'ſ' => b's',
+        letter if letter.is_ascii() => (letter as u8).to_ascii_lowercase(),
+        _ => return None,
+    };
+    let element = HIDDEN_ELEMENTS.iter().position(|(name, _)| {
+        let name = name.as_bytes();
+        name[0] == first
+            && rest
+                .get(..name.len() - 1)
+                .is_some_and(|rest| rest.eq_ignore_ascii_case(&name[1..]))
+    })?;
+    let length = after.len() - rest.len() + HIDDEN_ELEMENTS[element].0.len() - 1;
+    (!after[length..].chars().next().is_some_and(in_a_word)).then_some((Some(element), length))
+}
+
+/// Puts one blank where a comment, style, script, head or title was. An opening without its closing stays, with
+/// the text after it. The time grows with the size, because every search goes on where the last one of its kind
+/// ended. No search stops at a letter outside ASCII, which a pattern with a word boundary does.
+fn without_hidden(html: &str) -> String {
+    static CLOSINGS: [OnceLock<Option<Regex>>; 4] =
+        [OnceLock::new(), OnceLock::new(), OnceLock::new(), OnceLock::new()];
+    let mut comment_end = Ahead::default();
+    let mut tag_end = Ahead::default();
+    let mut closings: [Ahead; 4] = Default::default();
+    let mut out = String::with_capacity(html.len());
+    let (mut kept, mut at) = (0, 0);
+    // Every hidden part ends with `>`, so nothing after the last one can be hidden.
+    let last = html.rfind('>').unwrap_or(0);
+    while let Some(opening) = html.get(at..last).and_then(|rest| rest.find('<')).map(|i| at + i) {
+        at = opening + 1;
+        let Some((element, length)) = hidden_opening(&html[at..]) else {
+            continue;
+        };
+        at += length;
+        let hidden = match element {
+            None => comment_end.at_or_after(at, || html[at..].find("-->").map(|i| (at + i, at + i + 3))),
+            Some(n) => tag_end
+                .at_or_after(at, || html[at..].find('>').map(|i| (at + i, at + i + 1)))
+                .and_then(|(_, inside)| {
+                    closings[n].at_or_after(inside, || {
+                        let closing = regex(&CLOSINGS[n], HIDDEN_ELEMENTS[n].1)?.find_at(html, inside)?;
+                        Some((closing.start(), closing.end()))
+                    })
+                }),
+        };
+        if let Some((_, end)) = hidden {
+            out.push_str(&html[kept..opening]);
+            out.push(' ');
+            (kept, at) = (end, end);
+        }
+    }
+    out.push_str(&html[kept..]);
+    out
+}
+
 fn plain_from_html(html: &str) -> String {
-    static HIDDEN: OnceLock<Option<Regex>> = OnceLock::new();
     static BREAK: OnceLock<Option<Regex>> = OnceLock::new();
     static BLOCK: OnceLock<Option<Regex>> = OnceLock::new();
     static TAG: OnceLock<Option<Regex>> = OnceLock::new();
@@ -865,9 +963,7 @@ fn plain_from_html(html: &str) -> String {
         Some(re) => re.replace_all(text, by).into_owned(),
         None => text.to_string(),
     };
-    // What a reader never sees: comments, styles, scripts and the head.
-    let hidden = r"(?is)<!--.*?-->|<script\b[^>]*>.*?</script\s*>|<style\b[^>]*>.*?</style\s*>|<head\b[^>]*>.*?</head\s*>|<title\b[^>]*>.*?</title\s*>";
-    let s = replace(html, regex(&HIDDEN, hidden), " ");
+    let s = without_hidden(html);
     let s = replace(&s, regex(&BREAK, r"(?i)<br\s*/?>"), "\n");
     let s = replace(&s, regex(&BLOCK, r"(?i)</(p|div|tr|li|h[1-6])>"), "\n");
     let s = decode_entities(&replace(&s, regex(&TAG, r"(?s)<[^>]+>"), " "));
@@ -1113,5 +1209,129 @@ Content-Transfer-Encoding: quoted-printable\r\n\
             "\u{FFFD}\u{FFFD}\u{FFFD}\u{FFFD}\u{FFFD}"
         );
         assert_eq!(decode_bytes(&[0x80, 0xE9], Some("iso-8859-1")), "\u{0080}é");
+    }
+
+    /// One pattern over the whole text says plainly what is hidden. It takes too long for a long hostile message,
+    /// but it is a second reader for short ones.
+    fn hidden_by_one_pattern(html: &str) -> String {
+        static WHOLE: OnceLock<Option<Regex>> = OnceLock::new();
+        let pattern = r"(?is)<!--.*?-->|<script\b[^>]*>.*?</script\s*>|<style\b[^>]*>.*?</style\s*>|<head\b[^>]*>.*?</head\s*>|<title\b[^>]*>.*?</title\s*>";
+        regex(&WHOLE, pattern).unwrap().replace_all(html, " ").into_owned()
+    }
+
+    #[test]
+    fn hidden_parts_are_the_ones_that_one_pattern_over_the_whole_text_finds() {
+        let pieces = [
+            "<!--",
+            "-->",
+            "<!-->",
+            "<!-",
+            "--",
+            "-",
+            "!",
+            "<",
+            ">",
+            "<script",
+            "<script>",
+            "<SCRIPT type=x>",
+            "<script/>",
+            "</script>",
+            "</SCRIPT \n>",
+            "</script",
+            "</script x>",
+            "<style>",
+            "<Style a='>'>",
+            "</style>",
+            "</STYLE\t>",
+            "<head>",
+            "<HEAD lang=en",
+            "</head>",
+            "</Head >",
+            "<header>",
+            "</header>",
+            "<title>",
+            "</title>",
+            "</TITLE  >",
+            "<titles>",
+            "<\u{17f}tyle>",
+            "<\u{17f}cript x",
+            "</\u{17f}cript>",
+            "<script\u{e9}>",
+            "<head\u{301}>",
+            "<scriptx>",
+            "<script_>",
+            "<script1>",
+            "<script-x>",
+            "<style\u{663}>",
+            "<title\u{203f}>",
+            "<head\u{200d}>",
+            "<title\u{20ac}>",
+            "<head\u{2003}>",
+            "<style\u{a0}x>",
+            "<script\u{200b}>",
+            "<\u{17f}tyle\u{df}>",
+            "<title",
+            "\u{e9}>",
+            "<\u{17f}cript>",
+            "<\u{17f}tyle x>",
+            "<scr\u{131}pt>",
+            "<t\u{130}tle>",
+            "<\u{212a}head>",
+            "<\u{17f}cript",
+            "</script\u{a0}>",
+            "</style\u{2003}>",
+            "</head\u{3000}\u{85}>",
+            "</title\u{2028}\n>",
+            "</script\u{200b}>",
+            "</style\u{e9}>",
+            "<p>",
+            "</p>",
+            " ",
+            "\r\n",
+            "text",
+            "\u{e9}",
+            "\u{20ac}",
+        ];
+        let mut state = 0x2545_F491_4F6C_DD1Du64;
+        let mut next = |below: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % below as u64) as usize
+        };
+        for _ in 0..50_000 {
+            let mut html = String::new();
+            for _ in 0..next(16) {
+                html.push_str(pieces[next(pieces.len())]);
+            }
+            assert_eq!(without_hidden(&html), hidden_by_one_pattern(&html), "{html:?}");
+        }
+    }
+
+    /// Letters, digits, marks, blanks and signs of many scripts, each in every place of a name, after the name and
+    /// inside a closing. Capitals, word ends and blanks are counted for all of them, not only for ASCII.
+    #[test]
+    fn a_name_is_read_with_any_character_as_one_pattern_reads_it() {
+        for (name, _) in HIDDEN_ELEMENTS {
+            for place in 0..=name.len() {
+                let mut html = String::new();
+                for c in (0..0x3100).filter_map(char::from_u32) {
+                    let after = name.get(place + 1..).unwrap_or("");
+                    html.push_str(&format!("<{}{c}{after}>x</{name}> ", &name[..place]));
+                }
+                assert!(
+                    without_hidden(&html) == hidden_by_one_pattern(&html),
+                    "{name}, place {place}"
+                );
+            }
+            let closings: String = (0..0x3100)
+                .filter_map(char::from_u32)
+                .map(|c| format!("<{name}>x</{name}{c}>y</{name}> "))
+                .collect();
+            assert!(
+                without_hidden(&closings) == hidden_by_one_pattern(&closings),
+                "{name}, closing"
+            );
+        }
     }
 }
