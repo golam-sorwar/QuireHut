@@ -1,8 +1,16 @@
 //! Native screen capture commands, monitor discovery, floating recording controller and shared session state.
+pub mod engine;
+#[cfg(debug_assertions)]
+mod fake;
+#[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+mod linux;
 #[cfg(target_os = "macos")]
 mod mac;
 mod session;
-use ff_broker::Broker;
+#[cfg(target_os = "windows")]
+mod windows;
+use ff_broker::{Broker, Command, Reply};
+use ff_core::capture::{CaptureAbilities, CaptureSource, CaptureState, RecordAsk, RecordState, SoundDevice, StillAsk};
 use ff_core::FfError;
 use serde::{Deserialize, Serialize};
 pub use session::{CaptureSession, CaptureSessionState};
@@ -178,6 +186,7 @@ pub fn resolve_toggle_action(phase: &str, action: &str) -> Option<&'static str> 
 pub fn detect_capabilities() -> NativeCapabilities {
     let has_macos_screencapture =
         cfg!(target_os = "macos") && std::path::Path::new("/usr/sbin/screencapture").is_file();
+    let abilities = engine::current().abilities();
     NativeCapabilities {
         os: std::env::consts::OS,
         native_screenshot: has_macos_screencapture,
@@ -191,8 +200,8 @@ pub fn detect_capabilities() -> NativeCapabilities {
         controller_exclusion_guaranteed: false,
         clipboard_image: true,
         clipboard_file: true,
-        native_screen_recorder: false,
-        system_audio_native: false,
+        native_screen_recorder: abilities.most_fps > 0,
+        system_audio_native: abilities.computer_sound.state == CaptureState::Yes,
     }
 }
 
@@ -232,8 +241,72 @@ pub fn capture_monitors(window: WebviewWindow) -> Result<Vec<MonitorInfo>, FfErr
 }
 
 #[tauri::command]
+pub fn capture_engine_abilities(session: State<'_, CaptureSession>) -> CaptureAbilities {
+    session.abilities()
+}
+
+#[tauri::command]
+pub fn capture_engine_sources(session: State<'_, CaptureSession>) -> Result<Vec<CaptureSource>, FfError> {
+    session.engine().sources()
+}
+
+#[tauri::command]
+pub fn capture_engine_microphones(session: State<'_, CaptureSession>) -> Result<Vec<SoundDevice>, FfError> {
+    session.engine().microphones()
+}
+
+#[tauri::command]
+pub fn capture_engine_stills(session: State<'_, CaptureSession>, ask: StillAsk) -> Result<Vec<engine::Still>, FfError> {
+    session.engine().stills(&ask)
+}
+
+#[tauri::command]
+pub fn capture_record_start(
+    session: State<'_, CaptureSession>,
+    broker: State<'_, Arc<Broker>>,
+    ask: RecordAsk,
+) -> Result<CaptureSessionState, FfError> {
+    match broker.run(Command::Settings) {
+        Ok(Reply::Json(settings)) if settings["capture"]["native"] == "off" => {
+            return Err(FfError::invalid("native capture is turned off"));
+        }
+        Ok(_) => {}
+        Err(_) => return Err(FfError::invalid("capture settings are unavailable")),
+    }
+    let label = settings_label(&ask);
+    session.start_recording(broker.inner(), &ask, label)
+}
+
+fn settings_label(ask: &RecordAsk) -> Option<String> {
+    if !ask.preset.is_empty() {
+        Some(format!("{} recording", ask.preset))
+    } else {
+        None
+    }
+}
+
+#[tauri::command]
+pub fn capture_record_state(session: State<'_, CaptureSession>) -> Option<RecordState> {
+    session.recording_state()
+}
+
+#[tauri::command]
+pub fn capture_record_stop(
+    app: AppHandle,
+    session: State<'_, CaptureSession>,
+    broker: State<'_, Arc<Broker>>,
+) -> Result<serde_json::Value, FfError> {
+    let result = session.stop_recording(broker.inner())?;
+    let _ = app.emit("capture-native-take", &result);
+    if let Some(ctrl) = app.get_webview_window("capture-controller") {
+        let _ = ctrl.emit("capture-state", session.snapshot());
+    }
+    Ok(result)
+}
+
+#[tauri::command]
 pub fn capture_state(session: State<'_, CaptureSession>) -> CaptureSessionState {
-    session.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    session.snapshot()
 }
 
 #[tauri::command]
@@ -242,7 +315,10 @@ pub fn capture_sync_state(
     session: State<'_, CaptureSession>,
     mut state: CaptureSessionState,
 ) -> Result<(), FfError> {
-    let mut guard = session.0.lock().unwrap_or_else(|e| e.into_inner());
+    if session.is_recording() {
+        return Err(FfError::invalid("a recording is already running"));
+    }
+    let mut guard = session.state.lock().unwrap_or_else(|e| e.into_inner());
     state.controller_open = app.get_webview_window("capture-controller").is_some();
     state.protection_applied = guard.protection_applied && state.controller_open;
     state.excluded_from_capture = false;
@@ -264,6 +340,29 @@ pub fn capture_control(
     if !allowed_control_action(&action) {
         return Err(FfError::invalid("capture action"));
     }
+    let broker = app.try_state::<Arc<Broker>>().map(|b| b.inner().clone());
+    handle_control(&app, &session, broker.as_deref(), &action, session_id.as_deref())
+}
+
+/// Menu, shortcut, tray and bar all reach this one owner for a capture action.
+pub fn dispatch_action(app: &AppHandle, action: &str) -> Result<(), FfError> {
+    if !allowed_control_action(action) {
+        return Err(FfError::invalid("capture action"));
+    }
+    let session = app
+        .try_state::<CaptureSession>()
+        .ok_or_else(|| FfError::invalid("capture session"))?;
+    let broker = app.try_state::<Arc<Broker>>().map(|b| b.inner().clone());
+    handle_control(app, &session, broker.as_deref(), action, None)
+}
+
+fn handle_control(
+    app: &AppHandle,
+    session: &CaptureSession,
+    broker: Option<&Broker>,
+    action: &str,
+    session_id: Option<&str>,
+) -> Result<(), FfError> {
     if action == "show-main" {
         if let Some(main) = app.get_webview_window("main") {
             let _ = main.show();
@@ -278,16 +377,37 @@ pub fn capture_control(
         }
         return Ok(());
     }
-    let guard = session.0.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(ref sid) = session_id {
-        if !sid.is_empty() && !guard.session_id.is_empty() && sid != &guard.session_id {
+    let snapshot = session.snapshot();
+    if let Some(sid) = session_id {
+        if !sid.is_empty() && !snapshot.session_id.is_empty() && sid != snapshot.session_id {
             return Err(FfError::invalid("stale capture session"));
         }
     }
-    let Some(resolved) = resolve_toggle_action(&guard.phase, &action) else {
+    let Some(resolved) = resolve_toggle_action(&snapshot.phase, action) else {
         return Ok(());
     };
-    drop(guard);
+    if session.is_recording() {
+        let broker = broker.ok_or_else(|| FfError::invalid("capture session"))?;
+        match resolved {
+            "pause" => session.pause_recording(true)?,
+            "resume" => session.pause_recording(false)?,
+            "toggle-mic" => {
+                let muted = session.state.lock().unwrap_or_else(|e| e.into_inner()).mic_muted;
+                session.mute_recording(!muted)?;
+            }
+            "stop" => {
+                let result = session.stop_recording(broker)?;
+                let _ = app.emit("capture-native-take", &result);
+            }
+            "discard" => session.cancel_recording(broker)?,
+            _ => {}
+        }
+        let snapshot = session.snapshot();
+        if let Some(ctrl) = app.get_webview_window("capture-controller") {
+            let _ = ctrl.emit("capture-state", &snapshot);
+        }
+        return Ok(());
+    }
     if let Some(main) = app.get_webview_window("main") {
         let _ = main.emit("capture-action", resolved.to_owned());
     }
@@ -300,7 +420,7 @@ pub fn capture_controller(app: AppHandle, session: State<'_, CaptureSession>, op
         if let Some(ctrl) = app.get_webview_window("capture-controller") {
             let _ = ctrl.close();
         }
-        let mut guard = session.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = session.state.lock().unwrap_or_else(|e| e.into_inner());
         guard.controller_open = false;
         guard.protection_applied = false;
         return Ok(false);
@@ -326,7 +446,7 @@ pub fn capture_controller(app: AppHandle, session: State<'_, CaptureSession>, op
     win.on_window_event(move |event| {
         if let WindowEvent::Destroyed = event {
             if let Some(s) = handle.try_state::<CaptureSession>() {
-                let mut guard = s.0.lock().unwrap_or_else(|e| e.into_inner());
+                let mut guard = s.state.lock().unwrap_or_else(|e| e.into_inner());
                 guard.controller_open = false;
                 guard.protection_applied = false;
                 let active = matches!(guard.phase.as_str(), "recording" | "paused");
@@ -341,7 +461,7 @@ pub fn capture_controller(app: AppHandle, session: State<'_, CaptureSession>, op
             }
         }
     });
-    let mut guard = session.0.lock().unwrap_or_else(|e| e.into_inner());
+    let mut guard = session.state.lock().unwrap_or_else(|e| e.into_inner());
     guard.controller_open = true;
     guard.protection_applied = protected;
     Ok(true)
@@ -361,7 +481,7 @@ pub fn capture_window_visibility(
             return Ok(true);
         }
         // Only minimize when the floating controller is confirmed open so a stop control stays reachable.
-        let guard = session.0.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = session.state.lock().unwrap_or_else(|e| e.into_inner());
         let has_controller = guard.controller_open && app.get_webview_window("capture-controller").is_some();
         drop(guard);
         if !has_controller {

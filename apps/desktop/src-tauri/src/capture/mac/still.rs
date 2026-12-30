@@ -1,7 +1,9 @@
 //! Screenshots made through the system's capture tool.
+use crate::capture::engine::Still;
 use crate::capture::NativeShotRequest;
 use ff_broker::Broker;
-use ff_core::FfError;
+use ff_core::capture::{CaptureSource, CaptureSourceKind, StillAsk};
+use ff_core::{FfError, Result};
 
 pub(crate) fn build_macos_screencapture_args(req: &NativeShotRequest, out_path: &std::path::Path) -> Vec<String> {
     let mut args = vec!["-x".to_owned(), "-t".to_owned(), "png".to_owned()];
@@ -44,7 +46,7 @@ pub(crate) fn build_macos_screencapture_args(req: &NativeShotRequest, out_path: 
     args
 }
 
-pub(crate) fn run_macos_screencapture(broker: &Broker, req: &NativeShotRequest) -> Result<serde_json::Value, FfError> {
+pub(crate) fn run_macos_screencapture(broker: &Broker, req: &NativeShotRequest) -> Result<serde_json::Value> {
     let staging = tempfile::Builder::new()
         .prefix("shot-")
         .tempdir_in(broker.capture_staging())?;
@@ -63,6 +65,98 @@ pub(crate) fn run_macos_screencapture(broker: &Broker, req: &NativeShotRequest) 
     }
 
     broker.import_capture(&tmp_path, "png", req.label.clone())
+}
+
+pub(crate) fn build_mac_still_args(ask: &StillAsk, out_path: &std::path::Path) -> Result<Vec<String>> {
+    let mut args = vec!["-x".to_owned(), "-t".to_owned(), "png".to_owned()];
+    if ask.pointer {
+        args.push("-C".to_owned());
+    }
+    if !ask.shadow {
+        args.push("-o".to_owned());
+    }
+    if let Some(area) = &ask.area {
+        let fits = [area.x, area.y, area.w, area.h].iter().all(|v| v.is_finite())
+            && area.w > 0.0
+            && area.h > 0.0
+            && area.w <= 100_000.0
+            && area.h <= 100_000.0
+            && area.x.abs() <= 1_000_000.0
+            && area.y.abs() <= 1_000_000.0;
+        if !fits {
+            return Err(FfError::invalid("the selected area is out of range"));
+        }
+        args.push("-R".to_owned());
+        args.push(format!(
+            "{},{},{},{}",
+            area.x.round() as i64,
+            area.y.round() as i64,
+            area.w.round().max(1.0) as i64,
+            area.h.round().max(1.0) as i64
+        ));
+    }
+    if let Some(source) = &ask.source {
+        let display = source
+            .strip_prefix("display-")
+            .and_then(|n| n.parse::<u32>().ok())
+            .filter(|n| (1..=32).contains(n))
+            .ok_or_else(|| FfError::invalid("that display is not available"))?;
+        args.push("-D".to_owned());
+        args.push(display.to_string());
+    }
+    args.push(out_path.to_string_lossy().into_owned());
+    Ok(args)
+}
+
+pub(crate) fn capture_still(ask: &StillAsk) -> Result<Vec<Still>> {
+    let dir = tempfile::Builder::new().prefix("shot-").tempdir()?;
+    let path = dir.path().join("screen.png");
+    let args = build_mac_still_args(ask, &path)?;
+    let status = std::process::Command::new("/usr/sbin/screencapture")
+        .args(&args)
+        .status()
+        .map_err(|_| FfError::invalid("screencapture unavailable"))?;
+    if !path.is_file() || std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0) == 0 {
+        if status.success() || status.code() == Some(1) {
+            return Ok(Vec::new());
+        }
+        return Err(FfError::invalid("screen capture failed"));
+    }
+    let image = image::open(&path).map_err(|_| FfError::damaged("the screenshot could not be read"))?;
+    let pixels = image.to_rgba8();
+    let (width, height) = pixels.dimensions();
+    if width == 0 || height == 0 || width > 100_000 || height > 100_000 {
+        return Err(FfError::invalid("the screen picture is out of range"));
+    }
+    let rgba = pixels.into_raw();
+    let expected = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|n| n.checked_mul(4))
+        .ok_or_else(|| FfError::invalid("the screen picture is out of range"))?;
+    if rgba.len() != expected {
+        return Err(FfError::damaged("the screenshot could not be read"));
+    }
+    let source = CaptureSource {
+        id: ask.source.clone().unwrap_or_else(|| "screen".into()),
+        kind: if ask.area.is_some() {
+            CaptureSourceKind::Area
+        } else {
+            CaptureSourceKind::Screen
+        },
+        name: "Screen".into(),
+        width,
+        height,
+        scale: 1.0,
+        x: 0,
+        y: 0,
+    };
+    source.check()?;
+    Ok(vec![Still {
+        source,
+        width,
+        height,
+        rgba,
+    }])
 }
 
 #[cfg(test)]

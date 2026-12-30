@@ -4898,6 +4898,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "image",
  "javascriptcore-rs",
  "libc",
  "memmap2",
