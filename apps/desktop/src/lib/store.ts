@@ -414,6 +414,10 @@ let routeSerial = 0;
 export function openReminder(noteId: string): void {
   openTool('notes', [], { action: 'read', noteId, routeSerial: ++routeSerial });
 }
+/** A place in Computer Care, for the tray, a system message and a warning in the window. */
+function openCare(section: string) {
+  openTool('system-care', [], { section, routeSerial: ++routeSerial });
+}
 export function openSearched(query: string, toolId?: string): void {
   if (toolId === 'batch' && runningRequest(query)) return showRunning();
   if (toolId === 'add-content' && visualRequest(query)) return openTool(toolId, [], { visualSignature: true });
@@ -1005,24 +1009,20 @@ export async function start(): Promise<void> {
     else if (e.type === 'quickNote') openTool('notes', [], { action: 'quick', routeSerial: ++routeSerial });
     else if (e.type === 'openReminders') openTool('notes');
     else if (e.type === 'careOpen') {
-      if (['cleanup', 'maintenance', 'storage', 'performance'].includes(e.data))
-        openTool('system-care', [], { section: e.data, routeSerial: ++routeSerial });
+      if (['overview', 'monitor', 'cleanup', 'maintenance', 'storage', 'performance'].includes(e.data)) openCare(e.data);
     } else if (e.type === 'careMonitor') {
       const previous = background.value;
       if (acceptMonitor(e.data)) {
-        const space = e.data.lowSpace && !previous?.lowSpace;
+        const temporary = e.data.lowSpace && !previous?.lowSpace;
+        const home = !!e.data.homeLowSpace && !previous?.homeLowSpace;
+        const space = temporary || home;
+        const place = home ? 'Your home drive is low on space.' : 'Temporary space is low.';
         const cpu = e.data.highCpu && !previous?.highCpu;
         if (space || cpu)
-          notify(
-            'Computer Care',
-            space && cpu
-              ? 'Low temporary space and sustained high CPU use.'
-              : space
-                ? 'Temporary space is low.'
-                : 'Sustained high CPU use.',
-            'info',
-            { label: 'Review', run: () => openSearched('Maintenance', 'system-care') },
-          );
+          notify('Computer Care', [space && place, cpu && 'Sustained high CPU use.'].filter(Boolean).join(' '), 'info', {
+            label: 'Review',
+            run: () => openCare('monitor'),
+          });
       }
     } else if (e.type === 'mail') {
       mailEvents.set(e.data.project, (mailEvents.get(e.data.project) ?? 0) + 1);

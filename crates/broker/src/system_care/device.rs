@@ -56,31 +56,28 @@ fn parse_diskutil_smart(output: &str) -> Option<String> {
     None
 }
 
+/// Windows and Linux tell the health of a drive only to an administrator. A drive that answers isn't
+/// proof of its health, so nothing is said there.
 fn disk_health() -> Option<String> {
     #[cfg(target_os = "macos")]
     {
-        let out = std::process::Command::new("/usr/sbin/diskutil")
-            .args(["info", "/"])
-            .output()
-            .ok()?;
-        if !out.status.success() {
-            return None;
-        }
-        parse_diskutil_smart(&String::from_utf8_lossy(&out.stdout))
+        static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        super::insight::bounded(&BUSY, || {
+            let out = std::process::Command::new("/usr/sbin/diskutil")
+                .args(["info", "/"])
+                .stdin(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .output()
+                .ok()?;
+            out.status
+                .success()
+                .then(|| parse_diskutil_smart(&String::from_utf8_lossy(&out.stdout)))
+                .flatten()
+        })
+        .flatten()
     }
-    #[cfg(target_os = "linux")]
-    {
-        if let Ok(state) = std::fs::read_to_string("/sys/class/nvme/nvme0/state") {
-            if state.trim() == "live" {
-                return Some("Normal".into());
-            }
-        }
-        None
-    }
-    #[cfg(windows)]
-    {
-        None
-    }
+    #[cfg(not(target_os = "macos"))]
+    None
 }
 
 pub(crate) fn details() -> CareDevice {

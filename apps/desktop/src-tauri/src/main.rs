@@ -312,6 +312,7 @@ fn main() {
             };
             app.manage(Broker::new(Arc::new(Desktop(app.handle().clone())), places)?);
             tray::start(app.handle());
+            tray::follow_notices(app.handle());
             tray::refresh_browser(app.handle());
             quick::start(app.handle());
             Ok(())

@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CareMonitorStatus } from '@/bindings/CareMonitorStatus';
 import BackgroundMonitor from '@/components/system-care/maintenance/BackgroundMonitor.vue';
 import MaintenancePanel from '@/components/system-care/maintenance/MaintenancePanel.vue';
+import { grown } from '@/lib/system-care/maintenance/growth';
+import { settings } from '@/lib/store';
 import { acceptMonitor, background, loadMonitor } from '@/lib/system-care/maintenance/background';
 
 const read = vi.hoisted(() => vi.fn());
@@ -102,5 +104,52 @@ describe('Computer Care background monitoring', () => {
     expect(panel.text()).not.toContain('/private/');
     expect(panel.get(field('state')).text()).toBe('On');
     expect(read).toHaveBeenLastCalledWith('careMonitor');
+  });
+  it('names a low home drive and tells what the weekly check waits for', async () => {
+    const low = state(1, true);
+    low.settings.weekly = true;
+    acceptMonitor({ ...low, homeLowSpace: true, weeklyWait: 'power' });
+    const panel = mount(BackgroundMonitor, { props: { visible: true } });
+    expect(panel.get(field('warning')).text()).toContain('Low space on your home drive');
+    expect(panel.get('[data-testid="sc-weekly-state"]').text()).toContain('waits for a charger');
+    acceptMonitor({ ...low, revision: 2, lastWeeklyAt: 1_700_000_000_000 });
+    await flushPromises();
+    expect(panel.get('[data-testid="sc-weekly-state"]').text()).toContain('last on');
+  });
+  it('calls the time until the drive is full an estimate and first asks for enough readings', async () => {
+    const forecast = '[data-testid="sc-drive-forecast"]';
+    acceptMonitor({ ...state(1, true), forecast: { readings: 2 } });
+    const panel = mount(BackgroundMonitor, { props: { visible: true } });
+    expect(panel.get(forecast).text()).toContain('So far: 2.');
+    acceptMonitor({ ...state(2, true), forecast: { readings: 4, dailyBytes: 1_000_000_000, days: 69 } });
+    await flushPromises();
+    expect(panel.get(forecast).text()).toMatch(/about 69 days\. This is an estimate/);
+    acceptMonitor({ ...state(3, true), forecast: { readings: 4, dailyBytes: 0 } });
+    await flushPromises();
+    expect(panel.get(forecast).text()).toContain('not shrinking');
+  });
+  it('shows a reading that was asked for while the checks are off', () => {
+    acceptMonitor({ ...state(1), history: [{ at: 100, free: 5e9, homeFree: 7e9, cpu: 12, reason: 'checked' }] });
+    const panel = mount(BackgroundMonitor, { props: { visible: true } });
+    expect(panel.get(field('state')).text()).toBe('Off');
+    expect(panel.get(field('latest')).text()).toMatch(/Home drive 7.*free.*12% CPU/);
+  });
+  it('says what grew only from the same total of two complete checks a week apart', async () => {
+    const day = 86_400_000;
+    const row = (days: number, caches: number | null, browser: number | null = null) => ({
+      at: days * day,
+      caches,
+      browser,
+      held: null,
+    });
+    expect(grown([row(9, 3e9), row(1, 1e9)])).toEqual([{ label: 'App and developer caches', bytes: 2e9, since: day }]);
+    expect(grown([row(9, null, 3e9), row(1, 1e9)])).toEqual([]);
+    expect(grown([row(5, 3e9), row(1, 1e9)])).toEqual([]);
+    expect(grown([row(9, 1e9), row(1, 3e9)])).toEqual([]);
+    settings.careTotals = [row(9, 3e9), row(1, 1e9)];
+    acceptMonitor(state(1, true));
+    const panel = mount(BackgroundMonitor, { props: { visible: true } });
+    expect(panel.get('[data-testid="sc-drive-forecast"]').text()).toContain('App and developer caches grew by');
+    settings.careTotals = [];
   });
 });

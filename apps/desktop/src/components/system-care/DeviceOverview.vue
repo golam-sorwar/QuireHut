@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import AppIcon from '@/components/AppIcon.vue';
+import { plural } from '@/lib/format';
 import type { SystemCareContext, SystemCareRequest } from '@/lib/system-care/contract';
-import { unavailable, uptime, useDeviceReadings } from '@/lib/system-care/device';
+import { batteryFacts, unavailable, uptime, useDeviceReadings } from '@/lib/system-care/device';
 
 const props = defineProps<{ context: SystemCareContext }>();
 const emit = defineEmits<{ request: [request: SystemCareRequest] }>();
@@ -11,15 +12,19 @@ const { details, meters } = useDeviceReadings(
   () => props.context.visible && !props.context.busy,
   'overview',
 );
+const missing = 'Not available';
 const health = computed(() => {
   const d = details.value;
-  const diskHealth = d?.diskHealth ?? 'Not available';
-  const batteryWear =
-    d?.batteryCapacityPercent != null
-      ? `${d.batteryCapacityPercent}% capacity${d.batteryCycles != null ? ` · ${d.batteryCycles} cycles` : ''}`
-      : (d?.batteryCondition ?? 'Not available');
-  const heat = d?.cpuCelsius != null ? `${d.cpuCelsius} °C` : (d?.thermalPressure ?? 'Not available');
-  return { diskHealth, batteryWear, heat };
+  const battery = batteryFacts(d);
+  const parts = [
+    battery?.capacity != null && `${battery.capacity}% capacity`,
+    battery?.cycles != null && plural(battery.cycles, 'cycle'),
+  ].filter(Boolean);
+  return {
+    disk: d?.diskHealth ?? missing,
+    battery: parts.join(' · ') || battery?.condition || missing,
+    heat: d?.cpuCelsius != null ? `${d.cpuCelsius} °C` : (d?.thermalPressure ?? missing),
+  };
 });
 const tiles = computed(() => {
   const { cpu, memory, disk, power } = meters.value;
@@ -97,10 +102,10 @@ const tiles = computed(() => {
     </button>
     <p v-if="details" class="health-bar" data-testid="sc-health-summary">
       <span
-        >Disk health · <strong>{{ health.diskHealth }}</strong></span
+        >Disk health · <strong>{{ health.disk }}</strong></span
       >
       <span
-        >Battery wear · <strong>{{ health.batteryWear }}</strong></span
+        >Battery wear · <strong>{{ health.battery }}</strong></span
       >
       <span
         >Heat · <strong>{{ health.heat }}</strong></span
