@@ -869,6 +869,8 @@ const notices = computed(() => {
   return [...new Set([...(meta.value?.book.notices ?? []), ...(meta.value?.notices ?? []), ...own])].join(' ');
 });
 async function showSelection() {
+  // An immediate read supersedes the delayed one, which would hide the cell's list again.
+  clearTimeout(timer);
   detail.value = undefined;
   stats.value = undefined;
   lastSource.value = 0;
