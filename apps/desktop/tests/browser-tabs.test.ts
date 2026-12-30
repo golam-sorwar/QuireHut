@@ -2034,12 +2034,26 @@ describe('Browser chrome Slice 1 theme, a11y, fixture gating, and streamlined re
     expect(sent).toEqual([]);
   });
 
-  it('removes the article action on disconnect and keeps the copy warning across tab changes', () => {
-    const { dom, el, render, reader, sent } = setup();
+  it('removes desktop actions on disconnect and keeps the copy warning across tab changes', () => {
+    const { dom, el, render, reader, sent, action, click, press } = setup();
     render({ studioSource: '47:3' });
     expect(el('#sendStudio').hidden).toBe(false);
+    const back = el(action('return-to-app'));
+    click('#moreTools');
+    back.click();
+    expect(sent.splice(0)).toEqual(['return-to-app']);
+    click('#moreTools');
+    back.focus();
     dom.ownerDisconnected();
+    expect(dom.document.activeElement === el('#moreTools')).toBe(true);
+    click('#moreTools');
+    press('End');
+    press('ArrowUp');
+    expect(dom.document.activeElement === el('#writingButton')).toBe(true);
+    press('Escape');
     const check = () => {
+      expect(back.hidden).toBe(true);
+      back.click();
       expect(el('#sendStudio').hidden).toBe(true);
       expect(el('#sendStudio').dataset.action).toBeUndefined();
       el('#sendStudio').click();

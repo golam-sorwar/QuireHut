@@ -214,6 +214,19 @@ fn a_worker_that_ended_gets_the_document_again_as_it_was() {
 }
 
 #[test]
+fn a_rejected_batch_keeps_the_same_article_before_and_after_worker_restart() {
+    let a = app();
+    let s = id(&a
+        .ask("new", json!({"name":"Article.md","text":"one","received":true}))
+        .unwrap());
+    a.write(&s, [3, 3], " two", false);
+    assert!(a.steps(&s, json!([{"step":"undo"}, {"step":"undo"}])).is_err());
+    assert_eq!(a.text(&s), "one two");
+    a.call(json!({"do":"releaseMemory"})).unwrap();
+    assert_eq!(a.text(&s), "one two");
+}
+
+#[test]
 fn a_received_article_is_recoverable_before_the_first_edit() {
     let a = app();
     for start in [
