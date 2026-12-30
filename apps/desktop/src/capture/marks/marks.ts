@@ -18,8 +18,24 @@ export const DEFAULT_MARK_WIDTH = 0.008;
 export const DEFAULT_LABEL_SIZE = 0.07;
 export const DEFAULT_LABEL_COLOUR = '#ffffff';
 
-export type MarkTool = 'select' | 'rectangle' | 'ellipse' | 'line' | 'arrow' | 'polyline' | 'text' | 'hide';
-export type MarkShapeTool = Extract<MarkTool, 'rectangle' | 'ellipse' | 'line' | 'arrow' | 'polyline'>;
+export type MarkTool =
+  | 'select'
+  | 'rectangle'
+  | 'ellipse'
+  | 'line'
+  | 'arrow'
+  | 'polyline'
+  | 'highlight'
+  | 'step'
+  | 'callout'
+  | 'spotlight'
+  | 'magnify'
+  | 'text'
+  | 'hide';
+export type MarkShapeTool = Extract<
+  MarkTool,
+  'rectangle' | 'ellipse' | 'line' | 'arrow' | 'polyline' | 'highlight' | 'step' | 'callout' | 'spotlight' | 'magnify'
+>;
 export type MarkHideMode = ObscureMode;
 export type MarkHideArea = Area;
 
@@ -31,6 +47,7 @@ export interface MarkShape {
   width: number;
   fill: string | null;
   opacity: number;
+  text?: string;
 }
 
 /** Position and size are fractions of the picture, centred on `(x, y)`. */
@@ -73,7 +90,18 @@ const SHAPE_KINDS: readonly ShapeKind[] = [
   'spotlight',
   'magnify',
 ];
-const SHAPE_TOOLS: readonly MarkShapeTool[] = ['rectangle', 'ellipse', 'line', 'arrow', 'polyline'];
+const SHAPE_TOOLS: readonly MarkShapeTool[] = [
+  'rectangle',
+  'ellipse',
+  'line',
+  'arrow',
+  'polyline',
+  'highlight',
+  'step',
+  'callout',
+  'spotlight',
+  'magnify',
+];
 const HEX_COLOUR = /^#[0-9a-f]{3}([0-9a-f]{3}|[0-9a-f]{5})?$/i;
 
 export function emptyMarkState(): MarkState {
@@ -93,6 +121,7 @@ export function cloneMarkState(state: MarkState): MarkState {
       width: s.width,
       fill: s.fill,
       opacity: s.opacity,
+      ...(s.text !== undefined ? { text: s.text } : {}),
     })),
     labels: state.labels.map((l) => ({
       text: l.text,
@@ -228,7 +257,8 @@ function parseShapeOp(op: Record<string, unknown>): MarkShape | null {
   if (op.fill !== undefined && op.fill !== null && fill === null) return null;
   const opacity = op.opacity === undefined ? 1 : finiteIn(op.opacity, 0.05, 1);
   if (opacity === null) return null;
-  return { kind, points, colour, width, fill, opacity };
+  const text = typeof op.text === 'string' && op.text.trim() ? op.text.slice(0, MAX_TEXT_LENGTH) : undefined;
+  return { kind, points, colour, width, fill, opacity, ...(text !== undefined ? { text } : {}) };
 }
 
 function parseLabelOp(op: Record<string, unknown>): MarkLabel | null {
@@ -301,6 +331,13 @@ function canAddOperation(state: MarkState, addsOp: boolean): boolean {
 export function addShape(state: MarkState, shape: MarkShape): MarkState {
   if (!canAddOperation(state, true)) return state;
   const next = cloneMarkState(state);
+  const nextStepNumber = shape.kind === 'step' ? next.shapes.filter((s) => s.kind === 'step').length + 1 : 0;
+  const text =
+    shape.kind === 'step'
+      ? shape.text?.trim() || String(nextStepNumber)
+      : shape.text !== undefined && shape.text.trim()
+        ? shape.text.slice(0, MAX_TEXT_LENGTH)
+        : undefined;
   next.shapes.push({
     kind: shape.kind,
     points: shape.points.slice(0, MAX_POINTS).map((p) => ({ x: p.x, y: p.y })),
@@ -308,6 +345,7 @@ export function addShape(state: MarkState, shape: MarkShape): MarkState {
     width: Math.min(1, Math.max(0.001, Number.isFinite(shape.width) ? shape.width : DEFAULT_MARK_WIDTH)),
     fill: shape.fill ? normaliseHex(shape.fill) : null,
     opacity: clampOpacity(shape.opacity),
+    ...(text !== undefined ? { text } : {}),
   });
   return next;
 }
@@ -327,10 +365,23 @@ export function updateShape(state: MarkState, index: number, patch: Partial<Mark
   return next;
 }
 
+/** Renumbers step badges sequentially (1, 2, 3...) so deleting a step keeps the sequence accurate. */
+export function renumberSteps(shapes: readonly MarkShape[]): MarkShape[] {
+  let n = 0;
+  return shapes.map((s) => {
+    if (s.kind !== 'step') return s;
+    n += 1;
+    return { ...s, text: String(n) };
+  });
+}
+
 export function removeShape(state: MarkState, index: number): MarkState {
   if (index < 0 || index >= state.shapes.length) return state;
   const next = cloneMarkState(state);
-  next.shapes.splice(index, 1);
+  const removed = next.shapes.splice(index, 1)[0];
+  if (removed?.kind === 'step') {
+    next.shapes = renumberSteps(next.shapes);
+  }
   return next;
 }
 

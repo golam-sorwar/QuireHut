@@ -25,11 +25,19 @@ import { useCaptureSession } from '@/capture/session';
 import { useTakes } from '@/capture/takes';
 import { useTakeWords } from '@/capture/words';
 import ChosenCapture from '@/capture/ui/ChosenCapture.vue';
+import FirstVisit from '@/capture/ui/FirstVisit.vue';
 import RecordingTime from '@/capture/ui/RecordingTime.vue';
+import FramePanel from '@/capture/frame/FramePanel.vue';
+import { DEFAULT_FRAME_CONFIG, cloneFrameConfig, type FrameConfig } from '@/capture/frame/frame';
+import MarkView from '@/capture/marks/MarkView.vue';
+import RedactPanel from '@/capture/redact/RedactPanel.vue';
+import { DEFAULT_REDACT_MODE, type RedactBox, type RedactMode } from '@/capture/redact/redact';
 import {
   native,
   nativeCaptureCapabilities,
   nativeCaptureMonitors,
+  nativeOverlayOpen,
+  nativePinOpen,
   type NativeCaptureCapabilities,
   type NativeMonitor,
 } from '@/lib/bridge';
@@ -350,6 +358,67 @@ const newCaptureDisabled = computed(() => {
 });
 
 const readAfterShot = ref(false);
+const activePanel = ref<'none' | 'mark' | 'frame' | 'redact'>('none');
+const activeTakeId = ref('');
+const frameConfig = ref<FrameConfig>(cloneFrameConfig(DEFAULT_FRAME_CONFIG));
+const redactMode = ref<RedactMode>(DEFAULT_REDACT_MODE);
+const redactBoxes = ref<RedactBox[]>([]);
+const redactDismissed = ref(false);
+
+function openMark(take: string) {
+  activeTakeId.value = take;
+  activePanel.value = 'mark';
+}
+function openFrame(take: string) {
+  activeTakeId.value = take;
+  activePanel.value = 'frame';
+}
+function openRedact(take: string) {
+  activeTakeId.value = take;
+  activePanel.value = 'redact';
+}
+async function pinTake(take: string) {
+  if (!native) return;
+  const ok = await nativePinOpen({ take });
+  if (!ok) {
+    notify('Could not pin capture', 'At most 20 pictures can be pinned at once.', 'error');
+  }
+}
+async function saveTakeMarks(take: string, json: string) {
+  if (!sink.note) return;
+  try {
+    const parsed = JSON.parse(json) as { version: number; operations: unknown[] };
+    await sink.note(take, 'marks', parsed);
+    notify('Marks saved', 'Your marks were saved beside this capture.', 'info');
+  } catch (err) {
+    report(err);
+  }
+}
+async function tryNativeOverlay(overlayMode: string): Promise<boolean> {
+  if (!native || (!nativeCaps.value?.nativeScreenRecorder && !nativeCaps.value?.nativeScreenshot)) return false;
+  try {
+    const tokens = await nativeOverlayOpen({ mode: overlayMode });
+    return tokens.length > 0;
+  } catch {
+    return false;
+  }
+}
+function toggleRedactBox(id: string) {
+  redactBoxes.value = redactBoxes.value.map((box) => (box.id === id ? { ...box, selected: !box.selected } : box));
+}
+function onFirstVisitTurnOn() {
+  void saveSettings({
+    shortcuts: {
+      ...settings.shortcuts,
+      'global-capture-area': settings.shortcuts['global-capture-area'] || 'Mod+Shift+Alt+1',
+      'global-capture-window': settings.shortcuts['global-capture-window'] || 'Mod+Shift+Alt+2',
+      'global-capture-screen': settings.shortcuts['global-capture-screen'] || 'Mod+Shift+Alt+3',
+      'global-capture-record': settings.shortcuts['global-capture-record'] || 'Mod+Shift+Alt+4',
+      'global-capture-text': settings.shortcuts['global-capture-text'] || 'Mod+Shift+Alt+5',
+    },
+  });
+}
+
 function captureSource(source: ShotSource, thenRead = false): void {
   readAfterShot.value = thenRead;
   shotSource.value = source;
@@ -357,6 +426,13 @@ function captureSource(source: ShotSource, thenRead = false): void {
   mode.value = 'screenshot';
   selectedTake.value = '';
   panelOpen.value = true;
+  if (native && !thenRead) {
+    const overlayMode = source === 'display' ? 'screen' : source;
+    void tryNativeOverlay(overlayMode).then((opened) => {
+      if (!opened && canTakeShot.value) void shotStage.value?.shoot();
+    });
+    return;
+  }
   if (canTakeShot.value) void shotStage.value?.shoot();
 }
 function startScrollingCapture(): void {
@@ -607,6 +683,7 @@ function handleCaptureAction(action: string) {
 }
 
 let stopActionListen: (() => void) | undefined;
+let stopCardListen: (() => void) | undefined;
 
 onMounted(async () => {
   stopActionListen = registerCaptureOwner(props.id, handleCaptureAction, {
@@ -617,6 +694,21 @@ onMounted(async () => {
   if (native) {
     nativeCaps.value = await nativeCaptureCapabilities();
     monitors.value = await nativeCaptureMonitors();
+    const { listen: tauriListen } = await import('@tauri-apps/api/event');
+    stopCardListen = await tauriListen<{ action?: string; take?: string }>('capture-card-action', ({ payload }) => {
+      const take = payload?.take;
+      if (!take) return;
+      if (payload.action === 'mark') openMark(take);
+      else if (payload.action === 'pin') void pinTake(take);
+      else if (payload.action === 'text') {
+        const found = takes.sessionTakes.find((item) => item.take === take);
+        if (found) {
+          takes.openTake(found);
+          mode.value = 'inspect';
+          readAfterShot.value = true;
+        }
+      }
+    });
   }
   void takes.refreshStorage().finally(() => (loadingTakes.value = false));
   const cleanDays = settings.capture.cleanAfterDays;
@@ -639,6 +731,7 @@ unsaved.set(
 
 onBeforeUnmount(() => {
   stopActionListen?.();
+  stopCardListen?.();
   for (const t of takes.sessionTakes) {
     if (t.status === 'saved' && !takes.handed.has(t.take)) {
       void sink.drop(t.take).catch(() => undefined);
@@ -795,7 +888,17 @@ onBeforeUnmount(() => {
           :takes="takes"
           @record-mode="mode = 'record'"
         />
-        <ChosenCapture v-if="hasChosen" v-show="mode !== 'inspect' && mode !== 'record'" :takes="takes" :take="selectedTake" />
+        <ChosenCapture
+          v-if="hasChosen"
+          v-show="mode !== 'inspect' && mode !== 'record'"
+          :takes="takes"
+          :take="selectedTake"
+          :can-pin="native"
+          @mark="openMark"
+          @frame="openFrame"
+          @redact="openRedact"
+          @pin="pinTake"
+        />
         <ShotStage
           ref="shotStage"
           v-show="mode === 'screenshot' && !hasChosen"
@@ -842,6 +945,25 @@ onBeforeUnmount(() => {
       </template>
     </StatusBar>
 
+    <FirstVisit @turn-on="onFirstVisitTurnOn" />
+    <ModalDialog v-if="activePanel === 'mark' && activeTakeId" title="Mark capture" @close="activePanel = 'none'">
+      <MarkView :take="activeTakeId" :save-marks="saveTakeMarks" @close="activePanel = 'none'" />
+    </ModalDialog>
+    <ModalDialog v-if="activePanel === 'frame' && activeTakeId" title="Frame & background" @close="activePanel = 'none'">
+      <FramePanel v-model="frameConfig" :can-sample-fill="false" />
+    </ModalDialog>
+    <ModalDialog v-if="activePanel === 'redact' && activeTakeId" title="Hide private data" @close="activePanel = 'none'">
+      <RedactPanel
+        :boxes="redactBoxes"
+        :mode="redactMode"
+        :notice-dismissed="redactDismissed"
+        :can-remove-permanently="false"
+        @update:mode="redactMode = $event"
+        @toggle-box="toggleRedactBox"
+        @dismiss-notice="redactDismissed = true"
+        @scan="notify('Find private data', 'Open this picture in Inspect and run Read text to review text offline.', 'info')"
+      />
+    </ModalDialog>
     <ModalDialog v-if="dropping" title="Discard this recording?" @close="dropping = false">
       <p class="muted">What was recorded so far will be deleted.</p>
       <div class="actions">

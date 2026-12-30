@@ -15,6 +15,9 @@ import LanguageManager from '@/components/LanguageManager.vue';
 import ModalDialog from '@/components/ModalDialog.vue';
 import SegmentedControl from '@/components/SegmentedControl.vue';
 import ToggleSwitch from '@/components/ToggleSwitch.vue';
+import CaptureSettingsSection from '@/capture/settings/CaptureSettingsSection.vue';
+import { normaliseAfterSettings, type CaptureAfterSettings, type CaptureFormat } from '@/capture/settings/after';
+import type { CardCorner } from '@/capture/card/card';
 import { asError, call, globalKey, globalShortcutInfo, type GlobalShortcutInfo } from '@/lib/bridge';
 import { settingsAt } from '@/lib/components';
 import { features, otherServers } from '@/lib/features';
@@ -37,6 +40,7 @@ import { forgetAll } from '@/lib/tiles';
 const ManageFeatures = defineAsyncComponent(() => import('../components/ManageFeatures.vue'));
 const sections = [
     'General',
+    'Capture',
     'Privacy',
     'Shortcuts',
     'Text recognition',
@@ -51,6 +55,7 @@ const sections = [
   author = ref(settings.author);
 const info: Record<(typeof sections)[number], { icon: IconName; summary: string }> = {
   General: { icon: 'sliders', summary: 'Appearance, measurements and the defaults for your files.' },
+  Capture: { icon: 'crop', summary: 'After-capture actions, file names, format and the small card.' },
   Privacy: { icon: 'shield', summary: 'Check what stays here and when QuireHut can connect.' },
   Shortcuts: { icon: 'cursor', summary: 'Change the keys you use most so they fit the way you work.' },
   'Text recognition': { icon: 'scan-text', summary: 'Choose the languages QuireHut reads in scans and pictures.' },
@@ -387,6 +392,37 @@ async function togglePrintScreen(on: boolean) {
     void saveSettings({ shortcuts: next });
   }
 }
+const captureAfter = computed<CaptureAfterSettings>(() =>
+  normaliseAfterSettings({
+    copy: settings.capture.copy,
+    showCard: settings.capture.card,
+    openMarks: settings.capture.marks,
+    saveToFolder: Boolean(settings.capture.saveFolder),
+    folderChosen: Boolean(settings.capture.saveFolder),
+    folderLabel: '',
+    format: settings.capture.format as CaptureFormat,
+    namePattern: settings.capture.namePattern,
+    cardCorner: settings.capture.cardCorner as CardCorner,
+    cardSeconds: settings.capture.cardSeconds,
+  }),
+);
+function saveCaptureAfter(next: CaptureAfterSettings) {
+  void saveSettings({
+    capture: {
+      ...settings.capture,
+      copy: next.copy,
+      card: next.showCard,
+      marks: next.openMarks,
+      namePattern: next.namePattern,
+      format: next.format,
+      cardCorner: next.cardCorner,
+      cardSeconds: next.cardSeconds,
+    },
+  });
+}
+function chooseCaptureFolder() {
+  notify('Choose folder', 'Folder selection for automatic capture saves is not connected yet.', 'info');
+}
 const parts = computed(() => {
   const c = capabilities.value;
   return c
@@ -574,6 +610,14 @@ const parts = computed(() => {
                   </div>
                 </div>
               </div>
+            </template>
+            <template v-else-if="section === 'Capture'">
+              <CaptureSettingsSection
+                :model-value="captureAfter"
+                :folder-status="settings.capture.saveFolder ? 'ok' : 'none'"
+                @update:model-value="saveCaptureAfter"
+                @choose-folder="chooseCaptureFolder"
+              />
             </template>
             <template v-else-if="section === 'Privacy'">
               <section class="group" aria-label="Network and privacy">

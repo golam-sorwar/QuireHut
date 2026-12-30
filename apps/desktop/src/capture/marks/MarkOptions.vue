@@ -52,6 +52,11 @@ const tools: { value: MarkTool; label: string; icon: IconName }[] = [
   { value: 'line', label: 'Line', icon: 'line' },
   { value: 'arrow', label: 'Arrow', icon: 'arrow' },
   { value: 'polyline', label: 'Freehand', icon: 'ink' },
+  { value: 'highlight', label: 'Highlight', icon: 'highlight' },
+  { value: 'step', label: 'Step', icon: 'plus' },
+  { value: 'callout', label: 'Callout', icon: 'note' },
+  { value: 'spotlight', label: 'Spotlight', icon: 'contrast' },
+  { value: 'magnify', label: 'Magnify', icon: 'search' },
   { value: 'text', label: 'Text', icon: 'text' },
   { value: 'hide', label: 'Hide', icon: 'hide' },
 ];

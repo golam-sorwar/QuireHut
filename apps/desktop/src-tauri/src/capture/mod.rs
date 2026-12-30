@@ -429,6 +429,36 @@ fn handle_control(
         }
         return Ok(());
     }
+    if matches!(
+        resolved,
+        "capture-area" | "capture-window" | "capture-screen" | "capture-text" | "capture-same-area"
+    ) {
+        if let (Some(stills), Some(overlay_state)) = (
+            app.try_state::<crate::preview::Stills>(),
+            app.try_state::<overlay::OverlayState>(),
+        ) {
+            let mode = match resolved {
+                "capture-window" => "window",
+                "capture-screen" => "screen",
+                "capture-text" => "text",
+                _ => "area",
+            };
+            if overlay::open(
+                app,
+                session,
+                &stills,
+                &overlay_state,
+                OverlayOpenAsk {
+                    mode: mode.into(),
+                    label: None,
+                },
+            )
+            .is_ok()
+            {
+                return Ok(());
+            }
+        }
+    }
     if let Some(main) = app.get_webview_window("main") {
         let _ = main.emit("capture-action", resolved.to_owned());
     }
@@ -703,9 +733,46 @@ pub fn overlay_done(
     broker: State<'_, Arc<Broker>>,
     stills: State<'_, crate::preview::Stills>,
     state: State<'_, overlay::OverlayState>,
+    card_state: State<'_, card::CardState>,
     ask: OverlayDoneAsk,
 ) -> Result<Option<serde_json::Value>, FfError> {
-    overlay::done(&app, &broker, &stills, &state, ask)
+    let saved = overlay::done(&app, &broker, &stills, &state, ask)?;
+    if let Some(ref take_json) = saved {
+        let show_card = match broker.run(Command::Settings) {
+            Ok(Reply::Json(s)) => s["capture"]["card"].as_bool().unwrap_or(true),
+            _ => true,
+        };
+        if show_card {
+            if let Some(take_id) = take_json["take"].as_str() {
+                let _ = card_state.open(
+                    &app,
+                    &broker,
+                    &CardOpenAsk {
+                        take: Some(take_id.to_owned()),
+                        token: None,
+                    },
+                );
+                spawn_card_ticker(app.clone());
+            }
+        }
+    }
+    Ok(saved)
+}
+
+fn spawn_card_ticker(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            let Some(cards) = app.try_state::<card::CardState>() else {
+                break;
+            };
+            let now = cards.monotonic_ms();
+            let _ = cards.tick(&app, now);
+            if cards.snapshot().is_empty() {
+                break;
+            }
+        }
+    });
 }
 
 #[tauri::command]
@@ -715,7 +782,11 @@ pub fn card_open(
     state: State<'_, card::CardState>,
     ask: CardOpenAsk,
 ) -> Result<bool, FfError> {
-    state.open(&app, &broker, &ask)
+    let opened = state.open(&app, &broker, &ask)?;
+    if opened {
+        spawn_card_ticker(app);
+    }
+    Ok(opened)
 }
 
 #[tauri::command]

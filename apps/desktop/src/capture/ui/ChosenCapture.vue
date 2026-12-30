@@ -5,7 +5,13 @@ import { duration } from '@/lib/capture';
 import { bytes } from '@/lib/format';
 import type { CaptureTakes } from '../takes';
 
-const props = defineProps<{ takes: CaptureTakes; take: string }>();
+const props = defineProps<{ takes: CaptureTakes; take: string; canPin?: boolean }>();
+const emit = defineEmits<{
+  mark: [take: string];
+  frame: [take: string];
+  redact: [take: string];
+  pin: [take: string];
+}>();
 const set = computed(() => props.takes.sessionTakes.find((item) => item.take === props.take));
 const disk = computed(() =>
   props.takes.diskTakes.find((item) => item.take === props.take && !props.takes.sessionTakes.some((s) => s.take === item.take)),
@@ -71,6 +77,10 @@ function saveTitle() {
           <AppIcon name="search" :size="16" />Inspect
         </button>
         <button v-else type="button" class="btn" @click="takes.openTake(set)"><AppIcon name="play" :size="16" />Open</button>
+        <button v-if="set.kind === 'screenshot'" type="button" class="btn" @click="emit('mark', set.take)">Mark</button>
+        <button v-if="set.kind === 'screenshot'" type="button" class="btn" @click="emit('frame', set.take)">Frame</button>
+        <button v-if="set.kind === 'screenshot'" type="button" class="btn" @click="emit('redact', set.take)">Hide private</button>
+        <button v-if="set.kind === 'screenshot' && canPin" type="button" class="btn" @click="emit('pin', set.take)">Pin</button>
         <button type="button" class="btn" :disabled="takes.savingTakes.has(set.take)" @click="takes.saveTake(set.take)">
           Save…
         </button>

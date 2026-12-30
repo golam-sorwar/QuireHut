@@ -11,7 +11,6 @@ use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindo
 
 pub const LABEL: &str = "quick-note";
 
-
 /// Whether the small window still answers when the application wants to end.
 #[derive(Default)]
 pub struct Answers(Mutex<Answer>);

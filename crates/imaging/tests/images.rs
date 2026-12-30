@@ -798,3 +798,47 @@ fn crc(b: &[u8]) -> u32 {
         )
     })
 }
+
+#[test]
+fn solid_cover_removes_private_pixels_from_saved_png() {
+    // Distinct secret RGB [213, 37, 149] sits inside the box; outside is white.
+    let mut img = image::RgbaImage::from_pixel(64, 48, image::Rgba([255, 255, 255, 255]));
+    for y in 12..28 {
+        for x in 16..44 {
+            img.put_pixel(x, y, image::Rgba([213, 37, 149, 255]));
+        }
+    }
+    let mut raw = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut raw, image::ImageFormat::Png).unwrap();
+    let mut pic = decode::decode(raw.get_ref(), None).unwrap();
+
+    ff_imaging::apply(
+        &mut pic,
+        &ff_core::Operation::Obscure {
+            areas: vec![ff_core::Area {
+                x: 16.0,
+                y: 12.0,
+                w: 28.0,
+                h: 16.0,
+            }],
+            mode: ff_core::ObscureMode::Opaque,
+            colour: Some("#000000".into()),
+        },
+    )
+    .unwrap();
+
+    let mut saved = std::io::Cursor::new(Vec::new());
+    pic.image().write_to(&mut saved, image::ImageFormat::Png).unwrap();
+
+    // Independent second reader verifies zero secret pixels survive anywhere in the saved PNG.
+    let reopened = image::load_from_memory(saved.get_ref()).unwrap().to_rgba8();
+    for (x, y, px) in reopened.enumerate_pixels() {
+        assert_ne!(
+            [px[0], px[1], px[2]],
+            [213, 37, 149],
+            "secret pixel leaked at ({x}, {y})"
+        );
+    }
+    assert_eq!(reopened.get_pixel(25, 20).0, [0, 0, 0, 255]);
+    assert_eq!(reopened.get_pixel(4, 4).0, [255, 255, 255, 255]);
+}

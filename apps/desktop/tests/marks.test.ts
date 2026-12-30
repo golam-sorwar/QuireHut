@@ -251,6 +251,28 @@ describe('mark editing helpers and history', () => {
     expect(removeShape(state, 5)).toBe(state);
   });
 
+  it('auto-numbers steps and renumbers remaining steps when deleting step 2 of 4', () => {
+    let s = emptyMarkState();
+    for (let i = 0; i < 4; i++) {
+      s = addShape(s, {
+        kind: 'step',
+        points: [
+          { x: 0.1 + i * 0.2, y: 0.2 },
+          { x: 0.15 + i * 0.2, y: 0.25 },
+        ],
+        colour: '#d92d20',
+        width: 0.02,
+        fill: '#d92d20',
+        opacity: 1,
+      });
+    }
+    expect(s.shapes.map((x) => x.text)).toEqual(['1', '2', '3', '4']);
+    s = removeShape(s, 1);
+    expect(s.shapes.map((x) => x.text)).toEqual(['1', '2', '3']);
+    const roundTripped = parseMarks(serialiseMarks(s));
+    expect(roundTripped.shapes.map((x) => x.text)).toEqual(['1', '2', '3']);
+  });
+
   it('tracks undo and redo snapshots without leaking mutations', () => {
     const history = createMarkHistory(emptyMarkState(), 2);
     expect(history.canUndo()).toBe(false);
