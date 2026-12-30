@@ -731,7 +731,7 @@ mod platform {
         if let Ok(cookie) = xproto::get_property(conn, false, root, atoms.net_client_list, AtomEnum::WINDOW, 0, 2048) {
             if let Ok(reply) = cookie.reply() {
                 if reply.format == 32 {
-                    for chunk in reply.value.chunks_exact(4) {
+                    for chunk in reply.value.as_chunks::<4>().0 {
                         if let Some(id) = read_u32(chunk, order) {
                             if id != 0 {
                                 ids.push(id);
