@@ -124,7 +124,11 @@ fn source_label(label: &str) -> bool {
             | "Cursor · compiled scripts"
             | "Windsurf · compiled scripts"
             | "Exact copy"
-    ) || crate::system_care::cleanup::known_label(label)
+            | "Old installers"
+            | "Project builds"
+    ) || label.starts_with("Project builds · ")
+        || crate::system_care::cleanup::known_label(label)
+        || crate::system_care::cleanup::rule_known(label)
     {
         return true;
     }
@@ -222,6 +226,12 @@ pub struct Settings {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub care_protected_choice: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub care_auto_release_days: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub care_save_map: Option<bool>,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -232,6 +242,8 @@ impl Default for Settings {
             care_login_reminder: None,
             care_folder_choice: None,
             care_protected_choice: None,
+            care_auto_release_days: None,
+            care_save_map: None,
             keep_care_totals: false,
             care_totals: Vec::new(),
             theme: Theme::System,
@@ -341,6 +353,7 @@ impl Settings {
     pub fn check(&self) -> Result<()> {
         let ok = self.care_ignored.len() <= 100
             && self.care_ignored.iter().all(|s| s.len() <= 100 && source_label(s))
+            && self.care_auto_release_days.is_none_or(|d| matches!(d, 7 | 30))
             && self.care_totals.len() <= 24
             && self.care_totals.iter().all(CareTotals::fits)
             && self.care_readings.len() <= 12
@@ -397,6 +410,33 @@ pub struct WatchRule {
     /// Folder grants when saving; display names when listing.
     pub source: String,
     pub target: String,
+}
+
+/// Newer versions may know other preferences. Keep those on disk and out of the page.
+pub(crate) fn save_preferences(path: &Path, settings: &Settings) -> Result<()> {
+    #[derive(Deserialize, Serialize)]
+    struct Preferences {
+        #[serde(flatten)]
+        known: Settings,
+        #[serde(flatten)]
+        extra: BTreeMap<String, serde_json::Value>,
+    }
+    let extra = if path.try_exists()? {
+        let old: Preferences = read(path).ok_or_else(|| FfError::damaged("settings"))?;
+        old.known.check()?;
+        old.extra
+    } else {
+        BTreeMap::new()
+    };
+    let bytes = serde_json::to_vec_pretty(&Preferences {
+        known: settings.clone(),
+        extra,
+    })
+    .map_err(|_| FfError::invalid("settings"))?;
+    if bytes.len() > 4 << 20 {
+        return Err(FfError::invalid("settings too large"));
+    }
+    write_with(path, |file| Ok(file.write_all(&bytes)?))
 }
 
 /// Replaces a file completely or not at all.

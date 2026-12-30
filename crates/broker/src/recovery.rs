@@ -2,6 +2,7 @@
 //!
 //! The document itself is never copied. Anything that holds a password, and any change to a
 //! protected document, stays out of these files.
+mod quick;
 use crate::settings::{read_up_to, write, write_with};
 use ff_core::{
     protocol::{Edit, Input},
@@ -153,6 +154,8 @@ pub struct Recovery {
     root: PathBuf,
     run: String,
     pub(crate) writers: RwLock<()>,
+    /// Previous run's scan ID to the session that owns it when its replacement could not be kept.
+    scan_owners: Mutex<HashMap<String, String>>,
     /// A closed or discarded transfer stays taken for this run, even without a recovery copy.
     pub(crate) articles: Mutex<HashMap<String, String>>,
 }
@@ -181,6 +184,7 @@ impl Recovery {
             root: cache.join("unsaved"),
             run: run.into(),
             writers: RwLock::default(),
+            scan_owners: Mutex::default(),
             articles: Mutex::default(),
         }
     }
@@ -228,6 +232,37 @@ impl Recovery {
         Ok(())
     }
 
+    pub(crate) fn adopt_scan(&self, session: &str, path: &Path, old: String) -> Result<()> {
+        let mut owners = self.scan_owners.lock().unwrap_or_else(|e| e.into_inner());
+        // Another view of this scan must not take it away from the recovered tab.
+        if owners.contains_key(&old) || self.media(&old).is_none() {
+            return Ok(());
+        }
+        if self.keep_media(session, path).is_ok() {
+            if self.settle(session).is_ok() {
+                drop(owners);
+                return self.forget(&old);
+            }
+            Self::remove(&self.own(), session);
+        }
+        // The old link still protects against interruption, but belongs to this tab on discard.
+        owners.insert(old, session.into());
+        Ok(())
+    }
+
+    fn release_scans(&self, session: Option<&str>) {
+        let mut owners = self.scan_owners.lock().unwrap_or_else(|e| e.into_inner());
+        owners.retain(|id, owner| {
+            if session.is_some_and(|s| s != owner) {
+                return true;
+            }
+            if let Ok((dir, key)) = self.split(id) {
+                Self::remove(&dir, key);
+            }
+            false
+        });
+    }
+
     pub(crate) fn media(&self, id: &str) -> Option<PathBuf> {
         let (dir, key) = self.split(id).ok()?;
         if !fs::symlink_metadata(&dir).ok()?.is_dir() {
@@ -251,10 +286,15 @@ impl Recovery {
         if !self.root.try_exists()? {
             return Ok(());
         }
+        if !self.root.symlink_metadata()?.is_dir() {
+            return Err(FfError::PermissionDenied);
+        }
         for entry in fs::read_dir(&self.root)? {
             let entry = entry?;
             let name = entry.file_name().to_string_lossy().into_owned();
-            if plain(&name) && entry.file_type()?.is_dir() && !ff_jobs::notes::goes_on(&work.join(&name)) {
+            if name == quick::FILE {
+                fs::remove_file(entry.path())?;
+            } else if plain(&name) && entry.file_type()?.is_dir() && !ff_jobs::notes::goes_on(&work.join(&name)) {
                 fs::remove_dir_all(entry.path())?;
             }
         }
@@ -531,6 +571,7 @@ impl Recovery {
         Ok(())
     }
     pub fn drop(&self, s: &str) {
+        self.release_scans(Some(s));
         Self::remove(&self.own(), s);
     }
     fn remove(dir: &Path, s: &str) {
@@ -604,6 +645,9 @@ impl Recovery {
                 }
             }
         }
+        let owners = self.scan_owners.lock().unwrap_or_else(|e| e.into_inner());
+        out.retain(|u| !owners.contains_key(&u.id));
+        drop(owners);
         out.sort_by_key(|u| std::cmp::Reverse(u.when));
         out
     }
@@ -637,6 +681,7 @@ impl Recovery {
     }
     /// Everything of this run, when it ends in the usual way.
     pub fn end(&self) {
+        self.release_scans(None);
         let _ = fs::remove_dir_all(self.own());
         let _ = fs::remove_dir(&self.root);
     }

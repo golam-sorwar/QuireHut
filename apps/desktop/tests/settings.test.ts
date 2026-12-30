@@ -18,6 +18,7 @@ vi.mock('@/lib/bridge', async (real) => ({
 
 import { languages } from '@/lib/languages';
 import { batchPane, capabilities, settings, showRunning } from '@/lib/store';
+import { enabled } from '@/components/devtools/api/dispatch';
 import BatchView from '@/views/BatchView.vue';
 import SettingsView from '@/views/SettingsView.vue';
 
@@ -53,6 +54,31 @@ afterEach(() => {
 });
 
 describe('Settings', () => {
+  it('shows current connection choices without changing them or exposing a destination', async () => {
+    const checks = settings.checkUpdates;
+    const w = mount(SettingsView);
+    try {
+      settings.checkUpdates = false;
+      await w
+        .findAll('[role=tab]')
+        .find((b) => b.text() === 'Privacy')!
+        .trigger('click');
+      const panel = w.get('[aria-label="Network and privacy"]');
+      expect(panel.text()).toContain('This computer only');
+      expect(panel.text()).toContain('Check manually');
+      enabled.value = true;
+      settings.checkUpdates = true;
+      await flushPromises();
+      expect(panel.text()).toContain('Other servers allowed');
+      expect(panel.text()).toContain('Automatic checks');
+      expect(panel.text()).not.toContain('https://');
+    } finally {
+      w.unmount();
+      enabled.value = false;
+      settings.checkUpdates = checks;
+    }
+  });
+
   it('uses everyday words and keeps language files out of the way', async () => {
     const w = mount(SettingsView);
     await flushPromises();

@@ -126,6 +126,15 @@ describe('search in ordinary words', () => {
     expect(findAnything('dark mode').missed).toBe('');
   });
 
+  it('says when a joined request fails to parse, but a bare tool name stays quiet', () => {
+    // The words name real tools, yet the joined instruction has no readable second step.
+    const joined = findAnything('extract pages 2-3 and send them away');
+    expect(joined.missed).toBe('extract pages 2-3 and send them away');
+    expect(joined.rows.some((row) => 'tool' in row && row.tool.id === 'extract')).toBe(true);
+    // A plain name is a search that succeeded, not an instruction that failed.
+    expect(findAnything('extract pages').missed).toBe('');
+  });
+
   it('shows the same answers on All tools and in the search box', async () => {
     const all = mount(ToolsView);
     await all.get('input[type="search"]').setValue('join files');

@@ -30,6 +30,8 @@ type Rows = HashMap<String, Vec<Value>>;
 struct Data {
     tables: Rows,
     written: usize,
+    /// How many calls each route has answered, so a sequence can serve its steps in order.
+    calls: Vec<u32>,
     activity: VecDeque<Value>,
 }
 struct Server {
@@ -67,6 +69,21 @@ impl Mock {
             }
             if r.table.as_ref().is_some_and(|t| !initial.contains_key(t)) {
                 return Err(invalid("Create the sample table before starting the server."));
+            }
+            if let Some(steps) = &r.sequence {
+                if r.table.is_some() {
+                    return Err(invalid("Choose either a sequence or a sample table for a route."));
+                }
+                let size = steps.iter().map(|s| s.body.len()).sum::<usize>();
+                if steps.is_empty()
+                    || steps.len() > 20
+                    || size > 1 << 20
+                    || steps.iter().any(|s| !(200..=599).contains(&s.status))
+                {
+                    return Err(invalid(
+                        "Use 1 to 20 sequence steps, each with a status from 200 to 599 and up to 1 MiB of responses.",
+                    ));
+                }
             }
             for field in &r.headers {
                 let ApiField::Plain { name, value } = field else {
@@ -113,11 +130,13 @@ impl Mock {
             .map_err(|_| invalid("This port is unavailable. Choose a free port."))?;
         let port = listener.local_addr()?.port();
         listener.set_nonblocking(true)?;
+        let calls = vec![0u32; routes.len()];
         let server = Arc::new(Server {
             routes,
             data: Mutex::new(Data {
                 tables: initial.clone(),
                 written: 0,
+                calls,
                 activity: VecDeque::new(),
             }),
             initial,
@@ -160,6 +179,8 @@ impl Mock {
         let mut d = self.server.data.lock().unwrap_or_else(|e| e.into_inner());
         d.tables.clone_from(&self.server.initial);
         d.written = 0;
+        // A scenario starts again from its first answer.
+        d.calls.iter_mut().for_each(|count| *count = 0);
     }
 }
 impl Drop for Mock {
@@ -236,17 +257,36 @@ impl Server {
             return;
         }
         let parsed = rules::Body::default();
-        let found = self.routes.iter().find_map(|r| {
-            if r.method == request.method {
-                captures(&r.path, &request.path)
-                    .filter(|params| rules::matches(r.when.as_deref().unwrap_or_default(), &request, params, &parsed))
-                    .map(|p| (r, p))
-            } else {
-                None
+        let mut first_miss = None;
+        let found = self.routes.iter().enumerate().find_map(|(i, r)| {
+            if r.method != request.method {
+                return None;
             }
+            let params = captures(&r.path, &request.path)?;
+            let conditions = r.when.as_deref().unwrap_or_default();
+            if let Some(at) = rules::first_mismatch(conditions, &request, &params, &parsed) {
+                // Keep one diagnostic per request, never field names or either side of a comparison.
+                first_miss.get_or_insert_with(
+                    || json!({"route": i + 1, "condition": at + 1, "source": conditions[at].source}),
+                );
+                return None;
+            }
+            Some((i + 1, r, params, conditions.len()))
         });
-        let Some((route, args)) = found else {
-            self.record("Other", "No matching route", 404);
+        let Some((matched, route, args, conditions)) = found else {
+            let reason = if first_miss.is_some() {
+                "condition"
+            } else if self
+                .routes
+                .iter()
+                .any(|r| r.method != request.method && captures(&r.path, &request.path).is_some())
+            {
+                "method"
+            } else {
+                "path"
+            };
+            let decision = json!({"reason": reason, "firstMiss": first_miss});
+            self.record("Other", "No matching route", 404, decision);
             respond(
                 &mut socket,
                 404,
@@ -266,7 +306,24 @@ impl Server {
         if self.stop.load(Ordering::Acquire) {
             return;
         }
-        let (mut code, mut body) = (route.status, route.body.clone());
+        let mut served = 0usize;
+        // A route with a sequence answers each call with the next step. The last step repeats.
+        let (mut code, mut body) = if let Some(steps) = route.sequence.as_ref().filter(|s| !s.is_empty()) {
+            let mut d = self.data.lock().unwrap_or_else(|e| e.into_inner());
+            let at = d
+                .calls
+                .get_mut(matched - 1)
+                .map(|count| {
+                    let at = (*count).min(steps.len() as u32 - 1) as usize;
+                    *count = count.saturating_add(1);
+                    at
+                })
+                .unwrap_or(0);
+            served = at + 1;
+            (steps[at].status, steps[at].body.clone())
+        } else {
+            (route.status, route.body.clone())
+        };
         let mut kind = "text/plain; charset=utf-8";
         let mut extra = String::new();
         for h in &route.headers {
@@ -300,16 +357,21 @@ impl Server {
                 body = body.replace(&needle, &value);
             }
         }
-        self.record(&route.method, &route.path, code);
+        // Only a sequence route reports which step answered, so older activity stays as it was.
+        let mut decision = json!({"matched": matched, "conditions": conditions, "firstMiss": first_miss});
+        if served > 0 {
+            decision["step"] = json!(served);
+        }
+        self.record(&route.method, &route.path, code, decision);
         if code == 204 || route.method == "HEAD" {
             body.clear()
         }
         respond(&mut socket, code, kind, body.as_bytes(), &extra)
     }
-    fn record(&self, method: &str, route: &str, status: u16) {
+    fn record(&self, method: &str, route: &str, status: u16, decision: Value) {
         let mut d = self.data.lock().unwrap_or_else(|e| e.into_inner());
         d.activity
-            .push_front(json!({"method":method,"route":route,"status":status}));
+            .push_front(json!({"method":method,"route":route,"status":status,"decision": decision}));
         d.activity.truncate(200);
     }
 }

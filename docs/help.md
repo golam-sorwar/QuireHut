@@ -128,10 +128,10 @@ Open **Computer Care** from Home. Searching for the old name still finds the sam
 
 1. Choose **Check this computer**. Watch the six steps. **Stop** ends the check. An important gap can show **Not fully checked**. Expand **Detailed** for smaller gaps even when the headline says **All good**. A normal login item alone needs no attention.
 2. Open the review. Check the selected groups. QuireHut can select older compiled scripts that a supported editor makes again. Personal files and downloads start unselected. **Why is this here?** explains a group. **Individual files** lets you search and sort. **Always leave this** protects a source in future reviews. Manage exceptions in **Ignore list**.
-3. You can add choices from **Clean up**, **Space**, **Apps** and **Privacy**. Choose **Review plan** to see what would move and which copy stays. Close the apps using those files, then confirm the amount to move to Recovery. Files that changed during review stay in place. Removing an app always has a separate confirmation.
-4. Choose **Undo move** for one group or **Undo all moves** for several. A move frees no space. **Free this space now** opens a separate review for eligible caches. Permanent deletion requires typing **DELETE**. Compare the free space readings afterwards. Other work can affect the result.
+3. You can add choices from **Clean up**, **Space**, **Apps** and **Privacy**. Choose **Review plan** to see what would move and which copy stays. Close the apps using those files, then choose **Clean**. Files that changed during review stay in place. Removing an app always has a separate confirmation.
+4. Choose **Undo move** for one group or **Undo all moves** for several. A cache of npm, pip, Cargo or another package tool stays while the tool runs; the review names the program to close. If only Node, Python or Java is open, QuireHut can’t see whether it is installing something. Look first, then choose **Nothing is installing**, or leave these caches. QuireHut asks again if another such program starts. Choose **Free space now** for caches: compiled scripts and browser page caches use one confirm button, while package downloads still ask you to type **DELETE**. For extra copies, app leftovers and project builds, choose **Move to Trash** (or **Move to Recycle Bin** on Windows) and open Trash to empty it when ready. QuireHut never empties Trash. Compare the free space readings afterwards. Other work can affect the result.
 
-**Safety Net → Open Recovery** shows your available groups. Choose **Restore all verified files…** to review several together. Close the apps and stop any builds first. Files that cannot safely return stay in Recovery. **Changes this session** keeps recent outcomes in this window. Clearing that list leaves your files and undo records alone.
+**Safety Net → Open Recovery** shows your available groups. Choose **Restore all verified files…** to review several together, or turn on **Auto-release held caches** (7 or 30 days) to automatically free expired caches that rebuild themselves. This happens in the background while QuireHut is open, also when all checks are off, once your clock has run steadily for 15 minutes. Opening Recovery deletes nothing. It says how many caches were released since you opened QuireHut. If the system does not accept an item for Trash, for example because the Recycle Bin is off, it stays in Recovery. Close the apps and stop any builds first. Files that cannot safely return stay in Recovery. **Changes this session** keeps recent outcomes in this window. Clearing that list leaves your files and undo records alone.
 
 **History** in the results or **Safety Net** can remember dates and totals on this computer. Saving starts only when you turn it on. Clear saved readings there. The folder readings you save under **Space** are separate.
 
@@ -142,7 +142,7 @@ Choose **Device info** to check the macOS version, Windows build or Linux kernel
 ### Review downloads, projects and Trash
 
 - Choose **Developer & AI tools** to see selected model, editor, chat and download sizes. A model may be the only copy. Use the owning app to manage it. Conversations, sign-ins and local models stay outside the cleanup selection.
-- Choose **One project** to check a folder you select. Keep **Include subfolders** on for sizes. In **Projects at rest**, review selected Python or Rust build files. Stop builds and close the editor first. Choose only the files you want to move. A future build can take longer. These files can only be restored from Recovery. Check other build and dependency folders in the project’s own tools.
+- Choose **One project** to check a folder you select. Keep **Include subfolders** on for sizes. In **Projects at rest**, review selected Python or Rust build files. Stop builds and close the editor first. Choose only the files you want to move. A future build can take longer. From Recovery, you can restore these files or move them to Trash to reclaim space once you empty Trash. Check other build and dependency folders in the project’s own tools.
 - **Review Trash** estimates what is already in your system bin. On Mac, the size check needs your choice to include protected app data. You can always open Trash directly. Use the system window to review or restore files. QuireHut never empties it.
 
 ### Choose what Computer Care can check
@@ -173,12 +173,12 @@ Choose a place to see what it holds, the effect of removing it and whether it co
 
 In **Space → Details** on Windows, open Storage settings to review system files. Leave installer, memory and sleep files to Windows. Removing a previous Windows installation takes away the option to go back. On Linux, you may see Flatpak runtimes, Snap packages, logs and package downloads. Expand **Check with your system** to copy read-only checks for the areas found. QuireHut never runs them. On a Mac, check sound libraries, phone backups and app data in their owning apps.
 
-Choose a block in the Space Map to see what’s inside. Open **Details** below the map for full names and exact sizes. Choose **This computer** to go back from a folder.
+Choose a block in the Space Map to see what’s inside, or choose **Browse folders** below the map to drill down into any folder in your home directory without picking a folder again. **Show in folder** opens your file manager. **Always leave** keeps an item out of every cleanup, together with everything in it. A folder that holds such an item stays too. **Stop** ends a long count. **Move to Trash** appears only for items inside your Desktop, Documents, Downloads, Pictures, Movies, Videos or Music folder and asks first. It does not work for a folder that holds a photo, film or music library or a cloud folder, or when Desktop and Documents belong to iCloud Drive. Moving something there would also remove it from your other devices. If you turn on **Remember map**, Space opens with your last saved map immediately and shows its date while it measures again. Turn this off in **Always leave**, or turn off folder access, to delete the saved map at once. On a Mac, choose **Local snapshots** to list local Time Machine snapshots. **Ask macOS to thin snapshots** asks macOS to free about 10 GB after a confirmation. macOS decides which ones to delete, and it can be more or less. You cannot get those back. Open **Details** below the map for full names and exact sizes. Choose **This computer** to go back from a folder.
 
 Open **All tools** beside the Space Map for more choices. For a one-folder check, start with the folder picker below the map.
 
 1. For a closer look, choose **Another drive or folder**. Subfolders are included at first. Open a folder and use the trail above the map to go back. Filter by type, minimum size, old installers, downloads or projects. For a longer check, pause and resume within five minutes. **Protect as reference** keeps the chosen folder and its subfolders out of cleanup until you change or clear the folder or close the tab. Use the back button to open another task. In **Track folder size**, choose **Save comparison point** to keep the current sizes in this tab. Choose **Refresh reading** later to see what changed. **Save totals** keeps a dated reading after you quit. Readings omit folder names, so keep track of which folder you checked.
-2. Open **Find copies & similar photos**. For pictures, turn on **Also look for similar photos**. Choose **Compare file contents** to find exact matches. Small previews start blurred. Compare similar pictures side by side or with the slider. **Zoom both** shows the same part of each picture. Zooming a preview can miss fine detail, so check the originals.
+2. Open **Find copies & similar photos**. Choose **Check allowed folders** to scan your personal folders without picking one, or choose **Compare file contents** for a single folder. Large files are filtered by a quick start-and-end check before full content comparison, and each exact group suggests which copy to keep and why. Turn on **Also look for similar photos and videos** to compare JPEG, PNG, WebP and HEIC pictures (including resized and rotated copies) as well as videos by five pictures from each. Small previews start blurred, and similar media are never preselected. Compare similar pictures side by side or with the slider. **Zoom both** shows the same part of each picture. Zooming a preview can miss fine detail, so check the originals. **Same shapes** means that a picture was turned, resized or recoloured.
 3. Choose **Compare with an archive** and pick a second folder. Review differences in top-level names and sizes. For a closer check, choose the archive folder again to compare contents. Review any unchecked files. A match does not prove a backup is complete.
 4. For an eligible exact match, choose **Keep** beside the copy you need, then **Move** beside each extra copy. Repeat for each group you want to include. Changing the search clears selected extras. **Review copies** adds your choices to the shared review. Confirm within five minutes or compare again. Other apps may still need a file in its current location. Similar photos are for comparison only.
 
@@ -200,31 +200,41 @@ In **Privacy**, review private names in a folder. You can separately choose a PD
 
 ### Move files and undo a move
 
+**Check this computer** also looks for old caches and logs of common apps. A cache of an open app stays in place, so close the app and check again to include it. With access to your folders, the group **Build folders and installers** shows build folders of projects you have not touched for 30 days and old installers in Downloads. Nothing in this group is chosen for you. While Cargo, npm, Gradle or another build tool runs, build folders are left out. If only Node, Python or Java is open, look whether something is building, then choose **Nothing is building or installing**, or leave the folders. Choose **Clean**, then **Move to Trash**. The next build of that project takes longer.
+
 **Check caches** looks for older downloads. Thumbnails stay protected when the original cannot be verified. Narrow the results by age or source. Leave **Keep package downloads for offline use** on if you may need them later. You can also protect a source or browser profile for this review. For browser files, quit your browsers and choose **Privacy → Clean browser cache → Check browser cache**. Keep anything you need offline. The app or browser may have to download it again.
 
 1. Select the items, choose **Preview move…** and check the names. Close any apps using the caches. Confirm **Move to Recovery** only when ready.
 2. Check the result for each item. **Recovery uses the same drive. Moving files there frees no space.**
 3. Choose **Undo move…**, or return to **Safety Net → Open Recovery** after a restart. Expand a group and choose **Restore file** for one item or **Restore…** for the batch. If another file has taken a name, the held file stays in Recovery.
 
-Only standard and browser cache batches offer **Review deletion…**. Check the entire batch before typing **DELETE** and choosing **Delete permanently**. This cannot be undone. The result shows the change in free space when available. Other work may change the reading. Recovery keeps app leftovers and extra copies available for restoration.
+Only standard and browser cache batches offer **Review deletion…**. Compiled scripts and browser page caches confirm with one button; package downloads still ask you to type **DELETE**. This cannot be undone. The result shows the change in free space when available. Other work may change the reading. For extra copies, app leftovers and project builds, Recovery lets you restore files or send them to your system Trash so emptying Trash frees the space.
 
 ### Review an app before removing it
 
-In **Apps**, use **Watch an installation** to compare readings before and after installing something. You can watch for changes while the screen stays open. Other changes can appear too. Try going without a login item through the system controls. Recheck the item in Apps. Return to the system controls to put it back.
+In **Apps**, use **Watch an installation** to compare readings before and after installing something. You can watch for changes while the screen stays open. Other changes can appear too. To try going without a login item of your own, open **Behind the scenes → Your login items** and choose **Turn off**. It applies the next time you sign in. **Turn on** lets it start again. On Windows and Linux, do that before you close the list to put the entry back exactly. Security, backup and sync tools ask you to confirm. For all other items, use the system controls.
 
-Choose an app to explore **Overview**, **Files**, **Startup** and **Remove**. Look for its source, publisher, reported size and last use when available. Check what a startup entry might affect before opening system controls. A second installation or a helper may explain why an entry reappeared. **Behind the scenes** explains helpers, older versions and other findings. Open **More to check** for guidance. This page cannot remove apps or turn off background services.
+Choose an app to explore **Overview**, **Files**, **Startup** and **Remove**. Look for its source, publisher, reported size and last use when available. Check what a startup entry might affect before opening system controls. A second installation or a helper may explain why an entry reappeared. **Behind the scenes** explains helpers, older versions and other findings. Open **More to check** for guidance. The findings are for information. They cannot turn off background services of the system.
 
 In **Apps → Compare apps**, select up to eight apps to check for shared helpers or data. Check running names for signs of activity. Matching names are clues. They cannot prove who owns a file or which app is running.
 
 1. Open **Apps → Your apps**. Select the app, open **Remove** and choose **Review uninstall**. Check the name, installation scope and method. Save your work, back up data you need and quit the app and its helpers.
-2. For direct removal, check the impact and tick the confirmation. Confirm **Move to Trash** on a Mac. Windows Installer and Flatpak also require the exact app name. Confirm within five minutes. When direct removal is unavailable, choose **Show in Finder** or **Show app folder** if offered. Otherwise use **Open app manager** or **Continue manually** and follow your operating system or publisher’s instructions. Keep the same review open.
+2. For direct removal, check the impact and tick the confirmation. Confirm **Move to Trash** on a Mac. Windows Installer, an app’s own uninstaller and Flatpak also require the exact app name. Confirm within five minutes. When direct removal is unavailable, choose **Show in Finder** or **Show app folder** if offered. Otherwise use **Open app manager** or **Continue manually** and follow your operating system or publisher’s instructions. Keep the same review open.
 3. Finish any installer prompts. Choose **Verify removal** in that review before changing the selection. If the result is uncertain, check the system’s app list before trying again. A request can still be in progress.
 
 | Platform | What the removal request does |
 | --- | --- |
-| macOS | **Move to Trash** sends an eligible app bundle you own to Trash. To restore it, look for **Put Back** in Finder before emptying Trash. |
-| Windows | **Open Windows Installer** starts the installer for an eligible MSI product. Check its prompts carefully, especially for a shared installation. |
+| macOS | **Move to Trash** sends an eligible app bundle you own to Trash. To restore it, look for **Put Back** in Finder before emptying Trash. An App Store app, or one your account does not own, is shown in Finder. Remove it there. |
+| Windows | **Open Windows Installer** starts the installer for an eligible MSI product. Check its prompts carefully, especially for a shared installation. **Start its uninstaller** starts the app’s own uninstaller. Check the name, publisher and program first. If it needs an administrator or a check fails, Installed apps opens. |
 | Linux | **Uninstall Flatpak** requests removal of a single Flatpak for your account. It keeps local package objects and leaves app data in place. For other packages, use your software manager. Deleting a launcher only removes the shortcut. |
+
+**Remove several apps.** On a Mac or with personal Flatpaks, choose **Remove several**, pick up to 16 apps and choose **Check**. Confirm once. Each app gets its own result. Apps that need their own steps are named, so you can remove them on their own page.
+
+**Other files of an app.** Allow protected app data under **Privacy** first. After **Verify removal** finds that the app is gone, choose **Review its other files**. Caches and logs are selected. Settings, data and sign-ins are your choice. Folders that several apps can share stay and are listed. If another copy of the app is still on this computer, nothing is offered, because both use the same files. **At least** means that a folder was only partly measured. Everything goes to Trash.
+
+**Reset app** does the same for an app you keep. Close it first. It works only if you have a single copy of the app. You may lose its settings and have to sign in again. Restore the files from Trash to undo this.
+
+**Files without an app.** Open **Apps → Behind the scenes → Files without an app**. Nothing is selected. If one of your apps could not be read, everything is marked **Not sure** and nothing can be moved. Names that many apps share are always **Not sure**. If your Mac still knows an app on a drive that is not connected, its files are **Not sure** too. It doesn’t always remember one, so connect your drives first. These choices are not offered on Windows.
 
 **Recovery cannot reinstall an app.** You may need the original installer or software manager. Removal can affect shared helpers, file associations and other accounts.
 
@@ -235,6 +245,7 @@ If the reviewed app is absent from the checked locations, **Check leftovers** ma
 - Choose **See my apps** in **Apps**. Search and sort the list. **At least** means the check missed part of a location. Built-in apps are listed separately. Apps discovered on connected drives are for reference only. Open **Detailed** for coverage. A login trial can leave a reminder here after restarting. The reminder keeps no app name.
 - In **Apps**, choose **What opens at login?** or **Background apps**. These lists show entries that may start automatically. They cannot tell you what is running now. Open the system controls or folders to make changes. On Linux, these shortcuts open the file manager. Choose **Check for changes** to compare the last two readings.
 - In **Privacy → Check before sharing**, drop a photo or PDF or choose **Check a file**. Review the hidden details found in a local PDF or photo. Choose **Prepare a clean copy** and pick the original again. Review what the cleaning tool will remove and save a new copy. Return to **Check before sharing** and use **Compare another copy** to check an export of the same kind. Keep signed originals. Also review what is visible on each page or in the picture.
+- Not every saved copy loses its hidden details. Picture exports ask what happens to the photo details, and they keep out where a photo was taken unless you keep everything. A video or audio conversion has a choice about the original details too. Documents are different: an edited PDF keeps the names and dates stored in it, a PDF turned into Word or Excel keeps the details of the original document, and a file QuireHut writes itself, such as a Word copy of notes, carries no author name. The cleaning tool works on photos and PDFs only. QuireHut does not yet strip details from every export, so read the saved copy before you share it.
 - In **Privacy → Clear the recent list**, choose **Review recent list** when history is on. Check the count before clearing the list. Your files stay in place. Use **Undo clear** before quitting. In **Review local records**, **Keep this reading** lets you compare settings and counts after a refresh.
 - The private document check looks for clues in names in a folder you choose. Read the files yourself before sharing.
 - **Review a site reset** compares your choices with the options your browser shows. Save drafts first. If the browser would affect other accounts or devices, leave the data in place.
@@ -261,8 +272,9 @@ After your first check, you can choose whether to get low-space warnings. Choosi
 
 1. Open **Fix it → Get warnings** and choose **Turn on warnings**, or **Adjust** to select a frequency and a threshold for free space on the temporary drive, CPU use or both. You can pause overnight or require external power.
 2. Choose **Enable background checks**. This replaces the panel timer. Checks continue when you leave QuireHut Computer Care or minimise QuireHut. They wait for active jobs to finish.
-3. Look for an alert in QuireHut or check the tray menu where available. Select a tray reading to open the matching section. Space, processor, memory and power readings can be unavailable or out of date. Open **Recent checks** for readings and reasons a check was skipped. Select a bar on the chart to inspect a reading. Two consecutive readings raise or clear a warning. A full drive warns immediately.
-4. Choose **Adjust** to preview how many earlier readings would have crossed a new threshold. Save your changes or choose **Turn off** to stop. Changing settings clears the readings. Quitting stops checks. If enabled, they resume the next time QuireHut starts. A warning never starts cleanup.
+3. Look for an alert in QuireHut or check the tray menu where available. Select a tray reading to open the matching section. **Check now** takes one reading, even while checks are off, and **Open Computer Care** opens the overview. Space, processor, memory and power readings can be unavailable or out of date. Open **Recent checks** for readings and reasons a check was skipped. Select a bar on the chart to inspect a reading. Two consecutive readings raise or clear a warning. A full drive warns immediately.
+4. For a check once a week, choose **Adjust** and select **Weekly check with a system message**. It looks at the space on your drives, also on the one with your files. It waits for finished jobs, daytime and a charger, and for five minutes after you open QuireHut or save the options. You get one short message. If space gets low later that week, you get at most one more. Select it to open the result, if your system allows that. After four weekly readings you see an estimate of when your home drive may be full. The weekly check deletes nothing.
+5. Choose **Adjust** to preview how many earlier readings would have crossed a new threshold. Save your changes or choose **Turn off** to stop. That also deletes what the weekly check saved. Changing settings clears the recent readings. Quitting stops checks. If enabled, they resume the next time QuireHut starts. A warning never starts cleanup.
 
 See [review limits](limits.md#quirehut-computer-care), [what can be missed](limitations.md#quirehut-computer-care) and [what stays on disk](privacy.md#what-can-remain-on-disk).
 
@@ -379,6 +391,8 @@ Under **Other formats**, choose **Markdown with its files** and check the ZIP en
 
 Choose **Markdown Studio** on **Home** or under **All tools**, then a new document, a template or **Open…**. Four buttons switch between reading, the source, both side by side, and the printed pages. Press **Alt+Shift+V** (**⌥⇧V** on Mac) to move to the next view.
 
+If Studio can’t confirm your latest text, it won’t save an older copy. Keep the tab open and try **Save** again. If the problem continues, copy the source into another document and save it before closing the tab.
+
 - **Write:** colours, lists that go on with Enter, Tab to indent, and `/` in an empty line for tables, code, boxes and more. `Ctrl K` finds every command. Shortcuts can be changed in Settings.
 - **Undo typing** one word at a time. In a very large document, Undo can take back several words together while the preview catches up. Use **Redo** to bring them back.
 - **Tables:** with the cursor in a table, the table button sorts, adds, moves and aligns rows and columns, and copies them for a spreadsheet. Tab goes to the next cell. Cells copied from a spreadsheet are shown as a table before they are put in, and every value stays as it was. **Repair…** shows each mistake beside its repair and changes only what you confirm.
@@ -441,6 +455,8 @@ Choose a **Preset**, such as a draft, a booklet or a poster, or save your own se
 
 To correct uncertain words, use **Check recognised text**. Enter confirms a word, and Shift+Enter goes back.
 
+Compare the current page with the scan before you send it. Choose **Text** or **Table**. In a table, each line is a row and each word is a cell. The first row contains the headings. Keep codes as text and choose **Numbers** only for columns you want to calculate with. Confirm the preview, then choose **Send to**. Use **Text** if the rows do not line up.
+
 ## Fill many forms from a spreadsheet
 
 1. Open **Form data to a file** with your form to get a CSV with the right headings.
@@ -466,7 +482,7 @@ When you replace the open PDF in QuireHut, your notes and reading position follo
 
 If another app changes the PDF, **My places** shows how many earlier notes it found. Choose **Show them**, then **Keep for this version** or **Delete**. You can leave them for later. Older versions of QuireHut grouped notes by file name. Check those notes before choosing **Keep**. If the file is too short, open the longer file first.
 
-**Settings → Privacy → Clear private notes** removes saved places, notes and reading positions for all PDFs. Turning off file history also clears them. If you have notes, check the counts before confirming. **Cancel** is selected first.
+**Settings → Privacy → Clear private notes** removes saved places, notes, reading positions and private file links. Turning off file history also clears them. Word tables keep their values but lose the link to the spreadsheet. If you have notes, check the counts before confirming. **Cancel** is selected first.
 
 If you see **Saved notes couldn’t be read**, the saved notes are damaged. Nothing is deleted unless you choose **Delete saved notes…** and confirm once more. After that you can add notes, clear them and turn off file history again. If you see **Saved notes can’t be opened right now**, another program may be using them, or access is denied. Choose **Try again**.
 
@@ -475,6 +491,8 @@ If you see **Saved notes couldn’t be read**, the saved notes are damaged. Noth
 Open **All tools → Batch and recipes** to run the same steps on many files. To keep it in the sidebar, point at it and choose the pin. One damaged file doesn't stop the rest. Save the steps as a recipe to reuse them, or attach them to a folder so new files are handled while the application is open.
 
 Use **Try one file** to inspect a draft. The trial leaves your destination folder untouched. Choose **Run all** with the file count when you are ready. Filter the results by **Done**, **With a notice** or **Failed**. **Try failed again** leaves successful and cancelled files alone.
+
+When you resume an interrupted batch from Home, **Replace** saves a numbered copy if the name is taken. This protects earlier files and results, even if you retry a failed item after resuming.
 
 ## The four studios
 
@@ -487,9 +505,29 @@ The studios for spreadsheets, documents, notes and requests have the same places
 
 ## Document Studio
 
+If another program creates or changes your chosen copy while you are saving, choose a new name. Check the newer file before deciding whether to replace it.
+
+Select an editable cell and open **Table options**. Set the table width between the margins, change the heading colour, shade alternate rows or adjust borders, spacing and alignment. You can keep a row together where it fits. Tables with unfamiliar formatting keep their layout. Detach a linked table before changing its design.
+
+Recovering unfinished changes restores the values of linked tables without their spreadsheet links. To keep a link, reopen the saved document instead. Undo immediately after recovery returns to the saved version.
+
+Choose **Insert → Insert caption**, pick a picture or table and type its title. To mention it elsewhere, put the cursor in a paragraph and choose **Insert → Cross-reference**. Captions and references are editable text. When paragraphs change place or go away, the numbers count from the front again; a cross-reference in the text keeps the number it shows, so check it after rearranging.
+
+Choose **Insert → Sources and references** to add a numbered source and cite it in the text. The references are ordinary paragraphs. When they change place or one goes away, the list counts from the front again; citations in the text keep the number they show, so check them after rearranging.
+
+Use **Tools → Compare with earlier DOCX** to review wording, see where unique paragraphs changed places, and see which paragraphs are new or missing. To bring back one paragraph, choose **Restore paragraph from DOCX**, compare the two texts and choose **Restore text**; a paragraph that is missing altogether can be restored from the review margin after comparing. Undo reverses the change. Keep copies of versions you want to compare.
+
+Select paragraphs and choose **Format → Paragraph settings** to change their spacing or indents. Leave mixed settings alone to keep each paragraph’s own values. To share only part of a document, choose **File → Export → Choose PDF pages**. Enter a list such as **1, 3-5** and choose **Save chosen pages as PDF**. Use the page positions in the preview. Printed numbers still refer to the whole document.
+
 Open a document to read or change it. Press **Ctrl+F** (**⌘F** on Mac) to find a phrase. Fonts and page breaks can differ from the program that made it. See [supported documents](formats.md#documents) if a file needs LibreOffice.
 
-A DOCX file opens ready to write in. Your changes go to a copy, and the original stays as it is. Choose **View → Original pages** to see the file as it was, to add page notes or to print it. For something new, choose **New document** or a ready start such as **Letter** or **Invoice**. Words in square brackets are there to be replaced. Change a paragraph directly or use **Suggesting**. Review the old and new words before choosing **Accept** or **Refuse**. **Tools → Compare with earlier DOCX** works best when the two copies have the same paragraphs in the same order. Save a Word copy to keep comments and suggestions. A PDF uses the proposed wording. Check a printed page before sending a long document.
+For a plain text file, choose **Edit as Word**. Check the changes to spacing and page breaks before opening the copy. Each line becomes a paragraph.
+
+Choose **Tools → Check spelling** to review common English typing mistakes one at a time. The short list works offline. It skips tables, links and paragraphs with pending changes. Use **Undo** to reverse a correction.
+
+Comments from Word stay read-only. For a document with ordinary comments, select another editable paragraph to add a separate comment. For a conversation with replies, add comments in Word instead.
+
+A DOCX file opens ready to write in. Your changes go to a copy, and the original stays as it is. Choose **View → Original pages** to see the file as it was, to add page notes or to print it. For something new, choose **New document** or a ready start such as **Letter** or **Invoice**. Words in square brackets are there to be replaced. Change a paragraph directly or use **Suggesting**. Review the old and new words before choosing **Accept** or **Refuse**. **Tools → Compare with earlier DOCX** compares the words of paragraphs that the two copies share, and reports paragraphs that one copy has and the other has not. Save a Word copy to keep comments and suggestions. A PDF uses the proposed wording. Check a printed page before sending a long document.
 
 Select words with the mouse or with **Shift** and the arrow keys, also across paragraphs. Change their font, size, colour, highlight or link from the toolbar, or use the small one beside the selection. The toolbar also has indents, **Clear formatting** and lists for alignment and spacing. Superscript and subscript are under **Format → Text**. Type **/** at the start of a word to insert a heading, list, table, picture, page break or date without leaving the keyboard. Other commands are in the menus. Use **Insert → Page break before** to start a paragraph on a new page. Choose **Find a function**, the magnifier beside the menus, to look for a command by name. Press **Enter** to split a paragraph or **Backspace** at the start to join it to the previous one. While **Suggesting** is on, changes stay inside one paragraph. Use **Insert table** or insert a picture at the cursor. Drag the corner of a picture to resize it. Click inside a supported Word table to change the text in a cell. The tools of a table appear while you work in it. Choose **View → PDF preview** to check the layout before saving.
 
@@ -519,17 +557,35 @@ Double-click at the top or bottom of the page, or use **Insert → Header** or *
 
 **Options** gives the first page, or odd and even pages, a header of their own. A new section goes on with the header before it until you clear **Same as the section before**. **Insert → Page numbers** chooses the place, the look and the number to start with. A header with a table stays as it is in the file. You can only remove it.
 
+### Footnotes and endnotes
+
+Choose **Insert → Footnote** for a note at the bottom of the page or **Endnote** for one at the end of the document. Use the same command at the reference to change it. Clear its text to remove it. Both appear below their paragraph while you write. Check the final position in the PDF or saved Word copy.
+
 ### Drafts
 
 If QuireHut closed unexpectedly, reopen the same file or start a new document for an untitled draft. Check the recovery offer before discarding it.
 
 Choose **Tools → Letters from a list** in the editor. Open a CSV, TSV or XLSX file with column headings. Put the cursor where a name or number belongs and select the column. Choose **Preview letters**, check the recipients and fill any missing values. Save one document, separate letters in a ZIP file or a sheet of labels.
 
+The preview shows the words. Open a saved letter to check the paper size, text styles, simple headers and footers, page numbers and logos. Keep a logo in line with the text and use an uncropped picture. Tables, hidden paragraphs, protected text, links, notes and review marks are left out. Labels use plain text in two columns.
+
+To include a paragraph only for some people, choose the paragraph and **Add paragraph condition**. Choose a column, enter the exact value and select **Set condition**. For example, use a class name to include a trip reminder for one class. Check **Preview row** for someone in the class and someone outside it. The preview lists any paragraphs left out.
+
+Use **Needs a look** to check repeats, hidden rows and missing details. Untick a recipient to leave them out. Check the count again before saving. If the list changes, open it again and preview the new letters. After saving, **Review reminder** lets you make one follow-up for the people you left out of this list.
+
 Choose **Add note** to keep a private reminder beside the current page. In that panel, **Add to note** links the page to a notebook entry. Use **Back to note** after following a link. Private page notes stay on this computer when you share the original.
 
 Choose **Edit as PDF** to work on a PDF copy. **Export text** saves the text of every page as plain text or Markdown. Pictures are left out. Renaming changes the original’s name. Choose **Duplicate** to keep both.
 
 ## Notes & Reminders {#notes-and-reminders}
+
+Choose **File → Back up notebook…**. Review the saved notes, pictures and omissions, then choose **Save ZIP…** and a new name outside the notebook. Resolve any conflicting edits first. The ZIP is unencrypted. It leaves out deleted notes, older versions, reminders, drafts and files linked from other folders. Unpack it in a new folder before opening the notes.
+
+To reuse a task filter, choose a folder, tag or priority. Choose **Smart lists**, name the list and choose **Save smart list**. Open the same menu to apply or remove it. The list leaves out search words. With recent files off, it lasts only until you leave the task views or clear history.
+
+Choose **Weekly review** in Today, Board or Calendar to see tasks, reminders and recently changed notes. **Task tag** includes tags written on a checklist line, such as **#school**. In **Edit task → Waiting on**, choose an open task in the same note. The board shows when it is ready or the link needs checking. This is a reminder, not a restriction on ticking the box.
+
+On the board, right-click a task or press **Shift+F10**. Choose **Make subtask of** to nest it under the preceding task in the note, or **Promote task** to move it out one level. Its subtasks move with it. If a move would take another task with it, change the order in the note first. **Due** shows when the desktop could not confirm an alert. Keep QuireHut running for reminders.
 
 Choose a folder for your notebook. Use **New note** on Home or in search and start typing. The first line becomes the title until you write one. A note without a word is not kept. QuireHut saves after a pause. Wait for **Saved** before quitting. If another program changed the note, compare both versions and choose one, or keep both as two notes. Deleted notes can be restored from **Deleted**.
 
@@ -538,6 +594,8 @@ Choose a folder for your notebook. Use **New note** on Home or in search and sta
 You write in the finished look. Click a tick, a table cell or a heading and change it. From the keyboard, **Ctrl+Enter** (**⌘Enter** on Mac) ticks the task in the current line. **View → Show source** shows the Markdown signs instead. Type **/** at the start of a line or list item to insert something, or **[[** to link another note. Choose some words to see the tools for them. To move a paragraph, drag the handle beside it.
 
 Drop pictures and other files on the open note, or choose **Insert → File**. A picture is copied into the notebook. A picture that is too large comes in as a smaller copy, and your file stays as it is. For a Word, Excel, PowerPoint, web or text file you choose: put its content in the note, or keep it as an attached file. Several files can become a note each. **Settings → General** keeps your answer. A PDF becomes a card with its first page. An attached file is linked, so keep it where it is.
+
+In Notes or on a new picture in a Word copy, choose **Crop and compress**. Drag over the area to keep or use the size controls. Check the preview and choose **Use copy**. The original stays unchanged. A moving GIF added to a note becomes a still picture.
 
 Click a picture to see its tools. Drag its corner or the slider to resize it, add a caption, put it beside the picture above, or look at it in full size. From the keyboard, move the cursor to the picture and press **Shift+F10** or the menu key, or choose **Format → Picture tools**. **Escape** goes back to the text. **Read the text in this picture** offers to copy the text or put it below. It works on this computer. QuireHut also reads the pictures of an open note after a few seconds without typing, so the search finds a note by the words in them. These words stay in QuireHut’s settings on this computer. They go away at the next start after the picture was deleted or replaced. A sound or video recording can be attached like any other file.
 
@@ -559,11 +617,21 @@ Choose **Quick note** from the tray or the File menu in Notes. Type a thought an
 
 Write a new task in the line at the top, such as **Call Aoife tomorrow at 3, every week**. What was understood appears below it. Words such as **morning** or **tonight** decide which hour you mean. Choose **No date** if those words belong to the task. Tasks go into the note **Tasks**, unless you choose another place under **Details**. A calendar import lets you review the tasks before adding them to a new note. Export dated tasks to use them in another calendar.
 
+Try **Water #plants tomorrow at 9 every 2 months !high**. Check the priority and upcoming dates before saving. Under **Details**, choose the interval, weekdays or last date. **Repeat from completion** counts from the day you finish. Some custom repeats cannot be sent to another calendar.
+
 Use **Checklist** and tick items in the note. Choose **Remind me**, pick a date and check the next dates if it repeats. A date without a time means 9 am in the chosen time zone. **Later** gives you another hour, and the arrow beside it offers other times. **Done** completes this occurrence. A task and its reminder belong together, so finishing one finishes the other. Open the task again and the reminder comes back. If you take the date out of a task, its reminder rests until you write another one. A task that repeats gets its next date when you tick it, in the note as well as on the board. For a note with a linked place, choose **Open when due** to return to the page or cell. If the file has changed, check the link before using it again.
 
-QuireHut reminds you while it is running. Missed reminders appear when you open it. If you turn off desktop notifications, check Home or **Due** in Notes. To start quietly when you sign in, open **Tools → Start at login**. This option starts off. You can turn it off again in the same place.
+If your computer supports buttons on alerts, **Review Done** and **Review snooze** bring the matching reminder into view on Home. Check the title, then choose **Done** or **Later**. The alert keeps the title private. An earlier alert stops working when the reminder rings again.
+
+QuireHut checks reminders while it is running, even when you hide the window. It cannot alert you while it is closed or the computer is asleep. Missed reminders appear when you return. If you turn off desktop notifications, check Home or **Due** in Notes. To start quietly when you sign in, open **Tools → Start at login**. This option starts off. You can turn it off again in the same place.
 
 ## Spreadsheet Studio {#data-studio}
+
+Choose **Edit → Go to** or press **Ctrl+G** (**⌘G** on Mac). Enter a cell or range on this sheet. Both ends must be visible. **Edit → Bulk edit** shows how many visible cells you will fill or clear, in their current order. **Clear sort** keeps the filters. Choose **View → Keyboard shortcuts** for other ways to move around.
+
+Select a range to see how many cells contain values. Text identifiers count without changing the sum or average. An Excel copy keeps amounts such as 450.00 as numbers so you can add them up. Check the currency before combining amounts.
+
+Check the warning when you open an Excel workbook with macros, external links or data connections. QuireHut does not run macros or refresh outside data. Saved values can be out of date. Check the save panel to see which parts a copy keeps. A copy of the values leaves them out.
 
 ### Compare, clean and transform tables {#data-studio-released}
 
@@ -573,6 +641,10 @@ Compare two tables (such as a bank export and your own list), filter, clean or j
 2. Under **2. Match columns**, tick **Identifies a row** for at least one matching pair of columns. Rows are compared exactly unless you open the rules for dates, amounts and phone numbers.
 3. Under **3. Review**, inspect rows that changed, are missing or can't be matched for sure. Nothing is decided for you.
 4. Choose **Save results** (**4. Save**) to save CSV exceptions, an Excel workbook or a JSON report. Choose **Save mapping profile** to reuse column rules.
+
+For a follow-up note, filter the differences. Choose **What to send → Filtered exceptions**, check the preview and choose **Send to → Notes & Reminders**. The usual choice sends only totals. Workbook comparisons leave out cell values that might be hidden. Use CSV for long lists.
+
+In **Join files in a folder**, review repeated identifiers. If the same person has different answers, choose which whole row to keep. Keeping both can include someone who opted out when you later filter for Yes. Check your choices again after refreshing the folder.
 
 A table you checked under **Choose tables in a PDF** can be opened here with its cells. The other tabs join, filter and clean a table.
 
@@ -585,6 +657,8 @@ Dates follow the chosen date convention, so `01/02/2025` read as day/month or mo
 **Check currency totals manually.** Earlier versions such as 0.6.0 could group a sign such as `$` under the default currency. Verify each currency against the source files, especially when amounts have missing or mixed currency codes.
 
 ### Edit workbooks, formulas and charts {#upcoming-spreadsheet-studio}
+
+To see which formulas refer to a cell, select it and choose **Data → Trace formula → What uses this cell**. The search checks direct references and ranges in the cells of the current sheet, also in rows and columns the view hides. Formulas on other sheets are not checked. Choose a result to go to it. A partial search cannot rule out other uses.
 
 Search for **Spreadsheet Studio** (or **Data Studio**) to open the studio. Choose **Compare two files** for a new comparison. Your saved steps and mappings still work.
 
@@ -606,6 +680,8 @@ In an Excel file, **Data → Check typed values** decides what may be typed into
 
 **Data → Split text into columns** divides a column at a comma, a space or another character. **Data → Remove duplicates** takes out rows that are in the selection twice. **Preview** shows the parts, or how many rows are repeated, before anything changes. Show hidden columns before you remove duplicates, so that each row stays together.
 
+For a CSV or TSV file, choose **View → How was this read?**. If the columns or letters look wrong, change the separator or encoding and choose **Read again** first. Choose **Numbers in this file**, then **Read column as** for exceptions. For example, one column can use 1.234,56 and another 1,234.56. Check the dates, identifiers and changed values, including filtered rows. **Apply changes** makes one edit you can undo. Save a copy to keep it.
+
 Copy cells and choose **Edit → Paste special** to paste only their values, formulas, formatting or column widths, or to turn rows into columns. A format that QuireHut can’t choose itself, such as `0.00 kg`, is not pasted. **Insert → Insert chart** puts a chart on the sheet that follows its cells. Drag it to move it, drag its corner for another size and double-click it for its settings.
 
 The pictures of an Excel file are shown on its sheets. To add one, select a cell and choose **Insert → Picture in this cell…**. A PNG or JPEG picture is fitted into the cell, or into the cells merged with it, and moves and resizes with them. Drag it to move it and drag its corner for another size. With the keyboard, the arrow keys move it, and **Alt** with the arrow keys changes its size. Press **Enter** or double-click it to describe what it shows, and **Delete** to remove it. The original picture is unchanged. Details such as the place and the camera are left out of the workbook, and a very large picture is made smaller.
@@ -616,7 +692,9 @@ In an Excel file, use **Insert**, **Edit** and **View** to add, delete, hide or 
 
 **Save a copy** keeps the original row order and can save changes from several sheets together. For an eligible Excel workbook, **File → Replace this file** asks you to confirm and select the original. QuireHut checks the result first and leaves a backup beside the file. Check flagged formulas before relying on them. If recovery is on, reopen the unchanged file and choose **Restore edits** to recover saved changes.
 
-Use **Send to** to choose a destination. **Document with a refreshable table** lets you review changes from the original while the document tab stays open. The saved Word file keeps the displayed values. Choose **Back** to return to the source. When starting letters or a folder run, check the full saved list before continuing.
+Use **Send to** to choose a destination. For letters or a folder run, choose selected rows, visible rows or all saved rows. Save and open a copy first if you edited the data. Check the count and hidden columns before continuing. Choose **Back** to return to the source.
+
+Choose **Document with a refreshable table** to review a spreadsheet change in Word. Choose **Refresh**, review the changed cells and choose **Update table**. **Undo** brings back the previous values. **Change source** lets you compare another file. The Word file keeps the values. With recent files on, QuireHut remembers the link privately when you reopen the unchanged copy in the same place. Clearing history removes the link. Choose **Detach and edit** to make an ordinary table.
 
 - **From a note to a sheet:** put the cursor in a table and choose **Send to → Spreadsheet Studio**. Without a cursor in a table, the first one is taken. The note stays as it is.
 - **From the answer to a request to a note:** choose **Send to → Notes & Reminders**. The answer is added as text. Secret values are covered first, also in a table or a spreadsheet you make from the answer.
@@ -650,11 +728,13 @@ To change how a file is read after cleaning, undo the cleaning steps first. Choo
 
 Open **Settings → Updates** to check for a newer version by hand. QuireHut contacts GitHub Releases only when you ask, or once a day if **Check automatically** is on. Both network options are off by default. **Download in the background** downloads an offered update while you keep working; you still choose when to install it.
 
-The section shows the new version and its release notes, download progress and **Cancel**. Before installing, QuireHut checks that the update is genuine, asks you to confirm, and stops if a running job, transfer or unsaved change would be lost. An open Browser in a trial build must also finish its close review. Choosing **Keep open** or **Send to Studio** cancels installation; review the work and choose to install again. The downloaded update stays ready. **Install and restart** keeps your settings and leaves your files as they are. If an update fails, follow the message on screen. If QuireHut says the drive could not confirm the change, the new copy may already be in place. Check the drive before restarting. Use **Help → Update Settings…** (⌘⌥U on Mac, Ctrl+Alt+U elsewhere) or **Help → Check for Updates…** (⌘⇧U on Mac, Ctrl+Shift+U elsewhere).
+The section shows the new version and its release notes, download progress and **Cancel**. Before installing, QuireHut checks that the update is genuine, asks you to confirm, and stops if a running job, transfer or unsaved change would be lost. If QuireHut asks you to check your work, save it and try again. The download stays ready until you quit QuireHut. Local Browser trials don’t offer installation.
+
+**Install and restart** keeps your settings and leaves your files as they are. If an update fails, follow the message on screen. If QuireHut says the drive could not confirm the change, the new copy may already be in place. Check the drive before restarting. Use **Help → Update Settings…** (⌘⌥U on Mac, Ctrl+Alt+U elsewhere) or **Help → Check for Updates…** (⌘⇧U on Mac, Ctrl+Shift+U elsewhere).
 
 A cancelled download stays cancelled until you press **Download update** or a newer version appears. QuireHut checks for free disk space before it downloads and before it installs.
 
-GitHub sees your IP address when QuireHut checks for an update. No account is needed, your files, history and settings are never sent, and no check happens while you work offline.
+GitHub sees your IP address when QuireHut checks for an update or downloads it. No account is needed. Your files, history and settings are never sent. Turn off **Check automatically** to stop automatic checks and background downloads.
 
 ## Files
 
@@ -675,11 +755,31 @@ To copy a card or a drive, use [Copy files safely](#copy-a-card-stick-or-folder-
 
 Open **All tools → Developer Tools** to use nine local utilities: **JSON Studio**, **Text & Encoding**, **Logs & .env Compare**, **HAR & JWT Inspector**, **Email Sandbox**, **QR & Barcodes**, **Design & Web Helpers**, **Dev Utilities** and [**API Studio**](developer-tools.md#api-studio).
 
-In any Developer Tool, including **Email Sandbox**, choose **Expand workspace** at the top right for more room. Choose **Restore workspace** or press Escape to return.
+Choose **Pin tools** to put your most useful shortcuts first until you close QuireHut. In any Developer Tool, including **Email Sandbox**, choose **Expand workspace** at the top right for more room. Choose **Restore workspace** or press Escape to return.
+
+In **Settings → Privacy**, check whether API Studio allows requests to other servers and whether QuireHut checks for updates automatically. To change where requests can go, open **Connections** in API Studio.
 
 Open [JSON Studio](developer-tools.md#json-studio) to work on one set of data. Choose **Load example** to try it. Switch between views without losing the input. **Review fixes** shows proposed changes before you accept them. **Save…** writes the result to a file you choose. In **Table**, choose **Open in Spreadsheet Studio**, **Create sample data**, **Show original data** or **Send sample email** into a running local Email Sandbox project.
 
-[Text & Encoding](developer-tools.md#text-encoding) shares tabs with [Dev Utilities](developer-tools.md#dev-utilities). Under **Options**, choose how to read or save older text files. Use **Save input as…** to change the encoding alone. [Logs & .env Compare](developer-tools.md#logs-env-compare) and [HAR & JWT Inspector](developer-tools.md#har-jwt-inspector) share another row. Open a large log in sections, then choose **Save all matches…** to include the whole file in the search. Check sensitive details before sharing a result.
+To check a reply from API Studio, choose **Open in JSON Studio**. Recognised secrets are covered in the copy. Check unfamiliar fields yourself. If you have work in JSON Studio, choose whether to keep it or replace the input. In **Table**, choose a list of records and check **Sheet types** before opening a spreadsheet. Beside the checks of an answer, choose a schema you saved under a name, or paste one, to read in plain words whether the answer fits it.
+
+When an answer links to the next pages, choose **Collect all pages** to gather them into one table. Gathering stops at 50 pages or 100,000 rows. A note says where it stopped, and the rows gathered so far stay in the table.
+
+In JSON Studio, a schema can list the values a field may take, and the check names a value that is not on the list. While you write, the studio suggests the names and values that the schema asks for where you are typing. Fold several regions at once to read a long document. If you leave with unfinished work, the studio offers it back the next time you open it. Give a schema a name and choose **Save** to keep it on this computer, and choose it under **Use a saved schema…** to use it again.
+
+In **Request → Headers**, choose **Omit session cookies** to try one request without reading or updating stored cookies. A cookie you type into a header still goes out. Reopening the project resets this choice.
+
+In **Mock server → Recent requests**, check which route answered. When a condition failed, the list shows its number and where to look, without showing its value. A route can answer with a list of answers in order, so the second and third send see the answers that follow. Choose **Reset scenario** to start the list over.
+
+In **Live**, select messages and choose **Run check**. **Save report** keeps the results without message text, addresses or check values. You cannot replay a message with covered fields. **Save selected messages with text** can include private information. Check the messages before sharing them.
+
+In **Run folder**, choose **Check dependencies** to see which values a request needs. **Fresh values per row** gives each row a new identifier and time for its requests. Put `chain.uuid` or `chain.timestamp` inside double braces to use them. A step can wait for a chosen status, checking again for up to a minute, and can run only when an earlier step of the same row answered with the status you chose. **Review report** shows the selected attempts before you save them. If a write says **May have been applied**, check the server before choosing to repeat it. A status with an incomplete answer means the server replied, but QuireHut could not check the whole body.
+
+In JSON Studio, choose **Convert → Other format → Transform**. Select a list and choose **Add step** to expand a nested list, unpack an object or remove a field. For example, expand order items to keep the order number on each item. Empty lists produce no rows. Check the counts and choose the fields to keep or rename. **Copy recipe** copies the choices without the records. Check field names before sharing.
+
+Choose **Sample data** to make examples from a local schema or template. Keep the same seed and settings to repeat the result. Review the preview before choosing **Use as input**.
+
+[Text & Encoding](developer-tools.md#text-encoding) shares tabs with [Dev Utilities](developer-tools.md#dev-utilities). Under **Options**, choose how to read or save older text files. Use **Save input as…** to change the encoding alone. [Logs & .env Compare](developer-tools.md#logs-env-compare) and [HAR & JWT Inspector](developer-tools.md#har-jwt-inspector) share another row. Open a large log in sections, then choose **Save all matches…** to include the whole file in the search. In **HAR & JWT Inspector**, paste the shared key of a token to check its signature. The check covers tokens signed with one shared key (HS256, HS384 and HS512), and the key is used once and never saved. Tokens signed with a pair of keys are named as not supported here. Check sensitive details before sharing a result.
 
 To copy a test email into a note or document, open the message and choose **Dev tools → Send to** (copies plain text only, without headers or attachments). To [preview a test email](developer-tools.md#test-emails-locally), open **Email Sandbox**. To [make a QR code](developer-tools.md#qr-barcodes), choose **QR & Barcodes**. Use **Check image** to read a saved code from a picture. For [printable labels](developer-tools.md#plan-a-batch), choose **Batch**, review the layout and choose **Export PDF…**. [Browse all Developer Tools](developer-tools.md).
 
@@ -711,11 +811,13 @@ Temporary results use a private folder. Recovery copies can outlive a session, d
 
 Closing the main window or choosing **Quit** checks for unsaved work and running tasks. On Linux and Windows, use **File → Quit QuireHut** or Ctrl+Q. On Mac, use ⌘Q. If a warning appears, choose **Keep open** to return and save. **Close anyway** confirms discarding the listed work. Asking to quit again does not confirm it for you.
 
+If the main window stops answering when you try to quit, choose **Wait** to give it more time or **Cancel** to stay open. **Force quit** stops running work and can lose unsaved changes. Only existing recovery copies can be restored. If the window starts responding again, quit normally.
+
 An open Browser in a trial build has its own close review for drafts, temporary sessions and downloads. **Keep open** cancels quitting. **Send to Studio** sends only the Browser draft and keeps Browser open; review and save the new document before asking to quit again. Website edits and sign-ins are not transferred.
 
-If Browser hasn’t answered after three seconds, choose **Wait** to give it more time or **Cancel** to stop the request. **Force close Browser** stops downloads and can lose unsaved work. QuireHut stays open. Reopen Browser to check the last saved draft, if any, before trying to quit, install an update, disable Browser or reset features again.
+If Browser hasn’t answered after three seconds, choose **Wait** to give it more time or **Cancel** to stop the request. **Force close Browser** stops downloads and can lose unsaved work. QuireHut stays open. Reopen Browser to check the last saved draft, if any, before trying to quit, disable Browser or reset features again.
 
-If Browser loses contact with QuireHut, choose **Keep open** and copy your writing to a file. Browser can no longer save recovery copies or send text to Studio. Close the disconnected window before opening Browser again.
+If Browser loses contact with QuireHut, choose **Keep open**. Copy your writing, paste it into another document and save it before closing Browser. The clipboard may clear when Browser closes. **Return to QuireHut** and the Studio commands disappear. The disconnected window can no longer save recovery copies. Close it before opening Browser again.
 
 When **Keep unfinished work** is on, Home offers individual scanned pages from an interrupted session. Open **Recent captures** for recordings. No scan or recording runs again automatically. A recording that was cut off may not play. Turning recovery off clears edit and scan recovery copies.
 
@@ -813,7 +915,13 @@ Choose **More → Darken page** to darken the current site. Browser remembers th
 
 ### Continue in Markdown Studio
 
-In Reader Mode, choose **More → Send to Markdown Studio** to open the whole article as a new Markdown document in the main window. Sending again from the same loaded article returns to the open document without replacing your edits. Reload the article to send a fresh copy. The draft includes a source address only when safe to save, without the query or fragment. Browser may suggest the site name or **Reader article** instead of a private heading. Check the text and filename before sharing. You can also send a draft from Writing Assistant. Private tabs cannot send anything.
+In Reader Mode, choose **More → Send to Markdown Studio** to open the whole article as a new Markdown document in the main window. The draft includes a source address only when safe to save, without the query or fragment. Browser may suggest the site name or **Reader article** instead of a private heading. Check the text and filename before sharing. You can also send a draft from Writing Assistant. Private tabs cannot send anything.
+
+If Studio doesn’t confirm the transfer, choose **Retry** in Writing Assistant or **More → Retry sending to Markdown Studio** for an article. If the tab unloaded, retry while reviewing its original address, before reopening the page. After confirmation, choose **Show in Studio** for a draft or **More → Show in Markdown Studio** for an article. This returns to the open document without replacing your edits.
+
+If you close the Studio document, Browser won’t reopen it. Copy your draft or edit it to send a new version. Reload an article to send a fresh copy.
+
+Studio shows plain text pages and preformatted examples as code blocks. It keeps their line breaks, blank lines and indentation. In a short code example within a paragraph, Studio uses a space for a line break so words and numbers stay separate.
 
 If a table has more columns than headings, Studio leaves the extra headings blank. If a few rows are much wider than the rest, you may see a list with one item per row. Check the layout of tables with merged cells before sharing.
 
@@ -872,6 +980,6 @@ For offline writing without Browser, enable **Writing Assistant** in **Settings 
 
 The Linux preview, which is not in the installers, adds experimental right-click rewriting in supported plain website inputs and text areas, including local projects. Native replacement and Undo still need verification. Private tabs and sensitive fields are excluded. If the selection has changed or the editor is unsupported, use **Copy** or work in the Browser draft. In Markdown Studio, select plain text in the source view and choose **Rewrite** for offline edits.
 
-In a trial build only, **Keep unfinished work** lets Browser keep one local draft after a pause and restore it next time. It can’t recover a temporary draft from 1.3.0 or 1.3.1. Check the recovery message. If a different draft is already saved, recovery pauses to protect both copies. Copy the text you need before choosing **Replace saved copy with this draft**. **Retry saving** tries again after an error. Turning recovery off stops new Browser draft copies but leaves an earlier copy unchanged. **Discard and close** discards current writing and can remove the matching copy saved by that window; an earlier copy may remain. Save important text yourself; website fields and temporary sign-ins are not recovered.
+In a trial build only, **Keep unfinished work** lets Browser keep one local draft as you type and after a pause. It can’t recover a temporary draft from 1.3.0 or 1.3.1. Check the recovery message. If a different draft is already saved, recovery pauses to protect both copies. Copy the text you need before choosing **Replace saved copy with this draft**. **Retry saving** tries again after an error. Turning recovery off stops new Browser draft copies but leaves an earlier copy unchanged. **Discard and close** can remove the matching recovery copy, even if you restored it from a previous session. Save important text yourself; website fields and temporary sign-ins are not recovered.
 
 **Manage Features** can disable either tool independently. Only the local copy of the **Browser guide** can be removed and reinstalled offline. Its original stays in the application.

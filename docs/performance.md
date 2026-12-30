@@ -1,5 +1,9 @@
 # Performance
 
+In a [large table comparison](benchmarks.md#large-table-comparison-on-linux), QuireHut showed the first page of a 300,001-entry report in 34.19 seconds. Later pages took 10 to 82 milliseconds each. This was one Linux test with a development build, not a desktop startup measurement.
+
+On the same platform, six comparisons of 100,000 rows per side stopped within 1.35 seconds of choosing Cancel, including three stopped while the rows were still arriving.
+
 The [mixed order benchmark](benchmarks.md#mixed-order-on-macos) took 4.98 s on macOS arm64. The maximum resident set reported by `/usr/bin/time -l` was 327,254,016 bytes. This is a debug process measurement and does not establish a combined peak for all processes.
 
 In a [75-page PDF scrolling check](benchmarks.md#pdf-scrolling-on-macos), pages kept drawing while the reader moved. In each pass through dense text, the number of frames missing the sampled part of a page fell from 210 out of 230 to zero.
@@ -16,9 +20,11 @@ In a [scrolling check](benchmarks.md#scanned-pdf-scrolling-on-linux) at double d
 
 ## QuireHut Computer Care
 
-On one Mac, [a grouped cache review](benchmarks.md#quirehut-computer-care-recovery-on-macos) measured 2,050 generated files in 0.34 seconds. Moving 2,048 of them took 15.00 seconds. Restoring them took 14.83 seconds. The files used little real space. These times measure a local move and restore, without a permanent deletion.
+On one Mac, [a grouped cache review](benchmarks.md#quirehut-computer-care-recovery-on-macos) measured 2,050 generated files in 0.34 seconds. Moving 2,048 of them took 15.00 seconds. Restoring them took 14.83 seconds. The files used little real space. A later version moved 2,000 similar files in about 1.6 seconds, where the earlier one took about 13.5 seconds on the same Mac. These times measure a local move and restore, without a permanent deletion.
 
 A [folder review on macOS](benchmarks.md#quirehut-computer-care-folder-review-on-macos) measured all 24,000 generated files in 70 to 84 ms on a warm drive. A cancelled, paused review returned in 45 ms. These timings cover the local folder request only. They do not measure a full Care Check or predict results on other computers.
+
+Reading a generated folder tree of 70,002 files with an optimised build took a median of 183 ms before the map read on several threads and 66 ms after. On the same Mac, the map of the whole drive went from about 23 seconds to about 7 seconds with a debug build. See the [map measurements](benchmarks.md#quirehut-computer-care-space-map-on-macos).
 
 ## Desktop workspaces
 

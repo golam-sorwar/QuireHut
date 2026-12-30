@@ -10,6 +10,7 @@ import { readFailure } from './read';
 const props = defineProps<{
   file: OpenedFile;
   selection: GridRange;
+  omitted: string;
   disabled: boolean;
   ask: (name: string, params: Record<string, unknown>, grant: string) => Promise<unknown>;
 }>();
@@ -98,7 +99,8 @@ async function write() {
           >
           <label><input type="checkbox" v-model="repeatHeading" />Repeat heading on each page</label></template
         >
-        <p class="muted">Exports the displayed values on this sheet. Use Save a copy to keep formulas and workbook formatting.</p>
+        <p class="muted">Exports the displayed values on this sheet, without formulas or workbook formatting.</p>
+        <p v-if="omitted">{{ omitted }}</p>
         <p role="alert" v-if="error">{{ error }}</p>
         <div class="row">
           <button class="btn" type="button" :disabled="busy" @click="opened = false">Cancel</button

@@ -19,6 +19,8 @@ export interface Fact {
 }
 export interface NoteList {
   facts?: Record<string, Fact>;
+  /** Bare Markdown names from the last full listing, keyed by note id. */
+  fileNames?: Record<string, string>;
   /** Files that cannot be shown. */
   unread?: number;
   folderName?: string;

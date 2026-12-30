@@ -2,7 +2,7 @@ import { join } from 'node:path';
 import { mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import assert from 'node:assert/strict';
 
-export default async function weeklyPlan({ page, view, tool, answer, home, out, shot }) {
+export default async function weeklyPlan({ page, view, tool, answer, home, out, shot, crash }) {
   const notebook = join(home, 'Study');
   mkdirSync(notebook);
   const button = (name, root = view()) => root.getByRole('button', { name, exact: true });
@@ -53,4 +53,22 @@ export default async function weeklyPlan({ page, view, tool, answer, home, out, 
   const body = readFileSync(join(notebook, note), 'utf8');
   for (const item of [title, '!high', '@weekly', '@doing', 'Collect titles', 'Ask the library'])
     assert.ok(body.includes(item), item);
+  const priority = view().getByLabel('Task priority');
+  await priority.selectOption('high');
+  await enter('Smart lists');
+  const lists = page.getByRole('dialog', { name: 'Smart lists' });
+  await lists.getByLabel('Smart list name').fill('Reading group');
+  await enter('Save smart list', lists);
+  await lists.waitFor({ state: 'hidden' });
+  await crash();
+  await tool('Notes & Reminders');
+  await view().getByRole('button', { name: 'Board', exact: true, disabled: false }).waitFor();
+  await enter('Board');
+  await enter('Smart lists');
+  await button('Apply smart list Reading group', lists).waitFor();
+  await shot('smart-lists');
+  await enter('Apply smart list Reading group', lists);
+  assert.equal(await priority.inputValue(), 'high');
+  await card('Doing').waitFor();
+  assert.equal(readFileSync(join(notebook, note), 'utf8'), body);
 }

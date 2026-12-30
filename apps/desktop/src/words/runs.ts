@@ -9,6 +9,7 @@ export interface Piece {
   format?: Appearance;
   link?: string;
   footnote?: string;
+  endnote?: string;
   /** Something in a header or footer that is worked out, such as the number of the page. */
   field?: string;
   /** A picture in a header or footer. One of the file is only shown, and stays as it is there. */
@@ -20,7 +21,8 @@ export interface Span {
   from: number;
   to: number;
 }
-export type Mark = Appearance & { link?: string; footnote?: string };
+export type Mark = Appearance & Pick<Piece, 'link' | 'footnote' | 'endnote'>;
+export const note = (p: Piece) => p.footnote ?? p.endnote;
 
 export function inline(format: Appearance = {}): Appearance {
   return parts(format)[1];
@@ -30,7 +32,7 @@ export function pieces(b: Block): Piece[] {
 }
 function same(a: Piece, b: Piece) {
   return (
-    !a.footnote &&
+    !note(a) &&
     !a.field &&
     !b.field &&
     a.origin === b.origin &&
@@ -41,7 +43,7 @@ function same(a: Piece, b: Piece) {
 function assemble(b: Block, runs: Piece[]): Block {
   const merged: Piece[] = [];
   for (const r of runs) {
-    if (!r.text && !r.footnote) continue;
+    if (!r.text && !note(r)) continue;
     const tail = merged.at(-1);
     if (tail && same(tail, r)) merged[merged.length - 1] = { ...r, text: tail.text + r.text };
     else merged.push(r);
@@ -61,7 +63,10 @@ export function portion(b: Block, start: number, end = b.text.length): Piece[] {
     at += p.text.length;
     if (at <= start || a >= end) continue;
     const part = { ...p, text: p.text.slice(Math.max(0, start - a), end - a) };
-    if (end < at) delete part.footnote;
+    if (end < at) {
+      delete part.footnote;
+      delete part.endnote;
+    }
     result.push(part);
   }
   return result;
@@ -73,17 +78,15 @@ export function pieceAt(b: Block, at: number): Piece {
 export function pasteAt(b: Block, from: number, to: number, insert: Block): Block {
   if (!insert.runs?.length) return spliceText(b, from, to, insert.text);
   const runs = insert.runs.slice();
-  const note = portion(b, from, to).find((p) => p.footnote)?.footnote;
-  if (note) runs[runs.length - 1] = { ...runs.at(-1)!, footnote: note };
+  const removed = portion(b, from, to).find(note);
+  if (removed) runs[runs.length - 1] = { ...runs.at(-1)!, footnote: removed.footnote, endnote: removed.endnote };
   return assemble(b, [...portion(b, 0, from), ...runs, ...portion(b, to)]);
 }
 export function spliceText(b: Block, from: number, to: number, text: string): Block {
   if (!b.runs?.length) return { ...b, text: b.text.slice(0, from) + text + b.text.slice(to) };
   const origin = pieceAt(b, from === to ? Math.max(0, from - 1) : from);
-  const added = { ...origin, text, footnote: undefined };
-  const removedNote = portion(b, from, to).find((p) => p.footnote);
-  if (text && removedNote)
-    return assemble(b, [...portion(b, 0, from), { ...added, footnote: removedNote.footnote }, ...portion(b, to)]);
+  const removed = text ? portion(b, from, to).find(note) : undefined;
+  const added = { ...origin, text, footnote: removed?.footnote, endnote: removed?.endnote };
   return assemble(b, [...portion(b, 0, from), added, ...portion(b, to)]);
 }
 /** Recover a single native edit after the browser has finished composition. */
@@ -105,14 +108,24 @@ export function typed(b: Block, text: string): Block {
   return spliceText(b, from, to, text.slice(from, end));
 }
 export function applyStyle(b: Block, from: number, to: number, mark: Mark): Block {
-  const { link, footnote, ...look } = mark;
-  if (!b.runs?.length && !('link' in mark) && !('footnote' in mark) && from === 0 && to === b.text.length)
+  const { link, footnote, endnote, ...look } = mark;
+  if (b.runs && Object.keys(mark).length === 1 && ('footnote' in mark || 'endnote' in mark)) {
+    let at = 0;
+    const index = b.runs.findIndex((p) => (at += p.text.length) === to);
+    if (index !== -1) {
+      const runs = b.runs.slice();
+      runs[index] = { ...runs[index]!, ...('endnote' in mark ? { endnote } : { footnote }) };
+      return { ...b, runs };
+    }
+  }
+  if (!b.runs?.length && !('link' in mark) && !('footnote' in mark) && !('endnote' in mark) && from === 0 && to === b.text.length)
     return { ...b, format: { ...b.format, ...look } };
   const middle = portion(b, from, to);
   const marked = middle.map((piece, i) => {
     const part = { ...piece, format: { ...piece.format, ...look } };
     if ('link' in mark) part.link = link;
     if ('footnote' in mark && i === middle.length - 1) part.footnote = footnote;
+    if ('endnote' in mark && i === middle.length - 1) part.endnote = endnote;
     return part;
   });
   return assemble(b, [...portion(b, 0, from), ...marked, ...portion(b, to)]);

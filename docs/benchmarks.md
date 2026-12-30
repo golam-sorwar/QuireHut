@@ -1,5 +1,13 @@
 # Local engine checks
 
+## Large table comparison on Linux
+
+In a separate Linux debug run with 100,000 rows on each side, cancelling 100 milliseconds after dispatch previously let all three comparisons finish. After the fix, all three returned cancelled. The median acknowledgment took 21 milliseconds and cancellation finished in 778 to 1,341 milliseconds. With the worker already running, the median acknowledgment took 15 milliseconds. All three workers stopped in 297 to 688 milliseconds. Other builds ran at the same time.
+
+The Linux x64 debug worker and Chromium harness compared two synthetic 300,000-row CSV files by key, with the second in reverse order. The first review appeared after 34.19 seconds. The first reply was 202,160 bytes. Page navigation became available after both source rechecks, at 48.005 seconds. Individual page replies took 10 to 82 milliseconds.
+
+An independent reader checked the full export from page 600: 299,996 matches, three changes and one row unique to each side. The five exceptions took 114 milliseconds to export as CSV. The full 234,457,832-byte JSON export took 13.869 seconds. Cancelling a second export took 34 milliseconds to acknowledge and 133 milliseconds to finish. No cancelled file remained. This was one stress run alongside other builds, not a comparison of packaged releases.
+
 ## Desktop workspaces on macOS
 
 On an Apple silicon Mac, the page files and the debug desktop, worker and command line executables totalled 271,598,756 bytes before the workspace changes and 278,052,770 bytes afterwards. Compressing each file separately with Node’s default gzip settings gave 72,032,854 and 73,347,545 bytes. The first build used the original Computer Care base. The second includes subsequent changes from that branch. Neither measurement includes installer packaging or signing.
@@ -134,11 +142,19 @@ The local debug harness measured 2,050 synthetic package cache entries with 4,29
 
 A second run stopped the test process during a move and again during restoration. Recovery found 100 held files after the first restart and 79 after the second. All 481 original contents matched after the final restore. This covers two interruption points on a single machine.
 
+A later comparison on an Apple M3 Pro with 18 GB of memory and macOS 27.3 moved 2,000 synthetic cache files with debug builds. Writing each folder to disk once for each batch, instead of once for each file, brought the time from 13.3 to 13.7 seconds down to 1.5 to 1.6 seconds, with one run of 3.0 seconds. Runs of the earlier version that skipped files are left out. Every run of the new version moved all 2,000. Other programs were running. Windows and Linux were not measured.
+
 ## QuireHut Computer Care folder review on macOS
 
 The debug browser harness on an Apple M3 Pro checked 120 synthetic directories with 200 one-byte files each. A preliminary walk returned progress at 1,973 files. While paused, cancellation took 45 ms from the local request to the cancelled reply. Three subsequent recursive metadata requests took 84, 70 and 70 ms. Each reported 24,000 files, 24,000 logical bytes, zero skipped entries and 100 displayed top-level rows.
 
 Timing used a monotonic clock around the local request. Generation and browser rendering were excluded. The files were freshly written and the filesystem cache was warm. Other checks were running. A large, remote or cold drive can take much longer.
+
+## QuireHut Computer Care Space Map on macOS
+
+An Apple M3 Pro with 18 GB of memory and macOS 27.3 read a generated tree of 70,002 small files. The optimised builds of the earlier and the new code ran by turns, three times each with seven readings. The first reading of all is left out, because it filled the filesystem cache. The earlier code took 174 to 276 ms, with a median of 183 ms. The new code took 60 to 73 ms, with a median of 66 ms. Both found the same files and bytes.
+
+With debug builds, the map of the whole drive of that Mac, about 640,000 files, took 23.1 to 23.8 seconds before and 6.6 to 7.1 seconds after. A saved map was read in 0.8 to 2.2 ms. Drawing the page is not included. Other programs were running. Windows and Linux were not measured.
 
 ## Mixed order on macOS
 

@@ -25,7 +25,9 @@ pub use publish::{MarkdownFormat, MarkdownStage, MarkdownStaged, Publishing};
 pub use recovery::Unsaved;
 pub use settings::{Motion, SavedRecipe, Settings, Theme, WatchRule};
 pub use store::{Broker, Work};
-pub use system_care::cleanup::{care_answer, CareQuestion};
+#[doc(hidden)]
+pub use system_care::activity::pretend_programs;
+pub use system_care::cleanup::{care_answer, CareProgram, CareQuestion};
 pub use system_care::monitor::{CareMonitorSettings, CareMonitorStatus};
 pub use unfinished::Unfinished;
 
@@ -73,7 +75,11 @@ pub trait Shell: Send + Sync {
     fn copy_file(&self, _path: &Path) -> std::io::Result<()> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
-    fn remind(&self) {}
+    fn remind(&self, _desktop_id: i32) -> DesktopAlert {
+        DesktopAlert::Unavailable
+    }
+    /// Generic, privacy-safe notification for Computer Care (never includes file names or paths).
+    fn care_notify(&self, _summary: &str) {}
     fn emit(&self, event: Event);
 }
 
@@ -89,11 +95,12 @@ pub use preview::Preview;
 mod notebook;
 pub use notebook::NotebookAsk;
 mod reminders;
-pub use reminders::RemindersAsk;
+pub use reminders::{DesktopAlert, RemindersAsk};
 mod office_preview;
 mod word_draft;
 pub use office_preview::OfficePreviewAsk;
 mod api_history;
+pub use api_history::{ApiAttempt, ApiHistorySource};
 mod api_studio;
 pub use api_studio::ApiStudioAsk;
 

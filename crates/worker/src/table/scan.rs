@@ -72,6 +72,56 @@ impl Active {
 }
 #[cfg(test)]
 mod tests {
+    use crate::table::Window;
+    use ff_core::protocol::Input;
+    use serde_json::json;
+
+    #[test]
+    fn dependent_search_reads_edits_once_per_visible_formula_and_returns_source_addresses() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = Input {
+            path: dir.path().join("orders.csv"),
+            name: "orders.csv".into(),
+            ..Default::default()
+        };
+        std::fs::write(&file.path, "Price,Total\n4,0\n1,0\n2,0\n3,0\n").unwrap();
+        let mut window = Window::default();
+        window.run("table.open", &file, &json!({}), None).unwrap();
+        let store = &mut window.0.as_mut().unwrap().store;
+        let edits = ["A2+$A$2", "A2", "SUM(A1:A3)", "Table[A2]"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, formula)| {
+                let mut cell = store.details(i + 1, 1);
+                cell.formula = Some(formula.to_owned());
+                ((i + 1, 1), cell)
+            })
+            .collect();
+        store.changes(edits);
+        let mut params = json!({"dependentOf":"A2","after":0,"query":{
+            "filters":[{"col":1,"op":"greater","value":"1"}],"sort":[{"col":1,"number":true}]
+        }});
+        let mut hits = vec![];
+        let mut skipped = 0u64;
+        // The search walks what the view hides after the visible rows: 5 stored
+        // rows across 2 columns. The plain reference hidden by the filter is
+        // found where the visible-only scan used to miss it.
+        while params["after"].as_u64().unwrap() < 10 {
+            let page = window.run("table.find", &file, &params, None).unwrap();
+            assert_eq!(page["total"], 10);
+            assert!(page["checked"].as_u64() > params["after"].as_u64());
+            hits.extend(page["hits"].as_array().unwrap().iter().cloned());
+            skipped += page["skipped"].as_u64().unwrap();
+            params["after"] = page["checked"].clone();
+        }
+        assert_eq!(json!(hits), json!(["B4", "B2", "B3"]));
+        assert_eq!(skipped, 1);
+        assert!(window.run("table.find", &file, &params, None).is_err());
+        params["after"] = json!(0);
+        params["dependentOf"] = json!("A2:A3");
+        assert!(window.run("table.find", &file, &params, None).is_err());
+    }
+
     #[test]
     fn chunks_keep_every_row_in_source_order() {
         let order: Vec<u32> = (0..200_000).rev().collect();

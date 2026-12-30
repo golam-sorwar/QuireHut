@@ -38,6 +38,122 @@ fn checked_profile(profile: Value) -> Result<Value> {
     Ok(json!({"version":1,"steps":transform_steps(&profile)?}))
 }
 
+const REPLY_LIMIT: usize = protocol::JSON_LIMIT as usize - br#"{"tool":}"#.len();
+const REPORT_LIMIT: usize = 256 << 20;
+
+/// One immutable comparison per dedicated worker. Only the small, editable form needs
+/// pairing suggestions or a round trip through the page before export.
+pub struct Comparison {
+    report: ReconcileReport,
+    starts: Vec<usize>,
+}
+
+impl Comparison {
+    fn page(&self, index: usize) -> Result<Value> {
+        let &start = self
+            .starts
+            .get(index)
+            .ok_or_else(|| FfError::invalid("Choose a results page."))?;
+        let total = self.report.entries.len();
+        let end = self.starts.get(index + 1).copied().unwrap_or(total);
+        Ok(json!({"entries": &self.report.entries[start..end],
+            "page": {"index": index, "count": self.starts.len(), "start": start, "total": total}}))
+    }
+
+    fn open(mut report: ReconcileReport) -> Result<(Self, Value)> {
+        let entries = std::mem::take(&mut report.entries);
+        data::reconcile::check_message(&report, REPLY_LIMIT)?;
+        let mut header = serde_json::to_value(&report).map_err(|_| FfError::invalid("reconcile report"))?;
+        report.entries = entries;
+        let mut starts = Vec::new();
+        let mut wide = Vec::new();
+        let mut start = 0;
+        while start < report.entries.len() {
+            let mut end = (start + 500).min(report.entries.len());
+            // Keep groups intact. A single unusually wide group can occupy its own frame.
+            while data::reconcile::check_message(&report.entries[start..end], 1 << 20).is_err() {
+                if end == start + 1 {
+                    data::reconcile::check_message(&report.entries[start], REPLY_LIMIT)?;
+                    wide.push(starts.len());
+                    break;
+                }
+                end = start + (end - start) / 2;
+            }
+            starts.push(start);
+            start = end;
+        }
+        let session = Self { report, starts };
+        // Include page metadata before offering the first page. Never promise an unreadable later page.
+        for index in wide.into_iter().filter(|&i| i != 0) {
+            data::reconcile::check_message(&session.page(index)?, REPLY_LIMIT)?;
+        }
+        let mut first = session.page(0)?;
+        header["entries"] = first["entries"].take();
+        header["page"] = first["page"].take();
+        data::reconcile::check_message(&header, REPLY_LIMIT)?;
+        Ok((session, header))
+    }
+
+    pub fn request(slot: &mut Option<Self>, kind: &str, mut params: Value, out: Option<&Path>) -> Result<Value> {
+        if kind == "data.reconcile" && out.is_none() {
+            let options: ReconcileOptions = parse_param(&params, "options")?;
+            let mut table = |name: &str| -> Result<DataTable> {
+                serde_json::from_value(params[name].take()).map_err(|_| FfError::invalid("Choose both tables."))
+            };
+            let left = table("leftTable")?;
+            let right = table("rightTable")?;
+            let report = data::reconcile::compare_for_worker(&left, &right, &options, REPORT_LIMIT)?;
+            if report.entries.is_empty() || data::reconcile::check_message(&report, 8 << 20).is_ok() {
+                return editable_report(left, right, report);
+            }
+            drop((left, right));
+            let (session, first) = Self::open(report)?;
+            *slot = Some(session);
+            return Ok(first);
+        }
+        let session = slot
+            .as_ref()
+            .ok_or_else(|| FfError::invalid("Compare the tables again."))?;
+        match kind {
+            "data.page" if out.is_none() => session.page(parse_param(&params, "index")?),
+            "data.export" if params.get("report").is_none() => export_report(&session.report, &params, out),
+            _ => Err(FfError::PermissionDenied),
+        }
+    }
+}
+
+fn editable_report(left: DataTable, right: DataTable, report: ReconcileReport) -> Result<Value> {
+    let groups = data::pair_repeated_keys(&left, &right, &report)?;
+    drop((left, right));
+    let mut value = serde_json::to_value(report).map_err(|_| FfError::invalid("reconcile report"))?;
+    // The page splits a group by these when a person accepts it, so the rules stay here.
+    for (entry, pairs) in groups {
+        value["entries"][entry]["pairs"] = pairs
+            .into_iter()
+            .map(|p| json!({ "left": p.left, "right": p.right, "diffs": p.diffs }))
+            .collect();
+    }
+    data::reconcile::check_message(&value, REPLY_LIMIT)?;
+    Ok(value)
+}
+
+fn export_report(report: &ReconcileReport, params: &Value, out: Option<&Path>) -> Result<Value> {
+    use std::io::{BufWriter, Write};
+    let dest = out.ok_or_else(|| FfError::invalid("missing output staging path"))?;
+    let format = params["format"].as_str().unwrap_or("xlsx").to_ascii_lowercase();
+    match format.as_str() {
+        "xlsx" => std::fs::write(dest, data::export_xlsx(report)?)?,
+        "csv" => std::fs::write(dest, data::export_csv_exceptions(report))?,
+        "json" => {
+            let mut out = BufWriter::new(std::fs::File::create(dest)?);
+            data::export::write_json(report, &mut out)?;
+            out.flush()?;
+        }
+        other => return Err(FfError::unsupported(format!("export format {other}"))),
+    }
+    Ok(json!({ "bytes": std::fs::metadata(dest)?.len(), "format": format }))
+}
+
 pub fn run(kind: &str, inputs: &[Input], params: &Value, out: Option<&Path>) -> Result<Value> {
     if kind == "api.table" {
         let [input] = inputs else {
@@ -123,23 +239,8 @@ pub fn run(kind: &str, inputs: &[Input], params: &Value, out: Option<&Path>) -> 
                 let right_opts: DataImportOptions = parse_opt(params, "rightOptions")?;
                 data::import_bytes(&pipeline::read(right_in)?, &right_in.name, &right_opts)?
             };
-            let limit = protocol::JSON_LIMIT as usize - br#"{"tool":}"#.len();
-            let report = data::reconcile::compare_for_worker(&left_table, &right_table, &options, limit)?;
-            let groups = data::pair_repeated_keys(&left_table, &right_table, &report)?;
-            drop((left_table, right_table));
-            let adds_pairs = !groups.is_empty();
-            let mut value = serde_json::to_value(report).map_err(|_| FfError::invalid("reconcile report"))?;
-            // The page splits a group by these when a person accepts it, so the rules stay here.
-            for (entry, pairs) in groups {
-                value["entries"][entry]["pairs"] = pairs
-                    .into_iter()
-                    .map(|p| json!({ "left": p.left, "right": p.right, "diffs": p.diffs }))
-                    .collect();
-            }
-            if adds_pairs {
-                data::reconcile::check_message(&value, limit)?;
-            }
-            Ok(value)
+            let report = data::reconcile::compare_for_worker(&left_table, &right_table, &options, REPLY_LIMIT)?;
+            editable_report(left_table, right_table, report)
         }
         "data.loadProfile" => {
             let input = inputs
@@ -167,22 +268,9 @@ pub fn run(kind: &str, inputs: &[Input], params: &Value, out: Option<&Path>) -> 
             Ok(json!({ "bytes": bytes.len() }))
         }
         "data.export" => {
-            let dest = out.ok_or_else(|| FfError::invalid("missing output staging path"))?;
-            let format = params
-                .get("format")
-                .and_then(Value::as_str)
-                .unwrap_or("xlsx")
-                .to_ascii_lowercase();
             let mut report: ReconcileReport = parse_param(params, "report")?;
             data::settle(&mut report)?;
-            let bytes = match format.as_str() {
-                "xlsx" => data::export_xlsx(&report)?,
-                "csv" => data::export_csv_exceptions(&report).into_bytes(),
-                "json" => data::export_json(&report)?.into_bytes(),
-                other => return Err(FfError::unsupported(format!("export format {other}"))),
-            };
-            std::fs::write(dest, &bytes)?;
-            Ok(json!({ "bytes": bytes.len(), "format": format }))
+            export_report(&report, params, out)
         }
         "data.transform" => {
             let steps = transform_steps(params)?;
@@ -255,8 +343,24 @@ pub fn run(kind: &str, inputs: &[Input], params: &Value, out: Option<&Path>) -> 
                 (StructuredFormat::Json, StructuredFormat::Xml) => {
                     json!({"output":studio::json_to_xml(text,params["root"].as_str().unwrap_or("root"))?,"warnings":[]})
                 }
-                _ => serde_json::to_value(convert_structured(text, from, to)?)
-                    .map_err(|_| FfError::invalid("Conversion failed."))?,
+                _ => {
+                    let converted = convert_structured(text, from, to)?;
+                    for warning in &converted.warnings {
+                        match warning.code.as_str() {
+                            "duplicate-key" => {
+                                return Err(FfError::invalid("Resolve repeated keys before converting."))
+                            }
+                            "unsupported-toml-null" => {
+                                return Err(FfError::invalid("TOML cannot keep null values. Use YAML instead."));
+                            }
+                            _ => {}
+                        }
+                    }
+                    if converted.output.len() > 8 << 20 {
+                        return Err(FfError::invalid("The output exceeds 8 MiB."));
+                    }
+                    serde_json::to_value(converted).map_err(|_| FfError::invalid("Conversion failed."))?
+                }
             };
             Ok(result)
         }
@@ -429,6 +533,51 @@ mod tests {
     }
 
     #[test]
+    fn studio_refuses_repeated_keys_and_lossy_numbers() {
+        for (from, to, text) in [
+            ("yaml", "json", "a: 1\na: 2"),
+            ("yaml", "json", "- {id: 1, 'id': 2}"),
+            ("yaml", "json", "outer:\n  - id: 1\n    \"\\u0069d\": 2"),
+            ("json", "yaml", r#"{"a":1,"\u0061":2}"#),
+            ("yaml", "json", "n: .inf"),
+            ("toml", "json", "n = [1, nan]"),
+            ("toml", "json", "n = -inf"),
+            ("json", "toml", r#"{"n":[1,null,2]}"#),
+            ("json", "toml", r#"{"n":9223372036854775808}"#),
+            ("json", "toml", r#"{"n":1e400}"#),
+            ("json", "toml", r#"{"n":1e-400}"#),
+            ("json", "toml", r#"{"n":0.1234567890123456789012345}"#),
+        ] {
+            let params = json!({"from":from,"to":to,"text":text});
+            assert!(run("devtools.convert", &[], &params, None).is_err(), "{params}");
+        }
+    }
+
+    #[test]
+    fn studio_keeps_number_spelling_in_both_directions() {
+        for (kind, text) in [
+            (
+                "yaml",
+                r#"{"ids":[1e400,-0,1.200E+03,123456789012345678901234567890,0.1234567890123456789012345,"00123"]}"#,
+            ),
+            (
+                "toml",
+                r#"{"ids":[9007199254740993,-0,1.200E+03,-9223372036854775808,9223372036854775807,"00123"]}"#,
+            ),
+        ] {
+            let params = json!({"from":"json","to":kind,"text":text});
+            let out = run("devtools.convert", &[], &params, None).unwrap();
+            let back = json!({"from":kind,"to":"json","text":out["output"]});
+            let returned = run("devtools.convert", &[], &back, None).unwrap();
+            let json = returned["output"].as_str().unwrap();
+            assert_eq!(
+                ff_convert::devtools::structured::minify_json(json).unwrap().output,
+                text
+            );
+        }
+    }
+
+    #[test]
     fn studio_converts_simple_records_in_both_directions() {
         for kind in ["yaml", "toml", "xml"] {
             let output = run(
@@ -472,6 +621,147 @@ mod tests {
     fn a_repeated_key_comes_with_the_rows_that_belong_together() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(compared(dir.path()), shared("data-review-compared.json"));
+    }
+
+    #[test]
+    fn a_small_comparison_keeps_its_editable_pairs_and_needs_no_worker_session() {
+        let table = |name: &str, text: &str| data::import_bytes(text.as_bytes(), name, &Default::default()).unwrap();
+        let params = json!({"options":options(), "leftTable":table("left.csv", LEFT),
+            "rightTable":table("right.csv", RIGHT)});
+        let mut slot = None;
+        let result = Comparison::request(&mut slot, "data.reconcile", params, None).unwrap();
+        assert_eq!(result, shared("data-review-compared.json"));
+        assert!(slot.is_none());
+        assert!(Comparison::request(&mut slot, "data.page", json!({"index":0}), None).is_err());
+    }
+
+    #[test]
+    fn a_wide_comparison_pages_by_bytes_and_stays_in_its_own_viewer() {
+        use ff_core::protocol::{Answer, Ask};
+        let mut table = data::import_bytes(b"id,note\nA,x\n", "table.csv", &Default::default()).unwrap();
+        table.headers[1] = "x".repeat(32_768);
+        table.rows = (0..150)
+            .map(|i| DataRow {
+                source_row: i + 2,
+                cells: vec![i.to_string(), "x".into()],
+                formulas: vec![],
+                doubtful: vec![],
+            })
+            .collect();
+        let ask = |kind: &str, params| Ask::RunTool {
+            kind: kind.into(),
+            inputs: vec![],
+            params,
+            out: None,
+        };
+        let params = json!({"comparison":"one", "leftTable":table, "rightTable":table,
+            "options":{"mappings":[{"left":"id","right":"id","isKey":true}]}});
+        let mut viewer = crate::view::Viewer::default();
+        let Answer::Tool(first) = viewer.answer(ask("data.reconcile", params)).0 else {
+            panic!("expected a comparison");
+        };
+        let n = first["entries"].as_array().unwrap().len();
+        assert!((1..150).contains(&n));
+        assert_eq!(first["summary"]["matched"], 150);
+        let next = ask("data.page", json!({"comparison":"one", "index":1}));
+        assert!(matches!(
+            crate::view::Viewer::default().answer(next.clone()).0,
+            Answer::Failed(_)
+        ));
+        let Answer::Tool(second) = viewer.answer(next).0 else {
+            panic!("expected another page");
+        };
+        assert_eq!(second["page"]["start"], n);
+        assert_eq!(second["entries"][0]["keyValues"][0], n.to_string());
+    }
+
+    #[test]
+    fn paged_comparison_exports_all_entries_even_when_the_last_page_is_short() {
+        let table = |amount: u32| {
+            let mut text = String::from("id,amount,date,ref\n");
+            for i in 0..1001 {
+                text.push_str(&format!("{i},{amount},2025-01-01,A\n"));
+            }
+            data::import_bytes(text.as_bytes(), "table.csv", &Default::default()).unwrap()
+        };
+        let options = serde_json::from_value(options()).unwrap();
+        let report = data::reconcile(&table(1), &table(2), &options).unwrap();
+        let (session, first) = Comparison::open(report).unwrap();
+        assert_eq!(first["summary"]["changed"], 1001);
+        assert_eq!(first["entries"].as_array().unwrap().len(), 500);
+        assert_eq!(first["page"], json!({"index":0,"count":3,"total":1001,"start":0}));
+        let mut slot = Some(session);
+        let last = Comparison::request(&mut slot, "data.page", json!({"index":2}), None).unwrap();
+        assert_eq!(last["entries"].as_array().unwrap().len(), 1);
+        assert_eq!(last["entries"][0]["keyValues"][0], "1000");
+        assert!(Comparison::request(&mut slot, "data.page", json!({"index":3}), None).is_err());
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("staged");
+        assert!(Comparison::request(&mut slot, "data.export", json!({"report":last}), Some(&out)).is_err());
+        assert!(!out.exists());
+        for format in ["json", "csv", "xlsx"] {
+            Comparison::request(&mut slot, "data.export", json!({"format":format}), Some(&out)).unwrap();
+            let bytes = std::fs::read(&out).unwrap();
+            if format == "json" {
+                let saved: ReconcileReport = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(saved, slot.as_ref().unwrap().report);
+            } else {
+                let rows = if format == "csv" {
+                    data::import_bytes(
+                        &bytes,
+                        "report.csv",
+                        &DataImportOptions {
+                            has_header: false,
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap()
+                    .rows
+                    .into_iter()
+                    .map(|r| r.cells)
+                    .collect()
+                } else {
+                    sheet(&bytes, "Changed")
+                };
+                assert_eq!(rows.len(), 1002);
+                for (i, row) in rows.iter().skip(1).enumerate() {
+                    assert_eq!(row[2], i.to_string());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn three_hundred_thousand_comparison_entries_are_available_in_order_in_bounded_pages() {
+        let mut table = data::import_bytes(b"id,amount\n0,1.00\n", "table.csv", &Default::default()).unwrap();
+        table.rows = (0..300_000)
+            .map(|i| DataRow {
+                source_row: i + 2,
+                cells: vec![format!("{i:020}"), "1.00".into()],
+                formulas: vec![],
+                doubtful: vec![],
+            })
+            .collect();
+        let options = serde_json::from_value(json!({"mappings":[{"left":"id","right":"id","isKey":true},
+            {"left":"amount","right":"amount","isAmount":true}]}))
+        .unwrap();
+        let report = data::reconcile::compare_for_worker(&table, &table, &options, REPORT_LIMIT).unwrap();
+        drop(table);
+        assert!(data::reconcile::check_message(&report, REPLY_LIMIT).is_err());
+        let (session, first) = Comparison::open(report).unwrap();
+        assert_eq!(first["summary"]["matched"], 300_000);
+        assert_eq!(first["page"]["total"], 300_000);
+        let mut seen = 0;
+        for index in 0..session.starts.len() {
+            let page = session.page(index).unwrap();
+            assert_eq!(page["page"]["start"], seen);
+            assert!(serde_json::to_vec(&page).unwrap().len() < 1 << 20);
+            for entry in page["entries"].as_array().unwrap() {
+                assert_eq!(entry["keyValues"][0], format!("{seen:020}"));
+                seen += 1;
+            }
+        }
+        assert_eq!(seen, 300_000);
     }
 
     fn sheet(bytes: &[u8], name: &str) -> Vec<Vec<String>> {

@@ -14,6 +14,7 @@ use std::{
 };
 
 pub mod book;
+mod comments;
 pub mod contents;
 pub mod edges;
 pub(crate) mod flow;
@@ -23,6 +24,7 @@ pub(crate) mod gather;
 mod letter_tests;
 pub mod letters;
 pub mod lists;
+mod notes;
 pub mod page;
 #[cfg(test)]
 mod page_tests;
@@ -315,13 +317,15 @@ pub fn read(source: Option<&[u8]>) -> Result<Review> {
         visuals.page = None;
         visuals.blocks.clear();
     }
+    let comments = comments::open(&parts)?;
+    let root = comments.as_ref().map(|doc| doc.root_element());
     Ok(Review {
         setup: Some(setup),
         book: book::read(&parts, doc.root_element())?,
         revision: identify(source),
         blocks,
-        notes: review::notes(&parts, root_body, &styles)?,
-        comments: !has(&parts, COMMENTS) && !src.contains("commentReference"),
+        notes: review::notes(root, root_body, &styles)?,
+        comments: comments::check(&parts, root_body, root).is_ok(),
         styles: Some(visuals),
     })
 }
@@ -419,6 +423,9 @@ fn render(
             "<w:comment w:id=\"{id}\" {who}><w:p>{}</w:p></w:comment>",
             run(comment, "", false)
         ));
+        if writer.comments.len() > 4 << 20 {
+            return Err(large());
+        }
     }
     out.push_str("</w:p>");
     Ok(out)
@@ -430,27 +437,6 @@ fn append(parts: &mut Parts, name: &str, tag: &str, content: &str) -> Result<()>
     tree(&result)?;
     set(parts, name, result);
     Ok(())
-}
-fn add_comments(parts: &mut Parts, notes: String) -> Result<()> {
-    if has(parts, COMMENTS) || xml(parts, TYPES)?.contains("/word/comments.xml") {
-        return Err(bad());
-    }
-    let data = format!("{HEAD}<w:comments xmlns:w=\"{W}\">{notes}</w:comments>");
-    tree(&data)?;
-    set(parts, COMMENTS, data);
-    append(parts,TYPES,"Types","<Override PartName=\"/word/comments.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml\"/>")?;
-    if !has(parts, RELS) {
-        set(parts, RELS, rels(&[]))
-    }
-    if xml(parts, RELS)?.contains("rReviewNotes") || xml(parts, RELS)?.contains("/comments\"") {
-        return Err(bad());
-    }
-    append(
-        parts,
-        RELS,
-        "Relationships",
-        &format!("<Relationship Id=\"rReviewNotes\" Type=\"{REL}/comments\" Target=\"comments.xml\"/>"),
-    )
 }
 
 pub fn write(source: Option<&[u8]>, review: &Review, track: bool) -> Result<Vec<u8>> {
@@ -693,7 +679,7 @@ fn compose(source: Option<&[u8]>, review: &Review, track: bool, pages: Option<&[
             }
             writer.extras.lists.pass(None);
             slot = Some(output.len());
-        } else if *current == requested {
+        } else if *current == requested || writer.extras.notes_only(*n, current, &requested)? {
             writer.extras.lists.pass(b.list.as_ref());
             output.push_str(&seat(src[n.range()].to_owned(), b, Some(current))?);
         } else {
@@ -741,31 +727,38 @@ fn compose(source: Option<&[u8]>, review: &Review, track: bool, pages: Option<&[
     }
     output.push_str(&src[after..]);
     let comments = writer.comments;
-    writer.extras.finish(&mut parts)?;
+    if output.len() > 12 << 20 {
+        return Err(large());
+    }
     if let Some(book) = book.and_then(Option::as_ref) {
         output = book::write(&mut parts, output, book)?;
-    }
-    let changed = desk.finish(&mut parts, &output)? || book.is_some_and(Option::is_some);
-    if let Some(original) = source.filter(|_| track && output == src && !changed) {
-        return Ok(original.to_vec());
     }
     if output.len() > 12 << 20 {
         return Err(large());
     }
-    tree(&output)?;
+    let notes_changed = writer.extras.finish(&mut parts, tree(&output)?.root_element())?;
+    let changed = desk.finish(&mut parts, &output)? || book.is_some_and(Option::is_some) || notes_changed;
+    if let Some(original) = source.filter(|_| track && output == src && !changed) {
+        return Ok(original.to_vec());
+    }
     set(&mut parts, MAIN, output);
     if !comments.is_empty() {
-        add_comments(&mut parts, comments)?
+        comments::add(&mut parts, body, &comments)?
     }
     if !track {
         styles.for_pdf(&mut parts)?;
     }
     let copy = package(&parts)?;
     let reopened = read(Some(&copy))?;
-    if reopened.blocks.len() != review.blocks.len()
+    if !comments.is_empty() && !reopened.comments
+        || reopened.blocks.len() != review.blocks.len()
         || reopened.blocks.iter().zip(&review.blocks).any(|(a, b)| {
             let pages = a.ends.as_ref().zip(b.ends.as_ref());
-            a.text != b.text || a.ends.is_some() != b.ends.is_some() || pages.is_some_and(|(a, b)| !a.alike(b))
+            a.text != b.text
+                || a.ends.is_some() != b.ends.is_some()
+                || pages.is_some_and(|(a, b)| !a.alike(b))
+                || !(b.locked || track && (b.before.is_some() || b.comment.is_some()))
+                    && !notes::anchors(a).eq(notes::anchors(b))
         })
         || reopened.setup.is_none_or(|p| !p.alike(paper))
     {
@@ -827,9 +820,10 @@ fn marked(b: &Block, format: &str, notes: &mut Vec<String>) -> String {
             ..Default::default()
         };
         match pieces.last_mut() {
-            Some(last) if last.footnote.is_none() && last.format.as_ref() == Some(&seen) && last.link == p.link => {
+            Some(last) if last.note().is_none() && last.format.as_ref() == Some(&seen) && last.link == p.link => {
                 last.text.push_str(&p.text);
                 last.footnote.clone_from(&p.footnote);
+                last.endnote.clone_from(&p.endnote);
             }
             _ => pieces.push(rich::Piece {
                 format: Some(seen),
@@ -856,7 +850,7 @@ fn marked(b: &Block, format: &str, notes: &mut Vec<String>) -> String {
                 .chars()
                 .next()
                 .or_else(|| pieces.get(i + 1)?.text.chars().next())
-                .filter(|_| p.footnote.is_none() || tail < p.text.len());
+                .filter(|_| p.note().is_none() || tail < p.text.len());
             // Markdown sees its signs only at the edge of a word. Everywhere else the tags of a page say it.
             let open = |c: Option<char>| c.is_none_or(|c| c.is_whitespace() || ".,;:!?".contains(c));
             let edge = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
@@ -892,7 +886,7 @@ fn marked(b: &Block, format: &str, notes: &mut Vec<String>) -> String {
             out.push_str(&words);
             out.push_str(&say(&p.text[tail..]));
         }
-        if let Some(note) = &p.footnote {
+        if let Some(note) = p.note() {
             notes.push(note.clone());
             let n = notes.len();
             out.push_str(&match format {

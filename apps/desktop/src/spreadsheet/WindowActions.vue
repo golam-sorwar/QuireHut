@@ -13,6 +13,7 @@ import type { windowEditor } from './windowEditor';
 const props = defineProps<{
   panel: string;
   file: OpenedFile;
+  omitted: string;
   sheet: string;
   range: GridRange;
   address: string;
@@ -191,6 +192,7 @@ function repeat() {
         <label><input type="radio" v-model="all" :value="true" /> All rows ({{ total.toLocaleString() }})</label>
         <label><input type="radio" v-model="all" :value="false" /> Visible rows ({{ rows.toLocaleString() }})</label>
         <p class="hint">Only displayed values are included in this copy.</p>
+        <p v-if="omitted">{{ omitted }}</p>
         <button class="btn primary" :disabled="busy || locked" type="submit">Save a copy</button>
       </form>
       <form v-else-if="panel === 'Compare'" class="stack" @submit.prevent="compare">

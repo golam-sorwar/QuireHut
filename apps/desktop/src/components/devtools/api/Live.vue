@@ -13,10 +13,16 @@ import FieldList from './FieldList.vue';
 import { blankRequest, prepare, type Secrets } from './request';
 import { displayTarget, enabled } from './dispatch';
 import { live, safeMessage, privateMessage, replay, type Snapshot, type LiveMessage } from './live';
+import { messageChecks, messageLines, modes, reviewMessages, selectionLimit, type MessageCheck } from './liveReview';
 
-const props = defineProps<{ environment: ApiEnvironment; environmentId: string; credentials: Secrets; initialInbox?: boolean }>();
+const props = defineProps<{
+  environment: ApiEnvironment;
+  environmentId: string;
+  credentials: Secrets;
+  known: readonly string[];
+  initialInbox?: boolean;
+}>();
 const emit = defineEmits<{ replay: [request: ApiRequest]; target: [label: string] }>();
-const modes = { ws: 'WebSocket', sse: 'Event stream', inbox: 'Webhook inbox' } as const;
 type Mode = keyof typeof modes;
 const mode = ref<Mode>(props.initialInbox ? 'inbox' : 'ws');
 const addresses = ref({ ws: 'ws://127.0.0.1:8080/', sse: 'http://127.0.0.1:8080/events', inbox: '' });
@@ -36,6 +42,11 @@ const box = ref<HTMLElement>(),
   scroll = ref(0),
   selected = ref<number>();
 const messages = shallowRef<LiveMessage[]>([]);
+const picked = shallowRef<LiveMessage[]>([]);
+const check = ref<MessageCheck>('json'),
+  field = ref(''),
+  expected = ref('');
+const review = shallowRef<ReturnType<typeof reviewMessages>>();
 const ready = computed(() =>
   prepare(
     { ...blankRequest(), address: addresses.value[mode.value], headers: headers.value },
@@ -43,6 +54,7 @@ const ready = computed(() =>
     props.credentials,
   ),
 );
+const known = computed(() => [...new Set([...props.known, ...ready.value.secrets])]);
 const target = computed(() =>
   mode.value === 'inbox' ? 'Sends to this computer' : displayTarget(ready.value.preview.address.replace(/^ws/i, 'http')),
 );
@@ -52,11 +64,12 @@ const filtered = computed(() => {
     ? messages.value.filter((m) => [m.text, m.path, m.method, m.kind].join(' ').toLowerCase().includes(q))
     : messages.value;
 });
+const outside = computed(() => (query.value ? picked.value.filter((m) => !filtered.value.includes(m)).length : 0));
 const rowHeight = 40;
 const first = computed(() => Math.max(0, Math.floor(scroll.value / rowHeight) - 6));
 const visible = computed(() => filtered.value.slice(first.value, first.value + 60));
 const current = computed(() => (selected.value === undefined ? undefined : messages.value.find((m) => m.id === selected.value)));
-const nextRequest = computed(() => (current.value && mode.value === 'inbox' ? replay(current.value) : null));
+const nextRequest = computed(() => (current.value && mode.value === 'inbox' ? replay(current.value, secrets()) : null));
 const address = computed(() => 'http://127.0.0.1:' + activePort.value);
 const clock = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 const sizeOf = (text: string) => bytes(new TextEncoder().encode(text).length);
@@ -64,8 +77,27 @@ let timer: ReturnType<typeof setTimeout> | undefined,
   after = 0,
   used = 0,
   inboxToken = '';
+function toggle(item: LiveMessage) {
+  if (picked.value.includes(item)) picked.value = picked.value.filter((m) => m !== item);
+  else if (picked.value.length < selectionLimit) picked.value = [...picked.value, item].sort((a, b) => a.id - b.id);
+}
+function secrets() {
+  return inboxToken ? [...known.value, inboxToken] : known.value;
+}
+function runCheck() {
+  review.value = reviewMessages(picked.value, mode.value, check.value, field.value, expected.value, secrets());
+}
+watch([picked, check, field, expected], () => {
+  review.value = undefined;
+  if (!picked.value.length) check.value = 'json';
+});
+watch(check, () => {
+  field.value = '';
+  expected.value = '';
+});
 function reset() {
   messages.value = [];
+  picked.value = [];
   selected.value = undefined;
   scroll.value = 0;
   message.value = '';
@@ -91,28 +123,46 @@ function disconnect() {
       problem.value = 'Couldn’t stop the connection. Close API Studio to end this session.';
     });
 }
+function counted(raw: LiveMessage, values: string[]) {
+  const safe = safeMessage(raw, values);
+  used += safe.text.length + (safe.path?.length ?? 0);
+  return safe;
+}
+function keep(all: LiveMessage[]) {
+  // One array update per batch. Bound both the number of rows and total text.
+  let start = 0;
+  while (start < all.length && (all.length - start > 10000 || used > 8 * 1024 * 1024)) {
+    const drop = all[start++]!;
+    used -= drop.text.length + (drop.path?.length ?? 0);
+  }
+  messages.value = start ? all.slice(start) : all;
+  if (start && picked.value.length && picked.value[0]!.id <= all[start - 1]!.id) {
+    picked.value = [];
+    message.value = 'An older message expired. Select the messages to check again.';
+  }
+}
+// Credentials can be added after disconnect. Cover old rows too, including any pending export.
+watch(known, (now, before) => {
+  if (!messages.value.length || (now.length === before.length && now.every((value, i) => value === before[i]))) return;
+  if (picked.value.length || saving.value) message.value = 'Secret values changed. Select the messages to check again.';
+  picked.value = [];
+  const values = secrets();
+  used = 0;
+  keep(messages.value.map((m) => counted(m, values)));
+});
 function receive(id: string, snapshot: Snapshot) {
   if (id !== operation.value) return false;
   const before = after;
   const follow = !box.value || box.value.scrollHeight - box.value.scrollTop - box.value.clientHeight < rowHeight * 2;
   const incoming: LiveMessage[] = [];
-  const secrets = inboxToken ? [...ready.value.secrets, inboxToken] : ready.value.secrets;
+  const values = secrets();
   for (const raw of snapshot.messages) {
     if (raw.id <= after) continue;
     after = raw.id;
-    const safe = safeMessage(raw, secrets);
-    incoming.push(safe);
-    used += safe.text.length + (safe.path?.length ?? 0);
+    incoming.push(counted(raw, values));
   }
   if (incoming.length) {
-    // One array update per batch. Bound both the number of rows and total text.
-    const all = messages.value.concat(incoming);
-    let start = 0;
-    while (start < all.length && (all.length - start > 10000 || used > 8 * 1024 * 1024)) {
-      const drop = all[start++]!;
-      used -= drop.text.length + (drop.path?.length ?? 0);
-    }
-    messages.value = start ? all.slice(start) : all;
+    keep(messages.value.concat(incoming));
     if (follow && !query.value)
       void nextTick(() => {
         if (box.value) box.value.scrollTop = box.value.scrollHeight;
@@ -160,7 +210,7 @@ async function connect() {
       problem.value = 'Use port 0 to 65535 and an answer status from 200 to 599.';
       return;
     }
-    if (privateMessage(body.value, input.secrets)) {
+    if (privateMessage(body.value, known.value)) {
       problem.value = 'Remove credentials from the inbox answer.';
       return;
     }
@@ -230,7 +280,7 @@ async function send() {
   const id = operation.value,
     text = draft.value;
   if (!id || busy.value || mode.value !== 'ws' || !text) return;
-  if (privateMessage(text, ready.value.secrets)) {
+  if (privateMessage(text, known.value)) {
     problem.value = 'Remove credentials from the message. Use a secret header to sign in.';
     return;
   }
@@ -247,22 +297,26 @@ async function send() {
     if (operation.value === id) busy.value = false;
   }
 }
-async function save() {
-  if (saving.value || !filtered.value.length) return;
+async function save(scope: 'filtered' | 'selected' | 'report') {
+  const selection = picked.value,
+    result = review.value;
+  const rows = scope === 'filtered' ? filtered.value : selection;
+  if (saving.value || !rows.length || (scope === 'report' && !result?.report)) return;
   saving.value = true;
   try {
-    const content = filtered.value.map((m) => JSON.stringify(m)).join('\n') + '\n';
-    if (new TextEncoder().encode(content).length > 8 * 1024 * 1024) {
-      problem.value = 'Choose a narrower filter to save up to 8 MiB.';
+    const content = scope === 'report' ? result?.report : messageLines(rows);
+    if (!content) {
+      problem.value = 'Choose fewer messages to save up to 8 MiB.';
       return;
     }
-    const grant = await call('pickSave', { name: 'Messages.jsonl' });
-    if (grant) {
-      await call('runTool', { kind: 'devtools.save', handles: [], saveGrant: grant.grant, params: { tool: 'text', content } });
-      message.value = 'Saved the matching messages.';
-    }
+    const grant = await call('pickSave', { name: scope === 'report' ? 'Conversation.md' : 'Messages.jsonl' });
+    // A project update in the same turn as the picker can revoke even an empty selection.
+    await nextTick();
+    if (!grant || selection !== picked.value || (scope === 'report' && review.value !== result)) return;
+    await call('runTool', { kind: 'devtools.save', handles: [], saveGrant: grant.grant, params: { tool: 'text', content } });
+    message.value = scope === 'report' ? 'Saved the conversation report.' : 'Saved the messages.';
   } catch {
-    problem.value = 'Couldn’t save messages. Choose a new file name and try again.';
+    problem.value = 'Couldn’t save the file. Choose a new file name and try again.';
   } finally {
     saving.value = false;
   }
@@ -293,9 +347,13 @@ watch(
 watch(enabled, (allowed) => {
   if (!allowed && target.value !== 'Sends to this computer') disconnect();
 });
-onDeactivated(disconnect);
+onDeactivated(() => {
+  disconnect();
+  picked.value = [];
+});
 onBeforeUnmount(() => {
   disconnect();
+  picked.value = [];
   for (const header of headers.value) props.credentials.delete(header);
 });
 </script>
@@ -313,12 +371,13 @@ onBeforeUnmount(() => {
     >
       <template #actions>
         <button
+          v-if="!picked.length"
           type="button"
           class="btn quiet"
-          title="Save messages"
+          title="Save filtered messages with text"
           aria-label="Save messages"
           :disabled="!filtered.length || saving"
-          @click="save"
+          @click="save('filtered')"
         >
           <AppIcon name="save" :size="18" />
         </button>
@@ -343,20 +402,28 @@ onBeforeUnmount(() => {
         >
           <div :style="{ height: filtered.length * rowHeight + 'px' }">
             <div :style="{ transform: 'translateY(' + first * rowHeight + 'px)' }">
-              <button
-                v-for="m in visible"
-                :key="m.id"
-                type="button"
-                class="entry"
-                :data-message="m.id"
-                :aria-pressed="m.id === selected"
-                @click="selected = m.id"
-              >
-                <AppIcon name="arrow" :size="16" :class="{ received: m.kind !== 'sent' }" />
-                <span class="sr">{{ m.kind === 'sent' ? 'Sent' : 'Received' }}</span>
-                <span class="clip">{{ m.method }} {{ m.path }} {{ m.text }}</span>
-                <time>{{ clock.format(m.at) }}</time>
-              </button>
+              <div v-for="m in visible" :key="m.id" class="item">
+                <input
+                  type="checkbox"
+                  :aria-label="'Select message ' + m.id"
+                  title="Select for checks or saving"
+                  :checked="picked.includes(m)"
+                  :disabled="picked.length >= selectionLimit && !picked.includes(m)"
+                  @change="toggle(m)"
+                />
+                <button
+                  type="button"
+                  class="entry"
+                  :data-message="m.id"
+                  :aria-pressed="m.id === selected"
+                  @click="selected = m.id"
+                >
+                  <AppIcon name="arrow" :size="16" :class="{ received: m.kind !== 'sent' }" />
+                  <span class="sr">{{ m.kind === 'sent' ? 'Sent' : 'Received' }}</span>
+                  <span class="clip">{{ m.method }} {{ m.path }} {{ m.text }}</span>
+                  <time>{{ clock.format(m.at) }}</time>
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -441,6 +508,50 @@ onBeforeUnmount(() => {
       <p v-else-if="mode === 'inbox' && !activePort" class="hint">Use port 0 to choose a free port on this computer.</p>
       <p v-if="problem" role="alert" class="problem">{{ problem }}</p>
       <p v-else-if="message" role="status" class="hint">{{ message }}</p>
+      <section v-if="picked.length" class="review" aria-label="Selected messages">
+        <div class="line">
+          <strong role="status"
+            >{{ picked.length }} selected<span v-if="outside"> · {{ outside }} outside the filter</span></strong
+          >
+          <span class="hint grow">Check up to {{ selectionLimit }} messages or 2 MiB.</span>
+          <button class="btn quiet" type="button" @click="picked = []">Clear selection</button>
+          <button class="btn" type="button" :disabled="saving" @click="save('selected')">Save selected messages with text</button>
+        </div>
+        <div class="line">
+          <select v-model="check" class="select" aria-label="Message check">
+            <option v-for="(label, key) in messageChecks" :key="key" :value="key">{{ label }}</option>
+          </select>
+          <input
+            v-if="check === 'exists' || check === 'equals'"
+            v-model="field"
+            class="input"
+            aria-label="Message field"
+            placeholder="orders.0.id"
+            maxlength="4096"
+            autocomplete="off"
+            spellcheck="false"
+          />
+          <input
+            v-if="check === 'contains' || check === 'equals'"
+            v-model="expected"
+            class="input"
+            aria-label="Expected text"
+            placeholder="Expected text"
+            maxlength="4096"
+            autocomplete="off"
+            spellcheck="false"
+          />
+          <button class="btn" type="button" @click="runCheck">Run check</button>
+        </div>
+        <p v-if="review?.problem" role="alert" class="problem">{{ review.problem }}</p>
+        <template v-if="review?.report">
+          <pre class="scroll selectable" aria-label="Conversation report" tabindex="0">{{ review.report }}</pre>
+          <div class="line">
+            <button class="btn" type="button" :disabled="saving" @click="save('report')">Save report</button>
+            <span class="hint">Markdown without message text or check values.</span>
+          </div>
+        </template>
+      </section>
       <article v-if="current" class="message">
         <div class="line">
           <strong class="grow">{{ current.method || (current.kind === 'sent' ? 'Sent' : 'Received') }} {{ current.path }}</strong>
@@ -456,8 +567,14 @@ onBeforeUnmount(() => {
         </div>
       </article>
       <EmptyScreen
-        v-else
-        :sentence="messages.length ? 'Choose a message to read it' : operation ? 'Waiting for messages' : 'Listen to a server'"
+        v-else-if="!picked.length"
+        :sentence="
+          messages.length
+            ? 'Open a message to read it or select messages to check'
+            : operation
+              ? 'Waiting for messages'
+              : 'Listen to a server'
+        "
         detail="Leaving Live closes the connection."
       />
       <div v-if="mode === 'ws'" class="line">
@@ -522,14 +639,31 @@ details[open] {
   flex: 1;
   min-height: 0;
 }
+.review {
+  display: grid;
+  gap: 8px;
+}
+.review .input {
+  flex: 1 1 120px;
+  min-width: 0;
+}
+.review pre {
+  max-height: 180px;
+}
+.item {
+  display: flex;
+  align-items: center;
+  padding-left: 8px;
+}
 .entry {
   display: grid;
   grid-template-columns: 16px minmax(0, 1fr) auto;
   gap: 8px;
   align-items: center;
-  width: 100%;
+  flex: 1;
+  min-width: 0;
   height: 40px;
-  padding: 0 16px;
+  padding: 0 8px;
   text-align: left;
   background: none;
   border: 0;

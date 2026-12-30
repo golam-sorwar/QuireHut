@@ -210,6 +210,14 @@ function editor(text: string, at = text.length) {
 }
 const from = { ...note, id: 'a'.repeat(32), title: 'Kitchen message' };
 const to = { ...note, id: 'b'.repeat(32), title: 'Campus visit' };
+it('does not record wiki examples in code as backlinks or pick an ambiguous self-link', async () => {
+  const desk = editor('`[[Campus visit]]`\n~~~\n[[Campus visit]]\n~~~\n    [[Campus visit]]\n[[Kitchen message]]');
+  const other = { ...from, id: 'c'.repeat(32) };
+  const wrapper = mount(NoteLinks, { props: { note: from, notes: [from, to, other], save: async () => true, desk } });
+  desk.version.value++;
+  await flushPromises();
+  expect(wrapper.emitted('links')).toBeUndefined();
+});
 it('completes double brackets with the keyboard without duplicating closing brackets, and follows a rename by id', async () => {
   const desk = editor('See [[cam]]', 9);
   const wrapper = mount(NoteLinks, { props: { note: from, notes: [from, to], save: async () => true, desk } });

@@ -1,4 +1,5 @@
 //! Positions in a sheet are zero-based. Only source_row and the wire metadata use file addresses.
+mod dependents;
 mod fill;
 use super::{
     csv,
@@ -6,10 +7,10 @@ use super::{
     excel, missing, others,
     outline::{Group, Levels},
 };
-use crate::{builtin::numbers, data::transform};
+use crate::builtin::numbers;
 use ff_core::{
-    DataCellType, DataImportOptions, DataRow, FfError, Result, SheetCell, SheetContent, SheetInfo, SheetKind,
-    SheetLook, WorkbookSummary,
+    DataImportOptions, DataRow, FfError, Result, SheetCell, SheetContent, SheetInfo, SheetKind, SheetLook,
+    WorkbookSummary,
 };
 pub use fill::{block, BulkStep, Fill};
 use serde_json::Value;
@@ -313,16 +314,9 @@ impl Store {
                 doubtful: vec![],
             });
         }
-        self.inferred =
-            transform::infer_columns(&vec![String::new(); self.columns], &sample, &self.sheet.date_convention)
-                .into_iter()
-                .map(|meta| match meta.inferred {
-                    DataCellType::Number | DataCellType::Decimal => SheetKind::Number,
-                    DataCellType::Date => SheetKind::Date,
-                    DataCellType::Boolean => SheetKind::Boolean,
-                    _ => SheetKind::Text,
-                })
-                .collect();
+        self.inferred = csv::kinds(self.columns, &sample, &self.sheet.date_convention, |c| {
+            self.raw(self.heading, c)
+        });
     }
     pub fn rows(&self) -> usize {
         self.layout.as_ref().map_or(self.rows.len(), |lv| lv.row_count)
@@ -1143,6 +1137,27 @@ impl Store {
     pub fn filled(&self, row: usize, col: usize) -> Option<SheetCell> {
         self.fill.as_ref()?.cell(row, col)
     }
+    /// Use the grid's type for sums and values-only exports. Avoid building two
+    /// owned strings per cell when scanning a large unedited delimited file.
+    pub fn cell_kind(&self, row: usize, col: usize) -> SheetKind {
+        if self.sheet.delimiter.is_some()
+            && self.layout.is_none()
+            && self.changes.is_empty()
+            && self.bulk.is_empty()
+            && self.fill.is_none()
+        {
+            return self.delimited_kind(row, col, self.raw(row, col));
+        }
+        self.details(row, col).kind
+    }
+    fn delimited_kind(&self, row: usize, col: usize, raw: &str) -> SheetKind {
+        if row <= self.heading {
+            return SheetKind::Text;
+        }
+        self.inferred
+            .get(col)
+            .map_or(SheetKind::Text, |kind| csv::cell_kind(kind, raw))
+    }
     pub fn details(&self, row: usize, col: usize) -> SheetCell {
         if let Some(cell) = self.changed(row, col) {
             return cell.clone();
@@ -1207,16 +1222,11 @@ impl Store {
             });
             (kind, look, formula)
         } else {
-            let kind = if r <= self.heading {
-                SheetKind::Text
-            } else {
-                self.inferred.get(c).cloned().unwrap_or(SheetKind::Text)
-            };
             let kind = match span.kind() & !REVIEW {
                 NUMBER => SheetKind::Number,
                 BOOLEAN => SheetKind::Boolean,
                 DATE => SheetKind::Date,
-                _ => kind,
+                _ => self.delimited_kind(r, c, raw),
             };
             let formula = self.imported.formula(r, c).map(|expr| {
                 if let Some(lv) = &self.layout {

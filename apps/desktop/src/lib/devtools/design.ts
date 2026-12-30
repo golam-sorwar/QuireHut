@@ -27,7 +27,8 @@ function clamp(v: number, min: number, max: number): number {
 }
 
 export function parseAnyColor(raw: string): RgbaColor | null {
-  const s = raw.trim().toLowerCase();
+  if (raw.length > 128) return null;
+  const s = raw.trim().toLowerCase().replace(/\s+/g, ' ');
   if (!s) return null;
 
   // Hex (#rgb, #rgba, #rrggbb, #rrggbbaa)
@@ -50,6 +51,7 @@ export function parseAnyColor(raw: string): RgbaColor | null {
   // rgb(...) / rgba(...)
   const rgbMatch = /^rgba?\(\s*([\d.]+)\s*[,\s]\s*([\d.]+)\s*[,\s]\s*([\d.]+)(?:\s*[,/]\s*([\d.]+%?))?\s*\)$/.exec(s);
   if (rgbMatch) {
+    if (rgbMatch.slice(1).some((part) => part && !Number.isFinite(Number(part.replace('%', ''))))) return null;
     const r = clamp(Number(rgbMatch[1]), 0, 255);
     const g = clamp(Number(rgbMatch[2]), 0, 255);
     const b = clamp(Number(rgbMatch[3]), 0, 255);
@@ -61,6 +63,7 @@ export function parseAnyColor(raw: string): RgbaColor | null {
   // hsl(...) / hsla(...)
   const hslMatch = /^hsla?\(\s*([-\d.]+)(?:deg)?\s*[,\s]\s*([\d.]+)%\s*[,\s]\s*([\d.]+)%(?:\s*[,/]\s*([\d.]+%?))?\s*\)$/.exec(s);
   if (hslMatch) {
+    if (hslMatch.slice(1).some((part) => part && !Number.isFinite(Number(part.replace('%', ''))))) return null;
     const h = ((Number(hslMatch[1]) % 360) + 360) % 360;
     const sat = clamp(Number(hslMatch[2]), 0, 100) / 100;
     const lit = clamp(Number(hslMatch[3]), 0, 100) / 100;
@@ -152,7 +155,7 @@ export function rgbaToOklch(c: RgbaColor): OklchColor {
 
 export function buildPaletteSwatches(base: RgbaColor) {
   const hsl = rgbaToHsl(base);
-  const shades = [20, 35, 50, 65, 80, 92].map((l) => rgbaToHex(hslToRgba({ ...hsl, l })));
+  const shades = [20, 35, 50, 65, 80, 92].map((l) => rgbaToHex(hslToRgba({ ...hsl, l }), true));
   const analogous = [-30, 0, 30].map((d) => rgbaToHex(hslToRgba({ ...hsl, h: hsl.h + d })));
   const complementary = [rgbaToHex(base), rgbaToHex(hslToRgba({ ...hsl, h: hsl.h + 180 }))];
   return { shades, analogous, complementary };
@@ -161,6 +164,18 @@ export function buildPaletteSwatches(base: RgbaColor) {
 export function paletteToCssVars(name: string, shades: readonly string[]): string {
   const prefix = name.toLowerCase().replace(/[^a-z0-9-]+/g, '-') || 'brand';
   return [':root {', ...shades.map((hex, i) => `  --${prefix}-${(i + 1) * 100}: ${hex};`), '}'].join('\n');
+}
+
+export function paletteTokens(base: RgbaColor): string {
+  const token = ({ r, g, b, a }: RgbaColor) => ({
+    $type: 'color',
+    $value: { colorSpace: 'srgb', components: [r / 255, g / 255, b / 255], alpha: a },
+  });
+  const brand: Record<string, ReturnType<typeof token>> = { base: token(base) };
+  buildPaletteSwatches(base).shades.forEach((hex, i) => {
+    brand[(i + 1) * 100] = token(parseAnyColor(hex)!);
+  });
+  return JSON.stringify({ brand }, null, 2);
 }
 
 /* ─────────────────────────── Alpha-aware WCAG contrast ─────────────────────────── */
@@ -202,7 +217,7 @@ export function evaluateContrastAlpha(fgRaw: string, bgRaw: string, backdropRaw 
   const fg = parseAnyColor(fgRaw);
   const bg = parseAnyColor(bgRaw);
   const backdrop = parseAnyColor(backdropRaw);
-  if (!fg || !bg || !backdrop) return null;
+  if (!fg || !bg || !backdrop || backdrop.a !== 1) return null;
 
   const opaqueBg = bg.a < 1 ? compositeOver(bg, backdrop) : bg;
   const opaqueFg = fg.a < 1 ? compositeOver(fg, opaqueBg) : fg;
@@ -214,9 +229,10 @@ export function evaluateContrastAlpha(fgRaw: string, bgRaw: string, backdropRaw 
   if (rawRatio < 4.5) {
     const bgLum = luminance(opaqueBg);
     const hsl = rgbaToHsl(opaqueFg);
-    const step = bgLum > 0.5 ? -3 : 3;
+    // Choose the endpoint with higher contrast, then check the actual rounded swatch.
+    const step = (bgLum + 0.05) / 0.05 > 1.05 / (bgLum + 0.05) ? -3 : 3;
     for (let l = hsl.l; l >= 0 && l <= 100; l += step) {
-      const cand = hslToRgba({ ...hsl, l, a: 1 });
+      const cand = parseAnyColor(rgbaToHex(hslToRgba({ ...hsl, l, a: 1 })))!;
       const cl1 = Math.max(luminance(cand), bgLum);
       const cl2 = Math.min(luminance(cand), bgLum);
       if ((cl1 + 0.05) / (cl2 + 0.05) >= 4.5) {
@@ -224,7 +240,7 @@ export function evaluateContrastAlpha(fgRaw: string, bgRaw: string, backdropRaw 
         break;
       }
     }
-    if (!suggestion) suggestion = bgLum > 0.5 ? '#000000' : '#ffffff';
+    if (!suggestion) suggestion = step < 0 ? '#000000' : '#ffffff';
   }
 
   return {
@@ -238,6 +254,101 @@ export function evaluateContrastAlpha(fgRaw: string, bgRaw: string, backdropRaw 
     effectiveBg: rgbaToHex(opaqueBg),
     usedBackdrop: bg.a < 1 || fg.a < 1,
     suggestion,
+  };
+}
+
+export function contrastMatrix(foregrounds: string, backgrounds: string, backdrop: string) {
+  if (foregrounds.length > 2048 || backgrounds.length > 2048) return null;
+  const colors = (text: string) =>
+    text
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+  const fg = colors(foregrounds);
+  const bg = colors(backgrounds);
+  if (!fg.length || !bg.length || fg.length > 12 || bg.length > 12) return null;
+  const rows: string[][] = [];
+  for (const color of fg) {
+    const row = [];
+    for (const background of bg) {
+      const c = evaluateContrastAlpha(color, background, backdrop);
+      if (!c) return null;
+      row.push(`${c.displayRatio}:1 ${c.aaaNormal ? 'AAA' : c.aaNormal ? 'AA' : c.aaLarge ? 'Large only' : 'Fail'}`);
+    }
+    rows.push(row);
+  }
+  return { fg, bg, rows };
+}
+
+/** Inspect a detached XML document. Only text facts leave this function, never nodes or markup. */
+export function inspectSvg(raw: string): { ok: true; report: string } | { ok: false; error: string } {
+  if (raw.length > 256_000 || (raw.match(/</g)?.length ?? 0) > 8000)
+    return { ok: false, error: 'Use a smaller SVG (up to 256,000 characters and 8,000 tags).' };
+  if (/<!\s*(?:DOCTYPE|ENTITY)|<\?(?!xml\s)/i.test(raw))
+    return { ok: false, error: 'Remove document types, entities and processing instructions before inspection.' };
+  let doc: Document;
+  try {
+    doc = new DOMParser().parseFromString(raw, 'application/xml');
+  } catch {
+    return { ok: false, error: 'The SVG could not be parsed. Try a smaller, simpler document.' };
+  }
+  const root = doc.documentElement;
+  if (
+    root?.localName !== 'svg' ||
+    (root.namespaceURI && root.namespaceURI !== 'http://www.w3.org/2000/svg') ||
+    doc.querySelector('parsererror')
+  )
+    return { ok: false, error: 'Paste one well-formed SVG document.' };
+  const elements = doc.getElementsByTagName('*');
+  let scripts = 0,
+    handlers = 0,
+    external = 0,
+    paths = 0,
+    styles = 0,
+    foreign = 0;
+  const paints = new Set<string>();
+  for (const el of elements) {
+    let depth = 0;
+    for (let parent = el.parentElement; parent; parent = parent.parentElement) {
+      if (++depth > 64) return { ok: false, error: 'Use up to 64 levels of nested SVG elements.' };
+    }
+    if (el.localName === 'script') scripts++;
+    if (el.localName === 'path') paths++;
+    if (el.localName === 'style') styles++;
+    if (el.localName === 'foreignObject') foreign++;
+    for (const attr of el.attributes) {
+      const name = attr.localName.toLowerCase();
+      const text = attr.value.trim();
+      if (name.startsWith('on')) handlers++;
+      if (name === 'style') styles++;
+      if ((['href', 'src'].includes(name) && text && !text.startsWith('#')) || /url\(\s*['"]?[^#\s'"]/i.test(text)) external++;
+      if (name === 'fill' || name === 'stroke') {
+        const color = parseAnyColor(text);
+        if (color) paints.add(rgbaToHex(color, true));
+      }
+    }
+  }
+  const dimension = (name: string) => {
+    const value = root.getAttribute(name);
+    return !value ? 'not set' : value.length > 100 ? 'too long to display' : value;
+  };
+  return {
+    ok: true,
+    report: [
+      `Size: ${dimension('width')} × ${dimension('height')}`,
+      `viewBox: ${dimension('viewBox')}`,
+      `Elements: ${elements.length}`,
+      `Paths: ${paths}`,
+      `Fill and stroke colors: ${[...paints].join(', ') || 'none recognized'}`,
+      '',
+      `Scripts: ${scripts}`,
+      `Event handlers: ${handlers}`,
+      `External references: ${external}`,
+      `Styles: ${styles}`,
+      `Foreign objects: ${foreign}`,
+      '',
+      'Attribute checks only. Styles and scripts were not evaluated. This is not a safety check.',
+    ].join('\n'),
   };
 }
 

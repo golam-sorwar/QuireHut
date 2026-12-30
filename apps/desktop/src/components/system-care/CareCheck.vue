@@ -14,10 +14,12 @@ import CareIcon from './CareIcon.vue';
 import { call } from '@/lib/bridge';
 import { acceptMonitor, background } from '@/lib/system-care/maintenance/background';
 import { browserCheck, waitingCaches, spaceLevel, warningLimit } from '@/lib/system-care/coverage';
+import IdleQuestion from './cleanup/IdleQuestion.vue';
+import { openNotes, openPrograms } from '@/lib/system-care/cleanup/idle';
 import CacheCoverage from './cleanup/CacheCoverage.vue';
 import { rooms, scene, steps, speed, hero, appCount, appLabel } from '@/lib/system-care/scenes';
 import { useCarePlan, shareCarePlan } from '@/lib/system-care/sharedPlan';
-import { consequence } from '@/lib/system-care/cleanup/impact';
+import { consequence, needsTypedDelete, busyTools } from '@/lib/system-care/cleanup/impact';
 import CheckReview from './CheckReview.vue';
 import CarePreferences from './CarePreferences.vue';
 const props = defineProps<{ context: SystemCareContext; enabled: boolean }>();
@@ -34,6 +36,7 @@ const { groups, detailed } = localPlan;
 const {
   aged,
   stage,
+  stopMoves,
   progress,
   checked,
   data,
@@ -43,6 +46,8 @@ const {
   summary,
   rows,
   selection,
+  needsClosed,
+  idle,
   amount,
   finished,
   parts,
@@ -60,7 +65,11 @@ const mode = ref<PlanKind>('cleanup');
 const prefs = ref<'history' | 'ignore'>();
 const word = ref('');
 const discard = ref<number>();
+const trashIndex = ref<number>();
 const batch = computed(() => (discard.value === undefined ? undefined : parts.value[discard.value]));
+const batchNeedsDelete = computed(() => !batch.value || needsTypedDelete(batch.value.moved));
+const trashBatch = computed(() => (trashIndex.value === undefined ? undefined : parts.value[trashIndex.value]));
+const binName = computed(() => (props.context.snapshot?.platform === 'windows' ? 'Recycle Bin' : 'Trash'));
 const changing = computed(() => props.context.busy || !props.context.visible || !!savingSettings.value || pending.value);
 const result = computed(() => parts.value.flatMap((p) => p.moved));
 
@@ -128,11 +137,26 @@ function open(card: Card) {
 function close() {
   word.value = '';
   discard.value = undefined;
+  trashIndex.value = undefined;
 }
 function remove() {
-  if (discard.value === undefined || word.value !== 'DELETE') return;
-  void finish(discard.value, 'discard', word.value);
+  if (discard.value === undefined) return;
+  const token = batchNeedsDelete.value ? word.value : 'CONFIRM';
+  if (batchNeedsDelete.value && token !== 'DELETE') return;
+  void finish(discard.value, 'discard', token);
   close();
+}
+function moveToTrash() {
+  if (trashIndex.value === undefined) return;
+  void finish(trashIndex.value, 'trash', '');
+  close();
+}
+async function openTrash() {
+  try {
+    await call('careOpenTrash');
+  } catch {
+    message.value = 'Could not open ' + binName.value + '. Open it in your file manager.';
+  }
 }
 async function ignore(source: string) {
   const key = keyFor(source);
@@ -145,7 +169,9 @@ function openRecovery() {
 }
 const welcome = computed(() => hero('overview', data.value, 0, held.value, null));
 const available = computed(() =>
-  groups.value.filter((g) => g.kind === 'cleanup' || g.kind === 'privacy').reduce((n, g) => n + g.bytes, 0),
+  groups.value
+    .filter((g) => g.kind === 'cleanup' || g.kind === 'privacy' || g.kind === 'folders')
+    .reduce((n, g) => n + g.bytes, 0),
 );
 const current = computed(() => cards.value.find((c) => !finished.value.includes(c.id)) ?? cards.value[0]!);
 const fact = computed(() => {
@@ -157,7 +183,7 @@ const fact = computed(() => {
 const homeLevel = computed(() => spaceLevel(props.context.drive?.free, props.context.drive?.capacity));
 const lowHome = computed(() => ['urgent', 'low', 'full'].includes(homeLevel.value));
 const cachePartial = computed(() => cards.value.some((c) => (c.id === 'cleanup' || c.id === 'privacy') && c.partial));
-const waiting = computed(() => waitingCaches(data.value.cleanup, data.value.privacy));
+const waiting = computed(() => waitingCaches(data.value.cleanup, data.value.privacy, data.value.folders));
 const answering = ref(false);
 const warningError = ref(false);
 const offer = computed(() => {
@@ -262,7 +288,9 @@ function explain(kind: string, name: string) {
   if (kind === 'project') return 'Close the editor and stop builds first. Your next build may take longer.';
   if (kind === 'copies') return 'Only extra copies move. The copy you chose stays.';
   if (name.endsWith(' · compiled scripts')) return 'The editor rebuilds this code as you use it.';
-  return consequence(name, kind === 'privacy', kind === 'leftovers');
+  const plans = [data.value.cleanup, data.value.privacy, data.value.folders];
+  const known = plans.flatMap((plan) => plan?.sources ?? []).find((source) => source.name === name)?.returns;
+  return known ?? consequence(name, kind === 'privacy', kind === 'leftovers');
 }
 const icons: Record<PlanKind, string> = {
   privacy: 'privacy',
@@ -270,9 +298,11 @@ const icons: Record<PlanKind, string> = {
   leftovers: 'apps',
   cleanup: 'package',
   project: 'code',
+  folders: 'package',
 };
-const labels = {
+const labels: Record<PlanKind, string> = {
   project: 'Project builds',
+  folders: 'Build folders and installers',
   cleanup: 'App caches',
   privacy: 'Browser caches',
   copies: 'Exact copies',
@@ -385,7 +415,10 @@ async function undoAll() {
         {{ mode === 'privacy' ? 'Other caches' : 'Browser caches' }}
       </button>
     </div>
-    <CacheCoverage :drive="context.drive" :plans="[data.cleanup, data.privacy]" />
+    <CacheCoverage :drive="context.drive" :plans="[data.cleanup, data.privacy, data.folders]" />
+    <p v-for="n in openNotes(rows.map((r) => r.item))" :key="n.program" class="care-note" data-testid="sc-open-program">
+      {{ n.words }} {{ n.builds ? 'Its caches and build folders are not selected.' : 'Its caches are not selected.' }}
+    </p>
     <template v-if="!detailed">
       <div v-if="!groups.length" class="care-note">No eligible files in the locations checked.</div>
       <div v-for="g in groups" :key="g.key" class="group" :class="{ marked: g.picked }">
@@ -427,7 +460,7 @@ async function undoAll() {
     <template v-else>
       <div class="care-actions">
         <button
-          v-for="kind in ['cleanup', 'privacy', 'copies', 'leftovers', 'project'] as const"
+          v-for="kind in ['cleanup', 'privacy', 'copies', 'leftovers', 'project', 'folders'] as const"
           v-show="data[kind]"
           :key="kind"
           class="btn"
@@ -478,18 +511,27 @@ async function undoAll() {
     <p v-for="g in pickedGroups" :key="g.key">{{ g.name }} · {{ g.picked }} selected · {{ explain(g.kind, g.name) }}</p>
     <p class="hint">Apps may need to download these again. Nothing is permanently deleted.</p>
     <template v-if="stage === 'confirm'">
-      <label class="row"
-        ><input type="checkbox" v-model="confirmed" data-testid="sc-check-closed" />I’ve closed the apps and browsers using these
-        files.</label
+      <label v-if="needsClosed" class="row"
+        ><input type="checkbox" v-model="confirmed" data-testid="sc-check-closed" />I’ve closed the
+        {{ openPrograms(selection.map((r) => r.item)).length ? 'other apps' : 'apps' }} and browsers using these files.</label
       >
       <div class="care-actions">
         <button type="button" class="btn" @click="stage = 'results'">Back to results</button>
-        <button type="button" class="btn primary" :disabled="changing || !confirmed" data-testid="sc-check-apply" @click="apply">
-          Move {{ bytes(amount) }} to Recovery
+        <button
+          type="button"
+          class="btn primary"
+          :disabled="changing || (needsClosed && !confirmed)"
+          data-testid="sc-check-apply"
+          @click="apply"
+        >
+          Clean {{ bytes(amount) }}
         </button>
       </div>
     </template>
-    <progress v-else :value="progress.size" :max="selection.length" aria-label="Completed items" />
+    <template v-else>
+      <progress :value="progress.size" :max="selection.length" aria-label="Completed items" />
+      <button type="button" class="btn" data-testid="sc-moving-stop" @click="stopMoves">Stop</button>
+    </template>
   </div>
   <div v-if="stage === 'stopped' || stage === 'expired'" class="care-card state" role="status">
     <AppIcon name="history" :size="36" />
@@ -505,9 +547,17 @@ async function undoAll() {
       <CareIcon name="overview" class="settle" />
       <div class="grow">
         <h2 tabindex="-1" ref="title" data-testid="sc-check-finished">
-          {{ result.length ? bytes(total(result)) + ' in Recovery' : 'Check complete' }}
+          {{ result.length ? 'Ready to free ' + bytes(total(result)) : 'Check complete' }}
         </h2>
-        <p>{{ result.length ? 'Moving freed 0 B. Undo the move or review permanent deletion.' : 'Review each result below.' }}</p>
+        <p>
+          {{
+            result.length
+              ? 'Held in Recovery until you choose Free space now or Move to ' +
+                binName +
+                '. Moving freed 0 B yet — undo anytime before freeing.'
+              : 'Review each result below.'
+          }}
+        </p>
       </div>
       <button class="btn" type="button" :disabled="changing" @click="openRecovery">Open Recovery</button>
       <button class="btn" type="button" :disabled="changing" @click="leave()">Done</button>
@@ -523,11 +573,23 @@ async function undoAll() {
     <article v-for="(part, i) in parts" :key="part.kind" class="care-card" data-testid="sc-check-outcome">
       <h3>{{ labels[part.kind] }}</h3>
       <p role="status">
-        {{ part.moved.length }} held · {{ part.restored.length }} restored · {{ part.discarded.length }} deleted ·
-        {{ part.skipped.length }} skipped · {{ part.failed.length }} unverified
+        {{ part.moved.length }} held · {{ part.restored.length }} restored ·
+        <template v-if="part.trashed.length">{{ part.trashed.length }} in {{ binName }} · </template>
+        {{ part.discarded.length }} deleted · {{ part.skipped.length }} skipped · {{ part.failed.length }} unverified
       </p>
+      <div v-if="part.trashed.length" class="care-actions">
+        <p class="care-note grow">Space comes back only when you empty {{ binName }}. QuireHut never empties it.</p>
+        <button type="button" class="btn" data-testid="sc-open-trash" :disabled="changing" @click="openTrash">
+          <AppIcon name="trash" :size="16" />Open {{ binName }}
+        </button>
+      </div>
       <p v-if="part.failed.length || part.skipped.length" class="care-note">
-        A file may have changed, moved or been in use. Check Recovery before trying again.
+        {{ busyTools(part.items, part.report?.outcomes ?? []) }}
+        {{
+          part.report?.outcomes.some((o) => o.status === 'untrashed')
+            ? binName + ' did not take every item. Those stay in Recovery. Check that it is on for this drive, or restore them.'
+            : 'A file may have changed, moved or been in use. Check Recovery before trying again.'
+        }}
       </p>
       <p v-if="part.discarded.length && part.report?.availableChange != null" class="care-value">
         {{
@@ -560,9 +622,11 @@ async function undoAll() {
                   ? 'Restored'
                   : part.discarded.includes(item)
                     ? 'Deleted'
-                    : part.skipped.includes(item)
-                      ? 'Skipped'
-                      : 'Unverified'
+                    : part.trashed.includes(item)
+                      ? 'In ' + binName
+                      : part.skipped.includes(item)
+                        ? 'Skipped'
+                        : 'Unverified'
             }}
           </li>
         </ul>
@@ -585,25 +649,68 @@ async function undoAll() {
           data-testid="sc-check-delete"
           @click="discard = i"
         >
-          Free this space now · {{ bytes(total(part.moved)) }}
+          Free space now · {{ bytes(total(part.moved)) }}
+        </button>
+        <button
+          type="button"
+          class="btn"
+          :disabled="changing || part.moved.some((item) => protectedSource(item.source, settings.careIgnored))"
+          v-if="part.kind !== 'cleanup' && part.kind !== 'privacy'"
+          data-testid="sc-check-trash"
+          @click="trashIndex = i"
+        >
+          <AppIcon name="trash" :size="16" />Move to {{ binName }} · {{ bytes(total(part.moved)) }}
         </button>
       </div>
     </article>
   </template>
+  <IdleQuestion v-if="idle.question.value" :question="idle.question.value" @answer="idle.answer" />
   <p v-if="message" role="alert" class="care-note">{{ message }}</p>
-  <ModalDialog v-if="batch" title="Permanently delete these files?" @close="close">
+  <ModalDialog v-if="batch" title="Free space now?" @close="close">
     <p>
-      {{ plural(batch.moved.length, 'item') }} · {{ exact(total(batch.moved)) }}. You cannot undo this. Apps may need to download
-      these again.
+      {{ plural(batch.moved.length, 'item') }} · {{ exact(total(batch.moved)) }}. You cannot undo this.
+      {{
+        batchNeedsDelete
+          ? 'Apps may need to download these again, and an older version may no longer be available.'
+          : 'These files rebuild themselves when the app or browser runs again.'
+      }}
     </p>
     <ul class="care-list scroll chosen" tabindex="0">
       <li v-for="item in batch.moved" :key="item.id">{{ item.source }} · {{ item.name }} · {{ bytes(item.bytes) }}</li>
     </ul>
-    <label>Type DELETE to confirm <input v-model="word" class="input" autocomplete="off" /></label>
+    <label v-if="batchNeedsDelete"
+      >Type DELETE to confirm <input v-model="word" class="input" autocomplete="off" data-testid="sc-check-delete-word"
+    /></label>
     <div class="care-actions">
       <button type="button" class="btn" @click="close">Cancel</button
-      ><button type="button" class="btn danger" :disabled="word !== 'DELETE' || changing" @click="remove">
-        Delete permanently
+      ><button
+        type="button"
+        class="btn danger"
+        data-testid="sc-check-delete-confirm"
+        :disabled="(batchNeedsDelete && word !== 'DELETE') || changing"
+        @click="remove"
+      >
+        Free space now
+      </button>
+    </div>
+  </ModalDialog>
+  <ModalDialog v-if="trashBatch" :title="'Move to ' + binName + '?'" @close="close">
+    <p>
+      {{ plural(trashBatch.moved.length, 'item') }} · {{ exact(total(trashBatch.moved)) }}.
+      {{
+        trashBatch.kind === 'copies'
+          ? 'Your verified kept original stays in place. You can still restore moved copies from ' + binName + '.'
+          : 'You can restore these files from ' + binName + '.'
+      }}
+      Space comes back only when you empty {{ binName }}. QuireHut never empties it.
+    </p>
+    <ul class="care-list scroll chosen" tabindex="0">
+      <li v-for="item in trashBatch.moved" :key="item.id">{{ item.source }} · {{ item.name }} · {{ bytes(item.bytes) }}</li>
+    </ul>
+    <div class="care-actions">
+      <button type="button" class="btn" @click="close">Cancel</button
+      ><button type="button" class="btn primary" data-testid="sc-trash-confirm" :disabled="changing" @click="moveToTrash">
+        Move to {{ binName }}
       </button>
     </div>
   </ModalDialog>

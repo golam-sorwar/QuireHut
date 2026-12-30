@@ -59,7 +59,7 @@ pub fn run(kind: &str, inputs: &[Input], params: &Value, out: Option<&Path>) -> 
             return Err(invalid());
         }
         let path = out.ok_or_else(invalid)?;
-        let (result, warnings) = words::letters::produce(&options, &drafts)?;
+        let (result, warnings) = words::letters::produce(&options, &drafts, &review, source)?;
         checked_write(path, &result)?;
         return Ok(json!({"count":drafts.len(),"warnings":warnings}));
     }
@@ -78,6 +78,10 @@ pub fn run(kind: &str, inputs: &[Input], params: &Value, out: Option<&Path>) -> 
     let path = out.ok_or_else(invalid)?;
     let review: words::Review = serde_json::from_value(params.clone()).map_err(|_| invalid())?;
     let format = params["format"].as_str().ok_or_else(invalid)?;
+    let chosen = params.get("pages").is_some() || params.get("pageCount").is_some();
+    if chosen && format != "pdf" {
+        return Err(FfError::invalid("Pages can only be chosen for a PDF copy."));
+    }
     let mut warnings = vec![];
     let bytes = match format {
         "docx" => words::write(source, &review, true)?,
@@ -85,8 +89,20 @@ pub fn run(kind: &str, inputs: &[Input], params: &Value, out: Option<&Path>) -> 
             let docx = words::write(source, &review, false)?;
             let (pdf, issues) = office::built_in(&docx, "docx", &Default::default())?;
             warnings = issues;
-            ff_pdf::Doc::open(&pdf, None)?;
-            pdf
+            let mut doc = ff_pdf::Doc::open(&pdf, None)?;
+            if chosen {
+                // Choose from the finished layout so fields, numbering and wrapping match the preview.
+                let pages = chosen_pages(params, doc.page_ids().len())?;
+                ff_pdf::pages::arrange(&mut doc, &pages)?;
+                let copy = doc.save()?;
+                warnings.extend(doc.warnings);
+                if ff_pdf::Doc::open(&copy, None)?.page_ids().len() != pages.len() {
+                    return Err(FfError::damaged("The chosen PDF pages could not be checked."));
+                }
+                copy
+            } else {
+                pdf
+            }
         }
         "txt" | "md" | "html" => {
             warnings = words::left_out(&review, format);
@@ -98,10 +114,78 @@ pub fn run(kind: &str, inputs: &[Input], params: &Value, out: Option<&Path>) -> 
     Ok(json!({"bytes":bytes.len(),"warnings":warnings}))
 }
 
+fn chosen_pages(params: &Value, count: usize) -> Result<Vec<usize>> {
+    let invalid = || FfError::invalid("Update the PDF preview and choose pages in document order.");
+    if params["pageCount"].as_u64() != Some(count as u64) {
+        return Err(invalid());
+    }
+    let pages = params["pages"]
+        .as_array()
+        .filter(|a| !a.is_empty() && a.len() <= count)
+        .ok_or_else(invalid)?;
+    let mut order = Vec::with_capacity(pages.len());
+    let mut previous = 0;
+    for page in pages {
+        let n = page
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .filter(|&n| n > previous && n <= count)
+            .ok_or_else(invalid)?;
+        order.push(n - 1);
+        previous = n;
+    }
+    Ok(order)
+}
+
 fn checked_write(path: &Path, bytes: &[u8]) -> Result<()> {
     std::fs::write(path, bytes)?;
     if std::fs::read(path)? != bytes {
         return Err(FfError::damaged("The saved copy could not be checked."));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_invalid_or_stale_selection_never_means_all_pages() {
+        for pages in [
+            json!(null),
+            json!([]),
+            json!([0]),
+            json!([3]),
+            json!([2, 1]),
+            json!([1, 1]),
+        ] {
+            assert!(chosen_pages(&json!({"pageCount":2, "pages":pages}), 2).is_err());
+        }
+        assert!(chosen_pages(&json!({"pageCount":3, "pages":[1]}), 2).is_err());
+    }
+
+    #[test]
+    fn a_pdf_copy_keeps_only_the_chosen_pages_as_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("copy.pdf");
+        let params = json!({
+            "revision":"", "comments":true, "format":"pdf", "pages":[1, 3], "pageCount":3,
+            "blocks":[
+                {"text":"First"},
+                {"text":"Private", "format":{"pageBreak":true}},
+                {"text":"Third", "format":{"pageBreak":true}}
+            ]
+        });
+        run("words.save", &[], &params, Some(&path)).unwrap();
+        let pdf = ff_pdf::Pdfium::get()
+            .unwrap()
+            .open(std::fs::read(path).unwrap(), None)
+            .unwrap();
+        assert_eq!(pdf.pages, 2);
+        for (page, expected) in ["First", "Third"].iter().enumerate() {
+            let words = pdf.text(page).unwrap().words();
+            assert_eq!(words.len(), 1);
+            assert_eq!(words[0].text.trim(), *expected);
+        }
+    }
 }

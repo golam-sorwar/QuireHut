@@ -1,7 +1,10 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, useTemplateRef, watch } from 'vue';
+import { computed, nextTick, onActivated, onDeactivated, provide, ref, useId, useTemplateRef, watch, watchEffect } from 'vue';
+import { actions, activeId, palette } from '@/lib/store';
+import { useVisible } from '@/lib/shortcuts';
 import { flatten, type MenuEntry } from './action';
 import { useDismiss } from './dismiss';
+import { remembered } from './panels';
 import AppIcon from '@/components/AppIcon.vue';
 import MenuList from './MenuList.vue';
 const props = defineProps<{
@@ -10,21 +13,44 @@ const props = defineProps<{
   state: string;
   menus: Record<string, readonly MenuEntry[]>;
 }>();
+provide('studio-all-tools', remembered<boolean>('tools.' + props.kind, false));
+const id = useId();
 const tiles = { capture: 'crop', sheet: 'table', document: 'page', notes: 'book', api: 'code' } as const;
 const available = computed(() => Object.entries(props.menus).filter(([, entries]) => entries.length));
+const commands = computed(() => available.value.flatMap(([title, entries]) => flatten(entries, title)));
+const visible = useVisible(),
+  live = ref(true);
+onActivated(() => (live.value = true));
+onDeactivated(() => (live.value = false));
+watchEffect((cleanup) => {
+  if (!palette.value || !live.value || !visible.value) return;
+  const tab = activeId.value;
+  const list = commands.value
+    .filter((a) => !a.disabled)
+    .map((a) => ({
+      label: a.label,
+      icon: a.icon ?? tiles[props.kind],
+      words: a.path,
+      run: a.run,
+    }));
+  actions.set(tab, list);
+  cleanup(() => {
+    if (actions.get(tab) === list) actions.delete(tab);
+  });
+});
 const active = ref(''),
   searching = ref(false),
   query = ref('');
 const matches = computed(() => {
   const words = query.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
   if (!words.length) return [];
-  return available.value
-    .flatMap(([title, entries]) => flatten(entries, title))
+  return commands.value
     .filter((a) => words.every((w) => (a.path + ' ' + a.label).toLowerCase().includes(w)))
     .map((a) => ({ ...a, divide: false }))
     .slice(0, 12);
 });
 const box = useTemplateRef<HTMLElement>('box'),
+  popup = useTemplateRef<HTMLElement>('popup'),
   input = useTemplateRef<HTMLInputElement>('input'),
   list = useTemplateRef<InstanceType<typeof MenuList>>('list');
 const left = ref('0px');
@@ -47,11 +73,26 @@ function from(button: HTMLElement) {
   owner = button;
   left.value = button.offsetLeft + 'px';
 }
+function position() {
+  if (!owner || !box.value || !popup.value) return;
+  const bounds = box.value.getBoundingClientRect();
+  const end = window.innerWidth - bounds.left - popup.value.offsetWidth - 8;
+  left.value = Math.min(owner.offsetLeft, end) + 'px';
+  popup.value.style.setProperty('--menu-space', window.innerHeight - bounds.bottom - 10 + 'px');
+}
+watch(popup, (panel, _, cleanup) => {
+  if (!panel) return;
+  window.addEventListener('resize', position);
+  cleanup(() => window.removeEventListener('resize', position));
+});
 function open(name: string, button: HTMLElement) {
   from(button);
   searching.value = false;
   active.value = name;
-  void nextTick(() => list.value?.focus());
+  void nextTick(() => {
+    position();
+    list.value?.focus();
+  });
 }
 function toggle(name: string, event: Event) {
   if (active.value === name) close();
@@ -69,7 +110,8 @@ function slide(name: string, event: Event) {
 watch(
   () => available.value.map(([title]) => title).join(),
   () => {
-    if ((active.value || searching.value) && owner?.isConnected) left.value = owner.offsetLeft + 'px';
+    if (active.value && !owner?.isConnected) hide();
+    else position();
   },
   { flush: 'post' },
 );
@@ -81,13 +123,24 @@ function search(event: Event) {
   from(event.currentTarget as HTMLElement);
   active.value = query.value = '';
   searching.value = true;
-  void nextTick(() => input.value?.focus());
+  void nextTick(() => {
+    position();
+    input.value?.focus();
+  });
 }
-function enter() {
-  const action = matches.value.find((a) => !a.disabled);
-  if (!action) return;
-  close();
-  action.run();
+function searchKey(event: KeyboardEvent) {
+  if (event.key === 'Escape') event.stopPropagation();
+  if (event.isComposing || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  if (event.key === 'Enter') {
+    const action = matches.value.find((a) => !a.disabled);
+    if (!action) return;
+    close();
+    action.run();
+  } else if (event.key === 'ArrowDown' && list.value) list.value.focus();
+  else if (event.key === 'Escape') close();
+  else return;
+  event.preventDefault();
+  event.stopPropagation();
 }
 function step(n: number) {
   const titles = [...(box.value?.querySelectorAll<HTMLElement>('.titles > button') ?? [])];
@@ -131,6 +184,7 @@ function down(event: Event) {
               type="button"
               :data-title="title"
               :aria-expanded="title === active"
+              :aria-controls="title === active ? id : undefined"
               @pointerenter="slide(title, $event)"
               @click="toggle(title, $event)"
             >
@@ -143,6 +197,7 @@ function down(event: Event) {
               title="Find a function"
               aria-label="Find a function"
               :aria-expanded="searching"
+              :aria-controls="searching ? id : undefined"
               @click="search"
             >
               <AppIcon name="search" :size="15" />
@@ -150,6 +205,10 @@ function down(event: Event) {
           </div>
           <div
             v-if="active"
+            :id="id"
+            ref="popup"
+            role="group"
+            :aria-label="active"
             class="functions"
             :style="{ left }"
             @keydown.left.prevent="step(-1)"
@@ -157,7 +216,7 @@ function down(event: Event) {
           >
             <MenuList ref="list" :key="active" :items="menus[active] ?? []" @done="close" />
           </div>
-          <div v-else-if="searching" class="functions finder" :style="{ left }">
+          <div v-else-if="searching" :id="id" ref="popup" class="functions finder" :style="{ left }">
             <input
               ref="input"
               v-model="query"
@@ -165,8 +224,7 @@ function down(event: Event) {
               class="input"
               aria-label="Function name"
               placeholder="Try “bold” or “freeze”"
-              @keydown.enter.prevent="enter"
-              @keydown.down.prevent="list?.focus()"
+              @keydown="searchKey"
             />
             <MenuList v-if="matches.length" ref="list" :items="matches" @done="close" />
             <p v-else-if="query.trim()" class="muted" role="status">No matching functions.</p>
@@ -233,9 +291,12 @@ function down(event: Event) {
 }
 .titles {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
 }
 .titles button {
+  min-height: 28px;
+  min-width: 28px;
   background: none;
   color: inherit;
   padding: 2px 8px;
@@ -251,7 +312,6 @@ function down(event: Event) {
 }
 .search {
   display: grid;
-  height: 22px;
   place-items: center;
 }
 .functions {
@@ -261,8 +321,9 @@ function down(event: Event) {
 }
 .finder {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
-  width: 340px;
+  width: min(340px, 100vw - 16px);
   padding: 8px;
   background: var(--panel);
   border: 1px solid var(--line);
@@ -273,6 +334,8 @@ function down(event: Event) {
   width: 100%;
 }
 .finder :deep(.entries) {
+  min-width: 0;
+  max-height: min(70vh, 560px, var(--menu-space) - 60px);
   padding: 0;
   border: 0;
   box-shadow: none;
@@ -287,6 +350,8 @@ function down(event: Event) {
 }
 .commands {
   min-height: 44px;
+  max-height: max(84px, 25vh);
+  align-items: safe center;
   background: color-mix(in srgb, var(--sunken), var(--panel) 22%);
   padding: 4px 8px;
   gap: 4px;
@@ -340,10 +405,11 @@ function down(event: Event) {
     flex-wrap: wrap;
   }
   .caption {
-    min-width: 200px;
+    flex-basis: 100%;
   }
-  .titles {
+  .main-actions {
     flex-wrap: wrap;
+    max-width: 100%;
   }
 }
 </style>

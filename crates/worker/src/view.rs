@@ -64,6 +64,7 @@ enum Open {
 #[derive(Default)]
 pub struct Viewer {
     table: crate::table::Window,
+    comparison: Option<crate::tools::Comparison>,
     docs: HashMap<String, Open>,
     sheets: Sheets,
     desks: HashMap<String, Desk>,
@@ -681,7 +682,10 @@ impl Viewer {
                     answer(MdAnswer::Pieces(d.look(from as usize, count.min(500) as usize)))
                 }
                 MdWish::Steps { steps } => {
-                    let (patch, change, made) = d.steps(steps)?;
+                    let (patch, change, made) = d.steps(steps).inspect_err(|_| {
+                        // The broker can replay only whole batches. Drop any partially applied steps.
+                        self.desks.remove(&id);
+                    })?;
                     told(MdTold::Answer(Box::new(MdAnswer::Patch(Box::new(patch), change)), made))
                 }
                 MdWish::Command { at, command } => answer(MdAnswer::Change(d.command(at, &command)?)),
@@ -1096,6 +1100,17 @@ impl Viewer {
                     input,
                     pictures,
                     &params,
+                    out.as_deref(),
+                )?))
+            }
+            Ask::RunTool { kind, params, out, .. }
+                if matches!(kind.as_str(), "data.reconcile" | "data.page" | "data.export")
+                    && params.get("comparison").is_some() =>
+            {
+                just(Answer::Tool(crate::tools::Comparison::request(
+                    &mut self.comparison,
+                    &kind,
+                    params,
                     out.as_deref(),
                 )?))
             }

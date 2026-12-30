@@ -3,17 +3,21 @@ import { understand, type Command } from './commands';
 import { directAction } from './navigate';
 import { findTools, tools, toolById, type Tool } from './tools';
 
-export type Place = 'settings' | 'updates' | 'history' | 'features';
+export type AppDestination = 'settings' | 'updates' | 'history' | 'features' | 'shortcuts';
 export type SearchRow =
-  | { key: string; tool: Tool }
+  | { key: string; tool: Tool; phrase?: string; summary?: string }
   | { key: string; command: Command; option: number }
-  | { key: string; place: Place; name: string; summary: string };
+  | { key: string; place: AppDestination; name: string; summary: string };
 export interface SearchResult {
   rows: SearchRow[];
   /** A part that looks like an instruction but isn’t understood. */
   missed: string;
   closest?: boolean;
 }
+
+/** Start with the same workspaces on Home and in the empty palette. */
+export const featuredStudios = () =>
+  ['document-studio', 'data-studio', 'developer-tools', 'notes'].flatMap((id) => toolById(id) ?? []);
 
 /** The words that carry the meaning, so “sign a contract” and “how do I sign my contract” read the same. */
 function plain(query: string): string {
@@ -46,9 +50,11 @@ const meant: [RegExp, string[]][] = [
   [/^bank statements?$/, ['pdf-to-excel', 'tables']],
   [/^(?:remove|find|delete) duplicates?(?: rows?)?$|^deduplicate(?: rows?)?$/, ['data-studio']],
   [/^(?:open |view |edit |clean )?(?:excel|csv|tsv|xlsx?|ods|spreadsheets?)$/, ['data-studio']],
+  [/^(?:microsoft )?(?:word|docx?)(?: (?:file|document))?$/, ['document-studio']],
   [/^(?:read|open|view) (?:word|docx?)(?: (?:file|document))?$/, ['document-studio', 'office-to-pdf']],
   [/^(?:edit|review|write|suggest(?:ions?)?(?: in| on)?) (?:word|docx?)(?: (?:file|document))?$/, ['document-studio']],
   [/^(?:write |take |new |open )?(?:notes?|notebook|reminders?)$|^(?:set|add|create) (?:a )?reminders?$/, ['notes']],
+  [/^(?:tasks?|task (?:list|board)|to[ -]?do(?: list)?|checklists?|calendar)$/, ['notes']],
   [/^(?:make |draw |create )?(?:charts?|diagrams?|flowcharts?|mermaid|graphs?)$/, ['markdown-studio']],
   [
     /^(?:remove|strip|clear) (?:exif|gps|location|camera metadata)(?: (?:from )?(?:photo|photos|picture|pictures|image|images))?$/,
@@ -107,7 +113,13 @@ const meant: [RegExp, string[]][] = [
   [/^(?:copy|back ?up)(?: (?:files?|photos?))?(?: (?:to|from))? (?:usb|stick|drive|sd card|card|camera)$/, ['copy-files']],
 ];
 
-const places: [RegExp, Place, string, string][] = [
+const places: [RegExp, AppDestination, string, string][] = [
+  [
+    /^(?:keyboard(?: shortcuts?)?|shortcuts?|hot ?keys?|key bindings?|(?:ctrl|control|cmd|command)[ +]k|⌘k)$/,
+    'shortcuts',
+    'Keyboard shortcuts',
+    'See and change shortcuts in Settings',
+  ],
   [
     /^(?:settings|preferences|options|appearance|theme|(?:dark|light)(?: (?:mode|theme))?)$/,
     'settings',
@@ -119,11 +131,33 @@ const places: [RegExp, Place, string, string][] = [
   [/^(?:history|recent(?: files)?)$/, 'history', 'History', 'Files you opened and saved'],
 ];
 
+/** Use an existing panel route when available. Otherwise say where to go inside the studio. */
+const studioTasks = [
+  {
+    ask: /^(?:postman|api|api client|http client|rest client)$/,
+    id: 'developer-tools',
+    phrase: 'API Studio',
+    summary: 'Build and test requests in Developer Tools',
+  },
+  { ask: /^json$/, id: 'developer-tools', phrase: 'JSON Studio', summary: 'Format, check and compare JSON in Developer Tools' },
+  {
+    ask: /^(?:mail[ -]?merge|letters from (?:a )?list)$/,
+    id: 'document-studio',
+    summary: 'In the editor, choose Tools → Letters from a list',
+  },
+  { ask: /^compare (?:two )?files$/, id: 'data-studio', summary: 'Choose Compare two files to match rows in two tables' },
+];
+
 /** Tool ids that the words ask for by name of the task, best first. */
 function lead(query: string): string[] {
   const direct = directAction(query);
   const q = plain(query);
-  return [...(direct ? [direct.tool] : []), ...(q ? meant.filter(([ask]) => ask.test(q)).flatMap(([, ids]) => ids) : [])];
+  const task = studioTasks.find(({ ask }) => ask.test(q));
+  return [
+    ...(direct ? [direct.tool] : []),
+    ...(task ? [task.id] : []),
+    ...(q ? meant.filter(([ask]) => ask.test(q)).flatMap(([, ids]) => ids) : []),
+  ];
 }
 
 /** Only suggestions use approximate spelling. Commands always read the original words. */
@@ -441,11 +475,15 @@ export function searchTools(query: string): Tool[] {
 export function findAnything(query: string, installed: string[] = [], usual: string[] = installed): SearchResult {
   const typed = query.trim().toLowerCase(),
     led = new Set(lead(query)).size;
-  const tools: SearchRow[] = ordinary(query).map((tool) => ({ key: tool.id, tool }));
+  const q = plain(query);
+  const task = studioTasks.find(({ ask }) => ask.test(q));
+  const tools: SearchRow[] = ordinary(query).map((tool) =>
+    task?.id === tool.id ? { key: tool.id, tool, phrase: task.phrase, summary: task.summary } : { key: tool.id, tool },
+  );
   const reading = understand(query, installed, usual);
   const asked: SearchRow[] = reading.commands.map((command, option) => ({ key: `ask-${option}`, command, option }));
   const there: SearchRow[] = places
-    .filter(([ask]) => ask.test(plain(query)))
+    .filter(([ask]) => ask.test(q))
     .map(([, place, name, summary]) => ({ key: place, place, name, summary }));
   const first = tools[0];
   const named = !!typed && !!first && 'tool' in first && first.tool.name.toLowerCase().startsWith(typed);
@@ -461,5 +499,11 @@ export function findAnything(query: string, installed: string[] = [], usual: str
     const related = closest(query);
     if (related.length) return { rows: related.map((tool) => ({ key: tool.id, tool })), closest: true, missed: reading.missed };
   }
-  return { rows: [...there, ...rows], missed: tools.length || there.length ? '' : reading.missed };
+  // A joined instruction that failed to parse still says so beside the tools it
+  // found; a bare name keeps quiet about the parser.
+  const joined = /\s(?:and|then)\s/.test(q);
+  return {
+    rows: [...there, ...rows],
+    missed: joined ? reading.missed : tools.length || there.length ? '' : reading.missed,
+  };
 }

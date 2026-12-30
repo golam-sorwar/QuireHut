@@ -231,8 +231,11 @@ watch(
   () => [props.section, props.routeSerial],
   () => {
     if (isSection(props.section)) select(props.section, true);
+    else if (props.section === 'overview') select('overview', true);
+    else if (props.section === 'monitor') select('maintenance', true, 'monitor');
   },
 );
+if (props.section === 'monitor') select('maintenance', false, 'monitor');
 function move(event: KeyboardEvent) {
   if (event.altKey || event.ctrlKey || event.metaKey || event.isComposing) return;
   const i = rail.indexOf(active.value);

@@ -1,8 +1,11 @@
+import type { OpenedFile } from '@/bindings/OpenedFile';
 import { call, draw } from '@/lib/bridge';
+import { note } from '@/lib/format';
+import { noteBytes as MOST, pictureData, PictureEditError, pictureSide as SIDE, type PictureInput } from '@/lib/pictureEdit';
 import { notebook } from './notebook';
 
 // Only a picture in the notebook's own assets folder can be opened.
-const local = /^assets\/[a-zA-Z0-9_-]+\.(?:png|jpe?g|webp)$/i;
+export const local = /^assets\/[a-zA-Z0-9_-]+\.(?:png|jpe?g|webp)$/i;
 export async function picture(box: HTMLElement, asset: { address: string }, alt: string) {
   const reference = asset.address;
   box.textContent = alt || 'Picture';
@@ -18,24 +21,48 @@ export async function picture(box: HTMLElement, asset: { address: string }, alt:
     box.textContent = 'Picture unavailable. Check the assets folder.';
   }
 }
-/** What the notebook takes as it is. A larger or another picture is copied smaller, and the file stays as it was. */
-const MOST = 8 * 1024 * 1024,
-  SIDE = 4096;
+/** What the notebook can copy byte for byte. */
 const plain = ['image/png', 'image/jpeg', 'image/webp'];
-const text = (file: Blob) =>
-  new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
-    reader.onerror = reject;
-    reader.readAsDataURL(file);
-  });
-async function store(data: string) {
+export async function store(data: string) {
   const reference = await notebook<string>({ act: 'asset', data });
   if (!local.test(reference)) throw new Error();
   return reference;
 }
+function opaque(px: Uint8ClampedArray) {
+  for (let i = 3; i < px.length; i += 4) if (px[i]! < 255) return false;
+  return true;
+}
+export interface Kept {
+  reference: string;
+  converted?: { reduced: boolean; jpeg: boolean; firstOnly: boolean };
+}
+export type NamedPicture = Kept & { name: string };
+export const several = (list: string[]) =>
+  list.slice(0, 3).join(', ') + (list.length > 3 ? ' and ' + (list.length - 3) + ' more' : '');
+
+/** Say what changed only for pictures that were actually converted. */
+export function pictureNotice(kept: NamedPicture[]): string {
+  const small: string[] = [],
+    same: string[] = [];
+  for (const { name, converted } of kept) {
+    if (converted) (converted.reduced ? small : same).push(name);
+  }
+  if (!small.length && !same.length) return '';
+  const lines: string[] = [];
+  if (small.length) lines.push('Added as a smaller copy: ' + several(small) + '.');
+  if (same.length) lines.push('Added as a still copy: ' + several(same) + '.');
+  if (kept.some((p) => p.converted?.firstOnly)) lines.push('Only the first frame or page is kept, without animation.');
+  if (kept.some((p) => p.converted?.jpeg)) lines.push('JPEG can lose detail.');
+  lines.push('Camera details are left out. Originals stay unchanged.');
+  return lines.join(' ');
+}
+
 /** A copy that fits: as JPEG, or as PNG when parts of it are clear. */
-export async function smaller(source: CanvasImageSource, width: number, height: number): Promise<string> {
+async function converted(
+  source: ImageBitmap | HTMLCanvasElement,
+  original: { width: number; height: number; frames?: number } = source,
+): Promise<Kept> {
+  const { width, height } = source;
   let scale = Math.min(1, SIDE / Math.max(width, height));
   for (let turn = 0; turn < 6; turn++, scale *= 0.7) {
     const canvas = document.createElement('canvas');
@@ -45,25 +72,26 @@ export async function smaller(source: CanvasImageSource, width: number, height: 
     if (!at) break;
     at.imageSmoothingQuality = 'high';
     at.drawImage(source, 0, 0, canvas.width, canvas.height);
-    const px = at.getImageData(0, 0, canvas.width, canvas.height).data;
-    let clear = false;
-    for (let i = 3; i < px.length && !clear; i += 4) clear = px[i]! < 255;
-    const type = clear ? 'image/png' : 'image/jpeg';
+    const type = opaque(at.getImageData(0, 0, canvas.width, canvas.height).data) ? 'image/jpeg' : 'image/png';
     const blob = await new Promise<Blob | null>((done) => canvas.toBlob(done, type, 0.9));
-    if (blob && blob.type === type && blob.size <= MOST) return text(blob);
+    if (blob && blob.type === type && blob.size <= MOST)
+      return {
+        reference: await store(await pictureData(blob)),
+        converted: {
+          reduced: canvas.width < original.width || canvas.height < original.height,
+          jpeg: type === 'image/jpeg',
+          // A clipboard bitmap has no frame count. Say what the copy can keep, not that the input was animated.
+          firstOnly: original.frames !== 1,
+        },
+      };
   }
   throw new Error();
 }
-export interface Kept {
-  reference: string;
-  /** The notebook has a smaller copy than the file. */
-  smaller: boolean;
-}
 export async function keep(file: File): Promise<Kept> {
-  if (plain.includes(file.type) && file.size <= MOST) return { reference: await store(await text(file)), smaller: false };
+  if (plain.includes(file.type) && file.size <= MOST) return { reference: await store(await pictureData(file)) };
   const image = await createImageBitmap(file);
   try {
-    return { reference: await store(await smaller(image, image.width, image.height)), smaller: true };
+    return await converted(image);
   } finally {
     image.close();
   }
@@ -71,18 +99,41 @@ export async function keep(file: File): Promise<Kept> {
 /** The same for a file that was dropped, in any kind that QuireHut opens. */
 export async function keepFile(handle: string, name: string, bytes: number): Promise<Kept> {
   if (/\.(?:png|jpe?g|webp)$/i.test(name) && bytes <= MOST)
-    return { reference: await notebook<string>({ act: 'keepPicture', handle }), smaller: false };
-  const { session, info } = await call('open', { handle });
+    return { reference: await notebook<string>({ act: 'keepPicture', handle }) };
+  const canvas = document.createElement('canvas');
+  return converted(canvas, await render(handle, canvas, false));
+}
+async function render(handle: string, canvas: HTMLCanvasElement, editing: boolean): Promise<PictureInput & { frames: number }> {
+  const { session, info, bytes } = await call('open', { handle });
   try {
     if (info.type !== 'image') throw new Error();
+    if (editing && info.frames !== 1) throw new PictureEditError('Only still pictures can be cropped and compressed.');
     const px = await draw('preview', { session, steps: [], max: SIDE, extras: [] });
-    const canvas = document.createElement('canvas');
     canvas.width = px.width;
     canvas.height = px.height;
-    canvas.getContext('2d')?.putImageData(new ImageData(px.data, px.width, px.height), 0, 0);
-    return { reference: await store(await smaller(canvas, px.width, px.height)), smaller: true };
+    const at = canvas.getContext('2d');
+    if (!at) throw new Error();
+    at.putImageData(new ImageData(px.data, px.width, px.height), 0, 0);
+    return {
+      width: info.width,
+      height: info.height,
+      frames: info.frames,
+      bytes,
+      opaque: editing && opaque(px.data),
+      jpeg: info.format === 'jpeg',
+      warning: editing ? px.warnings.map(note).join(' ') : undefined,
+    };
   } finally {
     void call('close', { session }).catch(() => undefined);
+  }
+}
+export async function forEditing(reference: string, canvas: HTMLCanvasElement) {
+  if (!local.test(reference)) throw new Error();
+  const { handle } = await notebook<OpenedFile>({ act: 'openPicture', reference });
+  try {
+    return await render(handle, canvas, true);
+  } finally {
+    void call('forget', { handles: [handle] }).catch(() => undefined);
   }
 }
 export async function pastedPicture(file: File): Promise<string> {

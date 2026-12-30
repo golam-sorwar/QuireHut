@@ -157,6 +157,7 @@ mod tests {
 
     #[test]
     fn only_a_download_with_its_companions_qualifies_and_identity_is_rechecked() {
+        crate::system_care::activity::set_test_programs(&[]);
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().canonicalize().unwrap();
         let proof = [
@@ -232,6 +233,59 @@ mod tests {
         .unwrap();
         assert!(found.picks.iter().all(|p| !eligible_at(&home, p)));
         assert!(check().picks.is_empty());
+    }
+
+    #[test]
+    fn a_running_package_tool_keeps_its_downloads_and_a_closed_one_does_not() {
+        use crate::system_care::activity::{set_test_programs, ToolActivity};
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().canonicalize().unwrap();
+        let npm = sources(&home, false).into_iter().find(|s| s.kind == Kind::Npm).unwrap();
+        let file = npm.dir.join("aa/bb").join("c".repeat(124));
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, b"made up").unwrap();
+        let handle = fs::File::options().write(true).open(&file).unwrap();
+        handle.set_modified(UNIX_EPOCH + Duration::from_secs(100_000)).unwrap();
+        let check = || scan(sources(&home, false), &AtomicBool::new(false)).unwrap();
+
+        // A tool with a name of its own blocks its cache. Another tool is no reason to wait.
+        for (program, status, count) in [
+            ("npm", "In use or locked", 0),
+            ("npm install", "In use or locked", 0),
+            ("cargo", "Checked", 1),
+            ("node", "Checked", 1),
+        ] {
+            set_test_programs(&[program]);
+            let found = check();
+            let source = found.sources.iter().find(|s| s.name == "npm downloads").unwrap();
+            assert_eq!(
+                (source.status.as_str(), found.picks.len()),
+                (status, count),
+                "{program}"
+            );
+        }
+        for (source, own) in [
+            ("Yarn downloads", "yarn"),
+            ("pip downloads", "pip"),
+            ("Homebrew downloads", "brew"),
+            ("Cargo downloads", "cargo"),
+            ("Composer downloads", "php"),
+            ("Go build cache", "go"),
+            ("Gradle build cache", "gradle"),
+        ] {
+            set_test_programs(&[own]);
+            let tool = super::super::rules::tool(source).unwrap();
+            assert_eq!(tool.activity(), ToolActivity::Open, "{source}");
+        }
+
+        // The tool can start after the review, so the check just before the move counts.
+        set_test_programs(&[]);
+        let found = check();
+        assert!(eligible_at(&home, &found.picks[0]));
+        set_test_programs(&["npm"]);
+        assert!(!eligible_at(&home, &found.picks[0]));
+        set_test_programs(&["node"]);
+        assert!(!eligible_at(&home, &found.picks[0]), "Node alone needs an answer first");
     }
 
     #[test]

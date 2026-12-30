@@ -503,7 +503,7 @@ fn folder_bytes(path: &Path, depth: u8) -> u64 {
         .sum()
 }
 
-fn find_media_tool(worker: &Path, name: &str) -> Option<PathBuf> {
+pub(crate) fn find_media_tool(worker: &Path, name: &str) -> Option<PathBuf> {
     let exe = format!("{name}{}", std::env::consts::EXE_SUFFIX);
     let mut candidates = Vec::new();
     if let Some(dir) = worker.parent() {

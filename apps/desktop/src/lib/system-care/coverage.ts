@@ -1,3 +1,4 @@
+import { toolToClose } from './cleanup/impact';
 import type { CarePlan } from '@/bindings/CarePlan';
 import type { CareVitals } from '@/bindings/CareVitals';
 import { bytes, plural } from '@/lib/format';
@@ -31,9 +32,19 @@ export function waitingCaches(...plans: (CarePlan | null | undefined)[]) {
       plan?.sources.flatMap((s) => {
         const prefix = plan.limited || s.status === 'Partial' ? 'At least ' : '';
         return [
-          ...(s.waiting?.locked
-            ? [s.name + ' · ' + prefix + bytes(s.waiting.locked) + ' locked. Close the app and check again.']
+          ...(s.name === 'Project builds' && s.status === 'In use or locked'
+            ? ['Build folders of projects · Not checked. Quit Cargo, npm and other build tools, then check again.']
             : []),
+          ...(s.name === 'Project builds' && s.status === 'Partial'
+            ? ['Build folders of projects · Only part of your project folders was checked.']
+            : []),
+          ...(s.waiting?.locked
+            ? [
+                `${s.name} · ${prefix}${bytes(s.waiting.locked)} locked. Close ${toolToClose(s.name) || 'the app'} and check again.`,
+              ]
+            : toolToClose(s.name) && s.status === 'In use or locked'
+              ? [`${s.name} · Left alone. Close ${toolToClose(s.name)} and check again.`]
+              : []),
           ...(s.waiting?.recent ? [s.name + ' · ' + prefix + bytes(s.waiting.recent) + ' too recent.'] : []),
         ];
       }) ?? [],

@@ -96,7 +96,7 @@ fn words(w: Work) -> String {
 
 // IDs select fixed destinations. Menu labels and readings never become commands.
 const CARE_ROWS: [(&str, &str); 6] = [
-    ("care-status", "maintenance"),
+    ("care-status", "monitor"),
     ("care-space", "storage"),
     ("care-processor", "performance"),
     ("care-memory", "performance"),
@@ -104,19 +104,49 @@ const CARE_ROWS: [(&str, &str); 6] = [
     ("care-jobs", "performance"),
 ];
 
+/// Tells a click on the message of the weekly check from one on a reminder.
+pub const CARE_NOTICE: i32 = 7_301;
+
+fn open_care(app: &AppHandle, place: &str) {
+    show(app);
+    let _ = app.emit_to("main", "app", Event::CareOpen(place.into()));
+}
+
+/// Reminders count their own numbers up and can reach this one. Only they have a kind.
+fn opens_care(action: &str, notice: Option<(i32, Option<&str>)>) -> bool {
+    action == "tap" && notice == Some((CARE_NOTICE, None))
+}
+
+/// Opens the result when the person selects the message, where the system reports that.
+pub fn follow_notices(app: &AppHandle) {
+    use tauri_plugin_notification::NotificationExt;
+    let handle = app.clone();
+    let _ = app.notification().on_action(move |done| {
+        if opens_care(
+            done.action_id(),
+            done.notification().map(|n| (n.id(), n.action_type_id())),
+        ) {
+            open_care(&handle, "monitor");
+        }
+    });
+}
+
 fn destination(id: &str) -> Option<&'static str> {
     CARE_ROWS.iter().find(|row| row.0 == id).map(|row| row.1)
 }
 
 fn build(app: &AppHandle) -> tauri::Result<Tray> {
     let item = |id: &str, text: &str, on: bool| MenuItem::with_id(app, id, text, on, None::<&str>);
-    let care = Submenu::new(app, "Computer Care off", false)?;
+    let care = Submenu::new(app, "Computer Care off", true)?;
     let mut facts = vec![];
     for (id, _) in CARE_ROWS {
         let row = item(id, "Waiting for a check", true)?;
         care.append(&row)?;
         facts.push(row);
     }
+    care.append(&PredefinedMenuItem::separator(app)?)?;
+    care.append(&item("care-check-now", "Check now", true)?)?;
+    care.append(&item("care-open-main", "Open Computer Care", true)?)?;
     let t = Tray {
         menu: Menu::new(app)?,
         care,
@@ -155,11 +185,19 @@ fn build(app: &AppHandle) -> tauri::Result<Tray> {
     tray.on_menu_event(|app, e| {
         let b = app.state::<Arc<Broker>>().inner().clone();
         if let Some(section) = destination(e.id.as_ref()) {
-            show(app);
-            let _ = app.emit_to("main", "app", Event::CareOpen(section.into()));
+            open_care(app, section);
             return;
         }
         match e.id.as_ref() {
+            "care-check-now" => {
+                open_care(app, "monitor");
+                let app = app.clone();
+                std::thread::spawn(move || {
+                    b.care_check_now();
+                    update(&app);
+                });
+            }
+            "care-open-main" => open_care(app, "overview"),
             "show" => show(app),
             "quick-note" => {
                 show(app);
@@ -201,7 +239,7 @@ fn monitoring(status: &ff_broker::CareMonitorStatus) -> &'static str {
         "Computer Care needs attention"
     } else if !status.running {
         "Computer Care off"
-    } else if status.low_space {
+    } else if status.low_space || status.home_low_space == Some(true) {
         "Computer Care · Low space"
     } else if status.high_cpu {
         "Computer Care · High CPU"
@@ -213,9 +251,6 @@ fn monitoring(status: &ff_broker::CareMonitorStatus) -> &'static str {
 // An older check can still carry an active warning. Never show its measurements
 // as current after a clock change, a long sleep or a missed interval.
 fn age(status: &CareMonitorStatus) -> Option<u64> {
-    if !status.running {
-        return None;
-    }
     let last = status.history.first()?;
     let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_millis() as u64;
     let elapsed = now.checked_sub(last.at)?;
@@ -236,10 +271,11 @@ fn amount(bytes: u64) -> String {
 }
 
 fn facts(status: &CareMonitorStatus, minutes: Option<u64>, work: Work) -> [String; 6] {
-    let last = status.history.first().filter(|_| status.running && minutes.is_some());
+    // Turning the checks off clears the readings, so one that is here then was asked for.
+    let last = status.history.first().filter(|_| minutes.is_some());
     let latest = match last.map(|row| row.reason.as_str()) {
         _ if status.error => "Review check settings".into(),
-        _ if !status.running => "Checks off".into(),
+        None if !status.running => "Checks off".into(),
         None if status.history.is_empty() => "Waiting for a check".into(),
         None => "Reading out of date".into(),
         Some("quiet") => "Quiet hours".into(),
@@ -252,10 +288,17 @@ fn facts(status: &CareMonitorStatus, minutes: Option<u64>, work: Work) -> [Strin
         },
         _ => "Not checked".into(),
     };
-    let space = if status.settings.minimum_gib == 0 {
+    let home = last.and_then(|s| s.home_free);
+    let place = if home.is_some() {
+        "Home drive"
+    } else {
+        "Temporary space"
+    };
+    let space = if status.settings.minimum_gib == 0 && home.is_none() {
         "Check off".into()
     } else {
-        last.and_then(|s| s.free).map_or_else(|| "Unavailable".into(), amount)
+        home.or_else(|| last.and_then(|s| s.free))
+            .map_or_else(|| "Unavailable".into(), amount)
     };
     let cpu = if status.settings.cpu_percent == 0 {
         "Check off".into()
@@ -274,7 +317,7 @@ fn facts(status: &CareMonitorStatus, minutes: Option<u64>, work: Work) -> [Strin
     };
     [
         format!("Status · {latest}"),
-        format!("Temporary space free · {space}"),
+        format!("{place} free · {space}"),
         format!("Processor · {cpu}"),
         format!("Est. available memory · {memory}"),
         format!("Power · {power}"),
@@ -289,7 +332,6 @@ fn update(app: &AppHandle) {
     let w = b.work();
     let status = b.care_monitor();
     let _ = t.care.set_text(monitoring(&status));
-    let _ = t.care.set_enabled(status.running || status.error);
     for (row, label) in t.facts.iter().zip(facts(&status, age(&status), w)) {
         let _ = row.set_text(label);
     }
@@ -360,6 +402,9 @@ mod tests {
         assert_eq!(monitoring(&status), "Computer Care off");
         status.running = true;
         assert_eq!(monitoring(&status), "Computer Care monitoring");
+        status.home_low_space = Some(true);
+        assert_eq!(monitoring(&status), "Computer Care · Low space");
+        status.home_low_space = None;
         status.high_cpu = true;
         assert_eq!(monitoring(&status), "Computer Care · High CPU");
         status.low_space = true;
@@ -372,7 +417,7 @@ mod tests {
     fn only_known_fact_ids_open_existing_sections() {
         for (id, section) in CARE_ROWS {
             assert_eq!(destination(id), Some(section));
-            assert!(matches!(section, "maintenance" | "storage" | "performance" | "cleanup"));
+            assert!(matches!(section, "monitor" | "storage" | "performance" | "cleanup"));
         }
         assert_eq!(destination("pause"), None);
         assert_eq!(destination("care-remove"), None);
@@ -410,9 +455,29 @@ mod tests {
         let disabled = facts(&status, Some(2), work);
         assert!(disabled[1].ends_with("Check off"));
         assert!(disabled[2].ends_with("Check off"));
+        assert!(age(&status).is_none(), "the reading is far too old");
+        status.history[0].home_free = Some(3 << 30);
+        assert_eq!(facts(&status, Some(0), work)[1], "Home drive free · 3.0 GiB");
+        // While the checks are off, only a reading that was asked for can be here.
         status.running = false;
-        assert!(age(&status).is_none());
-        assert!(facts(&status, Some(1), work)[3].ends_with("Unavailable"));
+        assert!(facts(&status, Some(0), work)[0].contains("just now"));
+        assert!(facts(&status, None, work)[1..5].iter().all(|s| !s.contains("GiB")));
+        status.history.clear();
+        assert!(facts(&status, None, work)[0].ends_with("Checks off"));
+    }
+
+    #[test]
+    fn only_a_click_on_the_message_of_a_check_opens_its_result() {
+        use crate::shell::{opens_reminder, REMINDER};
+        let care = Some((CARE_NOTICE, None));
+        assert!(opens_care("tap", care) && !opens_reminder("tap", None));
+        assert!(!opens_care("tap", Some((1, None))) && !opens_care("tap", None));
+        assert!(!opens_care("dismiss", care));
+        // A reminder opens itself, also when it has the number of the other message.
+        for id in [1, CARE_NOTICE] {
+            assert!(opens_reminder("tap", Some(REMINDER)) && !opens_care("tap", Some((id, Some(REMINDER)))));
+        }
+        assert!(!opens_reminder("dismiss", Some(REMINDER)) && !opens_reminder("tap", Some("other")));
     }
 
     #[test]

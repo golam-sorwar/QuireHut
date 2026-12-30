@@ -237,6 +237,9 @@ async fn page(url: &Url, mut res: reqwest::Response) -> Result<String, &'static 
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
             return Err("The site refused access to Reader Mode. Try your default browser.");
         }
+        StatusCode::PROXY_AUTHENTICATION_REQUIRED => {
+            return Err("A proxy sign-in was requested. Reader Mode connects directly. Try your default browser.");
+        }
         StatusCode::REQUEST_TIMEOUT | StatusCode::GATEWAY_TIMEOUT => return Err(TIMEOUT),
         _ => return Err("The site did not return a readable page."),
     }
@@ -302,16 +305,22 @@ th,td{text-align:start;padding:.4em;border:1px solid var(--soft)}
 </style></head><body><main dir="auto">"#;
 const END: &str = "</main></body></html>";
 
-fn escape(text: &str, out: &mut String) {
+// Remove controls from decoded text before Markdown escaping and fence selection.
+// Otherwise the Studio handoff can join signs that were safe apart.
+fn escape(text: &str, out: &mut String) -> bool {
+    let start = out.len();
     for ch in text.chars() {
         match ch {
             '&' => out.push_str("&amp;"),
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
-            _ => out.push(ch),
+            _ if !ch.is_control() || matches!(ch, '\r' | '\n' | '\t') => out.push(ch),
+            _ if ch.is_whitespace() => out.push(' '),
+            _ => {}
         }
     }
+    !out[start..].trim().is_empty()
 }
 
 // Use an inert scheme so even a speculative connection cannot contact a
@@ -377,9 +386,7 @@ fn append(
         return Err(TOO_LARGE);
     }
     if node.is_text() {
-        let text = node.text();
-        *visible |= !text.trim().is_empty();
-        escape(&text, out);
+        *visible |= escape(&node.text(), out);
         return Ok(());
     }
     if excluded(node) {
@@ -401,8 +408,17 @@ fn append(
             out.push_str(if name.as_ref() == "br" { "<br>" } else { "<hr>" });
             return Ok(());
         }
+        "article" | "section" | "header" | "footer" | "dt" | "dd" | "figcaption" => {
+            out.push_str("<div>");
+            "div"
+        }
+        "pre" => {
+            // HTML consumes the first newline after <pre> when it reads the rebuilt page.
+            out.push_str("<pre>\n");
+            "pre"
+        }
         tag @ ("h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "p" | "ul" | "ol" | "li" | "strong" | "em" | "b" | "i"
-        | "pre" | "code" | "blockquote" | "table" | "tr" | "th" | "td" | "div") => {
+        | "code" | "blockquote" | "table" | "tr" | "th" | "td" | "div") => {
             out.push('<');
             out.push_str(tag);
             out.push('>');
@@ -425,10 +441,13 @@ fn render(base: &Url, text: &str, plain: bool) -> Result<String, &'static str> {
     if text.len() > MAX_BYTES {
         return Err(OVER_LIMIT);
     }
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut out = String::from(START);
     if plain {
-        out.push_str("<pre>");
-        escape(text, &mut out);
+        out.push_str("<pre>\n");
+        if !escape(text, &mut out) {
+            return Err("This page has no readable text.");
+        }
         out.push_str("</pre>");
     } else {
         if text.matches('<').count() > MAX_TAGS {
@@ -502,11 +521,19 @@ pub(super) fn studio_title(markdown: &str, fallback: &str) -> String {
         }
         Some(title.trim().to_owned()).filter(|title| !title.is_empty())
     };
-    markdown
-        .lines()
-        .find_map(heading)
-        .filter(|title| super::address::safe_heading(title))
-        .unwrap_or_else(|| fallback.to_owned())
+    let mut lines = markdown.lines();
+    while let Some(line) = lines.next() {
+        // The two fences we write are identical and longer than any run in the example.
+        if line.starts_with("```") && line.bytes().all(|b| b == b'`') {
+            lines.find(|end| *end == line);
+        } else if let Some(title) = heading(line) {
+            if super::address::safe_heading(&title) {
+                return title;
+            }
+            break;
+        }
+    }
+    fallback.to_owned()
 }
 
 /// Turns the rebuilt text of a page into Markdown for Markdown Studio. Nothing
@@ -523,6 +550,7 @@ pub(super) fn html_to_markdown(url: &Url, html: &str) -> String {
         append_text(
             source.as_ref().and_then(Url::host_str).unwrap_or("Reader article"),
             &mut out,
+            false,
         );
         out.push_str("\n\n");
     }
@@ -554,7 +582,7 @@ fn space(out: &mut String) {
 
 /// Adds words that must read as they do on the page, with a space only where
 /// the page has one. Signs that Markdown or HTML would act on get a backslash.
-fn append_text(text: &str, out: &mut String) {
+fn append_text(text: &str, out: &mut String, block_text: bool) {
     if text.starts_with(char::is_whitespace) {
         space(out);
     }
@@ -562,13 +590,26 @@ fn append_text(text: &str, out: &mut String) {
         if n > 0 {
             out.push(' ');
         }
-        let first = out.is_empty() || out.ends_with('\n');
-        let digits = word.bytes().take_while(u8::is_ascii_digit).count();
+        let first = block_text && (out.is_empty() || out.ends_with('\n'));
         for (at, ch) in word.char_indices() {
-            let starts = first
-                && (at == 0 && matches!(ch, '#' | '+' | '-' | '=' | '>')
-                    || at == digits && digits > 0 && matches!(ch, '.' | ')'));
-            if starts || matches!(ch, '\\' | '`' | '*' | '_' | '[' | ']' | '<' | '&' | '~' | '|' | '$') {
+            let starts = first && at == 0 && matches!(ch, '#' | '+' | '-' | '>' | '{' | ':');
+            // A list marker can span text nodes, but has at most nine digits.
+            let number = block_text && matches!(ch, '.' | ')') && {
+                let digits = out.bytes().rev().take(10).take_while(u8::is_ascii_digit).count();
+                (1..=9).contains(&digits) && (digits == out.len() || out[..out.len() - digits].ends_with('\n'))
+            };
+            // Studio infers captions and bare links from text, even a URL prefix
+            // cut short by the next escaped sign. The prefix may span nodes.
+            let inferred = (ch == ':' && (out.ends_with("Table") || out.ends_with("https") || out.ends_with("http")))
+                || (ch == '.' && out.ends_with("www"));
+            if starts
+                || number
+                || inferred
+                || matches!(
+                    ch,
+                    '\\' | '`' | '*' | '_' | '[' | ']' | '<' | '&' | '~' | '|' | '$' | '^' | '@' | '='
+                )
+            {
                 out.push('\\');
             }
             out.push(ch);
@@ -583,6 +624,19 @@ fn append_text(text: &str, out: &mut String) {
 fn fence(text: &str, least: usize) -> String {
     let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
     "`".repeat(least.max(longest + 1))
+}
+
+// Text alone omits explicit line breaks inside highlighted code.
+fn example_text(node: &NodeRef<'_>) -> String {
+    let mut text = String::new();
+    for child in node.descendants_it() {
+        if child.is_text() {
+            text.push_str(&child.text());
+        } else if child.node_name().as_deref() == Some("br") {
+            text.push('\n');
+        }
+    }
+    text
 }
 
 /// The content of an element as blocks of its own, each line after the first
@@ -610,14 +664,18 @@ fn append_children(node: &NodeRef<'_>, out: &mut String) {
 // `append` has already refused pages that nest too deeply.
 fn append_markdown(node: &NodeRef<'_>, out: &mut String) {
     if node.is_text() {
-        append_text(&node.text(), out);
+        append_text(&node.text(), out, true);
         return;
     }
     let Some(name) = node.node_name() else { return };
     match name.as_ref() {
         "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
             let level = name.as_ref()[1..].parse::<usize>().unwrap_or(2).min(6);
-            let title = nested(node, "").replace('\n', " ");
+            let mut title = nested(node, "").replace('\n', " ");
+            // Studio otherwise consumes trailing attributes and closing heading signs.
+            if title.ends_with('}') || title.trim_end_matches('#').ends_with(' ') {
+                title.insert(title.len() - 1, '\\');
+            }
             if !title.is_empty() {
                 block(out);
                 out.push_str(&"#".repeat(level));
@@ -634,7 +692,7 @@ fn append_markdown(node: &NodeRef<'_>, out: &mut String) {
         "a" => {
             let text = node.text();
             let mut label = String::new();
-            append_text(text.trim(), &mut label);
+            append_text(node.formatted_text().trim(), &mut label, false);
             let raw_href = node.attr("href").map(|v| v.trim().to_owned()).unwrap_or_default();
             let href = Url::parse(&raw_href)
                 .ok()
@@ -648,6 +706,9 @@ fn append_markdown(node: &NodeRef<'_>, out: &mut String) {
             if !label.is_empty() && keep {
                 if text.starts_with(char::is_whitespace) {
                     space(out);
+                }
+                if out.ends_with('!') {
+                    out.insert(out.len() - 1, '\\');
                 }
                 // A bracket in the address would end the link early.
                 let href = href.replace('(', "%28").replace(')', "%29");
@@ -716,14 +777,30 @@ fn append_markdown(node: &NodeRef<'_>, out: &mut String) {
             }
         }
         "pre" => {
-            let text = node.text();
-            let text = text.trim_matches('\n').trim_end();
-            let fence = fence(text, 3);
+            let mut text = example_text(node);
+            if !text.ends_with('\n') {
+                text.push('\n');
+            }
+            let fence = fence(&text, 3);
             block(out);
-            out.push_str(&format!("{fence}\n{text}\n{fence}\n\n"));
+            out.push_str(&format!("{fence}\n{text}{fence}\n\n"));
         }
         "code" => {
-            let text = node.text().split_whitespace().collect::<Vec<_>>().join(" ");
+            // A closing delimiter touching the next one becomes literal backticks.
+            let code = |n: &NodeRef<'_>| n.node_name().as_deref() == Some("code");
+            if node.prev_sibling().as_ref().is_some_and(code) {
+                return;
+            }
+            let mut raw = example_text(node);
+            let mut next = node.next_sibling();
+            while let Some(sibling) = next.filter(code) {
+                raw.push_str(&example_text(&sibling));
+                next = sibling.next_sibling();
+            }
+            if raw.starts_with(char::is_whitespace) {
+                space(out);
+            }
+            let text = raw.split_whitespace().collect::<Vec<_>>().join(" ");
             if !text.is_empty() {
                 let fence = fence(&text, 1);
                 let gap = if text.starts_with('`') || text.ends_with('`') {
@@ -732,6 +809,9 @@ fn append_markdown(node: &NodeRef<'_>, out: &mut String) {
                     ""
                 };
                 out.push_str(&format!("{fence}{gap}{text}{gap}{fence}"));
+            }
+            if raw.ends_with(char::is_whitespace) {
+                space(out);
             }
         }
         "br" => out.push_str("  \n"),
@@ -751,7 +831,7 @@ fn collect_table_rows(node: &NodeRef<'_>, rows: &mut Vec<Vec<String>>) {
                 for cell in child.children_it(false) {
                     if matches!(cell.node_name().as_deref(), Some("th" | "td")) {
                         let mut text = String::new();
-                        append_text(cell.text().trim(), &mut text);
+                        append_text(cell.formatted_text().trim(), &mut text, false);
                         cells.push(text);
                     }
                 }
@@ -858,6 +938,10 @@ mod tests {
             let reason = page(&base(), response(status, "private details")).await.unwrap_err();
             assert!(reason.contains("site refused access"));
         }
+        let proxy = response(StatusCode::PROXY_AUTHENTICATION_REQUIRED, "private details");
+        let reason = page(&base(), proxy).await.unwrap_err();
+        assert!(reason.contains("proxy") && reason.contains("direct"), "{reason}");
+        assert!(!reason.contains("private details"));
         for status in [StatusCode::REQUEST_TIMEOUT, StatusCode::GATEWAY_TIMEOUT] {
             assert_eq!(page(&base(), response(status, "private details")).await, Err(TIMEOUT));
         }
@@ -1005,6 +1089,11 @@ mod tests {
     #[test]
     fn attachments_encodings_and_pathological_documents_fail_closed() {
         assert!(render(&base(), "<script>text()</script><div> </div>", false).is_err());
+        for plain in [true, false] {
+            for text in ["", "\n \t", "\u{feff}\u{3000}", "\u{7f}\t\u{1f}"] {
+                assert!(render(&base(), text, plain).is_err_and(|reason| reason.contains("no readable text")));
+            }
+        }
         let mut h = header::HeaderMap::new();
         assert!(plain_text(&h).is_err());
         h.insert(header::CONTENT_TYPE, "text/html; charset=UTF-8".parse().unwrap());
@@ -1052,6 +1141,20 @@ mod tests {
     }
 
     #[test]
+    fn preformatted_examples_keep_their_lines_and_spacing_in_studio() {
+        let text = "\n  এক\n\n```\n# Sample output\n\tآخر  \n\n";
+        let example = "<pre>\n\n  <b>এক</b><br><code><br>```<br># Sample output<br>\tآخر  </code>\n\n</pre>";
+        for (body, plain) in [(example, false), (text, true)] {
+            let html = render(&base(), body, plain).unwrap();
+            let md = html_to_markdown(&base(), &html);
+            assert!(md.ends_with(&format!("````\n{text}````")), "{md:?}");
+        }
+        let md = studio(&format!("{example}<h1>Real guide</h1><p>After</p>"));
+        assert_eq!(studio_title(&md, "example.org"), "Real guide");
+        assert!(md.ends_with("````\n\n# Real guide\n\nAfter"));
+    }
+
+    #[test]
     fn a_sign_in_fragment_never_turns_into_an_ordinary_studio_link() {
         let md = studio(
             r#"<a href="https://other.example.org/account#id_token=sample">Account</a> <a href="/guide#%73tate=sample">Return</a> <a href="/docs#section">Docs</a>"#,
@@ -1067,6 +1170,68 @@ mod tests {
         );
         assert!(md.contains("| দোয়েল |  |\n| --- | --- |"));
         assert!(md.contains("| শ্রেণী | পক্ষী |"));
+    }
+
+    #[test]
+    fn separate_blocks_and_multiline_cells_do_not_join_words_or_numbers() {
+        let md = studio(
+            "<article>বাংলা</article><article>عربي</article>\
+             <table><tr><th>数</th><th>শব্দ</th></tr><tr><td>১<br>২</td>\
+             <td><p>এ<b>ক</b></p><p>দুই | তিন</p></td></tr></table>\
+             <section>一</section><section>二</section>",
+        );
+        assert!(md.contains("বাংলা\n\nعربي\n\n"), "{md}");
+        assert!(md.contains("| ১ ২ | এক দুই \\| তিন |"), "{md}");
+        assert!(md.ends_with("\n\n一\n\n二"), "{md}");
+    }
+
+    #[test]
+    fn punctuation_before_a_link_cannot_turn_it_into_an_image() {
+        let md = studio("<p>Read!<a href='/docs'>Next<br>page</a>.</p>");
+        assert!(md.ends_with(r"Read\![Next page](https://example.org/docs)."), "{md}");
+    }
+
+    #[test]
+    fn literal_addresses_and_table_labels_cannot_be_inferred_as_links_or_captions() {
+        let md = studio(
+            "<p>https://example.org/search?q=birds</p><p><b>http</b>://www.example.org/a_b</p>\
+             <table><tr><th>Bird</th></tr><tr><td>Crane</td></tr></table>\
+             <section>Table: Notes {#hidden}</section><section>Next</section>",
+        );
+        assert!(md.contains(r"https\://example.org/search?q\=birds"), "{md}");
+        assert!(md.contains(r"http\://www\.example.org/a\_b"), "{md}");
+        assert!(md.ends_with("\n\nTable\\: Notes {#hidden}\n\nNext"), "{md}");
+    }
+
+    #[test]
+    fn removing_controls_during_transfer_cannot_turn_words_into_markup() {
+        let md = studio(
+            "<p>https&#x7f;://example.org/search?q=birds</p>\
+             <table><tr><th>Bird</th></tr><tr><td>Crane</td></tr></table>\
+             <p>Table&#x1f;: Notes {#hidden}</p><p>Read!&#x7f;<a href='/docs'>Next</a></p>\
+             <p>\u{7f}# literal</p><p>1\u{9f}. First</p><pre>one\r\n``&#x7f;`\n# two\tthree\u{c}four</pre>",
+        );
+        let frame = crate::browser_process::encode_studio_handoff("Birds", &md, &"a".repeat(32), 1).unwrap();
+        let sent = crate::browser_process::parse_studio_handoff(&frame).unwrap().markdown;
+        assert!(sent.contains(r"https\://example.org/search?q\=birds"), "{sent}");
+        assert!(sent.contains(r"Table\: Notes {#hidden}"), "{sent}");
+        assert!(sent.contains(r"Read\![Next](https://example.org/docs)"), "{sent}");
+        assert!(sent.contains("\\# literal\n\n1\\. First"), "{sent}");
+        assert!(sent.ends_with("````\none\n```\n# two\tthree four\n````"), "{sent}");
+        assert_eq!(sent, md);
+    }
+
+    #[test]
+    fn literal_paragraphs_do_not_create_studio_directives_or_inline_formatting() {
+        let md = studio(
+            "<h1>Title {#hidden}</h1><h2>Number #</h2><p>{:toc}</p><blockquote>::: {#refs} :::</blockquote>\
+             <p>to @alice ==test== and x^y^.</p><p><b>1</b>. not a list</p>",
+        );
+        assert!(md.contains("# Title {#hidden\\}\n\n## Number \\#"), "{md}");
+        assert!(md.contains("\n\n\\{:toc}\n\n"), "{md}");
+        assert!(md.contains(r"> \::: {#refs} :::"), "{md}");
+        assert!(md.contains(r"to \@alice \=\=test\=\= and x\^y\^."), "{md}");
+        assert!(md.ends_with(r"1\. not a list"), "{md}");
     }
 
     #[test]
@@ -1158,6 +1323,17 @@ mod tests {
             "{md}"
         );
         assert_eq!(studio_title(&md, ""), "zip_file — Work with archives");
+
+        let md = studio(
+            "<p>Use<code> 12<br><b>34</b> </code>now.</p>\
+             <p>One<code> </code>word: <code>ab<i>cd</i>ef</code>.</p>\
+             <p>Run<code><br>東京<br>বাংলা<br></code>here.</p>",
+        );
+        assert!(
+            md.ends_with("Use `12 34` now.\n\nOne word: `abcdef`.\n\nRun `東京 বাংলা` here."),
+            "{md}"
+        );
+        assert!(studio("<p><code>one</code><code>_two_</code></p>").ends_with("`one_two_`"));
     }
 
     #[test]

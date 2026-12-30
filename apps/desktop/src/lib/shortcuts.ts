@@ -1,5 +1,5 @@
 /** Keyboard shortcuts. Command on macOS, Control elsewhere; never taken while typing. */
-import { computed, inject, onMounted, onUnmounted, type ComputedRef, type InjectionKey } from 'vue';
+import { computed, inject, onMounted, onUnmounted, shallowReactive, type ComputedRef, type InjectionKey } from 'vue';
 import { settings } from './store';
 
 export const mac = /Mac|iPhone|iPad/.test(navigator.platform);
@@ -91,7 +91,7 @@ export const typing = (t: EventTarget | null): boolean =>
     t instanceof HTMLSelectElement ||
     (t instanceof HTMLInputElement && !['checkbox', 'radio', 'range', 'color', 'button'].includes(t.type)));
 
-/** Whether the surrounding tab is the visible one. */
+/** Only the active tab owns commands, even when two tabs are on screen. */
 export const tabVisible: InjectionKey<ComputedRef<boolean>> = Symbol('tab');
 export const useVisible = (): ComputedRef<boolean> =>
   inject(
@@ -103,7 +103,7 @@ export const useVisible = (): ComputedRef<boolean> =>
 type Handlers = Partial<Record<CommandName, () => void>>;
 const stack: { on: ComputedRef<boolean>; h: Handlers }[] = [];
 /** Open dialogs; nothing behind one may react to a key. */
-export const modals = { open: 0 };
+export const modals = shallowReactive({ open: 0 });
 function onKey(e: KeyboardEvent): void {
   const p = pressed(e),
     text = typing(e.target);

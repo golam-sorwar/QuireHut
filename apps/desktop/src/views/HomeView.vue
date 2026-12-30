@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import DueList from '@/notes/reminders/DueList.vue';
-import { computed, onMounted, ref } from 'vue';
+import { alertTarget } from '@/notes/reminders/schedule';
+import { computed, onMounted, ref, useTemplateRef, watch } from 'vue';
 import type { HistoryItem } from '@/bindings/HistoryItem';
 import AppIcon from '@/components/AppIcon.vue';
 import ModalDialog from '@/components/ModalDialog.vue';
@@ -8,6 +9,7 @@ import { combo, label } from '@/lib/shortcuts';
 import BrandMark from '@/components/BrandMark.vue';
 import FileThumb from '@/components/FileThumb.vue';
 import { call } from '@/lib/bridge';
+import { settingsAt } from '@/lib/components';
 import { bytes, plural } from '@/lib/format';
 import { interrupted, refreshTransfers, unfinished } from '@/lib/transfers';
 import {
@@ -25,6 +27,7 @@ import {
   openTool,
   openTransfer,
   offeredFiles,
+  palette,
   recover,
   history,
   refreshHistory,
@@ -35,14 +38,17 @@ import {
   showRunning,
   track,
 } from '@/lib/store';
-import { findAnything, type SearchRow } from '@/lib/search';
+import { featuredStudios, findAnything, type SearchRow } from '@/lib/search';
 import { homeTools, suited } from '@/lib/tools';
 import { openUpdates } from '@/lib/updates';
 const query = ref('');
+watch(alertTarget, (target) => {
+  if (target) query.value = '';
+});
 const searching = computed(() => query.value.trim().length > 0);
 const found = computed(() => findAnything(query.value, capabilities.value?.ocrLanguages ?? [], settings.ocrLanguages));
 const home = computed(() => homeTools(settings.favourites, settings.homeSet));
-const toolsShown = computed(() => [...home.value.chosen, ...home.value.popular]);
+const toolsShown = computed(() => [...new Set([...featuredStudios(), ...home.value.chosen, ...home.value.popular])]);
 const suggestions = computed(() => {
   const f = offeredFiles()[0];
   if (searching.value || f?.info?.type !== 'image' || (!f.info.hasGps && f.bytes <= 1_000_000)) return [];
@@ -64,9 +70,15 @@ async function discard() {
   }
 }
 function openRow(r: SearchRow) {
-  if ('tool' in r) openSearched(query.value, r.tool.id);
-  else if ('place' in r) r.place === 'features' ? manageFeatures() : r.place === 'updates' ? openUpdates() : show(r.place);
-  else
+  if ('tool' in r) openSearched(r.phrase ?? query.value, r.tool.id);
+  else if ('place' in r) {
+    if (r.place === 'shortcuts') {
+      settingsAt.value = 'Shortcuts';
+      show('settings');
+    } else if (r.place === 'features') manageFeatures();
+    else if (r.place === 'updates') openUpdates();
+    else show(r.place);
+  } else
     openCommand(
       query.value,
       r.option,
@@ -77,12 +89,26 @@ function openRow(r: SearchRow) {
 /** What a result says, whichever kind of row it is. */
 const said = (r: SearchRow) =>
   'tool' in r
-    ? { icon: r.tool.icon, name: r.tool.name, summary: r.tool.summary }
+    ? { icon: r.tool.icon, name: r.phrase ?? r.tool.name, summary: r.summary ?? r.tool.summary }
     : 'place' in r
       ? { icon: r.place === 'history' ? ('history' as const) : ('settings' as const), name: r.name, summary: r.summary }
       : { icon: 'play' as const, name: r.command.title, summary: `${r.command.steps.join(', then ')}. ${r.command.output}.` };
-function openFirst() {
-  if (found.value.rows[0]) openRow(found.value.rows[0]);
+const field = useTemplateRef<HTMLInputElement>('field');
+const results = useTemplateRef<HTMLElement>('results');
+function clearSearch() {
+  query.value = '';
+  field.value?.focus();
+}
+function searchKey(e: KeyboardEvent, index = -1) {
+  if (e.isComposing || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || !searching.value) return;
+  if (e.key === 'Escape') clearSearch();
+  else if (e.key === 'ArrowDown' || (e.key === 'ArrowUp' && index >= 0)) {
+    const next = index + (e.key === 'ArrowDown' ? 1 : -1);
+    if (next < 0) field.value?.focus();
+    else results.value?.querySelectorAll<HTMLButtonElement>('.card')[next]?.focus();
+  } else return;
+  e.preventDefault();
+  e.stopPropagation();
 }
 const over = ref(false);
 async function forget(id: string, transfer: boolean) {
@@ -148,19 +174,20 @@ onMounted(refreshHistory);
           <div class="search" role="search">
             <AppIcon name="search" :size="20" />
             <input
+              ref="field"
               v-model="query"
               type="search"
               placeholder="Search tools or type what to do"
               aria-label="Search tools or type what to do, for example compress PDF or PDF to Word"
               :aria-controls="searching ? 'home-results' : undefined"
               autocomplete="off"
-              @keydown.enter="
-                if (!$event.isComposing) {
+              @keydown="searchKey($event)"
+              @keydown.enter.exact="
+                if (!$event.isComposing && searching && found.rows[0]) {
                   $event.preventDefault();
-                  openFirst();
+                  openRow(found.rows[0]);
                 }
               "
-              @keydown.esc.prevent="query = ''"
             />
           </div>
           <button type="button" class="btn open" @click="openSearched('new note', 'notes')">
@@ -170,12 +197,16 @@ onMounted(refreshHistory);
             Open files… <span class="muted">{{ label(combo('open')) }}</span>
           </button>
         </div>
+        <button type="button" class="palette-link" @click="palette = true">
+          <kbd>{{ label(combo('palette')) }}</kbd> Search tools<template v-if="settings.keepRecents">, recent files</template> and
+          notes
+        </button>
       </div>
       <div class="art" aria-hidden="true">
         <BrandMark :size="156" class="mark" />
       </div>
     </section>
-    <DueList />
+    <DueList v-if="!searching" home />
     <section v-if="currentOffer" class="row wrap">
       <p class="grow clip">Use current file {{ currentOffer.name }}</p>
       <button v-for="tool in suggestions" :key="tool.id" type="button" class="btn quiet" @click="openTool(tool.id)">
@@ -184,9 +215,9 @@ onMounted(refreshHistory);
       </button>
       <button type="button" class="btn" @click="chooseAnother()">Choose another</button>
     </section>
-    <section v-if="leftovers.length" aria-labelledby="kept" class="kept">
+    <section v-if="!searching && leftovers.length" aria-labelledby="kept" class="kept">
       <h2 id="kept">Changes that weren’t saved</h2>
-      <p class="muted">QuireHut ended before this work was saved. The original files haven’t changed.</p>
+      <p class="muted">QuireHut closed before this work was saved. Open and save anything you want to keep.</p>
       <ul>
         <li v-for="u in leftovers" :key="u.id" class="row wrap">
           <AppIcon name="page" :size="20" />
@@ -200,7 +231,7 @@ onMounted(refreshHistory);
           <button
             type="button"
             class="btn"
-            :aria-label="`Discard the changes to ${u.name}`"
+            :aria-label="`Discard unsaved work in ${u.name}`"
             @click="removal = { kind: 'changes', id: u.id, name: u.name }"
           >
             Discard</button
@@ -210,7 +241,7 @@ onMounted(refreshHistory);
         </li>
       </ul>
     </section>
-    <section v-if="unfinished.length || interrupted.length" aria-labelledby="stopped" class="kept">
+    <section v-if="!searching && (unfinished.length || interrupted.length)" aria-labelledby="stopped" class="kept">
       <h2 id="stopped">Work that was interrupted</h2>
       <p class="muted">
         QuireHut ended before this was finished. Results that were saved are kept, and your originals are unchanged unless you
@@ -262,11 +293,11 @@ onMounted(refreshHistory);
           }}<span v-if="found.rows.length" class="sr" role="status"> {{ found.rows.length }} results</span>
         </h2>
         <button type="button" class="link" @click="show('tools')">All tools</button
-        ><button type="button" class="link" @click="query = ''">Clear</button>
+        ><button type="button" class="link" @click="clearSearch">Clear</button>
       </header>
-      <ul v-if="found.rows.length" class="favs">
-        <li v-for="r in found.rows" :key="r.key">
-          <button type="button" class="card" @click="openRow(r)">
+      <ul v-if="found.rows.length" ref="results" class="favs">
+        <li v-for="(r, i) in found.rows" :key="r.key">
+          <button type="button" class="card" @keydown="searchKey($event, i)" @click="openRow(r)">
             <span class="ic"><AppIcon :name="said(r).icon" :size="22" /></span
             ><span class="grow"
               ><strong>{{ said(r).name }}</strong
@@ -284,27 +315,10 @@ onMounted(refreshHistory);
       </p>
     </section>
     <template v-else>
-      <section aria-labelledby="fav">
-        <header class="row">
-          <h2 id="fav" class="grow">Tools</h2>
-          <button type="button" class="link" @click="show('tools')">All tools</button>
-        </header>
-        <ul class="favs">
-          <li v-for="t in toolsShown" :key="t.id">
-            <button type="button" class="card" @click="openTool(t.id)">
-              <span class="ic"><AppIcon :name="t.icon" :size="22" /></span
-              ><span class="grow"
-                ><strong>{{ t.name }}</strong
-                ><span>{{ t.summary }}</span></span
-              >
-            </button>
-          </li>
-        </ul>
-      </section>
-      <section v-if="settings.keepRecents" aria-labelledby="rec">
+      <section v-if="settings.keepRecents && history.length" aria-labelledby="rec">
         <header class="row">
           <h2 id="rec" class="grow">Recent files</h2>
-          <button v-if="history.length" type="button" class="link" @click="show('history')">Full history</button>
+          <button type="button" class="link" @click="show('history')">Full history</button>
         </header>
         <ul v-if="recent.length" class="recent">
           <li v-for="h in recent" :key="h.id">
@@ -323,25 +337,42 @@ onMounted(refreshHistory);
             </button>
           </li>
         </ul>
-        <p v-else class="muted">Files you open and save will appear here.</p>
+        <p v-else class="muted">These files are no longer available. Open a file to continue.</p>
+      </section>
+      <section aria-labelledby="fav">
+        <header class="row">
+          <h2 id="fav" class="grow">Tools</h2>
+          <button type="button" class="link" @click="show('tools')">All tools</button>
+        </header>
+        <ul class="favs">
+          <li v-for="t in toolsShown" :key="t.id">
+            <button type="button" class="card" @click="openTool(t.id)">
+              <span class="ic"><AppIcon :name="t.icon" :size="22" /></span
+              ><span class="grow"
+                ><strong>{{ t.name }}</strong
+                ><span>{{ t.summary }}</span></span
+              >
+            </button>
+          </li>
+        </ul>
       </section>
     </template>
     <ModalDialog
       v-if="removal"
-      :title="removal.kind === 'changes' ? 'Discard unsaved changes?' : 'Forget this unfinished ' + removal.kind + '?'"
+      :title="removal.kind === 'changes' ? 'Discard unsaved work?' : 'Forget this unfinished ' + removal.kind + '?'"
       @close="removal = null"
     >
       <p class="clip">{{ removal.name }}</p>
       <p>
         {{
           removal.kind === 'changes'
-            ? 'These changes cannot be recovered. The original stays unchanged.'
+            ? 'Discarding this work may delete your only copy. This cannot be undone.'
             : 'You will no longer be able to resume this work. Completed files stay where they are.'
         }}
       </p>
       <div class="actions">
         <button type="button" class="btn danger" @click="discard">
-          {{ removal.kind === 'changes' ? 'Discard changes' : 'Forget' }}</button><button
+          {{ removal.kind === 'changes' ? 'Discard' : 'Forget' }}</button><button
           type="button"
           class="btn primary"
           autofocus
@@ -480,6 +511,20 @@ onMounted(refreshHistory);
 .open {
   min-height: 46px;
   color: var(--ink);
+}
+.palette-link {
+  justify-self: start;
+  min-height: 28px;
+  font-size: var(--text-s);
+}
+.palette-link:hover {
+  text-decoration: underline;
+}
+.palette-link kbd {
+  padding: 2px 5px;
+  margin-right: 4px;
+  border: 1px solid currentColor;
+  border-radius: var(--r-s);
 }
 .search {
   flex: 1 1 270px;

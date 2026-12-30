@@ -33,7 +33,7 @@ import type { IconName } from './icons';
 import { remembered } from './languages';
 import { forget } from './tiles';
 import { moving, refreshTransfers, transfers } from './transfers';
-import { returnTo } from './nextSteps';
+import { rememberOrigin } from './sendTo/route';
 import { runningRequest, visualRequest } from './search';
 import { carriedFile, decideOpen, directAction, type DocRef } from './navigate';
 import type { DataTable, RecoveredReview } from './data';
@@ -93,6 +93,7 @@ const defaults: Settings = {
   careLoginReminder: undefined,
   careFolderChoice: undefined,
   careProtectedChoice: undefined,
+  careAutoReleaseDays: undefined,
   keepCareTotals: false,
   careTotals: [],
   pins: [],
@@ -442,6 +443,10 @@ let routeSerial = 0;
 export function openReminder(noteId: string): void {
   openTool('notes', [], { action: 'read', noteId, routeSerial: ++routeSerial });
 }
+/** A place in Computer Care, for the tray, a system message and a warning in the window. */
+function openCare(section: string) {
+  openTool('system-care', [], { section, routeSerial: ++routeSerial });
+}
 export function openSearched(query: string, toolId?: string): void {
   if (toolId === 'batch' && runningRequest(query)) return showRunning();
   if (toolId === 'add-content' && visualRequest(query)) return openTool(toolId, [], { visualSignature: true });
@@ -490,7 +495,7 @@ export function openReviewedTable(table: DataTable, file?: OpenedFile, asSheet =
     ...(asSheet ? { values: { asSheet: true } } : {}),
   });
   activeId.value = id;
-  returnTo.set(active.value, origin);
+  rememberOrigin({ id: origin });
 }
 /** Comparisons that came back from a crash and wait for their tab. */
 export const recoveredReviews = new Map<string, RecoveredReview>();
@@ -662,10 +667,13 @@ export async function openFiles(files: OpenedFile[], mode = '', again = false, v
   if (other.length) openTool('office-to-pdf', other);
   if (video.length || audio.length || office.length) void refreshHistory();
 }
-export async function openDocument(f: OpenedFile, mode = '', visual = false): Promise<void> {
+async function openSession(f: OpenedFile): Promise<Session> {
   const session = await call('open', { handle: f.handle });
   while (dialogPending()) await waitForDialog();
-  adopt(f, session, mode, visual);
+  return session;
+}
+export async function openDocument(f: OpenedFile, mode = '', visual = false): Promise<void> {
+  adopt(f, await openSession(f), mode, visual);
 }
 function adopt(f: OpenedFile, session: Session, mode = '', visual = false): void {
   const id = `doc-${session.session}`;
@@ -690,11 +698,22 @@ export async function recover(u: Unsaved): Promise<void> {
   try {
     await whileOpening(`recover:${u.id}`, u.name, async () => {
       const r = await call('recover', { id: u.id });
-      leftovers.value = leftovers.value.filter((x) => x.id !== u.id);
-      if ('media' in r) await openFiles([r.media]);
+      if ('media' in r && r.media.name.endsWith('.png')) {
+        try {
+          const file = await identify(r.media);
+          if (file.error) throw file.error;
+          if (file.info?.type !== 'image') throw { code: 'damaged', detail: 'Scanned page' };
+          // A restored scan has no original outside this run, even before its first edit.
+          adopt(file, { ...(await openSession(file)), dirty: true });
+        } catch (e) {
+          await call('forget', { handles: [r.media.handle] }).catch(report);
+          throw e;
+        }
+      } else if ('media' in r) await openFiles([r.media]);
       else if ('markdown' in r) openMarkdown(r.markdown);
       else if ('review' in r) openReview(r.review);
       else adopt(r.file, r.session);
+      leftovers.value = leftovers.value.filter((x) => x.id !== u.id);
     });
   } catch (e) {
     report(e);
@@ -1045,24 +1064,20 @@ export async function start(): Promise<void> {
     else if (e.type === 'quickNote') openTool('notes', [], { action: 'quick', routeSerial: ++routeSerial });
     else if (e.type === 'openReminders') openTool('notes');
     else if (e.type === 'careOpen') {
-      if (['cleanup', 'maintenance', 'storage', 'performance'].includes(e.data))
-        openTool('system-care', [], { section: e.data, routeSerial: ++routeSerial });
+      if (['overview', 'monitor', 'cleanup', 'maintenance', 'storage', 'performance'].includes(e.data)) openCare(e.data);
     } else if (e.type === 'careMonitor') {
       const previous = background.value;
       if (acceptMonitor(e.data)) {
-        const space = e.data.lowSpace && !previous?.lowSpace;
+        const temporary = e.data.lowSpace && !previous?.lowSpace;
+        const home = !!e.data.homeLowSpace && !previous?.homeLowSpace;
+        const space = temporary || home;
+        const place = home ? 'Your home drive is low on space.' : 'Temporary space is low.';
         const cpu = e.data.highCpu && !previous?.highCpu;
         if (space || cpu)
-          notify(
-            'Computer Care',
-            space && cpu
-              ? 'Low temporary space and sustained high CPU use.'
-              : space
-                ? 'Temporary space is low.'
-                : 'Sustained high CPU use.',
-            'info',
-            { label: 'Review', run: () => openSearched('Maintenance', 'system-care') },
-          );
+          notify('Computer Care', [space && place, cpu && 'Sustained high CPU use.'].filter(Boolean).join(' '), 'info', {
+            label: 'Review',
+            run: () => openCare('monitor'),
+          });
       }
     } else if (e.type === 'mail') {
       mailEvents.set(e.data.project, (mailEvents.get(e.data.project) ?? 0) + 1);

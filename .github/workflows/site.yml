@@ -29,6 +29,19 @@ jobs:
           # Written out as npm says it, because the path is a part of what identifies the entry.
           path: /home/runner/.npm
           key: node-cache-${{ runner.os }}-x64-npm-${{ hashFiles('docs/package-lock.json') }}
+      # The page that people see shows the version that is public now. Other builds use the copy in the repository.
+      - name: Read the latest public release
+        if: inputs.package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -o pipefail
+          for pause in 5 20 0; do
+            if gh api "repos/$GITHUB_REPOSITORY/releases/latest" | node scripts/release-meta.mjs --gh-json -; then exit 0; fi
+            sleep "$pause"
+          done
+          echo "::error::The latest release could not be read. The website stays as it is."
+          exit 1
       - name: Build and verify documentation
         working-directory: docs
         run: |

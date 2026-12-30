@@ -35,7 +35,8 @@ function setup(writingEnabled = true, local = true) {
     rewriteResult(value: { text: string; error: string }): void;
     closeWriting(): void;
     draftRecovery(enabled: boolean, saved: { revision: number; text: string; transferId: string } | null, notice: string): void;
-    draftReceipt(revision: number, durable: boolean, message: string): void;
+    draftCheckpoint(attemptedVersion: number, savedRevision: number): void;
+    draftReceipt(revision: number, durable: boolean, message: string, opened: boolean, closed?: boolean): void;
     cancelDraftClose(prompt: string): void;
     ownerDisconnected(): void;
     checkDraft(
@@ -213,7 +214,7 @@ describe('Browser Writing Assistant', () => {
     expect(sent).toEqual(['ready', `save-draft:1:${original}`, `save-draft:1:${original}`]);
     click('sendDraftStudio');
     edit('new words');
-    dom.draftReceipt(1, true, 'Sent to Markdown Studio.');
+    dom.draftReceipt(1, true, 'Sent to Markdown Studio.', true);
     expect(sent.at(-1)).toBe(`send-draft-studio:1:${original}`);
     expect(el('draftNotice').textContent).toContain('Sent to Markdown Studio.');
     expect(draft.value).toBe('new words');
@@ -229,15 +230,185 @@ describe('Browser Writing Assistant', () => {
     edit(text);
     click('sendDraftStudio');
     expect(sent).toEqual(['ready', `match-draft:9:${transferId}`, `save-draft:10:${text}`, `send-draft-studio:10:${text}`]);
-    dom.draftReceipt(10, false, 'Studio could not keep this draft.');
+    dom.draftReceipt(10, false, 'Studio could not keep this draft.', false);
     expect(sent).toHaveLength(4);
     click('sendDraftStudio');
-    dom.draftReceipt(10, true, 'Sent to Markdown Studio.');
+    dom.draftReceipt(10, true, 'Sent to Markdown Studio.', true);
     vi.advanceTimersByTime(6000);
     expect(sent.slice(4)).toEqual([`send-draft-studio:10:${text}`, 'ack-draft:10']);
     expect(el('draftNotice').textContent).toBe('Sent to Markdown Studio.');
     expect(draft.value).toBe(text);
     expect(copied).toEqual([]);
+  });
+
+  it.each([false, true])(
+    'shows only the opened revision, then retries the same text on a temporary failure (durable: %s)',
+    (durable) => {
+      const { dom, click, edit, el, sent, draft } = timedPad();
+      dom.draftRecovery(true, null, '');
+      edit(original);
+      click('sendDraftStudio');
+      click('sendDraftStudio');
+      expect(sent).toEqual(['ready', `save-draft:1:${original}`, `send-draft-studio:1:${original}`]);
+      dom.draftCheckpoint(1, 1);
+      dom.draftReceipt(1, durable, 'Opened in Markdown Studio.', true);
+      vi.advanceTimersByTime(31000);
+      expect(el('sendDraftStudio').textContent).toBe('Show in Studio');
+      expect(sent.includes('ack-draft:1')).toBe(durable);
+      click('sendDraftStudio');
+      click('sendDraftStudio');
+      expect(sent.filter((message) => message.startsWith('show-draft:'))).toEqual(['show-draft:1']);
+      dom.draftReceipt(1, false, 'Studio did not respond.', false);
+      expect(el('sendDraftStudio').textContent).toBe('Retry');
+      expect(el('draftNotice').textContent).toBe('Studio did not respond.');
+      click('sendDraftStudio');
+      expect(sent.slice(-2)).toEqual(['show-draft:1', `send-draft-studio:1:${original}`]);
+      expect(draft.value).toBe(original);
+    },
+  );
+
+  it('keeps the draft but stops offering a closed Studio document until the next edit', () => {
+    const { dom, click, edit, el, sent, draft } = timedPad();
+    dom.draftRecovery(true, { revision: 1, text: original, transferId }, '');
+    click('sendDraftStudio');
+    dom.draftReceipt(1, true, 'Opened.', true);
+    dom.draftCheckpoint(1, 0);
+    expect(el('recoveryNotice').textContent).toContain('removed its recovery copy');
+    dom.checkDraft();
+    dom.draftReceipt(1, false, 'Document closed. Copy your draft or edit it to send again.', false, true);
+    expect(el('closeStudioNotice').textContent).toContain('Copy your draft');
+    expect(el('sendDraftOnClose').hidden).toBe(true);
+    expect(el('sendDraftStudio').hidden).toBe(true);
+    click('sendDraftOnClose');
+    expect(el('closeDraft').hasAttribute('open')).toBe(true);
+    click('keepDraft');
+    dom.checkDraft();
+    expect(el('closeStudioNotice').textContent).toContain('Copy your draft');
+    click('keepDraft');
+    click('sendDraftStudio');
+    expect(draft.value).toBe(original);
+    expect(sent.filter((s) => s.startsWith('show-draft:'))).toEqual([]);
+    expect(sent.filter((s) => s.startsWith('send-draft-studio:'))).toHaveLength(1);
+    edit(original + '!');
+    expect(el('sendDraftStudio').hidden).toBe(false);
+    click('sendDraftStudio');
+    expect(sent.at(-1)).toBe(`send-draft-studio:2:${original}!`);
+  });
+
+  it('offers a manual retry after 30 seconds of silence without sending twice or leaking text', () => {
+    const { dom, click, edit, el, sent } = timedPad();
+    edit(original);
+    click('sendDraftStudio');
+    vi.advanceTimersByTime(29999);
+    expect(el('sendDraftStudio').textContent).not.toBe('Retry');
+    dom.checkDraft();
+    click('sendDraftOnClose');
+    expect(el('closeDraft').hasAttribute('open')).toBe(true);
+    vi.advanceTimersByTime(1);
+    expect(el('sendDraftStudio').textContent).toBe('Retry');
+    expect(el('sendDraftOnClose').textContent).toBe('Retry');
+    expect(el('draftNotice').textContent).not.toContain(selection);
+    expect(sent).toEqual(['ready', `send-draft-studio:1:${original}`]);
+    click('sendDraftOnClose');
+    expect(sent.slice(2)).toEqual(['keep-draft:1', `send-draft-studio:1:${original}`]);
+    dom.draftReceipt(1, false, 'Opened.', true);
+    dom.checkDraft();
+    expect(el('sendDraftOnClose').textContent).toBe('Show in Studio');
+    click('sendDraftOnClose');
+    expect(sent.slice(-2)).toEqual(['keep-draft:2', 'show-draft:1']);
+  });
+
+  it('restores Send on editing and ignores an older receipt while waiting for the new revision', () => {
+    const { dom, click, edit, el, sent } = timedPad();
+    edit('first');
+    click('sendDraftStudio');
+    dom.draftReceipt(1, false, 'Opened.', true);
+    edit('second');
+    expect(el('sendDraftStudio').textContent).toBe('Send to Markdown Studio');
+    click('sendDraftStudio');
+    dom.draftReceipt(1, true, 'Old receipt.', true);
+    expect(el('draftNotice').textContent).not.toContain('Old receipt.');
+    vi.advanceTimersByTime(30000);
+    expect(el('sendDraftStudio').textContent).toBe('Retry');
+    edit('third');
+    vi.advanceTimersByTime(30000);
+    expect(el('sendDraftStudio').textContent).toBe('Send to Markdown Studio');
+    expect(sent).toEqual(['ready', 'send-draft-studio:1:first', 'send-draft-studio:2:second']);
+  });
+
+  it('revokes the old receipt on a recovery change and retries without a checkpoint while recovery is off', () => {
+    const { dom, click, edit, el, sent } = timedPad();
+    dom.draftRecovery(true, null, '');
+    edit(original);
+    click('sendDraftStudio');
+    dom.draftCheckpoint(1, 1);
+    dom.draftReceipt(1, false, 'Opened.', true);
+    dom.draftRecovery(false, null, '');
+    dom.draftReceipt(1, true, 'Old receipt.', true);
+    expect(el('sendDraftStudio').textContent).toBe('Retry');
+    click('sendDraftStudio');
+    dom.draftReceipt(1, false, 'Opened.', true);
+    click('sendDraftStudio');
+    expect(sent.slice(3)).toEqual([`send-draft-studio:1:${original}`, 'show-draft:1']);
+    dom.draftRecovery(true, null, '');
+    dom.draftReceipt(1, false, 'Studio document closed.', false, true);
+    expect(el('sendDraftStudio').hidden).toBe(true);
+    edit('New revision');
+    dom.draftReceipt(1, false, 'Studio document closed.', false, true);
+    expect(el('sendDraftStudio').hidden).toBe(false);
+    expect(el('draftNotice').textContent).toBe('');
+  });
+
+  it('stops waiting on disconnection instead of inviting a retry', () => {
+    const { dom, click, draft, edit, el, sent } = timedPad();
+    click('writingButton');
+    edit('first');
+    el('sendDraftStudio').focus();
+    click('sendDraftStudio');
+    dom.ownerDisconnected();
+    expect(dom.document.activeElement === draft).toBe(true);
+    vi.advanceTimersByTime(30000);
+    dom.draftReceipt(1, false, 'Too late.', false);
+    expect(el('studioStatus').textContent).toMatch(/lost contact/i);
+    expect(el('draftNotice').textContent).toBe('');
+    expect(sent).toEqual(['ready', 'send-draft-studio:1:first']);
+  });
+
+  it('keeps an article refusal visible when an earlier draft receipt arrives', () => {
+    const { dom, click, edit, el, render } = timedPad();
+    edit(original);
+    click('sendDraftStudio');
+    render(true, true, {
+      active: 'Web',
+      readers: [{ id: '7', current: true, loaded: true }],
+      studioSource: '7:3',
+      studioState: 'retry',
+    });
+    expect(el('studioStatus').textContent).toContain('Retry');
+    dom.draftReceipt(1, true, 'Opened.', true);
+    expect(el('studioStatus').textContent).toContain('Retry');
+    expect(el('sendDraftStudio').textContent).toBe('Show in Studio');
+  });
+
+  it('keeps transfer actions and delayed notices out of Private tabs and disconnected windows', () => {
+    const { dom, click, edit, el, render, sent } = timedPad();
+    edit(original);
+    click('sendDraftStudio');
+    render(true, true, { readers: [{ id: '7', current: true, private: true, blank: true }] });
+    dom.draftReceipt(1, true, 'Opened.', true);
+    vi.advanceTimersByTime(30000);
+    click('sendDraftStudio');
+    expect(el('studioStatus').hidden).toBe(true);
+    expect(el('sendDraftStudio').hidden).toBe(true);
+    render(true, true);
+    expect(el('sendDraftStudio').textContent).toBe('Show in Studio');
+    dom.ownerDisconnected();
+    dom.draftReceipt(1, false, 'Late refusal.', false);
+    vi.advanceTimersByTime(30000);
+    click('sendDraftStudio');
+    expect(el('studioStatus').textContent).toMatch(/lost contact/i);
+    expect(el('sendDraftStudio').hidden).toBe(true);
+    expect(sent).toEqual(['ready', `send-draft-studio:1:${original}`]);
   });
 
   it('never restores or implicitly discards an existing copy with recovery off', () => {
@@ -299,6 +470,163 @@ describe('Browser Writing Assistant', () => {
     dom.checkDraft();
     click('discardDraft');
     expect(sent).toEqual(['ready', 'save-draft:1:A', 'discard-draft:1:0', 'save-draft:2:B', 'discard-draft:2:2']);
+  });
+
+  it('requires explicit consent to discard a cleared recovery copy and keeps the restored words out of the prompt', () => {
+    const { dom, edit, click, el, sent } = timedPad();
+    dom.draftRecovery(true, { revision: 8, text: original, transferId }, '');
+    edit('');
+    dom.checkDraft();
+    expect(sent.at(-1)).toBe('save-draft:9:');
+    expect(el('closeDraft').hasAttribute('open')).toBe(true);
+    expect(el('closeDraft').textContent).toContain('recovery copy');
+    expect(el('closeDraft').textContent).not.toContain(original);
+    expect(el('sendDraftOnClose').hidden).toBe(true);
+    click('keepDraft');
+    expect(sent.at(-1)).toBe('keep-draft:1');
+    dom.draftCheckpoint(9, 8);
+    dom.checkDraft('tab');
+    click('discardDraft');
+    expect(sent.at(-1)).toBe('discard-draft:2:0');
+    dom.checkDraft();
+    click('discardDraft');
+    expect(sent.at(-1)).toBe('discard-draft:3:8');
+  });
+
+  it.each([false, true])('uses the actual checkpoint when a later save fails (reply during close: %s)', (late) => {
+    const { dom, edit, click, sent, el } = timedPad();
+    dom.draftRecovery(true, null, '');
+    edit('saved');
+    vi.advanceTimersByTime(1000);
+    dom.draftCheckpoint(1, 1);
+    edit('not saved');
+    vi.advanceTimersByTime(1000);
+    if (!late) dom.draftCheckpoint(2, 1);
+    edit('');
+    dom.checkDraft();
+    expect(el('closeDraft').hasAttribute('open')).toBe(true);
+    if (late) {
+      click('discardDraft');
+      expect(sent.at(-1)).toBe('save-draft:3:');
+      dom.draftCheckpoint(2, 1);
+    }
+    click('discardDraft');
+    expect(sent.at(-1)).toBe('discard-draft:1:1');
+  });
+
+  it('keeps an earlier restored copy when a nonempty edit fails to save and is discarded', () => {
+    const { dom, draft, edit, click, sent } = timedPad();
+    dom.draftRecovery(true, { revision: 8, text: original, transferId }, '');
+    edit('new words');
+    dom.checkDraft();
+    dom.draftCheckpoint(9, 8);
+    dom.draftRecovery(true, null, 'Saving failed.');
+    expect(draft.value).toBe('new words');
+    click('discardDraft');
+    expect(sent.at(-1)).toBe('discard-draft:1:0');
+  });
+
+  it('does not ask to discard a pristine draft or a cleared draft that never reached disk', () => {
+    const { dom, edit, el, sent } = timedPad();
+    dom.draftRecovery(true, null, '');
+    dom.checkDraft();
+    expect(sent.at(-1)).toBe('discard-draft:1:0');
+    edit('not saved');
+    vi.advanceTimersByTime(1000);
+    dom.draftCheckpoint(1, 0);
+    edit('');
+    dom.checkDraft();
+    expect(el('closeDraft').hasAttribute('open')).toBe(false);
+    expect(sent.at(-1)).toBe('discard-draft:2:0');
+  });
+
+  it('revokes permission when a different copy appears during the cleared-draft prompt', () => {
+    const { dom, edit, click, sent, draft } = timedPad();
+    dom.draftRecovery(true, { revision: 8, text: original, transferId }, '');
+    edit('');
+    dom.checkDraft();
+    dom.draftRecovery(true, { revision: 10, text: 'another copy', transferId }, '');
+    dom.draftCheckpoint(9, 8);
+    expect(draft.value).toBe('');
+    click('discardDraft');
+    expect(sent.at(-1)).toBe('discard-draft:1:0');
+  });
+
+  it('reschedules a dropped write after recovery resumes without replacing a different saved draft', () => {
+    const { dom, edit, sent, draft, el } = timedPad();
+    dom.draftRecovery(true, null, '');
+    edit('current');
+    vi.advanceTimersByTime(1000);
+    dom.draftRecovery(false, null, '');
+    dom.draftCheckpoint(1, 0);
+    vi.advanceTimersByTime(5000);
+    expect(sent).toEqual(['ready', 'save-draft:1:current']);
+    dom.draftRecovery(true, null, '');
+    vi.advanceTimersByTime(5000);
+    expect(sent.slice(1)).toEqual(['save-draft:1:current', 'save-draft:1:current']);
+    dom.draftRecovery(false, null, '');
+    dom.draftRecovery(true, { revision: 8, text: original, transferId }, '');
+    dom.draftCheckpoint(1, 1);
+    vi.advanceTimersByTime(5000);
+    expect(draft.value).toBe('current');
+    expect(el('replaceSavedDraft').hidden).toBe(false);
+    expect(sent).toHaveLength(3);
+  });
+
+  it.each([false, true])('protects the draft after a failed recovery opt-out (conflict: %s)', (conflict) => {
+    const { dom, edit, click, sent, draft } = timedPad();
+    dom.draftRecovery(true, null, '');
+    edit('sent');
+    click('sendDraftStudio');
+    dom.draftCheckpoint(1, 1);
+    dom.draftReceipt(1, true, 'Saved.', true);
+    dom.draftCheckpoint(1, 0);
+    dom.draftRecovery(false, null, '');
+    vi.advanceTimersByTime(5000);
+    expect(sent).toEqual(['ready', 'save-draft:1:sent', 'send-draft-studio:1:sent', 'ack-draft:1']);
+    dom.draftRecovery(true, conflict ? { revision: 8, text: original, transferId } : null, '');
+    vi.advanceTimersByTime(5000);
+    expect(draft.value).toBe('sent');
+    expect(sent.slice(4)).toEqual(conflict ? [] : ['save-draft:1:sent']);
+  });
+
+  it.each([false, true])('asks before discarding a copy that survived acknowledgement (late reply: %s)', (late) => {
+    const { dom, edit, click, sent, el } = timedPad();
+    dom.draftRecovery(true, { revision: 8, text: original, transferId }, '');
+    click('sendDraftStudio');
+    dom.draftReceipt(8, true, 'Saved.', true);
+    expect(sent.at(-1)).toBe('ack-draft:8');
+    const failed = () => {
+      dom.draftRecovery(true, null, 'The saved draft could not be removed.');
+      dom.draftCheckpoint(8, 8);
+    };
+    if (!late) failed();
+    edit('');
+    dom.checkDraft();
+    expect(el('closeDraft').hasAttribute('open')).toBe(true);
+    expect(sent.at(-1)).toBe('save-draft:9:');
+    if (late) failed();
+    click('discardDraft');
+    expect(sent.at(-1)).toBe('discard-draft:1:8');
+  });
+
+  it('forgets a removed checkpoint only after the acknowledgement result and ignores a late save reply', () => {
+    const { dom, edit, click, sent } = timedPad();
+    dom.draftRecovery(true, null, '');
+    edit('sent');
+    click('sendDraftStudio');
+    dom.draftReceipt(1, true, 'Saved.', true);
+    dom.draftCheckpoint(1, 1);
+    dom.draftCheckpoint(1, 0);
+    dom.draftCheckpoint(1, 1);
+    vi.advanceTimersByTime(5000);
+    expect(sent.at(-1)).toBe('ack-draft:1');
+    edit('');
+    dom.checkDraft();
+    expect(sent.at(-1)).toBe('discard-draft:1:0');
+    edit('new');
+    vi.advanceTimersByTime(1000);
+    expect(sent.at(-1)).toBe('save-draft:3:new');
   });
 
   it('keeps a restored draft available for copy and deliberate discard after disabling Writing', () => {
@@ -387,7 +715,7 @@ describe('Browser Writing Assistant', () => {
       expect(el('closeDraft').hasAttribute('open')).toBe(false);
       vi.advanceTimersByTime(6000);
       expect(sent.slice(2)).toEqual(['keep-draft:1', `send-draft-studio:1:${text}`]);
-      dom.draftReceipt(1, false, 'Studio could not keep this draft.');
+      dom.draftReceipt(1, false, 'Studio could not keep this draft.', false);
       expect(el('draftNotice').textContent).toContain('Studio could not keep this draft.');
       expect(draft.value).toBe(text);
       expect(copied).toEqual([]);
@@ -480,7 +808,9 @@ describe('Browser Writing Assistant', () => {
     edit(original);
     dom.checkDraft();
     expect(el('sendDraftOnClose').hidden).toBe(false);
+    el('sendDraftOnClose').focus();
     dom.ownerDisconnected();
+    expect(dom.document.activeElement === el('keepDraft')).toBe(true);
     const keepAndCopy = () => {
       expect(el('sendDraftOnClose').hidden).toBe(true);
       expect(el('closeDraft').textContent).toMatch(/copy unsaved work/i);
@@ -660,6 +990,37 @@ describe('Browser Writing Assistant', () => {
     expect(el('wordDiff').textContent).toBe('');
     expect(el('replaceText').hidden).toBe(true);
     expect(sent).toHaveLength(2);
+  });
+
+  it.each([false, true])('returns focus to a visible Writing opener after hiding the draft (pinned: %s)', (pinWriting) => {
+    const { dom, render, click, el } = setup();
+    render(true, true, { pinWriting });
+    click('writingButton');
+    el('hideDraft').focus();
+    click('hideDraft');
+    expect(dom.document.activeElement).toBe(el(pinWriting ? 'pinWriter' : 'moreTools'));
+    if (pinWriting) {
+      el('pinWriter').style.display = 'none';
+      click('writingButton');
+      click('hideDraft');
+      expect(dom.document.activeElement).toBe(el('moreTools'));
+    }
+  });
+
+  it('focuses Cancel while generating and restores Generate on failure unless focus moved', () => {
+    const { dom, select, click, el, reply } = setup();
+    select();
+    click('reviewDraft');
+    click('generate');
+    expect(dom.document.activeElement).toBe(el('cancelRewrite'));
+    reply('', 'Failed.');
+    expect(dom.document.activeElement).toBe(el('generate'));
+    for (const text of ['', suggestion]) {
+      click('generate');
+      el('originalText').focus();
+      reply(text);
+      expect(dom.document.activeElement).toBe(el('originalText'));
+    }
   });
 
   it('focuses the action and then the editable suggestion, with removed words before their replacements', () => {
@@ -1050,6 +1411,20 @@ describe('Browser Writing Assistant', () => {
     menu.dispatchEvent(new dom.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
     expect(menu.hasAttribute('open')).toBe(false);
     expect(dom.document.activeElement).toBe(draft);
+  });
+
+  it('keeps the focused draft menu action and selection across a resize', () => {
+    const { dom, draft, select, el } = setup();
+    dom.happyDOM.setViewport({ width: 1280, height: 720 });
+    select();
+    draft.dispatchEvent(new dom.MouseEvent('contextmenu', { clientX: 652, clientY: 218, cancelable: true }));
+    el('phrase').dispatchEvent(new dom.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    dom.happyDOM.setViewport({ width: 560, height: 400 });
+    expect(dom.document.activeElement).toBe(el('shorten'));
+    el('shorten').click();
+    expect(dom.document.activeElement).toBe(el('rewriteAction'));
+    expect(el<HTMLSelectElement>('rewriteAction').value).toBe('shorten');
+    expect(el<HTMLTextAreaElement>('originalText').value).toBe(selection);
   });
 
   it('supports Send to Markdown Studio, engine badge, word-level diff, and one-click Offline Rules fallback', () => {

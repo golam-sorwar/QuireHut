@@ -3,10 +3,11 @@ import { computed, ref, watch } from 'vue';
 import SidePanel from '@/components/work/SidePanel.vue';
 import { AppError, call } from '@/lib/bridge';
 import { readFailure } from './read';
-import { origins, rowNumbers, sheetTable } from './save';
+import { origins, rowNumbers, sheetTable, workbookNotices } from './save';
 import type { SheetView } from './view';
 
 const props = defineProps<{ view: SheetView }>();
+const omitted = computed(() => workbookNotices(props.view.book.notices, props.view.sheet.notices).omitted);
 const all = computed(() => rowNumbers(props.view));
 const visible = computed(() => rowNumbers(props.view, true));
 const scope = ref<'all' | 'visible'>('all');
@@ -71,6 +72,7 @@ async function save() {
         Hidden workbook rows and columns are left out.
       </p>
       <p class="hint">The copy keeps displayed values. Colours and formulas are not kept.</p>
+      <p v-if="omitted">{{ omitted }}</p>
       <button type="submit" class="btn primary" :disabled="busy || !rows.length || !view.columns.length">
         {{ busy ? 'Saving…' : 'Save a copy' }}
       </button>

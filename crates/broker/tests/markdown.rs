@@ -214,6 +214,19 @@ fn a_worker_that_ended_gets_the_document_again_as_it_was() {
 }
 
 #[test]
+fn a_rejected_batch_keeps_the_same_article_before_and_after_worker_restart() {
+    let a = app();
+    let s = id(&a
+        .ask("new", json!({"name":"Article.md","text":"one","received":true}))
+        .unwrap());
+    a.write(&s, [3, 3], " two", false);
+    assert!(a.steps(&s, json!([{"step":"undo"}, {"step":"undo"}])).is_err());
+    assert_eq!(a.text(&s), "one two");
+    a.call(json!({"do":"releaseMemory"})).unwrap();
+    assert_eq!(a.text(&s), "one two");
+}
+
+#[test]
 fn a_received_article_is_recoverable_before_the_first_edit() {
     let a = app();
     for start in [
@@ -276,6 +289,7 @@ fn a_transfer_must_name_one_received_revision_and_one_text() {
     }
     assert_eq!(a.b.unsaved(), 0);
     assert!(!a.path("cache/unsaved").exists());
+    assert!(!a.b.markdown_transfer_closed(TRANSFER));
     let o = a.ask("new", article()).unwrap();
     assert_eq!(o["receipt"], json!({"id":TRANSFER,"revision":7,"durable":true}));
     assert_eq!(o["saved"], false);
@@ -290,9 +304,13 @@ fn a_transfer_must_name_one_received_revision_and_one_text() {
     changed["text"] = json!("different");
     assert!(a.ask("new", changed).is_err());
     assert_eq!(a.b.unsaved(), 1);
-    assert!(a.b.markdown_open(&id(&o)));
+    assert!(!a.b.markdown_transfer_closed(TRANSFER));
+    assert_eq!(json!(a.b.markdown_session_transfer(&id(&o))), article()["transfer"]);
     a.ask("close", json!({"session":id(&o)})).unwrap();
-    assert!(!a.b.markdown_open(&id(&o)));
+    assert!(a.b.markdown_session_transfer(&id(&o)).is_none());
+    assert!(a.b.markdown_transfer_closed(TRANSFER));
+    assert!(a.b.markdown_transfer_closed(&TRANSFER.to_ascii_uppercase()));
+    assert!(!a.b.markdown_transfer_closed(&"f".repeat(32)));
     assert!(a.ask("new", article()).is_err());
     assert_eq!(a.b.unsaved(), 0);
     assert!(!a.path("cache/unsaved").exists());

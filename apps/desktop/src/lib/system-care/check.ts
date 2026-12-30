@@ -12,11 +12,11 @@ import type { CareMonitorStatus } from '@/bindings/CareMonitorStatus';
 import type { IconName } from '@/lib/icons';
 import type { Section } from './contract';
 import { bytes, plural } from '@/lib/format';
-import { download } from './cleanup/impact';
+import { download, rebuildableCache, oldLogs } from './cleanup/impact';
 
 export type CacheKind = 'cleanup' | 'privacy';
-export type PlanKind = CacheKind | 'copies' | 'leftovers' | 'project';
-export const kinds: PlanKind[] = ['cleanup', 'privacy', 'copies', 'leftovers', 'project'];
+export type PlanKind = CacheKind | 'copies' | 'leftovers' | 'project' | 'folders';
+export const kinds: PlanKind[] = ['cleanup', 'privacy', 'copies', 'leftovers', 'project', 'folders'];
 export type Safety = 'Rebuilds itself' | 'Rebuilds at a cost' | 'Yours to judge' | 'Managed elsewhere' | 'Protected';
 export const groups: Record<Safety, IconName> = {
   'Rebuilds itself': 'retry',
@@ -29,13 +29,29 @@ export function keyFor(source: string) {
   return source.startsWith('Firefox · profile ') ? 'Firefox' : source;
 }
 export function protectedSource(source: string, ignored: readonly string[]) {
-  return source.startsWith('Thumbnail cache') || ignored.includes(keyFor(source));
+  return (source.startsWith('Thumbnail cache') && source !== 'Thumbnail cache · verified') || ignored.includes(keyFor(source));
 }
 export function classify(item: CareItem, ignored: readonly string[], browser: boolean): Safety {
   if (protectedSource(item.source, ignored)) return 'Protected';
-  if (item.keeper) return 'Yours to judge';
-  if (!browser && ['VS Code · compiled scripts', 'VSCodium · compiled scripts'].includes(item.source)) return 'Rebuilds itself';
-  if (browser || download(item.source)) return 'Rebuilds at a cost';
+  if (item.keeper || item.source === 'Old installers' || item.source.startsWith('Project builds')) return 'Yours to judge';
+  if (
+    !browser &&
+    (item.source === 'VS Code · compiled scripts' ||
+      item.source === 'VSCodium · compiled scripts' ||
+      [
+        'VS Code · GPU cache',
+        'Thumbnail cache · verified',
+        'Go build cache',
+        'golangci-lint cache',
+        'Gradle build cache',
+        'NuGet HTTP cache',
+      ].includes(item.source))
+  )
+    return 'Rebuilds itself';
+  if (oldLogs(item.source)) return 'Yours to judge';
+  if (['Windows temp files', 'Diagnostic reports', 'Windows crash dumps', 'Windows error reports'].includes(item.source))
+    return 'Yours to judge';
+  if (browser || download(item.source) || rebuildableCache(item.source)) return 'Rebuilds at a cost';
   return 'Yours to judge';
 }
 
@@ -43,6 +59,8 @@ export interface Observations {
   project?: CarePlan | null;
   copies?: CarePlan | null;
   leftovers?: CarePlan | null;
+  /** Whole build folders, whole tool caches and old installers. They only go to the Trash. */
+  folders?: CarePlan | null;
   cleanup?: CarePlan | null;
   privacy?: CarePlan | null;
   storage?: CareVitals | null;
@@ -154,7 +172,8 @@ export function findings(data: Observations, ignored: readonly string[], recents
   const free = storage && !storage.scratchMissing ? storage.scratchFree : null;
   const level = spaceLevel(free, storage?.scratchCapacity);
   const low = ['full', 'low', 'urgent'].includes(level);
-  const alert = maintenance?.lowSpace || maintenance?.highCpu;
+  const homeLow = !!maintenance?.homeLowSpace;
+  const alert = maintenance?.lowSpace || homeLow || maintenance?.highCpu;
   const work = storage ? Math.max(storage.draftCount, storage.unsavedCount) : null;
   return [
     cache('cleanup'),
@@ -219,7 +238,9 @@ export function findings(data: Observations, ignored: readonly string[], recents
               ? plural(storage.activeCount, 'active job')
               : 'No pending work',
       detail: alert
-        ? 'Check the latest space and CPU readings.'
+        ? homeLow
+          ? 'Your home drive is low on space.'
+          : 'Check the latest space and CPU readings.'
         : work
           ? 'Save your work before starting another job.'
           : 'Check the space a new job will need.',
@@ -243,7 +264,7 @@ export function verdict(cards: Card[]) {
         : 'All good';
   return { title, partial, importantGap, count };
 }
-export function summarise(result: CareResult, items: CareItem[], expected: 'moved' | 'restored' | 'discarded') {
+export function summarise(result: CareResult, items: CareItem[], expected: 'moved' | 'restored' | 'discarded' | 'trashed') {
   const done: CareItem[] = [];
   const skipped: CareItem[] = [];
   const failed: CareItem[] = [];
@@ -251,7 +272,7 @@ export function summarise(result: CareResult, items: CareItem[], expected: 'move
     const row = result.outcomes[i];
     if (!row || row.id !== item.id || row.name !== item.name || row.bytes !== item.bytes) failed.push(item);
     else if (row.status === expected) done.push(item);
-    else if (row.status === 'conflict' || row.status === 'skipped') skipped.push(item);
+    else if (['conflict', 'skipped', 'untrashed', 'in-use', 'ask'].includes(row.status)) skipped.push(item);
     else failed.push(item);
   });
   return { done, skipped, failed };

@@ -1,4 +1,5 @@
 //! Markdown in one user-chosen folder. Only IDs and relative references to pasted pictures leave the broker.
+mod backup;
 mod facts;
 mod import;
 mod moves;
@@ -64,6 +65,16 @@ pub enum NotebookAsk {
     },
     PreviewImport {
         handles: Vec<String>,
+    },
+    PreviewBackup {
+        book: String,
+        /// A folder of notes to export on its own. Nothing means the whole notebook.
+        #[ts(optional)]
+        folder: Option<String>,
+    },
+    Backup {
+        token: String,
+        grant: String,
     },
     Contents {
         handle: String,
@@ -180,6 +191,7 @@ struct Book {
     cache: HashMap<String, Entry>,
     refreshed: Option<std::time::Instant>,
     preview: Option<import::Preview>,
+    backup: Option<backup::Preview>,
     undo: Option<import::Undo>,
     folder: PathBuf,
     index: Index,
@@ -198,6 +210,9 @@ struct Listing {
     folder_name: String,
     notes: Vec<NoteFile>,
     deleted: Vec<NoteFile>,
+    /// Bare Markdown names for relative links. A title need not be the name a file received.
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    file_names: HashMap<String, String>,
     /// What else the list shows, by the note's id.
     #[serde(skip_serializing_if = "Option::is_none")]
     facts: Option<HashMap<String, Fact>>,
@@ -471,7 +486,7 @@ fn open_regular(path: &Path) -> Result<File> {
     Ok(file)
 }
 
-fn read_bytes(path: &Path, max: usize) -> Result<(Identity, Vec<u8>)> {
+pub(crate) fn read_bytes(path: &Path, max: usize) -> Result<(Identity, Vec<u8>)> {
     let file = open_regular(path)?;
     let identity = Identity::of_file(&file)?;
     let mut bytes = Vec::new();
@@ -569,6 +584,7 @@ impl Book {
             cache: HashMap::new(),
             refreshed: None,
             preview: None,
+            backup: None,
             undo: None,
             index: HashMap::new(),
             unread: 0,
@@ -609,7 +625,16 @@ impl Book {
         }
         results.unread = self.unread;
         results.sort();
-        if !query.is_empty() {
+        if query.is_empty() {
+            for note in &results.notes {
+                let Some((path, _)) = self.index.get(&note.id) else {
+                    continue;
+                };
+                if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                    results.file_names.insert(note.id.clone(), name.to_owned());
+                }
+            }
+        } else {
             self.mark(&mut results, &query);
         }
         Ok(results)
@@ -1015,6 +1040,14 @@ impl Broker {
                 last_note,
             } => self.remember_note(book, key, searches, last_note),
             NotebookAsk::PreviewImport { handles } => self.preview_notes(book, handles),
+            NotebookAsk::PreviewBackup { book: key, folder } => book.preview_backup(&key, folder.as_deref()),
+            NotebookAsk::Backup { token, grant } => {
+                let crate::store::Allowed::File(to) = self.allowed(&grant)? else {
+                    return Err(FfError::invalid("Choose a new ZIP file."));
+                };
+                book.backup(&token, &to, &self.scratch)?;
+                to_json(())
+            }
             NotebookAsk::Contents { handle } => self.contents(book, handle),
             NotebookAsk::Import { token } => book.import(&token),
             NotebookAsk::UndoImport { token } => book.undo_import(&token),
@@ -1078,6 +1111,28 @@ impl Broker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_relative_link_uses_the_file_name_that_was_free_after_a_rename() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut book = Book::new(fs::canonicalize(dir.path()).unwrap());
+        fs::write(dir.path().join("First draft.md"), "First").unwrap();
+        fs::write(dir.path().join("Final.md"), "Other").unwrap();
+        let first = book.list("").unwrap();
+        let (id, _) = first
+            .file_names
+            .iter()
+            .find(|(_, name)| *name == "First draft.md")
+            .unwrap();
+        let mut note = book.current(id).unwrap().2;
+        note.title = "Final".into();
+        let saved = book.save(note).unwrap();
+        let after = book.list("").unwrap();
+        let name = &after.file_names[&saved.id];
+        assert_ne!(name, "Final.md");
+        assert_eq!(Path::new(name).components().count(), 1);
+        assert_eq!(read_note(&dir.path().join(name)).unwrap().1.id, saved.id);
+    }
 
     #[test]
     fn a_place_on_the_disk_that_is_used_again_never_leads_to_the_note_from_before() {

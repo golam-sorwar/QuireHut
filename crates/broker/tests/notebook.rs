@@ -16,8 +16,8 @@ impl Shell for Folder {
     fn pick_files(&self, _: bool, _: &[&str]) -> Vec<PathBuf> {
         vec![]
     }
-    fn pick_save(&self, _: &str) -> Option<PathBuf> {
-        None
+    fn pick_save(&self, name: &str) -> Option<PathBuf> {
+        Some(self.0.parent()?.join(name))
     }
     fn clipboard_image(&self) -> Option<(u32, u32, Vec<u8>)> {
         None
@@ -72,11 +72,120 @@ impl Book {
     fn read(&self, note: &Value) -> Result<Value> {
         self.ask(json!({"act":"read","id":note["id"]}))
     }
+    fn preview_backup(&self) -> Value {
+        let key = &self.ask(json!({"act":"preferences"})).unwrap()["book"];
+        self.ask(json!({"act":"previewBackup","book":key})).unwrap()
+    }
+    fn backup(&self, preview: &Value, name: &str) -> Result<Value> {
+        let Reply::Json(choice) = self.broker.run(Command::PickSave { name: name.into() })? else {
+            unreachable!()
+        };
+        self.ask(json!({"act":"backup","token":preview["token"],"grant":choice["grant"]}))
+    }
 }
 
 fn draft(title: &str) -> Value {
     json!({"title":title,"id":"","revision":"","text":"## Packing\n\n- [ ] A mug\n- [x] Tea\n","modified":0,
         "tags":["tea", "home"],"pinned":true,"links":["sheet-reference"]})
+}
+
+#[test]
+fn quick_note_survives_a_failed_save_and_restart_until_the_notebook_accepts_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = Book::new(dir.path());
+    let copy = dir.path().join("cache/unsaved/quick-note.json");
+    let text = "Packing\n\nTea 🫖";
+    let (revision, _) = first.broker.quick_draft(Some(("", text.into()))).unwrap().unwrap();
+    // This profile has no notebook yet. Neither close nor a second quit can publish the note.
+    for _ in 0..2 {
+        assert!(first
+            .broker
+            .finish_quick_note("Packing".into(), text.into(), &revision)
+            .is_err());
+    }
+    first.broker.close();
+    drop(first);
+    let record: Value = serde_json::from_slice(&fs::read(&copy).unwrap()).unwrap();
+    assert_eq!(record, json!({"version":1,"text":text}));
+    let next = Book::new(dir.path());
+    let (restored, words) = next.broker.quick_draft(None).unwrap().unwrap();
+    assert_eq!(words, text);
+    assert_eq!(next.choose()["notes"], json!([]));
+    assert!(next
+        .broker
+        .finish_quick_note("Packing".into(), words, &restored)
+        .unwrap());
+    assert!(fs::read_to_string(next.folder.join("Packing.md"))
+        .unwrap()
+        .ends_with(text));
+    assert!(!copy.exists());
+    assert_eq!(next.broker.quick_draft(None).unwrap().unwrap().1, "");
+}
+
+#[test]
+fn quick_note_discard_only_removes_the_acknowledged_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = Book::new(dir.path());
+    let b = &app.broker;
+    let (old, _) = b.quick_draft(Some(("", "first".into()))).unwrap().unwrap();
+    let (current, _) = b.quick_draft(Some((&old, "second".into()))).unwrap().unwrap();
+    assert!(b.quick_draft(Some((&old, "late".into()))).is_err());
+    assert!(b.finish_quick_note(String::new(), String::new(), &old).is_err());
+    assert!(b.quick_draft(Some((&current, "a".repeat(50_001)))).is_err());
+    assert_eq!(b.quick_draft(None).unwrap().unwrap().1, "second");
+    assert!(b.finish_quick_note(String::new(), String::new(), &current).unwrap());
+    assert_eq!(fs::read_dir(&app.folder).unwrap().count(), 0);
+    drop(app);
+    assert_eq!(Book::new(dir.path()).broker.quick_draft(None).unwrap().unwrap().1, "");
+}
+
+#[test]
+fn quick_note_opt_out_clears_the_copy_and_stops_late_writes_across_restarts() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = Book::new(dir.path());
+    let (revision, _) = app.broker.quick_draft(Some(("", "first".into()))).unwrap().unwrap();
+    let settings = ff_broker::Settings {
+        keep_unsaved: false,
+        ..Default::default()
+    };
+    app.broker.run(Command::SetSettings { settings, review: None }).unwrap();
+    assert!(!dir.path().join("cache/unsaved/quick-note.json").exists());
+    assert!(app
+        .broker
+        .quick_draft(Some((&revision, "late".into())))
+        .unwrap()
+        .is_none());
+    drop(app);
+    let next = Book::new(dir.path());
+    assert!(next.broker.quick_draft(None).unwrap().is_none());
+    assert!(next.broker.quick_draft(Some(("", "off".into()))).unwrap().is_none());
+    assert!(!dir.path().join("cache/unsaved/quick-note.json").exists());
+    next.choose();
+    assert!(next.broker.finish_quick_note("Saved".into(), "off".into(), "").unwrap());
+    assert!(fs::read_to_string(next.folder.join("Saved.md"))
+        .unwrap()
+        .ends_with("off"));
+}
+
+#[test]
+fn quick_note_profiles_leave_unknown_or_damaged_copies_untouched() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("cache/unsaved");
+    fs::create_dir_all(&root).unwrap();
+    let path = root.join("quick-note.json");
+    for original in [
+        r#"{"version":2,"text":"future"}"#,
+        r#"{"version":1,"text":"extra","unknown":true}"#,
+        r#"{"version":1,"text":"truncated"#,
+    ] {
+        fs::write(&path, original).unwrap();
+        let app = Book::new(dir.path());
+        assert!(app.broker.quick_draft(None).is_err());
+        assert!(app.broker.quick_draft(Some(("", "replacement".into()))).is_err());
+        assert!(app.broker.finish_quick_note(String::new(), String::new(), "").unwrap());
+        app.broker.close_cleanly();
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    }
 }
 
 #[test]
@@ -218,6 +327,164 @@ fn only_generated_picture_references_work() {
     let note = app.save(&draft("../Outside")).unwrap();
     assert!(app.read(&note).is_ok());
     assert!(!dir.path().join("Outside.md").exists());
+}
+
+#[test]
+fn a_backup_reopens_in_a_clean_profile_with_only_saved_notes_and_their_pictures() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = Book::new(dir.path());
+    app.choose();
+    let pixel = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    let image = || app.ask(json!({"act":"asset","data":pixel})).unwrap();
+    let picture = image();
+    let reference = picture.as_str().unwrap();
+    let unused = image();
+    let mut note = app.save(&draft("Plans")).unwrap();
+    note["text"] = json!(format!(
+        "![one]({reference})\n![two]({reference})\n![outside](../other.png)"
+    ));
+    let saved = app.save(&note).unwrap();
+    let foreign = "\u{feff}---\r\nkind: fact\r\n---\r\n[[Plans]]\r\n";
+    fs::write(app.folder.join("Read me.md"), foreign).unwrap();
+    fs::create_dir(app.folder.join("Deleted")).unwrap();
+    for name in [
+        "Deleted/Old.md",
+        ".private.md",
+        "credentials.json",
+        ".note-saving-01.md",
+    ] {
+        fs::write(app.folder.join(name), "private").unwrap();
+    }
+    fs::write(app.folder.join("Unreadable.md"), [0xff]).unwrap();
+    let preview = app.preview_backup();
+    assert_eq!(preview["names"], json!(["Plans.md", "Read me.md"]));
+    assert_eq!(preview["notes"], 2);
+    assert_eq!(preview["pictures"], 1);
+    assert_eq!(preview["unread"], 1);
+    assert!(!preview.to_string().contains("outside"));
+    assert!(!preview.to_string().contains(dir.path().to_str().unwrap()));
+    app.backup(&preview, "Notes.zip").unwrap();
+    assert_eq!(app.backup(&preview, "Again.zip"), Err(FfError::InputChanged));
+    let fresh = Book::new(&dir.path().join("fresh"));
+    let report =
+        ff_export::archive::extract_archive(&dir.path().join("Notes.zip"), &fresh.folder, None, &Default::default())
+            .unwrap();
+    assert_eq!(report.extracted_files, 3);
+    assert_eq!(preview["bytes"], report.bytes_written);
+    assert_eq!(fresh.choose()["notes"].as_array().unwrap().len(), 2);
+    assert_eq!(fresh.read(&saved).unwrap()["text"], saved["text"]);
+    assert_eq!(fs::read_to_string(fresh.folder.join("Read me.md")).unwrap(), foreign);
+    assert_eq!(fresh.ask(json!({"act":"image","reference":reference})).unwrap(), pixel);
+    assert!(!fresh.folder.join(unused.as_str().unwrap()).exists());
+    assert_eq!(app.read(&saved).unwrap(), saved);
+}
+
+#[test]
+fn a_backup_refuses_a_stale_review_a_wrong_grant_and_an_existing_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = Book::new(dir.path());
+    app.choose();
+    let path = app.folder.join("One.md");
+    fs::write(&path, "first").unwrap();
+    assert_eq!(
+        app.ask(json!({"act":"previewBackup","book":"another"})),
+        Err(FfError::InputChanged)
+    );
+    let preview = app.preview_backup();
+    let Reply::Json(folder) = app.broker.run(Command::PickFolder).unwrap() else {
+        unreachable!()
+    };
+    assert!(app
+        .ask(json!({"act":"backup","token":preview["token"],"grant":folder["grant"]}))
+        .is_err());
+    let modified = path.metadata().unwrap().modified().unwrap();
+    fs::write(&path, "other").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    assert_eq!(app.backup(&preview, "New.zip"), Err(FfError::InputChanged));
+    let preview = app.preview_backup();
+    fs::write(app.folder.join("Two.md"), "new").unwrap();
+    assert_eq!(app.backup(&preview, "New.zip"), Err(FfError::InputChanged));
+    assert!(!dir.path().join("New.zip").exists());
+    let previous = dir.path().join("Old.zip");
+    fs::write(&previous, "keep").unwrap();
+    assert_eq!(
+        app.backup(&app.preview_backup(), "Old.zip"),
+        Err(FfError::DestinationExists)
+    );
+    assert_eq!(fs::read_to_string(previous).unwrap(), "keep");
+    assert!(app.backup(&app.preview_backup(), "New.md").is_err());
+    let preview = app.preview_backup();
+    app.choose();
+    assert_eq!(app.backup(&preview, "New.zip"), Err(FfError::InputChanged));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_backup_never_follows_a_link_even_when_a_picture_folder_changes_after_review() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let app = Book::new(dir.path());
+    app.choose();
+    let secret = dir.path().join("Other.md");
+    fs::write(&secret, "outside").unwrap();
+    symlink(&secret, app.folder.join("Link.md")).unwrap();
+    fs::hard_link(&secret, app.folder.join("Hard.md")).unwrap();
+    let name = "0123456789abcdef0123456789abcdef.png";
+    fs::write(app.folder.join("One.md"), format!("![photo](assets/{name})")).unwrap();
+    let assets = app.folder.join("assets");
+    fs::create_dir(&assets).unwrap();
+    fs::write(assets.join(name), b"\x89PNG\r\n\x1a\n").unwrap();
+    let preview = app.preview_backup();
+    assert_eq!(preview["unread"], 2);
+    assert_eq!(preview["pictures"], 1);
+    let moved = dir.path().join("outside");
+    fs::rename(&assets, &moved).unwrap();
+    symlink(moved, assets).unwrap();
+    assert_eq!(app.backup(&preview, "New.zip"), Err(FfError::InputChanged));
+    assert!(!dir.path().join("New.zip").exists());
+    let next = app.preview_backup();
+    assert_eq!(next["pictures"], 0);
+    assert_eq!(next["missing"], 1);
+    assert_eq!(next["names"], json!(["One.md"]));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_backup_that_runs_out_of_space_leaves_no_partial_zip() {
+    const CHILD: &str = "QUIREHUT_TEST_BACKUP_LIMIT";
+    if let Some(dir) = std::env::var_os(CHILD) {
+        let app = Book::new(Path::new(&dir));
+        app.choose();
+        let preview = app.preview_backup();
+        assert_eq!(preview["notes"], 4);
+        assert!(app.backup(&preview, "Copy.zip").is_err());
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let notes = dir.path().join("Notes");
+    fs::create_dir(&notes).unwrap();
+    // Each staged note fits, but the ZIP cannot fit once it holds all four.
+    let text = "x".repeat(24 << 10);
+    for i in 0..4 {
+        fs::write(notes.join(format!("{i}.md")), &text).unwrap();
+    }
+    let out = std::process::Command::new("sh")
+        .args(["-c", "trap '' XFSZ; ulimit -f 64; exec \"$0\" \"$@\""])
+        .arg(std::env::current_exe().unwrap())
+        .args(["--exact", "a_backup_that_runs_out_of_space_leaves_no_partial_zip"])
+        .env(CHILD, dir.path())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+    assert!(!dir.path().join("Copy.zip").exists());
+    for i in 0..4 {
+        assert_eq!(fs::read_to_string(notes.join(format!("{i}.md"))).unwrap(), text);
+    }
 }
 
 #[test]
@@ -486,6 +753,44 @@ fn history(app: &Book, note: &Value) -> Vec<String> {
         .collect();
     texts.sort();
     texts
+}
+
+#[test]
+fn an_unavailable_desktop_leaves_the_reminder_due_without_repeating_the_alert() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = Book::new(dir.path());
+    let reminders = |ask: Value| {
+        let command = serde_json::from_value(json!({"do":"reminders","ask":ask})).unwrap();
+        match app.broker.run(command).unwrap() {
+            Reply::Json(v) => v,
+            _ => unreachable!(),
+        }
+    };
+    let mut reminder = json!({"id":"a","note":null,"title":"Private","date":"2026-04-04","time":null,"zone":"UTC",
+        "repeat":"daily","state":"waiting","laterUntil":null,"shown":[]});
+    assert_eq!(reminders(json!({"act":"save","reminder":reminder})), reminder);
+    reminder["state"] = json!("due");
+    reminder["shown"] = json!(["2026-04-04"]);
+    let ring = json!({"act":"show","reminder":reminder});
+    let first = reminders(ring.clone());
+    assert_eq!(first["desktopAlert"], "unavailable");
+    assert!(first["desktopId"].is_number());
+    assert!(reminders(ring.clone()).is_null());
+    assert_eq!(reminders(json!({"act":"list"}))[0], reminder);
+
+    reminder["state"] = json!("waiting");
+    reminders(json!({"act":"save","reminder":reminder}));
+    assert!(reminders(ring.clone()).is_null());
+    reminder["laterUntil"] = json!(u64::MAX);
+    reminders(json!({"act":"save","reminder":reminder}));
+    assert!(reminders(ring.clone()).is_null());
+    assert_eq!(reminders(json!({"act":"list"}))[0], reminder);
+    reminder["laterUntil"] = json!(1);
+    reminders(json!({"act":"save","reminder":reminder}));
+    let second = reminders(ring.clone());
+    assert_eq!(second["desktopAlert"], "unavailable");
+    assert_ne!(second["desktopId"], first["desktopId"]);
+    assert!(reminders(ring).is_null());
 }
 
 #[test]

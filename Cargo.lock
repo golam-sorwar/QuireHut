@@ -1808,7 +1808,7 @@ dependencies = [
 
 [[package]]
 name = "ff-broker"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "base64 0.23.1",
  "ff-core",
@@ -1826,13 +1826,14 @@ dependencies = [
  "tempfile",
  "ts-rs",
  "windows",
+ "windows-core",
  "windows-sys 0.101.0",
  "zip",
 ]
 
 [[package]]
 name = "ff-cli"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "base64 0.23.1",
  "clap",
@@ -1852,7 +1853,7 @@ dependencies = [
 
 [[package]]
 name = "ff-convert"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "base64 0.23.1",
  "crc32fast",
@@ -1884,7 +1885,7 @@ dependencies = [
 
 [[package]]
 name = "ff-core"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "serde",
  "serde_json",
@@ -1894,7 +1895,7 @@ dependencies = [
 
 [[package]]
 name = "ff-export"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "ff-core",
  "flate2",
@@ -1912,7 +1913,7 @@ dependencies = [
 
 [[package]]
 name = "ff-harness"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "ff-broker",
  "serde_json",
@@ -1920,7 +1921,7 @@ dependencies = [
 
 [[package]]
 name = "ff-imaging"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "avif-serialize",
  "ff-core",
@@ -1949,7 +1950,7 @@ dependencies = [
 
 [[package]]
 name = "ff-jobs"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "ff-core",
  "ff-export",
@@ -1963,7 +1964,7 @@ dependencies = [
 
 [[package]]
 name = "ff-mail"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "base64 0.23.1",
  "ff-core",
@@ -1978,7 +1979,7 @@ dependencies = [
 
 [[package]]
 name = "ff-pdf"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "cms",
  "der",
@@ -2008,7 +2009,7 @@ dependencies = [
 
 [[package]]
 name = "ff-resize"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "fast_image_resize",
  "image",
@@ -2016,11 +2017,11 @@ dependencies = [
 
 [[package]]
 name = "ff-translate"
-version = "1.3.2"
+version = "1.3.3"
 
 [[package]]
 name = "ff-worker"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "ff-convert",
  "ff-core",
@@ -4064,6 +4065,7 @@ checksum = "d49e936b501e5c5bf01fda3a9452ff86dc3ea98ad5f283e1455153142d97518c"
 dependencies = [
  "bitflags",
  "block2",
+ "libc",
  "objc2",
  "objc2-core-foundation",
  "objc2-core-graphics",
@@ -4964,7 +4966,7 @@ dependencies = [
 
 [[package]]
 name = "quirehut-desktop"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "arboard",
  "ashpd",

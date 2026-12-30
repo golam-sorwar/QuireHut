@@ -8,6 +8,8 @@ import { sourceGap } from '@/lib/system-care/apps/summary';
 import { call } from '@/lib/bridge';
 import CareIcon from '../CareIcon.vue';
 import NativeAppIcon from '../NativeAppIcon.vue';
+import LoginItems from './LoginItems.vue';
+import OrphanFiles from './OrphanFiles.vue';
 import AppIcon from '@/components/AppIcon.vue';
 
 const props = defineProps<{ context: SystemCareContext; inventory: AppsInventory | null; loading: boolean; error: string }>();
@@ -17,6 +19,7 @@ const scope = ref<Answer | 'guides'>();
 const key = ref('');
 const expanded = ref(false);
 const busy = ref(false);
+const panel = ref<'login' | 'orphans'>();
 const message = ref('');
 const shown = ref(48);
 const rows = computed(() => [
@@ -108,10 +111,25 @@ async function act(row: SceneItem) {
       >
         <AppIcon name="info" :size="16" />{{ scope === 'guides' ? 'See findings' : 'More to check' }}
       </button>
+      <button type="button" class="again" data-testid="sc-show-login" :disabled="!enabled" @click="panel = 'login'">
+        Your login items
+      </button>
+      <button
+        v-if="context.snapshot?.platform !== 'windows'"
+        type="button"
+        class="again"
+        data-testid="sc-show-orphans"
+        :disabled="!enabled"
+        @click="panel = 'orphans'"
+      >
+        Files without an app
+      </button>
       <button type="button" class="again" :disabled="!enabled" @click="emit('refresh')">
         <AppIcon name="retry" :size="16" />Check again
       </button>
     </div>
+    <LoginItems v-if="panel === 'login'" @close="panel = undefined" />
+    <OrphanFiles v-else-if="panel === 'orphans'" @close="panel = undefined" />
     <div class="filters" aria-label="Filter by assessment" role="group">
       <button
         v-for="chip in chips"

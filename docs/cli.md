@@ -40,6 +40,8 @@ quirehut-cli copy /media/card --to ~/Pictures --report copied.csv
 
 For a long batch, choose a new file for `--state`. After interruption, use `--retry-failed` with that file and the same inputs, settings and destination. Keep the progress file beside the state file until recovery finishes.
 
+With `--retry-failed`, `--conflict replace` saves a numbered copy when the name is taken. This keeps earlier inputs and results intact.
+
 For a list of files to transfer, choose a new output name. Choose a progress file separate from the list and the transferred files. Names differing only in letter case are reserved too.
 
 Before a folder sync that deletes files, review the preview. Then supply `--max-deletes N` alongside both deletion confirmations.
@@ -51,7 +53,11 @@ When comparing spreadsheets with `--date`, use `--left-dates` and `--right-dates
 ```sh
 quirehut-cli api project.json --environment Local
 quirehut-cli api project.json --environment Local --data cases.csv --junit results.xml
+quirehut-cli api project.json --environment Local --request 2,4
+quirehut-cli api project.json --environment Local --request 2 --check 3
 ```
+
+Request and check numbers start at one. Selected requests run once per data row in project order. Include any earlier request that supplies a needed value. Select a single request to run one of its checks.
 
 Start the local server first. Set secret values through the environment of the process. A slot called `access-token` uses `QUIREHUT_SECRET_ACCESS_TOKEN`. Use a local API key, Basic or Bearer. Review protected writes before adding `--allow-writes`. A failed request or check returns a nonzero exit status. OAuth, desktop file selections and other servers are outside this command.
 

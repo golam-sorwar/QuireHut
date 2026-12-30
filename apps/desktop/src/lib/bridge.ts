@@ -221,6 +221,16 @@ interface Results {
   careAppRemove: CareAppReview;
   careAppVerify: CareAppReview;
   careAppDismiss: null;
+  careAppBatchRemove: import('@/bindings/CareAppBatchOutcome').CareAppBatchOutcome[];
+  careAppRelated: import('@/bindings/CareRelatedReview').CareRelatedReview;
+  careAppTrashRelated: import('@/bindings/CareRelatedOutcome').CareRelatedOutcome[];
+  careOrphans: import('@/bindings/CareOrphans').CareOrphans;
+  careTrashOrphans: import('@/bindings/CareRelatedOutcome').CareRelatedOutcome[];
+  careQuitApp: boolean;
+  careLoginItems: import('@/bindings/CareLoginItem').CareLoginItem[];
+  careSetLoginItem: boolean;
+  careRepairs: import('@/bindings/CareRepairTask').CareRepairTask[];
+  careRunRepair: import('@/bindings/CareRepairResult').CareRepairResult;
   careLeftovers: CarePlan;
   careMonitor: CareMonitorStatus;
   careSetMonitor: CareMonitorStatus;
@@ -238,6 +248,11 @@ interface Results {
   carePrivacySettings: null;
   careVitals: CareVitals;
   careSpace: import('@/bindings/CareFolder').CareFolder;
+  careSavedMap: import('@/bindings/CareSavedMap').CareSavedMap | null;
+  careSnapshots: import('@/bindings/CareSnapshots').CareSnapshots;
+  careMapBrowse: import('@/bindings/CareMapView').CareMapView;
+  careMapAct: null;
+  careHomeDuplicates: CareDuplicates;
   careCompareArchive: import('@/bindings/CareArchiveComparison').CareArchiveComparison;
   careCopyReview: CarePlan;
   careVolumeUse: import('@/bindings/CareFileUse').CareFileUse | null;
@@ -251,12 +266,15 @@ interface Results {
   careProjectCaches: CarePlan;
   careDuplicates: CareDuplicates;
   careCaches: CarePlan;
+  careFolders: CarePlan;
   careCopies: CarePlan | null;
   careApply: CareResult;
   careDismiss: null;
+  careNothingInstalling: null;
   careRecovery: CareRecovery;
   careShowRecovery: null;
   careRestore: CareResult;
+  careTrashItems: CareResult;
   careDiscardCache: CareResult;
   careHistory: CareHistoryReview;
   cancelSystemCare: null;
@@ -282,6 +300,7 @@ interface Results {
   /** Depends on what is asked, see `lib/markdown/desk`. */
   markdown: unknown;
   linkFile: string;
+  rememberTables: null;
   openPlace: OpenedFile;
   findPlace: FileRefStatus;
   notebook: unknown;
@@ -891,16 +910,38 @@ export async function globalShortcutInfo(): Promise<GlobalShortcutInfo> {
     platform: '',
   }));
 }
-/** Keeps the words of the small window as a note and closes it. `show` brings the large window to the front. */
-export async function quickNote(title: string, text: string, show = false): Promise<void> {
-  if (!native) return;
+type QuickDraft = { revision: string; text: string };
+/** No argument reads the single local draft. Null means recovery is off. */
+export async function quickDraft(edit?: QuickDraft): Promise<QuickDraft | null> {
+  if (!native) return null;
   const { invoke } = await import('@tauri-apps/api/core');
-  await invoke('quick_note', { title, text, show });
+  return invoke('quick_note', { request: edit ? { act: 'draft', ...edit } : { act: 'read' } });
+}
+/** Finish the note. False means the save succeeded but closing needs another try. */
+export async function quickNote(title: string, text: string, show: boolean, revision: string): Promise<boolean> {
+  if (!native) return true;
+  const { invoke } = await import('@tauri-apps/api/core');
+  return invoke('quick_note', { request: { act: 'finish', title, text, show, revision } });
 }
 export async function onQuickClose(handler: () => void): Promise<() => void> {
   if (!native) return () => undefined;
   const { listen: on } = await import('@tauri-apps/api/event');
   return on('quick-close', handler);
+}
+
+export async function onReminderTick(handler: () => void): Promise<() => void> {
+  if (native) {
+    const { listen } = await import('@tauri-apps/api/event');
+    return listen('reminder-tick', handler);
+  }
+  const timer = window.setInterval(handler, 30000);
+  return () => window.clearInterval(timer);
+}
+
+export async function onReminderAction(handler: (id: number, action: string) => void): Promise<() => void> {
+  if (!native) return () => undefined;
+  const { listen } = await import('@tauri-apps/api/event');
+  return listen<[number, string]>('reminder-action', ({ payload }) => handler(...payload));
 }
 
 /** A read has no argument. Only the installed application knows its login item. */

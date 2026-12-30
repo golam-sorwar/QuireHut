@@ -38,7 +38,6 @@ mod session;
 mod site_prefs;
 mod tabs;
 mod window;
-pub(crate) mod writing;
 use actions::{listen, Action};
 use navigation::{Navigation, Request};
 use tabs::{Page, Tabs};
@@ -101,7 +100,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
     let mut editor = editor::Editor::default();
     // Return so that the views are dropped before the host and its profile directory.
     events.run_return(|event, _, flow| {
-        *flow = tabs.resource_flow();
+        *flow = tabs.wait_flow();
         #[cfg(target_os = "linux")]
         let pane_click = matches!(&event, Event::UserEvent(Action::Pane(_)));
         // The owner must commit the same close request after saving settings.
@@ -126,7 +125,8 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                 tabs.dialog = false;
                 let _ = toolbar.evaluate_script(&format!("window.cancelDraftClose?.('{prompt}')"));
                 let _ = host.layout(&toolbar, &tabs);
-                return;
+                if !started { return; }
+                Action::ResourceTick
             }
             Event::UserEvent(Action::Commit(id)) if owner_close == Some(id) => {
                 let Some(revision) = prepared_revision.take() else { return };
@@ -164,11 +164,22 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                 Action::Exit
             }
             _ if prepared_revision.is_some() => return,
-            Event::UserEvent(Action::Recovery(enabled)) => {
-                restore_pending = enabled && (!started || !editor.enabled || tabs.private());
+            Event::UserEvent(Action::RecoveryOff(id)) => {
+                // Only this loop knows that any in-flight checkpoint has finished.
+                restore_pending = false;
+                tabs.article_recovery_off();
+                if pad.configure(None, false).is_ok() {
+                    close_reply(id, "applied");
+                    if started { pad.show(&toolbar, "", false); }
+                }
+                if !started { return; }
+                Action::ResourceTick
+            }
+            Event::UserEvent(Action::RecoveryOn) => {
+                restore_pending = !started || !editor.enabled || tabs.private();
                 if !restore_pending {
-                    let result = pad.configure(root.as_deref(), enabled);
-                    if started { pad.show(&toolbar, result.err().unwrap_or_default(), enabled); }
+                    let result = pad.configure(root.as_deref(), true);
+                    pad.show(&toolbar, result.err().unwrap_or_default(), true);
                 }
                 return;
             }
@@ -188,25 +199,30 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                         }
                     }
                 }
+                pad.report_checkpoint(&toolbar, revision);
                 return;
             }
             Event::UserEvent(Action::Receipt(id, revision, outcome)) => {
+                use draft::Receipt;
                 let message = match outcome {
-                    Some(true) => "Opened in Markdown Studio. A recovery copy is available.",
-                    Some(false) => "Opened in Markdown Studio. Save your document before closing.",
-                    None => "Markdown Studio could not confirm this text. Keep a copy before closing.",
+                    Receipt::Durable => "Opened in Markdown Studio. A recovery copy is available.",
+                    Receipt::Opened => "Opened in Markdown Studio. Save your document before closing.",
+                    Receipt::Unconfirmed => "Markdown Studio could not confirm this text. Keep a copy before closing.",
+                    Receipt::Closed => "The Studio document closed. Copy your draft or edit it to send again.",
                 };
-                let durable = outcome == Some(true);
-                if pad.receipt(&id, revision, durable) {
-                    let _ = toolbar.evaluate_script(&format!("window.draftReceipt?.({revision},{durable},{})", serde_json::json!(message)));
-                } else if tabs.studio_source().is_some_and(|(_, doc)| doc == revision)
-                    && tabs.readers.active().transfer.as_ref() == Some(&id) {
-                    let _ = toolbar.evaluate_script(&format!("window.articleReceipt?.({})", serde_json::json!(message)));
+                if pad.receipt(&id, revision, outcome) {
+                    let durable = outcome == Receipt::Durable;
+                    let opened = durable || outcome == Receipt::Opened;
+                    let closed = outcome == Receipt::Closed;
+                    let _ = toolbar.evaluate_script(&format!("window.draftReceipt?.({revision},{durable},{},{opened},{closed})", serde_json::json!(message)));
+                    return;
                 }
-                return;
+                if tabs.article_receipt(&id, revision, outcome).is_none() { return; }
+                Action::ResourceTick
             }
             Event::UserEvent(Action::Acknowledge(revision)) => {
                 if let Err(error) = pad.acknowledge(revision) { pad.show(&toolbar, error, false); }
+                pad.report_checkpoint(&toolbar, revision);
                 return;
             }
             Event::NewEvents(tao::event::StartCause::ResumeTimeReached { .. }) => Action::ResourceTick,
@@ -388,9 +404,9 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                 if let Some(id) = owner_close.take() { close_reply(id, "stay"); }
                 pending = None;
                 tabs.dialog = false;
-                *flow = tabs.resource_flow();
                 let _ = host.layout(&toolbar, &tabs);
-                return;
+                // A Studio reply may have settled while the question was in front.
+                Action::ResourceTick
             }
             Event::UserEvent(action) => action,
             _ => return,
@@ -418,7 +434,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
             if tabs.dialog
                 && !matches!(
                     action,
-                    Action::Writing(editor::Event::Enable(_) | editor::Event::Loaded(_) | editor::Event::Result(..))
+                    Action::Writing(editor::Event::Enable(..) | editor::Event::Loaded(_) | editor::Event::Result(..))
                         | Action::Navigate(Request::Finished(..))
                         | Action::Memory(_)
                 )
@@ -472,6 +488,8 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
         let mut library_notice = None;
         let resource_update = matches!(action, Action::ResourceTick | Action::Memory(_));
         let ready = matches!(action, Action::Ready);
+        let reset_editor = !resource_update && !matches!(action,
+            Action::Writing(_) | Action::SendDraft(..) | Action::ShowDraft(_) | Action::Focus | Action::Ready | Action::Appearance(_));
         let restore_focus = matches!(action, Action::Writing(editor::Event::Finish(_)));
         #[cfg(feature = "project-preview")]
         let restore_focus = restore_focus || matches!(action, Action::Writing(editor::Event::Applied(_, true)))
@@ -479,20 +497,18 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
         #[cfg(feature = "project-preview")]
         let focus_review = matches!(action, Action::Navigate(Request::Link(..)));
         #[cfg(feature = "project-preview")]
-        if editor.source.is_some()
-            && (matches!(action, Action::Writing(editor::Event::Enable(false)))
-                || (!resource_update && !matches!(action, Action::Writing(_) | Action::Focus | Action::Ready | Action::Appearance(_))))
+        if editor.source.is_some() && (matches!(action, Action::Writing(editor::Event::Enable(false, _))) || reset_editor)
         {
             if let Some(project) = &tabs.readers.active().project {
                 project.finish_site_selection(0, None, proxy.clone());
             }
         }
-        if !resource_update && !matches!(action, Action::Writing(_) | Action::Focus | Action::Ready | Action::Appearance(_)) {
+        if reset_editor {
             editor.reset(&toolbar);
         }
         let interrupts = match &action {
             Action::Reader(readers::Command::Tab(op, id)) => {
-                matches!(*op, "select-tab" | "duplicate-tab")
+                matches!(*op, "select-tab" | "wake-tab" | "duplicate-tab")
                     || (matches!(*op, "close-tab" | "reset-tab") && tabs.in_reader() && tabs.readers.active().id == *id)
             }
             Action::Close(p) => tabs.selected == Some(*p),
@@ -532,9 +548,21 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
             }
             Action::Navigate(req) => {
                 let tab = tabs.readers.active().id;
-                nav.handle(req, &mut tabs, &mut library, &host, &proxy, |html, id| {
-                    host.build(Document::Fixture(Page::Web), Some(proxy.clone()), Some((html, id, tab)))
-                });
+                // A retry can arrive even after a wake review started fetching.
+                // Keep the review rather than replacing an unconfirmed article.
+                let waiting = tabs.readers.active().article_deadline().is_some();
+                let notice = "Waiting for Markdown Studio. Try opening the page again shortly.";
+                if waiting && matches!(req, Request::Confirm(_, false)) {
+                    studio_notice = Some(notice);
+                } else {
+                    let req = match req {
+                        Request::Finished(id, Ok(_)) if waiting => Request::Finished(id, Err(notice)),
+                        other => other,
+                    };
+                    nav.handle(req, &mut tabs, &mut library, &host, &proxy, |html, id| {
+                        host.build(Document::Fixture(Page::Web), Some(proxy.clone()), Some((html, id, tab)))
+                    });
+                }
             }
             Action::Reader(readers::Command::Tab("reset-tab", id)) => tabs.reset_session(id),
             Action::Reader(readers::Command::RestoreSession) => {
@@ -656,29 +684,47 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                 }
             }
             // A private page must not end up in the recovery files of the Studio.
-            Action::SendDraft(..) | Action::SendArticle(_, _) if !connected || tabs.private() => {}
-            action @ (Action::SendDraft(..) | Action::SendArticle(_, _)) => {
+            action @ (Action::SendDraft(..) | Action::SendArticle(..) | Action::ShowDraft(_) | Action::ShowArticle(..)) => {
+                if !connected || tabs.private() { return; }
+                let show = matches!(action, Action::ShowDraft(_) | Action::ShowArticle(..));
+                let draft = match &action {
+                    Action::SendDraft(revision, _) | Action::ShowDraft(revision) => Some(*revision),
+                    _ => None,
+                };
+                // Only a confirmed transfer can be shown. The broker verifies its
+                // original bytes and refuses a closed session rather than recreating it.
                 let frame = match action {
                     Action::SendDraft(revision, text) if editor.enabled => pad.send(revision, &text),
-                    Action::SendArticle(id, document) => tabs.send_article(id, document),
+                    Action::ShowDraft(revision) if editor.enabled => pad.show_sent(revision),
+                    Action::ShowArticle(id, document) if matches!(tabs.readers.active().transfer.as_ref().map(|t| t.state), Some(readers::ArticleState::Opened | readers::ArticleState::Durable)) => tabs.send_article(id, document, nav.studio_review(id)),
+                    Action::SendArticle(id, document) => tabs.send_article(id, document, nav.studio_review(id)),
                     _ => Err("The article changed. Choose Send to Studio again."),
                 };
-                studio_notice = Some(match frame {
-                    Ok(frame) => {
-                        use std::io::Write;
-                        let mut out = std::io::stdout().lock();
-                        if out.write_all(frame.as_bytes()).and_then(|()| out.flush()).is_ok() {
-                            "Check Markdown Studio for your text."
-                        } else {
-                            "Could not send to Markdown Studio."
+                let result = frame.and_then(|frame| {
+                    use std::io::Write;
+                    let mut out = std::io::stdout().lock();
+                    if out.write_all(frame.as_bytes()).and_then(|()| out.flush()).is_err() {
+                        if draft.is_none() {
+                            if let Some(sent) = &mut tabs.readers.active_mut().transfer {
+                                sent.state = readers::ArticleState::Retry;
+                            }
                         }
+                        return Err("Could not send to Markdown Studio.");
                     }
-                    Err(reason) => reason,
+                    if show { let _ = writeln!(out, "return-to-app"); }
+                    Ok(())
                 });
+                if let Some(revision) = draft {
+                    if let Err(reason) = result {
+                        let _ = toolbar.evaluate_script(&format!("window.draftReceipt?.({revision},false,{},false)", serde_json::json!(reason)));
+                    }
+                    return;
+                }
+                studio_notice = result.err();
             }
             Action::ChromeHeight(_) | Action::Overlay(_) | Action::ReturnToApp | Action::Edited(..) | Action::Ready | Action::Exit
             | Action::KeepDraft(_) | Action::DiscardDraft(..) | Action::AskingDraft(_)
-            | Action::Recovery(_) | Action::Prepare(_) | Action::ReviewClose(_) | Action::Commit(_) | Action::CancelClose(_) | Action::Disconnected
+            | Action::RecoveryOn | Action::RecoveryOff(_) | Action::Prepare(_) | Action::ReviewClose(_) | Action::Commit(_) | Action::CancelClose(_) | Action::Disconnected
             | Action::SaveDraft(..) | Action::MatchDraft(..) | Action::Receipt(..) | Action::Acknowledge(_) => {}
         }
         // The saved choice for a site holds however its review began.
@@ -690,7 +736,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
             project.enable_writing(editor.enabled && !tabs.private() && editor.target.is_none() && !tabs.dialog);
         }
         tabs.update_resources(&proxy);
-        *flow = tabs.resource_flow();
+        *flow = tabs.wait_flow();
         if !resource_update && host.layout(&toolbar, &tabs).is_err() {
             *flow = ControlFlow::Exit;
             return;
@@ -746,7 +792,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
         snapshot["session"] = session_store.snapshot(tabs.private());
         snapshot["split"] = tabs.readers.split_tab().map(|t| t.id.to_string()).into();
         snapshot["splitLeft"] = tabs.readers.panes().map(|(left, _)| left.id.to_string()).into();
-        snapshot["studioSource"] = tabs.studio_source().map(|(id, document)| format!("{id}:{document}")).into();
+        tabs.studio_snapshot(&mut snapshot, nav.studio_review(tabs.readers.active().id));
         if let Some(note) = studio_notice.take() {
             snapshot["studioNotice"] = note.into();
         }

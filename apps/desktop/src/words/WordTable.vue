@@ -2,7 +2,7 @@
 import { computed, ref, watch, type CSSProperties } from 'vue';
 import ModalDialog from '@/components/ModalDialog.vue';
 import LinkedTable from '@/notes/links/LinkedTable.vue';
-import { linkOf, lookCss, mergeLook, tableBlock, type Grid } from './layout';
+import { linkOf, lookCss, mergeLook, spreadsheetCopy, tableBlock, tableRows, type Grid, type TableDesign } from './layout';
 import type { Block, BorderLook, Look, TableLook } from './review';
 const props = defineProps<{
   grid: Grid;
@@ -18,10 +18,19 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{ change: [block: Block, typed?: { place: string; before: string; after: string }]; select: [] }>();
 const place = computed(() => linkOf(props.grid));
+const copied = computed(() => spreadsheetCopy(props.grid));
 const column = ref(0),
   row = ref(0),
   removing = ref<'row' | 'column'>();
 const columns = computed(() => props.grid.rows[0]!.length);
+// The file's resolved cells describe the old layout, not edits made after reopening a table.
+const imported = computed(() => (props.locked || props.grid.original ? props.tableLook : undefined));
+const design = computed<TableDesign>(() => props.grid.design ?? {});
+const tableStyle = computed<CSSProperties>(() => ({
+  width: design.value.width ? design.value.width + '%' : undefined,
+  marginLeft: design.value.position ? 'auto' : undefined,
+  marginRight: design.value.position === 'center' ? 'auto' : undefined,
+}));
 function borderRule(edge?: BorderLook): string | undefined {
   if (!edge) return undefined;
   const color = /^[0-9a-fA-F]{6}$/.test(edge.color) ? '#' + edge.color : '#000000';
@@ -36,10 +45,27 @@ function thicker(edge?: BorderLook): string {
   return wanted ? `${wanted - Math.max(1, Math.floor(wanted * dots + 0.001)) / dots}px` : '0px';
 }
 function cellStyle(i: number, j: number): CSSProperties {
-  const cell = props.tableLook?.cells?.[i]?.[j];
+  const cell = imported.value?.cells?.[i]?.[j];
   // A new table has lines of the simplest height, as it is written.
   const css: CSSProperties = lookCss(mergeLook(props.normal, cell?.text ?? { lineHeight: '1' }), 'inline');
   (css as Record<string, string>)['--thicker'] = thicker(cell ? (cell.borderBottom ?? cell.borderTop) : undefined);
+  if (!imported.value) {
+    const { heading, striped, borders, padding, vertical, columns } = design.value;
+    if (i === 0 && props.grid.header) {
+      css.fontWeight = 'bold';
+      css.backgroundColor = heading ? '#' + heading : '#e8efff';
+      if (heading) css.color = '#ffffff';
+    } else if (striped && i % 2 === 1) css.backgroundColor = '#f1f5f9';
+    if (borders === 'rows') css.borderInline = 'none';
+    if (borders === 'none') {
+      css.border = 'none';
+      css['--thicker'] = '0px';
+    }
+    if (padding != null) css.padding = padding + 'pt';
+    if (vertical) css.verticalAlign = vertical === 'center' ? 'middle' : 'bottom';
+    if (columns?.[j]) css.textAlign = columns[j];
+    return css;
+  }
   if (cell?.shading && /^[0-9a-fA-F]{6}$/.test(cell.shading)) css.backgroundColor = '#' + cell.shading;
   if (cell?.borderTop) css.borderTop = borderRule(cell.borderTop);
   if (cell?.borderRight) css.borderRight = borderRule(cell.borderRight);
@@ -55,7 +81,7 @@ function cellStyle(i: number, j: number): CSSProperties {
   return css;
 }
 function colWidth(j: number): string | undefined {
-  const w = props.grid.widths?.[j] ?? props.tableLook?.widths?.[j];
+  const w = imported.value?.widths?.[j] ?? props.grid.widths?.[j];
   return w ? w + '%' : undefined;
 }
 const merged = computed(() => props.grid.spans?.some((r) => r.some((v) => v !== 1)));
@@ -69,14 +95,38 @@ watch(
   },
 );
 function patch(fn: (g: Grid) => void) {
-  if (props.locked || props.disabled) return;
+  if (props.locked || props.disabled || props.grid.original) return;
   const grid = {
     ...props.grid,
     rows: props.grid.rows.map((r) => [...r]),
     spans: props.grid.spans?.length ? props.grid.spans.map((r) => [...r]) : undefined,
+    design: props.grid.design && { ...props.grid.design, columns: props.grid.design.columns?.slice() },
   };
   fn(grid);
-  emit('change', tableBlock(grid));
+  if (grid.design) {
+    if (!grid.header) delete grid.design.heading;
+    if (grid.rows.length === 1) delete grid.design.striped;
+  }
+  emit('change', tableBlock(grid, place.value || copied.value ? 'copy' : undefined));
+}
+
+function option(key: keyof TableDesign, event: Event) {
+  const input = event.target as HTMLInputElement;
+  if (!input.validity.valid) {
+    input.reportValidity();
+    input.value = String(design.value[key] ?? '');
+    return;
+  }
+  patch((g) => {
+    const d: TableDesign = (g.design ??= {});
+    if (key === 'columns') {
+      const align = input.value;
+      if (!d.columns?.length) d.columns = g.rows[0]!.map(() => '');
+      d.columns[column.value] = align === 'center' || align === 'right' ? align : '';
+    } else if (key === 'striped' || key === 'keepRows') d[key] = input.checked;
+    else if (key === 'width' || key === 'padding') d[key] = input.value ? input.valueAsNumber : undefined;
+    else Object.assign(d, { [key]: input.value });
+  });
 }
 
 function select(i: number, j: number) {
@@ -90,7 +140,7 @@ function cell(i: number, j: number, e: Event) {
     after = (e.target as HTMLTextAreaElement).value;
   const rows = props.grid.rows.map((r) => [...r]);
   rows[i]![j] = after;
-  emit('change', tableBlock({ ...props.grid, rows }), { place: i + ':' + j, before, after });
+  emit('change', tableBlock({ ...props.grid, rows }, copied.value ? 'copy' : undefined), { place: i + ':' + j, before, after });
 }
 function merge() {
   patch((g) => {
@@ -116,6 +166,7 @@ function remove() {
       g.spans?.splice(row.value, 1);
     } else {
       for (const r of g.rows) r.splice(column.value, 1);
+      g.design?.columns?.splice(column.value, 1);
       delete g.spans;
       delete g.widths;
     }
@@ -138,15 +189,19 @@ function width(e: Event) {
     <template v-if="place">
       <LinkedTable
         :place="place"
-        :save="async () => !disabled"
+        :disabled="disabled || locked"
+        :prepare="tableRows"
+        :save="async () => !disabled && !locked"
         @apply="(next) => emit('change', tableBlock({ ...grid, rows: next.table! }, next))"
       />
-      <p class="muted">Refresh works in this tab. The saved document keeps the displayed values.</p>
-      <button class="btn quiet" :disabled="disabled" @click="patch(() => {})">Detach and edit</button>
+      <p class="muted">
+        The Word file keeps only the values. With recent files on, QuireHut remembers the link on this computer.
+      </p>
+      <button class="btn quiet" :disabled="disabled || locked" @click="patch(() => {})">Detach and edit</button>
     </template>
     <template v-else>
       <div>
-        <table :class="{ 'styled-table': !!tableLook }" :aria-label="name">
+        <table :style="tableStyle" :aria-label="copied ? name + ' · Spreadsheet copy' : name">
           <colgroup>
             <col v-for="(_, j) in grid.rows[0]" :key="j" :style="{ width: colWidth(j) }" />
           </colgroup>
@@ -182,14 +237,109 @@ function width(e: Event) {
         </table>
       </div>
       <div v-if="active" class="beside">
+        <small v-if="copied">Spreadsheet copy · Changes in the spreadsheet won’t update this table.</small>
         <small v-if="locked">Original table · Kept as it is</small>
         <small v-else-if="grid.original">Edit cell text here. The original table layout stays in the copy.</small>
         <details v-else>
           <summary>Table options · Row {{ row + 1 }}, column {{ column + 1 }}</summary>
           <fieldset :disabled="disabled">
+            <legend>Appearance</legend>
             <label
               ><input type="checkbox" :checked="grid.header" @change="patch((g) => (g.header = !g.header))" /> Heading row</label
             >
+            <label v-if="grid.header"
+              >Heading colour
+              <select aria-label="Heading colour" :value="design.heading ?? ''" @change="option('heading', $event)">
+                <option value="">Light blue</option>
+                <option value="1E3A5F">Navy</option>
+                <option value="115E59">Teal</option>
+                <option value="63396B">Plum</option>
+              </select>
+            </label>
+            <label
+              >Borders
+              <select aria-label="Table borders" :value="design.borders ?? ''" @change="option('borders', $event)">
+                <option value="">Grid</option>
+                <option value="rows">Rows only</option>
+                <option value="none">None</option>
+              </select>
+            </label>
+            <label
+              ><input
+                type="checkbox"
+                aria-label="Shade alternate rows"
+                :disabled="grid.rows.length < 2"
+                :checked="design.striped"
+                @change="option('striped', $event)"
+              />
+              Shade alternate rows</label
+            >
+          </fieldset>
+          <fieldset :disabled="disabled">
+            <legend>Layout</legend>
+            <label
+              >Table width
+              <input
+                type="number"
+                min="25"
+                max="100"
+                placeholder="—"
+                title="25 to 100%. Clear for the standard width."
+                aria-label="Table width (%)"
+                :value="design.width"
+                @change="option('width', $event)"
+              />%</label
+            >
+            <label
+              >Table position
+              <select aria-label="Table position" :value="design.position ?? ''" @change="option('position', $event)">
+                <option value="">Left</option>
+                <option value="center">Centre</option>
+                <option value="right">Right</option>
+              </select>
+            </label>
+            <label
+              >Cell padding
+              <input
+                type="number"
+                min="0"
+                max="12"
+                placeholder="—"
+                title="0 to 12 points. Clear for the standard spacing."
+                aria-label="Cell padding (pt)"
+                :value="design.padding"
+                @change="option('padding', $event)"
+              />
+              pt</label
+            >
+            <label
+              >Vertical alignment
+              <select aria-label="Vertical alignment" :value="design.vertical ?? ''" @change="option('vertical', $event)">
+                <option value="">Top</option>
+                <option value="center">Middle</option>
+                <option value="bottom">Bottom</option>
+              </select>
+            </label>
+            <label
+              ><input
+                type="checkbox"
+                aria-label="Keep each row together"
+                :checked="design.keepRows"
+                @change="option('keepRows', $event)"
+              />
+              Keep each row together in Word and PDF</label
+            >
+          </fieldset>
+          <fieldset :disabled="disabled">
+            <legend>Rows and columns</legend>
+            <label
+              >Column alignment
+              <select aria-label="Column alignment" :value="design.columns?.[column] ?? ''" @change="option('columns', $event)">
+                <option value="">Left</option>
+                <option value="center">Centre</option>
+                <option value="right">Right</option>
+              </select>
+            </label>
             <label v-if="columns > 1"
               >Column width
               <input
@@ -219,6 +369,7 @@ function width(e: Event) {
                 patch((g) => {
                   g.rows.forEach((r) => r.push(''));
                   g.spans?.forEach((r) => r.push(1));
+                  if (g.design?.columns?.length) g.design.columns.push('');
                   delete g.widths;
                 })
               "
@@ -272,16 +423,13 @@ td {
   padding: 3pt 5.4pt;
   vertical-align: top;
 }
-table:not(.styled-table) th {
-  background: #e8efff;
-  font-weight: bold;
-}
 textarea {
   display: block;
   field-sizing: content;
   resize: none;
   min-height: 1lh;
   font: inherit;
+  text-align: inherit;
   width: 100%;
   background: transparent;
   color: inherit;
@@ -298,6 +446,9 @@ textarea {
   z-index: 3;
   top: 100%;
   inset-inline-start: 0;
+  max-width: 100%;
+  max-height: 40vh;
+  overflow: auto;
   padding: 4px 8px;
   font-family: var(--font);
   color: #1a1d24;
@@ -314,12 +465,24 @@ summary {
   color: #0563c1;
 }
 fieldset {
+  min-width: 0;
+  margin: 0;
   padding: 8px 0;
   border: none;
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
   align-items: center;
+}
+legend {
+  font-weight: 600;
+  padding-top: 8px;
+}
+label {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
 }
 input[type='number'] {
   width: 5em;

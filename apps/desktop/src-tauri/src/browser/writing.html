@@ -165,6 +165,7 @@
   const get = id => document.getElementById(id);
   const emit = msg => window.ipc.postMessage(msg);
   const scratch = get('scratch'), draft = get('draft'), menu = get('draftMenu'), popup = get('rewritePopup');
+  const cancel = get('cancelRewrite');
   const original = get('originalText'), result = get('suggestion'), provider = get('provider'), action = get('rewriteAction');
   const notice = get('writerNotice'), model = get('modelName'), draftNotice = get('draftNotice');
   const language = get('targetLanguage'), instruction = get('customInstruction');
@@ -221,12 +222,15 @@
   let enabled = false, local = false, home = false, opening = false;
   let revision = 0, target = null, undo = null, pending = false;
   get('home').before(scratch);
-  const closeDraft = get('closeDraft'), sendOnClose = get('sendDraftOnClose');
+  const closeDraft = get('closeDraft'), sendOnClose = get('sendDraftOnClose'), discard = get('discardDraft');
   const recoveryNotice = get('recoveryNotice'), retry = get('retryDraft'), replaceSaved = get('replaceSavedDraft');
   const recoveryOff = recoveryNotice.textContent, recoveryOn = 'Draft recovery is on for this device.';
   // A late recovery record can advance the stored version without changing the
   // selection or invalidating an undoable edit in this window.
   let version = 0, recovery = false, publicWriting = null, conflict = null, unsaved = false;
+  // An empty edit leaves the last nonempty write in place. Until the helper
+  // replies, closing must account for that write even if it is still queued.
+  let checkpointVersion = 0, pendingVersion = 0, durableVersion = 0;
   let deferredRecovery = null;
   let pauseTimer, deadline;
   function showRecovery(message) {
@@ -247,8 +251,23 @@
     unsaved = false;
     retry.hidden = true;
     showRecovery(recoveryOn);
+    if (draft.value) pendingVersion = version;
     emit('save-draft:' + version + ':' + draft.value);
   }
+  function setCheckpoint(savedRevision) {
+    pendingVersion = 0;
+    checkpointVersion = savedRevision;
+    discard.disabled = false;
+  }
+  window.draftCheckpoint = (attemptedVersion,savedRevision) => {
+    const cleared = !draft.value && attemptedVersion === version && (pendingVersion || checkpointVersion);
+    // A Studio receipt authorizes removal but only the helper knows whether it succeeded.
+    const acknowledged = !pendingVersion && attemptedVersion === durableVersion && attemptedVersion === checkpointVersion;
+    if (acknowledged && attemptedVersion && !savedRevision && attemptedVersion === version && recovery && !conflict) {
+      showRecovery('Browser removed its recovery copy after the transfer.');
+    }
+    if (cleared || acknowledged || attemptedVersion === pendingVersion) setCheckpoint(savedRevision);
+  };
   function scheduleSave() {
     if (!canSave()) return;
     clearTimeout(pauseTimer);
@@ -260,11 +279,20 @@
     emit('match-draft:' + saved.revision + ':' + saved.transferId);
   }
   window.draftRecovery = (on,saved,message) => {
+    // Changing recovery revokes the helper's receipt, not the transfer ID.
+    if (recovery !== on && transfer !== 'closed') {
+      studioVersion = undefined;
+      if (transfer !== 'send') studioAction('retry','Recovery changed. Retry to confirm the draft in Markdown Studio.');
+    }
     recovery = on;
     retry.hidden = true;
     deferredRecovery = null;
+    if (!on || saved) setCheckpoint(0);
     if (!on) {
       stopSaving();
+      // Opting out can remove both recovery copies before cleanup fails.
+      durableVersion = 0;
+      unsaved = !!draft.value;
       conflict = saved && saved.text !== draft.value ? saved : null;
       replaceSaved.hidden = true;
       showRecovery(message ? message + ' ' + recoveryOff : recoveryOff);
@@ -279,8 +307,12 @@
       if (!revision && !draft.value) draft.value = saved.text;
       conflict = draft.value !== saved.text ? saved : null;
       version = Math.max(version,saved.revision + Number(!!conflict));
-      unsaved = version > saved.revision;
-      if (!conflict) matchDraft(saved);
+      if (studioVersion !== version && transfer !== 'send') studioAction('send');
+      unsaved = version > saved.revision && version !== durableVersion;
+      if (!conflict) {
+        checkpointVersion = saved.revision;
+        matchDraft(saved);
+      }
     }
     replaceSaved.hidden = !conflict;
     if (conflict) {
@@ -288,7 +320,7 @@
       return;
     }
     showRecovery(message || (saved ? 'Recovered your Browser draft.' : recoveryOn));
-    retry.hidden = !message || !!saved || !revision;
+    retry.hidden = !message || !!saved || !revision || version === durableVersion;
     if (pauseTimer === undefined) scheduleSave();
   };
   retry.onclick = replaceSaved.onclick = event => {
@@ -304,39 +336,85 @@
     draft.focus();
   };
   const sendToStudio = get('sendDraftStudio'), closeStudioNotice = get('closeStudioNotice');
-  let ownerNotice = '';
+  const sendLabel = sendToStudio.textContent, sendOnCloseLabel = sendOnClose.textContent;
+  let ownerNotice = '', closedNotice = '', transfer = 'send', studioVersion, receiptTimer, draftStatus;
+  function describeTransfer() {
+    closeStudioNotice.textContent = sendOnClose.hidden ? ownerNotice :
+      transfer === 'closed' ? closedNotice :
+      transfer === 'pending' ? 'Waiting for Markdown Studio to confirm.' :
+      transfer === 'show' ? 'Show in Studio keeps Browser open and shows the existing document.' :
+      sendOnClose.textContent + ' keeps Browser open and sends only your Browser draft.';
+    if (transfer === 'closed') {
+      if (document.activeElement === sendOnClose) get('keepDraft').focus();
+      sendOnClose.hidden = true;
+    }
+  }
+  function studioAction(next,message = '') {
+    clearTimeout(receiptTimer);
+    transfer = next;
+    closedNotice = next === 'closed' ? message : '';
+    if ((ownerNotice || closedNotice) && document.activeElement === sendToStudio) draft.focus();
+    sendToStudio.hidden = !enabled || !!ownerNotice || !!closedNotice;
+    const label = {pending:'Waiting…',show:'Show in Studio',retry:'Retry'}[next];
+    sendToStudio.textContent = label || sendLabel;
+    sendOnClose.textContent = label || sendOnCloseLabel;
+    // Keep keyboard focus on the button as its action changes.
+    for (const button of [sendToStudio,sendOnClose]) button.setAttribute('aria-disabled',String(next === 'pending'));
+    draftNotice.textContent = publicWriting ? message : '';
+    if (closeDraft.open) describeTransfer();
+    // The same status area can now belong to an article or another tab.
+    const status = get('studioStatus');
+    if (!status.hidden && status.firstChild !== draftStatus) return;
+    const announce = scratch.hidden && publicWriting && next !== 'pending' && message;
+    if (announce || (draftStatus && status.firstChild === draftStatus)) {
+      status.textContent = announce || '';
+      draftStatus = status.firstChild;
+      status.hidden = !announce;
+      window.reportChrome?.();
+    }
+  }
   window.writingDisconnected = message => {
     ownerNotice = message;
-    sendToStudio.hidden = sendOnClose.hidden = true;
-    draftNotice.textContent = '';
+    if (document.activeElement === sendOnClose) get('keepDraft').focus();
+    sendOnClose.hidden = true;
+    studioAction('send');
     closeStudioNotice.textContent = message;
   };
   function sendDraft() {
-    if (ownerNotice || !publicWriting) return;
+    if (ownerNotice || !publicWriting || transfer === 'pending' || transfer === 'closed' || document.body.inert) return;
     if (!draft.value) {
       draftNotice.textContent = 'Type or paste a draft first.';
       return;
     }
-    saveDraft();
-    draftNotice.textContent = 'Sending draft to Markdown Studio…';
-    emit('send-draft-studio:' + version + ':' + draft.value);
+    const show = transfer === 'show' && studioVersion === version;
+    if (!show) saveDraft();
+    studioVersion = version;
+    studioAction('pending',show ? 'Looking for your draft in Markdown Studio…' : 'Sending draft to Markdown Studio…');
+    receiptTimer = setTimeout(() => {
+      studioAction('retry','Markdown Studio has not confirmed this draft. Retry or keep a copy.');
+    },30000);
+    emit(show ? 'show-draft:' + version : 'send-draft-studio:' + version + ':' + draft.value);
   }
   sendToStudio.onclick = sendDraft;
-  window.draftReceipt = (sentVersion,durable,message) => {
-    if (ownerNotice) return;
-    const current = sentVersion === version;
-    draftNotice.textContent = current ? message : message + ' You have newer edits.';
-    if (current && durable) {
+  window.draftReceipt = (sentVersion,durable,message,opened,closed) => {
+    if (ownerNotice || transfer === 'closed' || sentVersion !== (closed ? version : studioVersion)) return;
+    if (sentVersion !== version) {
+      if (publicWriting && !draftNotice.textContent) draftNotice.textContent = message + ' You have newer edits.';
+      return;
+    }
+    if (closed) {
+      studioVersion = sentVersion;
+      durableVersion = 0;
+      studioAction('closed',message);
+      return;
+    }
+    studioAction(opened ? 'show' : 'retry',message);
+    if (publicWriting && recovery && opened && durable && durableVersion !== sentVersion) {
       stopSaving();
       unsaved = false;
       retry.hidden = true;
+      durableVersion = sentVersion;
       emit('ack-draft:' + sentVersion);
-    }
-    if (scratch.hidden && publicWriting) {
-      const status = get('studioStatus');
-      status.textContent = draftNotice.textContent;
-      status.hidden = false;
-      window.reportChrome?.();
     }
   };
   let activePrompt, heartbeat;
@@ -366,7 +444,8 @@
       emit('discard-draft:' + prompt + ':' + discardVersion);
     }
     saveDraft();
-    if (mode === 'window' && !draft.value.length && !conflict) return approveDiscard(0);
+    const cleared = !draft.value && (pendingVersion || checkpointVersion);
+    if (mode === 'window' && !draft.value && !conflict && !cleared) return approveDiscard(0);
     const project = mode === 'project' || mode === 'projects';
     const reload = mode === 'reload' || mode === 'reload-site';
     const closingWindow = mode === 'window' || mode === 'all';
@@ -397,19 +476,32 @@
       get('closeDraftMessage').textContent = 'Unfinished files and unsaved work will be lost. Keep open to finish saving.';
     }
     get('keepDraft').textContent = reload ? 'Keep editing' : 'Keep open';
-    get('discardDraft').textContent = downloading ? 'Stop and close' : reload ? 'Discard and reload' : 'Discard and close';
+    discard.textContent = downloading ? 'Stop and close' : reload ? 'Discard and reload' : 'Discard and close';
+    discard.disabled = exiting && !draft.value && !!pendingVersion;
     if (mode === 'reset-session') {
       get('closeDraftTitle').textContent = 'Reset this session?';
       get('closeDraftMessage').textContent = session + ' will return to a blank tab. This ends sign-ins and clears cookies, site data and unsaved changes for every site in this tab. Other tabs and saved files stay intact.';
       get('keepDraft').textContent = 'Keep session';
-      get('discardDraft').textContent = 'Reset session';
+      discard.textContent = 'Reset session';
     }
-    closeStudioNotice.textContent = sendOnClose.hidden ? ownerNotice : 'Send to Studio keeps Browser open and sends only your Browser draft.';
+    if (exiting && cleared) {
+      if (mode === 'window') {
+        get('closeDraftTitle').textContent = 'Discard the recovery copy?';
+        get('closeDraftMessage').textContent = 'You cleared your Browser draft.';
+      }
+      get('closeRecoveryNotice').textContent = 'Closing will discard any recovery copy of the cleared draft.';
+    }
+    describeTransfer();
     // Only the live prompt can answer, and only for the draft it asked about.
-    const discardVersion = exiting && recovery && !conflict && draft.value ? version : 0;
+    const discardVersion = exiting && recovery && !conflict ? version : 0;
     function finishClose(choice) {
       if (activePrompt !== prompt || !closeDraft.open) return;
-      if (choice === 'discard') return approveDiscard(discardVersion);
+      if (choice === 'discard') {
+        // A failed write can report the earlier checkpoint while the prompt is open.
+        if (discard.disabled) return;
+        const copy = cleared ? checkpointVersion : pendingVersion || checkpointVersion;
+        return approveDiscard(discardVersion === version && (cleared || discardVersion === copy) ? copy : 0);
+      }
       window.cancelDraftClose(prompt);
       emit('keep-draft:' + prompt);
       if (choice === 'send') sendDraft();
@@ -419,8 +511,8 @@
       finishClose('keep');
     };
     get('keepDraft').onclick = () => finishClose('keep');
-    sendOnClose.onclick = () => { if (!sendOnClose.hidden && publicWriting) finishClose('send'); };
-    get('discardDraft').onclick = () => finishClose('discard');
+    sendOnClose.onclick = () => { if (!sendOnClose.hidden && publicWriting && transfer !== 'pending' && transfer !== 'closed') finishClose('send'); };
+    discard.onclick = () => finishClose('discard');
     closeDraft.showModal();
     if (watch) {
       const asking = () => {
@@ -443,7 +535,11 @@
       emit('new');
     }
   };
-  get('hideDraft').onclick = () => showDraft(false);
+  get('hideDraft').onclick = () => {
+    showDraft(false);
+    const pin = get('pinWriter');
+    (pin.hidden || getComputedStyle(pin).display === 'none' ? get('moreTools') : pin).focus();
+  };
 
   function setBusy(busy) {
     pending = busy;
@@ -511,7 +607,8 @@
     get('draftPanel').hidden = !enabled && !(home && draft.value);
     draft.readOnly = !enabled || document.body.inert;
     for (const id of ['rewriteHint','reviewDraft','undoDraft']) get(id).hidden = !enabled;
-    sendToStudio.hidden = !enabled || !!ownerNotice;
+    sendToStudio.hidden = !enabled || !!ownerNotice || !!closedNotice;
+    if (closedNotice && publicWriting && !draftNotice.textContent) draftNotice.textContent = closedNotice;
     retry.disabled = replaceSaved.disabled = !enabled;
     if (!enabled || !home) {
       if (!keepPreferences) {model.value = ''; provider.value = 'basic';}
@@ -530,7 +627,7 @@
     emit(external ? 'dismiss' : 'cancel-writing');
     if (!external) draft.focus();
   }
-  get('cancelRewrite').onclick = get('closeRewrite').onclick = dismiss;
+  cancel.onclick = get('closeRewrite').onclick = dismiss;
   popup.oncancel = event => {
     event.preventDefault();
     dismiss();
@@ -559,7 +656,7 @@
     action.value = mode;
     resetResult();
     popup.showModal();
-    if (target.warning) get('cancelRewrite').focus();
+    if (target.warning) cancel.focus();
     else action.focus();
   }
   window.rewriteSelection = ({text,editable,site}) => {
@@ -586,8 +683,8 @@
     target = selection;
     menu.showModal();
     const box = draft.getBoundingClientRect();
-    menu.style.left = Math.max(4,Math.min(event.clientX || box.left, innerWidth-menu.offsetWidth-5)) + 'px';
-    menu.style.top = Math.max(4,Math.min(event.clientY || box.top, innerHeight-menu.offsetHeight-5)) + 'px';
+    menu.style.left = `clamp(4px, ${event.clientX || box.left}px, 100vw - ${menu.offsetWidth + 5}px)`;
+    menu.style.top = `clamp(4px, ${event.clientY || box.top}px, 100vh - ${menu.offsetHeight + 5}px)`;
     menu.querySelector('[role="menuitem"]')?.focus();
   };
   menu.onkeydown = event => {
@@ -683,6 +780,7 @@
       }
       request.instruction = value;
     }
+    cancel.focus();
     setBusy(true);
     notice.textContent = '';
     emit('rewrite:' + JSON.stringify(request));
@@ -720,10 +818,13 @@
   };
   window.rewriteResult = ({text,error}) => {
     if (!popup.open || !pending || !target || target.applying || !enabled) return;
+    // The user may have moved to another control while waiting for the reply.
+    const followReply = document.activeElement === cancel && !closeDraft.open && !document.body.inert;
     if (error || typeof text !== 'string' || !text.trim() || text.length > 32768) {
       setBusy(false);
       notice.textContent = error || 'No usable suggestion was returned. Try a shorter selection.';
       get('fallbackRules').hidden = provider.value !== 'local';
+      if (followReply) get('generate').focus();
       return;
     }
     get('fallbackRules').hidden = true;
@@ -731,7 +832,7 @@
     get('suggestionField').hidden = get('copySuggestion').hidden = false;
     setBusy(false);
     checkResult();
-    if (!closeDraft.open) {
+    if (followReply) {
       result.setSelectionRange(0,0);
       result.focus({preventScroll:true});
       get('suggestionField').scrollIntoView({block:'start'});
@@ -745,7 +846,8 @@
     scheduleSave();
     undo = null;
     get('undoDraft').disabled = true;
-    draftNotice.textContent = '';
+    if (transfer !== 'send') studioAction('send');
+    else draftNotice.textContent = '';
   };
   get('replaceText').onclick = () => {
     if (draft.readOnly || !current() || !target.editable || pending || !result.value.trim() || result.value.length > 32768) return;

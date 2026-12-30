@@ -29,6 +29,12 @@ The [everyday page](limits.md) lists the limits people meet. This one names ever
 
 ## Spreadsheet Studio, notes and API Studio
 
+`apps/desktop/src/words/ImportText.vue` accepts up to 2 MiB of UTF-8, with 1 MiB per worker section. `apps/desktop/src/words/clean.ts` limits the copy to 10,000 paragraphs and 2,000,000 UTF-16 units. `apps/desktop/src/components/devtools/api/liveReview.ts` limits a selection to 100 messages, a check to 2 MiB and JSON Lines output to 8 MiB.
+
+The reviewed scan table uses `apps/desktop/src/lib/review.ts` and the shared transfer check. A page must fit 100 rows, 16 columns, 1,000 cells and 128 Ki characters. Each word is limited to 32,767 characters. An uneven table is refused.
+
+`apps/desktop/src/lib/studio/transform.ts` accepts 32 mappings. `apps/desktop/src/lib/studio/samples.ts` limits generation to 1,000 samples, 25,000 values and depth 16. `apps/desktop/src/lib/devtools/utilities.ts` bounds integer conversion to 4,096 digits and a 4,096-bit magnitude.
+
 | Limit | Kind | Source | If you need more |
 | --- | --- | --- | --- |
 | Indexed cell windows up to 512 rows, 256 columns and 16,384 cells | display | `crates/worker/src/table.rs` `rr.len() > 512` | Request another window |
@@ -68,7 +74,7 @@ The [everyday page](limits.md) lists the limits people meet. This one names ever
 | Excel value export up to 1,048,576 rows and 16,384 columns | format limit | `crates/convert/src/workbook/give_back.rs` `self.cols.len() > 16384` and `self.rows.len() > 1048576` | Split the selection |
 | Printable PDF up to 32 columns and 120,000 cells | safety measure | `crates/convert/src/workbook/give_back.rs` `rows.len().saturating_mul(cols.len()) > 120_000` | Export smaller selections |
 | 64 local drafts shared by sheets and Word documents for up to seven days | safety measure | `crates/broker/src/sheet/draft.rs` `count >= 64` and `7 * 86400` | Save or discard earlier drafts |
-| 1 MiB per sheet draft and 8 MiB per Word draft | safety measure | `crates/broker/src/sheet/draft.rs` `8 << 20 } else { 1 << 20` | Save a copy if recovery is unavailable |
+| 1 MiB per sheet draft and 8 MiB per Word draft | safety measure | `crates/broker/src/sheet/draft.rs` `MAX_BYTES: usize = 8 << 20` and `MAX_BYTES } else { 1 << 20` | Save a copy if recovery is unavailable |
 | Tables up to 100 rows, 16 columns, 1,000 cells and 512 KiB of text in a Word copy | safety measure | `crates/convert/src/words/table.rs` `cols * self.rows.len() > 1000` and `sum::<usize>() > 512 << 10` | Split the table |
 | Up to 64 saved searches per notebook | safety measure | `crates/broker/src/notebook/preferences.rs` `searches.len() <= 64` | Remove a saved search |
 | Response to sheet up to 100 MiB, 512 record fields and 50 million cells | safety measure | `crates/worker/src/api_table.rs` `LIMIT: usize = 100 << 20` and `columns.len().saturating_mul(count) > 50_000_000` | Choose fewer records |
@@ -81,9 +87,9 @@ The [everyday page](limits.md) lists the limits people meet. This one names ever
 | Five million cells | safety measure | `crates/convert/src/workbook.rs` `MAX_CELLS: usize = 5_000_000` | Split the sheet |
 | Word copy input up to 32 MiB | safety measure | `crates/convert/src/words.rs` `b.len() > 32 << 20` | Split the document |
 | 12 MiB main XML part, 10,000 paragraphs and objects and 2 MiB of block text | safety measure | `crates/convert/src/words.rs` `src.len() > 12 << 20`, `blocks.len() > 10000` and `sum::<usize>() > 2 << 20` | Split the document |
-| Up to 100,000 Word runs and 4 MiB of expanded link and footnote text | safety measure | `crates/convert/src/words/rich.rs` `count > 100_000` and `4usize << 20` | Reduce repeated links and notes |
+| Up to 100,000 Word runs and 4 MiB of expanded link, footnote and endnote text | safety measure | `crates/convert/src/words/rich.rs` `count > 100_000` and `4usize << 20` | Reduce repeated links and notes |
 | Up to 10,000 runs per rewritten paragraph | safety measure | `crates/convert/src/words/rich.rs` `block.runs.len() > 10000` | Split the paragraph |
-| Links up to 2,048 bytes and footnotes up to 4,096 bytes | safety measure | `crates/convert/src/words/rich.rs` `s.len() > 2048` and `text.len() > 4096` | Shorten the target or note |
+| Links up to 2,048 bytes and footnotes or endnotes up to 4,096 bytes | safety measure | `crates/convert/src/words/rich.rs` `s.len() > 2048` and `crates/convert/src/words/notes.rs` `text.len() <= 4096` | Shorten the target or note |
 | Nine list levels | format limit | `crates/convert/src/words/lists.rs` `list.level > 8` | Reduce nesting |
 | Paragraph indents up to 4 inches on the ruler | format limit | `crates/convert/src/words/format.rs` `0..=5760` and `apps/desktop/src/words/ruler.ts` `MOST = 5760` | The ruler reserves space for text on narrow pages. Wider paper can make more of the four-inch range available. |
 | Paper from 13 to 558 mm, with 20 mm of room for text | format limit: Word opens no other size | `crates/convert/src/words/page.rs` `LEAST` | Choose smaller margins or a larger paper |
@@ -109,6 +115,8 @@ The [everyday page](limits.md) lists the limits people meet. This one names ever
 | 100 pictures per imported note | safety measure | `crates/convert/src/notes_import/files.rs` `d.pictures.len() >= 100` | Split the file |
 | 2,000 imported notes | safety measure | `crates/convert/src/notes_import.rs` `COUNT: usize = 2_000` | Import several batches |
 | 50 previous versions per note | safety measure | `crates/broker/src/notebook/versions.rs` `KEEP: usize = 50` | Keep a separate copy |
+| 50 private spreadsheet links per Word copy | safety measure | `crates/broker/src/places.rs` `tables.len() > 50` | The values remain in the copy |
+| 100 direct formula uses or 256 search batches | display | `apps/desktop/src/spreadsheet/trace.ts` `dependents` | Check for skipped formulas and an incomplete scan |
 | 200 cells per linked table | safety measure | `crates/worker/src/table.rs` `height * width > 200` | Link a smaller selection |
 | 20,000 notes | safety measure | `crates/broker/src/notebook.rs` `NOTES: usize = 20_000` | Archive older notes |
 | Notebook up to 128 MiB | safety measure | `crates/broker/src/notebook.rs` `BOOK_BYTES: u64 = 128 << 20` | Archive older notes |
@@ -125,6 +133,7 @@ The [everyday page](limits.md) lists the limits people meet. This one names ever
 | Typed request body up to 1 MiB | safety measure | `crates/mail/src/local_client.rs` `r.body.len() > 1 << 20` | Send a smaller example |
 | Collection import up to 2 MiB | safety measure | `crates/worker/src/api_import.rs` `LIMIT: usize = 2 << 20` | Split the collection |
 | File and response up to 100 MiB each | safety measure | `crates/broker/src/api_transfer.rs` `MAX: u64 = 100 << 20` | Transfer smaller parts |
+| Up to 128 protected request values and 65,536 bytes in total, including credential components | safety measure | `crates/broker/src/api_transfer.rs` `request_secrets` | Remove unnecessary credentials or shorten them |
 | 500 history entries | display | `crates/broker/src/api_history.rs` `LIMIT: usize = 500` | Save a report |
 | 200 requests in the console | display | `apps/desktop/src/components/devtools/api/console.ts` `consoleLines = 200` | Turn on History for older ones |
 | 10,000 requests and 50 concurrent rows | safety measure | `apps/desktop/src/components/devtools/api/runner.ts` `runLimit = 10000` | Split the input |
@@ -185,26 +194,28 @@ The [everyday page](limits.md) lists the limits people meet. This one names ever
 | Five recent readings | display | `apps/desktop/src/lib/system-care/storage/model.ts` | Retained for the current scope in memory |
 | 12 saved storage readings | user setting | `apps/desktop/src/components/system-care/storage/SavedReadings.vue` `keep.length >= 12` | Remove a reading before saving another |
 | 32 jobs and 256 files | display | `apps/desktop/src/lib/system-care/performance/model.ts` | Limit the visible queue review |
-| 100,000 content candidates, 32 MiB for names and 30 seconds to discover candidates | safety measure | `crates/broker/src/system_care/duplicates.rs` `left: 100_000` and `remaining_names = 32 << 20` | Stop early when the candidates fill the path budget |
-| 512 MiB per content candidate | safety measure | `crates/broker/src/system_care/duplicates.rs` `FILE_LIMIT: u64 = 512 << 20` | Larger files are skipped in Storage |
-| 4 GiB of candidate reads | safety measure | `crates/broker/src/system_care/duplicates.rs` `READ_LIMIT: u64 = 4 << 30` | Hashing and photo snapshots draw on the same budget |
-| 90 seconds for content review | safety measure | `crates/broker/src/system_care/duplicates.rs` `Duration::from_secs(90)` | A blocking filesystem call can take longer |
-| 40 exact groups | display | `crates/broker/src/system_care/duplicates.rs` `GROUPS: usize = 40` | Other groups are counted |
+| 100,000 content candidates, 32 MiB for names and 30 seconds to discover candidates | safety measure | `crates/broker/src/system_care/duplicates.rs` `left: 100_000` and `remaining_names = 32 << 20` | One allowance for all folders of **Check allowed folders**. Stop early when the candidates fill the path budget |
+| 16 GiB per content candidate | safety measure | `crates/broker/src/system_care/duplicates.rs` `FILE_LIMIT: u64 = 16 << 30` | Larger files are skipped in Storage |
+| 64 GiB of candidate reads | safety measure | `crates/broker/src/system_care/duplicates.rs` `READ_LIMIT: u64 = 64 << 30` | Two-stage partial hashing avoids full reads of non-matching large files |
+| 120 seconds for content review | safety measure | `crates/broker/src/system_care/duplicates.rs` `Duration::from_secs(120)` | A blocking filesystem call can take longer |
+| 80 exact groups | display | `crates/broker/src/system_care/duplicates.rs` `GROUPS: usize = 80` | Other groups are counted |
 | 12 names per group | display | `crates/broker/src/system_care/duplicates.rs` `LABELS: usize = 12` | Use a smaller folder to narrow results |
-| 16 MiB per photo | safety measure | `crates/broker/src/system_care/duplicates.rs` `PHOTO_LIMIT: u64 = 16 << 20` | Skip oversized previews |
-| 64 photo attempts | safety measure | `crates/broker/src/system_care/duplicates.rs` `PHOTOS: usize = 64` | One candidate per distinct content group |
-| 128 pixels per preview side | display | `crates/broker/src/system_care/duplicates.rs` `SIDE: u32 = 128` | Compare reduced 16 × 16 colour grids |
-| 2 to 32 selected copies | safety measure | `crates/broker/src/system_care/cleanup/mod.rs` `MAX_COPIES: usize = 32` | Choose files together in the native picker |
-| 128 MiB per selected copy | safety measure | `crates/broker/src/system_care/cleanup/mod.rs` `t.identity.len > 128 << 20` | Larger files are excluded from moves |
-| 512 MiB for copy comparisons | safety measure | `crates/broker/src/system_care/cleanup/mod.rs` `MAX_COPY_BYTES: u64 = 512 << 20` | Counts both sides of each preview comparison |
+| 64 MiB per photo, 4 GiB per video | safety measure | `crates/broker/src/system_care/duplicates.rs` `PHOTO_LIMIT` and `VIDEO_LIMIT` | Skip oversized media previews |
+| 256 photo attempts, 48 video attempts | safety measure | `crates/broker/src/system_care/duplicates.rs` `PHOTOS` and `VIDEOS` | Covers JPEG, PNG, WebP, HEIC and common video containers |
+| 128 pixels per preview side | display | `crates/broker/src/system_care/duplicates.rs` `SIDE: u32 = 128` | Uses colour grids and rotation-invariant 8 × 8 dHash; videos compare five moments |
+| 2 to 128 selected copies | safety measure | `crates/broker/src/system_care/cleanup/mod.rs` `MAX_COPIES: usize = 128` | Choose files together in the native picker or exact review |
+| 16 GiB per selected copy | safety measure | `crates/broker/src/system_care/duplicates.rs` `COPY_MOVE_LIMIT: u64 = 16 << 30` | Larger files are excluded from moves |
+| 64 GiB for copy comparisons | safety measure | `crates/broker/src/system_care/cleanup/mod.rs` `MAX_COPY_BYTES: u64 = 64 << 30` | Counts both sides of each preview comparison |
+| 2,000,000 entries and 60 seconds for one folder in **Browse folders** | safety measure | `crates/broker/src/system_care/space/fast_walk.rs` `scan_tree` | The amount then shows **At least** |
+| 200 listed items and 100 places that always stay | display and safety measure | `crates/broker/src/system_care/space/fast_walk.rs` `ENTRIES` and `LEFT` | Smaller items are counted |
 | 100,000 cache entries in about 15 seconds | safety measure | `crates/broker/src/system_care/cleanup/catalog.rs` `count >= 100_000` | The scanner takes turns across recognised sources within one budget |
 | 12 profiles per browser | safety measure | `crates/broker/src/system_care/cleanup/catalog.rs` `profiles.len() < 12` | Chromium includes Default and numbered profiles from the first 128 entries. Firefox examines up to 12 entries |
-| 7 days for browser caches, 30 days for other caches | safety measure | `crates/broker/src/system_care/cleanup/catalog.rs` `kind.days() * 86400` | Minimum age by modification time |
-| 8,192 cache items per plan | safety measure | `crates/broker/src/system_care/cleanup/mod.rs` `MAX_ITEMS: usize = 8192` | Review another batch separately |
+| 7 days for browser caches, 30 days for other caches | safety measure | `crates/broker/src/system_care/cleanup/catalog.rs` `kind.days() * 86400` | Minimum age by modification time. A packed block-file cache folder has no age limit |
+| 32,768 cache items per plan | safety measure | `crates/broker/src/system_care/cleanup/mod.rs` `MAX_ITEMS: usize = 32_768` | Review another batch separately |
 | Eight active nonempty plans | concurrency | `crates/broker/src/system_care/cleanup/mod.rs` `plans.len() >= 8` | Close or finish an earlier review |
 | Five minutes per personal copy plan | safety measure | `crates/broker/src/system_care/cleanup/mod.rs` `COPY_LIFETIME: Duration = Duration::from_secs(300)` | A new copy comparison is required after expiry. Cache entries are checked individually again at use |
 | 64 Recovery batches | safety measure | `crates/broker/src/system_care/cleanup/mod.rs` `MAX_BATCHES: usize = 64` | Restore earlier batches before adding more |
-| 32,768 held items in total | safety measure | `crates/broker/src/system_care/cleanup/mod.rs` `MAX_HELD: usize = 32_768` | Restore earlier items before moving more |
+| 65,536 held items in total | safety measure | `crates/broker/src/system_care/cleanup/mod.rs` `MAX_HELD: usize = 65_536` | Restore earlier items before moving more |
 | 8 MiB per local receipt | safety measure | `crates/broker/src/system_care/cleanup/mod.rs` `MAX_RECEIPT: usize = 8 << 20` | A missing or invalid receipt prevents normal recovery |
 | 512 entries per app source for action checks | safety measure | `crates/broker/src/system_care/apps.rs` `PER_SOURCE: usize = 512` | Separate from display discovery |
 | 6,000 entries per app action review | safety measure | `crates/broker/src/system_care/apps.rs` `TOTAL: usize = 6_000` | Includes skipped names and data candidates |
@@ -237,6 +248,10 @@ The [everyday page](limits.md) lists the limits people meet. This one names ever
 | 1, 5, 15, 30 or 60 minutes while the app runs | user setting | `crates/broker/src/system_care/monitor.rs` `interval_minutes` | One optional schedule across tabs. Quiet hours run from 22:00 to 07:00 local time |
 | 1–16,384 GiB and 10–100% CPU | user setting | `crates/broker/src/system_care/monitor.rs` `fn valid` | Zero disables one signal. At least one threshold must be active to enable checks |
 | 20 recent background readings | display | `crates/broker/src/system_care/monitor.rs` `HISTORY: usize = 20` | Cleared on changing settings, stopping or quitting |
+| 5 minutes before the first weekly decision | safety measure | `crates/broker/src/system_care/monitor.rs` `SETTLE_MS: u64 = 5 * 60_000` | After the start and after saving the options |
+| 15 minutes of an even clock after a jump | safety measure | `crates/broker/src/system_care/monitor.rs` `STEADY_MS: u64 = 15 * 60_000` | For the weekly check, also after sleep of more than a day. The automatic release of held caches waits as long after every start, sleep or clock change of over a minute |
+| Every 5 minutes, a look for expired held caches | safety measure | `crates/broker/src/system_care/release.rs` `EVERY: Duration` | Only while automatic release is on, with or without background checks. Opening Recovery releases nothing |
+| 26 saved readings of home drive space, one a day | safety measure | `crates/broker/src/system_care/monitor.rs` `POINTS: usize = 26` | Only while the weekly check is on. An estimate needs 4 over 14 days |
 
 ## Files and jobs
 
@@ -249,6 +264,8 @@ The [everyday page](limits.md) lists the limits people meet. This one names ever
 | Quick look shows 25 rows by 12 columns or 8,000 UTF-16 code units | display | `apps/desktop/src/components/QuickLook.vue` | Open the file for more |
 | Code image input up to 8 MiB and 4 million pixels, each side 8 to 8,192 pixels | safety measure | `crates/worker/src/codes.rs` `const MAX_BYTES: u64 = 8 << 20` | Use a smaller PNG or JPEG |
 | Code image inspection lists up to 32 results | display | `crates/worker/src/codes.rs` `.take(32)` | Check a smaller region |
+| Basic Code 39 holds up to 40 characters | safety measure | `crates/convert/src/devtools/codes.rs` `const CODE39_MAX: usize = 40` | Keeps the saved PNG within the reader's pixel limit |
+| Code picture ZIP up to 5,000 images and 64 MiB before and after compression | safety measure | `crates/convert/src/devtools/codes.rs` `const LIMIT: u64 = 64 << 20` and `total > 5000` | Use fewer rows or copies |
 | Log sections target 256 KiB or 2,000 lines. A complete event must fit in 1 MiB | safety measure | `crates/worker/src/text_files.rs` `const MAX_RECORD: usize = 1 << 20` | Split oversized events. Section boundaries keep recognised stack frames together |
 | Text input and decoded UTF-8 up to 2 MiB. Encoded output up to 8 MiB including the mark | safety measure | `crates/worker/src/text_files.rs` `data.len() > 8 << 20` | Use smaller source files or filter logs before export |
 | Printable batches up to 500 records, 1–100 copies each, 5,000 labels and 250 pages | safety measure | `crates/convert/src/devtools/labels.rs` `const MAX_LABELS: usize = 5000` | Split large batches. A single-line caption must fit at 6 pt or larger and contain at most 128 characters |
@@ -257,8 +274,12 @@ The [everyday page](limits.md) lists the limits people meet. This one names ever
 | Regex pattern up to 512 characters, input up to 1 million characters, 200 matches, 2 seconds | safety measure | `apps/desktop/src/lib/regex.ts` `testRegexBounded` and `lookRegex` | Simplify the pattern or use a shorter excerpt |
 | JSON Studio reads 2 MiB of UTF-8 text per input and saves up to 8 MiB | safety measure | `crates/worker/src/tools.rs` `text.len() > 2 << 20` | Choose a smaller source or selection |
 | JSON Studio indexes 100,000 values, with at most 256 container levels | safety measure | `apps/desktop/src/lib/studio/document.ts` and `apps/desktop/src/lib/exact_json.ts` | Select a smaller document. XML is limited to 128 levels |
+| JSON recipes allow eight steps, 32 output fields, 300,000 field checks and 100,000 values. Each intermediate result must fit 2 MiB | safety measure | `apps/desktop/src/lib/studio/transform.ts` `stepLimit = 8`, `recipe.fields.length > 32`, `budget = 300000`, `100000` and `apps/desktop/src/lib/studio/document.ts` `limit = 2 * 1024 * 1024` | Select fewer records or remove fields before expanding a list |
 | Table and CSV accept 250,000 cells. Table shows up to 1,024 columns | safety measure | `apps/desktop/src/lib/studio/transform.ts` | Choose fewer columns or records |
-| Repair reviews 131,072 text units. Schema input accepts 65,536 text units and 64 nested levels | safety measure | `apps/desktop/src/lib/studio/document.ts` and `schema.ts` | Use a smaller selection. Units are UTF-16 code units |
+| Editable JSON handoff: 999 records, 52 columns, 10,000 cells including headings | editor capacity | `apps/desktop/src/components/studio/Grid.vue` | Filter rows or hide columns. A larger result opens for review |
+| Pasted patch and input: 64 KiB UTF-8 each, up to 256 operations and 64 KiB of cumulative compact UTF-8 copies | safety measure | `apps/desktop/src/lib/studio/patch.ts` | Split the change and review each result |
+| Repair reviews 131,072 text units. Schema input accepts 65,536 text units, 64 nested levels, 32 local reference hops and 250,000 checks. Up to 50 issues appear | safety measure | `apps/desktop/src/lib/studio/document.ts` and `schema.ts` | Use a smaller selection. Units are UTF-16 code units |
+| Run report preview: 100 groups and 1,000 detailed attempts | display | `apps/desktop/src/components/devtools/api/report.ts` | Save the full table for all attempts |
 | Tree pages contain 180 nodes. Graph pages contain 60 plus ancestors, up to 320 in total | display | `apps/desktop/src/components/studio/Explorer.vue` | Narrow the search or open another page |
 | One input file: 2 GB | safety measure | `crates/worker/src/pipeline.rs` `const FILE_LIMIT: u64 = 2 << 30` | A PDF or picture is held in memory while it changes. Split the file first |
 | Memory of one task on Linux: 6 GB of addresses | safety measure | `crates/worker/src/sandbox.rs` `const ADDRESS_SPACE: u64 = 6 << 30` | A damaged file ends its own task, not the application |
@@ -266,6 +287,8 @@ The [everyday page](limits.md) lists the limits people meet. This one names ever
 | Tasks at the same time: 1, 2 or up to 6 | concurrency | `crates/jobs/src/profile.rs` `(c.cores / 2).clamp(2, 6)` | Settings, then Speed. Any number of files can wait |
 | A request of an open document: 30 minutes | safety measure | `crates/jobs/src/viewer.rs` `const LONG: u64 = 30 * 60_000` | Ends a stuck reader. Tasks in the queue have no time limit |
 | Drawing a page: 2 minutes | safety measure | `crates/jobs/src/viewer.rs` `const HANG: u64 = 120_000` | The same |
+| Notebook backup scans 100,000 entries, up to 20,000 notes and 20,000 pictures, 128 MiB per group, 8 MiB per picture | safety measure | `crates/broker/src/notebook/backup.rs` `snapshot`, `crates/broker/src/notebook.rs` `NOTES`, `BOOK_BYTES`, `PICTURE` | Inspect omissions and choose a new destination |
+| Comparison note up to 100 exceptions, 1,000 component items, 128 KiB of text | safety measure | `apps/desktop/src/lib/comparisonNote.ts` `comparisonNote`, `maxText` | Filter first or export CSV |
 | Structured comparison reports fit the same 64 MiB message budget | safety measure | `crates/core/src/protocol.rs` `pub const JSON_LIMIT: u32 = 64 << 20;` | Report an oversized reply before sending it |
 | A message between processes: 64 MiB of text, 1 GiB of pixels | safety measure | `crates/core/src/protocol.rs` `j > JSON_LIMIT \|\| d > LIMIT` | A broken worker can't fill the memory |
 | Files in one safe copy: 1,000,000 | safety measure | `crates/export/src/transfer.rs` `const MOST: usize = 1_000_000` | The list is held in memory. Copy part of the folder |
@@ -331,12 +354,13 @@ The [everyday page](limits.md) lists the limits people meet. This one names ever
 - `apps/desktop/src-tauri/src/browser/reader.rs` accepts a 4,096-byte public URL, at most 64 public DNS results and a 1 MiB source. The reader bounds HTML complexity and rebuilt output. DNS, connection and request deadlines are 5, 7 and 20 seconds.
 - In `reader.rs`, `append_markdown` sends a table as a list when its widest row multiplied by its row count exceeds eight times the number of source cells. This bounds the empty cells Studio would create across all tables in the article.
 - `apps/desktop/src-tauri/src/browser/library.rs` bounds the bookmark file and toolbar input from disk to 256 KiB. Optional history retains up to 100 distinct addresses in memory. `readers.rs` retains up to 20 eligible closed addresses for this session.
-- `apps/desktop/src-tauri/src/browser/writing.rs` bounds selections to 16,384 UTF-16 units, model names to 128 ASCII bytes, language names to 64 UTF-16 units, custom instructions to 1,024 UTF-16 units and complete replies to 512 KiB with at most 32,768 UTF-16 units of suggestion text. Local connect and response deadlines are 2 and 60 seconds. There are no automatic retries.
+- `apps/desktop/src-tauri/src/writing.rs` bounds selections to 16,384 UTF-16 units, model names to 128 ASCII bytes, language names to 64 UTF-16 units, custom instructions to 1,024 UTF-16 units and complete replies to 512 KiB with at most 32,768 UTF-16 units of suggestion text. Local connect and response deadlines are 2 and 60 seconds. There are no automatic retries.
 - `apps/desktop/src-tauri/src/features.rs` uses a fixed 512-byte header and a bounded 64 KiB local record. The Browser guide is compared with the embedded text before use. Migration requires an exact match to a known earlier guide, including the one shared by 1.3.0 and 1.3.1. A removed guide stays removed.
 - `apps/desktop/src-tauri/src/browser/resources.rs` stores at most 256 bytes of local preferences. Balanced and Save memory target five and two loaded tabs respectively, with minimum inactivity periods of 15 and three minutes. These are adjustable modes, with no limit on open tabs. The scheduler releases one eligible page at a time and waits at least 10 seconds between releases. Optional Linux budget checks use process-tree proportional set size (PSS), measured in MiB. Zero disables the budget. A measurement expires after 60 seconds.
 - `apps/desktop/src-tauri/src/browser/session.rs` saves at most 32 open tabs in 32 KiB when the person opts in. `site_prefs.rs` keeps up to 256 sites for each choice in 32 KiB.
-- `apps/desktop/src-tauri/src/browser_process.rs` passes up to 8 MiB to Markdown Studio in one handoff, which leaves room for a 1 MiB page with its Markdown signs. A longer text is refused with a reason. The close protocol uses a three-second silence deadline before a prompt is acknowledged and after commit; a timeout reports failure rather than killing the helper. Once the helper reports a close question, the parent waits for the user's decision.
-- `apps/desktop/src-tauri/src/browser/draft.rs` retains one non-private draft of at most 1 MiB when recovery is enabled. The JSON record read is bounded to six times that size plus 256 bytes for escapes and metadata. `writing.html` schedules saves after 750 ms of inactivity or a five-second editing deadline. A conflict pauses saving; recovery is not a guarantee of the last keystroke.
+- `apps/desktop/src-tauri/src/browser_process.rs` passes up to 8 MiB to Markdown Studio in one handoff, which leaves room for a 1 MiB page with its Markdown signs. A longer text is refused with a reason. During close preparation, three seconds without a matching reply or prompt heartbeat offers Wait, Force close Browser and Cancel. After commit, the parent allows three seconds each for acknowledgement and exit. No timeout authorises discard.
+- `apps/desktop/src-tauri/src/browser/tabs.rs` limits the combined Markdown retained for article retries to 8 MiB, including loaded tabs. New sends over the limit fail without evicting older text. After 30 seconds without confirmation the article can be retried and the view can unload. `writing.html` offers the same retry interval for drafts.
+- `apps/desktop/src-tauri/src/browser/draft.rs` retains one non-private draft of at most 1 MiB when recovery is enabled. The JSON record read is bounded to six times that size plus 256 bytes for escapes and metadata. `writing.html` schedules saves after 750 ms of inactivity or four seconds of continuous editing, whichever comes first. A conflict pauses saving; recovery is not a guarantee of the last keystroke.
 - `apps/desktop/src-tauri/src/browser/public_proxy.rs` restricts each interactive Linux preview session to 32 simultaneous public HTTPS connections on port 443. Request headers and establishing an upstream connection each have a 10-second deadline. WebKit handles TLS.
 - `apps/desktop/src-tauri/src/browser/local_proxy.rs` bounds the optional Linux development relay to 16 concurrent connections per session, 64 KiB HTTP parser buffers, 10 seconds to receive request headers and 30 seconds to obtain response headers. Bodies stream. Same-origin WebSockets require an approved initial page, a validated upgrade and a matching opt-in response. A reviewed project requires an explicit port of 1024 or higher, excludes reserved services and uses IPv4 loopback only.
 - `apps/desktop/src-tauri/src/browser/downloads.rs` accepts one active transfer per interactive public tab. A one-use click expires after 30 seconds. Transfer updates are spaced at least 250 ms apart while receiving data. `download_file.rs` reads back 64 KiB at a time and accepts a filename of up to 255 bytes. The filesystem may require a shorter name.

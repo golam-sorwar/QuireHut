@@ -5,7 +5,7 @@ import { call } from '@/lib/bridge';
 import { dropped, openFiles } from '@/lib/store';
 import { firstPage } from '../links/firstPage';
 import { notebook, problem } from '../notebook';
-import { keepFile } from '../pictures';
+import { keepFile, pictureNotice, several, type NamedPicture } from '../pictures';
 
 /** What becomes of a file that holds words: its content in the note, a card that opens it, or a note of its own. */
 export type Way = 'content' | 'attach' | 'notes';
@@ -19,7 +19,7 @@ interface Target {
   open: () => boolean;
   run: (action: () => Promise<void>, focus?: boolean) => Promise<void>;
   /** Puts words where the cursor is. */
-  put: (words: string) => void;
+  put: (words: string) => void | boolean;
   /** Puts the content of a file below the line with the cursor, apart from the words around it. */
   block: (words: string) => void;
   link: (raw: string) => boolean;
@@ -36,6 +36,8 @@ export async function contents(handle: string) {
 export function useDropped(visible: Ref<boolean>, to: Target) {
   /** Files that wait for an answer. */
   const asking = shallowRef<OpenedFile[]>();
+  // The pictures and the later answer to the question belong to the same drop.
+  let earlier: string[] = [];
   const forget = (files: OpenedFile[]) => {
     const handles = files.map((f) => f.handle).filter(Boolean);
     if (handles.length) void call('forget', { handles }).catch(() => undefined);
@@ -47,38 +49,38 @@ export function useDropped(visible: Ref<boolean>, to: Target) {
     if (!open.length || usual === 'attach' || usual === 'content') return add(files, usual === 'content' ? 'content' : 'attach');
     dismiss();
     asking.value = open;
+    earlier = [];
     const rest = files.filter((f) => !open.includes(f));
-    if (rest.length) add(rest, 'attach');
+    if (rest.length) add(rest, 'attach', earlier);
   }
   function pick(way: Way, always: boolean) {
     const files = asking.value ?? [];
     asking.value = undefined;
     if (always) usualWay().value = way;
-    add(files, way);
+    add(files, way, earlier, true);
   }
   function dismiss() {
     forget(asking.value ?? []);
     asking.value = undefined;
   }
-  const several = (list: string[]) =>
-    list.slice(0, 3).join(', ') + (list.length > 3 ? ' and ' + (list.length - 3) + ' more' : '');
   /** How many groups of files are being added or wait for that, and the last of them. */
   let waiting = 0,
     last = Promise.resolve();
   // An answer can come while the pictures of the same drop are still being added. It waits for them then,
   // because a note takes one thing at a time and would not take the answer at all.
-  function add(files: OpenedFile[], way: Way) {
-    const next = () => begin(files, way);
+  function add(files: OpenedFile[], way: Way, report: string[] = [], asked = false) {
+    const next = () => begin(files, way, asked, report);
     // The Notes view shows a failure itself. One group that fails must not hold back the next.
     last = (waiting++ ? last.then(next) : next()).catch(() => undefined);
   }
-  async function begin(files: OpenedFile[], way: Way) {
+  async function begin(files: OpenedFile[], way: Way, asked: boolean, report: string[]) {
     let began = false;
     const taken = to.run(async () => {
       began = true;
       const refused: string[] = [],
         left: string[] = [],
-        shrunk: string[] = [];
+        linked: string[] = [],
+        kept: NamedPicture[] = [];
       let unclear = false;
       try {
         if (way === 'notes') return await to.apart(files.map((f) => f.handle));
@@ -86,10 +88,10 @@ export function useDropped(visible: Ref<boolean>, to: Target) {
           try {
             if (!file.handle) throw new Error();
             if (pictures.test(file.name)) {
-              const { reference, smaller } = await keepFile(file.handle, file.name, file.bytes);
-              if (smaller) shrunk.push(file.name);
+              const picture = await keepFile(file.handle, file.name, file.bytes);
               const name = file.name.replace(/\.\w+$/, '').replace(/[\\[\]<>`*_|\s]+/g, ' ');
-              to.put('![' + name.trim() + '](' + reference + ')');
+              if (to.put('![' + name.trim() + '](' + picture.reference + ')') === false) throw new Error();
+              kept.push({ name: file.name, ...picture });
             } else if (way === 'content' && words.test(file.name)) {
               const { text, leftOut } = await contents(file.handle);
               to.block(text.trim());
@@ -99,6 +101,7 @@ export function useDropped(visible: Ref<boolean>, to: Target) {
               const look = /\.pdf$/i.test(file.name) ? await firstPage(file.handle) : {};
               if (!to.link(JSON.stringify({ version: 1, key: crypto.randomUUID(), id, name: file.name, ...look })))
                 throw new Error();
+              if (!asked) linked.push(file.name);
             }
           } catch (e) {
             // The reason can begin with the name of the file.
@@ -121,19 +124,23 @@ export function useDropped(visible: Ref<boolean>, to: Target) {
         forget(files);
       }
       if (refused.length)
-        to.said(
+        report.push(
           'Not added: ' +
             several(refused) +
             (unclear ? '. Check that the file opens in QuireHut. A note can have up to 100 links.' : '.'),
         );
-      else if (left.length) to.said('Left out: ' + several(left));
-      else if (shrunk.length) to.said('Added as a smaller copy: ' + several(shrunk) + '. The file stays as it is.');
+      if (left.length) report.push('Left out: ' + several(left));
+      if (linked.length) report.push('Linked, not copied: ' + several(linked) + '. Moving the original can break the link.');
+      const notice = pictureNotice(kept);
+      if (notice) report.push(notice);
+      if (report.length) to.said(report.join(' '));
     }, true);
     await taken.finally(() => waiting--);
     if (began) return;
     // The note was doing something else, or its words could not be saved. Never leave that unsaid.
     forget(files);
-    to.said('Not added: ' + several(files.map((f) => f.name)) + '. The note was not ready. Add again.');
+    report.push('Not added: ' + several(files.map((f) => f.name)) + '. The note was not ready. Add again.');
+    to.said(report.join(' '));
   }
   watch(
     visible,

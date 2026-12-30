@@ -100,12 +100,12 @@ fn labels(map: HashMap<Cow<'_, str>, usize>) -> Vec<String> {
 
 pub fn aggregate<'a>(
     config: &Value,
-    records: impl IntoIterator<Item = (Cow<'a, str>, Cow<'a, str>, &'a str)>,
+    records: impl IntoIterator<Item = (Cow<'a, str>, Cow<'a, str>, &'a str, &'a str)>,
     convention: &str,
 ) -> Result<Value> {
     let filtered = records
         .into_iter()
-        .filter(|(name, col, text)| !name.trim().is_empty() || !col.trim().is_empty() || !text.trim().is_empty());
+        .filter(|(name, col, text, _)| !name.trim().is_empty() || !col.trim().is_empty() || !text.trim().is_empty());
     aggregate_with(config, filtered, convention, |_, text| {
         Ok(text.trim().parse::<f64>().ok().filter(|n| n.is_finite()))
     })
@@ -113,7 +113,7 @@ pub fn aggregate<'a>(
 
 pub fn aggregate_with<'a>(
     config: &Value,
-    records: impl IntoIterator<Item = (Cow<'a, str>, Cow<'a, str>, &'a str)>,
+    records: impl IntoIterator<Item = (Cow<'a, str>, Cow<'a, str>, &'a str, &'a str)>,
     convention: &str,
     mut number: impl FnMut(usize, &str) -> Result<Option<f64>>,
 ) -> Result<Value> {
@@ -135,7 +135,9 @@ pub fn aggregate_with<'a>(
     let mut total = Stats::default();
     let (mut rows, mut cols) = (HashMap::new(), HashMap::new());
     let mut count = 0usize;
-    for (name, col, text) in records {
+    let mut first_currency = None;
+    let mut mixed_currencies = false;
+    for (name, col, text, currency) in records {
         let i = index(&mut rows, group(name, period, convention), 400)?;
         let j = index(&mut cols, col, WIDTH)?;
         if i == lines.len() {
@@ -149,6 +151,13 @@ pub fn aggregate_with<'a>(
             let Some(number) = measured else {
                 continue;
             };
+            // Only contributing values matter. Keep one borrowed label, never a list of codes.
+            if !mixed_currencies {
+                let code = currency.trim();
+                if !code.is_empty() {
+                    mixed_currencies = !first_currency.get_or_insert(code).eq_ignore_ascii_case(code);
+                }
+            }
             number
         };
         lines[i].0[j].add(n);
@@ -180,9 +189,10 @@ pub fn aggregate_with<'a>(
         })
         .collect::<Result<Vec<_>>>()?;
     let sums = values(&totals, &total)?;
-    Ok(
-        json!({"count":count,"skipped":count-total.count,"rows":rows,"columns":columns,"totals":sums,"total":total.value(calc,total.sum)?}),
-    )
+    Ok(json!({
+        "count":count,"skipped":count-total.count,"rows":rows,"columns":columns,"totals":sums,
+        "total":total.value(calc,total.sum)?,"mixedCurrencies":mixed_currencies
+    }))
 }
 #[cfg(test)]
 mod tests {
@@ -207,7 +217,8 @@ mod tests {
             let p = json!({"rows":1,"columns":2,"values":3,"calc":calc,"period":"display"});
             let answer = aggregate(
                 &p,
-                rows.iter().map(|&(a, b, c)| (Cow::Borrowed(a), Cow::Borrowed(b), c)),
+                rows.iter()
+                    .map(|&(a, b, c)| (Cow::Borrowed(a), Cow::Borrowed(b), c, "")),
                 "ymd",
             )
             .unwrap();
@@ -228,7 +239,9 @@ mod tests {
         ];
         let ask = |calc: &str| {
             let p = json!({"rows":1,"columns":2,"values":3,"calc":calc,"period":"display"});
-            let records = rows.iter().map(|&(a, b, c)| (Cow::Borrowed(a), Cow::Borrowed(b), c));
+            let records = rows
+                .iter()
+                .map(|&(a, b, c)| (Cow::Borrowed(a), Cow::Borrowed(b), c, ""));
             aggregate(&p, records, "ymd").unwrap()
         };
         let row = ask("shareRow");
@@ -257,19 +270,36 @@ mod tests {
                 Cow::Borrowed(if i % 2 == 0 { "Cork" } else { "Galway" }),
                 Cow::Borrowed(if i % 3 == 0 { "paid" } else { "open" }),
                 "0.10",
+                if i == 999_999 { "EUR" } else { "USD" },
             )
         });
         let answer = aggregate(&p, rows, "ymd").unwrap();
         assert_eq!(answer["count"], 1_000_000);
         assert_eq!(answer["total"], 100000.);
+        assert_eq!(answer["mixedCurrencies"], true);
         assert!(answer.to_string().len() < 1_000);
+    }
+    #[test]
+    fn only_different_currencies_of_contributing_amounts_trigger_a_warning() {
+        let rows = [("2", " usd "), ("5", "USD"), ("1", ""), ("oops", "EUR"), ("0", "EUR")];
+        let check = |calc: &str, n| {
+            let p = json!({"calc":calc,"period":"display"});
+            let records = rows
+                .iter()
+                .take(n)
+                .map(|&(amount, code)| (Cow::Borrowed("All rows"), Cow::Borrowed(""), amount, code));
+            aggregate(&p, records, "ymd").unwrap()["mixedCurrencies"] == true
+        };
+        assert!(!check("sum", 4));
+        assert!(check("sum", 5));
+        assert!(!check("count", 5));
     }
     #[test]
     fn too_many_distinct_values_are_refused_instead_of_truncated() {
         let p = json!({"rows":1,"columns":0,"values":1,"calc":"count","period":"display"});
         assert!(aggregate(
             &p,
-            (0..2000).map(|n| (Cow::Owned(n.to_string()), Cow::Borrowed(""), "")),
+            (0..2000).map(|n| (Cow::Owned(n.to_string()), Cow::Borrowed(""), "", "")),
             "ymd"
         )
         .is_err());
@@ -286,7 +316,8 @@ mod tests {
             let p = json!({"rows":1,"columns":2,"values":3,"calc":calc,"period":"display"});
             let answer = aggregate(
                 &p,
-                rows.iter().map(|&(a, b, c)| (Cow::Borrowed(a), Cow::Borrowed(b), c)),
+                rows.iter()
+                    .map(|&(a, b, c)| (Cow::Borrowed(a), Cow::Borrowed(b), c, "")),
                 "ymd",
             )
             .unwrap();
@@ -301,7 +332,8 @@ mod tests {
         let p = json!({"rows":1,"columns":0,"values":1,"calc":"sum","period":"display"});
         let answer = aggregate_with(
             &p,
-            rows.iter().map(|&(a, b, c)| (Cow::Borrowed(a), Cow::Borrowed(b), c)),
+            rows.iter()
+                .map(|&(a, b, c)| (Cow::Borrowed(a), Cow::Borrowed(b), c, "")),
             "ymd",
             |i, _| Ok(Some(vals[i])),
         )

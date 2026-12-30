@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# Runs one heavyweight job at a time for every agent, subagent and session on
+# this computer, and waits for memory before starting a queued job. The lock
+# lives outside the repository so different checkouts share one queue. It
+# releases by itself when the job ends, fails or is killed, because the lock
+# is held by an open file descriptor of this process. A system without
+# /proc/meminfo, such as macOS, has the queue but not the wait for memory.
+
+set -u
+
+if [ "$#" -eq 0 ]; then
+  echo "usage: heavy COMMAND..." >&2
+  exit 2
+fi
+
+lock_file="$HOME/.cache/quirehut-heavy.lock"
+mkdir -p "$HOME/.cache"
+
+# Incremental compilation wrote 30 GB here in one session; skip it.
+export CARGO_INCREMENTAL=0
+
+exec 9>"$lock_file"
+if command -v flock >/dev/null 2>&1; then
+  # Wait for the previous heavyweight job instead of failing.
+  flock 9
+elif ! perl -e 'use Fcntl ":flock"; open(my $lock, ">&=", 9) or exit 1; flock($lock, LOCK_EX) or exit 1' 2>/dev/null; then
+  # macOS has no flock command. Perl takes the same lock on the same open
+  # file, so it stays with this process after Perl has ended.
+  echo "heavy: neither flock nor perl can lock; running without the shared queue" >&2
+fi
+
+# Pause new heavy jobs while memory is above the pause line, and resume by
+# ourselves when it recovers. Default: pause while free memory is under 15%
+# of the total (about 85% used). Tests can force the line with
+# QHEAVY_MIN_FREE_MB and cap the wait with QHEAVY_MAX_WAIT_S.
+total=$(awk '/^MemTotal:/{print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 0)
+min_free=${QHEAVY_MIN_FREE_MB:-$((total * 15 / 100))}
+if [ "$min_free" -lt 200 ]; then
+  min_free=200
+fi
+max_wait=${QHEAVY_MAX_WAIT_S:-1800}
+
+if [ -r /proc/meminfo ]; then
+  waited=0
+  while :; do
+    avail=$(awk '/^MemAvailable:/{print int($2/1024)}' /proc/meminfo)
+    if [ "${avail:-0}" -ge "$min_free" ]; then
+      break
+    fi
+    if [ "$waited" -ge "$max_wait" ]; then
+      echo "heavy: waited $((max_wait / 60)) minutes for memory; starting anyway" >&2
+      break
+    fi
+    echo "heavy: memory low (${avail:-?} MB free, need ${min_free} MB); waiting" >&2
+    sleep 20
+    waited=$((waited + 20))
+  done
+fi
+
+free_disk=$(df -Pm "$PWD" 2>/dev/null | awk 'NR==2{print $4}')
+if [ -n "$free_disk" ] && [ "$free_disk" -lt 1024 ]; then
+  echo "heavy: only ${free_disk} MB disk free; clear old results before building" >&2
+fi
+
+exec "$@"

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue';
 import { copyText } from '@/lib/clipboard';
+import { modals, useVisible } from '@/lib/shortcuts';
 import {
   AUTO_FIT_COLUMNS,
   AUTO_FIT_ROWS,
@@ -321,7 +322,9 @@ function bring(row: number, column: number, wide: number, high: number) {
   if (down) el.scrollTop = Math.max(0, Math.round((v.top + down) / v.ratio));
   measure();
 }
+const visible = useVisible();
 function focus() {
+  if (!visible.value || (modals.open && !grid.value?.closest('[role="dialog"]'))) return;
   grid.value?.focus({ preventScroll: true });
 }
 function reveal() {
@@ -491,6 +494,10 @@ async function showMenu(x: number, y: number) {
   if (!populated.value) return;
   menuAt.value = { x, y };
   await nextTick();
+  if (!visible.value) {
+    menuAt.value = undefined;
+    return;
+  }
   const el = menuBox.value;
   if (!el) return;
   menuAt.value = { x: clamp(x, 0, width.value - el.offsetWidth), y: clamp(y, 0, height.value - el.offsetHeight) };

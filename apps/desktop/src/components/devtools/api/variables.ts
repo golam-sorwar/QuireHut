@@ -72,6 +72,39 @@ export const basicSignIns = ({ requests, groups }: Pick<ApiProject, 'requests' |
     signIn?.kind === 'basic' ? [{ username: signIn.username, slot: signIn.slot.trim() }] : [],
   );
 
+/** A server can echo just one cookie, the credential without its scheme, or the password from Basic sign-in. */
+export function addHeaderSecrets(forms: Set<string>, name: string, value: string) {
+  const key = name.trim().toLowerCase();
+  if (!value || !['cookie', 'authorization', 'proxy-authorization'].includes(key)) return;
+  forms.add(value);
+  if (key === 'cookie') {
+    for (const [part] of value.matchAll(/[^;]+/g)) {
+      const at = part.indexOf('=');
+      if (at < 0) continue;
+      const cookie = part
+        .slice(at + 1)
+        .trim()
+        .replace(/^"|"$/g, '');
+      if (cookie) forms.add(cookie);
+    }
+  } else {
+    const text = value.trim();
+    const at = text.search(/\s/);
+    const token = text.slice(at + 1).trim();
+    if (token) forms.add(token);
+    if (at > 0 && text.slice(0, at).toLowerCase() === 'basic') {
+      try {
+        const bytes = Uint8Array.from(atob(token), (c) => c.charCodeAt(0));
+        const pair = new TextDecoder().decode(bytes);
+        const colon = pair.indexOf(':');
+        if (colon >= 0 && colon + 1 < pair.length) forms.add(pair.slice(colon + 1));
+      } catch {
+        // An invalid Basic credential still needs to stay hidden as written.
+      }
+    }
+  }
+}
+
 /**
  * Fills in the variables of one environment. The value of each is worked out once, however many texts or other values use it.
  * Everything is read at the start, so that a reader can be kept until one of its values changes.
@@ -207,13 +240,18 @@ export function createReader(
   // Every secret, also one that a request does not use, because an answer can hold it all the same. One that only names
   // other variables says nothing by itself, and what a plain variable holds as well is no secret.
   const forms = new Set<string>();
-  for (const text of values.values()) {
+  for (const [field, text] of values) {
     if (!text) continue;
-    if (!text.includes('{{')) forms.add(text);
-    else {
+    if (!text.includes('{{')) {
+      forms.add(text);
+      addHeaderSecrets(forms, field.name, text);
+    } else {
       if (pieces(text).some((piece, i) => !(i % 2) && piece.trim())) forms.add(text);
       const value = whole(text);
-      if (ready(value) && value.text.trim() && !isPlain(value.text)) forms.add(value.text);
+      if (ready(value) && value.text.trim() && !isPlain(value.text)) {
+        forms.add(value.text);
+        addHeaderSecrets(forms, field.name, value.text);
+      }
     }
   }
   for (const { username, slot } of signIns) {
@@ -257,10 +295,11 @@ export function secretForms(
 ): string[] {
   const entered = [...values.values()].filter(Boolean);
   if (!entered.length) return [];
-  if (!signIns.length && !entered.some((text) => text.includes('{{'))) return [...new Set(entered)];
-  const readers = environments.map((env) => createReader(env, values, { left: 8 << 20, longest: longestSecret }, signIns));
-  const forms = new Set(readers.length ? readers.flatMap((reader) => [...reader.forms]) : entered);
-  // A plain variable of another environment shows its value as well.
   const known = new Set(entered);
+  for (const [field, text] of values) if (!text.includes('{{')) addHeaderSecrets(known, field.name, text);
+  if (!environments.length || (!signIns.length && !entered.some((text) => text.includes('{{')))) return [...known];
+  const readers = environments.map((env) => createReader(env, values, { left: 8 << 20, longest: longestSecret }, signIns));
+  const forms = new Set(readers.flatMap((reader) => [...reader.forms]));
+  // A plain variable of another environment shows its value as well.
   return [...forms].filter((form) => known.has(form) || !readers.some((reader) => reader.isPlain(form)));
 }

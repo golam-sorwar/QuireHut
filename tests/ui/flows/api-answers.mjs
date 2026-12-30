@@ -28,9 +28,10 @@ export default async function apiAnswers({ page, view, tool, press, menu, shot, 
     let text = '';
     request.on('data', (part) => (text += part)).on('end', () => {
       asked.push(request.url);
-      const page = request.url === '/page';
+      const page = request.url === '/page' || request.url === '/private-page';
       const body = page
-        ? '<h1>Order received</h1><img src="/tracker.png"><script>document.body.textContent = "ran"</script>' +
+        ? (request.url === '/private-page' ? '<p>pw-lily-9</p>' : '') +
+          '<h1>Order received</h1><img src="/tracker.png"><script>document.body.textContent = "ran"</script>' +
           '<p><a href="/left">Continue</a></p><form action="/left"><button>Pay now</button></form>' +
           '<div><template shadowrootmode="open"><a href="/left">Hidden link</a></template></div>' +
           '<svg width="90" height="30"><a href="#"><set attributeName="href" to="/left"/><text y="20">Drawn link</text></a></svg>'
@@ -88,12 +89,25 @@ export default async function apiAnswers({ page, view, tool, press, menu, shot, 
     await view().locator('.leaf', { hasText: 'shop' }).first().click();
     await view().getByText('0.stock.shop', { exact: true }).waitFor();
     await shot('api-answer-fold');
+    await part('Expected').click();
+    await press('Preview expected answer');
+    await press('Save expected answer');
 
     await press('Send request');
     await part('Compare').click();
     await view().getByText('1 change', { exact: true }).waitFor();
     await view().getByText('0.stock.shop', { exact: true }).waitFor();
     await shot('api-answer-compare');
+    const sent = asked.length;
+    await part('Expected').click();
+    await button('Ignore 0.stock.shop').click();
+    await view().getByText(/No differences in the checked values/).waitFor();
+    await view().getByLabel('Ignored fields').getByText('0.stock.shop', { exact: true }).waitFor();
+    await shot('api-ignored');
+    await button('Restore 0.stock.shop').click();
+    await button('Ignore 0.stock.shop').waitFor();
+    await shot('api-expected');
+    assert.equal(asked.length, sent);
 
     // With text twice as large, the answer comes into view by itself.
     await page.setViewportSize({ width: 720, height: 450 });
@@ -133,6 +147,16 @@ export default async function apiAnswers({ page, view, tool, press, menu, shot, 
     await field('Response body').getByText('seen').waitFor();
     assert.ok(!(await page.locator('body').innerText()).includes('pw-lily-9'));
     await shot('api-hidden-secret');
+    await send('/private-page');
+    await part('Preview').click();
+    await frame.getByRole('heading', { name: 'Order received' }).click();
+    await page.keyboard.press('ControlOrMeta+a');
+    await page.keyboard.press('ControlOrMeta+c');
+    await field('Address').fill('');
+    await field('Address').press('ControlOrMeta+v');
+    const pasted = await field('Address').inputValue();
+    assert.match(pasted, /Order received/);
+    assert.doesNotMatch(pasted, /pw-lily-9/);
     await view().getByRole('tab', { name: 'Environments', exact: true }).click();
     await press('Remove variable 3');
     await view().getByRole('tab', { name: 'Requests', exact: true }).click();

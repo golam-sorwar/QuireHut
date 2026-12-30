@@ -1,6 +1,7 @@
+import { ref } from 'vue';
 import type { IconName } from '@/lib/icons';
 import type { MenuEntry } from '@/components/work/action';
-import { label as keys } from '@/lib/shortcuts';
+import { label as keys, pressed } from '@/lib/shortcuts';
 import { borderKinds, borderStyle, turns, type StyleOf } from './borders';
 import type { Style } from './edit';
 
@@ -22,9 +23,12 @@ const names = {
   copy: ['Copy', 'copy', 'Mod+C'],
   pasteFormulas: ['Paste formulas…', 'paste'],
   pasteSpecial: ['Paste special…', 'paste'],
+  bulk: ['Bulk edit…', 'layers'],
   fill: ['Fill down', 'down', 'Mod+D'],
   series: ['Fill series', 'layers'],
   find: ['Find', 'search', 'Mod+F'],
+  goTo: ['Go to…', 'arrow', 'Mod+G'],
+  keyboard: ['Keyboard shortcuts', 'info'],
   clear: ['Clear selected cells', 'close', 'Delete'],
   deleteRow: ['Delete row', 'trash'],
   deleteColumn: ['Delete column', 'trash'],
@@ -72,6 +76,7 @@ const names = {
   pasteLook: ['Paste formatting', 'paste'],
   sortUp: ['Sort ascending', 'sort-up'],
   sortDown: ['Sort descending', 'sort-down'],
+  clearSort: ['Clear sort', 'history'],
   filter: ['Filter', 'filter'],
   saveView: ['Save this view…', 'layers'],
   calculate: ['Calculate now', 'sigma', 'F9'],
@@ -81,6 +86,8 @@ const names = {
   back: ['Back to summary', 'left'],
   clean: ['Clean', 'broom'],
   compare: ['Compare two files', 'compare'],
+  audit: ['Check workbook', 'checklist'],
+  trace: ['Trace formula', 'sigma'],
   summary: ['Summary', 'table'],
   chart: ['Chart', 'chart'],
   insertChart: ['Insert chart', 'chart'],
@@ -100,10 +107,37 @@ export interface Handler {
 export type Handlers = Partial<Record<CommandId, Handler>>;
 export const nameOf = (id: CommandId): string => names[id][0];
 export const iconOf = (id: CommandId): IconName => names[id][1];
-export const hintOf = (id: CommandId): string => {
+export const shortcutOf = (id: CommandId) => {
   const key = (names[id] as readonly string[])[2];
-  return key ? `${names[id][0]} (${keys(key)})` : names[id][0];
+  return key ? keys(key) : '';
 };
+export const hintOf = (id: CommandId): string => {
+  const key = shortcutOf(id);
+  return key ? `${names[id][0]} (${key})` : names[id][0];
+};
+
+export type GridTool = 'goTo' | 'bulk' | 'keyboard';
+/** CSV source lines can exceed Excel's last row. Only the sheet knows which ones are visible. */
+export function gridCell(address: string, labels: string[]) {
+  const parts = /^\$?([a-z]{1,3})\$?([1-9]\d{0,9})$/i.exec(address.trim());
+  if (parts) return { column: labels.indexOf(parts[1]!.toUpperCase()) + 1, source: Number(parts[2]) };
+}
+export function useGridTools() {
+  const tool = ref<GridTool>();
+  const tools = (disabled: boolean, editable: boolean): Handlers => ({
+    goTo: { run: () => (tool.value = 'goTo'), disabled },
+    keyboard: { run: () => (tool.value = 'keyboard') },
+    ...(editable ? { bulk: { run: () => (tool.value = 'bulk'), disabled } } : {}),
+  });
+  function goKey(e: KeyboardEvent, commands: Handlers) {
+    if (e.defaultPrevented || e.isComposing || e.target !== e.currentTarget || pressed(e) !== names.goTo[2]) return false;
+    e.preventDefault();
+    e.stopPropagation();
+    if (!commands.goTo?.disabled) commands.goTo?.run();
+    return true;
+  }
+  return { tool, tools, goKey };
+}
 
 export interface Formatting {
   look: Style;
@@ -226,14 +260,14 @@ export function sheetMenus(h: Handlers, f?: Formatting, zoom?: { at: number; set
       }
       const handler = h[id];
       if (!handler) return [];
-      const key = (names[id] as readonly string[])[2];
+      const key = shortcutOf(id);
       const entry: MenuEntry = {
         label: names[id][0] + (handler.note ? ` (${handler.note})` : ''),
         icon: names[id][1],
         run: handler.run,
         disabled: handler.disabled,
         divide,
-        ...(key ? { keys: keys(key) } : {}),
+        ...(key ? { keys: key } : {}),
       };
       divide = false;
       return [entry];
@@ -268,9 +302,12 @@ export function sheetMenus(h: Handlers, f?: Formatting, zoom?: { at: number; set
       'pasteFormulas',
       'pasteSpecial',
       '-',
+      'bulk',
       'fill',
       'series',
+      '-',
       'find',
+      'goTo',
       '-',
       'clear',
       'deleteRow',
@@ -293,7 +330,7 @@ export function sheetMenus(h: Handlers, f?: Formatting, zoom?: { at: number; set
         'group',
         pick('groupRows', 'ungroupRows', 'foldRows', '-', 'groupColumns', 'ungroupColumns', 'foldColumns'),
       ),
-      ...pick('-', 'reading'),
+      ...pick('-', 'reading', 'keyboard'),
     ],
     Insert: [
       ...pick(
@@ -358,6 +395,7 @@ export function sheetMenus(h: Handlers, f?: Formatting, zoom?: { at: number; set
     Data: pick(
       'sortUp',
       'sortDown',
+      'clearSort',
       'filter',
       'saveView',
       'slicer',
@@ -375,6 +413,8 @@ export function sheetMenus(h: Handlers, f?: Formatting, zoom?: { at: number; set
       'summary',
       'chart',
       '-',
+      'audit',
+      'trace',
       'calculate',
       '-',
       'protect',

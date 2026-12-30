@@ -17,7 +17,7 @@ const input = ref<HTMLTextAreaElement>(),
   gutter = ref<HTMLElement>();
 const cursor = ref(0),
   line = ref(1),
-  fold = ref<Branch>();
+  folds = ref<Branch[]>([]);
 const doc = computed(() => props.text.replace(/\r\n?/g, '\n'));
 // Native text fields collapse CRLF pairs. Keep editing and copying on original source offsets.
 const rows = computed(() => {
@@ -36,9 +36,43 @@ const rows = computed(() => {
   }
   return props.rows?.map((r) => ({ ...r, start: offset(r.start), end: offset(r.end) }));
 });
-const display = computed(() =>
-  fold.value ? doc.value.slice(0, fold.value.start) + '…' + doc.value.slice(fold.value.end) : doc.value,
-);
+// Several regions can be folded at once. Each folded one becomes a single mark in the shown text.
+const layout = computed(() => {
+  const list = [...folds.value].sort((a, b) => a.start - b.start);
+  const runs: { d: number; s: number; len: number; folded?: boolean }[] = [];
+  let out = '',
+    at = 0;
+  for (const f of list) {
+    if (f.start > at) {
+      runs.push({ d: out.length, s: at, len: f.start - at });
+      out += doc.value.slice(at, f.start);
+    }
+    runs.push({ d: out.length, s: f.start, len: 1, folded: true });
+    out += '…';
+    at = f.end;
+  }
+  if (at < doc.value.length) {
+    runs.push({ d: out.length, s: at, len: doc.value.length - at });
+    out += doc.value.slice(at);
+  }
+  return { text: out, runs };
+});
+const display = computed(() => layout.value.text);
+/** The place in the source that a place in the shown text stands for, landing on the fold mark's start. */
+function displaySource(at: number) {
+  for (const run of layout.value.runs) if (at < run.d + run.len) return run.s + Math.min(at - run.d, run.len);
+  return doc.value.length;
+}
+/** The place in the shown text that a place in the source stands for, landing on the fold mark inside one. */
+function sourceDisplay(at: number) {
+  let mark = 0;
+  for (const run of layout.value.runs) {
+    if (run.folded) mark = run.d;
+    if (at < run.s) return mark;
+    if (at < run.s + run.len) return run.d + (at - run.s);
+  }
+  return display.value.length;
+}
 const rich = computed(() => display.value.length < 48000 && !props.wrap);
 const lines = computed(() =>
   rich.value
@@ -49,18 +83,15 @@ const lines = computed(() =>
     : '',
 );
 const errorLine = computed(() => Number(props.error?.match(/Line (\d+)/)?.[1]));
-const pair = computed(() =>
-  rich.value
-    ? rows.value?.find(
-        (r) =>
-          r.count &&
-          (r.start === cursor.value || r.end === cursor.value || r.end - 1 === cursor.value || r.start + 1 === cursor.value),
-      )
-    : undefined,
-);
+const pair = computed(() => {
+  if (!rich.value) return undefined;
+  const at = displaySource(cursor.value);
+  const row = rows.value?.find((r) => r.count && (r.start === at || r.end === at || r.end - 1 === at || r.start + 1 === at));
+  // The painted text is the folded one, so the matched pair keeps its shown places.
+  return row ? { start: sourceDisplay(row.start), end: sourceDisplay(row.end) } : undefined;
+});
 const tokens = computed(() => {
   if (!rich.value) return [];
-  const current = fold.value ? undefined : pair.value;
   const source = Array.from(
     display.value.matchAll(
       /"(?:[^"\\]|\\.)*"(?=\s*:)|"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|\b(?:true|false|null|export|class|type|interface|final|public|INSERT|CREATE|INTO|VALUES|TABLE|readonly|return|const)\b|\s+|[^]/g,
@@ -68,7 +99,7 @@ const tokens = computed(() => {
     (m) => {
       const t = m[0];
       const cls =
-        current && (m.index === current.start || m.index === current.end - 1)
+        pair.value && (m.index === pair.value.start || m.index === pair.value.end - 1)
           ? 'matched'
           : t.startsWith('"')
             ? /^\s*:/.test(display.value.slice(m.index + t.length, m.index + t.length + 40))
@@ -134,12 +165,14 @@ function position() {
   emit('cursor', line.value, cursor.value - before.lastIndexOf('\n'));
 }
 async function reveal(start: number, end = start) {
-  fold.value = undefined;
+  folds.value = [];
   await nextTick();
   const el = input.value;
   if (!el) return;
+  const shown = sourceDisplay(start),
+    shownEnd = sourceDisplay(end);
   el.focus();
-  el.setSelectionRange(start, end);
+  el.setSelectionRange(shown, shownEnd);
   position();
   el.scrollTop = (line.value - 3) * parseFloat(getComputedStyle(el).lineHeight);
   sync();
@@ -157,16 +190,18 @@ function find(needle: string) {
   return true;
 }
 function foldHere() {
-  if (fold.value) {
-    fold.value = undefined;
+  const at = displaySource(cursor.value);
+  const hit = folds.value.find((f) => at >= f.start && at <= f.end);
+  if (hit) {
+    folds.value = folds.value.filter((f) => f !== hit);
     return;
   }
-  const row = rows.value?.findLast((r) => r.count > 0 && r.start <= cursor.value && r.end >= cursor.value);
-  if (row) fold.value = row;
-  else if (rows.value?.[0]?.count) fold.value = rows.value[0];
+  // The deepest region under the caret folds, unless it already holds a folded one inside it.
+  const row = rows.value?.findLast((r) => r.count > 0 && r.start <= at && r.end >= at);
+  if (row && folds.value.every((f) => row.end <= f.start || f.end <= row.start)) folds.value = [...folds.value, row];
 }
 watch(doc, () => {
-  fold.value = undefined;
+  folds.value = [];
   nextTick(() => {
     position();
     sync();
@@ -181,7 +216,8 @@ function reset() {
     sync();
   }
 }
-defineExpose({ move, revealSource, reveal, find, foldHere, fold, reset });
+const foldCount = computed(() => folds.value.length);
+defineExpose({ move, revealSource, reveal, find, foldHere, fold: foldCount, reset });
 </script>
 <template>
   <div class="editor" :class="{ rich }">
@@ -199,7 +235,7 @@ defineExpose({ move, revealSource, reveal, find, foldHere, fold, reset });
         ref="input"
         class="selectable"
         :aria-label="label"
-        :readonly="readonly || !!fold"
+        :readonly="readonly || folds.length > 0"
         :value="display"
         :wrap="wrap ? 'soft' : 'off'"
         :spellcheck="false"

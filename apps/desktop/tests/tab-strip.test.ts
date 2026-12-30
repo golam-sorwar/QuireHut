@@ -53,6 +53,24 @@ describe('TabStrip', () => {
     w.unmount();
   });
 
+  it('does not steal modified or already handled keys from the surrounding workspace', async () => {
+    const w = mountHost();
+    try {
+      const first = w.get<HTMLButtonElement>('[role="tab"]');
+      first.element.focus();
+      await first.trigger('keydown', { key: 'ArrowRight', altKey: true });
+      await first.trigger('keydown', { key: 'End', ctrlKey: true });
+      const event = new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true });
+      event.preventDefault();
+      first.element.dispatchEvent(event);
+      await w.vm.$nextTick();
+      expect(document.activeElement).toBe(first.element);
+      expect(first.attributes('aria-selected')).toBe('true');
+    } finally {
+      w.unmount();
+    }
+  });
+
   it('navigates with ArrowRight, ArrowLeft, Home, and End while skipping disabled tabs and moving focus', async () => {
     const w = mountHost('alpha');
     const tabs = w.findAll('[role="tab"]');

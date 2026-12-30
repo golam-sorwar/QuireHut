@@ -70,6 +70,28 @@ pub struct PlaceReview {
     pub damaged: bool,
 }
 
+/// A verified Word copy already contains the displayed cells. Never store them here.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export, optional_fields)]
+pub struct TableSource {
+    at: usize,
+    id: String,
+    cells: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sheet: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reading: Option<TableReading>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export)]
+struct TableReading {
+    delimiter: char,
+    encoding: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Record {
     id: String,
@@ -85,11 +107,20 @@ struct Record {
     /// A note leads to this file, so the record stays although it has no marks.
     #[serde(default)]
     linked: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    tables: Vec<TableSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    table_file: Option<Identity>,
 }
 
 impl Record {
+    fn detach_tables(&mut self) {
+        self.tables.clear();
+        self.table_file = None;
+    }
+
     fn unused(&self) -> bool {
-        !self.linked && self.places.is_empty()
+        !self.linked && self.places.is_empty() && self.tables.is_empty()
     }
 }
 
@@ -146,8 +177,16 @@ fn clean_places(places: Vec<ReadingPlace>) -> Vec<ReadingPlace> {
 // hold up reading, clearing or updating the private records for other files.
 type DigestSlot = Arc<Mutex<Option<(Identity, String)>>>;
 
+struct TableReceipt {
+    token: String,
+    revision: String,
+    file: Identity,
+    positions: Vec<usize>,
+}
+
 pub struct ReadingStore {
     digests: Mutex<HashMap<PathBuf, DigestSlot>>,
+    published: Mutex<HashMap<PathBuf, TableReceipt>>,
     config: PathBuf,
     scratch: PathBuf,
     on: AtomicBool,
@@ -168,6 +207,7 @@ impl ReadingStore {
             damage: Mutex::default(),
             turn: Mutex::default(),
             digests: Mutex::default(),
+            published: Mutex::default(),
             #[cfg(test)]
             reads: Default::default(),
         };
@@ -354,7 +394,7 @@ impl ReadingStore {
             return Err(FfError::InputChanged);
         }
         let mut old = records.remove(i);
-        if old.linked {
+        if old.linked || !old.tables.is_empty() {
             // The marks may move to the new version. A link still means the file it was made for.
             let id = ff_jobs::id();
             records.push(Record {
@@ -364,6 +404,7 @@ impl ReadingStore {
             });
             old.id = id;
             old.linked = false;
+            old.detach_tables();
         }
         if keep {
             if let Some(i) = Self::find_index(&records, &canon, &hash) {
@@ -401,6 +442,7 @@ impl ReadingStore {
             return Ok(());
         };
         let mut current = records.remove(i);
+        current.detach_tables();
         let mut other = None;
         if let Some(j) = Self::find_index(&records, &path, &hash) {
             let mut same = records.remove(j);
@@ -444,7 +486,11 @@ impl ReadingStore {
         }
         let mut records = self.load()?;
         if let Some(i) = Self::find_index(&records, &canon, &hash) {
-            if cleaned.is_empty() && records[i].last_page.is_none() && !records[i].linked {
+            if cleaned.is_empty()
+                && records[i].last_page.is_none()
+                && !records[i].linked
+                && records[i].tables.is_empty()
+            {
                 records.remove(i);
             } else {
                 records[i].places = cleaned;
@@ -460,6 +506,8 @@ impl ReadingStore {
                 last_page: None,
                 updated_at: now_secs(),
                 linked: false,
+                tables: vec![],
+                table_file: None,
             });
         }
         self.save_notes(&mut records)?;
@@ -497,6 +545,8 @@ impl ReadingStore {
                 last_page: Some(p),
                 updated_at: at,
                 linked: false,
+                tables: vec![],
+                table_file: None,
             });
         } else {
             return Ok(());
@@ -531,11 +581,153 @@ impl ReadingStore {
                 last_page: None,
                 updated_at: now_secs(),
                 linked: true,
+                tables: vec![],
+                table_file: None,
             });
             id
         };
         self.save(&mut records)?;
         Ok(id)
+    }
+
+    // Equal bytes can be saved again with different links. Only the latest save can attach them, once.
+    pub(crate) fn published_tables(
+        &self,
+        path: &Path,
+        file: Identity,
+        revision: String,
+        positions: Vec<usize>,
+    ) -> Option<String> {
+        let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
+        if !self.on.load(Ordering::Relaxed)
+            || self.is_scratch(path)
+            || file.file_key().is_none()
+            || file.modified().is_none()
+        {
+            return None;
+        }
+        // Publication can finish out of order. Never let a late receipt supersede a newer file.
+        file.check(path).ok()?;
+        let mut published = self.published.lock().unwrap_or_else(|e| e.into_inner());
+        let path = canonical(path);
+        published.remove(&path);
+        if published.len() >= 32 {
+            published.clear();
+        }
+        let token = ff_jobs::id();
+        published.insert(
+            path,
+            TableReceipt {
+                token: token.clone(),
+                revision,
+                file,
+                positions,
+            },
+        );
+        Some(token)
+    }
+
+    pub(crate) fn remember_tables(&self, path: &Path, token: &str, tables: Vec<TableSource>) -> Result<()> {
+        let (path, hash, bytes) = self.fingerprint(path)?;
+        let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
+        let mut published = self.published.lock().unwrap_or_else(|e| e.into_inner());
+        if !self.on.load(Ordering::Relaxed) || published.get(&path).is_none_or(|p| p.token != token) {
+            return Err(FfError::PermissionDenied);
+        }
+        let saved = published.remove(&path).ok_or(FfError::PermissionDenied)?;
+        drop(published);
+        saved.file.check(&path)?;
+        if hash != saved.revision {
+            return Err(FfError::InputChanged);
+        }
+        let mut records = self.load()?;
+        let mut positions = HashSet::new();
+        if tables.len() > 50
+            || tables.iter().any(|t| {
+                !saved.positions.contains(&t.at)
+                    || !positions.insert(t.at)
+                    || t.cells.len() > 23
+                    || t.sheet.as_ref().is_some_and(|s| s.len() > 1020)
+                    || t.reading.as_ref().is_some_and(|r| r.encoding.len() > 32)
+                    || !records.iter().any(|r| r.linked && r.id == t.id)
+            })
+        {
+            return Err(FfError::InputChanged);
+        }
+        // A detached copy can have identical bytes. The most recent explicit save wins.
+        let had_tables = records.iter().any(|r| r.path == path && !r.tables.is_empty());
+        if !had_tables && tables.is_empty() {
+            return Ok(());
+        }
+        for record in records.iter_mut().filter(|r| r.path == path) {
+            record.detach_tables();
+        }
+        let table_file = (!tables.is_empty()).then_some(saved.file);
+        if let Some(i) = Self::find_index(&records, &path, &hash) {
+            records[i].tables = tables;
+            records[i].table_file = table_file;
+        } else if !tables.is_empty() {
+            records.push(Record {
+                id: ff_jobs::id(),
+                sha256: hash,
+                bytes,
+                path,
+                places: vec![],
+                last_page: None,
+                updated_at: now_secs(),
+                linked: false,
+                tables,
+                table_file,
+            });
+        }
+        self.save(&mut records)
+    }
+
+    pub(crate) fn clear_tables(&self) -> Result<()> {
+        let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
+        self.published.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        let mut records = self.load()?;
+        if records.iter().any(|r| !r.tables.is_empty()) {
+            records.retain_mut(|record| {
+                if record.tables.is_empty() {
+                    return true;
+                }
+                record.detach_tables();
+                !record.unused() || record.last_page.is_some()
+            });
+            self.save(&mut records)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn table_sources(&self, path: &Path, revision: &str) -> Result<Vec<serde_json::Value>> {
+        let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
+        if !self.on.load(Ordering::Relaxed) || self.is_scratch(path) {
+            return Ok(vec![]);
+        }
+        let records = self.load()?;
+        let Some(i) = Self::find_index(&records, &canonical(path), revision) else {
+            return Ok(vec![]);
+        };
+        // A replacement can have identical bytes, even when the private update never ran.
+        if records[i]
+            .table_file
+            .as_ref()
+            .is_none_or(|file| file.check(path).is_err())
+        {
+            return Ok(vec![]);
+        }
+        Ok(records[i]
+            .tables
+            .iter()
+            .take(50)
+            .filter_map(|table| {
+                let source = records.iter().find(|r| r.linked && r.id == table.id)?;
+                let mut value = serde_json::to_value(table).ok()?;
+                value["name"] = source.path.file_name()?.to_str()?.into();
+                Some(value)
+            })
+            .collect())
     }
 
     /// The file a link leads to, while it is the same file at the same place.
@@ -671,6 +863,7 @@ impl ReadingStore {
     }
 
     pub fn clear(&self) -> Result<()> {
+        self.published.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.digests.lock().unwrap_or_else(|e| e.into_inner()).clear();
         match fs::remove_file(self.file()) {
             Ok(()) => {
@@ -701,6 +894,71 @@ mod tests {
             note: String::new(),
         };
         pages.iter().map(place).collect()
+    }
+
+    #[test]
+    fn a_table_link_belongs_only_to_the_saved_word_copy_and_can_be_detached() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config");
+        let scratch = dir.path().join("scratch");
+        let source = dir.path().join("May.csv");
+        let target = dir.path().join("Report.docx");
+        let copy = dir.path().join("Copy.docx");
+        fs::write(&source, b"000123,42").unwrap();
+        fs::write(&target, b"visible values").unwrap();
+        fs::copy(&target, &copy).unwrap();
+        let store = ReadingStore::new(&config, &scratch, true);
+        let revision = ff_export::sha256_file(&target).unwrap();
+        let table = TableSource {
+            at: 1,
+            id: store.link(&source).unwrap(),
+            cells: "A2:B2".into(),
+            sheet: None,
+            reading: None,
+        };
+        assert!(store.remember_tables(&target, &revision, vec![table.clone()]).is_err());
+        let original = Identity::of(&target).unwrap();
+        let receipt = store
+            .published_tables(&target, original.clone(), revision.clone(), vec![1])
+            .unwrap();
+        store.remember_tables(&target, &receipt, vec![table.clone()]).unwrap();
+        assert!(store.remember_tables(&target, &receipt, vec![]).is_err());
+        let store = ReadingStore::new(&config, &scratch, true);
+        assert_eq!(store.table_sources(&target, &revision).unwrap()[0]["name"], "May.csv");
+        assert!(store.table_sources(&copy, &revision).unwrap().is_empty());
+        assert!(store.table_sources(&target, "external revision").unwrap().is_empty());
+        // An identical detached copy was published just before an interruption. No second command ran.
+        fs::rename(&copy, &target).unwrap();
+        let store = ReadingStore::new(&config, &scratch, true);
+        assert!(store.table_sources(&target, &revision).unwrap().is_empty());
+        let publish = || {
+            store
+                .published_tables(&target, Identity::of(&target).unwrap(), revision.clone(), vec![1])
+                .unwrap()
+        };
+        let stale = publish();
+        let newest = publish();
+        assert!(store
+            .published_tables(&target, original, revision.clone(), vec![1])
+            .is_none());
+        store.remember_tables(&target, &newest, vec![]).unwrap();
+        assert!(store.remember_tables(&target, &stale, vec![table.clone()]).is_err());
+        let mut imported = table.clone();
+        imported.at = 0;
+        assert!(store.remember_tables(&target, &publish(), vec![imported]).is_err());
+        assert!(store.table_sources(&target, &revision).unwrap().is_empty());
+        store.remember_tables(&target, &publish(), vec![table.clone()]).unwrap();
+        let stale = publish();
+        store.clear_tables().unwrap();
+        assert!(store.remember_tables(&target, &stale, vec![table.clone()]).is_err());
+        assert!(store.table_sources(&target, &revision).unwrap().is_empty());
+        assert_eq!(store.linked(&table.id).unwrap(), canonical(&source));
+        store.clear().unwrap();
+        assert!(store.remember_tables(&target, &publish(), vec![table.clone()]).is_err());
+        assert!(store.table_sources(&target, &revision).unwrap().is_empty());
+        store.keep(false).unwrap();
+        assert!(store.remember_tables(&target, &revision, vec![table]).is_err());
+        assert!(!store.file().exists());
     }
 
     #[test]

@@ -1,8 +1,46 @@
 <script setup lang="ts">
+import { computed, ref } from 'vue';
 import type { Options } from '@/lib/studio/document';
 import type { Mode } from '@/lib/studio/engine';
+import { forgetSchema, saveSchema, savedSchemas, type SavedSchema } from '@/lib/studio/library';
 defineProps<{ mode: Mode }>();
 const o = defineModel<Options>({ required: true });
+const comparison = computed({
+  get: () => (!o.value.patch ? 'Differences' : o.value.mergePatch ? 'Merge Patch' : 'JSON Patch'),
+  set(value: string) {
+    o.value.patch = value !== 'Differences';
+    o.value.mergePatch = value === 'Merge Patch';
+  },
+});
+// Schemas kept on this computer, shared by every check and document that asks for them.
+const picked = ref(''),
+  name = ref(''),
+  note = ref(''),
+  saved = ref<SavedSchema[]>(savedSchemas());
+function refresh() {
+  saved.value = savedSchemas();
+  picked.value = '';
+}
+function load() {
+  const found = saved.value.find((s) => s.name === picked.value);
+  if (found) o.value.schema = found.text;
+}
+function keep() {
+  try {
+    saveSchema(name.value, o.value.schema);
+    note.value = 'Saved “' + name.value.trim() + '”.';
+    name.value = '';
+    refresh();
+  } catch (e) {
+    note.value = e instanceof Error ? e.message : String(e);
+  }
+}
+function forget() {
+  if (forgetSchema(picked.value)) {
+    note.value = 'Forgot “' + picked.value + '”.';
+    refresh();
+  }
+}
 </script>
 <template>
   <div class="opts">
@@ -46,7 +84,14 @@ const o = defineModel<Options>({ required: true });
     <template v-if="mode === 'Compare'">
       <template v-if="o.compare === 'Semantic'">
         <label>Match arrays by <input v-model="o.matchKey" placeholder="Key, e.g. id" /></label>
-        <label v-if="!o.matchKey"><input v-model="o.patch" type="checkbox" /> Export JSON Patch (replace root)</label>
+        <label v-if="!o.matchKey"
+          >Output
+          <select v-model="comparison" aria-label="Comparison output">
+            <option>Differences</option>
+            <option>JSON Patch</option>
+            <option>Merge Patch</option>
+          </select>
+        </label>
       </template>
       <label v-else><input v-model="o.ignoreSpace" type="checkbox" /> Ignore whitespace outside strings</label>
     </template>
@@ -72,7 +117,9 @@ const o = defineModel<Options>({ required: true });
         <label><input type="checkbox" v-model="o.alias" /> Type alias</label>
         <label><input type="checkbox" v-model="o.immutable" /> Readonly fields</label>
       </template>
-      <label v-if="['TypeScript', 'Dart'].includes(o.target)"><input type="checkbox" v-model="o.nested" /> Nested models</label>
+      <label v-if="!['SQL INSERT', 'JSON Schema'].includes(o.target)"
+        ><input type="checkbox" v-model="o.nested" /> Nested models</label
+      >
       <template v-if="['Dart', 'PHP'].includes(o.target)">
         <label
           >Field names
@@ -111,9 +158,26 @@ const o = defineModel<Options>({ required: true });
     </template>
     <slot />
     <label v-if="mode === 'Format'" class="schema"
-      >Local JSON Schema · 2020-12 subset (type, properties, required, items, additionalProperties)
-      <textarea v-model="o.schema" placeholder="Paste an optional schema…" rows="3" spellcheck="false" />
+      >Local JSON Schema · 2020-12 subset: type, properties, required, items, additionalProperties, enum, boolean schemas, $defs
+      and local $ref
+      <textarea
+        v-model="o.schema"
+        aria-label="Local JSON Schema"
+        placeholder="Paste an optional schema…"
+        rows="3"
+        spellcheck="false"
+      />
     </label>
+    <div v-if="mode === 'Format'" class="saved">
+      <select v-model="picked" aria-label="Saved schemas" @change="load">
+        <option value="">Use a saved schema…</option>
+        <option v-for="s in saved" :key="s.name" :value="s.name">{{ s.name }}</option>
+      </select>
+      <input v-model="name" aria-label="Name for the schema" placeholder="Name" maxlength="80" autocomplete="off" />
+      <button :disabled="!o.schema || !name.trim()" @click="keep">Save</button>
+      <button :disabled="!picked" @click="forget">Forget</button>
+      <span v-if="note" role="status">{{ note }}</span>
+    </div>
   </div>
 </template>
 <style scoped>
@@ -127,5 +191,12 @@ const o = defineModel<Options>({ required: true });
 .schema textarea {
   width: 100%;
   resize: vertical;
+}
+.saved {
+  flex-basis: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 </style>

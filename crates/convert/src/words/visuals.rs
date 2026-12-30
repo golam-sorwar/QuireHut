@@ -124,6 +124,9 @@ pub struct Look {
 pub struct BlockLook {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub para: Option<Look>,
+    /// The paragraph's own fixed or minimum line height, unrounded for recovery copies.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line_twips: Option<u16>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub runs: BTreeMap<usize, Look>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1060,6 +1063,10 @@ fn block_look(n: Node<'_, '_>, sheet: &Sheet, theme: &Theme, hidden: &Hidden) ->
     let pstyle = ppr
         .and_then(|p| p.children().find(|c| c.has_tag_name((W, "pStyle"))))
         .and_then(|c| c.attribute((W, "val")));
+    let line_twips = ppr
+        .and_then(|p| p.children().find(|c| c.has_tag_name((W, "spacing"))))
+        .filter(|c| c.attribute((W, "lineRule")).unwrap_or("auto") != "auto")
+        .and_then(|c| c.attribute((W, "line"))?.parse().ok());
     let mut para = sheet.resolve_para(pstyle);
     para.over(&read_ppr(ppr, theme));
     let mut runs = BTreeMap::new();
@@ -1096,6 +1103,7 @@ fn block_look(n: Node<'_, '_>, sheet: &Sheet, theme: &Theme, hidden: &Hidden) ->
     }
     Some(BlockLook {
         para: para.opt(),
+        line_twips,
         runs,
         table: None,
         turns: n.descendants().any(|b| turns(b) && !hidden.contains(b)),

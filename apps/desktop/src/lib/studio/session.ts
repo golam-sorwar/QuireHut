@@ -1,6 +1,6 @@
 import { ref, shallowRef, watch, onBeforeUnmount } from 'vue';
 import { invokeDevTool } from '../devtools';
-import { asError } from '../bridge';
+import { AppError, asError } from '../bridge';
 import { explain } from '../format';
 import { empty, processDocument, type Request, type Result, type Mode } from './engine';
 import { defaults, format, parse, bytes, limit } from './document';
@@ -80,12 +80,12 @@ export function session(code: boolean) {
         r.issues.push(
           o.from === 'xml' || o.to === 'xml'
             ? 'Simple XML only. Root name and comments are omitted on import. Repeated tags become arrays. Key order may change.'
-            : 'Review numeric precision, dates, types and key order after conversion.',
+            : 'Number spelling is preserved. Other readers may round numbers. Check dates, types and key order.',
         );
       } catch (e) {
         if (!isCurrent()) return;
         r.output = '';
-        r.error = e instanceof Error ? e.message : explain(asError(e)).title;
+        r.error = e instanceof Error && !(e instanceof AppError) ? e.message : explain(asError(e)).title;
       }
       finish(r);
     }

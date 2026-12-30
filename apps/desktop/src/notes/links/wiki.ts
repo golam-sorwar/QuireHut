@@ -3,6 +3,8 @@ import type { NoteFile } from '@/bindings/NoteFile';
 import type { Desk } from '@/lib/markdown/desk';
 import { put } from '@/lib/markdown/text';
 import { nameOf } from '../notebook';
+import { links as wikiLinks } from '../code';
+import { front } from '../write/shapes';
 
 export interface LinkedNote {
   note: NoteFile;
@@ -15,7 +17,7 @@ interface Reference {
   note: string;
   alias: string;
 }
-function reference(raw: string): Reference | undefined {
+export function reference(raw: string): Reference | undefined {
   if (typeof raw !== 'string' || raw.length > 2048) return;
   try {
     const r = JSON.parse(raw);
@@ -88,8 +90,10 @@ export function useWiki(props: LinkedNote, update: (links: string[]) => void, fo
   // A typed alias is resolved once. The ID survives a rename, including when a different note takes the old title.
   function sync(desk: Desk) {
     const aliases = new Map<string, string>();
-    for (const hit of desk.lines.all().matchAll(/\[\[([^\[\]\r\n]{1,240})\]\]/gu)) {
-      const name = titleIn(hit[1]!);
+    const header = front(desk.lines);
+    for (const hit of wikiLinks(desk.lines.text)) {
+      if (hit.line <= header) continue;
+      const name = titleIn(hit.words);
       if (name) aliases.set(normalize(name), name);
       if (aliases.size === 100) break;
     }
@@ -102,7 +106,7 @@ export function useWiki(props: LinkedNote, update: (links: string[]) => void, fo
       const named = new Map<string, NoteFile | null>();
       for (const item of notes.value) {
         const name = normalize(nameOf(item));
-        if (aliases.has(name) && item.id !== props.note.id) named.set(name, named.has(name) ? null : item);
+        if (aliases.has(name)) named.set(name, named.has(name) || item.id === props.note.id ? null : item);
       }
       if (picked) named.set(normalize(nameOf(picked)), picked);
       for (const [name, alias] of aliases) {

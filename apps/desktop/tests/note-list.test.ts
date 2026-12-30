@@ -5,7 +5,7 @@ import type { MarkdownAsk } from '@/bindings/MarkdownAsk';
 import type { NotebookAsk } from '@/bindings/NotebookAsk';
 import type { NoteFile } from '@/bindings/NoteFile';
 import MarkedText from '@/notes/list/MarkedText.vue';
-import { factOf, glance, groupOf, ordered, treeOf } from '@/notes/organize';
+import { factOf, glance, groupOf, ordered, tagTree, treeOf } from '@/notes/organize';
 import NotesView from '@/views/NotesView.vue';
 import { note } from './workspace-examples';
 
@@ -56,6 +56,13 @@ describe('the order of notes', () => {
       ['Work/Plans/2026', 1, 2],
       ['Work-old', 1, 0],
     ]);
+  });
+  it('keeps a very deep imported tag selectable without creating a row for every slash', () => {
+    const path = 'Work/'.repeat(256) + 'Last';
+    const tree = tagTree([make('a', 'Import', { tags: [path] })]);
+    expect(tree.length).toBeLessThan(32);
+    expect(tree[0]?.path).toBe('Work');
+    expect(tree.at(-1)?.path).toBe(path);
   });
   // The same cases as in crates/broker/src/notebook/facts.rs, so that both lists agree.
   it.each([
@@ -136,6 +143,33 @@ describe('several notes', () => {
     };
     return { view, click, button };
   }
+  it('keeps quick captures in To sort until tagged or filed, without touching the notes when browsing', async () => {
+    files.set('a'.repeat(32), make('a', 'Capture', { pinned: true }));
+    files.set('b'.repeat(32), make('b', 'Filed', { tags: ['folder/School'] }));
+    files.set('c'.repeat(32), make('c', 'Tagged', { tags: ['School'] }));
+    files.set('d'.repeat(32), make('d', '2026-03-15'));
+    const { view, click, button } = await setup();
+    expect(button('To sort')?.textContent).toContain('1');
+    await click('To sort');
+    expect(view.findAll('.entry').map((b) => b.attributes('aria-label'))).toEqual(['Capture']);
+    expect(asked.some((a) => a.act === 'save')).toBe(false);
+    await view.get('[aria-label="Tags"]').setValue('Sorted');
+    await flushPromises();
+    expect(view.findAll('.entry')).toHaveLength(0);
+    expect(button('To sort').textContent).toContain('0');
+  });
+  it('counts a note once under each parent tag and does not include sibling prefixes or folders', async () => {
+    files.set('a'.repeat(32), make('a', 'Trip', { tags: ['Work/Day', 'Work/Day/One', 'Work/Night'] }));
+    files.set('b'.repeat(32), make('b', 'Travel', { tags: ['Work/Day/Two'] }));
+    files.set('c'.repeat(32), make('c', 'Not work', { tags: ['Workshops', 'folder/Work/Day'] }));
+    const { view, click } = await setup();
+    const parent = view.findAll('button[aria-label="Work"]').find((b) => b.text() === 'Work2');
+    expect(parent).toBeDefined();
+    await parent!.trigger('click');
+    expect(view.findAll('.entry').map((b) => b.attributes('aria-label'))).toEqual(['Trip', 'Travel']);
+    await click('Work/Day/Two');
+    expect(view.findAll('.entry').map((b) => b.attributes('aria-label'))).toEqual(['Travel']);
+  });
   it('moves a range to a folder and back, and leaves the others alone', async () => {
     const { view, click, button } = await setup();
     await click('Note a', { ctrlKey: true });

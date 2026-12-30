@@ -12,7 +12,6 @@ import {
   eligible,
   emergencyOverride,
   merge,
-  metadataBranch,
   newestCiRun,
   releaseFrozen,
   repo,
@@ -21,7 +20,6 @@ import {
   squashMessage,
   squashTitle,
 } from './owner-merge.mjs';
-import { metadataRevision, onSite, sizes } from './release-site.mjs';
 
 const sha = 'a'.repeat(40);
 const base = 'b'.repeat(40);
@@ -238,115 +236,10 @@ test('truncated active runs fail closed even when the visible run is the allowed
   );
 });
 
-test('only the active release metadata pull request may ignore its own prepare-release run', () => {
-  const prepare = {
-    id: 44,
-    status: 'in_progress',
-    path: '.github/workflows/prepare-release.yml',
-  };
-  assert(metadataBranch('work/downloads-v1.2.3'));
-  assert(!metadataBranch('work/change'));
-  assert(!metadataBranch('work/downloads-v1.2'));
-  assert(
-    !releaseFrozen({
-      prepareRuns: [prepare],
-      allowReleaseRunId: '44',
-      metadata: true,
-    }),
-  );
-  assert(
-    releaseFrozen({
-      prepareRuns: [prepare],
-      allowReleaseRunId: '44',
-      metadata: false,
-    }),
-  );
-  assert(
-    releaseFrozen({
-      prepareRuns: [prepare],
-      allowReleaseRunId: '45',
-      metadata: true,
-    }),
-  );
-  assert(
-    releaseFrozen({
-      prepareRuns: [prepare, { ...prepare, id: 45 }],
-      allowReleaseRunId: '44',
-      metadata: true,
-    }),
-  );
-  assert(
-    releaseFrozen({
-      prepareRuns: [prepare],
-      releaseRuns: [{ status: 'in_progress', display_title: 'Prepare private draft' }],
-      allowReleaseRunId: '44',
-      metadata: true,
-    }),
-  );
-  assert(
-    releaseFrozen({
-      prepareRuns: [prepare],
-      releases: [{ draft: true }],
-      allowReleaseRunId: '44',
-      metadata: true,
-    }),
-  );
-});
-
-test('the README and public site must account for every download', () => {
-  const metadata = JSON.parse(readFileSync('docs/.vitepress/release-assets.json'));
-  const readme = readFileSync('README.md', 'utf8');
-  assert.equal(sizes(readme, metadata), readme);
-  assert.throws(() => sizes(readme.replace('intel.dmg)', 'intel.other)'), metadata));
-  const html = [
-    metadata.tag,
-    metadata.checksumsUrl,
-    ...Object.values(metadata.assets).map(
-      (a) => 'href="https://github.com/' + repo + '/releases/latest/download/' + a.filename + '" ' + a.size,
-    ),
-  ].join('\n');
-  assert(onSite(html, metadata));
-  assert(!onSite(html.replace('.dmg"', '.old"'), metadata));
-  assert(!onSite(html.replace(metadata.tag, 'obsolete'), metadata));
-});
-
-test('the README gets a row for the Standard Windows installer as soon as a release has one', () => {
-  const metadata = JSON.parse(readFileSync('docs/.vitepress/release-assets.json'));
-  const standard = 'QuireHut-windows-x64-standard-setup.exe';
-  const row = (line) => line.includes('/latest/download/' + standard + ')');
-  // The published page may have the row already.
-  const readme = readFileSync('README.md', 'utf8')
-    .split('\n')
-    .filter((line) => !row(line))
-    .join('\n');
-  delete metadata.assets[standard];
-  const before = sizes(readme, metadata);
-  assert(!before.includes(standard));
-
-  metadata.assets[standard] = { filename: standard, bytes: 170_000_000, size: '170 MB' };
-  const lines = sizes(readme, metadata).split('\n');
-  const at = lines.findIndex(row);
-  assert.equal(
-    lines[at],
-    '| **Windows** · PC with WebView2 | [Standard setup (.exe)](https://github.com/' +
-      repo +
-      '/releases/latest/download/' +
-      standard +
-      ') | 170 MB |',
-  );
-  assert(lines[at + 1].includes('/latest/download/QuireHut-windows-x64-setup.exe)'));
-  assert.equal(lines.filter((_, i) => i !== at).join('\n'), before, 'Nothing else changes');
-
-  // The next release only updates the size.
-  metadata.assets[standard].size = '171 MB';
-  const again = sizes(lines.join('\n'), metadata).split('\n');
-  assert.equal(again.filter(row).length, 1);
-  assert(again[at].endsWith(' 171 MB |'));
-
-  // A download that the README does not show, or that the release does not have, stops the update.
-  assert.throws(() => sizes(readme, { ...metadata, assets: { ...metadata.assets, 'QuireHut-other.exe': { size: '1 MB' } } }));
-  delete metadata.assets[standard];
-  assert.throws(() => sizes(lines.join('\n'), metadata));
+test('no pull request may be merged while a release is prepared, whatever its branch is called', () => {
+  const prepare = { id: 44, status: 'in_progress', path: '.github/workflows/prepare-release.yml' };
+  assert(releaseFrozen({ prepareRuns: [prepare] }));
+  assert(!/work\\?\/downloads/.test(readFileSync('.github/owner-merge.mjs', 'utf8')));
 });
 
 test('the squash subject fits the repository limit including any pull request number', () => {
@@ -364,9 +257,8 @@ test('the squash subject fits the repository limit including any pull request nu
   }
 });
 
-test('a live stop blocks a verified owner merge even with a freeze override and stops later metadata writes', async (t) => {
+test('a live stop blocks a verified owner merge even with a freeze override', async (t) => {
   const writes = [];
-  let reads = 0;
   const mock = t.mock.method(subprocess, 'execFileSync', (command, args) => {
     assert.equal(command, 'gh');
     if (args[1] === 'graphql') return JSON.stringify({ data: { repository: { pullRequest: decision } } });
@@ -380,10 +272,6 @@ test('a live stop blocks a verified owner merge even with a freeze override and 
     if (path === 'commits/main') return JSON.stringify({ sha: base, commit: { tree: { sha } } });
     if (path === 'actions/workflows/owner-merge.yml')
       return JSON.stringify({ path: '.github/workflows/owner-merge.yml', state: 'disabled_manually' });
-    if (path === 'actions/workflows/prepare-release.yml')
-      return JSON.stringify({ path: '.github/workflows/prepare-release.yml', state: ++reads === 1 ? 'active' : 'disabled_manually' });
-    if (path === 'git/trees') return JSON.stringify({ sha: 'c'.repeat(40) });
-    if (path.startsWith('git/matching-refs/')) return '[]';
     assert.fail('Unexpected request ' + path);
   });
   syncBuiltinESMExports();
@@ -396,9 +284,4 @@ test('a live stop blocks a verified owner merge even with a freeze override and 
     /owner-merge.yml is enabled/,
   );
   assert.deepEqual(writes, []);
-  await assert.rejects(
-    metadataRevision({ sha: base, version: '1.2.3', data: { 'README.md': 'Sizes' } }),
-    /prepare-release.yml is enabled/,
-  );
-  assert.deepEqual(writes, ['git/trees']);
 });

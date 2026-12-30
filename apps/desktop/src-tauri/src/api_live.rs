@@ -49,6 +49,7 @@ fn private(text: &str) -> bool {
         "api-key",
         "apikey",
         "password",
+        "passwd",
         "secret",
         "token",
         "set-cookie",
@@ -69,7 +70,8 @@ impl Log {
         self.data.lock().unwrap_or_else(|e| e.into_inner())
     }
     pub(super) fn push(&self, kind: &str, text: &str, request: Option<(&str, &str)>) {
-        let text = if private(text) {
+        let hidden = private(text) || request.is_some_and(|(_, path)| private(path));
+        let text = if hidden {
             "[private message]".into()
         } else {
             self.scrub.text(text)
@@ -78,13 +80,9 @@ impl Log {
         b.last += 1;
         let id = b.last;
         let mut row = json!({"id":id,"kind":kind,"text":text,"at":SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64});
-        if let Some((method, path)) = request {
+        if let Some((method, path)) = request.filter(|_| !hidden) {
             row["method"] = json!(method);
-            row["path"] = json!(if private(path) {
-                "/".into()
-            } else {
-                self.scrub.text(path)
-            });
+            row["path"] = json!(self.scrub.text(path));
         }
         let size = text.len() + row["path"].as_str().map_or(0, str::len);
         b.size += size;
@@ -676,6 +674,28 @@ mod tests {
         let messages = log.read(0);
         assert_eq!(messages["messages"][0]["text"], "ok");
         assert_eq!(messages["messages"][1]["text"], "event");
+    }
+    #[test]
+    fn password_columns_and_form_parts_are_private_before_sending_or_logging() {
+        let log = Log::new(&[]).unwrap();
+        for text in [
+            "sep=,\r\nname,passwd\r\na,marker-fixture",
+            "--boundary\r\nContent-Disposition: form-data; name=\"Passwd\"\r\n\r\nmarker-fixture\r\n--boundary--",
+        ] {
+            assert!(private(text));
+            assert!(!private(&text.to_ascii_lowercase().replace("passwd", "colour")));
+            log.push("webhook", text, Some(("POST", "/events")));
+        }
+        log.push("webhook", "marker-fixture", Some(("POST", "/passwd/marker-fixture")));
+        let data = log.read(0);
+        let messages = data["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 3);
+        for message in messages {
+            assert_eq!(message["text"], "[private message]");
+            assert!(message.get("method").is_none());
+            assert!(message.get("path").is_none());
+        }
+        assert!(!data.to_string().contains("marker-fixture"));
     }
     #[test]
     fn ten_thousand_messages_are_bounded_paged_and_redacted() {

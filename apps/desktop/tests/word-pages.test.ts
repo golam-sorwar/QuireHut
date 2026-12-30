@@ -221,6 +221,29 @@ it('keeps the header and footer of even pages when the numbers go outside', () =
   expect(on.map((p) => words(p, 'footers', 'even'))).toEqual([[['{page}', 'Ltd', '']], undefined, undefined]);
 });
 
+it('keeps each section’s own running text when turning on even pages from the header', async () => {
+  const first = paper({
+    headers: { usual: edge({ left: [{ text: 'Part one' }] }) },
+    footers: { usual: edge({ right: [{ text: 'Odd only' }] }), even: emptyEdge() },
+  });
+  const usual = edge({ left: [{ text: 'Part two' }, { text: '1', field: 'page' }] });
+  const last = paper({ headers: { usual }, firstPage: true, footers: { first: edge({ right: [{ text: 'Opening' }] }) } });
+  const { ui, saved } = await setup([line('One', { ends: first }), line('Two', { ends: paper() }), line('Three')], {
+    setup: last,
+  });
+  const header = ui.findAllComponents(EdgeBand).find((e) => !e.props('copy') && e.props('part') === 'headers')!;
+  await header.trigger('dblclick');
+  header.vm.$emit('choice', 'evenPages', true);
+  await flushPromises();
+  const output = await saved();
+  const sections = papersOf(output, last);
+  expect(output[0]!.book?.evenPages).toBe(true);
+  expect(sections.map((p) => p.headers.even)).toEqual([first.headers.usual, undefined, usual]);
+  expect(sections[0]!.footers.even).toEqual(first.footers.even);
+  expect(sections[2]!.footers.first).toEqual(last.footers.first);
+  ui.unmount();
+});
+
 it('fills even pages that the file left empty when the numbers go outside', () => {
   // Word leaves such a part behind when even pages were different once.
   const empty = (part: string) => ({ ...emptyEdge(), part });

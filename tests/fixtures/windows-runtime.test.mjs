@@ -13,8 +13,12 @@ const minimum = '101.0.1210.39';
 // or NSIS plugins; unsupported instructions fail instead of silently bypassing a new side effect.
 function runHook(registry, silent, state = {}) {
   const defines = Object.fromEntries([...hooks.matchAll(/^!define (\w+) "([^"]*)"/gm)].map((m) => [m[1], m[2]]));
-  const body = hooks.match(/Function CheckQuireHutRuntime\n([\s\S]*?)\nFunctionEnd/)[1];
-  const vars = { R0: 'saved R0', R1: 'saved R1', QuireHutRuntimeChecked: '', ...state };
+  const validate = hooks.match(/Function ValidateQuireHutRuntime\n([\s\S]*?)\nFunctionEnd/)[1];
+  const body = hooks
+    .match(/Function CheckQuireHutRuntime\n([\s\S]*?)\nFunctionEnd/)[1]
+    .replaceAll('Call ValidateQuireHutRuntime', () => validate);
+  const saved = { R0: 'saved R0', R1: 'saved R1', R2: 'saved R2', R3: 'saved R3', R4: 'saved R4', R5: 'saved R5' };
+  const vars = { ...saved, QuireHutRuntimeChecked: '', ...state };
   const stack = [];
   const conditions = [];
   const details = [];
@@ -30,7 +34,7 @@ function runHook(registry, silent, state = {}) {
   const value = (token) => expand(token.replace(/^"|"$/g, ''));
   const condition = (expression) => {
     if (expression === '${Silent}') return silent;
-    const match = expression.match(/^(\$\w+) == ("[^"]*")$/);
+    const match = expression.match(/^(\$\w+) S?== ("[^"]*")$/);
     assert.ok(match, `Unsupported condition: ${expression}`);
     return value(match[1]) === value(match[2]);
   };
@@ -61,6 +65,11 @@ function runHook(registry, silent, state = {}) {
       const key = `${match[2]} ${expand(match[3])}`;
       reads.push(key);
       vars[match[1]] = registry[key] ?? '';
+    } else if ((match = line.match(/^\$\{WordFind\} (\$\w+) "\." "\+(\d+)" \$(\w+)$/))) {
+      const input = value(match[1]);
+      vars[match[3]] = input.split('.').filter(Boolean)[Number(match[2]) - 1] ?? input;
+    } else if ((match = line.match(/^IntOp \$(\w+) (\$\w+) & 0xffff$/))) {
+      vars[match[1]] = String(Number.parseInt(value(match[2]), 10) & 0xffff);
     } else if ((match = line.match(/^\$\{VersionCompare\} (\$\w+) ("[^"]+") \$(\w+)$/))) {
       const left = value(match[1]).split('.').map(Number);
       const right = value(match[2]).split('.').map(Number);
@@ -75,8 +84,7 @@ function runHook(registry, silent, state = {}) {
     } else assert.fail(`Unsupported instruction: ${line}`);
   }
   assert.deepEqual(stack, [], 'The hook must restore its caller stack');
-  assert.equal(vars.R0, 'saved R0');
-  assert.equal(vars.R1, 'saved R1');
+  for (const [register, original] of Object.entries(saved)) assert.equal(vars[register], original);
   return { vars, details, messages, reads, exitCode, stopped };
 }
 
@@ -104,21 +112,60 @@ test('missing WebView2 stops before upgrade work in interactive and silent insta
   assert.ok(hooks.indexOf('Section -CheckRuntime') < hooks.indexOf('!macro NSIS_HOOK_PREINSTALL'));
   assert.doesNotMatch(hooks, /inetc|NSISdl|Exec(?:Wait|Shell)?|URLDownload|powershell|Invoke-WebRequest/i);
   for (const silent of [false, true]) {
-    for (const missing of ['', '0.0.0.0']) {
-      const result = runHook(Object.fromEntries(keys.map((key) => [key, missing])), silent);
+    for (const registry of [{}, Object.fromEntries(keys.map((key) => [key, '']))]) {
+      const result = runHook(registry, silent);
       assert.equal(result.exitCode, 2);
       assert.equal(result.stopped, silent ? 'Abort' : 'Quit');
       assert.equal(result.messages.length, silent ? 0 : 1);
-      assert.match(result.details.join('\n'), /full offline installer/);
-      assert.match(result.details.join('\n'), /Microsoft WebView2 is missing/);
-      assert.match(result.details.join('\n'), /Setup will not download or update WebView2/);
-      assert.match(result.details.join('\n'), /QuireHut-windows-x64-setup\.exe/);
+      assert.equal(result.details.length, 1);
+      for (const text of [...result.details, ...result.messages]) {
+        assert.match(text, /full offline installer/);
+        assert.match(text, /Microsoft WebView2 is missing/);
+        assert.match(text, /Setup will not download or update WebView2/);
+        assert.match(text, /QuireHut-windows-x64-setup\.exe/);
+        assert.match(text, /releases\/latest/);
+      }
       assert.equal(result.reads.length, 3);
     }
   }
 });
 
-test('an old runtime explains the Browser-only limit without blocking offline tools', () => {
+test('a zero or malformed registration without a valid alternative directs users to repair WebView2, not Full', () => {
+  const invalid = [
+    '0.0.0.0',
+    'unknown',
+    '145.0.1000',
+    '145.0.1000.0.1',
+    '145..1000.0',
+    '145.0.1000.0 beta',
+    '145.+0.1000.0',
+    '145.0.1000.-1',
+    '0101.0.1210.39',
+    '65536.0.0.0',
+    '145.0.1000.4294967296',
+  ];
+  for (const silent of [false, true]) {
+    for (const key of keys) {
+      for (const version of invalid) {
+        const result = runHook({ [key]: version }, silent);
+        assert.equal(result.exitCode, 2, version);
+        assert.equal(result.stopped, silent ? 'Abort' : 'Quit');
+        assert.deepEqual(result.reads, keys);
+        assert.equal(result.messages.length, silent ? 0 : 1);
+        assert.equal(result.details.length, 1);
+        for (const text of [...result.details, ...result.messages]) {
+          assert.match(text, /could not verify the Microsoft WebView2 version/);
+          assert.match(text, /repair WebView2.*administrator/i);
+          assert.doesNotMatch(text, /missing|full offline|setup\.exe|releases\/latest/i);
+          assert.match(text, /Setup will not download or update WebView2/);
+          assert.ok(!text.includes(version));
+        }
+      }
+    }
+  }
+});
+
+test('a valid machine or user runtime wins over missing or malformed entries and only old versions warn', () => {
   const versions = [
     ['99.0.9999.99', true],
     ['100.9.9999.99', true],
@@ -132,18 +179,19 @@ test('an old runtime explains the Browser-only limit without blocking offline to
     ['101.1.0.0', false],
     ['102.0.0.0', false],
     ['145.0.1000.0', false],
+    ['65535.65535.65535.65535', false],
   ];
   for (const silent of [false, true]) {
     for (const [index, key] of keys.entries()) {
-      for (const [version, outdated, missing] of versions.flatMap(([version, outdated]) =>
-        ['', '0.0.0.0'].map((missing) => [version, outdated, missing]),
+      for (const [version, outdated, invalid] of versions.flatMap(([version, outdated]) =>
+        ['', '0.0.0.0', 'unknown'].map((invalid) => [version, outdated, invalid]),
       )) {
-        const registry = Object.fromEntries(keys.slice(0, index).map((prior) => [prior, missing]));
+        const registry = Object.fromEntries(keys.slice(0, index).map((prior) => [prior, invalid]));
         registry[key] = version;
         const result = runHook(registry, silent);
         assert.equal(result.exitCode, 0, `${version} must not block installation`);
         assert.equal(result.stopped, '');
-        assert.equal(result.reads.length, index + 1);
+        assert.deepEqual(result.reads, keys.slice(0, index + 1));
         assert.equal(result.details.length, outdated ? 1 : 0, version);
         assert.equal(result.messages.length, outdated && !silent ? 1 : 0, version);
         if (outdated) {

@@ -111,6 +111,26 @@ fn own_fonts() -> std::ffi::OsString {
 }
 
 impl Worker {
+    /// Check a job's leader without freeing its process number before the group is stopped.
+    pub(crate) fn exited_before_input(&mut self) -> bool {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        // SAFETY: this is our unreaped child, and waitid writes to a valid, zeroed result.
+        unsafe {
+            let pid = self.child.id();
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            let flags = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+            if libc::waitid(libc::P_PID, pid, &mut info, flags) == 0 && info.si_pid() == pid as libc::pid_t {
+                stop(pid);
+                return true;
+            }
+            false
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            matches!(self.child.try_wait(), Ok(Some(_)))
+        }
+    }
+
     /// Ends the worker and any engine it started.
     pub fn kill(&mut self) {
         stop(self.child.id());

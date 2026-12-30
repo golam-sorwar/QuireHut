@@ -3,12 +3,17 @@
 mod downloads;
 mod extra;
 mod project;
-use super::{invalid, leftovers, ordinary, CacheWait, CareSource, Pick, Target, MAX_ITEMS};
+pub(crate) mod rules;
+use super::{
+    super::activity::{Processes, ToolActivity},
+    invalid, leftovers, ordinary, CacheWait, CareProgram, CareSource, Pick, Target, MAX_ITEMS,
+};
 pub(crate) use extra::extra_sources;
 use ff_core::{FfError, Result};
 pub(super) use project::{project_lease, project_restore};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashMap,
     fs,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering::Relaxed},
@@ -19,10 +24,16 @@ use std::{
 pub(super) enum Kind {
     Copy,
     Project,
+    ProjectFolder,
     Leftover,
+    LeftoverBlock,
+    OldInstaller,
     Thumbnail,
     Script,
+    SafeCache,
+    CacheFolder,
     Chromium,
+    ChromiumBlock,
     Firefox,
     Npm,
     Pip,
@@ -38,7 +49,9 @@ impl Kind {
             self,
             Self::Thumbnail
                 | Self::Script
+                | Self::SafeCache
                 | Self::Chromium
+                | Self::ChromiumBlock
                 | Self::Firefox
                 | Self::Npm
                 | Self::Pip
@@ -48,9 +61,48 @@ impl Kind {
                 | Self::Go
         )
     }
+    pub(super) fn trashable(self) -> bool {
+        matches!(
+            self,
+            Self::Copy
+                | Self::Leftover
+                | Self::LeftoverBlock
+                | Self::Project
+                | Self::ProjectFolder
+                | Self::CacheFolder
+                | Self::OldInstaller
+        )
+    }
+    /// Downloads of a tool that installs packages.
+    pub(super) fn package(self) -> bool {
+        matches!(
+            self,
+            Self::Npm | Self::Pip | Self::Brew | Self::Cargo | Self::Composer | Self::Go
+        )
+    }
+    pub(super) fn needs_typed_delete(self) -> bool {
+        self.package()
+    }
+    /// Whether the app simply makes it again. A rule can still say that it comes back at a cost.
+    fn rebuilds(self) -> bool {
+        matches!(
+            self,
+            Self::Script | Self::SafeCache | Self::Chromium | Self::ChromiumBlock | Self::Firefox
+        )
+    }
+    pub(super) fn is_block(self) -> bool {
+        matches!(self, Self::ChromiumBlock | Self::LeftoverBlock)
+    }
+    pub(super) fn is_folder(self) -> bool {
+        matches!(
+            self,
+            Self::ChromiumBlock | Self::LeftoverBlock | Self::ProjectFolder | Self::CacheFolder
+        )
+    }
     fn days(self) -> u64 {
         match self {
-            Self::Chromium | Self::Firefox => 7,
+            Self::Chromium | Self::ChromiumBlock | Self::Firefox => 7,
+            Self::SafeCache | Self::CacheFolder => 14,
             _ => 30,
         }
     }
@@ -69,9 +121,86 @@ impl Kind {
                 .split_once("--")
                 .is_some_and(|(s, suffix)| hex(s, 64) && !suffix.is_empty() && !suffix.ends_with(".incomplete")),
             Self::Cargo | Self::Composer | Self::Go => self.archive_name(name),
-            Self::Copy | Self::Project => false,
+            Self::SafeCache => rules::pattern_accepts(rules::Pattern::SafeCacheFiles, name),
+            Self::OldInstaller => rules::pattern_accepts(rules::Pattern::OldInstallers, name),
+            Self::Copy
+            | Self::Project
+            | Self::ProjectFolder
+            | Self::ChromiumBlock
+            | Self::LeftoverBlock
+            | Self::CacheFolder => false,
         }
     }
+}
+
+const BLOCKFILE_INDEX_MAGIC: [u8; 4] = 0xC103_CAC3_u32.to_le_bytes();
+const BLOCKFILE_DATA_MAGIC: [u8; 4] = 0xC104_CAC3_u32.to_le_bytes();
+
+/// A name that only the packed cache of Chromium uses.
+pub(super) fn block_name(name: &str) -> bool {
+    matches!(name, "index" | "data_0" | "data_1" | "data_2" | "data_3")
+        || name
+            .strip_prefix("f_")
+            .is_some_and(|hex| hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// Recognise a Chromium packed block-file cache directory (`index`, `data_0`..`data_3`,
+/// optional `f_xxxxxx` external entry files) and reject any directory containing
+/// unexpected files, subdirectories, symlinks or Simple Cache entries.
+pub(super) fn blockfile_cache(dir: &Path) -> Option<u64> {
+    use std::io::Read;
+    if !local(dir) {
+        return None;
+    }
+    let mut has_index = false;
+    let mut has_data = [false; 4];
+    let mut total: u64 = 0;
+    let mut entries = 0usize;
+    for entry in fs::read_dir(dir).ok()? {
+        entries += 1;
+        if entries > 50_000 {
+            return None;
+        }
+        let entry = entry.ok()?;
+        let path = entry.path();
+        let meta = fs::symlink_metadata(&path).ok()?;
+        if !ordinary(&meta) || !meta.is_file() {
+            return None;
+        }
+        let name = entry.file_name();
+        let name = name.to_str()?;
+        let expected_magic = if name == "index" {
+            has_index = true;
+            Some(BLOCKFILE_INDEX_MAGIC)
+        } else if let Some(slot) = name.strip_prefix("data_").and_then(|s| match s {
+            "0" => Some(0usize),
+            "1" => Some(1),
+            "2" => Some(2),
+            "3" => Some(3),
+            _ => None,
+        }) {
+            has_data[slot] = true;
+            Some(BLOCKFILE_DATA_MAGIC)
+        } else if block_name(name) {
+            None
+        } else {
+            // Any unknown file (Cookies, History, Simple Cache entries, etc.) vetoes the folder.
+            return None;
+        };
+        let file = fs::File::open(&path).ok()?;
+        let file_meta = file.metadata().ok()?;
+        if !ordinary(&file_meta) || !file_meta.is_file() || !super::move_file::owned_single(&file, &file_meta) {
+            return None;
+        }
+        if let Some(magic) = expected_magic {
+            let mut header = [0u8; 4];
+            if file_meta.len() < 4 || (&file).read_exact(&mut header).is_err() || header != magic {
+                return None;
+            }
+        }
+        total = total.checked_add(file_meta.len()).filter(|n| *n <= super::MAX_BYTES)?;
+    }
+    (has_index && has_data.iter().all(|present| *present) && total > 0).then_some(total)
 }
 pub(super) struct Source {
     pub home: PathBuf,
@@ -105,28 +234,101 @@ impl Source {
                 .and_then(Path::parent)
                 .is_some_and(|profile| local(&profile.join("User")))
                 && leftovers::indexed(&self.dir)
-        } else if self.kind == Kind::Leftover || self.label.starts_with("Vivaldi · ") {
+        } else if self.kind == Kind::Leftover
+            || self.label.starts_with("Vivaldi · ")
+            || self.kind == Kind::Chromium && self.in_table()
+        {
             leftovers::indexed(&self.dir)
         } else {
             true
         }
     }
 
-    fn editor_busy(&self) -> bool {
-        if self.kind != Kind::Script {
-            return false;
-        }
-        let names: &[&str] = match self.label.as_str() {
-            "VS Code · compiled scripts" => &["code", "code helper", "visual studio code", "electron"],
-            "VSCodium · compiled scripts" => &["codium", "codium helper", "vscodium", "electron"],
-            "Cursor · compiled scripts" => &["cursor", "cursor helper", "electron"],
-            "Windsurf · compiled scripts" => &["windsurf", "windsurf helper", "electron"],
-            _ => return true,
+    fn app_busy(&self) -> bool {
+        let names: &[&str] = match self.kind {
+            Kind::Script => match self.label.as_str() {
+                "VS Code · compiled scripts" => &["code", "code helper", "visual studio code", "electron"],
+                "VSCodium · compiled scripts" => &["codium", "codium helper", "vscodium", "electron"],
+                "Cursor · compiled scripts" => &["cursor", "cursor helper", "electron"],
+                "Windsurf · compiled scripts" => &["windsurf", "windsurf helper", "electron"],
+                _ => return true,
+            },
+            Kind::Chromium | Kind::ChromiumBlock => {
+                if self.label.starts_with("Chrome · ") {
+                    &["chrome", "google chrome"]
+                } else if self.label.starts_with("Chromium · ") {
+                    &["chromium"]
+                } else if self.label.starts_with("Edge · ") {
+                    &["msedge", "microsoft edge"]
+                } else if self.label.starts_with("Brave · ") {
+                    &["brave", "brave browser"]
+                } else if self.label.starts_with("Vivaldi · ") {
+                    &["vivaldi"]
+                } else {
+                    match rules::rule_by_name(&self.label) {
+                        Some(rule) if !rule.app_processes.is_empty() => rule.app_processes,
+                        _ => return true,
+                    }
+                }
+            }
+            Kind::Leftover | Kind::LeftoverBlock => {
+                let lower = self.label.to_ascii_lowercase();
+                if lower.contains("discord") {
+                    &["discord", "electron"]
+                } else if lower.contains("slack") {
+                    &["slack", "electron"]
+                } else if lower.contains("obsidian") {
+                    &["obsidian", "electron"]
+                } else if lower.contains("vscodium") || lower == "codium" {
+                    &["codium", "codium helper", "vscodium", "electron"]
+                } else if lower.contains("cursor") {
+                    &["cursor", "cursor helper", "electron"]
+                } else if lower.contains("windsurf") {
+                    &["windsurf", "windsurf helper", "electron"]
+                } else if lower.contains("visual studio code") || lower.starts_with("code") {
+                    &["code", "code helper", "visual studio code", "electron"]
+                } else {
+                    &["electron"]
+                }
+            }
+            Kind::SafeCache => match rules::rule_by_name(&self.label) {
+                Some(rule) if rule.app_processes.is_empty() => return false,
+                Some(rule) => rule.app_processes,
+                None => return true,
+            },
+            _ => return false,
         };
         super::super::activity::may_be_running(names)
     }
 
+    fn in_table(&self) -> bool {
+        rules::rule_by_name(&self.label).is_some_and(|rule| !rules::built_in(rule))
+    }
+
+    /// The original browsers mark their open profiles with lock files. Everything else is only
+    /// known to be closed when none of its programs run.
+    fn needs_closed_app(&self) -> bool {
+        matches!(self.kind, Kind::Script | Kind::SafeCache) && rules::tool(&self.label).is_none()
+            || self.kind == Kind::Chromium && self.in_table()
+    }
+
+    fn in_use(&self) -> bool {
+        self.locked()
+            || match rules::tool(&self.label) {
+                Some(tool) => tool.activity() == ToolActivity::Open,
+                None => self.needs_closed_app() && self.app_busy(),
+            }
+    }
+
     fn accepts(&self, p: &Path) -> bool {
+        if rules::is_trap_path(p) {
+            return false;
+        }
+        if matches!(self.kind, Kind::SafeCache | Kind::OldInstaller) {
+            if let Some(rule) = rules::rule_by_name(&self.label) {
+                return rules::rule_accepts_file(rule, &self.dir, p);
+            }
+        }
         p.strip_prefix(&self.dir).ok().is_some_and(|rel| {
             let parts = rel.components().count();
             let n = self.kind.depth();
@@ -261,6 +463,7 @@ fn sources(home: &Path, browser: bool) -> Vec<Source> {
                 locks,
             });
         }
+        list.extend(rules::extra_rule_sources(home, false));
         return list;
     }
     #[cfg(target_os = "macos")]
@@ -306,9 +509,13 @@ fn sources(home: &Path, browser: bool) -> Vec<Source> {
         }
         for profile in profiles {
             let dir = base.join(&profile).join("Cache/Cache_Data");
-            // Require a companion profile and a split index for each newly supported layout.
+            // Require a companion profile and either a split index or a block-file cache for Vivaldi.
             // Source discovery runs again when a move is confirmed.
-            if product == "Vivaldi" && (!local(&config.join(&profile)) || !local(&dir) || !leftovers::indexed(&dir)) {
+            if product == "Vivaldi"
+                && (!local(&config.join(&profile))
+                    || !local(&dir)
+                    || (!leftovers::indexed(&dir) && blockfile_cache(&dir).is_none()))
+            {
                 continue;
             }
             list.push(Source {
@@ -354,6 +561,7 @@ fn sources(home: &Path, browser: bool) -> Vec<Source> {
             });
         }
     }
+    list.extend(rules::extra_rule_sources(home, true));
     list
 }
 
@@ -382,12 +590,41 @@ pub(super) fn home() -> Result<PathBuf> {
 
 // Resolve the catalogue once per operation rather than enumerating every
 // other browser profile for each of thousands of selected entries.
+#[derive(Default)]
 pub(super) struct Rules {
     sources: Vec<Source>,
     editor_sample: Option<(String, Instant, bool)>,
+    tool_sample: Option<(String, Instant, ToolUse)>,
+    idle: Idle,
 }
+
+/// The processes that were open when the person said that nothing is installing.
+pub(super) type Idle = HashMap<CareProgram, Processes>;
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) enum ToolUse {
+    Free,
+    /// Only the person can say whether these open programs are installing or building something.
+    Ask(Vec<CareProgram>),
+    Busy,
+}
+
+/// The programs to name beside a cache or build folder that needs an answer first.
+pub(super) fn open_programs(source: &str) -> Option<Vec<CareProgram>> {
+    match rules::tool(source)?.activity() {
+        ToolActivity::Shared(open) => Some(sorted(open.into_keys())),
+        _ => None,
+    }
+}
+
+fn sorted(programs: impl Iterator<Item = CareProgram>) -> Vec<CareProgram> {
+    let mut programs: Vec<_> = programs.collect();
+    programs.sort();
+    programs
+}
+
 impl Rules {
-    pub(super) fn for_picks(items: &[Pick]) -> Self {
+    pub(super) fn for_picks(items: &[Pick], idle: Idle) -> Self {
         let sources = items
             .first()
             .zip(home().ok())
@@ -395,20 +632,124 @@ impl Rules {
             .unwrap_or_default();
         Self {
             sources,
-            editor_sample: None,
+            idle,
+            ..Self::default()
         }
     }
 
     fn resolve(home: &Path, item: &Pick) -> Vec<Source> {
         match item.kind {
-            Kind::Leftover => leftovers::source(home, &item.source).into_iter().collect(),
-            Kind::Copy | Kind::Project => vec![],
-            kind => sources(home, matches!(kind, Kind::Firefox | Kind::Chromium)),
+            Kind::Leftover | Kind::LeftoverBlock => leftovers::source(home, &item.source).into_iter().collect(),
+            Kind::Copy | Kind::Project | Kind::ProjectFolder | Kind::CacheFolder => vec![],
+            Kind::OldInstaller => rules::installer_source(home).into_iter().collect(),
+            kind => sources(
+                home,
+                rules::rule_by_name(&item.source).map_or(
+                    matches!(kind, Kind::Firefox | Kind::Chromium | Kind::ChromiumBlock),
+                    |rule| rule.browser,
+                ),
+            ),
+        }
+    }
+
+    /// For a question before anything changes. It can't approve a move.
+    pub(super) fn for_tools(idle: Idle) -> Self {
+        Self {
+            idle,
+            ..Self::default()
+        }
+    }
+
+    /// Whether the package or build tool that owns this cache may be working with it.
+    pub(super) fn tool_use(&mut self, item: &Pick) -> ToolUse {
+        let Some(tool) = rules::tool(&item.source) else {
+            return ToolUse::Free;
+        };
+        if let Some((name, at, found)) = &self.tool_sample {
+            if name == &item.source && at.elapsed() < Duration::from_millis(250) {
+                return found.clone();
+            }
+        }
+        let found = match tool.activity() {
+            ToolActivity::Closed => ToolUse::Free,
+            ToolActivity::Open => ToolUse::Busy,
+            // A process that started after the answer needs a new answer.
+            ToolActivity::Shared(mut now) => {
+                now.retain(|program, open| !self.idle.get(program).is_some_and(|seen| open.is_subset(seen)));
+                if now.is_empty() {
+                    ToolUse::Free
+                } else {
+                    ToolUse::Ask(sorted(now.into_keys()))
+                }
+            }
+        };
+        self.tool_sample = Some((item.source.clone(), Instant::now(), found.clone()));
+        found
+    }
+
+    /// Whether a held item may go back to its own place.
+    pub(super) fn restorable(&mut self, item: &Pick, held: &Target) -> bool {
+        match item.kind {
+            Kind::ProjectFolder | Kind::CacheFolder => held.open_dir().is_ok(),
+            kind if kind.is_block() => held.open_block().is_ok() && blockfile_cache(&held.path()).is_some(),
+            _ => self.known(item),
         }
     }
 
     pub(super) fn eligible(&mut self, item: &Pick) -> bool {
-        if !local(&item.target.parent.path) || !old_enough(&item.target, item.kind) {
+        self.known(item)
+            && rules::rule_by_name(&item.source)
+                .is_none_or(|rule| rules::rule_accepts_content(rule, &item.target.path()))
+            // Reading a large folder takes time, so this comes last.
+            && self.tool_use(item) == ToolUse::Free
+    }
+
+    fn known(&mut self, item: &Pick) -> bool {
+        if !local(&item.target.parent.path) {
+            return false;
+        }
+        if item.kind == Kind::ProjectFolder {
+            let path = item.target.path();
+            return rules::eligible_project_build_dir(&path, &AtomicBool::new(false)).is_some()
+                && item.target.open_dir().is_ok();
+        }
+        if item.kind == Kind::CacheFolder {
+            let (Some(rule), Ok(home)) = (rules::rule_by_name(&item.source), home()) else {
+                return false;
+            };
+            return !super::super::activity::may_be_running(rule.app_processes)
+                && rules::eligible_cache_folder(
+                    rule,
+                    &home.join(rule.place),
+                    &item.target.path(),
+                    &AtomicBool::new(false),
+                )
+                .is_some()
+                && item.target.open_dir().is_ok();
+        }
+        if item.kind.is_folder() {
+            let path = item.target.path();
+            let base_kind = match item.kind {
+                Kind::ChromiumBlock => Kind::Chromium,
+                Kind::LeftoverBlock => Kind::Leftover,
+                _ => return false,
+            };
+            let Some(source) = self
+                .sources
+                .iter()
+                .find(|s| s.kind == base_kind && s.label == item.source && s.dir == path)
+            else {
+                return false;
+            };
+            return !source.locked()
+                && !source.app_busy()
+                && blockfile_cache(&path).is_some()
+                && item.target.open_block().is_ok();
+        }
+        let min_days = rules::rule_by_name(&item.source)
+            .map(|r| r.min_days)
+            .unwrap_or_else(|| item.kind.days());
+        if !rules::older_than_days(&item.target, min_days) {
             return false;
         }
         if item.kind == Kind::Project {
@@ -425,15 +766,15 @@ impl Rules {
         if source.locked() || !source.verified() {
             return false;
         }
-        if source.kind == Kind::Script {
+        if source.needs_closed_app() {
             // Profile lock markers are checked for every entry. Also look for
-            // running editors without repeatedly taking a full process snapshot.
+            // running apps without repeatedly taking a full process snapshot.
             if let Some((name, at, blocked)) = &self.editor_sample {
                 if name == &source.label && (*blocked || at.elapsed() < Duration::from_millis(250)) {
                     return !blocked;
                 }
             }
-            let blocked = source.editor_busy();
+            let blocked = source.app_busy();
             self.editor_sample = Some((source.label.clone(), Instant::now(), blocked));
             return !blocked;
         }
@@ -441,11 +782,27 @@ impl Rules {
     }
 }
 
+pub(super) fn first_file(dir: &Path) -> Option<PathBuf> {
+    rules::first_regular_file(dir)
+}
+
+pub(super) fn what_comes_back(source: &str) -> Option<&'static str> {
+    rules::rule_by_name(source).map(|rule| rule.what_comes_back)
+}
+
+/// Only these may be freed later without another question.
+pub(super) fn released_later(item: &Pick) -> bool {
+    item.kind.rebuilds()
+        && rules::rule_by_name(&item.source).map_or(item.kind != Kind::SafeCache, |rule| {
+            rule.risk == rules::Risk::Rebuilds && rule.disposal == rules::Disposal::OneClickDelete
+        })
+}
+
 #[cfg(test)]
 pub(super) fn eligible_at(home: &Path, item: &Pick) -> bool {
     Rules {
         sources: Rules::resolve(home, item),
-        editor_sample: None,
+        ..Rules::default()
     }
     .eligible(item)
 }
@@ -458,7 +815,7 @@ pub(super) fn restricted(browser: bool, stop: &AtomicBool) -> Result<Scan> {
         scan(
             sources(&home()?, false)
                 .into_iter()
-                .filter(|s| s.kind != Kind::Script)
+                .filter(|s| s.kind != Kind::Script && !rules::rule_by_name(&s.label).is_some_and(|r| r.needs_protected))
                 .collect(),
             stop,
         )?
@@ -468,12 +825,41 @@ pub(super) fn restricted(browser: bool, stop: &AtomicBool) -> Result<Scan> {
         status: "Permission needed".into(),
         count: 0,
         waiting: None,
+        returns: None,
     });
     Ok(result)
 }
 
 pub(super) fn discover(browser: bool, stop: &AtomicBool) -> Result<Scan> {
     scan(sources(&home()?, browser), stop)
+}
+
+/// Whole build folders, whole tool caches and old installers. They all go to the system Trash,
+/// so they are never in one group with caches that can be freed at once.
+pub(super) fn folders(protected: bool, personal: bool, stop: &AtomicBool) -> Result<Scan> {
+    let home = home()?;
+    let installers = personal.then(|| rules::installer_source(&home)).flatten();
+    let mut result = scan(installers.into_iter().collect(), stop)?;
+    let (picks, sources) = rules::discover_cache_folders(&home, protected, stop);
+    result.picks.extend(picks);
+    result.sources.extend(sources);
+    if personal {
+        let (picks, source) = rules::discover_project_build_dirs(&home, stop);
+        result.picks.extend(picks);
+        result.sources.push(source);
+    } else {
+        result.sources.push(CareSource {
+            name: "Projects and installers".into(),
+            status: "Permission needed".into(),
+            count: 0,
+            waiting: None,
+            returns: None,
+        });
+    }
+    if stop.load(Relaxed) {
+        return Err(FfError::Cancelled);
+    }
+    Ok(result)
 }
 
 // Keep a single directory reader per active source. Alternating entries lets a smaller
@@ -491,11 +877,46 @@ struct Walk {
 impl Walk {
     fn new(source: Source) -> Self {
         let mut pending = vec![];
+        let mut picks = vec![];
+        let mut waiting = CacheWait::default();
         let status = if let Err(status) = directory(&source.dir) {
             status
         } else if let Err(status) = source.lock_state() {
             status
-        } else if source.locked() || source.editor_busy() {
+        } else if matches!(source.kind, Kind::Chromium | Kind::Leftover) {
+            if let Some(bytes) = blockfile_cache(&source.dir) {
+                if source.locked() || source.app_busy() {
+                    waiting.locked = bytes;
+                    "In use or locked"
+                } else if let Ok(target) = Target::new_dir(&source.dir, bytes) {
+                    let kind = if source.kind == Kind::Chromium {
+                        Kind::ChromiumBlock
+                    } else {
+                        Kind::LeftoverBlock
+                    };
+                    picks.push(Pick {
+                        id: ff_jobs::id(),
+                        source: source.label.clone(),
+                        kind,
+                        target,
+                        keeper: None,
+                    });
+                    "Checked"
+                } else {
+                    "Partial"
+                }
+            } else if source.in_use() {
+                if source.verified() {
+                    pending.push((source.dir.clone(), 0));
+                }
+                "In use or locked"
+            } else if !source.verified() {
+                "Unverified cache layout"
+            } else {
+                pending.push((source.dir.clone(), 0));
+                "Checked"
+            }
+        } else if source.in_use() {
             // Metadata only. A locked walk never creates a selectable item, even
             // when a later read error changes its display status to Partial.
             if source.verified() {
@@ -514,8 +935,8 @@ impl Walk {
             current: None,
             status,
             locked: status == "In use or locked",
-            waiting: CacheWait::default(),
-            picks: vec![],
+            waiting,
+            picks,
         }
     }
 
@@ -562,6 +983,21 @@ impl Walk {
         };
         let name = e.file_name();
         let n = name.to_string_lossy();
+        if matches!(self.source.kind, Kind::SafeCache | Kind::OldInstaller) {
+            let path = e.path();
+            if rules::is_trap_path(&path) {
+                return;
+            }
+            if let Ok(m) = fs::symlink_metadata(&path) {
+                if m.is_dir() && ordinary(&m) {
+                    let max_depth = rules::rule_by_name(&self.source.label).map_or(0, rules::walk_depth);
+                    if *level < max_depth {
+                        self.pending.push((path, *level + 1));
+                    }
+                    return;
+                }
+            }
+        }
         if *level < self.source.kind.depth() {
             if self.source.kind.cache_dir(*level, &n) {
                 if e.metadata().is_ok_and(|m| ordinary(&m) && m.is_dir()) {
@@ -573,7 +1009,10 @@ impl Walk {
             }
             return;
         }
-        if !self.source.kind.matches(&n) {
+        if !matches!(self.source.kind, Kind::SafeCache | Kind::OldInstaller) && !self.source.kind.matches(&n) {
+            return;
+        }
+        if matches!(self.source.kind, Kind::SafeCache | Kind::OldInstaller) && !self.source.accepts(&e.path()) {
             return;
         }
         let Ok(target) = Target::new(&e.path()) else {
@@ -581,12 +1020,18 @@ impl Walk {
             *skipped += 1;
             return;
         };
-        if !self.source.accepts(&target.path()) {
+        if !self.source.accepts(&target.path())
+            || rules::rule_by_name(&self.source.label)
+                .is_some_and(|rule| !rules::rule_accepts_content(rule, &target.path()))
+        {
             self.status = "Partial";
             *skipped += 1;
             return;
         }
-        let recent = !old_enough(&target, self.source.kind);
+        let min_days = rules::rule_by_name(&self.source.label)
+            .map(|r| r.min_days)
+            .unwrap_or_else(|| self.source.kind.days());
+        let recent = !rules::older_than_days(&target, min_days);
         if recent || self.locked {
             *skipped += 1;
             let bucket = if recent {
@@ -667,6 +1112,7 @@ fn scan_up_to(sources: Vec<Source>, stop: &AtomicBool, item_limit: usize) -> Res
     for walk in walks {
         let status = if walk.active() { "Partial" } else { walk.status };
         scan.sources.push(CareSource {
+            returns: None,
             waiting: (walk.waiting.recent != 0 || walk.waiting.locked != 0).then_some(walk.waiting),
             name: walk.source.label,
             status: status.into(),
@@ -893,5 +1339,126 @@ mod tests {
         assert!(Kind::Npm.matches(&"a".repeat(124)));
         assert!(Kind::Pip.matches(&format!("{}.body", "a".repeat(56))));
         assert!(!Kind::Firefox.matches("sessionstore.jsonlz4"));
+    }
+
+    #[test]
+    fn windows_chromium_blockfile_cache_moves_as_whole_folder_when_closed_and_never_mixes_personal_files() {
+        let d = tempfile::Builder::new().prefix("care-blockfile-").tempdir().unwrap();
+        let home = d.path().canonicalize().unwrap();
+        let cache = home.join("Chrome/Default/Cache/Cache_Data");
+        fs::create_dir_all(&cache).unwrap();
+
+        let index_magic = 0xC103_CAC3_u32.to_le_bytes();
+        let block_magic = 0xC104_CAC3_u32.to_le_bytes();
+        let mut idx = index_magic.to_vec();
+        idx.extend_from_slice(&[0u8; 64]);
+        fs::write(cache.join("index"), &idx).unwrap();
+        for i in 0..4 {
+            let mut blk = block_magic.to_vec();
+            blk.extend_from_slice(&[i as u8; 128]);
+            fs::write(cache.join(format!("data_{i}")), &blk).unwrap();
+        }
+        fs::write(cache.join("f_000001"), b"external cached body").unwrap();
+        fs::write(cache.join("f_0a1b2c"), b"second cached body").unwrap();
+
+        let make_source = |locks: Vec<PathBuf>, kind: Kind, label: &str| Source {
+            home: home.clone(),
+            dir: cache.clone(),
+            kind,
+            label: label.into(),
+            locks,
+        };
+
+        // 1. Recognises the whole block-file folder as one pick (not per-file).
+        let found = scan(
+            vec![make_source(vec![], Kind::Chromium, "Vivaldi · Default")],
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(found.picks.len(), 1, "block-file cache must be one folder pick");
+        assert_eq!(found.picks[0].kind, Kind::ChromiumBlock);
+        assert_eq!(found.picks[0].target.path(), cache);
+        assert!(found.picks[0].kind.discardable() && released_later(&found.picks[0]));
+
+        // 2. Chromium-based app leftovers (Slack, Discord) also recognise block-file folders as Trash-only.
+        let leftover_found = scan(
+            vec![make_source(vec![], Kind::Leftover, "Slack")],
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(leftover_found.picks.len(), 1);
+        assert_eq!(leftover_found.picks[0].kind, Kind::LeftoverBlock);
+        assert!(leftover_found.picks[0].kind.trashable() && !leftover_found.picks[0].kind.discardable());
+
+        // 3. Any personal or unexpected file inside Cache_Data vetoes the entire folder.
+        fs::write(cache.join("Cookies"), b"secret").unwrap();
+        let contaminated = scan(
+            vec![make_source(vec![], Kind::Chromium, "Vivaldi · Default")],
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert!(contaminated.picks.is_empty());
+        fs::remove_file(cache.join("Cookies")).unwrap();
+
+        // 4. Mixing a Simple Cache entry vetoes the block-file rule.
+        fs::write(cache.join("0123456789abcdef_0"), b"mixed").unwrap();
+        let mixed = scan(
+            vec![make_source(vec![], Kind::Chromium, "Vivaldi · Default")],
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert!(mixed.picks.iter().all(|p| p.target.path() != cache));
+        fs::remove_file(cache.join("0123456789abcdef_0")).unwrap();
+
+        // 5. Active browser lock vetoes the block-file cache.
+        let lock = home.join("Chrome/lockfile");
+        fs::write(&lock, b"busy").unwrap();
+        let locked = scan(
+            vec![make_source(vec![lock.clone()], Kind::Chromium, "Vivaldi · Default")],
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert!(locked.picks.is_empty());
+        assert_eq!(locked.sources[0].status, "In use or locked");
+        fs::remove_file(&lock).unwrap();
+
+        // 6. Whole-folder move to Recovery, restart discovery, restore, and verified file-by-file discard.
+        use crate::system_care::cleanup::{self, move_file};
+        let pick = &found.picks[0];
+        let root = cleanup::vault(&home, true).unwrap();
+        let batch = ff_jobs::id();
+        let receipt = cleanup::Receipt {
+            when: cleanup::now(),
+            picks: vec![pick.clone()],
+        };
+        let dir = cleanup::journal(&root, &batch, &receipt).unwrap();
+        let held = pick.held(&dir).unwrap();
+        move_file::move_dir(&pick.target, &held).unwrap();
+        assert!(!cache.exists());
+        let rec = cleanup::Cleanup::default().recovery(&home).unwrap();
+        assert_eq!(rec.batches.len(), 1);
+        assert!(rec.batches[0].cache);
+        assert_eq!(rec.batches[0].items.len(), 1);
+        // Restore whole folder back intact.
+        move_file::move_dir(&held, &pick.target).unwrap();
+        assert_eq!(fs::read(cache.join("f_000001")).unwrap(), b"external cached body");
+        // Move again and permanently discard file by file.
+        move_file::move_dir(&pick.target, &held).unwrap();
+        // A removal that stopped halfway can be finished, also after Finder showed the folder.
+        fs::remove_file(held.path().join("data_1")).unwrap();
+        fs::rename(held.path().join("data_2"), held.path().join("pending-data_2")).unwrap();
+        fs::write(held.path().join(".DS_Store"), b"view").unwrap();
+        fs::write(held.path().join("Cookies"), b"secret").unwrap();
+        assert!(move_file::discard_block_dir(&held).is_err());
+        assert!(held.path().join("f_000001").exists());
+        fs::remove_file(held.path().join("Cookies")).unwrap();
+        fs::write(root.path.join(".DS_Store"), b"view").unwrap();
+        fs::write(dir.path.join(".DS_Store"), b"view").unwrap();
+        move_file::discard_block_dir(&held).unwrap();
+        assert!(!held.path().exists());
+        let rec = cleanup::Cleanup::default().recovery(&home).unwrap();
+        assert_eq!((rec.batches.len(), rec.unavailable), (0, 0));
+        cleanup::capacity(&root, 1).unwrap();
+        assert!(!dir.path.exists());
     }
 }

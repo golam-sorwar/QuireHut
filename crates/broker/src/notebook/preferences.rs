@@ -2,7 +2,7 @@
 //! separately so Clear history removes it without losing the saved searches.
 use super::*;
 
-fn owner(book: &Book) -> String {
+pub(super) fn owner(book: &Book) -> String {
     format!("{:016x}", stamp(&book.folder))
 }
 

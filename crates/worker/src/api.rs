@@ -1,5 +1,5 @@
-//! Sample data runs in the disposable worker. Only the broker chooses the staging path.
-use ff_convert::devtools::sample;
+//! API checks and sample data run in the disposable worker. Only the broker chooses the staging path.
+use ff_convert::devtools::{api_checks, sample};
 use ff_core::{
     protocol::{Input, JSON_LIMIT},
     FfError, Result, SampleDefinition,
@@ -27,6 +27,9 @@ fn preview(bytes: &[u8], limit: usize) -> Result<Value> {
 
 pub(crate) fn run(kind: &str, inputs: &[Input], params: &Value, out: Option<&Path>) -> Result<Value> {
     match (kind, inputs, out) {
+        ("api.checks", [], None) => api_checks::Answer::deserialize(params)
+            .map(|answer| answer.evaluate())
+            .map_err(|_| FfError::invalid("Check the local request and its response checks.")),
         ("api.shape", [input], None) => {
             let extension = Path::new(&input.name)
                 .extension()

@@ -69,7 +69,25 @@ watch(
     steps.value = stored?.steps ?? [];
     disabled.value = stored?.disabled ?? new Set();
     editing.value = undefined;
-    if (stored) view.table = stored.table;
+    if (stored) {
+      view.table = stored.table;
+      // The steps were saved with their changes. A returning person sees them again
+      // without running anything, from the same tables that were checked before.
+      // The callback runs later, so the guarded tables are held in locals.
+      const original = stored.original,
+        table = stored.table;
+      if (original && table && stored.steps.length) {
+        void nextTick(() => {
+          if (props.view !== view || busy.value || preview.value) return;
+          const diff = changes(original, table, stored.steps, view.columns);
+          if (!diff.count) return;
+          preview.value = { ...diff, before: original, after: table, steps: stored.steps };
+          view.mark = diff.mark;
+          view.preview = diff.preview;
+          status.value = diff.count.toLocaleString() + (diff.count === 1 ? ' row changed.' : ' rows changed.');
+        });
+      }
+    }
   },
   { immediate: true, flush: 'sync' },
 );

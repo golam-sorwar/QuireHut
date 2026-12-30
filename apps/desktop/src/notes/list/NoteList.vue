@@ -19,7 +19,7 @@ const emit = defineEmits<{
   share: [];
 }>();
 const { books, query, filter, tag, folder, count, shown, finding, searchError, searchMessage, searches } = props.of;
-const { writingSearch, times, find, order, facts } = props.of;
+const { writingSearch, times, find, order, facts, rule } = props.of;
 const { choosing, chosen, ids, pinned, message, undo, start, stop, toggle, all, pin, remove } = props.several;
 const list = useTemplateRef<HTMLElement>('list');
 watch([query, filter, tag, folder, order], () => {
@@ -116,7 +116,7 @@ defineExpose({ focus });
         type="button"
         class="btn quiet"
         v-if="query.trim()"
-        :disabled="writingSearch || searches.includes(query.trim())"
+        :disabled="writingSearch || !!rule.error || searches.includes(query.trim())"
         @click="of.saveSearch"
       >
         Save search
@@ -141,6 +141,10 @@ defineExpose({ focus });
       </button>
     </p>
     <p v-if="searchMessage" class="hint" role="status">{{ searchMessage }}</p>
+    <p v-if="rule.error" class="hint" role="status">{{ rule.error }}</p>
+    <p v-else-if="filter === 'To sort'" class="hint muted">
+      Add a tag or choose a folder to file a note. Daily pages stay separate.
+    </p>
     <NoticeLine v-if="searchError" tone="failed" :message="searchError" :action="{ label: 'Search again', run: find }" />
     <div ref="list" class="scroll" aria-label="Notes" @scroll.passive="scrolled">
       <template v-for="{ item, key: own, head, fact, tags } in rows" :key="own">
@@ -161,9 +165,9 @@ defineExpose({ focus });
           <strong class="row"
             ><span v-if="choosing" class="box"><AppIcon v-if="chosen.has(item.id)" name="check" :size="14" /></span
             ><AppIcon v-if="item.pinned" name="pin" :size="14" /><span class="clip"
-              ><MarkedText :text="nameOf(item)" :query="query" /></span
+              ><MarkedText :text="nameOf(item)" :query="rule.text" /></span
           ></strong>
-          <span class="clip line"><MarkedText :text="fact?.hit || item.text || 'Empty note'" :query="query" /></span>
+          <span class="clip line"><MarkedText :text="fact?.hit || item.text || 'Empty note'" :query="rule.text" /></span>
           <span class="row when"
             ><time class="muted">{{ relative(today(new Date(item.modified))) }}</time
             ><span class="alarm clip" v-if="times.get(item.id)"
@@ -174,7 +178,7 @@ defineExpose({ focus });
         </button>
       </template>
       <button v-if="shown.length > count" class="btn wide" @click="count += 80">Show more notes</button>
-      <p v-if="!shown.length && !finding && !searchError" class="muted">
+      <p v-if="!shown.length && !finding && !searchError && !rule.error" class="muted">
         {{
           query
             ? 'No matches. Try another word.'

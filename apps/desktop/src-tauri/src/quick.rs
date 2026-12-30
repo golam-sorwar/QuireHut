@@ -1,5 +1,5 @@
 //! A small window for a quick note over other programs. Its shortcut is off until a person chooses one.
-use crate::{run, tray};
+use crate::tray;
 use ff_broker::{Broker, Command, Event, Reply};
 use ff_core::FfError;
 use serde_json::json;
@@ -10,7 +10,7 @@ use std::{
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 pub const LABEL: &str = "quick-note";
-const LONGEST: usize = 100_000;
+
 
 /// Whether the small window still answers when the application wants to end.
 #[derive(Default)]
@@ -80,6 +80,19 @@ async fn kept(answers: &Answers, ask: impl FnOnce(), gone: impl Fn() -> bool, tr
     }
 }
 
+/// Opens the quick-note window on startup when an interrupted draft needs recovery.
+pub fn restore_interrupted(app: &AppHandle) {
+    if !crate::start_quiet::at_login(app, true) {
+        let broker = app.state::<Arc<Broker>>();
+        if broker
+            .quick_draft(None)
+            .map_or(true, |draft| draft.is_some_and(|(_, text)| !text.is_empty()))
+        {
+            open(app);
+        }
+    }
+}
+
 fn settings(app: &AppHandle) -> Option<serde_json::Value> {
     match app.state::<Arc<Broker>>().run(Command::Settings) {
         Ok(Reply::Json(settings)) => Some(settings),
@@ -132,41 +145,68 @@ pub fn quick_key(app: AppHandle, window: WebviewWindow, keys: Option<String>) ->
     Ok(crate::capture::keys::apply(&app, "quick-note", keys.as_deref()))
 }
 
-/// Keeps the words of the small window as a new note. Without words, or once they are kept, the window goes away.
+#[derive(serde::Deserialize)]
+#[serde(tag = "act", rename_all = "camelCase", deny_unknown_fields)]
+pub enum QuickAction {
+    Read,
+    Draft {
+        text: String,
+        revision: String,
+    },
+    Finish {
+        title: String,
+        text: String,
+        show: bool,
+        revision: String,
+    },
+}
+
+/// Only the small window may read its draft. A checkpoint is never a reply to a close request.
 #[tauri::command]
 pub async fn quick_note(
     app: AppHandle,
     window: WebviewWindow,
-    title: String,
-    text: String,
-    show: bool,
-) -> Result<(), FfError> {
+    request: QuickAction,
+) -> Result<serde_json::Value, FfError> {
     if window.label() != LABEL {
         return Err(FfError::invalid("window"));
     }
+    let broker = app.state::<Arc<Broker>>().inner().clone();
+    let QuickAction::Finish {
+        title,
+        text,
+        show,
+        revision,
+    } = request
+    else {
+        let draft = tauri::async_runtime::spawn_blocking(move || {
+            if let QuickAction::Draft { text, revision } = request {
+                if text.is_empty() {
+                    return Err(FfError::invalid("empty draft"));
+                }
+                broker.quick_draft(Some((&revision, text)))
+            } else {
+                broker.quick_draft(None)
+            }
+        })
+        .await
+        .map_err(|_| FfError::WorkerCrashed)??;
+        return Ok(json!(
+            draft.map(|(revision, text)| json!({"revision": revision, "text": text}))
+        ));
+    };
     let answers = app.state::<Answers>();
     answers.begins();
-    let done = keep(&app, title, text).await;
+    let done = tauri::async_runtime::spawn_blocking(move || broker.finish_quick_note(title, text, &revision)).await;
     answers.ends();
-    done?;
+    if !done.map_err(|_| FfError::WorkerCrashed)?? {
+        return Ok(json!(false));
+    }
     if show {
         tray::show(&app);
         let _ = app.emit_to("main", "app", Event::QuickNote);
     }
-    let _ = window.destroy();
-    Ok(())
-}
-async fn keep(app: &AppHandle, title: String, text: String) -> Result<(), FfError> {
-    if text.len() > LONGEST {
-        return Err(FfError::invalid("Shorten this note, or write it in QuireHut."));
-    }
-    if !text.trim().is_empty() {
-        let broker = app.state::<Arc<Broker>>().inner().clone();
-        let note =
-            json!({"id":"","revision":"","modified":0,"pinned":false,"tags":[],"links":[],"title":title,"text":text});
-        run(broker, json!({"do":"notebook","ask":{"act":"save","note":note}})).await?;
-    }
-    Ok(())
+    Ok(json!(window.destroy().is_ok()))
 }
 
 #[cfg(test)]

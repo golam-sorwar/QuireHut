@@ -6,8 +6,9 @@ import AppIcon from '@/components/AppIcon.vue';
 import { call } from '@/lib/bridge';
 import { acceptMonitor, background as status, loadMonitor } from '@/lib/system-care/maintenance/background';
 import { fallingSpace } from '@/lib/system-care/performance/moments';
-import { bytes } from '@/lib/format';
-import { gib } from '@/lib/system-care/maintenance/model';
+import { bytes, plural } from '@/lib/format';
+import { settings as preferences } from '@/lib/store';
+import { grown } from '@/lib/system-care/maintenance/growth';
 
 import WarningHistory from './WarningHistory.vue';
 import { previewThresholds } from '@/lib/system-care/maintenance/history';
@@ -25,11 +26,32 @@ const minimum = ref<number | ''>(2);
 const maximum = ref<number | ''>(90);
 const quiet = ref(false);
 const mains = ref(false);
+const weekly = ref(false);
 const running = computed(() => status.value?.running === true);
 const decline = computed(() => (props.visible ? fallingSpace(status.value, Date.now()) : null));
 const latest = computed(() => status.value?.history[0]);
+const growth = computed(() => grown(preferences.careTotals));
+const forecast = computed(() => {
+  const f = status.value?.forecast;
+  if (!f) return '';
+  if (f.dailyBytes == null)
+    return `An estimate of when your home drive fills needs four readings over at least two weeks. So far: ${f.readings}.`;
+  if (!f.dailyBytes) return 'Free space on your home drive is not shrinking.';
+  const pace = `Your home drive loses about ${bytes(f.dailyBytes)} a day.`;
+  return f.days == null
+    ? `${pace} It would not fill within two years. This is an estimate.`
+    : `${pace} It may be full in about ${plural(f.days, 'day')}. This is an estimate.`;
+});
+const waits: Record<string, string> = {
+  work: 'jobs to finish',
+  quiet: 'the end of quiet hours',
+  power: 'a charger',
+  space: 'a reading of your drive',
+  start: 'the first few minutes to pass',
+  clock: 'your clock to run steadily',
+};
 const options = computed<CareMonitorSettings | null>(() => {
-  if (!space.value && !cpu.value) return null;
+  if (!space.value && !cpu.value && !weekly.value) return null;
   if (space.value && (!Number.isInteger(minimum.value) || !minimum.value || minimum.value < 1 || minimum.value > 16_384))
     return null;
   if (cpu.value && (!Number.isInteger(maximum.value) || !maximum.value || maximum.value < 10 || maximum.value > 100)) return null;
@@ -40,6 +62,7 @@ const options = computed<CareMonitorSettings | null>(() => {
     cpuPercent: cpu.value ? Number(maximum.value) : 0,
     mainsOnly: mains.value,
     quiet: quiet.value,
+    ...(weekly.value ? { weekly: true } : {}),
   };
 });
 
@@ -56,6 +79,7 @@ function edit() {
   maximum.value = values.cpuPercent || 90;
   mains.value = values.mainsOnly;
   quiet.value = values.quiet;
+  weekly.value = !!values.weekly;
   editing.value = true;
 }
 watch(
@@ -98,8 +122,10 @@ function summary(reading: CareMonitorReading) {
   if (reading.reason === 'work') return 'Waiting for active jobs';
   if (reading.reason === 'power') return 'Waiting for confirmed external power';
   const readings = [];
-  if (settings?.minimumGiB)
-    readings.push(reading.free == null ? 'Space unavailable' : bytes(reading.free) + ' · ' + gib(reading.free) + ' free');
+  // Often both folders are on one drive. Its space is shown once.
+  if (!reading.oneDrive && (settings?.minimumGiB || reading.free != null))
+    readings.push('Temporary drive ' + (reading.free == null ? 'unavailable' : bytes(reading.free) + ' free'));
+  readings.push('Home drive ' + (reading.homeFree == null ? 'unavailable' : bytes(reading.homeFree) + ' free'));
   if (settings?.cpuPercent) readings.push(reading.cpu == null ? 'CPU pending or unavailable' : reading.cpu + '% CPU');
   return readings.join(' · ');
 }
@@ -213,6 +239,10 @@ function summary(reading: CareMonitorReading) {
         </div>
       </div>
       <div class="care-actions">
+        <label class="row"
+          ><input v-model="weekly" type="checkbox" :disabled="busy" data-testid="sc-background-weekly" />Weekly check with a
+          system message</label
+        >
         <label class="row"><input v-model="quiet" type="checkbox" :disabled="busy" />Pause 22:00–07:00 local</label>
         <label class="row"><input v-model="mains" type="checkbox" :disabled="busy" />External power only</label>
       </div>
@@ -223,7 +253,8 @@ function summary(reading: CareMonitorReading) {
         <p class="hint">Uses the previous schedule. Individual readings may not trigger a warning.</p>
       </section>
       <p class="hint">
-        Checks wait for jobs to finish. Only your settings are saved. Changing or stopping checks clears recent readings.
+        Checks wait for jobs to finish. Changing or stopping checks clears recent readings. The weekly check also waits for a
+        charger and for daytime. It saves its time and the free space of your home drive, until you turn it or all checks off.
       </p>
       <div class="care-actions">
         <button
@@ -238,31 +269,55 @@ function summary(reading: CareMonitorReading) {
         <button type="button" class="btn quiet" :disabled="busy" @click="editing = false">Cancel</button>
       </div>
     </div>
+    <div v-if="latest" class="care-actions" data-testid="sc-background-latest">
+      <AppIcon name="history" :size="17" />
+      <span class="grow">{{ summary(latest) }}</span>
+      <span class="hint">{{ new Date(latest.at).toLocaleTimeString() }}</span>
+    </div>
     <template v-if="status && running">
       <div class="care-actions hint">
         <span>{{ status.settings.intervalMinutes }} min</span>
         <span v-if="status.settings.minimumGiB">Below {{ status.settings.minimumGiB }} GiB</span>
         <span v-if="status.settings.cpuPercent">CPU ≥ {{ status.settings.cpuPercent }}%</span>
+        <span v-if="status.settings.weekly" data-testid="sc-weekly-state"
+          >Weekly check ·
+          {{
+            status.weeklyWait
+              ? 'waits for ' + (waits[status.weeklyWait] ?? 'a reading')
+              : status.lastWeeklyAt
+                ? 'last on ' + new Date(status.lastWeeklyAt).toLocaleDateString()
+                : 'on'
+          }}</span
+        >
         <span v-if="status.settings.quiet">Quiet 22:00–07:00</span>
         <span v-if="status.settings.mainsOnly">External power only</span>
       </div>
-      <div v-if="status.lowSpace || status.highCpu" class="care-actions note warn" data-testid="sc-background-warning">
+      <div v-if="forecast || growth.length" class="care-note" data-testid="sc-drive-forecast">
+        <p v-if="forecast">{{ forecast }}</p>
+        <p v-for="part in growth" :key="part.label">
+          {{ part.label }} grew by {{ bytes(part.bytes) }} since {{ new Date(part.since).toLocaleDateString() }}.
+        </p>
+      </div>
+      <div
+        v-if="status.lowSpace || status.homeLowSpace || status.highCpu"
+        class="care-actions note warn"
+        data-testid="sc-background-warning"
+      >
         <AppIcon name="warning" :size="18" />
         <span v-if="status.lowSpace">Low temporary space</span>
+        <span v-if="status.homeLowSpace">Low space on your home drive</span>
         <span v-if="status.highCpu">High CPU use</span>
         <span
           v-if="
-            latest?.reason !== 'checked' || (status.lowSpace && latest?.free == null) || (status.highCpu && latest?.cpu == null)
+            latest?.reason !== 'checked' ||
+            (status.lowSpace && latest?.free == null) ||
+            (status.homeLowSpace && latest?.homeFree == null) ||
+            (status.highCpu && latest?.cpu == null)
           "
           >Last confirmed earlier</span
         >
       </div>
-      <div v-if="latest" class="care-actions" data-testid="sc-background-latest">
-        <AppIcon name="history" :size="17" />
-        <span class="grow">{{ summary(latest) }}</span>
-        <span class="hint">{{ new Date(latest.at).toLocaleTimeString() }}</span>
-      </div>
-      <p v-else class="hint">Waiting for the first check.</p>
+      <p v-if="!latest" class="hint">Waiting for the first check.</p>
       <WarningHistory v-if="latest && !editing" :status="status" @review="emit('review', $event)" />
       <details>
         <summary>Recent checks · {{ status.history.length }}</summary>

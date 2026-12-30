@@ -1,11 +1,14 @@
 //! Automatic observations return category totals. They never mint folder or file grants.
 mod access;
+mod ahead;
 use access::Access;
 #[cfg(test)]
 mod coverage;
+pub(crate) mod fast_walk;
 mod hidden;
 mod platform;
 mod selection;
+pub(crate) use fast_walk::{clear_map_cache, load_map_cache, mac_snapshots, save_map_cache, MapSession};
 use hidden::CareHiddenPlace;
 pub(crate) use selection::{forget_selections, selected_files};
 
@@ -296,6 +299,69 @@ fn private_name(path: &Path) -> String {
 fn photo(name: &str) -> bool {
     name.ends_with(".photoslibrary") || name.ends_with(".photolibrary")
 }
+/// The library of an app. It looks like one file, and taking a part away damages it.
+pub(super) fn library(name: &str) -> bool {
+    photo(name)
+        || [
+            ".aplibrary",
+            ".migratedphotolibrary",
+            ".photoboothlibrary",
+            ".imovielibrary",
+            ".fcpbundle",
+            ".musiclibrary",
+            ".tvlibrary",
+            ".theater",
+            ".sparsebundle",
+            ".backupbundle",
+        ]
+        .iter()
+        .any(|end| name.ends_with(end))
+}
+/// A folder that an app shows as one document. It can move as a whole, and its parts can't.
+pub(super) fn package(name: &str) -> bool {
+    library(name)
+        || [
+            ".app",
+            ".bundle",
+            ".band",
+            ".logicx",
+            ".rtfd",
+            ".pages",
+            ".numbers",
+            ".key",
+            ".xcodeproj",
+            ".pkg",
+            ".dvdmedia",
+        ]
+        .iter()
+        .any(|end| name.ends_with(end))
+}
+/// What the system itself calls one document, for kinds that are not listed above.
+#[cfg(target_os = "macos")]
+pub(super) fn system_package(path: &Path) -> bool {
+    path.to_str().is_none_or(|path| {
+        objc2::rc::autoreleasepool(|_| {
+            objc2_app_kit::NSWorkspace::sharedWorkspace()
+                .isFilePackageAtPath(&objc2_foundation::NSString::from_str(path))
+        })
+    })
+}
+#[cfg(not(target_os = "macos"))]
+pub(super) fn system_package(_: &Path) -> bool {
+    false
+}
+/// Desktop and Documents can belong to iCloud while they keep their usual place.
+#[cfg(target_os = "macos")]
+pub(super) fn synced(path: &Path) -> bool {
+    use objc2_foundation::{NSFileManager, NSURL};
+    objc2::rc::autoreleasepool(|_| {
+        NSURL::from_file_path(path).is_none_or(|url| NSFileManager::defaultManager().isUbiquitousItemAtURL(&url))
+    })
+}
+#[cfg(not(target_os = "macos"))]
+pub(super) fn synced(_: &Path) -> bool {
+    false
+}
 fn cloud(name: &str) -> bool {
     name.ends_with(".icloud")
         || matches!(
@@ -310,6 +376,7 @@ fn cloud(name: &str) -> bool {
                 | "nextcloud"
         )
         || name.starts_with("onedrive - ")
+        || name.starts_with("dropbox (")
 }
 
 fn detail(relative: &Path, category: &str, names: bool) -> String {
@@ -386,197 +453,227 @@ impl Walk<'_> {
             allocated: Some(0),
             ..Default::default()
         };
-        let mut stack = vec![(
-            fs::read_dir(&root.path).map_err(|_| unavailable())?,
-            hidden::Area::root(category),
-        )];
         let mut groups = BTreeMap::<String, CareSlice>::new();
         let mut largest = Vec::new();
         let mut local = if self.deep { 2_000_000 } else { 5_000 };
-        while let Some((dir, inherited)) = stack.last_mut() {
-            if self.stop.load(Relaxed)
-                || self
-                    .revision
-                    .is_some_and(|generation| generation != selection::revision())
-            {
+        let (home, access) = (self.home, self.access);
+        #[cfg(target_os = "linux")]
+        let boundaries = self.boundaries.clone();
+        // Protected and online-only places are recognised by name, before anything asks about them.
+        let skip = |entry: &fs::DirEntry| {
+            let path = entry.path();
+            #[cfg(target_os = "linux")]
+            if boundaries.contains(&path) {
+                return true;
+            }
+            cloud(&entry.file_name().to_string_lossy().to_ascii_lowercase())
+                || path.strip_prefix(home).is_ok_and(|p| access.omits(p))
+        };
+        ahead::with(&skip, |ahead| {
+            ahead.read(root.path.clone(), (hidden::Area::root(category), 1));
+            let (stop, revision, until) = (self.stop, self.revision, self.until);
+            let current = || !stop.load(Relaxed) && revision.is_none_or(|n| n == selection::revision());
+            'folders: while let Some(batch) = ahead.next(|| current() && Instant::now() < until) {
+                let (inherited, depth): (hidden::Area, usize) = batch.tag;
+                let entries = match batch.entries {
+                    Ok(entries) => entries,
+                    Err(_) if depth == 1 => return Err(unavailable()),
+                    Err(_) => {
+                        row.skipped += 1;
+                        if ledger.is_some() && self.facts.reasons.len() < 64 {
+                            let in_home = batch.dir.strip_prefix(self.home).ok();
+                            self.facts.reasons.push(
+                                in_home
+                                    .and_then(access::denial)
+                                    .unwrap_or_else(|| inherited.reason())
+                                    .into(),
+                            );
+                        }
+                        continue;
+                    }
+                };
+                for entry in entries {
+                    if !current() {
+                        return Err(FfError::Cancelled);
+                    }
+                    if self.left == 0 || local == 0 || Instant::now() >= self.until {
+                        break 'folders;
+                    }
+                    self.left -= 1;
+                    local -= 1;
+                    let Ok(ahead::Seen { entry, meta, allocated }) = entry else {
+                        row.skipped += 1;
+                        continue;
+                    };
+                    let path = entry.path();
+                    #[cfg(target_os = "linux")]
+                    if self.boundaries.contains(&path) {
+                        row.skipped += 1;
+                        continue;
+                    }
+                    let name = entry.file_name();
+                    let lower = name.to_string_lossy().to_ascii_lowercase();
+                    #[cfg(windows)]
+                    if category == "Memory and sleep files"
+                        && !matches!(lower.as_str(), "pagefile.sys" | "swapfile.sys" | "hiberfil.sys")
+                    {
+                        continue;
+                    }
+                    if cloud(&lower) || ledger.is_some() && inherited.excludes(&lower) {
+                        row.skipped += 1;
+                        if cloud(&lower) {
+                            self.facts.cloud += 1;
+                        }
+                        continue;
+                    }
+                    let in_home = path.strip_prefix(self.home).ok();
+                    if in_home.is_some_and(|p| self.access.omits(p)) {
+                        if !self.facts.reasons.iter().any(|r| r == "Protected app data") {
+                            self.facts.reasons.push("Protected app data".into());
+                        }
+                        row.skipped += 1;
+                        continue;
+                    }
+                    let meta = match meta {
+                        Some(Ok(m)) => m,
+                        None => {
+                            row.skipped += 1;
+                            continue;
+                        }
+                        Some(Err(e)) => {
+                            if e.kind() == std::io::ErrorKind::PermissionDenied && self.facts.reasons.len() < 64 {
+                                if let Some(reason) = in_home.and_then(access::denial) {
+                                    self.facts.reasons.push(reason.into());
+                                }
+                            }
+                            row.skipped += 1;
+                            continue;
+                        }
+                    };
+                    #[cfg(windows)]
+                    if category == "Memory and sleep files" && !meta.is_file() {
+                        continue;
+                    }
+                    if meta.is_dir() && roots.contains(&path) {
+                        // A more specific area (e.g. phone backups inside app data) has its own reading.
+                        continue;
+                    }
+                    let bundle =
+                        lower.ends_with(".app") && category == "Apps" || photo(&lower) && category == "Pictures";
+                    if !root.accepts(&path, &meta)
+                        || ledger.is_none() && managed(&name) && !bundle
+                        || (personal && lower.starts_with('.'))
+                        || category == "App data"
+                            && matches!(
+                                lower.as_str(),
+                                "cookies" | "passwords" | "keychains" | "credentials" | "wallet" | "mail" | "secrets"
+                            )
+                    {
+                        row.skipped += 1;
+                        continue;
+                    }
+                    let relative = path.strip_prefix(&root.path).map_err(|_| unavailable())?;
+                    let area = if ledger.is_some() {
+                        inherited.child(relative, &lower, &meta)
+                    } else {
+                        inherited
+                    };
+                    if meta.is_dir() {
+                        total.directories += 1;
+                        if depth >= MAX_DEPTH {
+                            total.truncated = true;
+                            total.scan_limited = Some(true);
+                            row.skipped += 1;
+                        } else {
+                            ahead.read(path, (area, depth + 1));
+                        }
+                        continue;
+                    }
+                    let Some(allocated) = allocated else {
+                        row.skipped += 1;
+                        #[cfg(windows)]
+                        if category == "Memory and sleep files" {
+                            self.facts.reasons.push(category.into());
+                        }
+                        continue;
+                    };
+                    if total.logical.saturating_add(meta.len()) > MAX_BYTES
+                        || total.allocated.unwrap_or(0).saturating_add(allocated) > MAX_BYTES
+                    {
+                        row.skipped += 1;
+                        continue;
+                    }
+                    if !scan::count_once(&entry, &meta, &mut self.seen, &mut total.linked, &mut row.skipped) {
+                        continue;
+                    }
+                    total.logical += meta.len();
+                    *total.allocated.get_or_insert(0) += allocated;
+                    total.files += 1;
+                    if cache(area.category) {
+                        self.facts.cache_bytes += meta.len();
+                    }
+                    if let Some(data) = ledger.as_mut() {
+                        data.add(area, &root.path, relative, &meta, allocated);
+                        continue;
+                    }
+                    let group = detail(relative, category, names);
+                    let key = if groups.len() < 256 || groups.contains_key(&group) {
+                        group
+                    } else {
+                        "Other files".into()
+                    };
+                    let modified = names
+                        .then(|| {
+                            meta.modified()
+                                .ok()?
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .ok()
+                                .map(|d| d.as_millis() as u64)
+                        })
+                        .flatten()
+                        .filter(|n| *n <= MAX_BYTES);
+                    let slice = groups.entry(key.clone()).or_insert_with(|| CareSlice {
+                        name: key,
+                        allocated: Some(0),
+                        ..Default::default()
+                    });
+                    slice.logical += meta.len();
+                    *slice.allocated.get_or_insert(0) += allocated;
+                    slice.modified = slice.modified.max(modified);
+                    slice.files += 1;
+                    row.logical += meta.len();
+                    *row.allocated.get_or_insert(0) += allocated;
+                    row.files += 1;
+                    if names
+                        && personal
+                        && meta.len() > 0
+                        && !matches!(category, "App data" | "Phone backups" | "Trash" | "Virtual machines")
+                        && !photo(&private_name(relative).to_ascii_lowercase())
+                    {
+                        largest.push(CareSlice {
+                            selection: None,
+                            name: label(&name),
+                            logical: meta.len(),
+                            files: 1,
+                            allocated: Some(allocated),
+                            modified,
+                        });
+                        if largest.len() == 48 {
+                            top(&mut largest, 24);
+                        }
+                    }
+                }
+            }
+            if !current() {
                 return Err(FfError::Cancelled);
             }
-            let Some(entry) = dir.next() else {
-                stack.pop();
-                continue;
-            };
-            if self.left == 0 || local == 0 || Instant::now() >= self.until {
+            if ahead.open > 0 || self.left == 0 || local == 0 || Instant::now() >= self.until {
                 total.scan_limited = Some(true);
                 total.truncated = true;
                 row.skipped += 1;
-                break;
             }
-            self.left -= 1;
-            local -= 1;
-            let Ok(entry) = entry else {
-                row.skipped += 1;
-                continue;
-            };
-            let path = entry.path();
-            #[cfg(target_os = "linux")]
-            if self.boundaries.contains(&path) {
-                row.skipped += 1;
-                continue;
-            }
-            let name = entry.file_name();
-            let lower = name.to_string_lossy().to_ascii_lowercase();
-            #[cfg(windows)]
-            if category == "Memory and sleep files"
-                && !matches!(lower.as_str(), "pagefile.sys" | "swapfile.sys" | "hiberfil.sys")
-            {
-                continue;
-            }
-            if cloud(&lower) || ledger.is_some() && inherited.excludes(&lower) {
-                row.skipped += 1;
-                if cloud(&lower) {
-                    self.facts.cloud += 1;
-                }
-                continue;
-            }
-            let in_home = path.strip_prefix(self.home).ok();
-            if in_home.is_some_and(|p| self.access.omits(p)) {
-                if !self.facts.reasons.iter().any(|r| r == "Protected app data") {
-                    self.facts.reasons.push("Protected app data".into());
-                }
-                row.skipped += 1;
-                continue;
-            }
-            let meta = match entry.metadata() {
-                Ok(m) => m,
-                Err(e) => {
-                    if e.kind() == std::io::ErrorKind::PermissionDenied && self.facts.reasons.len() < 64 {
-                        if let Some(reason) = in_home.and_then(access::denial) {
-                            self.facts.reasons.push(reason.into());
-                        }
-                    }
-                    row.skipped += 1;
-                    continue;
-                }
-            };
-            #[cfg(windows)]
-            if category == "Memory and sleep files" && !meta.is_file() {
-                continue;
-            }
-            if meta.is_dir() && roots.contains(&path) {
-                // A more specific area (e.g. phone backups inside app data) has its own reading.
-                continue;
-            }
-            let bundle = lower.ends_with(".app") && category == "Apps" || photo(&lower) && category == "Pictures";
-            if !root.accepts(&path, &meta)
-                || ledger.is_none() && managed(&name) && !bundle
-                || (personal && lower.starts_with('.'))
-                || category == "App data"
-                    && matches!(
-                        lower.as_str(),
-                        "cookies" | "passwords" | "keychains" | "credentials" | "wallet" | "mail" | "secrets"
-                    )
-            {
-                row.skipped += 1;
-                continue;
-            }
-            let relative = path.strip_prefix(&root.path).map_err(|_| unavailable())?;
-            let area = if ledger.is_some() {
-                inherited.child(relative, &lower, &meta)
-            } else {
-                *inherited
-            };
-            if meta.is_dir() {
-                total.directories += 1;
-                if stack.len() >= MAX_DEPTH {
-                    total.truncated = true;
-                    total.scan_limited = Some(true);
-                    row.skipped += 1;
-                } else if let Ok(entries) = fs::read_dir(&path) {
-                    stack.push((entries, area));
-                } else {
-                    row.skipped += 1;
-                    if ledger.is_some() && self.facts.reasons.len() < 64 {
-                        self.facts
-                            .reasons
-                            .push(in_home.and_then(access::denial).unwrap_or_else(|| area.reason()).into());
-                    }
-                }
-                continue;
-            }
-            let Some(allocated) = platform::allocated(&entry, &meta) else {
-                row.skipped += 1;
-                #[cfg(windows)]
-                if category == "Memory and sleep files" {
-                    self.facts.reasons.push(category.into());
-                }
-                continue;
-            };
-            if total.logical.saturating_add(meta.len()) > MAX_BYTES
-                || total.allocated.unwrap_or(0).saturating_add(allocated) > MAX_BYTES
-            {
-                row.skipped += 1;
-                continue;
-            }
-            if !scan::count_once(&entry, &meta, &mut self.seen, &mut total.linked, &mut row.skipped) {
-                continue;
-            }
-            total.logical += meta.len();
-            *total.allocated.get_or_insert(0) += allocated;
-            total.files += 1;
-            if cache(area.category) {
-                self.facts.cache_bytes += meta.len();
-            }
-            if let Some(data) = ledger.as_mut() {
-                data.add(area, &root.path, relative, &meta, allocated);
-                continue;
-            }
-            let group = detail(relative, category, names);
-            let key = if groups.len() < 256 || groups.contains_key(&group) {
-                group
-            } else {
-                "Other files".into()
-            };
-            let modified = names
-                .then(|| {
-                    meta.modified()
-                        .ok()?
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .ok()
-                        .map(|d| d.as_millis() as u64)
-                })
-                .flatten()
-                .filter(|n| *n <= MAX_BYTES);
-            let slice = groups.entry(key.clone()).or_insert_with(|| CareSlice {
-                name: key,
-                allocated: Some(0),
-                ..Default::default()
-            });
-            slice.logical += meta.len();
-            *slice.allocated.get_or_insert(0) += allocated;
-            slice.modified = slice.modified.max(modified);
-            slice.files += 1;
-            row.logical += meta.len();
-            *row.allocated.get_or_insert(0) += allocated;
-            row.files += 1;
-            if names
-                && personal
-                && meta.len() > 0
-                && !matches!(category, "App data" | "Phone backups" | "Trash" | "Virtual machines")
-                && !photo(&private_name(relative).to_ascii_lowercase())
-            {
-                largest.push(CareSlice {
-                    selection: None,
-                    name: label(&name),
-                    logical: meta.len(),
-                    files: 1,
-                    allocated: Some(allocated),
-                    modified,
-                });
-                if largest.len() == 48 {
-                    top(&mut largest, 24);
-                }
-            }
-        }
+            Ok(())
+        })?;
         let mut slices: Vec<_> = groups.into_values().collect();
         slices.sort_by_key(|s| std::cmp::Reverse(s.allocated.unwrap_or(s.logical)));
         row.breakdown = Some(slices);

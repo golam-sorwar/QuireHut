@@ -38,10 +38,6 @@ export function emergencyOverride(actor, triggering, override, reason) {
   return true;
 }
 
-export function metadataBranch(ref) {
-  return /^work\/downloads-v\d+\.\d+\.\d+$/.test(ref ?? '');
-}
-
 export function completeRuns(page) {
   assert(Array.isArray(page?.workflow_runs));
   assert(Number.isSafeInteger(page.total_count) && page.total_count <= page.workflow_runs.length, 'Incomplete workflow runs');
@@ -54,27 +50,8 @@ export function completeReleases(releases) {
   return releases;
 }
 
-export function releaseFrozen({
-  prepareRuns = [],
-  releaseRuns = [],
-  releases = [],
-  allowReleaseRunId,
-  metadata = false,
-} = {}) {
-  const allowed =
-    metadata && /^[1-9]\d*$/.test(String(allowReleaseRunId ?? '')) ? String(allowReleaseRunId) : '';
-  if (
-    prepareRuns.some(
-      (run) =>
-        live.has(run.status) &&
-        !(
-          allowed &&
-          String(run.id) === allowed &&
-          run.path === '.github/workflows/prepare-release.yml'
-        ),
-    )
-  )
-    return true;
+export function releaseFrozen({ prepareRuns = [], releaseRuns = [], releases = [] } = {}) {
+  if (prepareRuns.some((run) => live.has(run.status))) return true;
   if (releaseRuns.some((run) => live.has(run.status) && run.display_title !== 'Try installers')) return true;
   return releases.some((release) => release.draft === true);
 }
@@ -211,13 +188,11 @@ function workflowRuns(workflow) {
   return runs;
 }
 
-export function currentFreeze({ allowReleaseRunId, headRef } = {}) {
+export function currentFreeze() {
   return releaseFrozen({
     prepareRuns: workflowRuns('prepare-release.yml'),
     releaseRuns: workflowRuns('release.yml'),
     releases: completeReleases(api('releases?per_page=100')),
-    allowReleaseRunId,
-    metadata: metadataBranch(headRef),
   });
 }
 
@@ -233,8 +208,7 @@ export async function merge(number, sha, base, auto = true, polls = 120, options
     if (pr.merged) return pr.merge_commit_sha;
     assert.equal(pr.state, 'open');
     if (!auto) continue;
-    const freeze = { allowReleaseRunId: options.allowReleaseRunId, headRef: pr.head.ref };
-    if (!override && currentFreeze(freeze)) continue;
+    if (!override && currentFreeze()) continue;
     const decision = JSON.parse(
       gh(
         'api',
@@ -260,13 +234,12 @@ export async function merge(number, sha, base, auto = true, polls = 120, options
         commits.every((c) => c.author?.login === owner && c.committer?.login !== 'dependabot[bot]'),
     );
     assert.equal(api('commits/main').sha, base);
-    if (!override && currentFreeze(freeze)) continue;
+    if (!override && currentFreeze()) continue;
     const latest = api(path);
     assert.equal(latest.head.sha, sha);
     assert.equal(latest.base.sha, base);
     const details = squashDetails(pr, latest, commits.map((c) => c.commit.message));
     // An override can skip the release freeze, never an explicit workflow stop.
-    if (options.allowReleaseRunId) requireActive('prepare-release', api('actions/workflows/prepare-release.yml'));
     requireActive('owner-merge', api('actions/workflows/owner-merge.yml'));
     const result = api(path + '/merge', { sha, merge_method: 'squash', ...details }, 'PUT');
     assert.equal(result.merged, true);

@@ -1,6 +1,7 @@
 //! Folder grants allow inspection only. Moving a file requires a separate short-lived selection.
 pub(crate) mod activity;
 pub(crate) mod apps;
+pub(crate) mod apps_actions;
 #[cfg(target_os = "macos")]
 mod bundle;
 pub(crate) mod cleanup;
@@ -8,14 +9,20 @@ mod cpu;
 pub(crate) mod device;
 pub(crate) mod icons;
 pub(crate) mod insight;
+mod installed;
+pub(crate) mod login;
 pub(crate) mod monitor;
 #[cfg(any(windows, target_os = "linux", test))]
 mod packages;
 pub(crate) mod permissions;
+pub(crate) mod release;
 pub(crate) mod removal;
+pub(crate) mod repairs;
 mod scan;
 mod space;
-pub(crate) use space::{forget_selections, hidden_folder, selected_files};
+pub(crate) use space::{
+    clear_map_cache, forget_selections, hidden_folder, load_map_cache, mac_snapshots, save_map_cache, selected_files,
+};
 pub(crate) mod trash;
 pub(super) fn absent(label: &str) -> bool {
     apps::inventory().absent(label)
@@ -171,15 +178,20 @@ struct State {
     parents: HashMap<String, String>,
     previews: HashMap<String, Box<CareFolder>>,
     references: HashSet<String>,
+    /// The last comparison of the personal folders. It only allows a review of the copies it found.
+    home_copies: Option<(String, Scope)>,
     running: HashMap<String, Task>,
 }
 
 #[derive(Default)]
-pub(crate) struct Reviews(Mutex<State>);
+pub(crate) struct Reviews {
+    inner: Mutex<State>,
+    pub(crate) map_session: space::MapSession,
+}
 
 impl Reviews {
     fn state(&self) -> MutexGuard<'_, State> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub fn grant(&self, path: PathBuf) -> Result<Grant> {
@@ -226,9 +238,37 @@ impl Reviews {
     }
 
     pub(crate) fn cancel_automatic(&self) {
-        for task in self.state().running.values().filter(|task| task.scope.is_none()) {
+        let mut state = self.state();
+        if let Some((grant, _)) = state.home_copies.take() {
+            state.matches.remove(&grant);
+        }
+        for task in state.running.values().filter(|task| task.scope.is_none()) {
             task.stop.store(true, Relaxed);
         }
+    }
+
+    pub(crate) fn home_copies(&self, home: &Path) -> Result<Scope> {
+        Scope::new(home)
+    }
+
+    /// Replaces the comparison before it, so repeated checks never use up the folder reviews.
+    pub(crate) fn offer_home_copies(&self, scope: Scope, report: &duplicates::CareDuplicates) -> String {
+        let grant = ff_jobs::id();
+        let mut state = self.state();
+        if let Some((old, _)) = state.home_copies.replace((grant.clone(), scope)) {
+            state.matches.remove(&old);
+        }
+        state.matches.insert(grant.clone(), report.offered());
+        grant
+    }
+
+    fn copies_scope(&self, grant: &str) -> Option<Scope> {
+        let state = self.state();
+        state
+            .home_copies
+            .as_ref()
+            .filter(|(id, _)| id == grant)
+            .map(|(_, s)| s.clone())
     }
 
     pub fn cancel(&self, id: &str) {

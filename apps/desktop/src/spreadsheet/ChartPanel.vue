@@ -4,6 +4,7 @@ import SidePanel from '@/components/work/SidePanel.vue';
 import AppIcon from '@/components/AppIcon.vue';
 import { columnName } from '@/components/grid/grid';
 import { area, colourful, kinds, parts, problem, type Look, type SheetChart } from './figure';
+import { describe } from './FigureDrawing.vue';
 /** Everything about one chart. Each change is taken at once and can be undone. */
 const props = defineProps<{ chart: SheetChart; busy: boolean }>();
 const emit = defineEmits<{ change: [look: Look]; remove: []; close: [] }>();
@@ -63,6 +64,11 @@ const line = computed(() => ['Column', 'Bar', 'Line', 'Scatter'].includes(look.v
 </script>
 <template>
   <SidePanel size="chart" title="Chart settings" @close="emit('close')">
+    <details v-if="look && chart.data">
+      <summary>Data summary</summary>
+      <p>{{ describe(look, chart.data) }}</p>
+      <p class="hint">The summary and patterns help you read the chart here. They aren’t added to the workbook.</p>
+    </details>
     <div v-if="look && chart.own" class="stack">
       <div class="kinds" role="group" aria-label="Kind of chart">
         <button

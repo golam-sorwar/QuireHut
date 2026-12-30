@@ -471,24 +471,26 @@ pub(crate) async fn api_settings(
 pub(crate) struct Exchange {
     action: Action,
     request: ff_core::ApiRequest,
+    source: Option<ff_broker::ApiHistorySource>,
     secrets: Vec<String>,
     uploads: Vec<ff_broker::ApiUpload>,
     environment: String,
     operation: String,
+    #[serde(default)]
+    omit_session_cookies: bool,
 }
 
 impl Exchange {
-    fn url(&self) -> Result<Url> {
+    fn prepare(&mut self) -> Result<Url> {
         if !matches!(self.action.intent, Intent::Run | Intent::Send)
             || !matches!(
                 self.request.method.as_str(),
                 "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS"
             )
-            || self.secrets.len() > 128
-            || self.secrets.iter().map(String::len).sum::<usize>() > 65536
         {
             return Err(invalid());
         }
+        ff_broker::ApiOperation::request_secrets(&self.request.headers, &mut self.secrets)?;
         let mut url = target(&self.request.address)?;
         for item in &self.request.query {
             let ApiField::Plain { name, value } = item else {
@@ -528,10 +530,28 @@ pub(crate) async fn api_send(
     if window.label() != "main" {
         return Err(denied());
     }
-    let url = exchange.url()?;
+    let url = match exchange.prepare() {
+        Ok(url) => url,
+        Err(error) => return Ok(serde_json::json!({"failure": error, "outcome": "notSent", "status": null})),
+    };
+    let mut attempt = app
+        .api_attempt(&exchange.request.method, local(&url))
+        .with_source(exchange.source);
+    let result = send_checked(&window, app.inner(), &state, exchange, url, &mut attempt).await;
+    attempt.finish(result)
+}
+
+async fn send_checked(
+    window: &tauri::WebviewWindow,
+    app: &std::sync::Arc<ff_broker::Broker>,
+    state: &Session,
+    mut exchange: Exchange,
+    url: Url,
+    attempt: &mut ff_broker::ApiAttempt<'_>,
+) -> Result<serde_json::Value> {
     let seconds = exchange.request.timeout.unwrap_or(35);
     let epoch = state
-        .approve(&window, &url, &exchange.request.method, &exchange.action)
+        .approve(window, &url, &exchange.request.method, &exchange.action)
         .await?;
     if let Some(config) = exchange
         .request
@@ -548,13 +568,16 @@ pub(crate) async fn api_send(
         exchange.secrets.push(token);
     }
     if local(&url) && url.scheme() == "http" {
-        let app = app.inner().clone();
+        attempt.delegate();
+        let app = app.clone();
         let ask = ff_broker::ApiStudioAsk::Send {
             request: Box::new(exchange.request),
+            source: exchange.source,
             secrets: exchange.secrets,
             uploads: Some(exchange.uploads),
             environment: Some(exchange.environment),
             operation: Some(exchange.operation),
+            omit_session_cookies: Some(exchange.omit_session_cookies),
         };
         let result =
             tauri::async_runtime::spawn_blocking(move || app.run(ff_broker::Command::ApiStudio { ask: Box::new(ask) }))
@@ -565,8 +588,20 @@ pub(crate) async fn api_send(
             _ => Err(invalid()),
         };
     }
-    let operation = app.api_begin(&exchange.operation, &exchange.environment)?;
-    let request = perform(&window, &app, &state, &operation, epoch, exchange, Chain::new(url));
+    let operation = app.api_begin(
+        &exchange.operation,
+        &exchange.environment,
+        exchange.omit_session_cookies,
+    )?;
+    let request = perform(
+        window,
+        app,
+        (state, epoch),
+        &operation,
+        exchange,
+        Chain::new(url),
+        |status| attempt.observe(status),
+    );
     let cancelled = async {
         loop {
             if operation.cancelled() || state.lock().epoch != epoch {
@@ -576,9 +611,11 @@ pub(crate) async fn api_send(
         }
     };
     tokio::select! {
-       biased;
-       _=cancelled=>Err(FfError::Cancelled),
-       reply=tokio::time::timeout(Duration::from_secs(seconds.into()),request)=>reply.unwrap_or_else(|_|Err(FfError::invalid("The request timed out. Check the wait limit and try again."))),
+        biased;
+        _ = cancelled => Err(FfError::Cancelled),
+        reply = tokio::time::timeout(Duration::from_secs(seconds.into()), request) => {
+            reply.unwrap_or_else(|_| Err(FfError::invalid("The request timed out. Check the wait limit.")))
+        },
     }
 }
 
@@ -600,11 +637,11 @@ fn streaming(body: ff_broker::ApiBody) -> reqwest::Body {
 async fn perform(
     window: &tauri::WebviewWindow,
     broker: &ff_broker::Broker,
-    session: &Session,
+    (session, epoch): (&Session, u64),
     op: &ff_broker::ApiOperation,
-    epoch: u64,
     mut exchange: Exchange,
     mut chain: Chain,
+    mut observe: impl FnMut(Option<u16>),
 ) -> Result<serde_json::Value> {
     use std::io::Write;
     let start = std::time::Instant::now();
@@ -640,16 +677,10 @@ async fn perform(
             }
         };
         let cookies = if chain.trusted {
-            op.cookies(&server, path)
+            op.cookie_header(&server, path, Some(&mut secrets))
         } else {
             String::new()
         };
-        if !cookies.is_empty() {
-            secrets.push(cookies.clone());
-            for v in cookies.split(';').filter_map(|s| s.split_once('=').map(|p| p.1)) {
-                secrets.push(v.to_string());
-            }
-        }
         let mut headers = outgoing(&r.headers, &cookies, chain.trusted)?;
         let mut send = client.request(
             reqwest::Method::from_bytes(method.as_bytes()).map_err(|_| invalid())?,
@@ -664,8 +695,14 @@ async fn perform(
             }
             send = send.header("content-length", body.length).body(streaming(body));
         }
+        observe(None);
+        // Permission or cancellation can change while the private history file is being saved.
+        if op.cancelled() || session.lock().epoch != epoch {
+            return Err(FfError::Cancelled);
+        }
         let mut answer = send.headers(headers).send().await.map_err(transport_error)?;
         let status = answer.status().as_u16();
+        observe(Some(status));
         let fields: Vec<_> = answer
             .headers()
             .iter()
@@ -709,7 +746,6 @@ async fn perform(
         }
         let mut result = sink.finish(status, start.elapsed())?;
         result["redirects"] = serde_json::json!(chain.steps);
-        broker.api_record(&r.method, false, &result);
         return Ok(result);
     }
 }

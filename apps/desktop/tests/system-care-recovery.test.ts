@@ -37,6 +37,7 @@ const plan: CarePlan = {
 };
 const records: CareRecovery = {
   unavailable: 1,
+  released: 0,
   batches: [
     { batch: 'secret-copies', cache: false, when: 2000, items: [copy] },
     { batch: 'secret-caches', cache: true, when: 1000, items: [cache, other] },
@@ -62,6 +63,30 @@ afterEach(() => {
 });
 
 describe('cleanup review and recovery', () => {
+  it('leaves held downloads in Recovery when something may be installing', async () => {
+    const held = { ...cache, source: 'npm downloads' };
+    const outcome = { id: held.id, name: held.name, bytes: held.bytes, status: 'ask', open: ['Node'] };
+    call.mockImplementation(async (name) =>
+      name === 'careRecovery'
+        ? { ...records, batches: [{ batch: 'held', cache: true, when: 1, items: [held] }] }
+        : name === 'careDiscardCache'
+          ? { batch: '', outcomes: [outcome] }
+          : null,
+    );
+    const { panel, click } = open();
+    await click('recovery');
+    await click('discard');
+    await panel.get(field('discard-word')).setValue('DELETE');
+    await click('clean-confirm');
+    expect(panel.get(field('idle-question')).text()).toContain(
+      'Node is open. If npm, pnpm or Yarn is installing something now, wait until it has finished.',
+    );
+    await click('idle-no');
+    expect(panel.get(field('clean-results')).text()).toContain('Something may be installing');
+    expect(call.mock.calls.some(([name]) => name === 'careNothingInstalling')).toBe(false);
+    expect(call.mock.calls.filter(([name]) => name === 'careDiscardCache')).toHaveLength(1);
+  });
+
   it('returns to Safety Net after inspecting Recovery without showing cleanup tools', async () => {
     call.mockResolvedValueOnce(records);
     const panel = mount(CacheReview, { props: { safety: true, context: { ...context, guidedTask: 'recovery' } } });
@@ -221,6 +246,54 @@ describe('cleanup review and recovery', () => {
     expect(call).toHaveBeenLastCalledWith('careRestore', { batch: 'secret-copies', items: [copy.id] });
   });
 
+  it('moves copies, leftovers and project builds to Trash and offers Open Trash', async () => {
+    const { panel, click } = open();
+    const leftoverItem = { ...cache, id: 'left-1', source: 'Discord', name: 'Cache item left' };
+    const projectItem = { ...cache, id: 'proj-1', source: 'Rust · incremental builds', name: 'incremental / dep-graph.bin' };
+    call.mockResolvedValueOnce({
+      unavailable: 0,
+      released: 0,
+      batches: [
+        { batch: 'secret-copies', cache: false, when: 3000, items: [copy] },
+        { batch: 'secret-leftover', cache: false, leftover: true, when: 2000, items: [leftoverItem] },
+        { batch: 'secret-project', cache: false, project: true, when: 1000, items: [projectItem] },
+      ],
+    });
+    await click('recovery');
+    expect(panel.findAll(field('discard'))).toHaveLength(0);
+    expect(panel.findAll(field('trash-batch'))).toHaveLength(3);
+    await panel.findAll(field('trash-batch'))[0]!.trigger('click');
+    await flushPromises();
+    const dialog = panel.get('[role="dialog"]').text();
+    expect(dialog).toContain('Move to Trash');
+    expect(dialog).toContain('empty');
+    expect(panel.find(field('discard-word')).exists()).toBe(false);
+    expect(panel.get(field('clean-confirm')).attributes('disabled')).toBeUndefined();
+    call.mockResolvedValueOnce({ batch: 'secret-copies', outcomes: [{ ...copy, status: 'trashed' }] });
+    await click('clean-confirm');
+    expect(call).toHaveBeenLastCalledWith('careTrashItems', { batch: 'secret-copies', items: [copy.id] });
+    const result = panel.get(field('clean-results')).text();
+    expect(result).toContain('In Trash');
+    expect(result).toContain('empty');
+    await click('open-trash');
+    expect(call).toHaveBeenLastCalledWith('careOpenTrash');
+  });
+
+  it('says what was released and when Trash did not take an item', async () => {
+    const { panel, click } = open();
+    call.mockResolvedValueOnce({
+      unavailable: 0,
+      released: 2,
+      batches: [{ batch: 'secret-copies', cache: false, when: 3000, items: [copy] }],
+    });
+    await click('recovery');
+    expect(panel.get(field('released')).text()).toContain('2 held caches released since you opened QuireHut');
+    await click('trash-batch');
+    call.mockResolvedValueOnce({ batch: 'secret-copies', outcomes: [{ ...copy, status: 'untrashed' }] });
+    await click('clean-confirm');
+    expect(panel.get(field('clean-results')).text()).toContain('Trash did not take it · Still in Recovery');
+  });
+
   it('names just the chosen file and restores only that item from a larger group', async () => {
     const { panel, click } = open();
     call.mockResolvedValueOnce(records);
@@ -276,6 +349,68 @@ describe('cleanup review and recovery', () => {
     expect(panel.get(field('clean-results')).text()).toContain('Permanently deleted');
     expect(panel.get(field('space-change')).text()).toContain('Free space down');
     expect(panel.get(field('clean-results')).text()).toContain('Skipped');
+  });
+
+  it('uses one confirm button for compiled scripts and browser caches and keeps DELETE for package downloads', async () => {
+    const { panel, click } = open();
+    const scriptItem = { ...cache, id: 'scr-1', source: 'VS Code · compiled scripts', name: 'Cache item s' };
+    const browserItem = { ...cache, id: 'brw-1', source: 'Chrome · Default', name: 'Cache item b' };
+    const pkgItem = { ...cache, id: 'pkg-1', source: 'npm downloads', name: 'Cache item p' };
+    call.mockResolvedValueOnce({
+      unavailable: 0,
+      released: 0,
+      batches: [
+        { batch: 'b-script', cache: true, when: 3000, items: [scriptItem] },
+        { batch: 'b-browser', cache: true, when: 2000, items: [browserItem] },
+        { batch: 'b-pkg', cache: true, when: 1000, items: [pkgItem] },
+      ],
+    });
+    await click('recovery');
+    await panel.findAll(field('discard'))[0]!.trigger('click');
+    await flushPromises();
+    expect(panel.find(field('discard-word')).exists()).toBe(false);
+    expect(panel.get(field('clean-confirm')).attributes('disabled')).toBeUndefined();
+    call.mockResolvedValueOnce({ batch: 'b-script', outcomes: [{ ...scriptItem, status: 'discarded' }] });
+    await click('clean-confirm');
+    expect(call).toHaveBeenLastCalledWith('careDiscardCache', {
+      batch: 'b-script',
+      items: ['scr-1'],
+      confirmation: 'CONFIRM',
+    });
+
+    await click('task-back');
+    call.mockResolvedValueOnce({
+      unavailable: 0,
+      released: 0,
+      batches: [{ batch: 'b-pkg', cache: true, when: 1000, items: [pkgItem] }],
+    });
+    await click('recovery');
+    await click('discard');
+    expect(panel.find(field('discard-word')).exists()).toBe(true);
+    expect(panel.get(field('clean-confirm')).attributes('disabled')).toBeDefined();
+    await panel.get(field('discard-word')).setValue('DELETE');
+    call.mockResolvedValueOnce({ batch: 'b-pkg', outcomes: [{ ...pkgItem, status: 'discarded' }] });
+    await click('clean-confirm');
+    expect(call).toHaveBeenLastCalledWith('careDiscardCache', {
+      batch: 'b-pkg',
+      items: ['pkg-1'],
+      confirmation: 'DELETE',
+    });
+  });
+
+  it('lets the person choose automatic release after 7 or 30 days for rebuildable caches only', async () => {
+    const { panel, click } = open();
+    call.mockResolvedValueOnce(records);
+    await click('recovery');
+    const select = panel.get<HTMLSelectElement>(field('auto-release'));
+    expect(select.element.value).toBe('0');
+    expect(panel.text()).toContain('rebuild themselves');
+    await select.setValue('7');
+    await flushPromises();
+    expect(call).toHaveBeenLastCalledWith(
+      'setSettings',
+      expect.objectContaining({ settings: expect.objectContaining({ careAutoReleaseDays: 7 }) }),
+    );
   });
 
   it('cancels the active check and dismisses a plan arriving after cancellation', async () => {

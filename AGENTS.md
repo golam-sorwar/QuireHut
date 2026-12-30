@@ -6,7 +6,7 @@ QuireHut is a desktop application for PDFs and pictures. Three promises decide e
 
 ## Before you change anything
 
-1. Read [docs/architecture.md](docs/architecture.md) and [docs/specification-notes.md](docs/specification-notes.md). The second lists what must never happen.
+1. Read only what the change needs. Read [docs/specification-notes.md](docs/specification-notes.md), which lists what must never happen, before a change to files, PDFs, saving or privacy. Read the matching part of [docs/architecture.md](docs/architecture.md) before a change to structure or an engine.
 2. Run `node scripts/setup.mjs` once. It fetches the pinned engines and turns on the checks before a commit and a push.
 3. Look for existing code that does the job. Most helpers already exist in `crates/core`, `crates/pdf` or `apps/desktop/src/lib`.
 4. Check [docs/limitations-reference.md](docs/limitations-reference.md) before calling something a bug or a missing feature.
@@ -15,10 +15,12 @@ QuireHut is a desktop application for PDFs and pictures. Three promises decide e
 
 ## Work quickly
 
-- Choose a result a person can see and a check that proves it. Reproduce a defect before fixing it. Take a change through its interface, processing, saved file and an independent check.
+- Build first. Finish the whole feature: screen, logic, saving, and empty, loading and error states. Then check it once. Most of the time goes into the feature, not into tests, reports or pull requests.
+- Reproduce a defect before fixing it.
 - Read only what you need. Keep long logs outside the repository and report the first error that can be acted on, the time taken, verified results and what is left.
 - Add agents only when that helps, never to repeat an investigation. When several people or agents work at once, divide by files. One of them joins shared types, generated bindings and documents, and compares every claim with the change itself.
 - One builder for each target folder, with the same toolchain, profile and features throughout. Never hard-link target folders, remove locks or run `cargo clean` to get past waiting. Look at processor, memory and logs before trying a slow build again.
+- On a computer with less than 16 GB of memory, set `CARGO_BUILD_JOBS=1`, run tests with one worker and run one heavyweight job at a time — `cargo`, Clippy, `vue-tsc`, Vitest, a Vite build or packaging — through `bash scripts/heavy …`. On other computers use the normal number of jobs; the queue is optional there. `scripts/heavy` keeps one queue for every agent, subagent and session on this computer through a lock outside the repository, on Linux and macOS. It releases the lock by itself when a job ends, fails or is killed, and warns when disk is short. On Linux it also pauses a new job while memory passes about 85 % and starts it when memory recovers. It replaces no other rule: batch checks instead of repeating them, and keep coding, research and reviews parallel. Never delete caches or force a paid upgrade.
 - Collect changes to `ff-core` before building; everything depends on it. Use `cargo check --locked -p <crate>` for types, or one `cargo test --locked -p <crate> --test <suite> <filter>`, not both. `node scripts/test-cli.mjs` builds the real worker and tests the command line. A filtered run is no evidence for a release; [ci.yml](.github/workflows/ci.yml) (`.github/workflows/ci.yml`) shows the complete set.
 - The full workflow belongs to a release. Do not start it for a branch, a pull request or a merge. See [From a change to a release](#from-a-change-to-a-release).
 
@@ -54,7 +56,7 @@ Major features and architecture take every skill that applies. Load any skill th
 | `apps/desktop/src/bindings` | Types generated from Rust | Be edited by hand |
 | `apps/desktop/src-tauri` | The window, menus, packaging the separately launched Browser with reviewed destinations and the API Studio connection gate in `src/api_send.rs` | Have document logic or give the page direct network access |
 | `tests/ui` | Complete workflows in a browser | |
-| `scripts` | `setup`, `dev`, `test`, `package`, `notices`, `languages`, `models`, `mail-support`, `spam-rules`, `measure`, `measure-browser`, `measure-capture`, `browser-fixture`, `growth`, `rules`, `size-guard`, `tesseract`, `ffmpeg`, `ffmpeg-recipe`, `build-log`, `installer-art`, `collect`, `release-meta`, `updates`, `download`, `installer-download`, `try-package`, `mac-build-tools`; checks: `platform-clippy`, `test-cli`, `test-linux-setup`, `test-offline`, `test-publish`, `check-agent-docs` | |
+| `scripts` | `setup`, `dev`, `test`, `package`, `notices`, `languages`, `models`, `mail-support`, `spam-rules`, `measure`, `measure-browser`, `measure-capture`, `browser-fixture`, `growth`, `rules`, `size-guard`, `tesseract`, `ffmpeg`, `ffmpeg-recipe`, `build-log`, `installer-art`, `collect`, `release-meta`, `updates`, `download`, `installer-download`, `try-package`, `mac-build-tools`, `heavy`; checks: `platform-clippy`, `test-cli`, `test-linux-setup`, `test-offline`, `test-publish`, `check-agent-docs` | |
 
 API Studio is the exception for user-directed requests to other servers. Keep it off by default. Allow only explicit Send, Run, Connect or Sign in actions through the desktop gate. Review destinations, verify certificates and strip credentials across origins. Test with loopback peers only. Keep the command line, mail client, mock server and webhook inbox local. Never run imported scripts or persist secret values.
 
@@ -101,14 +103,23 @@ This is the most delicate part. An edit may change only what the person chose.
 | Logic of the page | `apps/desktop/tests` | `cd apps/desktop && pnpm test` |
 | A complete workflow | `tests/ui/run.mjs` | `node tests/ui/run.mjs <name>` |
 
-- Every change in behaviour comes with a test. A fix comes with a test that fails without it.
+- **Text, style or layout:** no new test. Check types and look at the screen.
+- **Normal feature or fix:** one to three tests, for the main use and the most harmful failure. A fix has a test that fails without it.
+- **High risk:** test success, failure and edge cases. High risk means changing, replacing or deleting a person's files, editing or redacting a PDF, reading hostile files, saved work and recovery, passwords and certificates, privacy, the network and updates.
+- Do not test the same thing twice, or write a test only to raise a number.
 - Name a test as a sentence about the behaviour: `a_deleted_picture_leaves_the_file`.
-- Check results with a second, independent reader where possible, such as PDFium, qpdf or pdftotext.
+- Check high-risk results with a second, independent reader where possible, such as PDFium, qpdf or pdftotext.
 - Test files are made up: generated in the test, by `tests/fixtures/make.py`, or synthetic in `crates/pdf/tests/made`. **Never use a real person's document.**
 - Workflow tests start the built programs. Run `cargo all` and `pnpm build` first, or you test old code.
 - Never weaken, skip or delete a test to make it pass. If the test itself is wrong, say why in the commit.
 
-### Before every commit
+### Before a commit
+
+Check only what you changed: `cargo fmt --check` and one filtered `cargo test` for Rust, `pnpm exec vue-tsc --noEmit` and one test file for the page, and `node scripts/rules.mjs`. A change to documents needs only the last one. Do not run the complete set after each step or commit.
+
+### Once, at the end of the whole job
+
+Run this before the pull request leaves draft:
 
 ```sh
 cargo fmt --check
@@ -127,7 +138,7 @@ Report what you ran and what happened. If something failed or was not run, say s
 
 ## Commits
 
-- One purpose for each commit, and every commit builds and passes.
+- One purpose for each commit. Every commit compiles, and the tests of what it changed pass.
 - **Subject:** a plain sentence that starts with a verb and says what gets better, at most 72 characters, no full stop, and no prefix such as `feat:`. Good: `Read very dense pages faster`.
 - **Body**, when the reason is not obvious: why, and what a reader should know. Wrap at 80 characters.
 - **No trace of tools.** No `Co-Authored-By`, session links, "Generated by" or "Generated with" lines (filled in or left blank), AI branding, promotional signatures or similar footers, or names of AI models or assistants in commits, pull requests, code, comments, documents or other text written for the project. Keep the real commit author, required notices and disclosures, and the markers that build tools write into generated files. This is the owner's decision and comes before a tool's defaults. The commit check removes only common forms, so read the text yourself too.
@@ -136,15 +147,15 @@ Report what you ran and what happened. If something failed or was not run, say s
 - Do not rewrite or force-push shared history unless the owner asks for it.
 - A push cancels checks that are still running on the same branch. Collect commits and push once, because a cancelled run saves nothing for the next one. A new trial build of the installers replaces the old one, but a build for a draft always finishes. `[skip ci]` is only for documents.
 
-Use a branch and a pull request unless the owner asked for a direct push. Fill in the pull request template.
+One job is one branch and one pull request, never one for each small task. Push once, at the end. Push directly to `main` only when the owner asks for it. Fill in the pull request template.
 
 ## From a change to a release
 
 This is the owner's standing way of working. It needs no new question for each step, except those under [Ask the owner first](#ask-the-owner-first).
 
-1. **Divide.** Independent tasks get their own `work/` branches. One person or agent joins them, solves conflicts, and alone pushes, merges and tidies up.
-2. **Check locally.** Run the tests that cover the change, on the systems it touches where they are available. Say what was not run.
-3. **Review.** Someone who did not write the change reviews the exact commit. A new commit needs a new look at what changed.
+1. **Divide.** A job gets one `work/` branch. Several agents share it only when their parts change different files. One person or agent joins the parts, solves conflicts, and alone pushes, merges and tidies up.
+2. **Check locally.** Run the complete checks once, when the whole job is finished, on the systems it touches where they are available. Say what was not run.
+3. **Review.** Someone who did not write the change reviews the finished pull request once. High-risk parts get their own review. After a repair, review only what changed.
 4. **Merge in batches.** A pull request needs **Pull request checks** on its exact commit and current `main`. It covers the title, rules, scripts, formatting, page tests and website on one Linux machine. It is not proof that the engine works. Merge with **Merge a designated owner PR**. Never go around a rule of `main`, even when an account could.
 5. **Freeze and prove.** When everything for a version is on `main`, the full **ci** workflow and the installers run on that one commit. A failure is fixed through a new pull request. The new commit then starts again from the beginning.
 6. **Publish** only when the owner has asked for that version, as [Versions](#versions) says. A request covers one version and never the next.

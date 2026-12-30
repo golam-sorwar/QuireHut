@@ -2,6 +2,34 @@ import type { DataTable } from '@/bindings/DataTable';
 import { columnName } from '@/components/grid/grid';
 import type { SheetView } from './view';
 
+/** Only the reader's notices are evidence. An XLSM name alone says nothing about its contents. */
+export function workbookNotices(book: string[] = [], sheet: string[] = []) {
+  // Show omissions from the current sheet before general workbook notices.
+  const all = [...new Set([...sheet, ...book])];
+  const warnings: string[] = [],
+    other: string[] = [];
+  const parts = new Set<string>();
+  for (const text of all) {
+    if (text.startsWith('Macros are not run.')) parts.add('macros');
+    else if (text === 'External links are not updated.') parts.add('external links');
+    else if (text === 'Data connections are not refreshed.') parts.add('data connections');
+    else {
+      other.push(text);
+      continue;
+    }
+    warnings.push(text);
+  }
+  const list = parts.size ? new Intl.ListFormat('en-GB').format(parts) : '';
+  return {
+    all,
+    other,
+    warning: warnings.join(' '),
+    found: list && `This workbook contains ${list}.`,
+    kept: list && `The edited workbook keeps ${list}.`,
+    omitted: list && `This copy leaves out ${list}.`,
+  };
+}
+
 // The grid keeps physical addresses. Neither the title nor the headings are records.
 export function rowNumbers(view: SheetView, visible = false) {
   return (visible ? view.rows : view.allRows).filter((r) => r > view.heading);

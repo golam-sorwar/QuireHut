@@ -1,5 +1,79 @@
 # Changelog
 
+## Unreleased · Work across studios
+
+- When a typed request that names several steps cannot be fully understood, the search box says so beside the closest tools instead of staying quiet.
+- Go to a spreadsheet range and review the visible cells before filling or clearing them. Find the keyboard shortcuts in View.
+- Expand nested JSON lists in a reusable recipe. Check the row count after each step.
+- Preview task priority and repeat dates before saving. Repeat on chosen weekdays or from the day you finish.
+- Add a footnote or endnote in a Word copy. Crop and reduce a picture in a note or Word copy without changing the original.
+- Keep recognised password fields out of Live replays and API answer copies, including tables with a separator line.
+- Keep a spreadsheet edit on its original row when returning to a summary. Reading a sheet again no longer discards new edits made while waiting.
+- Stop a comparison even when its rows are still arriving. Other open comparisons keep running.
+- Keep the paper size, text styles, simple headers and inline logos in letters saved as Word or PDF files.
+- Review a due reminder from a desktop alert where supported. Choose whether to wait or force quit when the main window stops answering.
+- Find an API request in History by its number when sent, without keeping the address or request name.
+- Choose which requests appear in a Markdown, HTML or PDF guide. Test, copy and move values in a pasted JSON patch.
+- Include a paragraph only for recipients who match a condition. Keep the selected recipient in view beside the letter preview.
+- Open a plain text file as a Word copy, check common English typos offline and add comments beside existing ordinary Word comments.
+- See which mock route replied. Check selected live messages and save a report without message text or check values.
+- Back up saved notes and their pictures in a ZIP. Review missing files first. The copy is not encrypted.
+- Keep a whole row when two lists disagree about consent. Send just the filtered differences to a note.
+- Protect cookies and passwords echoed in API answers from being passed to later requests.
+- Keep amounts such as 450.00 numeric in Excel copies. Count selected text identifiers without adding them up.
+- Check named replacements and clock changes in Developer Tools. Map label columns and save Code 39 barcodes or a ZIP of individual SVG or PNG pictures.
+- Check the listed values of a schema in JSON Studio, take the schema's names and values as suggestions while writing, fold several regions at once and get an unfinished draft back after leaving. Name a schema to save and reuse it on this computer.
+- Check a pasted JWT signature against a pasted shared key. The key is used once and never saved. Tokens signed another way, such as RS or ES, are named as not supported here.
+- Compare an imported API description with the open project and add only new requests. Existing edits and checks stay in place.
+- Update an existing request's address and headers from a changed description after confirming each change. A changed method counts as a different request.
+- Replay a sequence of mock answers in order, and start it over with **Reset scenario** when the next send needs the first answer again.
+- Gather the linked next pages of a sent answer into one table with **Collect all pages**. Gathering stops at 50 pages or 100,000 rows.
+- Let a run step wait for a chosen status and check again for up to a minute, and run a step only when an earlier step of the same row answered with the status you chose.
+- Check an answer against a saved schema beside the other checks of a request, and read the first mismatch in plain words.
+- Check API connections and automatic updates in Privacy. Pin Developer Tools for the session. Compare plain and formatted email, inspect message parts and find missing images without contacting a website.
+- Reopen an unchanged Word copy to refresh a linked spreadsheet table on this computer. Add numbered references, review moved, new and missing paragraphs and restore wording or a missing paragraph from an earlier copy.
+- Insert numbered captions and cross-references as editable text. The numbers count again when paragraphs change place or go away; check cross-references and citations in the text after rearranging.
+- Review the week, filter tasks by tags and see what another task is waiting for. Find formulas that refer to a cell on the current sheet.
+- Check which values an API request needs and review incomplete answers without losing the server’s status.
+- Check recognised words beside a scan before sending the page as text or a small table. Adjust paragraph spacing and save selected pages of a document as a PDF.
+- Move a task with its subtasks, check calendar conflicts and see when a desktop alert could not be confirmed.
+- Reuse field choices and make repeatable sample data in JSON Studio. Test an API request without using or changing session cookies. See what happens to macros and outside links when saving a workbook.
+- Review selected, visible or all saved spreadsheet rows before making letters or running requests. Check recipients, omit individual letters and make a separate reminder for follow-up.
+- Cover recognised secrets when opening an API answer in JSON Studio. Review a nested list, keep identifiers as text and use amounts in an editable spreadsheet. Preview JSON patches before applying them.
+- Find studio commands from the keyboard, move tabs without dragging and return through linked work. Show a document beside a spreadsheet, review replacements and check what a document contains before sharing.
+- Recover unfinished Quick notes when recovery is enabled. Find unfiled notes, restore a paragraph from a previous version and check which task a reminder belongs to after an outside edit.
+- Compare repeated records before joining files. Check regional number and date choices before changing cells. Review interrupted requests in History before deciding whether to try again.
+- Find formulas that use a cell in hidden rows and folded-away columns too, and go to a result there with a clear word when it stays hidden.
+- Keep the reading choices of a delimited file across reading it again when the columns keep their headings, and show the changes of saved cleaning steps again when their panel reopens.
+- Warn about a linked sheet in an OpenDocument workbook when opening it, as with outside links in Excel files.
+- Markdown Studio keeps edits marked as unsaved if it can’t confirm the latest text. Try **Save** again to send the full text. Long code examples inside quotes now open and save without overwhelming the preview.
+- In Browser trials, hide **Return to QuireHut** when the main window disconnects. If **Send to Studio** had keyboard focus in the close dialog, focus moves to **Keep open**.
+- Keep line breaks, blank lines and indentation when sending plain text and preformatted examples from Reader Mode to Markdown Studio.
+- Keep words and numbers separate when sending a short code example with a line break from Reader Mode to Markdown Studio.
+
+## 1.3.3 · Keep earlier files and work across retries
+
+- Keep a recovered scan available to retry if it cannot open. When quitting interrupts a batch, offer the remaining work without repeating finished or cancelled items.
+- Keep earlier files and results when resuming an interrupted batch from Home or the command line. If a name is taken, **Replace** saves a numbered copy instead.
+- If recovery copies cannot be cleared, QuireHut warns you and tries to restore the previous setting. Some copies may already be gone.
+- Browser trials: retry an unconfirmed article or draft without making a second document. Return to the open Studio document without replacing your edits. Browser stops offering it when you close it in Studio.
+- Browser trials: if Browser loses contact with QuireHut, paste your writing into another document and save it before closing Browser.
+- Computer Care: maps of your drive finish faster. If you agree, QuireHut remembers the last map on this computer and shows it at once while it checks again. The map shows its date. Turn this off, or turn off folder access, to delete it.
+- Computer Care: open any folder from **Space** with **Browse folders**. Show an item in its folder, always leave it, or move something from your own folders to Trash after a confirmation. System places, app data, libraries of photo, film and music apps and cloud folders have no Trash button. A folder that holds something you always leave stays too.
+- Computer Care: compare the files in your own folders without choosing a folder first. Copies can be up to 16 GiB each, and the review suggests which one to keep and why. HEIC photos, turned or resized photos and similar videos are found too, and never chosen for you.
+- Computer Care: on a Mac, see the local Time Machine snapshots and ask macOS to remove older ones.
+- Computer Care: one check now finds old caches and logs of many more apps on Mac, Windows and Linux. The cache of a browser, editor, chat app or package tool is left alone while it runs, and QuireHut names the program to close. When only Node, Python or Java is open, QuireHut asks whether something is installing. The review says what comes back. Old logs, crash reports and temporary files are never chosen for you.
+- Computer Care: with access to personal folders, the check also finds build folders of projects you have not touched for 30 days and old installers in Downloads. Nothing in this group is chosen for you. When only Node, Python or Java is open, QuireHut asks whether something is building. The group moves to Trash as whole folders and can be restored.
+- Computer Care: reviewed extra copies, app leftovers and project builds can now move from Recovery to your system Trash after verifying that kept originals stay in place. Space returns once you empty Trash, and QuireHut offers to open it without ever emptying it.
+- Computer Care: compiled scripts and browser page caches now free space with one confirm button instead of typing DELETE, while package downloads keep typed DELETE. Safety Net adds an optional 7- or 30-day automatic release for rebuildable caches in the background, faster batch moves, Windows browser block-file cache support when closed, and an editor activity check that ignores unrelated processes.
+- Computer Care: after an app is gone, its other files can go to Trash too. QuireHut finds them by the app’s identifier, never by its name alone. Only caches and logs start selected, and shared folders stay. Nothing is offered while another copy of the app is here. **Reset app** moves an app’s own files to Trash while the app stays. On a Mac and for personal Flatpaks.
+- Computer Care: **Remove several** takes up to 16 Mac apps or personal Flatpaks with one confirmation and shows a result for each. Mac apps with login helpers can be moved to Trash, and App Store apps open in Finder. On Windows, an app’s own uninstaller can start after you confirm its name, publisher and program. If any check fails, Installed apps opens instead.
+- Computer Care: **Files without an app** lists files whose app is no longer installed. If one app could not be read, everything is marked **Not sure** and nothing can be moved. The same goes for files of an app that your Mac still knows on a drive that is not connected.
+- Computer Care: turn your own login items off and on again. Security, backup and sync tools need a second confirmation. On a Mac and Windows, ask an open app to quit; **Force quit** appears only after that request. **Quick repairs** restart Finder or refresh previews, icons and fonts, depending on your system.
+- Computer Care: turn on a **weekly check** for the space on your drives. It runs only while QuireHut is open and waits for jobs, daytime, a charger and the first five minutes. It sends at most one short system message, and selecting it opens the result where your system allows that. It deletes nothing. Low space that begins during the week gets one message of its own.
+- Computer Care: warnings now also cover the drive with your files, and its free space is always shown. After four weekly readings, an estimate says when that drive may be full. If you keep Care Check totals, you also see which caches grew.
+- Computer Care: the overview shows disk health, battery wear and heat, or **Not available**. The tray menu shows the free space of your home drive and has **Check now** and **Open Computer Care**.
+
 ## 1.3.2 · Protect unfinished work and local services
 
 - **All tools** fits on far fewer screens. The studios come first, every other tool stands in columns by its name, and the list beside them opens one group with descriptions. The long Convert group is now **Convert to PDF**, **Convert from PDF** and **Scan and read**. The pin and the star of a tool appear when you point at it.

@@ -150,7 +150,7 @@
     .bar svg { color:var(--sub); width:17px }
     input { width:100%; height:100%; border-radius:0 }
     input:focus-visible { outline:none }
-    input::placeholder { color:var(--sub) }
+    input::placeholder,textarea::placeholder { color:var(--sub) }
     select { font-size:13px; padding:8px 4px; max-width:140px }
     option {background:var(--card);color:var(--ink)}
     main { margin:clamp(20px,7vh,65px) auto; max-width:790px; padding:0 32px 32px }
@@ -257,8 +257,8 @@
     #shortcutEditor {background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:16px;padding:20px;width:min(440px,94vw);box-shadow:var(--shadow)}
     #shortcutEditor .bar {margin:12px 0}
     #shortcutEditor::backdrop {background:var(--backdrop)}
-    /* The rest of a 400px window belongs to the article. */
-    #notices {max-height:88px;overflow:auto;overflow-wrap:anywhere}
+    /* Leave 200px for the page below the 82px header and optional 31px shelf. */
+    #notices {max-height:87px;overflow:auto;overflow-wrap:anywhere}
     #loadIssue {flex:none;font-size:12px;gap:4px;color:var(--warn);background:var(--amber);padding:4px 6px;border-radius:6px}
     #issueStatus {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
     #loadIssue svg {display:block;color:currentColor;width:16px;height:16px}
@@ -268,7 +268,8 @@
     #issueReason {flex:1;min-width:0;max-height:51px;overflow:auto;white-space:normal;overflow-wrap:anywhere;margin:0;font-size:13px;line-height:17px;color:var(--warn)}
     #issueReview {font-size:13px;color:var(--accent);background:var(--soft)}
     #splitBar {display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:6px 14px;border-bottom:1px solid var(--line);background:var(--card);font-size:13px}
-    #splitBar p {margin:0;flex:1 1 200px}
+    #splitStatus {margin:0;flex:1 1 200px;display:flex;gap:4px;min-width:0;white-space:nowrap}
+    #splitStatus span {flex:1;max-width:max-content;overflow:hidden;text-overflow:ellipsis}
     #splitBar button {border:1px solid var(--line);background:var(--bg);padding:5px 10px;border-radius:8px;font-size:13px}
     #sessionRestore {border:1px solid var(--line);background:var(--card);border-radius:14px;padding:14px 16px;margin:14px 0}
     #sessionRestore p {margin:0;font-weight:500}
@@ -419,7 +420,7 @@
   <div id="findBar" role="search" aria-label="Find in page" hidden>
     <label class="bar">
       <svg aria-hidden="true"><use href="#search"/></svg>
-      <input id="findText" autocomplete="off" spellcheck="false" autocorrect="off" autocapitalize="off" aria-label="Find in page" placeholder="Find in page">
+      <input id="findText" dir="auto" autocomplete="off" spellcheck="false" autocorrect="off" autocapitalize="off" aria-label="Find in page" placeholder="Find in page">
       <span id="findCount" role="status"></span>
     </label>
     <button class="icon" id="findPrev" aria-label="Previous match" title="Previous match (Shift+Enter)"><svg aria-hidden="true"><use href="#arrow"/></svg></button>
@@ -482,9 +483,9 @@
   <button id="findButton" aria-controls="findBar" hidden><svg aria-hidden="true"><use href="#search"/></svg>Find in page<kbd></kbd></button>
   <button id="splitButton" data-action="split-toggle" aria-pressed="false" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/></svg><span>Split view</span><kbd></kbd></button>
   <button id="darkenButton" data-action="toggle-darken" aria-pressed="false" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg>Darken page</button>
-  <button id="external" title="Review in default browser…" aria-label="Review in default browser…" hidden><svg aria-hidden="true"><use href="#open"/></svg>Open in default browser…</button>
+  <button id="external" title="Review in default browser…" hidden><svg aria-hidden="true"><use href="#open"/></svg>Open in default browser…</button>
   <hr>
-  <button id="sendStudio" aria-label="Send to Markdown Studio" title="Send article to Markdown Studio" hidden><svg aria-hidden="true"><use href="#pen"/></svg><span>Send to Markdown Studio</span></button>
+  <button id="sendStudio" hidden><svg aria-hidden="true"><use href="#pen"/></svg><span>Send to Markdown Studio</span></button>
   <button id="writingButton" aria-expanded="false" aria-controls="scratch"><svg aria-hidden="true"><use href="#pen"/></svg>Writing Assistant</button>
   <button data-action="return-to-app"><svg aria-hidden="true"><use href="#brand"/></svg>Return to QuireHut</button>
   <hr>
@@ -498,7 +499,7 @@
 </div>
 <div id="splitBar" role="group" aria-label="Split view controls" hidden>
   <p id="splitStatus" role="status" aria-live="polite"></p>
-  <button id="splitSwap" data-action="split-swap" aria-label="Swap split panes" title="Swap split panes">Swap panes</button>
+  <button id="splitSwap" data-action="split-swap" title="Swap split panes">Swap panes</button>
   <button id="splitClose" data-action="split-close" aria-label="Close split view" title="Close split view">Close split</button>
 </div>
 <p id="studioStatus" role="status" aria-live="polite" tabindex="0" hidden></p>
@@ -700,7 +701,7 @@
       <h2>Performance and downloads</h2>
       <button id="manageMemory">Manage tabs, memory and downloads</button>
     </div>
-    <div class="group"><h2>About QuireHut Browser</h2><p>Development trial. Reader Mode shows text without scripts or cookies. Use More to return to QuireHut.</p></div>
+    <div class="group"><h2>About QuireHut Browser</h2><p>Development trial. Reader Mode shows text without scripts or cookies.<span id="returnHint"> Use More to return to QuireHut.</span></p></div>
     <p id="noSettings" hidden>No matching settings. Try a shorter search.</p>
   </div>
 </dialog>
@@ -926,10 +927,12 @@ document.addEventListener('keydown', event => {
     event.preventDefault();
     closePopup(true);
   } else if (['ArrowUp','ArrowDown','Home','End'].includes(event.key)) {
+    if (event.target === quickFilter && quickFilter.value && (event.key === 'Home' || event.key === 'End')) return;
     event.preventDefault();
     const items = Array.from(popup.querySelectorAll('button:not(:disabled)')).filter(node => !node.closest('[hidden]'));
     const index = items.indexOf(document.activeElement);
-    const target = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : index + (event.key === 'ArrowUp' ? -1 : 1);
+    const target = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 :
+      event.key === 'ArrowUp' ? Math.max(0, index) - 1 : index + 1;
     items[(target + items.length) % items.length]?.focus();
   }
 });
@@ -965,18 +968,18 @@ function showOverlay(dialog) {
   send('overlay-open');
   dialog.addEventListener('close', () => send('overlay-close'), {once:true});
 }
-function openSettings(target) {
+function openSettings(target, opener = moreTools) {
   settingsSearch.value = '';
   settingsSearch.oninput();
   showOverlay(settings);
+  settings.onclose = () => (opener.closest('[hidden]') ? moreTools : opener).focus();
   settings.scrollTop = 0;
   target.focus();
 }
 byId('openSettings').onclick = () => openSettings(settingsSearch);
-byId('customize').onclick = () => openSettings(byId('blankStart'));
-byId('reading').onclick = () => openSettings(byId('readerSpacing'));
+byId('customize').onclick = event => openSettings(byId('blankStart'), event.currentTarget);
+byId('reading').onclick = event => openSettings(byId('readerSpacing'), event.currentTarget);
 byId('closeSettings').onclick = () => settings.close();
-settings.onclose = () => moreTools.focus();
 byId('manageLibrary').onclick = () => { settings.close(); if (!state.libraryOpen) send('library'); };
 byId('manageMemory').onclick = () => { settings.close(); if (!state.resources) send('resources'); };
 for (const [id, key] of [['browserTheme','appearance'],['readerWidth','reader-width'],['readerSpacing','reader-spacing']]) {
@@ -1471,11 +1474,26 @@ idleInput.onkeydown = event => {
 // Never replay a navigation review or reset input fields on a passive update.
 window.updateResources = next => {
   if (!state || next.resources !== state.resources || next.active !== state.active) return;
+  // A resource tick cannot navigate to a different article revision.
+  if (state.studioSource && next.studioSource && state.studioSource !== next.studioSource) return;
   const changed = JSON.stringify(next.readers) !== JSON.stringify(state.readers);
   state.readers = next.readers;
   if (changed) {
     renderTabs(state);
     renderDownloads();
+  }
+  const transferChanged = next.studioSource !== state.studioSource || next.studioState !== state.studioState;
+  if (transferChanged || (changed && state.studioSource)) {
+    state.studioSource = next.studioSource;
+    state.studioState = next.studioState;
+    if (transferChanged) state.studioNotice = next.studioNotice;
+    const current = state.readers.find(reader => reader.current);
+    const wasHidden = sendStudio.hidden;
+    renderArticle(current);
+    if (wasHidden !== sendStudio.hidden || (transferChanged && (!sendStudio.hidden || (approvalAllowed && !byId('review').hidden)))) {
+      renderNotices(current?.private, false);
+      reportChrome();
+    }
   }
   renderPolicy(next);
 };
@@ -1498,7 +1516,11 @@ function renderSplit() {
   const names = visible ? [current?.title || 'Current tab', other.title || 'Other tab'] : [];
   if (state.splitLeft === state.split) names.reverse();
   const text = visible ? 'Split view: ' + names.join(' and ') : '';
-  if (byId('splitStatus').textContent !== text) byId('splitStatus').textContent = text;
+  const status = byId('splitStatus');
+  if (status.textContent === text) return;
+  status.title = text;
+  if (visible) status.replaceChildren('Split view: ', element('span', names[0]), ' and ', element('span', names[1]));
+  else status.replaceChildren();
 }
 function renderSiteTools(privateTab) {
   const {currentDarkened, currentCanvas, available, currentHost, handoffReason, currentAlwaysExternal} = state.sitePrefs ?? {};
@@ -1518,16 +1540,48 @@ function renderSiteTools(privateTab) {
 }
 let ownerNotice = '';
 const sendStudio = byId('sendStudio');
+let approvalAllowed = false;
+function renderArticle(current) {
+  const {studioSource, studioState, nav} = state;
+  // Native offers an unloaded article only on review of its original URL.
+  const review = !state.active && !current?.loaded && studioState && !byId('review').hidden &&
+    approvalAllowed && !nav.shortened && !nav.sensitiveSearch && address.value === nav.review;
+  const available = studioState !== 'closed' && !ownerNotice && !state.resources && !state.libraryOpen && current &&
+    !current.private && !current.live && !current.local && studioSource?.startsWith(current.id + ':') &&
+    ((state.active === 'Web' && current.loaded) || review);
+  const pending = studioState === 'pending';
+  // Waiting pauses Reader Mode. Editing the address withdraws approval altogether.
+  byId('read').disabled = !approvalAllowed || byId('read').hidden || pending;
+  const show = studioState === 'opened' || studioState === 'durable';
+  if ((!available || pending) && document.activeElement === sendStudio) closePopup(true);
+  sendStudio.hidden = !available;
+  sendStudio.disabled = pending;
+  sendStudio.querySelector('span').textContent = pending ? 'Sending to Markdown Studio…' : show ? 'Show in Markdown Studio' :
+    studioState === 'retry' ? 'Retry sending to Markdown Studio' : 'Send to Markdown Studio';
+  if (!available || pending) delete sendStudio.dataset.action;
+  else sendStudio.dataset.action = (show ? 'show-studio:' : 'send-studio:') + studioSource;
+}
 window.ownerDisconnected = () => {
-  ownerNotice = 'Browser lost contact with QuireHut. Copy unsaved work before closing Browser.';
-  sendStudio.hidden = true;
-  delete sendStudio.dataset.action;
+  ownerNotice = 'Browser lost contact with QuireHut. Copy unsaved work, paste it into another document and save it before closing Browser.';
+  const back = extraTools.querySelector('[data-action="return-to-app"]');
+  if (document.activeElement === back) closePopup(true);
+  back.hidden = true;
+  byId('returnHint').textContent = '';
+  if (settings.open) settingsSearch.oninput();
+  if (state) renderArticle();
   window.writingDisconnected?.(ownerNotice);
   if (state) renderNotices(state.readers?.some(reader => reader.current && reader.private), false);
   reportChrome();
 };
 function renderNotices(privateTab, failed) {
-  const text = privateTab ? '' : [!ownerNotice && state.studioNotice, state.sessionNotice, state.libraryNotice, state.sitePrefs?.notice].filter(Boolean).join(' ');
+  const article = state.studioState === 'closed' ? 'The Studio document closed. Reload the article to send a fresh copy.' : !sendStudio.hidden && {
+    pending:'Sending to Markdown Studio…',
+    retry:'Markdown Studio did not confirm the article. Choose Retry under More.',
+    opened:'Opened in Markdown Studio. Save your document before closing.',
+    durable:'Opened in Markdown Studio. A recovery copy is available.'
+  }[state.studioState];
+  const waiting = state.studioState === 'pending' && approvalAllowed && !byId('read').hidden && 'Waiting for Markdown Studio…';
+  const text = privateTab ? '' : [!ownerNotice && (article || waiting || state.studioNotice), state.sessionNotice, state.libraryNotice, state.sitePrefs?.notice].filter(Boolean).join(' ');
   const message = failed ? 'This page could not open. Close the window and try again.' : state.nav.message;
   byId('message').textContent = [message, text].filter(Boolean).join(' ');
   // A live or Reader page hides <main>. Keep notices above the native page.
@@ -1535,12 +1589,6 @@ function renderNotices(privateTab, failed) {
   status.textContent = [ownerNotice, document.querySelector('main').hidden && text].filter(Boolean).join(' ');
   status.hidden = !status.textContent;
 }
-window.articleReceipt = message => {
-  if (!state?.studioSource || byId('sendStudio').hidden) return;
-  state.studioNotice = message;
-  renderNotices(false, false);
-  reportChrome();
-};
 window.updatePage = ({id, nav, saved, sitePrefs}) => {
   const page = state?.readers?.find(reader => reader.current);
   if (!page?.live || String(id) !== page.id || state.active !== 'Web' || state.resources || state.libraryOpen || state.siteSelection) return;
@@ -1907,7 +1955,8 @@ function render(next, failed) {
   const panel = next.resources || library;
   const web = next.active === 'Web' && !panel;
   const review = !panel && !next.active && !nav.loading && !!nav.review;
-  const sameReview = review && sameTab && !nav.interactive && !nav.local && !byId('review').hidden &&
+  const articleReview = next.studioSource && next.studioSource === previous?.studioSource && nav.interactive === previous.nav.interactive;
+  const sameReview = review && sameTab && (!nav.interactive || articleReview) && !nav.local && !byId('review').hidden &&
     previous.nav.serial === nav.serial && previous.nav.review === nav.review && previous.nav.canHandoff === nav.canHandoff &&
     previous.nav.handoff === nav.handoff && previous.nav.sensitiveSearch === nav.sensitiveSearch;
   const sensitive = review && nav.sensitiveSearch === true;
@@ -1934,11 +1983,16 @@ function render(next, failed) {
   identity.querySelector('span').textContent = mode;
   identity.title = mode + ' · Session information';
   identity.setAttribute('aria-label',identity.title);
-  const description = privateTab ? 'This tab keeps no history or bookmarks. Downloads and other browsers can leave records.' :
-    project ? 'Temporary local project. This tab has its own site data.' : live ? 'Temporary session. Cookies and site data end when you close this tab.' :
-    'Reader Mode loads text without scripts or cookies. Review each destination before opening it.';
-  byId('profilePopup').replaceChildren(element('h2',mode),element('p',description),
-    privateTab ? control('new','New tab','plus','New tab') : control('new-private','New private tab','lock','New private tab'));
+  const profile = byId('profilePopup');
+  if (profile.firstElementChild?.textContent !== mode) {
+    const restore = profile.contains(document.activeElement);
+    const description = privateTab ? 'This tab keeps no history or bookmarks. Downloads and other browsers can leave records.' :
+      project ? 'Temporary local project. This tab has its own site data.' : live ? 'Temporary session. Cookies and site data end when you close this tab.' :
+      'Reader Mode loads text without scripts or cookies. Review each destination before opening it.';
+    profile.replaceChildren(element('h2',mode),element('p',description),
+      privateTab ? control('new','New tab','plus','New tab') : control('new-private','New private tab','lock','New private tab'));
+    if (restore) profile.querySelector('button').focus({preventScroll:true});
+  }
   byId('reading').hidden = !web || live || project;
   byId('pinWriter').hidden = !canWrite || !next.writing || !next.pinWriting;
   byId('privateHome').hidden = !home || !privateTab;
@@ -1974,7 +2028,6 @@ function render(next, failed) {
   byId('reload').hidden = nav.loading;
   byId('reload').disabled = !next.active || panel || project;
   byId('stop').hidden = !nav.loading;
-  renderNotices(privateTab, failed);
   if (next.studioNotice && !ownerNotice) {
     const dn = byId('draftNotice');
     if (dn) dn.textContent = next.studioNotice;
@@ -2008,9 +2061,6 @@ function render(next, failed) {
   renderSplit();
   byId('darkenButton').hidden = !web || panel || privateTab;
   renderSiteTools(privateTab);
-  sendStudio.hidden = !!ownerNotice || !web || privateTab || !current || !next.studioSource?.startsWith(current.id + ':');
-  if (sendStudio.hidden) delete sendStudio.dataset.action;
-  else sendStudio.dataset.action = 'send-studio:' + next.studioSource;
   renderSitePrefsList(next.sitePrefs ?? {});
   byId('destination').textContent = review ? nav.review : '';
   byId('warning').hidden = !review || !nav.review.startsWith('http:');
@@ -2089,6 +2139,8 @@ function render(next, failed) {
     startSearch.setCustomValidity('');
     address.setCustomValidity('');
   }
+  renderArticle(current);
+  renderNotices(privateTab, failed);
   renderDownloads();
   renderTabs(next);
   renderPolicy(next);
@@ -2136,7 +2188,9 @@ window.addEventListener('resize', () => {
 const openingActions = ['browse','fresh','read','local','outside'];
 const approvalActions = [...openingActions, 'search-review'];
 function setApproval(allowed) {
+  approvalAllowed = allowed;
   for (const action of approvalActions) byId(action).disabled = !allowed || byId(action).hidden;
+  if (!allowed && !byId('review').hidden && !sendStudio.hidden) renderArticle();
 }
 for (const action of approvalActions) {
   byId(action).addEventListener('click', () => {
@@ -2150,6 +2204,13 @@ document.addEventListener('click', event => {
   const button = event.target.closest('button[data-action]');
   if (button && !button.disabled && !button.closest('[hidden]')) send(button.dataset.action);
   if (popup?.contains(event.target) && event.target.closest('button') && !event.target.closest('#zoom')) closePopup(popup.contains(document.activeElement));
+  // Block a second send even before the native pending snapshot arrives.
+  if (button === sendStudio && !button.disabled && button.dataset.action) {
+    state.studioState = 'pending';
+    renderArticle(state.readers.find(reader => reader.current));
+    renderNotices(false, false);
+    reportChrome();
+  }
 });
 const tabMenu = element('div', null, 'popup');
 tabMenu.id = 'tabMenu';

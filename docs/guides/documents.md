@@ -16,9 +16,12 @@ Write and edit Word (`.docx`) copies in a clean page view with a margin ruler, h
 3. Use **View → Ruler** to adjust section margins and paragraph indents, **Insert → Contents list** for a live updating heading list, and **File → Page setup** for columns, watermarks and mirrored margins.
 4. Choose **View → PDF preview** to check final page breaks, then choose **Save copy**.
 
+Use **Find and replace** to review one match or a group before changing them. For names or dates that appear in several places, use **Insert → Repeated field**. Filling a field replaces its visible markers. **Undo** takes back the whole change. **File → Check before sharing** points to comments, hidden text and unfinished fields. It does not remove them.
+
 ## Create mail-merge letters & compare DOCX copies {#letters-and-compare}
 
-- **Letters from a list:** Choose **Tools → Letters from a list**, load a CSV, TSV or XLSX file, place column fields in your letter, preview recipients and save as one document, separate files in a ZIP or a sheet of labels.
+- **Letters from a list:** Choose **Tools → Letters from a list**, load a CSV, TSV or XLSX file and place column fields in your letter. A condition can include a paragraph only for a matching value. Matches respect capital letters.
+- **Check who gets a letter:** Choose **Preview letters** and filter by **Needs a look**. Check repeat names and missing values. Untick anyone to leave out. Hidden rows start unticked when you open the list here. Check the count, then save one document, separate files in a ZIP or a sheet of labels. **Review reminder** lets you follow up on unticked rows separately.
 - **Compare with earlier DOCX:** Choose **Tools → Compare with earlier DOCX** to review wording differences between two `.docx` copies. *(For comparing two PDFs, use [Compare documents](pdfs.md#check-and-protect).)*
 - **Private page notes & reminders:** Choose **View → Original pages**, then **Add note** to keep private local notes beside a page. Use **Tools → Remind me** to link a paragraph to [Notes & Reminders](notes.md).
 

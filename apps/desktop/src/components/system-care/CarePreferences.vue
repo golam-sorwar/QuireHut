@@ -66,6 +66,36 @@ const amount = (n: number | null) => (n === null ? 'Incomplete' : bytes(n));
         />Look at my folders and connected drives to explain space</label
       >
       <p class="hint">Only names and sizes are checked. Turn this off to forget the current map.</p>
+      <label class="row"
+        ><input
+          type="checkbox"
+          data-testid="sc-save-map-choice"
+          :checked="settings.careSaveMap === true"
+          :disabled="!!savingSettings || settings.careFolderChoice !== true"
+          @change="saveSettings({ careSaveMap: settings.careSaveMap !== true })"
+        />Remember the map of my drive on this computer</label
+      >
+      <p class="hint">Turn this off to delete the saved map.</p>
+      <label class="row">
+        <span>Auto-release held caches</span>
+        <select
+          class="select"
+          aria-label="Auto-release held caches"
+          :value="settings.careAutoReleaseDays ?? 0"
+          :disabled="!!savingSettings"
+          @change="
+            (e) => {
+              const v = Number((e.target as HTMLSelectElement).value);
+              void saveSettings({ careAutoReleaseDays: v === 7 || v === 30 ? v : undefined });
+            }
+          "
+        >
+          <option :value="0">Off</option>
+          <option :value="7">After 7 days</option>
+          <option :value="30">After 30 days</option>
+        </select>
+      </label>
+      <p class="hint">Only caches that rebuild themselves are released automatically.</p>
       <p>Ignored sources stay out of cleanup across Computer Care. You can still restore files from Recovery.</p>
       <ul class="care-list scroll readings" v-if="settings.careIgnored.length">
         <li v-for="name in settings.careIgnored" :key="name">

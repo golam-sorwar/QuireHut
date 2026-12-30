@@ -1,9 +1,37 @@
 //! System dialogs, file opening and the clipboard.
-use ff_broker::{Event, Shell};
+use ff_broker::{DesktopAlert, Event, Shell};
 use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_dialog::{DialogExt, FileDialogBuilder, FilePath};
 use tauri_plugin_opener::OpenerExt;
+
+pub const REMINDER: &str = "reminder";
+
+pub fn opens_reminder(action: &str, kind: Option<&str>) -> bool {
+    kind == Some(REMINDER) && matches!(action, "tap" | "done" | "snooze")
+}
+
+pub fn reminder_actions(app: &AppHandle) {
+    use tauri_plugin_notification::{Action, ActionType, NotificationExt};
+    let desktop = app.notification();
+    let actions = ActionType::builder(REMINDER)
+        .actions(vec![
+            Action::builder("done", "Review Done").build(),
+            Action::builder("snooze", "Review snooze").build(),
+        ])
+        .build();
+    let _ = desktop.register_action_types(vec![actions]);
+    let handle = app.clone();
+    let _ = desktop.on_action(move |event| {
+        let Some(alert) = event.notification() else {
+            return;
+        };
+        if opens_reminder(event.action_id(), alert.action_type_id()) {
+            crate::tray::show(&handle);
+            let _ = handle.emit_to("main", "reminder-action", (alert.id(), event.action_id()));
+        }
+    });
+}
 
 pub struct Desktop(pub AppHandle);
 impl Desktop {
@@ -166,14 +194,38 @@ impl Shell for Desktop {
         copy(|c| c.set().file_list(&[path]))
     }
     /// The words stay general, because a notification can be read by anyone near the screen.
-    fn remind(&self) {
+    fn remind(&self, desktop_id: i32) -> DesktopAlert {
+        use tauri::plugin::PermissionState;
+        use tauri_plugin_notification::NotificationExt;
+        let desktop = self.0.notification();
+        match desktop.permission_state() {
+            Ok(PermissionState::Denied) => DesktopAlert::Disabled,
+            Ok(PermissionState::Granted) => {
+                // The plugin prepares the request here, but dispatches it asynchronously.
+                match desktop
+                    .builder()
+                    .id(desktop_id)
+                    .action_type_id(REMINDER)
+                    .title("QuireHut")
+                    .body("You have a reminder")
+                    .show()
+                {
+                    Ok(()) => DesktopAlert::Unknown,
+                    Err(_) => DesktopAlert::Unavailable,
+                }
+            }
+            _ => DesktopAlert::Unavailable,
+        }
+    }
+    fn care_notify(&self, words: &str) {
         use tauri_plugin_notification::NotificationExt;
         let _ = self
             .0
             .notification()
             .builder()
+            .id(crate::tray::CARE_NOTICE)
             .title("QuireHut")
-            .body("You have a reminder")
+            .body(words)
             .show();
     }
     fn emit(&self, event: Event) {

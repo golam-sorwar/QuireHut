@@ -87,6 +87,9 @@ export default async function apiFirst({ page, view, tool, press, menu, shot, an
 
   // The console lists what was sent, newest last, and never a secret.
   await field('Address').fill(server + '/products/synthetic-entered');
+  await view().getByText(/Move passwords and tokens into a secret variable before sending/).waitFor();
+  assert.ok(await view().getByRole('button', { name: 'Send request', exact: true }).isDisabled());
+  await field('Address').fill(server + '/products/42');
   await press('Send request');
   await view().getByRole('group', { name: 'Response sections' }).waitFor();
   await field('Address').fill('http://192.0.2.1/x');
@@ -98,7 +101,7 @@ export default async function apiFirst({ page, view, tool, press, menu, shot, an
   // One request, a run of three, the pasted one and the last two.
   assert.equal(await sent.count(), 7);
   assert.match(await sent.first().innerText(), /GET[^]*\/products[^]*200 OK[^]* ms[^]* B/);
-  assert.match(await sent.last().innerText(), /192\.0\.2\.1\/x[^]*only to this computer[^]*No answer/);
+  assert.match(await sent.last().innerText(), /192\.0\.2\.1\/x[^]*only to this computer[^]*Not sent/);
   assert.ok(!(await field('Sent requests').innerText()).includes('synthetic'), 'No secret in the console');
   await shot('api-console');
   await page.keyboard.press('Escape');

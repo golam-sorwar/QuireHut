@@ -262,7 +262,7 @@ describe('Send to and Remind me', () => {
     await sheet.trigger('click');
     await flushPromises();
     expect(tabs.at(-1)).toMatchObject({ tool: 'data-studio', files: [{ handle: 'new' }] });
-    expect(starting.get('new')).toEqual([
+    expect(starting.get('new')?.cells).toEqual([
       ['A', 'B'],
       ['1', '02'],
     ]);
