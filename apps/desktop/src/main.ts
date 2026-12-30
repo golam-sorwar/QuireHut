@@ -3,13 +3,23 @@ import { typing } from './lib/shortcuts';
 import { startUpdates } from './lib/updates';
 import App from './App.vue';
 import CaptureController from './views/CaptureController.vue';
+import CaptureWindow from './views/CaptureWindow.vue';
 import QuickNoteWindow from './views/QuickNoteWindow.vue';
 import { report, start } from './lib/store';
 import './styles/base.css';
 
 const query = new URLSearchParams(location.search),
-  /** The recording bar and the quick note are windows of their own, without the rest of the application. */
-  small = { 'capture-controller': CaptureController, 'quick-note': QuickNoteWindow }[query.get('window') ?? ''];
+  /** The recording bar, quick note and capture windows are windows of their own, without the rest of the application. */
+  small = {
+    'capture-controller': CaptureController,
+    'quick-note': QuickNoteWindow,
+    'capture-overlay': CaptureWindow,
+    'capture-card': CaptureWindow,
+    'capture-camera': CaptureWindow,
+    'capture-pin': CaptureWindow,
+    'capture-draw': CaptureWindow,
+    'capture-notes': CaptureWindow,
+  }[query.get('window') ?? ''];
 if (small && query.get('theme')) document.documentElement.dataset.theme = query.get('theme')!;
 
 const app = createApp(small ?? App);

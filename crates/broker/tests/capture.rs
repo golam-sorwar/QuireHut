@@ -676,6 +676,26 @@ fn extra_files_are_read_back_and_refuse_wrong_or_oversized_bodies() {
 }
 
 #[test]
+fn a_take_preview_is_served_by_id_and_a_made_up_id_gives_nothing() {
+    let a = App::new();
+    let take = a.start("png");
+    let mut webp = b"RIFF".to_vec();
+    webp.extend_from_slice(&[0, 0, 0, 0, b'W', b'E', b'B', b'P']);
+    a.take(json!({"step":"note","take":take,"kind":"preview.webp"}), &webp)
+        .unwrap();
+    let served =
+        a.b.preview(&format!("take/{take}/preview"), None, false)
+            .expect("take preview");
+    assert_eq!(served.mime, "image/webp");
+    assert_eq!(served.data, webp);
+    assert!(a
+        .b
+        .preview("take/00000000000000000000000000000000/preview", None, false)
+        .is_none());
+    assert!(a.b.preview("take/not-a-take/preview", None, false).is_none());
+}
+
+#[test]
 fn a_native_take_is_checked_before_it_is_finished() {
     let a = App::new();
     let (take, folder) = a.b.begin_native_take("png", Some("Native".into())).unwrap();

@@ -47,6 +47,21 @@ pub struct Preview {
 }
 impl Broker {
     pub fn preview(&self, handle: &str, range: Option<&str>, head: bool) -> Option<Preview> {
+        if let Some(rest) = handle.strip_prefix("take/") {
+            if let Some(take) = rest.strip_suffix("/preview") {
+                if take.is_empty() || take.contains('/') {
+                    return None;
+                }
+                let path = self.take_preview_path(take)?;
+                let (size, range, data) = piece(&path, range, head)?;
+                return Some(Preview {
+                    mime: "image/webp",
+                    size,
+                    range,
+                    data,
+                });
+            }
+        }
         let (path, name) = self.media_grant(handle)?;
         let mime = match name.rsplit_once('.')?.1.to_ascii_lowercase().as_str() {
             "m4v" | "mp4" => "video/mp4",

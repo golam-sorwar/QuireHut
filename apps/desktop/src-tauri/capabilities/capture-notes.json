@@ -1,0 +1,11 @@
+{
+  "identifier": "capture-notes",
+  "description": "The capture notes window may choose a guide action, drag itself, and hear its own window events.",
+  "windows": ["capture-notes"],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:window:allow-start-dragging",
+    "allow-guide-act"
+  ]
+}

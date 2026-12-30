@@ -11,7 +11,7 @@ mod session;
 mod windows;
 use ff_broker::{Broker, Command, Reply};
 use ff_core::capture::{CaptureAbilities, CaptureSource, CaptureState, RecordAsk, RecordState, SoundDevice, StillAsk};
-use ff_core::FfError;
+use ff_core::{Area, FfError};
 use serde::{Deserialize, Serialize};
 pub use session::{CaptureSession, CaptureSessionState};
 use std::sync::Arc;
@@ -535,6 +535,248 @@ pub async fn capture_native_shot(
         }
     }
     result
+}
+
+/// The small capture windows each have their own capability file, with only the commands they need.
+pub const SMALL_WINDOWS: [&str; 6] = [
+    "capture-overlay",
+    "capture-card",
+    "capture-camera",
+    "capture-pin",
+    "capture-draw",
+    "capture-notes",
+];
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CaptureLevelAsk {
+    pub microphone: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureLevel {
+    pub microphone: f32,
+    pub computer: f32,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CaptureStartAsk {
+    pub mode: String,
+    pub source: Option<String>,
+    pub area: Option<Area>,
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CaptureKeysAsk {
+    pub take: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct OverlayOpenAsk {
+    pub mode: String,
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct OverlayDoneAsk {
+    pub token: String,
+    pub area: Option<Area>,
+    pub cancel: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CardOpenAsk {
+    pub take: Option<String>,
+    pub token: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CardActAsk {
+    pub action: String,
+    pub take: Option<String>,
+    pub token: Option<String>,
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PinOpenAsk {
+    pub take: String,
+    pub x: Option<i32>,
+    pub y: Option<i32>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PinActAsk {
+    pub action: String,
+    pub token: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SideWindowAsk {
+    pub window: String,
+    pub open: bool,
+    pub theme: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ScrollActAsk {
+    pub action: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct GuideActAsk {
+    pub action: String,
+    pub take: Option<String>,
+}
+
+fn not_available(what: &str) -> FfError {
+    FfError::invalid(format!("{what} is not available yet"))
+}
+
+#[tauri::command]
+pub fn capture_sources(session: State<'_, CaptureSession>) -> Result<Vec<CaptureSource>, FfError> {
+    session.engine().sources()
+}
+
+#[tauri::command]
+pub fn capture_microphones(session: State<'_, CaptureSession>) -> Result<Vec<SoundDevice>, FfError> {
+    session.engine().microphones()
+}
+
+#[tauri::command]
+pub fn capture_level(_session: State<'_, CaptureSession>, _ask: CaptureLevelAsk) -> Result<CaptureLevel, FfError> {
+    Err(not_available("audio levels"))
+}
+
+#[tauri::command]
+pub fn capture_start(
+    _session: State<'_, CaptureSession>,
+    _broker: State<'_, Arc<Broker>>,
+    _ask: CaptureStartAsk,
+) -> Result<CaptureSessionState, FfError> {
+    Err(not_available("starting capture"))
+}
+
+#[tauri::command]
+pub fn capture_keys(
+    _broker: State<'_, Arc<Broker>>,
+    _ask: CaptureKeysAsk,
+) -> Result<Vec<ff_core::capture::KeyEntry>, FfError> {
+    Err(not_available("key capture"))
+}
+
+#[tauri::command]
+pub fn overlay_open(
+    app: AppHandle,
+    session: State<'_, CaptureSession>,
+    stills: State<'_, crate::preview::Stills>,
+    ask: OverlayOpenAsk,
+) -> Result<Vec<String>, FfError> {
+    if ask.mode.is_empty() || ask.mode.len() > 40 {
+        return Err(FfError::invalid("choose a capture mode"));
+    }
+    let Some(still) = session.engine().stills(&StillAsk::default())?.into_iter().next() else {
+        return Err(FfError::invalid("no screen picture is available"));
+    };
+    let png = crate::preview::encode_png(still.width, still.height, &still.rgba)?;
+    stills.forget_all();
+    let token = stills.remember(png)?;
+    if let Some(old) = app.get_webview_window("capture-overlay") {
+        let _ = old.close();
+    }
+    let url = WebviewUrl::App(format!("index.html?window=capture-overlay&token={token}").into());
+    let win = match WebviewWindowBuilder::new(&app, "capture-overlay", url)
+        .title("QuireHut capture")
+        .decorations(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .fullscreen(true)
+        .build()
+    {
+        Ok(win) => win,
+        Err(_) => {
+            stills.forget(&token);
+            return Err(FfError::invalid("the capture overlay window is not available"));
+        }
+    };
+    let shown = token.clone();
+    let handle = app.clone();
+    win.on_window_event(move |event| {
+        if let WindowEvent::Destroyed = event {
+            if let Some(s) = handle.try_state::<crate::preview::Stills>() {
+                s.forget(&shown);
+            }
+        }
+    });
+    Ok(vec![token])
+}
+
+#[tauri::command]
+pub fn overlay_done(
+    app: AppHandle,
+    stills: State<'_, crate::preview::Stills>,
+    ask: OverlayDoneAsk,
+) -> Result<(), FfError> {
+    stills.forget(&ask.token);
+    if let Some(overlay) = app.get_webview_window("capture-overlay") {
+        let _ = overlay.close();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn card_open(_app: AppHandle, _broker: State<'_, Arc<Broker>>, _ask: CardOpenAsk) -> Result<bool, FfError> {
+    Err(not_available("the capture card"))
+}
+
+#[tauri::command]
+pub fn card_act(_app: AppHandle, _broker: State<'_, Arc<Broker>>, _ask: CardActAsk) -> Result<(), FfError> {
+    Err(not_available("the capture card"))
+}
+
+#[tauri::command]
+pub fn pin_open(_app: AppHandle, _broker: State<'_, Arc<Broker>>, _ask: PinOpenAsk) -> Result<bool, FfError> {
+    Err(not_available("the capture pin"))
+}
+
+#[tauri::command]
+pub fn pin_act(_app: AppHandle, _ask: PinActAsk) -> Result<(), FfError> {
+    Err(not_available("the capture pin"))
+}
+
+#[tauri::command]
+pub fn side_window(_app: AppHandle, ask: SideWindowAsk) -> Result<bool, FfError> {
+    if !SMALL_WINDOWS.contains(&ask.window.as_str()) || ask.window == "capture-overlay" {
+        return Err(FfError::invalid("that side window is not available"));
+    }
+    Err(not_available("side capture windows"))
+}
+
+#[tauri::command]
+pub fn scroll_act(
+    _session: State<'_, CaptureSession>,
+    _broker: State<'_, Arc<Broker>>,
+    _ask: ScrollActAsk,
+) -> Result<(), FfError> {
+    Err(not_available("scroll capture"))
+}
+
+#[tauri::command]
+pub fn guide_act(_broker: State<'_, Arc<Broker>>, _ask: GuideActAsk) -> Result<(), FfError> {
+    Err(not_available("the capture guide"))
 }
 
 #[cfg(test)]

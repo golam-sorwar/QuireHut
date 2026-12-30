@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-card-open"
+description = "Enables the card_open command without any pre-configured scope."
+commands.allow = ["card_open"]
+
+[[permission]]
+identifier = "deny-card-open"
+description = "Denies the card_open command without any pre-configured scope."
+commands.deny = ["card_open"]

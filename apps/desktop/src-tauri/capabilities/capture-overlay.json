@@ -1,0 +1,11 @@
+{
+  "identifier": "capture-overlay",
+  "description": "The capture overlay may finish its selection, control scrolling capture, and hear its own window events.",
+  "windows": ["capture-overlay"],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-overlay-done",
+    "allow-scroll-act"
+  ]
+}

@@ -511,6 +511,14 @@ impl Broker {
         Err(missing("recording"))
     }
 
+    /// The small stored preview of one take, served only when it is a whole picture.
+    pub(crate) fn take_preview_path(&self, take: &str) -> Option<PathBuf> {
+        let folder = self.take_folder(take).ok()?;
+        let bytes = note_bytes(&folder, NoteKind::Preview)?;
+        check_note(NoteKind::Preview, &bytes).ok()?;
+        Some(folder.join(NoteKind::Preview.filename()))
+    }
+
     fn taken_file(&self, take: &str) -> Result<(PathBuf, Made, PathBuf)> {
         let folder = self.take_folder(take)?;
         if let Some(manifest) = read_manifest(&folder) {

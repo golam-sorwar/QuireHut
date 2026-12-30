@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-side-window"
+description = "Enables the side_window command without any pre-configured scope."
+commands.allow = ["side_window"]
+
+[[permission]]
+identifier = "deny-side-window"
+description = "Denies the side_window command without any pre-configured scope."
+commands.deny = ["side_window"]

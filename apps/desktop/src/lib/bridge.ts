@@ -2,6 +2,7 @@
 import { recordChange } from './system-care/timeline';
 import type { RecoveredReview } from './data';
 import type { AddedModel } from '@/bindings/AddedModel';
+import type { Area } from '@/bindings/Area';
 import type { Capabilities } from '@/bindings/Capabilities';
 import type { Components } from '@/bindings/Components';
 import type { Command } from '@/bindings/Command';
@@ -644,6 +645,186 @@ export async function nativeCaptureVisibility(visible: boolean): Promise<boolean
   if (!native) return false;
   const { invoke } = await import('@tauri-apps/api/core');
   return invoke<boolean>('capture_window_visibility', { visible }).catch(() => false);
+}
+
+export interface CaptureSource {
+  id: string;
+  kind: 'screen' | 'window' | 'area';
+  name: string;
+  width: number;
+  height: number;
+  scale: number;
+  x: number;
+  y: number;
+}
+
+export interface CaptureSoundDevice {
+  id: string;
+  name: string;
+  isDefault: boolean;
+}
+
+export interface CaptureLevelAsk {
+  microphone?: string;
+}
+
+export interface CaptureLevel {
+  microphone: number;
+  computer: number;
+}
+
+export interface CaptureStartAsk {
+  mode: string;
+  source?: string;
+  area?: Area;
+  label?: string;
+}
+
+export interface CaptureKeysAsk {
+  take: string;
+}
+
+export interface CaptureKeyEntry {
+  ms: number;
+  text: string;
+  shown: boolean;
+}
+
+export interface OverlayOpenAsk {
+  mode: string;
+  label?: string;
+}
+
+export interface OverlayDoneAsk {
+  token: string;
+  area?: Area;
+  cancel?: boolean;
+}
+
+export interface CardOpenAsk {
+  take?: string;
+  token?: string;
+}
+
+export interface CardActAsk {
+  action: string;
+  take?: string;
+  token?: string;
+  name?: string;
+}
+
+export interface PinOpenAsk {
+  take: string;
+  x?: number;
+  y?: number;
+}
+
+export interface PinActAsk {
+  action: string;
+  token?: string;
+}
+
+export interface SideWindowAsk {
+  window: string;
+  open: boolean;
+  theme?: string;
+}
+
+export interface ScrollActAsk {
+  action: string;
+}
+
+export interface GuideActAsk {
+  action: string;
+  take?: string;
+}
+
+export async function nativeCaptureSources(): Promise<CaptureSource[]> {
+  if (!native) return [];
+  const { invoke } = await import('@tauri-apps/api/core');
+  return invoke<CaptureSource[]>('capture_sources').catch(() => []);
+}
+
+export async function nativeCaptureMicrophones(): Promise<CaptureSoundDevice[]> {
+  if (!native) return [];
+  const { invoke } = await import('@tauri-apps/api/core');
+  return invoke<CaptureSoundDevice[]>('capture_microphones').catch(() => []);
+}
+
+export async function nativeCaptureLevel(ask: CaptureLevelAsk = {}): Promise<CaptureLevel | null> {
+  if (!native) return null;
+  const { invoke } = await import('@tauri-apps/api/core');
+  return invoke<CaptureLevel>('capture_level', { ask }).catch(() => null);
+}
+
+export async function nativeCaptureStart(ask: CaptureStartAsk): Promise<CaptureSessionSnapshot | null> {
+  if (!native) return null;
+  const { invoke } = await import('@tauri-apps/api/core');
+  try {
+    return await invoke<CaptureSessionSnapshot>('capture_start', { ask });
+  } catch (e) {
+    throw new AppError(asError(e));
+  }
+}
+
+export async function nativeCaptureKeys(ask: CaptureKeysAsk): Promise<CaptureKeyEntry[]> {
+  if (!native) return [];
+  const { invoke } = await import('@tauri-apps/api/core');
+  return invoke<CaptureKeyEntry[]>('capture_keys', { ask }).catch(() => []);
+}
+
+export async function nativeOverlayOpen(ask: OverlayOpenAsk): Promise<string[]> {
+  if (!native) return [];
+  const { invoke } = await import('@tauri-apps/api/core');
+  return invoke<string[]>('overlay_open', { ask }).catch(() => []);
+}
+
+export async function nativeOverlayDone(ask: OverlayDoneAsk): Promise<void> {
+  if (!native) return;
+  const { invoke } = await import('@tauri-apps/api/core');
+  await invoke('overlay_done', { ask }).catch(() => undefined);
+}
+
+export async function nativeCardOpen(ask: CardOpenAsk): Promise<boolean> {
+  if (!native) return false;
+  const { invoke } = await import('@tauri-apps/api/core');
+  return invoke<boolean>('card_open', { ask }).catch(() => false);
+}
+
+export async function nativeCardAct(ask: CardActAsk): Promise<void> {
+  if (!native) return;
+  const { invoke } = await import('@tauri-apps/api/core');
+  await invoke('card_act', { ask }).catch(() => undefined);
+}
+
+export async function nativePinOpen(ask: PinOpenAsk): Promise<boolean> {
+  if (!native) return false;
+  const { invoke } = await import('@tauri-apps/api/core');
+  return invoke<boolean>('pin_open', { ask }).catch(() => false);
+}
+
+export async function nativePinAct(ask: PinActAsk): Promise<void> {
+  if (!native) return;
+  const { invoke } = await import('@tauri-apps/api/core');
+  await invoke('pin_act', { ask }).catch(() => undefined);
+}
+
+export async function nativeSideWindow(ask: SideWindowAsk): Promise<boolean> {
+  if (!native) return false;
+  const { invoke } = await import('@tauri-apps/api/core');
+  return invoke<boolean>('side_window', { ask }).catch(() => false);
+}
+
+export async function nativeScrollAct(ask: ScrollActAsk): Promise<void> {
+  if (!native) return;
+  const { invoke } = await import('@tauri-apps/api/core');
+  await invoke('scroll_act', { ask }).catch(() => undefined);
+}
+
+export async function nativeGuideAct(ask: GuideActAsk): Promise<void> {
+  if (!native) return;
+  const { invoke } = await import('@tauri-apps/api/core');
+  await invoke('guide_act', { ask }).catch(() => undefined);
 }
 
 export async function onCaptureAction(handler: (action: string) => void): Promise<() => void> {

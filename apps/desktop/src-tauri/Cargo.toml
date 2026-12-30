@@ -23,6 +23,7 @@ ff-broker = { path = "../../../crates/broker" }
 ff-core = { path = "../../../crates/core" }
 serde.workspace = true
 serde_json.workspace = true
+image.workspace = true
 sha2.workspace = true
 tauri = { version = "2", features = ["tray-icon"] }
 # Reuse Tauri's native engines without exposing its runtime to page content.
@@ -66,7 +67,6 @@ tauri-build = { version = "2", features = [] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 flate2 = "1"
-image.workspace = true
 # Already in the desktop dependency graph. Gives the Browser window its menu bar.
 muda = { version = "0.22.3", default-features = false }
 objc2 = "0.6"

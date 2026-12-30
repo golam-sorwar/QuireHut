@@ -263,6 +263,7 @@ fn initial_state<R: tauri::Runtime>(builder: tauri::Builder<R>, files: Vec<PathB
         .manage(api_send::Session::default())
         .manage(updates::Updates::default())
         .manage(capture::CaptureSession::default())
+        .manage(preview::Stills::default())
 }
 
 fn main() {
@@ -281,7 +282,8 @@ fn main() {
     let app = builder
         .register_asynchronous_uri_scheme_protocol("ffmedia", |ctx, req, responder| {
             let broker = ctx.app_handle().state::<Arc<Broker>>().inner().clone();
-            tauri::async_runtime::spawn_blocking(move || responder.respond(preview::serve(&broker, req)));
+            let stills = ctx.app_handle().state::<preview::Stills>().inner().clone();
+            tauri::async_runtime::spawn_blocking(move || responder.respond(preview::serve(&broker, &stills, req)));
         })
         .plugin(tauri_plugin_single_instance::init(|app, args, folder| {
             tray::show(app);
@@ -372,7 +374,21 @@ fn main() {
             capture::capture_control,
             capture::capture_controller,
             capture::capture_window_visibility,
-            capture::capture_native_shot
+            capture::capture_native_shot,
+            capture::capture_sources,
+            capture::capture_microphones,
+            capture::capture_level,
+            capture::capture_start,
+            capture::capture_keys,
+            capture::overlay_open,
+            capture::overlay_done,
+            capture::card_open,
+            capture::card_act,
+            capture::pin_open,
+            capture::pin_act,
+            capture::side_window,
+            capture::scroll_act,
+            capture::guide_act
         ])
         .build(tauri::generate_context!())
         .expect("the application could not start");
@@ -389,6 +405,7 @@ fn main() {
             request_quit(app);
         }
         tauri::RunEvent::Exit => {
+            app.state::<preview::Stills>().forget_all();
             let broker = app.state::<Arc<Broker>>();
             if app.state::<Leaving>().0.load(Ordering::Acquire) {
                 broker.close_cleanly();
@@ -464,10 +481,17 @@ mod tests {
         let main = include_str!("main.rs");
         let commands = listed(main, "tauri::generate_handler![");
         let built = listed(include_str!("../build.rs"), ".commands(&[");
-        // The small window for a quick note has a list of its own.
+        // Each small window has a list of its own.
         let windows = [
             include_str!("../capabilities/main.json"),
             include_str!("../capabilities/quick-note.json"),
+            include_str!("../capabilities/controller.json"),
+            include_str!("../capabilities/capture-overlay.json"),
+            include_str!("../capabilities/capture-card.json"),
+            include_str!("../capabilities/capture-camera.json"),
+            include_str!("../capabilities/capture-pin.json"),
+            include_str!("../capabilities/capture-draw.json"),
+            include_str!("../capabilities/capture-notes.json"),
         ];
         let allowed = windows.map(|w| listed(w, "\"permissions\": [")).concat();
         assert!(commands.len() > 20);
@@ -476,6 +500,67 @@ mod tests {
             assert!(built.iter().any(|b| b == name), "{name} is missing in build.rs");
             let allow = format!("allow-{}", name.replace('_', "-"));
             assert!(allowed.contains(&allow), "{allow} is missing in capabilities");
+        }
+    }
+
+    #[test]
+    fn a_capture_window_cannot_use_another_windows_command() {
+        let listed = |text: &str, from: &str| -> Vec<String> {
+            let list = text.split_once(from).unwrap().1.split_once(']').unwrap().0;
+            let words = list.split(',').map(|w| w.trim().trim_matches('"'));
+            words.filter(|w| !w.is_empty()).map(str::to_owned).collect()
+        };
+        let small = [
+            (
+                include_str!("../capabilities/capture-overlay.json"),
+                "capture-overlay",
+                Some("allow-overlay-done"),
+            ),
+            (
+                include_str!("../capabilities/capture-card.json"),
+                "capture-card",
+                Some("allow-card-act"),
+            ),
+            (
+                include_str!("../capabilities/capture-camera.json"),
+                "capture-camera",
+                None,
+            ),
+            (
+                include_str!("../capabilities/capture-pin.json"),
+                "capture-pin",
+                Some("allow-pin-act"),
+            ),
+            (include_str!("../capabilities/capture-draw.json"), "capture-draw", None),
+            (
+                include_str!("../capabilities/capture-notes.json"),
+                "capture-notes",
+                Some("allow-guide-act"),
+            ),
+        ];
+        let mut own: Vec<(&str, Vec<String>)> = Vec::new();
+        for (text, window, command) in small {
+            let perms: Vec<String> = listed(text, "\"permissions\": [")
+                .into_iter()
+                .filter(|p| p.starts_with("allow-"))
+                .collect();
+            if let Some(command) = command {
+                assert!(perms.contains(&command.to_owned()), "{window} cannot use {command}");
+            } else {
+                assert!(perms.is_empty(), "{window} needs no command");
+            }
+            assert!(text.contains(&format!("\"windows\": [\"{window}\"]")));
+            own.push((window, perms));
+        }
+        for (window, perms) in &own {
+            for (other, theirs) in &own {
+                if window == other {
+                    continue;
+                }
+                for command in theirs {
+                    assert!(!perms.contains(command), "{window} must not use {other}'s {command}");
+                }
+            }
         }
     }
 
