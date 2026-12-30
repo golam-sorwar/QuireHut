@@ -53,5 +53,8 @@ function toggle(id) {
         </a>
       </div>
     </div>
+    <a class="q-screen-solo" :href="withBase('/whats-new.html')" :aria-current="name === 'whats-new' ? 'page' : undefined" @click="close">
+      What’s new
+    </a>
   </nav>
 </template>

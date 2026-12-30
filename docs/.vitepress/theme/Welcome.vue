@@ -29,7 +29,6 @@ const tools = [
 const current = ref('pdf')
 const controls = ref()
 const split = ref(50)
-const paused = ref(false)
 function select(event) {
   const index = tools.findIndex(([id]) => id === current.value)
   const next = {
@@ -107,15 +106,16 @@ const help = [
 
 <template>
   <main class="welcome">
-    <section class="q-hero" :class="{ 'q-paused': paused }" aria-labelledby="welcome">
+    <section class="q-hero" aria-labelledby="welcome">
       <HeroScene />
       <div class="q-wrap">
-        <p class="q-hero-badge">
+        <a class="q-hero-badge" :href="withBase('/whats-new.html')">
           <span class="q-hero-ver">{{ release.tag }}</span>
           <span>Windows, macOS &amp; Linux</span>
-        </p>
-        <h1 id="welcome">Edit PDFs, resize photos and compare spreadsheets <em>on your computer</em></h1>
-        <p class="q-lead">QuireHut is a free, open-source desktop app for Windows, macOS and Linux. Work on PDFs, scans, pictures, spreadsheets, Markdown, video and local test mail offline — without an account.</p>
+          <Icon name="arrow" :size="14" />
+        </a>
+        <h1 id="welcome">Every everyday file tool,<br><em>offline on your computer</em></h1>
+        <p class="q-lead">Edit PDFs, resize photos, compare spreadsheets, cut video, publish Markdown and check disk space in one free desktop app. No account, no uploads.</p>
         <div class="q-actions">
           <a class="q-button q-button-main" :href="withBase('/start.html')"><Icon name="download" :size="18" />Download QuireHut</a>
           <a class="q-button q-button-ghost" :href="withBase('/tools.html')">Explore features<Icon name="arrow" :size="18" /></a>
@@ -222,7 +222,6 @@ const help = [
           <a v-for="[id, name, , anchor] in tools" v-show="current === id" :key="id" :href="withBase(anchor)">Read the {{ name }} guide<Icon name="arrow" :size="16" /></a>
         </p>
       </div>
-      <button type="button" class="q-motion" :aria-pressed="paused" @click="paused = !paused"><Icon :name="paused ? 'play' : 'pause'" :size="16" />{{ paused ? 'Play motion' : 'Pause motion' }}</button>
     </section>
 
     <ul class="q-promises q-wrap" aria-label="What you can count on">

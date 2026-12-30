@@ -5,6 +5,7 @@ const more = {
   start: ['download', 'Download and install'],
   'download-safety': ['shield', 'Download safety'],
   tools: ['layers', 'Features & guides'],
+  'whats-new': ['layers', 'What’s new'],
   recognition: ['scan', 'Text recognition tests'],
   models: ['layers', 'Optional models'],
   'limitations-reference': ['help', 'Gaps and platforms'],

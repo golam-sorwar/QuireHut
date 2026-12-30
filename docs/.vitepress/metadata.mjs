@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 
 export const site = 'https://quirehut.golamsorwar.com/'
 export const repo = 'https://github.com/golam-sorwar/QuireHut'
-export const guides = ['help', 'tools', 'developers', 'developer-tools', 'privacy', 'start']
+export const guides = ['help', 'tools', 'whats-new', 'developers', 'developer-tools', 'privacy', 'start']
 const releaseAssets = JSON.parse(readFileSync(new URL('./release-assets.json', import.meta.url), 'utf8'))
 
 const descriptions = {
@@ -10,6 +10,7 @@ const descriptions = {
   start: 'Download the latest QuireHut installer for Windows, Apple silicon or Intel Macs, Ubuntu, Debian or AppImage. Verify the checksum, install and update.',
   'download-safety': 'Understand Windows SmartScreen and macOS Gatekeeper warnings, check the official source and SHA256 checksum, and know when to stop.',
   tools: 'Browse every QuireHut feature in v1.1.0 and follow step-by-step guides to compress a PDF to 500 KB, fill and sign forms, resize photos, run OCR and compare spreadsheets.',
+  'whats-new': 'See what ships in QuireHut v1.1.0 today and preview features in development for version 1.3.0, including Spreadsheet Studio, Document Studio and Notes and Reminders.',
   help: 'Find QuireHut settings for PDFs, Data Studio, Computer Care, Markdown, pictures, video, batch jobs and upcoming 1.3.0 studios.',
   shortcuts: 'Use keyboard shortcuts to open files, find tools, edit documents and check for updates on Windows, Linux and macOS.',
   troubleshooting: 'Resolve installer warnings, old app versions, Linux package problems, missing recording audio and unsupported files in QuireHut.',
@@ -35,6 +36,7 @@ const titles = {
   start: 'Download and install for Windows, Mac and Linux',
   'download-safety': 'Download safety and installer warnings',
   tools: 'Features and step-by-step guides',
+  'whats-new': 'What’s new in QuireHut',
   help: 'User manual',
   developers: 'Developer tools and contributions',
   limits: 'File limits',

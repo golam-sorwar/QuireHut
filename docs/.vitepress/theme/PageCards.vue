@@ -12,12 +12,6 @@ const pages = {
     ['text', 'Markdown Studio', 'Write, preview and export', '/help#markdown-studio'],
     ['table', 'Data Studio', 'Compare and clean spreadsheets', '/help#data-studio']
   ],
-  tools: [
-    ['pdf', 'Compress to 500 KB', 'For portals with an upload limit', '/tools#compress-a-pdf-to-500-kb'],
-    ['sign', 'Fill and sign', 'No printer needed', '/tools#fill-and-sign-a-pdf'],
-    ['scan', 'Searchable scans', 'Find names and numbers', '/tools#make-a-scan-searchable'],
-    ['table', 'Compare spreadsheets', 'Orders against payments', '/tools#compare-spreadsheets-offline']
-  ],
   developers: [
     ['mail', 'Email Sandbox', 'Capture test mail locally', '/developer-tools#test-emails-locally'],
     ['terminal', 'Command line', 'Automate with quirehut-cli', '/cli'],

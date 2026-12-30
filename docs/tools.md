@@ -4,7 +4,7 @@ Browse every tool included in the current download (**v1.1.0**), or jump straigh
 
 <FeatureExplorer />
 
-[PDFs and forms](#pdfs-and-forms) · [Pictures and scans](#pictures-and-scans) · [Data Studio](#data-studio) · [Markdown Studio](#markdown-studio) · [Video and capture](#capture-and-media) · [Computer Care](#quirehut-computer-care) · [Files and automation](#files-and-automation) · [Upcoming in 1.3.0](#upcoming-in-1-3-0)
+<ModuleShowcase />
 
 ## PDFs and forms
 

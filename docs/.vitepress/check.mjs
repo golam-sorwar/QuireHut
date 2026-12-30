@@ -117,6 +117,7 @@ for (const [query, expectedId] of everydayQueries) {
 }
 const preservedAnchors = {
   'tools.html': ['pdfs-and-forms', 'compress-a-pdf-to-500-kb', 'pictures-and-scans', 'data-studio', 'compare-spreadsheets-offline', 'markdown-studio', 'capture-and-media', 'quirehut-computer-care', 'files-and-automation', 'upcoming-in-1-3-0'],
+  'whats-new.html': ['current-public-release-v1-1-0', 'upcoming-1-3-0'],
   'help.html': ['edit-a-pdf', 'data-studio', 'document-studio', 'notes-and-reminders', 'quirehut-computer-care', 'browser-and-writing-assistant'],
   'start.html': ['install-quirehut', 'compatibility', 'download-windows', 'download-macos', 'download-linux', 'check-the-download'],
   'limitations.html': ['spreadsheets', 'spreadsheets-document-previews-and-notes']
