@@ -57,7 +57,7 @@ export default defineConfig({
     ? [['meta', { name: 'robots', content: 'noindex' }]]
     : [],
   head: [['link', { rel: 'icon', href: '/quirehut.png' }]],
-  srcExclude: ['release-notes.md', 'signing.md', 'specification-notes.md'],
+  srcExclude: ['release-notes.md', 'signing.md', 'specification-notes.md', 'open-checks.md'],
   // Render repository Markdown as text and code, including examples of template syntax.
   markdown: {
     theme: { light: 'github-light-high-contrast', dark: 'github-dark-high-contrast' },
