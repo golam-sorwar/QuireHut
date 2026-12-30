@@ -10,6 +10,10 @@ fn main() {
     let manifest: BrowserManifest = serde_json::from_str(include_str!("../../../packaging/browser.json"))
         .expect("Invalid Browser release manifest");
     let target = std::env::var("CARGO_CFG_TARGET_OS").expect("Cargo supplies the target system");
+    if target == "macos" {
+        // ScreenCaptureKit starts in macOS 12.3; the app must still start on 12.0 to 12.2.
+        println!("cargo:rustc-link-arg=-Wl,-weak_framework,ScreenCaptureKit");
+    }
     let mode = if cfg!(feature = "project-preview") {
         assert_eq!(target, "linux", "The interactive preview requires Linux");
         "live"

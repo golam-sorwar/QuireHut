@@ -1,4 +1,4 @@
-//! macOS capture engine. Screenshots use the system tool; recording is not part of it yet.
+//! macOS capture engine. Screenshots use ScreenCaptureKit, with the system tool for older systems.
 use super::super::engine::{self, Engine, Running, Still};
 use ff_core::capture::{
     CaptureAbilities, CaptureAbility, CaptureSource, CaptureState, RecordAsk, SoundDevice, StillAsk,
@@ -13,11 +13,11 @@ fn screenshot_tool() -> bool {
 }
 
 fn shots() -> CaptureAbility {
-    if screenshot_tool() {
-        engine::ability(CaptureState::Yes, "ready")
-    } else {
-        engine::ability(CaptureState::No, "missing")
-    }
+    super::still::ability_for(
+        super::still::backend(),
+        super::still::application_authorized(),
+        screenshot_tool(),
+    )
 }
 
 fn no() -> CaptureAbility {
@@ -46,7 +46,7 @@ impl Engine for MacEngine {
     }
 
     fn sources(&self) -> Result<Vec<CaptureSource>> {
-        Err(FfError::invalid("the screen list is not available yet"))
+        super::still::sources()
     }
 
     fn microphones(&self) -> Result<Vec<SoundDevice>> {
@@ -54,9 +54,6 @@ impl Engine for MacEngine {
     }
 
     fn stills(&self, ask: &StillAsk) -> Result<Vec<Still>> {
-        if !screenshot_tool() {
-            return Err(FfError::invalid("screencapture is not available"));
-        }
         super::still::capture_still(ask)
     }
 

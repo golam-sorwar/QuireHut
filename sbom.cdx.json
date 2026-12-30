@@ -3718,6 +3718,28 @@
   },
   {
    "type": "library",
+   "name": "objc2-core-audio",
+   "version": "0.3.2",
+   "licenses": [
+    {
+     "expression": "Zlib OR Apache-2.0 OR MIT"
+    }
+   ],
+   "purl": "pkg:cargo/objc2-core-audio@0.3.2"
+  },
+  {
+   "type": "library",
+   "name": "objc2-core-audio-types",
+   "version": "0.3.2",
+   "licenses": [
+    {
+     "expression": "Zlib OR Apache-2.0 OR MIT"
+    }
+   ],
+   "purl": "pkg:cargo/objc2-core-audio-types@0.3.2"
+  },
+  {
+   "type": "library",
    "name": "objc2-core-foundation",
    "version": "0.3.2",
    "licenses": [
@@ -3737,6 +3759,28 @@
     }
    ],
    "purl": "pkg:cargo/objc2-core-graphics@0.3.2"
+  },
+  {
+   "type": "library",
+   "name": "objc2-core-media",
+   "version": "0.3.2",
+   "licenses": [
+    {
+     "expression": "Zlib OR Apache-2.0 OR MIT"
+    }
+   ],
+   "purl": "pkg:cargo/objc2-core-media@0.3.2"
+  },
+  {
+   "type": "library",
+   "name": "objc2-core-video",
+   "version": "0.3.2",
+   "licenses": [
+    {
+     "expression": "Zlib OR Apache-2.0 OR MIT"
+    }
+   ],
+   "purl": "pkg:cargo/objc2-core-video@0.3.2"
   },
   {
    "type": "library",
@@ -3803,6 +3847,17 @@
     }
    ],
    "purl": "pkg:cargo/objc2-quartz-core@0.3.2"
+  },
+  {
+   "type": "library",
+   "name": "objc2-screen-capture-kit",
+   "version": "0.3.2",
+   "licenses": [
+    {
+     "expression": "Zlib OR Apache-2.0 OR MIT"
+    }
+   ],
+   "purl": "pkg:cargo/objc2-screen-capture-kit@0.3.2"
   },
   {
    "type": "library",
