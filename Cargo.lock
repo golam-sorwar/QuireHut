@@ -4996,6 +4996,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "webkit2gtk",
+ "windows",
  "wry",
 ]
 

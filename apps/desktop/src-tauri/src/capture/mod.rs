@@ -7,7 +7,7 @@ mod linux;
 #[cfg(target_os = "macos")]
 mod mac;
 mod session;
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", test))]
 mod windows;
 use ff_broker::{Broker, Command, Reply};
 use ff_core::capture::{CaptureAbilities, CaptureSource, CaptureState, RecordAsk, RecordState, SoundDevice, StillAsk};

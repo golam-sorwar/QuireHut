@@ -43,7 +43,7 @@ pub(crate) fn ability(state: CaptureState, reason: &str) -> CaptureAbility {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
 pub(crate) fn no_abilities() -> CaptureAbilities {
     let no = || ability(CaptureState::No, "not yet");
     CaptureAbilities {
@@ -64,7 +64,7 @@ pub(crate) fn no_abilities() -> CaptureAbilities {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
 pub(crate) fn not_available(what: &str) -> ff_core::FfError {
     ff_core::FfError::invalid(format!("{what} is not available yet"))
 }
