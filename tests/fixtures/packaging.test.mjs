@@ -140,7 +140,8 @@ test('packaging works in a folder with spaces and signs that a shell would read'
     copyFileSync(join(root, 'scripts/package.mjs'), join(work, 'scripts/package.mjs'));
     copyFileSync(join(root, 'scripts/size-guard.mjs'), join(work, 'scripts/size-guard.mjs'));
     put('packaging/engines.json', JSON.stringify({ languages: 'eng' }));
-    // Stand-ins that only write down how they were started.
+    put('packaging/browser.json', JSON.stringify({ linux: 'off', macos: 'off', windows: 'off' }));
+    // Stand-ins record how they were started.
     const note = (name) => `require('node:fs').appendFileSync(${JSON.stringify(join(work, 'calls.txt'))}, JSON.stringify({ name: '${name}', args: process.argv.slice(2), cwd: process.cwd(), flags: process.env.CARGO_ENCODED_RUSTFLAGS, plain: process.env.RUSTFLAGS }) + '\\n');\n`;
     for (const name of ['setup', 'tesseract', 'models', 'ffmpeg', 'notices'])
       put(`scripts/${name}.mjs`, `import { createRequire } from 'node:module';\nconst require = createRequire(import.meta.url);\n${note(name)}`);
@@ -149,14 +150,31 @@ test('packaging works in a folder with spaces and signs that a shell would read'
     put(`vendor/tesseract/quirehut-tesseract${exe}`);
     for (const name of ['ffmpeg', 'ffprobe']) put(`vendor/ffmpeg/quirehut-${name}${exe}`);
     for (const name of ['worker', 'cli']) put(`target/release/quirehut-${name}${exe}`);
+    const report = {
+      os: { linux: 'linux', darwin: 'macos', win32: 'windows' }[process.platform],
+      mode: 'off',
+      features: { 'browser-reader': false, 'browser-fixtures': false, 'project-preview': false },
+    };
+    put(`target/release/QuireHut${exe}.cjs`, `${note('desktop')}console.log(JSON.stringify(${JSON.stringify(report)}));`);
+    // Windows cannot run a script as an .exe. Use Node for just the desktop stand-in on every system.
+    put('desktop.cjs', `
+      const child = require('node:child_process');
+      const run = child.execFileSync;
+      const desktop = require('node:path').join(__dirname, 'target/release/QuireHut${exe}');
+      child.execFileSync = (file, args, options) => file === desktop
+        ? run(process.execPath, [file + '.cjs', ...args], options)
+        : run(file, args, options);
+      require('node:module').syncBuiltinESMExports();
+    `);
 
     // A package format that needs no work of its own afterwards, on every system.
-    execFileSync(process.execPath, [join(work, 'scripts/package.mjs'), 'none & such'], {
+    execFileSync(process.execPath, ['--require', join(work, 'desktop.cjs'), join(work, 'scripts/package.mjs'), 'none & such'], {
       env: { ...process.env, CARGO_ENCODED_RUSTFLAGS: undefined, RUSTFLAGS: '--cfg extra' },
       stdio: 'pipe',
     });
     const calls = readFileSync(join(work, 'calls.txt'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
-    assert.deepEqual(calls.map((c) => c.name), ['setup', 'tesseract', 'models', 'ffmpeg', 'notices', 'tauri', 'tauri']);
+    assert.deepEqual(calls.map((c) => c.name), ['setup', 'tesseract', 'models', 'ffmpeg', 'notices', 'tauri', 'desktop', 'tauri']);
+    assert.deepEqual(calls.find((c) => c.name === 'desktop').args, ['--browser-build-info']);
     const [build, bundle] = calls.filter((c) => c.name === 'tauri');
     assert.deepEqual(build.args.slice(0, 3), ['build', '--no-bundle', '--config']);
     assert.deepEqual(build.args.slice(4, 6), ['--', '--locked']);

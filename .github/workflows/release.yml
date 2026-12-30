@@ -396,7 +396,7 @@ jobs:
       - name: Check package and asset sizes
         run: |
           node scripts/size-guard.mjs --dir apps/desktop/dist --target desktop-dist --max-growth-bytes 3000000 --summary
-          node scripts/size-guard.mjs --package installers --target ${{ matrix.name }} --max-growth-bytes 3000000 --allow-missing-baseline --summary
+          node scripts/size-guard.mjs --package installers --target ${{ matrix.name }} --max-growth-bytes 3000000 --summary
       # Sign the final updater payload only. No signing secrets reach the build or the installer tests.
       - name: Sign the Tauri updater package
         env:
@@ -589,8 +589,12 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           tar xzf installers/QuireHut-linux-x64-setup.tar.gz -C "$RUNNER_TEMP"
+          node --input-type=module <<'NODE'
+          import { checkBrowserBuild } from './scripts/package.mjs';
+          checkBrowserBuild(`${process.env.GITHUB_WORKSPACE}/installers/QuireHut-linux-x64.AppImage`);
+          NODE
           cd "$RUNNER_TEMP/QuireHut-Setup"
-          xvfb-run -a /usr/bin/python3 "$GITHUB_WORKSPACE/scripts/test-linux-setup.py"
+          xvfb-run -a /usr/bin/python3 "$GITHUB_WORKSPACE/scripts/test-linux-setup.py" "$GITHUB_WORKSPACE/installers/QuireHut-linux-x64.AppImage"
       - *try
       - *try-offline
       - *tried
