@@ -420,6 +420,45 @@ fn opting_out_of_recovery_does_not_make_an_article_saved() {
 }
 
 #[test]
+fn recovery_cannot_turn_off_while_the_current_copy_cannot_be_removed() {
+    let a = app();
+    a.ask("new", article()).unwrap();
+    let run = fs::read_dir(a.path("cache/unsaved"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let moved = a.path("held");
+    fs::rename(&run, &moved).unwrap();
+    fs::write(&run, "in the way").unwrap();
+    let mut settings = a.call(json!({"do":"settings"})).unwrap();
+    settings["keepUnsaved"] = json!(false);
+    assert!(a.call(json!({"do":"setSettings","settings":settings})).is_err());
+    assert!(a.b.keeps_unsaved());
+    assert_eq!(fs::read(&run).unwrap(), b"in the way");
+    fs::remove_file(&run).unwrap();
+    fs::rename(moved, run).unwrap();
+    assert_eq!(a.ask("new", article()).unwrap()["receipt"]["durable"], true);
+}
+
+#[test]
+fn the_first_edit_after_turning_recovery_back_on_survives_a_crash() {
+    let a = app();
+    let s = id(&a.ask("new", article()).unwrap());
+    let mut settings = a.call(json!({"do":"settings"})).unwrap();
+    for keep in [false, true] {
+        settings["keepUnsaved"] = json!(keep);
+        a.call(json!({"do":"setSettings","settings":settings})).unwrap();
+        assert!(!a.path("cache/unsaved").exists());
+    }
+    a.write(&s, [0, 0], "edited\n", false);
+    let b = a.after_crash();
+    let restored = b.ask("new", article()).unwrap();
+    assert_eq!(restored["text"], "edited\n# 記事\n\nবাংলা 🌿");
+}
+
+#[test]
 fn a_failed_recovery_write_does_not_accept_an_article_or_leave_a_session() {
     let a = app();
     let blocked = a.path("cache/unsaved");

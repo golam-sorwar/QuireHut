@@ -1027,6 +1027,7 @@ impl Broker {
         let _ = self.try_keep(s);
     }
     fn try_keep(&self, s: &str) -> Result<()> {
+        let _writing = self.recovery.writing();
         let it = {
             let st = self.lock();
             st.sessions
@@ -1073,6 +1074,7 @@ impl Broker {
                 .pop()
                 .filter(|f| !f.handle.is_empty())
                 .ok_or_else(|| missing("media"))?;
+            let _writing = self.recovery.writing();
             if self.keeps_unsaved() {
                 self.recovery.keep_media(&ff_jobs::id(), &target)?;
             }
@@ -1124,6 +1126,7 @@ impl Broker {
         if !recovery::plain(review) {
             return Err(FfError::invalid("unsaved comparison"));
         }
+        let _writing = self.recovery.writing();
         // An empty review with its comparison remembers an undone decision.
         // An empty list alone clears the checkpoint after a save or close.
         if (decisions.is_empty() && from.is_none()) || !self.keeps_unsaved() {
@@ -1324,8 +1327,11 @@ impl Broker {
                 let n = self.scanned.fetch_add(1, Relaxed) + 1;
                 let to = keep.join(format!("Scanned page {n:03}.png"));
                 fs::rename(&p.file, &to)?;
-                if self.keeps_unsaved() {
-                    self.recovery.keep_media(&id(), &to)?;
+                {
+                    let _writing = self.recovery.writing();
+                    if self.keeps_unsaved() {
+                        self.recovery.keep_media(&id(), &to)?;
+                    }
                 }
                 let file = self
                     .add(vec![to])
@@ -3475,6 +3481,7 @@ impl Broker {
                 // must not silently disable recovery the next time the app starts.
                 let drafts = (!settings.keep_unsaved).then(|| {
                     (
+                        self.recovery.writers.write().unwrap_or_else(|e| e.into_inner()),
                         self.word_drafts.lock().unwrap_or_else(|e| e.into_inner()),
                         self.api_draft.lock().unwrap_or_else(|e| e.into_inner()),
                     )

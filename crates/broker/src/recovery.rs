@@ -14,7 +14,7 @@ use std::{
     fs,
     io::{self, BufRead, BufReader, BufWriter, Read, Write},
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Mutex, RwLock, RwLockReadGuard},
     time::{SystemTime, UNIX_EPOCH},
 };
 use ts_rs::TS;
@@ -152,6 +152,7 @@ impl Drop for ReviewParts {
 pub struct Recovery {
     root: PathBuf,
     run: String,
+    pub(crate) writers: RwLock<()>,
     /// A closed or discarded transfer stays taken for this run, even without a recovery copy.
     pub(crate) articles: Mutex<HashMap<String, String>>,
 }
@@ -179,8 +180,13 @@ impl Recovery {
         Self {
             root: cache.join("unsaved"),
             run: run.into(),
+            writers: RwLock::default(),
             articles: Mutex::default(),
         }
+    }
+    /// Check the preference under this guard so opting out waits for earlier writes.
+    pub(crate) fn writing(&self) -> RwLockReadGuard<'_, ()> {
+        self.writers.read().unwrap_or_else(|e| e.into_inner())
     }
     pub fn root(&self) -> &Path {
         &self.root
@@ -236,7 +242,12 @@ impl Recovery {
     }
 
     pub(crate) fn clear_inactive(&self, work: &Path) -> Result<()> {
-        self.end();
+        // The current run still holds its workspace lock, so the loop below skips it.
+        if let Err(e) = fs::remove_dir_all(self.own()) {
+            if e.kind() != io::ErrorKind::NotFound {
+                return Err(e.into());
+            }
+        }
         if !self.root.try_exists()? {
             return Ok(());
         }
@@ -265,16 +276,21 @@ impl Recovery {
         fs::write(&part, out)?;
         Ok(fs::rename(part, self.own().join(format!("{s}-log")))?)
     }
-    /// Adds steps, so that a long document is not written again for every letter.
-    pub fn add_steps(&self, s: &str, steps: &[MdStep]) -> Result<()> {
+    /// Returns false when a previous opt-out removed the log and a full copy is needed.
+    pub fn add_steps(&self, s: &str, steps: &[MdStep]) -> Result<bool> {
         let mut out = vec![];
         for x in steps {
             out.extend(line(x)?);
         }
-        let mut f = fs::OpenOptions::new()
+        let mut f = match fs::OpenOptions::new()
             .append(true)
-            .open(self.own().join(format!("{s}-log")))?;
-        Ok(f.write_all(&out)?)
+            .open(self.own().join(format!("{s}-log")))
+        {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+            result => result?,
+        };
+        f.write_all(&out)?;
+        Ok(true)
     }
     pub fn has_draft(&self, id: &str) -> bool {
         self.split(id)

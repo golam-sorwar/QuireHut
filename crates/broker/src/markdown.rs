@@ -541,6 +541,7 @@ impl Broker {
             if received {
                 // Even undoing every edit returns to text that has never been saved.
                 p.saved = u64::MAX;
+                let _writing = self.recovery.writing();
                 if self.keeps_unsaved() {
                     let key = p.draft_key(&id);
                     self.write_draft(&key, &p)?;
@@ -641,6 +642,7 @@ impl Broker {
 
     /// Writes down what is not saved, so that a crash loses nothing. Adds only what is new.
     fn keep_draft(&self, id: &str, p: &mut Paper, new: &[MdStep]) {
+        let _writing = self.recovery.writing();
         if p.is_saved() || !self.keeps_unsaved() {
             if p.kept {
                 self.recovery.drop(&p.draft_key(id));
@@ -650,11 +652,17 @@ impl Broker {
         }
         // Writing goes on when the note cannot be made, for example on a full disk.
         let key = p.draft_key(id);
-        p.kept = if p.kept {
-            self.recovery.add_steps(&key, new).is_ok()
-        } else {
-            self.write_draft(&key, p).is_ok()
-        };
+        if p.kept {
+            match self.recovery.add_steps(&key, new) {
+                Ok(true) => return,
+                Ok(false) => (),
+                Err(_) => {
+                    p.kept = false;
+                    return;
+                }
+            }
+        }
+        p.kept = self.write_draft(&key, p).is_ok();
     }
     fn write_draft(&self, id: &str, p: &Paper) -> Result<()> {
         let d = Draft {
