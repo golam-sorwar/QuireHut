@@ -2990,6 +2990,25 @@ fn pages_comments_and_printing_through_the_whole_application() {
 }
 
 #[test]
+fn cancelling_a_comparison_before_its_rows_arrive_leaves_other_tabs_alone() {
+    let a = app();
+    let table = json!({"sourceName":"Rows","sourceKind":"clipboard","availableSheets":[],
+        "encoding":"utf-8","dateConvention":"ymd","headers":["id"],"columns":[],
+        "rows":[{"sourceRow":2,"cells":["A1"]}],"warnings":[]});
+    let compare = |id: &str| {
+        a.call(json!({"do":"runTool","kind":"data.reconcile","handles":[],
+            "params":{"comparison":id,"leftTable":table,"rightTable":table,
+            "options":{"version":1,"trim":false,"ignoreCase":false,"normalizePhone":false,
+            "requireMatchingCurrency":false,"mappings":[{"left":"id","right":"id","isKey":true,
+                "isAmount":false,"isDate":false,"isCurrency":false,"isPhone":false}]}}}))
+    };
+    a.call(json!({"do":"runTool","kind":"data.closeComparison","handles":[],"params":{"comparison":"first"}}))
+        .unwrap();
+    assert_eq!(compare("second").unwrap()["summary"]["leftTotalRows"], 1);
+    assert!(matches!(compare("first"), Err(FfError::Cancelled)));
+}
+
+#[test]
 fn a_long_comparison_does_not_hold_up_other_clicks() {
     let a = app();
     let table = |changed: usize| {
@@ -3613,6 +3632,16 @@ fn sheet(a: &App, file: &Value, kind: &str, more: Value) -> Result<Value> {
         params[k] = v.clone();
     }
     a.call(json!({"do":"runTool","kind":kind,"handles":[file["handle"]],"params":params}))
+}
+
+#[test]
+fn a_changed_list_cannot_supply_different_rows_to_a_reviewed_request() {
+    let a = app();
+    let file = a.file("items.csv", b"ID,Amount\n00123,12.50\n");
+    let read = || a.call(json!({"do":"runTool","kind":"data.import","handles":[file["handle"]],"params":{}}));
+    assert_eq!(read().unwrap()["rows"][0]["cells"][0], "00123");
+    std::fs::write(a.path("items.csv"), b"ID,Amount\n00999,2\n").unwrap();
+    assert!(matches!(read(), Err(FfError::InputChanged)));
 }
 
 #[test]

@@ -105,8 +105,18 @@ function duplicate() {
     ...current,
     headers: current.headers.map((f) => ({ ...f })),
     when: current.when?.map((c) => ({ ...c })),
+    sequence: current.sequence?.map((s) => ({ ...s })),
   });
   active.value = props.project.routes.indexOf(current) + 1;
+}
+// The first step takes the fixed answer, so turning a response into a sequence keeps it as the first call.
+function addStep() {
+  const current = route.value;
+  if (!current || current.table) return;
+  current.sequence ??= [];
+  if (current.sequence.length >= 20) return;
+  const last = current.sequence.at(-1);
+  current.sequence.push(last ? { ...last } : { status: current.status, body: current.body });
 }
 function condition() {
   if (!route.value) return;
@@ -220,8 +230,10 @@ function launch() {
     <div class="details scroll">
       <div v-if="mock.port" class="line">
         <strong>Server running</strong>
-        <button class="btn" type="button" :disabled="mock.busy" @click="reset">Reset data</button>
-        <span class="hint">Reset restores the original sample rows. Stop the server to change routes.</span>
+        <button class="btn" type="button" :disabled="mock.busy" @click="reset">Reset scenario</button>
+        <span class="hint"
+          >Reset restores the original sample rows and the first answer of each sequence. Stop the server to change routes.</span
+        >
       </div>
       <div v-else class="line">
         <label class="inline"
@@ -313,6 +325,7 @@ function launch() {
           </button>
         </div>
         <div class="line" v-for="(rule, i) in route.when" :key="i">
+          <span class="at">{{ i + 1 }}</span>
           <select class="select" :aria-label="'Condition ' + (i + 1) + ' source'" v-model="rule.source">
             <option value="path">Path</option>
             <option value="query">Query</option>
@@ -364,19 +377,77 @@ function launch() {
               v-model.number="route.delay"
           /></label>
         </div>
-        <div class="line">
-          <select v-model="route.table" class="select grow" aria-label="Response source">
-            <option :value="null">Fixed response</option>
-            <option v-for="table in project.samples.tables" :key="table.name" :value="table.name">{{ table.name }}</option>
-          </select>
-          <select class="select grow" aria-label="Error response" @change="example">
-            <option value="">Use an error response</option>
-            <option v-for="(name, code) in errors" :key="code" :value="code">{{ code }} · {{ name }}</option>
-          </select>
-        </div>
-        <template v-if="!route.table || route.status >= 400">
-          <textarea class="input" v-model="route.body" rows="4" aria-label="Mock response body" spellcheck="false"></textarea>
-          <p class="hint">Use :id in the path and {id} in the response to include a path value.</p>
+        <template v-if="route.sequence?.length">
+          <div class="line">
+            <strong>Sequence</strong>
+            <button
+              class="btn"
+              type="button"
+              aria-label="Add sequence step"
+              :disabled="route.sequence.length >= 20"
+              @click="addStep"
+            >
+              Add sequence step
+            </button>
+            <button class="btn quiet" type="button" aria-label="Remove sequence" @click="route.sequence = undefined">
+              Remove sequence
+            </button>
+          </div>
+          <p class="hint">
+            Calls answer in this order and the last answer repeats. Resetting the server returns to the first answer.
+          </p>
+          <div v-for="(step, i) in route.sequence" :key="i" class="line">
+            <span class="at">{{ i + 1 }}</span>
+            <input
+              class="input num"
+              type="number"
+              min="200"
+              max="599"
+              :aria-label="'Sequence step ' + (i + 1) + ' status'"
+              v-model.number="step.status"
+            />
+            <input
+              class="input grow"
+              :aria-label="'Sequence step ' + (i + 1) + ' response'"
+              v-model="step.body"
+              placeholder="Response body"
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <button
+              type="button"
+              class="btn quiet"
+              :aria-label="'Remove sequence step ' + (i + 1)"
+              @click="route.sequence?.splice(i, 1)"
+            >
+              <AppIcon name="trash" :size="16" />
+            </button>
+          </div>
+        </template>
+        <template v-else>
+          <div class="line">
+            <button class="btn" type="button" aria-label="Add sequence step" :disabled="locked" @click="addStep">
+              Turn the response into a sequence
+            </button>
+            <span class="hint">Script the answers of repeated calls, for example created first and a conflict after.</span>
+          </div>
+          <div class="line">
+            <select v-model="route.table" class="select grow" aria-label="Response source">
+              <option :value="null">Fixed response</option>
+              <option v-for="table in project.samples.tables" :key="table.name" :value="table.name">{{ table.name }}</option>
+            </select>
+            <select class="select grow" aria-label="Error response" @change="example">
+              <option value="">Use an error response</option>
+              <option v-for="(name, code) in errors" :key="code" :value="code">{{ code }} · {{ name }}</option>
+            </select>
+          </div>
+          <template v-if="!route.table || route.status >= 400">
+            <textarea class="input" v-model="route.body" rows="4" aria-label="Mock response body" spellcheck="false"></textarea>
+            <p class="hint">Use :id in the path and {id} in the response to include a path value.</p>
+          </template>
+          <p v-if="route.table" class="hint">
+            A table route answers from sample rows. Choose Fixed response to script a sequence.
+          </p>
         </template>
         <div v-for="(h, i) of route.headers" :key="i" class="line">
           <input
@@ -422,7 +493,7 @@ function launch() {
       <section v-if="mock.port" class="pane">
         <div class="line">
           <h3>Recent requests</h3>
-          <span class="hint">Last 200. Only route templates and status are kept.</span>
+          <span class="hint">Last 200. The first matching route answers. Request values are not kept here.</span>
           <button class="btn quiet" type="button" @click="refresh">Refresh</button>
         </div>
         <p v-if="!mock.activity.length" class="hint">No requests yet. Send one from Requests.</p>
@@ -430,6 +501,7 @@ function launch() {
           <li v-for="(entry, i) in mock.activity" :key="i" class="line">
             <strong :data-method="entry.method">{{ entry.method }}</strong><span>{{ entry.route }}</span
             ><span class="num">{{ entry.status }}</span>
+            <span v-if="entry.explanation" class="hint grow">{{ entry.explanation }}</span>
           </li>
         </ol>
       </section>

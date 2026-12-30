@@ -6,6 +6,8 @@ Use these default shortcuts while QuireHut is open. On Mac, ⌘ means Command, �
 | --- | --- | --- |
 | Open files | ⌘O | Ctrl+O |
 | Find a tool | ⌘K | Ctrl+K |
+| Move a focused work tab left or right | ⌘⇧← or ⌘⇧→ | Ctrl+Shift+← or Ctrl+Shift+→ |
+| Reach the tools for a selected picture in a note | F6 | F6 |
 | Close a tab | ⌘W | Ctrl+W |
 | Open settings | ⌘, | Ctrl+, |
 | Open update settings | ⌘⌥U | Ctrl+Alt+U |

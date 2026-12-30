@@ -226,16 +226,16 @@ impl Slice<'_> {
             let n = i + 1;
             write!(buf, "<row r=\"{n}\">")?;
             for (name, &c) in names.iter().zip(self.cols) {
-                let value = self.store.value(r as usize, c);
+                let row = r as usize;
+                let raw = self.store.raw(row, c);
                 write!(buf, "<c r=\"{name}{n}\"")?;
-                if value.len() <= 15
-                    && value
-                        .parse::<f64>()
-                        .is_ok_and(|v| v.is_finite() && v.to_string() == value)
+                if !raw.is_empty()
+                    && self.store.cell_kind(row, c) == ff_core::SheetKind::Number
+                    && super::formula::number(raw).is_ok()
                 {
-                    write!(buf, "><v>{value}</v></c>")?
+                    write!(buf, "><v>{}</v></c>", raw.trim_ascii())?
                 } else {
-                    super::save::literal(&mut buf, &value)?
+                    super::save::literal(&mut buf, &self.store.value(row, c))?
                 }
                 if buf.len() > 65536 {
                     zip.write_all(&buf)?;
@@ -254,6 +254,30 @@ impl Slice<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_filtered_excel_copy_keeps_amounts_numeric_and_identifiers_literal() {
+        let bytes = b"ID,Amount,Version\n0001,450.00,1.01\n0002,125.01,1.10\n0003,-5.50,2.22\n";
+        let store = Store::open(std::io::Cursor::new(bytes), "items.csv", "", &Default::default()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("amounts.xlsx");
+        export(
+            &store,
+            &json!({"format":"xlsx","scope":"visible"}),
+            &path,
+            &[0, 3, 1],
+            &[2, 1, 0],
+            1,
+        )
+        .unwrap();
+        let saved = Store::open(File::open(path).unwrap(), "amounts.xlsx", "", &Default::default()).unwrap();
+        assert_eq!(saved.details(1, 0).kind, ff_core::SheetKind::Text);
+        assert_eq!(saved.raw(2, 2), "0001");
+        for (row, amount) in [(1, -5.5), (2, 450.)] {
+            assert_eq!(saved.details(row, 1).kind, ff_core::SheetKind::Number);
+            assert_eq!(saved.raw(row, 1).parse::<f64>().unwrap(), amount);
+        }
+    }
+
     #[test]
     fn scoped_excel_and_print_never_export_unselected_rows() {
         let bytes = b"ID,Note\n002,Other\n003,Chosen\n";

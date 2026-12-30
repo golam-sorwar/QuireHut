@@ -320,20 +320,30 @@ export function findFeatures(source: string, inside: Map<string, string> = new M
     }
   };
 
-  const tag = /<([a-z][a-z0-9:-]*)/iy;
-  const attribute = /[\s/]*([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/y;
+  for (const { name, at, given } of mailTags(html, css)) {
+    if (name === '!--') add(['html-comments'], at);
+    else if (name === '!doctype') add(['html-doctype'], at);
+    else if (!name.startsWith('/')) element(name, given, at);
+  }
+  return found;
+}
+
+/** Source ranges, never live elements. Both compatibility and content checks need the same quoted attributes. */
+export function* mailTags(html: string, css?: (from: number, to: number, attribute: boolean) => void) {
+  const tag = /<(\/?[a-z][a-z0-9:-]*|!doctype\s+html\b)/iy;
+  const attribute = /[\s/]*([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>`]+)))?/y;
+  const finish = /\s*\/?>/y;
   for (let at = html.indexOf('<'); at >= 0;) {
     let next = at + 1;
     if (html.startsWith('<!--', at)) {
-      add(['html-comments'], at);
       const end = html.indexOf('-->', at + 4);
       next = end < 0 ? html.length : end + 3;
-    } else if (/^<!doctype\s+html\s*>/i.test(html.slice(at, at + 40))) add(['html-doctype'], at);
-    else {
+      yield { name: '!--', at, end: next, given: new Map<string, string>(), incomplete: end < 0 };
+    } else {
       tag.lastIndex = at;
       const open = tag.exec(html);
       if (open) {
-        const name = open[1]!.toLowerCase();
+        const name = open[1]!.startsWith('!') ? '!doctype' : open[1]!.toLowerCase();
         const given = new Map<string, string>();
         next = tag.lastIndex;
         for (;;) {
@@ -347,23 +357,32 @@ export function findFeatures(source: string, inside: Map<string, string> = new M
           given.set(key, value);
           if (key === 'style' && value) {
             const end = next - (m[4] === undefined ? 1 : 0);
-            css(end - value.length, end, true);
+            css?.(end - value.length, end, true);
           }
         }
-        element(name, given, at);
+        finish.lastIndex = next;
+        let incomplete = !finish.test(html);
+        if (!incomplete) next = finish.lastIndex;
+        else {
+          // Recover at the next tag rather than treating a broken attribute as body text.
+          const rest = /[^<>]*>?/y;
+          rest.lastIndex = next;
+          rest.exec(html);
+          next = rest.lastIndex;
+        }
         if (/^(?:style|script|textarea|title)$/.test(name)) {
-          const close = new RegExp(`</${name}`, 'gi');
+          const close = new RegExp(`</${name}(?=[\\s>])`, 'gi');
           close.lastIndex = next;
           const end = close.exec(html)?.index ?? html.length;
-          const body = html.indexOf('>', next);
-          if (name === 'style' && body >= 0 && body < end) css(body + 1, end, false);
+          if (name === 'style') css?.(next, end, false);
+          if (end === html.length) incomplete = true;
           next = end;
         }
+        yield { name, at, end: next, given, incomplete };
       }
     }
     at = html.indexOf('<', next);
   }
-  return found;
 }
 
 export interface SupportIssue {

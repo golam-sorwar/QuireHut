@@ -12,6 +12,7 @@ import {
   buildSmsQrPayload,
   calculateMissingEan13Digit,
   calculateSheetCapacity,
+  code39Error,
   computePrintDimensions,
   parseBatchInput,
   type BatchSymbology,
@@ -21,12 +22,18 @@ import { asError, call } from '@/lib/bridge';
 import { explain } from '@/lib/format';
 
 type CodesSection = 'create' | 'check' | 'batch';
-type CreateType = 'ean13' | 'code128' | 'wifi' | 'vcard' | 'url' | 'email' | 'phone' | 'sms' | 'calendar';
+type CreateType = 'ean13' | 'code128' | 'code39' | 'wifi' | 'vcard' | 'url' | 'email' | 'phone' | 'sms' | 'calendar';
 
 const CODE_SECTIONS: readonly ModeTabSpec<CodesSection>[] = [
   { id: 'create', label: 'Create', icon: 'grid', owner: 'codes', description: 'Generate QR codes and barcodes' },
   { id: 'check', label: 'Check image', icon: 'scan-text', owner: 'codes', description: 'Read a local PNG or JPEG' },
-  { id: 'batch', label: 'Batch', icon: 'table', owner: 'codes', description: 'Validate CSV/JSON rows and sheet layout' },
+  {
+    id: 'batch',
+    label: 'Batch',
+    icon: 'table',
+    owner: 'codes',
+    description: 'Check rows and export PDF labels or a ZIP of images',
+  },
 ];
 
 const emit = defineEmits<{ dirty: [value: boolean] }>();
@@ -38,6 +45,8 @@ const saving = ref(false);
 
 const eanInput = ref('');
 const barText = ref('');
+const code39Text = ref('');
+const code39Problem = computed(() => (code39Text.value ? code39Error(code39Text.value) : null));
 const urlPlain = ref('');
 const wifi = reactive({ ssid: '', password: '', security: 'WPA' as 'WPA' | 'WEP' | 'nopass', hidden: false });
 const vcard = reactive({ name: '', org: '', email: '', phone: '' });
@@ -76,6 +85,7 @@ const payloadText = computed(() => {
       : `EAN-13 invalid: ${eanResult.value.error ?? 'check digit mismatch'}`;
   }
   if (createType.value === 'code128') return barText.value;
+  if (createType.value === 'code39') return code39Problem.value ? '' : code39Text.value;
   if (createType.value === 'wifi') return wifi.ssid ? buildWifiPayload(wifi.ssid, wifi.password, wifi.security, wifi.hidden) : '';
   if (createType.value === 'vcard') return vcard.name.trim() ? buildVCardPayload(vcard) : '';
   if (createType.value === 'email')
@@ -94,7 +104,7 @@ const activeCode = computed(() => {
   if (createType.value === 'ean13') {
     return eanResult.value.valid ? { symbology: 'ean13', payload: eanResult.value.digits } : null;
   }
-  const symbology = createType.value === 'code128' ? 'code128' : 'qr';
+  const symbology = createType.value === 'code128' || createType.value === 'code39' ? createType.value : 'qr';
   return payloadText.value ? { symbology, payload: payloadText.value } : null;
 });
 
@@ -123,12 +133,19 @@ watch(
 /* ─────────────────────────── Batch ─────────────────────────── */
 const batchRaw = ref('');
 const batchSymbology = ref<BatchSymbology>('ean13');
+const batchFormat = ref<'pdf' | 'svg' | 'png'>('pdf');
 const sheetCols = ref(2);
 const sheetRows = ref(3);
 const sheetMargin = ref(10);
 const sheetGap = ref(4);
 
-const batchResult = computed(() => (batchRaw.value.trim() ? parseBatchInput(batchRaw.value, batchSymbology.value) : null));
+const mapColumns = ref(false);
+const mapping = reactive({ payload: '', label: '', copies: '' });
+const batchResult = computed(() =>
+  batchRaw.value.trim()
+    ? parseBatchInput(batchRaw.value, batchSymbology.value, 500, mapColumns.value ? mapping : undefined)
+    : null,
+);
 const paper = ref('a4');
 const paperW = ref(210),
   paperH = ref(297),
@@ -152,7 +169,7 @@ const layout = computed(() => ({
 const summary = computed(() => (batchResult.value?.ok ? batchResult.value.summary : null));
 const sheetCapacity = computed(() => calculateSheetCapacity({ ...layout.value, totalLabels: summary.value?.totalLabels ?? 0 }));
 watch(
-  [batchResult, layout],
+  [batchResult, layout, batchFormat],
   () => {
     allowSkipped.value = false;
     page.value = 1;
@@ -163,8 +180,8 @@ const canExport = computed(
   () =>
     batchResult.value?.ok &&
     !batchResult.value.truncated &&
-    sheetCapacity.value.fits &&
     summary.value?.totalLabels &&
+    (batchFormat.value === 'pdf' ? sheetCapacity.value.fits : summary.value.totalLabels <= 5000) &&
     (!summary.value.invalidCount || allowSkipped.value),
 );
 const cells = computed(() => {
@@ -197,37 +214,50 @@ async function cancelSheet() {
   if (!job) return;
   try {
     const stopped = await invokeDevTool<boolean>('devtools.cancelSheet', { job });
-    if (job === sheetJob.value) status.value = stopped ? 'Stopping PDF export…' : 'Finishing the current save…';
+    if (job === sheetJob.value) status.value = stopped ? 'Stopping export…' : 'Finishing the current save…';
   } catch (e) {
     status.value = explain(asError(e)).title;
   }
 }
 onBeforeUnmount(() => void cancelSheet());
-async function exportSheet() {
+async function exportBatch() {
   const batch = summary.value;
   if (!batch || !canExport.value || saving.value) return;
   const settings = layout.value;
   const symbology = batchSymbology.value;
-  const records = batch.rows
-    .filter((r) => r.valid)
-    .map(({ row, payload, label, copies }) => ({
-      row,
-      payload: symbology === 'ean13' ? validateEan13(payload).digits : payload,
-      label,
-      copies,
-    }));
+  const format = batchFormat.value;
+  const valid = batch.rows.filter((r) => r.valid);
   saving.value = true;
   try {
-    const grant = await call('pickSave', { name: 'Untitled.pdf' });
+    const grant = await call('pickSave', { name: format === 'pdf' ? 'Untitled.pdf' : 'Untitled.zip' });
     if (!grant) {
       status.value = 'Save cancelled.';
       return;
     }
-    if (section.value !== 'batch' || batch !== summary.value || settings !== layout.value || !canExport.value) {
+    if (
+      section.value !== 'batch' ||
+      batch !== summary.value ||
+      settings !== layout.value ||
+      format !== batchFormat.value ||
+      !canExport.value
+    ) {
       status.value = 'The batch changed. Review it and export again.';
       return;
     }
     sheetJob.value = grant.grant;
+    if (format !== 'pdf') {
+      const records = valid.map(({ row, payload, copies }) => ({ row, payload, copies }));
+      status.value = `Preparing ${batch.totalLabels} ${format.toUpperCase()} images…`;
+      const { images } = await invokeDevTool<{ images: number }>(
+        'devtools.code',
+        { archive: format, symbology, records },
+        [...batchHandles],
+        grant.grant,
+      );
+      status.value = `Saved ${images} ${format.toUpperCase()} ${images === 1 ? 'image' : 'images'} in a ZIP. Excluded rows: ${batch.invalidCount}.`;
+      return;
+    }
+    const records = valid.map(({ row, payload, label, copies }) => ({ row, payload, label, copies }));
     status.value = 'Preparing ' + batch.totalLabels + ' labels…';
     const saved = await invokeDevTool<{ labels: number; pages: number }>(
       'devtools.sheet',
@@ -296,6 +326,7 @@ const dirty = computed(() =>
   Boolean(
     eanInput.value ||
     barText.value ||
+    code39Text.value ||
     urlPlain.value ||
     wifi.ssid ||
     wifi.password ||
@@ -312,6 +343,7 @@ watch(dirty, (v) => emit('dirty', v), { immediate: true });
 function loadExample() {
   if (saving.value) return;
   if (section.value === 'batch') {
+    mapColumns.value = false;
     batchSymbology.value = 'ean13';
     batchRaw.value = 'payload,label,copies\n4006381333931,Item A,1\n4006381333932,Bad check digit,1\n5901234123457,Item B,2';
     status.value = 'Loaded synthetic batch sample.';
@@ -328,11 +360,14 @@ function clear() {
   status.value = '';
   if (section.value === 'check') return resetReading();
   if (section.value === 'batch') {
+    mapColumns.value = false;
+    Object.assign(mapping, { payload: '', label: '', copies: '' });
     batchRaw.value = '';
     return;
   }
   eanInput.value = '';
   barText.value = '';
+  code39Text.value = '';
   urlPlain.value = '';
   Object.assign(wifi, { ssid: '', password: '', security: 'WPA', hidden: false });
   Object.assign(vcard, { name: '', org: '', email: '', phone: '' });
@@ -356,7 +391,7 @@ async function copyOutput() {
 }
 
 async function saveOutput() {
-  if (section.value === 'batch') return exportSheet();
+  if (section.value === 'batch') return exportBatch();
   if (section.value !== 'create') return;
   if (!payloadText.value || saving.value) return;
   saving.value = true;
@@ -403,7 +438,7 @@ defineExpose({ section, createType, loadExample, clear, copyOutput, saveOutput }
       <span class="dt-emblem"><AppIcon name="grid" :size="20" /></span>
       <div class="dt-name">
         <h2 id="devtool-title">QR &amp; Barcodes</h2>
-        <p>Create codes, check images and print PDF label sheets</p>
+        <p>Create codes, check images and export PDF labels or a ZIP of images</p>
       </div>
       <button
         type="button"
@@ -438,6 +473,7 @@ defineExpose({ section, createType, loadExample, clear, copyOutput, saveOutput }
             v-for="t in [
               { id: 'ean13', label: 'EAN-13' },
               { id: 'code128', label: 'Code 128' },
+              { id: 'code39', label: 'Code 39' },
               { id: 'wifi', label: 'Wi-Fi' },
               { id: 'vcard', label: 'vCard' },
               { id: 'url', label: 'Link or text' },
@@ -470,10 +506,16 @@ defineExpose({ section, createType, loadExample, clear, copyOutput, saveOutput }
           <option v-for="(label, id) in encodings" :key="id" :value="id">{{ label }}</option>
         </select>
         <button class="dt-btn framed" :disabled="saving" @click="openBatch">Open CSV or JSON…</button>
-        <span class="dt-hint">Print at actual size. Test one sheet before printing the batch.</span>
         <span class="dt-grow" />
+        <select class="dt-select" v-model="batchFormat" :disabled="saving" aria-label="Batch output">
+          <option value="pdf">PDF labels</option>
+          <option value="svg">SVG images in ZIP</option>
+          <option value="png">PNG images in ZIP</option>
+        </select>
         <button v-if="sheetJob" class="dt-btn framed" @click="cancelSheet">Cancel export</button>
-        <button v-else class="dt-btn accent" :disabled="saving || !canExport" @click="exportSheet">Export PDF…</button>
+        <button v-else class="dt-btn accent" :disabled="saving || !canExport" @click="exportBatch">
+          {{ batchFormat === 'pdf' ? 'Export PDF…' : 'Export ZIP…' }}
+        </button>
       </div>
       <div v-else class="dt-bar dt-actions">
         <span class="dt-chip warn" data-testid="codes-privacy-badge"
@@ -500,6 +542,22 @@ defineExpose({ section, createType, loadExample, clear, copyOutput, saveOutput }
             ><span>Text for the barcode (up to 80 ASCII)</span
             ><input id="u08-bar" v-model="barText" class="dt-input full mono" type="text"
           /></label>
+          <template v-else-if="createType === 'code39'">
+            <label class="util-field">
+              <span>Code 39 (up to 40 characters)</span>
+              <textarea
+                id="u08-code39"
+                v-model="code39Text"
+                class="dt-textarea bordered mono"
+                rows="2"
+                spellcheck="false"
+                :aria-invalid="!!code39Problem"
+                placeholder="0012-AB"
+              />
+            </label>
+            <p v-if="code39Problem" role="alert" class="dt-alert-bar danger">{{ code39Problem }}</p>
+            <p v-else class="dt-hint">Use A–Z, digits, spaces and - . $ / + %. Spaces count. No check digit is added.</p>
+          </template>
           <template v-else-if="createType === 'wifi'">
             <label class="util-field"
               ><span>Network SSID</span><input id="u08-ssid" v-model="wifi.ssid" class="dt-input full" type="text"
@@ -679,15 +737,35 @@ defineExpose({ section, createType, loadExample, clear, copyOutput, saveOutput }
           <select v-model="batchSymbology" class="dt-select" aria-label="Batch code type">
             <option value="ean13">EAN-13</option>
             <option value="code128">Code 128</option>
+            <option value="code39">Code 39</option>
             <option value="qr">QR</option>
           </select>
+          <p v-if="batchSymbology === 'code39'" class="dt-hint">
+            Use up to 40 characters: A–Z, digits, spaces and - . $ / + %. Spaces count.
+          </p>
           <textarea
             v-model="batchRaw"
             aria-label="Batch records"
             class="dt-textarea bordered mono selectable batch-box"
             placeholder="payload,label,copies&#10;4006381333931,Item A,1"
           />
-          <div class="print-box">
+          <label class="dt-label">
+            <input type="checkbox" class="dt-check" v-model="mapColumns" aria-label="Map columns" />
+            Map columns from CSV headers or JSON fields
+          </label>
+          <div v-if="mapColumns" class="design-row">
+            <label class="util-field map-field" v-for="key in ['payload', 'label', 'copies'] as const" :key="key">
+              {{ key === 'payload' ? 'Payload' : key === 'label' ? 'Label' : 'Copies' }}
+              <select class="dt-select" v-model="mapping[key]" :aria-label="key + ' column'">
+                <option value="">
+                  {{ key === 'payload' ? 'Value to encode' : key === 'label' ? 'No label' : 'One per row' }}
+                </option>
+                <option v-for="column in batchResult?.columns" :key="column" :value="column">{{ column }}</option>
+              </select>
+            </label>
+          </div>
+          <div v-if="batchFormat === 'pdf'" class="print-box">
+            <span class="dt-hint">Print at actual size. Test one sheet before printing the batch.</span>
             <div class="design-row">
               <label class="util-field"
                 >Paper<select v-model="paper" class="dt-select">
@@ -734,30 +812,46 @@ defineExpose({ section, createType, loadExample, clear, copyOutput, saveOutput }
               /></label>
             </div>
           </div>
+          <p v-else class="dt-hint">
+            One image per copy, named by source row and copy, without captions. Up to 5,000 images and 64 MiB before and after
+            compression.
+          </p>
         </div>
       </div>
       <div class="dt-divider" aria-hidden="true" />
       <div class="dt-pane">
-        <div class="dt-bar dt-title"><strong>Sheet layout &amp; validation</strong></div>
+        <div class="dt-bar dt-title">
+          <strong>{{ batchFormat === 'pdf' ? 'Sheet layout & validation' : 'ZIP contents & validation' }}</strong>
+        </div>
         <div v-if="batchResult && !batchResult.ok" class="dt-alert-bar danger" role="alert">{{ batchResult.error }}</div>
         <div v-else-if="batchResult && batchResult.ok" class="code-form">
           <p v-if="batchResult.truncated" class="dt-alert-bar warning" role="alert">
             Only the first 500 rows are shown. Split the batch before exporting.
           </p>
-          <p class="dt-hint">
-            Valid: {{ batchResult.summary.validCount }} · Invalid: {{ batchResult.summary.invalidCount }} · Total labels:
-            {{ batchResult.summary.totalLabels }} ·
-            {{
-              sheetCapacity.fits
-                ? `${sheetCapacity.perPage} per sheet · ${sheetCapacity.cellWidthMm} × ${sheetCapacity.cellHeightMm} mm`
-                : sheetCapacity.reason
-            }}
+          <p v-if="batchResult.headerless" class="dt-hint">
+            The first row is included as data. If it contains headings, choose Map columns.
+          </p>
+          <p class="dt-hint" role="status">
+            Valid: {{ batchResult.summary.validCount }} · Invalid: {{ batchResult.summary.invalidCount }} · Repeated values:
+            {{ batchResult.summary.repeatedCount }} ·
+            <template v-if="batchFormat === 'pdf'">
+              Total labels: {{ batchResult.summary.totalLabels }} ·
+              {{
+                sheetCapacity.fits
+                  ? `${sheetCapacity.perPage} per sheet · ${sheetCapacity.cellWidthMm} × ${sheetCapacity.cellHeightMm} mm`
+                  : sheetCapacity.reason
+              }}
+            </template>
+            <template v-else>Total images: {{ batchResult.summary.totalLabels }}</template>
+          </p>
+          <p v-if="batchFormat !== 'pdf' && batchResult.summary.totalLabels > 5000" class="dt-alert-bar danger" role="alert">
+            Split the batch or reduce copies to fit 5,000 images per ZIP.
           </p>
           <label v-if="batchResult.summary.invalidCount" class="dt-label dt-alert-bar warning"
             ><input v-model="allowSkipped" type="checkbox" /> Export valid rows only (exclude
             {{ batchResult.summary.invalidCount }})</label
           >
-          <div class="sheet-sample" v-if="sheetCapacity.fits && sheetCapacity.pageCount">
+          <div class="sheet-sample" v-if="batchFormat === 'pdf' && sheetCapacity.fits && sheetCapacity.pageCount">
             <div
               class="sheet-map"
               aria-hidden="true"
@@ -784,28 +878,40 @@ defineExpose({ section, createType, loadExample, clear, copyOutput, saveOutput }
             <thead>
               <tr>
                 <th>Row</th>
-                <th>Label</th>
+                <th>{{ batchFormat === 'pdf' ? 'Payload' : 'Payload and first file' }}</th>
+                <th v-if="batchFormat === 'pdf'">Label</th>
                 <th>Copies</th>
                 <th>Status</th>
-                <th>Note</th>
               </tr>
             </thead>
             <tbody>
               <tr v-for="r in batchResult.summary.rows" :key="r.row">
                 <td>{{ r.row }}</td>
-                <td>{{ r.label || '—' }}</td>
-                <td>{{ r.copies }}</td>
+                <td class="mono batch-text">
+                  <details v-if="r.valid && r.payload.length > 96">
+                    <summary>{{ Array.from(r.payload).slice(0, 24).join('') }}…</summary>
+                    {{ r.payload }}
+                  </details>
+                  <template v-else>{{ r.payload.length > 96 ? r.payload.slice(0, 96) + '…' : r.payload || '—' }}</template>
+                  <div v-if="batchFormat !== 'pdf' && r.valid" class="muted">{{ r.fileName }}.{{ batchFormat }}</div>
+                </td>
+                <td v-if="batchFormat === 'pdf'" class="batch-text">
+                  {{ r.label.length > 256 ? r.label.slice(0, 256) + '…' : r.label || '—' }}
+                </td>
+                <td>{{ r.copies >= 1 && r.copies <= 100 ? r.copies : '—' }}</td>
                 <td>
                   <span class="dt-chip" :class="r.valid ? 'valid' : 'invalid'">{{ r.valid ? 'Valid' : 'Invalid' }}</span>
+                  <div v-if="r.repeatOf">Repeats row {{ r.repeatOf }}.</div>
+                  <div v-if="r.error">{{ r.error }}</div>
+                  <div v-else-if="r.warning">{{ r.warning }}</div>
                 </td>
-                <td>{{ r.error || (r.warning?.startsWith('JSON') ? r.warning : '—') }}</td>
               </tr>
             </tbody>
           </table>
         </div>
         <div v-else class="dt-blank">
           <b>Paste CSV or JSON records</b
-          ><span>Enter up to 500 rows with payload, label and copies. Choose Load example to try a two-column sheet.</span>
+          ><span>Enter up to 500 rows with payload, label and copies. Choose Load example to try a batch.</span>
         </div>
       </div>
     </div>
@@ -819,6 +925,9 @@ defineExpose({ section, createType, loadExample, clear, copyOutput, saveOutput }
 
 <style scoped src="./workspace.css"></style>
 <style scoped>
+.dt-seg {
+  flex-wrap: wrap;
+}
 .code-form,
 .code-preview {
   display: flex;
@@ -894,11 +1003,31 @@ defineExpose({ section, createType, loadExample, clear, copyOutput, saveOutput }
 }
 .diag-table {
   overflow-wrap: anywhere;
-  table-layout: fixed;
+}
+.diag-table th,
+.diag-table .dt-chip {
+  overflow-wrap: normal;
+}
+.diag-table th:first-child,
+.diag-table th:nth-last-child(2) {
+  width: 1%;
+}
+.diag-table th:last-child {
+  width: 28%;
+}
+.batch-text {
+  white-space: pre-wrap;
 }
 .batch-box {
   flex: 1;
   min-height: 160px;
+}
+.map-field {
+  flex: 1 1 110px;
+  min-width: 0;
+}
+.map-field select {
+  width: 100%;
 }
 .print-box {
   margin-top: auto;

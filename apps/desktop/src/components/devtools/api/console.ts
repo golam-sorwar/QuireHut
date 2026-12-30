@@ -3,6 +3,7 @@ import type { ApiRequest } from '@/bindings/ApiRequest';
 import { MASKED_SECRET } from '@/lib/devtools';
 import type { Reply } from './checks';
 import { coverText } from './cover';
+import type { Outcome } from './outcome';
 
 /** What the console keeps of a request. Its headers, its body and the answer are never part of it. */
 export interface ConsoleLine {
@@ -12,6 +13,7 @@ export interface ConsoleLine {
   address: string;
   /** Nothing while the server has not answered. */
   status?: number;
+  outcome?: Outcome;
   elapsed?: number;
   bytes?: number;
   problem: string;
@@ -45,8 +47,12 @@ export function createConsole() {
     const change = (part: Partial<ConsoleLine>) =>
       (lines.value = lines.value.map((item) => (item.id === id ? { ...item, ...part } : item)));
     return {
-      answered: ({ status, elapsed, bytes }: Reply) => change({ status, elapsed, bytes }),
-      failed: (problem: string) => change({ problem: coverText(problem, secrets).slice(0, longest) }),
+      answered: ({ status, elapsed, bytes }: Reply) => change({ status, elapsed, bytes, outcome: 'answered' }),
+      failed: (problem: string, receipt?: Pick<ConsoleLine, 'outcome' | 'status'>) =>
+        change({
+          problem: coverText(problem, secrets).slice(0, longest),
+          ...(receipt ? { ...receipt, elapsed: Math.max(0, Date.now() - line.at) } : {}),
+        }),
     };
   }
   return { lines, add, clear: () => (lines.value = []) };

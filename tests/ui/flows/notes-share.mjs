@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { lineEnd } from '../keys.mjs';
@@ -83,4 +84,50 @@ export default async function notesShare({ page, view, home, answer, drop, shot 
   await field.getByText('Cupboard').waitFor();
   await until(() => readdirSync(folder).includes('Shopping.md'), 'the new note is saved');
   assert.ok(read('Shopping').includes('## Fridge\n\n- [ ] '));
+
+  // Start the backup while the latest edit may still be waiting for its save.
+  await field.getByText('Cupboard').click();
+  await page.keyboard.press(lineEnd);
+  await page.keyboard.insertText(' shelves');
+  await enter('File');
+  await enter('Back up notebook…');
+  const backup = page.getByRole('dialog', { name: 'Back up notebook' });
+  await backup.getByText(/2 notes · 1 picture/).waitFor();
+  assert.ok(read('Shopping').includes('Cupboard shelves'));
+  await backup.getByText(/Deleted notes, previous versions, drafts/).waitFor();
+  await shot('notebook backup');
+  const saveZip = backup.getByRole('button', { name: 'Save ZIP…' });
+  const review = backup.getByRole('button', { name: 'Review again' });
+  const zip = join(out, 'Copy.zip');
+  writeFileSync(join(folder, 'More.md'), 'New note');
+  await answer(zip);
+  await saveZip.click();
+  await backup.getByText(/The notebook changed/).waitFor();
+  assert.ok(!readdirSync(out).includes('Copy.zip'));
+  await review.click();
+  await backup.getByText(/3 notes · 1 picture/).waitFor();
+  writeFileSync(join(out, 'Old.zip'), 'Keep');
+  await answer(join(out, 'Old.zip'));
+  await saveZip.click();
+  await backup.getByText(/That name is taken/).waitFor();
+  assert.equal(readFileSync(join(out, 'Old.zip'), 'utf8'), 'Keep');
+  await review.click();
+  await answer(zip);
+  await saveZip.click();
+  await backup.getByText('Saved Copy.zip.').waitFor();
+  await backup.getByRole('button', { name: 'Close' }).click();
+  execFileSync('python3', [
+    '-I',
+    '-c',
+    `import sys, pathlib, zipfile
+folder = pathlib.Path(sys.argv[2])
+with zipfile.ZipFile(sys.argv[1]) as z:
+    assert sorted(z.namelist()) == ['Garden.md', 'More.md', 'Shopping.md', 'assets/' + sys.argv[3]]
+    for name in z.namelist():
+        assert z.read(name) == (folder / name).read_bytes()`,
+    zip,
+    folder,
+    readdirSync(join(folder, 'assets'))[0],
+  ]);
+  assert.equal(read('Garden'), before);
 }

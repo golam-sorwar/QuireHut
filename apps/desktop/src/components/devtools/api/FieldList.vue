@@ -2,6 +2,7 @@
 import { nextTick, ref } from 'vue';
 import type { ApiField } from '@/bindings/ApiField';
 import AppIcon from '@/components/AppIcon.vue';
+import { ordinaryFilter } from './credentials';
 import { sensitive, type Secrets } from './request';
 
 const props = defineProps<{ fields: ApiField[]; label: string; secrets: Secrets }>();
@@ -9,9 +10,10 @@ const rows = ref<HTMLElement>();
 function input(event: Event) {
   return (event.target as HTMLInputElement).value;
 }
+const privateName = (name: string) => sensitive(name) && !(props.label === 'Parameter' && ordinaryFilter(name));
 function rename(field: ApiField, index: number, event: Event) {
   field.name = input(event);
-  if (field.kind === 'plain' && sensitive(field.name)) toggle(field, index);
+  if (field.kind === 'plain' && privateName(field.name)) toggle(field, index);
 }
 function change(field: ApiField, event: Event) {
   if (field.kind === 'plain') field.value = input(event);
@@ -65,7 +67,7 @@ async function add() {
           type="checkbox"
           :aria-label="label + ' ' + (index + 1) + ' secret'"
           :checked="field.kind === 'secret'"
-          :disabled="sensitive(field.name)"
+          :disabled="privateName(field.name)"
           @change="toggle(field, index)"
         />
         Secret</label

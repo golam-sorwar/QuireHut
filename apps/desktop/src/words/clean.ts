@@ -29,8 +29,10 @@ export function clean(b: Block): Block {
       const runs = b.runs?.map((r) => ({ ...r, text: words(r.text) }));
       next = { ...b, text: runs ? runs.map((r) => r.text).join('') : text, ...(runs ? { runs } : {}) };
     }
-    if (b.runs?.some((r) => r.footnote && line(r.footnote) !== r.footnote))
-      next = { ...next, runs: next.runs!.map((r) => (r.footnote ? { ...r, footnote: line(r.footnote) } : r)) };
+    for (const key of ['footnote', 'endnote'] as const) {
+      if (b.runs?.some((r) => r[key] && line(r[key]) !== r[key]))
+        next = { ...next, runs: next.runs!.map((r) => (r[key] ? { ...r, [key]: line(r[key]) } : r)) };
+    }
     if (b.picture && line(b.picture.description) !== b.picture.description)
       next = { ...next, picture: { ...b.picture, description: line(b.picture.description) } };
     if (b.comment && words(b.comment) !== b.comment) next = { ...next, comment: words(b.comment) };

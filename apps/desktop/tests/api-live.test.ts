@@ -1,15 +1,19 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { mount, flushPromises } from '@vue/test-utils';
+import { mount, flushPromises, type VueWrapper } from '@vue/test-utils';
 import { reactive } from 'vue';
 import * as bridge from '@/lib/bridge';
 import * as devtools from '@/lib/devtools';
 import { blankProject } from '@/components/devtools/api/request';
+import ApiWorkspace from '@/components/devtools/api/ApiWorkspace.vue';
+import * as dispatch from '@/components/devtools/api/dispatch';
 import Live from '@/components/devtools/api/Live.vue';
 import * as transport from '@/components/devtools/api/live';
 import { safeMessage, replay, type LiveMessage } from '@/components/devtools/api/live';
+import { messageLines, reviewMessages } from '@/components/devtools/api/liveReview';
 
 const line = (id: number, text = 'sample ' + id): LiveMessage => ({ id, at: 1700000000000 + id, kind: 'received', text });
 const input = { ...line(1, '{"number":42}'), method: 'POST', path: '/hooks/visits' };
+const hiddenLine = JSON.stringify({ id: 1, kind: 'received', at: input.at, text: transport.hiddenMessage }) + '\n';
 const inboxToken = 'synthetic-inbox-value';
 afterEach(() => {
   vi.restoreAllMocks();
@@ -27,9 +31,12 @@ function setup() {
     return { connected: true, messages: Array.from({ length: 10000 }, (_, i) => line(i + 1)) };
   });
   const w = mount(Live, {
-    props: { environment: project.environments[0]!, environmentId: 'local', credentials },
+    props: { environment: project.environments[0]!, environmentId: 'local', credentials, known: [] },
     attachTo: document.body,
   });
+  return { w, invoke, ...controls(w) };
+}
+function controls(w: VueWrapper) {
   const field = (name: string) => w.get('[aria-label="' + name + '"]');
   const press = async (name: string) => {
     const button = w.findAll('button').find((b) => b.text().trim() === name || b.attributes('aria-label') === name);
@@ -37,7 +44,7 @@ function setup() {
     await button!.trigger('click');
     await flushPromises();
   };
-  return { w, invoke, field, press };
+  return { field, press };
 }
 it('never connects on mount, typing or tab changes and keeps 10,000 rows smooth with only a visible window', async () => {
   const { w, press, invoke, field } = setup();
@@ -91,6 +98,80 @@ it('sets the webhook reply, inspects a delivery and prepares a local request for
     w.unmount();
   }
   expect(invoke).toHaveBeenCalledWith(expect.objectContaining({ act: 'stop' }));
+});
+it.each([
+  ['CSV', 'name,passwd\na,lavender'],
+  ['CSV with a separator line', 'sep=,\r\nname,passwd\r\na,lavender'],
+  ['multipart form', '--boundary\r\nContent-Disposition: form-data; name="passwd"\r\n\r\nlavender\r\n--boundary--'],
+])('omits a private %s delivery from the view, replay, checks and both kinds of message file', async (_, text) => {
+  const { w, press, invoke, field } = setup();
+  const delivery = { ...input, text };
+  const ordinary = { ...input, id: 2, text: text.replace('passwd', 'colour').replace('lavender', 'blue') };
+  invoke.mockResolvedValueOnce({ connected: true, port: 4528, inboxToken, messages: [delivery, ordinary] });
+  const call = vi.spyOn(bridge, 'call').mockResolvedValue({ grant: 'out' });
+  try {
+    await press('Webhook inbox');
+    await press('Start inbox');
+    await w.get('[data-message="1"]').trigger('click');
+    expect(w.text()).not.toContain('lavender');
+    expect(w.text()).not.toContain('Send again');
+    expect(replay(delivery)).toBeNull();
+    expect(replay(ordinary)?.body).toBe(ordinary.text);
+    await field('Filter messages').setValue('hidden');
+    await press('Save messages');
+    await field('Select message 1').setValue(true);
+    await press('Run check');
+    expect(field('Conversation report').text()).toContain('Skipped: private');
+    await press('Save selected messages with text');
+    const files = call.mock.calls.filter(([name]) => name === 'runTool');
+    expect(files).toHaveLength(2);
+    for (const [, args] of files) expect(args).toMatchObject({ params: { content: hiddenLine } });
+    await press('Stop inbox');
+    await press('WebSocket');
+    invoke.mockResolvedValueOnce({ connected: true, messages: [] });
+    await press('Connect');
+    await field('Message text').setValue(text);
+    await press('Send message');
+    expect(w.get('[role="alert"]').text()).toContain('Remove credentials');
+    expect(invoke.mock.calls.map(([ask]) => ask.act)).not.toContain('send');
+  } finally {
+    w.unmount();
+  }
+});
+it('protects a Basic sign-in from the open project even in an ordinary webhook field', async () => {
+  const encoded = btoa('user:warm');
+  const delivery = { ...input, text: JSON.stringify({ id: encoded }) };
+  vi.spyOn(bridge, 'native', 'get').mockReturnValue(true);
+  vi.spyOn(dispatch, 'configure').mockResolvedValue(undefined);
+  vi.spyOn(transport, 'live').mockResolvedValue({ connected: true, port: 4528, inboxToken, messages: [delivery] });
+  const call = vi.spyOn(bridge, 'call').mockResolvedValue({ grant: 'out' });
+  const w = mount(ApiWorkspace, { attachTo: document.body });
+  const { press, field } = controls(w);
+  try {
+    await press('Sign-in');
+    await field('Sign-in method').setValue('basic');
+    await field('Username').setValue('user');
+    await field('Secret variable').setValue('login');
+    await field('Sign-in secret').setValue('warm');
+    await press('Apply sign-in');
+    await press('Live');
+    await press('Webhook inbox');
+    await press('Start inbox');
+    await w.get('[data-message]').trigger('click');
+    expect(w.text()).not.toContain(encoded);
+    expect(w.text()).not.toContain('Send again');
+    expect(replay(delivery, [encoded])).toBeNull();
+    await field('Select message 1').setValue(true);
+    await press('Save selected messages with text');
+    const file = call.mock.calls.find(([name]) => name === 'runTool')?.[1];
+    expect(file).toMatchObject({ params: { content: hiddenLine } });
+    await field('Message check').setValue('contains');
+    await field('Expected text').setValue(encoded);
+    await press('Run check');
+    expect(w.text()).toContain('non-secret');
+  } finally {
+    w.unmount();
+  }
 });
 it('copies the inbox token only on request and keeps it out of messages, files and replays', async () => {
   vi.useFakeTimers();
@@ -185,6 +266,8 @@ it('does not turn webhook content into environment substitutions on replay', () 
   expect(replay({ ...input, path: '/hooks/{{name}}' })).toBeNull();
   expect(replay({ ...input, text: '[private message]' })).toBeNull();
   expect(replay({ ...input, text: '[binary message]' })).toBeNull();
+  expect(replay({ ...input, text: '*' })).toBeNull();
+  expect(replay({ ...input, text: devtools.MASKED_SECRET })).toBeNull();
   const hidden = safeMessage({ ...input, text: '[private message]' }, []);
   expect(hidden.text).toBe('Message hidden for privacy.');
   expect(hidden).not.toHaveProperty('method');
@@ -208,4 +291,217 @@ it('uses a save grant for just the filtered messages and never serializes the op
   } finally {
     w.unmount();
   }
+});
+it('checks only marked messages in conversation order and saves only the reviewed facts on request', async () => {
+  const { w, press, invoke, field } = setup();
+  const call = vi.spyOn(bridge, 'call').mockResolvedValueOnce({ grant: 'out' }).mockResolvedValueOnce(null);
+  invoke.mockResolvedValueOnce({
+    connected: true,
+    messages: [
+      { ...line(1, '{"orders":[{"item":"violet"}]}'), kind: 'sent' },
+      line(2, 'unselected'),
+      line(3, '{"orders":[{"item":"orange"}]}'),
+      { ...line(4, '42 binary bytes'), kind: 'binary' },
+      line(5, '{"password":"synthetic-only"}'),
+    ],
+  });
+  try {
+    await press('Connect');
+    await w.get('[data-message="2"]').trigger('click');
+    expect(w.text()).not.toContain('Run check');
+    for (const id of [5, 4, 3, 1]) await field('Select message ' + id).setValue(true);
+    await field('Filter messages').setValue('violet');
+    expect(w.text()).toContain('3 outside the filter');
+    await field('Message check').setValue('equals');
+    await field('Message field').setValue('orders.0.item');
+    await field('Expected text').setValue('violet');
+    await press('Run check');
+    const preview = field('Conversation report').element.textContent!;
+    expect(preview).toContain('1 passed · 1 failed · 2 skipped');
+    expect(preview).toMatch(/Message 1 · Sent.*Passed[\s\S]*Message 3 · Received.*Failed/);
+    expect(preview).toContain('Skipped: binary');
+    expect(preview).toContain('Skipped: private');
+    expect(preview).not.toMatch(/Message 2 |unselected|orders|violet|orange|synthetic-only|127\.0\.0\.1/);
+    expect(invoke.mock.calls.map(([ask]) => ask.act)).toEqual(['connect']);
+    expect(call).not.toHaveBeenCalled();
+    await press('Save report');
+    expect(call).toHaveBeenCalledWith('pickSave', { name: 'Conversation.md' });
+    expect(call).toHaveBeenCalledWith('runTool', {
+      kind: 'devtools.save',
+      handles: [],
+      saveGrant: 'out',
+      params: { tool: 'text', content: preview },
+    });
+    await field('Expected text').setValue('orange');
+    expect(w.find('[aria-label="Conversation report"]').exists()).toBe(false);
+    await press('Clear selection');
+    expect(w.text()).not.toContain('Run check');
+  } finally {
+    w.unmount();
+  }
+});
+it('keeps inbox credentials and unrelated messages out of selected exports and rejects private checks', async () => {
+  const { w, press, invoke, field } = setup();
+  const call = vi.spyOn(bridge, 'call').mockResolvedValueOnce({ grant: 'out' }).mockResolvedValueOnce(null);
+  invoke.mockResolvedValueOnce({
+    connected: true,
+    port: 4528,
+    inboxToken,
+    messages: [input, { ...input, ...line(2, 'echo synthetic%2Dinbox%2Dvalue') }, line(3, 'other delivery')],
+  });
+  try {
+    await press('Webhook inbox');
+    await press('Start inbox');
+    await field('Select message 2').setValue(true);
+    await field('Select message 1').setValue(true);
+    await field('Message check').setValue('contains');
+    await field('Expected text').setValue(inboxToken);
+    await press('Run check');
+    expect(w.get('[role="alert"]').text()).toContain('non-secret');
+    expect(w.text()).not.toContain('Save report');
+    expect(call).not.toHaveBeenCalled();
+    await field('Expected text').setValue('number');
+    await press('Run check');
+    const report = field('Conversation report').text();
+    expect(report).toContain('1 passed · 0 failed · 1 skipped');
+    expect(report).not.toMatch(/hooks|visits|number|inbox%2Dvalue/);
+    await press('Stop inbox');
+    await field('Filter messages').setValue('other delivery');
+    await press('Save selected messages with text');
+    const data = call.mock.calls.find(([name]) => name === 'runTool')?.[1] as any;
+    expect(
+      data.params.content
+        .trim()
+        .split('\n')
+        .map((line: string) => JSON.parse(line)),
+    ).toEqual([input, line(2, 'Message hidden for privacy.')]);
+    expect(JSON.stringify(call.mock.calls)).not.toContain(inboxToken);
+    expect(invoke.mock.calls.map(([ask]) => ask.act)).toEqual(['inbox', 'stop']);
+  } finally {
+    w.unmount();
+  }
+});
+it('covers messages newly recognised as private and revokes their previous selection', async () => {
+  const { w, press, invoke, field } = setup();
+  const call = vi.spyOn(bridge, 'call').mockResolvedValueOnce({ grant: 'out' }).mockResolvedValueOnce(null);
+  invoke.mockResolvedValueOnce({ connected: false, messages: [line(1, 'echo lavender')] });
+  try {
+    await press('Connect');
+    await field('Select message 1').setValue(true);
+    await press('Run check');
+    await w.setProps({ credentials: new Map([[{ kind: 'secret', name: 'example' }, 'lavender']]) });
+    expect(w.text()).not.toContain('lavender');
+    expect(w.text()).not.toContain('Save report');
+    await press('Save messages');
+    expect(JSON.stringify(call.mock.calls)).toContain('Message hidden for privacy.');
+    expect(JSON.stringify(call.mock.calls)).not.toContain('lavender');
+  } finally {
+    w.unmount();
+  }
+});
+it.each(['Save messages', 'Save selected messages with text', 'Save report'])(
+  'revokes pending %s and replay when the project recognises a new secret',
+  async (action) => {
+    const { w, press, invoke, field } = setup();
+    const encoded = btoa('user:warm');
+    const delivery = { ...input, text: JSON.stringify({ id: encoded }) };
+    invoke.mockResolvedValueOnce({ connected: true, port: 4528, inboxToken, messages: [delivery] });
+    let approve!: () => void;
+    const call = vi.spyOn(bridge, 'call').mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          approve = () => resolve({ grant: 'out' });
+        }),
+    );
+    try {
+      await press('Webhook inbox');
+      await press('Start inbox');
+      await press('Stop inbox');
+      await w.get('[data-message]').trigger('click');
+      expect(w.text()).toContain('Send again');
+      if (action !== 'Save messages') {
+        await field('Select message 1').setValue(true);
+        await press('Run check');
+        expect(field('Conversation report').text()).toContain('1 passed');
+      }
+      await press(action);
+      // The grant and the new project value arrive in the same turn.
+      approve();
+      await w.setProps({ known: [encoded] });
+      await flushPromises();
+      expect(call.mock.calls.map(([name]) => name)).toEqual(['pickSave']);
+      expect(w.text()).not.toContain('Save report');
+      expect(w.text()).not.toContain('Send again');
+      expect(field('Message').text()).toBe(transport.hiddenMessage);
+      await w.setProps({ known: [] });
+      expect(w.text()).not.toContain(encoded);
+    } finally {
+      w.unmount();
+    }
+  },
+);
+it('does not extend a selection on receipt or publish a stale report after its messages expire', async () => {
+  vi.useFakeTimers();
+  const { w, press, invoke, field } = setup();
+  let approve!: () => void;
+  const call = vi.spyOn(bridge, 'call').mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        approve = () => resolve({ grant: 'out' });
+      }),
+  );
+  invoke
+    .mockResolvedValueOnce({ connected: true, messages: [input] })
+    .mockResolvedValueOnce({ connected: true, messages: [line(2, '{"another":1}')] })
+    .mockResolvedValueOnce({ connected: true, messages: Array.from({ length: 9999 }, (_, i) => line(i + 3)) });
+  try {
+    await press('Event stream');
+    await press('Connect');
+    await field('Select message 1').setValue(true);
+    await press('Run check');
+    const first = field('Conversation report').text();
+    expect(first).toContain('Event stream');
+    await vi.advanceTimersByTimeAsync(400);
+    expect(field('Conversation report').text()).toBe(first);
+    expect((field('Select message 2').element as HTMLInputElement).checked).toBe(false);
+    await press('Save report');
+    await vi.advanceTimersByTimeAsync(400);
+    expect(w.text()).toContain('expired');
+    expect(w.text()).not.toContain('Save report');
+    approve();
+    await flushPromises();
+    expect(call.mock.calls.map(([name]) => name)).toEqual(['pickSave']);
+  } finally {
+    w.unmount();
+  }
+});
+it('checks exact JSON without accepting malformed or ambiguous fields or printing server text', () => {
+  const rows = [line(1, '{"n":9007199254740993}'), line(2, '{"n":0,"n":9007199254740993}'), line(3, '{"n":"broken')];
+  const report = reviewMessages(rows, 'ws', 'equals', 'n', '9007199254740993', []).report;
+  expect(report).toContain('1 passed · 2 failed · 0 skipped');
+  expect(report).toContain('repeated field');
+  expect(report).not.toMatch(/9007199254740993|broken/);
+  expect(reviewMessages([line(1, '{"a.b":null}')], 'ws', 'exists', '["a.b"]', '', []).report).toContain('1 passed');
+  expect(reviewMessages(rows, 'ws', 'exists', 'user.password', '', []).report).toBeUndefined();
+  expect(reviewMessages(rows, 'ws', 'contains', '', 'Bearer synthetic-only', []).report).toBeUndefined();
+  expect(safeMessage({ ...input, path: '/hooks/visits' }, ['hooks/visits']).text).toContain('hidden');
+});
+it('never checks binary descriptions as payloads or adds transport details to the message file', () => {
+  const binary = safeMessage({ ...line(1, '42 binary bytes'), kind: 'binary' }, []);
+  const item = { ...binary, operation: 'not-a-message', headers: ['not-a-header'] };
+  expect(reviewMessages([item], 'ws', 'contains', '', 'binary', []).report).toContain('0 passed · 0 failed · 1 skipped');
+  expect(JSON.parse(messageLines([item])!)).toEqual(line(1, '42 binary bytes'));
+  const unexpected = safeMessage({ ...input, kind: 'binary' }, []);
+  expect(unexpected.text).toBe('[binary message]');
+  expect(replay(unexpected)).toBeNull();
+});
+it('bounds checks by count and UTF-8 size and accounts for escaping in the JSONL file', () => {
+  const rows = Array.from({ length: 100 }, (_, i) => line(i + 1, 'true'));
+  expect(reviewMessages(rows, 'ws', 'json', '', '', []).report).toContain('100 passed');
+  expect(reviewMessages([...rows, line(101)], 'ws', 'json', '', '', []).problem).toContain('100');
+  expect(reviewMessages([], 'ws', 'json', '', '', []).report).toBeUndefined();
+  const big = 'é'.repeat(512 * 1024);
+  expect(reviewMessages([line(1, big), line(2, big), line(3, 'a')], 'ws', 'contains', '', 'a', []).problem).toContain('2 MiB');
+  const escaped = '\u0000'.repeat(1024 * 1024);
+  expect(messageLines([line(1, escaped), line(2, escaped)])).toBeUndefined();
 });

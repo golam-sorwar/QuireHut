@@ -1,21 +1,32 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, useTemplateRef } from 'vue';
+import { computed, nextTick, ref, useTemplateRef, watchPostEffect } from 'vue';
 import DropMenu from '@/components/work/DropMenu.vue';
 import AppIcon from '@/components/AppIcon.vue';
-import { due, later, tomorrow } from './schedule';
-import { finishBoth } from './tasks';
+import { alertTarget, desktopMessage, due, end, later, missedRepeats, tomorrow } from './schedule';
+import { finishBoth, TaskChanged } from './tasks';
 import { notify, openReminder, report } from '@/lib/store';
 import type { Reminder } from '@/bindings/Reminder';
 import type { NoteFile } from '@/bindings/NoteFile';
 import { call } from '@/lib/bridge';
 import { decodeLink } from '../links/place';
 import { openLinked } from '../jump';
-const props = defineProps<{ note?: string }>();
-const items = computed(() => due.value.filter((r) => !props.note || r.note === props.note));
+const props = defineProps<{ note?: string; home?: boolean }>();
+const visible = computed(() => due.value.filter((r) => !props.note || r.note === props.note));
+const items = computed(() => visible.value.map((r) => ({ r, missed: missedRepeats(r) })));
+const review = ref('');
 const announcement = ref('');
 const section = useTemplateRef<HTMLElement>('section');
 const heading = useTemplateRef<HTMLElement>('heading');
 const status = useTemplateRef<HTMLElement>('status');
+watchPostEffect(() => {
+  const target = alertTarget.value;
+  if (!props.home || !target || !section.value) return;
+  const index = visible.value.findIndex((item) => item.id === target.id);
+  const row = section.value.querySelectorAll<HTMLElement>('[data-due-row]')[index];
+  alertTarget.value = undefined;
+  const button = target.action === 'done' ? 'done' : target.action === 'snooze' ? 'later' : '';
+  (button ? row?.querySelector<HTMLElement>(`[data-action="${button}"]`) : row)?.focus();
+});
 const times = (r: Reminder, index: number) => [
   { label: 'In 10 minutes', run: () => void act(r, index, 'later', () => later(r, Date.now(), 10)) },
   { label: 'In 1 hour', run: () => void act(r, index, 'later') },
@@ -46,12 +57,18 @@ async function follow(r: Reminder) {
 async function act(
   r: Reminder,
   index: number,
-  action: 'later' | 'done',
+  action: 'later' | 'done' | 'dismiss',
   run = () => (action === 'later' ? later(r) : finishBoth(r)),
 ) {
   try {
     await run();
-    announcement.value = action === 'later' ? `Reminder snoozed: ${r.title}` : `Reminder marked done: ${r.title}`;
+    review.value = '';
+    announcement.value =
+      action === 'later'
+        ? `Reminder snoozed: ${r.title}`
+        : action === 'dismiss'
+          ? `Reminder ended: ${r.title}`
+          : `Reminder marked done: ${r.title}`;
     await nextTick();
     const rows = section.value?.querySelectorAll<HTMLElement>('[data-due-row]');
     if (rows && rows.length > 0) {
@@ -66,16 +83,19 @@ async function act(
       status.value?.focus();
     }
   } catch (e) {
-    report(e);
+    if (e instanceof TaskChanged) review.value = r.id;
+    else report(e);
   }
 }
 </script>
 <template>
   <section v-if="items.length" ref="section" class="due" aria-label="Due reminders">
     <h2 v-if="!note" ref="heading" tabindex="-1">Due reminders</h2>
-    <div v-for="(r, index) of items" :key="r.id" class="row wrap" data-due-row>
+    <p class="muted">{{ desktopMessage(visible) }} You can only get alerts while QuireHut is running.</p>
+    <div v-for="({ r, missed }, index) of items" :key="r.id" class="row wrap" data-due-row tabindex="-1">
       <strong class="clip grow">{{ r.title }}</strong>
-      <span class="muted">{{ r.shown.at(-1) }} · {{ r.time ?? '09:00' }}</span>
+      <span class="muted">{{ r.shown.at(-1) }} · {{ r.time ?? '09:00' }} {{ r.zone }}</span>
+      <span v-if="missed">{{ missed }} earlier {{ missed === 1 ? 'repeat' : 'repeats' }} missed</span>
       <button v-if="r.note" type="button" class="btn quiet" :aria-label="'Open ' + r.title" @click="follow(r)">Open</button>
       <button
         type="button"
@@ -93,6 +113,10 @@ async function act(
       <button type="button" class="btn" data-action="done" :aria-label="'Mark done: ' + r.title" @click="act(r, index, 'done')">
         Done
       </button>
+      <template v-if="review === r.id">
+        <span role="alert">The task changed or has a copy. Nothing was ticked. Open the note to review it.</span>
+        <button type="button" class="btn" @click="act(r, index, 'dismiss', () => end(r))">End reminder only</button>
+      </template>
     </div>
   </section>
   <p ref="status" class="sr" role="status" aria-live="polite" tabindex="-1">{{ announcement }}</p>

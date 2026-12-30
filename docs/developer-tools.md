@@ -8,6 +8,8 @@ Open **All tools → Developer Tools**. Choose a tool from the list or type a ta
 
 If your copy has **Structured Data** and **Code from JSON** as separate tools, those tasks now share [JSON Studio](#json-studio). Check the [release notes](https://github.com/golam-sorwar/QuireHut/releases) for your version.
 
+Choose **Pin tools** to put shortcuts first for this session. Use the arrow keys to move through the list and Escape to leave it. Unpin a tool to put it back in its usual place.
+
 **Expand workspace** in the top right gives the current tool the whole window. **Restore workspace** or Escape brings back the list without losing your input or the open email. If a dialog or search box is open, close it first. Hover over a compact toolbar button to see its name.
 
 Try **Load example** before pasting your own data. It replaces the example fields. In Email Sandbox, use [Send sample email](#test-emails-locally) instead. Copy and save are manual. Check the output for private information before sharing it.
@@ -18,6 +20,8 @@ JSON Studio combines **Structured Data** and **Code from JSON**. Choose **Load e
 
 In **Table**, select **Open in Spreadsheet Studio** to pass the filtered rows and visible columns into a new tab (keeping leading zeros such as `00042` and long numeric identifiers). **Create sample data** makes five rows using the table shape, **Send sample email** delivers to a running local Email Sandbox project, and **Show original data** returns to the source.
 
+For a list inside a reply, choose **Records**, then the list you need. Open **Sheet types** to keep a column as text. Ordinary numbers can be used in sums. In an editable sheet a missing field leaves a blank cell. A row with no fields shows `Missing` so it survives saving. Empty text shows as `""` and a null value as `null`. Text that could be mistaken for one of these values appears in quotes, such as `"null"`. Keep the original JSON. Large tables open for review only.
+
 ![JSON Studio with the nine tools in the sidebar and an order formatted beside its source](screenshots/json-studio.png)
 
 ### Format and check JSON
@@ -27,7 +31,7 @@ In **Table**, select **Open in Spreadsheet Studio** to pass the filtered rows an
 3. For a syntax error, inspect the first reported line and column. If **Review fixes** appears, compare the proposal with your input before choosing **Apply fixes**. **Undo** restores the previous input after an applied change.
 4. Choose **Copy** or **Save…** on the result. **Copy input** takes the source instead. Save work you need before closing the tab. Only appearance preferences are remembered.
 
-To check the shape of the data, paste a local JSON Schema under **Format → Options**. The supported draft 2020-12 rules are `type`, `properties`, `required`, `items` and boolean `additionalProperties`. Unsupported rules and references stop the check.
+To check the shape of the data, paste a local JSON Schema under **Format → Options**. You can use `type`, `properties`, `required`, `items`, `additionalProperties`, true or false, and references to definitions inside the same schema. Select an issue to find it in the input. Unsupported rules, missing definitions and outside references stop the check. QuireHut downloads nothing.
 
 ### Explore, edit or export a selection
 
@@ -39,15 +43,21 @@ To check the shape of the data, paste a local JSON Schema under **Format → Opt
 
 In **Compare**, put the second document in **Compare against JSON**. Try `{"qty":1}` and `{"qty":1.0}`. **Semantic** treats the numbers as equal and ignores object key order. **As written** shows the spelling change. Its whitespace option ignores spacing outside strings.
 
-Arrays normally compare in order. If records move, set **Match arrays by** to a unique field such as `id`. With no matching field, semantic comparison can export a JSON Patch that replaces the entire root. Review the scope before using it.
+Arrays normally compare in order. If records move, set **Match arrays by** to a unique field such as `id`. For a patch, clear that choice. In **Options**, choose JSON Patch or Merge Patch. Check the scope and preview before applying. Merge Patch deletes a field set to null. Use JSON Patch to store an actual null.
+
+To try a patch you already have, use **Format → Paste a patch…**. JSON Patch accepts add, remove, replace, test, move and copy. A failed test stops the whole patch and leaves your input unchanged. Preview the result before applying. **Undo** restores the earlier input. Save a separate file to keep the changes.
 
 ### Convert formats or generate code
+
+For a large **.jsonl** or **.ndjson** file, choose **Open**. Above 2 MiB the editor stays unchanged. QuireHut checks each line, counts empty or invalid lines and lists the first 50 rejected line numbers. **Cancel inspection** leaves partial counts. Use UTF-8 and split records larger than 1 MiB. This checks the spelling of the data, not whether it meets a schema.
+
+Under **Convert → Other format**, choose **Transform** to pick a list and map fields to new names. A missing field stops the result. **Copy recipe** and **Paste recipe** reuse your choices. To make examples, select **Sample data**, supply a local schema or template and set a count and seed. Some rules cannot produce a sample. Simplify the rules or lower the count.
 
 **Convert** supports YAML, TOML, simple XML, CSV and JSON Lines. Choose the format and check the direction arrow. **Use as input** moves the result to the editor and reverses the direction. CSV options include the delimiter, header, flattened objects and text for null values. Imported CSV fields are strings. Spreadsheet formulas get a protective apostrophe on export.
 
 Check numbers, dates and key order after YAML or TOML conversion. XML import drops the root name and comments and groups repeated tags into arrays. Namespaces, mixed content and attributes other than `type` are unsupported.
 
-**Generate Code** offers TypeScript, Dart, PHP, SQL, JSON Schema, Python, Go, Rust, C#, Java, Kotlin and Swift. **Options** changes with the target. For example, choose nested models for TypeScript or Dart, a PHP namespace, or a SQL dialect and statement type. Swift accepts flat records of scalar values. Check optional fields, large numbers and database constraints. QuireHut infers from your sample and never runs the generated code.
+**Generate Code** offers TypeScript, Dart, PHP, SQL, JSON Schema, Python, Go, Rust, C#, Java, Kotlin and Swift. **Options** changes with the target. For example, choose nested models, a PHP namespace, or a SQL dialect and statement type. For Swift, use a sample with one known type per field and list. If a column mixes large integers with decimals, select a narrower sample. Check optional fields, numeric ranges and database constraints. QuireHut never runs the generated code.
 
 Use the [JSON Studio shortcuts](shortcuts.md#developer-tools) to find and replace, jump to a line, beautify, process or save. Drag the divider or focus it and use the arrow keys to resize the panes.
 
@@ -139,9 +149,9 @@ Open a message and choose **Expand workspace** to compare widths without losing 
 | HTML | Check the layout at desktop and mobile widths. Compare widths, change zoom or try the dark preview. Remote images and scripts stay blocked. Embedded images are optional. |
 | Text | Check the plain-text alternative and whether the instructions make sense without pictures. |
 | Source | Inspect the HTML markup behind the preview. |
-| Headers | Compare the SMTP transaction with the message headers. A Bcc marker identifies a recipient found only in the transaction. |
-| Raw | Check the original message when a part or attachment looks wrong. |
-| HTML checks | Find unsupported or partially supported features and their source lines. The local [Can I email](https://www.caniemail.com/) data covers Apple Mail, Gmail, Outlook and Yahoo Mail. The preview approximates the layout. |
+| Headers | Compare the SMTP transaction with the message headers. A Bcc marker identifies a recipient found only in the transaction. Sender authentication shows what the headers claim. It cannot verify the sender. |
+| Raw | Inspect the outline of message parts and the original message. Check the original if the outline is incomplete. |
+| HTML checks | Compare the words in HTML and plain text. Look for missing anchors and embedded images. Links to other sites are never opened or tested. Choose a line number to see the source. The local [Can I email](https://www.caniemail.com/) data covers Apple Mail, Gmail, Outlook and Yahoo Mail. The preview approximates the layout. |
 | Spam analysis | Review the local [SpamAssassin](https://spamassassin.apache.org/) rules that matched and their points. This estimate cannot predict delivery or verify sender authentication. |
 | Dev tools | Copy a verification code with its leading zeros, inspect uncertain matches, find reset or activation links, or download the message as EML. |
 
@@ -176,12 +186,12 @@ Review retention for age, message count, total bytes and attempt history. Check 
 
 ## QR & Barcodes {#qr-barcodes}
 
-Use **Create** for a QR code, an EAN-13 barcode or a Code 128 barcode. Choose **Check image** to read a saved picture, or **Batch** to check a list and export printable PDF labels.
+Use **Create** for QR, EAN-13, Code 39 or Code 128. Choose **Check image** to read a saved picture, or **Batch** to check a list and export printable PDF labels.
 
 ### Create and save a code
 
 1. Choose **Create → Link or text**. Enter `https://example.test/order/42`. You can also prepare a Wi-Fi connection, contact, email, phone number, text message or calendar event. QuireHut never opens a link, joins a network, calls or sends a message.
-2. For a barcode, choose **EAN-13** and try `4006381333931`. Enter 12 digits to calculate the last digit. **Code 128** accepts up to 80 printable ASCII characters.
+2. For a barcode, choose **EAN-13** and try `4006381333931`. Enter 12 digits to calculate the last digit. **Code 39** keeps leading zeros and accepts up to 40 uppercase letters, digits, spaces or `- . $ / + %`. Leave out the start and end marks. **Code 128** accepts up to 80 printable ASCII characters.
 3. Choose **Save SVG…** for a scalable picture or **Save PNG…** for a bitmap. The print sizing guide estimates physical size. Changing the guide does not resize the saved picture. The separate text controls copy or save the code content or validation message.
 
 **Keep Wi-Fi codes private.** The text preview hides the password, but the code and copied or saved payload can contain it. **Clear** in Create removes the fields for every code type.
@@ -193,6 +203,8 @@ Use **Create** for a QR code, an EAN-13 barcode or a Code 128 barcode. Choose **
 Choose **Check image → Open image** and select the PNG you saved or another supported [PNG or JPEG](limits.md#developer-tools). QuireHut compares the decoded type and text with the current Create form when possible. Choose **Show decoded text** only when it is safe to display. Check the printed code at the intended size too.
 
 ### Print a batch of labels {#plan-a-batch}
+
+For a list with different headings, choose **Map columns**. Pick the value to encode, the label and the number of copies from CSV headings or top-level JSON fields. Put long identifiers in quotes in JSON. Check repeated values before printing. A repeat can be intentional and still prints.
 
 Choose **Batch**, pick a code type and choose **Open CSV or JSON…** or paste a list. Select the encoding beside Open for older files. Use one CSV line per record or a JSON array of records. For EAN-13, try the sample below.
 
@@ -207,6 +219,8 @@ payload,label,copies
 3. Review the numbered layout. Numbers refer to the source rows and do not print. Fix invalid entries or check **Export valid rows only** to accept the exclusion count. Split lists over 500 records first.
 4. Choose **Export PDF…**. **Cancel export** stops work before the new PDF is put in place. If a code or caption will not fit, try fewer columns or a shorter label. The whole export stops if a row cannot be printed safely.
 5. Print one page at actual size. Check the spacing on your paper and scan a sample. Codes and captions can contain private information.
+
+For individual pictures, choose **SVG images in ZIP** or **PNG images in ZIP** instead of PDF. Check the list and choose **Export ZIP…**. Each copy has its own picture, named by the source row and copy number. Captions stay out of the pictures. **Cancel export** leaves the previous file in place.
 
 ![Eight valid labels on two sheets with two exclusions confirmed and a numbered layout of the first page](screenshots/developer-labels.png)
 
@@ -228,6 +242,8 @@ payload,label,copies
 
 Use the tabs above the input to move between these utilities and [Text & Encoding](#text-encoding). **Clear** affects the active utility. Selecting another tab keeps its draft.
 
+- **Number bases** converts whole numbers between binary, octal, decimal and hexadecimal. Choose the input base first. Long numbers keep all their digits.
+- In **Regex**, check named groups and add examples that should match or fail. Review the replacement before copying it. In **Cron**, use a sixth field at the start for seconds. When the clocks change, the preview explains skipped or repeated times. For a starting time, include the difference from UTC, such as `2026-10-25T01:30:00+01:00`.
 - **Regex** — Try `order-(\d+)` with `order-42 order-73`. Select the second match to inspect `73`. Enter `id:$1` to preview a replacement before **Apply**. Read any [search limit](limits.md#developer-tools) notice before relying on the result.
 - **UUID** — Choose random **v4** or time-ordered **v7**, set a count from 1 to 500 and choose **Generate**. Changing uppercase, hyphens or the output format keeps the same IDs. Copy one or save the list as text, CSV or JSON.
 - **Unix Time** — Try `1735689600` in seconds or `1735689600000` in milliseconds. Both give midnight UTC on 1 January 2025. Choose a time zone to check the local date. **Batch** takes one value per line. Check warnings for skipped or repeated local times when the clocks change.
@@ -251,6 +267,10 @@ For a variable named host, write <code v-pre>{{host}}</code>. Type two opening b
 
 ### Read an answer
 
+To compare later replies, open **Expected**, choose **Preview expected answer** and check the covered values before saving. QuireHut keeps the status and covered JSON for this request and environment until the project closes. Choose **Ignore** on a difference to skip that field at that exact place. Expand **Ignored fields** to see what changed and which choices no longer apply. **Restore** includes a field again. The comparison accepts complete JSON up to 2 MiB and shows up to 100 differences. It cannot check covered values.
+
+After a lost reply, use **Review remaining**. Check the server before choosing to repeat any write. Changing **Rows at once** or **Stop at the first failure** keeps the results. **Start over** clears them after confirmation and can repeat earlier writes.
+
 The answer stands beside the request or, with **Response below**, under it. **Body** shows it with colours. **Raw** shows it unchanged, **Table** as rows and **Preview** draws a web page without running or loading anything in it. Search finds text. **Fold** opens a list where you can copy the path or the value of an entry. A path joins names with dots, such as `0.stock.shop`. A name with a dot, space or quote stands in brackets, such as `["a.b"]`. Checks and kept values read the same paths. **Compare** shows what changed since one of the last five answers, or against an example of your mock server. Only the answers you see are kept, until you choose another request.
 
 ### See what was sent
@@ -269,12 +289,20 @@ A request to another server can follow up to ten redirects. Check the redirect l
 
 ### Import and run
 
-1. **Import** a cURL request, Postman 2.1 or Insomnia collection, OpenAPI 3 JSON or YAML description, or HAR recording. Review what will replace the open project. Recognised credentials become empty secret fields. Supported Postman assertions become checks. Other scripts are skipped and never run.
+For a request that should ignore the cookie jar, choose **Headers → Omit session cookies**. This neither sends stored cookies nor changes them when the reply arrives. Cookies entered by hand still go out. The choice resets when you reopen the project.
+
+After a run, choose attempts in the **Report** column and select **Review report**. Save Markdown, open it for editing or send the summary to Document Studio. It lists numbered attempts, times, statuses and outcomes without names, addresses or bodies. The other export formats still include the whole run.
+
+1. **Import** a cURL request, Postman 2.1 or Insomnia collection, OpenAPI 3 JSON or YAML description, or HAR recording. Use **Compare with this project** to review matches, additions, conflicts and missing requests. **Add new requests** leaves your existing requests and checks alone. Recognised credentials become empty secret fields. Supported Postman assertions become checks. Other scripts are skipped and never run.
 2. In **Checks**, test the status, time, a header, a field, a count or the shape of the answer. In **Before and after**, keep a returned field such as `id` for the next request in the row.
-3. Choose **Run folder** and select a CSV or sample rows if needed. Review every destination. Requests run in order within a row. Start with one row at a time for writes. A small chart shows how long each answer took. Open a failed request from the results or save a table, HTML or JUnit report.
+3. Choose **Run folder** and select a CSV or sample rows if needed. Check which values each request needs. Review every destination. Requests run in order within a row. Start with one row at a time for writes. Group the results by request, status or outcome. Check an uncertain write on the server before repeating it. **Review report** shows numbered attempts without addresses or private answers. Save Markdown or send it to a note or document. Save the table for all attempts. HTML and JUnit reports are also available.
 4. Use **Open as table** to inspect records. For a large list of records or a CSV answer, choose **Send to → Spreadsheet Studio**. Your secret values and fields such as **password** are covered in both. A short value in an everyday column such as **code** or **state** stays readable, unless it is one of your secret values. Check the columns there and save a copy if you want to keep it. Field checks and combined answer tables need small text answers, up to 2 MiB. Large answers open in sections. Downloads can have known secret values masked, which can change binary files. Verify a download before using it.
 
-**File → Export project** saves a copy of the project. **API guide** offers OpenAPI, Postman, cURL, HTML, Markdown and PDF. Check ordinary examples and names before sharing. **History** keeps summaries without addresses. Choose one to see its details, and save any answers you need separately.
+For a nested answer, choose **List for table** first. **Send to → Spreadsheet Studio** opens small lists for editing. Large tables open for review. Use **Open in JSON Studio** to filter the records before making a spreadsheet. Check the covered copy before sharing. **Copy original** and **Download original** require a separate review.
+
+**File → Export project** saves a copy of the project. In **API guide**, choose Markdown, HTML or PDF and tick the requests to include. OpenAPI, Postman and cURL exports always include every request. Check examples and names before sharing. **History** keeps summaries without addresses. Choose one to see its details, and save any answers you need separately.
+
+Search **History** for `Request 2` to find attempts for the second request at the time of sending. **Send**, **Run** and **Schema** tell you what started it. Numbers can repeat across projects or change when you reorder requests. Earlier entries may have no number.
 
 For **GraphQL**, choose it as the body type and press **Schema → Read fields from the server**. Search the fields and add one to your request. The server is asked only when you press the button. Some servers don’t answer this question.
 

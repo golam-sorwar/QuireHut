@@ -16,6 +16,7 @@ import { documents, isDocument } from '@/documents/kinds';
 import { incoming } from '@/words/inbox';
 import { usePlace } from '@/notes/jump';
 import { templates, type Template } from '@/words/templates';
+import ImportText from '@/words/ImportText.vue';
 import Shown from '@/words/Shown.vue';
 import { rememberCover, covers } from '@/documents/preview';
 
@@ -26,6 +27,9 @@ incoming.delete(props.id);
 const source = computed(() => props.files[0]);
 /** A Word file opens ready to write in. Other kinds open in the reader. */
 const word = computed(() => /\.docx$/i.test(source.value?.name ?? ''));
+const plain = computed(
+  () => source.value?.info?.type === 'document' && source.value.info.format === 'txt' && /\.txt$/i.test(source.value.name),
+);
 const editing = ref(!!sent.value || word.value);
 const useSent = ref(!!sent.value);
 // A view stays once it was open, so going to the other one keeps the place, the undo steps and unsaved words.
@@ -257,6 +261,7 @@ const similar = computed(() => warnings.value.some((w) => w.code === 'fonts-miss
     <template v-if="problem"
       ><h2>{{ problem.title }}</h2>
       <p>{{ problem.next }}</p>
+      <ImportText v-if="plain" :file="source" :disabled="loading" />
       <button class="btn primary" type="button" :disabled="loading" @click="load">Try again</button></template
     >
     <template v-else
@@ -286,6 +291,7 @@ const similar = computed(() => warnings.value.some((w) => w.code === 'fonts-miss
         <PdfEditor :tab="reader" preview @save-preview="save()">
           <template #previewActions>
             <component :is="ExportText" v-if="ExportText" :tab="reader" />
+            <ImportText v-if="plain" :file="source" :disabled="saving" />
             <button v-if="word && !refusal" type="button" class="btn write" :disabled="saving" @click="write">Edit a copy</button>
             <button type="button" class="btn" :disabled="saving" @click="save(true)">Edit as PDF</button>
             <button type="button" class="btn primary" :disabled="saving" @click="save()">Save as PDF</button>

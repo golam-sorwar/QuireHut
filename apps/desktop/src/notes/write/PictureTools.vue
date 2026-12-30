@@ -2,8 +2,12 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch } from 'vue';
 import AppIcon from '@/components/AppIcon.vue';
 import ModalDialog from '@/components/ModalDialog.vue';
+import PictureEdit from '@/components/PictureEdit.vue';
 import type { MdChange } from '@/bindings/MdChange';
-import type { Span } from '@/lib/markdown/text';
+import { put, type Span } from '@/lib/markdown/text';
+import type { Linked } from '@/lib/markdown/links';
+import type { PictureCopy } from '@/lib/pictureEdit';
+import { forEditing, local, store } from '../pictures';
 import { leafAt } from './edits';
 import type FinishedText from './FinishedText.vue';
 import { beside, described, pictureAt, resized, widthOf } from './pictures';
@@ -24,8 +28,9 @@ const {
   () => props.field.focus(),
 );
 const start = computed(() => {
-  if (props.selection.end !== props.selection.start) return -1;
-  const leaf = leafAt(props.field.text(), props.selection.end);
+  const { start, end } = props.selection;
+  const leaf = leafAt(props.field.text(), start);
+  if (end !== start && (leaf?.start !== start || leaf.end !== end)) return -1;
   return leaf?.kind === 'picture' ? leaf.start + (leaf.marks.length ? 1 : 0) : -1;
 });
 const mode = ref<'size' | 'words' | 'text' | 'busy'>('size'),
@@ -40,9 +45,11 @@ const mode = ref<'size' | 'words' | 'text' | 'busy'>('size'),
   spot = shallowRef({ left: '0px', top: '0px' }),
   corner = shallowRef<{ left: string; top: string }>();
 const picture = computed(() => (start.value < 0 ? null : pictureAt(props.field.text().l, start.value)));
+const editing = shallowRef<Linked>();
 const on = computed(
   () =>
     !!picture.value &&
+    !editing.value &&
     !props.off &&
     !gone.value &&
     !!props.field.spot &&
@@ -139,6 +146,28 @@ async function unlook() {
   if (asked) void enter('Show it in full size');
   else props.field.focus();
 }
+function edit() {
+  asked = !!bar.value?.contains(document.activeElement);
+  editing.value = picture.value ?? undefined;
+}
+async function useCopy(copy: PictureCopy) {
+  const x = editing.value;
+  if (!x || props.locked || x !== picture.value) throw new Error();
+  // Change only this destination, not its caption, spacing, attributes or other uses of the same asset.
+  const from = x.range.start + x.words.length + 4;
+  const offset = props.field.text().l.slice(from, x.range.end).indexOf(x.address);
+  if (offset < 0) throw new Error();
+  const address = await store(copy.data);
+  if (props.locked || x !== picture.value || x !== editing.value || address === x.address) throw new Error();
+  editing.value = undefined;
+  make(put(from + offset, from + offset + x.address.length, address, x.range.start));
+}
+function endEdit() {
+  if (!editing.value) return;
+  editing.value = undefined;
+  if (asked) void enter('Crop and compress');
+  else props.field.focus();
+}
 /** Text recognition works on this computer, with the languages from Settings. */
 async function read() {
   const reference = picture.value?.address;
@@ -198,6 +227,7 @@ onMounted(() => {
 });
 onBeforeUnmount(() => {
   turn++;
+  editing.value = undefined;
   window.removeEventListener('resize', again);
   document.removeEventListener('scroll', again, true);
 });
@@ -230,6 +260,7 @@ defineExpose({
       :style="spot"
       @mousedown="(e) => (e.target as HTMLElement).tagName !== 'INPUT' && e.preventDefault()"
       v-on="reach"
+      @keydown.f6.stop.prevent="field.focus()"
       @keydown.esc.stop.prevent="cancel"
     >
       <form v-if="mode === 'words'" class="row" @submit.prevent="written">
@@ -272,6 +303,17 @@ defineExpose({
         <button type="button" class="btn quiet" title="Caption" aria-label="Caption" :disabled="locked" @click="write">
           <AppIcon name="edit-text" :size="18" />
         </button>
+        <button
+          v-if="picture && local.test(picture.address)"
+          type="button"
+          class="btn quiet"
+          title="Crop and compress"
+          aria-label="Crop and compress"
+          :disabled="locked || mode === 'busy'"
+          @click="edit"
+        >
+          <AppIcon name="crop" :size="18" />
+        </button>
         <button type="button" class="btn quiet" title="Full size" aria-label="Show it in full size" @click="look">
           <AppIcon name="resize" :size="18" />
         </button>
@@ -302,6 +344,7 @@ defineExpose({
       @pointerup="drop"
       @pointercancel="drop"
     />
+    <PictureEdit v-if="editing" :load="(canvas) => forEditing(editing!.address, canvas)" :apply="useCopy" @close="endEdit" />
     <ModalDialog v-if="full" :title="picture?.title || picture?.words || 'Picture'" wide @close="unlook">
       <div class="picture-full"><img :src="full" :alt="picture?.words ?? ''" /></div>
       <div class="row picture-done"><button type="button" class="btn primary" @click="unlook">Close</button></div>

@@ -28,6 +28,8 @@ const none: Indents = { indent: 0, right: 0, first: 0 };
 const unit = computed(() => settings.units);
 /** What a mark that is being moved says. Nothing in the document changes before it is let go. */
 const held = ref<{ mark: Mark; value: number }>();
+const focused = ref<Mark>();
+const hint = computed(() => held.value?.mark ?? focused.value);
 const paper = computed((): Paper => {
   const h = held.value;
   if (h?.mark === 'leftMargin') return { ...props.paper, left: h.value };
@@ -53,6 +55,25 @@ const place = (mark: Mark) => {
 };
 const value = (mark: Mark) =>
   mark === 'leftMargin' ? paper.value.left : mark === 'rightMargin' ? paper.value.right : indents.value[mark];
+// The margin handles sit one button width away from the indents. Leave their numbers clear at every zoom.
+const scale = computed(() => {
+  const width = dots(paper.value.width);
+  const handles = props.margins
+    ? [
+        place('leftMargin') + (dots(paper.value.left) < 40 ? 28 : -28),
+        place('rightMargin') + (dots(paper.value.right) < 40 ? -28 : 28),
+      ]
+    : [];
+  let end = 0;
+  return ticks(paper.value, unit.value).filter((t) => {
+    if (!t.label) return true;
+    const x = dots(t.at),
+      half = t.label.length * 3 + 2;
+    if (x - half < end || x + half > width || handles.some((h) => Math.abs(h - x) < half + 2)) return false;
+    end = x + half;
+    return true;
+  });
+});
 function to(mark: Mark, at: number) {
   const p = props.paper;
   const place = turned(mark) ? p.left + p.binding + (p.width - p.right - at) : at;
@@ -133,7 +154,7 @@ function key(e: KeyboardEvent, mark: Mark) {
       }"
     />
     <span
-      v-for="t of ticks(paper, unit)"
+      v-for="t of scale"
       :key="t.at"
       :class="['tick', { half: t.half, whole: t.label !== undefined }]"
       :style="{ left: dots(t.at) + 'px' }"
@@ -144,7 +165,7 @@ function key(e: KeyboardEvent, mark: Mark) {
       v-for="m of marks"
       :key="m"
       type="button"
-      :class="['mark', m, { held: held?.mark === m }]"
+      :class="['mark', m, { held: held?.mark === m, inside: m.endsWith('Margin') && dots(value(m)) < 40 }]"
       :style="{ left: place(m) + 'px' }"
       role="slider"
       :aria-label="names[m]"
@@ -154,16 +175,20 @@ function key(e: KeyboardEvent, mark: Mark) {
       :aria-valuetext="said(value(m), unit)"
       :title="names[m] + ': ' + said(value(m), unit)"
       :disabled="disabled"
+      @focus="focused = m"
+      @blur="focused = undefined"
       @pointerdown="press($event, m)"
       @keydown="key($event, m)"
     />
-    <output v-if="held" class="said" :style="{ left: place(held.mark) + 'px' }">{{ said(held.value, unit) }}</output>
+    <output v-if="hint" class="said" aria-hidden="true" :style="{ left: `clamp(64px, ${place(hint)}px, 100% - 64px)` }">
+      {{ held ? '' : names[hint] + ': ' }}{{ said(value(hint), unit) }}
+    </output>
   </div>
 </template>
 <style scoped>
 .ruler {
   position: relative;
-  height: 22px;
+  height: 56px;
   background: var(--stage);
   border: 1px solid var(--line);
   border-radius: 3px;
@@ -180,18 +205,18 @@ function key(e: KeyboardEvent, mark: Mark) {
 }
 .tick {
   position: absolute;
-  top: 9px;
+  top: 26px;
   width: 1px;
   height: 4px;
   background: var(--line);
 }
 .tick.half {
-  top: 8px;
+  top: 25px;
   height: 6px;
   background: var(--muted);
 }
 .tick.whole {
-  top: 6px;
+  top: 23px;
   width: 30px;
   height: 10px;
   transform: translateX(-50%);
@@ -201,8 +226,8 @@ function key(e: KeyboardEvent, mark: Mark) {
 /* The part that can be taken hold of is larger than what is drawn. */
 .mark {
   position: absolute;
-  width: 14px;
-  height: 11px;
+  width: 28px;
+  height: 28px;
   transform: translateX(-50%);
   padding: 0;
   border: 0;
@@ -213,8 +238,14 @@ function key(e: KeyboardEvent, mark: Mark) {
 .mark::before {
   content: '';
   position: absolute;
-  inset: 0 2px;
+  inset: 6px 7px;
   background: var(--ink);
+}
+@media (forced-colors: active) {
+  .mark::before {
+    forced-color-adjust: none;
+    background: ButtonText !important;
+  }
 }
 .mark:hover::before,
 .mark.held::before,
@@ -231,7 +262,7 @@ function key(e: KeyboardEvent, mark: Mark) {
   top: 0;
 }
 .first::before {
-  bottom: 3px;
+  bottom: 10px;
   clip-path: polygon(0 0, 100% 0, 100% 40%, 50% 100%, 0 40%);
 }
 .indent,
@@ -240,29 +271,32 @@ function key(e: KeyboardEvent, mark: Mark) {
 }
 .indent::before,
 .right::before {
-  top: 3px;
+  top: 10px;
   clip-path: polygon(50% 0, 100% 60%, 100% 100%, 0 100%, 0 60%);
 }
 /* Beside the text, as the marks of a paragraph usually stand at the same place. */
 .leftMargin,
 .rightMargin {
-  top: 0;
-  height: 22px;
-  width: 10px;
-  transform: translateX(calc(-100% - 7px));
+  top: 14px;
 }
-.rightMargin {
-  transform: translateX(7px);
+.leftMargin,
+.rightMargin.inside {
+  transform: translateX(-150%);
+}
+.rightMargin,
+.leftMargin.inside {
+  transform: translateX(50%);
 }
 .leftMargin::before,
 .rightMargin::before {
-  inset: 3px 4px;
+  inset: 2px 12px;
   background: var(--muted);
 }
 .said {
   position: absolute;
   z-index: 1;
-  top: 26px;
+  pointer-events: none;
+  top: 60px;
   padding: 4px 8px;
   transform: translateX(-50%);
   white-space: nowrap;

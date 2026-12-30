@@ -3,11 +3,23 @@ import type { NoteFile } from '@/bindings/NoteFile';
 import { remembered } from '@/components/work/panels';
 import { alerts } from '../reminders/schedule';
 import { followIds, idNow, notebook, problem, type NoteList } from '../notebook';
-import { factOf, folderOf, glance, groupsOf, inside, ordered, reminderLabel, treeOf, type Order } from '../organize';
+import {
+  factOf,
+  folderOf,
+  glance,
+  groupsOf,
+  inside,
+  ordered,
+  reminderLabel,
+  tagged,
+  tagTree,
+  treeOf,
+  type Order,
+} from '../organize';
+import { isDaily, searchRule, unfiled } from './search';
 
 export const smart = ['Open tasks', 'Pictures', 'This week'] as const;
 const isSmart = (label: string) => (smart as readonly string[]).includes(label);
-const isDaily = (n: NoteFile) => /^\d{4}-\d{2}-\d{2}$/.test(n.title);
 
 /** The notes of the open folder: what is chosen on the left, what is searched for, and what the list shows. */
 export function useNotes() {
@@ -24,8 +36,11 @@ export function useNotes() {
     searchError = ref('');
   const groups = computed(() => groupsOf(books.value?.notes ?? []));
   const tree = computed(() => treeOf(groups.value.folders));
+  const tags = computed(() => tagTree(books.value?.notes ?? []));
   const order: Ref<Order> = remembered('notes.order', 'Last changed');
-  const facts = computed(() => (query.value.trim() ? matches.value?.facts : books.value?.facts) ?? {});
+  const rule = computed(() => searchRule(query.value));
+  const book = computed(() => (rule.value.text ? matches.value : books.value));
+  const facts = computed(() => book.value?.facts ?? {});
   /** A folder that fills itself. */
   function fits(label: string, n: NoteFile) {
     const fact = books.value?.facts?.[n.id];
@@ -88,7 +103,7 @@ export function useNotes() {
   }
   function saveSearch() {
     const value = query.value.trim();
-    if (value && !searches.value.includes(value)) void updateSearches([...searches.value, value]);
+    if (value && !rule.value.error && !searches.value.includes(value)) void updateSearches([...searches.value, value]);
   }
 
   // ---- what the list shows ----
@@ -96,19 +111,24 @@ export function useNotes() {
     const b = books.value;
     if (!b) return 0;
     if (label === 'All') return b.notes.length;
+    if (label === 'To sort') return b.notes.filter(unfiled).length;
     if (label === 'Pinned') return b.notes.filter((n) => n.pinned).length;
     if (label === 'Deleted') return b.deleted.length;
     if (label === 'Daily pages') return b.notes.filter(isDaily).length;
     if (isSmart(label)) return b.notes.filter((n) => fits(label, n)).length;
     return (label === 'Due' ? due : done).value.length;
   }
-  const shown = computed(() => ordered(some(), order.value));
-  function some() {
-    const book = query.value.trim() ? matches.value : books.value;
-    if (!book) return [];
+  const shown = computed(() => {
+    const { filters, error } = rule.value;
+    if (!book.value || error) return [];
+    const list = some(book.value);
+    return ordered(filters.length ? list.filter((n) => filters.every((test) => test(n, facts.value[n.id]))) : list, order.value);
+  });
+  function some(book: NoteList) {
     if (folder.value) return book.notes.filter((n) => inside(folderOf(n), folder.value));
     if (filter.value === 'Daily pages') return book.notes.filter(isDaily);
-    if (tag.value) return book.notes.filter((n) => n.tags.includes(tag.value));
+    if (filter.value === 'To sort') return book.notes.filter(unfiled);
+    if (tag.value) return book.notes.filter((n) => tagged(n, tag.value));
     if (filter.value === 'Deleted') return book.deleted;
     if (isSmart(filter.value)) return book.notes.filter((n) => fits(filter.value, n));
     if (filter.value === 'Pinned') return book.notes.filter((n) => n.pinned);
@@ -123,7 +143,7 @@ export function useNotes() {
   function find() {
     clearTimeout(searchTimer);
     const own = ++serial;
-    const text = query.value.trim();
+    const text = rule.value.error ? '' : rule.value.text;
     finding.value = !!text;
     searchError.value = '';
     matches.value = undefined;
@@ -181,6 +201,7 @@ export function useNotes() {
     due,
     done,
     query,
+    rule,
     filter,
     tag,
     folder,
@@ -189,6 +210,7 @@ export function useNotes() {
     searchError,
     groups,
     tree,
+    tags,
     order,
     facts,
     times,

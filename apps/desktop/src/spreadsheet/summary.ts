@@ -15,6 +15,7 @@ export interface Measure {
 }
 export interface Config {
   calculated?: Calculation;
+  currencyColumn?: number;
   rows: number;
   columns: number;
   values: number;
@@ -29,6 +30,7 @@ export interface Detail {
 }
 export interface Aggregate {
   sample?: { row: number; value: number }[];
+  mixedCurrencies?: boolean;
   columns: string[];
   rows: { label: string; values: (number | null)[]; total: number | null }[];
   totals: (number | null)[];
@@ -121,19 +123,21 @@ export function suggest(labels: string[]): Config {
 }
 
 // Small sheets can include pasted or cleaned rows without any corresponding file.
-// Send the three fields only, using the current source order and visible columns.
+// Project only the fields needed for the calculation, in the current view order.
 export async function project(view: SheetView, config: Config, detail?: Detail) {
   const ids = view.rows.filter((r) => r > view.heading);
   if (ids.length > 100000) throw Error('Filter the rows before making a summary.');
   const at = (i: number) => view.columns[i - 1]!;
+  const currency = !detail && config.calc !== 'count' && config.currencyColumn ? at(config.currencyColumn) : undefined;
   let chars = 0;
   const data = ids.map((r) => {
     const row = config.rows ? view.text(r, at(config.rows)) : 'All rows';
     const col = config.columns ? view.text(r, at(config.columns)) : '';
     const value = config.calc === 'count' || config.values === -1 ? '' : (view.cell(r, at(config.values))?.raw ?? '');
-    chars += row.length + col.length + value.length + 10;
+    const code = currency === undefined ? undefined : (view.cell(r, currency)?.raw ?? '');
+    chars += row.length + col.length + value.length + 10 + (code === undefined ? 0 : code.length + 3);
     if (chars > 2_000_000) throw Error('Filter the rows before making a summary.');
-    return [row, col, value];
+    return code === undefined ? [row, col, value] : [row, col, value, code];
   });
   const result = await call('runTool', {
     kind: 'sheet.aggregate',

@@ -2,6 +2,8 @@
 /** Local Email Sandbox: SMTP capture, inbox inspection, project setup, simulations and diagnostics. */
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, useTemplateRef, watch } from 'vue';
 import AppIcon from '@/components/AppIcon.vue';
+import MailParts from '@/components/MailParts.vue';
+import MailReview from '@/components/MailReview.vue';
 import MailSpam from '@/components/MailSpam.vue';
 import MailSupport from '@/components/MailSupport.vue';
 import SendTo from '@/components/work/SendTo.vue';
@@ -34,6 +36,7 @@ import {
   formatHostPort,
 } from '@/lib/emailSandbox';
 import { analyseSpam, type SpamReport } from '@/lib/spam';
+import { senderReports } from '@/lib/mailReview';
 import { MAIL_FAMILIES, findFeatures, supportReport } from '@/lib/mailSupport';
 import { bytes, explain } from '@/lib/format';
 import { mailEvents, notify } from '@/lib/store';
@@ -1972,9 +1975,12 @@ onUnmounted(() => {
                   tracking pixels stay blocked; a light/dark switch is not an email-client compatibility test.
                 </p>
               </template>
-              <pre v-else-if="detailTab === 'text'" class="code-card selectable" data-testid="mail-plain-text">{{
-                detail.text || 'No plain-text part.'
-              }}</pre>
+              <template v-else-if="detailTab === 'text'">
+                <p v-if="detail.text && detail.validation.some((v) => v.code === 'missing-plain-text')" class="note warn">
+                  No plain-text alternative. This text was generated from HTML.
+                </p>
+                <pre class="code-card selectable" data-testid="mail-plain-text">{{ detail.text || 'No plain-text part.' }}</pre>
+              </template>
               <!-- prettier-ignore -->
               <pre v-else-if="detailTab === 'html'" class="code-card selectable" data-testid="mail-source">{{ sourceParts[0] || (sourceLine ? '' : 'No HTML part.') }}<mark v-if="sourceLine" ref="sourceMark">{{ sourceParts[1] || ' ' }}</mark>{{ sourceParts[2] }}</pre>
               <template v-else-if="detailTab === 'headers'">
@@ -2005,6 +2011,16 @@ onUnmounted(() => {
                     </tbody>
                   </table>
                 </section>
+                <section class="card stack" aria-label="Sender authentication">
+                  <h3>Sender authentication</h3>
+                  <p class="hint">Reported by the message headers, not verified here. A sender can supply these headers.</p>
+                  <ul class="other-checks">
+                    <li v-for="report in senderReports(detail.headers)" :key="report.method">
+                      <strong>{{ report.method }}: {{ report.result }}</strong
+                      ><span>{{ report.about }}</span>
+                    </li>
+                  </ul>
+                </section>
                 <section class="card stack" aria-label="Email headers">
                   <h3>Email headers</h3>
                   <p class="hint">As they arrived. A real mail server may add or change some on the way.</p>
@@ -2031,6 +2047,7 @@ onUnmounted(() => {
                 </section>
               </template>
               <template v-else-if="detailTab === 'raw'">
+                <MailParts :raw="detail.raw" />
                 <p class="hint">
                   Display copy of the captured message. Use <strong>Save EML…</strong> for the exact original bytes.
                 </p>
@@ -2040,6 +2057,7 @@ onUnmounted(() => {
                 <MailSpam :report="spam.report" :state="spam.state" @again="checkSpam" />
               </template>
               <template v-else-if="detailTab === 'checks'">
+                <MailReview :detail="detail" @line="showLine" />
                 <MailSupport :found="usedFeatures" @line="showLine" />
                 <section
                   v-if="detail.validation.length || detail.parseWarnings?.length || oddLinks.length"

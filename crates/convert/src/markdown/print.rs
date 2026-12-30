@@ -133,6 +133,8 @@ pub(super) struct Job<'a> {
 impl<'a> Job<'a> {
     pub fn writer(&self, target: Target, ink: &'a mut Ink, beside: &'a mut Beside) -> Result<Writer<'a>> {
         let paper = Sheet::new(self.paper, self.options)?;
+        // The same files can be used for a still copy and a web page that plays them.
+        beside.stills.clear();
         let files = beside
             .files
             .iter()
@@ -342,6 +344,7 @@ impl Writer<'_> {
             out.push(Warning::new(code, detail));
         }
         out.extend(self.beside.warnings(MESSAGES));
+        super::web::dropped(self.doc, &mut out);
         if self.cleaner.removed {
             out.push(Warning::new(
                 "active-content-removed",
@@ -650,7 +653,9 @@ impl Writer<'_> {
             Block::Html => {
                 let text: String = b.inlines.iter().map(|n| n.text.as_str()).collect();
                 let beside = &mut *self.beside;
-                self.out += &self.cleaner.put(&text, floor, &mut |a| beside.picture(a));
+                self.out += &self
+                    .cleaner
+                    .put(&text, floor, &mut |a| beside.picture(a, self.target == Target::Word));
             }
             Block::Definitions => {
                 self.out += "<dl>";
@@ -1066,14 +1071,7 @@ impl Writer<'_> {
         };
         let alt = parse::words(&list[i + 1..list[i].next as usize]);
         let address = &self.doc.tree().assets[asset as usize].address;
-        // Pictures inside the text may be vector ones, which are not written into another document unread.
-        let own = address
-            .strip_prefix("data:image/")
-            .filter(|k| {
-                self.target == Target::Pages || ["png;", "jpeg;", "jpg;", "gif;"].iter().any(|n| k.starts_with(n))
-            })
-            .map(|_| address.clone());
-        match own.or_else(|| self.beside.picture(address)) {
+        match self.beside.picture(address, self.target == Target::Word) {
             Some(d) => {
                 let _ = write!(
                     self.out,
@@ -1084,9 +1082,14 @@ impl Writer<'_> {
                 );
             }
             None => {
-                let name = &self.doc.tree().assets[asset as usize].name;
-                let words = if alt.is_empty() { name.clone() } else { alt };
-                let _ = write!(self.out, "<span style=\"color:#9a6700\">[{}]</span>", esc(&words));
+                let words = if !alt.is_empty() {
+                    &alt
+                } else if address.starts_with("data:") {
+                    "Picture"
+                } else {
+                    &self.doc.tree().assets[asset as usize].name
+                };
+                let _ = write!(self.out, "<span style=\"color:#9a6700\">[{}]</span>", esc(words));
             }
         }
     }
@@ -1144,7 +1147,9 @@ impl Writer<'_> {
                 },
                 Kind::Html => {
                     let beside = &mut *self.beside;
-                    self.out += &self.cleaner.put(&n.text, 0, &mut |a| beside.picture(a));
+                    self.out += &self
+                        .cleaner
+                        .put(&n.text, 0, &mut |a| beside.picture(a, self.target == Target::Word));
                 }
                 Kind::Note { label, number, .. } => self.note(label, *number),
                 Kind::Citation { items, narrative } => match self.sources.citation(items, *narrative) {

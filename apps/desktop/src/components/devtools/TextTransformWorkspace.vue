@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /** Redesigned Text & Utilities workspace shell for Transform (complete Base64 workflow) and Lines. */
-import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onDeactivated, reactive, ref, watch } from 'vue';
 import { encodings, type Encoding, type ReadEncoding, type TextRead } from '@/lib/devtools/files';
 import AppIcon from '@/components/AppIcon.vue';
 import ModeBar from './ModeBar.vue';
@@ -16,6 +16,7 @@ import {
 import { TEXT_UTILITIES_MODES, type TextUtilitiesMode } from '@/lib/devtools/navigation';
 import {
   DEFAULT_LINE_OPTIONS,
+  STEP_LABELS,
   buildQueryString,
   computeTextStats,
   formatTextStats,
@@ -23,7 +24,6 @@ import {
   parseQueryString,
   parseSafePreset,
   runHtmlEntities,
-  runPipeline,
   runUrlTransform,
   serializeSafePreset,
   stepLabelFor,
@@ -37,6 +37,7 @@ import {
   type LineSortMode,
   type PipelineStep,
   type PipelineStepKind,
+  type PipelineRunResult,
   type UnicodeNormalizationForm,
 } from '@/lib/devtools/textTransforms';
 import { copyToClipboard, invokeDevTool } from '@/lib/devtools';
@@ -138,9 +139,58 @@ const lineOpts = reactive({
 
 const pipelineSteps = ref<PipelineStep[]>([]);
 const presetName = ref('My text pipeline');
+const pipelineActive = computed(() => props.activeMode === 'transform' && transformKind.value === 'pipeline');
+const stepKind = ref<PipelineStepKind>('hex-encode');
+const keyNeeded = computed(
+  () => pipelineActive.value && pipelineSteps.value.some((step) => step.enabled && step.kind === 'hmac-sha256'),
+);
+const hmacKey = ref('');
+const debuggerRows = ref<PipelineRunResult['steps']>([]);
+const presets: { name: string; kinds: PipelineStepKind[] }[] = [
+  { name: 'Gzip to hex', kinds: ['gzip', 'hex-encode'] },
+  { name: 'Read Gzip hex', kinds: ['hex-decode', 'gunzip', 'utf8-decode'] },
+  { name: 'Read UTF-8 hex', kinds: ['hex-decode', 'utf8-decode'] },
+  { name: 'Hash hex bytes', kinds: ['hex-decode', 'sha256'] },
+  { name: 'Read URL text', kinds: ['url-decode'] },
+];
 let stepSeq = 1;
 
+function libraryPreset(event: Event) {
+  const menu = event.target as HTMLSelectElement;
+  const preset = presets.find((item) => item.name === menu.value);
+  if (!preset) return;
+  menu.value = '';
+  if (pipelineSteps.value.length + preset.kinds.length > 32) {
+    status.value = 'Remove steps first. A pipeline holds up to 32 steps.';
+    return;
+  }
+  pipelineSteps.value.push(
+    ...preset.kinds.map((kind) => ({ id: `step-${stepSeq++}`, kind, enabled: true, label: STEP_LABELS[kind] })),
+  );
+}
+
+async function suggestClipboard() {
+  try {
+    const text = (await navigator.clipboard.readText()).slice(0, 4096).trim();
+    if (!pipelineActive.value) return;
+    const guess = /^1f8b08/i.test(text)
+      ? 'Read Gzip hex'
+      : /^[a-f0-9\s]+$/i.test(text)
+        ? 'Read UTF-8 hex'
+        : /%[a-f0-9]{2}/i.test(text)
+          ? 'Read URL text'
+          : '';
+    status.value = guess ? `Try “${guess}” from the preset library. Input unchanged.` : 'No suggestion. Input unchanged.';
+  } catch {
+    status.value = 'Could not read the clipboard. Paste into the input instead.';
+  }
+}
+
 function addPipelineStep(kind: PipelineStepKind) {
+  if (pipelineSteps.value.length >= 32) {
+    status.value = 'A pipeline holds up to 32 steps.';
+    return;
+  }
   pipelineSteps.value.push({
     id: `step-${stepSeq++}`,
     kind,
@@ -220,6 +270,7 @@ async function loadPreset() {
       return;
     }
     presetName.value = parsed.name;
+    hmacKey.value = '';
     pipelineSteps.value = parsed.steps;
     transformKind.value = 'pipeline';
     status.value = `Loaded preset “${parsed.name}” (${parsed.steps.length} steps).`;
@@ -273,11 +324,11 @@ interface ComputedOutput {
 
 function evaluateCurrent(): ComputedOutput {
   const text = currentState.value.text;
-  if (!text) {
+  if (!text || pipelineActive.value) {
     return {
       ok: true,
       output: '',
-      inputBytes: 0,
+      inputBytes: byteLengthUtf8(text),
       outputBytes: 0,
       error: null,
       errorOffset: null,
@@ -407,41 +458,89 @@ function evaluateCurrent(): ComputedOutput {
       warnings: res.warnings,
     };
   }
-  if (transformKind.value === 'stats') {
-    const output = formatTextStats(computeTextStats(text));
-    return {
-      ok: true,
-      output,
-      inputBytes: byteLengthUtf8(text),
-      outputBytes: byteLengthUtf8(output),
-      error: null,
-      errorOffset: null,
-      errorLine: null,
-      errorColumn: null,
-      warnings: [],
-    };
-  }
-  const pipe = runPipeline(text, pipelineSteps.value);
+  const output = formatTextStats(computeTextStats(text));
   return {
-    ok: pipe.ok,
-    output: pipe.output,
+    ok: true,
+    output,
     inputBytes: byteLengthUtf8(text),
-    outputBytes: byteLengthUtf8(pipe.output),
-    error: pipe.error,
+    outputBytes: byteLengthUtf8(output),
+    error: null,
     errorOffset: null,
     errorLine: null,
     errorColumn: null,
-    warnings: pipe.warnings,
+    warnings: [],
   };
 }
 
 const committed = ref<ComputedOutput>(evaluateCurrent());
 const stale = ref(false);
+const running = ref(false);
+let worker: Worker | undefined;
+let timeout: ReturnType<typeof setTimeout> | undefined;
+function stopPipeline() {
+  clearTimeout(timeout);
+  worker?.terminate();
+  worker = undefined;
+  running.value = false;
+}
+
+function cancelPipeline() {
+  stopPipeline();
+  stale.value = true;
+  status.value = 'Pipeline stopped. Input unchanged.';
+}
+
+onBeforeUnmount(stopPipeline);
+onDeactivated(() => {
+  hmacKey.value = '';
+  if (running.value) cancelPipeline();
+});
+watch(keyNeeded, (needed) => {
+  if (!needed) hmacKey.value = '';
+});
 
 function runNow() {
+  stopPipeline();
+  status.value = '';
+  debuggerRows.value = [];
   committed.value = evaluateCurrent();
   stale.value = false;
-  if (committed.value.error) status.value = '';
+  if (!pipelineActive.value || !pipelineSteps.value.length) return;
+  const fail = (error: string) => {
+    stopPipeline();
+    committed.value = { ...committed.value, ok: false, error };
+  };
+  if (committed.value.inputBytes > BASE64_MAX_INPUT_BYTES) return fail('Pipeline input exceeds 2 MiB.');
+  if (keyNeeded.value && (!hmacKey.value || hmacKey.value.length > 4096)) return fail('Enter a key of 1 to 4,096 characters.');
+  try {
+    const job = new Worker(new URL('../../lib/devtools/pipeline.worker.ts', import.meta.url), { type: 'module' });
+    worker = job;
+    running.value = true;
+    timeout = setTimeout(() => fail('Pipeline took too long. Try fewer steps or less input.'), 10000);
+    job.onmessage = ({ data }: MessageEvent<PipelineRunResult>) => {
+      if (worker !== job) return;
+      stopPipeline();
+      debuggerRows.value = data.steps;
+      committed.value = {
+        ...committed.value,
+        ok: data.ok,
+        output: data.output,
+        outputBytes: byteLengthUtf8(data.output),
+        error: data.error,
+        warnings: data.warnings,
+      };
+    };
+    job.onerror = () => {
+      if (worker === job) fail('Could not run this pipeline.');
+    };
+    job.postMessage({
+      input: currentState.value.text,
+      steps: JSON.parse(JSON.stringify(pipelineSteps.value)),
+      key: keyNeeded.value ? hmacKey.value : '',
+    });
+  } catch {
+    fail('The pipeline worker is unavailable.');
+  }
 }
 
 watch(
@@ -464,6 +563,7 @@ watch(
     escapeDirection,
     lineOpts,
     pipelineSteps,
+    hmacKey,
   ],
   (_next, prev) => {
     status.value = '';
@@ -471,6 +571,8 @@ watch(
     if (live.value || modeChanged) {
       runNow();
     } else {
+      stopPipeline();
+      debuggerRows.value = [];
       stale.value = true;
     }
   },
@@ -558,6 +660,7 @@ function undo() {
 }
 
 function clear() {
+  hmacKey.value = '';
   if (!currentState.value.text && !currentState.value.file) return;
   replaceText('');
   findText.value = '';
@@ -896,7 +999,7 @@ defineExpose({
         class="dt-btn"
         aria-label="Clear"
         title="Clear"
-        :disabled="!currentState.text && !currentState.file"
+        :disabled="!currentState.text && !currentState.file && !hmacKey"
         @click="clear"
       >
         <AppIcon name="trash" :size="15" /><span class="bar-word">Clear</span>
@@ -1028,8 +1131,29 @@ defineExpose({
             </div>
           </template>
           <template v-else-if="transformKind === 'pipeline'">
+            <select v-model="stepKind" class="dt-select" aria-label="Pipeline step">
+              <option v-for="(label, kind) in STEP_LABELS" :key="kind" :value="kind">{{ label }}</option>
+            </select>
+            <button type="button" class="dt-btn framed" data-testid="add-step-btn" @click="addPipelineStep(stepKind)">
+              Add step
+            </button>
+            <select class="dt-select" aria-label="Preset library" @change="libraryPreset">
+              <option value="">Append preset…</option>
+              <option v-for="p in presets" :key="p.name">{{ p.name }}</option>
+            </select>
+            <button type="button" class="dt-btn framed" data-testid="suggest-clipboard" @click="suggestClipboard">
+              Suggest from clipboard
+            </button>
             <button type="button" class="dt-btn framed" @click="savePreset">Save preset…</button>
             <button type="button" class="dt-btn framed" @click="loadPreset">Load preset…</button>
+            <label v-if="keyNeeded" class="dt-label"
+              >HMAC key (UTF-8, not saved)<input
+                v-model="hmacKey"
+                type="password"
+                class="dt-input"
+                autocomplete="off"
+                spellcheck="false"
+            /></label>
           </template>
           <button
             v-if="transformKind !== 'stats' && transformKind !== 'pipeline'"
@@ -1063,7 +1187,8 @@ defineExpose({
 
         <span class="dt-grow" />
 
-        <button v-if="stale || !live" type="button" class="dt-btn accent" data-testid="process-btn" @click="runNow">
+        <button v-if="running" type="button" class="dt-btn framed" @click="cancelPipeline">Cancel</button>
+        <button v-else-if="stale || !live" type="button" class="dt-btn accent" data-testid="process-btn" @click="runNow">
           Process
         </button>
         <label class="dt-label">
@@ -1083,6 +1208,40 @@ defineExpose({
         </button>
       </div>
 
+      <div v-if="pipelineActive && pipelineSteps.length" class="dt-options pipeline-list">
+        <div v-for="(step, idx) in pipelineSteps" :key="step.id" class="dt-bar">
+          <label class="dt-label"
+            ><input v-model="step.enabled" type="checkbox" class="dt-check" />{{ idx + 1 }}. {{ step.label }}</label
+          >
+          <button
+            type="button"
+            class="dt-btn"
+            :aria-label="`Move step ${idx + 1} up`"
+            :disabled="!idx"
+            @click="moveStep(idx, -1)"
+          >
+            Up
+          </button>
+          <button
+            type="button"
+            class="dt-btn"
+            :aria-label="`Move step ${idx + 1} down`"
+            :disabled="idx === pipelineSteps.length - 1"
+            @click="moveStep(idx, 1)"
+          >
+            Down
+          </button>
+          <button type="button" class="dt-btn" :aria-label="`Remove step ${idx + 1}`" @click="removeStep(idx)">Remove</button>
+          <details v-if="debuggerRows[idx] && step.enabled">
+            <summary>
+              {{ debuggerRows[idx]!.inputBytes }} → {{ debuggerRows[idx]!.outputBytes }} bytes ·
+              {{ debuggerRows[idx]!.error ? 'Failed' : debuggerRows[idx]!.binary ? 'Hex preview' : 'Text preview' }}
+            </summary>
+            <code class="selectable">{{ debuggerRows[idx]!.error || debuggerRows[idx]!.preview }}</code>
+          </details>
+        </div>
+        <span class="dt-option-note">First 200 characters or 100 bytes per preview. Each step is limited to 2 MiB.</span>
+      </div>
       <div v-if="settings" class="dt-bar dt-options" data-testid="options-panel">
         <div class="dt-option-group">
           <label class="dt-label"
@@ -1155,17 +1314,7 @@ defineExpose({
             >{{ pipelineSteps.length }} step{{ pipelineSteps.length === 1 ? '' : 's' }} · Presets omit input text &amp;
             secrets.</span
           >
-          <button
-            v-for="(step, idx) in pipelineSteps"
-            :key="step.id"
-            type="button"
-            class="dt-btn framed"
-            @click="step.enabled = !step.enabled"
-          >
-            {{ idx + 1 }}. {{ step.label }} ({{ step.enabled ? 'on' : 'off' }})
-          </button>
-          <button type="button" class="dt-btn framed" @click="moveStep(pipelineSteps.length - 1, -1)">Move last up</button>
-          <button type="button" class="dt-btn framed" @click="removeStep(pipelineSteps.length - 1)">Remove last</button>
+          <label class="dt-label">Preset name<input v-model="presetName" class="dt-input" maxlength="80" /></label>
         </div>
         <div class="dt-option-group">
           <label class="dt-label">
@@ -1320,7 +1469,8 @@ defineExpose({
           </button>
         </div>
 
-        <div v-if="result.output" class="dt-editor-wrap">
+        <div v-if="running" class="dt-blank" role="status">Running pipeline…</div>
+        <div v-else-if="result.output" class="dt-editor-wrap">
           <pre
             ref="outputMirror"
             class="dt-mirror selectable"
@@ -1368,6 +1518,7 @@ defineExpose({
 
     <footer class="dt-bar dt-status" role="status" aria-live="polite" data-testid="devtools-status">
       <span v-if="status">{{ status }}</span>
+      <span v-else-if="running" class="dt-chip">Running pipeline…</span>
       <span v-else-if="stale" class="dt-chip warn">Preview paused</span>
       <span v-else-if="!result.ok && result.error" class="dt-chip invalid">1 error</span>
       <span v-else-if="currentState.text" class="dt-chip valid">✓ Valid</span>
@@ -1387,3 +1538,13 @@ defineExpose({
 </template>
 
 <style scoped src="./workspace.css"></style>
+<style scoped>
+.pipeline-list {
+  max-height: 150px;
+  padding: 4px;
+}
+.pipeline-list code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+</style>

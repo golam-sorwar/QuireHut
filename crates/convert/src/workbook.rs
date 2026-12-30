@@ -11,8 +11,8 @@ use crate::{
     office,
 };
 use ff_core::{
-    protocol::JSON_LIMIT, DataCellType, DataImportOptions, DataRow, DataSourceKind, DataTable, FfError, Result,
-    SheetCell, SheetContent, SheetInfo, SheetKind, SheetLook, SheetRow, WorkbookSummary,
+    protocol::JSON_LIMIT, DataImportOptions, DataRow, DataSourceKind, DataTable, FfError, Result, SheetCell,
+    SheetContent, SheetInfo, SheetKind, SheetLook, SheetRow, WorkbookSummary,
 };
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -307,6 +307,26 @@ fn missing() -> FfError {
     FfError::damaged("A sheet is missing. Choose another workbook.")
 }
 
+const MACRO_NOTICE: &str = "Macros are not run. Check the saved values.";
+
+/// The windowed reader keeps only the workbook index. Record package evidence before discarding the other parts.
+#[derive(Default)]
+struct WorkbookParts {
+    macros: bool,
+    links: bool,
+    connections: bool,
+}
+
+impl WorkbookParts {
+    fn inspect(&mut self, name: &str) {
+        let path = name.to_ascii_lowercase();
+        self.macros |= path.rsplit('/').next() == Some("vbaproject.bin")
+            || path.starts_with("xl/macrosheets/") && path.ends_with(".xml");
+        self.links |= path.starts_with("xl/externallinks/") && path.ends_with(".xml");
+        self.connections |= path == "xl/connections.xml";
+    }
+}
+
 struct Book<'a> {
     pack: Pack<'a>,
     rels: Rels,
@@ -322,14 +342,40 @@ struct Book<'a> {
 
 impl<'a> Book<'a> {
     fn open(bytes: &'a [u8]) -> Result<Self> {
-        let mut pack = Pack::open(bytes)?;
-        let mut notices = Vec::new();
-        if office::check_archive(bytes)? {
-            notices.push("Macros are not run. Check the saved values.".into());
+        let pack = Pack::open(bytes)?;
+        let mut parts = WorkbookParts {
+            macros: office::check_archive(bytes)?,
+            ..Default::default()
+        };
+        for name in pack.names() {
+            parts.inspect(&name);
         }
+        Self::from_index(pack, parts)
+    }
+
+    fn from_index(mut pack: Pack<'a>, mut parts: WorkbookParts) -> Result<Self> {
         let (index, rels) = xlsx::index(&mut pack)?;
         let doc = tree(&index)?;
         let root = doc.root_element();
+        // Relationships also cover custom part names. Never open the targets or expose their addresses.
+        for rel in rels.values() {
+            match rel.kind.as_str() {
+                "vbaProject" | "xlMacrosheet" | "xlIntlMacrosheet" => parts.macros = true,
+                "externalLink" => parts.links = true,
+                "connections" => parts.connections = true,
+                _ => {}
+            }
+        }
+        let mut notices = Vec::new();
+        if parts.macros {
+            notices.push(MACRO_NOTICE.into());
+        }
+        if parts.links || root.path("externalReferences/externalReference").is_some() {
+            notices.push("External links are not updated.".into());
+        }
+        if parts.connections {
+            notices.push("Data connections are not refreshed.".into());
+        }
         let late = root.kid("workbookPr").and_then(|p| p.at("date1904")).is_some_and(on);
         let mut sheets = vec![];
         let mut targets = HashSet::new();
@@ -701,11 +747,10 @@ impl Delimited {
         let start = records.partition_point(|r| r.source_row <= header);
         // Keep inference bounded even for a sparse input with one unusually wide record.
         let end = records.len().min(start + MAX_CELLS / self.columns.max(1));
-        let meta = transform::infer_columns(
-            &vec![String::new(); self.columns],
-            &records[start..end],
-            &date_convention,
-        );
+        let headings = records[..start].last().filter(|r| r.source_row == header);
+        let kinds = csv::kinds(self.columns, &records[start..end], &date_convention, |i| {
+            headings.and_then(|r| r.cells.get(i)).map_or("", String::as_str)
+        });
         let mut rows = Vec::with_capacity(records.len());
         for r in records {
             let mut cells = Vec::new();
@@ -716,12 +761,7 @@ impl Delimited {
                 let kind = if r.source_row <= header {
                     SheetKind::Text
                 } else {
-                    match meta[i].inferred {
-                        DataCellType::Number | DataCellType::Decimal => SheetKind::Number,
-                        DataCellType::Date => SheetKind::Date,
-                        DataCellType::Boolean => SheetKind::Boolean,
-                        _ => SheetKind::Text,
-                    }
+                    csv::cell_kind(&kinds[i], &text)
                 };
                 cells.push(SheetCell {
                     column: i + 1,

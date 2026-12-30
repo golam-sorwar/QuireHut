@@ -6,6 +6,7 @@ export type Start = { action: 'new' | 'open' | 'import' | 'example'; file?: Open
 // First, so that every part can still change what it shares.
 import './parts.css';
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, useSlots, useTemplateRef, watch } from 'vue';
+import type { ApiCheck } from '@/bindings/ApiCheck';
 import type { ApiProject } from '@/bindings/ApiProject';
 import type { OpenedFile } from '@/bindings/OpenedFile';
 import AppIcon from '@/components/AppIcon.vue';
@@ -33,7 +34,8 @@ import ProjectBar from './ProjectBar.vue';
 import RequestList from './RequestList.vue';
 import SaveButton from './SaveButton.vue';
 import SplitLine from './SplitLine.vue';
-import type { Collection } from './collection';
+import { checksFor } from './checks';
+import { appendRequests, type Collection } from './collection';
 import { rememberMethods } from './covers';
 import { away, configure, displayTarget, enabled, reach } from './dispatch';
 import { exampleProject } from './example';
@@ -146,13 +148,32 @@ function sendNow() {
   finishField();
   void send();
 }
-const { response, previous, others, problem, cancelled, blocked, candidate, canOpenAnswer, serverRevision } = answer;
-const { send, cancel, makeRoute, openResult, sheetAnswer } = answer;
+function addCheck(check: ApiCheck) {
+  const list = checksFor(project.value, selected.value);
+  if (list.some((item) => item.kind === check.kind && item.field === check.field && item.value === check.value)) {
+    status.value = 'This request already checks that value.';
+    return;
+  }
+  list.push(check);
+  status.value = 'Added a check to the request.';
+}
+const { response, previous, others, problem, cancelled, blocked, candidate, canOpenAnswer, collectPage, serverRevision } = answer;
+const { send, cancel, makeRoute, openResult, sheetAnswer, protectedValues } = answer;
 let incoming: Collection | undefined;
 function load(data: Collection) {
   incoming = data;
   exchange.value = undefined;
   void replace('import');
+}
+function append(source: ApiProject) {
+  if (busy.value || sending.value || running.value) return 'Wait for the current action to finish.';
+  const first = project.value.requests.length;
+  const issue = appendRequests(project.value, source, known.value, captures.value);
+  if (issue) return issue;
+  exchange.value = undefined;
+  session.choose(first);
+  status.value = 'Added the requests and checks. Review variables and sign-in before sending.';
+  return undefined;
 }
 async function replace(action: Change) {
   if (busy.value || sending.value || running.value) return;
@@ -557,11 +578,13 @@ onBeforeUnmount(() => {
               :environment="environmentId"
               :previous="previous"
               :others="others"
+              :collect="collectPage"
               :problem="problem"
               :busy="sending"
               :checks="checks"
+              :add-check="addCheck"
               :curl="curl"
-              :secrets="known"
+              :secrets="protectedValues"
             />
           </aside>
         </div>
@@ -591,6 +614,7 @@ onBeforeUnmount(() => {
           :environment="active"
           :environment-id="environmentId"
           :credentials="credentials"
+          :known="known"
           @target="liveDestination = $event"
           @replay="replay"
         />
@@ -634,6 +658,7 @@ onBeforeUnmount(() => {
       :credentials="known"
       :environment="environment"
       :mode="exchange"
+      :append="append"
       @close="exchange = undefined"
       @import="load"
     />

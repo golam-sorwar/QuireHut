@@ -14,6 +14,7 @@ import {
 } from '@/lib/emailSandbox';
 import type { MailLink } from '@/bindings/MailLink';
 import type { MailAttachment } from '@/bindings/MailAttachment';
+import type { MailMessageDetail } from '@/bindings/MailMessageDetail';
 import type { MailProject } from '@/bindings/MailProject';
 
 const calls = vi.hoisted(() => [] as [string, any][]);
@@ -51,6 +52,7 @@ const message = (id: number, subject = 'Invoice', projectId = 'default') => ({
 
 const inbox: ReturnType<typeof message>[] = [];
 const secondInbox: ReturnType<typeof message>[] = [];
+let content: Partial<MailMessageDetail> = {};
 let files: MailAttachment[] = [];
 let hidden: string[] = [];
 const delayNextInboxFor = vi.hoisted(() => ({ project: '' }));
@@ -201,6 +203,7 @@ vi.mock('@/lib/bridge', async (real) => ({
         resetLinks: [],
         activationLinks: [],
         parseWarnings: [],
+        ...content,
       });
     }
     if (name === 'mailInlineImages') return Promise.resolve([]);
@@ -214,6 +217,7 @@ vi.mock('@/lib/bridge', async (real) => ({
 afterEach(() => {
   inbox.length = 0;
   secondInbox.length = 0;
+  content = {};
   calls.length = 0;
   delayedResolvers.clear();
   delayNextInboxFor.project = '';
@@ -493,6 +497,58 @@ describe('email sandbox workspace', () => {
     await toggle.trigger('click');
     expect(toggle.attributes('aria-expanded')).toBe('true');
     expect(w.text()).toContain('SMTP Envelope:');
+    w.unmount();
+  });
+
+  it('compares alternatives and finds missing targets without loading message content', async () => {
+    inbox.push(message(1));
+    content = {
+      text: 'Pay Monday here',
+      html: `<p>Pay <b>Friday</b> <a href="#lost">here</a></p>
+<img src="cid:badge"><img src="https://images.test/logo.png">
+<script>throw 1</script><img src="unfinished`,
+    };
+    const w = mount(EmailSandboxView);
+    await flushPromises();
+    await w.get('button.mail-row-main').trigger('click');
+    await flushPromises();
+    await w.get('[data-testid="mail-detail-tab-checks"]').trigger('click');
+    const review = w.get('[data-testid="mail-review"]');
+    expect(review.get('del').text()).toBe('Monday');
+    expect(review.get('ins').text()).toBe('Friday');
+    expect(review.text()).toContain('#lost');
+    expect(review.text()).toContain('cid:badge');
+    expect(review.text()).toContain('incomplete');
+    expect(review.find('a, img, iframe, script, [src], [href]').exists()).toBe(false);
+    expect(calls.some(([name]) => name === 'mailInlineImages')).toBe(false);
+    await review
+      .findAll('button')
+      .find((b) => b.text() === 'Line 2')!
+      .trigger('click');
+    expect(w.get('[data-testid="mail-source"] mark').text()).toContain('cid:badge');
+    w.unmount();
+  });
+
+  it('labels generated text and describes authentication headers as claims, not verification', async () => {
+    inbox.push(message(1));
+    content = {
+      validation: [{ code: 'missing-plain-text', title: 'Missing', severity: 'warning', next: 'Add text.' }],
+      headers: [{ name: 'authentication-results', value: 'example.test; spf=pass; dkim=fail; dmarc=fail' }],
+    };
+    const w = mount(EmailSandboxView);
+    await flushPromises();
+    await w.get('button.mail-row-main').trigger('click');
+    await flushPromises();
+    await w.get('[data-testid="mail-detail-tab-text"]').trigger('click');
+    expect(w.text()).toContain('generated from HTML');
+    await w.get('[data-testid="mail-detail-tab-checks"]').trigger('click');
+    expect(w.get('[data-testid="mail-review"]').text()).toContain('No plain-text alternative');
+    await w.get('[data-testid="mail-detail-tab-headers"]').trigger('click');
+    const auth = w.get('[aria-label="Sender authentication"]');
+    expect(auth.text()).toContain('not verified');
+    expect(auth.text()).toContain('SPF: pass');
+    expect(auth.text()).toContain('DKIM: fail');
+    expect(auth.text()).toContain('DMARC: fail');
     w.unmount();
   });
 

@@ -352,7 +352,13 @@ impl Transfers {
     fn lock(&self) -> MutexGuard<'_, State> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
-    fn begin(&self, scratch: &Path, operation: &str, environment: &str) -> Result<ApiOperation> {
+    fn begin(
+        &self,
+        scratch: &Path,
+        operation: &str,
+        environment: &str,
+        omit_session_cookies: bool,
+    ) -> Result<ApiOperation> {
         let key = if operation.is_empty() {
             ff_jobs::id()
         } else {
@@ -370,6 +376,7 @@ impl Transfers {
             transfers: self.clone(),
             key,
             environment: environment.into(),
+            omit_session_cookies,
             flag,
             scratch: scratch.into(),
         })
@@ -416,6 +423,7 @@ impl Transfers {
 pub struct ApiOperation {
     key: String,
     environment: String,
+    omit_session_cookies: bool,
     transfers: Transfers,
     scratch: PathBuf,
     flag: Arc<AtomicBool>,
@@ -429,26 +437,90 @@ impl ApiOperation {
     pub fn cancelled(&self) -> bool {
         self.flag.load(Ordering::Acquire)
     }
-    pub fn cookies(&self, origin: &str, path: &str) -> String {
+    /// Both HTTP transports protect explicit headers even if the page supplied no secrets.
+    /// A server can return a single credential, without the header name, scheme or cookie name.
+    pub fn request_secrets(headers: &[ApiField], secrets: &mut Vec<String>) -> Result<()> {
+        use base64::engine::general_purpose::STANDARD_PAD_INDIFFERENT;
+
+        let large = || invalid("Use fewer or shorter secret values.");
+        let mut bytes = secrets.iter().map(String::len).sum::<usize>();
+        if secrets.len() > 128 || bytes > 65536 {
+            return Err(large());
+        }
+        let mut add = |text: &str| -> Result<()> {
+            if !text.is_empty() && !secrets.iter().any(|s| s == text) {
+                if secrets.len() == 128 || text.len() > 65536 - bytes {
+                    return Err(large());
+                }
+                bytes += text.len();
+                secrets.push(text.to_owned());
+            }
+            Ok(())
+        };
+        for field in headers {
+            let ApiField::Plain { name, value } = field else {
+                continue;
+            };
+            if name.eq_ignore_ascii_case("cookie") {
+                add(value)?;
+                for pair in value.split(';') {
+                    if let Some((_, cookie)) = pair.split_once('=') {
+                        add(cookie.trim().trim_matches('"'))?;
+                    }
+                }
+            } else if name.eq_ignore_ascii_case("authorization") || name.eq_ignore_ascii_case("proxy-authorization") {
+                add(value)?;
+                let text = value.trim();
+                let (scheme, key) = text.split_once(char::is_whitespace).unwrap_or(("", text));
+                let key = key.trim();
+                add(key)?;
+                if scheme.eq_ignore_ascii_case("basic") {
+                    if let Ok(pair) = STANDARD_PAD_INDIFFERENT.decode(key) {
+                        if let Some((_, password)) = String::from_utf8_lossy(&pair).split_once(':') {
+                            add(password)?;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+    pub fn cookie_header(&self, origin: &str, path: &str, redirect_secrets: Option<&mut Vec<String>>) -> String {
+        if self.omit_session_cookies && redirect_secrets.is_none() {
+            return String::new();
+        }
         let state = self.transfers.lock();
         let mut matched = state
             .cookies
             .iter()
             .filter(|c| c.matches(&self.environment, origin, path))
             .collect::<Vec<_>>();
+        if matched.is_empty() {
+            return String::new();
+        }
         matched.sort_by_key(|c| std::cmp::Reverse(c.path.len()));
-        matched
-            .into_iter()
+        let header = matched
+            .iter()
             .map(|c| format!("{}={}", c.name, c.value))
             .collect::<Vec<_>>()
-            .join("; ")
+            .join("; ");
+        // A redirect must not carry a known cookie value in its URL, even when the header is omitted.
+        if let Some(secrets) = redirect_secrets {
+            secrets.push(header.clone());
+            secrets.extend(matched.iter().map(|c| c.value.clone()));
+        }
+        if self.omit_session_cookies {
+            String::new()
+        } else {
+            header
+        }
     }
     pub fn capture(&self, origin: &str, path: &str, headers: &[(String, String)], secrets: &[String]) -> Result<()> {
         self.protect(origin, path, headers, secrets).map(|_| ())
     }
 
     fn store_cookies(&self, origin: &str, path: &str, headers: &[(String, String)], hide: &Redactor) {
-        if self.cancelled() || origin.len() > 2048 || path.len() > 16384 {
+        if self.omit_session_cookies || self.cancelled() || origin.len() > 2048 || path.len() > 16384 {
             return;
         }
         let mut state = self.transfers.lock();
@@ -695,8 +767,9 @@ impl ApiSink {
 }
 
 impl Broker {
-    pub fn api_begin(&self, operation: &str, environment: &str) -> Result<ApiOperation> {
-        self.api_transfer.begin(&self.scratch, operation, environment)
+    pub fn api_begin(&self, operation: &str, environment: &str, omit_session_cookies: bool) -> Result<ApiOperation> {
+        self.api_transfer
+            .begin(&self.scratch, operation, environment, omit_session_cookies)
     }
     pub fn api_body(&self, request: &ApiRequest, uploads: &[ApiUpload]) -> Result<ApiBody> {
         if uploads.len() > 100 {
@@ -770,84 +843,86 @@ impl Broker {
     }
     pub(crate) fn send_local(
         &self,
-        mut request: ApiRequest,
+        (mut request, source): (ApiRequest, Option<crate::ApiHistorySource>),
         mut secrets: Vec<String>,
         uploads: &[ApiUpload],
         environment: &str,
         operation: &str,
+        omit_session_cookies: bool,
     ) -> Result<Value> {
-        let (origin, path, port) = local_client::location(&request.address)?;
-        if secrets.len() > 128 || secrets.iter().map(String::len).sum::<usize>() > 65536 {
-            return Err(invalid("Use fewer or shorter secret values."));
-        }
-        let op = self.api_begin(operation, environment)?;
-        let body = self.api_body(&request, uploads)?;
-        let multipart = request.format == "multipart";
-        let has_header = |key: &str| {
-            request
-                .headers
-                .iter()
-                .any(|f| matches!(f,ApiField::Plain{name,..} if name.eq_ignore_ascii_case(key)))
-        };
-        let has_type = has_header("content-type");
-        let has_cookie = has_header("cookie");
-        if let Some(value) = &body.content_type {
-            if multipart && has_type {
+        let mut attempt = self.api_attempt(&request.method, true).with_source(source);
+        let result = (|| {
+            let (origin, path, port) = local_client::location(&request.address)?;
+            ApiOperation::request_secrets(&request.headers, &mut secrets)?;
+            let op = self.api_begin(operation, environment, omit_session_cookies)?;
+            let body = self.api_body(&request, uploads)?;
+            let multipart = request.format == "multipart";
+            let has_header = |key: &str| {
                 request
                     .headers
-                    .retain(|f| !matches!(f,ApiField::Plain{name,..} if name.eq_ignore_ascii_case("content-type")));
-            }
-            if multipart || !has_type {
-                request.headers.push(ApiField::Plain {
-                    name: "Content-Type".into(),
-                    value: value.clone(),
-                })
-            }
-        }
-        let cookie = op.cookies(&origin, &path);
-        if !has_cookie && !cookie.is_empty() {
-            request.headers.push(ApiField::Plain {
-                name: "Cookie".into(),
-                value: cookie,
-            })
-        }
-        for field in request.headers.iter().chain(&request.query) {
-            if let ApiField::Plain { name, value } = field {
-                if sensitive(name) {
-                    secrets.push(value.clone())
+                    .iter()
+                    .any(|f| matches!(f,ApiField::Plain{name,..} if name.eq_ignore_ascii_case(key)))
+            };
+            let has_type = has_header("content-type");
+            let has_cookie = has_header("cookie");
+            if let Some(value) = &body.content_type {
+                if multipart && has_type {
+                    request
+                        .headers
+                        .retain(|f| !matches!(f,ApiField::Plain{name,..} if name.eq_ignore_ascii_case("content-type")));
+                }
+                if multipart || !has_type {
+                    request.headers.push(ApiField::Plain {
+                        name: "Content-Type".into(),
+                        value: value.clone(),
+                    })
                 }
             }
-        }
-        if self
-            .mock
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .is_some_and(|mock| mock.port() == port)
-            && {
-                let hide = Redactor::new(&secrets)?;
-                hide.holds(&request.body)
-                    || request.variables.as_deref().is_some_and(|v| hide.holds(v))
-                    || request
-                        .fields
-                        .iter()
-                        .flatten()
-                        .any(|f| matches!(f,ApiField::Plain{value,..} if hide.holds(value)))
+            let cookie = op.cookie_header(&origin, &path, None);
+            if !has_cookie && !cookie.is_empty() {
+                request.headers.push(ApiField::Plain {
+                    name: "Cookie".into(),
+                    value: cookie,
+                })
             }
-        {
-            return Err(invalid("Keep secrets out of mock data. Use a request header instead."));
-        }
-        let length = body.length;
-        let (sink, status, elapsed) = local_client::send_stream(
-            &request,
-            body,
-            length,
-            || op.cancelled(),
-            |headers| op.sink(&origin, &path, headers, &secrets),
-        )?;
-        let answer = sink.finish(status, elapsed)?;
-        self.api_record(&request.method, true, &answer);
-        Ok(answer)
+            for field in request.headers.iter().chain(&request.query) {
+                if let ApiField::Plain { name, value } = field {
+                    if sensitive(name) {
+                        secrets.push(value.clone())
+                    }
+                }
+            }
+            if self
+                .mock
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .is_some_and(|mock| mock.port() == port)
+                && {
+                    let hide = Redactor::new(&secrets)?;
+                    hide.holds(&request.body)
+                        || request.variables.as_deref().is_some_and(|v| hide.holds(v))
+                        || request
+                            .fields
+                            .iter()
+                            .flatten()
+                            .any(|f| matches!(f,ApiField::Plain{value,..} if hide.holds(value)))
+                }
+            {
+                return Err(invalid("Keep secrets out of mock data. Use a request header instead."));
+            }
+            let length = body.length;
+            let (sink, status, elapsed) = local_client::send_stream_observed(
+                &request,
+                body,
+                length,
+                || op.cancelled(),
+                |headers| op.sink(&origin, &path, headers, &secrets),
+                |status| attempt.observe(status),
+            )?;
+            sink.finish(status, elapsed)
+        })();
+        attempt.finish(result)
     }
 }
 
@@ -986,10 +1061,59 @@ mod tests {
     }
 
     #[test]
+    fn explicit_header_credentials_are_hidden_before_the_answer_reaches_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = Transfers::default();
+        let op = state.begin(dir.path(), "one", "env", true).unwrap();
+        let headers = [
+            ("cOokIe", "a=abc==; id = \"synthetic-cookie\"; empty=; last=xyz".into()),
+            ("AUTHORIZATION", "  Bearer   synthetic-token  ".into()),
+            (
+                "Authorization",
+                format!("Basic {}", STANDARD.encode("user:synthetic:password")),
+            ),
+        ]
+        .map(|(name, value)| ApiField::Plain {
+            name: name.into(),
+            value,
+        });
+        let mut secrets = vec![];
+        ApiOperation::request_secrets(&headers, &mut secrets).unwrap();
+        let fields = vec![("X-Reply".into(), "synthetic-token".into())];
+        let mut sink = op.sink("http://localhost", "/", fields, &secrets).unwrap();
+        sink.write_all(br#"[{"label":"synthetic-cookie","note":"abc== xyz synthetic%2Dtoken synthetic:password"}]"#)
+            .unwrap();
+        let reply = sink.finish(200, Duration::ZERO).unwrap();
+        assert_eq!(reply["headers"][0][1], "*");
+        let expected = r#"[{"label":"*","note":"* * * *"}]"#;
+        assert_eq!(reply["body"], expected);
+        let answer = state.answer(reply["id"].as_str().unwrap()).unwrap();
+        assert_eq!(fs::read_to_string(&answer.path.0).unwrap(), expected);
+    }
+
+    #[test]
+    fn explicit_header_components_count_toward_the_request_limits_once() {
+        let cookie = |value| ApiField::Plain {
+            name: "Cookie".into(),
+            value,
+        };
+        let pairs = (0..127)
+            .map(|i| format!("id{i}=value{i}"))
+            .collect::<Vec<_>>()
+            .join(";");
+        let mut secrets = vec![pairs.clone(), "value5".into()];
+        ApiOperation::request_secrets(&[cookie(pairs)], &mut secrets).unwrap();
+        assert_eq!(secrets.len(), 128);
+        assert!(ApiOperation::request_secrets(&[cookie("extra=other".into())], &mut secrets).is_err());
+        let long = cookie(format!("id={}", "é".repeat(17000)));
+        assert!(ApiOperation::request_secrets(&[long], &mut vec![]).is_err());
+    }
+
+    #[test]
     fn secrets_are_masked_before_disk_cookies_are_scoped_and_windows_do_not_cut_unicode() {
         let dir = tempfile::tempdir().unwrap();
         let state = Transfers::default();
-        let op = state.begin(dir.path(), "one", "env").unwrap();
+        let op = state.begin(dir.path(), "one", "env", false).unwrap();
         let origin = "https://example.test";
         let headers = vec![
             ("Content-Type".into(), "application/json".into()),
@@ -1014,30 +1138,52 @@ mod tests {
             "é* / *"
         );
         assert!(!fs::read_to_string(&item.path.0).unwrap().contains("private-"));
-        assert_eq!(op.cookies(origin, "/orders/7"), "session=private-cookie");
-        assert_eq!(op.cookies(origin, "/orders-old"), "");
-        assert_eq!(op.cookies("https://example.test:8443", "/orders"), "");
+        assert_eq!(op.cookie_header(origin, "/orders/7", None), "session=private-cookie");
+        assert_eq!(op.cookie_header(origin, "/orders-old", None), "");
+        assert_eq!(op.cookie_header("https://example.test:8443", "/orders", None), "");
         assert_eq!(
             state
-                .begin(dir.path(), "two", "other")
+                .begin(dir.path(), "two", "other", false)
                 .unwrap()
-                .cookies(origin, "/orders"),
+                .cookie_header(origin, "/orders", None),
             ""
         );
         assert!(!state.cookies("env").to_string().contains("private-cookie"));
         state.delete("env", origin, "/orders", "session");
-        assert_eq!(op.cookies(origin, "/orders"), "");
+        assert_eq!(op.cookie_header(origin, "/orders", None), "");
         drop(item);
         state.forget(id);
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 
     #[test]
+    fn omitting_session_cookies_leaves_the_jar_unchanged_and_still_masks_replies() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = Transfers::default();
+        let normal = state.begin(dir.path(), "one", "env", false).unwrap();
+        let omit = state.begin(dir.path(), "two", "env", true).unwrap();
+        let origin = "https://example.test";
+        let cookie = |value: &str| ("Set-Cookie".into(), value.to_owned());
+        normal.capture(origin, "/", &[cookie("id=private-old")], &[]).unwrap();
+        assert_eq!(omit.cookie_header(origin, "/", None), "");
+        let mut secrets = vec![];
+        assert_eq!(omit.cookie_header(origin, "/", Some(&mut secrets)), "");
+        assert!(secrets.iter().any(|value| value == "private-old"));
+        omit.capture(origin, "/", &[cookie("id=gone; Max-Age=0")], &[]).unwrap();
+        let mut sink = omit.sink(origin, "/", vec![cookie("next=private-new")], &[]).unwrap();
+        sink.write_all(b"private-old / private-new").unwrap();
+        let reply = sink.finish(200, Duration::ZERO).unwrap();
+        assert_eq!(reply["body"], "* / *");
+        assert!(!reply.to_string().contains("private-"));
+        assert_eq!(normal.cookie_header(origin, "/", None), "id=private-old");
+    }
+
+    #[test]
     fn cancellation_and_failure_discard_private_answers() {
         let dir = tempfile::tempdir().unwrap();
         let state = Transfers::default();
-        let op = state.begin(dir.path(), "one", "env").unwrap();
-        assert!(state.begin(dir.path(), "one", "env").is_err());
+        let op = state.begin(dir.path(), "one", "env", false).unwrap();
+        assert!(state.begin(dir.path(), "one", "env", false).is_err());
         let mut sink = op.sink("http://localhost", "/", vec![], &[]).unwrap();
         sink.write_all(b"unfinished").unwrap();
         assert!(state.cancel("one"));
@@ -1050,7 +1196,7 @@ mod tests {
     fn a_hundred_mebibytes_stay_private_and_only_a_small_binary_window_is_returned() {
         let dir = tempfile::tempdir().unwrap();
         let state = Transfers::default();
-        let op = state.begin(dir.path(), "large", "dev").unwrap();
+        let op = state.begin(dir.path(), "large", "dev", false).unwrap();
         let mut sink = op
             .sink(
                 "http://localhost",
@@ -1082,7 +1228,7 @@ mod tests {
         use std::{io::BufRead, net::TcpListener};
         let dir = tempfile::tempdir().unwrap();
         let state = Transfers::default();
-        let op = state.begin(dir.path(), "transfer", "dev").unwrap();
+        let op = state.begin(dir.path(), "transfer", "dev", false).unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let mut r = request("text");
         r.method = "GET".into();
@@ -1132,7 +1278,7 @@ mod tests {
     fn expired_cookies_and_invalid_host_prefixes_are_not_replayed() {
         let dir = tempfile::tempdir().unwrap();
         let state = Transfers::default();
-        let op = state.begin(dir.path(), "test", "dev").unwrap();
+        let op = state.begin(dir.path(), "test", "dev", false).unwrap();
         let origin = "https://example.test";
         for value in [
             "gone=abc; Expires=Thu, 01 Jan 1970 00:00:00 GMT",
@@ -1145,7 +1291,7 @@ mod tests {
             op.capture(origin, "/test", &[("Set-Cookie".into(), value.into())], &[])
                 .unwrap();
         }
-        assert_eq!(op.cookies(origin, "/"), "kept=yes; __Host-good=yes");
+        assert_eq!(op.cookie_header(origin, "/", None), "kept=yes; __Host-good=yes");
     }
 
     #[test]
@@ -1170,7 +1316,7 @@ mod tests {
     fn cookie_metadata_never_reveals_secret_names_or_paths_from_a_reply_or_redirect() {
         let dir = tempfile::tempdir().unwrap();
         let state = Transfers::default();
-        let op = state.begin(dir.path(), "check", "local").unwrap();
+        let op = state.begin(dir.path(), "check", "local", false).unwrap();
         let origin = "https://example.test";
         let secrets = ["private-code".to_string(), "hidden path".to_string()];
         let headers = [
@@ -1188,10 +1334,10 @@ mod tests {
         let reply = sink.finish(200, Duration::ZERO).unwrap();
         assert!(!reply.to_string().contains("private-"));
         assert_eq!(state.cookies("local").as_array().unwrap().len(), 1);
-        assert_eq!(op.cookies(origin, path), "regular=value");
+        assert_eq!(op.cookie_header(origin, path, None), "regular=value");
         state.delete("local", origin, "/orders", "regular");
         op.capture(origin, path, &headers, &secrets).unwrap();
         assert_eq!(state.cookies("local").as_array().unwrap().len(), 1);
-        assert_eq!(op.cookies(origin, path), "regular=value");
+        assert_eq!(op.cookie_header(origin, path, None), "regular=value");
     }
 }

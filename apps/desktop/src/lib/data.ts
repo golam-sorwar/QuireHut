@@ -305,6 +305,7 @@ export async function invokeDataCommand<T>(name: string, args?: Record<string, u
       kind: 'data.reconcile',
       handles: [a.leftTable ? null : a.leftHandle, a.rightTable ? null : a.rightHandle].filter(Boolean).map(String),
       params: {
+        ...(a.comparison ? { comparison: a.comparison } : {}),
         options: a.options ?? {},
         leftOptions: a.leftOptions ?? {},
         rightOptions: a.rightOptions ?? {},
@@ -332,7 +333,7 @@ export async function invokeDataCommand<T>(name: string, args?: Record<string, u
       kind: 'data.export',
       handles: Array.isArray(a.origins) ? a.origins.map(String) : [],
       saveGrant: a.grant ? String(a.grant) : undefined,
-      params: { format: a.format ?? 'xlsx', report: a.report ?? {} },
+      params: { format: a.format ?? 'xlsx', ...(a.comparison ? { comparison: a.comparison } : { report: a.report ?? {} }) },
     },
   };
   const mapped = map[name];

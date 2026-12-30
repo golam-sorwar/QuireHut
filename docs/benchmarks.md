@@ -1,5 +1,13 @@
 # Local engine checks
 
+## Large table comparison on Linux
+
+In a separate Linux debug run with 100,000 rows on each side, cancelling 100 milliseconds after dispatch previously let all three comparisons finish. After the fix, all three returned cancelled. The median acknowledgment took 21 milliseconds and cancellation finished in 778 to 1,341 milliseconds. With the worker already running, the median acknowledgment took 15 milliseconds. All three workers stopped in 297 to 688 milliseconds. Other builds ran at the same time.
+
+The Linux x64 debug worker and Chromium harness compared two synthetic 300,000-row CSV files by key, with the second in reverse order. The first review appeared after 34.19 seconds. The first reply was 202,160 bytes. Page navigation became available after both source rechecks, at 48.005 seconds. Individual page replies took 10 to 82 milliseconds.
+
+An independent reader checked the full export from page 600: 299,996 matches, three changes and one row unique to each side. The five exceptions took 114 milliseconds to export as CSV. The full 234,457,832-byte JSON export took 13.869 seconds. Cancelling a second export took 34 milliseconds to acknowledge and 133 milliseconds to finish. No cancelled file remained. This was one stress run alongside other builds, not a comparison of packaged releases.
+
 ## Desktop workspaces on macOS
 
 On an Apple silicon Mac, the page files and the debug desktop, worker and command line executables totalled 271,598,756 bytes before the workspace changes and 278,052,770 bytes afterwards. Compressing each file separately with Node’s default gzip settings gave 72,032,854 and 73,347,545 bytes. The first build used the original Computer Care base. The second includes subsequent changes from that branch. Neither measurement includes installer packaging or signing.

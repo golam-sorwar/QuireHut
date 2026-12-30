@@ -6,6 +6,7 @@ import { groups, shift, type Task, type Entry } from '../board/tasks';
 const props = defineProps<{ tasks: Task[]; now: string }>();
 const emit = defineEmits<{ change: [Task, Partial<Entry>]; open: [string]; edit: [Task] }>();
 const days = computed(() => groups(props.tasks, props.now));
+const dateLabel = new Intl.DateTimeFormat(undefined, { dateStyle: 'full', timeZone: 'UTC' });
 /** Very long groups come in parts, so that thousands of tasks open as fast as ten. */
 const most = ref(100);
 const dragged = shallowRef<Task>(),
@@ -70,54 +71,59 @@ watch(
         {{ group.name }} <span class="muted">{{ group.tasks.length }}</span>
       </h2>
       <TransitionGroup name="leave">
-        <div
-          v-for="(task, index) in group.tasks.slice(0, most)"
-          :key="task.key"
-          class="row task"
-          :data-priority="task.priority"
-          data-task-row
-          draggable="true"
-          title="Drag to Today or Tomorrow"
-          @dragstart="dragged = task"
-          @dragend="
-            dragged = undefined;
-            over = '';
-          "
-        >
-          <span v-if="task.priority === 'high' || task.priority === 'low'" class="sr">{{
-            task.priority === 'high' ? 'High priority' : 'Low priority'
-          }}</span>
-          <button
-            type="button"
-            class="btn quiet"
-            data-action="done"
-            :aria-label="'Done · ' + task.title"
-            @click="act(group.name, index, task, { column: 'Done' }, 'done')"
+        <div v-for="(task, index) in group.tasks.slice(0, most)" :key="task.key">
+          <h3 v-if="group.name === 'Upcoming' && task.date !== group.tasks[index - 1]?.date">
+            <time :datetime="task.date">{{ dateLabel.format(new Date(task.date)) }}</time>
+          </h3>
+          <div
+            class="row task"
+            :data-priority="task.priority"
+            :data-task-key="task.key"
+            :data-revision="task.revision"
+            data-task-row
+            draggable="true"
+            title="Drag to Today or Tomorrow"
+            @dragstart="dragged = task"
+            @dragend="
+              dragged = undefined;
+              over = '';
+            "
           >
-            <AppIcon name="check" :size="16" />Done
-          </button>
-          <div class="grow">
-            <button class="clip name" type="button" @click="emit('edit', task)">{{ task.title }}</button>
+            <span v-if="task.priority === 'high' || task.priority === 'low'" class="sr">{{
+              task.priority === 'high' ? 'High priority' : 'Low priority'
+            }}</span>
             <button
-              class="clip muted origin"
               type="button"
-              :aria-label="'Open ' + task.source + ' for ' + task.title"
-              @click="emit('open', task.note)"
+              class="btn quiet"
+              data-action="done"
+              :aria-label="'Done · ' + task.title"
+              @click="act(group.name, index, task, { column: 'Done' }, 'done')"
             >
-              {{ task.source }}
+              <AppIcon name="check" :size="16" />Done
+            </button>
+            <div class="grow">
+              <button class="clip name" type="button" @click="emit('edit', task)">{{ task.title }}</button>
+              <button
+                class="clip muted origin"
+                type="button"
+                :aria-label="'Open ' + task.source + ' for ' + task.title"
+                @click="emit('open', task.note)"
+              >
+                {{ task.source }}
+              </button>
+            </div>
+            <span class="muted">{{ group.name === 'Upcoming' ? '' : task.date }} {{ task.time }}</span>
+            <button
+              type="button"
+              class="btn"
+              data-action="later"
+              :aria-label="'Later · ' + task.title"
+              :title="'Move ' + task.title + ' one day later'"
+              @click="act(group.name, index, task, { date: shift(task.date < now ? now : task.date, 1) }, 'later')"
+            >
+              Later
             </button>
           </div>
-          <span class="muted">{{ task.date }} {{ task.time }}</span>
-          <button
-            type="button"
-            class="btn"
-            data-action="later"
-            :aria-label="'Later · ' + task.title"
-            :title="'Move ' + task.title + ' one day later'"
-            @click="act(group.name, index, task, { date: shift(task.date < now ? now : task.date, 1) }, 'later')"
-          >
-            Later
-          </button>
         </div>
       </TransitionGroup>
       <button v-if="group.tasks.length > most" type="button" class="btn wide" @click="most += 200">Show more tasks</button>
@@ -151,6 +157,10 @@ h2 {
   font-size: 16px;
   gap: 8px;
   margin: 0 0 12px;
+}
+h3 {
+  margin: 16px 0 8px;
+  font-size: 14px;
 }
 h2 span,
 p {

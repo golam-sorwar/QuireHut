@@ -3,6 +3,8 @@ import { flushPromises, mount } from '@vue/test-utils';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { activeId, openFiles, tabs, reopen, closing, openTool, several, batchFiles, settings } from '@/lib/store';
 import type { OpenedFile } from '@/bindings/OpenedFile';
+import { incoming } from '@/words/inbox';
+import { goBack } from '@/lib/sendTo/route';
 import DocumentStudio from '@/views/DocumentStudio.vue';
 const call = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/bridge', async (real) => ({ ...(await real<typeof import('@/lib/bridge')>()), call }));
@@ -21,6 +23,7 @@ function reader(file = odt) {
       stubs: {
         PdfEditor: {
           props: { tab: Object, preview: Boolean },
+          emits: ['savePreview'],
           template: '<h1>{{tab.title}} {{preview ? "Preview" : "Editor"}}</h1><slot name="previewActions" />',
         },
       },
@@ -152,5 +155,131 @@ it('shows the pages of a Word file that cannot be edited here, and says why', as
   expect(ui.text()).toContain('Letter.docx Preview');
   expect(ui.get('.notice').text()).toMatch(/\w/);
   expect(ui.find('.write').exists()).toBe(false);
+  ui.unmount();
+});
+
+const textFile: OpenedFile = {
+  ...file,
+  name: 'Notes.v2.TXT',
+  info: { type: 'document', format: 'txt', parts: null },
+  revision: 'one',
+  error: null,
+  bytes: 0,
+};
+const size = (s: string) => new TextEncoder().encode(s).length;
+async function textReader(bytes: number) {
+  const source = { ...textFile, bytes };
+  tabs.push({ kind: 'tool', tool: 'document-studio', id: 'reader', title: source.name, files: [source] });
+  activeId.value = 'reader';
+  call.mockResolvedValueOnce(preview);
+  const ui = reader(source);
+  await flushPromises();
+  const edit = ui.findAll('button').find((b) => b.text() === 'Edit as Word');
+  expect(edit).toBeDefined();
+  await edit!.trigger('click');
+  return ui;
+}
+async function confirmImport() {
+  document.querySelector<HTMLButtonElement>('[role="dialog"] .primary')!.click();
+  await flushPromises();
+}
+it('opens a separate editable Word copy of the entire text file without interpreting its contents', async () => {
+  const first = '# **Literal**\r\n\r\n',
+    last = '  中文\t001  \r<script>alert(1)</script>\n';
+  const next = size(first) + 3,
+    total = next + size(last);
+  const ui = await textReader(total);
+  const dialog = document.querySelector('[role="dialog"]')!;
+  expect(dialog.textContent).toContain('paragraph');
+  expect(dialog.textContent).toContain('page breaks');
+  expect(dialog.textContent).toContain('original');
+  expect(call).not.toHaveBeenCalledWith('runTool', expect.anything());
+  call
+    .mockResolvedValueOnce({ text: first, total, next, lines: 2 })
+    .mockResolvedValueOnce({ text: last, total, next: total, lines: 2 });
+  await confirmImport();
+  expect(call.mock.calls.filter(([name]) => name === 'runTool').map(([, p]) => p)).toEqual(
+    [0, next].map((offset) => ({ kind: 'devtools.logPage', handles: ['paper'], params: { encoding: 'utf-8', offset } })),
+  );
+  const id = activeId.value;
+  expect(tabs.at(-1)).toMatchObject({ title: 'Notes.v2 (copy).docx', tool: 'document-studio', files: [] });
+  expect(incoming.get(id)?.blocks).toEqual(
+    ['# **Literal**', '', '  中文\t001  ', '<script>alert(1)</script>', ''].map((text) => ({ text, locked: false })),
+  );
+  call.mockImplementation(async (_, p) => (p?.kind === 'words.read' ? words : null));
+  const copy = mount(DocumentStudio, { props: { id, files: [] } });
+  await vi.dynamicImportSettled();
+  await flushPromises();
+  expect(call).toHaveBeenCalledWith('runTool', { kind: 'words.read', handles: [], params: {} });
+  expect(copy.find('script').exists()).toBe(false);
+  expect(shown(copy.get('[aria-label="Edit paragraph 4"]'))).toBe('<script>alert(1)</script>');
+  await write(copy.get('[aria-label="Paragraph 1"]'), 'Edited');
+  expect(shown(copy.get('[aria-label="Paragraph 1"]'))).toBe('Edited');
+  expect(call).not.toHaveBeenCalledWith('pickSave', expect.anything());
+  call.mockResolvedValueOnce({ grant: 'new-copy' }).mockResolvedValueOnce({ warnings: [] });
+  await copy.get('.main-actions .primary').trigger('click');
+  await flushPromises();
+  expect(call).toHaveBeenCalledWith('pickSave', { name: 'Notes.v2 (copy).docx' });
+  expect(call).toHaveBeenCalledWith('runTool', {
+    kind: 'words.save',
+    handles: [],
+    saveGrant: 'new-copy',
+    params: expect.objectContaining({
+      format: 'docx',
+      blocks: expect.arrayContaining([expect.objectContaining({ text: 'Edited' })]),
+    }),
+  });
+  goBack();
+  expect(activeId.value).toBe('reader');
+  copy.unmount();
+  ui.unmount();
+});
+it('offers a text copy even when the preview fails and refuses oversized files before reading', async () => {
+  call.mockRejectedValueOnce({ code: 'workerCrashed' });
+  const ui = reader({ ...textFile, bytes: (2 << 20) + 1 });
+  await flushPromises();
+  await ui.get('[aria-haspopup="dialog"]').trigger('click');
+  await confirmImport();
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('2 MiB');
+  expect(call).not.toHaveBeenCalledWith('runTool', expect.anything());
+  ui.unmount();
+});
+it('does not offer plain text import for a disguised document', async () => {
+  call.mockResolvedValueOnce(preview);
+  const ui = reader({ ...file, name: 'Not text.txt' });
+  await flushPromises();
+  expect(ui.text()).not.toContain('Edit as Word');
+  ui.unmount();
+});
+it.each([
+  ['a character Word would remove', 'a\u0001b', 'characters'],
+  ['too many lines', '\n'.repeat(10_000), '10,000'],
+])('refuses the whole text import for %s', async (_, text, reason) => {
+  const total = size(text);
+  const ui = await textReader(total);
+  call.mockResolvedValueOnce({ text, next: total, total, lines: text.split('\n').length - 1 });
+  await confirmImport();
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain(reason);
+  expect(activeId.value).toBe('reader');
+  ui.unmount();
+});
+it('does not open an incomplete Word copy when the file changes between sections', async () => {
+  const ui = await textReader(8);
+  call.mockResolvedValueOnce({ text: 'one\n', next: 4, total: 8, lines: 1 }).mockRejectedValueOnce({ code: 'inputChanged' });
+  await confirmImport();
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('changed');
+  expect(activeId.value).toBe('reader');
+  ui.unmount();
+});
+it('ignores the result if the person cancels while the worker is reading text', async () => {
+  const ui = await textReader(4);
+  let finish!: (v: unknown) => void;
+  call.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+  await confirmImport();
+  document.querySelector('[role="dialog"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  finish({ text: 'one\n', next: 4, total: 4, lines: 1 });
+  await flushPromises();
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(activeId.value).toBe('reader');
   ui.unmount();
 });

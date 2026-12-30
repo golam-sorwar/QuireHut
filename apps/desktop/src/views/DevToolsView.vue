@@ -1,8 +1,17 @@
+<script lang="ts">
+import { reactive } from 'vue';
+import type { DevToolId } from '@/lib/devtools/catalogue';
+
+// These shortcuts are not app sidebar tool IDs. Keep them only while the window is open.
+const sessionPins = reactive(new Set<DevToolId>());
+</script>
+
 <script setup lang="ts">
 /** Developer workspaces share a sidebar and keep their drafts when switching tools. */
-import { defineAsyncComponent, computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue';
+import { defineAsyncComponent, computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { apiFrame } from '@/components/devtools/api/frame';
 import AppIcon from '@/components/AppIcon.vue';
+import ModalDialog from '@/components/ModalDialog.vue';
 import WorkspaceSize from '@/components/WorkspaceSize.vue';
 import type JsonStudio from '@/components/studio/JsonStudio.vue';
 import type TextTransformWorkspace from '@/components/devtools/TextTransformWorkspace.vue';
@@ -15,7 +24,7 @@ import type { IconName } from '@/lib/icons';
 import { prepareTransfer } from '@/lib/devtools/transfers';
 import { tabs as workTabs, unsaved } from '@/lib/store';
 import { useVisible } from '@/lib/shortcuts';
-import { devToolById, searchDevTools, type DevToolId } from '@/lib/devtools/catalogue';
+import { devToolById, searchDevTools } from '@/lib/devtools/catalogue';
 import { loadPart, partOf, ready, type DevPart } from '@/lib/devtools/parts';
 import {
   compatibleDiagnosticsMode,
@@ -44,7 +53,13 @@ const SampleData = defineAsyncComponent(() => import('@/components/devtools/api/
 const MockServer = defineAsyncComponent(() => import('@/components/devtools/api/MockServer.vue'));
 const ServerStatus = defineAsyncComponent(() => import('@/components/devtools/api/ServerStatus.vue'));
 const SendRequest = defineAsyncComponent(() => import('@/components/devtools/api/SendRequest.vue'));
+const pendingAnswer = ref<string>();
 function viewResponse(body: string) {
+  if (dirtyMap.json) pendingAnswer.value = body;
+  else inspect(body);
+}
+function inspect(body: string) {
+  pendingAnswer.value = undefined;
   selectTool('structured');
   whenShown(() => jsonStudio.value?.inspectResponse(body));
 }
@@ -61,6 +76,8 @@ function restore(event: KeyboardEvent) {
 
 const searchQuery = ref('');
 const activeToolId = ref<DevToolId>(props.initialTool === 'codegen' ? 'structured' : props.initialTool);
+const pinButton = ref<HTMLButtonElement>();
+const pinTarget = ref<DevToolId>();
 
 const apiTitle = ref('');
 watch(
@@ -267,6 +284,7 @@ function handleOpenTimestamp(seconds: string) {
 }
 
 function selectTool(id: DevToolId) {
+  pinTarget.value = undefined;
   const nextId: DevToolId = id === 'codegen' ? 'structured' : id;
   if (activeToolId.value !== nextId) hideSensitiveReveals();
   afterwards = undefined;
@@ -308,10 +326,13 @@ watch([() => props.initialTool, () => props.routeSerial], ([next]) => {
   if (!filteredTools.value.some((tool) => tool.id === next)) searchQuery.value = '';
 });
 
-const filteredTools = computed(() => searchDevTools(searchQuery.value));
-const tabStop = computed(
-  () => filteredTools.value.find((tool) => tool.id === activeToolId.value)?.id ?? filteredTools.value[0]?.id,
+const filteredTools = computed(() =>
+  searchDevTools(searchQuery.value).sort((a, b) => Number(sessionPins.has(b.id)) - Number(sessionPins.has(a.id))),
 );
+const tabStop = computed(() => {
+  const target = pinTarget.value ?? activeToolId.value;
+  return filteredTools.value.find((tool) => tool.id === target)?.id ?? filteredTools.value[0]?.id;
+});
 const activeTool = computed(() => devToolById(activeToolId.value));
 const toolIcons: Record<DevToolId, IconName> = {
   structured: 'braces',
@@ -326,7 +347,21 @@ const toolIcons: Record<DevToolId, IconName> = {
   codes: 'grid',
 };
 
+function togglePin(id: DevToolId, event: MouseEvent) {
+  pinTarget.value = id;
+  if (!sessionPins.delete(id)) sessionPins.add(id);
+  // Moving a focused button in the list can drop focus to the document.
+  const button = event.currentTarget as HTMLButtonElement;
+  void nextTick(() => button.focus());
+}
+
 function onSidebarKeydown(event: KeyboardEvent, index: number) {
+  if (event.key === 'Escape' && pinTarget.value) {
+    event.preventDefault();
+    pinTarget.value = undefined;
+    pinButton.value?.focus();
+    return;
+  }
   const list = filteredTools.value;
   if (list.length === 0) return;
   let nextIndex: number | null = null;
@@ -338,7 +373,8 @@ function onSidebarKeydown(event: KeyboardEvent, index: number) {
   event.preventDefault();
   const next = list[nextIndex];
   if (next) {
-    selectTool(next.id);
+    if (pinTarget.value) pinTarget.value = next.id;
+    else selectTool(next.id);
     document.getElementById(`devtool-tab-${next.id}`)?.focus();
   }
 }
@@ -396,21 +432,40 @@ defineExpose({
           />
         </div>
 
-        <span class="sidebar-label">Tools · {{ filteredTools.length }}</span>
-        <nav class="tool-list" role="tablist" aria-orientation="vertical" aria-label="Developer tools">
+        <div class="row pin-controls">
+          <span v-if="pinTarget" class="muted">This session only</span>
+          <span v-else class="sidebar-label">Tools · {{ filteredTools.length }}</span>
+          <button
+            ref="pinButton"
+            type="button"
+            class="btn quiet"
+            :title="pinTarget ? 'Finish pinning tools' : 'Pin tools for this session'"
+            @click="pinTarget = pinTarget ? undefined : activeToolId"
+          >
+            <AppIcon :name="pinTarget ? 'check' : 'pin'" :size="16" />{{ pinTarget ? 'Done' : 'Pin tools' }}
+          </button>
+        </div>
+        <div
+          class="tool-list"
+          :role="pinTarget ? 'toolbar' : 'tablist'"
+          aria-orientation="vertical"
+          :aria-label="pinTarget ? 'Pin tools for this session' : 'Developer tools'"
+        >
           <button
             v-for="(tool, index) in filteredTools"
             :id="`devtool-tab-${tool.id}`"
             :key="tool.id"
             type="button"
-            role="tab"
-            :aria-selected="activeToolId === tool.id"
-            aria-controls="devtool-panel"
+            :role="pinTarget ? undefined : 'tab'"
+            :aria-selected="pinTarget ? undefined : activeToolId === tool.id"
+            :aria-controls="pinTarget ? undefined : 'devtool-panel'"
+            :aria-pressed="pinTarget ? sessionPins.has(tool.id) : undefined"
+            :title="pinTarget ? `${sessionPins.has(tool.id) ? 'Unpin' : 'Pin'} ${tool.title}` : undefined"
             :tabindex="tabStop === tool.id ? 0 : -1"
             class="tool-item"
-            :class="{ active: activeToolId === tool.id }"
+            :class="{ active: pinTarget ? sessionPins.has(tool.id) : activeToolId === tool.id }"
             :data-testid="`tool-tab-${tool.id}`"
-            @click="selectTool(tool.id)"
+            @click="pinTarget ? togglePin(tool.id, $event) : selectTool(tool.id)"
             @keydown="onSidebarKeydown($event, index)"
           >
             <span class="tool-icon"><AppIcon :name="toolIcons[tool.id]" :size="17" /></span>
@@ -418,8 +473,15 @@ defineExpose({
               <span class="tool-title">{{ tool.title }}</span>
               <span class="tool-cat">{{ tool.category }}</span>
             </span>
+            <AppIcon
+              v-if="pinTarget || sessionPins.has(tool.id)"
+              name="pin"
+              :size="17"
+              :class="{ pinned: sessionPins.has(tool.id) }"
+            />
+            <span v-if="!pinTarget && sessionPins.has(tool.id)" class="sr">Pinned for this session</span>
           </button>
-        </nav>
+        </div>
 
         <p v-if="filteredTools.length === 0" class="muted empty-search" role="status">
           No matching tool. Clear the filter to show all tools.
@@ -431,6 +493,8 @@ defineExpose({
         ref="panel"
         class="devtools-main"
         :class="{ 'mail-main': emailActive, expanded: expanded && visible }"
+        :inert="!!shown && shown !== wanted"
+        :aria-busy="shown !== wanted && !failed"
         role="tabpanel"
         aria-labelledby="devtool-title"
         @keydown.esc="restore"
@@ -554,6 +618,13 @@ defineExpose({
         </KeepAlive>
       </div>
     </div>
+    <ModalDialog v-if="pendingAnswer !== undefined" title="Replace the JSON input?" @close="pendingAnswer = undefined">
+      <p>JSON Studio already has work in it. Opening this answer replaces the current input.</p>
+      <div class="row">
+        <button type="button" class="btn" @click="pendingAnswer = undefined">Keep current input</button>
+        <button type="button" class="btn" @click="inspect(pendingAnswer)">Replace input</button>
+      </div>
+    </ModalDialog>
   </section>
 </template>
 
@@ -632,6 +703,22 @@ defineExpose({
   background: var(--panel);
   border-right: 1px solid var(--line);
   min-height: 0;
+}
+
+.pin-controls {
+  justify-content: space-between;
+  font-size: var(--text-s);
+}
+
+.pin-controls .btn {
+  min-height: 28px;
+  padding: 0 6px;
+  font-size: inherit;
+}
+
+.pinned {
+  color: var(--action);
+  fill: currentColor;
 }
 
 .sidebar-label {

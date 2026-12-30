@@ -1,7 +1,51 @@
 # Changelog
 
-## Unreleased
+## Unreleased · Work across studios
 
+- When a typed request that names several steps cannot be fully understood, the search box says so beside the closest tools instead of staying quiet.
+- Go to a spreadsheet range and review the visible cells before filling or clearing them. Find the keyboard shortcuts in View.
+- Expand nested JSON lists in a reusable recipe. Check the row count after each step.
+- Preview task priority and repeat dates before saving. Repeat on chosen weekdays or from the day you finish.
+- Add a footnote or endnote in a Word copy. Crop and reduce a picture in a note or Word copy without changing the original.
+- Keep recognised password fields out of Live replays and API answer copies, including tables with a separator line.
+- Keep a spreadsheet edit on its original row when returning to a summary. Reading a sheet again no longer discards new edits made while waiting.
+- Stop a comparison even when its rows are still arriving. Other open comparisons keep running.
+- Keep the paper size, text styles, simple headers and inline logos in letters saved as Word or PDF files.
+- Review a due reminder from a desktop alert where supported. Choose whether to wait or force quit when the main window stops answering.
+- Find an API request in History by its number when sent, without keeping the address or request name.
+- Choose which requests appear in a Markdown, HTML or PDF guide. Test, copy and move values in a pasted JSON patch.
+- Include a paragraph only for recipients who match a condition. Keep the selected recipient in view beside the letter preview.
+- Open a plain text file as a Word copy, check common English typos offline and add comments beside existing ordinary Word comments.
+- See which mock route replied. Check selected live messages and save a report without message text or check values.
+- Back up saved notes and their pictures in a ZIP. Review missing files first. The copy is not encrypted.
+- Keep a whole row when two lists disagree about consent. Send just the filtered differences to a note.
+- Protect cookies and passwords echoed in API answers from being passed to later requests.
+- Keep amounts such as 450.00 numeric in Excel copies. Count selected text identifiers without adding them up.
+- Check named replacements and clock changes in Developer Tools. Map label columns and save Code 39 barcodes or a ZIP of individual SVG or PNG pictures.
+- Check the listed values of a schema in JSON Studio, take the schema's names and values as suggestions while writing, fold several regions at once and get an unfinished draft back after leaving. Name a schema to save and reuse it on this computer.
+- Check a pasted JWT signature against a pasted shared key. The key is used once and never saved. Tokens signed another way, such as RS or ES, are named as not supported here.
+- Compare an imported API description with the open project and add only new requests. Existing edits and checks stay in place.
+- Update an existing request's address and headers from a changed description after confirming each change. A changed method counts as a different request.
+- Replay a sequence of mock answers in order, and start it over with **Reset scenario** when the next send needs the first answer again.
+- Gather the linked next pages of a sent answer into one table with **Collect all pages**. Gathering stops at 50 pages or 100,000 rows.
+- Let a run step wait for a chosen status and check again for up to a minute, and run a step only when an earlier step of the same row answered with the status you chose.
+- Check an answer against a saved schema beside the other checks of a request, and read the first mismatch in plain words.
+- Check API connections and automatic updates in Privacy. Pin Developer Tools for the session. Compare plain and formatted email, inspect message parts and find missing images without contacting a website.
+- Reopen an unchanged Word copy to refresh a linked spreadsheet table on this computer. Add numbered references, review moved, new and missing paragraphs and restore wording or a missing paragraph from an earlier copy.
+- Insert numbered captions and cross-references as editable text. The numbers count again when paragraphs change place or go away; check cross-references and citations in the text after rearranging.
+- Review the week, filter tasks by tags and see what another task is waiting for. Find formulas that refer to a cell on the current sheet.
+- Check which values an API request needs and review incomplete answers without losing the server’s status.
+- Check recognised words beside a scan before sending the page as text or a small table. Adjust paragraph spacing and save selected pages of a document as a PDF.
+- Move a task with its subtasks, check calendar conflicts and see when a desktop alert could not be confirmed.
+- Reuse field choices and make repeatable sample data in JSON Studio. Test an API request without using or changing session cookies. See what happens to macros and outside links when saving a workbook.
+- Review selected, visible or all saved spreadsheet rows before making letters or running requests. Check recipients, omit individual letters and make a separate reminder for follow-up.
+- Cover recognised secrets when opening an API answer in JSON Studio. Review a nested list, keep identifiers as text and use amounts in an editable spreadsheet. Preview JSON patches before applying them.
+- Find studio commands from the keyboard, move tabs without dragging and return through linked work. Show a document beside a spreadsheet, review replacements and check what a document contains before sharing.
+- Recover unfinished Quick notes when recovery is enabled. Find unfiled notes, restore a paragraph from a previous version and check which task a reminder belongs to after an outside edit.
+- Compare repeated records before joining files. Check regional number and date choices before changing cells. Review interrupted requests in History before deciding whether to try again.
+- Find formulas that use a cell in hidden rows and folded-away columns too, and go to a result there with a clear word when it stays hidden.
+- Keep the reading choices of a delimited file across reading it again when the columns keep their headings, and show the changes of saved cleaning steps again when their panel reopens.
+- Warn about a linked sheet in an OpenDocument workbook when opening it, as with outside links in Excel files.
 - Markdown Studio keeps edits marked as unsaved if it can’t confirm the latest text. Try **Save** again to send the full text. Long code examples inside quotes now open and save without overwhelming the preview.
 - In Browser trials, hide **Return to QuireHut** when the main window disconnects. If **Send to Studio** had keyboard focus in the close dialog, focus moves to **Keep open**.
 - Keep line breaks, blank lines and indentation when sending plain text and preformatted examples from Reader Mode to Markdown Studio.

@@ -263,19 +263,26 @@ pub fn export_csv_exceptions(report: &ReconcileReport) -> String {
 
 /// Exports the reconciliation report as structured JSON with explicit mappings, decisions and totals.
 pub fn export_json(report: &ReconcileReport) -> Result<String> {
-    let decisions: Vec<_> = report.entries.iter().filter_map(|e| e.decision.as_ref()).collect();
-    let payload = serde_json::json!({
-        "version": report.version,
-        "leftSource": report.left_source,
-        "rightSource": report.right_source,
-        "options": report.options,
-        "decisions": decisions,
-        "totals": report.summary.currency_totals,
-        "summary": report.summary,
-        "entries": report.entries,
-        "warnings": report.warnings,
-    });
-    serde_json::to_string_pretty(&payload).map_err(|_| FfError::damaged("could not serialize reconciliation report"))
+    let mut bytes = Vec::new();
+    write_json(report, &mut bytes)?;
+    String::from_utf8(bytes).map_err(|_| FfError::damaged("could not serialize reconciliation report"))
+}
+
+/// Write directly to the staged copy, without building a second tree of all the rows.
+pub fn write_json(report: &ReconcileReport, out: impl std::io::Write) -> Result<()> {
+    #[derive(serde::Serialize)]
+    struct Audit<'a> {
+        #[serde(flatten)]
+        report: &'a ReconcileReport,
+        decisions: Vec<&'a ff_core::ManualDecision>,
+        totals: &'a [ff_core::CurrencyTotal],
+    }
+    let audit = Audit {
+        report,
+        decisions: report.entries.iter().filter_map(|e| e.decision.as_ref()).collect(),
+        totals: &report.summary.currency_totals,
+    };
+    serde_json::to_writer_pretty(out, &audit).map_err(|_| FfError::damaged("could not write reconciliation report"))
 }
 
 fn write_csv_row(out: &mut String, cells: &[String]) {

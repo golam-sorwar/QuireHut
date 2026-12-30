@@ -8,6 +8,7 @@ import WordPicture from './WordPicture.vue';
 import WordTable from './WordTable.vue';
 import type { WordEditor } from './editor';
 import type { Block, BlockLook, Look } from './review';
+import { note } from './runs';
 
 /** One paragraph, table, picture or list of contents, as it stands on the page. */
 const props = defineProps<{
@@ -127,7 +128,9 @@ function drawn(next: Block, typed?: { before: string; after: string; place: stri
         @choose="choose(index, $event)"
         @paste="paste"
       />
-      <small v-for="(r, j) of block.runs?.filter((r) => !!r.footnote)" :key="j" class="footnote">* {{ r.footnote }}</small>
+      <small v-for="(r, j) of block.runs?.filter(note)" :key="j" class="footnote">
+        {{ j + 1 }} · {{ r.endnote ? 'Endnote' : 'Footnote' }}: {{ note(r) }}
+      </small>
     </div>
     <small v-if="block.locked && !object" class="reason">{{ reason }}</small>
   </div>

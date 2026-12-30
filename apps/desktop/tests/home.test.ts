@@ -32,6 +32,54 @@ beforeEach(() => {
 });
 
 describe('Home', () => {
+  it('puts studios first without repeating favourites or showing history when it is off', async () => {
+    settings.keepRecents = false;
+    settings.favourites = ['data-studio', 'browser', 'merge'];
+    const w = mount(HomeView);
+    try {
+      await flushPromises();
+      const names = w.findAll('.card strong').map((el) => el.text());
+      expect(names.slice(0, 4)).toEqual(['Document Studio', 'Spreadsheet Studio', 'Developer Tools', 'Notes & Reminders']);
+      expect(names.filter((name) => name === 'Spreadsheet Studio')).toHaveLength(1);
+      expect(names).not.toContain('Browser');
+      expect(w.text()).not.toContain('Recent files');
+      expect(bridge.calls.some(([name]) => name === 'history')).toBe(false);
+    } finally {
+      settings.keepRecents = true;
+      w.unmount();
+    }
+  });
+
+  it('shows the configured palette shortcut and lets the keyboard reach and leave results', async () => {
+    settings.shortcuts.palette = 'Mod+Shift+P';
+    const w = mount(HomeView, { attachTo: document.body });
+    try {
+      await flushPromises();
+      const launch = w.findAll('button').find((b) => b.text().includes('Ctrl+Shift+P'))!;
+      await launch.trigger('click');
+      expect(store.palette.value).toBe(true);
+      store.palette.value = false;
+      const input = w.get('input[type=search]');
+      await input.setValue('mail merge');
+      expect(w.get('#home-results').text()).toContain('Letters from a list');
+      await input.trigger('keydown', { key: 'ArrowDown' });
+      const first = w.get('#home-results .card');
+      expect(document.activeElement).toBe(first.element);
+      await first.trigger('keydown', { key: 'Escape' });
+      expect(document.activeElement).toBe(input.element);
+      expect(w.find('#home-results').exists()).toBe(false);
+      await input.setValue('keyboard shortcuts');
+      await input.trigger('keydown', { key: 'Enter' });
+      expect(store.activeId.value).toBe('settings');
+      expect(settingsAt.value).toBe('Shortcuts');
+    } finally {
+      delete settings.shortcuts.palette;
+      settingsAt.value = '';
+      store.palette.value = false;
+      w.unmount();
+    }
+  });
+
   it('does not force Browser onto Home unless the user pinned it as a favourite', async () => {
     features.value = {
       browser: 'ready',

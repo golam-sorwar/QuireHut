@@ -21,5 +21,8 @@ export type MenuEntry = WorkAction | WorkMenu;
 
 /** Every action inside the entries, with the names of the menus that lead to it. */
 export function flatten(entries: readonly MenuEntry[], path: string): (WorkAction & { path: string })[] {
-  return entries.flatMap((e) => ('items' in e ? flatten(e.items, path + ' › ' + e.label) : [{ ...e, path }]));
+  return entries.flatMap((e) => {
+    if (!('items' in e)) return [{ ...e, path }];
+    return e.disabled ? [] : flatten(e.items, path + ' › ' + e.label);
+  });
 }

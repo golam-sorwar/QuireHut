@@ -6,7 +6,7 @@ use ff_core::{
     ApiCheck, ApiField, ApiProject, ApiRequest, FfError, Result,
 };
 use ff_jobs::Viewer;
-use serde_json::{json, Value};
+use serde_json::json;
 use std::{
     collections::{BTreeSet, HashMap},
     io::Write,
@@ -348,57 +348,17 @@ fn prepare(project: &ApiProject, index: usize, vars: &mut Reader, hidden: &mut H
     Ok(r)
 }
 
-fn kind(node: &Value) -> &'static str {
-    match node {
-        Value::String(_) => "string",
-        Value::Object(_) => "object",
-        Value::Array(_) => "array",
-        Value::Null => "null",
-        Value::Bool(_) => "boolean",
-        Value::Number(_) => "number",
-    }
+#[derive(serde::Deserialize)]
+struct Verdict {
+    failed: Option<usize>,
+    captured: Vec<(usize, String)>,
 }
-fn fits(node: &Value, schema: &Value, depth: usize, budget: &mut usize) -> bool {
-    if depth > 64 || *budget == 0 {
-        return false;
-    }
-    *budget -= 1;
-    let Some(rule) = schema.as_object() else { return false };
-    if rule.keys().any(|k| {
-        !matches!(
-            k.as_str(),
-            "$schema" | "title" | "description" | "type" | "properties" | "items" | "required" | "additionalProperties"
-        )
-    }) {
-        return false;
-    }
-    if let Some(expected) = schema.get("type") {
-        let one = |v: &Value| v == kind(node) || (v == "integer" && node.as_f64().is_some_and(|n| n.fract() == 0.0));
-        if !one(expected) && !expected.as_array().is_some_and(|a| a.iter().any(one)) {
-            return false;
-        }
-    }
-    if let (Some(list), Some(items)) = (node.as_array(), schema.get("items")) {
-        return list.iter().all(|v| fits(v, items, depth + 1, budget));
-    }
-    if let Some(fields) = node.as_object() {
-        if let Some(required) = schema.get("required") {
-            if !required
-                .as_array()
-                .is_some_and(|a| a.iter().all(|key| key.as_str().is_some_and(|k| fields.contains_key(k))))
-            {
-                return false;
-            }
-        }
-        for (name, item) in fields {
-            match schema.get("properties").and_then(|p| p.get(name)) {
-                Some(r) if !fits(item, r, depth + 1, budget) => return false,
-                None if schema.get("additionalProperties") == Some(&Value::Bool(false)) => return false,
-                _ => {}
-            }
-        }
-    }
-    true
+
+enum Outcome {
+    Passed,
+    UnexpectedStatus,
+    Failed(usize),
+    Unchecked,
 }
 
 struct Report {
@@ -419,82 +379,93 @@ impl Write for Report {
     }
 }
 impl Report {
-    fn evaluate(&self, checks: &[ApiCheck], vars: &mut Variables, hidden: &Hidden) -> bool {
-        if checks.is_empty() {
-            return (200..300).contains(&self.status);
+    fn evaluate(&self, viewer: &Viewer, checks: &[ApiCheck], vars: &mut Variables, hidden: &Hidden) -> Result<Outcome> {
+        if checks.iter().all(|c| c.kind == "capture") && !(200..300).contains(&self.status) {
+            return Ok(Outcome::UnexpectedStatus);
         }
-        let doc = if self.body.len() <= 2 << 20 {
-            serde_json::from_slice::<Value>(&self.body).ok()
+        if checks.is_empty() {
+            return Ok(Outcome::Passed);
+        }
+        let mime = self
+            .headers
+            .iter()
+            .rev()
+            .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+            .and_then(|(_, v)| v.split(';').next())
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        let binary =
+            mime.starts_with("image/") || matches!(mime.as_str(), "application/pdf" | "application/octet-stream");
+        let body = if !binary
+            && self.body.len() <= 2 << 20
+            && checks
+                .iter()
+                .any(|c| !matches!(c.kind.as_str(), "status" | "time" | "header"))
+        {
+            std::str::from_utf8(&self.body).unwrap_or_default()
         } else {
-            None
+            ""
         };
-        let known = Secrets::new(if checks.iter().any(|c| c.kind == "capture") {
-            hidden.iter().collect()
-        } else {
-            vec![]
-        });
-        checks.iter().all(|c| {
-            let mut node = doc.as_ref();
-            if !c.field.is_empty() {
-                for part in ff_core::field_steps(&c.field) {
-                    node = node.and_then(|v| {
-                        if v.is_array() {
-                            v.get(part.parse::<usize>().ok()?)
-                        } else {
-                            v.get(&part)
-                        }
-                    });
+        // Cover the same header values as the desktop, including a cookie repeated in the answer body.
+        let mut secrets = Vec::new();
+        let mut headers = Vec::new();
+        for (name, value) in &self.headers {
+            let key = name.to_ascii_lowercase();
+            let private = matches!(
+                key.as_str(),
+                "set-cookie" | "cookie" | "authorization" | "proxy-authorization"
+            ) || ["token", "api-key", "apikey", "secret", "password"]
+                .iter()
+                .any(|word| key.contains(word));
+            if key == "set-cookie" {
+                if let Some((_, v)) = value.split(';').next().and_then(|s| s.split_once('=')) {
+                    secrets.push(v);
                 }
+            } else if private {
+                secrets.push(value.as_str());
             }
-            let value = c.value.as_str();
-            let number = value.parse().ok();
-            match c.kind.as_str() {
-                "status" => Some(u128::from(self.status)) == number,
-                "time" => number.is_some_and(|n| self.elapsed <= n),
-                "header" => self
-                    .headers
-                    .iter()
-                    .any(|(name, v)| name.eq_ignore_ascii_case(c.field.trim()) && v == value),
-                "exists" => node.is_some(),
-                "count" => node
-                    .and_then(Value::as_array)
-                    .is_some_and(|a| Some(a.len() as u128) == number),
-                "kind" => node.is_some_and(|n| kind(n) == value),
-                "schema" => node.is_some_and(|n| {
-                    value.len() <= 65536 && serde_json::from_str(value).is_ok_and(|s| fits(n, &s, 0, &mut 250000))
-                }),
-                _ => node.is_some_and(|n| {
-                    let text = n.as_str().map_or_else(|| n.to_string(), str::to_owned);
-                    match c.kind.as_str() {
-                        "equals" => text == value,
-                        "contains" => !value.is_empty() && text.contains(value),
-                        "capture"
-                            if !n.is_null()
-                                && !n.is_object()
-                                && !n.is_array()
-                                && !text.is_empty()
-                                && text.len() <= 4096
-                                && !known.held_by(&text)
-                                && !value.is_empty()
-                                && value.len() <= 128
-                                && value.chars().all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c))
-                                && !["token", "key", "secret", "password", "auth", "cookie"]
-                                    .iter()
-                                    .any(|word| {
-                                        // The names themselves, because a path can write a letter in another way.
-                                        let steps = ff_core::field_steps(&c.field);
-                                        let mut names = steps.iter().map(String::as_str).chain([value]);
-                                        names.any(|s| s.to_ascii_lowercase().contains(word))
-                                    }) =>
-                        {
-                            vars.insert(value.to_owned(), Variable::as_is(text));
-                            true
-                        }
-                        _ => false,
-                    }
-                }),
+            headers.push((name.as_str(), if private { "*" } else { value.as_str() }));
+        }
+        let known = Secrets::new(hidden.iter().map(String::as_str).chain(secrets));
+        let headers: Vec<_> = headers
+            .into_iter()
+            .map(|(k, v)| (known.cover(k, "*"), known.cover(v, "*")))
+            .collect();
+        let params =
+            json!({"status":self.status, "elapsed":self.elapsed, "headers":headers, "body":body, "checks":checks});
+        let Answer::Tool(data) = viewer
+            .ask(
+                None,
+                Ask::RunTool {
+                    kind: "api.checks".into(),
+                    inputs: vec![],
+                    out: None,
+                    params,
+                },
+            )?
+            .0
+        else {
+            return Err(FfError::WorkerCrashed);
+        };
+        let verdict: Verdict = serde_json::from_value(data).map_err(|_| FfError::WorkerCrashed)?;
+        if let Some(i) = verdict.failed {
+            if i >= checks.len() {
+                return Err(FfError::WorkerCrashed);
             }
-        })
+            return Ok(Outcome::Failed(i + 1));
+        }
+        for (i, text) in verdict.captured {
+            let check = checks
+                .get(i)
+                .filter(|c| c.kind == "capture")
+                .ok_or(FfError::WorkerCrashed)?;
+            if known.held_by(&text) {
+                return Ok(Outcome::Failed(i + 1));
+            }
+            vars.insert(check.value.clone(), Variable::as_is(text));
+        }
+        Ok(Outcome::Passed)
     }
 }
 
@@ -503,6 +474,12 @@ pub(super) struct Options {
     file: PathBuf,
     #[arg(long)]
     environment: Option<String>,
+    /// Run only these request numbers (from 1), once each in project order. Separate numbers with commas.
+    #[arg(long, value_delimiter = ',')]
+    request: Vec<usize>,
+    /// Run just this check number (from 1) on one selected request. The request is still sent.
+    #[arg(long, requires = "request")]
+    check: Option<usize>,
     /// Approve writes to an environment marked as protected.
     #[arg(long)]
     allow_writes: bool,
@@ -512,9 +489,51 @@ pub(super) struct Options {
     /// Use a named worksheet in the data file.
     #[arg(long, requires = "data")]
     sheet: Option<String>,
-    /// Save a new JUnit XML file containing only row and request numbers, timing and outcomes.
+    /// Save a new JUnit XML file containing only row, request and check numbers, timing and outcomes.
     #[arg(long)]
     junit: Option<PathBuf>,
+}
+
+impl Options {
+    fn selection<'a>(&self, project: &'a ApiProject, protected: &[&str]) -> Result<Vec<(usize, &'a [ApiCheck])>> {
+        let count = project.requests.len();
+        let requests: BTreeSet<_> = if self.request.is_empty() {
+            (1..=count).collect()
+        } else {
+            self.request.iter().copied().collect()
+        };
+        if requests.contains(&0) || requests.last().is_none_or(|n| *n > count) || requests.len() > 10_000 {
+            return Err(FfError::invalid(
+                "Choose up to 10,000 request numbers in this project, starting at 1.",
+            ));
+        }
+        if self.check.is_some() && requests.len() != 1 {
+            return Err(FfError::invalid("Choose exactly one request with --check."));
+        }
+        requests
+            .into_iter()
+            .map(|number| {
+                let i = number - 1;
+                let mut checks = project
+                    .checks
+                    .as_ref()
+                    .and_then(|v| v.get(i))
+                    .map_or(&[][..], Vec::as_slice);
+                if let Some(n) = self.check {
+                    checks = n.checked_sub(1).and_then(|start| checks.get(start..n)).ok_or_else(|| {
+                        FfError::invalid("Choose a check number in the selected request, starting at 1.")
+                    })?;
+                }
+                if checks
+                    .iter()
+                    .any(|c| c.kind == "capture" && protected.iter().any(|slot| slot.eq_ignore_ascii_case(&c.value)))
+                {
+                    return Err(invalid());
+                }
+                Ok((i, checks))
+            })
+            .collect()
+    }
 }
 
 fn table_error() -> FfError {
@@ -599,6 +618,7 @@ fn records(viewer: &Viewer, options: &Options, count: usize, protected: &[&str])
 
 #[derive(Default)]
 struct Suite {
+    check: Option<usize>,
     tests: usize,
     failures: usize,
     errors: usize,
@@ -607,40 +627,55 @@ struct Suite {
     cases: String,
 }
 impl Suite {
-    fn record(&mut self, row: usize, request: usize, result: Option<(u16, u128, bool)>) {
+    fn record(&mut self, row: usize, request: usize, result: Option<(u16, u128, Outcome)>) {
         self.tests += 1;
         let mut time = 0;
+        let selected = self.check.map_or(String::new(), |n| format!(" · Check {n}"));
         let details = match result {
-            Some((status, elapsed, passed)) => {
+            Some((status, elapsed, outcome)) => {
                 time = elapsed;
                 self.elapsed += time;
-                println!(
-                    "Row {row} · Request {request} · {status} · {elapsed} ms · {}",
-                    if passed { "passed" } else { "failed" }
-                );
-                if passed {
-                    ""
-                } else {
-                    self.failures += 1;
-                    r#"<failure message="Response check failed"/>"#
-                }
+                let (label, details) = match outcome {
+                    Outcome::Passed => ("passed".to_owned(), String::new()),
+                    Outcome::Unchecked => {
+                        self.errors += 1;
+                        (
+                            "could not check the answer".into(),
+                            format!(r#"<error message="Could not check HTTP {status} answer"/>"#),
+                        )
+                    }
+                    Outcome::UnexpectedStatus | Outcome::Failed(_) => {
+                        self.failures += 1;
+                        let reason = if let Outcome::Failed(n) = outcome {
+                            format!("Check {} failed", self.check.unwrap_or(n))
+                        } else {
+                            "Unexpected status".to_owned()
+                        };
+                        let details = format!(r#"<failure message="{reason} (HTTP {status})"/>"#);
+                        (reason, details)
+                    }
+                };
+                println!("Row {row} · Request {request}{selected} · {status} · {elapsed} ms · {label}");
+                details
             }
             None => {
                 self.skipped += 1;
-                "<skipped/>"
+                println!("Row {row} · Request {request}{selected} · skipped");
+                "<skipped/>".into()
             }
         };
         self.cases.push_str(&format!(
-            r#"<testcase classname="Row {row}" name="Request {request}" time="{}.{:03}">{details}</testcase>"#,
+            r#"<testcase classname="Row {row}" name="Request {request}{selected}" time="{}.{:03}">{details}</testcase>"#,
             time / 1000,
             time % 1000
         ));
     }
-    fn error(&mut self, row: usize, request: usize) {
+    fn error(&mut self, row: usize, request: usize, message: &'static str) {
         self.tests += 1;
         self.errors += 1;
-        println!("Row {row} · Request {request} · Could not complete the local request.");
-        self.cases.push_str(&format!(r#"<testcase classname="Row {row}" name="Request {request}" time="0"><error message="Local request could not be completed"/></testcase>"#));
+        let selected = self.check.map_or(String::new(), |n| format!(" · Check {n}"));
+        println!("Row {row} · Request {request}{selected} · {message}");
+        self.cases.push_str(&format!(r#"<testcase classname="Row {row}" name="Request {request}{selected}" time="0"><error message="{message}"/></testcase>"#));
     }
     fn xml(&self) -> String {
         format!(
@@ -725,12 +760,20 @@ pub(super) fn run(options: Options) -> Result<bool> {
         .iter()
         .find(|e| env.is_none_or(|name| name == e.name))
         .ok_or_else(invalid)?;
+    let protected: Vec<_> = selected
+        .variables
+        .iter()
+        .filter_map(|field| match field {
+            ApiField::Secret { name } => Some(name.trim()),
+            ApiField::Plain { .. } => None,
+        })
+        .collect();
+    let selection = options.selection(&project, &protected)?;
     if selected.protected == Some(true)
         && !options.allow_writes
-        && project
-            .requests
+        && selection
             .iter()
-            .any(|r| matches!(r.method.as_str(), "POST" | "PUT" | "PATCH" | "DELETE"))
+            .any(|&(i, _)| matches!(project.requests[i].method.as_str(), "POST" | "PUT" | "PATCH" | "DELETE"))
     {
         return Err(FfError::invalid(
             "Review this protected environment. Add --allow-writes to approve changes.",
@@ -751,53 +794,47 @@ pub(super) fn run(options: Options) -> Result<bool> {
             },
         );
     }
-    let protected: Vec<_> = selected
-        .variables
-        .iter()
-        .filter_map(|field| match field {
-            ApiField::Secret { name } => Some(name.trim()),
-            ApiField::Plain { .. } => None,
-        })
-        .collect();
-    let rows = records(&viewer, &options, project.requests.len(), &protected)?;
+    let rows = records(&viewer, &options, selection.len(), &protected)?;
     let secrets = entered(&project, &vars);
     // What an answer may not be kept from: every secret as it was entered and as it is sent, for all requests and rows.
     let mut hidden = Hidden::default();
-    let mut suite = Suite::default();
+    let mut suite = Suite {
+        check: options.check,
+        ..Suite::default()
+    };
+    let mut stopped = None;
     for (row, values) in rows.into_iter().enumerate() {
         let mut context = vars.clone();
         context.extend(values);
         let mut failed = false;
-        for i in 0..project.requests.len() {
+        for &(i, checks) in &selection {
             let (n, m) = (row + 1, i + 1);
-            if failed {
+            if failed || stopped.is_some() {
                 suite.record(n, m, None);
                 continue;
             }
             let request = {
                 let mut reader = Reader::new(&context);
                 secrets.hide(&mut reader, &mut hidden);
-                prepare(&project, i, &mut reader, &mut hidden)?
+                match prepare(&project, i, &mut reader, &mut hidden) {
+                    Ok(request) => request,
+                    Err(error) => {
+                        suite.error(n, m, "Not sent. Check the request and its variables.");
+                        stopped = Some(error);
+                        continue;
+                    }
+                }
             };
-            let checks = project
-                .checks
-                .as_ref()
-                .and_then(|v| v.get(i))
-                .map_or(&[][..], Vec::as_slice);
-            if checks
-                .iter()
-                .any(|c| c.kind == "capture" && protected.iter().any(|slot| slot.eq_ignore_ascii_case(&c.value)))
-            {
-                return Err(invalid());
-            }
             match send(request) {
                 Ok(report) => {
-                    let passed = report.evaluate(checks, &mut context, &hidden);
-                    suite.record(n, m, Some((report.status, report.elapsed, passed)));
-                    failed = !passed;
+                    let outcome = report
+                        .evaluate(&viewer, checks, &mut context, &hidden)
+                        .unwrap_or(Outcome::Unchecked);
+                    failed = !matches!(outcome, Outcome::Passed);
+                    suite.record(n, m, Some((report.status, report.elapsed, outcome)));
                 }
                 Err(_) => {
-                    suite.error(n, m);
+                    suite.error(n, m, "Local request could not be completed.");
                     failed = true;
                 }
             }
@@ -811,6 +848,9 @@ pub(super) fn run(options: Options) -> Result<bool> {
             return Err(FfError::damaged("The local test report could not be checked."));
         }
         super::stage_publish(&output, dest, ff_core::recipe::Conflict::Skip)?;
+    }
+    if let Some(error) = stopped {
+        return Err(error);
     }
     Ok(suite.failures == 0 && suite.errors == 0)
 }

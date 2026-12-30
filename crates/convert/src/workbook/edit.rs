@@ -1073,7 +1073,7 @@ pub(crate) fn excel_formula(source: &str) -> String {
             if source[i..].trim_ascii_start().starts_with('(') {
                 let prefix = match source[start..i].to_ascii_uppercase().as_str() {
                     "FILTER" | "SORT" => "_xlfn._xlws.",
-                    "IFNA" | "XOR" | "CONCAT" | "SWITCH" | "TEXTJOIN" | "XLOOKUP" | "XMATCH" | "UNIQUE"
+                    "DAYS" | "IFNA" | "XOR" | "CONCAT" | "SWITCH" | "TEXTJOIN" | "XLOOKUP" | "XMATCH" | "UNIQUE"
                     | "SEQUENCE" | "MINIFS" | "MAXIFS" | "RANK.EQ" | "IFS" | "ISOWEEKNUM" | "MODE.SNGL" => "_xlfn.",
                     _ => "",
                 };

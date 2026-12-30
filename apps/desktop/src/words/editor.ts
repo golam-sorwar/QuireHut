@@ -8,6 +8,7 @@ import { styleLooks } from './looks';
 import { cut, pasteAt, pasteBlocks, pasteLines, pieceAt, rangeStyle, split, valid, type Mark, type Span } from './runs';
 import { place, selection } from './selection';
 import { edit, track, type Block, type Review } from './review';
+import { recount, recounted } from './numbering';
 
 interface HistoryEntry {
   blocks: Block[];
@@ -189,7 +190,7 @@ export function wordEditor(o: Options) {
   /** After a tool was used, writing goes on where it was. A field of the toolbar keeps the keyboard. */
   function settle() {
     const active = document.activeElement;
-    if (active?.matches('input,select') && !active.closest('[data-at]')) return;
+    if (active?.matches('input,select,[role=slider]') && !active.closest('[data-at]')) return;
     const s = current();
     if (s.start === s.end) return focus(s.start, s.from, s.to);
     void nextTick(() =>
@@ -342,8 +343,14 @@ export function wordEditor(o: Options) {
       next.splice(i, s.end - i + 1, ...sequence);
       if (before) i++;
     }
-    change(next);
+    settleCounted(next);
     focus(i);
+  }
+  /** Paragraphs arrived, left or changed place: their plain numbers count from the front again. */
+  function settleCounted(next: Block[]) {
+    const counted = recount(next);
+    change(counted.blocks);
+    if (counted.captions || counted.sources) message.value = recounted;
   }
   function clipboard(e: ClipboardEvent) {
     const s = current();
@@ -358,7 +365,7 @@ export function wordEditor(o: Options) {
       if (untracked()) return;
       const next = cut(blocks.value, s);
       if (!next || draft.value.trim()) return blocked();
-      change(next);
+      settleCounted(next);
       focus(s.start, s.from);
     }
   }
@@ -390,7 +397,7 @@ export function wordEditor(o: Options) {
     if (!next) return blocked();
     const end = items.at(-1)!.text.length;
     next.splice(s.start, 1, ...pasteLines(next[s.start]!, s.from, items));
-    change(next);
+    settleCounted(next);
     focus(s.start + items.length - 1, items.length > 1 ? end : s.from + end);
   }
   function toggle(key: 'bold' | 'italic' | 'underline') {

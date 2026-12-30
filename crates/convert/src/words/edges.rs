@@ -1179,7 +1179,7 @@ impl Desk {
                         items.push((within, old.raw[o.range.clone()].to_owned()));
                         continue;
                     }
-                    if p.link.is_some() || p.footnote.is_some() {
+                    if p.link.is_some() || p.note().is_some() {
                         return Err(bad());
                     }
                     if p.text.chars().any(|c| c.is_control() && c != '\n' && c != '\t') {

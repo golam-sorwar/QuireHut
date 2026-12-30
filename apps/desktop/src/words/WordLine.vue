@@ -4,7 +4,7 @@ import type { Block, BlockLook, Look } from './review';
 import { directToLook, display, fontStack, fromRight, kernCss, lookCss, mergeLook } from './layout';
 import { evened, lineCss } from './metrics';
 import { scaleKey } from './rooms';
-import { pieces, type Span } from './runs';
+import { note, pieces, type Span } from './runs';
 import { place, selection } from './selection';
 
 const props = defineProps<{
@@ -34,6 +34,7 @@ function draw() {
   const current = el === el.ownerDocument.activeElement && props.active ? selection(el, props.index) : undefined;
   // The words set the height of a line, and not the paragraph around them, as in Word and in the PDF.
   const base = directToLook(props.block.format);
+  let number = 0;
   const spans = pieces(props.block).map((piece) => {
     const span = document.createElement('span');
     span.textContent = piece.text;
@@ -43,6 +44,8 @@ function draw() {
       : display({ text: '', locked: false, format: piece.format });
     Object.assign(span.style, style);
     const letters = mergeLook(mergeLook(mergeLook(baseLook.value, base), runBase), directToLook(piece.format));
+    // Imported runs also carry the old paragraph spacing. Only the paragraph sets it.
+    if (base.lineHeight) letters.lineHeight = base.lineHeight;
     const height = lineCss(letters, fontStack(letters.font ?? 'Calibri'));
     if (height) span.style.lineHeight = height;
     const more = scale && evened(letters, fontStack(letters.font ?? 'Calibri'), scale.value);
@@ -52,9 +55,9 @@ function draw() {
       span.classList.add('linked');
       span.title = piece.link;
     }
-    if (piece.footnote) {
-      span.dataset.note = '*';
-      span.title = piece.footnote;
+    if (note(piece)) {
+      span.dataset.note = String(++number);
+      span.title = `${piece.endnote ? 'Endnote' : 'Footnote'}: ${note(piece)}`;
     }
     return span;
   });

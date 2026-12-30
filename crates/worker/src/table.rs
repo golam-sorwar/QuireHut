@@ -277,6 +277,49 @@ impl Active {
             .filter(|r| hide.is_empty() || !hide.contains(&s.source_row(*r as usize)))
             .collect()
     }
+    /// Send only positions and file row numbers, never the contents of hidden columns.
+    fn saved_rows(&self) -> Result<Value> {
+        use std::io::Read;
+        let s = &self.store;
+        if self.preview || self.heading != 1 || s.source_row(s.heading()) != 1 {
+            return Err(bad());
+        }
+        // Delimited stores already contain one entry per record. For Excel, use the same
+        // importer as both destinations: a formatted blank is not a record, but a formula is.
+        let mut all = s.rows().saturating_sub(1);
+        let mut ids = None;
+        if s.sheet().delimiter.is_none() {
+            let book = s.summary();
+            if book.kind != "xlsx" {
+                return Err(bad());
+            }
+            let mut bytes = vec![];
+            File::open(&self.source)?
+                .take(ff_convert::workbook::MAX_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)?;
+            let options = DataImportOptions {
+                sheet: Some(s.source_name().to_owned()),
+                has_header: true,
+                ..Default::default()
+            };
+            let table = ff_convert::data::import_bytes(&bytes, &book.name, &options)?;
+            all = table.rows.len();
+            if all <= 10_000 {
+                ids = Some(table.rows.iter().map(|r| r.source_row).collect::<HashSet<_>>());
+            }
+        }
+        // Neither destination accepts a saved list above this size, even for a selection.
+        let mut visible = vec![];
+        if all <= 10_000 {
+            for (i, &row) in self.order.iter().enumerate().skip(self.heading) {
+                let source = s.source_row(row as usize);
+                if ids.as_ref().is_none_or(|set| set.contains(&source)) {
+                    visible.push([i + 1, source]);
+                }
+            }
+        }
+        Ok(json!({"all":all,"visible":visible}))
+    }
     /// Leaves the rows of `order` that one filter lets through.
     fn keep(&self, order: &mut Vec<u32>, head: usize, f: &Filter) -> Result<()> {
         let s = &self.store;
@@ -378,6 +421,7 @@ impl Active {
                 let used = used_rows(s, &self.order, &self.cols, heading);
                 Ok(
                     json!({"rows":rows,"usedRows":used,"columns":columns,"heading":heading,"name":s.name(),"book":book,"headings":headings,
+        "savedHeading":s.source_row(s.heading()),"hiddenColumns":s.hidden_columns().len(),
         "widths":self.cols.iter().map(|&c|s.widths().get(c).copied().unwrap_or_default()).collect::<Vec<_>>(),
         "sourceColumns":self.cols.iter().map(|&c|c+1).collect::<Vec<_>>(),"frozen":s.frozen_columns(),"frozenRows":s.frozen_rows(),
         "aside":s.aside_summary(&moves),"notices":s.sheet().notices,"looks":s.looks().iter().take(256).collect::<Vec<_>>() }),
@@ -405,6 +449,12 @@ impl Active {
                     0 => None,
                     i => Some(col(i)?),
                 };
+                let currency = if config["currencyColumn"].is_null() || config["calc"] == "count" {
+                    None
+                } else {
+                    Some(col(field("currencyColumn")?)?)
+                };
+                let currency_at = |i| currency.map_or("", |c| s.raw(i, c));
                 if !p["calculated"].is_null() {
                     let c = self.column(p)?;
                     let order = &c.order[heading..];
@@ -414,6 +464,7 @@ impl Active {
                             keys.map_or(Cow::Borrowed("All rows"), |c| s.value(i, c)),
                             cross.map_or(Cow::Borrowed(""), |c| s.value(i, c)),
                             "",
+                            currency_at(i),
                         )
                     });
                     let values = self.calculate(order, &c.formula)?;
@@ -438,7 +489,7 @@ impl Active {
                     let cross_val = cross.map_or(Cow::Borrowed(""), |c| s.value(i, c));
                     let metric = s.raw(i, values);
                     let row_empty = !self.cols.iter().any(|&c| !s.raw(i, c).trim().is_empty());
-                    (!row_empty).then_some((key_val, cross_val, metric))
+                    (!row_empty).then_some((key_val, cross_val, metric, currency_at(i)))
                 });
                 summary::aggregate(config, records, &s.sheet().date_convention)
             }
@@ -458,6 +509,7 @@ impl Active {
                 }
                 Ok(json!({"choices":values}))
             }
+            "table.view" if p["saved"] == true => self.saved_rows(),
             "table.view" if p["say"] == true => Ok(self.say()),
             "table.view" if !p["slices"].is_null() => self.slices(&p["slices"]),
             "table.view" if !p["figures"].is_null() => self.figures(&p["figures"], &p["place"]),
@@ -636,6 +688,13 @@ impl Active {
                 let pos = self.order.iter().position(|&i| s.source_row(i as usize) == source);
                 Ok(json!({"row":pos.map(|n|n+1)}))
             }
+            "table.find" if p.get("dependentOf").is_some() => {
+                if self.preview {
+                    return Err(bad());
+                }
+                let address = p["dependentOf"].as_str().ok_or_else(bad)?;
+                s.dependents(&self.order, &self.cols, address, index("after")?)
+            }
             "table.find" => {
                 let key = p["needle"]
                     .as_str()
@@ -659,8 +718,12 @@ impl Active {
                 for i in a.first_row..=a.last_row {
                     let r = row(i)?;
                     for j in a.first_column..=a.last_column {
-                        let value = s.raw(r, col(j)?);
+                        let c = col(j)?;
+                        let value = s.raw(r, c);
                         count += u64::from(!value.is_empty());
+                        if value.is_empty() || s.cell_kind(r, c) != ff_core::SheetKind::Number {
+                            continue;
+                        }
                         if let Some(x) = number(value) {
                             let y = x - correction;
                             let t = sum + y;
@@ -898,6 +961,38 @@ mod tests {
         }
     }
     #[test]
+    fn saved_rows_match_the_importer_in_display_order_without_blank_padding() {
+        use ff_convert::workbook::{edit, save};
+        let dir = tempfile::tempdir().unwrap();
+        let blank = dir.path().join("blank.xlsx");
+        save::blank(File::create(&blank).unwrap()).unwrap();
+        let file = Input {
+            path: dir.path().join("orders.xlsx"),
+            name: "orders.xlsx".into(),
+            ..Default::default()
+        };
+        let make = json!({"sheet":"Data","edits":[
+            {"row":1,"column":1,"kind":"text","value":"Name"},
+            {"row":1,"column":2,"kind":"text","value":"Code"},
+            {"row":2,"column":1,"kind":"text","value":"Beta"},
+            {"row":4,"column":1,"kind":"text","value":"Alpha"},
+            {"row":6,"column":2,"kind":"text","value":"Hidden column"},
+            {"row":9,"column":1,"kind":"text","value":"Hidden row"},
+            {"row":1000,"column":52,"style":{"bold":true}}
+        ],"steps":[{"op":"hideColumn","at":2},{"op":"hideRow","at":9}]});
+        edit::run(&blank, &file.name, &make, Some(&file.path)).unwrap();
+        let mut session = Window::default();
+        let mut ask = |p: Value| session.run("table.view", &file, &p, None).unwrap();
+        let saved = ask(json!({"saved":true}));
+        assert_eq!(saved["all"], 4);
+        assert_eq!(saved["visible"], json!([[2, 2], [4, 4], [6, 6]]));
+        let filtered = ask(json!({"saved":true,"query":{
+            "filters":[{"col":1,"op":"contains","value":"a"}],"sort":[{"col":1,"number":false}]
+        }}));
+        assert_eq!(filtered["all"], 4);
+        assert_eq!(filtered["visible"], json!([[2, 4], [3, 2]]));
+    }
+    #[test]
     fn projected_calculations_follow_source_lines_and_the_chosen_separator() {
         let dir = tempfile::tempdir().unwrap();
         let file = Input {
@@ -905,12 +1000,18 @@ mod tests {
             name: "lists.csv".into(),
             password: Default::default(),
         };
-        std::fs::write(&file.path, "Name;Qty;Price\n\"Class\nvisit\";4;3\nTrip;3;5\n").unwrap();
+        std::fs::write(
+            &file.path,
+            "Name;Qty;Price;CCY\n\"Class\nvisit\";4;3;USD\nTrip;3;5;EUR\n",
+        )
+        .unwrap();
         let mut session = Window::default();
         let mut p = json!({"sourceRows":[4,2],"calculated":{"name":"Cost","expression":"=B2*C2"},
-            "options":{"delimiter":";","headerRow":0},"config":{"rows":1,"columns":0,"values":-1,"period":"display","calc":"sum"}});
+            "options":{"delimiter":";","headerRow":0},
+            "config":{"rows":1,"columns":0,"values":-1,"period":"display","calc":"sum","currencyColumn":4}});
         let summary = session.run("table.summary", &file, &p, None).unwrap();
         assert_eq!(summary["total"], 27.0);
+        assert_eq!(summary["mixedCurrencies"], true);
         assert_eq!(summary["sample"][0]["row"], 4);
         assert_eq!(summary["sample"][0]["value"], 15.0);
         p["sourceRows"] = json!([2, 3]);
@@ -978,8 +1079,39 @@ mod tests {
             )["sum"],
             250000.0
         );
+        let ids = call(
+            &mut restored,
+            "table.selection",
+            json!({"query":query,"range":{"firstRow":2,"lastRow":501,"firstColumn":1,"lastColumn":1}}),
+        );
+        assert_eq!(ids["count"], 500);
+        assert!(ids["sum"].is_null() && ids["average"].is_null());
         assert_eq!(call(&mut session, "table.view", json!({}))["rows"], 1001);
         assert_eq!(std::fs::read_to_string(file.path).unwrap(), csv);
+    }
+    #[test]
+    fn summary_currencies_follow_visible_rows_without_grouping_by_currency() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = Input {
+            path: dir.path().join("ledger.csv"),
+            name: "ledger.csv".into(),
+            ..Default::default()
+        };
+        std::fs::write(&file.path, "ID,Currency,Amount\n0001,USD,2\n0002,EUR,3\n0003,USD,5\n").unwrap();
+        let mut session = Window::default();
+        let mut p =
+            json!({"config":{"rows":1,"columns":0,"values":3,"calc":"sum","period":"display","currencyColumn":2}});
+        let all = session.run("table.summary", &file, &p, None).unwrap();
+        assert_eq!(all["mixedCurrencies"], true);
+        p["query"] = json!({"filters":[{"col":2,"op":"equals","value":"USD"}]});
+        for rows in [1, 0] {
+            p["config"]["rows"] = json!(rows);
+            let usd = session.run("table.summary", &file, &p, None).unwrap();
+            assert_eq!(usd["mixedCurrencies"], false);
+            assert_eq!(usd["total"], 7.0);
+        }
+        p["config"]["currencyColumn"] = json!(4);
+        assert!(session.run("table.summary", &file, &p, None).is_err());
     }
     #[test]
     fn summaries_respect_the_view_and_drill_back_to_original_records() {

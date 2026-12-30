@@ -16,7 +16,7 @@ import { nameOf, type useDraft } from '../notebook';
 import FinishedText from './FinishedText.vue';
 import LineHandle from './LineHandle.vue';
 import { useInsertMenu } from './insertMenu';
-import { linkedNote } from '../links/follow';
+import { relative } from '../links/references';
 import { figure } from '../pictures';
 import PictureTools from './PictureTools.vue';
 import { useSeenPictures } from './seen';
@@ -32,6 +32,8 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{
   open: [id: string];
+  follow: [address: string, wiki: boolean];
+  backlinks: [];
   leave: [];
   /** Asks for the words of a linked file. */
   text: [handle: string];
@@ -44,6 +46,7 @@ const emit = defineEmits<{
   /** The title is written to its end. */
   renamed: [];
 }>();
+const templateHint = 'Use {{date}}, {{time}} or {{title}} in the text. New notes fill these in and reopen checked items.';
 const { note, desk, change, save, copied, failure, tags, setTags } = props.draft;
 const {
   preview,
@@ -111,8 +114,8 @@ const insertMenu = useTemplateRef<InstanceType<typeof InsertMenu>>('insertMenu')
   photo = useTemplateRef<InstanceType<typeof PictureTools>>('photo');
 /** Opens another note. Addresses are never followed out of a notebook. */
 function follow(leaf: Leaf) {
-  const to = leaf.kind === 'note' && note.value ? linkedNote(leaf.to ?? '', note.value, props.notes) : undefined;
-  if (to) emit('open', to.id);
+  if (leaf.to && (leaf.kind === 'note' || (leaf.kind !== 'picture' && relative(leaf.to))))
+    emit('follow', leaf.to, leaf.kind === 'note');
 }
 const name = computed(() => (note.value ? nameOf(note.value) : props.deleted ? 'Deleted note' : 'Note'));
 function key(e: KeyboardEvent) {
@@ -120,10 +123,14 @@ function key(e: KeyboardEvent) {
   else if (raw.value) links.value?.key(e);
   else if (menu.value && !e.isComposing && insertMenu.value?.key(e)) e.preventDefault();
   else if (e.key === 'Escape' && !e.isComposing && (close() || tools.value?.close() || photo.value?.close())) e.preventDefault();
-  // The menu key and Shift+F10 lead to the tools of a picture, as they open the menu of a note in the list.
-  else if ((e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) && !e.isComposing && photo.value?.enter())
+  else if (
+    (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10') || e.key === 'F6') &&
+    !e.isComposing &&
+    photo.value?.enter()
+  ) {
     e.preventDefault();
-  else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k' && desk.value) {
+    e.stopPropagation();
+  } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k' && desk.value) {
     const s = desk.value.selection.value;
     if (s.end > s.start && tools.value) {
       e.preventDefault();
@@ -191,6 +198,9 @@ defineExpose({ reminder, photo });
           placeholder="Separate tags with commas"
           @input="setTags(($event.target as HTMLInputElement).value)"
       /></label>
+      <p v-if="note.tags.includes('template') || note.tags.includes('daily-template')" class="template-hint muted">
+        {{ templateHint }}
+      </p>
     </template>
     <NoteReminder ref="reminder" :note="note ?? null" :save="save" @due="emit('due', $event)" @done="emit('done', $event)" />
     <template v-if="note && desk">
@@ -212,7 +222,7 @@ defineExpose({ reminder, photo });
           ref="tools"
           :field="finished"
           :selection="desk.selection.value"
-          :off="!!menu"
+          :off="!!menu || !!photo?.there"
           @follow="follow"
         />
         <PictureTools
@@ -240,7 +250,18 @@ defineExpose({ reminder, photo });
         @pasted="paste"
         @key="key"
       />
-      <button type="button" class="btn quiet add-item" @click="addItem"><AppIcon name="plus" :size="16" />Add an item</button>
+      <div class="row add-item">
+        <button type="button" class="btn quiet" @click="addItem"><AppIcon name="plus" :size="16" />Add an item</button>
+        <button
+          v-if="note.id && notes.length > 1"
+          type="button"
+          class="btn quiet"
+          aria-label="Backlinks and mentions"
+          @click="emit('backlinks')"
+        >
+          <AppIcon name="link" :size="16" />Backlinks and mentions
+        </button>
+      </div>
       <p v-if="!preview" class="leave muted">
         Press Esc to return to the note controls.<span role="status">{{ nearby }}</span>
       </p>
@@ -279,8 +300,13 @@ article {
 }
 .add-item {
   align-self: flex-start;
+  flex-wrap: wrap;
   margin-inline: 24px;
   color: var(--muted);
+}
+.template-hint {
+  margin-inline: 24px;
+  font-size: 12px;
 }
 .title,
 .tags {

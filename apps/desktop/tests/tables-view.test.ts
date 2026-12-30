@@ -74,3 +74,28 @@ it('hands over only the latest reviewed cells and notes after overlapping edits 
     vi.useRealTimers();
   }
 });
+
+it('says how many rows an export may work through while it starts', async () => {
+  const big = [{ ...result('found')[0]!, rows: 12_000 }];
+  app.call.mockImplementation(async (command) => {
+    if (command === 'open') return { session: 's', version: 0, info: { pages: [{ width: 600, height: 800 }] } };
+    if (command === 'tables') return big;
+    // The export stays under way, so the words it started with stay on the screen.
+    if (command === 'start') return new Promise(() => {});
+    return {};
+  });
+  const w = shallowMount(TablesView, { props: { id: 'tables', files: [file] } });
+  try {
+    await w.get('form').trigger('submit');
+    await flushPromises();
+    await w
+      .findAll('button')
+      .find((b) => b.text() === 'Create Excel file')!
+      .trigger('click');
+    expect(w.get('p[role="status"]').text()).toContain('about 12,000 rows · may take a moment');
+  } finally {
+    w.unmount();
+    running.delete('tables');
+    unsaved.delete('tables');
+  }
+});

@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, ref, shallowRef, watch } from 'vue';
 import AppIcon from '../AppIcon.vue';
+import QueryBar from './QueryBar.vue';
 import { parse, path, type Branch } from '@/lib/studio/document';
 const props = defineProps<{ rows: Branch[]; source: string; graph: boolean }>();
 const emit = defineEmits<{
@@ -21,7 +22,15 @@ const changes = ref(new Set<number>()),
   draft = ref(''),
   key = ref(''),
   error = ref('');
-const row = computed(() => props.rows[selected.value] ?? props.rows[0]);
+const querying = ref(false),
+  hits = shallowRef<Branch[]>([]);
+function showMatches(results: Branch[]) {
+  hits.value = results;
+  selected.value = results[0]?.id ?? 0;
+  page.value = 0;
+  editing.value = false;
+}
+const row = computed(() => (querying.value && !hits.value.length ? undefined : (props.rows[selected.value] ?? props.rows[0])));
 const value = computed(() => (row.value ? props.source.slice(row.value.start, row.value.end) : ''));
 const crumbs = computed(() => {
   const list: Branch[] = [];
@@ -41,6 +50,7 @@ const matches = (r: Branch) =>
     r.key.toLowerCase().includes(needle.value) ||
     (!r.count && props.source.slice(r.start, r.end).toLowerCase().includes(needle.value)));
 const filtered = computed(() => {
+  if (querying.value) return hits.value;
   const list: Branch[] = [];
   const filter = search.value || kind.value !== 'All';
   for (let i = 0; i < props.rows.length; i++) {
@@ -119,12 +129,14 @@ function apply() {
   if (!r) return;
   try {
     parse(draft.value);
-    const text =
-      (r.keyStart >= 0 && key.value !== r.key
-        ? props.source.slice(0, r.keyStart) + JSON.stringify(key.value) + ': '
-        : props.source.slice(0, r.start)) +
-      draft.value +
-      props.source.slice(r.end);
+    let prefix = props.source.slice(0, r.start);
+    if (r.keyStart >= 0 && key.value !== r.key) {
+      if (props.rows.some((sibling) => sibling.parent === r.parent && sibling.key === key.value))
+        throw Error('This object already has that name. Choose a different name.');
+      // The last quote before the value closes the key, even when the key contains escapes.
+      prefix = prefix.slice(0, r.keyStart) + JSON.stringify(key.value) + prefix.slice(prefix.lastIndexOf('"') + 1);
+    }
+    const text = prefix + draft.value + props.source.slice(r.end);
     parse(text);
     emit('edit', text);
     editing.value = false;
@@ -141,6 +153,13 @@ watch(
     page.value = 0;
   },
 );
+watch(
+  () => props.graph,
+  () => {
+    querying.value = false;
+  },
+);
+watch(querying, () => showMatches([]));
 watch([search, kind, depth, () => props.graph], () => {
   page.value = 0;
   changes.value.clear();
@@ -151,8 +170,17 @@ watch(filtered, () => {
 </script>
 <template>
   <div class="explore">
-    <div class="bar">
+    <QueryBar
+      v-if="querying"
+      :rows="rows"
+      :source="source"
+      @matches="showMatches"
+      @close="querying = false"
+      @copy="emit('copy', $event)"
+    />
+    <div v-else class="bar">
       <input v-model="search" class="wide" type="search" aria-label="Search keys and values" placeholder="Find key or value" />
+      <button v-if="!graph" :disabled="editing" @click="querying = true">JSONPath</button>
       <select v-model="kind" aria-label="Filter by type">
         <option v-for="k in ['All', 'object', 'array', 'number', 'string', 'boolean', 'null']" :key="k">{{ k }}</option>
       </select>
@@ -170,10 +198,10 @@ watch(filtered, () => {
         </button>
       </div>
     </div>
-    <nav class="crumb" aria-label="Selected path">
+    <nav v-if="row" class="crumb" aria-label="Selected path">
       <button v-for="item in crumbs" :key="item.id" type="button" @click="select(item)">{{ item.key || '""' }}</button>
     </nav>
-    <div v-if="!filtered.length" class="bar none" role="status">No matching values</div>
+    <div v-if="!querying && !filtered.length" class="bar none" role="status">No matching values</div>
     <div
       v-if="graph"
       ref="canvas"
@@ -230,11 +258,11 @@ watch(filtered, () => {
         v-for="item in visible"
         :key="item.id"
         class="twig"
-        :class="{ hit: search && matches(item) }"
+        :class="{ hit: !querying && search && matches(item) }"
         :style="{ '--deep': Math.min(item.depth, 10) }"
       >
         <button
-          v-if="item.count"
+          v-if="item.count && !querying"
           class="fold"
           :aria-expanded="open(item)"
           :aria-label="'Toggle ' + item.key"

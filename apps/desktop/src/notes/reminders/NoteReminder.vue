@@ -8,10 +8,17 @@ import { localDate, scheduled } from '../dates';
 import { alerts, saveReminder, due, upcomingDates } from './schedule';
 import { decodeLink, label, type Place } from '../links/place';
 import { reminderLabel } from '../organize';
-import { ofPlace, ofTask, placeSign } from './tasks';
+import { editTaskReminder, matchTasks, ofPlace, ofTask, placeSign, TaskChanged, taskControlsRepeat } from './tasks';
 import DueList from './DueList.vue';
 const props = defineProps<{ note: NoteFile | null; save: () => Promise<boolean> }>();
 const emit = defineEmits<{ due: [ids: string[]]; done: [ids: string[]] }>();
+watch(
+  [() => props.note?.id, () => props.note?.revision, () => alerts.value.some((r) => ofTask(r) && r.note === props.note?.id)],
+  ([id, revision, linked]) => {
+    if (id && revision && linked && props.note) void matchTasks(props.note, { external: true }).catch(report);
+  },
+  { immediate: true },
+);
 watch(
   alerts,
   () => {
@@ -32,6 +39,20 @@ const own = computed(() => alerts.value.filter((r) => r.note === props.note?.id 
 const current = computed(() => own.value.find((r) => !ofTask(r) && !ofPlace(r)));
 const draft = ref<Reminder | null>(null),
   busy = ref(false);
+const linkedRepeat = ref(false);
+let revision = '';
+const issue = ref('');
+const local = ref('');
+const zones = computed(() => [
+  ...new Set([local.value, draft.value?.zone, 'UTC', ...(Intl.supportedValuesOf?.('timeZone') ?? [])].filter(Boolean)),
+]);
+watch(
+  () => draft.value?.id,
+  () => {
+    local.value = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    issue.value = '';
+  },
+);
 function choice(day: number) {
   const r = draft.value;
   if (!r) return;
@@ -40,7 +61,13 @@ function choice(day: number) {
   r.time = day === 0 ? '15:00' : null;
 }
 async function change(r: Reminder) {
-  if (await props.save()) draft.value = { ...r };
+  if (!(await props.save())) return;
+  await nextTick();
+  const now = own.value.find((item) => item.id === r.id);
+  if (!now || !props.note) return;
+  revision = props.note.revision;
+  linkedRepeat.value = taskControlsRepeat(props.note, now);
+  draft.value = { ...now };
 }
 /** `task` names something to do in another file. It never takes the place of an alert that the note already has. */
 async function open(key?: string, task?: string) {
@@ -48,6 +75,7 @@ async function open(key?: string, task?: string) {
   await nextTick();
   const n = props.note;
   if (!n?.id) return;
+  linkedRepeat.value = false;
   if (current.value && task === undefined) {
     const place = places.value.find((p) => p.key === (key ?? current.value?.place))?.key;
     draft.value = { ...current.value, place };
@@ -87,10 +115,13 @@ async function submit() {
   try {
     r.time = r.time || null;
     scheduled(r);
-    await saveReminder({ ...r, title: r.title.trim() });
+    const next = { ...r, title: r.title.trim() };
+    if (ofTask(r)) await editTaskReminder(next, revision);
+    else await saveReminder(next);
     draft.value = null;
   } catch (e) {
-    report(e);
+    if (e instanceof TaskChanged) issue.value = e.message;
+    else report(e);
   } finally {
     busy.value = false;
   }
@@ -118,7 +149,7 @@ defineExpose({ open });
       <div class="row wrap">
         <label>Pick a date<input type="date" v-model="draft.date" required class="input" /></label>
         <label>Time<input type="time" v-model="draft.time" class="input" /></label>
-        <label
+        <label v-if="!linkedRepeat"
           >Repeat<select v-model="draft.repeat" class="input">
             <option value="once">Once</option>
             <option value="daily">Daily</option>
@@ -128,13 +159,19 @@ defineExpose({ open });
           </select></label
         >
       </div>
+      <p v-if="linkedRepeat" class="muted">This alert follows a repeating task. Edit its repeat on the board.</p>
       <label v-if="places.length"
         >Open when due<select v-model="draft.place" class="input">
           <option :value="undefined">This note</option>
           <option v-for="p in places" :key="p.key" :value="p.key">{{ label(p) }}</option>
         </select></label
       >
-      <p class="muted">{{ draft.zone }} · Without a time, reminders are due at 09:00.</p>
+      <label
+        >Time zone<select v-model="draft.zone" class="input" aria-label="Time zone">
+          <option v-for="zone of zones" :key="zone" :value="zone">{{ zone }}{{ zone === local ? ' (local)' : '' }}</option>
+        </select></label
+      >
+      <p class="muted">Changing the zone keeps the time shown. Without a time, reminders are due at 09:00.</p>
       <div v-if="upcoming.length">
         Next dates
         <ul>
@@ -142,6 +179,7 @@ defineExpose({ open });
         </ul>
       </div>
       <p>QuireHut reminds you while it is running. Missed reminders appear when you open it.</p>
+      <p v-if="issue" role="alert">{{ issue }}</p>
       <div class="actions">
         <button type="button" class="btn" @click="draft = null">Cancel</button
         ><button type="submit" class="btn primary" :disabled="busy || !draft.title.trim()">Save reminder</button>

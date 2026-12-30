@@ -1,5 +1,6 @@
-import type { CSSProperties } from 'vue';
+import { toRaw, type CSSProperties } from 'vue';
 import type { Place } from '@/notes/links/place';
+import { words } from './clean';
 import type { WordInput } from './inbox';
 import { lineCss } from './metrics';
 import type { Block, Look, Book, BorderLook, PageLook, Paper } from './review';
@@ -40,16 +41,49 @@ export interface Grid {
   header: boolean;
   spans?: number[][];
   widths?: number[];
+  design?: TableDesign;
+}
+export interface TableDesign {
+  /** Percentage of the available text width. Omitted on older, fixed-width tables. */
+  width?: number;
+  position?: '' | 'center' | 'right';
+  borders?: '' | 'rows' | 'none';
+  heading?: '' | '1E3A5F' | '115E59' | '63396B';
+  striped?: boolean;
+  /** Space on each side, in points. */
+  padding?: number;
+  vertical?: '' | 'center' | 'bottom';
+  columns?: ('' | 'center' | 'right')[];
+  keepRows?: boolean;
 }
 export interface Picture {
   data: string;
   description: string;
   width: number;
 }
-const links = new WeakMap<Grid, Place>();
-export const linkOf = (grid: Grid) => links.get(grid);
-export function tableBlock(grid: Grid, place?: Place): Block {
-  if (place) links.set(grid, place);
+// Undo restores the grid object itself. Its source stays out of the document and its saved drafts.
+const sources = new WeakMap<Grid, Place | 'copy'>();
+export const spreadsheetCopy = (grid: Grid) => sources.get(toRaw(grid)) === 'copy';
+export function linkOf(grid: Grid) {
+  const source = sources.get(toRaw(grid));
+  return source === 'copy' ? undefined : source;
+}
+// Review the same values that clean() will keep. A later cleanup must not replace the linked grid.
+export const tableRows = (rows: string[][]) => rows.map((row) => row.map((cell) => words(cell).replace(/\t/g, ' ')));
+export function tableBlock(grid: Grid, source?: Place | 'copy'): Block {
+  if (source) {
+    grid = { ...grid, rows: tableRows(grid.rows) };
+    sources.set(
+      grid,
+      source === 'copy'
+        ? source
+        : {
+            ...source,
+            reading: source.reading && { ...source.reading },
+            table: grid.rows,
+          },
+    );
+  }
   return { text: grid.rows.map((row) => row.join('\t')).join('\n'), locked: false, table: grid };
 }
 export function paragraph(b?: Block): b is Block {
@@ -176,11 +210,12 @@ export function directToLook(f?: Appearance): Look {
   if (f.spacing) out.lineHeight = String(f.spacing / 240);
   if (f.strike !== undefined) out.strike = f.strike;
   if (f.position) out.vertAlign = f.position === 'superscript' ? 'super' : 'sub';
-  if (f.indent !== undefined) out.indentLeftPt = f.indent / 20;
-  if (f.right !== undefined) out.indentRightPt = f.right / 20;
-  if (f.first !== undefined) out.indentFirstPt = f.first / 20;
-  if (f.before !== undefined) out.spaceBeforePt = f.before / 20;
-  if (f.after !== undefined) out.spaceAfterPt = f.after / 20;
+  // The reader sends null for an inherited value. Only an explicit zero cancels the style.
+  if (f.indent != null) out.indentLeftPt = f.indent / 20;
+  if (f.right != null) out.indentRightPt = f.right / 20;
+  if (f.first != null) out.indentFirstPt = f.first / 20;
+  if (f.before != null) out.spaceBeforePt = f.before / 20;
+  if (f.after != null) out.spaceAfterPt = f.after / 20;
   return out;
 }
 /** Browsers move pairs of letters together by themselves. A Word document says from which size on, and without it never. */
@@ -336,10 +371,7 @@ export function fromInput(input: WordInput): Block[] {
         ? { text: 'Dear ', locked: false }
         : heading({ text: input.name.replace(/\.docx$/i, ''), locked: false }, 1),
     );
-  if (input.rows)
-    result.push(
-      tableBlock({ header: true, rows: input.rows.map((row) => row.map((cell) => cell.replace(/\r\n?/g, '\n'))) }, input.place),
-    );
+  if (input.rows) result.push(tableBlock({ header: true, rows: input.rows }, input.place ?? 'copy'));
   if (input.picture?.startsWith('data:image/png;base64,'))
     result.push({ text: '', locked: false, picture: { data: input.picture.slice(22), width: 480, description: input.name } });
   return result;

@@ -57,6 +57,7 @@ async function ask() {
   const line = log.add(input.preview, input.secrets);
   try {
     const first = await sendApi(input.request, input.secrets, operation.value, environmentId.value, {
+      source: { schema: selected.value + 1 },
       protected: active.value.protected,
     });
     line.answered(first);

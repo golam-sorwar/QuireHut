@@ -47,7 +47,7 @@ export default async function apiKeyboard({ tool, view, page, shot, answer, out 
     await runner.getByText(host, { exact: false }).waitFor();
     assert.deepEqual(seen, []);
     await enter('Run', runner);
-    await runner.getByText(/2 passed · 0 failed/).waitFor();
+    await runner.getByText(/^2 passed · 0 failed/).waitFor();
     assert.deepEqual(seen.sort(), ['/visit/Tuesday', '/visit/Wednesday']);
     await shot('api-keyboard');
     await answer(report);

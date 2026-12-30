@@ -35,6 +35,14 @@ const add = useTemplateRef<InstanceType<typeof AddToNote>>('add');
 const buttons = useTemplateRef<HTMLElement>('buttons');
 const linked = computed(() => !!(props.file && props.canLinkTable && bounds(props.cells)));
 const found = shallowRef<DataTable>();
+const choosing = ref<'letters' | 'api'>();
+const rowChoices = { selected: 'Selected rows', visible: 'Visible rows', all: 'All saved rows' } as const;
+const limit = computed(() => (choosing.value === 'letters' ? 1000 : 10000));
+function choose(target?: 'letters' | 'api') {
+  choosing.value = target;
+  error.value = '';
+  void nextTick(() => buttons.value?.querySelector<HTMLButtonElement>('button:enabled')?.focus());
+}
 const hasTable = computed(() => !!(props.rows || props.table || linked.value));
 const options = computed(() => {
   const source = props.file?.name ?? '';
@@ -75,6 +83,7 @@ function origin() {
 }
 function show() {
   owner = activeId.value;
+  choosing.value = undefined;
   error.value = '';
   found.value = props.findTable?.();
   shown.value = true;
@@ -144,9 +153,11 @@ async function taskName() {
   const short = excerpt(words);
   return short && short.length > 80 ? short.slice(0, 80).replace(/\s+\S*$/, '') + '…' : short;
 }
-async function run(target: Destination, asLink = false) {
+async function run(target: Destination, asLink = false, choice?: keyof typeof rowChoices) {
   if (busy.value || !options.value.includes(target) || owner !== activeId.value) return;
   error.value = '';
+  const scope = props.scope;
+  if (scope && (target === 'letters' || target === 'api') && !choice) return choose(target);
   const from = origin();
   const here = revision;
   const source = props.file?.handle,
@@ -159,11 +170,23 @@ async function run(target: Destination, asLink = false) {
     owner === activeId.value &&
     source === props.file?.handle &&
     fileRevision === props.file?.revision &&
+    scope === props.scope &&
     page === props.page &&
     cells === props.cells &&
     sheet === props.sheet;
   busy.value = true;
   try {
+    let sourceRows: number[] | undefined;
+    if (choice) {
+      if (!scope || scope.dirty || scope.blocked || !scope[choice] || scope.all > limit.value) return;
+      if (choice !== 'all') {
+        sourceRows = await scope.read(choice);
+        if (!current() || sourceRows.length !== scope[choice] || new Set(sourceRows).size !== sourceRows.length) {
+          error.value = 'The rows changed. Check the selection and try again.';
+          return;
+        }
+      }
+    }
     if (target === 'note' || target === 'reminder') {
       linkOnly.value = asLink;
       remind = target === 'reminder';
@@ -181,7 +204,7 @@ async function run(target: Destination, asLink = false) {
     if (target === 'api' && props.file) {
       openTool('developer-tools', [], { utility: 'api', routeSerial: Date.now() });
       if (activeId.value === owner) throw Error();
-      apiInput.value = { file: props.file, sheet: props.sheet, reading: props.reading };
+      apiInput.value = { file: props.file, sheet: props.sheet, reading: props.reading, sourceRows };
     } else if (target === 'spreadsheet') {
       if (props.openSheet) {
         const file = await props.openSheet();
@@ -195,13 +218,23 @@ async function run(target: Destination, asLink = false) {
       } else {
         const table = await props.records!();
         if (!current()) return;
-        openReviewedTable(table, undefined, true);
+        if ('kinds' in table && table.kinds) {
+          if (!(await openAsNewSheet(table, current, table.kinds))) return;
+        } else openReviewedTable(table, undefined, true);
       }
     } else if (target === 'mock') {
       props.mock?.();
     } else {
       const name = title.value.slice(0, 240);
-      if (target === 'letters') toWord({ name, lettersFrom: props.file });
+      if (target === 'letters')
+        toWord({
+          name,
+          lettersFrom: props.file,
+          letterScope: {
+            sheet: /\.xlsx$/i.test(props.file!.name) ? sheet : undefined,
+            rows: sourceRows,
+          },
+        });
       else if (target === 'linked' && props.file) {
         const { file, cells, sheet, reading } = props;
         const rows = await selected(true);
@@ -260,36 +293,68 @@ async function run(target: Destination, asLink = false) {
     <ModalDialog v-if="shown" title="Send to" @close="!busy && (shown = false)">
       <div ref="buttons" class="stack destinations" @keydown.down.prevent="step(1)" @keydown.up.prevent="step(-1)">
         <p class="clip muted">{{ title }}</p>
-        <button
-          type="button"
-          v-for="dest in options"
-          :key="dest"
-          :disabled="busy"
-          class="btn quiet destination"
-          @click="run(dest)"
-        >
-          <AppIcon
-            :name="
-              dest === 'note'
-                ? 'note'
-                : dest === 'reminder'
-                  ? 'history'
-                  : dest === 'spreadsheet'
-                    ? 'table'
-                    : dest === 'api' || dest === 'mock'
-                      ? 'code'
-                      : 'page'
-            "
-            :size="18"
-          />
-          <span
-            >{{ labels[dest] }}<small v-if="dest === 'api' || dest === 'letters'">Use all rows from the saved file</small>
-            <small v-if="dest === 'document' && hasTable">Insert a copy of the selected cells</small>
-            <small v-if="dest === 'spreadsheet' && found" class="clip">{{
-              'The table ' + (found.headers.filter(Boolean).join(', ') || 'of this note')
-            }}</small></span
+        <template v-if="choosing && scope">
+          <strong>{{ labels[choosing] }}</strong>
+          <p v-if="scope.dirty" role="alert">Save a copy and open it first. The saved file does not include these edits.</p>
+          <p v-else-if="scope.blocked" role="alert">{{ scope.blocked }}</p>
+          <p v-else-if="scope.all > limit" role="alert">
+            Save a smaller list first. This tool reads up to {{ limit.toLocaleString() }} saved rows.
+          </p>
+          <template v-else>
+            <p>Choose rows from the saved file. Each row includes all columns.</p>
+            <p v-if="scope.hiddenColumns">Hidden columns included: {{ scope.hiddenColumns }}.</p>
+            <button
+              v-for="(label, key) in rowChoices"
+              :key="key"
+              type="button"
+              class="btn quiet destination"
+              :disabled="busy || !scope[key]"
+              @click="run(choosing, false, key)"
+            >
+              <span
+                >{{ label }} ({{ scope[key].toLocaleString() }})<small v-if="key === 'all' && scope.all > scope.visible"
+                  >Includes {{ scope.all - scope.visible }} hidden or filtered out</small
+                ></span
+              >
+            </button>
+          </template>
+          <button type="button" class="btn" :disabled="busy" @click="choose()">Back</button>
+        </template>
+        <template v-else>
+          <button
+            type="button"
+            v-for="dest in options"
+            :key="dest"
+            :disabled="busy"
+            class="btn quiet destination"
+            @click="run(dest)"
           >
-        </button>
+            <AppIcon
+              :name="
+                dest === 'note'
+                  ? 'note'
+                  : dest === 'reminder'
+                    ? 'history'
+                    : dest === 'spreadsheet'
+                      ? 'table'
+                      : dest === 'api' || dest === 'mock'
+                        ? 'code'
+                        : 'page'
+              "
+              :size="18"
+            />
+            <span
+              >{{ labels[dest]
+              }}<small v-if="dest === 'api' || dest === 'letters'">{{
+                scope ? 'Choose rows from the saved file' : 'Use all rows from the saved file'
+              }}</small>
+              <small v-if="dest === 'document' && hasTable">Insert a copy of the selected cells</small>
+              <small v-if="dest === 'spreadsheet' && found" class="clip">{{
+                'The table ' + (found.headers.filter(Boolean).join(', ') || 'of this note')
+              }}</small></span
+            >
+          </button>
+        </template>
         <p v-if="error" role="alert">{{ error }}</p>
         <p v-if="busy" role="status">Preparing selection…</p>
       </div>

@@ -5,6 +5,7 @@ import type { NotebookAsk } from '@/bindings/NotebookAsk';
 import type { NoteFile } from '@/bindings/NoteFile';
 import { unsaved } from '@/lib/store';
 import NotesView from '@/views/NotesView.vue';
+import FinishedText from '@/notes/write/FinishedText.vue';
 
 /** What a person relies on while writing, in the view that opens by itself. */
 const send = vi.hoisted(() => vi.fn());
@@ -386,12 +387,119 @@ describe('the keyboard in the finished look', () => {
 });
 
 describe('links after a new title', () => {
+  function withNames() {
+    const original = send.getMockImplementation()!;
+    send.mockImplementation(async (name, args) => {
+      const ask = args.ask;
+      if (name === 'notebook' && ['list', 'search'].includes(ask.act)) {
+        const notes = [...files.values()];
+        return {
+          notes,
+          deleted: [],
+          fileNames: Object.fromEntries(notes.map((n) => [n.id, n.title === 'One' ? 'First draft.md' : `${n.title}.md`])),
+        };
+      }
+      if (name === 'notebook' && ask.act === 'readMany') return ask.ids.map((id: string) => ({ ...files.get(id) }));
+      return original(name, args);
+    });
+    file('a').text = 'First';
+    file('b').text =
+      '[**Read**](./First%20draft.md#part "Title") [[One#Part|see]]\r\n`[skip](First%20draft.md)`\r\n~~~\r\n[[One]]\r\n~~~';
+  }
   const rename = async (to: string) => {
     title().element.focus();
     title().element.value = to;
     await title().trigger('input');
     await flushPromises();
   };
+  it('opens an encoded relative link with the keyboard and keeps the address editable', async () => {
+    withNames();
+    file('a').text = '[Read](./%54wo.md)';
+    await open();
+    page().element.focus();
+    await page().trigger('keydown', { key: 'Home', ctrlKey: true });
+    await new Promise((r) => requestAnimationFrame(r));
+    await page().trigger('keydown', { key: 'k', ctrlKey: true });
+    await flushPromises();
+    const controls = document.querySelector('[aria-label="Link"]')!;
+    expect(controls.querySelector('[aria-label="Change the link"]')).toBeTruthy();
+    const enter = [...controls.querySelectorAll('button')].find((b) => b.textContent?.includes('Open'));
+    expect(enter).toBeDefined();
+    enter!.click();
+    await flushPromises();
+    expect(title().element.value).toBe('Two');
+  });
+  it('shows mentions separately from incoming links and jumps to the surrounding heading', async () => {
+    withNames();
+    file('b').text = 'First line\n\n## Week\n\nRead [[One]] here.\n\nOne again. `One`\n~~~\nOne\n~~~';
+    await open();
+    await app.get('[aria-label="Backlinks and mentions"]').trigger('click');
+    await flushPromises();
+    const dialog = app.get('[role=dialog]');
+    expect(dialog.get('[aria-label="Unlinked mentions"]').findAll('button')).toHaveLength(1);
+    const link = dialog.get('[aria-label="Backlinks"] button');
+    expect(link.text()).toContain('Read [[One]] here.');
+    expect(link.text()).toContain('Week');
+    await link.trigger('click');
+    await flushPromises();
+    expect(title().element.value).toBe('Two');
+    // The finished editor hides the heading signs.
+    expect(app.getComponent(FinishedText).props('desk').selection.value.start).toBe(file('b').text.indexOf('Week'));
+    expect(app.find('[role=dialog]').exists()).toBe(false);
+  });
+  it('refuses to rewrite an ambiguous title or a reused file name', async () => {
+    withNames();
+    files.set('c'.repeat(32), make('c', 'One', 'Other'));
+    await open();
+    await rename('Final');
+    await title().trigger('change');
+    await flushPromises();
+    expect(app.get('[role=dialog]').text()).toContain('more than one');
+    expect(app.find('[role=dialog] .primary').exists()).toBe(false);
+    expect(file('b').text).toContain('[[One#Part|see]]');
+  });
+  it('previews the actual file name and wiki title before repairing relative links', async () => {
+    withNames();
+    const original = file('b').text;
+    await open();
+    await rename('Final draft');
+    await title().trigger('change');
+    await flushPromises();
+    expect(app.get('[role=dialog]').text()).toContain('Final%20draft.md');
+    expect(file('b').text).toBe(original);
+    await app.get('[role=dialog] .primary').trigger('click');
+    await flushPromises();
+    expect(file('b').text).toBe(original.replace('First%20draft.md', 'Final%20draft.md').replace('[[One#', '[[Final draft#'));
+    expect(relinks).toEqual([]);
+  });
+  it('keeps link sources unchanged after dismissing the rename preview', async () => {
+    withNames();
+    const original = file('b').text;
+    await open();
+    await rename('Final');
+    await title().trigger('change');
+    await flushPromises();
+    await app.get('[role=dialog]').trigger('keydown', { key: 'Escape' });
+    await flushPromises();
+    expect(app.find('[role=dialog]').exists()).toBe(false);
+    expect(file('b').text).toBe(original);
+    expect(file('a').title).toBe('Final');
+  });
+  it('leaves an outside change intact when accepting a link preview', async () => {
+    withNames();
+    await open();
+    await rename('Final');
+    await title().trigger('change');
+    await flushPromises();
+    file('b').text = 'Outside text';
+    file('b').revision = 'newer';
+    send.mockClear();
+    await app.get('[role=dialog] .primary').trigger('click');
+    await flushPromises();
+    expect(file('b').text).toBe('Outside text');
+    expect(send.mock.calls.some(([, args]) => args.ask?.act === 'save')).toBe(false);
+    expect(app.text()).toContain('could not be changed');
+  });
   it('follow when the title is left, also those of the note to itself', async () => {
     await open();
     await rename('Un');

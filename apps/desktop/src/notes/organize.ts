@@ -7,6 +7,7 @@ import { localDate } from './dates';
 export const folderOf = (n: NoteFile) => n.tags.find((t) => t.startsWith('folder/') && t.length > 7)?.slice(7) ?? '';
 /** Whether a folder is another one or is inside of it. */
 export const inside = (folder: string, of: string) => folder === of || folder.startsWith(of + '/');
+export const tagged = (n: NoteFile, path: string) => n.tags.some((t) => !t.startsWith('folder/') && inside(t, path));
 
 /** The words of a line without the Markdown signs around them. Links leave their words, pictures leave nothing. */
 function plain(line: string): string {
@@ -93,16 +94,7 @@ export function groupOf(note: NoteFile, by: Order, now = today()): string {
   if (day > shift(now, -30)) return 'Last 30 days';
   return new Date(day).toLocaleDateString(undefined, { timeZone: 'UTC', month: 'long', year: 'numeric' });
 }
-/** Folders with those inside of them right below, also when no note is in the outer one itself. */
-export function treeOf(folders: ReadonlyMap<string, number>) {
-  const all = new Map<string, number>();
-  for (const [name, count] of folders) {
-    const parts = name.split('/');
-    parts.forEach((_, i) => {
-      const at = parts.slice(0, i + 1).join('/');
-      if (at) all.set(at, (all.get(at) ?? 0) + count);
-    });
-  }
+function branches(all: ReadonlyMap<string, number>) {
   const { compare } = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
   return [...all]
     .map(([path, count]) => ({ path, count, name: path.split('/').at(-1) || path, depth: path.split('/').length - 1 }))
@@ -111,6 +103,28 @@ export function treeOf(folders: ReadonlyMap<string, number>) {
       const at = x.findIndex((part, i) => part !== y[i]);
       return at < 0 ? -1 : y[at] === undefined ? 1 : compare(x[at]!, y[at]) || (x[at]! < y[at] ? -1 : 1);
     });
+}
+function* parents(name: string) {
+  // An imported name can contain thousands of slashes. Keep the full name, but limit the extra rows.
+  for (let i = name.indexOf('/'), depth = 0; i !== -1 && depth < 16; i = name.indexOf('/', i + 1), depth++)
+    if (i) yield name.slice(0, i);
+  if (name) yield name;
+}
+/** Folders with those inside of them right below, also when no note is in the outer one itself. */
+export function treeOf(folders: ReadonlyMap<string, number>) {
+  const all = new Map<string, number>();
+  for (const [name, count] of folders) for (const at of parents(name)) all.set(at, (all.get(at) ?? 0) + count);
+  return branches(all);
+}
+/** A note may have several tags in one branch, but counts only once towards the parent. */
+export function tagTree(notes: NoteFile[]) {
+  const all = new Map<string, number>();
+  for (const note of notes) {
+    const seen = new Set<string>();
+    for (const tag of note.tags) if (!tag.startsWith('folder/')) for (const path of parents(tag)) seen.add(path);
+    for (const path of seen) all.set(path, (all.get(path) ?? 0) + 1);
+  }
+  return branches(all);
 }
 export function groupsOf(notes: NoteFile[]) {
   const tags = new Map<string, number>(),

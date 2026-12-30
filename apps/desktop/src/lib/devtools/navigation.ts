@@ -29,7 +29,19 @@ export const TEXT_UTILITIES_MODES: readonly ModeTabSpec<TextUtilitiesMode>[] = [
     owner: 'utilities',
     description: 'Convert Unix seconds and milliseconds',
   },
-  { id: 'cron', label: 'Cron', icon: 'checklist', owner: 'utilities', description: 'Validate 5-field cron schedules' },
+  { id: 'cron', label: 'Cron', icon: 'checklist', owner: 'utilities', description: 'Validate 5 or 6 field cron schedules' },
+];
+
+/** Number bases is local to Dev Utilities, not a route between the two workspaces. */
+export const UTILITY_MODES: readonly ModeTabSpec<TextUtilitiesMode | 'bases'>[] = [
+  ...TEXT_UTILITIES_MODES,
+  {
+    id: 'bases',
+    label: 'Number bases',
+    icon: 'convert',
+    owner: 'utilities',
+    description: 'Convert exact integers between bases',
+  },
 ];
 
 /** Shared mode row for sidebar rows 4 (Logs & .env Compare) and 5 (HAR & JWT Inspector). */

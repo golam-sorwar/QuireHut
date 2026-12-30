@@ -423,6 +423,25 @@ describe('QR codes and barcodes', () => {
     }
   });
 
+  it('saves an exact Code 39 ID and clears stale output rather than changing an invalid one', async () => {
+    const payload = ' 00A-Z .$/+% ';
+    const w = await codes('Code 39', 'u08-code39', payload);
+    expect(picture(w)).toContain(`<svg>${payload}</svg>`);
+    for (const format of ['svg', 'png']) {
+      await w.get(`[data-testid="save-${format}-btn"]`).trigger('click');
+      await flushPromises();
+      expect(drawn().at(-1)).toMatchObject({ params: { symbology: 'code39', payload, format }, saveGrant: 'chosen' });
+    }
+    for (const bad of ['abc', 'A*B', '01\n23', '0'.repeat(41)]) {
+      await fill(w, 'u08-code39', bad);
+      expect(alerts(w)).toContain('Code 39');
+      expect(w.find('[data-testid="code-image"]').exists()).toBe(false);
+    }
+    expect(drawn()).toHaveLength(3);
+    await press(w, 'Clear');
+    expect(value(w, 'u08-code39')).toBe('');
+  });
+
   it('draws nothing for a wrong check digit', async () => {
     const w = await codes('EAN-13', 'u08-ean', '4006381333932');
     expect(w.find('[data-testid="code-image"]').exists()).toBe(false);

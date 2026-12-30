@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch, useTemplat
 import type { OpenedFile } from '@/bindings/OpenedFile';
 import { AppError, call } from '@/lib/bridge';
 import { unsaved, savers, notify } from '@/lib/store';
-import { useShortcuts } from '@/lib/shortcuts';
+import { modals, useShortcuts, useVisible } from '@/lib/shortcuts';
 import type { Highlight } from './highlight';
 import { readFailure } from './read';
 import { address, type SheetView } from './view';
@@ -17,6 +17,7 @@ export function useEditing(getView: () => SheetView, replaced: (file: OpenedFile
     notice = ref(''),
     dialog = ref<'replace' | 'discard'>();
   const line = useTemplateRef<HTMLTextAreaElement>('line');
+  const visible = useVisible();
   const editor = shallowRef(createEditor(getView()));
   const draft = ref<{ row: number; column: number; initial: string; text: string }>();
   const excel = computed(() => /\.xls[xm]$/i.test(getView().file?.name ?? ''));
@@ -126,7 +127,7 @@ export function useEditing(getView: () => SheetView, replaced: (file: OpenedFile
       const initial = cell?.formula ? '=' + cell.formula : cell?.kind === 'text' && /^[=']/.test(raw) ? "'" + raw : raw;
       draft.value = { row, column, initial, text: text ?? initial };
       void nextTick(() => {
-        if (!draft.value) return;
+        if (!draft.value || !visible.value || modals.open) return;
         line.value?.focus();
         line.value?.setSelectionRange(draft.value.text.length, draft.value.text.length);
       });
@@ -156,7 +157,7 @@ export function useEditing(getView: () => SheetView, replaced: (file: OpenedFile
       return true;
     } catch (e) {
       report(e);
-      line.value?.focus();
+      if (visible.value && !modals.open) line.value?.focus();
       return false;
     }
   }

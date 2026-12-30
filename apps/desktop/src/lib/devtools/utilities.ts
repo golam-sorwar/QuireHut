@@ -1,4 +1,34 @@
-/** Pure offline helpers for UUID v4/v7 generation, timezone-aware timestamps, and cron builder/next-runs. */
+/** Pure offline helpers for integers, UUIDs, timestamps and schedules. */
+
+export const INTEGER_BASES = [
+  { base: 2, name: 'Binary' },
+  { base: 8, name: 'Octal' },
+  { base: 10, name: 'Decimal' },
+  { base: 16, name: 'Hexadecimal' },
+] as const;
+export type IntegerBase = (typeof INTEGER_BASES)[number]['base'];
+
+export function convertInteger(raw: string, base: IntegerBase) {
+  const tooLarge = { ok: false, error: 'Use up to 4,096 digits and a magnitude of at most 4,096 bits.' } as const;
+  if (raw.length > 4100) return tooLarge;
+  const text = raw.trim();
+  const prefix = { 2: '0b', 8: '0o', 10: '', 16: '0x' }[base];
+  let start = /^[+-]/.test(text) ? 1 : 0;
+  if (text.slice(start).toLowerCase().startsWith(prefix)) start += prefix.length;
+  const digits = text.slice(start);
+  if (digits.length > 4096) return tooLarge;
+  if (!digits) return { ok: false, error: 'Enter at least one digit.' } as const;
+  const invalid = digits.search({ 2: /[^01]/, 8: /[^0-7]/, 10: /[^0-9]/, 16: /[^0-9a-f]/i }[base]);
+  if (invalid >= 0)
+    return {
+      ok: false,
+      error: `Invalid digit “${digits[invalid]}” at position ${start + invalid + 1} for base ${base}.`,
+    } as const;
+  const magnitude = BigInt(prefix + digits);
+  if (magnitude >= 1n << 4096n) return tooLarge;
+  const n = text.startsWith('-') ? -magnitude : magnitude;
+  return { ok: true, values: { 2: n.toString(2), 8: n.toString(8), 10: n.toString(10), 16: n.toString(16) } } as const;
+}
 
 /* ─────────────────────────── UUID v4 & v7 ─────────────────────────── */
 
@@ -119,19 +149,25 @@ export function formatOffsetMinutes(minutes: number): string {
   return `UTC${sign}${h}:${m}`;
 }
 
+// A schedule can make thousands of readings in the same zone. Keep just the last formatter.
+let zoneFormatter: { zone: string; dtf: Intl.DateTimeFormat } | undefined;
 export function getZoneParts(ms: number, timeZone: string): ZoneParts | null {
   try {
-    const dtf = new Intl.DateTimeFormat('en-CA', {
-      timeZone,
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-      hourCycle: 'h23',
-    });
-    const parts = dtf.formatToParts(new Date(ms));
+    if (zoneFormatter?.zone !== timeZone)
+      zoneFormatter = {
+        zone: timeZone,
+        dtf: new Intl.DateTimeFormat('en-CA', {
+          timeZone,
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit',
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+          hourCycle: 'h23',
+        }),
+      };
+    const parts = zoneFormatter.dtf.formatToParts(new Date(ms));
     const map: Record<string, number> = {};
     for (const p of parts) {
       if (p.type !== 'literal') map[p.type] = Number.parseInt(p.value, 10);
@@ -379,7 +415,7 @@ export function parseCronFieldSet(
     if (extra.length) return { ok: false, error: `${field.label} “${item}” has too many slashes.` };
     let step = 1;
     if (stepStr !== undefined) {
-      if (!/^\d+$/.test(stepStr) || Number(stepStr) < 1) {
+      if (!/^\d+$/.test(stepStr) || !Number.isSafeInteger(Number(stepStr)) || Number(stepStr) < 1) {
         return { ok: false, error: `${field.label} step “${stepStr}” must be a positive integer.` };
       }
       step = Number(stepStr);
@@ -422,70 +458,122 @@ export interface CronOccurrence {
   offsetLabel: string;
 }
 
+/** Never let the computer's timezone choose an instant for an ambiguous clock reading. */
+export function cronReference(raw: string): number {
+  const text = raw.trim();
+  if (!text) return Date.now();
+  const iso = /^(\d{4}-\d{2}-\d{2})(?:T(?:[01]\d|2[0-3]):\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2}))?$/;
+  const date = iso.exec(text)?.[1];
+  if (!date) return NaN;
+  // Date.parse can carry an impossible day into the following month.
+  const day = Date.parse(date);
+  if (!Number.isFinite(day) || new Date(day).toISOString().slice(0, 10) !== date) return NaN;
+  return Date.parse(text);
+}
+
 export function computeCronNextRuns(
   expr: string,
   fromMs: number = Date.now(),
   timeZone = 'UTC',
   count = 5,
 ): { ok: true; runs: CronOccurrence[]; note: string } | { ok: false; error: string } {
+  if (expr.length > 512) return { ok: false, error: 'Use up to 512 characters for cron.' };
+  if (!Number.isFinite(fromMs) || Math.abs(fromMs) > 8.64e15 - 730 * 86_400_000)
+    return { ok: false, error: 'Enter an ISO date or add a time with Z or an offset, like 2025-11-02T01:30-05:00.' };
+  if (!Number.isInteger(count) || count < 1 || count > 20) return { ok: false, error: 'Choose 1 to 20 occurrences.' };
   const parts = expr.trim().split(/\s+/).filter(Boolean);
-  if (parts.length !== 5) {
-    return { ok: false, error: 'Standard cron expects 5 fields: minute hour day-of-month month day-of-week.' };
+  if (parts.length !== 5 && parts.length !== 6) {
+    return { ok: false, error: 'Use 5 or 6 fields: [second] minute hour day-of-month month day-of-week.' };
   }
+  const secondSet = parseCronFieldSet(parts.length === 6 ? parts.shift()! : '0', { label: 'Second', min: 0, max: 59 });
+  if (!secondSet.ok) return secondSet;
+  const seconds = [...secondSet.values].sort((a, b) => a - b);
   const parsed = parts.map((p, i) => parseCronFieldSet(p, CRON_FIELDS[i]!));
   for (const r of parsed) {
     if (!r.ok) return { ok: false, error: r.error };
   }
   const [minSet, hourSet, domSet, monSet, dowSet] = parsed as { ok: true; values: Set<number>; wildcard: boolean }[];
   const useOr = !domSet!.wildcard && !dowSet!.wildcard;
-  const note = useOr
+  let note = useOr
     ? 'Both day-of-month and day-of-week are restricted: a date matches when either matches (standard Vixie cron OR rule).'
     : 'Matches when all restricted fields match in the selected timezone. Preview only — never schedules a job.';
 
-  const runs: CronOccurrence[] = [];
-  // Start at the next whole minute strictly after fromMs.
-  let cursor = Math.floor(fromMs / 60_000) * 60_000 + 60_000;
-  const maxSteps = 525_600 * 2; // Up to 2 years of minute checks (fast jump skips non-matching hours/days).
-  let steps = 0;
-
-  while (runs.length < count && steps < maxSteps) {
-    const zp = getZoneParts(cursor, timeZone);
-    if (!zp) return { ok: false, error: `Unknown timezone “${timeZone}”.` };
-    if (!monSet!.values.has(zp.month)) {
-      cursor += 86_400_000;
-      steps += 1440;
-      continue;
-    }
-    const dow = new Date(Date.UTC(zp.year, zp.month - 1, zp.day)).getUTCDay();
-    const domMatch = domSet!.values.has(zp.day);
+  function matchesDate(month: number, day: number, dow: number) {
+    const domMatch = domSet!.values.has(day);
     const dowMatch = dowSet!.values.has(dow);
-    const dayMatches = useOr ? domMatch || dowMatch : domMatch && dowMatch;
-    if (!dayMatches) {
-      cursor += 3_600_000;
-      steps += 60;
-      continue;
-    }
-    if (!hourSet!.values.has(zp.hour)) {
-      cursor += (60 - zp.minute) * 60_000;
-      steps += 60 - zp.minute;
-      continue;
-    }
-    if (minSet!.values.has(zp.minute)) {
-      runs.push({
-        ms: cursor,
-        utcIso: new Date(cursor).toISOString(),
-        formatted: zp.formatted,
-        offsetLabel: zp.offsetLabel,
-      });
-    }
-    cursor += 60_000;
-    steps += 1;
+    return monSet!.values.has(month) && (useOr ? domMatch || dowMatch : domMatch && dowMatch);
   }
 
+  const runs: CronOccurrence[] = [];
+  const warnings = new Set<string>();
+  // Visit minutes in absolute time so a repeated local hour is visited twice. Only
+  // expand seconds inside a matching minute, including the current partial minute.
+  let cursor = Math.floor(fromMs / 60_000) * 60_000;
+  const until = cursor + 730 * 86_400_000;
+  while (runs.length < count && cursor < until) {
+    const zp = getZoneParts(cursor, timeZone);
+    if (!zp) return { ok: false, error: `Unknown timezone “${timeZone}”.` };
+    if (zp.second !== 0 || Math.abs(zp.offsetMinutes) > 1440)
+      return { ok: false, error: 'This historical timezone offset is not supported. Choose a later reference date.' };
+    const dow = new Date(Date.UTC(zp.year, zp.month - 1, zp.day)).getUTCDay();
+    let advance = 60 - zp.minute;
+    if (!matchesDate(zp.month, zp.day, dow)) {
+      advance = 1440 - zp.hour * 60 - zp.minute;
+    } else if (hourSet!.values.has(zp.hour)) {
+      if (minSet!.values.has(zp.minute)) {
+        const before = runs.length;
+        for (const second of seconds) {
+          const ms = cursor + second * 1000;
+          if (ms <= fromMs) continue;
+          const local = getZoneParts(ms, timeZone)!;
+          runs.push({ ms, utcIso: new Date(ms).toISOString(), formatted: local.formatted, offsetLabel: local.offsetLabel });
+          if (runs.length === count) break;
+        }
+        // The other occurrence may lie outside the requested preview.
+        if (runs.length > before && timeZone !== 'UTC') {
+          const local = resolveLocalInZone(zp.year, zp.month, zp.day, zp.hour, zp.minute, 0, timeZone);
+          if (local.status === 'ambiguous') {
+            const offsets = local.candidates.map((c) => c.offsetLabel).join(' and ');
+            warnings.add(`${zp.formatted.slice(0, 16)} repeats with ${offsets}.`);
+          }
+        }
+        if (runs.length === count) break;
+      }
+      let next = zp.minute + 1;
+      while (next < 60 && !minSet!.values.has(next)) next++;
+      advance = next - zp.minute;
+    }
+
+    // A change partway through an hour or day can move the next matching minute
+    // inside the jump. Stop at the first minute with the new offset instead.
+    let next = Math.min(until, cursor + advance * 60_000);
+    const after = getZoneParts(next, timeZone);
+    if (after && after.offsetMinutes !== zp.offsetMinutes) {
+      let last = cursor;
+      while (next - last > 60_000) {
+        const mid = last + Math.floor((next - last) / 120_000) * 60_000;
+        if (getZoneParts(mid, timeZone)?.offsetMinutes === zp.offsetMinutes) last = mid;
+        else next = mid;
+      }
+      // Name the first scheduled time missing in this gap, not every clock change.
+      for (let offset = zp.offsetMinutes; offset < after.offsetMinutes; offset++) {
+        const missing = new Date(next + offset * 60_000 + seconds[0]! * 1000);
+        if (!matchesDate(missing.getUTCMonth() + 1, missing.getUTCDate(), missing.getUTCDay())) continue;
+        if (!hourSet!.values.has(missing.getUTCHours()) || !minSet!.values.has(missing.getUTCMinutes())) continue;
+        warnings.add(`Skipped ${missing.toISOString().slice(0, 19).replace('T', ' ')} when the clock moved forward.`);
+        break;
+      }
+    }
+    cursor = next;
+  }
+
+  if (runs.length < count) note += ' Preview limited to 730 days.';
+  if (warnings.size) note += ` Clock change: ${[...warnings].join(' ')}`;
   return { ok: true, runs, note };
 }
 
 export interface CronBuilderState {
+  second?: string;
   minute: string;
   hour: string;
   dayOfMonth: string;
@@ -494,11 +582,13 @@ export interface CronBuilderState {
 }
 
 export function cronToBuilderState(expr: string): CronBuilderState | null {
+  if (expr.length > 512) return null;
   const parts = expr.trim().split(/\s+/).filter(Boolean);
-  if (parts.length !== 5) return null;
+  if (parts.length !== 5 && parts.length !== 6) return null;
   const simple = /^(?:\*|\*\/\d+|\d+|\d+-\d+)$/;
   if (!parts.every((p) => simple.test(p))) return null;
   return {
+    second: parts.length === 6 ? parts.shift() : undefined,
     minute: parts[0]!,
     hour: parts[1]!,
     dayOfMonth: parts[2]!,
@@ -508,5 +598,6 @@ export function cronToBuilderState(expr: string): CronBuilderState | null {
 }
 
 export function builderStateToCron(state: CronBuilderState): string {
-  return `${state.minute} ${state.hour} ${state.dayOfMonth} ${state.month} ${state.dayOfWeek}`;
+  const prefix = state.second === undefined ? '' : `${state.second} `;
+  return `${prefix}${state.minute} ${state.hour} ${state.dayOfMonth} ${state.month} ${state.dayOfWeek}`;
 }

@@ -1,5 +1,5 @@
 //! Single numbers of cells for a large figure, over the rows that are shown.
-use super::{bad, changes, number, Active};
+use super::{bad, number, Active};
 use ff_core::{error::Result, SheetKind};
 use serde_json::{json, Value};
 
@@ -14,7 +14,6 @@ impl Active {
             return Err(bad());
         }
         let s = &self.store;
-        let excel = changes::excel(self);
         let one = |[top, left, bottom, right]: &[usize; 4]| {
             let (mut count, mut numbers, mut dates) = (0u64, 0u64, 0u64);
             let (mut sum, mut lost, mut min, mut max) = (0., 0., f64::INFINITY, f64::NEG_INFINITY);
@@ -34,11 +33,7 @@ impl Active {
                     }
                     count += 1;
                     // A formula in Excel adds up numbers and leaves texts with digits out.
-                    let kind = if excel {
-                        s.details(row, c).kind
-                    } else {
-                        SheetKind::Number
-                    };
+                    let kind = s.cell_kind(row, c);
                     if !matches!(kind, SheetKind::Number | SheetKind::Date) {
                         continue;
                     }

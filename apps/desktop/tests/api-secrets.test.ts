@@ -4,12 +4,14 @@ import { ref } from 'vue';
 import names from '../../../tests/fixtures/answer-names.json';
 import cases from '../../../tests/fixtures/secret-spellings.json';
 import type { ApiField } from '@/bindings/ApiField';
+import { answerTable } from '@/components/devtools/api/answerTable';
 import { answerText } from '@/components/devtools/api/answerText';
-import { readReply, type Reply } from '@/components/devtools/api/checks';
-import { coverDoc, hides } from '@/components/devtools/api/cover';
+import { answerSecrets, evaluate, fieldCheck, readReply, wholeReply, type Reply } from '@/components/devtools/api/checks';
+import { coverDoc, coveredAnswer, hides } from '@/components/devtools/api/cover';
 import { assigned, params } from '@/components/devtools/api/credentials';
 import { projectFile } from '@/components/devtools/api/project';
 import { blankProject, blankRequest, prepare, projectProblem } from '@/components/devtools/api/request';
+import { reviewRun, runRows } from '@/components/devtools/api/runner';
 import SendRequest from '@/components/devtools/api/SendRequest.vue';
 import { createSending } from '@/components/devtools/api/sending';
 import { createSession } from '@/components/devtools/api/session';
@@ -21,7 +23,10 @@ import * as devtools from '@/lib/devtools';
 import { readJson } from '@/lib/exact_json';
 import * as store from '@/lib/store';
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  store.notices.length = 0;
+});
 const plain = (name: string, value: string): ApiField => ({ kind: 'plain', name, value });
 const secret = (name: string): ApiField => ({ kind: 'secret', name });
 const many = <T>(length: number, make: (i: number) => T) => Array.from({ length }, (_, i) => make(i));
@@ -242,6 +247,110 @@ it('covers a column for its name only if that is no everyday word, as the progra
   // A note is stricter.
   expect(note('{"code":"B-12"}')).toBe('{\n  "code": "#"\n}');
 });
+it('refuses a table if covering distinct column names would merge records', () => {
+  const first = '0123456789abcdef0123456789abcdef';
+  const second = '0123456789abcdef0123456789abcdea';
+  const rows = (name: string) => readJson(JSON.stringify([{ [first]: 1 }, { [name]: 2 }]));
+  expect(coverDoc(rows(second), [])).toBeNull();
+  expect(coverDoc(rows(first), [])?.ok).toBe(true);
+});
+it('covers password columns on the clipboard and in notes despite quoted separators and line breaks', async () => {
+  const copy = vi.spyOn(devtools, 'copyToClipboard').mockResolvedValue({ ok: true });
+  const body = '"City;State;Zip",password\r\nTown;XX;01234,synthetic-value\r\n';
+  const w = mount(SendRequest, {
+    props: {
+      response: reply(body, 'text/csv'),
+      environment: 'local',
+      previous: null,
+      busy: false,
+      problem: '',
+      curl: '',
+      checks: [],
+    },
+    global: { stubs: { SendTo: true } },
+  });
+  await w.get('[aria-label="Copy response"]').trigger('click');
+  expect(copy).toHaveBeenCalledOnce();
+  for (const text of [copy.mock.calls[0]![0], w.getComponent(SendTo).props('text')!()]) {
+    expect(text).not.toContain('synthetic-value');
+    expect(text).toContain(mask);
+  }
+  w.unmount();
+  for (const sign of [',', ';', '\t', '|']) {
+    const header = `"City,;\t|\n""District"""${sign}"password"${sign}id`;
+    const first = `"Town\nEast"${sign}"synthetic-value\nmore"${sign}001`;
+    const last = `West${sign}${sign}002`;
+    expect(note(`${header}\n${first}\n\n${last}`)).toBe(`${header}\n"Town\nEast"${sign}"#"${sign}001\n\n${last}`);
+    const ordinary = `"City,;\t|"${sign}id\nTown${sign}001`;
+    expect(coveredAnswer(ordinary, null, [])).toBe(ordinary);
+  }
+});
+it.each([
+  ['CSV column', 'name,passwd\r\na,marker-fixture'],
+  ['separator line', 'sep=,\r\nname,passwd\r\na,marker-fixture'],
+  ['multipart form', '--boundary\r\nContent-Disposition: form-data; name="passwd"\r\n\r\nmarker-fixture\r\n--boundary--'],
+])('protects a password in a %s across answers, captures and outgoing requests', (_, raw) => {
+  for (const hidden of [false, true]) {
+    const text = hidden ? raw : raw.replace('passwd', 'colour');
+    const answer = reply(JSON.stringify({ result: text }));
+    const doc = readReply(answer);
+    const table = answerTable();
+    const row = { row: 0, index: 0, ok: true, status: 200, elapsed: 1, problem: '' };
+    table.collect(row, answer, []);
+    const check = { kind: 'capture', field: 'result', value: 'next' };
+    for (const copy of [coveredAnswer(text, null, []), note(text), coveredAnswer(answer.body, doc, [])])
+      expect.soft(copy.includes('marker-fixture')).toBe(!hidden);
+    expect.soft(!!table.finish([row])).toBe(!hidden);
+    expect.soft(!!fieldCheck(doc, 'result', [])).toBe(!hidden);
+    expect.soft(evaluate(answer, [check]).captured.has('next')).toBe(!hidden);
+    expect.soft(params(new URLSearchParams({ data: text }).toString())).toBe(hidden);
+    for (const body of [text, answer.body, JSON.stringify(text)]) {
+      const project = blankProject();
+      const request = project.requests[0]!;
+      Object.assign(request, { method: 'POST', body });
+      expect.soft(prepare(request, project.environments[0]!, new Map()).blocked).toBe(hidden);
+      expect.soft(!!projectProblem(project)).toBe(hidden);
+    }
+  }
+});
+it('covers the real CSV heading after the separator line without masking public cells', () => {
+  for (const sep of [',', ';', '\t', '|']) {
+    const start = `\uFEFFSeP=${sep}\n"city,town"${sep}"passwd"\nWest${sep}`;
+    expect(note(`${start}"synthetic\nvalue"`)).toBe(`${start}"#"`);
+  }
+  expect(note('sep=,\nname,passwd\na,synthetic-value', ['sep='])).not.toContain('synthetic-value');
+  expect(note('data,id\n"sep=,\nname,passwd\na,synthetic-value",1')).toBe('data,id\n"#",1');
+});
+it('hides a multipart password even in a later part with a folded or unquoted name', () => {
+  const first = '--abc\nContent-Disposition: form-data; name="city"\n\nWest\n';
+  for (const part of ['NAME = Passwd', 'filename="a.txt";\n name="client_secret"']) {
+    const body = first + `--abc\ncontent-disposition: FORM-DATA; ${part}\nContent-Type: text/plain\n\nsynthetic\nvalue`;
+    expect(coveredAnswer(body, null, [])).toBe(mask);
+  }
+});
+it('does not copy uncertain cells under a sensitive heading', () => {
+  for (const body of [
+    'password:\nsynthetic-value',
+    'Authorization:\r\nsynthetic-value',
+    'client secret:\r\nsynthetic-value',
+    'key:\nsynthetic-value',
+    '"client secret"\r\nsynthetic-value\r\n',
+    '"Bearer\r\nsynthetic-value-123456789",id\r\nabc,1\r\n',
+    'name,id\r\n"Bearer\r\nsynthetic-value-123456789",1\r\n',
+    'name,password\nTown,extra,synthetic-value',
+    'name,password\nsynthetic-value',
+    'name,password\n"Town,synthetic-value',
+    'name,password\n"Town"synthetic-value,other',
+    'name,password\nTown,broken"quote\nsynthetic-value,other',
+    'name;id,password\nTown;synthetic-value,other',
+    '"name,password\nTown,synthetic-value',
+  ]) {
+    expect(coveredAnswer(body, null, [])).not.toContain('synthetic-value');
+    expect(note(body)).not.toContain('synthetic-value');
+  }
+  expect(note('name,password\nEast,\nTown,extra,synthetic-value\nWest,')).toBe('name,password\nEast,\n#\nWest,');
+  expect(note('name,password\nTown,synthetic-value', ['password'])).toBe('name,#\nTown,#');
+});
 it('covers columns, whole keys and every spelling in the text for a note', () => {
   expect(note('name,password,n\r\nlily,hunter2,007\r\n"a, b","two\nlines, ""x""",8')).toBe(
     'name,password,n\nlily,#,007\n"a, b","#",8',
@@ -300,6 +409,97 @@ it('gives the secrets along when a long answer is made into a sheet', async () =
   sending.response.value = { ...reply('name,password\nlily,hunter2', 'text/csv'), id: 'answer' };
   await sending.sheetAnswer();
   expect(call).toHaveBeenCalledWith('apiStudio', { ask: { act: 'sheet', id: 'answer', secrets: ['ab/cdEFgh99'] } });
+});
+it.each([
+  ['Cookie', 'id=synthetic-value'],
+  ['cOoKiE', 'first=abc==; id = "synthetic-value"; last=other'],
+  ['Authorization', 'Bearer synthetic-value'],
+  ['AUTHORIZATION', '  Token   synthetic-value  '],
+  ['Authorization', 'Basic ' + btoa('lily:synthetic-value')],
+])('never passes a component of a secret %s to another reviewed server', async (name, value) => {
+  const project = blankProject();
+  const field = secret(name);
+  project.requests[0]!.headers.push(field);
+  project.requests.push({ ...blankRequest(), address: 'http://127.0.0.1:9001/{{next}}' });
+  project.checks = [[{ kind: 'capture', field: '0.label', value: 'next' }]];
+  const values = new Map([[field, value]]);
+  const { hosts } = reviewRun(project, 0, [0, 1], [{}], values);
+  expect(hosts).toHaveLength(2);
+  const answer = reply('[{"label":"synthetic-value","public":"item"}]');
+  const send = vi.fn(async () => answer);
+  const report = await runRows(project, 0, [0, 1], [{}], values, 1, send, () => false, undefined, { hosts });
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(report).toMatchObject([
+    { ok: false, outcome: 'answered' },
+    { ok: false, outcome: 'notSent' },
+  ]);
+  const known = answerSecrets.get(answer)!;
+  expect(known).toEqual(expect.arrayContaining([value, 'synthetic-value']));
+  expect(coveredAnswer(answer.body, readReply(answer), known)).toBe(`[{"label":"${mask}","public":"item"}]`);
+  expect(evaluate(answer, [{ kind: 'capture', field: '0.public', value: 'next' }]).captured.get('next')).toBe('item');
+  project.requests[1]!.name = 'synthetic-value';
+  expect(projectProblem(project, values)).toContain('request 2');
+});
+it('keeps a cookie supplied by a variable out of captures when joining response windows', async () => {
+  const request = blankRequest();
+  request.headers = [plain('Cookie', '{{jar}}')];
+  const jar = secret('jar');
+  const ready = prepare(request, { name: 'Local', variables: [jar] }, new Map([[jar, 'id=synthetic-value']]));
+  expect(ready.problems).toEqual([]);
+  const first = { ...reply('[{"label":"synthetic'), id: 'answer', more: true, next: 20 };
+  answerSecrets.set(first, ready.secrets);
+  vi.spyOn(bridge, 'call').mockResolvedValue({ body: `%2Dvalue","other":"item ${mask}"}]`, next: 70, more: false });
+  const joined = await wholeReply(first);
+  const checks = ['0.label', '0.other'].map((field) => ({ kind: 'capture', field, value: 'next' }));
+  expect(readReply(joined)?.ok).toBe(true);
+  expect(evaluate(joined, checks).results.map((result) => result.ok)).toEqual([false, false]);
+});
+it('keeps expanded cookie components private for a sheet after a credential changes', async () => {
+  const call = vi.spyOn(bridge, 'call').mockResolvedValue({ ...reply('[{"label":"abc=="}]'), id: 'answer' });
+  const session = createSession();
+  session.active.value.variables.push(plain('tail', 'value'));
+  session.request.value.headers.push(secret('Cookie'));
+  const field = session.request.value.headers[0]!;
+  session.credentials.set(field, 'one=abc==; two=synthetic-{{tail}}; three=xyz');
+  const sending = createSending(session, () => false);
+  await sending.send();
+  session.credentials.set(field, 'one=changed');
+  await sending.sheetAnswer();
+  expect(call).toHaveBeenLastCalledWith('apiStudio', {
+    ask: { act: 'sheet', id: 'answer', secrets: expect.arrayContaining(['abc==', 'synthetic-value', 'xyz']) },
+  });
+});
+it('refuses the request rather than dropping cookie components beyond the secret limits', () => {
+  const request = blankRequest();
+  const field = secret('Cookie');
+  request.headers.push(field);
+  const ready = (text: string) => prepare(request, { name: 'Local', variables: [] }, new Map([[field, text]]));
+  const cookies = many(128, (i) => 'id' + i + '=value-' + i);
+  expect(ready(cookies.slice(1).join(';')).problems).toEqual([]);
+  for (const value of [cookies.join(';'), 'id=' + 'é'.repeat(17000)]) {
+    expect(ready(value).problems).toContain('Use fewer or shorter secret values.');
+    expect(ready(value).blocked).toBe(true);
+  }
+});
+it('keeps even a short credential covered after it is changed while an answer remains open', async () => {
+  const call = vi.spyOn(bridge, 'call').mockResolvedValue({ ...reply('{"note":"xyz"}'), id: 'answer' });
+  const session = createSession();
+  session.active.value.variables.push(secret('token'));
+  const slot = session.active.value.variables[0]!;
+  session.credentials.set(slot, 'xyz');
+  const sending = createSending(session, () => false);
+  await sending.send();
+  session.credentials.set(slot, 'new-value');
+  expect(sending.protectedValues.value).toEqual(expect.arrayContaining(['xyz', 'new-value']));
+  sending.makeRoute();
+  expect(session.project.value.routes).toEqual([]);
+  expect(session.failure.value).toBe('Remove secret values before creating a route.');
+  await sending.sheetAnswer();
+  expect(call).toHaveBeenLastCalledWith('apiStudio', {
+    ask: { act: 'sheet', id: 'answer', secrets: expect.arrayContaining(['xyz']) },
+  });
+  sending.reset();
+  expect(sending.protectedValues.value).not.toContain('xyz');
 });
 
 it('says once when the work cannot be kept for recovery', async () => {

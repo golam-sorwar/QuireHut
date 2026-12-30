@@ -84,6 +84,40 @@ it('shows the summary and chart of the current million-row view, then drills int
   await click('Back to summary');
   expect(w.get('[role=grid]').attributes('aria-rowcount')).toBe('1000002');
 });
+it('warns when a total combines currency groups without converting them', async () => {
+  const run = vi.fn().mockResolvedValue({ ...pivot, columns: ['EUR', 'USD'], mixedCurrencies: true });
+  const initial: Config = { rows: 1, columns: 2, values: 3, calc: 'sum', period: 'display' };
+  const w = mount(SummaryPanel, { props: { title: 'Summary', headings: ['campus', 'Currency', 'total'], initial, run } });
+  clear.push(() => w.unmount());
+  await flushPromises();
+  expect(w.text()).toContain('Currencies are not converted');
+  await w.get('select[aria-label="Calculation"]').setValue('count');
+  await flushPromises();
+  expect(w.text()).not.toContain('Currencies are not converted');
+  await w.get('.add').trigger('click');
+  await flushPromises();
+  expect(w.text()).toContain('Currencies are not converted');
+});
+
+it('checks the currencies of the filtered amounts even when grouping by ID or showing one total', async () => {
+  const run = vi
+    .fn()
+    .mockResolvedValueOnce({ ...pivot, mixedCurrencies: true })
+    .mockResolvedValue({ ...pivot, count: 3, mixedCurrencies: false });
+  const w = mount(SummaryPanel, { props: { title: 'Summary', headings: ['ID', ' Currency Code ', 'Amount'], run } });
+  clear.push(() => w.unmount());
+  await flushPromises();
+  expect(w.text()).toContain('Currencies are not converted');
+  await w.setProps({ scope: { currency: 'USD' } });
+  await flushPromises();
+  expect(w.text()).not.toContain('Currencies are not converted');
+  await w.get('[aria-label="Summary rows"]').setValue('0');
+  await flushPromises();
+  expect(w.text()).not.toContain('Currencies are not converted');
+  expect(run).toHaveBeenCalledTimes(3);
+  expect(run.mock.lastCall?.[0]).toMatchObject({ rows: 0, columns: 0, currencyColumn: 2 });
+});
+
 it('recalculates after an option changes, ignoring the previous response', async () => {
   let finish!: (v: typeof pivot) => void;
   const run = vi
@@ -156,11 +190,11 @@ it('projects only filtered visible fields from a pasted table and restores it af
   const table = {
     sourceName: 'Sample',
     sourceKind: 'clipboard' as const,
-    headers: ['campus', 'status', 'total', 'private'],
+    headers: ['campus', 'status', 'total', 'private', 'CCY'],
     rows: [
-      { sourceRow: 2, cells: ['Cork', 'paid', '120', 'secret'] },
-      { sourceRow: 4, cells: ['Kerry', 'paid', '77', 'secret'] },
-      { sourceRow: 8, cells: ['Limerick', 'paid', '40', 'secret'] },
+      { sourceRow: 2, cells: ['Cork', 'paid', '120', 'secret', 'EUR'] },
+      { sourceRow: 4, cells: ['Kerry', 'paid', '77', 'secret', 'USD'] },
+      { sourceRow: 8, cells: ['Limerick', 'paid', '40', 'secret', 'EUR'] },
     ],
     sheetName: null,
     availableSheets: [],
@@ -174,7 +208,7 @@ it('projects only filtered visible fields from a pasted table and restores it af
     'summary',
     null,
     book,
-    { name: sheet.name, rows: 8, columns: 4, hidden: false },
+    { name: sheet.name, rows: 8, columns: 5, hidden: false },
     plainSheet(table, sheet.name),
     undefined,
     table,
@@ -192,9 +226,10 @@ it('projects only filtered visible fields from a pasted table and restores it af
   };
   await click('Summary');
   const p = call.mock.calls.find(([, p]) => p.kind === 'sheet.aggregate')?.[1];
+  expect(p.params.config.currencyColumn).toBe(5);
   expect(p.params.data).toEqual([
-    ['Limerick', 'paid', '40'],
-    ['Cork', 'paid', '120'],
+    ['Limerick', 'paid', '40', 'EUR'],
+    ['Cork', 'paid', '120', 'EUR'],
   ]);
   await click('100');
   expect(v.rows).toEqual([1, 2]);

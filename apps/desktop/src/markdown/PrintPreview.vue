@@ -159,6 +159,11 @@ const warnings = computed(() => made.output.value?.facts.warnings ?? []),
   // What is over the margin is told in words until the links to its pages are on the screen.
   linked = computed(() => !!places.value.length && !!shown.value),
   said = computed(() => [...new Set(warnings.value.filter((w) => w.code !== 'md-overflow' || !linked.value).map(note))]);
+/** The words of the note for one page, reused as the name of its band on the tile. */
+const onPage = (page: number) => {
+  const these = places.value.filter((p) => p.page === page);
+  return these.length ? 'Over the margin: ' + these.map((p) => p.what).join(', ') : '';
+};
 const turnTo = (page: number) =>
   root.value?.querySelectorAll('.sheet')[page - 1]?.scrollIntoView({ block: 'start', behavior: 'instant' });
 const failed = computed(() => (made.error.value ? explain(made.error.value) : null));
@@ -245,19 +250,21 @@ defineExpose({ save });
     <div class="middle">
       <div ref="root" class="sheets scroll" tabindex="0" aria-label="Pages">
         <template v-if="shown">
-          <TileSurface
-            v-for="(p, i) in sheets"
-            :key="`${shown.session}/${i}`"
-            class="sheet"
-            :session="shown.session"
-            :version="0"
-            :page="i"
-            :width="p.width"
-            :height="p.height"
-            :zoom="zoom"
-            :root="root"
-            :label="`Page ${i + 1}`"
-          />
+          <div v-for="(p, i) in sheets" :key="`${shown.session}/${i}`" class="tile">
+            <TileSurface
+              class="sheet"
+              :session="shown.session"
+              :version="0"
+              :page="i"
+              :width="p.width"
+              :height="p.height"
+              :zoom="zoom"
+              :root="root"
+              :label="`Page ${i + 1}`"
+            />
+            <!-- The band stands where the words say: what reaches over the margin of this page. -->
+            <span v-if="onPage(i + 1)" class="over-edge" role="img" :title="onPage(i + 1)" :aria-label="onPage(i + 1)"></span>
+          </div>
         </template>
       </div>
       <aside v-if="setting" class="settings scroll stack" aria-label="Page settings">
@@ -368,8 +375,22 @@ defineExpose({ save });
   padding: 20px;
 }
 .sheet {
-  margin: 0 auto 18px;
   box-shadow: var(--shadow-2);
+}
+/* The band of a page that runs out stands on a wrapper, so it can sit at the tile's edge. */
+.tile {
+  position: relative;
+  margin: 0 auto 18px;
+}
+/* A band along the edge where the text of the page runs out, in both themes. */
+.over-edge {
+  position: absolute;
+  inset-inline: 0;
+  bottom: 0;
+  height: 5px;
+  background: var(--tint);
+  border-top: 2px solid var(--tint-ink);
+  pointer-events: none;
 }
 .faults {
   max-height: 200px;

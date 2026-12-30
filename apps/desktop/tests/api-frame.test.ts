@@ -61,6 +61,21 @@ it('gives the focus to the next request after one is removed', async () => {
   expect(document.activeElement).toBe(row(1).element);
   w.unmount();
 });
+it('moves between open requests from the keyboard and returns focus after closing a tab', async () => {
+  const { w, press } = studio();
+  await press('Duplicate request');
+  await press('Duplicate request');
+  const tabs = () => w.findAll('[aria-label="Open requests"] [aria-pressed]');
+  await tabs()[2]!.trigger('keydown', { key: 'Home' });
+  expect(document.activeElement).toBe(tabs()[0]!.element);
+  await tabs()[0]!.trigger('keydown', { key: 'ArrowRight' });
+  expect(tabs()[1]!.attributes('aria-pressed')).toBe('true');
+  await press('Close request 2');
+  expect(tabs()).toHaveLength(2);
+  expect(document.activeElement).toBe(w.get('[aria-label="Open requests"] [aria-pressed="true"]').element);
+  expect(w.findAll('[data-request]')).toHaveLength(3);
+  w.unmount();
+});
 it('shows what each section holds and which open request is not saved', async () => {
   const { w, get, press } = studio();
   const section = (name: string) => w.get('[aria-label="Request sections"] [aria-label="' + name + '"]');

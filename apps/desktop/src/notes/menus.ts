@@ -1,6 +1,6 @@
 import { native } from '@/lib/bridge';
 import type { WorkAction } from '@/components/work/action';
-import { label } from '@/lib/shortcuts';
+import { combo, label } from '@/lib/shortcuts';
 import type { useDraft } from './notebook';
 import type { Notes } from './list/notes';
 import { templates } from './templates';
@@ -15,6 +15,7 @@ export interface Studio {
   importNotes: (undo?: boolean) => void;
   undoImport: () => boolean;
   search: () => void;
+  navigate: (mode: 'find' | 'outline') => void;
   picture: () => void;
   /** Whether the cursor of the note is at a picture, and its tools. */
   atPicture: () => boolean;
@@ -26,7 +27,10 @@ export interface Studio {
   like: (id: string) => void;
   templates: () => { id: string; title: string }[];
   share: (pages: boolean) => void;
+  backup: () => void;
   daily: () => void;
+  meeting: () => void;
+  dailyTemplate: () => void;
   organize: () => void;
   remind: () => void;
   remove: () => void;
@@ -39,7 +43,7 @@ const login = (s: Studio): WorkAction[] => (native ? [{ label: 'Start at login�
 export function noteMenus(
   { note, desk, dirty, change, save, setTags }: ReturnType<typeof useDraft>,
   { preview, source, switchSource, drawing, format, look, insert, checklist, tick, addItem, insertTable }: Writing,
-  { query, searches, saveSearch }: Notes,
+  { query, searches, saveSearch, rule }: Notes,
   s: Studio,
   views: WorkAction[],
 ): Menus {
@@ -54,15 +58,30 @@ export function noteMenus(
       ...(s.undoImport() ? [{ label: 'Undo import', run: () => s.importNotes(true) }] : []),
       { label: 'Print or save as PDF…', icon: 'print', divide: true, run: () => s.share(true), disabled: !note.value },
       { label: 'Save as Word, web page or other…', icon: 'export', run: () => s.share(false), disabled: !note.value },
+      { label: 'Back up notebook…', icon: 'export', run: s.backup },
       { label: 'Save note', icon: 'save', run: () => save(), disabled: !dirty.value },
     ],
     Edit: [
       { label: 'Undo', icon: 'undo', run: () => desk.value?.undo(), disabled: !desk.value?.undoable.value },
       { label: 'Redo', icon: 'redo', run: () => desk.value?.redo(), disabled: !desk.value?.redoable.value },
       { label: 'Search notes', icon: 'search', run: s.search },
+      {
+        label: 'Find and replace in note',
+        icon: 'search',
+        keys: label(combo('md-replace')),
+        run: () => s.navigate('find'),
+        disabled: locked,
+      },
     ],
     View: [
       ...views,
+      {
+        label: 'Note outline',
+        icon: 'heading',
+        keys: label(combo('md-side')),
+        run: () => s.navigate('outline'),
+        disabled: locked,
+      },
       {
         label: 'Show source',
         icon: 'code',
@@ -95,6 +114,7 @@ export function noteMenus(
       },
       { label: 'Link a note', icon: 'note', run: () => insert('[['), disabled: locked },
       ...templates.map((t, i) => ({ label: t.name, divide: !i, run: () => s.template(t.title, t.text) })),
+      { label: 'New meeting with open actions', run: s.meeting, disabled: !note.value },
       { label: 'Daily page', icon: 'calendar', run: s.daily },
       ...s.templates().map((t) => ({ label: 'New from “' + t.title + '”', run: () => s.like(t.id) })),
     ],
@@ -123,7 +143,7 @@ export function noteMenus(
         label: 'Save search',
         icon: 'search',
         run: saveSearch,
-        disabled: !query.value.trim() || searches.value.includes(query.value.trim()),
+        disabled: !query.value.trim() || !!rule.value.error || searches.value.includes(query.value.trim()),
       },
       { label: 'Remind me', icon: 'bell', run: s.remind, disabled: !note.value },
       {
@@ -139,6 +159,12 @@ export function noteMenus(
           const tags = note.value?.tags ?? [];
           setTags((tags.includes('template') ? tags.filter((t) => t !== 'template') : [...tags, 'template']).join(', '));
         },
+      },
+      {
+        label: 'Use as daily template',
+        checked: !!note.value?.tags.includes('daily-template'),
+        disabled: !note.value,
+        run: s.dailyTemplate,
       },
       ...login(s),
       { label: 'Move to Deleted', icon: 'trash', disabled: !note.value?.id, run: s.remove },
@@ -156,6 +182,8 @@ export interface Plan {
   refresh: () => void;
   restore: unknown;
   repeatMove: unknown;
+  /** A change of several notes that one Undo takes back together. */
+  grouped?: unknown;
 }
 /** The menus above Today, Board and Calendar. */
 export function taskMenus(plan: Plan | null, s: Studio, views: WorkAction[]): Menus {
@@ -166,7 +194,7 @@ export function taskMenus(plan: Plan | null, s: Studio, views: WorkAction[]): Me
       { label: 'Export calendar…', icon: 'export', run: () => plan?.exportCalendar() },
     ],
     Edit: [
-      { label: 'Undo task change', icon: 'undo', run: () => plan?.undo(), disabled: !plan?.restore },
+      { label: 'Undo task change', icon: 'undo', run: () => plan?.undo(), disabled: !(plan?.restore || plan?.grouped) },
       { label: 'Redo task change', icon: 'redo', run: () => plan?.redo(), disabled: !plan?.repeatMove },
     ],
     View: views,
