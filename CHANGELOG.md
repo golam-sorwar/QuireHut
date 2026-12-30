@@ -20,7 +20,7 @@
 - Restrict Email Sandbox and mock HTTP services to local test clients. Reject browser and proxy request metadata, and stop SMTP connections that send HTTP.
 - Require a new webhook inbox token on every start. Use **Copy token** and send it in the `X-QuireHut-Token` header from a local test client. The inbox rejects browser-origin metadata and masks the token in captured messages and exports. The mock server and Email Sandbox REST API do not use this token.
 - Keep the unshipped test harness local. Require a matching page origin for page commands and a separate test-driver token for native dialog answers, file injection and shell controls.
-- The **Features** page of the website is much shorter. Choose a subject to see only its features, open the details of one below its card, and find the guides for each subject side by side.
+- The **Features** page of the website is much shorter. Choose a subject to see only its features, open the details of one below its card, and find the guides for each subject side by side. In Safari, closing the search of the website brings you back to its button.
 
 ## 1.3.1 · Fixes after a review
 
