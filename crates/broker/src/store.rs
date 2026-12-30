@@ -3932,6 +3932,9 @@ impl Broker {
                 self.care
                     .task(&id, None, |_, stop| self.cleanup.caches(self, browser, stop))?,
             ),
+            Command::CareFolders { id } => {
+                to_json(self.care.task(&id, None, |_, stop| self.cleanup.folders(self, stop))?)
+            }
             Command::CareCopies { id } => {
                 let chosen = self.shell.pick_files(true, &[]);
                 if chosen.is_empty() {

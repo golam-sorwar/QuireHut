@@ -827,6 +827,10 @@ pub enum Command {
         id: String,
         browser: bool,
     },
+    /// Whole build folders, whole tool caches and old installers, which only ever go to the Trash.
+    CareFolders {
+        id: String,
+    },
     CareCopies {
         id: String,
     },

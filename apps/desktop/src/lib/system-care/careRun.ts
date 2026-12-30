@@ -177,7 +177,7 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
     async function observe<K extends keyof Observations>(key: K, task: Promise<Observations[K]>) {
       const value = await task.catch(() => null);
       if (epoch !== version) {
-        if (key === 'cleanup' || key === 'privacy') dismiss(value as CarePlan | null);
+        if (key === 'cleanup' || key === 'privacy' || key === 'folders') dismiss(value as CarePlan | null);
         return;
       }
       data.value = { ...data.value, [key]: value ?? null };
@@ -185,6 +185,7 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
     const operations = {
       cleanup: () => observe('cleanup', call('careCaches', { id: id(), browser: false })),
       privacy: () => observe('privacy', call('careCaches', { id: id(), browser: true })),
+      folders: () => observe('folders', call('careFolders', { id: id() })),
       apps: () => observe('apps', call('careApps')),
       performance: () => observe('performance', call('careActivity')),
       storage: () => observe('storage', call('careVitals')),
@@ -306,7 +307,7 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
       return;
     if (
       action === 'trash' &&
-      (!['copies', 'leftovers', 'project'].includes(part.kind) ||
+      (!['copies', 'leftovers', 'project', 'folders'].includes(part.kind) ||
         items.some((i) => protectedSource(i.source, settings.careIgnored)))
     )
       return;
