@@ -497,6 +497,30 @@ fn clearing_reading_notes_requires_a_current_count_for_both_actions() {
     assert!(!a.path("config/places.json").exists());
 }
 
+#[test]
+fn views_of_a_spreadsheet_go_with_the_history_and_not_with_private_notes() {
+    let a = app();
+    let sheet = a.file("orders.csv", b"id,amount\n1,5\n2,7\n");
+    let kept = |params: Value| {
+        a.call(json!({"do":"runTool","kind":"sheet.kept","handles":[sheet["handle"]],"params":params}))
+            .unwrap()
+    };
+    let views = json!({"views":{"":[{"name":"Large orders"}]}});
+    let save = || assert_eq!(kept(json!({"act":"save","data":views})), true);
+    let read = || kept(json!({"act":"read"}))["data"].clone();
+    save();
+    // The question before this one speaks only of notes and reading positions in PDFs.
+    let review = a.call(json!({"do":"reviewPlaces"})).unwrap();
+    a.call(json!({"do":"clearPlaces","review":review})).unwrap();
+    assert_eq!(read(), views);
+    // The privacy page promises both of these, because a view holds the values it filters by.
+    a.call(json!({"do":"clearHistory"})).unwrap();
+    assert_eq!(read(), Value::Null);
+    save();
+    a.call(json!({"do":"setSettings","settings":history_off(&a)})).unwrap();
+    assert!(!a.path("config/spreadsheets.json").exists());
+}
+
 // Text a person wrote, so that a reply or an error that repeats it is noticed.
 const DAMAGED_NOTES: &str = r#"[{"id":"a","path":"/private/secret.pdf","places":[{"page":1,"note":"Dismissal"#;
 

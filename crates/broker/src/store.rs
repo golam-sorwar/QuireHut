@@ -3656,7 +3656,6 @@ impl Broker {
             Command::ClearPlaces { review } => {
                 let _turn = self.reading.approve(review.as_ref())?;
                 self.reading.clear()?;
-                crate::sheet::kept::clear(self.config())?;
                 done()
             }
             Command::OpenFile { handle } => {

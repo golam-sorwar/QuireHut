@@ -129,6 +129,10 @@ onMounted(refreshHistory);
     </template>
     <ModalDialog v-if="asking" title="Clear the history?" @close="asking = false">
       <p>{{ plural(history.length, 'entry', 'entries') }} will be removed from this list. Your files aren’t touched.</p>
+      <p>
+        Spreadsheet views saved only on this computer will also be deleted, with the form of numbers you chose for a file, the
+        request history of API Studio and the note you opened last. You can’t undo this.
+      </p>
       <div class="actions">
         <button type="button" class="btn" @click="asking = false">Cancel</button
         ><button type="button" class="btn primary" @click="clear">Clear history</button>
