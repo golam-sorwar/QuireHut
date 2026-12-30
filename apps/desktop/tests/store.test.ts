@@ -6,7 +6,8 @@ import type { OpenedFile } from '@/bindings/OpenedFile';
 const bridge = vi.hoisted(() => ({
   reply: {} as Record<string, (a: never) => unknown>,
   emit: (_: unknown) => {},
-  studio: (_: { title: string; markdown: string }) => {},
+  close: () => {},
+  studio: (_: { title: string; markdown: string; transfer?: { id: string; revision: number } }) => {},
   windowDo: vi.fn(async (_name: string) => {}),
 }));
 vi.mock('@/lib/bridge', async (real) => ({
@@ -14,8 +15,9 @@ vi.mock('@/lib/bridge', async (real) => ({
   call: (name: string, args: never) => Promise.resolve(bridge.reply[name]?.(args) ?? null),
   windowDo: bridge.windowDo,
   windowStays: () => Promise.resolve(true),
-  listen: (f: (e: unknown) => void) => {
+  listen: (f: (e: unknown) => void, close: () => void) => {
     bridge.emit = f;
+    bridge.close = close;
     return Promise.resolve();
   },
   listenStudioHandoff: (f: typeof bridge.studio) => {
@@ -35,9 +37,11 @@ beforeEach(() => {
   store.tabs.splice(1);
   store.activeId.value = 'home';
   store.closing.value = null;
+  store.leaving.value = null;
   store.offerCurrent.value = false;
   store.reviewedTables.clear();
-  bridge.reply = {};
+  bridge.windowDo.mockClear();
+  bridge.reply = { unsaved: () => [] };
 });
 describe('tabs', () => {
   it('reopens pictures from history in the editor even with an uncommon extension', async () => {
@@ -114,7 +118,110 @@ describe('tabs', () => {
     expect(store.written.has(id)).toBe(false);
     store.closeTab(id, true);
   });
+  it('stops offering a draft recovered by a Browser retry but keeps other recovery choices', async () => {
+    const article = { id: 'old/article', name: 'Draft.md', changes: 1, when: 1 };
+    const other = { ...article, id: 'old/other' };
+    bridge.reply.unsaved = () => [article, other];
+    await store.start();
+    const transfer = { id: 'a'.repeat(32), revision: 1 };
+    bridge.reply.markdown = () => {
+      bridge.reply.unsaved = () => [other];
+      return { session: 'retry', name: article.name, text: 'Recovered', saved: false, receipt: { ...transfer, durable: true } };
+    };
+    bridge.studio({ title: article.name, markdown: 'Original', transfer });
+    await tick();
+    expect(store.written.get(store.activeId.value)?.text).toBe('Recovered');
+    expect(store.leftovers.value).toEqual([other]);
+    store.closeTab(store.activeId.value, true);
+  });
+  it('requires a fresh close question for work recovered after the first question', async () => {
+    const draft = { id: 'old/document', name: 'Recovered.pdf', changes: 2, when: 1 };
+    bridge.reply.unsaved = () => [draft];
+    bridge.reply.recover = () => ({ file: { name: draft.name }, session: { session: 'restored', dirty: true, warnings: [] } });
+    await store.start();
+    store.tabs.push(doc('first', true));
+    bridge.close();
+    expect(store.leaving.value?.unsaved).toEqual(['first']);
+    await store.recover(draft);
+    bridge.close();
+    await store.confirmLeave();
+    expect(bridge.windowDo).not.toHaveBeenCalledWith('leave');
+    expect(store.leaving.value).toBeNull();
+    bridge.close();
+    expect(store.leaving.value?.unsaved).toEqual(['first', draft.name]);
+    await store.confirmLeave();
+    expect(bridge.windowDo).toHaveBeenCalledWith('leave');
+  });
+  it('stays open while recovery is pending, even when no tab is dirty yet', async () => {
+    const draft = { id: 'old/document', name: 'Recovered.pdf', changes: 2, when: 1 };
+    bridge.reply.unsaved = () => [draft];
+    bridge.reply.recover = () => ({ file: { name: draft.name }, session: { session: 'restored', dirty: true, warnings: [] } });
+    await store.start();
+    const recovering = store.recover(draft);
+    bridge.close();
+    await recovering;
+    expect(bridge.windowDo).not.toHaveBeenCalledWith('leave');
+    bridge.close();
+    expect(store.leaving.value?.unsaved).toEqual([draft.name]);
+  });
+  it('refuses a stale answer if an unsaved document changes without changing its name', async () => {
+    await store.start();
+    store.tabs.push(doc('first', true));
+    bridge.close();
+    store.documents.value[0]!.session.version = 2;
+    await store.confirmLeave();
+    expect(bridge.windowDo).not.toHaveBeenCalledWith('leave');
+  });
+  it('does not stop a different job just because the number of jobs stayed the same', async () => {
+    await store.start();
+    store.jobs.set('first', { job: 'first', state: 'running', items: [] });
+    bridge.close();
+    store.jobs.delete('first');
+    store.jobs.set('second', { job: 'second', state: 'running', items: [] });
+    await store.confirmLeave();
+    store.jobs.delete('second');
+    expect(bridge.windowDo).not.toHaveBeenCalledWith('leave');
+  });
+  it('does not discard more typing in an already unsaved tool while asking to close', async () => {
+    await store.start();
+    store.tabs.push({ id: 'form', kind: 'tool', title: 'Form', tool: 'build-form', files: [] });
+    store.unsaved.set('form', () => true);
+    bridge.close();
+    document.dispatchEvent(new Event('input'));
+    await store.confirmLeave();
+    store.closeTab('form', true);
+    expect(bridge.windowDo).not.toHaveBeenCalledWith('leave');
+  });
+  it('stays open if Browser sends text while the close question is waiting', async () => {
+    await store.start();
+    store.tabs.push(doc('first', true));
+    bridge.close();
+    bridge.reply.markdown = () => ({ session: 'sent', name: 'Draft.md', text: 'New', saved: false });
+    bridge.studio({ title: 'Draft.md', markdown: 'New' });
+    await store.confirmLeave();
+    await tick();
+    expect(bridge.windowDo).not.toHaveBeenCalledWith('leave');
+    expect(store.active.value.title).toBe('Draft.md');
+    store.closeTab(store.activeId.value, true);
+  });
+  it('withdraws consent if a file starts opening during the Browser question', async () => {
+    await store.start();
+    store.tabs.push(doc('first', true));
+    const page = window as Window & { quireHutLeaveReady?: () => boolean };
+    let ready: boolean | undefined;
+    bridge.windowDo.mockImplementationOnce(async () => {
+      const opening = store.openFiles([
+        { handle: 'text', name: 'note.md', info: { type: 'document', format: 'md' } } as OpenedFile,
+      ]);
+      ready = page.quireHutLeaveReady?.();
+      await opening;
+    });
+    bridge.close();
+    await store.confirmLeave();
+    expect(ready).toBe(false);
+  });
   it('withdraws quit consent when an already unsaved page changes during the Browser question', async () => {
+    await store.start();
     store.tabs.push(doc('pending', true));
     const page = window as Window & { quireHutLeaveReady?: () => boolean };
     const replies: (boolean | undefined)[] = [];
@@ -122,12 +229,14 @@ describe('tabs', () => {
       document.dispatchEvent(new Event('input'));
       replies.push(page.quireHutLeaveReady?.());
     });
+    bridge.close();
     await store.confirmLeave();
     expect(replies).toEqual([false]);
     expect(page.quireHutLeaveReady).toBeUndefined();
     bridge.windowDo.mockImplementationOnce(async () => {
       replies.push(page.quireHutLeaveReady?.());
     });
+    bridge.close();
     await store.confirmLeave();
     expect(replies).toEqual([false, true]);
   });
@@ -135,7 +244,7 @@ describe('tabs', () => {
     const file = { handle: 'locked', name: 'locked.pdf' } as OpenedFile;
     bridge.reply.inspect = () => ({ ...file, error: { code: 'passwordRequired' } });
     const opening = store.openFiles([file]);
-    store.leaving.value = { unsaved: ['note.md'], working: false };
+    store.leaving.value = { unsaved: ['note.md'], working: false, snapshot: '' };
     await tick();
     const early = store.locked.value;
     store.leaving.value = null;

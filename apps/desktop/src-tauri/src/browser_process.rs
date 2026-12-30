@@ -200,7 +200,7 @@ fn frames(mut reader: impl BufRead, mut receive: impl FnMut(&str)) {
 
 struct Session {
     input: ChildStdin,
-    exited: mpsc::Receiver<()>,
+    exited: mpsc::Receiver<bool>,
     replies: mpsc::Receiver<String>,
     attempt: u64,
 }
@@ -280,8 +280,8 @@ impl Session {
                     }
                 });
                 // Pipe EOF is not proof that a Windows installer can replace the executable.
-                if child.wait().is_ok() {
-                    let _ = end.send(());
+                if let Ok(status) = child.wait() {
+                    let _ = end.send(status.success());
                 }
             })
             .map_err(|_| START_ERROR)?;
@@ -362,7 +362,7 @@ impl DesktopFeatures {
                     return live.input.write_all(b"focus\n").map_err(|_| STOP_ERROR.to_owned());
                 }
                 Err(mpsc::TryRecvError::Disconnected) => return Err(STOP_ERROR.into()),
-                Ok(()) => {
+                Ok(_) => {
                     *session = None;
                 }
             }
@@ -375,8 +375,11 @@ impl DesktopFeatures {
     fn manage(&self, id: Option<&str>, action: Option<&str>) -> Result<Snapshot, String> {
         match (id, action) {
             (None, None) => self.registry.status(),
-            (None, Some("reset")) => self.stop(|| self.registry.reset_feature_settings()),
-            (Some("browser"), Some("disable")) => self.stop(|| self.registry.change("browser", "disable")),
+            (None, Some("reset")) | (Some("browser"), Some("disable")) => self.stop(|commit| match commit {
+                Some(commit) => self.registry.close_browser(id.is_none(), commit),
+                None if id.is_none() => self.registry.reset_feature_settings(),
+                None => self.registry.change("browser", "disable"),
+            }),
             (Some("writing-assistant"), Some(action)) => {
                 let mut session = self.session.try_lock().map_err(|_| STAY)?;
                 let status = self.registry.change("writing-assistant", action)?;
@@ -391,21 +394,34 @@ impl DesktopFeatures {
         }
     }
 
-    fn stop<T>(&self, save: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    fn stop<T>(
+        &self,
+        finish: impl FnOnce(Option<&mut dyn FnMut() -> Result<(), &'static str>>) -> Result<T, String>,
+    ) -> Result<T, String> {
         let mut slot = self.session.try_lock().map_err(|_| STAY)?;
-        let Some(live) = slot.as_mut() else { return save() };
+        let Some(live) = slot.as_mut() else { return finish(None) };
         if live.exited.try_recv().is_ok() {
             *slot = None;
-            return save();
+            return finish(None);
         }
-        let result = live.prepare().map_err(String::from).and_then(|()| save());
-        if result.is_err() {
+        let mut exited = false;
+        let result = live.prepare().map_err(String::from).and_then(|()| {
+            finish(Some(&mut || {
+                writeln!(live.input, "commit:{}", live.attempt).map_err(|_| STOP_ERROR)?;
+                let reply = live.replies.recv_timeout(SILENCE).map_err(|_| STOP_ERROR)?;
+                if reply != format!("close:{}:leaving", live.attempt) {
+                    return Err(STOP_ERROR);
+                }
+                let success = live.exited.recv_timeout(SILENCE).map_err(|_| STOP_ERROR)?;
+                exited = true;
+                success.then_some(()).ok_or(STOP_ERROR)
+            }))
+        });
+        if exited {
+            *slot = None;
+        } else {
             let _ = writeln!(live.input, "cancel:{}", live.attempt);
-            return result;
         }
-        writeln!(live.input, "commit:{}", live.attempt).map_err(|_| STOP_ERROR)?;
-        live.exited.recv_timeout(SILENCE).map_err(|_| STOP_ERROR)?;
-        *slot = None;
         result
     }
 
@@ -413,14 +429,15 @@ impl DesktopFeatures {
         if self.closing.swap(true, Ordering::AcqRel) {
             return Err(STAY);
         }
-        self.stop(|| Ok(())).map_err(|why| {
-            self.resume();
-            if why == STAY {
-                STAY
-            } else {
-                STOP_ERROR
-            }
-        })
+        self.stop(|commit| commit.map_or(Ok(()), |close| close().map_err(String::from)))
+            .map_err(|why| {
+                self.resume();
+                if why == STAY {
+                    STAY
+                } else {
+                    STOP_ERROR
+                }
+            })
     }
 
     pub fn resume(&self) {
@@ -565,7 +582,7 @@ mod tests {
         let input = child.stdin.take().unwrap();
         let _ = child.wait();
         let (end, exited) = mpsc::sync_channel(1);
-        end.send(()).unwrap();
+        end.send(true).unwrap();
         let state = DesktopFeatures::new(Default::default());
         *state.session.lock().unwrap() = Some(Session {
             input,
@@ -656,13 +673,53 @@ mod tests {
         reply.send("close:2:stay".into()).unwrap();
         assert_eq!(state.close(), Err(STAY));
         reply.send("close:3:clear".into()).unwrap();
-        assert_eq!(state.stop::<()>(|| Err("disk full".into())), Err("disk full".into()));
+        assert_eq!(state.stop::<()>(|_| Err("disk full".into())), Err("disk full".into()));
         drop(state);
         let output = child.wait_with_output().unwrap();
         assert_eq!(
             output.stdout,
             b"prepare:1\ncancel:1\nprepare:2\ncancel:2\nprepare:3\ncancel:3\n"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reset_requires_the_same_close_reply_and_a_successful_exit() {
+        for (ack, success) in [(None, true), (Some(9), true), (Some(1), false), (Some(1), true)] {
+            let root = tempfile::tempdir().unwrap();
+            let state = DesktopFeatures::new(root.path().to_owned());
+            state.manage(Some("writing-assistant"), Some("enable")).unwrap();
+            let mut child = Command::new("cat")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let input = child.stdin.take().unwrap();
+            let mut output = BufReader::new(child.stdout.take().unwrap()).lines();
+            let (end, exited) = mpsc::channel();
+            let (reply, replies) = mpsc::channel();
+            *state.session.lock().unwrap() = Some(Session {
+                input,
+                exited,
+                replies,
+                attempt: 0,
+            });
+            let helper = std::thread::spawn(move || {
+                assert_eq!(output.next().unwrap().unwrap(), "prepare:1");
+                reply.send("close:1:clear".into()).unwrap();
+                assert_eq!(output.next().unwrap().unwrap(), "commit:1");
+                if let Some(id) = ack {
+                    reply.send(format!("close:{id}:leaving")).unwrap();
+                }
+                end.send(success).unwrap();
+            });
+            let confirmed = ack == Some(1) && success;
+            assert_eq!(state.manage(None, Some("reset")).is_ok(), confirmed);
+            assert_eq!(state.registry.writing_ready(), !confirmed);
+            helper.join().unwrap();
+            drop(state);
+            let _ = child.wait().unwrap();
+        }
     }
 
     #[cfg(unix)]

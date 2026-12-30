@@ -41,6 +41,18 @@ impl Draft {
             text: text.to_owned(),
         })
     }
+
+    fn matches(&self, revision: u64, text: &str) -> bool {
+        self.revision == revision && self.text == text
+    }
+
+    // Either Send or the checkpoint can be first to assign this edit an ID.
+    fn for_edit(revision: u64, text: &str, existing: Option<&Self>) -> Result<Self> {
+        match existing.filter(|d| d.matches(revision, text)) {
+            Some(d) => Ok(d.clone()),
+            None => Self::new(revision, text),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -99,27 +111,20 @@ impl Pad {
         }
         let store = self.store.as_mut().ok_or(UNAVAILABLE)?;
         if !text.is_empty() {
-            let saved = store.save(revision, text)?;
+            let saved = store.checkpoint(revision, text, self.sent.as_ref())?;
             self.reconciled = Some((revision, saved.transfer_id.clone()));
         }
         Ok(())
     }
 
     pub(super) fn send(&mut self, revision: u64, text: &str) -> Result<String> {
-        if !self
-            .sent
-            .as_ref()
-            .is_some_and(|d| d.revision == revision && d.text == text)
-        {
+        if !self.sent.as_ref().is_some_and(|d| d.matches(revision, text)) {
             let saved = self
                 .store
                 .as_ref()
                 .and_then(DraftStore::saved)
-                .filter(|d| self.reconciled.is_some() && d.revision == revision && d.text == text);
-            self.sent = Some(match saved {
-                Some(d) => d.clone(),
-                None => Draft::new(revision, text)?,
-            });
+                .filter(|_| self.reconciled.is_some());
+            self.sent = Some(Draft::for_edit(revision, text, saved)?);
             self.durable = false;
         }
         let sent = self.sent.as_ref().ok_or(CHANGED)?;
@@ -275,15 +280,12 @@ impl DraftStore {
 
     /// Retry the same revision without changing its transfer ID. A later edit
     /// needs a new revision even when it restores the original words.
-    pub(super) fn save(&mut self, revision: u64, text: &str) -> Result<&Draft> {
+    fn checkpoint(&mut self, revision: u64, text: &str, sent: Option<&Draft>) -> Result<&Draft> {
         if revision <= self.revision {
             self.check()?;
-            return self
-                .saved()
-                .filter(|d| d.revision == revision && d.text == text)
-                .ok_or(CHANGED);
+            return self.saved().filter(|d| d.matches(revision, text)).ok_or(CHANGED);
         }
-        let draft = Draft::new(revision, text)?;
+        let draft = Draft::for_edit(revision, text, sent)?;
         let bytes = serde_json::to_vec(&draft).map_err(|_| FAILED)?;
         self.check_writer()?;
         let mut stage = tempfile::NamedTempFile::new_in(&self.dir).map_err(|_| FAILED)?;
@@ -337,6 +339,12 @@ mod tests {
         DraftStore::open(Some(dir), true).unwrap().unwrap()
     }
 
+    impl DraftStore {
+        fn save(&mut self, revision: u64, text: &str) -> Result<&Draft> {
+            self.checkpoint(revision, text, None)
+        }
+    }
+
     #[test]
     fn recovery_off_neither_creates_nor_reads_or_clears_a_copy() {
         let (_home, dir) = root();
@@ -369,6 +377,45 @@ mod tests {
         pad.save(Some(&dir), 4, "later").unwrap();
         pad.discard(1).unwrap();
         assert_eq!(read(&dir).unwrap().unwrap().text, "later");
+    }
+
+    #[test]
+    fn retrying_a_failed_checkpoint_after_send_keeps_the_transfer_across_restart() {
+        let (_home, dir) = root();
+        let writer = open(&dir);
+        let mut pad = Pad::default();
+        assert!(pad.configure(Some(&dir), true).is_err());
+        assert!(pad.save(Some(&dir), 2, "draft").is_err());
+        let sent = pad.send(2, "draft").unwrap();
+        drop(writer);
+        pad.save(Some(&dir), 2, "draft").unwrap();
+        drop(pad);
+
+        let mut reopened = Pad::default();
+        reopened.configure(Some(&dir), true).unwrap();
+        let saved = read(&dir).unwrap().unwrap();
+        reopened.reconcile(saved.revision, saved.transfer_id);
+        assert_eq!(reopened.send(saved.revision, &saved.text).unwrap(), sent);
+    }
+
+    #[test]
+    fn a_different_edit_cannot_inherit_a_pending_transfer_or_its_receipt() {
+        for (revision, text) in [(2, "changed"), (3, "draft")] {
+            let (_home, dir) = root();
+            let mut pad = Pad::default();
+            assert!(pad.configure(None, true).is_err());
+            assert!(pad.save(None, 2, "draft").is_err());
+            pad.send(2, "draft").unwrap();
+            let id = pad.sent.as_ref().unwrap().transfer_id.clone();
+            pad.save(Some(&dir), revision, text).unwrap();
+            assert!(pad.receipt(&id, 2, true));
+            pad.acknowledge(2).unwrap();
+            assert_eq!(pad.save(Some(&dir), 2, "draft"), Err(CHANGED));
+            let saved = read(&dir).unwrap().unwrap();
+            assert_ne!(saved.transfer_id, id);
+            assert_eq!(saved.revision, revision);
+            assert_eq!(saved.text, text);
+        }
     }
 
     #[test]

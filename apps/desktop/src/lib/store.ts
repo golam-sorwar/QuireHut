@@ -647,6 +647,16 @@ function adopt(f: OpenedFile, session: Session, mode = '', visual = false): void
 }
 /** Documents whose changes were not saved when the application last ended unexpectedly. */
 export const leftovers = ref<Unsaved[]>([]);
+let recoveryRead = 0;
+async function refreshLeftovers(): Promise<void> {
+  const read = ++recoveryRead;
+  const before = leftovers.value;
+  const list = await call('unsaved');
+  if (read !== recoveryRead || !settings.keepUnsaved) return;
+  // A manual recovery or discard may have finished during the read.
+  if (before !== leftovers.value) return refreshLeftovers();
+  leftovers.value = list;
+}
 export async function recover(u: Unsaved): Promise<void> {
   try {
     await whileOpening(`recover:${u.id}`, u.name, async () => {
@@ -860,48 +870,79 @@ export const dropped = ref<((f: OpenedFile[]) => void) | null>(null);
 export const palette = ref(false);
 
 /** Tasks and transfers that go on or wait. */
-export const working = computed(
-  () => [...jobs.values()].filter((j) => !ended(j.state)).length + [...transfers.values()].filter((t) => moving(t.state)).length,
-);
+const activeJobs = computed(() => [...jobs.values()].filter((j) => !ended(j.state)));
+const activeTransfers = computed(() => [...transfers.values()].filter((t) => moving(t.state)));
+export const working = computed(() => activeJobs.value.length + activeTransfers.value.length);
 /** Closing the window: at once when nothing would be lost, otherwise after a question. */
-export const leaving = ref<{ unsaved: string[]; working: boolean; background?: boolean } | null>(null);
+export const leaving = ref<{ unsaved: string[]; working: boolean; snapshot: string; background?: boolean } | null>(null);
 let receiving = 0;
+function leaveQuestion() {
+  const pages = tabs.map((t) => ({
+    id: t.id,
+    title: t.title,
+    unsaved: hasUnsaved(t),
+    running: isRunning(t),
+    version: t.kind === 'document' ? t.session.version : undefined,
+  }));
+  return {
+    unsaved: pages.filter((p) => p.unsaved).map((p) => p.title),
+    working: working.value > 0 || pages.some((p) => p.running),
+    snapshot: JSON.stringify([pages, activeJobs.value.map((j) => j.job), activeTransfers.value.map((t) => t.id)]),
+  };
+}
+function canLeave() {
+  if ('quireHutLeaveReady' in window) return false;
+  if (receiving) notify('Wait for Markdown Studio to finish opening your text.', '', 'info');
+  else if (opening.size || openingResults.size) notify('Wait for your files to finish opening.', '', 'info');
+  else return true;
+  return false;
+}
+function watchLeaveEdits(events: string[], revoke: () => void) {
+  for (const event of events) document.addEventListener(event, revoke, true);
+  return () => {
+    for (const event of events) document.removeEventListener(event, revoke, true);
+  };
+}
 export async function confirmLeave() {
-  const page = window as Window & { quireHutLeaveReady?: () => boolean };
-  if (page.quireHutLeaveReady) return;
+  const question = leaving.value;
+  if (!question) return;
   leaving.value = null;
-  if (receiving) {
-    notify('Wait for Markdown Studio to finish opening your text.', '', 'info');
+  if (!canLeave()) return;
+  if (dialogPending() || leaveQuestion().snapshot !== question.snapshot) {
+    notify('QuireHut stayed open', 'Check your work before closing.');
     return;
   }
+  await finishLeave(question.snapshot);
+}
+async function finishLeave(approved: string) {
+  const page = window as Window & { quireHutLeaveReady?: () => boolean };
   // The Browser question may stay open while the person returns here to edit.
-  const work = () => JSON.stringify([working.value, tabs.map((t) => [t.id, hasUnsaved(t), isRunning(t)])]);
-  const approved = work();
   let changed = false;
-  const revoke = () => (changed = true);
-  const events = ['input', 'pointerdown', 'keydown', 'drop'];
-  for (const event of events) document.addEventListener(event, revoke, true);
-  page.quireHutLeaveReady = () => !changed && !receiving && !dialogPending() && work() === approved;
+  const stop = watchLeaveEdits(['input', 'pointerdown', 'keydown', 'drop'], () => (changed = true));
+  page.quireHutLeaveReady = () =>
+    !changed && !receiving && !opening.size && !openingResults.size && !dialogPending() && leaveQuestion().snapshot === approved;
   try {
     await windowDo('leave');
   } catch (error) {
     notify('QuireHut stayed open', String(error));
   } finally {
-    for (const event of events) document.removeEventListener(event, revoke, true);
+    stop();
     delete page.quireHutLeaveReady;
   }
 }
 function leave() {
-  if ('quireHutLeaveReady' in window) return;
-  const names = tabs.filter(hasUnsaved).map((t) => t.title),
-    busy = working.value > 0 || tabs.some(isRunning);
-  if (!names.length && !busy) {
-    void confirmLeave();
+  if (leaving.value || !canLeave()) return;
+  const question = leaveQuestion();
+  if (!question.unsaved.length && !question.working) {
+    if (!dialogPending()) void finishLeave(question.snapshot);
     return;
   }
-  leaving.value = { unsaved: names, working: busy };
+  leaving.value = question;
+  // Typing in an already unsaved tool need not change its dirty flag.
+  const stop = watchLeaveEdits(['input', 'drop'], () => (question.snapshot = ''));
+  watch(leaving, stop, { once: true, flush: 'sync' });
   void windowStays().then((can) => {
-    if (leaving.value) leaving.value.background = can && leaving.value.working;
+    if (leaving.value && toRaw(leaving.value) === question) leaving.value.background = can && question.working;
   }, report);
 }
 
@@ -997,6 +1038,8 @@ export async function start(): Promise<void> {
       // A question can appear while the document is made. It keeps its place in front.
       while (dialogPending()) await waitForDialog();
       openMarkdown(opened);
+      // A retry can claim an earlier run's draft without going through Home.
+      await refreshLeftovers();
     } catch (e) {
       report(e);
     } finally {
@@ -1021,7 +1064,7 @@ export async function start(): Promise<void> {
       ),
   );
   void refreshHistory();
-  leftovers.value = await call('unsaved').catch(() => []);
+  await refreshLeftovers().catch(report);
   await tellRestoredNames();
   await refreshTransfers().catch(report);
   capabilities.value = await call('capabilities').catch(() => null);

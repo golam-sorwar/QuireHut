@@ -44,7 +44,7 @@ enum BrowserStatus {
     Ready,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 struct Choices {
     schema: u8,
@@ -54,6 +54,7 @@ struct Choices {
     sample_guide: State,
 }
 
+#[derive(Clone)]
 struct Record {
     choices: Choices,
     payload: Vec<u8>,
@@ -233,6 +234,39 @@ impl Registry {
 
     pub fn change(&self, id: &str, action: &str) -> Result<Snapshot, String> {
         self.transaction(Some((id, action)))
+    }
+
+    // Save before allowing the helper to discard anything. Keep other changes
+    // out until the helper confirms it closed or we restore the old choices.
+    pub fn close_browser(
+        &self,
+        reset: bool,
+        commit: impl FnOnce() -> Result<(), &'static str>,
+    ) -> Result<Snapshot, String> {
+        let root = self.0.lock().map_err(|_| UNAVAILABLE)?;
+        let dir = root.join("features");
+        for path in [&*root, &dir] {
+            let meta = fs::symlink_metadata(path).map_err(|_| UNAVAILABLE)?;
+            if !meta.is_dir() || linked(&meta) {
+                return Err(UNAVAILABLE.into());
+            }
+        }
+        let before = Record::read(&dir.join(FILE))?;
+        let next = if reset {
+            Record::fresh()
+        } else {
+            let mut next = before.clone();
+            next.change("browser", "disable")?;
+            next
+        };
+        next.write(&dir)?;
+        if let Err(error) = commit() {
+            before
+                .write(&dir)
+                .map_err(|_| "Browser did not confirm closing. Check your feature settings before continuing.")?;
+            return Err(error.into());
+        }
+        Ok(next.snapshot())
     }
 
     pub fn reset_feature_settings(&self) -> Result<Snapshot, String> {

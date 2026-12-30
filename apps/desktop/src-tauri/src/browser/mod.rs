@@ -145,6 +145,11 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
             Event::UserEvent(Action::Commit(_) | Action::CancelClose(_)) => return,
             Event::UserEvent(Action::Disconnected) => {
                 // Losing the parent never means the user chose Discard.
+                restore_pending = false;
+                let _ = pad.configure(None, false);
+                if started {
+                    pad.show(&toolbar, "QuireHut closed. Copy your draft before leaving.", false);
+                }
                 if owner_close.take().is_some() {
                     pending = None;
                     prepared_revision = None;
