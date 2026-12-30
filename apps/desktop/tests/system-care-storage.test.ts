@@ -231,6 +231,8 @@ const matches: CareDuplicates = {
   ],
   compared: 2,
   photoSkipped: 0,
+  videos: 0,
+  videoSkipped: 0,
   similar: [
     [0, 9].map((difference) => ({
       file: { name: 'pic' + difference + '.png', folder: null },

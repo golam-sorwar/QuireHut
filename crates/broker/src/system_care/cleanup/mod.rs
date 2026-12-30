@@ -4,7 +4,6 @@ mod catalog;
 pub(crate) use catalog::extra_sources;
 mod leftovers;
 mod move_file;
-pub(crate) use move_file::trash_direct;
 mod query;
 mod tidy;
 pub use query::{care_answer, CareQuestion};
@@ -43,7 +42,9 @@ const MAX_BATCHES: usize = 64;
 const MAX_HELD: usize = 65_536;
 const MAX_RECEIPT: usize = 8 << 20;
 pub(super) const MAX_COPIES: usize = 128;
-const MAX_COPY_BYTES: u64 = 16 << 30;
+const COPY_LIMIT: u64 = 16 << 30;
+/// Both sides are read, so this is 32 GiB of extra copies.
+const MAX_COPY_BYTES: u64 = 64 << 30;
 const COPY_LIFETIME: Duration = Duration::from_secs(300);
 
 fn changed() -> FfError {
@@ -110,6 +111,10 @@ struct CareSource {
     name: String,
     status: String,
     count: usize,
+    /// What a person can expect once these are gone, in plain words.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    returns: Option<String>,
 }
 
 #[derive(Default, Serialize, TS)]
@@ -229,27 +234,8 @@ impl Target {
     }
 
     fn new_dir(path: &Path, bytes: u64) -> Result<Self> {
-        let leaf = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .ok_or_else(invalid)?
-            .to_string();
-        let base = path.parent().ok_or_else(invalid)?;
-        if !catalog::local(base) || !catalog::local(path) || !move_file::leaf_safe(&leaf) || bytes > MAX_BYTES {
-            return Err(changed());
-        }
-        let parent = Root::new(base).map_err(|_| changed())?;
-        let p = parent.path.join(&leaf);
-        let dir = Root::new(&p).map_err(|_| changed())?;
-        let identity = Identity::of(&p.join("index")).map_err(|_| changed())?;
-        let item = Self {
-            parent,
-            leaf,
-            identity,
-            dir: Some(dir),
-            bytes: Some(bytes),
-        };
-        item.open_dir()?;
+        let item = Self::new_folder(path, bytes, &path.join("index"))?;
+        item.open_block()?;
         Ok(item)
     }
 
@@ -292,17 +278,35 @@ impl Target {
         {
             return Err(changed());
         }
-        if let Some(dir) = &self.dir {
-            dir.check()?;
-            if dir.path != path {
-                return Err(changed());
-            }
-        }
-        if path.join("index").is_file() {
-            let _ = self.identity.check(&path.join("index"));
+        let dir = self.dir.as_ref().ok_or_else(changed)?;
+        dir.check()?;
+        if dir.path != path {
+            return Err(changed());
         }
         self.parent.check()?;
         Ok(())
+    }
+
+    /// A browser cache folder is also known by its index file.
+    fn open_block(&self) -> Result<()> {
+        self.open_dir()?;
+        self.identity.check(&self.path().join("index"))?;
+        Ok(())
+    }
+
+    /// The same object under another name. A folder keeps its number when it moves.
+    fn placed(&self, parent: &Root, leaf: String) -> Self {
+        let dir = self.dir.clone().map(|mut dir| {
+            dir.path = parent.path.join(&leaf);
+            dir
+        });
+        Self {
+            parent: parent.clone(),
+            leaf,
+            identity: self.identity.clone(),
+            dir,
+            bytes: self.bytes,
+        }
     }
 
     fn path(&self) -> PathBuf {
@@ -380,20 +384,16 @@ impl Pick {
         if !valid_id(&self.id) {
             return Err(invalid());
         }
-        Ok(Target {
-            parent: root.clone(),
-            // A changed receipt must never turn a protected object into a discardable cache.
-            leaf: match self.kind {
-                Kind::Copy => format!("copy-{}", self.id),
-                Kind::Project | Kind::ProjectFolder => format!("project-{}", self.id),
-                Kind::Leftover | Kind::LeftoverBlock => format!("leftover-{}", self.id),
-                Kind::OldInstaller => format!("installer-{}", self.id),
-                _ => self.id.clone(),
-            },
-            identity: self.target.identity.clone(),
-            dir: None,
-            bytes: self.target.bytes,
-        })
+        // A changed receipt must never turn a protected object into a discardable cache.
+        let leaf = match self.kind {
+            Kind::Copy => format!("copy-{}", self.id),
+            Kind::Project | Kind::ProjectFolder => format!("project-{}", self.id),
+            Kind::Leftover | Kind::LeftoverBlock => format!("leftover-{}", self.id),
+            Kind::OldInstaller => format!("installer-{}", self.id),
+            Kind::CacheFolder => format!("folder-{}", self.id),
+            _ => self.id.clone(),
+        };
+        Ok(self.target.placed(root, leaf))
     }
 }
 
@@ -452,7 +452,10 @@ impl Permit<'_> {
         operation()
     }
 
-    fn publish(&self, scan: catalog::Scan) -> Result<CarePlan> {
+    fn publish(&self, mut scan: catalog::Scan) -> Result<CarePlan> {
+        for source in &mut scan.sources {
+            source.returns = catalog::what_comes_back(&source.name).map(Into::into);
+        }
         self.run(|| {
             self.cleanup
                 .remember(scan.picks, scan.skipped, scan.limited, scan.sources)
@@ -465,6 +468,31 @@ fn protected_source(kind: Kind) -> bool {
         kind,
         Kind::Chromium | Kind::ChromiumBlock | Kind::Firefox | Kind::Script | Kind::Leftover | Kind::LeftoverBlock
     )
+}
+
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) fn take_test_trashed() -> Vec<PathBuf> {
+    move_file::take_test_trashed()
+}
+
+/// Move one item of the map to the Trash. `dir` or `file` is what the person saw in the list.
+pub(crate) fn trash_now(path: &Path, file: Option<&Identity>, dir: Option<&Root>) -> Result<()> {
+    let item = match (file, dir) {
+        (Some(identity), None) => Target::new(path).ok().filter(|t| t.identity == *identity),
+        (None, Some(root)) => {
+            root.check()?;
+            let sample = catalog::first_file(path).ok_or_else(changed)?;
+            Target::new_folder(path, 0, &sample)
+                .ok()
+                .filter(|t| t.path() == root.path)
+        }
+        _ => None,
+    }
+    .ok_or_else(changed)?;
+    if let Some(root) = dir {
+        root.check()?;
+    }
+    move_file::trash_in_place(&item)
 }
 
 fn compare(a: &Target, b: &Target, stop: &AtomicBool) -> Result<bool> {
@@ -551,10 +579,17 @@ impl Cleanup {
     pub(crate) fn caches(&self, broker: &Broker, browser: bool, stop: &AtomicBool) -> Result<CarePlan> {
         let grant = self.permit();
         let scan = if broker.care_protected() {
-            discover(browser, broker.care_folders(), stop)?
+            discover(browser, stop)?
         } else {
             catalog::restricted(browser, stop)?
         };
+        grant.publish(scan)
+    }
+
+    pub(crate) fn folders(&self, broker: &Broker, stop: &AtomicBool) -> Result<CarePlan> {
+        let grant = self.permit();
+        let mut scan = catalog::folders(broker.care_protected(), broker.care_folders(), stop)?;
+        scan.picks.retain(|pick| !broker.care_kept(&pick.target.path()));
         grant.publish(scan)
     }
 
@@ -590,7 +625,7 @@ impl Cleanup {
                 skipped += 1;
                 continue;
             }
-            if t.identity.len > 128 << 20 {
+            if t.identity.len > COPY_LIMIT {
                 limited = true;
                 skipped += 1;
                 continue;
@@ -607,7 +642,7 @@ impl Cleanup {
                     break;
                 }
             }
-            if broker.care_reference(&t.path()) {
+            if broker.care_kept(&t.path()) {
                 all.insert(0, t);
                 continue;
             }
@@ -648,7 +683,7 @@ impl Cleanup {
             }
             let target = Target::new(&path)?;
             if target.identity != identity
-                || target.identity.len > 128 << 20
+                || target.identity.len > COPY_LIMIT
                 || !broker.care_available(&target.path())
                 || !move_file::selectable(&target)
             {
@@ -668,7 +703,7 @@ impl Cleanup {
             for member in paths {
                 let target = verified(member)?;
                 budget = budget.checked_sub(target.identity.len * 2).ok_or_else(invalid)?;
-                if broker.care_reference(&target.path())
+                if broker.care_kept(&target.path())
                     || !seen.insert(target.identity.file_key())
                     || !compare(&keeper, &target, stop)?
                 {
@@ -734,7 +769,7 @@ impl Cleanup {
                 if p.kind == Kind::Thumbnail
                     || protected_source(p.kind) && !broker.care_protected()
                     || !broker.care_available(&p.target.path())
-                    || broker.care_reference(&p.target.path())
+                    || broker.care_kept(&p.target.path())
                     || broker.care_ignored(&p.source)
                 {
                     return Err(changed());
@@ -943,7 +978,7 @@ impl Cleanup {
                 if p.kind != Kind::Thumbnail
                     && !broker.care_ignored(&p.source)
                     && !broker.care_reference(&p.target.path())
-                    && if p.kind.is_folder() {
+                    && if p.kind.is_block() {
                         move_file::discard_block_dir(&held).is_ok()
                     } else {
                         move_file::discard(&held).is_ok()
@@ -959,10 +994,8 @@ impl Cleanup {
                     move_file::user_file(&p.target)
                 } else if p.kind == Kind::Project {
                     matches!(&lease, Some(Some(_))) && catalog::project_restore(p, &held)
-                } else if p.kind.is_folder() {
-                    catalog::blockfile_cache(&held.path()).is_some()
                 } else {
-                    rules.eligible(p)
+                    rules.restorable(p, &held)
                 })
             {
                 "skipped"
@@ -1031,11 +1064,7 @@ impl Cleanup {
                 };
             let status = if allowed
                 && if p.kind.is_folder() {
-                    if p.kind == Kind::LeftoverBlock {
-                        move_file::trash_block_dir(&held, &p.target).is_ok()
-                    } else {
-                        move_file::trash_any_dir(&held, &p.target).is_ok()
-                    }
+                    move_file::trash_dir(&held, &p.target, p.kind.is_block()).is_ok()
                 } else {
                     move_file::trash(&held, &p.target).is_ok()
                 } {
@@ -1082,7 +1111,7 @@ impl Cleanup {
                 continue;
             }
             for p in &receipt.picks {
-                if !p.kind.rebuildable()
+                if !catalog::released_later(p)
                     || p.keeper.is_some()
                     || broker.care_ignored(&p.source)
                     || broker.care_reference(&p.target.path())
@@ -1093,7 +1122,7 @@ impl Cleanup {
                 if matches!(held.path().try_exists(), Ok(false)) {
                     continue;
                 }
-                let discarded = if p.kind.is_folder() {
+                let discarded = if p.kind.is_block() {
                     move_file::discard_block_dir(&held).is_ok()
                 } else {
                     move_file::discard(&held).is_ok()
@@ -1876,13 +1905,17 @@ mod tests {
         assert_eq!(val["batches"].as_array().unwrap().len(), 7);
 
         // Invalid day choices are rejected; 7 and 30 are accepted.
-        let mut bad = crate::Settings::default();
-        bad.care_auto_release_days = Some(14);
+        let bad = crate::Settings {
+            care_auto_release_days: Some(14),
+            ..Default::default()
+        };
         assert!(bad.check().is_err());
 
         // Turn on 7-day automatic release via settings.
-        let mut on = crate::Settings::default();
-        on.care_auto_release_days = Some(7);
+        let on = crate::Settings {
+            care_auto_release_days: Some(7),
+            ..Default::default()
+        };
         assert!(on.check().is_ok());
         broker
             .run(crate::Command::SetSettings {
@@ -1957,5 +1990,96 @@ mod tests {
         let first = &receipt.picks[0];
         move_file::move_one(&first.held(&dir).unwrap(), &first.target).unwrap();
         assert_eq!(fs::read(first.target.path()).unwrap(), b"item-0");
+    }
+
+    #[test]
+    fn a_real_batch_of_moves_syncs_each_folder_once_and_not_once_for_each_file() {
+        use std::sync::Arc;
+        let d = tempfile::Builder::new().prefix("care-batch-sync-").tempdir().unwrap();
+        let base = d.path().canonicalize().unwrap();
+        let broker = Broker::new(
+            Arc::new(QuietShell),
+            crate::Places {
+                worker: base.join("unused"),
+                config: base.join("config"),
+                cache: base.join("cache"),
+                version: "test".into(),
+            },
+        )
+        .unwrap();
+        let count = 12;
+        let groups = (0..count)
+            .map(|n| {
+                ["keep", "extra"].map(|word| {
+                    let path = base.join(format!("{word}-{n}.pdf"));
+                    fs::write(&path, format!("same bytes {n}")).unwrap();
+                    let identity = Identity::of(&path).unwrap();
+                    (path, identity)
+                })
+            })
+            .map(Vec::from)
+            .collect();
+        let cleanup = Cleanup::default();
+        let plan = cleanup.with_keepers(&broker, groups, &AtomicBool::new(false)).unwrap();
+        let ids = plan.items.iter().map(|i| i.id.clone()).collect();
+        let before = move_file::dir_sync_count();
+        let done = cleanup.apply(&broker, &plan.plan, ids).unwrap();
+        assert_eq!(done.outcomes.iter().filter(|o| o.status == "moved").count(), count);
+        // Two for the record before the first move, then one for each of the two folders.
+        assert_eq!(move_file::dir_sync_count() - before, 4);
+    }
+
+    #[test]
+    fn an_item_returns_to_its_own_place_before_the_trash_takes_it() {
+        let d = tempfile::Builder::new().prefix("care-origin-").tempdir().unwrap();
+        let base = d.path().canonicalize().unwrap();
+        #[cfg(target_os = "linux")]
+        move_file::set_test_trash_root(Some(base.join("test-trash")));
+        struct CleanupGuard;
+        impl Drop for CleanupGuard {
+            fn drop(&mut self) {
+                #[cfg(target_os = "linux")]
+                move_file::set_test_trash_root(None);
+                for path in move_file::take_test_trashed() {
+                    let _ = fs::remove_file(path);
+                }
+            }
+        }
+        let _cleanup = CleanupGuard;
+        let root = vault(&base, true).unwrap();
+        let hold = |path: &Path| {
+            let pick = Pick {
+                id: ff_jobs::id(),
+                target: Target::new(path).unwrap(),
+                keeper: None,
+                kind: Kind::Leftover,
+                source: "Example".into(),
+            };
+            let held = pick.held(&root).unwrap();
+            move_file::move_one(&pick.target, &held).unwrap();
+            (pick, held)
+        };
+        let free = base.join("0011223344556677_0");
+        fs::write(&free, b"free place").unwrap();
+        let (pick, held) = hold(&free);
+        move_file::trash(&held, &pick.target).unwrap();
+        assert!(!held.path().exists() && !free.exists());
+        #[cfg(not(target_os = "linux"))]
+        assert_eq!(move_file::take_trash_origins(), std::slice::from_ref(&free));
+        #[cfg(target_os = "linux")]
+        {
+            let info = fs::read_to_string(base.join("test-trash/info/0011223344556677_0.trashinfo")).unwrap();
+            assert!(info.contains(&format!("Path={}\n", free.display())));
+            assert!(!info.contains("1970"));
+        }
+
+        // Something new at that place stays untouched, and the item still reaches the Trash.
+        let taken = base.join("8899aabbccddeeff_0");
+        fs::write(&taken, b"old").unwrap();
+        let (pick, held) = hold(&taken);
+        fs::write(&taken, b"new").unwrap();
+        move_file::trash(&held, &pick.target).unwrap();
+        assert!(!held.path().exists());
+        assert_eq!(fs::read(&taken).unwrap(), b"new");
     }
 }

@@ -173,12 +173,12 @@ Choose a place to see what it holds, the effect of removing it and whether it co
 
 In **Space → Details** on Windows, open Storage settings to review system files. Leave installer, memory and sleep files to Windows. Removing a previous Windows installation takes away the option to go back. On Linux, you may see Flatpak runtimes, Snap packages, logs and package downloads. Expand **Check with your system** to copy read-only checks for the areas found. QuireHut never runs them. On a Mac, check sound libraries, phone backups and app data in their owning apps.
 
-Choose a block in the Space Map to see what’s inside, or choose **Browse folders** below the map to drill down into any folder in your home directory without picking a folder again. From the folder browser you can open **Show in folder** or **Move to Trash** on ordinary items; system locations, protected app data and top-level home folders never show a Trash button. If you turn on **Remember map**, Space opens with your last saved map immediately while refreshing in the background, and turning off folder access deletes the saved map at once. On a Mac, choose **Local snapshots** to list local Time Machine snapshots and ask the system to thin them without administrator rights. Open **Details** below the map for full names and exact sizes. Choose **This computer** to go back from a folder.
+Choose a block in the Space Map to see what’s inside, or choose **Browse folders** below the map to drill down into any folder in your home directory without picking a folder again. **Show in folder** opens your file manager. **Always leave** keeps an item out of every cleanup. **Move to Trash** appears only for items inside your Desktop, Documents, Downloads, Pictures, Movies, Videos or Music folder and asks first. It stays unavailable if the folder holds a photo library or a cloud folder. If you turn on **Remember map**, Space opens with your last saved map immediately while refreshing in the background, and turning off folder access deletes the saved map at once. On a Mac, choose **Local snapshots** to list local Time Machine snapshots. **Ask macOS to thin snapshots** lets macOS delete older ones after a confirmation. You cannot get those back. Open **Details** below the map for full names and exact sizes. Choose **This computer** to go back from a folder.
 
 Open **All tools** beside the Space Map for more choices. For a one-folder check, start with the folder picker below the map.
 
 1. For a closer look, choose **Another drive or folder**. Subfolders are included at first. Open a folder and use the trail above the map to go back. Filter by type, minimum size, old installers, downloads or projects. For a longer check, pause and resume within five minutes. **Protect as reference** keeps the chosen folder and its subfolders out of cleanup until you change or clear the folder or close the tab. Use the back button to open another task. In **Track folder size**, choose **Save comparison point** to keep the current sizes in this tab. Choose **Refresh reading** later to see what changed. **Save totals** keeps a dated reading after you quit. Readings omit folder names, so keep track of which folder you checked.
-2. Open **Find copies & similar photos**. Choose **Check allowed folders** to scan your personal folders without picking one, or choose **Compare file contents** for a single folder. Large files are filtered by a quick start-and-end check before full content comparison, and each exact group suggests which copy to keep and why. Turn on **Also look for similar photos and videos** to compare JPEG, PNG, WebP and HEIC pictures (including resized and rotated copies) as well as local videos by sampled frames. Small previews start blurred, and similar media are never preselected. Compare similar pictures side by side or with the slider. **Zoom both** shows the same part of each picture. Zooming a preview can miss fine detail, so check the originals.
+2. Open **Find copies & similar photos**. Choose **Check allowed folders** to scan your personal folders without picking one, or choose **Compare file contents** for a single folder. Large files are filtered by a quick start-and-end check before full content comparison, and each exact group suggests which copy to keep and why. Turn on **Also look for similar photos and videos** to compare JPEG, PNG, WebP and HEIC pictures (including resized and rotated copies) as well as videos by five pictures from each. Small previews start blurred, and similar media are never preselected. Compare similar pictures side by side or with the slider. **Zoom both** shows the same part of each picture. Zooming a preview can miss fine detail, so check the originals.
 3. Choose **Compare with an archive** and pick a second folder. Review differences in top-level names and sizes. For a closer check, choose the archive folder again to compare contents. Review any unchecked files. A match does not prove a backup is complete.
 4. For an eligible exact match, choose **Keep** beside the copy you need, then **Move** beside each extra copy. Repeat for each group you want to include. Changing the search clears selected extras. **Review copies** adds your choices to the shared review. Confirm within five minutes or compare again. Other apps may still need a file in its current location. Similar photos are for comparison only.
 
@@ -199,6 +199,8 @@ In **Fix it**, open the backup check. Look for a date and the name of the tool t
 In **Privacy**, review private names in a folder. You can separately choose a PDF to check its text, or check a photo or PDF for hidden details before sharing. Read the file yourself too. Scans and pictures can hide text from the check.
 
 ### Move files and undo a move
+
+**Check this computer** also looks for old caches and logs of common apps. A cache of an open app stays in place, so close the app and check again to include it. With access to your folders, the group **Build folders and installers** shows build folders of projects you have not touched for 30 days and old installers in Downloads. Nothing in this group is chosen for you. Choose **Clean**, then **Move to Trash**. The next build of that project takes longer.
 
 **Check caches** looks for older downloads. Thumbnails stay protected when the original cannot be verified. Narrow the results by age or source. Leave **Keep package downloads for offline use** on if you may need them later. You can also protect a source or browser profile for this review. For browser files, quit your browsers and choose **Privacy → Clean browser cache → Check browser cache**. Keep anything you need offline. The app or browser may have to download it again.
 
@@ -484,6 +486,8 @@ Open **All tools → Batch and recipes** to run the same steps on many files. To
 
 Use **Try one file** to inspect a draft. The trial leaves your destination folder untouched. Choose **Run all** with the file count when you are ready. Filter the results by **Done**, **With a notice** or **Failed**. **Try failed again** leaves successful and cancelled files alone.
 
+When you resume an interrupted batch from Home, **Replace** saves a numbered copy if the name is taken. This protects earlier files and results, even if you retry a failed item after resuming.
+
 ## The four studios
 
 The studios for spreadsheets, documents, notes and requests have the same places. The name and what is saved stand at the top, then the menus and one row of tools. The last line shows facts about your work and, for spreadsheets and Word copies, the zoom.
@@ -658,11 +662,13 @@ To change how a file is read after cleaning, undo the cleaning steps first. Choo
 
 Open **Settings → Updates** to check for a newer version by hand. QuireHut contacts GitHub Releases only when you ask, or once a day if **Check automatically** is on. Both network options are off by default. **Download in the background** downloads an offered update while you keep working; you still choose when to install it.
 
-The section shows the new version and its release notes, download progress and **Cancel**. Before installing, QuireHut checks that the update is genuine, asks you to confirm, and stops if a running job, transfer or unsaved change would be lost. An open Browser in a trial build must also finish its close review. Choosing **Keep open** or **Send to Studio** cancels installation; review the work and choose to install again. The downloaded update stays ready. **Install and restart** keeps your settings and leaves your files as they are. If an update fails, follow the message on screen. If QuireHut says the drive could not confirm the change, the new copy may already be in place. Check the drive before restarting. Use **Help → Update Settings…** (⌘⌥U on Mac, Ctrl+Alt+U elsewhere) or **Help → Check for Updates…** (⌘⇧U on Mac, Ctrl+Shift+U elsewhere).
+The section shows the new version and its release notes, download progress and **Cancel**. Before installing, QuireHut checks that the update is genuine, asks you to confirm, and stops if a running job, transfer or unsaved change would be lost. If QuireHut asks you to check your work, save it and try again. The download stays ready until you quit QuireHut. Local Browser trials don’t offer installation.
+
+**Install and restart** keeps your settings and leaves your files as they are. If an update fails, follow the message on screen. If QuireHut says the drive could not confirm the change, the new copy may already be in place. Check the drive before restarting. Use **Help → Update Settings…** (⌘⌥U on Mac, Ctrl+Alt+U elsewhere) or **Help → Check for Updates…** (⌘⇧U on Mac, Ctrl+Shift+U elsewhere).
 
 A cancelled download stays cancelled until you press **Download update** or a newer version appears. QuireHut checks for free disk space before it downloads and before it installs.
 
-GitHub sees your IP address when QuireHut checks for an update. No account is needed, your files, history and settings are never sent, and no check happens while you work offline.
+GitHub sees your IP address when QuireHut checks for an update or downloads it. No account is needed. Your files, history and settings are never sent. Turn off **Check automatically** to stop automatic checks and background downloads.
 
 ## Files
 
@@ -721,9 +727,9 @@ Closing the main window or choosing **Quit** checks for unsaved work and running
 
 An open Browser in a trial build has its own close review for drafts, temporary sessions and downloads. **Keep open** cancels quitting. **Send to Studio** sends only the Browser draft and keeps Browser open; review and save the new document before asking to quit again. Website edits and sign-ins are not transferred.
 
-If Browser hasn’t answered after three seconds, choose **Wait** to give it more time or **Cancel** to stop the request. **Force close Browser** stops downloads and can lose unsaved work. QuireHut stays open. Reopen Browser to check the last saved draft, if any, before trying to quit, install an update, disable Browser or reset features again.
+If Browser hasn’t answered after three seconds, choose **Wait** to give it more time or **Cancel** to stop the request. **Force close Browser** stops downloads and can lose unsaved work. QuireHut stays open. Reopen Browser to check the last saved draft, if any, before trying to quit, disable Browser or reset features again.
 
-If Browser loses contact with QuireHut, choose **Keep open** and copy your writing to a file. Browser can no longer save recovery copies or send text to Studio. Close the disconnected window before opening Browser again.
+If Browser loses contact with QuireHut, choose **Keep open**. Copy your writing, paste it into another document and save it before closing Browser. The clipboard may clear when Browser closes. The disconnected window can no longer save recovery copies or send text to Studio. Close it before opening Browser again.
 
 When **Keep unfinished work** is on, Home offers individual scanned pages from an interrupted session. Open **Recent captures** for recordings. No scan or recording runs again automatically. A recording that was cut off may not play. Turning recovery off clears edit and scan recovery copies.
 
@@ -821,7 +827,11 @@ Choose **More → Darken page** to darken the current site. Browser remembers th
 
 ### Continue in Markdown Studio
 
-In Reader Mode, choose **More → Send to Markdown Studio** to open the whole article as a new Markdown document in the main window. Sending again from the same loaded article returns to the open document without replacing your edits. Reload the article to send a fresh copy. The draft includes a source address only when safe to save, without the query or fragment. Browser may suggest the site name or **Reader article** instead of a private heading. Check the text and filename before sharing. You can also send a draft from Writing Assistant. Private tabs cannot send anything.
+In Reader Mode, choose **More → Send to Markdown Studio** to open the whole article as a new Markdown document in the main window. The draft includes a source address only when safe to save, without the query or fragment. Browser may suggest the site name or **Reader article** instead of a private heading. Check the text and filename before sharing. You can also send a draft from Writing Assistant. Private tabs cannot send anything.
+
+If Studio doesn’t confirm the transfer, choose **Retry** in Writing Assistant or **More → Retry sending to Markdown Studio** for an article. If the tab unloaded, retry while reviewing its original address, before reopening the page. After confirmation, choose **Show in Studio** for a draft or **More → Show in Markdown Studio** for an article. This returns to the open document without replacing your edits.
+
+If you close the Studio document, Browser won’t reopen it. Copy your draft or edit it to send a new version. Reload an article to send a fresh copy.
 
 If a table has more columns than headings, Studio leaves the extra headings blank. If a few rows are much wider than the rest, you may see a list with one item per row. Check the layout of tables with merged cells before sharing.
 
@@ -880,6 +890,6 @@ For offline writing without Browser, enable **Writing Assistant** in **Settings 
 
 The Linux preview, which is not in the installers, adds experimental right-click rewriting in supported plain website inputs and text areas, including local projects. Native replacement and Undo still need verification. Private tabs and sensitive fields are excluded. If the selection has changed or the editor is unsupported, use **Copy** or work in the Browser draft. In Markdown Studio, select plain text in the source view and choose **Rewrite** for offline edits.
 
-In a trial build only, **Keep unfinished work** lets Browser keep one local draft after a pause and restore it next time. It can’t recover a temporary draft from 1.3.0 or 1.3.1. Check the recovery message. If a different draft is already saved, recovery pauses to protect both copies. Copy the text you need before choosing **Replace saved copy with this draft**. **Retry saving** tries again after an error. Turning recovery off stops new Browser draft copies but leaves an earlier copy unchanged. **Discard and close** discards current writing and can remove the matching copy saved by that window; an earlier copy may remain. Save important text yourself; website fields and temporary sign-ins are not recovered.
+In a trial build only, **Keep unfinished work** lets Browser keep one local draft as you type and after a pause. It can’t recover a temporary draft from 1.3.0 or 1.3.1. Check the recovery message. If a different draft is already saved, recovery pauses to protect both copies. Copy the text you need before choosing **Replace saved copy with this draft**. **Retry saving** tries again after an error. Turning recovery off stops new Browser draft copies but leaves an earlier copy unchanged. **Discard and close** can remove the matching recovery copy, even if you restored it from a previous session. Save important text yourself; website fields and temporary sign-ins are not recovered.
 
 **Manage Features** can disable either tool independently. Only the local copy of the **Browser guide** can be removed and reinstalled offline. Its original stays in the application.

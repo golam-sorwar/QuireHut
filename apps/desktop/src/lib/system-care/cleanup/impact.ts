@@ -21,27 +21,20 @@ export function rebuildableCache(source: string) {
       (prefix) => source.startsWith(prefix),
     ) ||
     [
-      'Spotify · cache',
       'Zoom · cache',
-      'Figma · cache',
       'Slack · cache',
       'Discord · cache',
       'Teams · cache',
       'Obsidian · cache',
-      'Diagnostic reports',
       'App logs',
       'Windows temp files',
-      'Windows crash dumps',
-      'Windows error reports',
       'Linux app logs',
       'Thumbnail cache · verified',
-      'Flatpak app caches',
-      'Xcode · DerivedData',
-      'CocoaPods cache',
+      'Flatpak font and shader caches',
       'Go build cache',
-      'Gradle build transforms',
+      'golangci-lint cache',
+      'Gradle build cache',
       'NuGet HTTP cache',
-      'uv cache',
     ].includes(source)
   );
 }
@@ -55,7 +48,11 @@ export function consequence(source: string, browser: boolean, leftover: boolean)
   if (leftover) return 'Keep if you plan to reinstall.';
   if (source === 'Old installers') return 'An .exe or .AppImage may be the app itself. Keep anything you still run.';
   if (source.startsWith('Project builds')) return 'The next build will take longer.';
-  if (source === 'uv cache') return 'Hard-linked files are skipped. Use uv cache prune for shared stores.';
+  if (source === 'Xcode · DerivedData') return 'Xcode builds and indexes this project again. That can take a while.';
+  if (['CocoaPods cache', 'Yarn downloads'].includes(source)) return 'The next install downloads these packages again.';
+  if (['Diagnostic reports', 'Windows crash dumps', 'Windows error reports'].includes(source))
+    return 'Nothing makes these again. Keep them if you are still looking into a crash.';
+  if (source === 'Windows temp files') return 'Close your apps first. An app can keep work here that you did not save.';
   if (source === 'Thumbnail cache · verified') return 'Originals were verified; thumbnails regenerate automatically.';
   if (source.startsWith('Thumbnail cache')) return 'Missing originals can prevent a rebuild.';
   if (download(source)) return 'Offline installs may need these files.';

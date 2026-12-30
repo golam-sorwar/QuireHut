@@ -186,7 +186,7 @@ onMounted(refreshHistory);
     </section>
     <section v-if="leftovers.length" aria-labelledby="kept" class="kept">
       <h2 id="kept">Changes that weren’t saved</h2>
-      <p class="muted">QuireHut ended before this work was saved. The original files haven’t changed.</p>
+      <p class="muted">QuireHut closed before this work was saved. Open and save anything you want to keep.</p>
       <ul>
         <li v-for="u in leftovers" :key="u.id" class="row wrap">
           <AppIcon name="page" :size="20" />
@@ -200,7 +200,7 @@ onMounted(refreshHistory);
           <button
             type="button"
             class="btn"
-            :aria-label="`Discard the changes to ${u.name}`"
+            :aria-label="`Discard unsaved work in ${u.name}`"
             @click="removal = { kind: 'changes', id: u.id, name: u.name }"
           >
             Discard</button
@@ -328,20 +328,20 @@ onMounted(refreshHistory);
     </template>
     <ModalDialog
       v-if="removal"
-      :title="removal.kind === 'changes' ? 'Discard unsaved changes?' : 'Forget this unfinished ' + removal.kind + '?'"
+      :title="removal.kind === 'changes' ? 'Discard unsaved work?' : 'Forget this unfinished ' + removal.kind + '?'"
       @close="removal = null"
     >
       <p class="clip">{{ removal.name }}</p>
       <p>
         {{
           removal.kind === 'changes'
-            ? 'These changes cannot be recovered. The original stays unchanged.'
+            ? 'Discarding this work may delete your only copy. This cannot be undone.'
             : 'You will no longer be able to resume this work. Completed files stay where they are.'
         }}
       </p>
       <div class="actions">
         <button type="button" class="btn danger" @click="discard">
-          {{ removal.kind === 'changes' ? 'Discard changes' : 'Forget' }}</button><button
+          {{ removal.kind === 'changes' ? 'Discard' : 'Forget' }}</button><button
           type="button"
           class="btn primary"
           autofocus

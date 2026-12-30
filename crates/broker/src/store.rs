@@ -72,6 +72,7 @@ pub struct Work {
 pub(crate) struct State {
     replacement: Option<(String, TransferRequest, transfer::Prepared)>,
     pub(crate) files: HashMap<String, FileRef>,
+    recovering_scans: HashMap<String, String>,
     sessions: HashMap<String, Sess>,
     pub(crate) office_jobs: HashMap<String, String>,
     pub(crate) preview_sources: HashMap<String, FileRef>,
@@ -306,8 +307,8 @@ impl Broker {
         let queue = Queue::new(
             program.clone(),
             scratch.clone(),
-            Box::new(move |e| {
-                unfinished::heard(&noted, &e);
+            Box::new(move |e, interrupted| {
+                unfinished::heard(&noted, &e, interrupted);
                 out.emit(Event::Job(e));
             }),
         );
@@ -531,6 +532,11 @@ impl Broker {
         self.care.is_reference(path)
     }
 
+    /// Kept as a reference or always left alone. A held item may still return to such a place.
+    pub(crate) fn care_kept(&self, path: &Path) -> bool {
+        self.care_reference(path) || self.care.map_session.is_left(self.config(), path)
+    }
+
     pub(crate) fn care_folders(&self) -> bool {
         self.lock().settings.care_folder_choice == Some(true)
     }
@@ -575,6 +581,21 @@ impl Broker {
         let state = self.lock();
         let same = |p: &Path| p == path || p.canonicalize().is_ok_and(|d| d == path);
         !state.files.values().any(|f| same(&f.path)) && !state.sessions.values().any(|s| same(&s.file.path))
+    }
+
+    /// The same for a whole place: nothing inside it is open here, kept as a reference or chosen to stay.
+    fn care_free(&self, place: &Path) -> bool {
+        let inside = |p: &Path| p.starts_with(place) || p.canonicalize().is_ok_and(|p| p.starts_with(place));
+        if !self.care_available(place)
+            || self.care.references_inside(place)
+            || inside(self.config())
+            || inside(self.cache_dir())
+            || self.scratches().iter().any(|d| inside(d))
+        {
+            return false;
+        }
+        let state = self.lock();
+        !state.files.values().any(|f| inside(&f.path)) && !state.sessions.values().any(|s| inside(&s.file.path))
     }
 
     pub fn busy(&self) -> usize {
@@ -881,7 +902,7 @@ impl Broker {
             pattern: r.output.name,
             target: Target::Folder(to.into(), r.output.conflict),
             private: vec![],
-            number: None,
+            resumed_number: None,
         }])?;
         Ok((job_id, r.needs))
     }
@@ -1082,11 +1103,16 @@ impl Broker {
                 .pop()
                 .filter(|f| !f.handle.is_empty())
                 .ok_or_else(|| missing("media"))?;
-            let _writing = self.recovery.writing();
-            if self.keeps_unsaved() {
-                self.recovery.keep_media(&ff_jobs::id(), &target)?;
+            if name.ends_with(".png") {
+                // A clean exit must still leave the old page available if inspection or opening fails.
+                self.lock().recovering_scans.insert(file.handle.clone(), id.into());
+            } else {
+                let _writing = self.recovery.writing();
+                if self.keeps_unsaved() {
+                    self.recovery.keep_media(&ff_jobs::id(), &target)?;
+                }
+                self.recovery.forget(id)?;
             }
-            self.recovery.forget(id)?;
             return to_json(json!({"media":file}));
         }
         let mut k = self.recovery.get(id)?;
@@ -1502,7 +1528,7 @@ impl Broker {
                 pattern: r.pattern.clone(),
                 target: target.clone(),
                 private: own.iter().filter(|f| f.copy).map(|f| f.path.clone()).collect(),
-                number: None,
+                resumed_number: None,
             }
         };
         let own = r.inputs.iter().map(|i| self.source(i)).collect::<Result<Vec<_>>>()?;
@@ -2044,6 +2070,7 @@ impl Broker {
             Command::Forget { handles } => {
                 let mut s = self.lock();
                 for h in handles {
+                    s.recovering_scans.remove(&h);
                     s.files.remove(&h);
                 }
                 done()
@@ -2054,7 +2081,18 @@ impl Broker {
 
             Command::Open { handle } => {
                 let (s, a) = self.open_again(&handle)?;
-                self.show(&s, a)
+                let reply = self.show(&s, a)?;
+                let scan = self.lock().recovering_scans.remove(&handle);
+                if let Some(old) = scan {
+                    let file = self.file_or_session(&s)?;
+                    let _writing = self.recovery.writing();
+                    if self.keeps_unsaved() {
+                        self.recovery.adopt_scan(&s, &file.path, old)?;
+                    } else {
+                        self.recovery.forget(&old)?;
+                    }
+                }
+                Ok(reply)
             }
             Command::Unsaved => to_json(self.recovery.list(&self.places.cache.join("work"))),
             Command::Recover { id } if self.recovery.has_draft(&id) => self.recover_draft(&id),
@@ -3544,7 +3582,11 @@ impl Broker {
                         self.care.map_session.clear();
                         crate::system_care::apps::forget_inventory();
                     }
-                    if settings.care_folder_choice != Some(true) || settings.care_save_map == Some(false) {
+                    // A saved map may hold names from protected places, so it goes with either permission.
+                    if settings.care_folder_choice != Some(true)
+                        || settings.care_save_map == Some(false)
+                        || revoked(before.care_protected_choice, settings.care_protected_choice)
+                    {
                         crate::system_care::clear_map_cache(self.config());
                     }
                     if before.care_folder_choice != settings.care_folder_choice
@@ -3933,12 +3975,10 @@ impl Broker {
                 if personal || libraries {
                     self.care_folder_access()?;
                 }
+                // This reading stops early. Only the complete one is worth remembering.
                 let result = self.care.space(self, &id, personal, libraries)?;
                 if personal || libraries {
                     self.care_folder_access()?;
-                    if self.lock().settings.care_save_map == Some(true) {
-                        let _ = crate::system_care::save_map_cache(self.config(), &result);
-                    }
                 }
                 to_json(result)
             }
@@ -3961,26 +4001,26 @@ impl Broker {
             Command::CareMapBrowse { id, token } => {
                 self.care_folder_access()?;
                 let home = std::env::home_dir().ok_or_else(|| FfError::invalid("home unavailable"))?;
-                to_json(self.care.task(&id, None, |_, stop| {
-                    self.care.map_session.browse(&home, token.as_deref(), stop)
-                })?)
+                let view = self.care.task(&id, None, |_, stop| {
+                    self.care
+                        .map_session
+                        .browse(self.config(), &home, self.care_protected(), token.as_deref(), stop)
+                })?;
+                self.care_folder_access()?;
+                to_json(view)
             }
             Command::CareMapAct { token, action } => {
                 self.care_folder_access()?;
                 let home = std::env::home_dir().ok_or_else(|| FfError::invalid("home unavailable"))?;
+                let map = &self.care.map_session;
                 match action.as_str() {
-                    "show" => {
-                        let (path, _) = self.care.map_session.resolve_action(&home, &token, false)?;
-                        self.shell.reveal(&path)?;
-                        done()
-                    }
-                    "trash" => {
-                        let (path, _) = self.care.map_session.resolve_action(&home, &token, true)?;
-                        crate::system_care::cleanup::trash_direct(&path)?;
-                        done()
-                    }
-                    _ => Err(FfError::invalid("unsupported map action")),
+                    "show" => self.shell.reveal(&map.show(&home, &token)?)?,
+                    "leave" => map.leave(self.config(), &home, &token, true)?,
+                    "offer" => map.leave(self.config(), &home, &token, false)?,
+                    "trash" => map.trash(self.config(), &home, &token, |path| self.care_free(path))?,
+                    _ => return Err(FfError::invalid("unsupported map action")),
                 }
+                done()
             }
             Command::CareCompareArchive {
                 id,
@@ -4014,28 +4054,22 @@ impl Broker {
             Command::CareHomeDuplicates { id, photos } => {
                 self.care_folder_access()?;
                 let home = std::env::home_dir().ok_or_else(|| FfError::invalid("home unavailable"))?;
-                let grant = self.care.grant(home)?.grant;
-                let result = self.care.task(&id, Some(&grant), |scope, stop| {
-                    let root = scope.ok_or_else(|| FfError::invalid("home unavailable"))?;
-                    crate::system_care::duplicates::find_home(self, &root, photos, stop)
-                });
-                match result {
-                    Ok(mut report) => {
-                        self.care.offer_copies(&grant, &report);
-                        report.set_grant(grant);
-                        to_json(report)
-                    }
-                    Err(err) => {
-                        self.care.forget(&grant);
-                        Err(err)
-                    }
-                }
+                let scope = self.care.home_copies(&home)?;
+                let mut report = self.care.task(&id, None, |_, stop| {
+                    crate::system_care::duplicates::find_home(self, &scope, photos, stop)
+                })?;
+                self.care_folder_access()?;
+                report.set_grant(self.care.offer_home_copies(scope, &report));
+                to_json(report)
             }
             Command::CareHistory { action, token } => to_json(self.history.review(&action, token.as_deref())?),
             Command::CareCaches { id, browser } => to_json(
                 self.care
                     .task(&id, None, |_, stop| self.cleanup.caches(self, browser, stop))?,
             ),
+            Command::CareFolders { id } => {
+                to_json(self.care.task(&id, None, |_, stop| self.cleanup.folders(self, stop))?)
+            }
             Command::CareCopies { id } => {
                 let chosen = self.shell.pick_files(true, &[]);
                 if chosen.is_empty() {
@@ -4193,7 +4227,7 @@ impl Broker {
             mail.stop_all();
         }
         self.transfers.close();
-        self.queue.close();
+        self.queue.close(Some(&self.batches));
         for (_, w) in self.tables.lock().unwrap_or_else(|e| e.into_inner()).drain() {
             w.cancel();
             w.end();

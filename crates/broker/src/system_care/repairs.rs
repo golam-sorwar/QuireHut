@@ -162,8 +162,9 @@ fn repair(id: &str) -> (bool, &'static str) {
             let (mut moved, mut left) = (0, 0);
             for size in ["normal", "large", "x-large", "xx-large", "fail"] {
                 let dir = home.join(".cache/thumbnails").join(size);
-                if dir.is_dir() {
-                    match super::cleanup::trash_direct(&dir) {
+                if std::fs::read_dir(&dir).is_ok_and(|mut entries| entries.next().is_some()) {
+                    let root = ff_export::transfer::Root::new(&dir);
+                    match root.and_then(|root| super::cleanup::trash_now(&dir, None, Some(&root))) {
                         Ok(()) => moved += 1,
                         Err(_) => left += 1,
                     }

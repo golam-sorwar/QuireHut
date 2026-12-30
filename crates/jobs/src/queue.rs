@@ -2,8 +2,9 @@
 //! after the worker verified it.
 use crate::{
     id, memory,
-    process::{hold, start, stop, Program},
+    process::{hold, start, stop, Program, Worker},
     profile::{bounds, uses_card, Bounds, Computer},
+    Notes,
 };
 use ff_core::{
     protocol::{receive, send, Input, Produced, Report, Work},
@@ -29,6 +30,15 @@ pub enum Target {
     Folder(PathBuf, Conflict),
     File(PathBuf),
 }
+
+/// Finished items no longer guard their inputs or claim their output names after a restart.
+pub fn resumed_conflict(rule: Conflict) -> Conflict {
+    match rule {
+        Conflict::Replace => Conflict::Number,
+        other => other,
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Item {
     pub name: String,
@@ -39,8 +49,8 @@ pub struct Item {
     pub target: Target,
     /// Private copies made for this item, removed with the job.
     pub private: Vec<PathBuf>,
-    /// Its number in names, when it isn't its place in this task.
-    pub number: Option<usize>,
+    /// A recovered desktop batch retains each item's original number in names.
+    pub resumed_number: Option<usize>,
 }
 
 /// A finished file: a private draft until saved.
@@ -72,11 +82,12 @@ impl Output {
 struct Slot {
     item: Item,
     view: JobItem,
-    /// 0 until a worker has begun.
-    pid: u32,
+    worker: Option<Box<Worker>>,
     /// A turn was given to it, and what it began isn't over yet.
     taken: bool,
     cancelled: bool,
+    input_started: bool,
+    stopped_on_close: bool,
     clock: Clock,
 }
 /// Time spent on a file, without the pauses.
@@ -114,6 +125,8 @@ struct Job {
     counts: [usize; 8],
     paused: bool,
     state: JobState,
+    /// A worker stopped by shutdown failed, even if another file reports the last event.
+    interrupted: bool,
     /// Names in the results folder already used by an item of this job.
     claimed: HashMap<String, usize>,
 }
@@ -136,6 +149,9 @@ struct State {
     closed: bool,
 }
 impl Slot {
+    fn pid(&self) -> u32 {
+        self.worker.as_ref().map_or(0, |w| w.child.id())
+    }
     fn need(&self) -> Need {
         Need {
             memory: memory::need(&self.item.steps, self.view.input_bytes),
@@ -211,7 +227,7 @@ impl State {
         let Some(j) = self.jobs.get_mut(job) else { return false };
         let x = &j.slots[i];
         let working = matches!(x.view.state, JobState::Running | JobState::Verifying);
-        if !working || x.view.held || x.cancelled || !hold(x.pid, true) {
+        if !working || x.view.held || x.cancelled || !hold(x.pid(), true) {
             return false;
         }
         j.change(i, |x| {
@@ -226,7 +242,7 @@ impl State {
     fn next_held(&mut self) -> Option<(String, usize)> {
         while let Some((job, i)) = self.thaw.pop_front() {
             let Some(j) = self.jobs.get_mut(&job) else { continue };
-            if j.paused || !j.slots[i].view.held || !hold(j.slots[i].pid, false) {
+            if j.paused || !j.slots[i].view.held || !hold(j.slots[i].pid(), false) {
                 continue;
             }
             j.change(i, |x| {
@@ -253,7 +269,7 @@ impl State {
         (self.running == 0 || fits).then_some(k)
     }
 }
-type Listener = Box<dyn Fn(JobEvent) + Send + Sync>;
+type Listener = Box<dyn Fn(JobEvent, bool) + Send + Sync>;
 type Saved = Box<dyn Fn(&[PathBuf]) + Send + Sync>;
 type Placing = Box<dyn Fn(usize, &Path, &str, &str) + Send + Sync>;
 struct Inner {
@@ -287,6 +303,7 @@ pub struct Overview {
 }
 
 impl Queue {
+    /// The listener also hears whether closing the queue interrupted this job.
     pub fn new(exe: impl Into<Program>, scratch: PathBuf, listen: Listener) -> Self {
         let q = Self(Arc::new(Inner {
             state: Mutex::default(),
@@ -349,9 +366,11 @@ impl Queue {
                     pace: None,
                 },
                 item,
-                pid: 0,
+                worker: None,
                 taken: false,
                 cancelled: false,
+                input_started: false,
+                stopped_on_close: false,
                 clock: Clock::default(),
             })
             .collect();
@@ -364,6 +383,7 @@ impl Queue {
                 counts,
                 paused: false,
                 state: JobState::Queued,
+                interrupted: false,
                 claimed: HashMap::new(),
             },
         );
@@ -396,7 +416,7 @@ impl Queue {
             if x.view.state.finished() || only.is_some_and(|o| o != i) {
                 continue;
             }
-            let pid = x.pid;
+            let pid = x.pid();
             // The committing step is a few milliseconds and must not be torn.
             match x.view.state {
                 JobState::Queued | JobState::Paused if !x.taken => {
@@ -554,6 +574,7 @@ impl Queue {
                     *old = c;
                 }
                 (x.cancelled, x.view.state, x.view.error, x.view.done) = (false, to, None, 0);
+                x.input_started = false;
                 x.view.phase.clear();
                 (x.view.total, x.view.held, x.view.pace) = (None, false, None);
                 x.view.outputs.clear();
@@ -656,28 +677,68 @@ impl Queue {
         // Files that a worker hasn't let go of yet still count.
         s.jobs.values().map(begun).sum::<usize>().max(s.running)
     }
-    pub fn close(&self) {
+    pub fn close(&self, notes: Option<&Notes>) {
         let mut s = self.0.lock();
         s.closed = true;
         s.order.clear();
-        let pids: Vec<u32> = s
-            .jobs
-            .values()
-            .flat_map(|j| &j.slots)
-            .filter(|x| x.view.held || matches!(x.view.state, JobState::Running | JobState::Verifying))
-            .map(|x| x.pid)
-            .collect();
+        // A listener can still be handling the start of a worker that has already exited.
+        // Reconcile those jobs before another run can read the notes, without waiting for callbacks.
+        let mut ended = vec![];
+        let mut cancelled = vec![];
+        for (id, j) in &mut s.jobs {
+            if j.state.finished() {
+                continue;
+            }
+            let mut pending = j.interrupted;
+            for (i, x) in j.slots.iter_mut().enumerate() {
+                if x.view.state.finished() {
+                    continue;
+                }
+                if x.cancelled {
+                    cancelled.push((id.clone(), i));
+                    continue;
+                }
+                if x.taken && !x.stopped_on_close && x.view.state != JobState::Committing {
+                    if let Some(w) = &mut x.worker {
+                        // Once input starts, even an abnormal exit can leave a complete report in the pipe.
+                        if !x.input_started && w.exited_before_input() {
+                            x.worker = None;
+                            continue;
+                        }
+                        stop(w.child.id());
+                    }
+                    x.stopped_on_close = true;
+                }
+                pending = true;
+            }
+            if !pending {
+                ended.push(id.clone());
+            }
+        }
         drop(s);
-        pids.into_iter().for_each(stop);
+        if let Some(notes) = notes {
+            for id in ended {
+                notes.end(&id);
+            }
+            for (id, i) in cancelled {
+                notes.add(&id, &i);
+            }
+        }
         self.0.wake.notify_all();
         // Moving a finished file into place takes moments; leaving now would strand a partial copy.
         let end = Instant::now() + Duration::from_secs(5);
         while Instant::now() < end {
             let committing = self.0.lock().jobs.values().any(|j| j.count(JobState::Committing) > 0);
             if !committing {
-                break;
+                return;
             }
             std::thread::sleep(Duration::from_millis(10));
+        }
+        // Cleanup can now remove the source of a save that is still waiting on a listener.
+        for x in self.0.lock().jobs.values_mut().flat_map(|j| &mut j.slots) {
+            if x.view.state == JobState::Committing {
+                x.stopped_on_close = true;
+            }
         }
     }
 }
@@ -685,6 +746,15 @@ impl Queue {
 impl Inner {
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Starting work or committing its results must not race past shutdown.
+    fn open(&self) -> Result<MutexGuard<'_, State>> {
+        let s = self.lock();
+        if s.closed {
+            return Err(FfError::WorkerCrashed);
+        }
+        Ok(s)
     }
 
     fn scratch(&self) -> PathBuf {
@@ -709,7 +779,7 @@ impl Inner {
                 let dir = self.scratch();
                 if let Some((job, i)) = s.next_new(b, &dir).and_then(|k| s.order.remove(k)) {
                     let need = s.jobs.get_mut(&job).map_or(Need::default(), |j| {
-                        (j.slots[i].taken, j.slots[i].pid) = (true, 0);
+                        j.slots[i].taken = true;
                         j.slots[i].need()
                     });
                     s.running += 1;
@@ -735,6 +805,7 @@ impl Inner {
         let mut s = self.lock();
         let mut held = false;
         if let Some(j) = s.jobs.get_mut(job) {
+            let committing = j.slots[i].view.state == JobState::Committing;
             j.change(i, |x| {
                 x.clock.run(false);
                 x.taken = false;
@@ -760,6 +831,10 @@ impl Inner {
                     }
                 }
             });
+            let x = &j.slots[i];
+            j.interrupted |= x.stopped_on_close
+                && x.view.state == JobState::Failed
+                && (committing || !x.input_started || x.view.error == Some(FfError::WorkerCrashed));
         }
         // The turn of held work was given back when it was held.
         s.running -= !held as usize;
@@ -788,13 +863,14 @@ impl Inner {
             item: j.slots[i].view.clone(),
             state: j.state,
         };
+        let interrupted = j.interrupted;
         drop(s);
-        (self.listen)(e);
+        (self.listen)(e, interrupted);
     }
 
     fn item(&self, job: &str, i: usize, scratch: &Path) -> Result<Vec<OutputFile>> {
-        let item = {
-            let mut s = self.lock();
+        let mut item = {
+            let mut s = self.open()?;
             let x = s
                 .jobs
                 .get_mut(job)
@@ -805,17 +881,35 @@ impl Inner {
             }
             x.item.clone()
         };
+        // A retry can change the conflict rule after recovery.
+        if let (Some(_), Target::Folder(_, rule)) = (item.resumed_number, &mut item.target) {
+            *rule = resumed_conflict(*rule);
+        }
         for (p, g) in &item.guards {
             g.check(p)?;
         }
         disk::room(scratch, SPARE, true)?;
         let dir = scratch.join(id());
         std::fs::create_dir(&dir)?;
-        let r = self.work(job, i, &item, &dir).and_then(|made| {
-            self.update(job, i, |x| {
+        let made = self.work(job, i, &item, &dir);
+        // Stop the group while its leader's number is still reserved. Reap outside the queue lock.
+        let worker = self.lock().jobs.get_mut(job).and_then(|j| j.slots[i].worker.take());
+        if let Some(mut worker) = worker {
+            worker.kill();
+        }
+        let r = made.and_then(|made| {
+            // Either close waits for this publication or the batch stays recoverable.
+            let mut s = self.open()?;
+            let j = s.jobs.get_mut(job).ok_or(FfError::Cancelled)?;
+            j.change(i, |x| {
                 x.view.state = JobState::Committing;
                 (x.view.total, x.view.pace) = (None, None);
             });
+            drop(s);
+            self.announce(job, i);
+            if self.lock().jobs.get(job).is_some_and(|j| j.slots[i].stopped_on_close) {
+                return Err(FfError::WorkerCrashed);
+            }
             if let Target::Folder(d, _) = &item.target {
                 let size = made
                     .iter()
@@ -836,13 +930,13 @@ impl Inner {
             return Err(FfError::WorkerCrashed);
         };
         {
-            let mut s = self.lock();
+            let mut s = self.open()?;
             let j = s.jobs.get_mut(job).ok_or(FfError::Cancelled)?;
             if j.slots[i].cancelled {
                 return Err(FfError::Cancelled);
             }
             j.change(i, |x| {
-                x.pid = w.child.id();
+                x.worker = Some(Box::new(w));
                 x.view.state = JobState::Running;
                 x.clock.run(true);
             });
@@ -852,6 +946,11 @@ impl Inner {
             }
         }
         self.announce(job, i);
+        {
+            let mut s = self.open()?;
+            let j = s.jobs.get_mut(job).ok_or(FfError::Cancelled)?;
+            j.slots[i].input_started = true;
+        }
         send(
             &mut input,
             &Work {
@@ -929,7 +1028,11 @@ impl Inner {
             let t = Tokens {
                 stem: names::stem(&item.name).to_owned(),
                 ext: p.ext.clone(),
-                n: if many { k + 1 } else { item.number.unwrap_or(i + 1) },
+                n: if many {
+                    k + 1
+                } else {
+                    item.resumed_number.unwrap_or(i + 1)
+                },
                 page: p.page,
                 width: p.facts.width,
                 height: p.facts.height,
@@ -1057,7 +1160,7 @@ mod tests {
             wake: Condvar::new(),
             exe: PathBuf::new().into(),
             scratch: Mutex::default(),
-            listen: Box::new(|_| {}),
+            listen: Box::new(|_, _| {}),
             saved: Default::default(),
             placing: Default::default(),
         }))
@@ -1071,7 +1174,7 @@ mod tests {
             pattern: String::new(),
             target: Target::Draft,
             private: vec![],
-            number: None,
+            resumed_number: None,
         }
     }
 
@@ -1087,6 +1190,23 @@ mod tests {
         std::fs::write(&made.file, b"masked").unwrap();
         let mut result = q.0.finish("job", 0, &item, vec![made], dir).unwrap();
         result.pop().unwrap().handle
+    }
+
+    #[test]
+    fn shutdown_during_dispatch_keeps_the_job_before_its_worker_is_registered() {
+        let q = queue();
+        let dir = tempfile::tempdir().unwrap();
+        let id = q.submit(vec![input()]).unwrap();
+        {
+            let mut s = q.0.lock();
+            s.order.clear();
+            s.jobs.get_mut(&id).unwrap().slots[0].taken = true;
+            s.running = 1;
+        }
+        q.close(None);
+        q.0.run(&id, 0, Need::default(), dir.path());
+        assert!(q.0.lock().jobs[&id].interrupted);
+        assert_eq!(q.active(), 0);
     }
 
     #[test]

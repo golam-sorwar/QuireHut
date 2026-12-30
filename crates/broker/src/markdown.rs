@@ -52,10 +52,11 @@ impl MarkdownTransfer {
     fn valid(&self) -> bool {
         self.id.len() == 32 && self.id.bytes().all(|b| b.is_ascii_hexdigit()) && self.revision < 1 << 53
     }
-    fn key(&self) -> String {
-        // Recovery can find this draft in an earlier run without using a caller-supplied session handle.
-        format!("studio{}", self.id.to_ascii_lowercase())
-    }
+}
+
+fn transfer_key(id: &str) -> String {
+    // Recovery can find this draft in an earlier run without using a caller-supplied session handle.
+    format!("studio{}", id.to_ascii_lowercase())
 }
 
 #[derive(Debug, Clone, Serialize, TS)]
@@ -328,7 +329,7 @@ impl Paper {
     fn draft_key<'a>(&self, session: &'a str) -> Cow<'a, str> {
         self.article
             .as_ref()
-            .map_or(Cow::Borrowed(session), |a| Cow::Owned(a.transfer.key()))
+            .map_or(Cow::Borrowed(session), |a| Cow::Owned(transfer_key(&a.transfer.id)))
     }
     fn state(&self) -> u64 {
         self.done.last().copied().unwrap_or(0)
@@ -450,9 +451,16 @@ impl Broker {
     fn paper(&self, s: &str) -> Result<Arc<Mutex<Paper>>> {
         lock(&self.papers).get(s).cloned().ok_or_else(|| missing("document"))
     }
-    /// A retry can return a session that Studio closes before the receipt reaches Browser.
-    pub fn markdown_open(&self, session: &str) -> bool {
-        lock(&self.papers).contains_key(session)
+    /// Only a known transfer whose Studio tab has gone is closed.
+    pub fn markdown_transfer_closed(&self, id: &str) -> bool {
+        lock(&self.recovery.articles)
+            .get(&transfer_key(id))
+            .is_some_and(|session| !lock(&self.papers).contains_key(session))
+    }
+    pub fn markdown_session_transfer(&self, session: &str) -> Option<MarkdownTransfer> {
+        let paper = self.paper(session).ok()?;
+        let p = lock(&paper);
+        p.article.as_ref().map(|a| a.transfer.clone())
     }
     pub(crate) fn papers_unsaved(&self) -> usize {
         let all: Vec<_> = lock(&self.papers).values().cloned().collect();
@@ -705,7 +713,7 @@ impl Broker {
         let key = id.split_once('/').ok_or(FfError::InputChanged)?.1;
         let (_, original) = read(&base)?;
         if let Some(article) = &d.article {
-            if !article.transfer.valid() || article.transfer.key() != key || articles.contains_key(key) {
+            if !article.transfer.valid() || transfer_key(&article.transfer.id) != key || articles.contains_key(key) {
                 return Err(FfError::InputChanged);
             }
             if let Some((transfer, bytes)) = retry {
@@ -740,7 +748,7 @@ impl Broker {
     }
 
     fn receive_article(&self, transfer: MarkdownTransfer, name: String, bytes: &[u8]) -> Result<MarkdownOpened> {
-        let key = transfer.key();
+        let key = transfer_key(&transfer.id);
         // A retry may race the first send or a manual recovery. Only one can claim a transfer.
         let mut articles = lock(&self.recovery.articles);
         let mut o = if let Some(session) = articles.get(&key) {

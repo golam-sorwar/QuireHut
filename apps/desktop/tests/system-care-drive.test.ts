@@ -373,3 +373,42 @@ it('filters an opted-in reading for installers without asserting they were used'
   expect(mocks.call.mock.calls.every(([name]) => name === 'careSpace' || name === 'systemCare')).toBe(true);
   wrapper.unmount();
 });
+
+it('opens folders with a trail, asks before the Trash and keeps a place that always stays', async () => {
+  settings.careFolderChoice = true;
+  const entry = { token: 't1', name: 'Old trips', directory: true, logical: 5e6, files: 12, canTrash: true, left: false };
+  const view = {
+    trail: [{ token: 'home', name: 'Home' }],
+    entries: [entry, { ...entry, token: 't2', name: 'Library', canTrash: false }],
+    totalBytes: 6e6,
+    truncated: false,
+    skipped: 2,
+    more: 3,
+  };
+  mocks.call.mockImplementation(async (name: string) => (name === 'careMapBrowse' ? view : null));
+  const wrapper = mount(DriveMap, {
+    props: { active: true, tasks: [], context },
+    attachTo: document.body,
+  });
+  await wrapper.get('[data-testid=sc-browse-folders]').trigger('click');
+  await flushPromises();
+  const text = wrapper.get('[data-testid=sc-map-browser]').text();
+  expect(text).toContain('At least');
+  expect(text).toContain('2 items could not be read');
+  expect(text).toContain('3 smaller items not shown');
+  expect(wrapper.findAll('[data-testid=sc-map-trash]')).toHaveLength(1);
+
+  await wrapper.get('[data-testid=sc-map-trash]').trigger('click');
+  expect(mocks.call.mock.calls.some(([name]) => name === 'careMapAct')).toBe(false);
+  document.querySelector<HTMLButtonElement>('[data-testid=sc-map-trash-confirm]')!.click();
+  await flushPromises();
+  expect(mocks.call).toHaveBeenCalledWith('careMapAct', { token: 't1', action: 'trash' });
+
+  view.entries = [{ ...entry, left: true, canTrash: false }];
+  await wrapper.get('[data-testid=sc-map-leave]').trigger('click');
+  await flushPromises();
+  expect(mocks.call).toHaveBeenCalledWith('careMapAct', { token: 't1', action: 'leave' });
+  expect(wrapper.get('[data-testid=sc-map-leave]').text()).toBe('Offer again');
+  expect(wrapper.find('[data-testid=sc-map-trash]').exists()).toBe(false);
+  wrapper.unmount();
+});

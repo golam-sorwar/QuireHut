@@ -20,14 +20,6 @@ The owner's implementation brief 1.0 is the master specification. This page keep
 - Say what a conversion could not keep. Mark partial support as partial.
 - Show the personal credit “© Golam Sorwar” linking to https://golamsorwar.com/ only in the sidebar footer. Preserve required legal notices. Never put personal or application branding in user output.
 
-## Computer Care and other apps
-
-- A name alone never proves who owns a file. Use an identifier that the engine read, never one from the page.
-- When one app could not be read, offer no action on files without an app.
-- Chosen files go to the Trash. Never ask for administrator rights.
-- Force an app to quit only after a normal request to the same process. Never offer a system process or QuireHut.
-- Turning off a security, backup or sync tool needs an extra confirmation. Every login item change can be undone.
-
 ## Needs the owner's approval
 
 Publishing a version, buying or using signing certificates, registering accounts, changing the Apache-2.0 licence, and changing a requirement above.

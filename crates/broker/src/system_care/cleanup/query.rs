@@ -38,7 +38,7 @@ struct Totals {
 }
 
 fn totals(browser: bool) -> Totals {
-    let Ok(scan) = catalog::discover(browser, false, &AtomicBool::new(false)) else {
+    let Ok(scan) = catalog::discover(browser, &AtomicBool::new(false)) else {
         return Totals {
             partial: true,
             ..Totals::default()
@@ -55,7 +55,7 @@ fn totals(browser: bool) -> Totals {
         if pick.kind == catalog::Kind::Thumbnail || !keys.insert(pick.target.identity.file_key()) {
             continue;
         }
-        let Some(sum) = bytes.checked_add(pick.target.identity.len).filter(|n| *n <= MAX_BYTES) else {
+        let Some(sum) = bytes.checked_add(pick.target.size()).filter(|n| *n <= MAX_BYTES) else {
             return Totals {
                 partial: true,
                 ..Totals::default()

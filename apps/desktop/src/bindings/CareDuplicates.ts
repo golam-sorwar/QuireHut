@@ -3,4 +3,8 @@ import type { CareCopyGroup } from "./CareCopyGroup";
 import type { CarePhoto } from "./CarePhoto";
 import type { CareVideo } from "./CareVideo";
 
-export type CareDuplicates = { grant?: string, files: number, checked: number, empty: number, skipped: number, linked: number, truncated: boolean, groups: number, exact: Array<CareCopyGroup>, compared: number, photoSkipped: number, similar: Array<Array<CarePhoto>>, similarVideos?: Array<Array<CareVideo>>, };
+export type CareDuplicates = { grant?: string, files: number, checked: number, empty: number, skipped: number, linked: number, truncated: boolean, groups: number, exact: Array<CareCopyGroup>, compared: number, photoSkipped: number, similar: Array<Array<CarePhoto>>, similarVideos?: Array<Array<CareVideo>>, 
+/**
+ * Videos of which enough pictures could be compared, and those that were left out.
+ */
+videos: number, videoSkipped: number, };
