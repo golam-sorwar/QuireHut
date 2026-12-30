@@ -271,9 +271,18 @@ impl Package {
         }
         let contents_dir = path.join("Contents");
         let contents = root.directory(&contents_dir)?;
-        // App Store receipts and privileged services need their own managed workflow.
-        if !absent(&contents_dir.join("_MASReceipt")) || !absent(&contents_dir.join("Library")) {
+        // App Store receipts need their own managed workflow.
+        // Allow user-scoped Contents/Library/LoginItems while still blocking privileged helpers.
+        if !absent(&contents_dir.join("_MASReceipt")) {
             return None;
+        }
+        let lib_dir = contents_dir.join("Library");
+        if !absent(&lib_dir) {
+            for blocked in ["LaunchServices", "SystemExtensions", "PrivilegedHelperTools"] {
+                if !absent(&lib_dir.join(blocked)) {
+                    return None;
+                }
+            }
         }
         let info = root.file(&contents_dir.join("Info.plist"), 2 * 1024 * 1024)?;
         let bin_dir = contents_dir.join("MacOS");
@@ -442,5 +451,24 @@ mod tests {
         assert!(inspect().is_some());
         fs::create_dir(contents.join("_MASReceipt")).unwrap();
         assert!(inspect().is_none());
+    }
+
+    #[test]
+    fn bundles_with_login_items_qualify_while_privileged_helpers_stay_blocked() {
+        let (_temp, root, contents) = fixture();
+        let inspect = || Package::inspect(root.clone(), "Example", true);
+        let login_items = contents.join("Library/LoginItems");
+        fs::create_dir_all(&login_items).unwrap();
+        fs::set_permissions(contents.join("Library"), fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(&login_items, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(
+            inspect().is_some(),
+            "apps with Contents/Library/LoginItems must qualify"
+        );
+        fs::create_dir(contents.join("Library/PrivilegedHelperTools")).unwrap();
+        assert!(
+            inspect().is_none(),
+            "apps with privileged helper tools must remain blocked"
+        );
     }
 }

@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue';
 import { bytes } from '@/lib/format';
+import { call } from '@/lib/bridge';
+import type { CareRepairTask } from '@/bindings/CareRepairTask';
 import AppIcon from '@/components/AppIcon.vue';
 import CareTasks from '../CareTasks.vue';
 import CareHero from '@/components/system-care/CareHero.vue';
@@ -24,6 +26,12 @@ const warnings = ref<InstanceType<typeof BackgroundMonitor>>();
 const tasks = [
   { id: 'family', title: 'Help someone', hint: 'Check one thing at a time. Copy a report without names.', icon: 'doc' },
   { id: 'help', title: 'Solve a problem', hint: 'Find a file, check a save folder or review a slowdown.', icon: 'repair' },
+  {
+    id: 'repairs',
+    title: 'Quick repairs',
+    hint: 'Refresh Finder, rebuild thumbnails or reset user fonts without admin rights.',
+    icon: 'repair',
+  },
   { id: 'monitor', title: 'Get warnings', hint: 'Watch for low space or high CPU use while QuireHut is open.', icon: 'desktop' },
   {
     id: 'ready',
@@ -142,6 +150,31 @@ const free = computed(() => {
   const reading = snapshot.value;
   return !reading || expired.value || reading.scratchMissing ? null : reading.scratchFree;
 });
+const repairs = ref<CareRepairTask[]>([]);
+const repairBusy = ref('');
+const repairMessage = ref('');
+watch(task, async (next) => {
+  if (next === 'repairs' && !repairs.value.length) {
+    try {
+      repairs.value = await call('careRepairs');
+    } catch {
+      repairMessage.value = 'Could not load repair tasks.';
+    }
+  }
+});
+async function runRepair(id: string) {
+  if (repairBusy.value) return;
+  repairBusy.value = id;
+  repairMessage.value = '';
+  try {
+    const res = await call('careRunRepair', { id });
+    repairMessage.value = res.message;
+  } catch {
+    repairMessage.value = 'Could not run this repair right now.';
+  } finally {
+    repairBusy.value = '';
+  }
+}
 
 function check() {
   if (!props.context.visible || props.context.busy || !allocations.value || !snapshot.value) return;
@@ -166,10 +199,32 @@ function check() {
       <button class="btn primary" type="button" data-testid="sc-find-help" @click="task = 'help'">
         <AppIcon name="repair" :size="17" />Solve a problem
       </button>
+      <button type="button" class="btn" data-testid="sc-maintenance-repairs" @click="task = 'repairs'">
+        <AppIcon name="repair" :size="17" />Quick repairs
+      </button>
       <button type="button" class="btn" data-testid="sc-maintenance-warnings" @click="task = 'monitor'">
         <AppIcon name="desktop" :size="17" />{{ background?.running ? 'Manage warnings' : 'Set up warnings' }}
       </button>
     </CareHero>
+    <section v-if="task === 'repairs'" class="care-card" data-testid="sc-repairs-panel">
+      <div class="care-actions">
+        <h3 class="grow">Safe user-level repairs</h3>
+        <button type="button" class="btn quiet" @click="task = ''">Back</button>
+      </div>
+      <p class="hint">None of these ask for administrator rights or change your documents.</p>
+      <p v-if="repairMessage" role="status" class="note">{{ repairMessage }}</p>
+      <ul class="care-list">
+        <li v-for="item in repairs" :key="item.id">
+          <div class="grow">
+            <strong>{{ item.title }}</strong>
+            <p class="hint">{{ item.description }}</p>
+          </div>
+          <button type="button" class="btn" :disabled="!item.available || !!repairBusy" @click="runRepair(item.id)">
+            {{ repairBusy === item.id ? 'Running…' : item.available ? 'Run' : 'Unavailable' }}
+          </button>
+        </li>
+      </ul>
+    </section>
     <p v-if="!task && (background?.error || background?.lowSpace || background?.highCpu)" class="note warn" role="status">
       {{
         background.error

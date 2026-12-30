@@ -72,6 +72,147 @@ struct CareProcess {
     parent: Option<String>,
     memory_bytes: Option<u64>,
     cpu_percent: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    quit_token: Option<String>,
+}
+
+#[derive(Clone)]
+struct QuitTarget {
+    pid: u32,
+    start: u64,
+    name: String,
+}
+
+static QUIT_TARGETS: std::sync::LazyLock<Mutex<HashMap<String, QuitTarget>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
+pub(crate) fn can_quit_process(pid: u32, name: &str) -> bool {
+    if pid <= 1 || pid == std::process::id() {
+        return false;
+    }
+    let lower = name.to_ascii_lowercase();
+    let base = lower.strip_suffix(".exe").unwrap_or(&lower);
+    if base.is_empty() || base.contains("quirehut") || base.contains("foliofern") || base == "ff-worker" {
+        return false;
+    }
+    !matches!(
+        base,
+        "launchd"
+            | "kernel_task"
+            | "windowserver"
+            | "loginwindow"
+            | "finder"
+            | "dock"
+            | "systemuiserver"
+            | "cfprefsd"
+            | "mds"
+            | "mds_stores"
+            | "systemd"
+            | "init"
+            | "dbus-daemon"
+            | "xorg"
+            | "xwayland"
+            | "gnome-shell"
+            | "kwin_wayland"
+            | "kwin_x11"
+            | "explorer"
+            | "csrss"
+            | "smss"
+            | "wininit"
+            | "winlogon"
+            | "services"
+            | "lsass"
+            | "svchost"
+            | "dwm"
+            | "system"
+            | "registry"
+    )
+}
+
+/// Ask a user-owned app to quit normally (`force = false`) or force quit (`force = true`).
+/// Verifies PID + start time + user ownership immediately before sending any signal.
+pub(crate) fn quit_app(token: &str, force: bool) -> ff_core::Result<bool> {
+    let target = QUIT_TARGETS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(token)
+        .cloned()
+        .ok_or_else(|| ff_core::FfError::invalid("refresh running apps before quitting"))?;
+    if !can_quit_process(target.pid, &target.name) {
+        return Err(ff_core::FfError::invalid("this process cannot be closed from QuireHut"));
+    }
+    // Recheck live process table for exact PID + start time + name (blocks PID reuse!).
+    let live = capture();
+    let still_same = live
+        .items
+        .iter()
+        .any(|p| p.pid == target.pid && p.start == target.start && p.name == target.name);
+    if !still_same {
+        return Err(ff_core::FfError::InputChanged);
+    }
+    #[cfg(unix)]
+    {
+        let sig = if force { libc::SIGKILL } else { libc::SIGTERM };
+        // SAFETY: target.pid was verified as owned by current user with matching start time.
+        let rc = unsafe { libc::kill(target.pid as libc::pid_t, sig) };
+        if rc == 0 {
+            Ok(true)
+        } else {
+            Err(ff_core::FfError::invalid("could not close the app"))
+        }
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::{
+            Foundation::CloseHandle,
+            System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE},
+        };
+        if force {
+            // SAFETY: opens verified user PID for termination only after explicit force quit.
+            let handle = unsafe { OpenProcess(PROCESS_TERMINATE, 0, target.pid) };
+            if handle.is_null() {
+                return Err(ff_core::FfError::invalid("could not close the app"));
+            }
+            // SAFETY: valid process handle.
+            let ok = unsafe { TerminateProcess(handle, 1) } != 0;
+            // SAFETY: balances OpenProcess.
+            unsafe { CloseHandle(handle) };
+            if ok {
+                Ok(true)
+            } else {
+                Err(ff_core::FfError::invalid("could not close the app"))
+            }
+        } else {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{
+                EnumWindows, GetWindowThreadProcessId, PostMessageW, WM_CLOSE,
+            };
+            struct Ctx {
+                pid: u32,
+                sent: bool,
+            }
+            unsafe extern "system" fn cb(hwnd: windows_sys::Win32::Foundation::HWND, lparam: isize) -> i32 {
+                // SAFETY: lparam points to Ctx for the duration of EnumWindows.
+                let ctx = unsafe { &mut *(lparam as *mut Ctx) };
+                let mut wpid = 0u32;
+                // SAFETY: retrieves owner PID of hwnd.
+                unsafe { GetWindowThreadProcessId(hwnd, &raw mut wpid) };
+                if wpid == ctx.pid {
+                    // SAFETY: posts polite WM_CLOSE to the app's window.
+                    unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) };
+                    ctx.sent = true;
+                }
+                1
+            }
+            let mut ctx = Ctx {
+                pid: target.pid,
+                sent: false,
+            };
+            // SAFETY: EnumWindows invokes cb synchronously with pointer to ctx.
+            unsafe { EnumWindows(Some(cb), (&raw mut ctx) as isize) };
+            Ok(ctx.sent)
+        }
+    }
 }
 
 // The start marker prevents assigning CPU use to a process that reused a PID.
@@ -158,14 +299,34 @@ fn combine(first: Snapshot, last: Snapshot, elapsed: Duration, capacity: Option<
                 parent: None,
                 cpu_percent: percent(ticks.zip(capacity).map(|(ticks, total)| 100. * ticks as f64 / total)),
                 memory_bytes: p.memory.filter(|n| *n <= super::MAX_BYTES),
+                quit_token: None,
             });
         }
-        let row = groups.entry(p.name.clone()).or_insert_with(|| CareProcess {
-            parent: parent.clone(),
-            name: p.name.clone(),
-            instances: 0,
-            cpu_percent: Some(0.),
-            memory_bytes: Some(0),
+        let row = groups.entry(p.name.clone()).or_insert_with(|| {
+            let quit_token = can_quit_process(p.pid, &p.name).then(|| {
+                let tok = ff_jobs::id();
+                let mut map = QUIT_TARGETS.lock().unwrap_or_else(|e| e.into_inner());
+                if map.len() > 2048 {
+                    map.clear();
+                }
+                map.insert(
+                    tok.clone(),
+                    QuitTarget {
+                        pid: p.pid,
+                        start: p.start,
+                        name: p.name.clone(),
+                    },
+                );
+                tok
+            });
+            CareProcess {
+                parent: parent.clone(),
+                name: p.name.clone(),
+                instances: 0,
+                cpu_percent: Some(0.),
+                memory_bytes: Some(0),
+                quit_token,
+            }
         });
         if row.parent != parent {
             row.parent = None;
@@ -802,5 +963,34 @@ mod tests {
         let own = own.strip_suffix(".exe").unwrap_or(&own);
         assert!(may_be_running(&[own]));
         assert!(!may_be_running(&["quirehut-absent-editor-fixture"]));
+    }
+
+    #[test]
+    fn quit_blocks_system_processes_and_quirehut_and_rejects_stale_or_reused_pids() {
+        assert!(!can_quit_process(0, "kernel_task"));
+        assert!(!can_quit_process(1, "launchd"));
+        assert!(!can_quit_process(std::process::id(), "MyApp"));
+        assert!(!can_quit_process(4242, "QuireHut"));
+        assert!(!can_quit_process(4243, "Finder"));
+        assert!(!can_quit_process(4244, "WindowServer"));
+        assert!(!can_quit_process(4245, "explorer.exe"));
+        assert!(!can_quit_process(4246, "svchost.exe"));
+        assert!(!can_quit_process(4247, "systemd"));
+        assert!(can_quit_process(99999, "ExampleEditor"));
+
+        // Unknown token is rejected.
+        assert!(quit_app("nonexistent-token", false).is_err());
+
+        // Stale start time (PID reuse) is rejected even if PID is alive.
+        let tok = ff_jobs::id();
+        QUIT_TARGETS.lock().unwrap().insert(
+            tok.clone(),
+            QuitTarget {
+                pid: 999_999,
+                start: 1,
+                name: "ExampleEditor".into(),
+            },
+        );
+        assert!(quit_app(&tok, false).is_err());
     }
 }

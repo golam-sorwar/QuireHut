@@ -1,6 +1,7 @@
 //! Folder grants allow inspection only. Moving a file requires a separate short-lived selection.
 pub(crate) mod activity;
 pub(crate) mod apps;
+pub(crate) mod apps_actions;
 #[cfg(target_os = "macos")]
 mod bundle;
 pub(crate) mod cleanup;

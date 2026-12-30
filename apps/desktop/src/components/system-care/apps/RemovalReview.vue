@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 import type { CareAppReview } from '@/bindings/CareAppReview';
+import type { CareRelatedReview } from '@/bindings/CareRelatedReview';
+import { bytes } from '@/lib/format';
 import ModalDialog from '@/components/ModalDialog.vue';
 import NativeAppIcon from '@/components/system-care/NativeAppIcon.vue';
 import AppIcon from '@/components/AppIcon.vue';
@@ -22,16 +24,58 @@ const canSubmit = computed(
     saved.value &&
     (review.value?.method === 'trash' || confirmation.value === props.name) &&
     review.value?.state === 'ready' &&
-    ['msi', 'flatpak', 'trash'].includes(review.value.method),
+    ['msi', 'flatpak', 'trash', 'uninstaller'].includes(review.value.method),
 );
-const manual = computed(() => review.value?.method === 'manual');
+const manual = computed(() => review.value?.method === 'manual' || review.value?.method === 'finder');
 const action = computed(() =>
   review.value?.method === 'trash'
     ? 'Move to Trash'
     : review.value?.method === 'msi'
       ? 'Open Windows Installer'
-      : 'Uninstall Flatpak',
+      : review.value?.method === 'uninstaller'
+        ? 'Start app uninstaller'
+        : 'Uninstall Flatpak',
 );
+const related = shallowRef<CareRelatedReview | null>(null);
+const relatedPicks = ref<string[]>([]);
+const relatedStatus = ref('');
+async function loadRelated(reset: boolean) {
+  const ownerId = review.value?.ownerId;
+  if (!ownerId || working.value) return;
+  working.value = true;
+  relatedStatus.value = '';
+  try {
+    const found = await call('careAppRelated', { appName: props.name, ownerId, reset });
+    related.value = found;
+    relatedPicks.value = found.groups.filter((g) => g.selected).map((g) => g.id);
+  } catch {
+    relatedStatus.value = 'Could not read related files for this app.';
+  } finally {
+    working.value = false;
+  }
+}
+function toggleRelated(id: string) {
+  relatedPicks.value = relatedPicks.value.includes(id) ? relatedPicks.value.filter((x) => x !== id) : [...relatedPicks.value, id];
+}
+async function trashRelated() {
+  if (!related.value || !relatedPicks.value.length || working.value) return;
+  working.value = true;
+  relatedStatus.value = '';
+  try {
+    const res = await call('careAppTrashRelated', { plan: related.value.plan, items: relatedPicks.value });
+    const trashed = res.filter((r) => r.status === 'trashed').length;
+    relatedStatus.value =
+      trashed > 0
+        ? `Moved ${trashed} related item(s) to Trash. Space comes back when you empty Trash.`
+        : 'No related files moved. Close the app and check again.';
+    related.value = null;
+    relatedPicks.value = [];
+  } catch {
+    relatedStatus.value = 'Close the app first, then check related files again.';
+  } finally {
+    working.value = false;
+  }
+}
 const status: Record<string, string> = {
   requested: 'Request sent. Finish any system prompts, then check again.',
   unknown: 'Could not confirm the change. Check with the app manager.',
@@ -136,6 +180,10 @@ async function execute(task: 'review' | 'verify' | 'remove' | 'guide') {
         <p v-if="review.method === 'trash'">
           Only this app bundle moves to Trash. To restore it, choose Put Back in Finder before emptying Trash.
         </p>
+        <p v-else-if="review.method === 'uninstaller'">
+          Starts this app’s verified uninstaller directly with no silent flags. Confirm the name, publisher and program path above
+          before continuing.
+        </p>
         <p v-else-if="review.method === 'msi'">
           Windows Installer asks before uninstalling. It may affect shared files, other accounts and settings. QuireHut cannot
           undo this.
@@ -208,7 +256,61 @@ async function execute(task: 'review' | 'verify' | 'remove' | 'guide') {
         >
           <AppIcon name="retry" :size="16" />Verify removal
         </button>
+        <button
+          v-if="review.ownerId && !related"
+          type="button"
+          class="btn"
+          :disabled="!ready"
+          data-testid="sc-app-related"
+          @click="loadRelated(false)"
+        >
+          Review related files
+        </button>
+        <button
+          v-if="review.ownerId && review.state !== 'absent' && !related"
+          type="button"
+          class="btn"
+          :disabled="!ready"
+          data-testid="sc-app-reset"
+          @click="loadRelated(true)"
+        >
+          Reset app settings
+        </button>
         <button type="button" class="btn quiet" :disabled="!ready" @click="clear">Close review</button>
+      </div>
+      <p v-if="relatedStatus" class="hint" role="status">{{ relatedStatus }}</p>
+      <div v-if="related" class="package" data-testid="sc-related-panel">
+        <div>
+          <h4>{{ related.warning ? 'Reset ' + related.appName : 'Related files for ' + related.appName }}</h4>
+          <p v-if="related.warning" class="hint">{{ related.warning }}</p>
+          <p v-if="related.preservedShared.length" class="hint">
+            Kept shared containers used by other apps: {{ related.preservedShared.join(', ') }}
+          </p>
+          <ul v-if="related.groups.length" class="care-list">
+            <li v-for="g in related.groups" :key="g.id">
+              <label class="row">
+                <input type="checkbox" :checked="relatedPicks.includes(g.id)" :disabled="working" @change="toggleRelated(g.id)" />
+                <span
+                  >{{ g.category }} · <bdi>{{ g.name }}</bdi> ({{ bytes(g.bytes) }})</span
+                >
+              </label>
+            </li>
+          </ul>
+          <p v-else class="hint">No related files found for {{ related.ownerId }}.</p>
+          <div class="care-actions">
+            <button
+              v-if="related.groups.length"
+              type="button"
+              class="btn danger"
+              :disabled="working || !relatedPicks.length"
+              data-testid="sc-related-trash"
+              @click="trashRelated"
+            >
+              Move selected to Trash
+            </button>
+            <button type="button" class="btn quiet" :disabled="working" @click="related = null">Close</button>
+          </div>
+        </div>
       </div>
       <CacheReview
         v-if="review.state === 'absent' && review.leftovers"

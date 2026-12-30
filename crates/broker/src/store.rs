@@ -3834,6 +3834,26 @@ impl Broker {
                 self.removals.dismiss(&plan);
                 done()
             }
+            Command::CareAppBatchRemove { plans, confirmation } => {
+                to_json(self.removals.batch_remove(self, &plans, &confirmation)?)
+            }
+            Command::CareAppRelated {
+                app_name,
+                owner_id,
+                reset,
+            } => to_json(self.removals.actions.preview_related(&app_name, &owner_id, reset)?),
+            Command::CareAppTrashRelated { plan, items } => {
+                to_json(self.removals.actions.trash_related(&plan, &items)?)
+            }
+            Command::CareOrphans => to_json(self.removals.actions.scan_orphans()?),
+            Command::CareTrashOrphans { tokens } => to_json(self.removals.actions.trash_orphans(&tokens)?),
+            Command::CareQuitApp { token, force } => to_json(crate::system_care::activity::quit_app(&token, force)?),
+            Command::CareLoginItems => to_json(self.removals.actions.list_login_items()),
+            Command::CareSetLoginItem { token, enabled } => {
+                to_json(self.removals.actions.set_login_item(&token, enabled)?)
+            }
+            Command::CareRepairs => to_json(crate::system_care::apps_actions::repair_tasks()),
+            Command::CareRunRepair { id } => to_json(crate::system_care::apps_actions::run_repair(&id)?),
             Command::CareLeftovers { id, plan } => {
                 if !self.care_protected() {
                     return Err(FfError::invalid("review protected app data first"));

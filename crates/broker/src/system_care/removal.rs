@@ -29,6 +29,19 @@ pub(crate) struct CareAppReview {
     detail: String,
     state: &'static str,
     leftovers: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    owner_id: Option<String>,
+}
+
+#[derive(Debug, Serialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CareAppBatchOutcome {
+    plan: String,
+    name: String,
+    state: &'static str,
+    detail: String,
 }
 
 fn resolve(app: &Candidate) -> Option<Package> {
@@ -81,9 +94,46 @@ fn confirm_once(used: &mut bool, elapsed: Duration, expected: &str, typed: &str)
 }
 
 impl Entry {
+    fn owner_id(&self) -> Option<String> {
+        #[cfg(target_os = "macos")]
+        {
+            if self.app.source == "Applications" {
+                let roots: Vec<std::path::PathBuf> = if self.app.account {
+                    std::env::home_dir()
+                        .map(|h| vec![h.join("Applications")])
+                        .unwrap_or_default()
+                } else {
+                    vec![std::path::PathBuf::from("/Applications")]
+                };
+                for root in roots {
+                    let candidate = root.join(format!("{}.app", self.app.name));
+                    if let Some(id) = super::apps_actions::read_mac_bundle_id(&candidate) {
+                        return Some(id);
+                    }
+                }
+            }
+            None
+        }
+        #[cfg(target_os = "linux")]
+        {
+            if self.app.source == "Flatpak" && super::apps_actions::valid_owner_id(&self.app.name) {
+                return Some(self.app.name.clone());
+            }
+            None
+        }
+        #[cfg(windows)]
+        {
+            None
+        }
+    }
+
     fn view(&self, plan: &str, state: &'static str) -> CareAppReview {
         let method = if self.package.is_none() {
-            "manual"
+            if cfg!(target_os = "macos") && self.app.source == "Applications" {
+                "finder"
+            } else {
+                "manual"
+            }
         } else if cfg!(target_os = "macos") {
             "trash"
         } else if cfg!(windows) {
@@ -91,6 +141,7 @@ impl Entry {
         } else {
             "flatpak"
         };
+        let owner_id = self.owner_id();
         CareAppReview {
             plan: plan.to_owned(),
             name: self.app.name.clone(),
@@ -100,14 +151,15 @@ impl Entry {
                 .as_ref()
                 .map_or_else(|| self.app.source.into(), Package::detail),
             state,
-            // An exact user Flatpak ID is a namespace attested by the local
-            // package manager. A desktop file with the same name is not.
+            // An exact user Flatpak ID or Mac bundle ID is attested by the OS.
             leftovers: state == "absent"
-                && (super::cleanup::known_label(&self.app.name)
+                && (owner_id.is_some()
+                    || super::cleanup::known_label(&self.app.name)
                     || (cfg!(target_os = "linux")
                         && self.app.source == "Flatpak"
                         && self.app.account
                         && self.package.is_some())),
+            owner_id,
         }
     }
 
@@ -138,6 +190,7 @@ impl Entry {
 pub(crate) struct Reviews {
     plans: Mutex<HashMap<String, Entry>>,
     changes: Mutex<()>,
+    pub(crate) actions: super::apps_actions::AppActions,
 }
 
 impl Reviews {
@@ -214,6 +267,49 @@ impl Reviews {
             return Err(expired());
         }
         Ok(checked.name)
+    }
+
+    pub(crate) fn batch_remove(
+        &self,
+        broker: &Broker,
+        plan_ids: &[String],
+        confirmation: &str,
+    ) -> Result<Vec<CareAppBatchOutcome>> {
+        if plan_ids.is_empty() || plan_ids.len() > MAX_REVIEWS || confirmation != "REMOVE" {
+            return Err(expired());
+        }
+        let mut seen = std::collections::HashSet::new();
+        if plan_ids.iter().any(|p| !seen.insert(p)) {
+            return Err(expired());
+        }
+        let mut outcomes = Vec::with_capacity(plan_ids.len());
+        for plan in plan_ids {
+            let name = self.plans().get(plan).map(|e| e.app.name.clone()).unwrap_or_default();
+            if name.is_empty() {
+                outcomes.push(CareAppBatchOutcome {
+                    plan: plan.clone(),
+                    name,
+                    state: "unknown",
+                    detail: "Review expired. Check the app again.".into(),
+                });
+                continue;
+            }
+            match self.remove(broker, plan, &name) {
+                Ok(view) => outcomes.push(CareAppBatchOutcome {
+                    plan: plan.clone(),
+                    name: view.name,
+                    state: view.state,
+                    detail: view.detail,
+                }),
+                Err(err) => outcomes.push(CareAppBatchOutcome {
+                    plan: plan.clone(),
+                    name,
+                    state: "unknown",
+                    detail: err.to_string(),
+                }),
+            }
+        }
+        Ok(outcomes)
     }
 
     pub(crate) fn dismiss(&self, plan: &str) {
