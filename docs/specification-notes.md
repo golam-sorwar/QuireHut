@@ -26,6 +26,7 @@ The owner's implementation brief 1.0 is the master specification. This page keep
 - When one app could not be read, offer no action on files without an app.
 - Chosen files go to the Trash. Never ask for administrator rights.
 - Force an app to quit only after a normal request to the same process. Never offer a system process or QuireHut.
+- A background check sends at most one general message and deletes nothing that the person did not choose. An estimate says that it is one.
 - Turning off a security, backup or sync tool needs an extra confirmation. Every login item change can be undone.
 
 ## Needs the owner's approval

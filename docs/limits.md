@@ -85,7 +85,7 @@ Picture previews accept up to 8,388,608 bytes and PDF previews up to 20,971,520 
 | Running apps | Each reading checks up to 16,384 processes. See ten top groups or search for a particular app |
 | Performance | Up to 32 jobs and 256 files. Sampling takes up to 30 readings about two seconds apart |
 | Maintenance panel | Refresh space estimates after five minutes. Check temporary space every 1, 5 or 15 minutes or weekly. The tab keeps the last 20 checks |
-| Background checks | Choose every 1, 5, 15, 30 or 60 minutes. Choose a low space warning, a CPU threshold of 10–100% or both. The last 20 checks stay in memory |
+| Background checks | Choose every 1, 5, 15, 30 or 60 minutes. Choose a low space warning, a CPU threshold of 10–100% or both. The last 20 checks stay in memory. The weekly check keeps up to 26 readings of free space |
 
 A slow drive can take longer. If a review is partial, choose a smaller folder or fewer files. Leaving Performance or Maintenance stops its panel timer. Optional [background checks](help.md#get-warnings-while-quirehut-is-open) replace the Maintenance timer and run while QuireHut is open.
 
