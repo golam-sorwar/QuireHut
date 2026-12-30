@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased · Work across studios
+## 1.4.0 · Screen pictures, studios and Computer Care
+
+Everything since 1.3.2. Version 1.3.3 was never published, so its changes are here too.
 
 - Take a picture of an area or a whole screen from a still picture of it on Mac. Adjust the edges, type an exact size, take the same area again or copy a colour. If the overlay can't open, the system picker opens and QuireHut says why. On Windows and Linux the system picker stays the usual way.
 - Say so when a Mac has not allowed QuireHut to see the screen. Before, drawing an area ended without a picture and without a word.
@@ -63,9 +65,6 @@
 - Reader Mode keeps table captions and leaves gaps for merged cells so later values stay under the right headings. Markdown Studio marks raised and lowered text instead of joining the numbers.
 - Keep line breaks, blank lines and indentation when sending plain text and preformatted examples from Reader Mode to Markdown Studio.
 - Keep words and numbers separate when sending a short code example with a line break from Reader Mode to Markdown Studio.
-
-## 1.3.3 · Keep earlier files and work across retries
-
 - Keep a recovered scan available to retry if it cannot open. When quitting interrupts a batch, offer the remaining work without repeating finished or cancelled items.
 - Keep earlier files and results when resuming an interrupted batch from Home or the command line. If a name is taken, **Replace** saves a numbered copy instead.
 - If recovery copies cannot be cleared, QuireHut warns you and tries to restore the previous setting. Some copies may already be gone.
