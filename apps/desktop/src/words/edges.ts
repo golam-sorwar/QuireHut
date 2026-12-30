@@ -240,8 +240,9 @@ export function setNumbers(blocks: readonly Block[], setup: Paper, to: Numbers, 
   const outside = to.side === 'outside',
     side: Side = to.side === 'outside' ? 'right' : to.side;
   let next = removeNumbers(blocks, setup);
-  const begins = outside && !(was ?? next[0]!.book)?.evenPages;
-  if (outside) next[0] = { ...next[0]!, book: { mirrored: false, ...next[0]!.book, evenPages: true } };
+  const held = was ?? next[0]!.book;
+  const begins = outside && !held?.evenPages;
+  if (outside) next[0] = { ...next[0]!, book: { mirrored: false, ...held, evenPages: true } };
   const book = next[0]!.book;
   const all = papersOf(next, setup);
   // Even pages that become a kind of their own go on with what they showed, so that only the number moves.

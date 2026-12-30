@@ -256,6 +256,26 @@ it('saves the header for even pages too when the numbers go outside', async () =
   ui.unmount();
 });
 
+it('keeps the page colour and the mirrored margins of a file when the numbers go outside', async () => {
+  const book = { color: 'FFF8E7', mirrored: true, evenPages: false };
+  const { ui, saved } = await setup([line('One', { source: 0 })], { book });
+  ui.findAllComponents(EdgeBand)
+    .find((e) => !e.props('copy') && e.props('part') === 'footers')!
+    .vm.$emit('numbers');
+  await flushPromises();
+  ui.findComponent(PageNumbers).vm.$emit('apply', {
+    part: 'footers',
+    side: 'outside',
+    look: 'plain',
+    format: 'decimal',
+    skipFirst: false,
+  });
+  await flushPromises();
+  expect(ui.text()).toContain('Page numbers added.');
+  expect((await saved())[0]!.book).toEqual({ ...book, evenPages: true });
+  ui.unmount();
+});
+
 it('brings an unsaved copy of an older window to the new settings', () => {
   const [first] = modernBlocks([
     {
