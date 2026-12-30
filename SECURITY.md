@@ -108,6 +108,10 @@ Follow the [automation pause procedure](docs/signing.md#pause-automation) to sto
 
 ## Browser preview
 
+The [Browser rules](docs/specification-notes.md#a1-isolate-private-services) require isolation before any connection to a private service, including after a redirect or a change of address. Only an explicitly chosen local project may reach its one approved origin. Report unexpected connections even if the page cannot read the response.
+
+Opening an address does not authorise saving or sharing it. Report a secret in a saved address, handoff, title or diagnostic, or a sign-in return address sent to another application. Only independently approved Personal and Work profiles may retain their own isolated engine data. Private and Local stay temporary. This grants no new network access or approval to enable profiles.
+
 The current development source forces Browser off in public release builds on Linux, macOS and Windows, including Reader Mode. The release manifest records `off` for every system; the build rejects Browser trial features in the release profile. This does not certify or describe a previously published installer. Compatible local trials need both an explicit enable choice and the native runtime gate. Earlier automatic readiness is not consent. macOS remains unavailable without an approved engine floor. Disabling Browser or resetting feature settings preserves saved Browser data; reset leaves Browser off.
 
 The main window can request offline writing rules only while the feature is enabled. The native command accepts no model, URL or custom prompt. Browser retains its separate reviewed local-model action. A failed request never selects another provider.
