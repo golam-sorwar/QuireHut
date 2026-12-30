@@ -7,6 +7,16 @@ import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const DEFAULT_MAX_GROWTH_BYTES = 3 * 1024 * 1024;
+const MAX_INSTALLER_GROWTH_BYTES = 3_000_000;
+const isDownload = (file) => /\.(?:exe|deb|appimage|dmg|tar\.gz)$/i.test(file);
+// Check the output of collect.mjs, before updater archives and signatures are added.
+// A new installer may be absent from both the last release and an incomplete build.
+const installerSuffixes = new Map([
+  ['linux-x64', ['.AppImage', '.deb', '-setup.tar.gz']],
+  ['macos-apple-silicon', ['.dmg']],
+  ['macos-intel', ['.dmg']],
+  ['windows-x64', ['-setup.exe', '-standard-setup.exe']],
+]);
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const DEFAULT_BASELINE = join(ROOT, 'packaging/size-baseline.json');
 const DEFAULT_GROWTH_FILE = join(ROOT, 'packaging/size-growth.json');
@@ -199,13 +209,26 @@ export function resolveReason({ cliReason, growthFilePath, explicitGrowthFile, b
   return null;
 }
 
-export function compareMeasurement({ current, baselineEntry, maxGrowthBytes = DEFAULT_MAX_GROWTH_BYTES, reasonInfo = null }) {
+export function compareMeasurement({ target, current, baselineEntry, maxGrowthBytes = DEFAULT_MAX_GROWTH_BYTES, reasonInfo = null }) {
+  const downloads = new Set((installerSuffixes.get(target) ?? []).map((suffix) => `QuireHut-${target}${suffix}`));
+  for (const file of [...Object.keys(current.files), ...Object.keys(baselineEntry.files ?? {})]) {
+    if (isDownload(file)) downloads.add(file);
+  }
+  for (const file of downloads) {
+    if (!current.files[file]) throw new Error(`Missing or empty installer: ${file}`);
+    const bytes = baselineEntry.files?.[file];
+    if (!Number.isSafeInteger(bytes) || bytes <= 0) throw new Error(`Missing or invalid installer baseline: ${file}`);
+  }
   const baselineTotal = baselineEntry.totalBytes;
+  if (downloads.size) {
+    const sum = Object.values(baselineEntry.files).reduce((total, bytes) => total + bytes, 0);
+    if (!Number.isSafeInteger(baselineTotal) || baselineTotal !== sum) throw new Error(`Invalid baseline total for ${target}`);
+    if (!Number.isSafeInteger(maxGrowthBytes) || maxGrowthBytes < 0) throw new Error(`Invalid growth limit for ${target}`);
+    maxGrowthBytes = Math.min(maxGrowthBytes, MAX_INSTALLER_GROWTH_BYTES);
+  }
   const deltaBytes = current.totalBytes - baselineTotal;
   const fileGrowth = findFileGrowth(current.files, baselineEntry.files ?? {});
-  const download = fileGrowth.find(({ file, deltaBytes }) =>
-    /\.(?:exe|deb|appimage|dmg|tar\.gz)$/i.test(file) && deltaBytes > maxGrowthBytes,
-  );
+  const download = fileGrowth.find(({ file, deltaBytes }) => downloads.has(file) && deltaBytes > maxGrowthBytes);
   const exceedsLimit = deltaBytes > maxGrowthBytes || Boolean(download);
   const approved = exceedsLimit && Boolean(reasonInfo?.reason);
   const passed = !exceedsLimit || approved;
@@ -284,7 +307,9 @@ function printHelp() {
   console.log(`Usage: node scripts/size-guard.mjs [options]
 
 Inspects a directory or built package, lists each part in bytes and MiB,
-and fails if total size grows by more than 3 MiB without a written reason.
+and checks growth against its baseline. Installers must have matching sizes
+on record. Each installer and their total may grow by at most 3,000,000 bytes
+without a written reason.
 
 Options:
   --dir <path>               Directory or file to measure (default: apps/desktop/dist)
@@ -296,7 +321,7 @@ Options:
   --max-growth-mib <n>       Allowed unapproved growth in MiB (default: 3)
   --reason "<why>"           Written reason allowing growth above the limit
   --update                   Measure the target and record/update it in the baseline JSON
-  --allow-missing-baseline   Report sizes and exit 0 when no baseline exists for the target yet
+  --allow-missing-baseline   Report only when a non-installer target has no baseline
   --all-files                List every individual file in addition to top-level parts
   --summary                  Append a Markdown size table to GITHUB_STEP_SUMMARY when set
   -h, --help                 Show this help text`);
@@ -480,6 +505,8 @@ function main() {
 
   const baselineEntry = getBaselineEntry(baselineDoc, target);
   if (!baselineEntry) {
+    const installer = installerSuffixes.has(target) || Object.keys(current.files).some(isDownload);
+    const reportOnly = opts.allowMissingBaseline && !installer;
     const rows = Object.entries(current.parts).map(([name, currentBytes]) => ({
       name,
       currentBytes,
@@ -498,24 +525,24 @@ function main() {
           totalBytes: current.totalBytes,
           baselineTotal: 0,
           hasBaseline: false,
-          statusText: `No baseline recorded yet for \`${target}\` (report only)`,
+          statusText: `${reportOnly ? 'Report only' : 'FAIL'}: no baseline recorded for \`${target}\``,
         }),
       );
     }
-    if (opts.allowMissingBaseline) {
+    if (reportOnly) {
       console.log(`Note: no baseline recorded for "${target}" in ${toDisplayPath(baselinePath)} yet.`);
       console.log(`Record one with: node scripts/size-guard.mjs --dir ${displayDir} --target ${target} --update`);
       process.exit(0);
     }
     console.error(`Error: no baseline recorded for "${target}" in ${toDisplayPath(baselinePath)}.`);
-    console.error(`Run with --update to record a baseline.`);
+    if (!installer) console.error(`Run with --update to record a baseline.`);
     process.exit(1);
   }
 
   const maxGrowthBytes = opts.maxGrowthBytes ?? baselineDoc?.maxGrowthBytes ?? DEFAULT_MAX_GROWTH_BYTES;
-  let reasonInfo;
+  let result;
   try {
-    reasonInfo = resolveReason({
+    const reasonInfo = resolveReason({
       cliReason: opts.reason,
       growthFilePath: opts.growthFile,
       explicitGrowthFile: opts.explicitGrowthFile,
@@ -523,12 +550,15 @@ function main() {
       baselineTarget: baselineEntry,
       target,
     });
+    result = compareMeasurement({ target, current, baselineEntry, maxGrowthBytes, reasonInfo });
   } catch (err) {
     console.error(`Error: ${err.message}`);
+    if (opts.summary && process.env.GITHUB_STEP_SUMMARY) {
+      appendFileSync(process.env.GITHUB_STEP_SUMMARY, `### Size guard: \`${target}\`\n- Status: FAIL: ${err.message}\n`);
+    }
     process.exit(1);
   }
 
-  const result = compareMeasurement({ current, baselineEntry, maxGrowthBytes, reasonInfo });
   console.log(`Size check for "${target}" (${displayDir}, ${current.fileCount} files):`);
   console.log(
     `Baseline: ${result.baselineTotal} B (${formatMiB(result.baselineTotal)}) | Current: ${result.currentTotal} B (${formatMiB(result.currentTotal)}) | Delta: ${formatSignedBytes(result.deltaBytes)} | Limit: +${result.maxGrowthBytes} B (+${formatMiB(result.maxGrowthBytes)})`,

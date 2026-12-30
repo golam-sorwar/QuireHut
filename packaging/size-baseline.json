@@ -1,8 +1,57 @@
 {
   "schema": 1,
   "baseCommit": "8de35da",
-  "maxGrowthBytes": 3145728,
+  "maxGrowthBytes": 3000000,
+  "installerRelease": "v1.1.0",
   "targets": {
+    "linux-x64": {
+      "dir": "installers",
+      "totalBytes": 661333132,
+      "fileCount": 3,
+      "parts": {
+        "QuireHut-linux-x64.AppImage": 243354104,
+        "QuireHut-linux-x64-setup.tar.gz": 242731206,
+        "QuireHut-linux-x64.deb": 175247822
+      },
+      "files": {
+        "QuireHut-linux-x64.AppImage": 243354104,
+        "QuireHut-linux-x64-setup.tar.gz": 242731206,
+        "QuireHut-linux-x64.deb": 175247822
+      }
+    },
+    "macos-apple-silicon": {
+      "dir": "installers",
+      "totalBytes": 169805774,
+      "fileCount": 1,
+      "parts": {
+        "QuireHut-macos-apple-silicon.dmg": 169805774
+      },
+      "files": {
+        "QuireHut-macos-apple-silicon.dmg": 169805774
+      }
+    },
+    "macos-intel": {
+      "dir": "installers",
+      "totalBytes": 179975407,
+      "fileCount": 1,
+      "parts": {
+        "QuireHut-macos-intel.dmg": 179975407
+      },
+      "files": {
+        "QuireHut-macos-intel.dmg": 179975407
+      }
+    },
+    "windows-x64": {
+      "dir": "installers",
+      "totalBytes": 437944453,
+      "fileCount": 1,
+      "parts": {
+        "QuireHut-windows-x64-setup.exe": 437944453
+      },
+      "files": {
+        "QuireHut-windows-x64-setup.exe": 437944453
+      }
+    },
     "desktop-dist": {
       "dir": "apps/desktop/dist",
       "totalBytes": 8203081,
