@@ -274,6 +274,83 @@ fn article() -> Value {
 }
 
 #[test]
+fn a_transfer_without_recovery_stays_in_memory_through_restart_retry_and_save() {
+    let a = app();
+    let mut settings = a.call(json!({"do":"settings"})).unwrap();
+    settings["keepUnsaved"] = json!(false);
+    a.call(json!({"do":"setSettings","settings":settings})).unwrap();
+    let cache = || a.call(json!({"do":"cacheBytes"})).unwrap();
+    let before = cache();
+    let o = a.ask("new", article()).unwrap();
+    let s = id(&o);
+    assert_eq!(o["saved"], false);
+    assert_eq!(o["receipt"]["durable"], false);
+    assert_eq!(cache(), before, "the working folder must not hold the transfer");
+    let pdf = json!([{"op":"markup-to-pdf","width":595.0,"height":842.0,"margin":56.0}]);
+    assert!(a.ask("stage", json!({"session":s,"steps":pdf})).is_err());
+    a.write(&s, [0, 0], "edit\n", false);
+    a.call(json!({"do":"releaseMemory"})).unwrap();
+    let retry = a.ask("new", article()).unwrap();
+    assert_eq!(id(&retry), s);
+    assert_eq!(retry["text"], "edit\n# 記事\n\nবাংলা 🌿");
+    let mut changed = article();
+    changed["text"] = retry["text"].clone();
+    assert!(a.ask("new", changed).is_err());
+    assert_eq!(a.steps(&s, json!([{"step":"undo"}])).unwrap()["saved"], false);
+    assert_eq!(a.text(&s), article()["text"]);
+    assert_eq!(cache(), before);
+    a.ask("saveAs", json!({"session":s,"grant":a.grant("saved.md")}))
+        .unwrap();
+    assert_eq!(fs::read_to_string(a.path("saved.md")).unwrap(), article()["text"]);
+    a.call(json!({"do":"releaseMemory"})).unwrap();
+    assert_eq!(a.steps(&s, json!([{"step":"redo"}])).unwrap()["saved"], false);
+    assert_eq!(a.text(&s), retry["text"]);
+    fs::write(a.path("saved.md"), "changed outside").unwrap();
+    assert_eq!(a.save(&s), "conflict");
+    assert_eq!(fs::read_to_string(a.path("saved.md")).unwrap(), "changed outside");
+    a.ask("outside", json!({"session":s})).unwrap();
+    a.ask("seen", json!({"session":s})).unwrap();
+    assert_eq!(a.save(&s), "saved");
+    assert_eq!(fs::read_to_string(a.path("saved.md")).unwrap(), retry["text"]);
+    assert_eq!(cache(), before);
+    assert!(!a.path("cache/unsaved").exists());
+    a.ask("close", json!({"session":s})).unwrap();
+    assert!(a.ask("new", article()).is_err());
+}
+
+#[test]
+fn a_transfer_without_recovery_can_be_checkpointed_on_retry_after_opting_in() {
+    let a = app();
+    let mut settings = a.call(json!({"do":"settings"})).unwrap();
+    let mut keep = |on| {
+        settings["keepUnsaved"] = json!(on);
+        a.call(json!({"do":"setSettings","settings":settings})).unwrap();
+    };
+    keep(false);
+    let before = a.call(json!({"do":"cacheBytes"})).unwrap();
+    let s = id(&a.ask("new", article()).unwrap());
+    keep(true);
+    let o = a.ask("new", article()).unwrap();
+    assert_eq!(id(&o), s);
+    assert_eq!(o["receipt"]["durable"], true);
+    assert_eq!(o["saved"], false);
+    keep(false);
+    a.write(&s, [0, 0], "new\n", false);
+    a.call(json!({"do":"releaseMemory"})).unwrap();
+    let o = a.ask("new", article()).unwrap();
+    assert_eq!(o["receipt"]["durable"], false);
+    assert_eq!(o["text"], "new\n# 記事\n\nবাংলা 🌿");
+    assert!(!a.path("cache/unsaved").exists());
+    assert_eq!(a.call(json!({"do":"cacheBytes"})).unwrap(), before);
+    keep(true);
+    a.write(&s, [0, 0], "next\n", false);
+    let b = a.after_crash();
+    let restored = b.ask("new", article()).unwrap();
+    assert_eq!(restored["text"], "next\nnew\n# 記事\n\nবাংলা 🌿");
+    assert_eq!(restored["receipt"]["durable"], false);
+}
+
+#[test]
 fn a_transfer_must_name_one_received_revision_and_one_text() {
     let a = app();
     for (field, bad) in [
@@ -426,6 +503,7 @@ fn opting_out_of_recovery_does_not_make_an_article_saved() {
     let mut settings = a.call(json!({"do":"settings"})).unwrap();
     settings["keepUnsaved"] = json!(false);
     a.call(json!({"do":"setSettings","settings":settings})).unwrap();
+    let before = a.call(json!({"do":"cacheBytes"})).unwrap();
     let o = a
         .ask("new", json!({"name":"Note.md","text":"article","received":true}))
         .unwrap();
@@ -437,6 +515,7 @@ fn opting_out_of_recovery_does_not_make_an_article_saved() {
     assert_eq!(a.text(&s), "article");
     assert_eq!(a.b.unsaved(), 1);
     assert!(!a.path("cache/unsaved").exists());
+    assert_eq!(a.call(json!({"do":"cacheBytes"})).unwrap(), before);
 }
 
 #[test]

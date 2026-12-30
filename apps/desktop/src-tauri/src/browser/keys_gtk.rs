@@ -1,8 +1,35 @@
 //! Keys and focus of a page in the Browser window on Linux.
 use super::Action;
-use gtk::{gdk::ModifierType, glib::Propagation, prelude::*};
+use gtk::{
+    gdk::{
+        keys::{constants as key, Key},
+        ModifierType,
+    },
+    glib::Propagation,
+    prelude::*,
+};
 use tao::event_loop::EventLoopProxy;
 use webkit2gtk::{WebView, WebViewExt};
+
+fn shortcut(value: Key, mods: ModifierType) -> Option<(String, bool)> {
+    if mods.intersects(
+        ModifierType::MOD1_MASK | ModifierType::SUPER_MASK | ModifierType::META_MASK | ModifierType::HYPER_MASK,
+    ) {
+        return None;
+    }
+    let shift = mods.contains(ModifierType::SHIFT_MASK);
+    if !mods.contains(ModifierType::CONTROL_MASK) {
+        return (value == key::F6).then(|| ("F6".into(), shift));
+    }
+    // GTK can report Shift+Tab as ISO_Left_Tab, which has no Unicode value.
+    if matches!(value, key::Tab | key::KP_Tab | key::ISO_Left_Tab) {
+        return Some(("Tab".into(), shift || value == key::ISO_Left_Tab));
+    }
+    let ch = value.to_lower().to_unicode()?;
+    // Some layouts need Shift to type a zoom key, including 0.
+    let allowed = if shift { "anpstz" } else { "tfhlwdrz123456789" };
+    (allowed.contains(ch) || "0-=+".contains(ch)).then(|| (ch.to_string(), shift))
+}
 
 /// Passes the Browser's own shortcuts on and says when a page gets the focus.
 /// Only native keystrokes may leave the page. Never forward a script's
@@ -10,34 +37,61 @@ use webkit2gtk::{WebView, WebViewExt};
 pub fn watch(view: &WebView, tab: u64, events: EventLoopProxy<Action>) {
     let keys = events.clone();
     view.connect_key_press_event(move |page, event| {
-        let mods = event.state();
-        if mods.intersects(ModifierType::MOD1_MASK | ModifierType::SUPER_MASK) {
-            return Propagation::Proceed;
-        }
-        let shift = mods.contains(ModifierType::SHIFT_MASK);
-        if !mods.contains(ModifierType::CONTROL_MASK) {
-            if event.keyval() == gtk::gdk::keys::constants::F6 {
-                let _ = keys.send_event(Action::Shortcut(tab, "F6".into(), shift));
-                return Propagation::Stop;
-            }
-            return Propagation::Proceed;
-        }
-        let Some(key) = event.keyval().to_lower().to_unicode() else {
+        let Some((key, shift)) = shortcut(event.keyval(), event.state()) else {
             return Propagation::Proceed;
         };
-        if key == 'z' {
+        if key == "z" {
             page.execute_editing_command(if shift { "Redo" } else { "Undo" });
-            return Propagation::Stop;
-        }
-        if (if shift { "anpst+\t" } else { "tfhlwdr0123456789-=+\t" }).contains(key) {
-            let key = if key == '\t' { "Tab".into() } else { key.to_string() };
+        } else {
             let _ = keys.send_event(Action::Shortcut(tab, key, shift));
-            return Propagation::Stop;
         }
-        Propagation::Proceed
+        Propagation::Stop
     });
     view.connect_focus_in_event(move |_, _| {
         let _ = events.send_event(Action::Pane(tab));
         Propagation::Proceed
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn page_focus_keeps_tab_direction_and_shifted_zoom_keys() {
+        let ctrl = ModifierType::CONTROL_MASK;
+        let shift = ModifierType::SHIFT_MASK;
+        assert_eq!(shortcut(key::Tab, ctrl), Some(("Tab".into(), false)));
+        for tab in [key::Tab, key::ISO_Left_Tab, key::KP_Tab] {
+            assert_eq!(shortcut(tab, ctrl | shift), Some(("Tab".into(), true)));
+            assert_eq!(shortcut(tab, shift), None);
+        }
+        for ch in "0-=+".chars() {
+            assert_eq!(
+                shortcut(Key::from_unicode(ch), ctrl | shift),
+                Some((ch.to_string(), true))
+            );
+        }
+        assert_eq!(shortcut(key::F6, shift), Some(("F6".into(), true)));
+    }
+
+    #[test]
+    fn browser_keys_leave_other_modifiers_and_field_shortcuts_alone() {
+        let ctrl = ModifierType::CONTROL_MASK;
+        let shift = ModifierType::SHIFT_MASK;
+        assert_eq!(shortcut(key::h, ctrl), Some(("h".into(), false)));
+        assert_eq!(shortcut(key::N, ctrl | shift), Some(("n".into(), true)));
+        assert_eq!(shortcut(key::T, ctrl | shift), Some(("t".into(), true)));
+        for value in [key::c, key::x, key::v, key::a, key::y, key::F6] {
+            assert_eq!(shortcut(value, ctrl), None);
+        }
+        for extra in [
+            ModifierType::MOD1_MASK,
+            ModifierType::SUPER_MASK,
+            ModifierType::META_MASK,
+            ModifierType::HYPER_MASK,
+        ] {
+            assert_eq!(shortcut(key::w, ctrl | extra), None);
+        }
+    }
 }

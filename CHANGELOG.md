@@ -48,6 +48,10 @@
 - Warn about a linked sheet in an OpenDocument workbook when opening it, as with outside links in Excel files.
 - Markdown Studio keeps edits marked as unsaved if it can’t confirm the latest text. Try **Save** again to send the full text. Long code examples inside quotes now open and save without overwhelming the preview.
 - In Browser trials, hide **Return to QuireHut** when the main window disconnects. If **Send to Studio** had keyboard focus in the close dialog, focus moves to **Keep open**.
+- Browser trials warn before closing a tab or window if Markdown Studio hasn’t confirmed an article is safe to recover. With recovery off, Studio keeps received text in memory. Save it before printing or exporting.
+- In private tabs, changes to reading width, line spacing, theme and search engine last only until the last private tab closes. Memory settings stay shared. Browser blocks more searches that resemble local computer names or sign-in details and avoids offering a later site when you go back to a sign-in.
+- Keep damaged tab and site lists intact and explain why a retry failed. Search open tabs without mixing normal and private results. In the Linux preview, fix reverse tab switching and shifted zoom keys, and recheck each download’s source before saving.
+- Reader Mode keeps table captions and leaves gaps for merged cells so later values stay under the right headings. Markdown Studio marks raised and lowered text instead of joining the numbers.
 - Keep line breaks, blank lines and indentation when sending plain text and preformatted examples from Reader Mode to Markdown Studio.
 - Keep words and numbers separate when sending a short code example with a line break from Reader Mode to Markdown Studio.
 

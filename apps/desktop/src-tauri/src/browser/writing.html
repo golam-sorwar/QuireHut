@@ -259,12 +259,18 @@
     checkpointVersion = savedRevision;
     discard.disabled = false;
   }
-  window.draftCheckpoint = (attemptedVersion,savedRevision) => {
+  window.draftCheckpoint = (attemptedVersion,savedRevision,deferred) => {
     const cleared = !draft.value && attemptedVersion === version && (pendingVersion || checkpointVersion);
     // A Studio receipt authorizes removal but only the helper knows whether it succeeded.
     const acknowledged = !pendingVersion && attemptedVersion === durableVersion && attemptedVersion === checkpointVersion;
     if (acknowledged && attemptedVersion && !savedRevision && attemptedVersion === version && recovery && !conflict) {
       showRecovery('Browser removed its recovery copy after the transfer.');
+    }
+    // A tab or feature switch can overtake a queued save. Only that skip, not a failed write, merits a retry.
+    if (deferred && attemptedVersion === pendingVersion && attemptedVersion === version &&
+        version !== savedRevision && version !== durableVersion) {
+      unsaved = true;
+      scheduleSave();
     }
     if (cleared || acknowledged || attemptedVersion === pendingVersion) setCheckpoint(savedRevision);
   };
@@ -432,7 +438,7 @@
     if (closeDraft.open) closeDraft.close();
     else freezeEditing(false);
   };
-  window.checkDraft = (mode = 'window', session = '', prompt, watch) => {
+  window.checkDraft = (mode = 'window', session = '', prompt, watch, articles) => {
     if (activePrompt !== undefined) return;
     activePrompt = prompt;
     function approveDiscard(discardVersion) {
@@ -445,7 +451,8 @@
     }
     saveDraft();
     const cleared = !draft.value && (pendingVersion || checkpointVersion);
-    if (mode === 'window' && !draft.value && !conflict && !cleared) return approveDiscard(0);
+    const empty = !draft.value && !conflict && !cleared;
+    if (mode === 'window' && empty && !articles) return approveDiscard(0);
     const project = mode === 'project' || mode === 'projects';
     const reload = mode === 'reload' || mode === 'reload-site';
     const closingWindow = mode === 'window' || mode === 'all';
@@ -490,6 +497,15 @@
         get('closeDraftMessage').textContent = 'You cleared your Browser draft.';
       }
       get('closeRecoveryNotice').textContent = 'Closing will discard any recovery copy of the cleared draft.';
+    }
+    if (mode === 'article' || articles) {
+      const warning = 'Markdown Studio may not have saved the article. Keep open to copy it before closing.';
+      if (mode === 'article' || (mode === 'window' && empty)) {
+        get('closeDraftTitle').textContent = mode === 'article' ? 'Close this tab?' : 'Close Browser?';
+        get('closeDraftMessage').textContent = warning;
+      } else {
+        get('closeDraftMessage').textContent += ' ' + warning;
+      }
     }
     describeTransfer();
     // Only the live prompt can answer, and only for the draft it asked about.

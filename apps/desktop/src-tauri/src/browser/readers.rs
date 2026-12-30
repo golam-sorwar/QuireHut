@@ -79,6 +79,14 @@ impl<V> Tab<V> {
             _ => None,
         }
     }
+    pub fn unconfirmed_article(&self) -> bool {
+        self.transfer.as_ref().is_some_and(|t| {
+            matches!(
+                t.state,
+                ArticleState::Pending(_) | ArticleState::Retry | ArticleState::Opened
+            )
+        })
+    }
     fn eligible(&self, active: u64, split: Option<u64>) -> bool {
         self.id != active
             && split != Some(self.id)
@@ -92,11 +100,7 @@ impl<V> Tab<V> {
         self.view = None;
         // An opened document is not necessarily recoverable. Until it is,
         // retain the original text and identity for retry without a new fetch.
-        if self
-            .transfer
-            .as_ref()
-            .is_none_or(|t| matches!(t.state, ArticleState::Durable | ArticleState::Closed))
-        {
+        if !self.unconfirmed_article() {
             self.markdown = None;
             self.transfer = None;
         }
@@ -570,7 +574,9 @@ impl<V> Tabs<V> {
                     closed.push(url);
                 }
                 let closing_split = self.readers.split == Some(id);
-                slots.remove(index);
+                if slots.remove(index).private && !slots.iter().any(|tab| tab.private) {
+                    self.readers.scheduler.end_private_session();
+                }
                 if closing_split {
                     self.readers.split = None;
                 }

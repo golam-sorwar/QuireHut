@@ -190,7 +190,8 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                 return;
             }
             Event::UserEvent(Action::SaveDraft(revision, text)) => {
-                if !tabs.private() && editor.enabled {
+                let deferred = tabs.private() || !editor.enabled;
+                if !deferred {
                     if let Err(error) = pad.save(root.as_deref(), revision, &text) {
                         if pad.unseen() {
                             pad.show(&toolbar, "", true);
@@ -199,7 +200,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                         }
                     }
                 }
-                pad.report_checkpoint(&toolbar, revision);
+                pad.report_checkpoint(&toolbar, revision, deferred);
                 return;
             }
             Event::UserEvent(Action::Receipt(id, revision, outcome)) => {
@@ -222,7 +223,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
             }
             Event::UserEvent(Action::Acknowledge(revision)) => {
                 if let Err(error) = pad.acknowledge(revision) { pad.show(&toolbar, error, false); }
-                pad.report_checkpoint(&toolbar, revision);
+                pad.report_checkpoint(&toolbar, revision, false);
                 return;
             }
             Event::NewEvents(tao::event::StartCause::ResumeTimeReached { .. }) => Action::ResourceTick,
@@ -457,9 +458,10 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                     || toolbar.focus().is_err()
                     || toolbar
                         .evaluate_script(&format!(
-                            "window.checkDraft('{mode}', {}, '{prompt}', {})",
+                            "window.checkDraft('{mode}', {}, '{prompt}', {}, {})",
                             serde_json::json!(session),
-                            owner_close.is_some()
+                            owner_close.is_some(),
+                            matches!(action, Action::Exit) && tabs.readers.slots.iter().any(readers::Tab::unconfirmed_article)
                         ))
                         .is_err()
                 {
@@ -547,7 +549,6 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                 }
             }
             Action::Navigate(req) => {
-                let tab = tabs.readers.active().id;
                 // A retry can arrive even after a wake review started fetching.
                 // Keep the review rather than replacing an unconfirmed article.
                 let waiting = tabs.readers.active().article_deadline().is_some();
@@ -559,7 +560,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                         Request::Finished(id, Ok(_)) if waiting => Request::Finished(id, Err(notice)),
                         other => other,
                     };
-                    nav.handle(req, &mut tabs, &mut library, &host, &proxy, |html, id| {
+                    nav.handle(req, &mut tabs, &mut library, &host, &proxy, |html, id, tab| {
                         host.build(Document::Fixture(Page::Web), Some(proxy.clone()), Some((html, id, tab)))
                     });
                 }
