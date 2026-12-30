@@ -1126,7 +1126,7 @@ onBeforeUnmount(() => {
 .filter {
   max-width: 220px;
   min-width: 0;
-  width: clamp(120px, 15vw, 220px);
+  width: clamp(120px, 12vw, 220px);
 }
 .tool-hint {
   padding: 0 8px;
