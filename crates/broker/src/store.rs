@@ -576,7 +576,7 @@ impl Broker {
     }
 
     /// The same for a whole place: nothing inside it is open here, or kept as a reference.
-    fn care_free(&self, place: &Path) -> bool {
+    pub(crate) fn care_free(&self, place: &Path) -> bool {
         let inside = |p: &Path| p.starts_with(place) || p.canonicalize().is_ok_and(|p| p.starts_with(place));
         if !self.care_available(place)
             || self.care.references_inside(place)
@@ -4056,14 +4056,7 @@ impl Broker {
             }
             Command::CareRecovery => {
                 let days = self.lock().settings.care_auto_release_days;
-                if let Some(days) = days {
-                    let now_ms = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_millis() as u64;
-                    let _ = self.cleanup.release_expired(self, days, now_ms);
-                }
-                to_json(self.cleanup.recovery(self.config())?)
+                to_json(self.cleanup.recovery_after_release(self, days)?)
             }
             Command::CareShowRecovery => {
                 self.cleanup.show_recovery(self)?;

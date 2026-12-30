@@ -128,6 +128,14 @@ impl Kind {
 const BLOCKFILE_INDEX_MAGIC: [u8; 4] = 0xC103_CAC3_u32.to_le_bytes();
 const BLOCKFILE_DATA_MAGIC: [u8; 4] = 0xC104_CAC3_u32.to_le_bytes();
 
+/// A name that only the packed cache of Chromium uses.
+pub(super) fn block_name(name: &str) -> bool {
+    matches!(name, "index" | "data_0" | "data_1" | "data_2" | "data_3")
+        || name
+            .strip_prefix("f_")
+            .is_some_and(|hex| hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 /// Recognise a Chromium packed block-file cache directory (`index`, `data_0`..`data_3`,
 /// optional `f_xxxxxx` external entry files) and reject any directory containing
 /// unexpected files, subdirectories, symlinks or Simple Cache entries.
@@ -165,10 +173,7 @@ pub(super) fn blockfile_cache(dir: &Path) -> Option<u64> {
         }) {
             has_data[slot] = true;
             Some(BLOCKFILE_DATA_MAGIC)
-        } else if name
-            .strip_prefix("f_")
-            .is_some_and(|hex| hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
-        {
+        } else if block_name(name) {
             None
         } else {
             // Any unknown file (Cookies, History, Simple Cache entries, etc.) vetoes the folder.
@@ -1355,7 +1360,20 @@ mod tests {
         assert_eq!(fs::read(cache.join("f_000001")).unwrap(), b"external cached body");
         // Move again and permanently discard file by file.
         move_file::move_dir(&pick.target, &held).unwrap();
+        // A removal that stopped halfway can be finished, also after Finder showed the folder.
+        fs::remove_file(held.path().join("data_1")).unwrap();
+        fs::rename(held.path().join("data_2"), held.path().join("pending-data_2")).unwrap();
+        fs::write(held.path().join(".DS_Store"), b"view").unwrap();
+        fs::write(held.path().join("Cookies"), b"secret").unwrap();
+        assert!(move_file::discard_block_dir(&held).is_err());
+        assert!(held.path().join("f_000001").exists());
+        fs::remove_file(held.path().join("Cookies")).unwrap();
+        fs::write(root.path.join(".DS_Store"), b"view").unwrap();
+        fs::write(dir.path.join(".DS_Store"), b"view").unwrap();
         move_file::discard_block_dir(&held).unwrap();
         assert!(!held.path().exists());
+        let rec = cleanup::Cleanup::default().recovery(&home).unwrap();
+        assert_eq!((rec.batches.len(), rec.unavailable), (0, 0));
+        assert!(!dir.path.exists());
     }
 }

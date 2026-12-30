@@ -7,7 +7,7 @@ function reading(scratchFree: number | null): Observations {
   return {
     cleanup: clean,
     privacy: clean,
-    recovery: { unavailable: 0, batches: [] },
+    recovery: { unavailable: 0, released: 0, batches: [] },
     apps: {
       observedAt: 1,
       sources: [

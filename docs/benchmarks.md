@@ -134,6 +134,8 @@ The local debug harness measured 2,050 synthetic package cache entries with 4,29
 
 A second run stopped the test process during a move and again during restoration. Recovery found 100 held files after the first restart and 79 after the second. All 481 original contents matched after the final restore. This covers two interruption points on a single machine.
 
+A later comparison on an Apple M3 Pro with 18 GB of memory and macOS 27.3 moved 2,000 synthetic cache files with debug builds. Writing each folder to disk once for each batch, instead of once for each file, brought the time from 13.3 to 13.7 seconds down to 1.5 to 1.6 seconds, with one run of 3.0 seconds. Runs of the earlier version that skipped files are left out. Every run of the new version moved all 2,000. Other programs were running. Windows and Linux were not measured.
+
 ## QuireHut Computer Care folder review on macOS
 
 The debug browser harness on an Apple M3 Pro checked 120 synthetic directories with 200 one-byte files each. A preliminary walk returned progress at 1,973 files. While paused, cancellation took 45 ms from the local request to the cancelled reply. Three subsequent recursive metadata requests took 84, 70 and 70 ms. Each reported 24,000 files, 24,000 logical bytes, zero skipped entries and 100 displayed top-level rows.

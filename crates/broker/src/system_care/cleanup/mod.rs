@@ -140,6 +140,8 @@ struct CareItem {
 pub(crate) struct CareRecovery {
     batches: Vec<CareBatch>,
     unavailable: usize,
+    /// Held caches that were deleted just now, because the person chose automatic release.
+    released: usize,
 }
 
 #[derive(Serialize, TS)]
@@ -420,6 +422,9 @@ struct Receipt {
     when: u64,
     picks: Vec<Pick>,
 }
+
+/// Finder writes this file into a folder it shows.
+const VIEW_NOTE: &str = ".DS_Store";
 
 #[derive(Default)]
 pub(crate) struct Cleanup {
@@ -775,6 +780,7 @@ impl Cleanup {
                 if p.kind == Kind::Thumbnail
                     || protected_source(p.kind) && !broker.care_protected()
                     || !broker.care_available(&p.target.path())
+                    || p.kind.is_folder() && !broker.care_free(&p.target.path())
                     || broker.care_kept(&p.target.path())
                     || broker.care_ignored(&p.source)
                 {
@@ -854,13 +860,25 @@ impl Cleanup {
         Ok(())
     }
 
+    /// Release what is old enough, if that was chosen, and say how much it was.
+    pub(crate) fn recovery_after_release(&self, broker: &Broker, days: Option<u32>) -> Result<CareRecovery> {
+        let released = days.map_or(Ok(0), |days| self.release_expired(broker, days, now()));
+        let mut report = self.recovery(broker.config())?;
+        report.released = released.unwrap_or(0);
+        Ok(report)
+    }
+
     pub(crate) fn recovery(&self, config: &Path) -> Result<CareRecovery> {
         let _guard = self.change.try_lock().map_err(|_| invalid())?;
         let mut batches = vec![];
         let mut unavailable = 0;
         let mut available = MAX_HELD;
         if matches!(config.join("system-care").try_exists(), Ok(false)) {
-            return Ok(CareRecovery { batches, unavailable });
+            return Ok(CareRecovery {
+                batches,
+                unavailable,
+                released: 0,
+            });
         }
         let root = vault(config, false)?;
         let _lock = lock_vault(&root)?;
@@ -870,7 +888,7 @@ impl Cleanup {
                 unavailable += 1;
                 continue;
             };
-            if e.file_name() == "lock" {
+            if e.file_name() == "lock" || e.file_name() == VIEW_NOTE {
                 continue;
             }
             let batch = e.file_name().to_string_lossy().to_string();
@@ -920,7 +938,11 @@ impl Cleanup {
             }
         }
         batches.sort_by_key(|b| std::cmp::Reverse(b.when));
-        Ok(CareRecovery { batches, unavailable })
+        Ok(CareRecovery {
+            batches,
+            unavailable,
+            released: 0,
+        })
     }
 
     pub(crate) fn discard(
@@ -989,6 +1011,9 @@ impl Cleanup {
                 continue;
             }
             let lease = (p.kind == Kind::Project).then(|| catalog::project_lease(p));
+            if p.kind.is_block() {
+                move_file::drop_view_note(&held.path());
+            }
             let status = if discard {
                 if p.kind != Kind::Thumbnail
                     && !broker.care_ignored(&p.source)
@@ -1079,13 +1104,23 @@ impl Cleanup {
                 } else {
                     true
                 };
-            let status = if allowed
-                && if p.kind.is_folder() {
-                    move_file::trash_dir(&held, &p.target, p.kind.is_block()).is_ok()
-                } else {
-                    move_file::trash(&held, &p.target).is_ok()
-                } {
+            let status = if !allowed {
+                "skipped"
+            } else if if p.kind.is_folder() {
+                move_file::trash_dir(&held, &p.target, p.kind.is_block()).is_ok()
+            } else {
+                move_file::trash(&held, &p.target).is_ok()
+            } {
                 "trashed"
+            } else if if p.kind.is_block() {
+                held.open_block().is_ok()
+            } else if p.kind.is_folder() {
+                held.open_dir().is_ok()
+            } else {
+                held.open().is_ok()
+            } {
+                // Nothing changed here, so the system did not take it.
+                "untrashed"
             } else {
                 "skipped"
             };
@@ -1117,7 +1152,7 @@ impl Cleanup {
         let mut released = 0;
         for entry in fs::read_dir(&root.path)?.take(MAX_BATCHES + 2) {
             let Ok(e) = entry else { continue };
-            if e.file_name() == "lock" {
+            if e.file_name() == "lock" || e.file_name() == VIEW_NOTE {
                 continue;
             }
             let batch = e.file_name().to_string_lossy().to_string();
@@ -1177,7 +1212,7 @@ fn capacity(root: &Root, requested: usize) -> Result<()> {
     let mut batches = 0;
     for entry in fs::read_dir(&root.path)?.take(MAX_BATCHES + 2) {
         let entry = entry?;
-        if entry.file_name() == "lock" {
+        if entry.file_name() == "lock" || entry.file_name() == VIEW_NOTE {
             continue;
         }
         batches += 1;
@@ -1191,7 +1226,8 @@ fn capacity(root: &Root, requested: usize) -> Result<()> {
             continue;
         }
         for file in fs::read_dir(entry.path())? {
-            if file?.file_name() != "receipt.json" {
+            let name = file?.file_name();
+            if name != "receipt.json" && name != VIEW_NOTE {
                 held += 1;
             }
             if held > MAX_HELD {
@@ -1336,8 +1372,11 @@ fn reconcile_empty(root: &Root) -> Result<()> {
 }
 fn tidy(dir: &Root) {
     if dir.check().is_ok()
-        && fs::read_dir(&dir.path).is_ok_and(|mut it| it.all(|e| e.is_ok_and(|f| f.file_name() == "receipt.json")))
+        && fs::read_dir(&dir.path).is_ok_and(|mut it| {
+            it.all(|e| e.is_ok_and(|f| f.file_name() == "receipt.json" || f.file_name() == VIEW_NOTE))
+        })
     {
+        move_file::drop_view_note(&dir.path);
         let _ = fs::remove_file(dir.path.join("receipt.json"));
         let _ = fs::remove_dir(&dir.path);
     }
@@ -1874,6 +1913,35 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_stays_while_a_file_inside_is_open_or_a_reference() {
+        let d = tempfile::Builder::new().prefix("care-open-inside-").tempdir().unwrap();
+        let base = d.path().canonicalize().unwrap();
+        let broker = Broker::new(
+            std::sync::Arc::new(QuietShell),
+            crate::Places {
+                worker: base.join("unused"),
+                config: base.join("config"),
+                cache: base.join("cache"),
+                version: "test".into(),
+            },
+        )
+        .unwrap();
+        let (open, reference, other) = (base.join("build"), base.join("dist"), base.join("target"));
+        for dir in [&open, &reference, &other] {
+            fs::create_dir_all(dir.join("inner")).unwrap();
+            fs::write(dir.join("inner/report.pdf"), b"%PDF-1.4 made up").unwrap();
+        }
+        assert!(broker.care_free(&open) && broker.care_free(&reference));
+        broker.opened(vec![open.join("inner/report.pdf")]);
+        let reviews = crate::system_care::Reviews::default();
+        let grant = reviews.grant(reference.join("inner")).unwrap().grant;
+        reviews.reference(&grant, true).unwrap();
+        assert!(!broker.care_free(&open), "a document inside is open");
+        assert!(reviews.references_inside(&reference) && !reviews.references_inside(&other));
+        assert!(broker.care_free(&other));
+    }
+
+    #[test]
     fn automatic_release_frees_only_expired_rebuildable_caches_when_enabled() {
         use std::sync::Arc;
         let d = tempfile::Builder::new().prefix("care-autorelease-").tempdir().unwrap();
@@ -1966,6 +2034,7 @@ mod tests {
             .collect();
         assert!(!remaining.contains(&old_script.as_str()));
         assert!(!remaining.contains(&old_browser.as_str()));
+        assert_eq!(val["released"], 2, "the person is told what was released");
         for kept in [&fresh_script, &old_npm, &old_copy, &old_leftover, &old_project] {
             assert!(remaining.contains(&kept.as_str()), "must keep {kept}");
         }

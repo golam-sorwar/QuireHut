@@ -255,6 +255,7 @@ const status: Record<string, string> = {
   trashed: 'In Trash',
   conflict: 'Name in use · Nothing replaced',
   skipped: 'Skipped · Check Recovery',
+  untrashed: 'Trash did not take it · Still in Recovery',
   unverified: 'Change unverified · Inspect Recovery',
   discarded: 'Permanently deleted',
 };
@@ -585,7 +586,10 @@ async function confirm() {
       <AppIcon name="layers" :size="22" />
       <div class="grow">
         <h3>Browser cache</h3>
-        <p class="hint">Quit browsers first. Check cache files at least 7 days old.</p>
+        <p class="hint">
+          Quit browsers first. Checks files at least 7 days old. Some browsers on Windows keep one packed cache that moves as a
+          whole, with newer files.
+        </p>
       </div>
       <button type="button" class="btn" :disabled="!enabled" data-testid="sc-browser-cache" @click="review('caches')">
         <AppIcon name="scan" :size="17" />Check browser cache
@@ -835,8 +839,11 @@ async function confirm() {
         </label>
       </div>
       <p class="hint">
-        Covers only caches that rebuild themselves (compiled scripts and browser page caches). Package downloads, copies, app
-        leftovers and project builds stay until you act.
+        Covers only caches that rebuild themselves, such as compiled scripts, browser page caches and build caches. Logs, reports,
+        temporary files, package downloads, copies, app leftovers and project builds stay until you act.
+      </p>
+      <p v-if="recovery.released" class="care-note" role="status" data-testid="sc-released">
+        {{ plural(recovery.released, 'held cache', 'held caches') }} released just now, as you chose above.
       </p>
       <p v-if="recovery.unavailable" class="care-note">
         {{ plural(recovery.unavailable, 'entry', 'entries') }} unavailable or changed. Only verified items are shown.
@@ -947,7 +954,7 @@ async function confirm() {
           <span class="num" :title="exact(item.bytes)">{{ bytes(item.bytes) }}</span>
           <span
             class="badge"
-            :class="item.status === 'conflict' || item.status === 'skipped' || item.status === 'unverified' ? 'warn' : 'good'"
+            :class="['conflict', 'skipped', 'untrashed'].includes(item.status) || item.status === 'unverified' ? 'warn' : 'good'"
             >{{ status[item.status] ?? 'Unverified' }}</span
           >
         </li>

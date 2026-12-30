@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Markdown Studio keeps edits marked as unsaved if it can’t confirm the latest text. Try **Save** again to send the full text. Long code examples inside quotes now open and save without overwhelming the preview.
+- In Browser trials, hide **Return to QuireHut** when the main window disconnects. If **Send to Studio** had keyboard focus in the close dialog, focus moves to **Keep open**.
+- Keep line breaks, blank lines and indentation when sending plain text and preformatted examples from Reader Mode to Markdown Studio.
+- Keep words and numbers separate when sending a short code example with a line break from Reader Mode to Markdown Studio.
+
 ## 1.3.3 · Keep earlier files and work across retries
 
 - Keep a recovered scan available to retry if it cannot open. When quitting interrupts a batch, offer the remaining work without repeating finished or cancelled items.
@@ -11,7 +18,7 @@
 - Computer Care: open any folder from **Space** with **Browse folders**. Show an item in its folder, always leave it, or move something from your own folders to Trash after a confirmation. System places, app data, libraries of photo, film and music apps and cloud folders have no Trash button. A folder that holds something you always leave stays too.
 - Computer Care: compare the files in your own folders without choosing a folder first. Copies can be up to 16 GiB each, and the review suggests which one to keep and why. HEIC photos, turned or resized photos and similar videos are found too, and never chosen for you.
 - Computer Care: on a Mac, see the local Time Machine snapshots and ask macOS to remove older ones.
-- Computer Care: one check now finds old caches and logs of many more apps on Mac, Windows and Linux. A cache is left alone while its app is open, and the review says what comes back.
+- Computer Care: one check now finds old caches and logs of many more apps on Mac, Windows and Linux. The cache of a browser, editor or chat app is left alone while it is open, and the review says what comes back. Old logs, crash reports and temporary files are never chosen for you.
 - Computer Care: with access to personal folders, the check also finds build folders of projects you have not touched for 30 days and old installers in Downloads. Nothing in this group is chosen for you. It moves to Trash as whole folders and can be restored.
 - Computer Care: reviewed extra copies, app leftovers and project builds can now move from Recovery to your system Trash after verifying that kept originals stay in place. Space returns once you empty Trash, and QuireHut offers to open it without ever emptying it.
 - Computer Care: compiled scripts and browser page caches now free space with one confirm button instead of typing DELETE, while package downloads keep typed DELETE. Safety Net adds an optional 7- or 30-day automatic release for rebuildable caches, faster batch moves, Windows browser block-file cache support when closed, and an editor activity check that ignores unrelated processes.

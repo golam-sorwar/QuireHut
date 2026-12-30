@@ -325,9 +325,9 @@ pub(crate) const RULES: &[Rule] = &[
         pattern: Pattern::OldLogs,
         min_days: 30,
         app_processes: &["code", "code helper", "visual studio code"],
-        risk: Risk::Rebuilds,
-        what_comes_back: "New logs are created when VS Code runs.",
-        disposal: Disposal::OneClickDelete,
+        risk: Risk::Review,
+        what_comes_back: "Apps write new logs, but the old ones do not come back. Keep them if you are looking into a problem.",
+        disposal: Disposal::TypedDelete,
         browser: false,
         needs_protected: true,
     },
@@ -339,9 +339,9 @@ pub(crate) const RULES: &[Rule] = &[
         pattern: Pattern::OldLogs,
         min_days: 30,
         app_processes: &["code", "code helper", "visual studio code"],
-        risk: Risk::Rebuilds,
-        what_comes_back: "New logs are created when VS Code runs.",
-        disposal: Disposal::OneClickDelete,
+        risk: Risk::Review,
+        what_comes_back: "Apps write new logs, but the old ones do not come back. Keep them if you are looking into a problem.",
+        disposal: Disposal::TypedDelete,
         browser: false,
         needs_protected: true,
     },
@@ -353,9 +353,9 @@ pub(crate) const RULES: &[Rule] = &[
         pattern: Pattern::OldLogs,
         min_days: 30,
         app_processes: &["code", "code helper", "visual studio code"],
-        risk: Risk::Rebuilds,
-        what_comes_back: "New logs are created when VS Code runs.",
-        disposal: Disposal::OneClickDelete,
+        risk: Risk::Review,
+        what_comes_back: "Apps write new logs, but the old ones do not come back. Keep them if you are looking into a problem.",
+        disposal: Disposal::TypedDelete,
         browser: false,
         needs_protected: true,
     },
@@ -367,9 +367,9 @@ pub(crate) const RULES: &[Rule] = &[
         pattern: Pattern::OldLogs,
         min_days: 30,
         app_processes: &["cursor", "cursor helper"],
-        risk: Risk::Rebuilds,
-        what_comes_back: "New logs are created when Cursor runs.",
-        disposal: Disposal::OneClickDelete,
+        risk: Risk::Review,
+        what_comes_back: "Apps write new logs, but the old ones do not come back. Keep them if you are looking into a problem.",
+        disposal: Disposal::TypedDelete,
         browser: false,
         needs_protected: true,
     },
@@ -381,9 +381,9 @@ pub(crate) const RULES: &[Rule] = &[
         pattern: Pattern::OldLogs,
         min_days: 30,
         app_processes: &["cursor", "cursor helper"],
-        risk: Risk::Rebuilds,
-        what_comes_back: "New logs are created when Cursor runs.",
-        disposal: Disposal::OneClickDelete,
+        risk: Risk::Review,
+        what_comes_back: "Apps write new logs, but the old ones do not come back. Keep them if you are looking into a problem.",
+        disposal: Disposal::TypedDelete,
         browser: false,
         needs_protected: true,
     },
@@ -395,9 +395,9 @@ pub(crate) const RULES: &[Rule] = &[
         pattern: Pattern::OldLogs,
         min_days: 30,
         app_processes: &["cursor", "cursor helper"],
-        risk: Risk::Rebuilds,
-        what_comes_back: "New logs are created when Cursor runs.",
-        disposal: Disposal::OneClickDelete,
+        risk: Risk::Review,
+        what_comes_back: "Apps write new logs, but the old ones do not come back. Keep them if you are looking into a problem.",
+        disposal: Disposal::TypedDelete,
         browser: false,
         needs_protected: true,
     },
@@ -899,9 +899,9 @@ pub(crate) const RULES: &[Rule] = &[
         pattern: Pattern::OldLogs,
         min_days: 30,
         app_processes: &[],
-        risk: Risk::Rebuilds,
-        what_comes_back: "Apps write fresh logs as they run.",
-        disposal: Disposal::OneClickDelete,
+        risk: Risk::Review,
+        what_comes_back: "Apps write new logs, but the old ones do not come back. Keep them if you are looking into a problem.",
+        disposal: Disposal::TypedDelete,
         browser: false,
         needs_protected: true,
     },
@@ -915,7 +915,7 @@ pub(crate) const RULES: &[Rule] = &[
         app_processes: &[],
         risk: Risk::Review,
         what_comes_back: "Close your apps first. An app can keep work here that you did not save.",
-        disposal: Disposal::OneClickDelete,
+        disposal: Disposal::TypedDelete,
         browser: false,
         needs_protected: false,
     },
@@ -955,9 +955,9 @@ pub(crate) const RULES: &[Rule] = &[
         pattern: Pattern::OldLogs,
         min_days: 30,
         app_processes: &[],
-        risk: Risk::Rebuilds,
-        what_comes_back: "Apps write fresh logs as they run.",
-        disposal: Disposal::OneClickDelete,
+        risk: Risk::Review,
+        what_comes_back: "Apps write new logs, but the old ones do not come back. Keep them if you are looking into a problem.",
+        disposal: Disposal::TypedDelete,
         browser: false,
         needs_protected: false,
     },
@@ -1890,6 +1890,11 @@ fn folder_facts(dir: &Path, private: bool, stop: &AtomicBool) -> Option<(u64, Sy
             } else if meta.is_file() {
                 let changed = meta.modified().ok()?;
                 latest = Some(latest.map_or(changed, |at| at.max(changed)));
+                // A file that a package store also holds keeps its space when this name goes.
+                #[cfg(unix)]
+                if std::os::unix::fs::MetadataExt::nlink(&meta) > 1 {
+                    continue;
+                }
                 total = total
                     .checked_add(meta.len())
                     .filter(|n| *n <= super::super::MAX_BYTES)?;
@@ -2160,7 +2165,11 @@ pub(super) fn discover_project_build_dirs(
             }
             continue;
         }
-        for entry in entries.flatten().take(128) {
+        for (at, entry) in entries.flatten().enumerate() {
+            if at == 1024 {
+                status = "Partial";
+                break;
+            }
             let path = entry.path();
             let name = entry.file_name();
             let name_str = name.to_string_lossy();
@@ -2460,6 +2469,14 @@ mod tests {
         let stop = AtomicBool::new(false);
         let (bytes, _) = folder_facts(&folder, true, &stop).unwrap();
         assert_eq!(bytes, 4, "a link adds nothing");
+        fs::create_dir(home.join("store")).unwrap();
+        write_old(&home.join("store/shared.js"), b"kept by the package store");
+        fs::hard_link(home.join("store/shared.js"), folder.join("shared.js")).unwrap();
+        assert_eq!(
+            folder_facts(&folder, true, &stop).unwrap().0,
+            4,
+            "a shared file frees nothing"
+        );
 
         let target = Target::new_folder(&folder, bytes, &folder.join("pkg/cli.js")).unwrap();
         let holder = ff_export::transfer::Root::new(&{
@@ -2543,6 +2560,23 @@ mod tests {
             // An app that keeps its cache open must be named, or the file must be a finished report.
             if rule.kind == Kind::Chromium {
                 assert!(!rule.app_processes.is_empty(), "{}", rule.name);
+            }
+        }
+    }
+
+    #[test]
+    fn logs_reports_and_temporary_files_wait_for_a_choice_and_a_typed_word() {
+        for rule in RULES {
+            if matches!(
+                rule.pattern,
+                Pattern::OldLogs | Pattern::CrashReports | Pattern::TemporaryFiles
+            ) {
+                assert_eq!(
+                    (rule.risk, rule.disposal),
+                    (Risk::Review, Disposal::TypedDelete),
+                    "{}",
+                    rule.name
+                );
             }
         }
     }

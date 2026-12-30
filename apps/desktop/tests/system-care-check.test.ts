@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mount, flushPromises, enableAutoUnmount } from '@vue/test-utils';
 import { cacheTotal, eligibleRows, findings, keyFor, recoveryTotal, summarise, verdict } from '@/lib/system-care/check';
+import { needsTypedDelete } from '@/lib/system-care/cleanup/impact';
 import { useCareRun } from '@/lib/system-care/careRun';
 import CareCheck from '@/components/system-care/CareCheck.vue';
 import type { CareItem } from '@/bindings/CareItem';
@@ -37,7 +38,7 @@ function reply(name: string, args: { browser?: boolean; plan?: string } = {}) {
     return { batch: 'batch-b', outcomes: [{ ...web, status: 'moved' }] };
   }
   if (name === 'careRestore') return { batch: 'batch-b', outcomes: [{ ...web, status: 'restored' }] };
-  if (name === 'careRecovery') return { batches: [], unavailable: 0 };
+  if (name === 'careRecovery') return { batches: [], unavailable: 0, released: 0 };
   return null;
 }
 enableAutoUnmount(afterEach);
@@ -102,8 +103,8 @@ describe('Care Check', () => {
     expect(
       cacheTotal({ ...plan(web), items: [], sources: [{ name: 'Firefox', count: 0, status: 'In use or locked' }] }),
     ).toBeNull();
-    expect(recoveryTotal({ batches: [], unavailable: 1 })).toBeNull();
-    expect(recoveryTotal({ batches: [], unavailable: 0 })).toBe(0);
+    expect(recoveryTotal({ batches: [], unavailable: 1, released: 0 })).toBeNull();
+    expect(recoveryTotal({ batches: [], unavailable: 0, released: 0 })).toBe(0);
     expect(findings({ privacy: null }, [], false).find((r) => r.id === 'privacy')!.value).toBe('Not fully checked');
   });
   it('does not offer undo for an unreported or mismatched file identifier', () => {
@@ -234,13 +235,36 @@ describe('Care Check', () => {
     ]);
   });
 
+  it('lets one installer stay while another one moves', async () => {
+    const first: CareItem = { ...sample, id: 'd', name: 'Downloads / First.dmg', source: 'Old installers' };
+    const second: CareItem = { ...sample, id: 'e', name: 'Downloads / Second.dmg', source: 'Old installers' };
+    call.mockImplementation(async (name, args) =>
+      name === 'careFolders' ? { ...plan(first), items: [first, second] } : reply(name, args),
+    );
+    const w = open();
+    await w.get('[data-testid=sc-start-check]').trigger('click');
+    await flushPromises();
+    await w.get('[data-testid=sc-check-cleanup]').trigger('click');
+    const press = (label: string) =>
+      w
+        .findAll('button')
+        .find((b) => b.text() === label)!
+        .trigger('click');
+    if (w.findAll('button').some((b) => b.text() === 'Individual files')) await press('Individual files');
+    await press('Build folders and installers');
+    expect(w.text()).toContain('Second.dmg');
+    await w.findAll('[data-testid=sc-check-item]')[1]!.setValue(true);
+    expect(w.text()).toContain('1 selected');
+  });
+
   it('keeps whole folders and installers apart, never chooses them, and only moves them to the Trash', async () => {
     const build: CareItem = { ...sample, id: 'c', name: 'demo / node_modules', source: 'Project builds · demo' };
     const installer: CareItem = { ...sample, id: 'd', name: 'Downloads / Example.dmg', source: 'Old installers' };
     const temp: CareItem = { ...sample, id: 'e', name: 'Cache item', source: 'Windows temp files' };
     const logs: CareItem = { ...sample, id: 'f', name: 'Cache item', source: 'App logs' };
+    const gpu: CareItem = { ...sample, id: 'g', name: 'Cache item', source: 'VS Code · GPU cache' };
     call.mockImplementation(async (name, args) => {
-      if (name === 'careCaches') return args.browser ? null : { ...plan(temp), items: [temp, logs] };
+      if (name === 'careCaches') return args.browser ? null : { ...plan(temp), items: [temp, logs, gpu] };
       if (name === 'careFolders') return { ...plan(build), items: [build, installer] };
       if (name === 'careApply') return { batch: 'batch-c', outcomes: [{ ...build, status: 'moved' }] };
       if (name === 'careTrashItems') return { batch: 'batch-c', outcomes: [{ ...build, status: 'trashed' }] };
@@ -258,7 +282,8 @@ describe('Care Check', () => {
     });
     await run.start();
     // Only what rebuilds itself is chosen.
-    expect(run.keys.value).toEqual(['f']);
+    expect(run.keys.value).toEqual(['g']);
+    expect(needsTypedDelete([temp]) && needsTypedDelete([logs])).toBe(true);
     run.keys.value = ['c'];
     run.review();
     run.confirmed.value = true;

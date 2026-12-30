@@ -6,9 +6,9 @@ import { Desk } from '@/lib/markdown/desk';
 import { put } from '@/lib/markdown/text';
 
 /** What the engine was asked, with the way to answer it. */
-const asked: { ask: MarkdownAsk; answer: (r: unknown) => void }[] = [];
+const asked: { ask: MarkdownAsk; answer: (r: unknown) => void; fail: () => void }[] = [];
 vi.mock('@/lib/bridge', () => ({
-  call: (_: string, { ask }: { ask: MarkdownAsk }) => new Promise((answer) => asked.push({ ask, answer })),
+  call: (_: string, { ask }: { ask: MarkdownAsk }) => new Promise((answer, fail) => asked.push({ ask, answer, fail })),
 }));
 vi.mock('@/lib/store', () => ({ report: vi.fn(), settings: {} }));
 
@@ -60,6 +60,107 @@ describe('a document that is written while the engine works', () => {
     const own = d.saveAs('own');
     asked[2]!.answer(saved);
     await own;
+    expect(d.saved.value).toBe(true);
+  });
+  it('never saves an earlier article after an edit and its repair fail', async () => {
+    const d = desk('Draft', false);
+    write(d, ' A');
+    const attempt = d.saveAs('first').then(
+      () => 'saved',
+      () => 'refused',
+    );
+    await pass(1);
+    asked[0]!.fail();
+    await pass(1);
+    asked[1]!.answer({ answer: { type: 'text', data: 'Draft' } });
+    await pass(1);
+    asked[2]!.fail();
+    await pass(1);
+    expect(asked.map((a) => a.ask.act)).not.toContain('saveAs');
+    expect(await attempt).toBe('refused');
+    expect(d.saved.value).toBe(false);
+    expect(d.lines.all()).toBe('Draft A');
+
+    const retry = d.saveAs('second');
+    await pass(1);
+    write(d, ' B');
+    asked[3]!.answer({ answer: { type: 'text', data: 'Draft' } });
+    await pass(1);
+    expect(words(4)).toEqual(['Draft A B']);
+    asked[4]!.answer(patch);
+    await pass(1);
+    asked[5]!.answer({ answer: { type: 'frame', data: { parts: [], headings: [], diagnostics: [], meta: [], state } } });
+    await pass(1);
+    expect(asked[6]!.ask.act).toBe('saveAs');
+    asked[6]!.answer(saved);
+    expect((await retry).state).toBe('saved');
+    await pass(1);
+    expect(asked).toHaveLength(7);
+    expect(d.lines.all()).toBe('Draft A B');
+    expect(d.saved.value).toBe(true);
+  });
+  it('marks Undo as unsaved before the engine answers', async () => {
+    const d = desk('Draft');
+    write(d, 'A');
+    await pass(1);
+    asked[0]!.answer(patch);
+    await pass(1);
+    const done = d.save();
+    asked[1]!.answer(saved);
+    await done;
+    expect(d.saved.value).toBe(true);
+    await d.undo();
+    expect(d.lines.all()).toBe('Draft');
+    expect(d.saved.value).toBe(false);
+  });
+  it('does not undo a newer Redo while waiting for recovered history', async () => {
+    const d = desk('AB');
+    const history = {
+      ...patch,
+      answer: { type: 'patch', data: [{ ...patch.answer.data[0], state: { ...state, undo: true } }, null] },
+    };
+    d.edit(put(0, 0, 'X'));
+    await pass(1);
+    asked[0]!.answer(history);
+    await pass(1);
+    await d.undo();
+    await pass(1);
+    const pending = d.undo();
+    await d.redo();
+    asked[1]!.answer(history);
+    await pass(1);
+    asked[2]!.answer(history);
+    await pass(1);
+    expect(asked).toHaveLength(3);
+    await pending;
+    expect(d.lines.all()).toBe('XAB');
+    await d.undo();
+    expect(d.lines.all()).toBe('AB');
+  });
+  it('waits for the displayed text if the reply to a recovered Undo is lost', async () => {
+    const d = desk('Draft A');
+    d.state.value = { ...d.state.value, undo: true };
+    const undo = d.undo();
+    await pass(1);
+    expect(words(0)).toEqual(['undo']);
+    const done = d.save();
+    expect(asked).toHaveLength(1);
+    asked[0]!.fail();
+    await pass(1);
+    asked[1]!.answer({ answer: { type: 'text', data: 'Draft' } });
+    await pass(1);
+    expect(words(2)).toEqual(['Draft A']);
+    asked[2]!.answer(patch);
+    await pass(1);
+    asked[3]!.answer({
+      answer: { type: 'frame', data: { parts: [], headings: [], diagnostics: [], meta: [], state } },
+      saved: false,
+    });
+    await pass(1);
+    expect(asked[4]!.ask.act).toBe('save');
+    asked[4]!.answer(saved);
+    await Promise.all([done, undo]);
+    expect(d.lines.all()).toBe('Draft A');
     expect(d.saved.value).toBe(true);
   });
   it('is saved before letters that were written after the command', async () => {

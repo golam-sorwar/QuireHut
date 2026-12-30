@@ -1132,24 +1132,34 @@ mod tests {
         let (output, mut input) = std::io::pipe().unwrap();
         let writer = std::thread::spawn(move || {
             let overhead = article("a", "x").unwrap().len() - 1;
-            let exact = article("a", &"y".repeat(MAX_STUDIO_HANDOFF_BYTES - overhead)).unwrap();
-            input.write_all(exact.as_bytes()).unwrap();
+            let mut text = "y".repeat(8 * 1024 * 1024 - overhead);
+            let mut frame = article("a", &text).unwrap();
+            input.write_all(frame.as_bytes()).unwrap();
+            text.push('z');
+            assert_eq!(article("a", &text), Err(TOO_LONG));
+            // Valid JSON one byte over the limit, including its final newline.
+            frame.insert(frame.len() - 1, ' ');
+            input.write_all(frame.as_bytes()).unwrap();
+            input.write_all(article("Next", "東京").unwrap().as_bytes()).unwrap();
             input.write_all(&vec![b'a'; MAX_STUDIO_HANDOFF_BYTES + 1]).unwrap();
             input.write_all(b"close:1:clear\nclose:1:stay\n").unwrap();
         });
-        let mut sizes = vec![];
+        let mut count = 0;
         frames(BufReader::new(output), |line| {
-            if sizes.is_empty() {
-                assert!(parse_studio_handoff(line).is_some());
-            } else {
-                assert_eq!(line, "close:1:stay\n");
+            match count {
+                0 => {
+                    assert_eq!(line.len(), 8 * 1024 * 1024);
+                    assert!(parse_studio_handoff(line).is_some());
+                }
+                1 => assert_eq!(parse_studio_handoff(line).unwrap().markdown, "東京"),
+                _ => assert_eq!(line, "close:1:stay\n"),
             }
-            sizes.push(line.len());
+            count += 1;
         });
         writer.join().unwrap();
         #[cfg(unix)]
         assert!(child.wait().unwrap().success());
-        assert_eq!(sizes, [MAX_STUDIO_HANDOFF_BYTES, 13]);
+        assert_eq!(count, 3);
     }
 
     #[test]

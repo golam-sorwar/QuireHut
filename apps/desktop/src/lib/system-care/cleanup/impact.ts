@@ -16,7 +16,6 @@ export function rebuildableCache(source: string) {
   return (
     source.endsWith(' · compiled scripts') ||
     source.endsWith(' · GPU cache') ||
-    source.endsWith(' · old logs') ||
     ['Chrome · ', 'Chromium · ', 'Edge · ', 'Brave · ', 'Vivaldi · ', 'Arc · ', 'Opera · ', 'Firefox · ', 'Safari · '].some(
       (prefix) => source.startsWith(prefix),
     ) ||
@@ -26,9 +25,6 @@ export function rebuildableCache(source: string) {
       'Discord · cache',
       'Teams · cache',
       'Obsidian · cache',
-      'App logs',
-      'Windows temp files',
-      'Linux app logs',
       'Thumbnail cache · verified',
       'Flatpak font and shader caches',
       'Go build cache',
@@ -39,6 +35,10 @@ export function rebuildableCache(source: string) {
   );
 }
 
+export function oldLogs(source: string) {
+  return source.endsWith(' · old logs') || source === 'App logs' || source === 'Linux app logs';
+}
+
 export function needsTypedDelete(items: readonly CareItem[]) {
   return !items.length || items.some((item) => !rebuildableCache(item.source));
 }
@@ -47,11 +47,14 @@ export function consequence(source: string, browser: boolean, leftover: boolean)
   if (browser) return 'Pages may need a fresh download.';
   if (leftover) return 'Keep if you plan to reinstall.';
   if (source === 'Old installers') return 'An .exe or .AppImage may be the app itself. Keep anything you still run.';
-  if (source.startsWith('Project builds')) return 'The next build will take longer.';
+  if (source.startsWith('Project builds'))
+    return 'The next build will take longer. Files shared with a package store are not counted, because they free no space.';
   if (source === 'Xcode · DerivedData') return 'Xcode builds and indexes this project again. That can take a while.';
   if (['CocoaPods cache', 'Yarn downloads'].includes(source)) return 'The next install downloads these packages again.';
   if (['Diagnostic reports', 'Windows crash dumps', 'Windows error reports'].includes(source))
     return 'Nothing makes these again. Keep them if you are still looking into a crash.';
+  if (oldLogs(source))
+    return 'Apps write new logs, but the old ones do not come back. Keep them if you are looking into a problem.';
   if (source === 'Windows temp files') return 'Close your apps first. An app can keep work here that you did not save.';
   if (source === 'Thumbnail cache · verified') return 'Originals were verified; thumbnails regenerate automatically.';
   if (source.startsWith('Thumbnail cache')) return 'Missing originals can prevent a rebuild.';
