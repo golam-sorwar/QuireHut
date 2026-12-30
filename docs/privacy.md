@@ -52,7 +52,7 @@ An unexpected shutdown keeps retained recovery copies when **Keep unfinished wor
 
 The app review looks at names in standard locations and can display publisher, size and recorded use where available. It can match a data folder to a current or earlier app label without displaying unrelated folder names. Leaving the panel clears the two readings. A privacy comparison you choose to keep also clears when you leave its panel. A saved job speed remains in Settings.
 
-App removal uses macOS Trash (or Finder for App Store apps), Windows Installer, verified Windows app uninstallers or Flatpak when supported. Related files and app reset match by verified app identifier rather than display name, preserve shared containers used by other apps and move selected items to your system Trash. Turning your own account login items off and back on updates only your account’s startup entries. Quitting a running app or running a user-level repair works only on this computer without administrator rights.
+App removal uses macOS Trash or Finder, Windows Installer, an app’s own uninstaller or Flatpak. An uninstaller is the app maker’s program and can do more than QuireHut asks, including using the network. Looking for other files of an app reads folder names in your account and needs your permission for protected app data. Only an identifier, a type and a size are shown. Chosen files go to Trash. Login item changes affect only your account.
 
 Clearing history or deleting a file does not securely erase a disk or its backups.
 
