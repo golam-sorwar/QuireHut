@@ -495,6 +495,14 @@ const flows = {
     await room('Clean up');
     assert.equal(await iconMotion('[aria-selected=true] > .care-object'), 'care-arrive');
     assert.equal(await iconMotion('.room-scene .figure .care-object'), 'care-arrive');
+    // High contrast takes away the moving light and nothing else.
+    const light = care.locator('.room-scene .icon-inner');
+    await light.waitFor();
+    const theme = await page.evaluate(() => document.documentElement.dataset.theme);
+    await page.evaluate(() => (document.documentElement.dataset.theme = 'contrast'));
+    await light.waitFor({ state: 'hidden' });
+    assert.ok(await care.locator('.room-scene .figure .care-object').isVisible(), 'high contrast hides the application');
+    await page.evaluate((name) => (document.documentElement.dataset.theme = name), theme);
     await active.getByTestId('sc-all-tools').click();
     assert.equal(await iconMotion('.choice:visible .tile'), 'care-arrive');
     if (process.platform !== 'win32') {
