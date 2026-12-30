@@ -444,6 +444,10 @@ export function note(w: Warning): string {
       .join(', ')}`;
   if (w.code === 'columns-unused') return `Columns without a matching field: ${w.detail}`;
   if (w.code === 'font-similar') return `A similar font was used in place of ${w.detail}`;
+  if (w.code === 'table-split')
+    return w.detail
+      ? `The table below was not moved, because ${w.detail}`
+      : 'The table below was not moved, because it would be split';
   if (w.code === 'archive-removed') return `Removed for archiving: ${w.detail}`;
   if (w.code === 'numbers-differ') return `Numbers differ in ${w.detail}`;
   if (w.code === 'references-differ') return `A reference or address differs in ${w.detail}`;

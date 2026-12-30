@@ -16,6 +16,7 @@
 - Choose which requests appear in a Markdown, HTML or PDF guide. Test, copy and move values in a pasted JSON patch.
 - Include a paragraph only for recipients who match a condition. Keep the selected recipient in view beside the letter preview.
 - Open a plain text file as a Word copy, check common English typos offline and add comments beside existing ordinary Word comments.
+- Keep table rows together when a longer paragraph moves content below it in Flexible layout, or show a warning when there is not enough room.
 - See which mock route replied. Check selected live messages and save a report without message text or check values.
 - Back up saved notes and their pictures in a ZIP. Review missing files first. The copy is not encrypted.
 - Keep a whole row when two lists disagree about consent. Send just the filtered differences to a note.

@@ -2253,7 +2253,11 @@ fn rewrite(doc: &mut Doc, q: &Request, strict: bool) -> Result<TextDraft> {
     // A box made narrower or wider in its place makes room as well; one that went elsewhere does not.
     let same_place = (top - b.rows[0].y).abs() < 0.05;
     if q.push && carried.is_none() && same_place && grown > 0.01 {
-        follow = crate::object::make_room(&c, &all, which[which.len() - 1], &geo, grown);
+        let room = crate::object::make_room(&c, &all, which[which.len() - 1], &geo, grown);
+        if let Some(reason) = room.blocked {
+            doc.warn("table-split", reason);
+        }
+        follow = room.follow;
     }
     let mut clash = false;
     if !lines.is_empty() {

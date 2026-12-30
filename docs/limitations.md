@@ -24,7 +24,7 @@ Letter previews show just the words. Check a saved letter before sharing. Tables
 
 ## PDFs
 
-- **Editing text.** Tables are edited one cell at a time. With **Flexible** layout, a longer paragraph above a table can move only some of its columns, and QuireHut does not warn you. Look at the page before you choose **Apply**, or keep **Preserve**. Text that runs from top to bottom can't be edited. If a font is missing, QuireHut suggests a similar one and lets you decide.
+- **Editing text.** Tables are edited one cell at a time. With **Flexible** layout, a longer paragraph above a table moves the whole table when there is room. If there is not enough room, QuireHut leaves the table in place and shows a warning. Look at the page before you choose **Apply**, or keep **Preserve**. Text that runs from top to bottom can't be edited. If a font is missing, QuireHut suggests a similar one and lets you decide.
 - **Target file size.** QuireHut shrinks PDFs and pictures toward the size you enter, not as a guarantee for every file. If a PDF can't reach a tiny limit while keeping selectable text, it shows the smallest tested result and optional page-image rebuild.
 - **Scanned text.** Rebuilt text uses a similar font, not the exact letters of the scan. Text over a photograph can't be rebuilt.
 - **Tables from a scan.** Each word becomes one cell. A name with two words may take two columns. Check the whole page before sending it. Use text instead if the columns do not line up.
