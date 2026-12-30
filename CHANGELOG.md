@@ -3,6 +3,7 @@
 ## Unreleased · Work across studios
 
 - Take a picture of an area or a whole screen from a still picture of it on Mac. Adjust the edges, type an exact size, take the same area again or copy a colour. If the overlay can't open, the system picker opens and QuireHut says why. On Windows and Linux the system picker stays the usual way.
+- Say so when a Mac has not allowed QuireHut to see the screen. Before, drawing an area ended without a picture and without a word.
 - Copy, save, mark, pin, read or discard a new picture from a small card. Choose its corner and how long it stays in **Settings → Capture**.
 - Mark a capture with arrows, shapes, text, numbers and covers and change the marks later. Every copy you save or share leaves out what is covered, and open pins and cards change at once.
 - Put a frame and background around a picture and keep up to 20 pictures pinned above other windows.

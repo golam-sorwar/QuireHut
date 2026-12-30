@@ -13,7 +13,7 @@ use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
     CGBitmapContextCreate, CGColorSpace, CGContext, CGDirectDisplayID, CGDisplayBounds, CGDisplayCopyDisplayMode,
     CGDisplayMode, CGDisplayPixelsHigh, CGDisplayPixelsWide, CGImage, CGImageAlphaInfo, CGMainDisplayID,
-    CGPreflightScreenCaptureAccess,
+    CGPreflightScreenCaptureAccess, CGRequestScreenCaptureAccess,
 };
 use objc2_core_media::CMSampleBuffer;
 use objc2_foundation::{NSArray, NSError, NSProcessInfo};
@@ -61,6 +61,23 @@ pub(crate) fn backend() -> Backend {
 
 pub(crate) fn application_authorized() -> bool {
     CGPreflightScreenCaptureAccess()
+}
+
+/// Lets macOS ask the person and list this application in System Settings. It answers without waiting for them.
+pub(crate) fn ask_for_access() {
+    CGRequestScreenCaptureAccess();
+}
+
+/// What it means that the system tool left no picture. It ends with 1 after Escape and also when it was refused,
+/// and only a refusal is explained on its error output.
+fn without_picture(ended_well: bool, code: Option<i32>, said: &str, authorized: bool) -> Result<()> {
+    if !authorized {
+        return Err(FfError::PermissionDenied);
+    }
+    if said.trim().is_empty() && (ended_well || code == Some(1)) {
+        return Ok(());
+    }
+    Err(FfError::invalid("screen capture failed"))
 }
 
 pub(crate) fn ability_for(backend: Backend, authorized: bool, tool: bool) -> CaptureAbility {
@@ -842,16 +859,20 @@ pub(crate) fn run_macos_screencapture(broker: &Broker, req: &NativeShotRequest) 
         .tempdir_in(broker.capture_staging())?;
     let tmp_path = staging.path().join("screen.png");
     let args = build_macos_screencapture_args(req, &tmp_path);
-    let status = std::process::Command::new("/usr/sbin/screencapture")
+    let ended = std::process::Command::new("/usr/sbin/screencapture")
         .args(&args)
-        .status()
+        .output()
         .map_err(|_| FfError::invalid("screencapture unavailable"))?;
 
     if !tmp_path.is_file() || std::fs::metadata(&tmp_path).map(|m| m.len()).unwrap_or(0) == 0 {
-        if status.success() || status.code() == Some(1) {
-            return Ok(serde_json::Value::Null);
-        }
-        return Err(FfError::invalid("screen capture failed"));
+        let said = String::from_utf8_lossy(&ended.stderr);
+        without_picture(
+            ended.status.success(),
+            ended.status.code(),
+            &said,
+            application_authorized(),
+        )?;
+        return Ok(serde_json::Value::Null);
     }
 
     broker.import_capture(&tmp_path, "png", req.label.clone())
@@ -1023,6 +1044,23 @@ mod tests {
         assert_eq!(backend_for(13, 6, 0), Backend::Stream);
         assert_eq!(backend_for(12, 3, 0), Backend::Stream);
         assert_eq!(backend_for(12, 2, 0), Backend::Tool);
+    }
+
+    #[test]
+    fn a_refused_picture_is_never_taken_for_a_cancelled_one() {
+        let refused = "could not create image from rect";
+        assert_eq!(
+            without_picture(false, Some(1), refused, false),
+            Err(FfError::PermissionDenied)
+        );
+        assert_eq!(
+            without_picture(false, Some(1), "", false),
+            Err(FfError::PermissionDenied)
+        );
+        assert!(without_picture(false, Some(1), refused, true).is_err());
+        assert_eq!(without_picture(false, Some(1), "", true), Ok(()));
+        assert_eq!(without_picture(true, Some(0), "", true), Ok(()));
+        assert!(without_picture(false, Some(2), "", true).is_err());
     }
 
     #[test]

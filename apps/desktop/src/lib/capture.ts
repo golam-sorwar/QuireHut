@@ -1268,7 +1268,7 @@ const setsUp = (action: string) => SETUP_ACTIONS.has(action) || action.startsWit
 export function overlayProblem(reason: OverlayRefusal): string {
   if (reason === 'permission')
     return mac
-      ? 'QuireHut has no permission for Screen & System Audio Recording in System Settings, so the system picker opens instead.'
+      ? 'The system picker opens instead, because QuireHut is not allowed under System Settings → Privacy & Security → Screen & System Audio Recording.'
       : 'This computer has not allowed QuireHut to see the screen, so the system picker opens instead.';
   if (reason === 'system') return 'The screen overlay does not work on this system, so the system picker opens instead.';
   if (reason === 'failed') return 'The screen overlay could not open, so the system picker opens instead.';

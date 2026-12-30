@@ -4,8 +4,8 @@ export type ShotSource = 'area' | 'window' | 'display';
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, toRef } from 'vue';
 import type { OpenedFile } from '@/bindings/OpenedFile';
-import { native, nativeCaptureShot, type NativeCaptureCapabilities } from '@/lib/bridge';
-import { mediaProblem, takePicture, type Host, type Screen, type Sink } from '@/lib/capture';
+import { AppError, native, nativeCaptureShot, type NativeCaptureCapabilities } from '@/lib/bridge';
+import { mediaProblem, overlayProblem, takePicture, type Host, type Screen, type Sink } from '@/lib/capture';
 import { createStitchStream, type StitchResult, type StitchStream } from '@/lib/stitch';
 import { notify, report, settings } from '@/lib/store';
 import type { CaptureTakes } from '../takes';
@@ -54,6 +54,8 @@ async function shoot() {
   shooting.value = true;
   abandon = false;
   shotProblem.value = '';
+  let refused = '';
+  let wait = delay.value;
   try {
     if (nativeCaps.value?.nativeScreenshot && native) {
       if (delay.value > 0 && shotSource.value !== 'display') {
@@ -72,29 +74,37 @@ async function shoot() {
         hideWindow: hideWindowOnShot.value,
         delaySeconds: shotSource.value === 'display' ? delay.value : 0,
         label: `Screenshot (${shotSource.value})`,
+      }).catch((e) => {
+        if (!(e instanceof AppError) || e.info.code !== 'permissionDenied') throw e;
+        refused = overlayProblem('permission');
+        return null;
       });
-      if (!res || gone) return;
-      takes.registerTake({
-        take: res.take,
-        kind: 'screenshot',
-        file: res.file,
-        status: 'unsaved',
-        createdAt: Date.now(),
-        width: res.width,
-        height: res.height,
-        bytes: res.bytes,
-        label: `Screenshot (${shotSource.value})`,
-      });
-      await props.show(res.file, res.take, false);
-      emit('inspect');
-      if (autoCopyShot.value) void takes.copyTake(res.take, false);
-      return;
+      if (gone || (!res && !refused)) return;
+      if (res) {
+        takes.registerTake({
+          take: res.take,
+          kind: 'screenshot',
+          file: res.file,
+          status: 'unsaved',
+          createdAt: Date.now(),
+          width: res.width,
+          height: res.height,
+          bytes: res.bytes,
+          label: `Screenshot (${shotSource.value})`,
+        });
+        await props.show(res.file, res.take, false);
+        emit('inspect');
+        if (autoCopyShot.value) void takes.copyTake(res.take, false);
+        return;
+      }
+      notify('Using the system picker', refused);
+      if (shotSource.value !== 'display') wait = 0;
     }
 
     const shot = await takePicture(
       host,
       sink,
-      delay.value,
+      wait,
       (left) => (countdown.value = left),
       () => abandon || gone,
     );
@@ -115,7 +125,10 @@ async function shoot() {
     if (autoCopyShot.value) void takes.copyTake(shot.take, false);
   } catch (e) {
     const ours = typeof e === 'object' && e !== null && 'info' in e;
-    if (ours) report(e);
+    if (refused)
+      shotProblem.value =
+        'No picture was taken. Allow QuireHut under System Settings → Privacy & Security → Screen & System Audio Recording, then open QuireHut again.';
+    else if (ours) report(e);
     else shotProblem.value = mediaProblem(e, 'screen');
   } finally {
     countdown.value = 0;

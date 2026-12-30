@@ -491,7 +491,8 @@ async function captureSource(source: ShotSource, how: 'overlay' | 'picker' | 're
     const why = await nativeOverlayOpen(source === 'display' ? 'screen' : 'area');
     if (!why) return;
     const said = overlayProblem(why);
-    if (said) notify('Using the system picker', said);
+    // The stage says it itself when the system refuses its own tool for the same reason.
+    if (said && !(why === 'permission' && nativeCaps.value?.nativeScreenshot)) notify('Using the system picker', said);
   }
   if (canTakeShot.value) void shotStage.value?.shoot();
 }

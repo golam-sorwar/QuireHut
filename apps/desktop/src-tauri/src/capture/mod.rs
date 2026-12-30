@@ -531,6 +531,11 @@ pub async fn capture_native_shot(
     request: NativeShotRequest,
 ) -> Result<serde_json::Value, FfError> {
     shot_summary(&request)?;
+    // Without the permission the system still lets a person draw an area and then hands over nothing.
+    if !mac::still::application_authorized() {
+        mac::still::ask_for_access();
+        return Err(FfError::PermissionDenied);
+    }
     let was_visible = app
         .get_webview_window("main")
         .and_then(|w| w.is_visible().ok())
