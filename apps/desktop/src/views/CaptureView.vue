@@ -30,7 +30,7 @@ import FramePanel from '@/capture/frame/FramePanel.vue';
 import { DEFAULT_FRAME_CONFIG, cloneFrameConfig, toFrameOperation, type FrameConfig } from '@/capture/frame/frame';
 import MarkView from '@/capture/marks/MarkView.vue';
 import RedactPanel from '@/capture/redact/RedactPanel.vue';
-import { DEFAULT_REDACT_MODE, type RedactBox, type RedactMode } from '@/capture/redact/redact';
+import { coveredAreas, type CoveredArea } from '@/capture/redact/redact';
 import { mediaUrl } from '@/lib/clip';
 import {
   native,
@@ -38,6 +38,7 @@ import {
   nativeCaptureMonitors,
   nativeOverlayOpen,
   nativePinOpen,
+  onCaptureLibrary,
   type NativeCaptureCapabilities,
   type NativeMonitor,
 } from '@/lib/bridge';
@@ -45,6 +46,7 @@ import {
   application,
   describeCapabilities,
   estimatedMbPerMinute,
+  overlayProblem,
   registerCaptureOwner,
   support,
   webview,
@@ -99,7 +101,7 @@ const exportFormat = ref<'png' | 'jpeg' | 'webp'>('png');
 const exportQuality = ref(90);
 const canTakeShot = computed(() => !can.picture || !!nativeCaps.value?.nativeScreenshot);
 
-/* ── Shared session and takes ── */
+/* ── Recording and takes ── */
 
 const session = useCaptureSession(props.host, props.sink);
 const { rec, activePreset, microphone, computer, onlyArea, running, dropping, recordingSaved, dropRecording } = session;
@@ -126,7 +128,7 @@ const markViewRef = useTemplateRef<InstanceType<typeof MarkView>>('markView');
 const takes = useTakes(sink, session, {
   openInspect: (file, take, alreadySaved) => {
     panelOpen.value = true;
-    void inspectStage.value?.show(file, take, alreadySaved);
+    return inspectStage.value?.show(file, take, alreadySaved);
   },
   openRecording: (take, file, saved, details) => recordStage.value?.showRecording(take, file, saved, details),
   setInspectMode: () => {
@@ -251,7 +253,7 @@ const counts = computed<Record<string, number>>(() => {
     all: list.length,
     pictures: list.filter((item) => item.kind === 'screenshot').length,
     videos: list.filter((item) => item.kind === 'recording').length,
-    guides: list.filter((item) => /scroll/i.test(item.label)).length,
+    scrolling: list.filter((item) => /scroll/i.test(item.label)).length,
     favourites: list.filter((item) => item.favourite).length,
     unsaved: list.filter((item) => item.status !== 'saved').length,
   };
@@ -297,7 +299,6 @@ const tools = computed<{ id: Tool; label: string; icon: IconName; hint: string; 
     { id: 'scrolling', label: 'Scrolling', icon: 'layers', hint: 'Stitch a scrolling page', available: !can.picture },
     { id: 'text', label: 'Text', icon: 'scan-text', hint: 'Read text from a picture', available: true },
     { id: 'colour', label: 'Colour', icon: 'text-colour', hint: 'Pick a colour from a picture', available: true },
-    // The capture guide has no engine on this version, so it is not offered.
     { id: 'record', label: 'Record', icon: 'video', hint: 'Record your screen', combo: 'capture-record', available: !can.record },
   ];
   return list.filter((item) => item.available);
@@ -365,8 +366,7 @@ const activeTakeId = ref('');
 const activeInitialMarks = ref<string | null>(null);
 const frameConfig = ref<FrameConfig>(cloneFrameConfig(DEFAULT_FRAME_CONFIG));
 const frameBusy = ref(false);
-const redactMode = ref<RedactMode>(DEFAULT_REDACT_MODE);
-const redactBoxes = ref<RedactBox[]>([]);
+const redactAreas = ref<CoveredArea[]>([]);
 const redactDismissed = ref(false);
 const redactBusy = ref(false);
 
@@ -403,32 +403,12 @@ function openFrame(take: string) {
 }
 async function openRedact(take: string) {
   activeTakeId.value = take;
-  redactBoxes.value = [];
+  redactAreas.value = [];
   if (sink.notes) {
     try {
-      const saved = (await sink.notes(take, 'marks')) as {
-        operations?: { op?: string; areas?: { x: number; y: number; w: number; h: number }[] }[];
-      } | null;
-      const areas: RedactBox[] = [];
-      let idx = 0;
-      for (const op of saved?.operations ?? []) {
-        if (op.op !== 'obscure' || !Array.isArray(op.areas)) continue;
-        for (const a of op.areas) {
-          areas.push({
-            id: `saved-${idx++}`,
-            kind: 'key',
-            label: `Area at ${Math.round(a.x)}, ${Math.round(a.y)} (${Math.round(a.w)} × ${Math.round(a.h)} px)`,
-            x: a.x,
-            y: a.y,
-            w: a.w,
-            h: a.h,
-            selected: true,
-          });
-        }
-      }
-      redactBoxes.value = areas;
-    } catch {
-      redactBoxes.value = [];
+      redactAreas.value = coveredAreas(await sink.notes(take, 'marks'));
+    } catch (e) {
+      report(e);
     }
   }
   activePanel.value = 'redact';
@@ -469,7 +449,7 @@ async function flattenHiddenParts() {
     await takes.refreshMarkedPicture(take, res?.marksVersion);
     words.clearWords(take);
     void takes.refreshStorage();
-    redactBoxes.value = [];
+    redactAreas.value = [];
     activePanel.value = 'none';
     notify('Hidden parts removed', 'The kept capture, preview and words were replaced without the hidden pixels.', 'info');
   } catch (err) {
@@ -499,32 +479,19 @@ async function saveTakeMarks(take: string, json: string) {
     throw err;
   }
 }
-async function tryNativeOverlay(overlayMode: string): Promise<boolean> {
-  if (!native || (!nativeCaps.value?.nativeScreenRecorder && !nativeCaps.value?.nativeScreenshot)) return false;
-  try {
-    const tokens = await nativeOverlayOpen({ mode: overlayMode });
-    return tokens.length > 0;
-  } catch {
-    return false;
-  }
-}
-function toggleRedactBox(id: string) {
-  redactBoxes.value = redactBoxes.value.map((box) => (box.id === id ? { ...box, selected: !box.selected } : box));
-}
-
-function captureSource(source: ShotSource, thenRead = false): void {
-  readAfterShot.value = thenRead;
+/** The screen overlay takes areas and screens. The system's own picker takes the rest and whatever the overlay cannot. */
+async function captureSource(source: ShotSource, how: 'overlay' | 'picker' | 'read' = 'overlay'): Promise<void> {
+  readAfterShot.value = how === 'read';
   shotSource.value = source;
   tool.value = source === 'display' ? 'screen' : source;
   mode.value = 'screenshot';
   selectedTake.value = '';
   panelOpen.value = true;
-  if (native && !thenRead) {
-    const overlayMode = source === 'display' ? 'screen' : source;
-    void tryNativeOverlay(overlayMode).then((opened) => {
-      if (!opened && canTakeShot.value) void shotStage.value?.shoot();
-    });
-    return;
+  if (native && how === 'overlay' && source !== 'window') {
+    const why = await nativeOverlayOpen(source === 'display' ? 'screen' : 'area');
+    if (!why) return;
+    const said = overlayProblem(why);
+    if (said) notify('Using the system picker', said);
   }
   if (canTakeShot.value) void shotStage.value?.shoot();
 }
@@ -577,8 +544,7 @@ function startRecording(): void {
   if (!running.value && !can.record) recordStage.value?.record();
 }
 function stopRecording(): void {
-  if (rec.phase === 'recording' || rec.phase === 'paused') void session.handleAction('stop');
-  else if (rec.phase === 'countdown') void session.handleAction('toggle-recording');
+  void session.handleAction('stop');
 }
 function togglePause(): void {
   void session.handleAction('toggle-pause');
@@ -632,18 +598,18 @@ const menus = computed<Record<string, readonly MenuEntry[]>>(() => {
         label: 'Take a screen picture',
         icon: 'crop',
         keys: label(combo('capture-shot')),
-        run: () => captureSource(shotSource.value),
+        run: () => void captureSource(shotSource.value, 'picker'),
         disabled: !canTakeShot.value,
       },
       {
         label: 'Capture area',
         icon: 'crop',
         keys: label(combo('capture-area')),
-        run: () => captureSource('area'),
+        run: () => void captureSource('area'),
         disabled: !canTakeShot.value,
       },
-      { label: 'Capture window', icon: 'browser', run: () => captureSource('window'), disabled: !canTakeShot.value },
-      { label: 'Capture screen', icon: 'desktop', run: () => captureSource('display'), disabled: !canTakeShot.value },
+      { label: 'Capture window', icon: 'browser', run: () => void captureSource('window'), disabled: !canTakeShot.value },
+      { label: 'Capture screen', icon: 'desktop', run: () => void captureSource('display'), disabled: !canTakeShot.value },
       { label: 'Scrolling capture', icon: 'layers', run: startScrollingCapture, disabled: !canTakeShot.value, divide: true },
       { label: 'Inspect a picture…', icon: 'search', run: openPicture },
     ],
@@ -688,7 +654,7 @@ const menus = computed<Record<string, readonly MenuEntry[]>>(() => {
         icon: 'mic-off',
         keys: label(combo('capture-mute')),
         run: () => void session.handleAction('toggle-mic'),
-        disabled: !recording && rec.phase !== 'idle',
+        disabled: !recording || !rec.microphone,
       },
     ],
     View: [
@@ -746,7 +712,7 @@ const summaryText = computed(() => {
   return p ? `${p.file.name} · ${p.full[0]} × ${p.full[1]} px` : 'No picture open';
 });
 
-/* ── Lifecycle & authoritative session action routing ── */
+/* ── Commands from the menu bar, shortcuts and small windows ── */
 
 function afterShot() {
   mode.value = 'inspect';
@@ -755,20 +721,42 @@ function afterShot() {
   if (inspectStage.value) void inspectStage.value.inspect.read();
 }
 
+/** Goes on with a picture that the overlay or its small card made. */
+async function goOn(what: string, take: string) {
+  if (what === 'mark') {
+    await takes.refreshStorage();
+    selectedTake.value = take;
+    await openMark(take);
+    return;
+  }
+  if (!(await takes.openAny(take))) {
+    notify('Capture not found', 'It is no longer in the library.', 'error');
+    return;
+  }
+  if (what === 'text') void inspectStage.value?.inspect.read();
+}
+
 function handleCaptureAction(action: string) {
   if (session.handleAction(action)) return;
   if (action === 'take-screenshot') {
     readAfterShot.value = false;
     mode.value = 'screenshot';
     void shotStage.value?.shoot();
-  } else if (action === 'capture-area' || action === 'capture-same-area') {
-    captureSource('area');
+  } else if (action === 'capture-area') {
+    void captureSource('area');
   } else if (action === 'capture-window') {
-    captureSource('window');
+    void captureSource('window');
   } else if (action === 'capture-screen') {
-    captureSource('display');
+    void captureSource('display');
   } else if (action === 'capture-text') {
-    captureSource('area', true);
+    void captureSource('area', 'read');
+  } else if (action === 'pick-area') {
+    void captureSource('area', 'picker');
+  } else if (action === 'pick-screen') {
+    void captureSource('display', 'picker');
+  } else if (action.startsWith('take:')) {
+    const [, what = '', take = ''] = action.split(':');
+    void goOn(what, take);
   } else if (action === 'start-recording' || action === 'toggle-recording') {
     mode.value = 'record';
     if (!running.value) recordStage.value?.record();
@@ -776,33 +764,23 @@ function handleCaptureAction(action: string) {
 }
 
 let stopActionListen: (() => void) | undefined;
-let stopCardListen: (() => void) | undefined;
+let stopLibraryListen: (() => void) | undefined;
+let gone = false;
 
 onMounted(async () => {
+  if (native) {
+    // A waiting command needs to know what this system can do.
+    nativeCaps.value = await nativeCaptureCapabilities();
+    monitors.value = await nativeCaptureMonitors();
+    const stop = await onCaptureLibrary(() => void takes.followLibrary());
+    if (gone) return stop();
+    stopLibraryListen = stop;
+  }
   stopActionListen = registerCaptureOwner(props.id, handleCaptureAction, {
     session: () => rec.sessionId,
     live: () => running.value,
     visible: () => activeId.value === props.id,
   });
-  if (native) {
-    nativeCaps.value = await nativeCaptureCapabilities();
-    monitors.value = await nativeCaptureMonitors();
-    const { listen: tauriListen } = await import('@tauri-apps/api/event');
-    stopCardListen = await tauriListen<{ action?: string; take?: string }>('capture-card-action', ({ payload }) => {
-      const take = payload?.take;
-      if (!take) return;
-      if (payload.action === 'mark') openMark(take);
-      else if (payload.action === 'pin') void pinTake(take);
-      else if (payload.action === 'text') {
-        const found = takes.sessionTakes.find((item) => item.take === take);
-        if (found) {
-          takes.openTake(found);
-          mode.value = 'inspect';
-          readAfterShot.value = true;
-        }
-      }
-    });
-  }
   void takes.refreshStorage().finally(() => (loadingTakes.value = false));
   const cleanDays = settings.capture.cleanAfterDays;
   if ([7, 30, 90].includes(cleanDays) && sink.clean) {
@@ -823,8 +801,9 @@ unsaved.set(
 );
 
 onBeforeUnmount(() => {
+  gone = true;
   stopActionListen?.();
-  stopCardListen?.();
+  stopLibraryListen?.();
   for (const t of takes.sessionTakes) {
     if (t.status === 'saved' && !takes.handed.has(t.take)) {
       void sink.drop(t.take).catch(() => undefined);
@@ -1073,17 +1052,14 @@ onBeforeUnmount(() => {
       </div>
       <FramePanel v-model="frameConfig" :can-sample-fill="false" />
     </ModalDialog>
-    <ModalDialog v-if="activePanel === 'redact' && activeTakeId" title="Hide private data" @close="activePanel = 'none'">
+    <ModalDialog v-if="activePanel === 'redact' && activeTakeId" title="Cover private data" @close="activePanel = 'none'">
       <RedactPanel
-        :boxes="redactBoxes"
-        :mode="redactMode"
+        :areas="redactAreas"
+        :busy="redactBusy"
         :notice-dismissed="redactDismissed"
-        :can-remove-permanently="redactBoxes.length > 0 && !redactBusy"
-        @update:mode="redactMode = $event"
-        @toggle-box="toggleRedactBox"
         @dismiss-notice="redactDismissed = true"
         @remove-permanently="void flattenHiddenParts()"
-        @scan="openMark(activeTakeId)"
+        @cover="openMark(activeTakeId)"
       />
     </ModalDialog>
     <ModalDialog v-if="dropping" title="Discard this recording?" @close="dropping = false">

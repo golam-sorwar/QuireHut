@@ -658,11 +658,11 @@ mod tests {
         assert!(old.check().is_ok());
         let mut changed = old.clone();
         changed.capture.native = ff_core::capture::NativeCapture::Off;
-        changed.capture.format = "mp4".into();
+        changed.capture.card_seconds = 9;
         let reopened: Settings = serde_json::from_slice(&serde_json::to_vec(&changed).unwrap()).unwrap();
         assert_eq!(reopened, changed);
         assert!(reopened.check().is_ok());
-        changed.capture.name_pattern = "\n".into();
+        changed.capture.card_corner = "\n".into();
         assert!(changed.check().is_err());
     }
     #[test]

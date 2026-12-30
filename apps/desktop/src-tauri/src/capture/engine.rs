@@ -1,11 +1,7 @@
-//! The system capture engine boundary and the pieces it returns.
-use ff_core::capture::{
-    CaptureAbilities, CaptureAbility, CaptureSource, CaptureState, RecordAsk, RecordState, SoundDevice, StillAsk,
-    TakePart,
-};
+//! The boundary to the system's own screen pictures, and what it returns.
+use ff_core::capture::{CaptureAbility, CaptureSource, CaptureState, StillAsk};
 use ff_core::Result;
 use serde::Serialize;
-use std::path::Path;
 use std::sync::Arc;
 
 /// One decoded screen picture. `rgba` holds four bytes per pixel.
@@ -20,20 +16,9 @@ pub struct Still {
 
 /// What the system can capture right now.
 pub trait Engine: Send + Sync {
-    fn abilities(&self) -> CaptureAbilities;
-    fn sources(&self) -> Result<Vec<CaptureSource>>;
-    fn microphones(&self) -> Result<Vec<SoundDevice>>;
+    /// Whether pictures of the screens are possible, with a reason when they are not.
+    fn ability(&self) -> CaptureAbility;
     fn stills(&self, ask: &StillAsk) -> Result<Vec<Still>>;
-    fn record(&self, ask: &RecordAsk, folder: &Path) -> Result<Box<dyn Running>>;
-}
-
-/// One recording that a capture engine is writing into a take folder.
-pub trait Running: Send {
-    fn state(&self) -> RecordState;
-    fn pause(&mut self, on: bool) -> Result<()>;
-    fn mute(&mut self, on: bool) -> Result<()>;
-    fn stop(self: Box<Self>) -> Result<Vec<TakePart>>;
-    fn cancel(self: Box<Self>);
 }
 
 pub(crate) fn ability(state: CaptureState, reason: &str) -> CaptureAbility {

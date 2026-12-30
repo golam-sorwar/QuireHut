@@ -127,6 +127,42 @@ export function useTakes(sink: Sink, session: CaptureSession, hooks: TakeHooks) 
     void fillPreviews();
   }
 
+  /** Follows what a small card saved or discarded while the page was open. */
+  async function followLibrary() {
+    if (sink.list) {
+      try {
+        const kept = new Map((await sink.list()).map((entry) => [entry.take, entry]));
+        for (const item of [...sessionTakes.value]) {
+          const entry = kept.get(item.take);
+          if (!entry) {
+            sessionTakes.value = sessionTakes.value.filter((other) => other.take !== item.take);
+            hooks.forgetPicture(item.take);
+          } else if (entry.status === 'saved' && item.status !== 'partial') {
+            item.status = 'saved';
+            hooks.markPictureSaved(item.take);
+          }
+        }
+      } catch {
+        // The list is advisory. Nothing is forgotten without it.
+      }
+    }
+    await refreshStorage();
+  }
+
+  /** Opens any kept capture, also one this page has not opened before. */
+  async function openAny(take: string): Promise<boolean> {
+    const open = sessionTakes.value.find((item) => item.take === take);
+    if (open) {
+      await openTake(open);
+      return true;
+    }
+    await refreshStorage();
+    const entry = diskTakes.value.find((item) => item.take === take);
+    if (!entry) return false;
+    await openRecoveredTake(entry);
+    return true;
+  }
+
   function takeItem(take: string): SessionTake | TakeEntry | undefined {
     return sessionTakes.value.find((t) => t.take === take) ?? diskTakes.value.find((t) => t.take === take);
   }
@@ -471,7 +507,7 @@ export function useTakes(sink: Sink, session: CaptureSession, hooks: TakeHooks) 
           return;
         }
       }
-      void hooks.openInspect(file, item.take, item.status === 'saved');
+      await hooks.openInspect(file, item.take, item.status === 'saved');
       hooks.setInspectMode();
     } else {
       hooks.openRecording(item.take, item.file, item.status === 'saved', item);
@@ -554,6 +590,8 @@ export function useTakes(sink: Sink, session: CaptureSession, hooks: TakeHooks) 
     saveAllUnsaved,
     openTake,
     openRecoveredTake,
+    openAny,
+    followLibrary,
   });
 }
 

@@ -139,9 +139,6 @@ impl Context<'_> {
 }
 
 pub fn run(work: &Work, progress: &(dyn Fn(&str, u32, Option<u32>) + Sync)) -> Result<Vec<Produced>> {
-    if let Some(Operation::RenderTake { plan }) = work.steps.first() {
-        return crate::media::studio::render(work, plan, progress);
-    }
     if let [Operation::Media { format, settings }] = work.steps.as_slice() {
         return crate::media::run(work, format, settings, progress);
     }

@@ -561,6 +561,8 @@ export interface NativeCaptureCapabilities {
   clipboardFile: boolean;
   nativeScreenRecorder: boolean;
   systemAudioNative: boolean;
+  /** Whether the screen overlay is on here unless a person chose otherwise. */
+  overlayByItself: boolean;
   globalShortcuts: boolean;
 }
 
@@ -667,53 +669,8 @@ export async function nativeCaptureVisibility(visible: boolean): Promise<boolean
   return invoke<boolean>('capture_window_visibility', { visible }).catch(() => false);
 }
 
-export interface CaptureSource {
-  id: string;
-  kind: 'screen' | 'window' | 'area';
-  name: string;
-  width: number;
-  height: number;
-  scale: number;
-  x: number;
-  y: number;
-}
-
-export interface CaptureSoundDevice {
-  id: string;
-  name: string;
-  isDefault: boolean;
-}
-
-export interface CaptureLevelAsk {
-  microphone?: string;
-}
-
-export interface CaptureLevel {
-  microphone: number;
-  computer: number;
-}
-
-export interface CaptureStartAsk {
-  mode: string;
-  source?: string;
-  area?: Area;
-  label?: string;
-}
-
-export interface CaptureKeysAsk {
-  take: string;
-}
-
-export interface CaptureKeyEntry {
-  ms: number;
-  text: string;
-  shown: boolean;
-}
-
-export interface OverlayOpenAsk {
-  mode: string;
-  label?: string;
-}
+/** Why the present picker takes the picture and not the screen overlay. */
+export type OverlayRefusal = 'off' | 'permission' | 'system' | 'failed';
 
 export interface OverlayDoneAsk {
   token: string;
@@ -721,16 +678,9 @@ export interface OverlayDoneAsk {
   cancel?: boolean;
 }
 
-export interface CardOpenAsk {
-  take?: string;
-  token?: string;
-}
-
 export interface CardActAsk {
   action: string;
   take?: string;
-  token?: string;
-  name?: string;
 }
 
 export interface PinOpenAsk {
@@ -752,59 +702,11 @@ export interface PinActAsk {
   clickThrough?: boolean;
 }
 
-export interface SideWindowAsk {
-  window: string;
-  open: boolean;
-  theme?: string;
-}
-
-export interface ScrollActAsk {
-  action: string;
-}
-
-export interface GuideActAsk {
-  action: string;
-  take?: string;
-}
-
-export async function nativeCaptureSources(): Promise<CaptureSource[]> {
-  if (!native) return [];
+/** Opens the screen overlay. Gives nothing when it opened, or why it did not. */
+export async function nativeOverlayOpen(mode: 'area' | 'screen'): Promise<OverlayRefusal | null> {
+  if (!native) return 'off';
   const { invoke } = await import('@tauri-apps/api/core');
-  return invoke<CaptureSource[]>('capture_sources').catch(() => []);
-}
-
-export async function nativeCaptureMicrophones(): Promise<CaptureSoundDevice[]> {
-  if (!native) return [];
-  const { invoke } = await import('@tauri-apps/api/core');
-  return invoke<CaptureSoundDevice[]>('capture_microphones').catch(() => []);
-}
-
-export async function nativeCaptureLevel(ask: CaptureLevelAsk = {}): Promise<CaptureLevel | null> {
-  if (!native) return null;
-  const { invoke } = await import('@tauri-apps/api/core');
-  return invoke<CaptureLevel>('capture_level', { ask }).catch(() => null);
-}
-
-export async function nativeCaptureStart(ask: CaptureStartAsk): Promise<CaptureSessionSnapshot | null> {
-  if (!native) return null;
-  const { invoke } = await import('@tauri-apps/api/core');
-  try {
-    return await invoke<CaptureSessionSnapshot>('capture_start', { ask });
-  } catch (e) {
-    throw new AppError(asError(e));
-  }
-}
-
-export async function nativeCaptureKeys(ask: CaptureKeysAsk): Promise<CaptureKeyEntry[]> {
-  if (!native) return [];
-  const { invoke } = await import('@tauri-apps/api/core');
-  return invoke<CaptureKeyEntry[]>('capture_keys', { ask }).catch(() => []);
-}
-
-export async function nativeOverlayOpen(ask: OverlayOpenAsk): Promise<string[]> {
-  if (!native) return [];
-  const { invoke } = await import('@tauri-apps/api/core');
-  return invoke<string[]>('overlay_open', { ask }).catch(() => []);
+  return invoke<OverlayRefusal | null>('overlay_open', { ask: { mode } }).catch(() => 'failed' as const);
 }
 
 export async function nativeOverlayDone(ask: OverlayDoneAsk): Promise<void> {
@@ -813,16 +715,14 @@ export async function nativeOverlayDone(ask: OverlayDoneAsk): Promise<void> {
   await invoke('overlay_done', { ask }).catch(() => undefined);
 }
 
-export async function nativeCardOpen(ask: CardOpenAsk): Promise<boolean> {
+/** False when the action did not work, so the card can say so. */
+export async function nativeCardAct(ask: CardActAsk): Promise<boolean> {
   if (!native) return false;
   const { invoke } = await import('@tauri-apps/api/core');
-  return invoke<boolean>('card_open', { ask }).catch(() => false);
-}
-
-export async function nativeCardAct(ask: CardActAsk): Promise<void> {
-  if (!native) return;
-  const { invoke } = await import('@tauri-apps/api/core');
-  await invoke('card_act', { ask }).catch(() => undefined);
+  return invoke('card_act', { ask }).then(
+    () => true,
+    () => false,
+  );
 }
 
 export async function nativePinOpen(ask: PinOpenAsk): Promise<boolean> {
@@ -837,28 +737,31 @@ export async function nativePinAct(ask: PinActAsk): Promise<void> {
   await invoke('pin_act', { ask }).catch(() => undefined);
 }
 
-export async function nativeSideWindow(ask: SideWindowAsk): Promise<boolean> {
-  if (!native) return false;
-  const { invoke } = await import('@tauri-apps/api/core');
-  return invoke<boolean>('side_window', { ask }).catch(() => false);
-}
-
-export async function nativeScrollAct(ask: ScrollActAsk): Promise<void> {
-  if (!native) return;
-  const { invoke } = await import('@tauri-apps/api/core');
-  await invoke('scroll_act', { ask }).catch(() => undefined);
-}
-
-export async function nativeGuideAct(ask: GuideActAsk): Promise<void> {
-  if (!native) return;
-  const { invoke } = await import('@tauri-apps/api/core');
-  await invoke('guide_act', { ask }).catch(() => undefined);
-}
-
 export async function onCaptureAction(handler: (action: string) => void): Promise<() => void> {
   if (!native) return () => undefined;
   const { listen: on } = await import('@tauri-apps/api/event');
   return on<string>('capture-action', (e) => handler(e.payload));
+}
+
+/** Why a shortcut or menu item could not use the screen overlay, or that its picture was not kept. */
+export async function onOverlayRefused(handler: (reason: OverlayRefusal | 'not-kept') => void): Promise<() => void> {
+  if (!native) return () => undefined;
+  const { listen: on } = await import('@tauri-apps/api/event');
+  return on<OverlayRefusal | 'not-kept'>('capture-overlay-refused', (e) => handler(e.payload));
+}
+
+/** A small card asks the page to go on with its picture. */
+export async function onCardAction(handler: (action: string, take: string) => void): Promise<() => void> {
+  if (!native) return () => undefined;
+  const { listen: on } = await import('@tauri-apps/api/event');
+  return on<{ action: string; take: string }>('capture-card-action', (e) => handler(e.payload.action, e.payload.take));
+}
+
+/** The kept captures changed outside the page. */
+export async function onCaptureLibrary(handler: () => void): Promise<() => void> {
+  if (!native) return () => undefined;
+  const { listen: on } = await import('@tauri-apps/api/event');
+  return on('capture-library', () => handler());
 }
 
 export async function onCaptureState(handler: (state: CaptureSessionSnapshot) => void): Promise<() => void> {

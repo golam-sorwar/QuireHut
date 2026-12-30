@@ -17,28 +17,21 @@ import {
 } from './area';
 import {
   MAGNIFIER_GRID,
-  OVERLAY_DELAYS,
+  OVERLAY_MODES,
   SNAP_DISTANCE,
   applyExactSize,
   constrainSquare,
-  hitWindow,
-  isOverlayDelay,
   isOverlayMode,
   loadOverlayState,
   nudgeRect,
   parseExactSize,
   rememberOverlayState,
   sampleGrid,
-  shouldSkipForSameArea,
-  snapPoint,
   snapRect,
-  visibleModes,
-  type OverlayDelay,
   type OverlayMode,
   type StorageLike,
-  type WindowRect,
 } from './controls';
-import { formatColour, measureRuler, pushRecentColour, type ColourFormat } from './tools';
+import { formatColour, type ColourFormat } from './tools';
 
 interface OverlayRefreshPayload {
   token: string;
@@ -58,13 +51,11 @@ interface StillPixels {
 
 const props = withDefaults(
   defineProps<{
-    windows?: WindowRect[];
     initialMode?: OverlayMode;
     initialLastArea?: Rect | null;
     storage?: StorageLike | null;
   }>(),
   {
-    windows: () => [],
     initialMode: undefined,
     initialLastArea: undefined,
     storage: undefined,
@@ -105,20 +96,15 @@ function readInitial(): OverlayRefreshPayload {
 
 const initial = readInitial();
 const stored = loadOverlayState(props.storage);
-const hasWindows = computed(() => props.windows.length > 0);
-const modes = computed(() => visibleModes(hasWindows.value));
 
 function resolveMode(candidate: string | undefined, fallback: OverlayMode): OverlayMode {
-  const next = isOverlayMode(candidate) ? candidate : fallback;
-  if (next === 'window' && props.windows.length === 0) return 'area';
-  return next;
+  return isOverlayMode(candidate) ? candidate : fallback;
 }
 
 const root = ref<HTMLElement | null>(null);
 const stillImg = ref<HTMLImageElement | null>(null);
 const token = ref(initial.token);
 const mode = ref<OverlayMode>(resolveMode(props.initialMode ?? (initial.mode || undefined), stored.mode));
-const delay = ref<OverlayDelay>(stored.delay);
 const lastArea = ref<Rect | null>(props.initialLastArea !== undefined ? props.initialLastArea : stored.area);
 const scale = ref(initial.scale);
 const originX = ref(initial.originX);
@@ -127,41 +113,35 @@ const physicalWidth = ref(initial.width);
 const physicalHeight = ref(initial.height);
 
 const selection = ref<Rect | null>(null);
-const hoveredWindow = ref<WindowRect | null>(null);
 const snappedX = ref<number | null>(null);
 const snappedY = ref<number | null>(null);
 const submitted = ref(false);
 
 const exactSizeText = ref('');
 const sizeError = ref('');
-const colourFormat = ref<ColourFormat>('hex');
-const recentColours = ref<string[]>([]);
 
+const colourFormat = ref<ColourFormat>('hex');
+const colourNote = ref('');
 function cycleColourFormat() {
   const order: ColourFormat[] = ['hex', 'rgb', 'hsl'];
-  const idx = order.indexOf(colourFormat.value);
-  colourFormat.value = order[(idx + 1) % order.length] ?? 'hex';
+  colourFormat.value = order[(order.indexOf(colourFormat.value) + 1) % order.length]!;
 }
-function hexToRgbTuple(hex: string): [number, number, number] | null {
-  const clean = hex.replace(/^#/, '');
-  if (clean.length !== 6) return null;
-  const n = Number.parseInt(clean, 16);
-  if (!Number.isFinite(n)) return null;
-  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
-}
-function copyMagnifierColour() {
-  const hex = magnifierSample.value?.centerHex;
-  if (!hex) return;
-  const rgb = hexToRgbTuple(hex);
-  const formatted = rgb ? formatColour(rgb, colourFormat.value) : hex;
-  recentColours.value = pushRecentColour(recentColours.value, hex);
-  void navigator.clipboard?.writeText?.(formatted).catch(() => undefined);
-}
-const rulerLabel = computed(() => {
-  const s = selection.value;
-  if (!s) return '';
-  return measureRuler(s.x, s.y, s.x + s.width, s.y + s.height, scale.value).label;
+/** The chosen colour stays while the pointer goes to the buttons. */
+const pickedColour = ref('');
+const colourText = computed(() => {
+  const hex = pickedColour.value;
+  if (!hex) return '';
+  const part = (at: number) => Number.parseInt(hex.slice(at, at + 2), 16);
+  return formatColour([part(1), part(3), part(5)], colourFormat.value);
 });
+async function copyColour() {
+  try {
+    await navigator.clipboard.writeText(colourText.value);
+    colourNote.value = 'Copied';
+  } catch {
+    colourNote.value = 'Not copied. Try again.';
+  }
+}
 
 const pointerVisible = ref(false);
 const pointerX = ref(0);
@@ -204,7 +184,7 @@ const hasSelection = computed(() => {
   return real.width > 0 && real.height > 0;
 });
 
-const sameAreaDisabled = computed(() => shouldSkipForSameArea(mode.value, lastArea.value));
+const sameAreaDisabled = computed(() => mode.value !== 'area' || !lastArea.value);
 
 const selectionStyle = computed(() => {
   const r = selection.value;
@@ -214,17 +194,6 @@ const selectionStyle = computed(() => {
     top: `${r.y}px`,
     width: `${r.width}px`,
     height: `${r.height}px`,
-  };
-});
-
-const hoveredWindowStyle = computed(() => {
-  const w = hoveredWindow.value;
-  if (!w) return {};
-  return {
-    left: `${w.rect.x}px`,
-    top: `${w.rect.y}px`,
-    width: `${w.rect.width}px`,
-    height: `${w.rect.height}px`,
   };
 });
 
@@ -269,22 +238,14 @@ function persist() {
     {
       mode: mode.value,
       area: lastArea.value,
-      delay: delay.value,
     },
     props.storage,
   );
 }
 
 function setMode(next: OverlayMode) {
-  mode.value = resolveMode(next, 'area');
-  if (mode.value !== 'window') hoveredWindow.value = null;
-  persist();
-}
-
-function onDelayChange(e: Event) {
-  const value = Number((e.target as HTMLSelectElement).value);
-  if (!isOverlayDelay(value)) return;
-  delay.value = value;
+  mode.value = next;
+  selection.value = null;
   persist();
 }
 
@@ -322,20 +283,19 @@ function startDraw(e: PointerEvent) {
   const pt = localPoint(e);
   updatePointer(pt);
 
-  if (mode.value === 'window') {
-    const target = hitWindow(props.windows, pt.x, pt.y);
-    if (target) {
-      hoveredWindow.value = target;
-      selection.value = clampRect(target.rect, logicalBounds.value);
-      void confirm();
-    }
+  if (mode.value === 'screen') {
+    void captureScreen();
+    return;
+  }
+  if (mode.value === 'colour') {
+    pickedColour.value = magnifierSample.value?.centerHex ?? '';
+    colourNote.value = '';
     return;
   }
 
-  const start = snapPoint(pt.x, pt.y, props.windows, SNAP_DISTANCE, e.altKey);
   clearGuides();
-  drag = { kind: 'draw', handle: null, startX: start.x, startY: start.y, originRect: null, pointerId: e.pointerId };
-  selection.value = rectFromDrag(start.x, start.y, start.x, start.y, logicalBounds.value);
+  drag = { kind: 'draw', handle: null, startX: pt.x, startY: pt.y, originRect: null, pointerId: e.pointerId };
+  selection.value = rectFromDrag(pt.x, pt.y, pt.x, pt.y, logicalBounds.value);
   capturePointer(root.value, e.pointerId);
 }
 
@@ -375,31 +335,16 @@ function onPointerMove(e: PointerEvent) {
   const pt = localPoint(e);
   updatePointer(pt);
 
-  if (!drag) {
-    if (mode.value === 'window') {
-      hoveredWindow.value = hitWindow(props.windows, pt.x, pt.y);
-    } else if (hoveredWindow.value) {
-      hoveredWindow.value = null;
-    }
-    return;
-  }
-
-  if (e.pointerId !== drag.pointerId) return;
+  if (!drag || e.pointerId !== drag.pointerId) return;
   const bounds = logicalBounds.value;
 
   if (drag.kind === 'draw') {
-    if (e.shiftKey) {
-      clearGuides();
-      selection.value = constrainSquare(drag.startX, drag.startY, pt.x, pt.y, bounds);
-    } else {
-      const snapped = snapPoint(pt.x, pt.y, props.windows, SNAP_DISTANCE, e.altKey);
-      snappedX.value = !e.altKey && snapped.x !== pt.x ? snapped.x : null;
-      snappedY.value = !e.altKey && snapped.y !== pt.y ? snapped.y : null;
-      selection.value = rectFromDrag(drag.startX, drag.startY, snapped.x, snapped.y, bounds);
-    }
+    selection.value = e.shiftKey
+      ? constrainSquare(drag.startX, drag.startY, pt.x, pt.y, bounds)
+      : rectFromDrag(drag.startX, drag.startY, pt.x, pt.y, bounds);
   } else if (drag.kind === 'move' && drag.originRect) {
     const moved = moveRect(drag.originRect, pt.x - drag.startX, pt.y - drag.startY, bounds);
-    const result = snapRect(moved, props.windows, bounds, SNAP_DISTANCE, e.altKey);
+    const result = snapRect(moved, bounds, SNAP_DISTANCE, e.altKey);
     selection.value = result.rect;
     snappedX.value = result.snappedX;
     snappedY.value = result.snappedY;
@@ -501,6 +446,7 @@ async function confirmRect(rect: Rect) {
 }
 
 async function confirm() {
+  if (mode.value === 'screen') return captureScreen();
   if (!selection.value || !hasSelection.value) return;
   await confirmRect(selection.value);
 }
@@ -535,7 +481,7 @@ function onKeyDown(e: KeyboardEvent) {
     return;
   }
 
-  if ((e.key === ' ' || e.code === 'Space') && !isInteractiveTarget(e.target)) {
+  if ((e.key === ' ' || e.code === 'Space') && mode.value !== 'colour' && !isInteractiveTarget(e.target)) {
     e.preventDefault();
     void captureScreen();
     return;
@@ -559,7 +505,6 @@ function applyRefresh(payload: OverlayRefreshPayload) {
   physicalWidth.value = payload.width;
   physicalHeight.value = payload.height;
   selection.value = null;
-  hoveredWindow.value = null;
   stillPixels.value = null;
   sizeError.value = '';
   submitted.value = false;
@@ -600,16 +545,7 @@ onBeforeUnmount(() => {
     @pointerleave="onPointerLeave"
   >
     <img v-if="stillSrc" ref="stillImg" class="overlay-still" :src="stillSrc" alt="" draggable="false" @load="onStillLoad" />
-    <div v-if="!selection && !hoveredWindow" class="overlay-scrim" aria-hidden="true" />
-
-    <div
-      v-if="mode === 'window' && hoveredWindow && !selection"
-      class="overlay-window-highlight"
-      :style="hoveredWindowStyle"
-      aria-hidden="true"
-    >
-      <span v-if="hoveredWindow.title" class="overlay-window-title">{{ hoveredWindow.title }}</span>
-    </div>
+    <div v-if="!selection" class="overlay-scrim" aria-hidden="true" />
 
     <div v-if="snappedX !== null" class="overlay-guide v" :style="{ left: `${snappedX}px` }" aria-hidden="true" />
     <div v-if="snappedY !== null" class="overlay-guide h" :style="{ top: `${snappedY}px` }" aria-hidden="true" />
@@ -636,7 +572,7 @@ onBeforeUnmount(() => {
     </div>
 
     <div v-if="selection" class="overlay-size num" :style="badgeStyle" role="status" aria-live="polite">
-      {{ sizeBadgeText }}<template v-if="rulerLabel"> · {{ rulerLabel }}</template>
+      {{ sizeBadgeText }}
     </div>
 
     <div v-if="pointerVisible" class="overlay-magnifier" :style="magnifierStyle" aria-hidden="true">
@@ -660,7 +596,7 @@ onBeforeUnmount(() => {
     <div class="overlay-hint" role="toolbar" aria-label="Area selection actions" @pointerdown.stop>
       <div class="overlay-modes" role="group" aria-label="Capture mode">
         <button
-          v-for="item in modes"
+          v-for="item in OVERLAY_MODES"
           :key="item.id"
           type="button"
           class="overlay-mode-btn"
@@ -685,32 +621,25 @@ onBeforeUnmount(() => {
         <span v-if="sizeError" class="overlay-size-error" role="alert">{{ sizeError }}</span>
       </label>
 
-      <select class="overlay-delay" :value="delay" aria-label="Capture delay" @change="onDelayChange">
-        <option v-for="d in OVERLAY_DELAYS" :key="d" :value="d">{{ d }}s</option>
-      </select>
       <template v-if="mode === 'colour'">
-        <button
-          type="button"
-          class="overlay-mode-btn"
-          :aria-label="`Colour format ${colourFormat.toUpperCase()}`"
-          @click="cycleColourFormat"
-        >
-          {{ colourFormat.toUpperCase() }}
-        </button>
-        <button
-          v-if="magnifierSample"
-          type="button"
-          class="overlay-mode-btn"
-          aria-label="Copy colour"
-          @click="copyMagnifierColour"
-        >
-          Copy {{ magnifierSample.centerHex }}
-        </button>
+        <span v-if="!pickedColour" class="overlay-note">Click a colour</span>
+        <template v-else>
+          <button
+            type="button"
+            class="overlay-mode-btn"
+            :aria-label="`Colour format ${colourFormat.toUpperCase()}`"
+            @click="cycleColourFormat"
+          >
+            {{ colourFormat.toUpperCase() }}
+          </button>
+          <button type="button" class="overlay-mode-btn" @click="copyColour">Copy {{ colourText }}</button>
+        </template>
+        <span v-if="colourNote" class="overlay-note" role="status">{{ colourNote }}</span>
       </template>
 
       <button type="button" class="overlay-btn" :disabled="sameAreaDisabled" @click="captureSameArea">Same area again</button>
 
-      <button v-if="hasSelection" type="button" class="overlay-btn primary" @click="confirm">Capture</button>
+      <button v-if="hasSelection || mode === 'screen'" type="button" class="overlay-btn primary" @click="confirm">Capture</button>
       <button type="button" class="overlay-btn" @click="cancel">Cancel</button>
     </div>
   </div>
@@ -742,29 +671,6 @@ onBeforeUnmount(() => {
   inset: 0;
   background: rgb(15 20 18 / 0.35);
   pointer-events: none;
-}
-
-.overlay-window-highlight {
-  position: absolute;
-  border: 2px solid var(--qh-mint);
-  background: rgb(42 157 123 / 0.12);
-  box-shadow: 0 0 0 100vmax rgb(15 20 18 / 0.35);
-  box-sizing: border-box;
-  pointer-events: none;
-}
-
-.overlay-window-title {
-  position: absolute;
-  top: 6px;
-  left: 6px;
-  padding: 2px 6px;
-  border-radius: var(--r-s);
-  background: var(--panel);
-  color: var(--ink);
-  border: 1px solid var(--line);
-  font-size: var(--text-s);
-  font-weight: 600;
-  white-space: nowrap;
 }
 
 .overlay-guide {
@@ -991,13 +897,9 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 
-.overlay-delay {
-  padding: 3px 6px;
-  border-radius: var(--r-s);
-  border: 1px solid var(--line-strong);
-  background: var(--raised);
-  color: var(--ink);
+.overlay-note {
   font-size: var(--text-s);
+  white-space: nowrap;
 }
 
 .overlay-btn {
@@ -1025,7 +927,6 @@ onBeforeUnmount(() => {
 
 .overlay-mode-btn:focus-visible,
 .overlay-size-input:focus-visible,
-.overlay-delay:focus-visible,
 .overlay-btn:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 2px;

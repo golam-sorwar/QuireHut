@@ -1,9 +1,5 @@
-//! Native screen capture commands, monitor discovery, floating recording controller and shared session state.
-// Parts marked for tests are finished and tested, but no command reaches them yet. Remove the mark with the
-// change that connects one, so the program never holds code that nothing can start.
+//! Native screen picture commands, monitor discovery, floating recording controller and shared session state.
 pub mod card;
-#[cfg(test)]
-mod drag;
 pub mod engine;
 #[cfg(debug_assertions)]
 mod fake;
@@ -12,25 +8,13 @@ pub mod keys;
 mod linux;
 #[cfg(target_os = "macos")]
 mod mac;
-#[cfg(test)]
-mod motion;
 pub mod overlay;
 pub mod pins;
-#[cfg(test)]
-mod recording;
-#[cfg(test)]
-mod replay;
-#[cfg(test)]
-mod scroll;
 mod session;
-#[cfg(test)]
-mod stage;
-#[cfg(test)]
-mod steps;
 #[cfg(any(target_os = "windows", test))]
 mod windows;
 use ff_broker::{Broker, Command, Reply};
-use ff_core::capture::{CaptureAbilities, CaptureSource, CaptureState, RecordAsk, RecordState, SoundDevice, StillAsk};
+use ff_core::capture::{CaptureSettings, CaptureState, NativeCapture};
 use ff_core::{Area, FfError};
 use serde::{Deserialize, Serialize};
 pub use session::{CaptureSession, CaptureSessionState};
@@ -66,6 +50,8 @@ pub struct NativeCapabilities {
     pub clipboard_file: bool,
     pub native_screen_recorder: bool,
     pub system_audio_native: bool,
+    /// Whether the screen overlay is on here unless a person chose otherwise.
+    pub overlay_by_itself: bool,
     pub global_shortcuts: bool,
 }
 
@@ -174,7 +160,6 @@ pub fn allowed_control_action(action: &str) -> bool {
             | "capture-window"
             | "capture-screen"
             | "capture-text"
-            | "capture-same-area"
             | "start-recording"
             | "toggle-recording"
     )
@@ -201,7 +186,6 @@ pub fn resolve_toggle_action(phase: &str, action: &str) -> Option<&'static str> 
         "capture-window" => Some("capture-window"),
         "capture-screen" => Some("capture-screen"),
         "capture-text" => Some("capture-text"),
-        "capture-same-area" => Some("capture-same-area"),
         "start-recording" => Some("start-recording"),
         "toggle-recording" => match phase {
             "idle" | "done" => Some("start-recording"),
@@ -216,7 +200,6 @@ pub fn resolve_toggle_action(phase: &str, action: &str) -> Option<&'static str> 
 pub fn detect_capabilities_with(global_shortcuts: bool) -> NativeCapabilities {
     let has_macos_screencapture =
         cfg!(target_os = "macos") && std::path::Path::new("/usr/sbin/screencapture").is_file();
-    let abilities = engine::current().abilities();
     NativeCapabilities {
         os: std::env::consts::OS,
         native_screenshot: has_macos_screencapture,
@@ -230,8 +213,9 @@ pub fn detect_capabilities_with(global_shortcuts: bool) -> NativeCapabilities {
         controller_exclusion_guaranteed: false,
         clipboard_image: true,
         clipboard_file: true,
-        native_screen_recorder: abilities.most_fps > 0,
-        system_audio_native: abilities.computer_sound.state == CaptureState::Yes,
+        native_screen_recorder: false,
+        system_audio_native: false,
+        overlay_by_itself: NativeCapture::Auto.overlay(cfg!(target_os = "macos")),
         global_shortcuts,
     }
 }
@@ -272,70 +256,6 @@ pub fn capture_monitors(window: WebviewWindow) -> Result<Vec<MonitorInfo>, FfErr
 }
 
 #[tauri::command]
-pub fn capture_engine_abilities(session: State<'_, CaptureSession>) -> CaptureAbilities {
-    session.abilities()
-}
-
-#[tauri::command]
-pub fn capture_engine_sources(session: State<'_, CaptureSession>) -> Result<Vec<CaptureSource>, FfError> {
-    session.engine().sources()
-}
-
-#[tauri::command]
-pub fn capture_engine_microphones(session: State<'_, CaptureSession>) -> Result<Vec<SoundDevice>, FfError> {
-    session.engine().microphones()
-}
-
-#[tauri::command]
-pub fn capture_engine_stills(session: State<'_, CaptureSession>, ask: StillAsk) -> Result<Vec<engine::Still>, FfError> {
-    session.engine().stills(&ask)
-}
-
-#[tauri::command]
-pub fn capture_record_start(
-    session: State<'_, CaptureSession>,
-    broker: State<'_, Arc<Broker>>,
-    ask: RecordAsk,
-) -> Result<CaptureSessionState, FfError> {
-    match broker.run(Command::Settings) {
-        Ok(Reply::Json(settings)) if settings["capture"]["native"] == "off" => {
-            return Err(FfError::invalid("native capture is turned off"));
-        }
-        Ok(_) => {}
-        Err(_) => return Err(FfError::invalid("capture settings are unavailable")),
-    }
-    let label = settings_label(&ask);
-    session.start_recording(broker.inner(), &ask, label)
-}
-
-fn settings_label(ask: &RecordAsk) -> Option<String> {
-    if !ask.preset.is_empty() {
-        Some(format!("{} recording", ask.preset))
-    } else {
-        None
-    }
-}
-
-#[tauri::command]
-pub fn capture_record_state(session: State<'_, CaptureSession>) -> Option<RecordState> {
-    session.recording_state()
-}
-
-#[tauri::command]
-pub fn capture_record_stop(
-    app: AppHandle,
-    session: State<'_, CaptureSession>,
-    broker: State<'_, Arc<Broker>>,
-) -> Result<serde_json::Value, FfError> {
-    let result = session.stop_recording(broker.inner())?;
-    let _ = app.emit("capture-native-take", &result);
-    if let Some(ctrl) = app.get_webview_window("capture-controller") {
-        let _ = ctrl.emit("capture-state", session.snapshot());
-    }
-    Ok(result)
-}
-
-#[tauri::command]
 pub fn capture_state(session: State<'_, CaptureSession>) -> CaptureSessionState {
     session.snapshot()
 }
@@ -346,9 +266,6 @@ pub fn capture_sync_state(
     session: State<'_, CaptureSession>,
     mut state: CaptureSessionState,
 ) -> Result<(), FfError> {
-    if session.is_recording() {
-        return Err(FfError::invalid("a recording is already running"));
-    }
     let mut guard = session.state.lock().unwrap_or_else(|e| e.into_inner());
     state.controller_open = app.get_webview_window("capture-controller").is_some();
     state.protection_applied = guard.protection_applied && state.controller_open;
@@ -371,8 +288,7 @@ pub fn capture_control(
     if !allowed_control_action(&action) {
         return Err(FfError::invalid("capture action"));
     }
-    let broker = app.try_state::<Arc<Broker>>().map(|b| b.inner().clone());
-    handle_control(&app, &session, broker.as_deref(), &action, session_id.as_deref())
+    handle_control(&app, &session, &action, session_id.as_deref())
 }
 
 /// Menu, shortcut, tray and bar all reach this one owner for a capture action.
@@ -383,23 +299,17 @@ pub fn dispatch_action(app: &AppHandle, action: &str) -> Result<(), FfError> {
     let session = app
         .try_state::<CaptureSession>()
         .ok_or_else(|| FfError::invalid("capture session"))?;
-    let broker = app.try_state::<Arc<Broker>>().map(|b| b.inner().clone());
-    handle_control(app, &session, broker.as_deref(), action, None)
+    handle_control(app, &session, action, None)
 }
 
 fn handle_control(
     app: &AppHandle,
     session: &CaptureSession,
-    broker: Option<&Broker>,
     action: &str,
     session_id: Option<&str>,
 ) -> Result<(), FfError> {
     if action == "show-main" {
-        if let Some(main) = app.get_webview_window("main") {
-            let _ = main.show();
-            let _ = main.unminimize();
-            let _ = main.set_focus();
-        }
+        show_main(app);
         return Ok(());
     }
     if action == "hide-controller" {
@@ -423,62 +333,88 @@ fn handle_control(
     let Some(resolved) = resolve_toggle_action(&snapshot.phase, action) else {
         return Ok(());
     };
-    if session.is_recording() {
-        let broker = broker.ok_or_else(|| FfError::invalid("capture session"))?;
-        match resolved {
-            "pause" => session.pause_recording(true)?,
-            "resume" => session.pause_recording(false)?,
-            "toggle-mic" => {
-                let muted = session.state.lock().unwrap_or_else(|e| e.into_inner()).mic_muted;
-                session.mute_recording(!muted)?;
-            }
-            "stop" => {
-                let result = session.stop_recording(broker)?;
-                let _ = app.emit("capture-native-take", &result);
-            }
-            "discard" => session.cancel_recording(broker)?,
-            _ => {}
-        }
-        let snapshot = session.snapshot();
-        if let Some(ctrl) = app.get_webview_window("capture-controller") {
-            let _ = ctrl.emit("capture-state", &snapshot);
-        }
-        return Ok(());
-    }
     if matches!(
         resolved,
-        "capture-area" | "capture-window" | "capture-screen" | "capture-text" | "capture-same-area"
+        "capture-area" | "capture-window" | "capture-screen" | "capture-text"
     ) {
-        if let (Some(stills), Some(overlay_state)) = (
-            app.try_state::<crate::preview::Stills>(),
-            app.try_state::<overlay::OverlayState>(),
-        ) {
-            let mode = match resolved {
-                "capture-window" => "window",
+        // Taking and coding every screen takes a moment, and a window can't be made from its own event.
+        let (app, action) = (app.clone(), resolved);
+        std::thread::spawn(move || {
+            let mode = match action {
+                "capture-area" => "area",
                 "capture-screen" => "screen",
-                "capture-text" => "text",
-                _ => "area",
+                _ => return to_page(&app, action),
             };
-            if overlay::open(
-                app,
-                session,
-                &stills,
-                &overlay_state,
-                OverlayOpenAsk {
-                    mode: mode.into(),
-                    label: None,
-                },
-            )
-            .is_ok()
-            {
-                return Ok(());
+            if let Err(reason) = try_overlay(&app, mode) {
+                if reason != "off" {
+                    let _ = app.emit_to("main", "capture-overlay-refused", reason);
+                }
+                to_page(&app, if mode == "area" { "pick-area" } else { "pick-screen" });
             }
-        }
+        });
+        return Ok(());
     }
     if let Some(main) = app.get_webview_window("main") {
         let _ = main.emit("capture-action", resolved.to_owned());
     }
     Ok(())
+}
+
+fn show_main(app: &AppHandle) {
+    if let Some(main) = app.get_webview_window("main") {
+        let _ = main.show();
+        let _ = main.unminimize();
+        let _ = main.set_focus();
+    }
+}
+
+/// The page takes this picture with the present picker, so its window has to be there for the result.
+fn to_page(app: &AppHandle, action: &str) {
+    show_main(app);
+    let _ = app.emit_to("main", "capture-action", action.to_owned());
+}
+
+fn capture_settings(broker: &Broker) -> CaptureSettings {
+    match broker.run(Command::Settings) {
+        Ok(Reply::Json(all)) => serde_json::from_value(all["capture"].clone()).unwrap_or_default(),
+        _ => CaptureSettings::default(),
+    }
+}
+
+/// Why the overlay can't start, in one word that the page explains.
+fn overlay_refusal(wanted: bool, state: CaptureState, reason: &str) -> Option<&'static str> {
+    if !wanted {
+        return Some("off");
+    }
+    match (state, reason) {
+        (CaptureState::Ask, "permission") => Some("permission"),
+        (CaptureState::No, _) => Some("system"),
+        _ => None,
+    }
+}
+
+/// Opens the screen overlay, or says why the present picker has to be used.
+fn try_overlay(app: &AppHandle, mode: &str) -> Result<(), &'static str> {
+    let (Some(broker), Some(session), Some(stills), Some(state)) = (
+        app.try_state::<Arc<Broker>>(),
+        app.try_state::<CaptureSession>(),
+        app.try_state::<crate::preview::Stills>(),
+        app.try_state::<overlay::OverlayState>(),
+    ) else {
+        return Err("failed");
+    };
+    let wanted = capture_settings(&broker).native.overlay(cfg!(target_os = "macos"));
+    let ability = || session.engine().ability();
+    let now = ability();
+    if let Some(reason) = overlay_refusal(wanted, now.state, &now.reason) {
+        return Err(reason);
+    }
+    let ask = OverlayOpenAsk { mode: mode.into() };
+    overlay::open(app, &session, &stills, &state, ask).map_err(|_| {
+        // A permission can be taken back between the question and the picture.
+        let now = ability();
+        overlay_refusal(true, now.state, &now.reason).unwrap_or("failed")
+    })
 }
 
 #[tauri::command]
@@ -604,49 +540,10 @@ pub async fn capture_native_shot(
     result
 }
 
-/// The small capture windows each have their own capability file, with only the commands they need.
-pub const SMALL_WINDOWS: [&str; 6] = [
-    "capture-overlay",
-    "capture-card",
-    "capture-camera",
-    "capture-pin",
-    "capture-draw",
-    "capture-notes",
-];
-
-#[derive(Debug, Clone, Deserialize, Default)]
-#[serde(rename_all = "camelCase", default)]
-pub struct CaptureLevelAsk {
-    pub microphone: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CaptureLevel {
-    pub microphone: f32,
-    pub computer: f32,
-}
-
-#[derive(Debug, Clone, Deserialize, Default)]
-#[serde(rename_all = "camelCase", default)]
-pub struct CaptureStartAsk {
-    pub mode: String,
-    pub source: Option<String>,
-    pub area: Option<Area>,
-    pub label: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize, Default)]
-#[serde(rename_all = "camelCase", default)]
-pub struct CaptureKeysAsk {
-    pub take: String,
-}
-
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct OverlayOpenAsk {
     pub mode: String,
-    pub label: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -659,120 +556,45 @@ pub struct OverlayDoneAsk {
 
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
-pub struct CardOpenAsk {
-    pub take: Option<String>,
-    pub token: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize, Default)]
-#[serde(rename_all = "camelCase", default)]
 pub struct CardActAsk {
     pub action: String,
     pub take: Option<String>,
-    pub token: Option<String>,
-    pub name: Option<String>,
 }
 
 pub use pins::{PinActAsk, PinOpenAsk};
 
-#[derive(Debug, Clone, Deserialize, Default)]
-#[serde(rename_all = "camelCase", default)]
-pub struct SideWindowAsk {
-    pub window: String,
-    pub open: bool,
-    pub theme: Option<String>,
+/// Opens the overlay and gives nothing, or gives the reason why the present picker has to be used.
+#[tauri::command(async)]
+pub fn overlay_open(app: AppHandle, ask: OverlayOpenAsk) -> Option<&'static str> {
+    try_overlay(&app, &ask.mode).err()
 }
 
-#[derive(Debug, Clone, Deserialize, Default)]
-#[serde(rename_all = "camelCase", default)]
-pub struct ScrollActAsk {
-    pub action: String,
-}
-
-#[derive(Debug, Clone, Deserialize, Default)]
-#[serde(rename_all = "camelCase", default)]
-pub struct GuideActAsk {
-    pub action: String,
-    pub take: Option<String>,
-}
-
-fn not_available(what: &str) -> FfError {
-    FfError::invalid(format!("{what} is not available yet"))
-}
-
-#[tauri::command]
-pub fn capture_sources(session: State<'_, CaptureSession>) -> Result<Vec<CaptureSource>, FfError> {
-    session.engine().sources()
-}
-
-#[tauri::command]
-pub fn capture_microphones(session: State<'_, CaptureSession>) -> Result<Vec<SoundDevice>, FfError> {
-    session.engine().microphones()
-}
-
-#[tauri::command]
-pub fn capture_level(_session: State<'_, CaptureSession>, _ask: CaptureLevelAsk) -> Result<CaptureLevel, FfError> {
-    Err(not_available("audio levels"))
-}
-
-#[tauri::command]
-pub fn capture_start(
-    _session: State<'_, CaptureSession>,
-    _broker: State<'_, Arc<Broker>>,
-    _ask: CaptureStartAsk,
-) -> Result<CaptureSessionState, FfError> {
-    Err(not_available("starting capture"))
-}
-
-#[tauri::command]
-pub fn capture_keys(
-    _broker: State<'_, Arc<Broker>>,
-    _ask: CaptureKeysAsk,
-) -> Result<Vec<ff_core::capture::KeyEntry>, FfError> {
-    Err(not_available("key capture"))
-}
-
-#[tauri::command]
-pub fn overlay_open(
-    app: AppHandle,
-    session: State<'_, CaptureSession>,
-    stills: State<'_, crate::preview::Stills>,
-    state: State<'_, overlay::OverlayState>,
-    ask: OverlayOpenAsk,
-) -> Result<Vec<String>, FfError> {
-    overlay::open(&app, &session, &stills, &state, ask)
-}
-
-#[tauri::command]
+#[tauri::command(async)]
 pub fn overlay_done(
     app: AppHandle,
     broker: State<'_, Arc<Broker>>,
     stills: State<'_, crate::preview::Stills>,
     state: State<'_, overlay::OverlayState>,
-    card_state: State<'_, card::CardState>,
+    cards: State<'_, card::CardState>,
     ask: OverlayDoneAsk,
-) -> Result<Option<serde_json::Value>, FfError> {
-    let saved = overlay::done(&app, &broker, &stills, &state, ask)?;
-    if let Some(ref take_json) = saved {
-        let show_card = match broker.run(Command::Settings) {
-            Ok(Reply::Json(s)) => s["capture"]["card"].as_bool().unwrap_or(true),
-            _ => true,
-        };
-        if show_card {
-            if let Some(take_id) = take_json["take"].as_str() {
-                let _ = card_state.open(
-                    &app,
-                    &broker,
-                    &CardOpenAsk {
-                        take: Some(take_id.to_owned()),
-                        token: None,
-                    },
-                );
-                spawn_card_ticker(app.clone());
-            }
-        }
+) -> Result<(), FfError> {
+    let done = overlay::done(&app, &broker, &stills, &state, ask).inspect_err(|_| {
+        // The overlay has gone, so only the main window can say that nothing was kept.
+        show_main(&app);
+        let _ = app.emit_to("main", "capture-overlay-refused", "not-kept");
+    });
+    let Some(take) = done?.and_then(|saved| saved["take"].as_str().map(str::to_owned)) else {
+        return Ok(());
+    };
+    card::tell_library(&app);
+    let settings = capture_settings(&broker);
+    if settings.card && cards.open(&app, &broker, &take, &settings).is_ok() {
+        spawn_card_ticker(app);
+    } else {
+        // Without a card the picture opens in the application, so it is never out of sight.
+        card::open_in_page(&app, "open", &take);
     }
-    Ok(saved)
+    Ok(())
 }
 
 fn spawn_card_ticker(app: AppHandle) {
@@ -791,31 +613,18 @@ fn spawn_card_ticker(app: AppHandle) {
     });
 }
 
-#[tauri::command]
-pub fn card_open(
-    app: AppHandle,
-    broker: State<'_, Arc<Broker>>,
-    state: State<'_, card::CardState>,
-    ask: CardOpenAsk,
-) -> Result<bool, FfError> {
-    let opened = state.open(&app, &broker, &ask)?;
-    if opened {
-        spawn_card_ticker(app);
-    }
-    Ok(opened)
-}
-
-#[tauri::command]
+#[tauri::command(async)]
 pub fn card_act(
     app: AppHandle,
     broker: State<'_, Arc<Broker>>,
     state: State<'_, card::CardState>,
+    pins: State<'_, pins::PinState>,
     ask: CardActAsk,
 ) -> Result<(), FfError> {
-    state.act(&app, &broker, &ask)
+    state.act(&app, &broker, &pins, &ask)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn pin_open(
     app: AppHandle,
     broker: State<'_, Arc<Broker>>,
@@ -828,28 +637,6 @@ pub fn pin_open(
 #[tauri::command]
 pub fn pin_act(app: AppHandle, state: State<'_, pins::PinState>, ask: PinActAsk) -> Result<(), FfError> {
     state.act(&app, ask)
-}
-
-#[tauri::command]
-pub fn side_window(_app: AppHandle, ask: SideWindowAsk) -> Result<bool, FfError> {
-    if !SMALL_WINDOWS.contains(&ask.window.as_str()) || ask.window == "capture-overlay" {
-        return Err(FfError::invalid("that side window is not available"));
-    }
-    Err(not_available("side capture windows"))
-}
-
-#[tauri::command]
-pub fn scroll_act(
-    _session: State<'_, CaptureSession>,
-    _broker: State<'_, Arc<Broker>>,
-    _ask: ScrollActAsk,
-) -> Result<(), FfError> {
-    Err(not_available("scroll capture"))
-}
-
-#[tauri::command]
-pub fn guide_act(_broker: State<'_, Arc<Broker>>, _ask: GuideActAsk) -> Result<(), FfError> {
-    Err(not_available("the capture guide"))
 }
 
 #[cfg(test)]
@@ -870,10 +657,14 @@ mod tests {
             "show-main",
             "hide-controller",
             "focus-card",
+            "capture-area",
+            "capture-window",
+            "capture-screen",
+            "capture-text",
         ] {
             assert!(allowed_control_action(ok), "{ok}");
         }
-        for bad in ["delete-file", "exec", "open-url", "", "quit"] {
+        for bad in ["delete-file", "exec", "open-url", "", "quit", "capture-same-area"] {
             assert!(!allowed_control_action(bad), "{bad}");
         }
         assert_eq!(resolve_toggle_action("recording", "toggle-pause"), Some("pause"));
@@ -882,13 +673,15 @@ mod tests {
         assert_eq!(resolve_toggle_action("paused", "pause"), None);
         assert_eq!(resolve_toggle_action("recording", "resume"), None);
         assert!(allowed_control_action("toggle-recording"));
-        assert_eq!(
-            resolve_toggle_action("idle", "toggle-recording"),
-            Some("start-recording")
-        );
-        assert_eq!(resolve_toggle_action("recording", "toggle-recording"), Some("stop"));
-        assert_eq!(resolve_toggle_action("paused", "toggle-recording"), Some("stop"));
-        assert_eq!(resolve_toggle_action("countdown", "toggle-recording"), Some("discard"));
+        for (phase, does) in [
+            ("idle", Some("start-recording")),
+            ("recording", Some("stop")),
+            ("paused", Some("stop")),
+            ("countdown", Some("discard")),
+            ("saving", None),
+        ] {
+            assert_eq!(resolve_toggle_action(phase, "toggle-recording"), does, "{phase}");
+        }
         assert!(!detect_capabilities_with(false).controller_exclusion_guaranteed);
     }
 
@@ -927,5 +720,15 @@ mod tests {
         let mut odd = request.clone();
         odd.mode = "whole".into();
         assert!(shot_summary(&odd).is_err());
+    }
+
+    #[test]
+    fn a_missing_permission_or_a_switched_off_overlay_names_its_reason() {
+        use CaptureState::{Ask, No, Yes};
+        assert_eq!(overlay_refusal(false, Yes, "ready"), Some("off"));
+        assert_eq!(overlay_refusal(true, Ask, "permission"), Some("permission"));
+        assert_eq!(overlay_refusal(true, No, "windows-version"), Some("system"));
+        assert_eq!(overlay_refusal(true, Ask, "portal"), None);
+        assert_eq!(overlay_refusal(true, Yes, "ready"), None);
     }
 }

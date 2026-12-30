@@ -3,7 +3,6 @@ import { typing } from './lib/shortcuts';
 import { startUpdates } from './lib/updates';
 import App from './App.vue';
 import CaptureController from './views/CaptureController.vue';
-import CaptureWindow from './views/CaptureWindow.vue';
 import CardWindow from './capture/card/CardWindow.vue';
 import OverlayWindow from './capture/overlay/OverlayWindow.vue';
 import PinWindow from './capture/pins/PinWindow.vue';
@@ -18,10 +17,7 @@ const query = new URLSearchParams(location.search),
     'quick-note': QuickNoteWindow,
     'capture-overlay': OverlayWindow,
     'capture-card': CardWindow,
-    'capture-camera': CaptureWindow,
     'capture-pin': PinWindow,
-    'capture-draw': CaptureWindow,
-    'capture-notes': CaptureWindow,
   }[query.get('window') ?? ''];
 if (small && query.get('theme')) document.documentElement.dataset.theme = query.get('theme')!;
 

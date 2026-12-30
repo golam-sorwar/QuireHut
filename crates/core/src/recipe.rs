@@ -302,7 +302,7 @@ mod tests {
         assert_eq!(Recipe::parse(&written).unwrap(), r);
     }
     #[test]
-    fn new_picture_and_capture_steps_are_read() {
+    fn new_picture_steps_are_read() {
         let step = |input: &str, op: &str| {
             Recipe::parse(&format!(
                 r##"{{"version":1,"input":"{input}","steps":[{op}],"output":{{"name":"{{stem}}.{{ext}}","conflict":"number"}}}}"##
@@ -329,9 +329,6 @@ mod tests {
                 ),
             );
         }
-        step("image", r##"{"op":"join-scroll","steps":[1,2]}"##);
-        step("image", r##"{"op":"join-scroll"}"##);
-        step("media", r##"{"op":"render-take","plan":{}}"##);
     }
     #[test]
     fn steps_out_of_range_are_refused() {
@@ -381,16 +378,6 @@ mod tests {
             "image",
             r##"{"op":"frame","background":"#fff","padding":0.1,"corner":0,"shadow":false,"shape":"line"}"##,
         );
-        bad("media", r##"{"op":"render-take","plan":{"sound":{"microphone":5}}}"##);
-        bad("image", r##"{"op":"join-scroll","steps":[]}"##);
-        bad(
-            "image",
-            &format!(
-                r##"{{"op":"join-scroll","steps":[{}]}}"##,
-                (0..2001).map(|n| n.to_string()).collect::<Vec<_>>().join(",")
-            ),
-        );
-        bad("image", r##"{"op":"join-scroll","steps":[1000001]}"##);
     }
     #[test]
     fn secrets_are_masked() {

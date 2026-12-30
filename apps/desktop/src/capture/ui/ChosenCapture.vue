@@ -79,7 +79,9 @@ function saveTitle() {
         <button v-else type="button" class="btn" @click="takes.openTake(set)"><AppIcon name="play" :size="16" />Open</button>
         <button v-if="set.kind === 'screenshot'" type="button" class="btn" @click="emit('mark', set.take)">Mark</button>
         <button v-if="set.kind === 'screenshot'" type="button" class="btn" @click="emit('frame', set.take)">Frame</button>
-        <button v-if="set.kind === 'screenshot'" type="button" class="btn" @click="emit('redact', set.take)">Hide private</button>
+        <button v-if="set.kind === 'screenshot'" type="button" class="btn" @click="emit('redact', set.take)">
+          Cover private data
+        </button>
         <button v-if="set.kind === 'screenshot' && canPin" type="button" class="btn" @click="emit('pin', set.take)">Pin</button>
         <button type="button" class="btn" :disabled="takes.savingTakes.has(set.take)" @click="takes.saveTake(set.take)">
           Save…

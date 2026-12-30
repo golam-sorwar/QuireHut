@@ -167,7 +167,6 @@ pub fn apply(pic: &mut Picture, op: &Operation) -> Result<()> {
         } => crate::marks::shape(pic, op),
         Operation::ShapeOverlay { .. } => overlay::shape(pic, op),
         Operation::Frame { .. } => crate::marks::frame(pic, op),
-        Operation::JoinScroll { .. } => crate::marks::join_scroll(pic, op),
         Operation::StraightenPage { corners } => scan::straighten(pic, corners.as_deref()),
         Operation::CleanPage { look } => scan::clean(pic, *look),
         Operation::TidyPage {

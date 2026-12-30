@@ -4,7 +4,7 @@ import type { Area } from '@/bindings/Area';
 import type { OcrPage } from '@/bindings/OcrPage';
 import type { OpenedFile } from '@/bindings/OpenedFile';
 import type { Point } from '@/bindings/Point';
-import { asError, take, type NativeCaptureCapabilities } from './bridge';
+import { asError, take, type NativeCaptureCapabilities, type OverlayRefusal } from './bridge';
 import { mac } from './shortcuts';
 import { explain } from './format';
 
@@ -1255,11 +1255,25 @@ const SETUP_ACTIONS = new Set([
   'capture-window',
   'capture-screen',
   'capture-text',
-  'capture-same-area',
+  'pick-area',
+  'pick-screen',
   'start-recording',
   'toggle-recording',
   'show-main',
 ]);
+/** `take:mark:…`, `take:text:…` and `take:open:…` go on with a picture the small card or overlay made. */
+const setsUp = (action: string) => SETUP_ACTIONS.has(action) || action.startsWith('take:');
+
+/** Why the system's own picker opens and not the screen overlay, in one sentence. Nothing when a person turned it off. */
+export function overlayProblem(reason: OverlayRefusal): string {
+  if (reason === 'permission')
+    return mac
+      ? 'QuireHut has no permission for Screen & System Audio Recording in System Settings, so the system picker opens instead.'
+      : 'This computer has not allowed QuireHut to see the screen, so the system picker opens instead.';
+  if (reason === 'system') return 'The screen overlay does not work on this system, so the system picker opens instead.';
+  if (reason === 'failed') return 'The screen overlay could not open, so the system picker opens instead.';
+  return '';
+}
 
 /** Registers a mounted Capture view. Setup commands use the visible tab. Live commands use its session. */
 export function registerCaptureOwner(
@@ -1277,7 +1291,7 @@ export function registerCaptureOwner(
     visible: bind?.visible ?? (() => true),
   };
   owners.push(entry);
-  if (pendingAction && SETUP_ACTIONS.has(pendingAction)) {
+  if (pendingAction && setsUp(pendingAction)) {
     const queued = pendingAction;
     pendingAction = null;
     queueMicrotask(() => handle(queued));
@@ -1307,13 +1321,13 @@ export function dispatchCaptureAction(action: string, sessionId?: string): boole
   } else if (action === 'toggle-recording') {
     owner =
       [...owners].reverse().find((item) => item.live()) ?? [...owners].reverse().find((item) => item.visible()) ?? owners.at(-1);
-  } else if (SETUP_ACTIONS.has(action)) {
+  } else if (setsUp(action)) {
     owner = [...owners].reverse().find((item) => item.visible()) ?? owners.at(-1);
   } else {
     owner = [...owners].reverse().find((item) => item.live());
   }
   if (!owner) {
-    if (SETUP_ACTIONS.has(action)) pendingAction = action;
+    if (setsUp(action)) pendingAction = action;
     return false;
   }
   owner.handle(action);

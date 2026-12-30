@@ -3,24 +3,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { HANDLES, clampRect, formatRealSize, moveRect, rectFromDrag, resizeRect, toRealPixels } from '@/capture/overlay/area';
 import {
   MAGNIFIER_GRID,
-  OVERLAY_DELAYS,
   OVERLAY_STORAGE_KEY,
-  SNAP_DISTANCE,
   applyExactSize,
   constrainSquare,
-  hitWindow,
   loadOverlayState,
   nudgeRect,
   parseExactSize,
   pixelHex,
   rememberOverlayState,
   sampleGrid,
-  shouldSkipForSameArea,
-  snapPoint,
   snapRect,
-  visibleModes,
   type StorageLike,
-  type WindowRect,
 } from '@/capture/overlay/controls';
 import OverlayWindow from '@/capture/overlay/OverlayWindow.vue';
 
@@ -96,41 +89,17 @@ describe('overlay area geometry', () => {
 });
 
 describe('overlay controls', () => {
-  const sampleWindows: WindowRect[] = [
-    { id: 'back', title: 'Back', rect: { x: 50, y: 40, width: 300, height: 200 } },
-    { id: 'front', title: 'Front', rect: { x: 200, y: 100, width: 240, height: 180 } },
-  ];
-
-  it('hits the topmost matching window and snaps edges unless disabled', () => {
-    expect(hitWindow(sampleWindows, 220, 150)?.id).toBe('front');
-    expect(hitWindow(sampleWindows, 80, 80)?.id).toBe('back');
-    expect(hitWindow(sampleWindows, 10, 10)).toBeNull();
-
-    // Near front window's left (200) and top (100) edges within SNAP_DISTANCE.
-    const snapped = snapRect({ x: 205, y: 95, width: 100, height: 80 }, sampleWindows, bounds, SNAP_DISTANCE, false);
-    expect(snapped).toEqual({
-      rect: { x: 200, y: 100, width: 100, height: 80 },
-      snappedX: 200,
-      snappedY: 100,
-    });
-
-    // Holding Alt disables snapping.
-    const unsnapped = snapRect({ x: 205, y: 95, width: 100, height: 80 }, sampleWindows, bounds, SNAP_DISTANCE, true);
-    expect(unsnapped).toEqual({
-      rect: { x: 205, y: 95, width: 100, height: 80 },
-      snappedX: null,
-      snappedY: null,
-    });
-
-    // Snaps to screen edges too.
-    expect(snapRect({ x: 4, y: 516, width: 100, height: 80 }, [], bounds)).toEqual({
+  it('snaps to screen edges unless Alt is held', () => {
+    expect(snapRect({ x: 4, y: 516, width: 100, height: 80 }, bounds)).toEqual({
       rect: { x: 0, y: 520, width: 100, height: 80 },
       snappedX: 0,
       snappedY: 600,
     });
-
-    expect(snapPoint(196, 105, sampleWindows, SNAP_DISTANCE, false)).toEqual({ x: 200, y: 100 });
-    expect(snapPoint(196, 105, sampleWindows, SNAP_DISTANCE, true)).toEqual({ x: 196, y: 105 });
+    expect(snapRect({ x: 4, y: 516, width: 100, height: 80 }, bounds, 8, true)).toEqual({
+      rect: { x: 4, y: 516, width: 100, height: 80 },
+      snappedX: null,
+      snappedY: null,
+    });
   });
 
   it('constrains Shift drags to a square inside screen bounds', () => {
@@ -196,24 +165,17 @@ describe('overlay controls', () => {
     expect(full.centerHex).toBe('#FFFFFF');
   });
 
-  it('hides Window mode when no windows are listed and remembers state safely', () => {
-    const withoutWindows = visibleModes(false).map((m) => m.id);
-    const withWindows = visibleModes(true).map((m) => m.id);
-    expect(withoutWindows).not.toContain('window');
-    expect(withWindows).toContain('window');
-    expect(OVERLAY_DELAYS).toEqual([0, 3, 5, 10]);
-
+  it('remembers its state safely', () => {
     const store = memoryStorage();
-    expect(rememberOverlayState({ mode: 'text', area: { x: 12, y: 24, width: 300, height: 180 }, delay: 5 }, store)).toBe(true);
-    expect(loadOverlayState(store)).toEqual({
-      mode: 'text',
-      area: { x: 12, y: 24, width: 300, height: 180 },
-      delay: 5,
-    });
+    expect(rememberOverlayState({ mode: 'screen', area: { x: 12, y: 24, width: 300, height: 180 } }, store)).toBe(true);
+    expect(loadOverlayState(store)).toEqual({ mode: 'screen', area: { x: 12, y: 24, width: 300, height: 180 } });
+    // A mode from an earlier version is gone, but its area still helps.
+    const older = memoryStorage({ [OVERLAY_STORAGE_KEY]: JSON.stringify({ mode: 'record', delay: 5 }) });
+    expect(loadOverlayState(older)).toEqual({ mode: 'area', area: null });
 
     // Malformed JSON and throwing storage fall back cleanly.
     const broken = memoryStorage({ [OVERLAY_STORAGE_KEY]: '{not-json' });
-    expect(loadOverlayState(broken)).toEqual({ mode: 'area', area: null, delay: 0 });
+    expect(loadOverlayState(broken)).toEqual({ mode: 'area', area: null });
     const throwing: StorageLike = {
       getItem: () => {
         throw new Error('blocked');
@@ -222,13 +184,8 @@ describe('overlay controls', () => {
         throw new Error('blocked');
       },
     };
-    expect(rememberOverlayState({ mode: 'area', area: null, delay: 0 }, throwing)).toBe(false);
-    expect(loadOverlayState(throwing)).toEqual({ mode: 'area', area: null, delay: 0 });
-
-    expect(shouldSkipForSameArea('area', null)).toBe(true);
-    expect(shouldSkipForSameArea('screen', { x: 0, y: 0, width: 100, height: 100 })).toBe(true);
-    expect(shouldSkipForSameArea('window', { x: 0, y: 0, width: 100, height: 100 })).toBe(true);
-    expect(shouldSkipForSameArea('area', { x: 10, y: 20, width: 100, height: 80 })).toBe(false);
+    expect(rememberOverlayState({ mode: 'area', area: null }, throwing)).toBe(false);
+    expect(loadOverlayState(throwing)).toEqual({ mode: 'area', area: null });
   });
 });
 
@@ -322,39 +279,36 @@ describe('OverlayWindow', () => {
     });
   });
 
-  it('hides Window mode when no windows exist, and highlights/captures a hovered window when listed', async () => {
+  it('offers only what it can do', async () => {
     wrapper = mount(OverlayWindow, { attachTo: document.body });
     await flushPromises();
-    expect(wrapper.find('[data-mode-btn="window"]').exists()).toBe(false);
-    wrapper.unmount();
+    expect(wrapper.findAll('[data-mode-btn]').map((b) => b.text())).toEqual(['Area', 'Screen', 'Colour']);
+  });
 
-    const windows: WindowRect[] = [{ id: 'w1', title: 'Notes', rect: { x: 100, y: 100, width: 200, height: 120 } }];
-    wrapper = mount(OverlayWindow, {
-      attachTo: document.body,
-      props: { windows, initialMode: 'window' },
-    });
+  it('takes the whole screen with one click in Screen mode', async () => {
+    wrapper = mount(OverlayWindow, { attachTo: document.body, props: { initialMode: 'screen' } });
     await flushPromises();
-
-    expect(wrapper.find('[data-mode-btn="window"]').exists()).toBe(true);
-    const root = wrapper.get('.overlay-root').element;
-    firePointer(root, 'pointermove', 150, 140);
+    firePointer(wrapper.get('.overlay-root').element, 'pointerdown', 100, 80);
     await flushPromises();
-
-    expect(wrapper.get('.overlay-window-highlight').text()).toBe('Notes');
-
-    firePointer(root, 'pointerdown', 150, 140);
-    await flushPromises();
-
     expect(doneMock).toHaveBeenCalledWith({
       token: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
-      area: { x: 300, y: 150, w: 300, h: 180 },
+      area: { x: 150, y: 0, w: 1200, h: 900 },
       cancel: false,
     });
   });
 
+  it('takes no picture in Colour mode', async () => {
+    wrapper = mount(OverlayWindow, { attachTo: document.body, props: { initialMode: 'colour' } });
+    await flushPromises();
+    firePointer(wrapper.get('.overlay-root').element, 'pointerdown', 100, 80);
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', code: 'Space', bubbles: true, cancelable: true }));
+    await flushPromises();
+    expect(doneMock).not.toHaveBeenCalled();
+    expect(wrapper.text()).toContain('Click a colour');
+  });
+
   it('constrains drags with Shift, shows snap guides unless Alt is held, and displays magnifier coordinates', async () => {
-    const windows: WindowRect[] = [{ id: 'w1', title: 'Side', rect: { x: 400, y: 0, width: 200, height: 300 } }];
-    wrapper = mount(OverlayWindow, { attachTo: document.body, props: { windows } });
+    wrapper = mount(OverlayWindow, { attachTo: document.body });
     await flushPromises();
 
     const root = wrapper.get('.overlay-root').element;
@@ -370,15 +324,15 @@ describe('OverlayWindow', () => {
     firePointer(root, 'pointerup', 220, 160);
     await flushPromises();
 
-    // Move right edge near x=400 (window left edge): 100 + 120 + 175 = 395 => snaps to 400.
+    // The left edge comes within 5 px of the edge of the screen.
     const selection = wrapper.get('.overlay-selection').element;
     firePointer(selection, 'pointerdown', 120, 120);
-    firePointer(root, 'pointermove', 295, 120);
+    firePointer(root, 'pointermove', 25, 120);
     await flushPromises();
     expect(wrapper.find('.overlay-guide.v').exists()).toBe(true);
 
     // Holding Alt bypasses snapping and hides the guide line.
-    firePointer(root, 'pointermove', 295, 120, { altKey: true });
+    firePointer(root, 'pointermove', 25, 120, { altKey: true });
     await flushPromises();
     expect(wrapper.find('.overlay-guide.v').exists()).toBe(false);
   });
@@ -394,11 +348,9 @@ describe('OverlayWindow', () => {
     });
     await flushPromises();
 
-    // Switch mode and delay, verify persistence.
-    await wrapper.get('[data-mode-btn="text"]').trigger('click');
-    await wrapper.get('.overlay-delay').setValue('5');
-    expect(loadOverlayState(store).mode).toBe('text');
-    expect(loadOverlayState(store).delay).toBe(5);
+    await wrapper.get('[data-mode-btn="screen"]').trigger('click');
+    expect(loadOverlayState(store).mode).toBe('screen');
+    await wrapper.get('[data-mode-btn="area"]').trigger('click');
 
     // Exact size input applies real pixel dimensions on Enter without confirming.
     const input = wrapper.get('.overlay-size-input');

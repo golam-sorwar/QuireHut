@@ -197,7 +197,6 @@ describe('Shortcuts from other programs', () => {
       'Capture a screen from any program',
       'Start or stop recording from any program',
       'Capture text from any program',
-      'Capture the same area again',
     ]) {
       expect(section.text()).toContain(label);
     }

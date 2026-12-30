@@ -47,7 +47,7 @@ interface Tile {
   marksVersion: number;
 }
 
-const guide = (label: string) => /scroll/i.test(label);
+const scrolling = (label: string) => /scroll/i.test(label);
 const previewUrl = (item: Pick<Tile, 'take' | 'marksVersion'>) => {
   const base = mediaUrl(`take/${item.take}/preview`);
   return item.marksVersion > 0 ? `${base}?v=${item.marksVersion}` : base;
@@ -73,7 +73,7 @@ function matches(item: Tile): boolean {
   if (props.tag) return item.tags.includes(props.tag);
   if (props.of === 'pictures') return item.kind === 'screenshot';
   if (props.of === 'videos') return item.kind === 'recording';
-  if (props.of === 'guides') return guide(item.baseLabel);
+  if (props.of === 'scrolling') return scrolling(item.baseLabel);
   if (props.of === 'favourites') return item.favourite;
   return true;
 }
@@ -144,7 +144,7 @@ const title = computed(() => {
       all: 'All captures',
       pictures: 'Pictures',
       videos: 'Videos',
-      guides: 'Guides',
+      scrolling: 'Scrolling',
       favourites: 'Favourites',
       unsaved: 'Unsaved',
     }[props.of] ?? 'All captures'
@@ -425,7 +425,7 @@ function showMore(event: MouseEvent, item: Tile) {
                 <span v-else class="mark" :class="[item.kind, { damaged: damaged(item) }]" aria-hidden="true">
                   <AppIcon
                     :name="
-                      damaged(item) ? 'warning' : item.kind === 'recording' ? 'video' : guide(item.label) ? 'layers' : 'image'
+                      damaged(item) ? 'warning' : item.kind === 'recording' ? 'video' : scrolling(item.label) ? 'layers' : 'image'
                     "
                     :size="24"
                   />

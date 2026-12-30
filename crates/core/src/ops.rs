@@ -2,7 +2,7 @@
 //! jobs and the command line all submit these same values.
 use crate::{
     BoxKind, CommentFormat, CompareOptions, FfError, OcrPage, OcrProfile, OfficeOptions, PageLook, PrintSetup,
-    RebuiltLine, ReportFormat, Result, ReviewStatus, StudioPlan, TableOptions,
+    RebuiltLine, ReportFormat, Result, ReviewStatus, TableOptions,
 };
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -27,8 +27,6 @@ fn pad() -> f32 {
 }
 
 const MOST_POINTS: usize = 20_000;
-const MOST_SCROLL_STEPS: usize = 2_000;
-const MOST_SCROLL_INDEX: u32 = 1_000_000;
 const MOST_FRAME_INPUT: usize = 64;
 
 fn colour_ok(s: &str) -> bool {
@@ -651,10 +649,6 @@ pub enum Operation {
         #[ts(type = "Record<string, unknown>")]
         settings: serde_json::Value,
     },
-    /// Renders a take from the recording studio into a finished video.
-    RenderTake {
-        plan: StudioPlan,
-    },
     // ---- images ----
     Orient {
         mode: OrientMode,
@@ -773,12 +767,6 @@ pub enum Operation {
         #[serde(default)]
         #[ts(as = "Option<_>")]
         shape: ShapeKind,
-    },
-    /// Joins pictures of a scrolling capture into one picture. None joins all steps.
-    JoinScroll {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
-        steps: Option<Vec<u32>>,
     },
     /// Straightens a photographed sheet. Corners are fractions, clockwise from the top left; none finds them.
     StraightenPage {
@@ -1742,10 +1730,6 @@ impl Operation {
                     && (0.0..=0.5).contains(corner)
                     && matches!(shape, ShapeKind::Rectangle | ShapeKind::Ellipse)
             }
-            RenderTake { plan } => plan.check().is_ok(),
-            JoinScroll { steps: Some(list) } => {
-                (1..=MOST_SCROLL_STEPS).contains(&list.len()) && list.iter().all(|n| *n <= MOST_SCROLL_INDEX)
-            }
             _ => true,
         };
         if fits {
@@ -1823,7 +1807,6 @@ impl Operation {
             | TextOverlay { .. }
             | ShapeOverlay { .. }
             | Frame { .. }
-            | JoinScroll { .. }
             | StraightenPage { .. }
             | CleanPage { .. }
             | TidyPage { .. }
@@ -1850,7 +1833,6 @@ impl Operation {
             | FindPassages { .. }
             | KeySentences { .. } => (Kind::Pdf, Kind::File),
             Media { .. } => (Kind::Media, Kind::File),
-            RenderTake { .. } => (Kind::Media, Kind::Media),
             OcrData { .. } | Translate { .. } => (Kind::File, Kind::File),
             OfficeToPdf { .. } | MarkupToPdf { .. } => (Kind::Document, Kind::Pdf),
             PublishMarkdown { .. } => (Kind::Document, Kind::File),

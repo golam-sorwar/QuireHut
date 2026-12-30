@@ -782,14 +782,6 @@ fn apply_shadow(canvas: &mut DynamicImage, sil: &[f32], sw: usize, sh: usize, sp
     }
 }
 
-/// Joins the pictures of a scrolling capture into one.
-pub fn join_scroll(_pic: &mut Picture, op: &Operation) -> Result<()> {
-    let Operation::JoinScroll { .. } = op else {
-        return Err(FfError::invalid("not a scroll capture"));
-    };
-    Err(FfError::unsupported("joining scroll captures is not supported yet"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

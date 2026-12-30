@@ -395,33 +395,17 @@ fn main() {
             updates::install_update,
             capture::capture_capabilities,
             capture::capture_monitors,
-            capture::capture_engine_abilities,
-            capture::capture_engine_sources,
-            capture::capture_engine_microphones,
-            capture::capture_engine_stills,
-            capture::capture_record_start,
-            capture::capture_record_state,
-            capture::capture_record_stop,
             capture::capture_state,
             capture::capture_sync_state,
             capture::capture_control,
             capture::capture_controller,
             capture::capture_window_visibility,
             capture::capture_native_shot,
-            capture::capture_sources,
-            capture::capture_microphones,
-            capture::capture_level,
-            capture::capture_start,
-            capture::capture_keys,
             capture::overlay_open,
             capture::overlay_done,
-            capture::card_open,
             capture::card_act,
             capture::pin_open,
-            capture::pin_act,
-            capture::side_window,
-            capture::scroll_act,
-            capture::guide_act
+            capture::pin_act
         ])
         .build(tauri::generate_context!())
         .expect("the application could not start");
@@ -887,10 +871,7 @@ mod tests {
             include_str!("../capabilities/controller.json"),
             include_str!("../capabilities/capture-overlay.json"),
             include_str!("../capabilities/capture-card.json"),
-            include_str!("../capabilities/capture-camera.json"),
             include_str!("../capabilities/capture-pin.json"),
-            include_str!("../capabilities/capture-draw.json"),
-            include_str!("../capabilities/capture-notes.json"),
         ];
         let allowed = windows.map(|w| listed(w, "\"permissions\": [")).concat();
         assert!(commands.len() > 20);
@@ -913,28 +894,17 @@ mod tests {
             (
                 include_str!("../capabilities/capture-overlay.json"),
                 "capture-overlay",
-                Some("allow-overlay-done"),
+                "allow-overlay-done",
             ),
             (
                 include_str!("../capabilities/capture-card.json"),
                 "capture-card",
-                Some("allow-card-act"),
-            ),
-            (
-                include_str!("../capabilities/capture-camera.json"),
-                "capture-camera",
-                None,
+                "allow-card-act",
             ),
             (
                 include_str!("../capabilities/capture-pin.json"),
                 "capture-pin",
-                Some("allow-pin-act"),
-            ),
-            (include_str!("../capabilities/capture-draw.json"), "capture-draw", None),
-            (
-                include_str!("../capabilities/capture-notes.json"),
-                "capture-notes",
-                Some("allow-guide-act"),
+                "allow-pin-act",
             ),
         ];
         let mut own: Vec<(&str, Vec<String>)> = Vec::new();
@@ -943,11 +913,7 @@ mod tests {
                 .into_iter()
                 .filter(|p| p.starts_with("allow-"))
                 .collect();
-            if let Some(command) = command {
-                assert!(perms.contains(&command.to_owned()), "{window} cannot use {command}");
-            } else {
-                assert!(perms.is_empty(), "{window} needs no command");
-            }
+            assert_eq!(perms, [command.to_owned()], "{window} has only its own command");
             assert!(
                 text.contains(&format!("\"windows\": [\"{window}\"]"))
                     || text.contains(&format!("\"windows\": [\"{window}\", \"{window}-*\"]"))

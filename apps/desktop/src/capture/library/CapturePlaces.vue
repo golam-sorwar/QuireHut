@@ -14,7 +14,7 @@ const places: { id: string; label: string; icon: IconName }[] = [
   { id: 'all', label: 'All', icon: 'grid' },
   { id: 'pictures', label: 'Pictures', icon: 'image' },
   { id: 'videos', label: 'Videos', icon: 'video' },
-  { id: 'guides', label: 'Guides', icon: 'layers' },
+  { id: 'scrolling', label: 'Scrolling', icon: 'layers' },
   { id: 'favourites', label: 'Favourites', icon: 'star' },
   { id: 'unsaved', label: 'Unsaved', icon: 'history' },
 ];

@@ -889,32 +889,6 @@ mod imp {
         }
     }
 
-    pub(crate) fn sources() -> Result<Vec<CaptureSource>> {
-        let _apartment = Apartment::new();
-        ensure_version()?;
-        let monitors = monitors();
-        let mut sources = Vec::new();
-        for (position, monitor) in monitors.iter().enumerate() {
-            if let Ok(source) = display_source(position + 1, monitor) {
-                sources.push(source);
-            }
-        }
-        for entry in windows_list(&monitors) {
-            if let Ok(source) = window_source(
-                entry.hwnd.0 as usize as u64,
-                &entry.title,
-                entry.x,
-                entry.y,
-                entry.width,
-                entry.height,
-                entry.scale,
-            ) {
-                sources.push(source);
-            }
-        }
-        Ok(sources)
-    }
-
     fn create_d3d() -> Result<(ID3D11Device, ID3D11DeviceContext)> {
         let features = [D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0];
         let mut device = None;
@@ -1355,7 +1329,7 @@ mod imp {
 }
 
 #[cfg(target_os = "windows")]
-pub(crate) use imp::{ability, capture_still, sources};
+pub(crate) use imp::{ability, capture_still};
 
 #[cfg(test)]
 mod tests {

@@ -78,14 +78,6 @@ pub const ACTIONS: &[Action] = &[
         separate: false,
     },
     Action {
-        id: "global-capture-same-area",
-        name: "Capture the same area again",
-        suggested: "",
-        target: Target::Capture("capture-same-area"),
-        windows_only: false,
-        separate: false,
-    },
-    Action {
         id: "global-capture-card",
         name: "Move to the newest capture card",
         suggested: "",

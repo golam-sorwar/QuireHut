@@ -4,4 +4,4 @@ import type { NativeCapture } from "./NativeCapture";
 /**
  * Capture preferences that stay on this computer.
  */
-export type CaptureSettings = { native: NativeCapture, copy: boolean, card: boolean, marks: boolean, saveFolder: string, namePattern: string, format: string, cardCorner: string, cardSeconds: number, keys: boolean, cleanAfterDays: number, searchText: boolean, storeTitles: boolean, lastMinutes: number, microphone: string, computerSound: string, camera: string, };
+export type CaptureSettings = { native: NativeCapture, card: boolean, cardCorner: string, cardSeconds: number, cleanAfterDays: number, searchText: boolean, storeTitles: boolean, };

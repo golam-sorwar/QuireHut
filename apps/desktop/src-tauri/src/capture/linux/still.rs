@@ -44,56 +44,18 @@ fn session_bus_visible() -> bool {
         .is_some_and(|dir| Path::new(&dir).join("bus").exists())
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ShotAbilities {
-    pub screens: CaptureAbility,
-    pub windows: CaptureAbility,
-    pub area: CaptureAbility,
-    pub hide_own_windows: CaptureAbility,
-}
-
-pub(crate) fn abilities_for(desktop: Desktop, portal: bool, x11: bool) -> ShotAbilities {
+pub(crate) fn ability_for(desktop: Desktop, portal: bool, x11: bool) -> CaptureAbility {
     match desktop {
-        Desktop::Wayland => {
-            let shots = if portal {
-                engine::ability(CaptureState::Ask, "portal")
-            } else {
-                engine::ability(CaptureState::No, "no-portal")
-            };
-            ShotAbilities {
-                screens: shots.clone(),
-                windows: engine::ability(CaptureState::No, "wayland-no-windows"),
-                area: shots,
-                hide_own_windows: engine::ability(CaptureState::No, "wayland-no-exclusion"),
-            }
-        }
-        Desktop::X11 => {
-            let shots = if x11 {
-                engine::ability(CaptureState::Yes, "ready")
-            } else {
-                engine::ability(CaptureState::No, "x11-unavailable")
-            };
-            ShotAbilities {
-                screens: shots.clone(),
-                windows: shots.clone(),
-                area: shots,
-                hide_own_windows: engine::ability(CaptureState::No, "x11-no-exclusion"),
-            }
-        }
-        Desktop::None => {
-            let none = || engine::ability(CaptureState::No, "no-display");
-            ShotAbilities {
-                screens: none(),
-                windows: none(),
-                area: none(),
-                hide_own_windows: none(),
-            }
-        }
+        Desktop::Wayland if portal => engine::ability(CaptureState::Ask, "portal"),
+        Desktop::Wayland => engine::ability(CaptureState::No, "no-portal"),
+        Desktop::X11 if x11 => engine::ability(CaptureState::Yes, "ready"),
+        Desktop::X11 => engine::ability(CaptureState::No, "x11-unavailable"),
+        Desktop::None => engine::ability(CaptureState::No, "no-display"),
     }
 }
 
-pub(crate) fn abilities() -> ShotAbilities {
-    abilities_for(current_desktop(), session_bus_visible(), x11_available())
+pub(crate) fn ability() -> CaptureAbility {
+    ability_for(current_desktop(), session_bus_visible(), x11_available())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -588,14 +550,6 @@ pub(crate) fn blend_pointer(
     Ok(())
 }
 
-pub(crate) fn sources() -> Result<Vec<CaptureSource>> {
-    match current_desktop() {
-        Desktop::Wayland => Err(FfError::invalid("the window list is not available on Wayland")),
-        Desktop::X11 => x11_sources(),
-        Desktop::None => Err(FfError::invalid("no display is available")),
-    }
-}
-
 pub(crate) fn capture_still(ask: &StillAsk) -> Result<Vec<Still>> {
     validate_area(ask.area.as_ref())?;
     match current_desktop() {
@@ -654,16 +608,6 @@ fn x11_available() -> bool {
 #[cfg(not(target_os = "linux"))]
 fn x11_available() -> bool {
     false
-}
-
-#[cfg(target_os = "linux")]
-fn x11_sources() -> Result<Vec<CaptureSource>> {
-    platform::sources()
-}
-
-#[cfg(not(target_os = "linux"))]
-fn x11_sources() -> Result<Vec<CaptureSource>> {
-    Err(FfError::invalid("X11 capture is not available on this system"))
 }
 
 #[cfg(target_os = "linux")]
@@ -919,36 +863,6 @@ mod platform {
         list
     }
 
-    pub(super) fn sources() -> Result<Vec<CaptureSource>> {
-        let (conn, _) = x11rb::connect(None).map_err(|e| failed(e, "the X server is not available"))?;
-        let entries = screens(&conn);
-        if entries.is_empty() {
-            return Err(FfError::invalid("no screen is available"));
-        }
-        let atoms = atoms(&conn)?;
-        let order = byte_order(&conn);
-        let mut list = Vec::new();
-        for (position, entry) in entries.iter().enumerate() {
-            if let Ok(source) = display_source(position + 1, entry.width, entry.height) {
-                list.push(source);
-            }
-        }
-        for entry in windows(&conn, &atoms, order) {
-            if let Ok(source) = window_source(
-                u64::from(entry.id),
-                &entry.title,
-                entry.x,
-                entry.y,
-                entry.width,
-                entry.height,
-                1.0,
-            ) {
-                list.push(source);
-            }
-        }
-        Ok(list)
-    }
-
     fn capture_drawable(
         conn: &RustConnection,
         drawable: u32,
@@ -1140,32 +1054,28 @@ mod tests {
     }
 
     #[test]
-    fn wayland_has_no_windows_and_x11_needs_a_server() {
-        let wayland = abilities_for(Desktop::Wayland, true, false);
-        assert_eq!(wayland.screens.state, CaptureState::Ask);
-        assert_eq!(wayland.screens.reason, "portal");
-        assert_eq!(wayland.area.state, CaptureState::Ask);
-        assert_eq!(wayland.windows.state, CaptureState::No);
-        assert_eq!(wayland.windows.reason, "wayland-no-windows");
-        assert_eq!(wayland.hide_own_windows.state, CaptureState::No);
-
-        let no_portal = abilities_for(Desktop::Wayland, false, false);
-        assert_eq!(no_portal.screens.state, CaptureState::No);
-        assert_eq!(no_portal.screens.reason, "no-portal");
-
-        let x11 = abilities_for(Desktop::X11, false, true);
-        assert_eq!(x11.screens.state, CaptureState::Yes);
-        assert_eq!(x11.windows.state, CaptureState::Yes);
-        assert_eq!(x11.area.state, CaptureState::Yes);
-        assert_eq!(x11.hide_own_windows.state, CaptureState::No);
-
-        let missing_x11 = abilities_for(Desktop::X11, false, false);
-        assert_eq!(missing_x11.screens.state, CaptureState::No);
-        assert_eq!(missing_x11.screens.reason, "x11-unavailable");
-
-        let none = abilities_for(Desktop::None, false, false);
-        assert_eq!(none.screens.state, CaptureState::No);
-        assert_eq!(none.screens.reason, "no-display");
+    fn each_desktop_says_what_it_needs() {
+        let read = |desktop, portal, x11| {
+            let ability = ability_for(desktop, portal, x11);
+            (ability.state, ability.reason)
+        };
+        assert_eq!(
+            read(Desktop::Wayland, true, false),
+            (CaptureState::Ask, "portal".into())
+        );
+        assert_eq!(
+            read(Desktop::Wayland, false, false),
+            (CaptureState::No, "no-portal".into())
+        );
+        assert_eq!(read(Desktop::X11, false, true), (CaptureState::Yes, "ready".into()));
+        assert_eq!(
+            read(Desktop::X11, false, false),
+            (CaptureState::No, "x11-unavailable".into())
+        );
+        assert_eq!(
+            read(Desktop::None, false, false),
+            (CaptureState::No, "no-display".into())
+        );
     }
 
     #[test]

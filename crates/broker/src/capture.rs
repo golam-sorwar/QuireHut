@@ -4,7 +4,7 @@
 //! every other result. The window never sees where they are kept.
 use crate::{store::missing, Broker, Visit};
 use ff_core::{
-    capture::{GuidePlan, MarkPlan, StudioPlan, TakeDetails, TakePart, MAX_RECORD_MS},
+    capture::{MarkPlan, TakeDetails, TakePart, MAX_RECORD_MS},
     protocol::{Answer, Ask, Input},
     recipe::Conflict,
     FfError, Result, Secret,
@@ -45,8 +45,6 @@ enum NoteKind {
     Parts,
     Details,
     Marks,
-    Studio,
-    Guide,
     Words,
     Preview,
 }
@@ -56,8 +54,6 @@ impl NoteKind {
             "parts" | "parts.json" => Ok(Self::Parts),
             "details" | "details.json" => Ok(Self::Details),
             "marks" | "marks.json" => Ok(Self::Marks),
-            "studio" | "studio.json" => Ok(Self::Studio),
-            "guide" | "guide.json" => Ok(Self::Guide),
             "words" | "words.json" => Ok(Self::Words),
             "preview" | "preview.webp" => Ok(Self::Preview),
             _ => Err(FfError::invalid("unknown take file")),
@@ -68,8 +64,6 @@ impl NoteKind {
             Self::Parts => "parts.json",
             Self::Details => "details.json",
             Self::Marks => "marks.json",
-            Self::Studio => "studio.json",
-            Self::Guide => "guide.json",
             Self::Words => "words.json",
             Self::Preview => "preview.webp",
         }
@@ -144,14 +138,6 @@ fn check_note(kind: NoteKind, body: &[u8]) -> Result<()> {
         NoteKind::Marks => {
             let marks: MarkPlan = serde_json::from_slice(body).map_err(|_| bad())?;
             marks.check()?;
-        }
-        NoteKind::Studio => {
-            let studio: StudioPlan = serde_json::from_slice(body).map_err(|_| bad())?;
-            studio.check()?;
-        }
-        NoteKind::Guide => {
-            let guide: GuidePlan = serde_json::from_slice(body).map_err(|_| bad())?;
-            guide.check()?;
         }
         NoteKind::Words => {
             let value: serde_json::Value = serde_json::from_slice(body).map_err(|_| bad())?;

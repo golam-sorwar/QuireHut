@@ -1495,7 +1495,7 @@ describe('the page', () => {
       'View',
     ]);
     expect(w.text()).toContain('New capture');
-    for (const name of ['All', 'Pictures', 'Videos', 'Guides', 'Favourites', 'Unsaved'])
+    for (const name of ['All', 'Pictures', 'Videos', 'Scrolling', 'Favourites', 'Unsaved'])
       expect(w.findAll('.capture-places button').some((b) => b.text().startsWith(name))).toBe(true);
     expect(w.findAll('.tool-row .tool').map((b) => b.attributes('aria-label'))).toEqual(
       expect.arrayContaining(['Area', 'Window', 'Screen', 'Scrolling', 'Text', 'Colour', 'Record']),

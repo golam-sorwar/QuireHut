@@ -14,13 +14,14 @@ import ModalDialog from '@/components/ModalDialog.vue';
 import PasswordDialog from '@/components/PasswordDialog.vue';
 import type { IconName } from '@/lib/icons';
 import { updates, openUpdates } from '@/lib/updates';
-import { native, onCaptureAction, windowDo } from '@/lib/bridge';
-import { dispatchCaptureAction } from '@/lib/capture';
+import { native, onCaptureAction, onCardAction, onOverlayRefused, windowDo } from '@/lib/bridge';
+import { dispatchCaptureAction, overlayProblem } from '@/lib/capture';
 import { carried, editors, send } from '@/lib/carry';
 import { hint, label, modals, useShortcuts } from '@/lib/shortcuts';
 import {
   active,
   activeId,
+  notify,
   closeTab,
   confirmLeave,
   modeSetters,
@@ -341,9 +342,16 @@ function runCaptureAction(action: string) {
 let stopCaptureEvents: (() => void) | undefined;
 onMounted(() => {
   if (native) {
-    void onCaptureAction(runCaptureAction).then((stop) => {
-      stopCaptureEvents = stop;
-    });
+    const listening = Promise.all([
+      onCaptureAction(runCaptureAction),
+      onCardAction((action, take) => runCaptureAction(`take:${action}:${take}`)),
+      onOverlayRefused((reason) => {
+        if (reason === 'not-kept') return notify('Picture not kept', 'The picture could not be written. Take it again.', 'error');
+        const said = overlayProblem(reason);
+        if (said) notify('Using the system picker', said);
+      }),
+    ]);
+    stopCaptureEvents = () => void listening.then((all) => all.forEach((stop) => stop()));
   }
 });
 onUnmounted(() => {

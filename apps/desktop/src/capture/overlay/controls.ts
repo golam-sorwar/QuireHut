@@ -1,20 +1,11 @@
-/** Pure helpers for window snapping, keyboard geometry, magnifier sampling and overlay controls. */
+/** Pure helpers for edge snapping, keyboard geometry, magnifier sampling and overlay controls. */
 import { clampRect, moveRect, rectFromDrag, type Bounds, type Rect } from './area';
-
-export interface WindowRect {
-  id: string;
-  title?: string;
-  rect: Rect;
-}
 
 export const SNAP_DISTANCE = 8;
 export const MAX_EXACT_SIZE = 100_000;
 export const MAGNIFIER_GRID = 11;
 
-export type OverlayMode = 'area' | 'window' | 'screen' | 'scrolling' | 'text' | 'colour' | 'guide' | 'record';
-
-export const OVERLAY_DELAYS = [0, 3, 5, 10] as const;
-export type OverlayDelay = (typeof OVERLAY_DELAYS)[number];
+export type OverlayMode = 'area' | 'screen' | 'colour';
 
 export interface OverlayModeItem {
   id: OverlayMode;
@@ -42,24 +33,15 @@ export interface StorageLike {
 export interface OverlayMemoryState {
   mode: OverlayMode;
   area: Rect | null;
-  delay: OverlayDelay;
 }
 
 export const OVERLAY_STORAGE_KEY = 'quirehut.capture.overlay.v1';
 
-const ALL_MODES: readonly OverlayModeItem[] = [
+export const OVERLAY_MODES: readonly OverlayModeItem[] = [
   { id: 'area', label: 'Area' },
-  { id: 'window', label: 'Window' },
   { id: 'screen', label: 'Screen' },
-  { id: 'scrolling', label: 'Scrolling' },
-  { id: 'text', label: 'Text' },
   { id: 'colour', label: 'Colour' },
-  { id: 'guide', label: 'Guide' },
-  { id: 'record', label: 'Record' },
 ];
-
-const MODE_SET: ReadonlySet<string> = new Set(ALL_MODES.map((m) => m.id));
-const DELAY_SET: ReadonlySet<number> = new Set(OVERLAY_DELAYS);
 
 function finiteOr(value: number, fallback = 0): number {
   return Number.isFinite(value) ? value : fallback;
@@ -93,23 +75,6 @@ function isValidRect(rect: unknown): rect is Rect {
   );
 }
 
-function edgeTargets(windows: readonly WindowRect[], bounds?: Bounds): { xs: number[]; ys: number[] } {
-  const xs: number[] = [];
-  const ys: number[] = [];
-  if (bounds) {
-    const b = safeBounds(bounds);
-    xs.push(0, b.width);
-    ys.push(0, b.height);
-  }
-  for (const w of windows) {
-    const r = w.rect;
-    if (!isValidRect(r)) continue;
-    xs.push(r.x, r.x + r.width);
-    ys.push(r.y, r.y + r.height);
-  }
-  return { xs, ys };
-}
-
 function nearestSnap(
   candidates: readonly number[],
   targets: readonly number[],
@@ -130,43 +95,18 @@ function nearestSnap(
 }
 
 /**
- * Finds the topmost window containing `(x, y)`.
- * Windows are expected in painter's order (bottom-to-top), so the last matching window wins.
- */
-export function hitWindow(windows: readonly WindowRect[], x: number, y: number): WindowRect | null {
-  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
-  for (let i = windows.length - 1; i >= 0; i -= 1) {
-    const w = windows[i];
-    if (!w) continue;
-    const r = w.rect;
-    if (!isValidRect(r)) continue;
-    if (x >= r.x && x <= r.x + r.width && y >= r.y && y <= r.y + r.height) {
-      return w;
-    }
-  }
-  return null;
-}
-
-/**
- * Snaps the edges of `rect` to nearby window and screen edges while preserving its size.
+ * Snaps the edges of `rect` to nearby screen edges while preserving its size.
  * Pass `disabled = true` (for example while holding Alt) to bypass snapping.
  */
-export function snapRect(
-  rect: Rect,
-  windows: readonly WindowRect[],
-  bounds: Bounds,
-  threshold = SNAP_DISTANCE,
-  disabled = false,
-): SnapResult {
+export function snapRect(rect: Rect, bounds: Bounds, threshold = SNAP_DISTANCE, disabled = false): SnapResult {
   const b = safeBounds(bounds);
   const base = clampRect(rect, b);
   if (disabled || !Number.isFinite(threshold) || threshold <= 0) {
     return { rect: base, snappedX: null, snappedY: null };
   }
 
-  const { xs, ys } = edgeTargets(windows, b);
-  const snapX = nearestSnap([base.x, base.x + base.width], xs, threshold);
-  const snapY = nearestSnap([base.y, base.y + base.height], ys, threshold);
+  const snapX = nearestSnap([base.x, base.x + base.width], [0, b.width], threshold);
+  const snapY = nearestSnap([base.y, base.y + base.height], [0, b.height], threshold);
 
   const dx = snapX ? snapX.delta : 0;
   const dy = snapY ? snapY.delta : 0;
@@ -174,31 +114,6 @@ export function snapRect(
     rect: moveRect(base, dx, dy, b),
     snappedX: snapX ? snapX.target : null,
     snappedY: snapY ? snapY.target : null,
-  };
-}
-
-/**
- * Snaps a point to nearby window edges.
- * Pass `disabled = true` (for example while holding Alt) to bypass snapping.
- */
-export function snapPoint(
-  x: number,
-  y: number,
-  windows: readonly WindowRect[],
-  threshold = SNAP_DISTANCE,
-  disabled = false,
-): { x: number; y: number } {
-  const sx = finiteOr(x);
-  const sy = finiteOr(y);
-  if (disabled || !Number.isFinite(threshold) || threshold <= 0) {
-    return { x: sx, y: sy };
-  }
-  const { xs, ys } = edgeTargets(windows);
-  const snapX = nearestSnap([sx], xs, threshold);
-  const snapY = nearestSnap([sy], ys, threshold);
-  return {
-    x: snapX ? snapX.target : sx,
-    y: snapY ? snapY.target : sy,
   };
 }
 
@@ -316,17 +231,8 @@ export function sampleGrid(
   return { cells, centerHex, x, y };
 }
 
-/** Returns the mode bar items, hiding `Window` when no windows are available. */
-export function visibleModes(hasWindows: boolean): OverlayModeItem[] {
-  return hasWindows ? [...ALL_MODES] : ALL_MODES.filter((item) => item.id !== 'window');
-}
-
 export function isOverlayMode(value: unknown): value is OverlayMode {
-  return typeof value === 'string' && MODE_SET.has(value);
-}
-
-export function isOverlayDelay(value: unknown): value is OverlayDelay {
-  return typeof value === 'number' && DELAY_SET.has(value);
+  return OVERLAY_MODES.some((item) => item.id === value);
 }
 
 function defaultStorage(): StorageLike | null {
@@ -337,7 +243,7 @@ function defaultStorage(): StorageLike | null {
   }
 }
 
-/** Persists the last overlay mode, area and delay safely. */
+/** Persists the last overlay mode and area safely. */
 export function rememberOverlayState(state: OverlayMemoryState, storage?: StorageLike | null): boolean {
   const target = storage === undefined ? defaultStorage() : storage;
   if (!target) return false;
@@ -346,7 +252,6 @@ export function rememberOverlayState(state: OverlayMemoryState, storage?: Storag
     area: isValidRect(state.area)
       ? { x: state.area.x, y: state.area.y, width: state.area.width, height: state.area.height }
       : null,
-    delay: isOverlayDelay(state.delay) ? state.delay : 0,
   };
   try {
     target.setItem(OVERLAY_STORAGE_KEY, JSON.stringify(payload));
@@ -356,9 +261,9 @@ export function rememberOverlayState(state: OverlayMemoryState, storage?: Storag
   }
 }
 
-/** Restores the last overlay mode, area and delay, falling back to safe defaults. */
+/** Restores the last overlay mode and area, falling back to safe defaults. */
 export function loadOverlayState(storage?: StorageLike | null): OverlayMemoryState {
-  const fallback: OverlayMemoryState = { mode: 'area', area: null, delay: 0 };
+  const fallback: OverlayMemoryState = { mode: 'area', area: null };
   const target = storage === undefined ? defaultStorage() : storage;
   if (!target) return fallback;
   try {
@@ -371,15 +276,8 @@ export function loadOverlayState(storage?: StorageLike | null): OverlayMemorySta
       area: isValidRect(parsed.area)
         ? { x: parsed.area.x, y: parsed.area.y, width: parsed.area.width, height: parsed.area.height }
         : null,
-      delay: isOverlayDelay(parsed.delay) ? parsed.delay : 0,
     };
   } catch {
     return fallback;
   }
-}
-
-/** True when "Same area again" should be skipped because no reusable area fits the mode. */
-export function shouldSkipForSameArea(mode: OverlayMode, lastArea: Rect | null): boolean {
-  if (!isValidRect(lastArea)) return true;
-  return mode === 'screen' || mode === 'window';
 }

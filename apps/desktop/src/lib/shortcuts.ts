@@ -61,7 +61,6 @@ export const globalCommands = {
   'global-capture-screen': ['Capture a screen from any program', 'Mod+Shift+Alt+3'],
   'global-capture-record': ['Start or stop recording from any program', 'Mod+Shift+Alt+4'],
   'global-capture-text': ['Capture text from any program', 'Mod+Shift+Alt+5'],
-  'global-capture-same-area': ['Capture the same area again', ''],
   'global-capture-card': ['Move to the newest capture card', ''],
   'global-capture-print-screen': ['Capture a screen with Print Screen', 'PrintScreen'],
 } as const;

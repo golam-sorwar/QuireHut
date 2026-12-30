@@ -57,14 +57,13 @@ import type { Screen } from "./Screen";
 import type { Secret } from "./Secret";
 import type { ShapeKind } from "./ShapeKind";
 import type { SplitBy } from "./SplitBy";
-import type { StudioPlan } from "./StudioPlan";
 import type { TableOptions } from "./TableOptions";
 import type { TextAlign } from "./TextAlign";
 import type { TextFit } from "./TextFit";
 import type { TextStyle } from "./TextStyle";
 import type { TranslationFormat } from "./TranslationFormat";
 
-export type Operation = { "op": "media", format: string, settings: Record<string, unknown>, } | { "op": "render-take", plan: StudioPlan, } | { "op": "orient", mode: OrientMode, } | { "op": "crop", x: number, y: number, width: number, height: number, } | { "op": "crop-to-ratio", width: number, height: number, anchor?: Anchor, } | { "op": "resize", width?: number, height?: number, percent?: number, 
+export type Operation = { "op": "media", format: string, settings: Record<string, unknown>, } | { "op": "orient", mode: OrientMode, } | { "op": "crop", x: number, y: number, width: number, height: number, } | { "op": "crop-to-ratio", width: number, height: number, anchor?: Anchor, } | { "op": "resize", width?: number, height?: number, percent?: number, 
 /**
  * Longest or shortest edge in pixels; an alternative to width/height.
  */
@@ -76,7 +75,7 @@ focus?: Point, background?: string, filter?: Filter, neverUpscale?: boolean, aut
 /**
  * Words shown with a step or callout.
  */
-text?: string, } | { "op": "frame", background?: FrameBackground, padding?: number, corner?: number, shadow?: boolean, shape?: ShapeKind, } | { "op": "join-scroll", steps?: Array<number>, } | { "op": "straighten-page", corners?: Array<Point>, } | { "op": "clean-page", look: ScanLook, } | { "op": "tidy-page", 
+text?: string, } | { "op": "frame", background?: FrameBackground, padding?: number, corner?: number, shadow?: boolean, shape?: ShapeKind, } | { "op": "straighten-page", corners?: Array<Point>, } | { "op": "clean-page", look: ScanLook, } | { "op": "tidy-page", 
 /**
  * Turns a page that lies sideways or upside down, by its letters.
  */
