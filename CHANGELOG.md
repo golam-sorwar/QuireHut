@@ -66,6 +66,7 @@ Everything since 1.3.2. Version 1.3.3 was never published, so its changes are he
 - Keep line breaks, blank lines and indentation when sending plain text and preformatted examples from Reader Mode to Markdown Studio.
 - Keep words and numbers separate when sending a short code example with a line break from Reader Mode to Markdown Studio.
 - Keep a recovered scan available to retry if it cannot open. When quitting interrupts a batch, offer the remaining work without repeating finished or cancelled items.
+- Finish a move when you try again after stopping it just before an original was removed. Before, it could say the move was complete while that original was still there.
 - Keep earlier files and results when resuming an interrupted batch from Home or the command line. If a name is taken, **Replace** saves a numbered copy instead.
 - If recovery copies cannot be cleared, QuireHut warns you and tries to restore the previous setting. Some copies may already be gone.
 - Browser trials: retry an unconfirmed article or draft without making a second document. Return to the open Studio document without replacing your edits. Browser stops offering it when you close it in Studio.

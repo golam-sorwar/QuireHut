@@ -120,10 +120,85 @@ fn cancelling_is_heard_at_once_and_keeps_what_was_copied() {
     assert_eq!(s.state, TransferState::Cancelled);
     assert_eq!(p.copies(), s.done, "whole files only");
     let left = fs::read_dir(p.at("card/in")).unwrap().count();
-    assert_eq!(left + s.done, 20, "every file is in one of the two places");
+    // Cancelled during the last look at an original, a finished copy stays and so does its original.
+    let both = (0..20)
+        .filter(|i| {
+            ["card/in", "disk/card/in"]
+                .iter()
+                .all(|d| p.at(&format!("{d}/{i:03}.bin")).exists())
+        })
+        .count();
+    assert!(both <= 1, "only the file being moved can be in both places: {both}");
+    assert_eq!(left + s.done - both, 20, "no file is lost");
     p.t.retry(&id, None).unwrap();
     assert_eq!(p.over(&id).state, TransferState::Completed);
     assert_eq!((p.copies(), fs::read_dir(p.at("card/in")).unwrap().count()), (20, 0));
+}
+
+/// A move that is stopped when the copy has its name and the original is being read for the last time.
+/// That moment is short, so a busy computer can miss it. Then it begins again with new files.
+fn stopped_before_the_original_went(stop: impl Fn(&Place, &str)) -> (Place, String) {
+    for _ in 0..50 {
+        let p = Place::new(1, 64 << 20);
+        let id = p.start(Conflict::Number, true);
+        let t = Instant::now();
+        while !p.at("disk/card/in/000.bin").exists() {
+            assert!(t.elapsed() < Duration::from_secs(60));
+            std::hint::spin_loop();
+        }
+        stop(&p, &id);
+        if p.at("card/in/000.bin").exists() {
+            assert_eq!(fs::read(p.at("disk/card/in/000.bin")).unwrap(), vec![0u8; 64 << 20]);
+            return (p, id);
+        }
+    }
+    panic!("the moment was missed every time");
+}
+fn cancelled_before_the_original_went() -> (Place, String) {
+    let (p, id) = stopped_before_the_original_went(|p, id| {
+        p.t.cancel(id).unwrap();
+        p.over(id);
+    });
+    assert_eq!(p.over(&id).state, TransferState::Cancelled);
+    (p, id)
+}
+
+#[test]
+fn a_move_cancelled_before_its_original_went_is_finished_by_trying_again() {
+    let (p, id) = cancelled_before_the_original_went();
+    p.t.retry(&id, None).unwrap();
+    assert_eq!(p.over(&id).state, TransferState::Completed);
+    assert!(
+        !p.at("card/in/000.bin").exists(),
+        "a move that is complete leaves no original"
+    );
+    assert_eq!(p.copies(), 1);
+    assert_eq!(fs::read(p.at("disk/card/in/000.bin")).unwrap(), vec![0u8; 64 << 20]);
+}
+
+#[test]
+fn a_move_closed_before_its_original_went_is_finished_after_the_next_start() {
+    let (p, _) = stopped_before_the_original_went(|p, _| p.t.close());
+    let next = Place {
+        t: Transfers::new(Some(notes(p.dir.path(), "run2")), Box::new(|_| {})),
+        heard: Heard::default(),
+        dir: p.dir,
+    };
+    let id = next.t.resume(&next.t.interrupted()[0].id).unwrap();
+    assert_eq!(next.over(&id).state, TransferState::Completed);
+    assert!(!next.at("card/in/000.bin").exists());
+    assert_eq!(next.copies(), 1);
+    assert_eq!(fs::read(next.at("disk/card/in/000.bin")).unwrap(), vec![0u8; 64 << 20]);
+}
+
+#[test]
+fn trying_a_cancelled_move_again_keeps_an_original_that_changed_since() {
+    let (p, id) = cancelled_before_the_original_went();
+    fs::write(p.at("card/in/000.bin"), "written after cancelling").unwrap();
+    p.t.retry(&id, None).unwrap();
+    assert!(p.over(&id).state.finished());
+    assert_eq!(fs::read(p.at("card/in/000.bin")).unwrap(), b"written after cancelling");
+    assert_eq!(fs::read(p.at("disk/card/in/000.bin")).unwrap(), vec![0u8; 64 << 20]);
 }
 
 #[test]

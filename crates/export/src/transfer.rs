@@ -457,13 +457,10 @@ fn copy_inner(
         key,
     };
     if plan.remove {
-        // An earlier attempt may have made these folders and ended before they were on the drive.
-        let safe = inside.ancestors().try_for_each(|a| sync_folder(&plan.to.path.join(a)));
-        let check = || check_copy(plan.to, &saved, &landed);
-        match safe.and_then(|()| remove(&parent, e, &own, &landed, tick, check)) {
+        match remove_proven(&parent, e, &hex(&own), plan.to, &saved, &landed, tick) {
             Ok(()) => done.state = FileState::Moved,
             Err(x) => {
-                check()?;
+                check_copy(plan.to, &saved, &landed)?;
                 (done.state, done.note) = (FileState::Kept, Some(x));
             }
         }
@@ -508,11 +505,33 @@ pub fn verify_saved(
     Ok(before)
 }
 
+/// Finishes a move that stopped after its copy was proven and before its original was removed. `copy` is what
+/// [`verify_saved`] has just returned for `digest`. The original has to pass every check of a first attempt.
+pub fn finish_move(e: &Entry, to: &Root, saved: &Path, digest: &str, copy: &Identity, tick: Tick) -> Result<()> {
+    let (parent, _) = open_inside(&e.root, &e.rel)?;
+    remove_proven(&parent, e, digest, to, saved, copy, tick)
+}
+
+fn remove_proven(
+    parent: &File,
+    e: &Entry,
+    own: &str,
+    to: &Root,
+    saved: &Path,
+    copy: &Identity,
+    tick: Tick,
+) -> Result<()> {
+    // An earlier attempt may have made these folders and ended before they were on the drive.
+    let inside = saved.parent().unwrap_or(Path::new(""));
+    inside.ancestors().try_for_each(|a| sync_folder(&to.path.join(a)))?;
+    remove(parent, e, own, copy, tick, || check_copy(to, saved, copy))
+}
+
 /// Deletes an original whose copy was proven, after reading it once more.
 fn remove(
     parent: &File,
     e: &Entry,
-    own: &[u8; 32],
+    own: &str,
     copy: &Identity,
     tick: Tick,
     check: impl FnOnce() -> Result<()>,
@@ -530,7 +549,7 @@ fn remove(
     nothing_beside(&src, e)?;
     let (now, _) = hash(&mut src, e.identity.len, &mut |n| tick(Step::Again, n))?;
     nothing_beside(&src, e)?;
-    if now != *own || Identity::of_file(&src)? != e.identity || !still(parent, e)? {
+    if hex(&now) != own || Identity::of_file(&src)? != e.identity || !still(parent, e)? {
         return Err(FfError::InputChanged);
     }
     drop(src);

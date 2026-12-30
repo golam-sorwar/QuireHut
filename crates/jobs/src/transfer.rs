@@ -66,6 +66,7 @@ enum Line {
     },
 }
 
+#[derive(Clone)]
 struct Row {
     state: FileState,
     saved: Option<PathBuf>,
@@ -843,6 +844,29 @@ impl Inner {
                 match result {
                     Ok(identity) => {
                         run.written.extend(identity.file_key());
+                        if !run.remove || run.rows[i].state != FileState::Kept {
+                            continue;
+                        }
+                        // The last attempt ended before this original was removed. The copy is proven again.
+                        let e = run.entries[i].clone();
+                        drop(s);
+                        let r =
+                            transfer::finish_move(&e, &root, &rel, &digest, &identity, &mut |_, _| self.permission(id));
+                        let stopped = r == Err(FfError::Cancelled);
+                        let mut s = self.lock();
+                        let Some(run) = s.runs.get_mut(id) else { return };
+                        let row = &mut run.rows[i];
+                        (row.state, row.error) = match r {
+                            Ok(()) => (FileState::Moved, None),
+                            Err(e) => (FileState::Kept, Some(e)),
+                        };
+                        let row = row.clone();
+                        drop(s);
+                        self.note_over(id, i, &row);
+                        if stopped {
+                            end = Some((TransferState::Cancelled, None));
+                            break;
+                        }
                         continue;
                     }
                     Err(FfError::Cancelled) => {
@@ -941,6 +965,8 @@ impl Inner {
         if r.is_err() {
             run.partial.extend(last);
         }
+        // The copy counts, but its original was not removed yet. Nothing may call this move complete.
+        let stopped = matches!(&r, Ok(d) if d.note == Some(FfError::Cancelled));
         let row = match r {
             Ok(d) => {
                 unlucky.clear();
@@ -992,6 +1018,9 @@ impl Inner {
         self.note_over(id, i, &noted);
         if !quiet {
             self.tell(id);
+        }
+        if stopped {
+            return After::Stop;
         }
         After::Next
     }
