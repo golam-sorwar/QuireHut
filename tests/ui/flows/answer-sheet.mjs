@@ -18,14 +18,15 @@ export default async function answerSheet({ page, view, tool, press, shot }) {
     res.end(body);
   });
   const calls = [], lengths = [];
-  page.on('response', r => {
+  const measure = r => {
     if (!r.url().endsWith('/call')) return;
     const cmd = r.request().postDataJSON();
     if (cmd.do === 'apiStudio' || cmd.kind?.startsWith('table.')) {
       calls.push(cmd.ask?.act ?? cmd.kind);
       lengths.push(r.body().then(b => b.length));
     }
-  });
+  };
+  page.on('response', measure);
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   try {
     await tool('Developer Tools');
@@ -42,6 +43,8 @@ export default async function answerSheet({ page, view, tool, press, shot }) {
     await grid.press('ControlOrMeta+End');
     await grid.getByText('00010000',{exact:true}).first().waitFor();
     assert.ok(calls.includes('sheet') && calls.includes('table.window'));
+    // Nobody waits for later answers, and the page may close while one is read.
+    page.off('response', measure);
     const largest = Math.max(...await Promise.all(lengths));
     console.log('API to spreadsheet', size, 'rows in ms', Date.now()-start, 'largest message in bytes', largest);
     assert.ok(largest < 1000000 && largest < body.length);
