@@ -5682,14 +5682,14 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
       [1512, 900],
       [1720, 1000],
     ];
-    const check = async (what, bars, row = true) => {
+    const check = async (what, bars, row = true, kind = '[class*="fit-"]') => {
       const named = [];
       for (const [width, height] of sizes) {
         await page.setViewportSize({ width, height });
         await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
-        const found = await view().evaluate((host) => {
+        const found = await view().evaluate((host, kind) => {
           const shown = (e) => e.getClientRects().length > 0;
-          return [...host.querySelectorAll('[class*="fit-"]')]
+          return [...host.querySelectorAll(kind)]
             .filter((bar) => shown(bar) && bar.querySelector('.bar-word'))
             .map((bar) => {
               const edge = bar.getBoundingClientRect();
@@ -5712,7 +5712,7 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
                 })),
               };
             });
-        });
+        }, kind);
         assert.equal(found.length, bars, `${what} at ${width}px`);
         for (const { cut, rows, tools } of found) {
           assert.equal(cut, 0, `${what}: tools are cut off at ${width}px`);
@@ -5792,7 +5792,34 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     await tool('Files');
     await check('files', 1);
     await tool('Capture and record', 'Capture & Record');
-    await check('capture', 1);
+    // Capture has the header of the studios. Its tools are in the row below the menus.
+    await check('capture', 1, true, '.tool-row');
+    for (const [width, height] of sizes) {
+      await page.setViewportSize({ width, height });
+      await page.waitForTimeout(150);
+      const head = view().locator('.studio-head');
+      for (const name of ['Screenshot', 'Record video', 'Inspect & annotate', 'Recent captures', 'New capture'])
+        assert.equal(await head.locator(`button:visible:is([aria-label="${name}"], :text("${name}"))`).count(), 1, `capture: ${name} is missing at ${width}px`);
+      const wrong = await head.evaluate((host) => {
+        const edge = host.getBoundingClientRect();
+        const all = [...host.querySelectorAll('button, input')]
+          .filter((e) => e.getClientRects().length > 0)
+          .map((e) => ({ name: e.getAttribute('aria-label') ?? e.textContent.trim(), at: e.getBoundingClientRect() }));
+        const cut = all.filter(({ at }) => at.right > edge.right + 1 || at.left < edge.left - 1).map((e) => e.name + ' is cut off');
+        const over = all.flatMap((a, i) =>
+          all
+            .slice(i + 1)
+            .filter(
+              (b) =>
+                Math.min(a.at.right, b.at.right) - Math.max(a.at.left, b.at.left) > 1 &&
+                Math.min(a.at.bottom, b.at.bottom) - Math.max(a.at.top, b.at.top) > 1,
+            )
+            .map((b) => `${a.name} covers ${b.name}`),
+        );
+        return [...cut, ...over];
+      });
+      assert.deepEqual(wrong, [], `capture: the header at ${width}px`);
+    }
     await studio();
     await press('New document');
     await page.getByRole('toolbar', { name: 'Markdown tools' }).waitFor();

@@ -8,6 +8,18 @@ import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 
+/** macOS can still hold an image it has just made. Wait for that only; any other failure counts at once. */
+function diskImage(...args) {
+  for (let left = 5; ; left--) {
+    try {
+      return execFileSync('hdiutil', args, { stdio: 'pipe' });
+    } catch (error) {
+      if (!left || !/Resource (?:temporarily unavailable|busy)/.test(String(error.stderr))) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2000);
+    }
+  }
+}
+
 test('standard Windows installer checks WebView2 offline without downloading and shares hooks', () => {
   const std = readFileSync(join(root, 'apps/desktop/src-tauri/installer-standard.nsh'), 'utf8');
   const full = readFileSync(join(root, 'apps/desktop/src-tauri/installer.nsh'), 'utf8');
@@ -111,16 +123,16 @@ test('stronger Linux and Mac repacking preserves contents byte for byte', () => 
       writeFileSync(join(src, 'sample.txt'), 'QuireHut offline document engine\n'.repeat(120_000));
       const udzo = join(work, 'udzo.dmg');
       const ulmo = join(work, 'ulmo.dmg');
-      execFileSync('hdiutil', ['create', '-srcfolder', src, '-format', 'UDZO', '-ov', udzo], { stdio: 'pipe' });
-      execFileSync('hdiutil', ['convert', udzo, '-format', 'ULMO', '-o', ulmo], { stdio: 'pipe' });
+      diskImage('create', '-srcfolder', src, '-format', 'UDZO', '-ov', udzo);
+      diskImage('convert', udzo, '-format', 'ULMO', '-ov', '-o', ulmo);
       assert.ok(statSync(ulmo).size < statSync(udzo).size, 'ULMO should be smaller than UDZO');
       const mount = join(work, 'mount');
       mkdirSync(mount);
-      execFileSync('hdiutil', ['attach', ulmo, '-nobrowse', '-mountpoint', mount], { stdio: 'pipe' });
+      diskImage('attach', ulmo, '-nobrowse', '-mountpoint', mount);
       try {
         execFileSync('diff', ['-qr', src, mount], { stdio: 'pipe' });
       } finally {
-        execFileSync('hdiutil', ['detach', mount], { stdio: 'pipe' });
+        diskImage('detach', mount);
       }
     } finally {
       rmSync(work, { recursive: true, force: true });

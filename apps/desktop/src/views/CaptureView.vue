@@ -1278,7 +1278,7 @@ onBeforeUnmount(() => {
   .capture-workspace :deep(.studio-head .titles button) {
     padding-inline: 5px;
   }
-  .mode-record :deep(.tool-row .bar-word) {
+  .capture-workspace :deep(.tool-row .bar-word) {
     display: none;
   }
 }
