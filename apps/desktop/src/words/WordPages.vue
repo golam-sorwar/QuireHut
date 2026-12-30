@@ -1,17 +1,37 @@
 <script setup lang="ts">
-import { computed, ref, shallowRef, onMounted, onBeforeUnmount } from 'vue';
+import { computed, ref, shallowRef, onMounted, onBeforeUnmount, watch } from 'vue';
 import type { OpenedFile } from '@/bindings/OpenedFile';
 import type { Warning } from '@/bindings/Warning';
 import { call, asError } from '@/lib/bridge';
 import { explain, note } from '@/lib/format';
+import { pageList, pagesText } from '@/lib/print';
 import type { Block } from './review';
-const props = defineProps<{ file?: OpenedFile; revision: string; comments: boolean; blocks: Block[] }>();
-const emit = defineEmits<{ close: [] }>();
+const props = defineProps<{ file?: OpenedFile; revision: string; comments: boolean; blocks: Block[]; saving?: boolean }>();
+const emit = defineEmits<{ close: []; save: [selection: { pages: number[]; pageCount: number }] }>();
 const current = shallowRef<{ page: number; count: number; image: string; warnings: Warning[] }>(),
   snapshot = shallowRef<Block[]>(),
   busy = ref(false),
   problem = ref('');
 const stale = computed(() => snapshot.value !== props.blocks);
+const range = ref('');
+const field = ref<HTMLInputElement>();
+const choosing = computed(() => !!range.value.trim());
+defineExpose({ choosing, focus: () => field.value?.focus() });
+watch(
+  () => props.blocks,
+  () => (range.value = ''),
+);
+const selected = computed(() => {
+  const count = current.value?.count;
+  // An empty print range means every page. A partial copy always needs explicit numbers.
+  if (!count || stale.value || !choosing.value || !/^[\d,\s-]+$/.test(range.value)) return;
+  return pageList(range.value, count)?.sort((a, b) => a - b);
+});
+const canSave = computed(() => selected.value?.length && !busy.value && !props.saving && !problem.value);
+function save() {
+  if (!canSave.value || !current.value || !selected.value) return;
+  emit('save', { pages: selected.value.map((i) => i + 1), pageCount: current.value.count });
+}
 let active = true;
 async function load(page = 1) {
   if (busy.value) return;
@@ -57,6 +77,29 @@ onBeforeUnmount(() => (active = false));
       ><span v-else-if="stale">The document has changed.</span>
     </div>
     <button v-if="!busy && (stale || problem)" class="btn" @click="load(current?.page)">Update preview</button>
+    <form @submit.prevent="save">
+      <label
+        >PDF pages to save
+        <input
+          ref="field"
+          v-model="range"
+          class="input"
+          aria-label="PDF pages to save"
+          maxlength="256"
+          placeholder="1, 3-5"
+          :disabled="(!!current && stale) || saving"
+          :aria-invalid="!!current && choosing && !selected"
+        />
+      </label>
+      <p role="status" class="muted">
+        <template v-if="selected"
+          >Keep {{ pagesText(selected) }} in document order. Page numbers and contents still refer to the full document.</template
+        >
+        <template v-else-if="choosing && current">Use numbers from 1 to {{ current.count }} and ranges like 1-3.</template>
+        <template v-else>Use the page positions in this preview, not the numbers printed on the pages.</template>
+      </p>
+      <button type="submit" class="btn" :disabled="!canSave">Save chosen pages as PDF</button>
+    </form>
     <template v-if="current"
       ><img :alt="'PDF preview, page ' + current.page" :src="'data:image/png;base64,' + current.image" />
       <p v-for="(item, i) of current.warnings" :key="i" class="muted">{{ note(item) }}</p></template
@@ -92,6 +135,7 @@ img {
 }
 p {
   margin: 8px 0;
+  overflow-wrap: anywhere;
 }
 @container (max-width:740px) {
   .pages {

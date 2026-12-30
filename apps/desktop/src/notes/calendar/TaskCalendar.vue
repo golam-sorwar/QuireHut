@@ -1,10 +1,21 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, useTemplateRef } from 'vue';
 import AppIcon from '@/components/AppIcon.vue';
 import { shift, byDate, type Task } from '../board/tasks';
 const props = defineProps<{ tasks: Task[]; now: string; period: 'Month' | 'Week'; compact?: boolean }>();
 const emit = defineEmits<{ create: [date: string]; edit: [Task]; drag: [Task]; drop: [date: string, time?: string] }>();
 const cursor = ref(props.now);
+const calendar = useTemplateRef<HTMLElement>('calendar');
+const narrow = ref(false);
+let observer: ResizeObserver | undefined;
+onMounted(() => {
+  if (props.compact || !calendar.value || typeof ResizeObserver === 'undefined') return;
+  observer = new ResizeObserver(([entry]) => {
+    if (entry) narrow.value = entry.contentRect.width < 650;
+  });
+  observer.observe(calendar.value);
+});
+onBeforeUnmount(() => observer?.disconnect());
 /** Days that show every task. The others stop after twenty. */
 const full = ref<ReadonlySet<string>>(new Set());
 const format = (day: string, opts: Intl.DateTimeFormatOptions) =>
@@ -45,7 +56,7 @@ const timed = (day: string, n: number) =>
   grouped.value.get(day)?.filter((t) => (n < 0 ? !t.time : t.time && +t.time.slice(0, 2) === n));
 </script>
 <template>
-  <section class="schedule scroll" :class="{ compact }" aria-label="Task calendar">
+  <section ref="calendar" class="schedule scroll" :class="{ compact }" aria-label="Task calendar">
     <header class="row">
       <h2 class="grow">{{ title }}</h2>
       <button type="button" class="icon-btn" :aria-label="'Previous ' + (week ? 'week' : 'month')" @click="step(-1)">
@@ -55,7 +66,7 @@ const timed = (day: string, n: number) =>
         <AppIcon name="chevron" :size="16" />
       </button>
     </header>
-    <div v-if="week" class="week">
+    <div v-if="week && !narrow" class="week">
       <div class="top"></div>
       <button
         type="button"
@@ -80,6 +91,8 @@ const timed = (day: string, n: number) =>
           <button
             v-for="task in timed(day, slot - 2)"
             :key="task.key"
+            :data-task-key="task.key"
+            :data-revision="task.revision"
             class="event"
             type="button"
             draggable="true"
@@ -91,8 +104,8 @@ const timed = (day: string, n: number) =>
         </div>
       </template>
     </div>
-    <div v-else class="month">
-      <strong class="weekday muted" v-for="day in days.slice(0, 7)" :key="day">{{
+    <div v-else :class="narrow ? 'agenda' : 'month'">
+      <strong class="weekday muted" v-for="day in narrow ? [] : days.slice(0, 7)" :key="day">{{
         format(day, { weekday: compact ? 'narrow' : 'short' })
       }}</strong>
       <div class="day" v-for="day in days" :key="day" :data-day="day" @dragover.prevent @drop.prevent="emit('drop', day)">
@@ -104,12 +117,14 @@ const timed = (day: string, n: number) =>
           :aria-label="'Add task on ' + day"
           @click="emit('create', day)"
         >
-          {{ Number(day.slice(-2)) }}
+          {{ narrow ? format(day, { weekday: 'short', month: 'short', day: 'numeric' }) : Number(day.slice(-2)) }}
         </button>
         <template v-if="!compact">
           <button
             v-for="task in grouped.get(day)?.slice(0, full.has(day) ? undefined : 20)"
             :key="task.key"
+            :data-task-key="task.key"
+            :data-revision="task.revision"
             class="event clip"
             type="button"
             draggable="true"
@@ -136,6 +151,8 @@ const timed = (day: string, n: number) =>
       <button
         v-for="task in next"
         :key="task.key"
+        :data-task-key="task.key"
+        :data-revision="task.revision"
         type="button"
         class="upcoming"
         :data-priority="task.priority"
@@ -268,6 +285,18 @@ h3 {
 }
 .compact .number {
   font-size: 12px;
+}
+.agenda .day {
+  min-height: auto;
+  border-left: 0;
+}
+.agenda .number {
+  width: auto;
+  padding: 0 8px;
+  border-radius: var(--r-s);
+}
+.agenda .event {
+  white-space: normal;
 }
 .upcoming {
   display: grid;

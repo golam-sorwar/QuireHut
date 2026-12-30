@@ -408,6 +408,33 @@ pub struct WatchRule {
     pub target: String,
 }
 
+/// Newer versions may know other preferences. Keep those on disk and out of the page.
+pub(crate) fn save_preferences(path: &Path, settings: &Settings) -> Result<()> {
+    #[derive(Deserialize, Serialize)]
+    struct Preferences {
+        #[serde(flatten)]
+        known: Settings,
+        #[serde(flatten)]
+        extra: BTreeMap<String, serde_json::Value>,
+    }
+    let extra = if path.try_exists()? {
+        let old: Preferences = read(path).ok_or_else(|| FfError::damaged("settings"))?;
+        old.known.check()?;
+        old.extra
+    } else {
+        BTreeMap::new()
+    };
+    let bytes = serde_json::to_vec_pretty(&Preferences {
+        known: settings.clone(),
+        extra,
+    })
+    .map_err(|_| FfError::invalid("settings"))?;
+    if bytes.len() > 4 << 20 {
+        return Err(FfError::invalid("settings too large"));
+    }
+    write_with(path, |file| Ok(file.write_all(&bytes)?))
+}
+
 /// Replaces a file completely or not at all.
 pub fn write(path: &Path, value: &impl Serialize) -> Result<()> {
     write_with(path, |f| {

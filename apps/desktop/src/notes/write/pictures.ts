@@ -45,7 +45,10 @@ export function beside(t: Text, start: number): MdChange | null {
   const all = [...above, ...own],
     // A little less than their share, because there is a space between them.
     percent = Math.floor(98 / all.length),
-    text = all.map((x) => write({ ...x, attributes: wide(x.attributes, percent) })).join(' '),
-    from = t.l.start(up);
-  return change([{ range: { start: from, end: t.l.start(line) + t.l.text[line]!.length }, text }], from);
+    parts = all.map((x) => write({ ...x, attributes: wide(x.attributes, percent) })),
+    from = t.l.start(up),
+    picked = all.findIndex((x) => x.range.start === start);
+  if (picked < 0) return null;
+  const cursor = parts.slice(0, picked).reduce((at, part) => at + part.length + 1, from);
+  return change([{ range: { start: from, end: t.l.start(line) + t.l.text[line]!.length }, text: parts.join(' ') }], cursor);
 }

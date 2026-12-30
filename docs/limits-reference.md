@@ -29,6 +29,12 @@ The [everyday page](limits.md) lists the limits people meet. This one names ever
 
 ## Spreadsheet Studio, notes and API Studio
 
+`apps/desktop/src/words/ImportText.vue` accepts up to 2 MiB of UTF-8, with 1 MiB per worker section. `apps/desktop/src/words/clean.ts` limits the copy to 10,000 paragraphs and 2,000,000 UTF-16 units. `apps/desktop/src/components/devtools/api/liveReview.ts` limits a selection to 100 messages, a check to 2 MiB and JSON Lines output to 8 MiB.
+
+The reviewed scan table uses `apps/desktop/src/lib/review.ts` and the shared transfer check. A page must fit 100 rows, 16 columns, 1,000 cells and 128 Ki characters. Each word is limited to 32,767 characters. An uneven table is refused.
+
+`apps/desktop/src/lib/studio/transform.ts` accepts 32 mappings. `apps/desktop/src/lib/studio/samples.ts` limits generation to 1,000 samples, 25,000 values and depth 16. `apps/desktop/src/lib/devtools/utilities.ts` bounds integer conversion to 4,096 digits and a 4,096-bit magnitude.
+
 | Limit | Kind | Source | If you need more |
 | --- | --- | --- | --- |
 | Indexed cell windows up to 512 rows, 256 columns and 16,384 cells | display | `crates/worker/src/table.rs` `rr.len() > 512` | Request another window |
@@ -68,7 +74,7 @@ The [everyday page](limits.md) lists the limits people meet. This one names ever
 | Excel value export up to 1,048,576 rows and 16,384 columns | format limit | `crates/convert/src/workbook/give_back.rs` `self.cols.len() > 16384` and `self.rows.len() > 1048576` | Split the selection |
 | Printable PDF up to 32 columns and 120,000 cells | safety measure | `crates/convert/src/workbook/give_back.rs` `rows.len().saturating_mul(cols.len()) > 120_000` | Export smaller selections |
 | 64 local drafts shared by sheets and Word documents for up to seven days | safety measure | `crates/broker/src/sheet/draft.rs` `count >= 64` and `7 * 86400` | Save or discard earlier drafts |
-| 1 MiB per sheet draft and 8 MiB per Word draft | safety measure | `crates/broker/src/sheet/draft.rs` `8 << 20 } else { 1 << 20` | Save a copy if recovery is unavailable |
+| 1 MiB per sheet draft and 8 MiB per Word draft | safety measure | `crates/broker/src/sheet/draft.rs` `MAX_BYTES: usize = 8 << 20` and `MAX_BYTES } else { 1 << 20` | Save a copy if recovery is unavailable |
 | Tables up to 100 rows, 16 columns, 1,000 cells and 512 KiB of text in a Word copy | safety measure | `crates/convert/src/words/table.rs` `cols * self.rows.len() > 1000` and `sum::<usize>() > 512 << 10` | Split the table |
 | Up to 64 saved searches per notebook | safety measure | `crates/broker/src/notebook/preferences.rs` `searches.len() <= 64` | Remove a saved search |
 | Response to sheet up to 100 MiB, 512 record fields and 50 million cells | safety measure | `crates/worker/src/api_table.rs` `LIMIT: usize = 100 << 20` and `columns.len().saturating_mul(count) > 50_000_000` | Choose fewer records |
@@ -81,9 +87,9 @@ The [everyday page](limits.md) lists the limits people meet. This one names ever
 | Five million cells | safety measure | `crates/convert/src/workbook.rs` `MAX_CELLS: usize = 5_000_000` | Split the sheet |
 | Word copy input up to 32 MiB | safety measure | `crates/convert/src/words.rs` `b.len() > 32 << 20` | Split the document |
 | 12 MiB main XML part, 10,000 paragraphs and objects and 2 MiB of block text | safety measure | `crates/convert/src/words.rs` `src.len() > 12 << 20`, `blocks.len() > 10000` and `sum::<usize>() > 2 << 20` | Split the document |
-| Up to 100,000 Word runs and 4 MiB of expanded link and footnote text | safety measure | `crates/convert/src/words/rich.rs` `count > 100_000` and `4usize << 20` | Reduce repeated links and notes |
+| Up to 100,000 Word runs and 4 MiB of expanded link, footnote and endnote text | safety measure | `crates/convert/src/words/rich.rs` `count > 100_000` and `4usize << 20` | Reduce repeated links and notes |
 | Up to 10,000 runs per rewritten paragraph | safety measure | `crates/convert/src/words/rich.rs` `block.runs.len() > 10000` | Split the paragraph |
-| Links up to 2,048 bytes and footnotes up to 4,096 bytes | safety measure | `crates/convert/src/words/rich.rs` `s.len() > 2048` and `text.len() > 4096` | Shorten the target or note |
+| Links up to 2,048 bytes and footnotes or endnotes up to 4,096 bytes | safety measure | `crates/convert/src/words/rich.rs` `s.len() > 2048` and `crates/convert/src/words/notes.rs` `text.len() <= 4096` | Shorten the target or note |
 | Nine list levels | format limit | `crates/convert/src/words/lists.rs` `list.level > 8` | Reduce nesting |
 | Paragraph indents up to 4 inches on the ruler | format limit | `crates/convert/src/words/format.rs` `0..=5760` and `apps/desktop/src/words/ruler.ts` `MOST = 5760` | The ruler reserves space for text on narrow pages. Wider paper can make more of the four-inch range available. |
 | Paper from 13 to 558 mm, with 20 mm of room for text | format limit: Word opens no other size | `crates/convert/src/words/page.rs` `LEAST` | Choose smaller margins or a larger paper |
@@ -109,6 +115,8 @@ The [everyday page](limits.md) lists the limits people meet. This one names ever
 | 100 pictures per imported note | safety measure | `crates/convert/src/notes_import/files.rs` `d.pictures.len() >= 100` | Split the file |
 | 2,000 imported notes | safety measure | `crates/convert/src/notes_import.rs` `COUNT: usize = 2_000` | Import several batches |
 | 50 previous versions per note | safety measure | `crates/broker/src/notebook/versions.rs` `KEEP: usize = 50` | Keep a separate copy |
+| 50 private spreadsheet links per Word copy | safety measure | `crates/broker/src/places.rs` `tables.len() > 50` | The values remain in the copy |
+| 100 direct formula uses or 256 search batches | display | `apps/desktop/src/spreadsheet/trace.ts` `dependents` | Check for skipped formulas and an incomplete scan |
 | 200 cells per linked table | safety measure | `crates/worker/src/table.rs` `height * width > 200` | Link a smaller selection |
 | 20,000 notes | safety measure | `crates/broker/src/notebook.rs` `NOTES: usize = 20_000` | Archive older notes |
 | Notebook up to 128 MiB | safety measure | `crates/broker/src/notebook.rs` `BOOK_BYTES: u64 = 128 << 20` | Archive older notes |
@@ -125,6 +133,7 @@ The [everyday page](limits.md) lists the limits people meet. This one names ever
 | Typed request body up to 1 MiB | safety measure | `crates/mail/src/local_client.rs` `r.body.len() > 1 << 20` | Send a smaller example |
 | Collection import up to 2 MiB | safety measure | `crates/worker/src/api_import.rs` `LIMIT: usize = 2 << 20` | Split the collection |
 | File and response up to 100 MiB each | safety measure | `crates/broker/src/api_transfer.rs` `MAX: u64 = 100 << 20` | Transfer smaller parts |
+| Up to 128 protected request values and 65,536 bytes in total, including credential components | safety measure | `crates/broker/src/api_transfer.rs` `request_secrets` | Remove unnecessary credentials or shorten them |
 | 500 history entries | display | `crates/broker/src/api_history.rs` `LIMIT: usize = 500` | Save a report |
 | 200 requests in the console | display | `apps/desktop/src/components/devtools/api/console.ts` `consoleLines = 200` | Turn on History for older ones |
 | 10,000 requests and 50 concurrent rows | safety measure | `apps/desktop/src/components/devtools/api/runner.ts` `runLimit = 10000` | Split the input |
@@ -255,6 +264,8 @@ The [everyday page](limits.md) lists the limits people meet. This one names ever
 | Quick look shows 25 rows by 12 columns or 8,000 UTF-16 code units | display | `apps/desktop/src/components/QuickLook.vue` | Open the file for more |
 | Code image input up to 8 MiB and 4 million pixels, each side 8 to 8,192 pixels | safety measure | `crates/worker/src/codes.rs` `const MAX_BYTES: u64 = 8 << 20` | Use a smaller PNG or JPEG |
 | Code image inspection lists up to 32 results | display | `crates/worker/src/codes.rs` `.take(32)` | Check a smaller region |
+| Basic Code 39 holds up to 40 characters | safety measure | `crates/convert/src/devtools/codes.rs` `const CODE39_MAX: usize = 40` | Keeps the saved PNG within the reader's pixel limit |
+| Code picture ZIP up to 5,000 images and 64 MiB before and after compression | safety measure | `crates/convert/src/devtools/codes.rs` `const LIMIT: u64 = 64 << 20` and `total > 5000` | Use fewer rows or copies |
 | Log sections target 256 KiB or 2,000 lines. A complete event must fit in 1 MiB | safety measure | `crates/worker/src/text_files.rs` `const MAX_RECORD: usize = 1 << 20` | Split oversized events. Section boundaries keep recognised stack frames together |
 | Text input and decoded UTF-8 up to 2 MiB. Encoded output up to 8 MiB including the mark | safety measure | `crates/worker/src/text_files.rs` `data.len() > 8 << 20` | Use smaller source files or filter logs before export |
 | Printable batches up to 500 records, 1–100 copies each, 5,000 labels and 250 pages | safety measure | `crates/convert/src/devtools/labels.rs` `const MAX_LABELS: usize = 5000` | Split large batches. A single-line caption must fit at 6 pt or larger and contain at most 128 characters |
@@ -263,8 +274,12 @@ The [everyday page](limits.md) lists the limits people meet. This one names ever
 | Regex pattern up to 512 characters, input up to 1 million characters, 200 matches, 2 seconds | safety measure | `apps/desktop/src/lib/regex.ts` `testRegexBounded` and `lookRegex` | Simplify the pattern or use a shorter excerpt |
 | JSON Studio reads 2 MiB of UTF-8 text per input and saves up to 8 MiB | safety measure | `crates/worker/src/tools.rs` `text.len() > 2 << 20` | Choose a smaller source or selection |
 | JSON Studio indexes 100,000 values, with at most 256 container levels | safety measure | `apps/desktop/src/lib/studio/document.ts` and `apps/desktop/src/lib/exact_json.ts` | Select a smaller document. XML is limited to 128 levels |
+| JSON recipes allow eight steps, 32 output fields, 300,000 field checks and 100,000 values. Each intermediate result must fit 2 MiB | safety measure | `apps/desktop/src/lib/studio/transform.ts` `stepLimit = 8`, `recipe.fields.length > 32`, `budget = 300000`, `100000` and `apps/desktop/src/lib/studio/document.ts` `limit = 2 * 1024 * 1024` | Select fewer records or remove fields before expanding a list |
 | Table and CSV accept 250,000 cells. Table shows up to 1,024 columns | safety measure | `apps/desktop/src/lib/studio/transform.ts` | Choose fewer columns or records |
-| Repair reviews 131,072 text units. Schema input accepts 65,536 text units and 64 nested levels | safety measure | `apps/desktop/src/lib/studio/document.ts` and `schema.ts` | Use a smaller selection. Units are UTF-16 code units |
+| Editable JSON handoff: 999 records, 52 columns, 10,000 cells including headings | editor capacity | `apps/desktop/src/components/studio/Grid.vue` | Filter rows or hide columns. A larger result opens for review |
+| Pasted patch and input: 64 KiB UTF-8 each, up to 256 operations and 64 KiB of cumulative compact UTF-8 copies | safety measure | `apps/desktop/src/lib/studio/patch.ts` | Split the change and review each result |
+| Repair reviews 131,072 text units. Schema input accepts 65,536 text units, 64 nested levels, 32 local reference hops and 250,000 checks. Up to 50 issues appear | safety measure | `apps/desktop/src/lib/studio/document.ts` and `schema.ts` | Use a smaller selection. Units are UTF-16 code units |
+| Run report preview: 100 groups and 1,000 detailed attempts | display | `apps/desktop/src/components/devtools/api/report.ts` | Save the full table for all attempts |
 | Tree pages contain 180 nodes. Graph pages contain 60 plus ancestors, up to 320 in total | display | `apps/desktop/src/components/studio/Explorer.vue` | Narrow the search or open another page |
 | One input file: 2 GB | safety measure | `crates/worker/src/pipeline.rs` `const FILE_LIMIT: u64 = 2 << 30` | A PDF or picture is held in memory while it changes. Split the file first |
 | Memory of one task on Linux: 6 GB of addresses | safety measure | `crates/worker/src/sandbox.rs` `const ADDRESS_SPACE: u64 = 6 << 30` | A damaged file ends its own task, not the application |
@@ -272,6 +287,8 @@ The [everyday page](limits.md) lists the limits people meet. This one names ever
 | Tasks at the same time: 1, 2 or up to 6 | concurrency | `crates/jobs/src/profile.rs` `(c.cores / 2).clamp(2, 6)` | Settings, then Speed. Any number of files can wait |
 | A request of an open document: 30 minutes | safety measure | `crates/jobs/src/viewer.rs` `const LONG: u64 = 30 * 60_000` | Ends a stuck reader. Tasks in the queue have no time limit |
 | Drawing a page: 2 minutes | safety measure | `crates/jobs/src/viewer.rs` `const HANG: u64 = 120_000` | The same |
+| Notebook backup scans 100,000 entries, up to 20,000 notes and 20,000 pictures, 128 MiB per group, 8 MiB per picture | safety measure | `crates/broker/src/notebook/backup.rs` `snapshot`, `crates/broker/src/notebook.rs` `NOTES`, `BOOK_BYTES`, `PICTURE` | Inspect omissions and choose a new destination |
+| Comparison note up to 100 exceptions, 1,000 component items, 128 KiB of text | safety measure | `apps/desktop/src/lib/comparisonNote.ts` `comparisonNote`, `maxText` | Filter first or export CSV |
 | Structured comparison reports fit the same 64 MiB message budget | safety measure | `crates/core/src/protocol.rs` `pub const JSON_LIMIT: u32 = 64 << 20;` | Report an oversized reply before sending it |
 | A message between processes: 64 MiB of text, 1 GiB of pixels | safety measure | `crates/core/src/protocol.rs` `j > JSON_LIMIT \|\| d > LIMIT` | A broken worker can't fill the memory |
 | Files in one safe copy: 1,000,000 | safety measure | `crates/export/src/transfer.rs` `const MOST: usize = 1_000_000` | The list is held in memory. Copy part of the folder |
@@ -337,7 +354,7 @@ The [everyday page](limits.md) lists the limits people meet. This one names ever
 - `apps/desktop/src-tauri/src/browser/reader.rs` accepts a 4,096-byte public URL, at most 64 public DNS results and a 1 MiB source. The reader bounds HTML complexity and rebuilt output. DNS, connection and request deadlines are 5, 7 and 20 seconds.
 - In `reader.rs`, `append_markdown` sends a table as a list when its widest row multiplied by its row count exceeds eight times the number of source cells. This bounds the empty cells Studio would create across all tables in the article.
 - `apps/desktop/src-tauri/src/browser/library.rs` bounds the bookmark file and toolbar input from disk to 256 KiB. Optional history retains up to 100 distinct addresses in memory. `readers.rs` retains up to 20 eligible closed addresses for this session.
-- `apps/desktop/src-tauri/src/browser/writing.rs` bounds selections to 16,384 UTF-16 units, model names to 128 ASCII bytes, language names to 64 UTF-16 units, custom instructions to 1,024 UTF-16 units and complete replies to 512 KiB with at most 32,768 UTF-16 units of suggestion text. Local connect and response deadlines are 2 and 60 seconds. There are no automatic retries.
+- `apps/desktop/src-tauri/src/writing.rs` bounds selections to 16,384 UTF-16 units, model names to 128 ASCII bytes, language names to 64 UTF-16 units, custom instructions to 1,024 UTF-16 units and complete replies to 512 KiB with at most 32,768 UTF-16 units of suggestion text. Local connect and response deadlines are 2 and 60 seconds. There are no automatic retries.
 - `apps/desktop/src-tauri/src/features.rs` uses a fixed 512-byte header and a bounded 64 KiB local record. The Browser guide is compared with the embedded text before use. Migration requires an exact match to a known earlier guide, including the one shared by 1.3.0 and 1.3.1. A removed guide stays removed.
 - `apps/desktop/src-tauri/src/browser/resources.rs` stores at most 256 bytes of local preferences. Balanced and Save memory target five and two loaded tabs respectively, with minimum inactivity periods of 15 and three minutes. These are adjustable modes, with no limit on open tabs. The scheduler releases one eligible page at a time and waits at least 10 seconds between releases. Optional Linux budget checks use process-tree proportional set size (PSS), measured in MiB. Zero disables the budget. A measurement expires after 60 seconds.
 - `apps/desktop/src-tauri/src/browser/session.rs` saves at most 32 open tabs in 32 KiB when the person opts in. `site_prefs.rs` keeps up to 256 sites for each choice in 32 KiB.

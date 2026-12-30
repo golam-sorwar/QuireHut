@@ -49,9 +49,11 @@ describe('Send to', () => {
 
 import { afterEach, onTestFinished, vi } from 'vitest';
 import { mount, flushPromises, enableAutoUnmount } from '@vue/test-utils';
-import { activeId, tabs } from '@/lib/store';
+import { activeId, openReviewedTable, reviewedTables, tabs } from '@/lib/store';
+import { tableToDataStudio } from '@/lib/devtools/transfers';
 import { incoming } from '@/words/inbox';
-import { apiInput, goBack, rememberOrigin, returns } from '@/lib/sendTo/route';
+import { apiInput, goBack, rememberOrigin, returns, toWord } from '@/lib/sendTo/route';
+import BackToSource from '@/components/work/BackToSource.vue';
 import SendTo from '@/components/work/SendTo.vue';
 import * as bridge from '@/lib/bridge';
 import { DEV_TOOLS } from '@/lib/devtools/catalogue';
@@ -69,6 +71,43 @@ function originate() {
   tabs.push({ id: 's', kind: 'tool', title: 'Tickets.csv', tool: 'data-studio', files: [sourceFile] });
   activeId.value = 's';
 }
+it('returns through a reviewed table even if the intermediate tab has closed', async () => {
+  originate();
+  const back = mount(BackToSource);
+  openReviewedTable(tableToDataStudio({ columns: ['ID'], rows: [['00123']] }, false));
+  const intermediate = activeId.value;
+  reviewedTables.delete(intermediate);
+  toWord({ name: 'Review', rows: [['00123']] });
+  rememberOrigin({ id: intermediate });
+  tabs.splice(
+    tabs.findIndex((tab) => tab.id === intermediate),
+    1,
+  );
+  await flushPromises();
+  expect(back.get('button').attributes('aria-label')).toBe('Back to Tickets.csv');
+  await back.get('button').trigger('click');
+  expect(activeId.value).toBe('s');
+  expect(back.find('button').exists()).toBe(false);
+});
+it('keeps the original return journey when a later transfer reuses the middle tab', async () => {
+  originate();
+  const back = mount(BackToSource);
+  toWord({ name: 'First report', rows: [['00123']] });
+  const middle = activeId.value;
+  rememberOrigin({ id: 's' });
+  toWord({ name: 'Final report', rows: [['00123']] });
+  const last = activeId.value;
+  rememberOrigin({ id: middle });
+  toWord({ name: 'Unrelated', rows: [['00999']] });
+  rememberOrigin({ id: activeId.value }, middle);
+  activeId.value = last;
+  await flushPromises();
+  await back.get('button').trigger('click');
+  expect(activeId.value).toBe(middle);
+  await back.get('button').trigger('click');
+  expect(activeId.value).toBe('s');
+  back.unmount();
+});
 async function sendSelection(literalText: () => string, destination: string) {
   originate();
   const view = mount(SendTo, {
@@ -195,6 +234,46 @@ it('does not offer API Studio while the application has none', async () => {
   const offered = w.findAll('button').map((b) => b.text());
   expect(offered.some((t) => t.startsWith('Reminder'))).toBe(true);
   expect(offered.some((t) => t.startsWith('API Studio'))).toBe(false);
+});
+it('asks which saved rows to use and passes only their physical numbers in view order', async () => {
+  originate();
+  const scope = { selected: 1, visible: 2, all: 5, read: async () => [6, 3] };
+  const w = mount(SendTo, { props: { file: sourceFile, cells: 'A6:B6', scope }, global: { stubs: { teleport: true } } });
+  await w.get('button[aria-label="Send to"]').trigger('click');
+  const click = async (label: string) =>
+    w
+      .findAll('button')
+      .find((b) => b.text().startsWith(label))!
+      .trigger('click');
+  await click('Letters from a list');
+  expect(activeId.value).toBe('s');
+  expect(w.text()).toContain('Selected rows (1)');
+  expect(w.text()).toContain('All saved rows (5)');
+  await click('Visible rows (2)');
+  await flushPromises();
+  expect(incoming.get(activeId.value)?.letterScope?.rows).toEqual([6, 3]);
+});
+it('never falls back to all rows when a filtered view changes during transfer', async () => {
+  originate();
+  let resolve!: (rows: number[]) => void;
+  const pending = new Promise<number[]>((done) => (resolve = done));
+  const scope = { selected: 1, visible: 2, all: 5, read: () => pending };
+  const w = mount(SendTo, { props: { file: sourceFile, cells: 'B2', scope }, global: { stubs: { teleport: true } } });
+  await w.get('button[aria-label="Send to"]').trigger('click');
+  await w
+    .findAll('button')
+    .find((b) => b.text().startsWith('API Studio'))!
+    .trigger('click');
+  await w
+    .findAll('button')
+    .find((b) => b.text().startsWith('Visible rows'))!
+    .trigger('click');
+  await w.setProps({ scope: { ...scope, dirty: true } });
+  resolve([2, 3]);
+  await flushPromises();
+  expect(activeId.value).toBe('s');
+  expect(apiInput.value).toBeUndefined();
+  expect(w.text()).toContain('Save');
 });
 it('offers a sheet as runner input without issuing any network or native request', async () => {
   expect(DEV_TOOLS.some((tool) => tool.id === 'api')).toBe(true);

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { enableAutoUnmount, mount } from '@vue/test-utils';
 import { nextTick } from 'vue';
 import CommandPalette from '@/components/CommandPalette.vue';
+import StudioHeader from '@/components/work/StudioHeader.vue';
 import { findAnything } from '@/lib/search';
 import { activeId, palette, tabs } from '@/lib/store';
 
@@ -18,6 +19,29 @@ function toolIds(query: string) {
 }
 
 describe('Command Palette registration for Notes & Reminders and Document Studio', () => {
+  it('finds an available studio command by its menu and never bypasses a disabled parent', async () => {
+    let calls = 0;
+    const action = { label: 'Insert totals', run: () => calls++ };
+    mount(StudioHeader, {
+      props: {
+        kind: 'sheet',
+        name: 'Report',
+        state: 'Saved',
+        menus: {
+          Data: [action, { label: 'Restricted', disabled: true, items: [{ ...action, label: 'Insert private totals' }] }],
+        },
+      },
+    });
+    palette.value = true;
+    const wrapper = mount(CommandPalette, { global: { stubs: { teleport: true } } });
+    const input = wrapper.get('input[type="search"], input');
+    await input.setValue('data totals');
+    expect(wrapper.text()).toContain('Insert totals');
+    expect(wrapper.text()).not.toContain('Insert private totals');
+    await input.trigger('keydown', { key: 'Enter' });
+    expect(calls).toBe(1);
+  });
+
   it('finds Document Studio and Notes & Reminders by name, alias, and plain intent', () => {
     expect(toolIds('Document Studio')[0]).toBe('document-studio');
     expect(toolIds('read word document')).toContain('document-studio');

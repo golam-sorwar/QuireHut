@@ -29,6 +29,33 @@ fn the_existing_open_document_reader_preserves_repeats_hidden_places_and_merged_
 }
 
 #[test]
+fn a_linked_open_document_sheet_warns_that_external_links_are_not_updated() {
+    let xml = r#"<document-content xmlns:xlink="http://www.w3.org/1999/xlink"><body><spreadsheet>
+    <table name="Orders" xlink:href="file:///shared/report.ods">
+        <table-row><table-cell><p>ID</p></table-cell></table-row>
+    </table>
+    <table name="Local"><table-row><table-cell><a href="https://example.com"><p>site</p></a></table-cell></table-row></table>
+    </spreadsheet></body></document-content>"#;
+    let bytes = ooxml::package(&[("content.xml".into(), xml.as_bytes().to_vec())]).unwrap();
+    let s = Store::open(Cursor::new(&bytes), "orders.ods", "", &Default::default()).unwrap();
+    assert!(s
+        .summary()
+        .notices
+        .iter()
+        .any(|n| n == "External links are not updated."));
+    let plain = r#"<document-content><body><spreadsheet>
+    <table name="Orders"><table-row><table-cell><a href="https://example.com"><p>site</p></a></table-cell></table-row></table>
+    </spreadsheet></body></document-content>"#;
+    let bytes = ooxml::package(&[("content.xml".into(), plain.as_bytes().to_vec())]).unwrap();
+    let s = Store::open(Cursor::new(&bytes), "orders.ods", "", &Default::default()).unwrap();
+    assert!(s
+        .summary()
+        .notices
+        .iter()
+        .all(|n| n != "External links are not updated."));
+}
+
+#[test]
 fn structured_imports_keep_the_reader_headings_and_text() {
     for (name,input) in [
         ("orders.json",r#"[{"ID":"000127","Units":7},{"ID":"000128","Units":9}]"#),

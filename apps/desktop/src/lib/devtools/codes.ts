@@ -1,5 +1,6 @@
 /** Pure offline helpers for QR & Barcodes: extended QR payloads, EAN-13 check digit helper, print sizing, and batch CSV/JSON validation. */
 import { validateEan13, computeEan13CheckDigit } from '@/lib/devtools';
+import { readJson } from '@/lib/exact_json';
 
 export function buildEmailQrPayload(to: string, subject: string, body: string): string {
   const params: string[] = [];
@@ -72,14 +73,30 @@ export function computePrintDimensions(targetWidthMm: number, dpi: number, modul
 
 /* ─────────────────────────── Batch import & sheet capacity ─────────────────────────── */
 
-export type BatchSymbology = 'qr' | 'ean13' | 'code128';
+export type BatchSymbology = 'qr' | 'ean13' | 'code128' | 'code39';
 
-export interface BatchRowValidation {
+export function code39Error(payload: string): string | null {
+  if (payload.length > 40) return 'Code 39 accepts up to 40 characters.';
+  if (!payload.trim()) return 'Enter a Code 39 value.';
+  if (/[^A-Z0-9 .$\/+%\-]/.test(payload)) return 'Code 39 accepts A–Z, digits, spaces and - . $ / + % only.';
+  return null;
+}
+
+interface BatchRecord {
   row: number;
   payload: string;
   label: string;
-  fileName: string;
   copies: number;
+}
+
+interface SourceRecord extends BatchRecord {
+  lostZeroWarning?: boolean;
+  fieldError?: string;
+}
+
+export interface BatchRowValidation extends BatchRecord {
+  fileName: string;
+  repeatOf: number | null;
   valid: boolean;
   error: string | null;
   warning: string | null;
@@ -89,72 +106,98 @@ export interface BatchValidationSummary {
   rows: BatchRowValidation[];
   validCount: number;
   invalidCount: number;
+  repeatedCount: number;
   totalLabels: number;
   duplicateNames: number;
 }
 
-function sanitizeFileStem(raw: string, fallback: string): string {
-  const cleaned = raw
-    .trim()
-    .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
-    .slice(0, 64);
-  return cleaned || fallback;
+export interface BatchMapping {
+  payload: string;
+  label: string;
+  copies: string;
+}
+
+function mappingError(columns: string[], mapping: BatchMapping) {
+  if (
+    columns.length > 128 ||
+    columns.some((c) => !c.trim() || c.length > 128) ||
+    new Set(columns.map((c) => c.trim().replace(/\s+/g, ' '))).size !== columns.length
+  )
+    return { ok: false as const, error: 'Use up to 128 unique column names, each 1–128 characters.' };
+  if (!mapping.payload) return { ok: false as const, columns, error: 'Choose the column with the values to encode.' };
+  for (const [role, name] of Object.entries(mapping)) {
+    if (name && !columns.includes(name))
+      return { ok: false as const, columns, error: `The ${role} column is missing. Choose another column.` };
+  }
+  return null;
 }
 
 export function parseBatchInput(
   raw: string,
   symbology: BatchSymbology,
   maxRows = 500,
-): { ok: true; summary: BatchValidationSummary; truncated: boolean } | { ok: false; error: string } {
+  mapping?: BatchMapping,
+):
+  | { ok: true; summary: BatchValidationSummary; truncated: boolean; columns: string[]; headerless?: boolean }
+  | { ok: false; error: string; columns?: string[] } {
   if (raw.length > 2_000_000) return { ok: false, error: 'Use a batch up to 2 million characters.' };
   const trimmed = raw.trim();
   if (!trimmed) return { ok: false, error: 'Paste or import a CSV table or JSON records array.' };
 
-  let records: { row: number; payload: string; label: string; fileName: string; copies: number; lostZeroWarning: boolean }[] = [];
+  const records: SourceRecord[] = [];
+  const valueFields = ['payload', 'code', 'value'];
   if (trimmed.startsWith('[')) {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(trimmed);
-    } catch {
-      return { ok: false, error: 'JSON batch input is invalid.' };
-    }
-    if (!Array.isArray(parsed)) return { ok: false, error: 'Expected a JSON array of records.' };
-    for (let i = 0; i < Math.min(parsed.length, maxRows); i += 1) {
-      const item = parsed[i] as Record<string, unknown> | null;
-      if (!item || typeof item !== 'object') {
-        records.push({ row: i + 1, payload: '', label: '', fileName: '', copies: 1, lostZeroWarning: false });
-        continue;
-      }
-      const rawVal = item.payload ?? item.code ?? item.value ?? '';
-      const lostZeroWarning = typeof rawVal === 'number';
-      if (lostZeroWarning && !Number.isSafeInteger(rawVal))
-        return { ok: false, error: 'Use a quoted string for the identifier on row ' + (i + 1) + ' to preserve every digit.' };
-      if (item.label != null && typeof item.label !== 'string')
-        return { ok: false, error: 'Use text for the label on row ' + (i + 1) + '.' };
+    const parsed = readJson(trimmed);
+    if (!parsed.ok || parsed.root.kind !== 'array') return { ok: false, error: 'Expected a valid JSON array of records.' };
+    if (parsed.repeated.length) return { ok: false, error: 'Use unique JSON field names in each record.' };
+    const rows = parsed.root.items.slice(0, maxRows).map((item) => new Map(item.kind === 'object' ? item.entries : []));
+    const columns = mapping ? [...new Set(rows.flatMap((row) => [...row.keys()]))] : [];
+    const error = mapping && mappingError(columns, mapping);
+    if (error) return error;
+    const sources = mapping ? [mapping.payload] : valueFields.filter((key) => rows.some((row) => row.has(key)));
+    if (sources.length !== 1) return { ok: false, error: 'Use Map columns to choose one JSON field for the values to encode.' };
+    for (const [i, item] of rows.entries()) {
+      const rawVal = item.get(sources[0]!);
+      const label = item.get(mapping?.label ?? 'label');
+      const copies = item.get(mapping?.copies ?? 'copies');
+      const lostZeroWarning = rawVal?.kind === 'number';
+      if (lostZeroWarning && (!/^-?\d+$/.test(rawVal.text) || !Number.isSafeInteger(Number(rawVal.text))))
+        return {
+          ok: false,
+          columns,
+          error: 'Use a quoted string for the identifier on row ' + (i + 1) + ' to preserve every digit.',
+        };
+      let fieldError: string | undefined;
+      if (parsed.root.items[i]!.kind !== 'object') fieldError = 'Use a JSON object for this row.';
+      else if (rawVal && !['null', 'string', 'number'].includes(rawVal.kind))
+        fieldError = 'Use text or a whole number for the payload.';
+      else if (label && label.kind !== 'null' && label.kind !== 'string') fieldError = 'Use text for the label.';
       records.push({
         row: i + 1,
-        payload: typeof rawVal === 'string' || typeof rawVal === 'number' ? String(rawVal) : '',
-        label: typeof item.label === 'string' ? item.label : '',
-        fileName: typeof item.fileName === 'string' ? item.fileName : '',
-        copies: item.copies === undefined ? 1 : typeof item.copies === 'number' ? item.copies : 0,
+        payload: rawVal?.kind === 'string' ? rawVal.value : lostZeroWarning ? rawVal.text : '',
+        label: label?.kind === 'string' ? label.value : '',
+        copies: !copies ? 1 : copies.kind === 'number' && /^\d+$/.test(copies.text) ? Number(copies.text) : 0,
         lostZeroWarning,
+        fieldError,
       });
     }
-    const truncated = parsed.length > maxRows;
-    return { ok: true, summary: validateBatchRecords(records, symbology), truncated };
+    const truncated = parsed.root.items.length > maxRows;
+    return { ok: true, columns, summary: validateBatchRecords(records, symbology), truncated };
   }
 
   // A quoted delimiter must never silently shorten the value encoded in a label.
   const splitRow = (line: string) => {
     const fields: string[] = [];
-    const field = /,[ \t]*(?:"((?:[^"]|"")*)"|([^",]*))[ \t]*(?=,|$)/y;
+    const field = /,(?:[ \t]*"((?:[^"]|"")*)"[ \t]*|([^",]*))(?=,|$)/y;
     const source = ',' + line;
     let offset = 0;
     do {
+      if (fields.length >= 128) return null;
       field.lastIndex = offset;
       const match = field.exec(source);
       if (!match) return null;
-      fields.push(match[1] !== undefined ? match[1].replace(/""/g, '"') : match[2]!.trim());
+      // Spaces are data in Code 39, even at the edges of an unquoted field.
+      fields.push(match[1] !== undefined ? match[1].replace(/""/g, '"') : symbology === 'code39' ? match[2]! : match[2]!.trim());
       if (field.lastIndex === source.length) break;
       if (field.lastIndex === offset) return null;
       offset = field.lastIndex;
@@ -162,117 +205,122 @@ export function parseBatchInput(
     return fields;
   };
   // Keep the original line numbers, including blank lines, without indexing the rest of a long file.
-  const lines: { line: string; number: number }[] = [];
+  const lines: { cols: string[]; number: number }[] = [];
   let number = 0;
+  let more = false;
   for (const [line] of raw.matchAll(/[^\r\n]*(?:\r\n|[\r\n]|$)/g)) {
     number++;
-    if (line.trim()) lines.push({ line: line.trim(), number });
-    if (lines.length > maxRows + 1) break;
+    if (!line.trim()) continue;
+    if (lines.length >= maxRows + 1) {
+      more = true;
+      break;
+    }
+    const record = symbology === 'code39' ? line.replace(/[\r\n]+$/, '') : line.trim();
+    const cols = splitRow(number === 1 ? record.replace(/^\ufeff/, '') : record);
+    if (!cols)
+      return { ok: false, error: `Check CSV row ${number}. Use matching quotes, one line per record and at most 128 columns.` };
+    lines.push({ cols, number });
   }
-  const parsedRows = lines.slice(0, maxRows + 1).map(({ line }) => splitRow(line));
-  if (parsedRows.some((row) => !row)) return { ok: false, error: 'Check the CSV quotes. Use one line per record.' };
-  const firstCols = parsedRows[0]!.map((c) => c.trim().toLowerCase());
-  const hasHeader = firstCols.some((c) => ['payload', 'code', 'value', 'label', 'filename', 'copies'].includes(c));
-  const contentColumns = firstCols.filter((c) => ['payload', 'code', 'value'].includes(c));
-  if (hasHeader && (contentColumns.length !== 1 || new Set(firstCols).size !== firstCols.length)) {
-    return { ok: false, error: 'Use one payload, code or value column and unique column names.' };
+  const headers = lines[0]!.cols.map((c) => c.trim());
+  const columns = mapping ? headers : [];
+  const error = mapping && mappingError(columns, mapping);
+  if (error) return error;
+  const firstCols = headers.map((c) => c.toLowerCase());
+  const contentColumns = firstCols.filter((c) => valueFields.includes(c));
+  const hasHeader = !!mapping || contentColumns.length > 0 || firstCols.some((c) => ['label', 'filename', 'copies'].includes(c));
+  if (!mapping && hasHeader && (contentColumns.length !== 1 || new Set(firstCols).size !== firstCols.length)) {
+    return { ok: false, error: 'Use unique headers and Map columns to choose one column for the values to encode.' };
   }
-  const payloadIdx = hasHeader ? firstCols.indexOf(contentColumns[0]!) : 0;
-  const labelIdx = hasHeader ? firstCols.findIndex((c) => c === 'label') : 1;
-  const fileIdx = hasHeader ? firstCols.findIndex((c) => c === 'filename') : 2;
-  const copiesIdx = hasHeader ? firstCols.findIndex((c) => c === 'copies') : 3;
+  const payloadIdx = mapping ? columns.indexOf(mapping.payload) : hasHeader ? firstCols.indexOf(contentColumns[0]!) : 0;
+  const labelIdx = mapping ? columns.indexOf(mapping.label) : hasHeader ? firstCols.indexOf('label') : 1;
+  const copiesIdx = mapping ? columns.indexOf(mapping.copies) : hasHeader ? firstCols.indexOf('copies') : 3;
 
   const dataLines = hasHeader ? lines.slice(1) : lines;
-  const truncated = dataLines.length > maxRows;
-  records = dataLines.slice(0, maxRows).map(({ number }, i) => {
-    const cols = parsedRows[i + (hasHeader ? 1 : 0)]!;
-    const rawCopies = copiesIdx >= 0 && cols[copiesIdx] ? Number(cols[copiesIdx]) : 1;
-    return {
+  const truncated = more || dataLines.length > maxRows;
+  for (const { number, cols } of dataLines.slice(0, maxRows)) {
+    if (mapping && cols.length !== columns.length)
+      return {
+        ok: false,
+        columns,
+        error: `Check CSV row ${number}. Expected ${columns.length} columns but found ${cols.length}.`,
+      };
+    const count = symbology === 'code39' ? cols[copiesIdx]?.trim() : cols[copiesIdx];
+    records.push({
       row: number,
       payload: cols[payloadIdx] ?? '',
       label: labelIdx >= 0 ? (cols[labelIdx] ?? '') : '',
-      fileName: fileIdx >= 0 ? (cols[fileIdx] ?? '') : '',
-      copies: rawCopies,
-      lostZeroWarning: false,
-    };
-  });
+      copies: !count ? 1 : /^\d+$/.test(count) ? Number(count) : 0,
+    });
+  }
 
-  return { ok: true, summary: validateBatchRecords(records, symbology), truncated };
+  return { ok: true, columns, summary: validateBatchRecords(records, symbology), truncated, headerless: !hasHeader };
 }
 
-function validateBatchRecords(
-  records: { row: number; payload: string; label: string; fileName: string; copies: number; lostZeroWarning: boolean }[],
-  symbology: BatchSymbology,
-): BatchValidationSummary {
-  const usedNames = new Map<string, number>();
+function validateBatchRecords(records: SourceRecord[], symbology: BatchSymbology): BatchValidationSummary {
+  const firstRows = new Map<string, number>();
+  let repeatedCount = 0;
   let validCount = 0;
   let invalidCount = 0;
   let totalLabels = 0;
-  let duplicateNames = 0;
 
   const rows: BatchRowValidation[] = records.map((rec) => {
-    let valid = true;
+    let payload = rec.payload;
     let error: string | null = null;
-    if (!Number.isInteger(rec.copies) || rec.copies < 1 || rec.copies > 100) {
-      valid = false;
+    if (rec.fieldError) {
+      error = rec.fieldError;
+    } else if (!Number.isInteger(rec.copies) || rec.copies < 1 || rec.copies > 100) {
       error = 'Copies must be a whole number from 1 to 100.';
-    } else if (!rec.payload.trim()) {
-      valid = false;
+    } else if (!payload.trim()) {
       error = 'Empty payload.';
-    } else if (Array.from(rec.label).length > 128 || /[\x00-\x1f\x7f-\x9f]/.test(rec.label)) {
-      valid = false;
+    } else if (/\p{Surrogate}/u.test(payload) || /\p{Surrogate}/u.test(rec.label)) {
+      error = 'Replace the incomplete character in the payload or label.';
+    } else if (rec.label.length > 256 || Array.from(rec.label).length > 128 || /[\x00-\x1f\x7f-\x9f]/.test(rec.label)) {
       error = 'Use a single-line label up to 128 characters.';
-    } else if (symbology === 'qr' && new TextEncoder().encode(rec.payload).length > 4096) {
-      valid = false;
+    } else if (symbology === 'qr' && new TextEncoder().encode(payload).length > 4096) {
       error = 'QR payload exceeds 4,096 bytes.';
+    } else if (symbology === 'ean13' && payload.trimStart().startsWith('-')) {
+      error = 'EAN-13 cannot be a negative number.';
     } else if (symbology === 'ean13') {
-      const check = validateEan13(rec.payload);
-      if (!check.valid) {
-        valid = false;
-        error = check.error ?? 'Invalid EAN-13 code.';
-      }
+      const check = validateEan13(payload);
+      if (check.valid) payload = check.digits;
+      else error = check.error ?? 'Invalid EAN-13 code.';
+    } else if (symbology === 'code39') {
+      error = code39Error(payload);
     } else if (symbology === 'code128') {
-      if (rec.payload.length > 80) {
-        valid = false;
+      if (payload.length > 80) {
         error = 'Code 128 exceeds 80 characters.';
-      } else if (!/^[\x20-\x7e]+$/.test(rec.payload)) {
-        valid = false;
+      } else if (!/^[\x20-\x7e]+$/.test(payload)) {
         error = 'Code 128 supports printable ASCII characters only.';
       }
     }
 
-    const baseStem = sanitizeFileStem(rec.fileName || rec.label || `row-${rec.row}`, `row-${rec.row}`);
-    const seen = (usedNames.get(baseStem) ?? 0) + 1;
-    usedNames.set(baseStem, seen);
-    if (seen > 1) duplicateNames += 1;
-    const fileName = seen === 1 ? baseStem : `${baseStem}-${seen}`;
-
+    const valid = !error;
+    let repeatOf: number | null = null;
     if (valid) {
+      repeatOf = firstRows.get(payload) ?? null;
+      if (repeatOf !== null) repeatedCount++;
+      else firstRows.set(payload, rec.row);
       validCount += 1;
       totalLabels += rec.copies;
     } else {
       invalidCount += 1;
     }
 
-    const warning = rec.lostZeroWarning
-      ? 'JSON numeric value may have dropped leading zeros. Use a string instead.'
-      : seen > 1
-        ? `Duplicate output name resolved as “${fileName}”.`
-        : null;
-
     return {
       row: rec.row,
-      payload: rec.payload,
+      payload,
       label: rec.label,
-      fileName,
+      fileName: `row-${String(rec.row).padStart(4, '0')}-copy-001`,
       copies: rec.copies,
+      repeatOf,
       valid,
       error,
-      warning,
+      warning: rec.lostZeroWarning ? 'JSON numeric value may have dropped leading zeros. Use a string instead.' : null,
     };
   });
 
-  return { rows, validCount, invalidCount, totalLabels, duplicateNames };
+  const duplicateNames = rows.length - new Set(rows.map((r) => r.fileName)).size;
+  return { rows, validCount, invalidCount, repeatedCount, totalLabels, duplicateNames };
 }
 
 export interface SheetLayoutResult {

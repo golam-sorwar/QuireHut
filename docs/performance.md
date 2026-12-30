@@ -1,5 +1,9 @@
 # Performance
 
+In a [large table comparison](benchmarks.md#large-table-comparison-on-linux), QuireHut showed the first page of a 300,001-entry report in 34.19 seconds. Later pages took 10 to 82 milliseconds each. This was one Linux test with a development build, not a desktop startup measurement.
+
+On the same platform, six comparisons of 100,000 rows per side stopped within 1.35 seconds of choosing Cancel, including three stopped while the rows were still arriving.
+
 The [mixed order benchmark](benchmarks.md#mixed-order-on-macos) took 4.98 s on macOS arm64. The maximum resident set reported by `/usr/bin/time -l` was 327,254,016 bytes. This is a debug process measurement and does not establish a combined peak for all processes.
 
 In a [75-page PDF scrolling check](benchmarks.md#pdf-scrolling-on-macos), pages kept drawing while the reader moved. In each pass through dense text, the number of frames missing the sampled part of a page fell from 210 out of 230 to zero.

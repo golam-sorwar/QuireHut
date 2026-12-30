@@ -707,6 +707,21 @@ fn array_children_are_not_replaced_independently_on_reopen() {
 }
 
 #[test]
+fn days_recalculates_in_readers_that_require_the_excel_function_prefix() {
+    let (_, bytes) = save(
+        SOURCE,
+        "a.csv",
+        "Data",
+        json!([{"row":5,"column":2,"kind":"formula","value":"=DAYS(DATE(2024,3,1),DATE(2024,2,28))"}]),
+    )
+    .unwrap();
+    let mut book = Book::open(&bytes).unwrap();
+    assert!(read_text(&mut book, "xl/worksheets/sheet1.xml")
+        .unwrap()
+        .contains("_xlfn.DAYS(DATE(2024,3,1),DATE(2024,2,28))"));
+}
+
+#[test]
 fn the_windowed_editor_resolves_names_and_local_qualified_whole_columns() {
     let mut parts: Vec<_> = save::parts()
         .into_iter()

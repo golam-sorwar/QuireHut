@@ -1,6 +1,8 @@
 import { enableAutoUnmount, mount } from '@vue/test-utils';
-import { nextTick } from 'vue';
+import { computed, nextTick, ref } from 'vue';
 import { afterEach, expect, it, vi } from 'vitest';
+import ModalDialog from '@/components/ModalDialog.vue';
+import { tabVisible } from '@/lib/shortcuts';
 import WorkspaceBar from '@/components/work/WorkspaceBar.vue';
 import SidePanel from '@/components/work/SidePanel.vue';
 import EmptyScreen from '@/components/work/EmptyScreen.vue';
@@ -114,6 +116,67 @@ it('switches the single narrow side panel, respects handled keys and returns to 
   expect(w.emitted('close')).toHaveLength(1);
   w.unmount();
   expect(document.activeElement).toBe(opener);
+});
+
+it('does not let a hidden or delayed panel take focus or Escape from another tab or a dialog', async () => {
+  const visible = ref(false);
+  const opener = document.body.appendChild(document.createElement('button'));
+  opener.focus();
+  const w = mount(SidePanel, {
+    attachTo: narrow(),
+    props: { title: 'Filter' },
+    global: { provide: { [tabVisible]: computed(() => visible.value) } },
+  });
+  expect(document.activeElement).toBe(opener);
+  await w.get('button').trigger('keydown', { key: 'Escape' });
+  expect(w.emitted('close')).toBeUndefined();
+  const dialog = mount(ModalDialog, { attachTo: document.body, props: { title: 'Save?' } });
+  visible.value = true;
+  await w.setProps({ title: 'Options' });
+  await w.get('button').trigger('keydown', { key: 'Escape' });
+  expect(document.activeElement).toBe(dialog.get('.dialog').element);
+  expect(w.emitted('close')).toBeUndefined();
+  dialog.unmount();
+  expect(document.activeElement).toBe(opener);
+});
+
+it('undocks a panel without losing the draft, keyboard focus or preferred dock width', async () => {
+  const media = Object.assign(new EventTarget(), { matches: false });
+  vi.stubGlobal(
+    'matchMedia',
+    vi.fn(() => media),
+  );
+  const resize = async (matches: boolean) => {
+    media.matches = matches;
+    media.dispatchEvent(new Event('change'));
+    await nextTick();
+  };
+  const w = mount(SidePanel, {
+    attachTo: narrow(),
+    props: { title: 'Edit', size: 'draft' },
+    slots: { default: '<textarea aria-label="Draft"></textarea>' },
+  });
+  const text = w.get<HTMLTextAreaElement>('textarea').element;
+  const edge = w.get<HTMLElement>('[role=separator]');
+  await edge.trigger('keydown', { key: 'ArrowLeft' });
+  const width = edge.attributes('aria-valuenow');
+  text.value = 'Pending';
+  text.focus();
+  await resize(true);
+  expect(w.get('aside').classes()).toContain('work-drawer');
+  expect(w.find('[role=separator]').exists()).toBe(false);
+  expect(document.activeElement).toBe(text);
+  await resize(false);
+  expect(w.get('aside').classes()).not.toContain('work-drawer');
+  expect(w.get('[role=separator]').attributes('aria-valuenow')).toBe(width);
+  expect(w.get('textarea').element).toBe(text);
+  expect(text.value).toBe('Pending');
+  expect(document.activeElement).toBe(text);
+  w.get<HTMLElement>('[role=separator]').element.focus();
+  await resize(true);
+  expect(document.activeElement).toBe(w.get('button[aria-label="Close Edit"]').element);
+  await w.get('button').trigger('keydown', { key: 'Escape' });
+  expect(w.emitted('close')).toHaveLength(1);
 });
 
 it('keeps the file button and example in keyboard order on a narrow start screen', () => {

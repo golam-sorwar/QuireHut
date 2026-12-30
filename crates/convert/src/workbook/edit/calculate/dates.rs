@@ -247,14 +247,12 @@ pub(super) fn compute(name: &str, a: &[Input], late: bool) -> Result<Data> {
                     // US (NASD) 30/360.
                     let mut d1 = i64::from(s.day());
                     let mut d2 = i64::from(e.day());
-                    if is_end_of_feb(s) && is_end_of_feb(e) {
+                    // Decide whether to shorten a closing 31st before adjusting a February start.
+                    if (d2 == 31 && d1 >= 30) || (is_end_of_feb(s) && is_end_of_feb(e)) {
                         d2 = 30;
                     }
                     if is_end_of_feb(s) || d1 == 31 {
                         d1 = 30;
-                    }
-                    if d2 == 31 && d1 == 30 {
-                        d2 = 30;
                     }
                     let days =
                         i64::from(e.year() - s.year()) * 360 + (e.month() as i64 - s.month() as i64) * 30 + (d2 - d1);
@@ -348,8 +346,16 @@ pub(super) fn compute(name: &str, a: &[Input], late: bool) -> Result<Data> {
                 "M" => months,
                 "Y" => months / 12,
                 "YM" => months % 12,
-                "MD" => end - offset_month(s, months, false, late)?,
-                "YD" => end - offset_month(s, months / 12 * 12, false, late)?,
+                // DATEDIF carries an absent anniversary into the following month. EDATE clamps it.
+                "MD" => end - calendar(s.year(), s.month() as i64 + months, i64::from(s.day()), late)?,
+                "YD" => {
+                    end - calendar(
+                        s.year() + (months / 12) as i32,
+                        s.month() as i64,
+                        i64::from(s.day()),
+                        late,
+                    )?
+                }
                 _ => return Err(bad()),
             })
         }

@@ -227,8 +227,8 @@ fn a_capture_is_only_refused_for_what_is_really_a_secret() {
             let n = client.read(&mut data).unwrap();
             let line = String::from_utf8_lossy(&data[..n]).lines().next().unwrap().to_owned();
             seen.lock().unwrap().push(line);
-            // The last one is what “lily:ab/cdEFgh99” looks like in a basic sign-in.
-            let body = r#"{"id":57,"five":5,"code":"at ab%2FcdEFgh99","sign":"bGlseTphYi9jZEVGZ2g5OQ=="}"#;
+            // Basic sign-ins for “lily:abc” and “lily:ab/cdEFgh99”. Only the longer one looks opaque on its own.
+            let body = r#"{"id":57,"five":5,"code":"at ab%2FcdEFgh99","detail":"at ab%2FcdEFgh99","short":"bGlseTphYmM=","sign":"bGlseTphYi9jZEVGZ2g5OQ=="}"#;
             write!(
                 client,
                 "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
@@ -255,6 +255,7 @@ fn a_capture_is_only_refused_for_what_is_really_a_secret() {
             .arg(file.path())
             .env("QUIREHUT_SECRET_X_TOKEN", token)
             .env("QUIREHUT_SECRET_KEY", "ab/cdEFgh99")
+            .env("QUIREHUT_SECRET_SMALL", "abc")
             .output()
             .unwrap();
         asked.lock().unwrap().len() == 2
@@ -269,10 +270,137 @@ fn a_capture_is_only_refused_for_what_is_really_a_secret() {
     assert!(kept("id", "5", none()));
     assert!(!kept("five", "5", none()));
     assert!(!kept("code", "ab/cdEFgh99", none()));
-    assert!(kept("sign", "x-other", none()));
+    assert!(!kept("detail", "ab/cdEFgh99", none()));
+    assert!(kept("short", "x-other", none()));
+    assert!(!kept(
+        "short",
+        "x-other",
+        json!({"kind":"basic","slot":"small","username":"lily"})
+    ));
+    assert!(!kept("sign", "x-other", none()));
     assert!(!kept(
         "sign",
         "x-other",
         json!({"kind":"basic","slot":"key","username":"lily"})
     ));
+}
+
+#[test]
+fn selected_requests_and_checks_keep_project_numbers_and_never_repeat_a_send() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("project.json");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let request = |method: &str, path: &str| {
+        json!({"name":"Private request","method":method,
+        "address":format!("{url}/{path}"),"query":[],"headers":[],"format":"text","body":""})
+    };
+    let project = json!({"format":2,"name":"Private project","environments":[{"name":"Local","protected":true,"variables":[]}],
+        "requests":[request("POST","write"),request("GET","amount"),request("GET","unavailable"),request("GET","next"),
+            request("GET","duplicate"),request("GET","binary"),request("GET","start"),request("GET","finish/{{kept}}"),
+            request("GET","cookie")],
+        "samples":{"seed":0,"tables":[]},"routes":[],"checks":[[],
+           [{"kind":"status","field":"","value":"201"},{"kind":"equals","field":"amount","value":"1.20"}],
+           [{"kind":"capture","field":"amount","value":"kept"}],[],
+           [{"kind":"exists","field":"amount","value":""}],[{"kind":"exists","field":"amount","value":""}],
+           [{"kind":"capture","field":"amount","value":"kept"}],[],[{"kind":"capture","field":"amount","value":"kept"}]]});
+    std::fs::write(&file, project.to_string()).unwrap();
+    let run = |args: &[&str], dest: &str, expected: i32| {
+        let report = dir.path().join(dest);
+        let output = Command::new(env!("CARGO_BIN_EXE_quirehut-cli"))
+            .arg("api")
+            .arg(&file)
+            .args(args)
+            .arg("--junit")
+            .arg(&report)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(expected), "{args:?}: {output:?}");
+        if dest == "invalid.xml" {
+            assert!(!report.exists());
+            return String::new();
+        }
+        let xml = std::fs::read_to_string(report).unwrap();
+        for text in [
+            &xml,
+            String::from_utf8_lossy(&output.stdout).as_ref(),
+            String::from_utf8_lossy(&output.stderr).as_ref(),
+        ] {
+            for private in ["Private", "amount", "/finish/", "kept", &url] {
+                assert!(!text.contains(private));
+            }
+        }
+        xml
+    };
+    let server = std::thread::spawn(move || {
+        for path in [
+            "amount",
+            "amount",
+            "amount",
+            "unavailable",
+            "duplicate",
+            "binary",
+            "cookie",
+            "next",
+            "start",
+            "finish/1.20",
+        ] {
+            let (mut client, _) = listener.accept().unwrap();
+            client
+                .set_read_timeout(Some(std::time::Duration::from_secs(3)))
+                .unwrap();
+            let mut line = String::new();
+            std::io::BufRead::read_line(&mut std::io::BufReader::new(&client), &mut line).unwrap();
+            assert!(line.starts_with(&format!("GET /{path} ")), "{line}");
+            let status = if path == "unavailable" { 503 } else { 200 };
+            let mime = if path == "binary" {
+                "application/octet-stream"
+            } else {
+                "application/json"
+            };
+            let body = if path == "duplicate" {
+                r#"{"amount":1,"amount":2}"#
+            } else {
+                r#"{"amount":1.20}"#
+            };
+            let cookie = if path == "cookie" {
+                "Set-Cookie: sid=1.20; Path=/\r\n"
+            } else {
+                ""
+            };
+            write!(
+                client,
+                "HTTP/1.1 {status} Result\r\n{cookie}Content-Type: {mime}\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+    });
+    for args in [
+        vec!["--request", "1"],
+        vec!["--request", "0"],
+        vec!["--request", "2,10"],
+        vec!["--check", "1"],
+        vec!["--request", "2,3", "--check", "1"],
+        vec!["--request", "2", "--check", "0"],
+        vec!["--request", "2", "--check", "3"],
+    ] {
+        run(&args, "invalid.xml", 2);
+    }
+    let passed = run(&["--request", "2,2", "--check", "2"], "passed.xml", 0);
+    assert!(passed.contains("Request 2 · Check 2") && passed.contains("tests=\"1\""));
+    let failed = run(&["--request", "2", "--check", "1"], "failed.xml", 1);
+    assert!(failed.contains("Check 1 failed (HTTP 200)"));
+    let skipped = run(&["--request", "4,2,2"], "skipped.xml", 1);
+    assert!(skipped.contains("tests=\"2\"") && skipped.contains("skipped=\"1\"") && skipped.contains("Request 4"));
+    let status = run(&["--request", "3"], "status.xml", 1);
+    assert!(status.contains("Unexpected status (HTTP 503)"));
+    for n in ["5", "6", "9"] {
+        assert!(run(&["--request", n], n, 1).contains("Check 1 failed"));
+    }
+    let partial = run(&["--request", "4,8,9"], "not-sent.xml", 2);
+    assert!(partial.contains("tests=\"3\"") && partial.contains("errors=\"1\"") && partial.contains("skipped=\"1\""));
+    assert!(partial.contains("Request 4") && partial.contains("Request 8") && partial.contains("Not sent"));
+    assert!(run(&["--request", "8,7"], "captured.xml", 0).contains("tests=\"2\""));
+    server.join().unwrap();
 }

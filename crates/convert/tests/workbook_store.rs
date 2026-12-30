@@ -10,6 +10,101 @@ fn open(bytes: &[u8], name: &str) -> Store {
 }
 
 #[test]
+fn workbook_notices_follow_package_evidence_and_only_edited_copies_keep_it() {
+    use serde_json::json;
+    use std::io::Read;
+    const NS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+    let name = "orders.xlsm";
+    assert!(open(&example(false, ""), name).summary().notices.is_empty());
+    let index = format!(
+        r#"<workbook xmlns="{NS}" xmlns:r="{}"><sheets><sheet name="Orders" sheetId="1" r:id="a"/></sheets>
+        <externalReferences><externalReference r:id="b"/></externalReferences></workbook>"#,
+        ooxml::REL
+    );
+    let rels = ooxml::rels(&[
+        ("a", "worksheet", "worksheets/sheet1.xml"),
+        ("b", "externalLink", "externalLinks/externalLink1.xml"),
+        ("c", "connections", "custom.xml"),
+    ]);
+    let sheet = format!(
+        r#"<worksheet xmlns="{NS}"><sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData></worksheet>"#
+    );
+    let parts: [(&str, &[u8]); 3] = [
+        ("xl/vbaProject.bin", b"\x00\xffInert marker"),
+        ("xl/externalLinks/externalLink1.xml", b"<externalLink/>"),
+        (
+            "xl/custom.xml",
+            b"<connections><connection name='private'/></connections>",
+        ),
+    ];
+    let package = |worksheet: &str| {
+        let mut files = vec![
+            ("[Content_Types].xml".into(), ooxml::types(&[]).into_bytes()),
+            ("xl/workbook.xml".into(), index.as_bytes().to_vec()),
+            ("xl/_rels/workbook.xml.rels".into(), rels.as_bytes().to_vec()),
+            ("xl/worksheets/sheet1.xml".into(), worksheet.as_bytes().to_vec()),
+        ];
+        files.extend(parts.map(|(path, data)| (path.to_string(), data.to_vec())));
+        ooxml::package(&files).unwrap()
+    };
+    let bytes = package(&sheet);
+    let expected = [
+        "Macros are not run. Check the saved values.",
+        "External links are not updated.",
+        "Data connections are not refreshed.",
+    ];
+    let options = DataImportOptions::default();
+    let preview = Store::preview(Cursor::new(&bytes), name, "", &options).unwrap();
+    assert_eq!(preview.summary().notices, expected);
+    assert_eq!(workbook::summary(&bytes, name, &options).unwrap().notices, expected);
+    let store = open(&bytes, name);
+    assert_eq!(store.summary().notices, expected);
+
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join(name);
+    let edited = dir.path().join("edited.xlsm");
+    let values = dir.path().join("values.xlsx");
+    std::fs::write(&source, &bytes).unwrap();
+    let edit = json!({"sheet":"Orders","edits":[{"row":1,"column":1,"kind":"number","value":"2"}]});
+    workbook::edit::run(&source, name, &edit, Some(&edited)).unwrap();
+    workbook::give_back::export(&store, &json!({"scope":"all","format":"xlsx"}), &values, &[], &[], 0).unwrap();
+    let reopened = open(&std::fs::read(&edited).unwrap(), name);
+    assert_eq!(reopened.raw(0, 0), "2");
+    assert_eq!(reopened.summary().notices, expected);
+    let exported = open(&std::fs::read(&values).unwrap(), "values.xlsx");
+    assert_eq!(exported.raw(0, 0), "1");
+    assert!(exported.summary().notices.is_empty());
+    let mut saved = zip::ZipArchive::new(std::fs::File::open(edited).unwrap()).unwrap();
+    let flat = zip::ZipArchive::new(std::fs::File::open(values).unwrap()).unwrap();
+    for (path, data) in parts {
+        let mut kept = Vec::new();
+        saved.by_name(path).unwrap().read_to_end(&mut kept).unwrap();
+        assert_eq!(kept, data, "{path}");
+        assert!(flat.index_for_name(path).is_none());
+    }
+    assert_eq!(std::fs::read(source).unwrap(), bytes);
+
+    // Reading a value does not mean we can safely rewrite its worksheet.
+    let blocked = dir.path().join("blocked.xlsm");
+    let copy = dir.path().join("copy.xlsm");
+    for unsupported in [
+        sheet.replace(&format!(r#" xmlns="{NS}""#), ""),
+        sheet.replace("</worksheet>", r#"<sheetProtection sheet="1"/></worksheet>"#),
+        sheet.replace(r#"<c r="A1""#, r#"<c r="A1" vm="1""#),
+    ] {
+        let original = package(&unsupported);
+        assert_eq!(open(&original, name).raw(0, 0), "1");
+        std::fs::write(&blocked, &original).unwrap();
+        assert!(
+            workbook::edit::run(&blocked, name, &edit, Some(&copy)).is_err(),
+            "{unsupported}"
+        );
+        assert!(!copy.exists());
+        assert_eq!(std::fs::read(&blocked).unwrap(), original);
+    }
+}
+
+#[test]
 fn two_hundred_generated_files_agree_with_the_existing_reader() {
     for n in 0..200 {
         let (name, bytes) = if n % 4 == 0 {

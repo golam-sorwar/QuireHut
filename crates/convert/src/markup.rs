@@ -103,6 +103,8 @@ pub struct Beside {
     pub missing: Vec<String>,
     /// Names of those that are no readable pictures.
     pub broken: Vec<String>,
+    /// Moving pictures that had to become stills.
+    pub stills: Vec<String>,
     /// How many were used.
     pub used: usize,
 }
@@ -151,6 +153,7 @@ impl Beside {
         let list = [
             ("files-not-chosen", &self.missing),
             ("pictures-unreadable", &self.broken),
+            ("first-frame-only", &self.stills),
         ];
         let told = list.into_iter().filter(|l| !l.1.is_empty());
         told.map(|(code, l)| {
@@ -164,34 +167,74 @@ impl Beside {
         })
         .collect()
     }
-    /// A chosen picture as part of the page. Formats that could load something themselves are drawn first.
-    pub(crate) fn picture(&mut self, address: &str) -> Option<String> {
-        let (name, b) = self.find(address)?;
-        let (name, made) = (name.clone(), Self::shown(b));
-        if made.is_none() && !self.broken.contains(&name) {
-            self.broken.push(name);
-        }
-        made
-    }
-    fn shown(b: &[u8]) -> Option<String> {
-        let kind = match b {
-            [0x89, b'P', b'N', b'G', ..] => "png",
-            [0xFF, 0xD8, ..] => "jpeg",
-            [b'G', b'I', b'F', ..] => "gif",
-            _ => "",
-        };
-        let p = ff_imaging::decode::decode(b, None).ok()?;
-        Some(if kind.is_empty() {
-            format!(
-                "data:image/png;base64,{}",
-                crate::text::base64(&crate::scene::png(p.image()).ok()?)
-            )
+    /// Embedded pictures need the same checks as files beside the document.
+    pub(crate) fn picture(&mut self, address: &str, word: bool) -> Option<String> {
+        let (name, made) = if address.starts_with("data:image/") {
+            let made = crate::markdown::desk::embedded(address).and_then(|b| export_picture(&b, word));
+            ("embedded picture".to_owned(), made)
         } else {
-            // Who took it, where and with what is nobody's business who reads the document.
-            let bare = ff_imaging::metadata::bare(b).ok()?;
-            format!("data:image/{kind};base64,{}", crate::text::base64(&bare))
-        })
+            let (name, b) = self.find(address)?;
+            (name.clone(), export_picture(b, word))
+        };
+        let Ok((kind, bytes, still)) = made else {
+            if !self.broken.contains(&name) {
+                self.broken.push(name);
+            }
+            return None;
+        };
+        if still && !self.stills.contains(&name) {
+            self.stills.push(name);
+        }
+        Some(format!("data:image/{kind};base64,{}", crate::text::base64(&bytes)))
     }
+}
+
+/// An export gets the picture, never its camera details. Word needs the pixels and
+/// the drawing's dimensions to agree even in readers that ignore orientation.
+pub(crate) fn export_picture(b: &[u8], word: bool) -> Result<(&'static str, Vec<u8>, bool)> {
+    use ff_imaging::{decode, geometry, metadata};
+    let mut p = decode::decode(b, None)?;
+    let moving = p.frames.len() > 1;
+    let kind = match p.source_format.as_str() {
+        "png" => "png",
+        "jpeg" => "jpeg",
+        "gif" if !word => "gif",
+        "webp" if !word => "webp",
+        _ => "",
+    };
+    if kind.is_empty() || word && (p.orientation != 1 || moving || p.touched) {
+        p.frames.truncate(1);
+        geometry::orient(&mut p)?;
+        metadata::to_srgb(&mut p)?;
+        return Ok(("png", crate::scene::png(p.image())?, moving));
+    }
+    let bytes = match kind {
+        "webp" => {
+            p.policy = ff_core::MetadataPolicy::Strip;
+            metadata::embed(b.to_vec(), ff_core::ImageFormat::Webp, &metadata::plan(&p), false)?
+        }
+        "jpeg" => clean_jpeg(b)?,
+        _ => metadata::bare(b)?,
+    };
+    Ok((kind, bytes, false))
+}
+
+/// A phone may append another photo with its own location after the JPEG end
+/// marker. Write just the first picture's coefficients if there is more data.
+pub(crate) fn clean_jpeg(b: &[u8]) -> Result<Vec<u8>> {
+    use ff_imaging::{decode, jpeg, metadata};
+    let clean = metadata::bare(b)?;
+    if clean.windows(2).position(|w| w == [0xff, 0xd9]) == clean.len().checked_sub(2) {
+        return Ok(clean);
+    }
+    let mut p = decode::decode(b, None)?;
+    p.policy = ff_core::MetadataPolicy::Strip;
+    metadata::embed(
+        jpeg::optimise(b)?,
+        ff_core::ImageFormat::Jpeg,
+        &metadata::plan(&p),
+        false,
+    )
 }
 
 /// Removes active content and anything that would load another resource.
@@ -256,7 +299,7 @@ fn clean(src: &str, beside: &mut Beside) -> (String, bool) {
         let own =
             attribute(tag, "src").is_some_and(|a| a.get(..11).is_some_and(|a| a.eq_ignore_ascii_case("data:image/")));
         if name == "img" && !own {
-            if let Some(d) = attribute(tag, "src").and_then(|a| beside.picture(&unescape(a))) {
+            if let Some(d) = attribute(tag, "src").and_then(|a| beside.picture(&unescape(a), false)) {
                 out += &format!("<img src=\"{d}\"");
                 for k in ["alt", "width", "height"] {
                     if let Some(v) = attribute(tag, k).filter(|v| !v.contains(['<', '"'])) {
@@ -300,7 +343,7 @@ fn clean(src: &str, beside: &mut Beside) -> (String, bool) {
             let end = low[at..].find(')').map(|e| at + e);
             if let Some(end) = end.filter(|_| find == "url(") {
                 let name = out[at + find.len()..end].trim_matches([' ', '\'', '"']).to_owned();
-                if let Some(d) = beside.picture(&name) {
+                if let Some(d) = beside.picture(&name, false) {
                     safe += &format!("{}url({d})", &out[from..at]);
                     from = end + 1;
                     continue;

@@ -50,6 +50,8 @@ The command line depends on the broker for read-only QuireHut Computer Care quer
 
 Spreadsheet Studio, Document Studio, Notes & Reminders and API Studio look and work alike. Their shared parts are in `apps/desktop/src/components/work`, and a studio adds content, not a second version of a part.
 
+While the desktop is running, one Rust timer signals the main window every 30 seconds. `ReminderClock` also checks on focus and visibility changes. Only the browser harness uses a page timer. All signals enter the same serialised due-date check, which records an occurrence before requesting a notification.
+
 | Part | Use |
 | --- | --- |
 | `StudioHeader` | File name with its state, menus, search for a function, and one main button |
@@ -144,6 +146,8 @@ Desktop and command-line mail sessions use the same listener registry, startup a
 - PDFs vary without limit. The test files are synthetic, so real documents will show cases these tests do not.
 
 ## Browser process and writing
+
+`writing.rs` holds shared writing rules. The main window can only request offline rewrites and shortening through `browser_process.rs`. Only Browser’s trusted editor calls `generate`. Moving the rules does not grant Studio access to the model service.
 
 The desktop loads per-user feature choices before exposing launch actions. Only the main window can call the feature commands. The native registry replaces a versioned record atomically. The current source forces Browser off in public release builds on all systems, including Reader Mode. `packaging/browser.json` records that state and the release build rejects trial features. Compatible local trials require an explicit enable choice plus a native runtime gate; macOS remains unavailable without an approved engine floor. Writing Assistant is independently available for offline Markdown edits. Only the optional guide payload can be removed and restored offline. An exact match on the old guide upgrades its contents without changing a previous removal or enable choice. Disable and reset preserve saved Browser data; reset leaves Browser off.
 

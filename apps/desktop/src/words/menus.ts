@@ -4,6 +4,7 @@ import { label as keyLabel } from '@/lib/shortcuts';
 import type { WordEditor } from './editor';
 import { alignItems, gapItems, highlightItems, spacingItems, styleItems, textItems, type Formatting } from './formatting';
 import type { Appearance } from './layout';
+import { valid } from './runs';
 
 interface Actions {
   file: boolean;
@@ -19,6 +20,13 @@ interface Actions {
   save: (format?: string) => Promise<boolean>;
   close: () => void;
   find: () => void;
+  details: () => void;
+  check: () => void;
+  field: () => void;
+  bibliography: () => void;
+  caption: (reference: boolean) => void;
+  symbol: () => void;
+  paragraph: () => void;
   showPages: (on: boolean) => void;
   toggleReview: () => void;
   quiet: Ref<boolean>;
@@ -31,10 +39,10 @@ interface Actions {
   divide: () => void;
   picture: () => void;
   table: () => void;
-  note: (kind: 'Link' | 'Footnote') => void;
+  note: (kind: 'Link' | 'Footnote' | 'Endnote') => void;
   contents: () => void;
   letters: () => void;
-  older: () => void;
+  older: (restore: boolean) => void;
   sendTo: () => void;
   remind: () => void;
   resolveAll: (accept: boolean) => void;
@@ -67,14 +75,20 @@ export function wordMenus(editor: WordEditor, a: Actions) {
           label: 'Export',
           icon: 'extract',
           disabled: !ready.value,
-          items: (['pdf', 'html', 'md', 'txt'] as const).map((format) => ({
-            label: 'Export ' + (format === 'md' ? 'Markdown' : format.toUpperCase()),
-            icon: 'doc' as const,
-            run: () => void a.save(format),
-            disabled: !ready.value,
-          })),
+          items: [
+            { label: 'Export full PDF', icon: 'doc', run: () => void a.save('pdf'), disabled: !ready.value },
+            { label: 'Choose PDF pages', icon: 'book', run: () => a.showPages(true), disabled: !ready.value },
+            ...(['html', 'md', 'txt'] as const).map((format) => ({
+              label: 'Export ' + (format === 'md' ? 'Markdown' : format.toUpperCase()),
+              icon: 'doc' as const,
+              run: () => void a.save(format),
+              disabled: !ready.value,
+            })),
+          ],
         },
+        { label: 'Check before sharing', icon: 'check', run: a.check, disabled: !ready.value },
         { label: 'Send to…', icon: 'arrow', run: a.sendTo, disabled: !ready.value },
+        { label: 'Document details', icon: 'doc', run: a.details, disabled: !ready.value },
         ...(canSetPaper.value
           ? [
               {
@@ -131,14 +145,25 @@ export function wordMenus(editor: WordEditor, a: Actions) {
       Insert: [
         { label: 'Insert picture', icon: 'image', run: a.picture, disabled: !canInsert.value },
         { label: 'Insert table', icon: 'table', run: a.table, disabled: !canInsert.value },
+        { label: 'Insert caption', icon: 'numbers', run: () => a.caption(false), disabled: !canInsert.value },
+        { label: 'Cross-reference', icon: 'hash', run: () => a.caption(true), disabled: !canInsert.value },
+        {
+          label: 'Symbol',
+          icon: 'text',
+          run: a.symbol,
+          disabled: !canFormat.value || editor.current().start !== editor.current().end,
+        },
+        { label: 'Repeated field', icon: 'text', run: a.field, disabled: !canInsert.value },
         {
           label: 'Link',
           icon: 'link',
-          keys: keyLabel('Mod+K'),
+          keys: keyLabel('Mod+K') + ' in text',
           run: () => a.note('Link'),
           disabled: !canFormat.value,
         },
         { label: 'Footnote', icon: 'note', run: () => a.note('Footnote'), disabled: !canFormat.value },
+        { label: 'Endnote', icon: 'note', run: () => a.note('Endnote'), disabled: !canFormat.value },
+        { label: 'Sources and references', icon: 'book', run: a.bibliography, disabled: !canInsert.value },
         { label: 'Contents list', icon: 'numbers', run: a.contents, disabled: !canInsert.value },
         {
           label: 'Page break before',
@@ -175,6 +200,12 @@ export function wordMenus(editor: WordEditor, a: Actions) {
               { label: 'Text', icon: 'bold', items: textItems(f) },
               { label: 'Highlight', icon: 'highlight', items: highlightItems(f) },
               { label: 'Paragraph style', icon: 'text', items: styleItems(p) },
+              {
+                label: 'Paragraph settings',
+                icon: 'line-space',
+                disabled: !canFormat.value || !valid(editor.blocks.value, editor.current()),
+                run: a.paragraph,
+              },
               { label: 'Alignment', icon: 'align-left', items: alignItems(p) },
               { label: 'Line spacing', icon: 'line-space', items: [...spacingItems(p), ...gapItems(p)] },
               { label: 'Indent more', icon: 'indent-more', disabled: !canFormat.value, run: () => indent(1) },
@@ -208,7 +239,8 @@ export function wordMenus(editor: WordEditor, a: Actions) {
       Tools: [
         { label: 'Remind me', icon: 'bell', run: a.remind, disabled: !ready.value },
         { label: 'Letters from a list', icon: 'copy', run: () => a.letters(), disabled: !canWriteLetters.value },
-        { label: 'Compare with earlier DOCX', icon: 'compare', run: a.older, disabled: !ready.value },
+        { label: 'Compare with earlier DOCX', icon: 'compare', run: () => a.older(false), disabled: !ready.value },
+        { label: 'Restore paragraph from DOCX', icon: 'undo', run: () => a.older(true), disabled: !canInsert.value },
         {
           label: 'Suggest changes while writing',
           icon: 'pen',

@@ -19,6 +19,12 @@ fn template() -> Review {
 fn choices(data: &[u8]) -> letters::Options {
     letters::Options {
         sheet: None,
+        source_rows: crate::data::import_bytes(data, "list.csv", &Default::default())
+            .unwrap()
+            .rows
+            .iter()
+            .map(|r| r.source_row)
+            .collect(),
         list_revision: identify(Some(data)),
         layout: "combined".into(),
         format: "docx".into(),
@@ -26,6 +32,237 @@ fn choices(data: &[u8]) -> letters::Options {
         omit: true,
     }
 }
+
+fn letterhead() -> Review {
+    let mut image = Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(384, 96, image::Rgb([0, 120, 70]))
+        .write_to(&mut image, image::ImageFormat::Png)
+        .unwrap();
+    let logo = picture::Picture {
+        description: "Club logo".into(),
+        width: 96,
+        ..picture::prepare(image.get_ref()).unwrap()
+    };
+    let mut paper = page::Paper {
+        width: 13320,
+        height: 9720,
+        left: 900,
+        ..Default::default()
+    };
+    paper.headers.usual = Some(edges::Edge {
+        lines: vec![edges::Line {
+            left: vec![rich::Piece {
+                text: "Picture".into(),
+                field: Some("picture".into()),
+                picture: Some(logo.clone()),
+                ..Default::default()
+            }],
+            right: vec![rich::Piece {
+                text: "1".into(),
+                field: Some("page".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    let mut doc = template();
+    let greet = &mut doc.blocks[0];
+    greet.heading = Some(2);
+    greet.format = Some(format::Appearance {
+        align: Some("center".into()),
+        ..Default::default()
+    });
+    greet.runs = vec![
+        rich::Piece {
+            text: "Dear ".into(),
+            ..Default::default()
+        },
+        rich::Piece {
+            text: "{{Na".into(),
+            format: Some(format::Appearance {
+                color: Some("116633".into()),
+                bold: Some(true),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        rich::Piece {
+            text: "me}}, your code is {{Code}}.".into(),
+            format: Some(format::Appearance {
+                italic: Some(true),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    ];
+    doc.blocks.insert(
+        0,
+        Block {
+            picture: Some(logo),
+            paper: Some(paper),
+            ..Default::default()
+        },
+    );
+    doc
+}
+
+#[test]
+fn letters_keep_the_paper_pictures_page_field_and_styles_across_a_split_placeholder() {
+    let data = b"Name,Code,Extra\nRen & <Co>,0007,\nKai,0008,\n";
+    let doc = letterhead();
+    let mut opts = choices(data);
+    let plan = letters::prepare(data, "list.csv", &opts, &doc).unwrap();
+    let (bytes, _) = letters::produce(&opts, &plan, &doc, None).unwrap();
+    let parts = unpack(&bytes).unwrap();
+    let logos: Vec<_> = parts
+        .iter()
+        .filter(|(name, _)| name.starts_with("word/media/"))
+        .collect();
+    assert_eq!(logos.len(), 2);
+    for (_, png) in logos {
+        assert_eq!(image::load_from_memory(png).unwrap().width(), 384);
+    }
+    let saved = read(Some(&bytes)).unwrap();
+    let paper = saved.setup.unwrap();
+    assert_eq!((paper.width, paper.height, paper.left), (13320, 9720, 900));
+    let header = &paper.headers.usual.unwrap().lines[0];
+    assert!(header.left[0].picture.is_some());
+    assert_eq!(header.right[0].field.as_deref(), Some("page"));
+    assert_eq!(saved.blocks.len(), 4);
+    for (pair, draft) in saved.blocks.as_chunks::<2>().0.iter().zip(&plan) {
+        assert!(pair[0].locked);
+        assert_eq!(pair[1].heading, Some(2));
+        assert_eq!(pair[1].format.as_ref().unwrap().align.as_deref(), Some("center"));
+        assert_eq!(pair[1].text, draft.lines[0]);
+        let runs = &pair[1].runs;
+        assert_eq!(runs[1].format.as_ref().unwrap().color.as_deref(), Some("116633"));
+        assert_eq!(runs[2].format.as_ref().unwrap().italic, Some(true));
+    }
+    assert_eq!(saved.blocks[1].runs[1].text, "Ren & <Co>");
+    opts.format = "pdf".into();
+    let (bytes, _) = letters::produce(&opts, &plan, &doc, None).unwrap();
+    let pdf = ff_pdf::Pdfium::get().unwrap().open(bytes, None).unwrap();
+    assert_eq!(pdf.pages, 2);
+    for (i, code) in ["0007", "0008"].iter().enumerate() {
+        assert_eq!(pdf.size(i).unwrap(), (666.0, 486.0));
+        assert!(pdf.text(i).unwrap().plain().contains(code));
+    }
+}
+
+#[test]
+fn cropped_logos_are_left_out_instead_of_revealing_the_rest_of_the_image() {
+    let mut parts = unpack(&write(None, &letterhead(), true).unwrap()).unwrap();
+    for (name, data) in &mut parts {
+        if name.ends_with(".xml") {
+            *data = std::str::from_utf8(data)
+                .unwrap()
+                .replace("<a:stretch>", r#"<a:srcRect l="50000"/><a:stretch>"#)
+                .into_bytes();
+        }
+    }
+    let source = package(&parts).unwrap();
+    let doc = read(Some(&source)).unwrap();
+    let data = make(1);
+    let opts = choices(&data);
+    let plan = letters::prepare(&data, "list.csv", &opts, &doc).unwrap();
+    let (bytes, warnings) = letters::produce(&opts, &plan, &doc, Some(&source)).unwrap();
+    assert!(!warnings.is_empty());
+    assert!(!unpack(&bytes)
+        .unwrap()
+        .iter()
+        .any(|(name, _)| name.starts_with("word/media/")));
+    assert_eq!(read(Some(&bytes)).unwrap().blocks[0].text, plan[0].lines[0]);
+}
+
+#[test]
+fn each_word_copy_uses_the_edited_template_without_passing_on_private_parts() {
+    let mut parts = unpack(&write(None, &letterhead(), true).unwrap()).unwrap();
+    let main = xml(&parts, MAIN).unwrap().replace("Heading2", "Greeting").replace(
+        "<w:sectPr>",
+        r#"<w:p><w:r><w:rPr><w:vanish/></w:rPr><w:t>PRIVATE hidden</w:t></w:r></w:p><w:sectPr>"#,
+    );
+    set(&mut parts, MAIN, main);
+    append(
+        &mut parts,
+        "word/styles.xml",
+        "w:styles",
+        r#"<w:style w:type="paragraph" w:styleId="Greeting"><w:name w:val="Greeting"/><w:basedOn w:val="Heading2"/><w:rPr><w:sz w:val="34"/></w:rPr></w:style>
+        <w:style w:type="paragraph" w:styleId="Unused"><w:name w:val="PRIVATE unused style"/></w:style>"#,
+    )
+    .unwrap();
+    set(
+        &mut parts,
+        "docProps/core.xml",
+        "<author>PRIVATE author</author>".into(),
+    );
+    set(&mut parts, "word/media/spare.png", "PRIVATE image".into());
+    let source = package(&parts).unwrap();
+    let mut doc = read(Some(&source)).unwrap();
+    assert!(doc.blocks.last().unwrap().hidden);
+    doc.blocks[2].text = "{{#if {Code}=12}}Details {{Extra}}".into();
+    doc.blocks[2].comment = Some("PRIVATE note".into());
+    doc.blocks[2].before = Some("PRIVATE earlier".into());
+    let data = b"Name,Code,Extra\nAnn,12,{{Name}}\nBob,13,Omit\n";
+    let mut opts = choices(data);
+    opts.layout = "separate".into();
+    let plan = letters::prepare(data, "list.csv", &opts, &doc).unwrap();
+    let (bytes, warnings) = letters::produce(&opts, &plan, &doc, Some(&source)).unwrap();
+    assert!(!warnings.is_empty());
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    for (i, draft) in plan.iter().enumerate() {
+        let mut bytes = vec![];
+        archive.by_index(i).unwrap().read_to_end(&mut bytes).unwrap();
+        let parts = unpack(&bytes).unwrap();
+        assert!(parts
+            .iter()
+            .all(|(_, data)| !String::from_utf8_lossy(data).contains("PRIVATE")));
+        assert!(xml(&parts, MAIN).unwrap().contains("w:pStyle w:val=\"Greeting\""));
+        let saved = read(Some(&bytes)).unwrap();
+        assert_eq!(saved.setup.as_ref().unwrap().width, 13320);
+        assert!(saved.setup.unwrap().headers.usual.unwrap().lines[0].left[0]
+            .picture
+            .is_some());
+        assert_eq!(
+            saved.styles.unwrap().blocks[1]
+                .as_ref()
+                .unwrap()
+                .para
+                .as_ref()
+                .unwrap()
+                .size_pt,
+            Some(17.0)
+        );
+        assert!(saved.blocks.iter().skip(1).map(|b| &b.text).eq(&draft.lines));
+    }
+}
+
+#[test]
+fn first_page_letterhead_restarts_for_every_recipient_even_after_a_conditional_omission() {
+    let data = b"Name,Code,Extra\nAnn,12,First\nBob,13,\n";
+    let mut doc = template();
+    let mut paper = page::Paper {
+        first_page: true,
+        ..Default::default()
+    };
+    paper.headers.first = super::tests::said("First page", false).usual;
+    doc.blocks[0].paper = Some(paper);
+    doc.blocks[1].text = "{{#if {Code}=12}}Only {{Extra}}".into();
+    let opts = choices(data);
+    let plan = letters::prepare(data, "list.csv", &opts, &doc).unwrap();
+    let (bytes, _) = letters::produce(&opts, &plan, &doc, None).unwrap();
+    let saved = read(Some(&bytes)).unwrap();
+    assert!(saved.blocks[1].ends.as_ref().unwrap().first_page);
+    let (pdf, _) = crate::office::built_in(&bytes, "docx", &Default::default()).unwrap();
+    let pdf = ff_pdf::Pdfium::get().unwrap().open(pdf, None).unwrap();
+    assert_eq!(pdf.pages, 2);
+    for (i, name) in ["Ann", "Bob"].iter().enumerate() {
+        let text = pdf.text(i).unwrap().plain();
+        assert!(text.contains("First page") && text.contains(name), "{text}");
+        assert_eq!(text.contains("Only First"), i == 0);
+    }
+}
+
 #[test]
 fn gives_each_letter_the_right_name_and_zero_padded_code() {
     let data = make(200);
@@ -33,7 +270,7 @@ fn gives_each_letter_the_right_name_and_zero_padded_code() {
     let plan = letters::prepare(&data, "students.csv", &opts, &template()).unwrap();
     assert_eq!(plan.len(), 200);
     assert_eq!(plan[199].missing, vec!["Extra"]);
-    let (docx, _) = letters::produce(&opts, &plan).unwrap();
+    let (docx, _) = letters::produce(&opts, &plan, &template(), None).unwrap();
     let result = read(Some(&docx)).unwrap();
     assert_eq!(result.blocks.len(), 200);
     for (i, p) in result.blocks.iter().enumerate() {
@@ -51,7 +288,7 @@ fn missing_values_and_file_names_are_checked_before_writing() {
     let plan = letters::prepare(data, "list.csv", &opts, &template()).unwrap();
     assert_ne!(plan[0].name, plan[1].name);
     assert!(!plan[0].name.contains('/'));
-    let (bytes, _) = letters::produce(&opts, &plan).unwrap();
+    let (bytes, _) = letters::produce(&opts, &plan, &template(), None).unwrap();
     let zip = zip::ZipArchive::new(Cursor::new(&bytes)).unwrap();
     assert_eq!(zip.len(), 2);
     assert!(zip.index_for_name(&plan[0].name).is_some());
@@ -70,11 +307,164 @@ fn previews_a_thousand_and_never_treats_data_as_template_markup() {
     let mut opts = choices(data);
     opts.layout = "labels".into();
     let plan = letters::prepare(data, "list.csv", &opts, &template()).unwrap();
-    let (bytes, _) = letters::produce(&opts, &plan).unwrap();
+    let (bytes, _) = letters::produce(&opts, &plan, &template(), None).unwrap();
     let parts = unpack(&bytes).unwrap();
     let doc = xml(&parts, MAIN).unwrap();
     assert!(doc.contains("<w:tbl>") && doc.contains("{{Code}} &lt;John&gt;"));
     // Every line stands close to the next one, so a row keeps the height of its label.
     let close = r#"<w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/>"#;
     assert_eq!(doc.matches("<w:p>").count(), doc.matches(close).count());
+}
+
+#[test]
+fn the_saved_archive_contains_only_the_reviewed_recipients_in_preview_order() {
+    let mut csv = String::from("Name,Code,Extra\n");
+    for id in 1..=30 {
+        let extra = if matches!(id, 4 | 17 | 22) { "" } else { "Address" };
+        csv.push_str(&format!("Student {id},{id:04},{extra}\n"));
+    }
+    let bytes = csv.as_bytes();
+    let mut opts = choices(bytes);
+    opts.source_rows = vec![23, 18, 5, 24, 21, 17, 16, 14, 12, 11, 9, 8, 6, 4, 3, 2];
+    opts.layout = "separate".into();
+    opts.format = "pdf".into();
+    opts.field = Some("Code".into());
+    let preview = letters::prepare(bytes, "list.csv", &opts, &template()).unwrap();
+    assert_eq!(preview.len(), 16);
+    for draft in &preview[..3] {
+        assert_eq!(draft.omitted, [2]);
+        assert_eq!(draft.missing, ["Extra"]);
+    }
+    opts.source_rows.retain(|r| !matches!(*r, 5 | 18 | 23));
+    assert!(letters::produce(&opts, &preview, &template(), None).is_err());
+    let reviewed = letters::prepare(bytes, "list.csv", &opts, &template()).unwrap();
+    assert!(reviewed.iter().all(|d| d.missing.is_empty()));
+    let (zip, _) = letters::produce(&opts, &reviewed, &template(), None).unwrap();
+    let mut zip = zip::ZipArchive::new(Cursor::new(zip)).unwrap();
+    assert_eq!(zip.len(), 13);
+    for (i, id) in [23, 20, 16, 15, 13, 11, 10, 8, 7, 5, 3, 2, 1].iter().enumerate() {
+        let mut entry = zip.by_index(i).unwrap();
+        assert_eq!(entry.name().unwrap(), preview[i + 3].name);
+        let mut pdf = vec![];
+        entry.read_to_end(&mut pdf).unwrap();
+        let view = ff_pdf::Pdfium::get().unwrap().open(pdf, None).unwrap();
+        assert_eq!(view.pages, 1);
+        let text = view.text(0).unwrap().plain();
+        assert!(
+            text.contains(&format!("Dear Student {id}, your code is {id:04}.")),
+            "{text}"
+        );
+    }
+    assert!(letters::prepare(&make(30), "list.csv", &opts, &template()).is_err());
+}
+
+#[test]
+fn blank_lines_are_not_recipients_and_an_invalid_scope_never_means_every_row() {
+    let data = b"Name,Code,Extra\nRae,001,A\n\nRae,001,A\n";
+    let mut opts = choices(data);
+    let preview = letters::prepare(data, "list.csv", &opts, &template()).unwrap();
+    assert_eq!(preview.len(), 2);
+    assert_eq!(preview[1].source_row, 4);
+    for rows in [vec![], vec![2, 2], vec![1], vec![2, 3]] {
+        opts.source_rows = rows;
+        assert!(letters::prepare(data, "list.csv", &opts, &template()).is_err());
+    }
+}
+
+#[test]
+fn each_recipient_gets_only_the_matching_paragraphs_in_preview_and_the_saved_document() {
+    let data = b"Name,Code,Extra\nRae,001,{{Code}}\nKai,1,\n";
+    let opts = choices(data);
+    let mut doc = template();
+    doc.blocks[1].text = "{{#if {Code}=001}}Offer: {{Extra}}".into();
+    for text in [
+        "{{#unless {Code}=001}}Standard",
+        "{{#if {Extra}=}}Send details",
+        "{{#unless {Extra}=}}Thanks",
+    ] {
+        doc.blocks.push(Block {
+            text: text.into(),
+            ..Default::default()
+        });
+    }
+    let drafts = letters::prepare(data, "list.csv", &opts, &doc).unwrap();
+    assert_eq!(
+        drafts[0].lines,
+        ["Dear Rae, your code is 001.", "Offer: {{Code}}", "Thanks"]
+    );
+    assert_eq!(drafts[0].omitted, [3, 4]);
+    assert_eq!(
+        drafts[1].lines,
+        ["Dear Kai, your code is 1.", "Standard", "Send details"]
+    );
+    assert!(drafts[1].missing.is_empty());
+    assert_eq!(drafts[1].omitted, [2, 5]);
+    let (bytes, _) = letters::produce(&opts, &drafts, &doc, None).unwrap();
+    let saved = read(Some(&bytes)).unwrap();
+    assert!(saved
+        .blocks
+        .iter()
+        .map(|b| &b.text)
+        .eq(drafts.iter().flat_map(|d| &d.lines)));
+}
+
+#[test]
+fn conditions_are_bounded_literal_tests_not_expressions_or_nested_templates() {
+    let data = make(1);
+    let opts = choices(&data);
+    let mut doc = template();
+    for text in [
+        "{{#if {Unknown}=x}}No",
+        "{{#if {Code}=001}}{{#if {Name}=Jane}}No",
+        "{{#if {Code}=001}}Bad {{Unknown}}",
+        "{{#if {Name}={{Code}}}}No",
+        "{{#if {Name}!=Jane}}No",
+        "Text {{#if {Code}=001}}No",
+        &format!("{{{{#if {{Code}}={}}}}}No", "a".repeat(129)),
+    ] {
+        doc.blocks[1].text = text.into();
+        assert!(letters::prepare(&data, "list.csv", &opts, &doc).is_err(), "{text}");
+    }
+    doc.blocks[1].text = "{{#if {Name}=Jane 1 || true}}No".into();
+    let drafts = letters::prepare(&data, "list.csv", &opts, &doc).unwrap();
+    assert_eq!(drafts[0].omitted, [2]);
+}
+
+#[test]
+fn the_list_identifies_hidden_rows_and_columns_by_file_coordinates() {
+    let table = crate::data::import_bytes(&make(3), "list.csv", &Default::default()).unwrap();
+    let bytes = crate::data::export_table_xlsx(&table).unwrap();
+    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut parts = vec![];
+    for i in 0..zip.len() {
+        let mut file = zip.by_index(i).unwrap();
+        let mut xml = String::new();
+        file.read_to_string(&mut xml).unwrap();
+        if file.name().unwrap() == "xl/worksheets/sheet1.xml" {
+            xml = xml
+                .replace(r#"<row r="3""#, r#"<row r="3" hidden="1""#)
+                .replace(r#"<col min="3""#, r#"<col min="3" hidden="1""#);
+        }
+        parts.push((file.name().unwrap().into_owned(), xml.into_bytes()));
+    }
+    let data = package(&parts).unwrap();
+    let list = serde_json::to_value(letters::list(&data, "list.xlsx", None).unwrap()).unwrap();
+    assert_eq!(list["hiddenColumns"], serde_json::json!(["Extra"]));
+    assert_eq!(list["recipients"][0]["hidden"], false);
+    assert_eq!(list["recipients"][1]["sourceRow"], 3);
+    assert_eq!(list["recipients"][1]["hidden"], true);
+    assert_eq!(list["recipients"][1]["id"], "00002");
+    let mut opts: letters::Options = serde_json::from_value(serde_json::json!({
+        "sheet": list["sheet"], "listRevision": list["listRevision"], "sourceRows": [2, 4],
+        "format": "docx", "layout": "combined", "omit": true,
+    }))
+    .unwrap();
+    let drafts = letters::prepare(&data, "list.xlsx", &opts, &template()).unwrap();
+    assert_eq!(drafts.len(), 2);
+    assert_eq!(drafts[1].source_row, 4);
+    opts.sheet = Some("Other".into());
+    assert!(matches!(
+        letters::prepare(&data, "list.xlsx", &opts, &template()),
+        Err(FfError::InputChanged)
+    ));
 }

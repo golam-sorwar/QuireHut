@@ -417,11 +417,11 @@ pub fn reconcile(left: &DataTable, right: &DataTable, options: &ReconcileOptions
 }
 
 fn large_report() -> FfError {
-    FfError::invalid("the comparison exceeds the 64 MiB message limit. Remove unneeded columns or split the tables")
+    FfError::invalid("this comparison is too large. Remove unneeded columns or split both tables by the same key")
 }
 
 /// Check the actual encoded size without allocating a second copy of the message.
-pub fn check_message(report: &impl serde::Serialize, limit: usize) -> Result<()> {
+pub fn check_message<T: serde::Serialize + ?Sized>(report: &T, limit: usize) -> Result<()> {
     struct Budget(usize);
     impl std::io::Write for Budget {
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
@@ -435,7 +435,7 @@ pub fn check_message(report: &impl serde::Serialize, limit: usize) -> Result<()>
     serde_json::to_writer(Budget(limit), report).map_err(|_| large_report())
 }
 
-/// The worker sends each comparison in one message. In-process exports have no such restriction.
+/// Bound either a single reply or a complete report held for paging in the worker.
 pub fn compare_for_worker(
     left: &DataTable,
     right: &DataTable,
@@ -445,6 +445,32 @@ pub fn compare_for_worker(
     let report = compare_tables(left, right, options, Some(limit))?;
     check_message(&report, limit)?;
     Ok(report)
+}
+
+// Count only bytes that must appear in the reply. Do this before allocating even the invalid
+// entries: a long heading is repeated in every row, including rows with a blank key.
+fn entry_limit(left: &DataTable, right: &DataTable, mut remaining: usize) -> Result<usize> {
+    for table in [left, right] {
+        // A location takes at least 53 bytes. A map with n fields needs n commas minus one,
+        // two braces, and quotes and a colon for each field. row_to_map keeps the first of a name.
+        let columns = header_index_map(&table.headers);
+        let mut per_row = 54 + table.sheet_name.as_ref().map_or(0, String::len);
+        for name in columns.keys() {
+            per_row = per_row.saturating_add(name.len() + 6);
+        }
+        remaining = remaining
+            .checked_sub(per_row.saturating_mul(table.rows.len()))
+            .ok_or_else(large_report)?;
+        for row in &table.rows {
+            for &column in columns.values() {
+                if let Some(value) = row.cells.get(column) {
+                    remaining = remaining.checked_sub(value.len()).ok_or_else(large_report)?;
+                }
+            }
+        }
+    }
+    // Field names, status, ID and reason take over 200 bytes even without the row data.
+    Ok(remaining / 200)
 }
 
 fn compare_tables(
@@ -462,6 +488,10 @@ fn compare_tables(
 
     let mapped_cols = mapped_columns(left, right, options)?;
     let amount_tolerance = tolerance(options)?;
+    let max_entries = match limit {
+        Some(bytes) => entry_limit(left, right, bytes)?,
+        None => usize::MAX,
+    };
 
     let key_mappings: Vec<(&ColumnMapping, usize, usize)> =
         mapped_cols.iter().copied().filter(|(m, _, _)| m.is_key).collect();
@@ -472,7 +502,6 @@ fn compare_tables(
 
     let mut entries: Vec<ReconcileEntry> = Vec::new();
     let mut groups: HashMap<Vec<String>, usize> = HashMap::new();
-    let mut group_order: Vec<usize> = Vec::new();
     let mut group_rows: Vec<(Vec<usize>, Vec<usize>)> = Vec::new();
     let mut warnings: Vec<Warning> = Vec::new();
     for (side, table, left_side) in [("left", left, true), ("right", right, false)] {
@@ -520,6 +549,9 @@ fn compare_tables(
     for (row_index, row) in left.rows.iter().enumerate() {
         let (norm_keys, missing) = extract_keys(row, &key_mappings, true, options, &left.date_convention);
         if let Some(reason) = invalid(row, left, true).or_else(|| missing.then(|| "Missing key value".into())) {
+            if group_rows.len() + entries.len() >= max_entries {
+                return Err(large_report());
+            }
             let vals = row_to_map(&left.headers, row);
             let currency = extract_row_currency(&vals, currency_col.map(|(m, _, _)| m.left.as_str()), options);
             let left_amount = amount_col
@@ -543,7 +575,7 @@ fn compare_tables(
             });
             continue;
         }
-        let id = find_or_insert_group(&mut groups, &mut group_order, &mut group_rows, norm_keys);
+        let id = find_or_insert_group(&mut groups, &mut group_rows, norm_keys, max_entries - entries.len())?;
         group_rows[id].0.push(row_index);
     }
 
@@ -551,6 +583,9 @@ fn compare_tables(
     for (row_index, row) in right.rows.iter().enumerate() {
         let (norm_keys, missing) = extract_keys(row, &key_mappings, false, options, &right.date_convention);
         if let Some(reason) = invalid(row, right, false).or_else(|| missing.then(|| "Missing key value".into())) {
+            if group_rows.len() + entries.len() >= max_entries {
+                return Err(large_report());
+            }
             let vals = row_to_map(&right.headers, row);
             let currency = extract_row_currency(&vals, currency_col.map(|(m, _, _)| m.right.as_str()), options);
             let right_amount = amount_col
@@ -574,33 +609,14 @@ fn compare_tables(
             });
             continue;
         }
-        let id = find_or_insert_group(&mut groups, &mut group_order, &mut group_rows, norm_keys);
+        let id = find_or_insert_group(&mut groups, &mut group_rows, norm_keys, max_entries - entries.len())?;
         group_rows[id].1.push(row_index);
     }
     drop(groups);
 
-    // Even before calculating differences, every key group needs an entry and every
-    // input row needs a location and a complete map. Count only unavoidable bytes.
-    if let Some(limit) = limit {
-        let mut bytes = (group_rows.len() + entries.len()).saturating_mul(200);
-        for table in [left, right] {
-            let headings: usize = table.headers.iter().map(|h| h.len() + 6).sum();
-            for row in &table.rows {
-                bytes = bytes.saturating_add(55 + headings);
-                for cell in row.cells.iter().take(table.headers.len()) {
-                    bytes = bytes.saturating_add(cell.len());
-                }
-                if bytes > limit {
-                    return Err(large_report());
-                }
-            }
-        }
-    }
-
     // Reconcile grouped non-blank keys: duplicate keys are ALWAYS grouped into Ambiguous before value comparison.
-    let mut keyed_entries: Vec<ReconcileEntry> = Vec::with_capacity(group_order.len());
-    for id in group_order {
-        let (l_indices, r_indices) = std::mem::take(&mut group_rows[id]);
+    let mut keyed_entries: Vec<ReconcileEntry> = Vec::with_capacity(group_rows.len() + entries.len());
+    for (l_indices, r_indices) in group_rows {
         if l_indices.len() > 1 || r_indices.len() > 1 {
             let mut l_locs = Vec::with_capacity(l_indices.len());
             let mut l_vals = Vec::with_capacity(l_indices.len());
@@ -834,18 +850,19 @@ fn compare_tables(
 
 fn find_or_insert_group(
     groups: &mut HashMap<Vec<String>, usize>,
-    order: &mut Vec<usize>,
     rows: &mut Vec<(Vec<usize>, Vec<usize>)>,
     norm_keys: Vec<String>,
-) -> usize {
-    if let Some(&id) = groups.get(&norm_keys) {
-        return id;
-    }
+    max_groups: usize,
+) -> Result<usize> {
     let id = rows.len();
-    groups.insert(norm_keys, id);
-    order.push(id);
-    rows.push((Vec::new(), Vec::new()));
-    id
+    let group = *groups.entry(norm_keys).or_insert(id);
+    if group == id {
+        if id >= max_groups {
+            return Err(large_report());
+        }
+        rows.push((Vec::new(), Vec::new()));
+    }
+    Ok(group)
 }
 
 type Mapped<'a> = (&'a ColumnMapping, usize, usize);
@@ -2726,9 +2743,36 @@ mod tests {
         let bytes = serde_json::to_vec(&report).unwrap().len();
         for limit in [100, bytes - 1] {
             let err = compare_for_worker(&l, &r, &opts, limit).unwrap_err();
-            assert!(format!("{err:?}").contains("64 MiB"));
+            assert!(format!("{err:?}").contains("too large"));
         }
         assert_eq!(compare_for_worker(&l, &r, &opts, bytes).unwrap(), report);
+    }
+
+    #[test]
+    fn a_repeated_heading_costs_only_the_first_value_in_the_report() {
+        let mut left = import_csv("id,amount\na,2\na,3\n,1\n", "left.csv");
+        let right = import_csv("id,amount\na,5\n", "right.csv");
+        left.headers.push("amount".into());
+        for row in &mut left.rows {
+            row.cells.push("x".repeat(10_000));
+        }
+        let options = base_options();
+        let report = reconcile(&left, &right, &options).unwrap();
+        assert_eq!(report.entries[0].status, MatchStatus::Ambiguous);
+        assert_eq!(report.entries[1].status, MatchStatus::Invalid);
+        let bytes = serde_json::to_vec(&report).unwrap().len();
+        assert_eq!(compare_for_worker(&left, &right, &options, bytes).unwrap(), report);
+        assert!(compare_for_worker(&left, &right, &options, bytes - 1).is_err());
+    }
+
+    #[test]
+    fn repeated_headings_on_blank_key_rows_are_checked_before_making_the_entries() {
+        let mut table = import_csv("id,amount\n,2\n,3\n", "left.csv");
+        table.headers.push("x".repeat(4096));
+        assert!(entry_limit(&table, &table, 8192).is_err());
+        let err = compare_for_worker(&table, &table, &base_options(), 8192).unwrap_err();
+        assert!(format!("{err:?}").contains("Remove unneeded columns"));
+        assert_eq!(reconcile(&table, &table, &base_options()).unwrap().entries.len(), 4);
     }
 
     #[test]

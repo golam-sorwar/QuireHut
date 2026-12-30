@@ -9,7 +9,7 @@ import { put } from '@/lib/markdown/text';
 import { remembered } from '@/components/work/panels';
 import type { Look } from '@/lib/markdown/inline';
 import { problem } from '../notebook';
-import { pastedPicture } from '../pictures';
+import { keep, pictureNotice, several, type NamedPicture } from '../pictures';
 import { block, kindOf, type Kind, type Result } from './edits';
 import { noteText, shapeOf, type Text } from './shapes';
 import { tickTasks } from './ticks';
@@ -176,30 +176,38 @@ export function useWriting({ desk, failed, run }: Around) {
     }
     attach(files);
   }
-  /** Puts pictures into the text. One that is too large comes in as a smaller copy. */
+  /** Keep the readable pictures in order and report both omissions and conversions. */
   function attach(files: File[]) {
     const editor = desk.value;
     if (!editor || preview.value) return;
-    if (files.some((f) => !f.type.startsWith('image/'))) {
-      pasteError.value = 'Drop other files on the note, or use Import notes. Only pictures can be pasted.';
-      return;
-    }
     const { start, end } = editor.selection.value;
     void run(async () => {
-      const kept: string[] = [];
-      try {
-        for (const file of files) kept.push(await pastedPicture(file));
-      } catch {
-        pasteError.value = 'This picture can’t be read. Save it as PNG or JPEG and try again.';
+      const kept: NamedPicture[] = [],
+        refused: string[] = [];
+      for (const file of files) {
+        try {
+          if (!file.type.startsWith('image/')) throw new Error();
+          kept.push({ name: file.name || 'Picture', ...(await keep(file)) });
+        } catch {
+          refused.push(file.name || 'Picture');
+        }
       }
-      if (!kept.length) return;
-      const markup = kept.join('\n\n');
       if (editor !== desk.value) return;
-      if (!field.value?.put) editor.edit(put(start, end, markup));
-      else {
-        editor.selection.value = { start, end };
-        field.value.put(markup);
+      if (kept.length) {
+        const markup = kept.map((x) => '![Picture](' + x.reference + ')').join('\n\n');
+        if (field.value?.put) editor.selection.value = { start, end };
+        const added = field.value?.put ? field.value.put(markup) : editor.edit(put(start, end, markup));
+        if (!added) {
+          pasteError.value = 'Nothing was added. Choose a place in the note and try again.';
+          return;
+        }
       }
+      pasteError.value = [
+        refused.length ? 'Not added: ' + several(refused) + '. Try PNG or JPEG. Drop other files on the note.' : '',
+        pictureNotice(kept),
+      ]
+        .filter(Boolean)
+        .join(' ');
     }, true);
   }
   async function switchSource() {

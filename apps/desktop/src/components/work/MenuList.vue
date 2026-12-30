@@ -1,35 +1,40 @@
 <script setup lang="ts">
-import { nextTick, ref, useTemplateRef } from 'vue';
+import { nextTick, ref, useId, useTemplateRef } from 'vue';
 import AppIcon from '@/components/AppIcon.vue';
 import type { MenuEntry, WorkMenu } from './action';
-const props = defineProps<{ items: readonly (MenuEntry & { path?: string })[]; nested?: boolean }>();
+const props = defineProps<{ items: readonly (MenuEntry & { path?: string; key?: string })[]; nested?: boolean }>();
 const emit = defineEmits<{ done: []; back: [] }>();
+const id = useId();
 const list = useTemplateRef<HTMLElement>('list'),
   side = useTemplateRef<HTMLElement>('side');
 const opened = ref(-1),
-  place = ref({ top: '0px', left: '100%', right: 'auto' });
+  place = ref({ top: '0px', left: '100%' });
 const buttons = () =>
   [...(list.value?.children ?? [])].filter((e): e is HTMLButtonElement => e instanceof HTMLButtonElement && !e.disabled);
 function focus(at = 0) {
-  buttons().at(at)?.focus();
+  (buttons().at(at) ?? list.value)?.focus();
 }
 defineExpose({ focus });
 async function show(i: number, event: Event, enter = false) {
   const button = event.currentTarget as HTMLElement;
   if (opened.value !== i) {
     const box = list.value!.getBoundingClientRect();
-    const flip = box.right + 250 > window.innerWidth && box.left > 250;
     const top = button.offsetTop - list.value!.scrollTop - 6;
-    place.value = { top: top + 'px', left: flip ? 'auto' : '100%', right: flip ? '100%' : 'auto' };
     opened.value = i;
     await nextTick();
-    const height = side.value?.offsetHeight ?? 0;
-    const spare = window.innerHeight - 8 - box.top - height;
-    if (top > spare) place.value = { ...place.value, top: Math.max(8 - box.top, spare) + 'px' };
+    if (!side.value || opened.value !== i) return;
+    const { offsetWidth: width, offsetHeight: height } = side.value;
+    const end = window.innerWidth - 8 - width;
+    const start = box.right <= end ? box.right : box.left - width;
+    place.value = {
+      left: Math.max(8, start < 8 ? end : start) - box.left + 'px',
+      top: Math.max(8 - box.top, Math.min(top, window.innerHeight - 8 - box.top - height)) + 'px',
+    };
   }
   if (enter) {
     await nextTick();
-    side.value?.querySelector<HTMLButtonElement>('button:not([disabled])')?.focus();
+    const child = side.value?.querySelector<HTMLElement>('.entries');
+    (child?.querySelector<HTMLButtonElement>('button:not([disabled])') ?? child)?.focus();
   }
 }
 function hover(i: number, entry: MenuEntry, event: Event) {
@@ -51,6 +56,7 @@ function leave() {
   focus(menus - 1);
 }
 function key(e: KeyboardEvent) {
+  if (e.defaultPrevented || e.isComposing || e.altKey || e.ctrlKey || e.metaKey) return;
   const all = buttons();
   const at = all.indexOf(e.target as HTMLButtonElement);
   if (e.key === 'ArrowDown') all[(at + 1) % all.length]?.focus();
@@ -58,42 +64,62 @@ function key(e: KeyboardEvent) {
   else if (e.key === 'Home') all[0]?.focus();
   else if (e.key === 'End') all.at(-1)?.focus();
   else if (e.key === 'ArrowRight' && all[at]?.dataset.more !== undefined) all[at]!.click();
-  else if (e.key === 'ArrowLeft' && props.nested) emit('back');
-  else return;
+  else if (e.key === 'Escape' && opened.value >= 0) leave();
+  else if ((e.key === 'ArrowLeft' || e.key === 'Escape') && props.nested) emit('back');
+  else if (e.key.length === 1 && e.key !== ' ') {
+    const ordered = [...all.slice(at + 1), ...all.slice(0, at + 1)];
+    const next = ordered.find((button) =>
+      button.getAttribute('aria-label')?.toLocaleLowerCase().startsWith(e.key.toLocaleLowerCase()),
+    );
+    if (!next) return;
+    next.focus();
+  } else return;
   e.preventDefault();
   e.stopPropagation();
 }
 </script>
 <template>
   <div class="menu-list" @keydown="key">
-    <div ref="list" class="entries scroll">
-      <template v-for="(entry, i) in items" :key="entry.label + (entry.path ?? '')">
+    <div ref="list" class="entries scroll" tabindex="-1">
+      <template v-for="(entry, i) in items" :key="entry.key ?? entry.label + (entry.path ?? '')">
         <hr v-if="entry.divide && i" />
         <button
           type="button"
           :disabled="entry.disabled"
           :aria-label="entry.label"
+          :aria-describedby="entry.path || ('keys' in entry && entry.keys) ? `${id}-${i}` : undefined"
           :aria-pressed="'checked' in entry && entry.checked !== undefined ? entry.checked : undefined"
           :aria-expanded="'items' in entry ? opened === i : undefined"
+          :aria-controls="'items' in entry && opened === i ? id : undefined"
           :data-more="'items' in entry ? '' : undefined"
           @mousedown.prevent
-          @pointerenter="hover(i, entry, $event)"
+          @pointermove="hover(i, entry, $event)"
+          @focus="opened !== i && (opened = -1)"
           @click="choose(i, entry, $event)"
         >
-          <span class="mark"
-            ><AppIcon v-if="'checked' in entry && entry.checked" name="check" :size="17" /><AppIcon
-              v-else-if="entry.icon"
-              :name="entry.icon"
-              :size="17"
-          /></span>
+          <span class="mark">
+            <AppIcon v-if="entry.icon" :name="entry.icon" :size="18" />
+            <AppIcon v-else-if="'checked' in entry && entry.checked" name="check" :size="17" />
+          </span>
           <span class="words" :style="'look' in entry ? entry.look : undefined">{{ entry.label }}</span>
-          <small v-if="entry.path">{{ entry.path }}</small>
-          <kbd v-else-if="'keys' in entry && entry.keys">{{ entry.keys }}</kbd>
+          <AppIcon v-if="entry.icon && 'checked' in entry && entry.checked" name="check" :size="17" />
+          <small v-if="entry.path" :id="`${id}-${i}`"
+            >{{ entry.path }}<kbd v-if="'keys' in entry && entry.keys">{{ entry.keys }}</kbd></small
+          >
+          <kbd v-else-if="'keys' in entry && entry.keys" :id="`${id}-${i}`">{{ entry.keys }}</kbd>
           <AppIcon v-else-if="'items' in entry" name="chevron" :size="15" />
         </button>
       </template>
     </div>
-    <div v-if="opened >= 0 && items[opened] && 'items' in items[opened]!" ref="side" class="side" :style="place">
+    <div
+      v-if="opened >= 0 && items[opened] && 'items' in items[opened]!"
+      :id="id"
+      ref="side"
+      role="group"
+      :aria-label="items[opened]!.label"
+      class="side"
+      :style="place"
+    >
       <MenuList :items="(items[opened] as WorkMenu).items" nested @done="emit('done')" @back="leave" />
     </div>
   </div>
@@ -102,12 +128,14 @@ function key(e: KeyboardEvent) {
 .menu-list {
   position: relative;
   width: max-content;
+  max-width: calc(100vw - 16px);
 }
 .entries {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 1px;
-  min-width: 236px;
-  max-height: min(70vh, 560px);
+  min-width: min(236px, 100vw - 16px);
+  max-height: min(70vh, 560px, var(--menu-space, 100vh));
   padding: 8px;
   color: var(--ink);
   background: var(--panel);
@@ -118,6 +146,7 @@ function key(e: KeyboardEvent) {
 }
 .side {
   position: absolute;
+  width: max-content;
   z-index: 1;
 }
 button {
@@ -125,7 +154,7 @@ button {
   align-items: center;
   gap: 8px;
   width: 100%;
-  min-height: 30px;
+  min-height: 32px;
   padding: 4px 12px 4px 8px;
   color: inherit;
   background: none;
@@ -133,13 +162,16 @@ button {
   border-radius: var(--r-s);
   line-height: 18px;
   text-align: left;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 button:hover:enabled,
 button:focus-visible,
 button[aria-expanded='true'] {
   color: var(--accent, var(--ink));
   background: var(--light, var(--sunken));
+}
+button:focus-visible {
+  outline-offset: -2px;
 }
 button:disabled {
   opacity: 0.45;
@@ -152,13 +184,21 @@ button:disabled {
 }
 .words {
   flex: 1;
+  min-width: 0;
 }
 kbd,
 small {
-  margin-left: 16px;
+  max-width: 45%;
+  margin-left: 8px;
   color: var(--muted);
   font: inherit;
   font-size: 12px;
+  text-align: right;
+}
+small kbd {
+  display: block;
+  margin: 0;
+  max-width: none;
 }
 hr {
   width: 100%;

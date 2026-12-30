@@ -52,6 +52,7 @@ describe('clearing the history', () => {
     const question = w.get('[role=dialog]');
     expect(question.text()).toContain('2 entries will be removed');
     expect(question.text()).toContain('Spreadsheet views saved only on this computer');
+    expect(question.text()).toContain('Word tables lose their links to spreadsheets but keep their values');
     for (const more of ['form of numbers', 'API Studio', 'note you opened last', 'can’t undo'])
       expect(question.text()).toContain(more);
     await question

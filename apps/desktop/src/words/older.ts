@@ -1,8 +1,8 @@
 import { type Appearance } from './layout';
-import type { Block } from './review';
+import type { Block, Visuals } from './review';
 
 /** The looks an unsaved copy can hold. An older window did not know the ones below, so its copy is silent about them. */
-export const LOOKS = 3;
+export const LOOKS = 4;
 type Name = keyof Appearance;
 /** What each number brought. */
 const added: Record<number, readonly Name[]> = { 2: ['strike', 'position', 'indent', 'before', 'after'], 3: ['right', 'first'] };
@@ -35,7 +35,7 @@ function renumber(blocks: Block[], file: readonly Block[]): Block[] | undefined 
   return fits ? next : undefined;
 }
 /** Take them from the file again. Without this they would count as removed, and be lost with the next save. */
-export function refill(old: Block[], file: readonly Block[], looks = 1): Block[] | undefined {
+export function refill(old: Block[], file: readonly Block[], looks = 1, styles?: Visuals): Block[] | undefined {
   const names = unknown(looks);
   const blocks = renumber(old, file);
   if (!blocks) return;
@@ -45,7 +45,19 @@ export function refill(old: Block[], file: readonly Block[], looks = 1): Block[]
   );
   return blocks.map((b) => {
     const first = b.source === undefined ? undefined : paragraphs.get(b.source);
-    const next = first ? { ...b, format: fill(b.format, first.format, names) } : b;
+    let next = first ? { ...b, format: fill(b.format, first.format, names) } : b;
+    // An old draft stored fixed heights as if they were multiples. A different number was an intentional edit.
+    const source = b.source ?? b.like;
+    if (
+      looks < 4 &&
+      source !== undefined &&
+      next.format?.spacing &&
+      next.format.spacing === styles?.blocks?.[source]?.lineTwips
+    ) {
+      const format = { ...next.format };
+      delete format.spacing;
+      next = { ...next, format: Object.values(format).some((v) => v != null) ? format : undefined };
+    }
     // It did not know which list of the file a line belongs to either.
     if (next.list && first?.list?.id !== undefined && next.list.kind === first.list.kind && next.list.id === undefined)
       next.list = { ...next.list, id: first.list.id };

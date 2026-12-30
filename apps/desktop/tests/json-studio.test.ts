@@ -99,7 +99,10 @@ describe('compare and convert', () => {
     expect(run(a, 'Compare', { matchKey: 'id' }, '[{"id":1},{"id":2}]').diffs).toHaveLength(0);
     expect(run(a, 'Compare', { matchKey: 'id' }, '[{"id":1},{"id":1}]').error).toContain('unique');
     expect(run(a, 'Compare', { matchKey: 'id' }, '[{}]').error).toBeTruthy();
-    expect(run(a, 'Compare', { patch: true }, '[1e400]').output).toBe('[{"op":"replace","path":"","value":[1e400]}]');
+    expect(run(a, 'Compare', { patch: true }, '[1e400]').output).toBe(
+      '[{"op":"replace","path":"/0","value":1e400},{"op":"remove","path":"/1"}]',
+    );
+    expect(run('{}', 'Compare', { patch: true }, '[1e400]').output).toBe('[{"op":"replace","path":"","value":[1e400]}]');
   });
   it('protects spreadsheet cells, parses multiline quoted values and rejects duplicate headers', () => {
     expect(csv({ columns: ['x'], rows: [[' =SUM(A1)'], ['a"b']] }, defaults)).toBe('"x"\n"\' =SUM(A1)"\n"a""b"');

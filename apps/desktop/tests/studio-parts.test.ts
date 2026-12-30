@@ -115,7 +115,11 @@ it('leaves one panel open in a narrow window, the one opened last', async () => 
   expect(panels.state.outline.value).toBe(false);
 });
 
-it('resizes a side panel from the keyboard within its limits and remembers it', async () => {
+it('resizes a docked side panel from the keyboard within its limits and remembers it', async ({ onTestFinished }) => {
+  const wide = vi
+    .spyOn(window, 'matchMedia')
+    .mockReturnValue(Object.assign(new EventTarget(), { matches: false }) as MediaQueryList);
+  onTestFinished(() => wide.mockRestore());
   const w = mount(SidePanel, { props: { title: 'Filter', size: 'sheet' } });
   const edge = w.get('[role=separator]');
   await edge.trigger('keydown', { key: 'ArrowLeft' });

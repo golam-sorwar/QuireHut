@@ -159,7 +159,7 @@ describe('Mock server', () => {
     expect(w.text()).toContain('/customers/:id');
     expect(w.text()).not.toContain('private');
     expect(JSON.stringify(mock.activity)).not.toContain('private');
-    await press(w, 'Reset data');
+    await press(w, 'Reset scenario');
     expect(calls.at(-1).ask.act).toBe('reset');
     await press(status, 'Stop server');
     expect(mock.port).toBeNull();

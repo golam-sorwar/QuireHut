@@ -8,7 +8,13 @@ Include the affected version, operating system, expected behaviour, observed imp
 
 If you accidentally exposed a credential, revoke or rotate it immediately. Never include the credential in your report.
 
+## Notebook backups
+
+The backup is an unencrypted ZIP. It includes saved Markdown with its original metadata and links, and supported notebook pictures referenced by those notes. It does not follow attachment links. The broker checks the reviewed file list and contents again, rejects changes and inspects the staged archive names and sizes before publishing to a new name. Treat the archive as private.
+
 ## Private reading records
+
+Word table associations stay in the private reading records. A successful Word save issues a single-use receipt for eligible table positions. A separate command checks the receipt, destination, published digest, physical file identity and known source references. Replacing the document with identical bytes does not transfer the association. If the drive cannot identify the file, only the table values survive. No identifier is added to the Word file. Clearing history removes associations and pending receipts without deleting separate note links or changing saved documents.
 
 The broker checks the opened file identity and matches its canonical path and SHA-256 digest before returning stored reading places. Equal names or equal bytes in another folder do not transfer a note. The page receives an opaque reference. Explicit renames inside the app update stored locations. The broker reuses a digest for an open file only while its identity, length and modification time match. A successful in-place save carries the record to the saved bytes. After an external change the reader sees only a count until they request the earlier notes. Earlier name-only entries need a decision before migration.
 
@@ -64,7 +70,19 @@ Device details use local OS and processor metadata. The broker omits host names 
 
 File handles travel through the broker. The worker bounds UTF-8 reads and rejects XML document types and external entities. The editor treats text as data. Schema references are refused and generated code and SQL are never run. Copy and save are explicit and can include secrets. CSV export prefixes potential spreadsheet formulas with an apostrophe. Review exported data before opening it elsewhere.
 
+API answer transfers cover recognised secrets. Review unfamiliar fields before sharing. Choosing the original can expose private data. Request history records local or remote scope, method, outcome and numeric observations without addresses or bodies. A missing response to a write cannot establish whether the server applied it. Check the server before sending again.
+
+Live messages are checked before display and export. Protected deliveries cannot be replayed. A recognised private multipart field hides the body because the boundary is not trusted. For delimited replies, the separator declaration is not a column heading. The worker checks the real headings again on large transfers to a spreadsheet.
+
+API Studio also treats explicit cookie values, authorization tokens and decoded Basic passwords as sensitive when checking replies and captures for later requests. A request that exceeds the protection budget is refused. This cannot detect arbitrary transformations made by a server.
+
+Quick note checkpoints follow **Keep unfinished work**. They can contain sensitive text. The broker checks the saved revision before replacing or discarding a checkpoint. Recovery is local, not an encrypted vault. Turning recovery off removes the checkpoint.
+
 ## Documents and notebooks
+
+Desktop reminder actions use a number for one alert in the running application. They open a review of the current reminder. They never change a note or mark a task complete by themselves. A forced exit after a frozen window does not grant permission to delete recovery copies.
+
+When saving a Word copy or personalised letters, the broker records the destination identity at file selection. It serialises publication of these outputs and checks any approved replacement again after staging. A new destination uses a no-replace operation. Checking an existing file and renaming its replacement are separate operating system operations.
 
 For editable spreadsheets, the worker accepts a bounded list of cell changes and a numeric formula subset. It cannot follow a reference to another file or run a macro. Workbook copies may still contain macros, external links and hidden data. Imported formulas are protected from direct replacement. Replacement needs the original file grant, revision checks, a verified copy and a separate backup. Drafts are keyed to the source revision and sheet. Private response files are excluded from spreadsheet recovery.
 
@@ -91,6 +109,8 @@ The desktop masks recognised values in ordinary log and environment reports even
 Log sections are read through broker handles. The broker checks source identity before and after each read. Changed files must be reopened. Text conversion rejects malformed input and unrepresentable characters. Label PDFs are staged and reopened before publication. Cancelling an active export discards its staging file.
 
 Code images are read in the isolated worker. The reader checks the file size, image type and dimensions before decoding. A decoded link stays inactive. HTML previews use a sandboxed frame with remote content blocked. Replacement previews run in the same time-limited worker as regular expression searches.
+
+The per-request **Omit session cookies** option bypasses session cookie reads and writes, including on redirects. It does not remove an explicit Cookie header. The option lives only in the open session. Response masking and cross-origin redirect protections still apply.
 
 ## Supported versions
 

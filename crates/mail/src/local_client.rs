@@ -242,10 +242,23 @@ pub fn send(request: ApiRequest, secrets: &[String], mock_port: Option<u16>) -> 
 /// Stream directly to a private sink. The caller owns the response and any cookies.
 pub fn send_stream<W: Write>(
     request: &ApiRequest,
+    body: impl Read,
+    length: u64,
+    cancelled: impl Fn() -> bool,
+    sink: impl FnOnce(Vec<(String, String)>) -> Result<W>,
+) -> Result<(W, u16, Duration)> {
+    send_stream_observed(request, body, length, cancelled, sink, |_| {})
+}
+
+/// Report dispatch before the first write and the final status as soon as it is known.
+/// A malformed header, interrupted body or failed sink must not erase that observation.
+pub fn send_stream_observed<W: Write>(
+    request: &ApiRequest,
     mut body: impl Read,
     length: u64,
     cancelled: impl Fn() -> bool,
     sink: impl FnOnce(Vec<(String, String)>) -> Result<W>,
+    mut observe: impl FnMut(Option<u16>),
 ) -> Result<(W, u16, Duration)> {
     let (addr, header) = prepare(request, length)?;
     let seconds = request.timeout.unwrap_or(35);
@@ -268,6 +281,10 @@ pub fn send_stream<W: Write>(
             socket,
             expired: &expired,
         };
+        if expired() {
+            return Err(FfError::Cancelled);
+        }
+        observe(None);
         connection
             .write_all(&header)
             .map_err(|_| invalid("The local server did not accept the request. Check the address."))?;
@@ -296,9 +313,13 @@ pub fn send_stream<W: Write>(
             }
             let status = first
                 .next()
+                .filter(|v| v.len() == 3 && v.bytes().all(|b| b.is_ascii_digit()))
                 .and_then(|v| v.parse::<u16>().ok())
                 .filter(|n| (100..=599).contains(n))
                 .ok_or_else(malformed)?;
+            if status >= 200 || status == 101 {
+                observe(Some(status));
+            }
             let mut headers = vec![];
             let mut length = None;
             let mut chunked = false;

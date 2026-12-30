@@ -16,7 +16,15 @@ Spreadsheet Studio was called Data Studio in earlier versions. Edit multi-sheet 
 3. Use **Summary** and **Chart** to group totals by month/quarter/year, add editable Excel charts, filter with **Data → Slicer for this column**, or keep named filters under **Data → Save this view…**.
 4. Choose **File → Print** to preview page breaks and repeated headings, then **Save a copy** to keep formulas and formatting intact.
 
+Print preview leaves out pictures and charts. Check the data summary before sharing a chart. The chart description and patterns in QuireHut do not carry over to Excel.
+
+To see your figures alongside a document, open both tabs. In a wide window, choose **All tabs → Show beside** and the other file. Select a pane before editing. A narrower window shows one at a time without closing either tab.
+
 **Find an order and save only some rows:** search for the order number. Then filter a column, for example to one campus, and choose **Save a copy → Visible rows**. Check the count, pick Excel or CSV and give the file a new name. This copy keeps the values, not the formulas or colours.
+
+**Use a filtered list:** choose **Send to → Letters from a list** or **API Studio**. Compare the counts for selected, visible and all saved rows. Select **Visible rows** to keep your filter. All saved rows includes hidden records. These choices read the saved file, including hidden columns. If you edited cells, save a copy and open it first.
+
+**Check an import:** when reading a CSV or TSV, choose the number convention, then check individual columns. Keep identifiers as text. Check the before and after values before applying changes. When joining files, review repeated records and differences for the same key. Removing exact repeats leaves conflicting records for you to resolve.
 
 ## Compare two spreadsheets offline {#compare-spreadsheets-offline}
 

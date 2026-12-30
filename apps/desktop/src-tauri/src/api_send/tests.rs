@@ -133,6 +133,29 @@ fn every_redirect_is_listed_and_a_boundary_change_drops_credentials_permanently(
 }
 
 #[test]
+fn a_redirect_cannot_forward_an_explicit_header_credential_even_without_page_secrets() {
+    let mut exchange: Exchange = serde_json::from_value(serde_json::json!({
+        "action":{"intent":"send","target":"https://api.example.invalid","protected":false},
+        "request":{
+            "name":"Orders", "address":"https://api.example.invalid/orders", "method":"GET",
+            "query":[], "body":"", "format":"text", "headers":[
+                {"kind":"plain", "name":"Cookie", "value":"first=value; second=synthetic-cookie"},
+                {"kind":"plain", "name":"Authorization", "value":"Bearer synthetic-token"}
+            ]
+        },
+        "secrets":[], "uploads":[], "environment":"local", "operation":"one"
+    }))
+    .unwrap();
+    let mut chain = Chain::new(exchange.prepare().unwrap());
+    for path in ["/synthetic%2Dcookie", "?id=synthetic-token"] {
+        let location = format!("https://other.invalid/{path}");
+        assert!(chain.follow(&location, &exchange.secrets).is_err());
+    }
+    assert!(chain.steps.is_empty());
+    chain.follow("https://other.invalid/item", &exchange.secrets).unwrap();
+}
+
+#[test]
 fn untrusted_redirect_gets_no_headers_cookies_or_request_body() {
     let headers = vec![
         ApiField::Plain {

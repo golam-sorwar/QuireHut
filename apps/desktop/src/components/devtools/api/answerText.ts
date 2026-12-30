@@ -1,6 +1,6 @@
 import { compactJson, type JsonNode } from '@/lib/exact_json';
 import type { readReply, Reply } from './checks';
-import { coverNode, coverText } from './cover';
+import { coveredAnswer, coverNode } from './cover';
 
 /** Longer answers go to a sheet or a file. A note is read by a person. */
 const most = 100_000;
@@ -31,7 +31,7 @@ function write(node: JsonNode, room: string): string {
  */
 export function answerText(reply: Reply, doc: ReturnType<typeof readReply>, secrets: Iterable<string>) {
   const known = [...secrets];
-  const text = doc?.ok ? write(coverNode(doc.root, known), '') : coverText(reply.body, known).trimEnd();
+  const text = doc?.ok ? write(coverNode(doc.root, known), '') : coveredAnswer(reply.body, doc, known).trimEnd();
   // The fence is longer than any inside, so nothing in the answer can end it and be read as a part of the note.
   const longest = Math.max(2, ...[...text.matchAll(/`+/g)].map((m) => m[0].length));
   const fence = '`'.repeat(longest + 1);

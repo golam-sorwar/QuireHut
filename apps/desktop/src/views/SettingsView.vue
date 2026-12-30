@@ -17,6 +17,7 @@ import SegmentedControl from '@/components/SegmentedControl.vue';
 import ToggleSwitch from '@/components/ToggleSwitch.vue';
 import { asError, call, quickKey } from '@/lib/bridge';
 import { settingsAt } from '@/lib/components';
+import { features, otherServers } from '@/lib/features';
 import { bytes, notesLocked, plural } from '@/lib/format';
 import { usualWay } from '@/notes/write/dropped';
 import type { IconName } from '@/lib/icons';
@@ -41,7 +42,7 @@ const sections = [
   author = ref(settings.author);
 const info: Record<(typeof sections)[number], { icon: IconName; summary: string }> = {
   General: { icon: 'sliders', summary: 'Appearance, measurements and the defaults for your files.' },
-  Privacy: { icon: 'shield', summary: 'Your files are processed on this computer and stay here.' },
+  Privacy: { icon: 'shield', summary: 'Check what stays here and when QuireHut can connect.' },
   Shortcuts: { icon: 'cursor', summary: 'Change the keys you use most so they fit the way you work.' },
   'Text recognition': { icon: 'scan-text', summary: 'Choose the languages QuireHut reads in scans and pictures.' },
   Extras: { icon: 'layers', summary: 'Optional translation and picture models, and fonts you have added.' },
@@ -356,7 +357,7 @@ const parts = computed(() => {
           </div>
           <div class="nav-foot">
             <AppIcon name="shield" :size="18" />
-            <p>Works offline. Your files never leave this computer.</p>
+            <p>File tools work offline. Review connections in Privacy.</p>
           </div>
         </aside>
         <section class="body" role="tabpanel" :aria-label="section">
@@ -482,7 +483,34 @@ const parts = computed(() => {
               </div>
             </template>
             <template v-else-if="section === 'Privacy'">
-              <div class="callout">
+              <section class="group" aria-label="Network and privacy">
+                <div class="group-name">Network and privacy</div>
+                <div class="rows">
+                  <div class="item">
+                    <div>
+                      <h3>API Studio · {{ otherServers ? 'Other servers allowed' : 'This computer only' }}</h3>
+                      <p>
+                        Review Connections before you send, run, connect or sign in. Requests can include files and sign-in
+                        details.
+                      </p>
+                    </div>
+                  </div>
+                  <div class="item">
+                    <div>
+                      <h3>Updates · {{ settings.checkUpdates ? 'Automatic checks' : 'Check manually' }}</h3>
+                      <p>
+                        {{
+                          settings.checkUpdates && settings.downloadUpdates
+                            ? 'New versions download automatically.'
+                            : 'You choose when to download.'
+                        }}
+                      </p>
+                    </div>
+                    <button type="button" class="btn" @click="section = 'Updates'">Update settings</button>
+                  </div>
+                </div>
+              </section>
+              <div v-if="features?.browser === 'ready'" class="callout">
                 <span class="callout-ic"><AppIcon name="shield" :size="20" /></span>
                 <p>
                   File tools work offline. In Browser, typing stays local. Opening a destination shares your request with the site
@@ -498,7 +526,7 @@ const parts = computed(() => {
                     :model-value="settings.keepRecents"
                     @update:model-value="changeHistory"
                     label="Keep a list of files you opened and saved"
-                    hint="Turning this off deletes the list, saved reading positions, private reading notes, the request history of API Studio, the form of numbers chosen for a file and spreadsheet views saved only on this computer."
+                    hint="Turning this off deletes the list, saved reading positions, private reading notes, file links, the request history of API Studio, the form of numbers chosen for a file and spreadsheet views saved only on this computer."
                   />
                   <ToggleSwitch
                     v-model="unsavedKept"
@@ -508,7 +536,10 @@ const parts = computed(() => {
                   <div class="item">
                     <div>
                       <h3>Private reading notes</h3>
-                      <p>Saved pages and notes stay on this computer and follow your history setting.</p>
+                      <p>
+                        Clearing these also removes reading positions and file links, including spreadsheet links in Word tables.
+                        Table values stay in the document.
+                      </p>
                     </div>
                     <button type="button" class="btn" @click="reviewNotes(false)">Clear private notes</button>
                   </div>
@@ -710,6 +741,7 @@ const parts = computed(() => {
         spreadsheet views saved only on this computer will also be deleted.
       </p>
       <p v-else>Your saved reading positions will also be deleted.</p>
+      <p>File links will stop working. Word tables keep their values.</p>
       <p>Your files stay unchanged. You can’t undo this.</p>
       <div class="actions">
         <button type="button" class="btn" autofocus @click="pending.answer(false)">Cancel</button>
@@ -1161,17 +1193,13 @@ const parts = computed(() => {
     position: static;
   }
   .tabs {
-    grid-auto-flow: column;
-    grid-template-columns: none;
-    overflow-x: auto;
-    scrollbar-width: none;
+    display: flex;
+    flex-wrap: wrap;
     padding: 6px;
   }
-  .tabs::-webkit-scrollbar {
-    display: none;
-  }
   .tabs button {
-    white-space: nowrap;
+    gap: 6px;
+    padding-inline: 7px;
     min-height: 38px;
   }
   .nav-foot {
@@ -1181,14 +1209,18 @@ const parts = computed(() => {
     padding: 22px 18px 32px;
   }
 }
+@media (max-width: 960px) {
+  .tabs {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
 @media (max-width: 700px) {
   .head-title {
     align-items: flex-start;
   }
   .tabs {
-    grid-auto-flow: row;
-    grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
-    overflow-x: visible;
+    grid-template-columns: repeat(auto-fill, minmax(min(160px, 100%), 1fr));
   }
   .item {
     flex-wrap: wrap;

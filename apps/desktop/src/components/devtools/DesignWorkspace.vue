@@ -9,7 +9,10 @@ import type { ModeTabSpec } from '@/lib/devtools/navigation';
 import {
   buildMultiStopGradient,
   buildPaletteSwatches,
+  contrastMatrix,
   evaluateContrastAlpha,
+  inspectSvg,
+  paletteTokens,
   paletteToCssVars,
   parseAnyColor,
   rgbaToHex,
@@ -34,7 +37,7 @@ import {
 import { asError, call } from '@/lib/bridge';
 import { explain } from '@/lib/format';
 
-type DesignMode = 'color' | 'contrast' | 'gradient' | 'units' | 'html-render';
+type DesignMode = 'color' | 'contrast' | 'gradient' | 'units' | 'html-render' | 'svg';
 
 const DESIGN_MODES: readonly ModeTabSpec<DesignMode>[] = [
   { id: 'color', label: 'Color', icon: 'brush', owner: 'design', description: 'Convert colors and build palettes' },
@@ -48,6 +51,7 @@ const DESIGN_MODES: readonly ModeTabSpec<DesignMode>[] = [
   { id: 'gradient', label: 'Gradient', icon: 'layers', owner: 'design', description: 'Build multi-stop CSS gradients' },
   { id: 'units', label: 'CSS Units', icon: 'ruler', owner: 'design', description: 'Convert px, rem, em, pt, vw and vh' },
   { id: 'html-render', label: 'HTML Preview', icon: 'code', owner: 'design', description: 'Inert local HTML & CSS preview' },
+  { id: 'svg', label: 'SVG Inspector', icon: 'search', owner: 'design', description: 'Inspect SVG without rendering it' },
 ];
 
 const emit = defineEmits<{ dirty: [value: boolean] }>();
@@ -58,6 +62,7 @@ const saving = ref(false);
 
 /* ─────────────────────────── Color ─────────────────────────── */
 const colorInput = ref('#0d5c36');
+const paletteFormat = ref<'css' | 'tokens'>('css');
 const parsedColor = computed(() => parseAnyColor(colorInput.value));
 const colorFormats = computed(() => {
   const c = parsedColor.value;
@@ -75,6 +80,7 @@ const colorFormats = computed(() => {
 
 function sendColorToContrast(hex: string) {
   fg.value = hex;
+  showMatrix.value = false;
   mode.value = 'contrast';
   status.value = `Sent ${hex} to WCAG Contrast foreground.`;
 }
@@ -84,6 +90,16 @@ const fg = ref('#1b263b');
 const bg = ref('#f4f6f5');
 const backdrop = ref('#ffffff');
 const contrast = computed(() => evaluateContrastAlpha(fg.value, bg.value, backdrop.value));
+const showMatrix = ref(false);
+const foregrounds = ref('');
+const backgrounds = ref('');
+const matrix = computed(() => contrastMatrix(foregrounds.value, backgrounds.value, backdrop.value));
+function toggleMatrix() {
+  if (showMatrix.value && !foregrounds.value && !backgrounds.value) {
+    foregrounds.value = fg.value;
+    backgrounds.value = `${bg.value}\n#ffffff\n#121212`;
+  }
+}
 
 function swapContrast() {
   const prev = fg.value;
@@ -92,9 +108,10 @@ function swapContrast() {
 }
 
 function applySuggestedFg() {
-  if (contrast.value?.suggestion) {
-    fg.value = contrast.value.suggestion;
-    status.value = `Applied accessible foreground ${contrast.value.suggestion}.`;
+  const suggested = contrast.value?.suggestion;
+  if (suggested) {
+    fg.value = suggested;
+    status.value = `Applied AA foreground ${suggested}.`;
   }
 }
 
@@ -137,6 +154,8 @@ const unitResults = computed(() =>
 );
 
 /* ─────────────────────────── HTML & CSS Preview ─────────────────────────── */
+const svgInput = ref('');
+const svg = computed(() => (svgInput.value.trim() ? inspectSvg(svgInput.value) : null));
 const markupInput = ref('');
 const customCss = ref('');
 const htmlView = ref<'preview' | 'text' | 'source' | 'check' | 'tech'>('preview');
@@ -226,14 +245,27 @@ const factRows = computed(() => {
   ];
 });
 
-watch([markupInput, customCss], ([html, css]) => emit('dirty', Boolean(html || css)), { immediate: true });
+watch([markupInput, customCss, svgInput, foregrounds, backgrounds], (inputs) => emit('dirty', inputs.some(Boolean)), {
+  immediate: true,
+});
 watch(mode, () => {
   status.value = '';
 });
 
 const outputText = computed(() => {
-  if (mode.value === 'color' && colorFormats.value) {
+  if (mode.value === 'svg') return svg.value?.ok ? svg.value.report : '';
+  if (mode.value === 'color' && colorFormats.value && parsedColor.value) {
+    if (paletteFormat.value === 'tokens') return paletteTokens(parsedColor.value);
     return paletteToCssVars('brand', colorFormats.value.palette.shades);
+  }
+  if (mode.value === 'contrast' && showMatrix.value) {
+    const m = matrix.value;
+    if (!m) return '';
+    return [
+      `Backdrop: ${backdrop.value}`,
+      ['Foreground / Background', ...m.bg].join('\t'),
+      ...m.rows.map((row, i) => [m.fg[i], ...row].join('\t')),
+    ].join('\n');
   }
   if (mode.value === 'contrast' && contrast.value) {
     const c = contrast.value;
@@ -248,6 +280,10 @@ const outputText = computed(() => {
 });
 
 function loadExample() {
+  if (mode.value === 'svg') {
+    svgInput.value = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#0d5c36" d="M0 0H24V24Z"/></svg>';
+    return;
+  }
   mode.value = 'html-render';
   htmlView.value = 'preview';
   markupInput.value =
@@ -259,6 +295,10 @@ function loadExample() {
 
 function clear() {
   status.value = '';
+  if (mode.value === 'svg') {
+    svgInput.value = '';
+    return;
+  }
   if (mode.value === 'color') {
     colorInput.value = '';
     return;
@@ -284,6 +324,9 @@ function clear() {
   fg.value = '#1b263b';
   bg.value = '#f4f6f5';
   backdrop.value = '#ffffff';
+  foregrounds.value = '';
+  backgrounds.value = '';
+  showMatrix.value = false;
   status.value = '';
 }
 
@@ -298,7 +341,14 @@ async function saveOutput() {
   if (!content || saving.value) return;
   saving.value = true;
   try {
-    const ext = mode.value === 'html-render' ? 'html' : mode.value === 'gradient' || mode.value === 'color' ? 'css' : 'txt';
+    const ext =
+      mode.value === 'color' && paletteFormat.value === 'tokens'
+        ? 'json'
+        : mode.value === 'html-render'
+          ? 'html'
+          : mode.value === 'gradient' || mode.value === 'color'
+            ? 'css'
+            : 'txt';
     const grant = await call('pickSave', { name: `design-${mode.value}.${ext}` });
     if (!grant) {
       status.value = 'Save cancelled.';
@@ -322,7 +372,7 @@ defineExpose({ mode, loadExample, clear, copyOutput, saveOutput });
       <span class="dt-emblem"><AppIcon name="contrast" :size="20" /></span>
       <div class="dt-name">
         <h2 id="devtool-title">Design &amp; Web Helpers</h2>
-        <p>Colors, WCAG contrast, gradients, CSS units and inert HTML preview</p>
+        <p>Colors, WCAG contrast, gradients, CSS units, HTML and SVG</p>
       </div>
       <button
         type="button"
@@ -362,12 +412,13 @@ defineExpose({ mode, loadExample, clear, copyOutput, saveOutput });
           >Inert preview — scripts &amp; remote resources blocked</span
         >
       </div>
+      <div v-else-if="mode === 'svg' && svg && !svg.ok" class="dt-bar dt-alert-bar danger" role="alert">{{ svg.error }}</div>
       <div
-        v-else-if="(mode === 'color' && !parsedColor) || (mode === 'contrast' && !contrast)"
+        v-else-if="(mode === 'color' && !parsedColor) || (mode === 'contrast' && !(showMatrix ? matrix : contrast))"
         class="dt-bar dt-alert-bar danger"
         role="alert"
       >
-        Enter a valid HEX, RGB or HSL color to continue.
+        Enter valid HEX, RGB or HSL colors. <template v-if="mode === 'contrast'">Use an opaque backdrop.</template>
       </div>
     </div>
 
@@ -404,20 +455,64 @@ defineExpose({ mode, loadExample, clear, copyOutput, saveOutput });
               />
             </div>
           </div>
-          <p v-else class="dt-alert-bar danger" role="alert">Enter a valid HEX, RGB or HSL color.</p>
+          <div v-if="colorFormats" class="design-row">
+            <span
+              v-for="theme in ['#ffffff', '#121212']"
+              :key="theme"
+              class="theme-sample"
+              :style="{ backgroundColor: theme, color: colorFormats.hex }"
+              >Aa</span
+            >
+            <span>Light and dark</span>
+          </div>
+          <label class="util-field"
+            >Palette format
+            <select v-model="paletteFormat" aria-label="Palette format" class="dt-select">
+              <option value="css">CSS variables</option>
+              <option value="tokens">Design tokens (JSON)</option>
+            </select>
+          </label>
         </div>
 
         <div v-else-if="mode === 'contrast'" class="design-form">
-          <label class="util-field"
-            ><span>Foreground</span><input id="u07-fg" v-model="fg" class="dt-input full mono" type="text"
-          /></label>
-          <label class="util-field"
-            ><span>Background</span><input id="u07-bg" v-model="bg" class="dt-input full mono" type="text"
-          /></label>
+          <label class="dt-label"
+            ><input
+              v-model="showMatrix"
+              type="checkbox"
+              class="dt-check"
+              aria-label="Contrast matrix"
+              @change="toggleMatrix"
+            />Contrast matrix</label
+          >
+          <template v-if="showMatrix">
+            <span class="dt-option-note">One color per line, up to 12 per list.</span>
+            <label class="util-field"
+              >Foreground colors<textarea
+                v-model="foregrounds"
+                class="dt-textarea bordered matrix-input"
+                aria-label="Foreground colors"
+              />
+            </label>
+            <label class="util-field"
+              >Background colors<textarea
+                v-model="backgrounds"
+                class="dt-textarea bordered matrix-input"
+                aria-label="Background colors"
+              />
+            </label>
+          </template>
+          <template v-else>
+            <label class="util-field"
+              ><span>Foreground</span><input id="u07-fg" v-model="fg" class="dt-input full mono" type="text"
+            /></label>
+            <label class="util-field"
+              ><span>Background</span><input id="u07-bg" v-model="bg" class="dt-input full mono" type="text"
+            /></label>
+          </template>
           <label class="util-field"
             ><span>Backdrop (for alpha)</span><input v-model="backdrop" class="dt-input full mono" type="text"
           /></label>
-          <div class="dt-bar">
+          <div v-if="!showMatrix" class="dt-bar">
             <button type="button" class="dt-btn framed" @click="swapContrast">Swap</button>
             <button v-if="contrast?.suggestion" type="button" class="dt-btn accent" @click="applySuggestedFg">
               Apply {{ contrast.suggestion }}
@@ -492,6 +587,12 @@ defineExpose({ mode, loadExample, clear, copyOutput, saveOutput });
           </div>
         </div>
 
+        <div v-else-if="mode === 'svg'" class="design-form">
+          <label class="util-field grow-f"
+            >SVG source<textarea v-model="svgInput" class="dt-textarea bordered mono selectable" placeholder="Paste SVG…" />
+          </label>
+          <span class="dt-option-note">Text report only. Nothing is rendered or loaded.</span>
+        </div>
         <div v-else class="design-form html-editors">
           <label class="util-field grow-f">
             <span>HTML snippet</span>
@@ -530,7 +631,26 @@ defineExpose({ mode, loadExample, clear, copyOutput, saveOutput });
           </button>
         </div>
 
-        <template v-if="mode === 'contrast'">
+        <div v-if="mode === 'contrast' && showMatrix" class="check-body" tabindex="0">
+          <table v-if="matrix" class="diag-table selectable">
+            <caption>
+              WCAG text contrast · Large only means AA for large text.
+            </caption>
+            <thead>
+              <tr>
+                <th scope="col">Text / background</th>
+                <th v-for="(color, i) in matrix.bg" :key="i" scope="col">{{ color }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="(row, i) in matrix.rows" :key="i">
+                <th scope="row">{{ matrix.fg[i] }}</th>
+                <td v-for="(cell, j) in row" :key="j">{{ cell }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <template v-else-if="mode === 'contrast'">
           <div
             v-if="contrast"
             class="contrast-box"
@@ -752,6 +872,15 @@ defineExpose({ mode, loadExample, clear, copyOutput, saveOutput });
   display: flex;
   gap: 6px;
   margin-top: 8px;
+}
+.theme-sample {
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-s);
+  font-size: var(--text-xl);
+}
+.matrix-input {
+  min-height: 76px;
 }
 .swatch {
   width: 32px;

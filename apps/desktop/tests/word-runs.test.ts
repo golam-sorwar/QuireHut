@@ -1,6 +1,6 @@
 import { replaceMatches, resolve } from '@/words/review';
 import { expect, it } from 'vitest';
-import { applyStyle, cut, merge, pasteBlocks, spliceText, split, rangeStyle } from '@/words/runs';
+import { applyStyle, cut, merge, pasteAt, pasteBlocks, spliceText, split, rangeStyle } from '@/words/runs';
 import type { Block } from '@/words/review';
 const mixed: Block = {
   text: 'One two three',
@@ -15,6 +15,19 @@ it('styles only the selected text and preserves its other properties and source'
   expect(marked.runs?.[2]?.format).toEqual({ bold: true });
   expect(marked.source).toBe(8);
   expect(mixed.runs).toHaveLength(3);
+});
+it('keeps each note on the last selected letter across styles, typing and paragraph breaks', () => {
+  const foot = applyStyle(mixed, 0, 3, { footnote: 'Here' });
+  const both = applyStyle(foot, 2, 7, { endnote: 'There' });
+  const after = spliceText(both, 7, 7, '!');
+  const [left, right] = split(applyStyle(after, 5, 6, { italic: true }), 6);
+  expect(left.runs?.filter((p) => p.footnote || p.endnote)).toEqual([expect.objectContaining({ text: 'One', footnote: 'Here' })]);
+  expect(right.runs?.filter((p) => p.endnote)).toEqual([expect.objectContaining({ text: 'o', endnote: 'There' })]);
+  const again = pasteAt(merge(left, right), 4, 7, { text: 'two', locked: false, runs: [{ text: 't' }, { text: 'wo' }] });
+  expect(again.runs?.find((p) => p.endnote)?.endnote).toBe('There');
+  const removed = applyStyle(again, 0, 7, { endnote: undefined });
+  expect(removed.runs?.some((p) => p.endnote)).toBe(false);
+  expect(removed.runs?.find((p) => p.footnote)?.footnote).toBe('Here');
 });
 it('keeps script runs intact across typing, splitting and joining', () => {
   const typed = spliceText(mixed, 5, 6, 'বাংলা العربية');

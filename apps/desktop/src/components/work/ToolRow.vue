@@ -1,10 +1,22 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, onUpdated, provide, readonly, ref, shallowRef, useTemplateRef } from 'vue';
+import {
+  computed,
+  inject,
+  nextTick,
+  onBeforeUnmount,
+  onMounted,
+  onUpdated,
+  provide,
+  readonly,
+  ref,
+  shallowRef,
+  useTemplateRef,
+} from 'vue';
 import AppIcon from '@/components/AppIcon.vue';
 import { fitting, toolRow, type Group } from './tools';
 /** The one row of tools below the menus. Groups that do not fit wait behind “Show all tools”. */
 const row = useTemplateRef<HTMLElement>('row'),
-  all = ref(false),
+  all = inject('studio-all-tools', ref(false)),
   hidden = ref(false);
 const groups = shallowRef<Group[]>([]);
 const open = computed(() => all.value && hidden.value);
@@ -16,6 +28,53 @@ provide(toolRow, {
     return () => (groups.value = groups.value.filter((g) => g !== group));
   },
 });
+// Slotted controls can be replaced or disabled without a render of the row itself.
+let current: HTMLElement | undefined;
+function controls() {
+  return [...(row.value?.querySelectorAll<HTMLElement>('button, select, input, textarea') ?? [])];
+}
+function available(el: HTMLElement) {
+  return (
+    !el.matches(':disabled, [aria-disabled=true], [type=hidden]') &&
+    !el.closest('.tool-row [hidden], .tool-row [inert]') &&
+    (el.checkVisibility?.({ visibilityProperty: true }) ?? !!el.getClientRects().length)
+  );
+}
+function tabStop() {
+  const tools = controls();
+  const previous = current;
+  const active = document.activeElement as HTMLElement;
+  if (tools.includes(active)) current = active;
+  if (!current || !tools.includes(current) || !available(current)) {
+    current = previous ? tools.findLast(available) : tools.find(available);
+  }
+  for (const tool of tools) {
+    const stop = tool === current ? 0 : -1;
+    if (tool.getAttribute('tabindex') !== String(stop)) tool.tabIndex = stop;
+  }
+  if (previous && active === previous && current !== previous) current?.focus();
+}
+function move(e: KeyboardEvent) {
+  if (e.defaultPrevented || e.altKey || e.metaKey || e.ctrlKey || e.isComposing) return;
+  const from = e.target as HTMLElement;
+  // Fields use the arrows, Home and End themselves. Tab continues past the field in either direction.
+  const field = from.matches('input, select, textarea');
+  if (field ? e.key !== 'Tab' : e.shiftKey || !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.key))
+    return;
+  const tools = controls().filter(available);
+  const at = tools.indexOf(from);
+  if (at < 0) return;
+  const by = e.key === 'ArrowLeft' || e.key === 'ArrowUp' || e.shiftKey ? -1 : 1;
+  let next = at + by;
+  if (e.key === 'Home') next = 0;
+  else if (e.key === 'End') next = tools.length - 1;
+  else if (!field) next = (next + tools.length) % tools.length;
+  const target = tools[next];
+  if (!target) return;
+  e.preventDefault();
+  e.stopPropagation();
+  target.focus();
+}
 /** The button that shows the rest, with a little room around it. */
 const MORE = 31;
 /** A line with its margins and the gap. The open row hides it, but it counts, or the row would open and close in turn. */
@@ -31,8 +90,16 @@ function measure() {
       sizes.push({ rank: 0, width: el.matches('.separator') ? LINE : (el as HTMLElement).offsetWidth + 1 });
   let gone = fitting(sizes, room);
   if (gone.size) gone = fitting(sizes, room - MORE);
-  for (const g of groups.value) g.shown.value = !gone.has(g.rank);
+  groups.value.forEach((g, i) => (g.shown.value = !gone.has(sizes[i]!.rank)));
   hidden.value = !!gone.size;
+  // If a resize folds the focused tool or removes the overflow button, keep the keyboard in the row.
+  const held = document.activeElement;
+  if (held instanceof HTMLElement && row.value?.contains(held)) {
+    void nextTick(() => {
+      if (available(held) || (document.activeElement !== document.body && document.activeElement !== held)) return;
+      controls().findLast(available)?.focus();
+    });
+  }
 }
 let frame = 0;
 /** Once for each picture on the screen. Measuring changes the row, which would otherwise ask for the next measure. */
@@ -40,23 +107,35 @@ function later() {
   frame ||= requestAnimationFrame(() => {
     frame = 0;
     measure();
+    tabStop();
   });
 }
 let watcher: ResizeObserver | undefined;
+const changes = new MutationObserver(() => {
+  tabStop();
+  later();
+});
 onMounted(() => {
   measure();
+  tabStop();
+  changes.observe(row.value!, {
+    subtree: true,
+    childList: true,
+    attributeFilter: ['disabled', 'aria-disabled', 'hidden', 'style', 'inert'],
+  });
   if (typeof ResizeObserver === 'undefined') return;
   watcher = new ResizeObserver(later);
   watcher.observe(row.value!);
 });
 onUpdated(later);
 onBeforeUnmount(() => {
+  changes.disconnect();
   watcher?.disconnect();
   cancelAnimationFrame(frame);
 });
 </script>
 <template>
-  <div ref="row" class="tool-row" :class="{ all: open }">
+  <div ref="row" class="tool-row" :class="{ all: open }" role="toolbar" aria-label="Tools" @focusin="tabStop" @keydown="move">
     <slot />
     <button
       v-if="hidden"
@@ -75,19 +154,12 @@ onBeforeUnmount(() => {
 .tool-row {
   display: flex;
   flex: 1;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 1px;
+  gap: var(--gap-1) 1px;
   min-width: 0;
 }
-.tool-row.all {
-  flex-wrap: wrap;
-  row-gap: var(--gap-1);
-}
-/* It stays in sight when even the tools that never fold are wider than the row. */
 .more {
-  position: sticky;
-  right: 0;
-  z-index: 1;
   margin-left: auto;
 }
 .tool-row :deep(.btn.more) {

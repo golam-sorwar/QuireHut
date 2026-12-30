@@ -1,6 +1,7 @@
 import { computed, ref } from 'vue';
 import type { Reminder } from '@/bindings/Reminder';
 import { call } from '@/lib/bridge';
+import { notify, show } from '@/lib/store';
 import { followIds, idNow } from '../notebook';
 import { dueDate, localDate, nextDates, scheduled } from '../dates';
 
@@ -15,22 +16,84 @@ function serial(task: () => Promise<void>) {
 followIds((from, to) => {
   alerts.value = alerts.value.map((r) => (r.note === from ? { ...r, note: to } : r));
 });
-async function put(reminder: Reminder, show = false) {
+type DesktopAlert = 'disabled' | 'unavailable' | 'unknown';
+// Keep the outcome in Due after the notice expires, but never save it with a reminder.
+const outcomes = new Map<string, { date: string; status: DesktopAlert; pending: boolean; desktopId?: number }>();
+export const alertTarget = ref<{ id: string; action: string }>();
+// A desktop alert has no title or task details. Review the current row before changing anything.
+export function openAlert(desktopId: number, action: string) {
+  return serial(async () => {
+    await readAlerts();
+    const matches = due.value.filter((r) => outcomes.get(r.id)?.desktopId === desktopId);
+    if (!Number.isInteger(desktopId) || matches.length !== 1) {
+      notify('This alert is no longer current', 'Check Due on Home.');
+      return;
+    }
+    show('home');
+    alertTarget.value = { id: matches[0]!.id, action };
+  });
+}
+export function desktopMessage(items: Reminder[]) {
+  const results = items.map((r) => outcomes.get(r.id)?.status ?? 'unknown');
+  return results.every((status) => status === 'disabled')
+    ? 'Desktop alerts were off. Check notification settings on your computer.'
+    : results.includes('unavailable') || results.includes('disabled')
+      ? 'One or more desktop alerts were unavailable.'
+      : 'QuireHut could not confirm whether desktop alerts appeared.';
+}
+function announce() {
+  if (!outcomes.size || document.hidden) return;
+  const pending = due.value.filter((r) => outcomes.get(r.id)?.pending);
+  if (!pending.length) return;
+  for (const outcome of outcomes.values()) outcome.pending = false;
+  notify(pending.length === 1 ? 'A reminder is due' : `${pending.length} reminders are due`, desktopMessage(pending), 'info', {
+    label: 'View on Home',
+    run: () => show('home'),
+  });
+}
+async function readAlerts() {
+  const items = ((await call('reminders', { ask: { act: 'list' } })) as Reminder[] | null) ?? [];
+  if (outcomes.size) {
+    const current = new Map(items.filter((r) => r.state === 'due').map((r) => [r.id, r.shown.at(-1)]));
+    for (const [id, outcome] of outcomes) if (current.get(id) !== outcome.date) outcomes.delete(id);
+  }
+  alerts.value = items;
+  return items;
+}
+async function put(reminder: Reminder, ring = false) {
   // The note may have got its own id while this waited.
   if (reminder.note) reminder = { ...reminder, note: idNow(reminder.note) };
-  const result = (await call('reminders', { ask: { act: show ? 'show' : 'save', reminder } })) as Reminder;
+  const reply = (await call('reminders', { ask: { act: ring ? 'show' : 'save', reminder } })) as
+    (Reminder & { desktopAlert?: DesktopAlert; desktopId?: number }) | null;
+  if (!reply) {
+    await readAlerts();
+    return;
+  }
+  // Only the reminder belongs in future save requests, never the desktop's answer.
+  const { desktopAlert, desktopId, ...result } = reply;
+  if (ring)
+    outcomes.set(result.id, {
+      date: result.shown.at(-1) ?? result.date,
+      status: desktopAlert ?? 'unknown',
+      pending: true,
+      desktopId,
+    });
+  else if (result.state !== 'due') outcomes.delete(result.id);
   alerts.value = [result, ...alerts.value.filter((item) => item.id !== reminder.id)];
 }
 export function check(now = Date.now()) {
   return serial(async () => {
-    const items = (await call('reminders', { ask: { act: 'list' } })) as Reminder[] | null;
-    alerts.value = items ?? [];
-    for (const r of items ?? []) {
-      if (r.state === 'done') continue;
-      const returning = r.laterUntil !== null && r.laterUntil <= now;
-      const date = dueDate(r, now);
-      if (date || returning)
-        await put({ ...r, state: 'due', laterUntil: null, shown: date ? [...r.shown.slice(-399), date] : r.shown }, true);
+    const items = await readAlerts();
+    try {
+      for (const r of items) {
+        if (r.state === 'done') continue;
+        const returning = r.laterUntil !== null && r.laterUntil <= now;
+        const date = dueDate(r, now);
+        if (date || returning)
+          await put({ ...r, state: 'due', laterUntil: null, shown: date ? [...r.shown.slice(-399), date] : r.shown }, true);
+      }
+    } finally {
+      announce();
     }
   });
 }
@@ -54,11 +117,30 @@ export function saveReminder(r: Reminder) {
     return check();
   });
 }
-export function upcomingDates(r: Reminder, now = Date.now()) {
+export function upcomingDates(r: Pick<Reminder, 'date' | 'time' | 'repeat' | 'zone'>, now = Date.now()) {
   const today = localDate(now, r.zone);
   // nextDates starts strictly after its second argument. Include today only if the time is still ahead.
   const after = scheduled(r, today) > now ? new Date(Date.parse(today) - 86400000).toISOString().slice(0, 10) : today;
   return nextDates(r, after);
+}
+/** Count skipped dates, not hours asleep. The latest date already has its own row in Due. */
+export function missedRepeats(r: Reminder) {
+  const last = r.shown.at(-1),
+    previous = r.shown.at(-2);
+  if (!last || r.repeat === 'once') return 0;
+  const start = new Date(previous ?? r.date),
+    end = new Date(last);
+  const days = (end.getTime() - start.getTime()) / 86400000;
+  if (!(days > 0)) return 0;
+  let count = days;
+  if (r.repeat === 'monthly')
+    count = 12 * (end.getUTCFullYear() - start.getUTCFullYear()) + end.getUTCMonth() - start.getUTCMonth();
+  if (r.repeat === 'weekly') count = Math.floor(days / 7);
+  if (r.repeat === 'weekdays') {
+    count = Math.floor(days / 7) * 5;
+    for (let i = 0; i < days % 7; i++) if ((start.getUTCDay() + 6 + i) % 7 < 5) count++;
+  }
+  return Math.max(0, count - Number(!!previous));
 }
 export function finish(r: Reminder) {
   return serial(() => put({ ...r, state: r.repeat === 'once' ? 'done' : 'waiting', laterUntil: null }));

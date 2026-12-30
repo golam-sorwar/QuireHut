@@ -181,7 +181,10 @@ pub(super) fn read(p: Node<'_, '_>) -> Option<Appearance> {
                 let number = |name| n.attribute((W, name)).and_then(|v| v.parse::<u16>().ok());
                 // The same name in the properties of words is the room between their letters.
                 if n.parent().is_some_and(|p| p.has_tag_name((W, "pPr"))) {
-                    look.spacing = number("line").filter(|v| (120..=960).contains(v));
+                    // Fixed and minimum line heights are in points, not multiples. Keep them in the visual style.
+                    if n.attribute((W, "lineRule")).unwrap_or("auto") == "auto" {
+                        look.spacing = number("line").filter(|v| (120..=960).contains(v));
+                    }
                     look.before = number("before").filter(|v| GAP.contains(v));
                     look.after = number("after").filter(|v| GAP.contains(v));
                 }

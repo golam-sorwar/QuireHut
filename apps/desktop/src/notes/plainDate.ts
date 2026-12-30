@@ -1,14 +1,13 @@
 /** Finds a day, a time and a repetition in words such as "Call Aoife tomorrow at 3, every week". Works on this computer
  * alone, knows English words and leaves everything it is not sure about in the text. */
 import type { RepeatRule } from '@/bindings/RepeatRule';
-import { shift, today, valid } from './board/tasks';
+import { shift, today, valid, type Rhythm } from './board/repeats';
 
-export interface PlainDate {
+export interface PlainDate extends Rhythm {
   /** The words without the ones that were understood. */
   title: string;
-  date: string;
   time: string;
-  repeat: RepeatRule;
+  priority?: 'high' | 'low';
 }
 const days = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
 const months = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
@@ -37,14 +36,36 @@ export function plainDate(text: string, now = new Date()): PlainDate {
     repeat: RepeatRule = 'once';
   /** Takes the first place that fits out of the words, when it makes sense. */
   function take(pattern: string, use: (m: RegExpExecArray) => boolean | void): boolean {
-    const m = new RegExp('(?<![\\p{L}\\p{N}/.:-])(?:' + pattern + ")(?![\\p{L}\\p{N}/:-]|['’]\\p{L}|\\.\\d)", 'iu').exec(rest);
+    // A tag such as #weekly or #team_friday must not schedule a task.
+    const m = new RegExp(
+      '(?<![\\p{L}\\p{M}\\p{N}#_/.:-])(?:' + pattern + ")(?![\\p{L}\\p{M}\\p{N}_/:-]|['’]\\p{L}|\\.\\d)",
+      'iu',
+    ).exec(rest);
     if (!m || use(m) === false) return false;
     // A mark stands for what was taken, so that words around it never grow together into something else.
     rest = rest.slice(0, m.index) + '\u0001' + rest.slice(m.index + m[0].length);
     return true;
   }
+  const options: Partial<Rhythm> = {};
+  const monthEnd = () => shift(monthsLater(day.slice(0, 8) + '01', 1), -1);
+  const number = (s: string) => ({ a: 1, an: 1, one: 1, two: 2, three: 3, other: 2 })[s.toLowerCase()] ?? Number(s);
+  const interval = take('every\\s+([1-9]\\d{0,2}|other|one|two|three)\\s+(day|weekday|week|month|year)s?', (m) => {
+    const unit = m[2]!.toLowerCase();
+    options.interval = number(m[1]!);
+    if (unit === 'year') options.yearly = true;
+    repeat = unit === 'day' ? 'daily' : unit === 'weekday' ? 'weekdays' : unit === 'week' ? 'weekly' : 'monthly';
+  });
   // A rhythm that a task cannot have is left to the person, with everything that belongs to it.
-  if (/\bevery\s+(?:other|second|third|two|three|\d)/i.test(text)) return { title: text.trim(), date, time, repeat };
+  if (
+    /\bevery\s+(?:other|second|third|two|three|\d)/i.test(rest) ||
+    (interval && /\b(?:every|until|except|after completion|from completion)\b/i.test(rest))
+  )
+    return { title: text.trim(), date: '', time: '', repeat: 'once' };
+  let priority: PlainDate['priority'];
+  take('!(high|low)|(high|low)\\s+priority', (m) => {
+    if (!rest.replace(m[0], '').trim()) return false;
+    priority = (m[1] ?? m[2])!.toLowerCase() === 'high' ? 'high' : 'low';
+  });
   const weekday = (name: string) => {
     const want = days.findIndex((d) => d.startsWith(name.toLowerCase().slice(0, 3)));
     return shift(day, ((want - new Date(day).getUTCDay() + 6) % 7) + 1);
@@ -70,6 +91,16 @@ export function plainDate(text: string, now = new Date()): PlainDate {
 
   // ---- how often ----
   if (
+    !interval &&
+    !take('every\\s+month[ -]end|(?:at\\s+)?(?:the\\s+)?end\\s+of\\s+every\\s+month', () => {
+      repeat = 'monthly';
+      date = monthEnd();
+      options.anchor = 31;
+    }) &&
+    !take('every\\s+year|yearly', () => {
+      repeat = 'monthly';
+      options.yearly = true;
+    }) &&
     !take(`every\\s+${dayName}${spell}`, (m) => {
       repeat = 'weekly';
       date = weekday(m[1]!);
@@ -94,7 +125,6 @@ export function plainDate(text: string, now = new Date()): PlainDate {
     date = written(y, m, d);
   };
   const count = '(\\d{1,3}|an?|one|two|three)';
-  const number = (s: string) => ({ a: 1, an: 1, one: 1, two: 2, three: 3 })[s.toLowerCase()] ?? Number(s);
   if (!date)
     void (
       take('(?:on\\s+)?(\\d{4}-\\d{2}-\\d{2})', (m) => {
@@ -108,6 +138,10 @@ export function plainDate(text: string, now = new Date()): PlainDate {
       take('tonight', () => {
         date = day;
         ofDay('night');
+      }) ||
+      take('(?:at\\s+)?(?:month[ -]end|(?:the\\s+)?end\\s+of\\s+(?:the\\s+|this\\s+)?month)', () => {
+        date = monthEnd();
+        if (repeat === 'monthly' && !options.yearly) options.anchor = 31;
       }) ||
       take('today|this\\s+(morning|afternoon|evening)', (m) => {
         date = day;
@@ -173,5 +207,5 @@ export function plainDate(text: string, now = new Date()): PlainDate {
     .replace(/\s+/g, ' ')
     .replace(/[\s,;]+$/, '')
     .trim();
-  return { title: title || text.trim(), date, time, repeat };
+  return { title: title || text.trim(), date, time, repeat, ...options, ...(priority && title ? { priority } : {}) };
 }

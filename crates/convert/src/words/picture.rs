@@ -26,13 +26,13 @@ fn checked(picture: &Picture) -> Result<(Vec<u8>, u32, u32)> {
     if width == 0 || height == 0 || width > 4096 || height > 4096 || width * height > 8_000_000 {
         return Err(large());
     }
-    let image = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png).map_err(|_| bad())?;
-    let mut clean = std::io::Cursor::new(Vec::new());
-    image.write_to(&mut clean, image::ImageFormat::Png).map_err(|_| bad())?;
-    if clean.position() > 4 << 20 {
+    let image = still(&bytes)?;
+    let (width, height) = image.size();
+    let clean = crate::scene::png(image.image())?;
+    if clean.len() > 4 << 20 {
         return Err(large());
     }
-    Ok((clean.into_inner(), width, height))
+    Ok((clean, width, height))
 }
 /// A picture in a copy without pages. A web page can hold it, and the others say what it shows.
 pub(super) fn text(out: &mut String, picture: &Picture, format: &str) -> Result<()> {
@@ -122,6 +122,16 @@ pub(super) fn small(data: &[u8], width: Option<u64>, description: &str) -> Optio
     })
 }
 
+fn still(data: &[u8]) -> Result<ff_imaging::Picture> {
+    let mut decoded = ff_imaging::decode::decode(data, None)?;
+    if decoded.frames.len() != 1 {
+        return Err(super::FfError::invalid("Choose a still picture."));
+    }
+    ff_imaging::geometry::orient(&mut decoded)?;
+    ff_imaging::metadata::to_srgb(&mut decoded)?;
+    Ok(decoded)
+}
+
 /// Embed a static, oriented PNG without camera metadata. The page tells the
 /// person this is a reduced copy before they choose the input.
 pub fn prepare(data: &[u8]) -> Result<Picture> {
@@ -134,11 +144,7 @@ pub fn prepare(data: &[u8]) -> Result<Picture> {
     ) {
         return Err(super::FfError::invalid("Choose a still PNG or JPEG picture."));
     }
-    let mut decoded = ff_imaging::decode::decode(data, None)?;
-    if decoded.frames.len() != 1 {
-        return Err(super::FfError::invalid("Choose a still picture."));
-    }
-    ff_imaging::geometry::orient(&mut decoded)?;
+    let decoded = still(data)?;
     let (w, h) = decoded.size();
     if w == 0 || h == 0 {
         return Err(bad());

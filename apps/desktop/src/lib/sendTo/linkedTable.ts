@@ -41,6 +41,22 @@ export function differences(place: Place, rows: string[][]) {
     }),
   );
 }
+
+// Delimited files use their own name for the sheet. A workbook must have the named sheet;
+// never substitute its first sheet or guess how to read a different text format.
+export function tableSource(place: Place, name: string) {
+  if (name.length > 1024 || /[\\/\p{Cc}\p{Cs}]/u.test(name)) return;
+  const format = (file: string) => /\.(csv|tsv|xlsx|xlsm|ods)$/i.exec(file)?.[1]?.toLowerCase();
+  const kind = format(place.name);
+  if (!kind || format(name) !== kind) return;
+  if (kind === 'csv' || kind === 'tsv') {
+    if (place.sheet !== undefined && (place.sheet !== place.name || name.length > 255)) return;
+    return { ...place, name, sheet: place.sheet ? name : undefined };
+  }
+  if (!place.sheet && name !== place.name) return;
+  return { ...place, name };
+}
+
 export async function readTable(file: OpenedFile, sheet?: string, cells?: string, release = false, options?: Place['reading']) {
   const area = bounds(cells);
   if (!area) throw new Error('Choose a smaller table.');

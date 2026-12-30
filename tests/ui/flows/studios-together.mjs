@@ -38,10 +38,9 @@ print(json.dumps([r[:wide] for r in rows if any(v is not None for v in r)]))`,
     await button(to, page.getByRole('dialog', { name: 'Send to' })).click();
   };
   const pane = () => view().getByRole('region', { name: 'Spreadsheet Studio' });
-  const saveSheet = async (path, reviewed = false) => {
+  const saveSheet = async (path) => {
     await answer(path);
     await button('Save a copy').click();
-    if (reviewed) await view().locator('.panel, aside').getByRole('button', { name: 'Save a copy', exact: true }).click();
     await until(() => readdirSync(out).includes(path.split(/[\\/]/).at(-1)), 'the workbook is saved');
   };
   mkdirSync(out, { recursive: true });
@@ -114,7 +113,8 @@ print(json.dumps([r[:wide] for r in rows if any(v is not None for v in r)]))`,
       .filter({ hasText: /^0042$/ })
       .first()
       .waitFor();
-    await saveSheet(join(out, 'Visits.xlsx'), true);
+    await saveSheet(join(out, 'Visits.xlsx'));
+    assert.doesNotMatch(JSON.stringify(cells(join(out, 'Visits.xlsx'))), /kept-out/);
     assert.deepEqual(
       cells(join(out, 'Visits.xlsx')).map((row) => row.slice(0, 2)),
       [

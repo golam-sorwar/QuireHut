@@ -1,3 +1,4 @@
+pub mod api_checks;
 pub mod codegen;
 pub mod codes;
 pub mod design;

@@ -53,7 +53,11 @@ When comparing spreadsheets with `--date`, use `--left-dates` and `--right-dates
 ```sh
 quirehut-cli api project.json --environment Local
 quirehut-cli api project.json --environment Local --data cases.csv --junit results.xml
+quirehut-cli api project.json --environment Local --request 2,4
+quirehut-cli api project.json --environment Local --request 2 --check 3
 ```
+
+Request and check numbers start at one. Selected requests run once per data row in project order. Include any earlier request that supplies a needed value. Select a single request to run one of its checks.
 
 Start the local server first. Set secret values through the environment of the process. A slot called `access-token` uses `QUIREHUT_SECRET_ACCESS_TOKEN`. Use a local API key, Basic or Bearer. Review protected writes before adding `--allow-writes`. A failed request or check returns a nonzero exit status. OAuth, desktop file selections and other servers are outside this command.
 

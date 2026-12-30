@@ -862,6 +862,19 @@ pub struct MockRoute {
     pub delay: u32,
     pub body: String,
     pub table: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub sequence: Option<Vec<MockStep>>,
+}
+
+/// One scripted answer of a sequence. The first call gets the first step,
+/// and the last step repeats, so a run never meets a surprise after the script ends.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export)]
+pub struct MockStep {
+    pub status: u16,
+    pub body: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

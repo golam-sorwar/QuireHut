@@ -2,6 +2,14 @@
 
 Check this page before an important task. Keep your original and look over the saved copy. These notes can be ahead of your version, so compare them with the [release notes](https://github.com/golam-sorwar/QuireHut/releases).
 
+Notebook backups keep saved notes and their pictures. The ZIP is not encrypted. It leaves out linked files, drafts, reminders and older versions. Unpack it into an empty folder so you do not replace newer work.
+
+Some computers hide alert buttons or stop reporting clicks when an alert disappears. If an alert does not open the reminder, check **Due** on Home.
+
+Letter previews show just the words. Check a saved letter before sharing. Tables, notes, cropped pictures and pictures with text wrapped around them are left out. Labels use plain text.
+
+**Check spelling** looks for common English typing mistakes. It can miss other errors. Comments from Word stay read-only. If they contain replies, use Word to add more comments.
+
 ## Not available
 
 | You may be looking for | What you can do today |
@@ -19,6 +27,7 @@ Check this page before an important task. Keep your original and look over the s
 - **Editing text.** Tables are edited one cell at a time. With **Flexible** layout, a longer paragraph above a table can move only some of its columns, and QuireHut does not warn you. Look at the page before you choose **Apply**, or keep **Preserve**. Text that runs from top to bottom can't be edited. If a font is missing, QuireHut suggests a similar one and lets you decide.
 - **Target file size.** QuireHut shrinks PDFs and pictures toward the size you enter, not as a guarantee for every file. If a PDF can't reach a tiny limit while keeping selectable text, it shows the smallest tested result and optional page-image rebuild.
 - **Scanned text.** Rebuilt text uses a similar font, not the exact letters of the scan. Text over a photograph can't be rebuilt.
+- **Tables from a scan.** Each word becomes one cell. A name with two words may take two columns. Check the whole page before sending it. Use text instead if the columns do not line up.
 - **Redaction.** Redacted pages become pictures, so nothing stays hidden underneath. You can make the words searchable again.
 - **Forms.** Some older forms made with special software (XFA forms) can't be filled.
 - **PDF to Word, Excel or PowerPoint.** The layout is close, not identical. Check totals and doubtful cells, which are listed for you.
@@ -36,14 +45,18 @@ Check this page before an important task. Keep your original and look over the s
 - **Reading text in pictures** works for printed text, not handwriting. Small, blurred or shaded text loses letters.
 - **Photoshop files** open as one finished picture, without layers.
 - **Icons** open at one size. An icon containing a PNG without transparency opens only when one picture matches the selected size.
+- **Hidden details.** Picture exports keep out personal details such as where a photo was taken, unless you choose to keep everything, and a video or sound conversion can remove its original details. The cleaning tool under Computer Care strips a photo or PDF fully. Other outputs, such as an edited PDF or a converted document, keep the names, dates and tool details already in the file.
 
 ## Spreadsheets {#spreadsheets}
+
+Check dates near the end of a month in the program that will open the copy. **DATEDIF** with **MD** can return a negative number after a short month. **YEARFRAC** can give different answers for the last day of February.
 
 When you compare or clean tables:
 
 - Check the date order before comparing, so `01/02` means the same in both files.
 - An unclear amount such as `13,734` is listed for you to decide. It is not guessed or added to totals.
 - Check currency totals yourself when amounts use several currencies.
+- Finding where a value is used looks at the sheet that is open. A formula on another sheet that uses the cell is not found.
 
 ### Editing spreadsheets, documents and notes {#spreadsheets-document-previews-and-notes}
 
@@ -54,7 +67,8 @@ When you compare or clean tables:
 - **Form of numbers in a spreadsheet.** A decimal comma counts for typing, pasting and reading in the table. Formulas, rules, the summary, printing and exports keep the form of the file. Dates that the file shows in a form of its own stay that way. The choice stays on this computer and needs history.
 - **Calculate now.** Only Excel files can wait with their formulas. Adding or moving rows, columns and sheets, and a few other changes to the workbook, calculate it at once.
 - **Rules, names and pages of a workbook.** Some rules and lists of newer Excel versions, such as a list from another sheet, are not shown or applied here. They stay in the file until you remove the rules or the check of those cells. **Check typed values** says when a sheet has such checks. Rows and columns can't be added or removed in such a sheet. A print area with several parts, whole columns or a formula stays in the file but is not shown, and so do unusual repeated rows. Paste special shows a date as year, month and day. A chart from another program is tied to one cell when you move it, so it no longer grows with the rows.
-- **Document Studio** edits text and formatting in supported paragraphs and tables. Complex objects, protected parts and some existing comments stay read-only. The writing view shows page breaks, margins and headers. Check columns, tall objects and final page breaks in **PDF preview**. A header with a table can only be kept or removed. A picture that is already in a header can be removed but not resized, and page numbers have no chapter number. A contents list made by Word is kept but not updated here. Text pasted from another program can lose styling. A linked table can refresh while the document stays open. After saving and reopening you have a copy of the values. Page breaks can differ. A letter leaves out paragraphs containing hidden text. A Word copy can still contain that text.
+- **Document Studio** edits text and formatting in supported paragraphs and tables. Complex objects, protected parts and some existing comments stay read-only. The writing view shows page breaks, margins and headers. Check columns, tall objects and final page breaks in **PDF preview**. A header with a table can only be kept or removed. A picture that is already in a header can be removed but not resized, and page numbers have no chapter number. A contents list made by Word is kept but not updated here. Text pasted from another program can lose styling. Page breaks can differ. A letter leaves out paragraphs containing hidden text. A Word copy can still contain that text. When you compare with an earlier copy, a paragraph that was split shows as one missing and one new paragraph.
+- **Linked Word tables.** Reopen the unchanged copy in the same place on this computer to refresh a table. Moving or changing the copy elsewhere, clearing history or turning off recent files can leave just the saved values.
 - **Notes & Reminders** imports text and supported pictures. Check the preview for missing items. Charts, comments, speaker notes, headers and hidden parts of a file are left out. Older files such as .doc and .xls, files with a password and scans without text can't be imported as they are. A moving GIF from a Word file, presentation or web page becomes a still picture. Pictures that a web page loads from the internet are never fetched. Rich formatting and some links may change. Undo applies only to the last unchanged import in the open notebook. Notes can open a note from a reminder. It can reopen linked pages and cells while the file is available. If a link no longer works, open the file and link it again. Alerts need QuireHut to be running. Missed reminders appear when you reopen it. A sudden stop can lose the last few letters if they are still being saved. Wait for **Saved** before quitting.
 - **Writing in a note.** Formulas, web page code and very large tables appear as they are written. Headings can't be folded. Pictures from the web are never loaded, and pictures outside the notebook's own picture folder aren't shown. Print and other formats leave them out too.
 - **Links and files in notes.** When you rename a note, links stay as they are if two notes have the same name. An attached file is linked and not copied. Of a moving picture only the first one is kept. The search finds words in a picture after its note was open for a few seconds, and not when they are hard to read. If another program replaces a picture, its old words are found until the next start. You can't record sound in a note itself. Pictures larger than 8 MB come in as a copy of up to 4,096 pixels a side. Some Linux desktops don’t allow keys that work in every program.
@@ -91,13 +105,17 @@ Quick look shows the first page, part of a table or the beginning of a text file
 
 ## JSON Studio
 
+Resolve repeated names before applying a patch. JSON Patch cannot remove the whole document. Merge Patch uses null to remove a field. A spreadsheet represents null and empty strings as text, so it cannot restore those distinctions on its own.
+
 Check suggested repairs before applying them. Changing formats can change the order of fields, number precision and how dates or empty cells are read. Only simple XML is supported. A sample cannot tell you every field a record might have. Check the result before using it.
 
 ## Developer Tools
 
-[Code checking](developer-tools.md#check-a-picture) reads clear PNG or JPEG pictures. It can miss rotated, blurred or crowded codes. Try the printed result before using it. [Batch](developer-tools.md#plan-a-batch) saves a printable PDF. The layout shows positions. Check a printed page at actual size before using label stock.
+[Code checking](developer-tools.md#check-a-picture) reads clear PNG or JPEG pictures. It can miss rotated, blurred or crowded codes. Code 39 uses the basic alphabet without an extra check digit. Try the printed result before using it. [Batch](developer-tools.md#plan-a-batch) saves a printable PDF. The layout shows positions. Check a printed page at actual size before using label stock.
 
 [Log Filter](developer-tools.md#logs-env-compare) reads large files in sections. Reopen the log if it changes. Narrow your filter if the saved report would exceed the [size limit](limits.md#developer-tools). Choose the file encoding yourself for older text without a marker. Hidden values can still appear in unusual fields. [Review the result before sharing](privacy.md#what-can-remain-on-disk). An email preview can differ from a real inbox. [Email Sandbox](developer-tools.md#inspect-a-message) never delivers test messages, opens outside links or predicts which messages will reach a recipient.
+
+In the [JWT inspector](developer-tools.md#har-jwt-inspector), a signature check compares a token with a shared key you paste. It covers tokens signed with one shared key only. Tokens signed with a pair of keys are named as not supported here. The key is used once and never saved.
 
 ## QuireHut Computer Care
 

@@ -4,6 +4,7 @@
  * and a search that is no longer wanted stops before its rows are used.
  */
 import type { IconName } from './icons';
+import { toolById } from './tools';
 
 export interface StudioEntry {
   /** Unique across providers, so the same studio is never listed twice. */
@@ -97,7 +98,8 @@ export async function searchStudios(query: string, signal?: AbortSignal): Promis
     })
     .filter((entry) => {
       // The palette only indexes local tools. Never pass a phrase to web search.
-      if (entry.tool === 'browser' || entry.tool === 'web-search' || seen.has(entry.id) || !matches(entry, asked)) return false;
+      if (entry.tool === 'browser' || entry.tool === 'web-search' || !toolById(entry.tool)) return false;
+      if (seen.has(entry.id) || !matches(entry, asked)) return false;
       seen.add(entry.id);
       return true;
     });
@@ -118,6 +120,15 @@ registerStudioProvider({
         words: 'json xml yaml formatter validator structured data',
       },
       {
+        id: 'api-studio',
+        name: 'API Studio',
+        summary: 'Build and test requests, import collections and set up a local mock server',
+        icon: 'code',
+        tool: 'developer-tools',
+        phrase: 'api studio',
+        words: 'postman http rest client mock server requests collections',
+      },
+      {
         id: 'email-sandbox',
         name: 'Email Sandbox',
         summary: 'Catch and preview test emails on this computer',
@@ -132,7 +143,7 @@ registerStudioProvider({
         summary: 'Open, compare and clean spreadsheets and tables',
         icon: 'table',
         tool: 'data-studio',
-        words: 'excel csv spreadsheet data table',
+        words: 'excel csv spreadsheet data table compare two files',
       },
       {
         id: 'document-studio',
@@ -140,7 +151,7 @@ registerStudioProvider({
         summary: 'Read documents and save a copy',
         icon: 'doc',
         tool: 'document-studio',
-        words: 'word docx office odt rtf presentation',
+        words: 'word docx office odt rtf presentation mail merge letters',
       },
       {
         id: 'markdown-studio',

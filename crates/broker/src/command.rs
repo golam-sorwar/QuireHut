@@ -678,6 +678,11 @@ pub enum Command {
     LinkFile {
         handle: String,
     },
+    RememberTables {
+        grant: String,
+        receipt: String,
+        tables: Vec<crate::places::TableSource>,
+    },
     OpenPlace {
         id: String,
     },

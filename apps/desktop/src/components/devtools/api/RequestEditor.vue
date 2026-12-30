@@ -2,6 +2,7 @@
 import { computed, nextTick, ref, useTemplateRef, watch } from 'vue';
 import AppIcon from '@/components/AppIcon.vue';
 import ModalDialog from '@/components/ModalDialog.vue';
+import DropMenu from '@/components/work/DropMenu.vue';
 import { copyToClipboard } from '@/lib/devtools';
 import { label } from '@/lib/shortcuts';
 import BodyEditor from './BodyEditor.vue';
@@ -13,8 +14,9 @@ import SignIn from './SignIn.vue';
 import VariableChips from './VariableChips.vue';
 import VariableHints from './VariableHints.vue';
 import { isCurl, pasteCurl } from './curl';
+import { coverText } from './cover';
 import { mock } from './mock';
-import { languages, methods, readyRequest, snippets, type Language } from './request';
+import { languages, methods, omitCookies, readyRequest, snippets, type Language } from './request';
 import { placeField } from './schema';
 import { sections, useSession, type Section } from './session';
 /** One request: its address and everything that is sent with it. */
@@ -39,6 +41,7 @@ const {
   list,
   landing,
   sending,
+  running,
   status,
   choose,
   closeTab,
@@ -55,6 +58,13 @@ const editor = useTemplateRef<HTMLElement>('editor'),
 watch(landing, () => {
   if (!list.value || window.innerWidth < 960) address.value?.focus();
 });
+watch(
+  tab,
+  () => {
+    editor.value?.querySelector('.section-tabs [aria-pressed="true"]')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+  },
+  { flush: 'post' },
+);
 /** What each section holds: a number, a dot for something that has no number, or nothing. */
 const marks = computed<Partial<Record<Section, string>>>(() => {
   const r = request.value,
@@ -64,7 +74,7 @@ const marks = computed<Partial<Record<Section, string>>>(() => {
   const sign = readyRequest(project.value, selected.value).signIn;
   return {
     Query: number(r.query.length),
-    Headers: number(r.headers.length),
+    Headers: number(r.headers.length) ?? dot(r[omitCookies]),
     Body: dot(r.body || r.variables || r.fields?.length || uploads.value.length),
     'Sign-in': dot(sign && sign.kind !== 'none'),
     Checks: number(checks.value.length - kept),
@@ -73,6 +83,36 @@ const marks = computed<Partial<Record<Section, string>>>(() => {
   };
 });
 const tabs = useTemplateRef<HTMLElement>('tabs');
+const tabNames = computed(() =>
+  opened.value.map((index) => {
+    const item = project.value.requests[index];
+    const name = coverText(item?.name || 'Untitled', session.known.value);
+    return {
+      index,
+      name,
+      label: `${index + 1} · ${item?.method} ${name}` + (unsaved(index) ? ' · Not saved' : ''),
+      checked: index === selected.value,
+      run: () => choose(index),
+    };
+  }),
+);
+async function focusTab() {
+  await nextTick();
+  (tabs.value?.querySelector<HTMLElement>('[aria-pressed="true"]') ?? address.value)?.focus();
+}
+function tabKeys(event: KeyboardEvent, index: number) {
+  const at = opened.value.indexOf(index),
+    length = opened.value.length;
+  const to = { ArrowLeft: at - 1, ArrowRight: at + 1, Home: 0, End: length - 1 }[event.key];
+  if (to === undefined || event.altKey || event.ctrlKey || event.metaKey) return;
+  event.preventDefault();
+  choose(opened.value[(to + length) % length]!);
+  void focusTab();
+}
+function closeRequest(index: number) {
+  closeTab(index);
+  void focusTab();
+}
 watch(
   () => [selected.value, opened.value.length],
   () =>
@@ -138,31 +178,38 @@ async function copyCode() {
 </script>
 <template>
   <section ref="editor" class="request-editor" aria-label="Request editor">
-    <div v-if="opened.length > 1" ref="tabs" class="opened" role="group" aria-label="Open requests">
-      <div v-for="index in opened" :key="index" class="tab" :class="{ on: selected === index }">
-        <button
-          type="button"
-          class="btn quiet"
-          :aria-pressed="selected === index"
-          :title="(project.requests[index]?.name || 'Untitled') + (unsaved(index) ? ' · Not saved' : '')"
-          @click="choose(index)"
-          @click.middle="closeTab(index)"
-        >
-          <b :data-method="project.requests[index]?.method">{{ project.requests[index]?.method }}</b><span class="clip">{{
-            project.requests[index]?.name || 'Untitled'
-          }}</span
-          ><i v-if="unsaved(index)" class="unsaved" role="img" aria-label="Not saved" />
-        </button>
-        <button
-          type="button"
-          class="btn quiet"
-          title="Close request"
-          :aria-label="'Close request ' + (index + 1)"
-          @click="closeTab(index)"
-        >
-          <AppIcon name="close" :size="14" />
-        </button>
+    <div v-if="opened.length > 1" class="tab-strip">
+      <div ref="tabs" class="opened" role="group" aria-label="Open requests">
+        <div v-for="{ index, name, label: title } in tabNames" :key="index" class="tab" :class="{ on: selected === index }">
+          <button
+            type="button"
+            class="btn quiet"
+            :aria-pressed="selected === index"
+            :title="title"
+            :tabindex="selected === index ? 0 : -1"
+            @keydown="tabKeys($event, index)"
+            @click="choose(index)"
+            @click.middle="closeRequest(index)"
+          >
+            <b :data-method="project.requests[index]?.method">{{ project.requests[index]?.method }}</b><span class="clip">{{
+              name
+            }}</span
+            ><i v-if="unsaved(index)" class="unsaved" role="img" aria-label="Not saved" />
+          </button>
+          <button
+            type="button"
+            class="btn quiet"
+            title="Close request"
+            :aria-label="'Close request ' + (index + 1)"
+            @click="closeRequest(index)"
+          >
+            <AppIcon name="close" :size="14" />
+          </button>
+        </div>
       </div>
+      <DropMenu label="List open requests" :items="tabNames"
+        ><template #trigger>{{ opened.length }}</template></DropMenu
+      >
     </div>
     <div class="address">
       <select class="select" aria-label="Method" v-model="request.method" :data-method="request.method">
@@ -255,7 +302,17 @@ async function copyCode() {
     </div>
     <div class="edit-body" :class="{ raw: tab === 'Body', asking }">
       <FieldList v-if="tab === 'Query'" :fields="request.query" label="Parameter" :secrets="credentials" />
-      <FieldList v-if="tab === 'Headers'" :fields="request.headers" label="Header" :secrets="credentials" />
+      <template v-if="tab === 'Headers'">
+        <label class="inline">
+          <input type="checkbox" v-model="request[omitCookies]" :disabled="sending || running" />
+          Omit session cookies
+        </label>
+        <p v-if="request[omitCookies]" class="hint">
+          Until you close this project, sending or running this request leaves the cookie jar unchanged. A Cookie header you add
+          still goes out.
+        </p>
+        <FieldList :fields="request.headers" label="Header" :secrets="credentials" />
+      </template>
       <SignIn
         v-if="tab === 'Sign-in'"
         :key="selected"
@@ -345,11 +402,17 @@ async function copyCode() {
   min-height: 0;
   container: editor / inline-size;
 }
-.opened {
+.tab-strip {
+  display: flex;
+  align-items: center;
   flex: none;
+  border-bottom: 1px solid var(--line);
+}
+.opened {
+  flex: 1;
+  flex-wrap: nowrap;
   gap: 0;
   padding: 0 8px;
-  border-bottom: 1px solid var(--line);
   overflow-x: auto;
   scrollbar-width: thin;
 }
@@ -373,6 +436,10 @@ async function copyCode() {
 }
 .tab .btn:first-child {
   gap: 8px;
+}
+.tab .btn:last-child {
+  flex: none;
+  min-width: 32px;
 }
 .tab.on .btn:first-child {
   color: var(--ink);
@@ -507,6 +574,9 @@ async function copyCode() {
 }
 .sections .section-tabs {
   flex: 0 1 auto;
+  flex-wrap: nowrap;
+  min-width: 0;
+  overflow-x: auto;
   border: 0;
 }
 /* With room for one line the sections share it, so that their marks never push the last one down. */
