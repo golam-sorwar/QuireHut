@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.3.3 · Keep earlier files and work across retries
+
+- Keep a recovered scan available to retry if it cannot open. When quitting interrupts a batch, offer the remaining work without repeating finished or cancelled items.
+- Keep earlier files and results when resuming an interrupted batch from Home or the command line. If a name is taken, **Replace** saves a numbered copy instead.
+- If recovery copies cannot be cleared, QuireHut warns you and tries to restore the previous setting. Some copies may already be gone.
+- Browser trials: retry an unconfirmed article or draft without making a second document. Return to the open Studio document without replacing your edits. Browser stops offering it when you close it in Studio.
+- Browser trials: if Browser loses contact with QuireHut, paste your writing into another document and save it before closing Browser.
+
 ## 1.3.2 · Protect unfinished work and local services
 
 - **All tools** fits on far fewer screens. The studios come first, every other tool stands in columns by its name, and the list beside them opens one group with descriptions. The long Convert group is now **Convert to PDF**, **Convert from PDF** and **Scan and read**. The pin and the star of a tool appear when you point at it.
@@ -13,15 +21,13 @@
 - Keep shortcuts working after switching from a page to a blank tab in the Linux trial. Skip Wikipedia’s language and page menus when Reader Mode recognises the article layout.
 - Computer Care: the large picture of each section moves gently inside its own outline. It stays still when your system asks for less motion.
 - Keep values visible in Markdown Studio when a Reader table has fewer headings than columns. Send unusually sparse tables as lists so the preview still shows the rest of the article.
-- Retry an unconfirmed article or draft without making a second document. Return to the open Studio document without replacing your edits. Browser stops offering it when you close it in Studio.
+- Reuse the open Markdown document when sending the same loaded Reader article twice. Show whether Studio opened the text and whether it kept a recovery copy.
 - Retain one Browser draft in compatible trials when **Keep unfinished work** is on. Pause recovery on conflicting text and keep earlier Browser copies unchanged when recovery is turned off. Remove a transferred copy only after Markdown Studio confirms durable receipt for that exact draft; newer edits remain separate.
 - Review Browser drafts, temporary sessions and downloads before Quit, update installation, disable or feature reset. Keep open and Send to Studio cancel the action rather than forcing Browser to close. Sending keeps Browser open for review; a downloaded update remains ready.
-- Choose whether to wait, cancel or force Browser to close if it stops answering a close request. If Browser loses contact with QuireHut, paste your writing into another document and save it before closing Browser.
+- Choose whether to wait, cancel or force Browser to close if it stops answering a close request. If Browser loses contact with QuireHut, it asks you to copy your writing instead of offering to send it to Studio.
 - Identify Reader Mode requests as QuireHut Reader. Open only the reviewed safe address in the default browser, with no fallback to a rejected address or transfer of sign-in state.
 - Route native Quit and window close through the same unsaved-work checks. Repeating Quit does not approve discarding work. Preserve retained recovery copies on an unexpected shutdown when **Keep unfinished work** is on.
 - Restore the previous recovery setting if clearing copies fails. Warn that some copies may already be gone.
-- Keep a recovered scan available to retry if it cannot open. When quitting interrupts a batch, offer the remaining work without repeating finished or cancelled items.
-- Keep earlier files and results when resuming an interrupted batch from Home or the command line. If a name is taken, **Replace** saves a numbered copy instead.
 - Spreadsheet Studio: open a new dropdown list with **Alt+↓** as soon as its arrow appears. The arrow no longer disappears briefly after you add the list.
 - Restrict Email Sandbox and mock HTTP services to local test clients. Reject browser and proxy request metadata, and stop SMTP connections that send HTTP.
 - Require a new webhook inbox token on every start. Use **Copy token** and send it in the `X-QuireHut-Token` header from a local test client. The inbox rejects browser-origin metadata and masks the token in captured messages and exports. The mock server and Email Sandbox REST API do not use this token.

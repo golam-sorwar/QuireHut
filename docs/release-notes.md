@@ -1,28 +1,26 @@
 Free PDF, picture and video tools that work on your computer. Your files stay local, no account or usage tracking is required, optional update checks start off, and the local Email Sandbox never delivers mail.
 
-## New in 1.3.2
+## New in 1.3.3
 
-**Before upgrading from 1.3.0 or 1.3.1:** Copy the addresses you need from Browser. Save important drafts and any articles you sent to Markdown Studio as files. Then close Browser before installing the update.
+- **Interrupted batches:** when you resume a batch from Home or the command line, earlier files and results stay as they are. If a name is taken, **Replace** saves a numbered copy instead. Finished and cancelled items are not repeated.
+- **Recovered scans:** a scan that cannot open stays available, so you can try again.
+- **Recovery copies:** if QuireHut cannot clear them, it warns you and tries to restore the previous setting. Some copies may already be gone.
 
-Versions 1.3.0 and 1.3.1 enabled Reader Mode by default. Public releases after 1.3.1 disable Browser, including Reader Mode, on every system. Your bookmarks, saved tab addresses and preferences stay on this device. You can’t manage them in Browser after the update, and they won’t transfer to another browser automatically.
-
-- Browser drafts in 1.3.0 and 1.3.1 are temporary. This update cannot recover them. Writing Assistant remains available for offline edits in Markdown Studio.
-- Choosing Quit a second time does not confirm **Close anyway**. With **Keep unfinished work** on, QuireHut offers retained recovery copies after an unexpected shutdown. If it cannot clear recovery copies, it warns you and tries to restore the previous setting. Some copies may already be gone.
-- The webhook inbox requires a new token each time you start it. Use **Copy token** and send it in the **X-QuireHut-Token** header from your local test client. Local mail and mock services reject requests carrying browser information.
+**Before upgrading from 1.3.0 or 1.3.1:** Copy the addresses you need from Browser. Save important drafts and any articles you sent to Markdown Studio as files. Then close Browser before installing the update. Public releases after 1.3.1 disable Browser, including Reader Mode, on every system.
 
 ## Download
 
-Sizes below are approximate (those of 1.3.1). Verify the actual file size and checksum on the release page before installing.
+Sizes below are approximate (those of 1.3.2). Verify the actual file size and checksum on the release page before installing.
 
 | Your computer | Download | Approx. size | Then |
 | --- | --- | --- | --- |
-| **Windows 10 or 11** (not sure, or no internet) | [**Download Full offline** (.exe)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.3.2/QuireHut-windows-x64-setup.exe) | ~442 MB | Open the file |
-| **Windows 11**, or 10 with WebView2 | [**Download Standard** (.exe)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.3.2/QuireHut-windows-x64-standard-setup.exe) | ~143 MB | Open the file |
-| **Mac with Apple silicon** (M1 or later) | [**Download for Apple silicon** (.dmg)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.3.2/QuireHut-macos-apple-silicon.dmg) | ~136 MB | Drag the application to *Applications* |
-| **Mac with Intel** | [**Download for Intel Mac** (.dmg)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.3.2/QuireHut-macos-intel.dmg) | ~147 MB | Drag the application to *Applications* |
-| **Ubuntu 24.04, Debian 13** or later | [**Download for Ubuntu and Debian** (.deb)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.3.2/QuireHut-linux-x64.deb) | ~137 MB | `sudo apt install ./QuireHut-linux-x64.deb` |
-| **Other recent Linux** | [**Download the AppImage**](https://github.com/golam-sorwar/QuireHut/releases/download/v1.3.2/QuireHut-linux-x64.AppImage) | ~234 MB | `chmod +x` the file and open it |
-| Linux x64 with GTK 3 and Python 3 (PyGObject) | [Graphical setup (.tar.gz)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.3.2/QuireHut-linux-x64-setup.tar.gz) | ~233 MB | Extract the archive, then run `python3 QuireHut-Setup/install.py` |
+| **Windows 10 or 11** (not sure, or no internet) | [**Download Full offline** (.exe)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.3.3/QuireHut-windows-x64-setup.exe) | ~442 MB | Open the file |
+| **Windows 11**, or 10 with WebView2 | [**Download Standard** (.exe)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.3.3/QuireHut-windows-x64-standard-setup.exe) | ~143 MB | Open the file |
+| **Mac with Apple silicon** (M1 or later) | [**Download for Apple silicon** (.dmg)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.3.3/QuireHut-macos-apple-silicon.dmg) | ~136 MB | Drag the application to *Applications* |
+| **Mac with Intel** | [**Download for Intel Mac** (.dmg)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.3.3/QuireHut-macos-intel.dmg) | ~146 MB | Drag the application to *Applications* |
+| **Ubuntu 24.04, Debian 13** or later | [**Download for Ubuntu and Debian** (.deb)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.3.3/QuireHut-linux-x64.deb) | ~137 MB | `sudo apt install ./QuireHut-linux-x64.deb` |
+| **Other recent Linux** | [**Download the AppImage**](https://github.com/golam-sorwar/QuireHut/releases/download/v1.3.3/QuireHut-linux-x64.AppImage) | ~233 MB | `chmod +x` the file and open it |
+| Linux x64 with GTK 3 and Python 3 (PyGObject) | [Graphical setup (.tar.gz)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.3.3/QuireHut-linux-x64-setup.tar.gz) | ~233 MB | Extract the archive, then run `python3 QuireHut-Setup/install.py` |
 
 Both Windows files install the same app. Standard uses the Microsoft WebView2 already on the PC. If it is missing, Standard says so and changes nothing.
 
@@ -30,14 +28,14 @@ Not sure which Mac you have? Open **Apple menu → About This Mac**. "Chip: Appl
 
 ## Supporting files
 
-The release has 18 files. Everyday users only need one installer above plus [SHA256SUMS.txt](https://github.com/golam-sorwar/QuireHut/releases/download/v1.3.2/SHA256SUMS.txt) to verify it. The release also includes:
+The release has 18 files. Everyday users only need one installer above plus [SHA256SUMS.txt](https://github.com/golam-sorwar/QuireHut/releases/download/v1.3.3/SHA256SUMS.txt) to verify it. The release also includes:
 
 - **Update packages and signatures** (`QuireHut-macos-apple-silicon.app.tar.gz`, `QuireHut-macos-intel.app.tar.gz`, `latest.json` and the six `.sig` files) used by **Settings → Updates**.
 - **Source archive** (`QuireHut-media-source.tar`) containing the corresponding source for bundled media engines.
 
 ## The first start
 
-Windows and macOS may display an unknown publisher warning. Keep your system's protections turned on and check the file's SHA-256 checksum against [SHA256SUMS.txt](https://github.com/golam-sorwar/QuireHut/releases/download/v1.3.2/SHA256SUMS.txt) from the same release before opening it.
+Windows and macOS may display an unknown publisher warning. Keep your system's protections turned on and check the file's SHA-256 checksum against [SHA256SUMS.txt](https://github.com/golam-sorwar/QuireHut/releases/download/v1.3.3/SHA256SUMS.txt) from the same release before opening it.
 
 - **Windows (PowerShell):** `Get-FileHash .\QuireHut-windows-x64-setup.exe -Algorithm SHA256` (or `QuireHut-windows-x64-standard-setup.exe`)
 - **macOS (Terminal):** `shasum -a 256 QuireHut-macos-apple-silicon.dmg` (or `QuireHut-macos-intel.dmg`)
@@ -49,6 +47,16 @@ Continue only if the checksum matches, you trust the source and your device poli
 - **Mac (disk image):** drag **QuireHut** into *Applications* and open it once. At *"QuireHut" Not Opened*, choose **Done** (not *Move to Trash*). Then open **System Settings → Privacy & Security**, scroll down and choose **Open Anyway**.
 
 **When to stop:** do not open the file if its SHA-256 does not match `SHA256SUMS.txt`, if you downloaded it from an unfamiliar source, or if your system reports a different warning such as malware. See the [download safety guide](https://github.com/golam-sorwar/QuireHut/blob/main/docs/download-safety.md) and the [install guide](https://github.com/golam-sorwar/QuireHut#install).
+
+## New in 1.3.2
+
+**Before upgrading from 1.3.0 or 1.3.1:** Copy the addresses you need from Browser. Save important drafts and any articles you sent to Markdown Studio as files. Then close Browser before installing the update.
+
+Versions 1.3.0 and 1.3.1 enabled Reader Mode by default. Public releases after 1.3.1 disable Browser, including Reader Mode, on every system. Your bookmarks, saved tab addresses and preferences stay on this device. You can’t manage them in Browser after the update, and they won’t transfer to another browser automatically.
+
+- Browser drafts in 1.3.0 and 1.3.1 are temporary. This update cannot recover them. Writing Assistant remains available for offline edits in Markdown Studio.
+- Choosing Quit a second time does not confirm **Close anyway**. With **Keep unfinished work** on, QuireHut offers retained recovery copies after an unexpected shutdown. If it cannot clear recovery copies, it tells you and keeps the previous setting.
+- The webhook inbox requires a new token each time you start it. Use **Copy token** and send it in the **X-QuireHut-Token** header from your local test client. Local mail and mock services reject requests carrying browser information.
 
 ## New in 1.3.1
 
