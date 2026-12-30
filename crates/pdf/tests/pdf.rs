@@ -858,7 +858,22 @@ fn redaction_removes_every_copy() {
     }
     let hit = view(&src).text(0).unwrap().find("VISIBLE-111", true, false)[0].0[0];
     let marks = [RedactMark { page: 0, area: hit }];
-    let (out, n) = redact::redact(&src, &marks, 150.0, "#000000", &secrets).unwrap();
+    // CROPPED-666 lives on page 2, which has no mark. G02: a forbidden word on a kept
+    // page must refuse and name the page, never return a file.
+    let err = redact::redact(&src, &marks, 150.0, "#000000", &secrets).unwrap_err();
+    match err {
+        FfError::VerificationFailed { detail } => assert!(detail.contains("page 2"), "{detail}"),
+        other => panic!("expected refusal naming page 2, got {other:?}"),
+    }
+    // Redact both pages so every copy can be removed and verified.
+    let marks_both = [
+        RedactMark { page: 0, area: hit },
+        RedactMark {
+            page: 1,
+            area: area(10.0, 10.0, 20.0, 20.0),
+        },
+    ];
+    let (out, n) = redact::redact(&src, &marks_both, 150.0, "#000000", &secrets).unwrap();
     assert_eq!(n, 2);
     let after = Doc::open(&out, None).unwrap();
     assert!(!redact::contains(&after, &out, &secrets));
@@ -866,7 +881,7 @@ fn redaction_removes_every_copy() {
     neutral(&out);
     // A term that is part of the retained structure forces a failure and no output.
     assert!(matches!(
-        redact::redact(&src, &marks, 100.0, "#000000", &["MediaBox".into()]),
+        redact::redact(&src, &marks_both, 100.0, "#000000", &["MediaBox".into()]),
         Err(FfError::VerificationFailed { .. })
     ));
 

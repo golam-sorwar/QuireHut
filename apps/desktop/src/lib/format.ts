@@ -295,7 +295,7 @@ const notes: Record<string, string> = {
   'already-small': 'No smaller version was found, so the original was kept',
   'small-print': 'Check that small text in pictures is still readable',
   'crop-is-reversible': 'Cropped content is hidden, not deleted',
-  'text-became-pixels': 'The redacted copy is made of page pictures. Run text recognition to search it',
+  'text-became-pixels': 'The redacted pages are saved as pictures. Run text recognition to search them',
   'no-permissions-password': 'The limits can be removed from a copy',
   'pages-without-text': 'Some pages have no text',
   'comments-without-appearance':

@@ -5,7 +5,8 @@ use crate::{
 };
 use ff_core::{pages::parse_set, Area, FfError, RedactMark, RepeatMark, Result, SensitiveHit, SensitiveKind};
 use image::DynamicImage;
-use lopdf::{Dictionary, Object};
+use lopdf::{Dictionary, Object, ObjectId};
+use std::collections::{HashMap, HashSet};
 
 /// Padding in points around each mark, covering antialiased edges.
 const PAD: f32 = 1.0;
@@ -38,7 +39,8 @@ pub fn marks(source: &[u8], single: &[RedactMark], repeat: &[RepeatMark], whole:
     Ok(out)
 }
 
-/// Builds a new document purely from cleaned pixels, then proves the marked areas are gone.
+/// Builds a new document. Pages with a mark are rebuilt from cleaned pixels; other pages keep
+/// their content, with the same cleaning as sanitising. The marked areas must be gone.
 pub fn redact(
     source: &[u8],
     marks: &[RedactMark],
@@ -58,10 +60,12 @@ pub fn redact(
     if marks.iter().any(|m| m.page >= view.pages) {
         return Err(FfError::invalid("a mark lies on a missing page"));
     }
+    let redacted: HashSet<usize> = marks.iter().map(|m| m.page).collect();
+    let terms: Vec<String> = forbidden.iter().map(|t| squeeze(t)).filter(|t| !t.is_empty()).collect();
     // PDFium renders widget appearances but does not include them in page text.
-    if !forbidden.is_empty() {
-        let terms: Vec<_> = forbidden.iter().map(|t| squeeze(t)).filter(|t| !t.is_empty()).collect();
-        for field in crate::forms::fields(&Doc::open(source, None)?) {
+    if !terms.is_empty() {
+        let src_doc = Doc::open(source, None)?;
+        for field in crate::forms::fields(&src_doc) {
             let Some(page) = field.page else { continue };
             let value = squeeze(&field.value);
             let area = field.area;
@@ -85,7 +89,49 @@ pub fn redact(
     let mut ids = vec![];
     let k = dpi / 72.0;
     let mut boxes: Vec<Vec<[u32; 4]>> = vec![vec![]; view.pages];
-    for (p, hidden) in boxes.iter_mut().enumerate() {
+    let mut rasterized: HashSet<usize> = redacted.clone();
+    // Prepare a cleaned source for copying kept pages. Nothing of the original metadata,
+    // attachments, scripts, thumbnails, signatures, hidden data or earlier versions survives.
+    // Comments on redacted pages are never copied; kept pages keep their own content.
+    let mut cleaned_src = None;
+    if (0..view.pages).any(|p| !redacted.contains(&p)) {
+        let mut s = Doc::open(source, None)?;
+        sanitise_for_redaction(&mut s)?;
+        let root = s.root_id()?;
+        s.dict_mut(root)?.remove(b"Outlines");
+        cleaned_src = Some(s);
+    }
+    let src_page_ids = cleaned_src.as_ref().map(|s| s.page_ids());
+    if let Some(s) = cleaned_src.as_ref() {
+        let src_ids = src_page_ids.as_ref().unwrap();
+        for p in 0..view.pages {
+            if redacted.contains(&p) {
+                continue;
+            }
+            let page_id = src_ids
+                .get(p)
+                .copied()
+                .ok_or_else(|| FfError::damaged("a page is missing"))?;
+            if !terms.is_empty() {
+                check_kept_page(&view, s, page_id, p, forbidden, &terms)?;
+            }
+            if kept_page_has_hidden_data(s, page_id)? {
+                rasterized.insert(p);
+            }
+        }
+    }
+
+    for p in 0..view.pages {
+        if !rasterized.contains(&p) {
+            let s = cleaned_src.as_ref().unwrap();
+            let src_ids = src_page_ids.as_ref().unwrap();
+            let page_id = src_ids
+                .get(p)
+                .copied()
+                .ok_or_else(|| FfError::damaged("a page is missing"))?;
+            ids.push(import_page(&mut out, s, page_id)?);
+            continue;
+        }
         let (w, h) = view.size(p)?;
         let mut img = view.render(p, dpi)?;
         for m in marks.iter().filter(|m| m.page == p) {
@@ -109,7 +155,7 @@ pub fn redact(
                     img.put_pixel(x, y, image::Rgba([c[0], c[1], c[2], 255]));
                 }
             }
-            hidden.push(b);
+            boxes[p].push(b);
         }
         // Rebuilding removes the text layer even when a missed word is still readable in the pixels.
         // Look up occurrences in the source while the cleaned image is available. Hidden text on a
@@ -157,9 +203,153 @@ pub fn redact(
     }
     out.set_pages(&ids)?;
     let bytes = out.save()?;
-    verify(&bytes, view.pages, dpi, c, &boxes, forbidden)?;
+    verify(&bytes, &view, &rasterized, dpi, c, &boxes, forbidden)?;
     Ok((bytes, view.pages))
 }
+
+fn check_kept_page(
+    view: &crate::render::View,
+    src: &Doc,
+    page_id: ObjectId,
+    page: usize,
+    forbidden: &[String],
+    terms: &[String],
+) -> Result<()> {
+    let text = view.text(page)?;
+    let plain = squeeze(&text.plain());
+    for term in terms {
+        if plain.contains(term) {
+            return Err(FfError::verify(format!(
+                "a removed term is on page {}; mark every occurrence",
+                page + 1
+            )));
+        }
+    }
+    // Hidden content in the page's objects or streams also counts.
+    let mut used = HashSet::new();
+    collect_used(src, page_id, &mut used, 0);
+    for id in used {
+        let Some(obj) = src.d.objects.get(&id) else { continue };
+        if object_has_forbidden(obj, src, forbidden) {
+            return Err(FfError::verify(format!(
+                "a removed term is on page {}; mark every occurrence",
+                page + 1
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn object_has_forbidden(obj: &Object, doc: &Doc, forbidden: &[String]) -> bool {
+    let needles: Vec<Vec<u8>> = forbidden
+        .iter()
+        .filter(|t| t.trim().len() > 1)
+        .flat_map(|t| {
+            [
+                t.as_bytes().to_vec(),
+                t.encode_utf16().flat_map(u16::to_be_bytes).collect(),
+                t.encode_utf16().flat_map(u16::to_le_bytes).collect(),
+                t.bytes().map(|b| format!("{b:02X}")).collect::<String>().into_bytes(),
+            ]
+        })
+        .collect();
+    if needles.is_empty() {
+        return false;
+    }
+    let hit = |b: &[u8]| needles.iter().any(|n| b.windows(n.len()).any(|w| w == n.as_slice()));
+    fn strings(o: &Object, hit: &dyn Fn(&[u8]) -> bool) -> bool {
+        match o {
+            Object::String(b, _) | Object::Name(b) => hit(b),
+            Object::Array(a) => a.iter().any(|o| strings(o, hit)),
+            Object::Dictionary(d) => d.iter().any(|(_, o)| strings(o, hit)),
+            Object::Stream(s) => s.dict.iter().any(|(_, o)| strings(o, hit)),
+            _ => false,
+        }
+    }
+    strings(obj, &hit) || matches!(obj, Object::Stream(s) if doc.stream_data(s).is_ok_and(|b| hit(&b)))
+}
+
+fn collect_used(doc: &Doc, id: ObjectId, out: &mut HashSet<ObjectId>, depth: usize) {
+    if depth > 64 || !out.insert(id) {
+        return;
+    }
+    let Some(obj) = doc.d.objects.get(&id) else { return };
+    let mut refs = vec![];
+    collect_refs(obj, &mut refs);
+    for r in refs {
+        collect_used(doc, r, out, depth + 1);
+    }
+}
+
+fn collect_refs(obj: &Object, out: &mut Vec<ObjectId>) {
+    match obj {
+        Object::Reference(r) => out.push(*r),
+        Object::Array(a) => a.iter().for_each(|o| collect_refs(o, out)),
+        Object::Dictionary(d) => d.iter().for_each(|(k, o)| {
+            if k.as_slice() != b"Parent" {
+                collect_refs(o, out);
+            }
+        }),
+        Object::Stream(s) => s.dict.iter().for_each(|(k, o)| {
+            if k.as_slice() != b"Parent" {
+                collect_refs(o, out);
+            }
+        }),
+        _ => {}
+    }
+}
+
+/// Copies a page and everything it uses into `target`, without the source page tree.
+fn import_page(target: &mut Doc, src: &Doc, page: ObjectId) -> Result<ObjectId> {
+    fn copy_obj(target: &mut Doc, src: &Doc, old: ObjectId, map: &mut HashMap<ObjectId, ObjectId>) -> Result<ObjectId> {
+        if let Some(&new) = map.get(&old) {
+            return Ok(new);
+        }
+        let new = target.d.new_object_id();
+        map.insert(old, new);
+        let mut obj = src.d.get_object(old).map_err(crate::doc::err)?.clone();
+        remap_refs(&mut obj, target, src, map)?;
+        target.d.objects.insert(new, obj);
+        Ok(new)
+    }
+    fn remap_refs(obj: &mut Object, target: &mut Doc, src: &Doc, map: &mut HashMap<ObjectId, ObjectId>) -> Result<()> {
+        match obj {
+            Object::Reference(r) => {
+                let old = *r;
+                if !src.d.objects.contains_key(&old) {
+                    *obj = Object::Null;
+                    return Ok(());
+                }
+                *r = copy_obj(target, src, old, map)?;
+            }
+            Object::Array(a) => {
+                for o in a {
+                    remap_refs(o, target, src, map)?;
+                }
+            }
+            Object::Dictionary(d) => {
+                for (_, o) in d.iter_mut() {
+                    remap_refs(o, target, src, map)?;
+                }
+            }
+            Object::Stream(s) => {
+                for (_, o) in s.dict.iter_mut() {
+                    remap_refs(o, target, src, map)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    let mut map = HashMap::new();
+    let new_page = copy_obj(target, src, page, &mut map)?;
+    // The new document owns the page tree.
+    if let Ok(d) = target.dict_mut(new_page) {
+        d.remove(b"Parent");
+    }
+    Ok(new_page)
+}
+
 fn distinct(img: &image::RgbaImage) -> usize {
     let mut s = std::collections::HashSet::new();
     for p in img.pixels().step_by(7) {
@@ -171,39 +361,67 @@ fn distinct(img: &image::RgbaImage) -> usize {
     s.len()
 }
 
+fn kept_page_has_hidden_data(src: &Doc, page_id: ObjectId) -> Result<bool> {
+    let mut tmp = Doc::blank();
+    let id = import_page(&mut tmp, src, page_id)?;
+    tmp.set_pages(&[id])?;
+    let bytes = tmp.save()?;
+    Ok(crate::clean::find(&bytes, None)?
+        .into_iter()
+        .any(|f| SHARED_CLEAN.contains(&f.part)))
+}
+
 /// Fails closed: any doubt withholds the file.
 fn verify(
     bytes: &[u8],
-    pages: usize,
+    source: &crate::render::View,
+    redacted: &HashSet<usize>,
     dpi: f32,
     c: [u8; 4],
     boxes: &[Vec<[u32; 4]>],
     forbidden: &[String],
 ) -> Result<()> {
     let v = Pdfium::get()?.open(bytes.to_vec(), None)?;
-    if v.pages != pages {
+    if v.pages != source.pages {
         return Err(FfError::verify("pages are missing from the redacted copy"));
     }
-    for (p, bs) in boxes.iter().enumerate() {
-        if !v.text(p)?.plain().trim().is_empty() {
-            return Err(FfError::verify("text survived in the redacted copy"));
-        }
-        if bs.is_empty() {
-            continue;
-        }
-        let img = v.render(p, dpi)?;
-        for b in bs {
-            // Interior pixels must be the fill; the outermost ring may blend with neighbours.
-            for y in b[1] + 2..b[3].saturating_sub(2).min(img.height()) {
-                for x in b[0] + 2..b[2].saturating_sub(2).min(img.width()) {
-                    let q = img.get_pixel(x, y);
-                    if (0..3).any(|i| q[i].abs_diff(c[i]) > 24) {
-                        return Err(FfError::verify(format!(
-                            "a marked area on page {} is still visible",
-                            p + 1
-                        )));
+    for p in 0..v.pages {
+        if redacted.contains(&p) {
+            if !v.text(p)?.plain().trim().is_empty() {
+                return Err(FfError::verify("text survived in the redacted copy"));
+            }
+            let bs = &boxes[p];
+            if bs.is_empty() {
+                continue;
+            }
+            let img = v.render(p, dpi)?;
+            for b in bs {
+                // Interior pixels must be the fill; the outermost ring may blend with neighbours.
+                for y in b[1] + 2..b[3].saturating_sub(2).min(img.height()) {
+                    for x in b[0] + 2..b[2].saturating_sub(2).min(img.width()) {
+                        let q = img.get_pixel(x, y);
+                        if (0..3).any(|i| q[i].abs_diff(c[i]) > 24) {
+                            return Err(FfError::verify(format!(
+                                "a marked area on page {} is still visible",
+                                p + 1
+                            )));
+                        }
                     }
                 }
+            }
+        } else {
+            // Kept pages must look the same as before.
+            let (sw, sh) = source.size(p)?;
+            let k = (1000.0 / sw.max(sh)).min(1.5);
+            let (w, h) = (((sw * k) as u32).max(1), ((sh * k) as u32).max(1));
+            let (a, b) = (source.tile(p, k, 0, 0, w, h, false)?, v.tile(p, k, 0, 0, w, h, false)?);
+            let other = a
+                .pixels()
+                .zip(b.pixels())
+                .filter(|(a, b)| (0..3).any(|i| a[i].abs_diff(b[i]) > 8))
+                .count();
+            if other > (w as usize * h as usize / 200).max(8) {
+                return Err(FfError::verify(format!("a kept page changed on page {}", p + 1)));
             }
         }
     }
@@ -219,7 +437,10 @@ fn verify(
         return Err(FfError::verify("unexpected document data survived"));
     }
     // The second look is the one used for any file, and knows nothing about how this one was made.
-    if let Some(f) = crate::clean::find(bytes, None)?.first() {
+    if let Some(f) = crate::clean::find(bytes, None)?
+        .into_iter()
+        .find(|f| SHARED_CLEAN.contains(&f.part))
+    {
         return Err(FfError::verify(format!(
             "hidden data was found in the result: {:?}",
             f.part
@@ -559,9 +780,32 @@ pub fn contains(d: &Doc, raw: &[u8], terms: &[String]) -> bool {
             .any(|o| strings(o, &hit) || matches!(o, Object::Stream(s) if d.stream_data(s).is_ok_and(|b| hit(&b))))
 }
 
-/// Removes active actions, attachments, hidden data and identifying metadata, keeping the visible pages.
+/// Parts that must never survive a redacted copy.
+const SHARED_CLEAN: [ff_core::CleanPart; 13] = [
+    ff_core::CleanPart::Details,
+    ff_core::CleanPart::PictureDetails,
+    ff_core::CleanPart::Attachments,
+    ff_core::CleanPart::Comments,
+    ff_core::CleanPart::Forms,
+    ff_core::CleanPart::Scripts,
+    ff_core::CleanPart::Thumbnails,
+    ff_core::CleanPart::HiddenLayers,
+    ff_core::CleanPart::HiddenText,
+    ff_core::CleanPart::OutsidePage,
+    ff_core::CleanPart::Signatures,
+    ff_core::CleanPart::EarlierVersions,
+    ff_core::CleanPart::Covered,
+];
+
+/// Removes active actions, attachments and identifying metadata, keeping the visible pages.
 pub fn sanitise(doc: &mut Doc) -> Result<()> {
     crate::clean::clean(doc, &crate::clean::USUAL)
+}
+
+/// Stronger cleaning for redaction: removes hidden page data and forms that must not survive a
+/// redacted copy.
+fn sanitise_for_redaction(doc: &mut Doc) -> Result<()> {
+    crate::clean::clean(doc, &SHARED_CLEAN)
 }
 
 #[cfg(test)]

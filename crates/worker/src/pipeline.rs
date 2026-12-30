@@ -2239,7 +2239,7 @@ pub fn edit_doc(c: &Context, mut d: Doc, op: &Operation) -> Result<Doc> {
             if searchable.is_empty() {
                 d.warn(
                     "text-became-pixels",
-                    "the redacted copy is made of page pictures; run text recognition to search it",
+                    "the redacted pages are saved as pictures; run text recognition to search them",
                 );
             } else {
                 recognise_cleaned(c, &mut d, &b, &marks, searchable)?;
