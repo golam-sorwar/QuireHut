@@ -2,6 +2,14 @@
 
 <ReleaseSummary />
 
+## Fixed in 1.3.3 {#new-in-1-3-3}
+
+<AvailabilityNotice min="1.3.3" />
+
+- **Interrupted batches:** Resuming a batch keeps your earlier files and results. If a name is taken, **Replace** saves a numbered copy instead. Finished and cancelled items are not repeated.
+- **Recovered scans:** A scan that can’t open stays available, so you can try again.
+- **Recovery copies:** If QuireHut can’t clear them, it warns you and tries to restore the previous setting. Some copies may already be gone.
+
 ## Changes in 1.3.2 {#new-in-1-3-2}
 
 <AvailabilityNotice min="1.3.2" />

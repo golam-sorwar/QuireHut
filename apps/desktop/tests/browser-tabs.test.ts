@@ -18,7 +18,6 @@ function setup(platform?: string, observed?: Map<HTMLElement, () => void>) {
     render(snapshot: object, failed: boolean): void;
     updateResources(snapshot: object): void;
     updatePage(snapshot: object): void;
-    articleReceipt(message: string): void;
     ownerDisconnected(): void;
     updateOrigin(snapshot: object): void;
     downloadChanged(event: { id: string; download: object | null }): void;
@@ -199,6 +198,58 @@ describe('Reader keyboard navigation', () => {
     expect(filter.value).toBe('');
   });
 
+  it('leaves Home and End to typed text and moves up from the All tabs filter to the last match', () => {
+    const { click, el, dom, press, sent, action } = setup();
+    click('#resources');
+    const filter = el('#quickFilter') as HTMLInputElement;
+    press('End');
+    expect(dom.document.activeElement === el('#allTabs ' + action('select-tab:52'))).toBe(true);
+    filter.focus();
+    filter.value = 'example';
+    filter.dispatchEvent(new dom.Event('input'));
+    expect(press('Home')).toBe(true);
+    expect(press('End')).toBe(true);
+    expect(dom.document.activeElement === filter).toBe(true);
+    press('ArrowUp');
+    expect(dom.document.activeElement === el('#allTabs ' + action('select-tab:52'))).toBe(true);
+    press('Escape');
+    expect(dom.document.activeElement === el('#resources')).toBe(true);
+    expect(sent).toEqual([]);
+  });
+
+  it('keeps focus on New private tab when the session popup updates', () => {
+    const { click, el, dom, press, render, reader, sent } = setup();
+    click('#identity');
+    render({ theme: 'dark' });
+    expect(dom.document.activeElement === el('#profilePopup [data-action="new-private"]')).toBe(true);
+    render({ readers: [{ ...reader, live: true }] });
+    expect(el('#profilePopup h2').textContent).toBe('Session 47');
+    expect(dom.document.activeElement === el('#profilePopup [data-action="new-private"]')).toBe(true);
+    press('Escape');
+    expect(dom.document.activeElement === el('#identity')).toBe(true);
+    expect(sent).toEqual([]);
+  });
+
+  it('returns from settings to the opener unless it disappeared', () => {
+    const { click, el, dom, press, render, nav } = setup();
+    click('#reading');
+    expect(dom.document.activeElement === el('#readerSpacing')).toBe(true);
+    el('#settingsSearch').focus();
+    press('Escape');
+    expect(dom.document.activeElement === el('#reading')).toBe(true);
+    const home = { active: null, nav: { ...nav, current: null } };
+    render(home);
+    click('#customize');
+    expect(dom.document.activeElement === el('#blankStart')).toBe(true);
+    el('#settingsSearch').focus();
+    press('Escape');
+    expect(dom.document.activeElement === el('#customize')).toBe(true);
+    click('#customize');
+    render({ ...home, blankStart: true });
+    click('#closeSettings');
+    expect(dom.document.activeElement === el('#moreTools')).toBe(true);
+  });
+
   it('searches settings over a page and restores browsing when the panel closes', () => {
     const { click, el, dom, sent, render, nav, press } = setup();
     render({ active: null, nav: { ...nav, loading: true } });
@@ -221,6 +272,7 @@ describe('Reader keyboard navigation', () => {
     expect(filter.value).toBe('');
     expect(el('#preferences').hidden).toBe(false);
     press('Escape');
+    expect(dom.document.activeElement === el('#moreTools')).toBe(true);
     expect(sent).toEqual(['overlay-open', 'reader-spacing:loose', 'overlay-close']);
   });
 
@@ -1011,6 +1063,7 @@ describe('Browser tabs and library', () => {
     key('f');
     const field = el('#findText') as HTMLInputElement;
     expect(dom.document.activeElement === field).toBe(true);
+    expect(field.dir).toBe('auto');
     field.value = '例: 🌿';
     field.dispatchEvent(new dom.Event('input'));
     expect(sent).toEqual([]);
@@ -1800,26 +1853,183 @@ describe('Browser chrome Slice 1 theme, a11y, fixture gating, and streamlined re
     expect(sent.length).toBe(before);
   });
 
+  it('sends the article once, offers Retry after a timeout and shows the acknowledged revision', () => {
+    const { dom, el, click, render, readers, sent, address } = setup();
+    const article = { active: 'Web', resources: false, readers, studioSource: '47:3' };
+    const button = el('#sendStudio') as unknown as HTMLButtonElement;
+    render(article);
+    click('#moreTools');
+    button.focus();
+    expect(button.textContent).toBe('Send to Markdown Studio');
+    button.click();
+    button.click();
+    expect(sent).toEqual(['send-studio:47:3']);
+    expect(dom.document.activeElement).toBe(el('#moreTools'));
+    expect(button.disabled).toBe(true);
+    expect(button.dataset.action).toBeUndefined();
+    expect(el('#studioStatus').textContent).toContain('Sending');
+    render({ ...article, studioState: 'pending', studioNotice: 'Check Markdown Studio for your text.' });
+    expect(button.textContent).toContain('Sending');
+    button.click();
+    dom.updateResources({ ...article, studioState: 'retry' });
+    expect(el('#studioStatus').textContent).toContain('Retry');
+    expect(button.textContent).toContain('Retry');
+    button.click();
+    button.click();
+    expect(sent).toEqual(['send-studio:47:3', 'send-studio:47:3']);
+    dom.updateResources({ ...article, studioState: 'pending' });
+    address.focus();
+    address.value = 'বাংলা 日本語';
+    address.setSelectionRange(1, 4);
+    dom.updateResources({ ...article, studioState: 'opened' });
+    expect(el('#studioStatus').textContent).toContain('Save your document before closing.');
+    expect(dom.document.activeElement).toBe(address);
+    expect(address.value).toBe('বাংলা 日本語');
+    expect(address.selectionEnd).toBe(4);
+    expect(button.textContent).toBe('Show in Markdown Studio');
+    click('#moreTools');
+    button.focus();
+    dom.updateResources({ ...article, studioState: 'durable' });
+    expect(dom.document.activeElement).toBe(button);
+    expect(el('#studioStatus').textContent).toContain('A recovery copy is available.');
+    dom.updateResources({ ...article, studioState: 'opened' });
+    expect(el('#studioStatus').textContent).not.toContain('A recovery copy is available.');
+    expect(button.textContent).toBe('Show in Markdown Studio');
+    button.click();
+    button.click();
+    expect(sent.filter((message) => message.startsWith('show-studio:'))).toHaveLength(1);
+    expect(sent.at(-1)).toBe('show-studio:47:3');
+    expect(dom.document.activeElement).toBe(el('#moreTools'));
+    dom.updateResources({ ...article, studioState: 'closed' });
+    expect(button.hidden).toBe(true);
+    expect(button.dataset.action).toBeUndefined();
+    expect(el('#studioStatus').textContent).toContain('Reload');
+    render({ ...article, studioSource: '47:4' });
+    dom.updateResources({ ...article, studioState: 'durable' });
+    expect(button.dataset.action).toBe('send-studio:47:4');
+    expect(el('#studioStatus').hidden).toBe(true);
+  });
+
+  it('pauses Reader while the previous article is sending without consuming the next review', () => {
+    const { dom, nav, readers, render, click, el, sent, address } = setup();
+    const review = { active: null, resources: false, readers, nav: { ...nav, review: 'https://example.org/next' } };
+    render({ ...review, studioState: 'pending' });
+    expect(el('#sendStudio').hidden).toBe(true);
+    click('#read');
+    expect(sent).toEqual([]);
+    expect(el('#message').textContent).toContain('Waiting for Markdown Studio');
+    dom.updateResources({ ...review, studioState: null });
+    expect(el('#message').textContent).not.toContain('Waiting for Markdown Studio');
+    click('#read');
+    expect(sent).toEqual(['read:1']);
+    render({ ...review, nav: { ...review.nav, serial: 2 }, studioState: 'pending' });
+    address.value = 'example.net';
+    address.dispatchEvent(new dom.Event('input'));
+    dom.updateResources({ ...review, studioState: null });
+    click('#read');
+    expect(sent).toEqual(['read:1']);
+    expect(el('#message').textContent).toContain('edited address');
+  });
+
+  it('allows a retry from a remembered external review only at the original address', () => {
+    const { reader, nav, render, click, el, sent } = setup();
+    const review = {
+      active: null,
+      readers: [{ ...reader, loaded: false, suspended: true }],
+      studioSource: '47:3',
+      studioState: 'retry',
+      nav: { ...nav, review: nav.current, external: true, remembered: true, handoff: true, canHandoff: true },
+    };
+    render(review);
+    expect(el('#read').hidden).toBe(true);
+    expect(el('#sendStudio').hidden).toBe(false);
+    click('#sendStudio');
+    expect(sent).toEqual(['send-studio:47:3']);
+    render({ ...review, nav: { ...review.nav, serial: 2, shortened: true } });
+    expect(el('#sendStudio').hidden).toBe(true);
+  });
+
+  it('retries an unloaded article only during its unchanged address review without opening the site', () => {
+    const { dom, reader, nav, render, click, el, address, sent } = setup();
+    const article = {
+      active: null,
+      resources: false,
+      readers: [{ ...reader, loaded: false, suspended: true }],
+      studioSource: '47:3',
+    };
+    const review = { ...article, nav: { ...nav, current: null, review: nav.current, interactive: true } };
+    render({ ...review, studioState: 'retry' });
+    expect(el('#sendStudio').hidden).toBe(false);
+    expect(el('#message').textContent).toContain('Retry');
+    click('#moreTools');
+    click('#sendStudio');
+    const read = el('#read') as unknown as HTMLButtonElement;
+    expect(read.disabled).toBe(true);
+    read.click();
+    render({ ...review, studioState: 'pending' });
+    expect(dom.document.activeElement).toBe(el('#moreTools'));
+    click('#sendStudio');
+    dom.updateResources({ ...article, studioState: 'retry' });
+    expect(read.disabled).toBe(false);
+    expect(el('#sendStudio').dataset.action).toBe('send-studio:47:3');
+    dom.updateResources({ ...article, studioState: 'opened' });
+    expect(el('#sendStudio').dataset.action).toBe('show-studio:47:3');
+    click('#moreTools');
+    click('#sendStudio');
+    address.focus();
+    address.value = 'example.net';
+    address.dispatchEvent(new dom.Event('input'));
+    dom.updateResources({ ...article, studioState: 'durable' });
+    expect(read.disabled).toBe(true);
+    expect(el('#sendStudio').hidden).toBe(true);
+    expect(el('#message').textContent).toContain('edited address');
+    expect(address.value).toBe('example.net');
+    click('#sendStudio');
+    expect(sent).toEqual(['send-studio:47:3', 'show-studio:47:3']);
+  });
+
+  it('withdraws Show on a passive update without leaving focus on the hidden action', () => {
+    const { dom, readers, render, click, el, sent } = setup();
+    const article = { active: 'Web', resources: false, readers, studioSource: '47:3', studioState: 'durable' };
+    render(article);
+    click('#moreTools');
+    el('#sendStudio').focus();
+    expect(el('#sendStudio').dataset.action).toBe('show-studio:47:3');
+    dom.updateResources({ ...article, studioSource: null, studioState: null });
+    expect(dom.document.activeElement).toBe(el('#moreTools'));
+    expect(el('#sendStudio').hidden).toBe(true);
+    expect(el('#sendStudio').dataset.action).toBeUndefined();
+    dom.updateResources({ ...article, studioState: 'opened' });
+    expect(el('#sendStudio').dataset.action).toBe('show-studio:47:3');
+    dom.updateResources({ ...article, studioState: 'opened', readers: [{ ...readers[0], private: true }] });
+    expect(el('#sendStudio').hidden).toBe(true);
+    click('#sendStudio');
+    expect(sent).toEqual([]);
+  });
+
   it('drops the article action on private, inactive and superseded pages', () => {
     const { dom, el, render, reader, sent } = setup();
     const source = { studioSource: '47:3', readers: [reader] };
     render(source);
     expect(el('#sendStudio').dataset.action).toBe('send-studio:47:3');
-    dom.articleReceipt('Opened in Markdown Studio.');
-    expect(el('#studioStatus').textContent).toBe('Opened in Markdown Studio.');
+    dom.updateResources({ ...source, active: 'Web', resources: false, studioState: 'opened' });
+    expect(el('#studioStatus').textContent).toContain('Opened in Markdown Studio.');
     for (const change of [
       { readers: [{ ...reader, private: true }] },
+      { readers: [{ ...reader, live: true }] },
+      { readers: [{ ...reader, local: true }] },
       { readers: [{ ...reader, id: '52' }] },
       { active: null },
       { resources: true },
+      { libraryOpen: true },
       { studioSource: null },
     ]) {
       render({ ...source, ...change });
       expect(el('#sendStudio').hidden).toBe(true);
       expect(el('#sendStudio').dataset.action).toBeUndefined();
       el('#sendStudio').click();
-      dom.articleReceipt('Late receipt');
-      expect(el('#studioStatus').textContent).not.toContain('Late receipt');
+      dom.updateResources({ ...source, active: 'Web', resources: false, ...change, studioState: 'opened' });
+      expect(el('#studioStatus').textContent).not.toContain('Opened in Markdown Studio.');
     }
     expect(sent).toEqual([]);
   });
@@ -1833,9 +2043,12 @@ describe('Browser chrome Slice 1 theme, a11y, fixture gating, and streamlined re
       expect(el('#sendStudio').hidden).toBe(true);
       expect(el('#sendStudio').dataset.action).toBeUndefined();
       el('#sendStudio').click();
-      dom.articleReceipt('Late receipt');
+      dom.updateResources({ readers: [reader], active: 'Web', resources: false, studioSource: '47:3', studioState: 'opened' });
       expect(el('#studioStatus').hidden).toBe(false);
+      expect(el('#studioStatus').textContent).toContain('Browser lost contact with QuireHut.');
       expect(el('#studioStatus').textContent).toMatch(/copy unsaved work/i);
+      expect(el('#studioStatus').textContent).toMatch(/paste it into another document and save it before closing Browser/i);
+      expect(el('#closeStudioNotice').textContent).toBe(el('#studioStatus').textContent);
     };
     check();
     render({ active: null, readers: [] });

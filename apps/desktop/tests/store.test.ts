@@ -172,6 +172,58 @@ describe('tabs', () => {
     bridge.close();
     expect(store.leaving.value?.unsaved).toEqual([draft.name]);
   });
+  it.each(['inspect', 'open'])('keeps a recovered scan available for retry when %s fails', async (step) => {
+    const scan = { id: 'older/one', name: 'Scanned page 001.png', changes: 0, when: 1 };
+    const media = { handle: 'scan', revision: 'r', name: scan.name, bytes: 100, info: null, error: null };
+    const info = { type: 'image', format: 'png' };
+    const error = { code: 'workerCrashed' };
+    const forget = vi.fn();
+    let retry = false;
+    bridge.reply.unsaved = () => [scan];
+    bridge.reply.recover = () => ({ media });
+    bridge.reply.forget = forget;
+    bridge.reply.inspect = () => (!retry && step === 'inspect' ? { ...media, error } : { ...media, info });
+    bridge.reply.open = () => {
+      if (!retry && step === 'open') throw error;
+      return { session: 'restored', dirty: false, info, warnings: [] };
+    };
+    await store.start();
+    await store.recover(scan);
+    expect(store.leftovers.value).toEqual([scan]);
+    expect(store.tabs).toHaveLength(1);
+    expect(forget).toHaveBeenCalledWith({ handles: [media.handle] });
+    retry = true;
+    await store.recover(scan);
+    expect(store.leftovers.value).toEqual([]);
+    expect(store.active.value).toMatchObject({ title: scan.name, session: { dirty: true } });
+    bridge.close();
+    expect(store.leaving.value?.unsaved).toEqual([scan.name]);
+  });
+  it('asks before quitting or closing a recovered scan even without any edits', async () => {
+    const scan = { id: 'older/one', name: 'Scanned page 001.png', changes: 0, when: 1 };
+    const media = { handle: 'scan', revision: 'r', name: scan.name, bytes: 100, info: null, error: null };
+    const info = { type: 'image', format: 'png' };
+    bridge.reply.unsaved = () => [scan];
+    bridge.reply.recover = () => ({ media });
+    bridge.reply.inspect = () => ({ ...media, info });
+    bridge.reply.open = ({ handle }: { handle: string }) => ({ session: handle, dirty: false, info, warnings: [] });
+    await store.start();
+    await store.recover(scan);
+    expect(store.leftovers.value).toEqual([]);
+    expect(store.active.value).toMatchObject({ id: 'doc-scan', title: scan.name });
+    bridge.close();
+    expect(bridge.windowDo).not.toHaveBeenCalledWith('leave');
+    expect(store.leaving.value?.unsaved).toEqual([scan.name]);
+    store.leaving.value = null;
+    store.closeTab('doc-scan');
+    expect(store.closing.value?.id).toBe('doc-scan');
+    store.closeTab('doc-scan', true);
+    store.closing.value = null;
+    await store.openFiles([{ ...media, handle: 'on-disk', info } as OpenedFile]);
+    expect(store.hasUnsaved(store.active.value)).toBe(false);
+    bridge.close();
+    expect(bridge.windowDo).toHaveBeenCalledWith('leave');
+  });
   it('refuses a stale answer if an unsaved document changes without changing its name', async () => {
     await store.start();
     store.tabs.push(doc('first', true));

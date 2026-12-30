@@ -66,8 +66,39 @@ function runOffline(bin, args, cwd, useMacSandbox = false) {
 }
 
 // These snapshots cover the harness and its descendants, not short-lived attempts between checks.
-const canCheckSockets = process.platform === 'darwin' || process.platform === 'linux';
-function assertNoExternalSockets(rootPid, port) {
+function windowsListeners(rootPid) {
+  // Query only the test process tree. An unavailable provider must fail the check.
+  const output = execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', `
+    $ErrorActionPreference = 'Stop'
+    $processes = Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,CreationDate
+    $family = @($processes | Where-Object { $_.ProcessId -eq ${rootPid} })
+    if (!$family) { throw 'Harness process not found' }
+    for ($i = 0; $i -lt $family.Count; $i++) {
+      $parent = $family[$i]
+      foreach ($child in $processes) {
+        # A surviving child of an older process can point at a reused PID.
+        if ($child.ParentProcessId -eq $parent.ProcessId -and $child.CreationDate -ge $parent.CreationDate -and
+            $child.ProcessId -notin $family.ProcessId) { $family += $child }
+      }
+    }
+    $tree = $family.ProcessId
+    $udp = Get-NetUDPEndpoint | Where-Object { $_.OwningProcess -in $tree }
+    if ($udp) { throw 'Unexpected UDP socket' }
+    Get-NetTCPConnection | Where-Object { $_.OwningProcess -in $tree } | ForEach-Object {
+      if ($_.State -eq 'Listen') {
+        $_ | Select-Object OwningProcess,LocalAddress,LocalPort | ConvertTo-Json -Compress
+      } elseif ($_.State -ne 'Bound' -and ($_.LocalAddress -notin '127.0.0.1','::1' -or $_.RemoteAddress -notin '127.0.0.1','::1')) {
+        throw 'Unexpected non-loopback socket'
+      }
+    }
+  `], { encoding: 'utf8', timeout: 30000 });
+  return output.trim().split(/\r?\n/).filter(Boolean).map((line) => {
+    const socket = JSON.parse(line);
+    return { pid: socket.OwningProcess, name: `${socket.LocalAddress}:${socket.LocalPort}` };
+  });
+}
+
+function unixListeners(rootPid) {
   const pids = new Set([rootPid]);
   for (const pid of pids) {
     const children = spawnSync('pgrep', ['-P', String(pid)], { encoding: 'utf8' });
@@ -79,8 +110,7 @@ function assertNoExternalSockets(rootPid, port) {
   const sockets = execFileSync('lsof', ['-nP', '-a', '-p', [...pids].join(','), '-i', '-FpfPnT', '-Ts'], {
     encoding: 'utf8',
   });
-  let foundHarness = false;
-  const unexpected = [];
+  const listeners = [];
   for (const group of sockets.split(/^p/m).slice(1)) {
     const [pid, ...files] = group.split(/^f/m);
     for (const file of files) {
@@ -92,12 +122,18 @@ function assertNoExternalSockets(rootPid, port) {
       if (endpoints.length === 2) continue;
       // A bound datagram socket is not the harness listener either.
       assert.ok(/^PTCP$/m.test(file) && /^TST=LISTEN$/m.test(file), 'Unexpected unconnected socket');
-      if (!foundHarness && Number(pid) === rootPid && name === `127.0.0.1:${port}`) foundHarness = true;
-      else unexpected.push({ pid: Number(pid), name });
+      listeners.push({ pid: Number(pid), name });
     }
   }
-  assert.ok(foundHarness, 'Expected the harness loopback listener');
-  assert.deepEqual(unexpected, [], 'Unexpected listening sockets');
+  return listeners;
+}
+
+function assertNoExternalSockets(rootPid, port) {
+  const listeners = process.platform === 'win32' ? windowsListeners(rootPid) : unixListeners(rootPid);
+  const harness = listeners.findIndex(({ pid, name }) => pid === rootPid && name === `127.0.0.1:${port}`);
+  assert.notEqual(harness, -1, 'Expected the harness loopback listener');
+  listeners.splice(harness, 1);
+  assert.deepEqual(listeners, [], 'Unexpected listening sockets');
 }
 
 const work = mkdtempSync(join(tmpdir(), 'qh-offline-'));
@@ -317,24 +353,21 @@ with ZipFile('example.xlsx','a') as book:
       assert.equal(view.status.apiRunning, false, 'Email Sandbox API must not start before asked');
     }
     const { project } = await post('/call', { do: 'mailNewProject', name: 'Local test' });
-    if (canCheckSockets) assertNoExternalSockets(server.pid, port);
-    else console.warn(`Socket snapshots not checked on ${process.platform}.`);
+    assertNoExternalSockets(server.pid, port);
     await post('/call', { do: 'mailStartSmtp', project: project.id });
     try {
       const sample = await post('/call', { do: 'mailSendSample', project: project.id, to: 'sample@example.test' });
       assert.equal(sample.accepted, true);
       // The disposable project's SMTP listener must be detected, and it must be the only extra one.
-      if (canCheckSockets) {
-        assert.throws(() => assertNoExternalSockets(server.pid, port), {
-          code: 'ERR_ASSERTION',
-          actual: [{ pid: server.pid, name: `127.0.0.1:${project.smtpPort}` }],
-        });
-      }
+      assert.throws(() => assertNoExternalSockets(server.pid, port), {
+        code: 'ERR_ASSERTION',
+        actual: [{ pid: server.pid, name: `127.0.0.1:${project.smtpPort}` }],
+      });
     } finally {
       await post('/call', { do: 'mailStopSmtp', project: project.id });
     }
     record('Test Email', 'capture a sample on loopback only');
-    if (canCheckSockets) assertNoExternalSockets(server.pid, port);
+    assertNoExternalSockets(server.pid, port);
   }
 
   console.log(`\nLocal checks passed (${results.length} checks). External connection attempts were not counted.`);

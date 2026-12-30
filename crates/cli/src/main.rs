@@ -68,7 +68,7 @@ struct Common {
     /// Save resumable job state to this JSON file without secrets or document content
     #[arg(long)]
     state: Option<PathBuf>,
-    /// Retry only failed or interrupted items from a previously saved state file
+    /// Retry failed or interrupted items from saved state. Replace keeps numbered copies on retry
     #[arg(long)]
     retry_failed: Option<PathBuf>,
 }
@@ -1386,6 +1386,11 @@ fn run(mut cmd: Cmd) -> Result<bool> {
     let pattern = c.name.clone().unwrap_or(pattern);
     validate_pattern(&pattern)?;
     let (conflict, speed): (Conflict, Resource) = (parse(&c.conflict, "conflict rule")?, parse(&c.speed, "speed")?);
+    let conflict = if c.retry_failed.is_some() {
+        ff_jobs::queue::resumed_conflict(conflict)
+    } else {
+        conflict
+    };
     for s in &steps {
         let k = s
             .first()
@@ -1471,7 +1476,7 @@ fn run(mut cmd: Cmd) -> Result<bool> {
                 Target::Folder(out.clone(), conflict)
             },
             private: vec![],
-            number: None,
+            resumed_number: None,
         }
     };
     let items: Vec<Item> = if combine {
@@ -1575,7 +1580,7 @@ fn run(mut cmd: Cmd) -> Result<bool> {
     let q = Queue::new(
         worker()?,
         s.0.clone(),
-        Box::new(move |e| {
+        Box::new(move |e, _| {
             let _ = tx.send(e);
         }),
     );
@@ -1726,7 +1731,7 @@ fn run(mut cmd: Cmd) -> Result<bool> {
             })
         );
     }
-    q.close();
+    q.close(None);
     Ok(r.state == JobState::Completed && met)
 }
 

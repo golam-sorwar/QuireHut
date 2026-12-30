@@ -4,6 +4,20 @@ use super::{library, resources, Page, Tabs};
 use std::time::Instant;
 use tauri::Url;
 
+pub(super) struct ArticleTransfer {
+    pub id: String,
+    pub state: ArticleState,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum ArticleState {
+    Pending(Instant),
+    Retry,
+    Opened,
+    Durable,
+    Closed,
+}
+
 pub(super) struct Tab<V> {
     pub id: u64,
     pub private: bool,
@@ -17,7 +31,7 @@ pub(super) struct Tab<V> {
     #[cfg(target_os = "linux")]
     pub palette: std::cell::Cell<Option<(ff_broker::Theme, u8, u8)>>,
     pub markdown: Option<String>,
-    pub transfer: Option<String>,
+    pub transfer: Option<ArticleTransfer>,
     pub project: Option<super::project::Project>,
     pub document: u64,
     pub history: Vec<Url>,
@@ -59,18 +73,33 @@ impl<V> Tab<V> {
         let url = self.url()?;
         library::clean(url).filter(|clean| clean == url)
     }
+    pub fn article_deadline(&self) -> Option<Instant> {
+        match self.transfer.as_ref()?.state {
+            ArticleState::Pending(until) => Some(until),
+            _ => None,
+        }
+    }
     fn eligible(&self, active: u64, split: Option<u64>) -> bool {
         self.id != active
             && split != Some(self.id)
             && !self.pinned
             && !self.keep
+            && self.article_deadline().is_none()
             && self.view.is_some()
             && self.restorable().is_some()
     }
     pub(super) fn unload(&mut self) {
         self.view = None;
-        self.markdown = None;
-        self.transfer = None;
+        // An opened document is not necessarily recoverable. Until it is,
+        // retain the original text and identity for retry without a new fetch.
+        if self
+            .transfer
+            .as_ref()
+            .is_none_or(|t| matches!(t.state, ArticleState::Durable | ArticleState::Closed))
+        {
+            self.markdown = None;
+            self.transfer = None;
+        }
         self.inactive_since = None;
         self.suspended = true;
     }
@@ -251,6 +280,18 @@ impl<V> Readers<V> {
         let mut loaded = 0;
         let mut oldest = None;
         for (index, tab) in self.slots.iter_mut().enumerate() {
+            if let Some(transfer) = &mut tab.transfer {
+                if matches!(transfer.state, ArticleState::Pending(until) if now >= until) {
+                    transfer.state = ArticleState::Retry;
+                }
+                // Show still needs the original text during an active wake review.
+                if matches!(transfer.state, ArticleState::Durable | ArticleState::Closed)
+                    && tab.id != self.active
+                    && !tab.loaded()
+                {
+                    tab.unload();
+                }
+            }
             loaded += usize::from(tab.loaded());
             if tab.eligible(self.active, self.split) {
                 let since = *tab.inactive_since.get_or_insert(now);
