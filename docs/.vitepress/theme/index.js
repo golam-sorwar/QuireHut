@@ -10,6 +10,7 @@ import PageKicker from './PageKicker.vue'
 import ReleaseSummary from './ReleaseSummary.vue'
 import SiteFooter from './SiteFooter.vue'
 import TechnicalNote from './TechnicalNote.vue'
+import { restoreStill } from './motion.js'
 import './tokens.css'
 import './style.css'
 
@@ -58,6 +59,7 @@ export default {
   extends: DefaultTheme,
   setup() {
     onMounted(() => {
+      restoreStill()
       window.addEventListener('vite:preloadError', followUpdate)
       try {
         if (!sessionStorage.getItem(SEARCH)) return

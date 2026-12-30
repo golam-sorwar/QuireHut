@@ -85,6 +85,8 @@ const close = () => dialog.value?.close()
 const back = () => close()
 
 onMounted(async () => {
+  // Safari does not focus a button that is clicked, and the dialog would have nothing to go back to.
+  if (document.activeElement === document.body) document.querySelector('.VPNavBarSearch button')?.focus({ preventScroll: true })
   dialog.value.showModal()
   field.value.focus()
   // The back button of a phone closes the search instead of leaving the page.

@@ -89,6 +89,19 @@ export default defineConfig({
         state.tokens.splice(end, 0, block('</div>\n<PageCards />\n'))
         state.tokens.splice(start, 0, block('<div class="q-head">\n<PageKicker />\n'))
       })
+      // One card for each subject below the list of features, instead of one long column of links.
+      md.core.ruler.push('guide-index', state => {
+        if (state.env.relativePath !== 'tools.md') return
+        const block = content => Object.assign(new state.Token('html_block', '', 0), { content })
+        let open = false
+        state.tokens = state.tokens.flatMap(token => {
+          if (token.type !== 'heading_open' || token.tag !== 'h3') return [token]
+          const before = block(open ? '</section>\n<section>\n' : '<div class="q-guide-index">\n<section>\n')
+          open = true
+          return [before, token]
+        })
+        if (open) state.tokens.push(block('</section>\n</div>\n'))
+      })
       const docsDir = fileURLToPath(new URL('..', import.meta.url))
       const dimCache = new Map()
       const readImageSize = (src) => {

@@ -807,7 +807,7 @@ header {
     .system-care
     :is(
       nav [aria-selected='true'],
-      .room-scene .figure,
+      .room-scene .icon-frame,
       .room-scene .fact,
       .tasks .choice,
       .tasks .trail h2,
