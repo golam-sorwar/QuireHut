@@ -90,6 +90,8 @@ When you compare or clean tables:
 - **Videos from newer phones** may use a format called HEVC. You can take out the sound or copy the video, but not convert or trim it. To avoid this, choose the most compatible format in your phone's camera settings.
 - **Editing.** You can cut, join and add sound. There is no timeline with several layers.
 - **Removing the background of a video** needs an evenly lit green or blue wall.
+- **The screen overlay** is on only on Mac. On Windows and Linux it is off and hasn't been tested. It takes areas and whole screens. Windows are taken with the system picker.
+- **Covering private data** is done by hand. QuireHut does not look for private details in a picture.
 - **Recording computer sound**, or only part of the screen, is not available on Mac or Linux. It hasn't been tested on a real Windows computer.
 - **On Linux**, a recording must be repaired in QuireHut before you play or edit it.
 
