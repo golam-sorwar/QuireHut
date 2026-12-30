@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.1 · Fixes after a review
+
+- Email Sandbox reads an HTML message with comments, scripts or styles that never close about as fast as any other message of its size. Before, one of 800 KB could take half a minute.
+
 ## 1.3.0 · Studios, notes and a Browser
 
 Everything since 1.1.0. Version 1.2.0 was never published, so its changes are here too.
