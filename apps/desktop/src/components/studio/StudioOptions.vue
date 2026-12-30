@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, ref } from 'vue';
 import type { Options } from '@/lib/studio/document';
 import type { Mode } from '@/lib/studio/engine';
+import { forgetSchema, saveSchema, savedSchemas, type SavedSchema } from '@/lib/studio/library';
 defineProps<{ mode: Mode }>();
 const o = defineModel<Options>({ required: true });
 const comparison = computed({
@@ -11,6 +12,35 @@ const comparison = computed({
     o.value.mergePatch = value === 'Merge Patch';
   },
 });
+// Schemas kept on this computer, shared by every check and document that asks for them.
+const picked = ref(''),
+  name = ref(''),
+  note = ref(''),
+  saved = ref<SavedSchema[]>(savedSchemas());
+function refresh() {
+  saved.value = savedSchemas();
+  picked.value = '';
+}
+function load() {
+  const found = saved.value.find((s) => s.name === picked.value);
+  if (found) o.value.schema = found.text;
+}
+function keep() {
+  try {
+    saveSchema(name.value, o.value.schema);
+    note.value = 'Saved “' + name.value.trim() + '”.';
+    name.value = '';
+    refresh();
+  } catch (e) {
+    note.value = e instanceof Error ? e.message : String(e);
+  }
+}
+function forget() {
+  if (forgetSchema(picked.value)) {
+    note.value = 'Forgot “' + picked.value + '”.';
+    refresh();
+  }
+}
 </script>
 <template>
   <div class="opts">
@@ -128,8 +158,8 @@ const comparison = computed({
     </template>
     <slot />
     <label v-if="mode === 'Format'" class="schema"
-      >Local JSON Schema · 2020-12 subset: type, properties, required, items, additionalProperties, boolean schemas, $defs and
-      local $ref
+      >Local JSON Schema · 2020-12 subset: type, properties, required, items, additionalProperties, enum, boolean schemas, $defs
+      and local $ref
       <textarea
         v-model="o.schema"
         aria-label="Local JSON Schema"
@@ -138,6 +168,16 @@ const comparison = computed({
         spellcheck="false"
       />
     </label>
+    <div v-if="mode === 'Format'" class="saved">
+      <select v-model="picked" aria-label="Saved schemas" @change="load">
+        <option value="">Use a saved schema…</option>
+        <option v-for="s in saved" :key="s.name" :value="s.name">{{ s.name }}</option>
+      </select>
+      <input v-model="name" aria-label="Name for the schema" placeholder="Name" maxlength="80" autocomplete="off" />
+      <button :disabled="!o.schema || !name.trim()" @click="keep">Save</button>
+      <button :disabled="!picked" @click="forget">Forget</button>
+      <span v-if="note" role="status">{{ note }}</span>
+    </div>
   </div>
 </template>
 <style scoped>
@@ -151,5 +191,12 @@ const comparison = computed({
 .schema textarea {
   width: 100%;
   resize: vertical;
+}
+.saved {
+  flex-basis: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 </style>

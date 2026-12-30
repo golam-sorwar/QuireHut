@@ -860,3 +860,66 @@ export function inspectJwtDetailed(raw: string, referenceMs: number = Date.now()
     error: null,
   };
 }
+
+/* The key of a signature check is used once for one comparison and never kept, shown or sent. */
+
+export interface JwtSignatureVerdict {
+  state: 'verified' | 'mismatch' | 'unsupported' | 'incomplete';
+  message: string;
+}
+
+function signatureBytes(seg: string): Uint8Array | null {
+  if (!/^[A-Za-z0-9_-]*={0,2}$/.test(seg)) return null;
+  try {
+    const padded = seg.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (seg.length % 4)) % 4);
+    const bin = atob(padded);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+    return bytes;
+  } catch {
+    return null;
+  }
+}
+
+const HMAC_HASH: Record<string, 'SHA-256' | 'SHA-384' | 'SHA-512'> = {
+  HS256: 'SHA-256',
+  HS384: 'SHA-384',
+  HS512: 'SHA-512',
+};
+
+/** Checks the pasted token's signature against the pasted key with the system's own HMAC, fully offline. */
+export async function verifyJwtSignature(raw: string, key: string): Promise<JwtSignatureVerdict> {
+  const token = raw.trim().replace(/^Bearer\s+/i, '');
+  const parts = token.split('.');
+  if (parts.length !== 3 || !parts[2]) return { state: 'incomplete', message: 'This token has no signature to check.' };
+  if (!key) return { state: 'incomplete', message: 'Enter the shared key to check the signature.' };
+  if (key.length > 4096) return { state: 'incomplete', message: 'Use a key of up to 4,096 characters.' };
+  if (!globalThis.crypto?.subtle) return { state: 'unsupported', message: 'This system cannot check signatures.' };
+  const [head, body, sign] = parts as [string, string, string];
+  const header = decodeB64UrlSegment(head);
+  if (!header.ok) return { state: 'incomplete', message: 'The token header ' + header.error };
+  let algorithm: unknown;
+  try {
+    algorithm = (JSON.parse(header.text) as Record<string, unknown> | null)?.alg;
+  } catch {
+    return { state: 'incomplete', message: 'The token header is not valid JSON.' };
+  }
+  const hash = HMAC_HASH[typeof algorithm === 'string' ? algorithm : ''];
+  if (!hash)
+    return {
+      state: 'unsupported',
+      message:
+        'This page checks HS256, HS384 and HS512 signatures only.' +
+        (typeof algorithm === 'string' ? ' This token states ' + algorithm + '.' : ' This token states no algorithm.'),
+    };
+  const bytes = signatureBytes(sign);
+  if (!bytes) return { state: 'incomplete', message: 'The signature is not valid Base64URL.' };
+  const encoder = new TextEncoder();
+  const secret = await crypto.subtle.importKey('raw', encoder.encode(key), { name: 'HMAC', hash }, false, ['sign']);
+  const expected = new Uint8Array(await crypto.subtle.sign('HMAC', secret, encoder.encode(head + '.' + body)));
+  let difference = expected.length ^ bytes.length;
+  for (let i = 0; i < Math.max(expected.length, bytes.length); i += 1) difference |= (expected[i] ?? 0) ^ (bytes[i] ?? 0);
+  return difference
+    ? { state: 'mismatch', message: 'The signature does not match this key.' }
+    : { state: 'verified', message: 'The signature matches this key.' };
+}

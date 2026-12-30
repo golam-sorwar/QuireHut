@@ -11,7 +11,7 @@ import Grid from './Grid.vue';
 import { modes, type Mode } from '@/lib/studio/engine';
 import { session } from '@/lib/studio/session';
 import { defaults, parse, repair, checkSize, limit, offsetForLineColumn, path, type Branch } from '@/lib/studio/document';
-import { schemaFor } from '@/lib/studio/schema';
+import { schemaFor, schemaSuggestions, type Suggestion } from '@/lib/studio/schema';
 import { languages } from '@/lib/studio/models';
 import { call, asError } from '@/lib/bridge';
 import { bytes, explain, plural } from '@/lib/format';
@@ -125,6 +125,49 @@ watch([size, wrap, () => o.value.indent], () => {
     /* Session only. */
   }
 });
+// The draft of this studio stays on this computer. A fresh studio offers it back, but never fills itself in.
+const draftKey = 'quirehut.json.draft.' + (props.initial || 'structured');
+const draftOffer = ref<{ source: string; secondary: string; schema: string } | null>(null);
+try {
+  const savedDraft = JSON.parse(localStorage.getItem(draftKey) || 'null');
+  if (savedDraft && typeof savedDraft.source === 'string' && savedDraft.source)
+    draftOffer.value = {
+      source: savedDraft.source,
+      secondary: typeof savedDraft.secondary === 'string' ? savedDraft.secondary : '',
+      schema: typeof savedDraft.schema === 'string' ? savedDraft.schema : '',
+    };
+} catch {
+  /* Use the empty studio when a draft cannot be read. */
+}
+watch([source, secondary, () => o.value.schema], () => {
+  try {
+    // Rewriting a multi-megabyte document on every keystroke would slow typing, so drafts stay small.
+    if ((source.value || secondary.value) && source.value.length + secondary.value.length <= 262144)
+      localStorage.setItem(
+        draftKey,
+        JSON.stringify({ source: source.value, secondary: secondary.value, schema: o.value.schema }),
+      );
+    else localStorage.removeItem(draftKey);
+  } catch {
+    /* Session only when the draft is too large to keep. */
+  }
+});
+function restoreDraft() {
+  const draft = draftOffer.value;
+  if (!draft) return;
+  draftOffer.value = null;
+  o.value.schema = draft.schema;
+  secondary.value = draft.secondary;
+  update(draft.source, draft.source.length);
+}
+function forgetDraft() {
+  draftOffer.value = null;
+  try {
+    localStorage.removeItem(draftKey);
+  } catch {
+    /* Nothing left to keep. */
+  }
+}
 function route(id: string) {
   mode.value = id === 'codegen' ? 'Generate Code' : id === 'compare' ? 'Compare' : 'Format';
 }
@@ -174,7 +217,7 @@ function applyPastedPatch(before: string, result: string) {
   pastePatch.value = false;
   update(result);
 }
-function update(text: string) {
+function update(text: string, caret?: number) {
   try {
     checkSize(text);
   } catch (e) {
@@ -190,7 +233,7 @@ function update(text: string) {
   });
   history.value.length = Math.min(5, history.value.length);
   source.value = text;
-  void nextTick(() => editor.value?.reset());
+  void nextTick(() => (caret === undefined ? editor.value?.reset() : editor.value?.revealSource(caret)));
   review.value = undefined;
   return true;
 }
@@ -354,6 +397,18 @@ async function save() {
 function errorOffset(n: number, col: number, text: string) {
   return offsetForLineColumn(text, n, col);
 }
+// Schema-driven choices at the caret: keys the object still misses, or listed values for its string.
+const suggestions = computed((): Suggestion[] => {
+  if (!isFormat.value || !o.value.schema || !source.value || r.value.error) return [];
+  try {
+    return schemaSuggestions(source.value, r.value.rows, errorOffset(line.value, column.value, source.value), o.value.schema);
+  } catch {
+    return [];
+  }
+});
+function applySuggestion(s: Suggestion) {
+  update(source.value.slice(0, s.from) + s.text + source.value.slice(s.to), s.from + s.text.length);
+}
 const other = ref<InstanceType<typeof StudioEditor>>();
 function locate(n: number, col = 1, right = false) {
   void (right ? other : editor).value?.reveal(errorOffset(n, col, (right ? secondary : source).value));
@@ -488,6 +543,12 @@ function replaceAll() {
       <slot name="size" />
     </div>
     <LineInspection v-if="inspection" :key="inspection.id" :file="inspection.file" @close="inspection = undefined" />
+    <div v-if="draftOffer && !source && !secondary" class="bar hint" data-testid="draft-offer" role="status">
+      <span>The last draft of this studio is kept on this computer.</span>
+      <span class="grow" />
+      <button class="accent" data-testid="restore-draft-btn" @click="restoreDraft">Restore draft</button>
+      <button @click="forgetDraft">Forget</button>
+    </div>
     <div class="deck">
       <nav ref="modeNav" class="bar modes" role="tablist" aria-label="JSON modes">
         <button
@@ -728,6 +789,12 @@ function replaceAll() {
           </button>
           <button :disabled="!source" aria-label="Copy input" title="Copy input" @click="copy(source)">
             <AppIcon name="copy" :size="15" /><span class="word">Copy input</span>
+          </button>
+        </div>
+        <div v-if="suggestions.length" class="bar hint suggests" data-testid="schema-suggestions">
+          <span>Schema suggests</span>
+          <button v-for="(s, i) in suggestions" :key="i" :title="'Use ' + s.label" @click="applySuggestion(s)">
+            {{ s.label }}
           </button>
         </div>
         <StudioEditor

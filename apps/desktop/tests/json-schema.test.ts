@@ -1,9 +1,9 @@
 import { mount } from '@vue/test-utils';
 import { expect, it, vi } from 'vitest';
 import JsonStudio from '@/components/studio/JsonStudio.vue';
-import { defaults, parse } from '@/lib/studio/document';
+import { defaults, indexDocument, parse } from '@/lib/studio/document';
 import { processDocument } from '@/lib/studio/engine';
-import { validateSchema } from '@/lib/studio/schema';
+import { schemaSuggestions, schemaVerdict, validateSchema } from '@/lib/studio/schema';
 
 const run = (source: string, schema: string) =>
   processDocument({ source, mode: 'Format', secondary: '', options: { ...defaults, schema } });
@@ -107,4 +107,61 @@ it('jumps to the input problem or to the schema itself and confirms when both ma
   } finally {
     w.unmount();
   }
+});
+
+it('checks listed values and refuses empty or oversized enum lists', () => {
+  const listed = JSON.stringify({ type: 'object', properties: { state: { enum: ['open', 'closed'] } } });
+  expect(run('{"state":"open"}', listed).issues).toEqual([]);
+  expect(run('{"state":"shut"}', listed).issues).toEqual(['$["state"] must be one of the listed values.']);
+  // The spelling of a number does not decide an enum match.
+  const sizes = JSON.stringify({ enum: [1, 2] });
+  expect(validateSchema(parse('1.00').root, sizes)).toEqual([]);
+  expect(validateSchema(parse('3').root, sizes)).toEqual(['$ must be one of the listed values.']);
+  for (const bad of ['{"enum":[]}', '{"enum":"open"}', '{"enum":[' + '1,'.repeat(128) + '1]}'])
+    expect(() => validateSchema(parse('1').root, bad), bad).toThrow();
+});
+
+it('suggests the missing keys of the object at the caret and listed values for its string', () => {
+  const source = '{"id":1,"state":"open"}';
+  const rows = indexDocument(source, parse(source));
+  const listing = JSON.stringify({
+    type: 'object',
+    required: ['id'],
+    properties: { id: {}, name: {}, state: { enum: ['open', 'shut', 'mixed'] }, paid: { type: 'boolean' }, note: {} },
+  });
+  const pick = (at: number) => schemaSuggestions(source, rows, at, listing).map((s) => s.label);
+  // Inside the object, right after the comma of a finished pair, the keys the schema still misses come first.
+  expect(pick(source.indexOf(':') + 3)).toEqual(['name', 'paid', 'note']);
+  // Inside a key name, a choice renames that key instead of adding another one.
+  const rename = schemaSuggestions(source, rows, source.indexOf('state') + 1, listing);
+  expect(rename[0]).toEqual({ label: 'name', text: 'name', from: source.indexOf('"state"') + 1, to: source.indexOf('":"') });
+  // Inside the listed string, the values of the schema replace its content, without the value already there.
+  const values = schemaSuggestions(source, rows, source.indexOf('open') + 1, listing);
+  expect(values).toEqual([
+    { label: 'shut', text: 'shut', from: source.indexOf('"open"') + 1, to: source.indexOf('"open"') + 5 },
+    { label: 'mixed', text: 'mixed', from: source.indexOf('"open"') + 1, to: source.indexOf('"open"') + 5 },
+  ]);
+  // A caret just past a key name offers the same choices as a rename of that key.
+  expect(pick(source.indexOf('"open"') - 1)).toEqual(['name', 'paid', 'note']);
+  expect(schemaSuggestions(source, rows, source.indexOf('"open"') + 2, '')).toEqual([]);
+  expect(schemaSuggestions(source, rows, source.indexOf('"open"') + 2, '{"pattern":"a"}')).toEqual([]);
+  // A deep $ref still leads to the choices.
+  const deep = JSON.stringify({
+    $defs: { state: { enum: ['open', 'shut'] }, item: { type: 'object', properties: { state: { $ref: '#/$defs/state' } } } },
+    type: 'array',
+    items: { $ref: '#/$defs/item' },
+  });
+  const list = '[{"state":"open"}]';
+  const listRows = indexDocument(list, parse(list));
+  expect(schemaSuggestions(list, listRows, list.indexOf('open') + 1, deep).map((s) => s.label)).toEqual(['shut']);
+});
+
+it('says in plain words whether an answer fits a schema, naming the first mismatch', () => {
+  const shape = JSON.stringify({ type: 'object', required: ['id'], properties: { id: { type: 'integer' } } });
+  expect(schemaVerdict('{"id":7}', shape)).toBe('The answer fits the schema.');
+  expect(schemaVerdict('{"id":"seven"}', shape)).toBe('First mismatch — $["id"] expects integer.');
+  expect(schemaVerdict('[]', shape)).toBe('First mismatch — $ expects object.');
+  expect(schemaVerdict('nope', shape)).toContain('The answer is not JSON that can be read.');
+  expect(schemaVerdict('{"id":1,"id":2}', shape)).toContain('repeats a key');
+  expect(schemaVerdict('{"id":1}', '{"pattern":"a"}')).toContain('Check the schema first.');
 });

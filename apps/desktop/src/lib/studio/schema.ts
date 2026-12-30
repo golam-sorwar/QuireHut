@@ -14,6 +14,7 @@ type Rule = {
   properties?: Record<string, Schema>;
   items?: Schema;
   additionalProperties?: Schema;
+  enum?: unknown[];
 };
 export function infer(nodes: JsonNode[]): Rule {
   const kinds = [...new Set(nodes.map((v) => v.kind))];
@@ -89,7 +90,7 @@ export function compileSchema(source: string, studio = true) {
   if (source.length > 65536) throw Error('Shorten the schema to 65,536 UTF-16 code units or fewer.');
   if (parse(source).repeated.length) throw Error('Use unique keys in the schema.');
   const rule = JSON.parse(studio ? source.replace(/^\uFEFF/, '') : source) as Schema;
-  const known = ['$schema', 'title', 'description', 'type', 'properties', 'required', 'items', 'additionalProperties'];
+  const known = ['$schema', 'title', 'description', 'type', 'properties', 'required', 'items', 'additionalProperties', 'enum'];
   if (studio) known.push('$ref', '$defs');
   const types = ['object', 'array', 'boolean', 'number', 'string', 'null', 'integer'];
   const refs = new Map<Rule, Schema>();
@@ -120,6 +121,13 @@ export function compileSchema(source: string, studio = true) {
       const keys = r.required;
       if (!Array.isArray(keys) || keys.length !== new Set(keys).size || !keys.every((k) => typeof k === 'string'))
         fail('Invalid required list.');
+    }
+    if (r.enum !== undefined) {
+      if (!Array.isArray(r.enum) || !r.enum.length || r.enum.length > 128) fail('Use a list of 1 to 128 values for enum.');
+      for (const v of r.enum) {
+        const text = JSON.stringify(v) ?? '';
+        if (!text || text.length > 1024) fail('Keep each enum value short enough to show.');
+      }
     }
     if (r.additionalProperties !== undefined && typeof r.additionalProperties !== 'boolean') {
       if (!studio) fail('Use true or false for additionalProperties.');
@@ -183,6 +191,10 @@ export function validateCompiled(node: JsonNode, { rule, refs }: ReturnType<type
     }
     if (r.type && ![r.type].flat().some((t) => t === n.kind || (t === 'integer' && integer(n))))
       issue('expects ' + [r.type].flat().join(' or ') + (rows ? '. Found ' + n.kind + '.' : ''));
+    if (r.enum) {
+      spend(r.enum.length);
+      if (!r.enum.some((v) => sameValue(v, n))) issue('must be one of the listed values.');
+    }
     let child = index + 1;
     if (n.kind === 'array' && r.items !== undefined) {
       for (const [i, v] of n.items.entries()) {
@@ -212,6 +224,144 @@ export function validateCompiled(node: JsonNode, { rule, refs }: ReturnType<type
   visit(node, rule, '$', 0, 0);
   return { issues, locations };
 }
+/** Compares a value from the schema with a document value. Spelling of numbers does not matter. */
+function sameValue(expected: unknown, node: JsonNode): boolean {
+  switch (node.kind) {
+    case 'string':
+      return typeof expected === 'string' && expected === node.value;
+    case 'number':
+      return (
+        typeof expected === 'number' &&
+        Number.isFinite(expected) === Number.isFinite(Number(node.text)) &&
+        expected === Number(node.text)
+      );
+    case 'boolean':
+      return typeof expected === 'boolean' && expected === node.value;
+    case 'null':
+      return expected === null;
+    case 'array':
+      return (
+        Array.isArray(expected) && expected.length === node.items.length && expected.every((v, i) => sameValue(v, node.items[i]!))
+      );
+    case 'object':
+      return (
+        !!expected &&
+        typeof expected === 'object' &&
+        !Array.isArray(expected) &&
+        node.entries.length === Object.keys(expected).length &&
+        node.entries.every(([k, v]) => Object.hasOwn(expected, k) && sameValue((expected as Record<string, unknown>)[k], v))
+      );
+  }
+}
+
+/** One choice the schema offers at the caret: a missing object key or a listed value. */
+export interface Suggestion {
+  label: string;
+  text: string;
+  from: number;
+  to: number;
+}
+
+/** Schema-driven choices for the caret: keys of the object around it, or listed values of its string. */
+export function schemaSuggestions(source: string, rows: Branch[], at: number, schemaSource: string): Suggestion[] {
+  if (!source || !schemaSource.trim() || source.length > 1048576) return [];
+  const row = rows.findLast((r) => r.start <= at && at <= r.end);
+  if (!row) return [];
+  let compiled: ReturnType<typeof compileSchema>;
+  try {
+    compiled = compileSchema(schemaSource);
+  } catch {
+    return [];
+  }
+  // Follow the keys and positions from the root of the document to the row under the caret.
+  const trail: Branch[] = [];
+  for (let c: Branch | undefined = row; c; c = c.parent >= 0 ? rows[c.parent] : undefined) trail.unshift(c);
+  let rule: Schema = compiled.rule;
+  for (let i = 0; i + 1 < trail.length; i++) {
+    rule = follow(compiled, rule);
+    const parent = trail[i]!;
+    if (typeof rule !== 'object') return [];
+    const child = trail[i + 1]!;
+    const next =
+      parent.kind === 'object'
+        ? (property(rule, child.key) ?? rule.additionalProperties)
+        : parent.kind === 'array'
+          ? rule.items
+          : undefined;
+    if (!next) return [];
+    rule = next;
+  }
+  rule = follow(compiled, rule);
+  if (typeof rule !== 'object') return [];
+  if (row.kind === 'object') {
+    if (!rule.properties) return [];
+    const present = new Set(rows.filter((r) => r.parent === row.id).map((r) => r.key));
+    const out: Suggestion[] = [];
+    for (const key of [...(rule.required ?? []), ...Object.keys(rule.properties)]) {
+      if (out.length >= 8) break;
+      if (!key || key.length > 100 || present.has(key) || out.some((s) => s.label === key)) continue;
+      // Inside an existing key name the choice renames that key; elsewhere it adds a new one.
+      const token = keyTokenAt(source, at);
+      if (token) out.push({ label: key, text: JSON.stringify(key).slice(1, -1), from: token.start + 1, to: token.end - 1 });
+      else {
+        // A key needs its own comma unless the caret sits where the first one begins.
+        const before = source.slice(0, at).trimEnd();
+        const last = before.at(-1);
+        if (last === ':') return [];
+        const lead = !before || last === '{' || last === ',' ? '' : ', ';
+        out.push({ label: key, text: lead + JSON.stringify(key) + ': ', from: at, to: at });
+      }
+    }
+    return out;
+  }
+  if (row.kind === 'string' && Array.isArray(rule.enum)) {
+    const current = source.slice(row.start + 1, row.end - 1);
+    const out: Suggestion[] = [];
+    for (const v of rule.enum) {
+      if (out.length >= 8) break;
+      if (typeof v !== 'string' || v === current) continue;
+      out.push({ label: v, text: JSON.stringify(v).slice(1, -1), from: row.start + 1, to: row.end - 1 });
+    }
+    return out;
+  }
+  return [];
+}
+
+function follow(compiled: ReturnType<typeof compileSchema>, rule: Schema): Schema {
+  while (typeof rule === 'object' && compiled.refs.has(rule)) rule = compiled.refs.get(rule)!;
+  return rule;
+}
+
+/** A quoted name the caret sits inside or right after, when a colon follows: a key rather than a value. */
+function keyTokenAt(source: string, at: number): { start: number; end: number } | undefined {
+  for (const match of source.matchAll(/"(?:[^"\\]|\\.)*"/g)) {
+    const start = match.index!;
+    const end = start + match[0].length;
+    if (at > start && at <= end) return /^\s*:/.test(source.slice(end)) ? { start, end } : undefined;
+    if (start >= at) break;
+  }
+  return undefined;
+}
+
+/** Says in plain words whether an answer fits a schema, naming the first mismatch only. */
+export function schemaVerdict(answer: string, schemaSource: string): string {
+  let doc: ReturnType<typeof parse>;
+  try {
+    doc = parse(answer);
+  } catch (e) {
+    return 'The answer is not JSON that can be read. ' + (e instanceof Error ? e.message : String(e));
+  }
+  if (doc.repeated.length) return 'The answer repeats a key, so it cannot be checked against a schema.';
+  try {
+    const issues = validateSchema(doc.root, schemaSource);
+    if (!issues.length) return 'The answer fits the schema.';
+    const first = issues[0]!;
+    return 'First mismatch — ' + (first.endsWith('.') ? first : first + '.');
+  } catch (e) {
+    return 'Check the schema first. ' + (e instanceof Error ? e.message : String(e));
+  }
+}
+
 function isInteger(raw: string) {
   const [mantissa, exp] = raw.split(/[eE]/);
   const digits = mantissa!.replace(/[-.]/g, '');
