@@ -141,10 +141,10 @@ watch(
   (shown) => {
     if (shown) return;
     if (pending.value) clear();
-    else if (report.value?.similar.length) {
-      report.value = { ...report.value, similar: [], compared: 0 };
+    else if (report.value?.similar.length || report.value?.similarVideos?.length) {
+      report.value = { ...report.value, similar: [], similarVideos: [], compared: 0, videos: 0 };
       blurred.value = true;
-      message.value = 'Photo previews cleared. Compare again to see them.';
+      message.value = 'Previews cleared. Compare again to see them.';
     }
   },
   { flush: 'sync' },
@@ -221,7 +221,7 @@ async function compareHome() {
     >
     <p v-if="photos" class="hint">
       Creates temporary local previews of up to 256 JPEG, PNG, WebP or HEIC photos (up to 64 MiB each) and compares up to 48 local
-      videos by sampled frames. Nothing is preselected. Previews clear when you leave Storage.
+      videos by five pictures of each. Nothing is preselected. Previews clear when you leave Storage.
     </p>
     <details>
       <summary>What gets checked?</summary>
@@ -396,8 +396,11 @@ async function compareHome() {
           </div>
           <PhotoCompare v-if="!blurred" :group="group" />
         </div>
+        <p v-if="report.videoSkipped" class="hint">
+          {{ plural(report.videoSkipped, 'video') }} not compared. It was too short, too dark, too large or the time ran out.
+        </p>
         <template v-if="report.similarVideos?.length">
-          <h4>Similar videos · {{ report.similarVideos.length }} groups</h4>
+          <h4>Similar videos · {{ report.similarVideos.length }} {{ report.similarVideos.length === 1 ? 'group' : 'groups' }}</h4>
           <p class="hint">Compared by sampled frames locally. Never preselected. Review carefully before removing any clip.</p>
           <div v-for="(vgroup, vidx) in report.similarVideos" :key="vidx" class="match">
             <div class="photos" :class="{ blurred }">

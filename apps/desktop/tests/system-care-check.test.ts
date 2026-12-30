@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mount, flushPromises, enableAutoUnmount } from '@vue/test-utils';
 import { cacheTotal, eligibleRows, findings, keyFor, recoveryTotal, summarise, verdict } from '@/lib/system-care/check';
+import { useCareRun } from '@/lib/system-care/careRun';
 import CareCheck from '@/components/system-care/CareCheck.vue';
 import type { CareItem } from '@/bindings/CareItem';
 import type { CarePlan } from '@/bindings/CarePlan';
@@ -203,5 +204,55 @@ describe('Care Check', () => {
       ['Project builds · demo', 'Yours to judge'],
       ['Yarn downloads', 'Rebuilds at a cost'],
     ]);
+  });
+
+  it('keeps whole folders and installers apart, never chooses them, and only moves them to the Trash', async () => {
+    const build: CareItem = { ...sample, id: 'c', name: 'demo / node_modules', source: 'Project builds · demo' };
+    const installer: CareItem = { ...sample, id: 'd', name: 'Downloads / Example.dmg', source: 'Old installers' };
+    const temp: CareItem = { ...sample, id: 'e', name: 'Cache item', source: 'Windows temp files' };
+    const logs: CareItem = { ...sample, id: 'f', name: 'Cache item', source: 'App logs' };
+    call.mockImplementation(async (name, args) => {
+      if (name === 'careCaches') return args.browser ? null : { ...plan(temp), items: [temp, logs] };
+      if (name === 'careFolders') return { ...plan(build), items: [build, installer] };
+      if (name === 'careApply') return { batch: 'batch-c', outcomes: [{ ...build, status: 'moved' }] };
+      if (name === 'careTrashItems') return { batch: 'batch-c', outcomes: [{ ...build, status: 'trashed' }] };
+      return reply(name, args);
+    });
+    let run!: ReturnType<typeof useCareRun>;
+    mount({
+      setup: () => (
+        (run = useCareRun(
+          () => context,
+          () => {},
+        )),
+        () => null
+      ),
+    });
+    await run.start();
+    // Only what rebuilds itself is chosen.
+    expect(run.keys.value).toEqual(['f']);
+    run.keys.value = ['c'];
+    run.review();
+    run.confirmed.value = true;
+    await run.apply();
+    expect(run.parts.value.map((p) => p.kind)).toEqual(['folders']);
+    await run.finish(0, 'discard', 'DELETE');
+    expect(call.mock.calls.some(([name]) => name === 'careDiscardCache')).toBe(false);
+    await run.finish(0, 'trash', '');
+    expect(call).toHaveBeenCalledWith('careTrashItems', { batch: 'batch-c', items: ['c'] });
+    expect(run.parts.value[0]!.trashed.map((i) => i.id)).toEqual(['c']);
+  });
+
+  it('says what comes back in the words of the source that was checked', async () => {
+    call.mockImplementation(async (name, args) => {
+      if (name !== 'careCaches' || args.browser) return reply(name, args);
+      const base = plan(sample);
+      return { ...base, sources: [{ ...base.sources[0]!, returns: 'npm downloads packages again if needed.' }] };
+    });
+    const w = open();
+    await w.get('[data-testid=sc-start-check]').trigger('click');
+    await flushPromises();
+    await w.get('[data-testid=sc-review-groups]').trigger('click');
+    expect(w.get('.group').text()).toContain('npm downloads packages again if needed.');
   });
 });

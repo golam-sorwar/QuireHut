@@ -93,7 +93,11 @@ impl Target {
     }
 
     fn move_with(&self, trash: Trash) -> &'static str {
-        if self.check().and_then(|()| trash(&self.path)).is_ok() {
+        let (file, dir) = match &self.seen {
+            Seen::File(id) => (Some(id), None),
+            Seen::Folder(root) => (None, Some(root)),
+        };
+        if self.check().and_then(|()| trash(&self.path, file, dir)).is_ok() {
             "trashed"
         } else {
             "skipped"
@@ -101,7 +105,8 @@ impl Target {
     }
 }
 
-type Trash<'a> = &'a dyn Fn(&Path) -> Result<()>;
+/// Moves one place, given what it was when the person saw it.
+type Trash<'a> = &'a dyn Fn(&Path, Option<&Identity>, Option<&Root>) -> Result<()>;
 
 pub(super) struct RelatedPlan {
     pub(super) owner_id: String,
@@ -400,7 +405,7 @@ impl AppActions {
     }
 
     pub(super) fn trash_related(plan: &RelatedPlan, selected: &[String]) -> Result<Vec<CareRelatedOutcome>> {
-        plan.apply(selected, installed::running(&plan.owner_id), &cleanup::trash_direct)
+        plan.apply(selected, installed::running(&plan.owner_id), &cleanup::trash_now)
     }
 
     pub(crate) fn scan_orphans(&self) -> Result<CareOrphans> {
@@ -428,7 +433,7 @@ impl AppActions {
             chosen,
             &installed::collect(&home),
             &installed::known,
-            &cleanup::trash_direct,
+            &cleanup::trash_now,
         ))
     }
 }
@@ -521,7 +526,7 @@ mod tests {
         let (review, plan) = studio(&home, &Installed::default(), true);
         let ids: Vec<_> = review.groups.iter().map(|g| g.id.clone()).collect();
         let moved = RefCell::new(Vec::new());
-        let trash = |path: &Path| {
+        let trash = |path: &Path, _: Option<&Identity>, _: Option<&Root>| {
             moved.borrow_mut().push(path.to_owned());
             Ok(())
         };
@@ -581,7 +586,7 @@ mod tests {
         assert_eq!(targets.len(), 1);
         // The app came back after the list was made.
         let count = RefCell::new(0);
-        let trash = |_: &Path| {
+        let trash = |_: &Path, _: Option<&Identity>, _: Option<&Root>| {
             *count.borrow_mut() += 1;
             Ok(())
         };

@@ -177,6 +177,8 @@ struct State {
     parents: HashMap<String, String>,
     previews: HashMap<String, Box<CareFolder>>,
     references: HashSet<String>,
+    /// The last comparison of the personal folders. It only allows a review of the copies it found.
+    home_copies: Option<(String, Scope)>,
     running: HashMap<String, Task>,
 }
 
@@ -235,9 +237,37 @@ impl Reviews {
     }
 
     pub(crate) fn cancel_automatic(&self) {
-        for task in self.state().running.values().filter(|task| task.scope.is_none()) {
+        let mut state = self.state();
+        if let Some((grant, _)) = state.home_copies.take() {
+            state.matches.remove(&grant);
+        }
+        for task in state.running.values().filter(|task| task.scope.is_none()) {
             task.stop.store(true, Relaxed);
         }
+    }
+
+    pub(crate) fn home_copies(&self, home: &Path) -> Result<Scope> {
+        Scope::new(home)
+    }
+
+    /// Replaces the comparison before it, so repeated checks never use up the folder reviews.
+    pub(crate) fn offer_home_copies(&self, scope: Scope, report: &duplicates::CareDuplicates) -> String {
+        let grant = ff_jobs::id();
+        let mut state = self.state();
+        if let Some((old, _)) = state.home_copies.replace((grant.clone(), scope)) {
+            state.matches.remove(&old);
+        }
+        state.matches.insert(grant.clone(), report.offered());
+        grant
+    }
+
+    fn copies_scope(&self, grant: &str) -> Option<Scope> {
+        let state = self.state();
+        state
+            .home_copies
+            .as_ref()
+            .filter(|(id, _)| id == grant)
+            .map(|(_, s)| s.clone())
     }
 
     pub fn cancel(&self, id: &str) {

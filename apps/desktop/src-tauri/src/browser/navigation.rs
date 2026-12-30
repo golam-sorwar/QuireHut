@@ -154,7 +154,7 @@ impl Navigation {
                     || ![Some(tabs.readers.active()), tabs.readers.split_tab()]
                         .into_iter()
                         .flatten()
-                        .any(|tab| tab.document == *doc)
+                        .any(|tab| tab.view.is_some() && tab.document == *doc)
             }
             _ => false,
         }
@@ -298,6 +298,11 @@ impl Navigation {
     }
     pub fn pending_url(&self) -> Option<&Url> {
         self.pending.as_ref().map(|p| &p.url)
+    }
+    pub fn studio_review(&self, tab: u64) -> Option<&Url> {
+        let review = self.pending.as_ref()?;
+        (review.source == tab && !review.sensitive_search && review.destination() == Some(&review.url))
+            .then_some(&review.url)
     }
     pub fn reviewing(&self) -> bool {
         self.pending.is_some() || !self.message.is_empty()
@@ -709,6 +714,23 @@ mod tests {
     }
 
     #[test]
+    fn an_unloaded_pane_cannot_propose_a_link_after_rejoining_a_split() {
+        let mut tabs = Tabs::default();
+        let nav = Navigation::default();
+        let url = Url::parse("https://example.org/help").unwrap();
+        tabs.readers.active_mut().commit((), 5, url.clone(), None);
+        tabs.start(false);
+        tabs.readers.active_mut().commit((), 6, url, None);
+        tabs.reveal();
+        tabs.tab("suspend-tab", 1);
+        assert!(tabs.readers.toggle_split());
+        assert!(!tabs.readers.split_tab().unwrap().loaded());
+        let link = "qh-reader://open/?url=https%3A%2F%2Fexample.org";
+        assert!(nav.stale(&Request::Follow(5, link.into()), &tabs));
+        assert!(!nav.stale(&Request::Follow(6, link.into()), &tabs));
+    }
+
+    #[test]
     fn a_reviewed_address_is_not_permission_to_keep_its_host_in_an_article() {
         let tabs = Tabs::<()>::default();
         let mut nav = Navigation::default();
@@ -747,6 +769,10 @@ mod tests {
             assert_eq!(review["handoff"], true);
             assert_eq!(review["review"], expected);
             assert_eq!(review["shortened"], url.as_str() != expected);
+            assert_eq!(
+                nav.studio_review(tabs.readers.active().id),
+                (url.as_str() == expected).then_some(&url)
+            );
             let approval = nav.serial;
             assert_eq!(nav.take_handoff(approval, &tabs).unwrap().as_str(), review["review"]);
             assert!(nav.take_handoff(approval, &tabs).is_none());

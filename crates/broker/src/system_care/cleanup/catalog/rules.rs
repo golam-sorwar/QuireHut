@@ -50,8 +50,17 @@ pub(crate) enum Pattern {
     OldLogs,
     /// Old `.crash` / `.ips` / `.dmp` / `.wer` diagnostic crash reports.
     CrashReports,
-    /// Whole disposable child directory inside a known build cache root (e.g. Xcode DerivedData/<proj>, Gradle transforms).
+    /// Whole child folder of a known cache place, such as one project in Xcode DerivedData. It moves as one unit,
+    /// because the tool that made it does not expect single files to be missing.
     DisposableChildDirs,
+    /// Build results stored under the hash of their contents. The tool makes a missing one again.
+    /// Other files in the same place, such as the fuzzing corpus of Go, are not made again.
+    HashedBuildFiles,
+    /// Fonts and shaders that a Flatpak app prepared for drawing. The rest of its cache folder can hold
+    /// music kept for offline use, so it is left alone.
+    FlatpakDrawing,
+    /// Files in the Temp folder whose ending says that they are temporary.
+    TemporaryFiles,
     /// Package download archives with strict companion checks (`npm`, `pip`, `Homebrew`, `Cargo`, `Composer`, `Go`).
     PackageDownload,
     /// Verified Linux freedesktop thumbnails whose original still exists on disk.
@@ -98,7 +107,6 @@ pub(crate) struct Rule {
 /// Traps intentionally omitted: JetBrains Local History, `.m2/repository`,
 /// Xcode Archives, phone backups, AI models, Docker data and virtual machines.
 pub(crate) const RULES: &[Rule] = &[
-    // --- Editors (compiled scripts, GPU caches, old logs) ---
     Rule {
         name: "VS Code · compiled scripts",
         system: System::Mac,
@@ -271,8 +279,8 @@ pub(crate) const RULES: &[Rule] = &[
         name: "VS Code · GPU cache",
         system: System::Mac,
         place: "Library/Application Support/Code/GPUCache",
-        kind: Kind::SafeCache,
-        pattern: Pattern::SafeCacheFiles,
+        kind: Kind::Chromium,
+        pattern: Pattern::ChromiumCache,
         min_days: 14,
         app_processes: &["code", "code helper", "visual studio code", "electron"],
         risk: Risk::Rebuilds,
@@ -285,8 +293,8 @@ pub(crate) const RULES: &[Rule] = &[
         name: "VS Code · GPU cache",
         system: System::Windows,
         place: "AppData/Roaming/Code/GPUCache",
-        kind: Kind::SafeCache,
-        pattern: Pattern::SafeCacheFiles,
+        kind: Kind::Chromium,
+        pattern: Pattern::ChromiumCache,
         min_days: 14,
         app_processes: &["code", "code helper", "visual studio code", "electron"],
         risk: Risk::Rebuilds,
@@ -299,8 +307,8 @@ pub(crate) const RULES: &[Rule] = &[
         name: "VS Code · GPU cache",
         system: System::Linux,
         place: ".config/Code/GPUCache",
-        kind: Kind::SafeCache,
-        pattern: Pattern::SafeCacheFiles,
+        kind: Kind::Chromium,
+        pattern: Pattern::ChromiumCache,
         min_days: 14,
         app_processes: &["code", "code helper", "visual studio code", "electron"],
         risk: Risk::Rebuilds,
@@ -393,7 +401,6 @@ pub(crate) const RULES: &[Rule] = &[
         browser: false,
         needs_protected: true,
     },
-    // --- Browsers (macOS, Windows, Linux) ---
     Rule {
         name: "Chrome · Default",
         system: System::Mac,
@@ -467,7 +474,7 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: "Arc · Default",
         system: System::Mac,
-        place: "Library/Caches/company.thebrowser.Browser/Default/Cache/Cache_Data",
+        place: "Library/Caches/Arc/User Data/Default/Cache/Cache_Data",
         kind: Kind::Chromium,
         pattern: Pattern::ChromiumCache,
         min_days: 7,
@@ -495,7 +502,7 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: "Safari · WebKit cache",
         system: System::Mac,
-        place: "Library/Caches/com.apple.Safari/WebKitCache",
+        place: "Library/Containers/com.apple.Safari/Data/Library/Caches/com.apple.Safari/WebKitCache",
         kind: Kind::SafeCache,
         pattern: Pattern::SafeCacheFiles,
         min_days: 7,
@@ -593,7 +600,7 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: "Arc · Default",
         system: System::Windows,
-        place: "AppData/Local/Arc/User Data/Default/Cache/Cache_Data",
+        place: "AppData/Local/Packages/TheBrowserCompany.Arc_ttt1ap7aakyb4/LocalCache/Local/Arc/User Data/Default/Cache/Cache_Data",
         kind: Kind::Chromium,
         pattern: Pattern::ChromiumCache,
         min_days: 7,
@@ -607,7 +614,7 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: "Opera · Default",
         system: System::Windows,
-        place: "AppData/Local/Opera Software/Opera Stable/Cache/Cache_Data",
+        place: "AppData/Local/Opera Software/Opera Stable/Default/Cache/Cache_Data",
         kind: Kind::Chromium,
         pattern: Pattern::ChromiumCache,
         min_days: 7,
@@ -730,49 +737,6 @@ pub(crate) const RULES: &[Rule] = &[
         browser: true,
         needs_protected: true,
     },
-    // --- App caches (Spotify, Zoom, Figma, Slack, Discord, Teams, Obsidian) ---
-    Rule {
-        name: "Spotify · cache",
-        system: System::Mac,
-        place: "Library/Caches/com.spotify.client/Data",
-        kind: Kind::SafeCache,
-        pattern: Pattern::SafeCacheFiles,
-        min_days: 14,
-        app_processes: &["spotify"],
-        risk: Risk::Rebuilds,
-        what_comes_back: "Spotify downloads streams again as you listen.",
-        disposal: Disposal::OneClickDelete,
-        browser: false,
-        needs_protected: true,
-    },
-    Rule {
-        name: "Spotify · cache",
-        system: System::Windows,
-        place: "AppData/Local/Spotify/Storage",
-        kind: Kind::SafeCache,
-        pattern: Pattern::SafeCacheFiles,
-        min_days: 14,
-        app_processes: &["spotify"],
-        risk: Risk::Rebuilds,
-        what_comes_back: "Spotify downloads streams again as you listen.",
-        disposal: Disposal::OneClickDelete,
-        browser: false,
-        needs_protected: true,
-    },
-    Rule {
-        name: "Spotify · cache",
-        system: System::Linux,
-        place: ".cache/spotify/Data",
-        kind: Kind::SafeCache,
-        pattern: Pattern::SafeCacheFiles,
-        min_days: 14,
-        app_processes: &["spotify"],
-        risk: Risk::Rebuilds,
-        what_comes_back: "Spotify downloads streams again as you listen.",
-        disposal: Disposal::OneClickDelete,
-        browser: false,
-        needs_protected: true,
-    },
     Rule {
         name: "Zoom · cache",
         system: System::Mac,
@@ -802,39 +766,11 @@ pub(crate) const RULES: &[Rule] = &[
         needs_protected: true,
     },
     Rule {
-        name: "Figma · cache",
-        system: System::Mac,
-        place: "Library/Application Support/Figma/Cache/Cache_Data",
-        kind: Kind::SafeCache,
-        pattern: Pattern::SafeCacheFiles,
-        min_days: 14,
-        app_processes: &["figma", "figma helper"],
-        risk: Risk::Rebuilds,
-        what_comes_back: "Figma reloads cached assets from your account.",
-        disposal: Disposal::OneClickDelete,
-        browser: false,
-        needs_protected: true,
-    },
-    Rule {
-        name: "Figma · cache",
-        system: System::Windows,
-        place: "AppData/Roaming/Figma/Cache/Cache_Data",
-        kind: Kind::SafeCache,
-        pattern: Pattern::SafeCacheFiles,
-        min_days: 14,
-        app_processes: &["figma"],
-        risk: Risk::Rebuilds,
-        what_comes_back: "Figma reloads cached assets from your account.",
-        disposal: Disposal::OneClickDelete,
-        browser: false,
-        needs_protected: true,
-    },
-    Rule {
         name: "Slack · cache",
         system: System::Mac,
         place: "Library/Application Support/Slack/Cache/Cache_Data",
-        kind: Kind::SafeCache,
-        pattern: Pattern::SafeCacheFiles,
+        kind: Kind::Chromium,
+        pattern: Pattern::ChromiumCache,
         min_days: 14,
         app_processes: &["slack", "slack helper"],
         risk: Risk::Rebuilds,
@@ -847,8 +783,8 @@ pub(crate) const RULES: &[Rule] = &[
         name: "Slack · cache",
         system: System::Windows,
         place: "AppData/Roaming/Slack/Cache/Cache_Data",
-        kind: Kind::SafeCache,
-        pattern: Pattern::SafeCacheFiles,
+        kind: Kind::Chromium,
+        pattern: Pattern::ChromiumCache,
         min_days: 14,
         app_processes: &["slack"],
         risk: Risk::Rebuilds,
@@ -861,8 +797,8 @@ pub(crate) const RULES: &[Rule] = &[
         name: "Slack · cache",
         system: System::Linux,
         place: ".config/Slack/Cache/Cache_Data",
-        kind: Kind::SafeCache,
-        pattern: Pattern::SafeCacheFiles,
+        kind: Kind::Chromium,
+        pattern: Pattern::ChromiumCache,
         min_days: 14,
         app_processes: &["slack"],
         risk: Risk::Rebuilds,
@@ -875,8 +811,8 @@ pub(crate) const RULES: &[Rule] = &[
         name: "Discord · cache",
         system: System::Mac,
         place: "Library/Application Support/discord/Cache/Cache_Data",
-        kind: Kind::SafeCache,
-        pattern: Pattern::SafeCacheFiles,
+        kind: Kind::Chromium,
+        pattern: Pattern::ChromiumCache,
         min_days: 14,
         app_processes: &["discord", "discord helper"],
         risk: Risk::Rebuilds,
@@ -889,8 +825,8 @@ pub(crate) const RULES: &[Rule] = &[
         name: "Discord · cache",
         system: System::Windows,
         place: "AppData/Roaming/discord/Cache/Cache_Data",
-        kind: Kind::SafeCache,
-        pattern: Pattern::SafeCacheFiles,
+        kind: Kind::Chromium,
+        pattern: Pattern::ChromiumCache,
         min_days: 14,
         app_processes: &["discord"],
         risk: Risk::Rebuilds,
@@ -903,8 +839,8 @@ pub(crate) const RULES: &[Rule] = &[
         name: "Discord · cache",
         system: System::Linux,
         place: ".config/discord/Cache/Cache_Data",
-        kind: Kind::SafeCache,
-        pattern: Pattern::SafeCacheFiles,
+        kind: Kind::Chromium,
+        pattern: Pattern::ChromiumCache,
         min_days: 14,
         app_processes: &["discord"],
         risk: Risk::Rebuilds,
@@ -916,9 +852,9 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: "Teams · cache",
         system: System::Windows,
-        place: "AppData/Local/Packages/MSTeams_8wekyb3d8bbwe/LocalCache/Microsoft/MSTeams/EBWebView/Default/Cache/Cache_Data",
-        kind: Kind::SafeCache,
-        pattern: Pattern::SafeCacheFiles,
+        place: "AppData/Local/Packages/MSTeams_8wekyb3d8bbwe/LocalCache/Microsoft/MSTeams/EBWebView/WV2Profile_tfw/Cache/Cache_Data",
+        kind: Kind::Chromium,
+        pattern: Pattern::ChromiumCache,
         min_days: 14,
         app_processes: &["ms-teams", "teams"],
         risk: Risk::Rebuilds,
@@ -931,8 +867,8 @@ pub(crate) const RULES: &[Rule] = &[
         name: "Obsidian · cache",
         system: System::Linux,
         place: ".config/obsidian/Cache/Cache_Data",
-        kind: Kind::SafeCache,
-        pattern: Pattern::SafeCacheFiles,
+        kind: Kind::Chromium,
+        pattern: Pattern::ChromiumCache,
         min_days: 14,
         app_processes: &["obsidian"],
         risk: Risk::Rebuilds,
@@ -941,7 +877,6 @@ pub(crate) const RULES: &[Rule] = &[
         browser: false,
         needs_protected: true,
     },
-    // --- System logs, crash reports, temp, thumbnails ---
     Rule {
         name: "Diagnostic reports",
         system: System::Mac,
@@ -950,9 +885,9 @@ pub(crate) const RULES: &[Rule] = &[
         pattern: Pattern::CrashReports,
         min_days: 30,
         app_processes: &[],
-        risk: Risk::Rebuilds,
-        what_comes_back: "Old crash reports are not needed for normal work.",
-        disposal: Disposal::OneClickDelete,
+        risk: Risk::Review,
+        what_comes_back: "Nothing makes these again. Keep them if you are still looking into a crash.",
+        disposal: Disposal::TypedDelete,
         browser: false,
         needs_protected: true,
     },
@@ -975,11 +910,11 @@ pub(crate) const RULES: &[Rule] = &[
         system: System::Windows,
         place: "AppData/Local/Temp",
         kind: Kind::SafeCache,
-        pattern: Pattern::SafeCacheFiles,
+        pattern: Pattern::TemporaryFiles,
         min_days: 7,
         app_processes: &[],
-        risk: Risk::Rebuilds,
-        what_comes_back: "Temporary files older than 7 days are rebuilt when needed.",
+        risk: Risk::Review,
+        what_comes_back: "Close your apps first. An app can keep work here that you did not save.",
         disposal: Disposal::OneClickDelete,
         browser: false,
         needs_protected: false,
@@ -992,9 +927,9 @@ pub(crate) const RULES: &[Rule] = &[
         pattern: Pattern::CrashReports,
         min_days: 7,
         app_processes: &[],
-        risk: Risk::Rebuilds,
-        what_comes_back: "Old crash dumps are not needed for normal work.",
-        disposal: Disposal::OneClickDelete,
+        risk: Risk::Review,
+        what_comes_back: "Nothing makes these again. Keep them if you are still looking into a crash.",
+        disposal: Disposal::TypedDelete,
         browser: false,
         needs_protected: false,
     },
@@ -1006,9 +941,9 @@ pub(crate) const RULES: &[Rule] = &[
         pattern: Pattern::CrashReports,
         min_days: 14,
         app_processes: &[],
-        risk: Risk::Rebuilds,
-        what_comes_back: "Archived Windows error reports are safe to clear.",
-        disposal: Disposal::OneClickDelete,
+        risk: Risk::Review,
+        what_comes_back: "Nothing makes these again. Keep them if you are still looking into a crash.",
+        disposal: Disposal::TypedDelete,
         browser: false,
         needs_protected: false,
     },
@@ -1041,31 +976,30 @@ pub(crate) const RULES: &[Rule] = &[
         needs_protected: false,
     },
     Rule {
-        name: "Flatpak app caches",
+        name: "Flatpak font and shader caches",
         system: System::Linux,
         place: ".var/app",
         kind: Kind::SafeCache,
-        pattern: Pattern::SafeCacheFiles,
+        pattern: Pattern::FlatpakDrawing,
         min_days: 14,
         app_processes: &[],
         risk: Risk::Rebuilds,
-        what_comes_back: "Personal Flatpak apps rebuild their own cache folders.",
+        what_comes_back: "Apps prepare fonts and graphics again when they start.",
         disposal: Disposal::OneClickDelete,
         browser: false,
         needs_protected: true,
     },
-    // --- Developer build & package caches ---
     Rule {
         name: "Xcode · DerivedData",
         system: System::Mac,
         place: "Library/Developer/Xcode/DerivedData",
-        kind: Kind::SafeCache,
+        kind: Kind::CacheFolder,
         pattern: Pattern::DisposableChildDirs,
         min_days: 14,
         app_processes: &["xcode", "xcodebuild"],
         risk: Risk::AtACost,
         what_comes_back: "Xcode rebuilds project indexes and intermediates on the next build.",
-        disposal: Disposal::OneClickDelete,
+        disposal: Disposal::Trash,
         browser: false,
         needs_protected: false,
     },
@@ -1073,13 +1007,13 @@ pub(crate) const RULES: &[Rule] = &[
         name: "CocoaPods cache",
         system: System::Mac,
         place: "Library/Caches/CocoaPods/Pods",
-        kind: Kind::SafeCache,
-        pattern: Pattern::SafeCacheFiles,
+        kind: Kind::CacheFolder,
+        pattern: Pattern::DisposableChildDirs,
         min_days: 30,
         app_processes: &["pod", "xcode"],
         risk: Risk::AtACost,
         what_comes_back: "CocoaPods downloads pods again on the next install.",
-        disposal: Disposal::OneClickDelete,
+        disposal: Disposal::Trash,
         browser: false,
         needs_protected: false,
     },
@@ -1256,11 +1190,25 @@ pub(crate) const RULES: &[Rule] = &[
         system: System::Mac,
         place: "Library/Caches/go-build",
         kind: Kind::SafeCache,
-        pattern: Pattern::SafeCacheFiles,
+        pattern: Pattern::HashedBuildFiles,
         min_days: 14,
         app_processes: &["go"],
         risk: Risk::Rebuilds,
         what_comes_back: "Go recompiles packages automatically on the next build.",
+        disposal: Disposal::OneClickDelete,
+        browser: false,
+        needs_protected: false,
+    },
+    Rule {
+        name: "golangci-lint cache",
+        system: System::Mac,
+        place: "Library/Caches/golangci-lint",
+        kind: Kind::SafeCache,
+        pattern: Pattern::HashedBuildFiles,
+        min_days: 14,
+        app_processes: &["golangci-lint"],
+        risk: Risk::Rebuilds,
+        what_comes_back: "The next check of your code takes longer.",
         disposal: Disposal::OneClickDelete,
         browser: false,
         needs_protected: false,
@@ -1270,11 +1218,25 @@ pub(crate) const RULES: &[Rule] = &[
         system: System::Windows,
         place: "AppData/Local/go-build",
         kind: Kind::SafeCache,
-        pattern: Pattern::SafeCacheFiles,
+        pattern: Pattern::HashedBuildFiles,
         min_days: 14,
         app_processes: &["go"],
         risk: Risk::Rebuilds,
         what_comes_back: "Go recompiles packages automatically on the next build.",
+        disposal: Disposal::OneClickDelete,
+        browser: false,
+        needs_protected: false,
+    },
+    Rule {
+        name: "golangci-lint cache",
+        system: System::Windows,
+        place: "AppData/Local/golangci-lint",
+        kind: Kind::SafeCache,
+        pattern: Pattern::HashedBuildFiles,
+        min_days: 14,
+        app_processes: &["golangci-lint"],
+        risk: Risk::Rebuilds,
+        what_comes_back: "The next check of your code takes longer.",
         disposal: Disposal::OneClickDelete,
         browser: false,
         needs_protected: false,
@@ -1284,7 +1246,7 @@ pub(crate) const RULES: &[Rule] = &[
         system: System::Linux,
         place: ".cache/go-build",
         kind: Kind::SafeCache,
-        pattern: Pattern::SafeCacheFiles,
+        pattern: Pattern::HashedBuildFiles,
         min_days: 14,
         app_processes: &["go"],
         risk: Risk::Rebuilds,
@@ -1294,15 +1256,29 @@ pub(crate) const RULES: &[Rule] = &[
         needs_protected: false,
     },
     Rule {
-        name: "Gradle build transforms",
-        system: System::All,
-        place: ".gradle/caches/transforms-3",
+        name: "golangci-lint cache",
+        system: System::Linux,
+        place: ".cache/golangci-lint",
         kind: Kind::SafeCache,
-        pattern: Pattern::SafeCacheFiles,
+        pattern: Pattern::HashedBuildFiles,
+        min_days: 14,
+        app_processes: &["golangci-lint"],
+        risk: Risk::Rebuilds,
+        what_comes_back: "The next check of your code takes longer.",
+        disposal: Disposal::OneClickDelete,
+        browser: false,
+        needs_protected: false,
+    },
+    Rule {
+        name: "Gradle build cache",
+        system: System::All,
+        place: ".gradle/caches/build-cache-1",
+        kind: Kind::SafeCache,
+        pattern: Pattern::HashedBuildFiles,
         min_days: 30,
         app_processes: &["gradle", "java"],
         risk: Risk::Rebuilds,
-        what_comes_back: "Gradle recreates transform caches on the next build.",
+        what_comes_back: "Gradle builds these results again.",
         disposal: Disposal::OneClickDelete,
         browser: false,
         needs_protected: false,
@@ -1311,13 +1287,13 @@ pub(crate) const RULES: &[Rule] = &[
         name: "Yarn downloads",
         system: System::Mac,
         place: "Library/Caches/Yarn",
-        kind: Kind::SafeCache,
-        pattern: Pattern::SafeCacheFiles,
+        kind: Kind::CacheFolder,
+        pattern: Pattern::DisposableChildDirs,
         min_days: 30,
         app_processes: &["yarn", "node"],
         risk: Risk::AtACost,
         what_comes_back: "Yarn downloads packages again if needed.",
-        disposal: Disposal::TypedDelete,
+        disposal: Disposal::Trash,
         browser: false,
         needs_protected: false,
     },
@@ -1325,13 +1301,13 @@ pub(crate) const RULES: &[Rule] = &[
         name: "Yarn downloads",
         system: System::Windows,
         place: "AppData/Local/Yarn/Cache",
-        kind: Kind::SafeCache,
-        pattern: Pattern::SafeCacheFiles,
+        kind: Kind::CacheFolder,
+        pattern: Pattern::DisposableChildDirs,
         min_days: 30,
         app_processes: &["yarn", "node"],
         risk: Risk::AtACost,
         what_comes_back: "Yarn downloads packages again if needed.",
-        disposal: Disposal::TypedDelete,
+        disposal: Disposal::Trash,
         browser: false,
         needs_protected: false,
     },
@@ -1339,20 +1315,20 @@ pub(crate) const RULES: &[Rule] = &[
         name: "Yarn downloads",
         system: System::Linux,
         place: ".cache/yarn",
-        kind: Kind::SafeCache,
-        pattern: Pattern::SafeCacheFiles,
+        kind: Kind::CacheFolder,
+        pattern: Pattern::DisposableChildDirs,
         min_days: 30,
         app_processes: &["yarn", "node"],
         risk: Risk::AtACost,
         what_comes_back: "Yarn downloads packages again if needed.",
-        disposal: Disposal::TypedDelete,
+        disposal: Disposal::Trash,
         browser: false,
         needs_protected: false,
     },
     Rule {
         name: "NuGet HTTP cache",
         system: System::Mac,
-        place: ".local/share/NuGet/v3-cache",
+        place: ".local/share/NuGet/http-cache",
         kind: Kind::SafeCache,
         pattern: Pattern::SafeCacheFiles,
         min_days: 14,
@@ -1380,7 +1356,7 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: "NuGet HTTP cache",
         system: System::Linux,
-        place: ".local/share/NuGet/v3-cache",
+        place: ".local/share/NuGet/http-cache",
         kind: Kind::SafeCache,
         pattern: Pattern::SafeCacheFiles,
         min_days: 14,
@@ -1391,49 +1367,6 @@ pub(crate) const RULES: &[Rule] = &[
         browser: false,
         needs_protected: false,
     },
-    Rule {
-        name: "uv cache",
-        system: System::Mac,
-        place: "Library/Caches/uv/archive-v0",
-        kind: Kind::SafeCache,
-        pattern: Pattern::SafeCacheFiles,
-        min_days: 30,
-        app_processes: &["uv"],
-        risk: Risk::AtACost,
-        what_comes_back: "uv downloads wheels again; hard-linked files are skipped (use `uv cache prune`).",
-        disposal: Disposal::OneClickDelete,
-        browser: false,
-        needs_protected: false,
-    },
-    Rule {
-        name: "uv cache",
-        system: System::Windows,
-        place: "AppData/Local/uv/cache/archive-v0",
-        kind: Kind::SafeCache,
-        pattern: Pattern::SafeCacheFiles,
-        min_days: 30,
-        app_processes: &["uv"],
-        risk: Risk::AtACost,
-        what_comes_back: "uv downloads wheels again; hard-linked files are skipped (use `uv cache prune`).",
-        disposal: Disposal::OneClickDelete,
-        browser: false,
-        needs_protected: false,
-    },
-    Rule {
-        name: "uv cache",
-        system: System::Linux,
-        place: ".cache/uv/archive-v0",
-        kind: Kind::SafeCache,
-        pattern: Pattern::SafeCacheFiles,
-        min_days: 30,
-        app_processes: &["uv"],
-        risk: Risk::AtACost,
-        what_comes_back: "uv downloads wheels again; hard-linked files are skipped (use `uv cache prune`).",
-        disposal: Disposal::OneClickDelete,
-        browser: false,
-        needs_protected: false,
-    },
-    // --- Old installers in Downloads (Trash-only, never preselected) ---
     Rule {
         name: "Old installers",
         system: System::All,
@@ -1568,7 +1501,21 @@ pub(super) fn pattern_accepts(pattern: Pattern, name: &str) -> bool {
         Pattern::VerifiedThumbnails => lower
             .strip_suffix(".png")
             .is_some_and(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit())),
-        Pattern::SafeCacheFiles => !lower.is_empty() && !lower.ends_with(".plist") && !lower.ends_with(".env"),
+        Pattern::HashedBuildFiles => {
+            let hash = lower
+                .strip_suffix("-a")
+                .or_else(|| lower.strip_suffix("-d"))
+                .unwrap_or(&lower);
+            matches!(hash.len(), 32 | 64) && hash.bytes().all(|b| b.is_ascii_hexdigit())
+        }
+        // A person may have opened a document from an email or an archive, which also lands in Temp.
+        Pattern::TemporaryFiles => matches!(
+            Path::new(&lower).extension().and_then(|e| e.to_str()),
+            Some("tmp" | "temp" | "log" | "etl" | "dmp" | "cache")
+        ),
+        Pattern::SafeCacheFiles | Pattern::FlatpakDrawing => {
+            !lower.is_empty() && !lower.ends_with(".plist") && !lower.ends_with(".env")
+        }
         _ => false,
     }
 }
@@ -1637,6 +1584,30 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// `catalog::sources` finds these by itself, with every profile and its lock files.
+pub(super) fn built_in(rule: &Rule) -> bool {
+    matches!(
+        rule.pattern,
+        Pattern::EditorScripts | Pattern::PackageDownload | Pattern::FirefoxEntries
+    ) || (rule.pattern == Pattern::ChromiumCache
+        && matches!(
+            rule.name,
+            "Chrome · Default" | "Chromium · Default" | "Edge · Default" | "Brave · Default" | "Vivaldi · Default"
+        ))
+}
+
+/// Old installers wait in Downloads, which needs the permission for personal folders.
+pub(super) fn installer_source(home: &Path) -> Option<Source> {
+    let rule = RULES.iter().find(|r| r.pattern == Pattern::OldInstallers)?;
+    Some(Source {
+        home: home.to_path_buf(),
+        label: rule.name.into(),
+        dir: home.join(rule.place),
+        kind: rule.kind,
+        locks: vec![],
+    })
+}
+
 /// Build additional `Source` entries for the current OS from the reviewed `RULES` table
 /// (sources beyond the legacy core ones already built by `catalog::sources`).
 pub(super) fn extra_rule_sources(home: &Path, browser: bool) -> Vec<Source> {
@@ -1646,17 +1617,7 @@ pub(super) fn extra_rule_sources(home: &Path, browser: bool) -> Vec<Source> {
         if rule.browser != browser {
             continue;
         }
-        // Core rules (EditorScripts, PackageDownload, ChromiumCache for the 5 original browsers, FirefoxEntries)
-        // are already registered by `catalog::sources` with multi-profile discovery.
-        let handled_by_core = matches!(
-            rule.pattern,
-            Pattern::EditorScripts | Pattern::PackageDownload | Pattern::FirefoxEntries
-        ) || (rule.pattern == Pattern::ChromiumCache
-            && matches!(
-                rule.name,
-                "Chrome · Default" | "Chromium · Default" | "Edge · Default" | "Brave · Default" | "Vivaldi · Default"
-            ));
-        if handled_by_core {
+        if built_in(rule) || rule.pattern == Pattern::DisposableChildDirs || rule.pattern == Pattern::OldInstallers {
             continue;
         }
         out.push(Source {
@@ -1682,8 +1643,9 @@ pub(super) fn rule_accepts_file(rule: &Rule, root: &Path, file: &Path) -> bool {
     let max_depth = match rule.pattern {
         Pattern::OldInstallers => 1,
         Pattern::VerifiedThumbnails => 2,
+        Pattern::HashedBuildFiles => 2,
         Pattern::OldLogs | Pattern::CrashReports => 3,
-        Pattern::SafeCacheFiles => 6,
+        Pattern::SafeCacheFiles | Pattern::TemporaryFiles | Pattern::FlatpakDrawing => 6,
         _ => 1,
     };
     if depth == 0 || depth > max_depth {
@@ -1695,18 +1657,31 @@ pub(super) fn rule_accepts_file(rule: &Rule, root: &Path, file: &Path) -> bool {
     if !pattern_accepts(rule.pattern, name) {
         return false;
     }
-    // For Flatpak app caches on Linux, only allow files inside `.var/app/<id>/cache/...`, NEVER `data/` or `config/`.
-    if rule.name == "Flatpak app caches" {
-        let mut comps = rel.components();
-        let _id = comps.next();
-        if comps.next().and_then(|c| c.as_os_str().to_str()) != Some("cache") {
-            return false;
-        }
-    }
-    if rule.pattern == Pattern::VerifiedThumbnails && !thumbnail_original_exists(file) {
-        return false;
+    if rule.pattern == Pattern::FlatpakDrawing {
+        let parts: Vec<_> = rel.iter().filter_map(|n| n.to_str()).collect();
+        return parts.len() > 3
+            && parts[1] == "cache"
+            && matches!(
+                parts[2],
+                "fontconfig" | "mesa_shader_cache" | "mesa_shader_cache_db" | "nvidia"
+            );
     }
     true
+}
+
+/// What the file itself must say, wherever it is now. Names and places are checked by `rule_accepts_file`.
+pub(super) fn rule_accepts_content(rule: &Rule, file: &Path) -> bool {
+    rule.pattern != Pattern::VerifiedThumbnails || thumbnail_original_exists(file)
+}
+
+/// How many folders below its place a rule looks for files.
+pub(super) fn walk_depth(rule: &Rule) -> usize {
+    match rule.pattern {
+        Pattern::VerifiedThumbnails | Pattern::HashedBuildFiles => 1,
+        Pattern::OldLogs | Pattern::CrashReports => 2,
+        Pattern::SafeCacheFiles | Pattern::TemporaryFiles | Pattern::FlatpakDrawing => 5,
+        _ => 0,
+    }
 }
 
 /// Check whether `file` is older than `min_days`.
@@ -1738,7 +1713,40 @@ const PROJECT_MANIFESTS: &[&str] = &[
 const PROJECT_BUILD_DIRS: &[&str] = &["node_modules", "target", "build", "dist", ".venv", ".next"];
 
 const BUILD_PROCESSES: &[&str] = &[
-    "cargo", "rustc", "node", "npm", "pnpm", "yarn", "python", "python3", "gradle", "mvn",
+    "cargo",
+    "rustc",
+    "node",
+    "npm",
+    "pnpm",
+    "yarn",
+    "bun",
+    "deno",
+    "python",
+    "python3",
+    "python3.9",
+    "python3.10",
+    "python3.11",
+    "python3.12",
+    "python3.13",
+    "python3.14",
+    "python3.15",
+    "pip",
+    "uv",
+    "java",
+    "gradle",
+    "mvn",
+    "go",
+    "php",
+    "composer",
+    "make",
+    "cmake",
+    "ninja",
+    "xcodebuild",
+    "next-server",
+    "esbuild",
+    "tsc",
+    "vite",
+    "webpack",
 ];
 
 /// Parse a binary `.git/index` (versions 2 and 3) in pure Rust without calling external `git`.
@@ -1754,13 +1762,22 @@ fn git_tracks_inside(project_root: &Path, folder: &str) -> std::result::Result<b
     if data.len() < 12 || &data[0..4] != b"DIRC" {
         return Err(());
     }
+    // A repository with SHA-256 names has longer entries, which this reader does not know.
+    if fs::read_to_string(project_root.join(".git/config"))
+        .map_err(|_| ())?
+        .to_ascii_lowercase()
+        .contains("sha256")
+    {
+        return Err(());
+    }
     let version = u32::from_be_bytes([data[4], data[5], data[6], data[7]]);
     if version != 2 && version != 3 {
         // Version 4 uses path prefix compression; fail closed unless explicitly supported.
         return Err(());
     }
     let count = u32::from_be_bytes([data[8], data[9], data[10], data[11]]) as usize;
-    let prefix = format!("{folder}/");
+    // Some drives do not tell `Build` from `build`. Git records the name as it was added.
+    let prefix = format!("{}/", folder.to_lowercase());
     let mut pos = 12usize;
     for _ in 0..count {
         if pos + 62 > data.len() {
@@ -1775,49 +1792,61 @@ fn git_tracks_inside(project_root: &Path, folder: &str) -> std::result::Result<b
         }
         let nul = data[name_start..].iter().position(|&b| b == 0).ok_or(())?;
         let path_bytes = &data[name_start..name_start + nul];
-        if let Ok(path_str) = std::str::from_utf8(path_bytes) {
-            if path_str == folder || path_str.starts_with(&prefix) {
-                return Ok(true);
-            }
+        let path = format!("{}/", String::from_utf8_lossy(path_bytes).to_lowercase());
+        if path.starts_with(&prefix) {
+            return Ok(true);
         }
         let entry_len = header_len + nul + 1;
         // Entries are NUL-padded to an 8-byte boundary.
         let padded = (entry_len + 7) & !7;
         pos = pos.checked_add(padded).ok_or(())?;
     }
+    // The checksum ends the file. A split index keeps its other entries in a second file.
+    let mut rest = data.get(pos..data.len() - 20).ok_or(())?;
+    while !rest.is_empty() {
+        let head = rest.get(..8).ok_or(())?;
+        if &head[..4] == b"link" {
+            return Err(());
+        }
+        let size = u32::from_be_bytes([head[4], head[5], head[6], head[7]]) as usize;
+        rest = rest.get(8..).and_then(|r| r.get(size..)).ok_or(())?;
+    }
     Ok(false)
 }
 
 /// Check whether `.gitignore` or `.git/info/exclude` explicitly ignores `folder`.
+/// Any exception that could name the folder or something inside it counts as "not ignored".
 fn git_ignores_folder(project_root: &Path, folder: &str) -> bool {
+    let mut ignored = false;
     for rel in [".gitignore", ".git/info/exclude"] {
         let path = project_root.join(rel);
         let Ok(meta) = fs::symlink_metadata(&path) else {
             continue;
         };
         if !ordinary(&meta) || !meta.is_file() || meta.len() > (1 << 20) {
-            continue;
+            return false;
         }
         let Ok(text) = fs::read_to_string(&path) else {
-            continue;
+            return false;
         };
         for raw in text.lines() {
             let line = raw.trim();
-            if line.is_empty() || line.starts_with('#') || line.starts_with('!') {
+            if let Some(kept) = line.strip_prefix('!') {
+                if kept.contains(['*', '?', '[']) || kept.to_lowercase().contains(&folder.to_lowercase()) {
+                    return false;
+                }
                 continue;
             }
             let clean = line.trim_start_matches('/').trim_end_matches('/');
-            if clean == folder || clean == format!("**/{folder}") {
-                return true;
-            }
+            ignored |= clean == folder || clean == format!("**/{folder}");
         }
     }
-    false
+    ignored
 }
 
-/// Inspect a build/dependency folder to ensure it contains no nested repository,
-/// environment file, private key, symlink or unreadable entry, and compute its size.
-fn verify_build_folder_contents(dir: &Path, stop: &AtomicBool) -> Option<(u64, SystemTime)> {
+/// Read a whole folder without following links. Returns its size and its newest file, or nothing if any part
+/// could not be read. With `private`, a nested repository, environment file or key refuses the folder.
+fn folder_facts(dir: &Path, private: bool, stop: &AtomicBool) -> Option<(u64, SystemTime)> {
     let mut stack = vec![dir.to_path_buf()];
     let mut total: u64 = 0;
     let mut latest: Option<SystemTime> = None;
@@ -1826,44 +1855,41 @@ fn verify_build_folder_contents(dir: &Path, stop: &AtomicBool) -> Option<(u64, S
         if stop.load(Relaxed) {
             return None;
         }
-        let Ok(entries) = fs::read_dir(&current) else {
-            return None;
-        };
-        for entry in entries {
+        for entry in fs::read_dir(&current).ok()? {
             visited += 1;
             if visited > 150_000 {
                 return None;
             }
             let entry = entry.ok()?;
-            let name = entry.file_name();
-            let name_str = name.to_string_lossy();
-            let lower = name_str.to_ascii_lowercase();
-            // Reject nested VCS repos, environment files, and private keys anywhere inside.
-            if matches!(
-                lower.as_str(),
-                ".git" | ".hg" | ".svn" | ".env" | "id_rsa" | "id_ed25519"
-            ) || lower.starts_with(".env.")
-                || lower.ends_with(".pem")
-                || lower.ends_with(".key")
-                || lower.ends_with(".p12")
-                || lower.ends_with(".pfx")
+            let lower = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            // The list of public certificate authorities that comes with Python packages is not a key.
+            let public = lower == "cacert.pem";
+            if private
+                && !public
+                && (matches!(
+                    lower.as_str(),
+                    ".git" | ".hg" | ".svn" | ".env" | "id_rsa" | "id_ed25519" | "id_ecdsa"
+                ) || lower.starts_with(".env.")
+                    || [".pem", ".key", ".p12", ".pfx", ".keystore", ".jks"]
+                        .iter()
+                        .any(|end| lower.ends_with(end)))
             {
                 return None;
             }
             let path = entry.path();
             let meta = fs::symlink_metadata(&path).ok()?;
+            if meta.is_symlink() {
+                // Moving the folder moves the link and leaves its target alone.
+                continue;
+            }
             if !ordinary(&meta) {
                 return None;
             }
             if meta.is_dir() {
                 stack.push(path);
             } else if meta.is_file() {
-                if let Ok(m) = meta.modified() {
-                    latest = Some(match latest {
-                        Some(prev) if prev > m => prev,
-                        _ => m,
-                    });
-                }
+                let changed = meta.modified().ok()?;
+                latest = Some(latest.map_or(changed, |at| at.max(changed)));
                 total = total
                     .checked_add(meta.len())
                     .filter(|n| *n <= super::super::MAX_BYTES)?;
@@ -1875,35 +1901,126 @@ fn verify_build_folder_contents(dir: &Path, stop: &AtomicBool) -> Option<(u64, S
     (total > 0).then_some((total, latest?))
 }
 
+fn quiet_since(at: SystemTime, days: u64) -> bool {
+    at.elapsed().is_ok_and(|age| age >= Duration::from_secs(days * 86_400))
+}
+
+/// Whether nobody worked on the project: no source file at any depth and no commit is newer.
+/// Build folders do not count, because they are looked at by themselves.
 fn project_untouched_for_days(project_root: &Path, days: u64) -> bool {
-    let cutoff = Duration::from_secs(days * 86_400);
-    let Ok(entries) = fs::read_dir(project_root) else {
-        return false;
-    };
+    for name in ["index", "HEAD", "logs/HEAD", "FETCH_HEAD", "COMMIT_EDITMSG"] {
+        match fs::symlink_metadata(project_root.join(".git").join(name)) {
+            Ok(meta) if meta.modified().is_ok_and(|at| quiet_since(at, days)) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            _ => return false,
+        }
+    }
+    let mut stack = vec![project_root.to_path_buf()];
+    let mut visited = 0usize;
     let mut checked_any = false;
-    for entry in entries.flatten().take(512) {
-        let name = entry.file_name();
-        if name == ".git" {
-            continue;
-        }
-        let Ok(meta) = entry.metadata() else {
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
             return false;
         };
-        if !meta.is_file() {
-            continue;
+        for entry in entries {
+            visited += 1;
+            let Ok(entry) = entry else { return false };
+            if visited > 20_000 {
+                return false;
+            }
+            let name = entry.file_name();
+            if name == ".git" || dir == project_root && PROJECT_BUILD_DIRS.iter().any(|sub| name == *sub) {
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else {
+                return false;
+            };
+            if meta.is_symlink() {
+                continue;
+            }
+            if meta.is_dir() {
+                stack.push(entry.path());
+                continue;
+            }
+            if !meta.modified().is_ok_and(|at| quiet_since(at, days)) {
+                return false;
+            }
+            checked_any = true;
         }
-        let Ok(modified) = meta.modified() else {
-            return false;
-        };
-        let Ok(age) = modified.elapsed() else {
-            return false;
-        };
-        if age < cutoff {
-            return false;
-        }
-        checked_any = true;
     }
     checked_any
+}
+
+/// Check one whole cache folder, such as one project in Xcode DerivedData, against its rule.
+pub(super) fn eligible_cache_folder(rule: &Rule, place: &Path, folder: &Path, stop: &AtomicBool) -> Option<u64> {
+    let name = folder.file_name()?.to_str()?;
+    if rule.pattern != Pattern::DisposableChildDirs
+        || folder.parent() != Some(place)
+        || name.starts_with('.')
+        || !local(folder)
+        || is_trap_path(folder)
+    {
+        return None;
+    }
+    let (bytes, latest) = folder_facts(folder, false, stop)?;
+    quiet_since(latest, rule.min_days).then_some(bytes)
+}
+
+/// Offer the whole cache folders of this system. An app that uses one must be closed.
+pub(super) fn discover_cache_folders(home: &Path, protected: bool, stop: &AtomicBool) -> (Vec<Pick>, Vec<CareSource>) {
+    let start = Instant::now();
+    let (mut picks, mut sources) = (vec![], vec![]);
+    for rule in rules_for(System::current()) {
+        if rule.pattern != Pattern::DisposableChildDirs {
+            continue;
+        }
+        let place = home.join(rule.place);
+        let mut count = 0;
+        let status = if rule.needs_protected && !protected {
+            "Permission needed"
+        } else if !local(&place) {
+            "Missing"
+        } else if super::super::super::activity::may_be_running(rule.app_processes) {
+            "In use or locked"
+        } else if let Ok(entries) = fs::read_dir(&place) {
+            let mut status = "Checked";
+            for entry in entries {
+                let Ok(entry) = entry else {
+                    status = "Partial";
+                    break;
+                };
+                if stop.load(Relaxed) || start.elapsed() > Duration::from_secs(5) || count >= 256 {
+                    status = "Partial";
+                    break;
+                }
+                let folder = entry.path();
+                let found = eligible_cache_folder(rule, &place, &folder, stop)
+                    .zip(first_regular_file(&folder))
+                    .and_then(|(bytes, sample)| Target::new_folder(&folder, bytes, &sample).ok());
+                if let Some(target) = found {
+                    count += 1;
+                    picks.push(Pick {
+                        id: ff_jobs::id(),
+                        source: rule.name.into(),
+                        kind: Kind::CacheFolder,
+                        target,
+                        keeper: None,
+                    });
+                }
+            }
+            status
+        } else {
+            "Not allowed"
+        };
+        sources.push(CareSource {
+            waiting: None,
+            returns: None,
+            name: rule.name.into(),
+            status: status.into(),
+            count,
+        });
+    }
+    (picks, sources)
 }
 
 /// Find the first ordinary regular file inside `dir` to supply an anchor `Identity`.
@@ -1971,11 +2088,8 @@ pub(super) fn eligible_project_build_dir(build_dir: &Path, stop: &AtomicBool, ch
         return None;
     }
     // 4. Contents hold no nested repo, env file or key, and all items are older than 30 days.
-    let (bytes, latest) = verify_build_folder_contents(build_dir, stop)?;
-    if latest.elapsed().ok()? < Duration::from_secs(30 * 86_400) {
-        return None;
-    }
-    Some(bytes)
+    let (bytes, latest) = folder_facts(build_dir, true, stop)?;
+    quiet_since(latest, 30).then_some(bytes)
 }
 
 /// Automatically scan common project roots under `home` (bounded) for safe build folders.
@@ -2007,6 +2121,10 @@ pub(super) fn discover_project_build_dirs(
     .collect();
     let mut visited = 0usize;
     let mut status = "Checked";
+    if check_processes && super::super::super::activity::may_be_running(BUILD_PROCESSES) {
+        roots.clear();
+        status = "In use or locked";
+    }
     while let Some(dir) = roots.pop() {
         if stop.load(Relaxed) || start.elapsed() > Duration::from_secs(5) || visited > 500 {
             status = "Partial";
@@ -2022,11 +2140,11 @@ pub(super) fn discover_project_build_dirs(
         if is_project {
             let project_name = dir
                 .file_name()
-                .map(|n| super::super::super::label(n))
+                .map(super::super::super::label)
                 .unwrap_or_else(|| "Project".into());
             for sub in PROJECT_BUILD_DIRS {
                 let candidate = dir.join(sub);
-                if let Some(bytes) = eligible_project_build_dir(&candidate, stop, check_processes) {
+                if let Some(bytes) = eligible_project_build_dir(&candidate, stop, false) {
                     if let Some(sample) = first_regular_file(&candidate) {
                         if let Ok(target) = Target::new_folder(&candidate, bytes, &sample) {
                             picks.push(Pick {
@@ -2057,6 +2175,7 @@ pub(super) fn discover_project_build_dirs(
     let count = picks.len();
     let source = CareSource {
         waiting: None,
+        returns: None,
         name: "Project builds".into(),
         status: status.into(),
         count,
@@ -2103,8 +2222,9 @@ mod tests {
                 out.push(0);
             }
         }
+        out.extend_from_slice(&[0u8; 20]);
         let git_dir = project_root.join(".git");
-        fs::create_dir_all(&git_dir).unwrap();
+        write_old(&git_dir.join("config"), b"[core]\n");
         write_old(&git_dir.join("index"), &out);
     }
 
@@ -2210,8 +2330,9 @@ mod tests {
         write_old(&thumb_file, &png);
         let thumb_rule = RULES.iter().find(|r| r.pattern == Pattern::VerifiedThumbnails).unwrap();
         assert!(rule_accepts_file(thumb_rule, &thumb_root, &thumb_file));
+        assert!(rule_accepts_content(thumb_rule, &thumb_file));
         fs::remove_file(&orig_photo).unwrap();
-        assert!(!rule_accepts_file(thumb_rule, &thumb_root, &thumb_file));
+        assert!(!rule_accepts_content(thumb_rule, &thumb_file));
     }
 
     #[test]
@@ -2243,17 +2364,17 @@ mod tests {
         // Restore clean git index, then add a secret .env inside node_modules -> must veto!
         write_git_index(&proj, &["package.json"]);
         write_old(&nm.join(".env"), b"SECRET=1");
-        assert!(verify_build_folder_contents(&nm, &stop).is_none());
+        assert!(folder_facts(&nm, true, &stop).is_none());
         fs::remove_file(nm.join(".env")).unwrap();
 
         // Add a nested .git repo inside node_modules -> must veto!
         fs::create_dir(nm.join(".git")).unwrap();
-        assert!(verify_build_folder_contents(&nm, &stop).is_none());
+        assert!(folder_facts(&nm, true, &stop).is_none());
         fs::remove_dir(nm.join(".git")).unwrap();
 
         // Add a private key inside node_modules -> must veto!
         write_old(&nm.join("cert.pem"), b"KEY");
-        assert!(verify_build_folder_contents(&nm, &stop).is_none());
+        assert!(folder_facts(&nm, true, &stop).is_none());
         fs::remove_file(nm.join("cert.pem")).unwrap();
 
         // Unignored folder is vetoed even when untracked.
@@ -2261,5 +2382,198 @@ mod tests {
         write_old(&build.join("out.o"), b"obj");
         assert!(!git_ignores_folder(&proj, "build"));
         assert!(eligible_project_build_dir(&build, &stop, false).is_none());
+    }
+
+    #[test]
+    fn a_change_deep_in_the_source_or_a_new_commit_keeps_the_build_folder() {
+        let d = tempfile::Builder::new().prefix("care-active-").tempdir().unwrap();
+        let home = d.path().canonicalize().unwrap();
+        let proj = home.join("Projects/active");
+        let stop = AtomicBool::new(false);
+        write_old(&proj.join("package.json"), b"{}");
+        write_old(&proj.join(".gitignore"), b"/dist/\n");
+        write_git_index(&proj, &["package.json"]);
+        write_old(&proj.join("dist/app.js"), b"built");
+        write_old(&proj.join("src/pages/home.ts"), b"old source");
+        assert!(eligible_project_build_dir(&proj.join("dist"), &stop, false).is_some());
+
+        // Only a file far below the project changed.
+        fs::write(proj.join("src/pages/home.ts"), b"written yesterday").unwrap();
+        assert!(eligible_project_build_dir(&proj.join("dist"), &stop, false).is_none());
+
+        write_old(&proj.join("src/pages/home.ts"), b"old source");
+        assert!(eligible_project_build_dir(&proj.join("dist"), &stop, false).is_some());
+        fs::create_dir_all(proj.join(".git/logs")).unwrap();
+        fs::write(proj.join(".git/logs/HEAD"), b"a new commit").unwrap();
+        assert!(eligible_project_build_dir(&proj.join("dist"), &stop, false).is_none());
+    }
+
+    #[test]
+    fn a_tracked_folder_is_found_under_another_spelling_and_an_unknown_index_refuses() {
+        let d = tempfile::Builder::new().prefix("care-index-").tempdir().unwrap();
+        let proj = d.path().canonicalize().unwrap();
+        write_git_index(&proj, &["Build/notes.txt"]);
+        assert_eq!(git_tracks_inside(&proj, "build"), Ok(true));
+        write_git_index(&proj, &["builder/notes.txt"]);
+        assert_eq!(git_tracks_inside(&proj, "build"), Ok(false));
+
+        // A split index names only some files. The rest is in another file.
+        let path = proj.join(".git/index");
+        let whole = fs::read(&path).unwrap();
+        let mut split = whole[..whole.len() - 20].to_vec();
+        split.extend_from_slice(b"link\0\0\0\x04abcd");
+        split.extend_from_slice(&[0; 20]);
+        fs::write(&path, split).unwrap();
+        assert_eq!(git_tracks_inside(&proj, "build"), Err(()));
+
+        fs::write(&path, &whole).unwrap();
+        fs::write(proj.join(".git/config"), "[extensions]\n\tobjectFormat = sha256\n").unwrap();
+        assert_eq!(git_tracks_inside(&proj, "build"), Err(()));
+    }
+
+    #[test]
+    fn an_exception_in_the_ignore_file_keeps_the_folder() {
+        let d = tempfile::Builder::new().prefix("care-ignore-").tempdir().unwrap();
+        let proj = d.path().canonicalize().unwrap();
+        for (text, ignored) in [
+            ("build/\n", true),
+            ("build\n!build/keep.txt\n", false),
+            ("build/\n!*.txt\n", false),
+            ("build/\n!docs/readme.txt\n", true),
+            ("# build\n", false),
+        ] {
+            fs::write(proj.join(".gitignore"), text).unwrap();
+            assert_eq!(git_ignores_folder(&proj, "build"), ignored, "{text:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_inside_a_build_folder_stay_links_and_their_targets_stay() {
+        let d = tempfile::Builder::new().prefix("care-links-").tempdir().unwrap();
+        let home = d.path().canonicalize().unwrap();
+        let outside = home.join("outside.js");
+        write_old(&outside, b"a file of the person");
+        let folder = home.join("node_modules");
+        write_old(&folder.join("pkg/cli.js"), b"tool");
+        std::os::unix::fs::symlink(&outside, folder.join("linked.js")).unwrap();
+        let stop = AtomicBool::new(false);
+        let (bytes, _) = folder_facts(&folder, true, &stop).unwrap();
+        assert_eq!(bytes, 4, "a link adds nothing");
+
+        let target = Target::new_folder(&folder, bytes, &folder.join("pkg/cli.js")).unwrap();
+        let holder = ff_export::transfer::Root::new(&{
+            let path = home.join("held");
+            fs::create_dir(&path).unwrap();
+            path
+        })
+        .unwrap();
+        let held = target.placed(&holder, "project-0".into());
+        super::super::super::move_file::move_dir(&target, &held).unwrap();
+        assert!(!folder.exists() && held.path().join("linked.js").is_symlink());
+        assert_eq!(fs::read(&outside).unwrap(), b"a file of the person");
+        super::super::super::move_file::move_dir(&held, &target).unwrap();
+        assert_eq!(fs::read(folder.join("pkg/cli.js")).unwrap(), b"tool");
+    }
+
+    #[test]
+    fn only_results_that_a_tool_makes_again_match_a_build_cache() {
+        let go = RULES.iter().find(|r| r.name == "Go build cache").unwrap();
+        let root = Path::new("/home/demo/.cache/go-build");
+        let hash = "a".repeat(64);
+        assert!(rule_accepts_file(go, root, &root.join(format!("aa/{hash}-d"))));
+        // Go never makes these again: they are inputs that a long run found.
+        assert!(!rule_accepts_file(
+            go,
+            root,
+            &root.join(format!("fuzz/example.org/pkg/FuzzRead/{}", &hash[..16]))
+        ));
+        assert!(!rule_accepts_file(go, root, &root.join("README")));
+
+        let temp = RULES.iter().find(|r| r.name == "Windows temp files").unwrap();
+        let root = Path::new("/home/demo/Temp");
+        assert!(rule_accepts_file(temp, root, &root.join("app/x1.tmp")));
+        for name in ["Offer.docx", "archive/photo.jpg", "notes.txt", "backup.zip", "main.rs"] {
+            assert!(!rule_accepts_file(temp, root, &root.join(name)), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_whole_cache_folder_is_offered_only_from_its_own_place_and_when_it_is_quiet() {
+        let d = tempfile::Builder::new().prefix("care-derived-").tempdir().unwrap();
+        let home = d.path().canonicalize().unwrap();
+        let rule = RULES.iter().find(|r| r.name == "Xcode · DerivedData").unwrap();
+        let place = home.join(rule.place);
+        let folder = place.join("Example-abc");
+        write_old(&folder.join("Build/app.o"), b"object");
+        let stop = AtomicBool::new(false);
+        assert_eq!(eligible_cache_folder(rule, &place, &folder, &stop), Some(6));
+        assert!(eligible_cache_folder(rule, &place, &folder.join("Build"), &stop).is_none());
+        assert!(eligible_cache_folder(rule, &place, &place, &stop).is_none());
+        fs::write(folder.join("Build/new.o"), b"new").unwrap();
+        assert!(eligible_cache_folder(rule, &place, &folder, &stop).is_none());
+    }
+
+    #[test]
+    fn each_rule_that_deletes_at_once_only_covers_what_rebuilds_itself() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().canonicalize().unwrap().join("x");
+        fs::write(&path, b"x").unwrap();
+        let target = Target::new(&path).unwrap();
+        for rule in RULES {
+            if rule.pattern == Pattern::DisposableChildDirs || rule.pattern == Pattern::OldInstallers {
+                assert_eq!(rule.disposal, Disposal::Trash, "{}", rule.name);
+                assert!(rule.kind.trashable() && !rule.kind.discardable(), "{}", rule.name);
+            }
+            let pick = Pick {
+                id: ff_jobs::id(),
+                target: target.clone(),
+                keeper: None,
+                kind: rule.kind,
+                source: rule.name.into(),
+            };
+            if super::super::released_later(&pick) {
+                assert_eq!(
+                    (rule.risk, rule.disposal),
+                    (Risk::Rebuilds, Disposal::OneClickDelete),
+                    "{}",
+                    rule.name
+                );
+            }
+            // An app that keeps its cache open must be named, or the file must be a finished report.
+            if rule.kind == Kind::Chromium {
+                assert!(!rule.app_processes.is_empty(), "{}", rule.name);
+            }
+        }
+    }
+
+    #[test]
+    fn music_for_offline_use_is_never_a_cache() {
+        for rule in RULES {
+            assert!(!rule.name.contains("Spotify") && !rule.place.to_lowercase().contains("spotify"));
+        }
+        let rule = RULES.iter().find(|r| r.pattern == Pattern::FlatpakDrawing).unwrap();
+        let root = Path::new("/home/demo/.var/app");
+        assert!(rule_accepts_file(
+            rule,
+            root,
+            &root.join("org.example.App/cache/fontconfig/a.cache-9")
+        ));
+        for file in [
+            "com.spotify.Client/cache/spotify/Data/00/song.file",
+            "org.example.App/cache/downloads/film",
+            "org.example.App/data/fontconfig/a",
+            "org.example.App/config/cache/fontconfig/a",
+        ] {
+            assert!(!rule_accepts_file(rule, root, &root.join(file)), "{file}");
+        }
+        for name in ["Diagnostic reports", "Windows crash dumps", "Windows error reports"] {
+            let rule = RULES.iter().find(|r| r.name == name).unwrap();
+            assert_eq!(
+                (rule.risk, rule.disposal),
+                (Risk::Review, Disposal::TypedDelete),
+                "{name}"
+            );
+        }
     }
 }

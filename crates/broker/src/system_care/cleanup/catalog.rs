@@ -46,7 +46,6 @@ impl Kind {
             Self::Thumbnail
                 | Self::Script
                 | Self::SafeCache
-                | Self::CacheFolder
                 | Self::Chromium
                 | Self::ChromiumBlock
                 | Self::Firefox
@@ -66,6 +65,7 @@ impl Kind {
                 | Self::LeftoverBlock
                 | Self::Project
                 | Self::ProjectFolder
+                | Self::CacheFolder
                 | Self::OldInstaller
         )
     }
@@ -75,11 +75,15 @@ impl Kind {
             Self::Npm | Self::Pip | Self::Brew | Self::Cargo | Self::Composer | Self::Go
         )
     }
-    pub(super) fn rebuildable(self) -> bool {
+    /// Whether the app simply makes it again. A rule can still say that it comes back at a cost.
+    fn rebuilds(self) -> bool {
         matches!(
             self,
-            Self::Script | Self::SafeCache | Self::CacheFolder | Self::Chromium | Self::ChromiumBlock | Self::Firefox
+            Self::Script | Self::SafeCache | Self::Chromium | Self::ChromiumBlock | Self::Firefox
         )
+    }
+    pub(super) fn is_block(self) -> bool {
+        matches!(self, Self::ChromiumBlock | Self::LeftoverBlock)
     }
     pub(super) fn is_folder(self) -> bool {
         matches!(
@@ -217,7 +221,10 @@ impl Source {
                 .and_then(Path::parent)
                 .is_some_and(|profile| local(&profile.join("User")))
                 && leftovers::indexed(&self.dir)
-        } else if self.kind == Kind::Leftover || self.label.starts_with("Vivaldi · ") {
+        } else if self.kind == Kind::Leftover
+            || self.label.starts_with("Vivaldi · ")
+            || self.kind == Kind::Chromium && self.in_table()
+        {
             leftovers::indexed(&self.dir)
         } else {
             true
@@ -245,7 +252,10 @@ impl Source {
                 } else if self.label.starts_with("Vivaldi · ") {
                     &["vivaldi"]
                 } else {
-                    return true;
+                    match rules::rule_by_name(&self.label) {
+                        Some(rule) if !rule.app_processes.is_empty() => rule.app_processes,
+                        _ => return true,
+                    }
                 }
             }
             Kind::Leftover | Kind::LeftoverBlock => {
@@ -268,23 +278,24 @@ impl Source {
                     &["electron"]
                 }
             }
-            Kind::SafeCache | Kind::CacheFolder => {
-                if let Some(rule) = rules::rule_by_name(&self.label) {
-                    if rule.app_processes.is_empty() {
-                        return false;
-                    }
-                    rule.app_processes
-                } else {
-                    return false;
-                }
-            }
+            Kind::SafeCache => match rules::rule_by_name(&self.label) {
+                Some(rule) if rule.app_processes.is_empty() => return false,
+                Some(rule) => rule.app_processes,
+                None => return true,
+            },
             _ => return false,
         };
         super::super::activity::may_be_running(names)
     }
 
-    fn editor_busy(&self) -> bool {
-        self.kind == Kind::Script && self.app_busy()
+    fn in_table(&self) -> bool {
+        rules::rule_by_name(&self.label).is_some_and(|rule| !rules::built_in(rule))
+    }
+
+    /// The original browsers mark their open profiles with lock files. Everything else is only
+    /// known to be closed when none of its programs run.
+    fn needs_closed_app(&self) -> bool {
+        matches!(self.kind, Kind::Script | Kind::SafeCache) || self.kind == Kind::Chromium && self.in_table()
     }
 
     fn accepts(&self, p: &Path) -> bool {
@@ -577,19 +588,34 @@ impl Rules {
     fn resolve(home: &Path, item: &Pick) -> Vec<Source> {
         match item.kind {
             Kind::Leftover | Kind::LeftoverBlock => leftovers::source(home, &item.source).into_iter().collect(),
-            Kind::Copy | Kind::Project | Kind::ProjectFolder => vec![],
-            Kind::SafeCache | Kind::CacheFolder => {
-                let browser = rules::rule_by_name(&item.source).is_some_and(|r| r.browser);
-                sources(home, browser)
-            }
+            Kind::Copy | Kind::Project | Kind::ProjectFolder | Kind::CacheFolder => vec![],
+            Kind::OldInstaller => rules::installer_source(home).into_iter().collect(),
             kind => sources(
                 home,
-                matches!(kind, Kind::Firefox | Kind::Chromium | Kind::ChromiumBlock),
+                rules::rule_by_name(&item.source).map_or(
+                    matches!(kind, Kind::Firefox | Kind::Chromium | Kind::ChromiumBlock),
+                    |rule| rule.browser,
+                ),
             ),
         }
     }
 
+    /// Whether a held item may go back to its own place.
+    pub(super) fn restorable(&mut self, item: &Pick, held: &Target) -> bool {
+        match item.kind {
+            Kind::ProjectFolder | Kind::CacheFolder => held.open_dir().is_ok(),
+            kind if kind.is_block() => held.open_block().is_ok() && blockfile_cache(&held.path()).is_some(),
+            _ => self.known(item),
+        }
+    }
+
     pub(super) fn eligible(&mut self, item: &Pick) -> bool {
+        self.known(item)
+            && rules::rule_by_name(&item.source)
+                .is_none_or(|rule| rules::rule_accepts_content(rule, &item.target.path()))
+    }
+
+    fn known(&mut self, item: &Pick) -> bool {
         if !local(&item.target.parent.path) {
             return false;
         }
@@ -598,23 +624,22 @@ impl Rules {
             return rules::eligible_project_build_dir(&path, &AtomicBool::new(false), true).is_some()
                 && item.target.open_dir().is_ok();
         }
+        if item.kind == Kind::CacheFolder {
+            let (Some(rule), Ok(home)) = (rules::rule_by_name(&item.source), home()) else {
+                return false;
+            };
+            return !super::super::activity::may_be_running(rule.app_processes)
+                && rules::eligible_cache_folder(
+                    rule,
+                    &home.join(rule.place),
+                    &item.target.path(),
+                    &AtomicBool::new(false),
+                )
+                .is_some()
+                && item.target.open_dir().is_ok();
+        }
         if item.kind.is_folder() {
             let path = item.target.path();
-            if item.kind == Kind::CacheFolder {
-                let Some(rule) = rules::rule_by_name(&item.source) else {
-                    return false;
-                };
-                if rule.pattern != rules::Pattern::DisposableChildDirs {
-                    return false;
-                }
-                let Some(source) = self.sources.iter().find(|s| s.label == item.source) else {
-                    return false;
-                };
-                return path.parent() == Some(source.dir.as_path())
-                    && !source.app_busy()
-                    && !rules::is_trap_path(&path)
-                    && item.target.open_dir().is_ok();
-            }
             let base_kind = match item.kind {
                 Kind::ChromiumBlock => Kind::Chromium,
                 Kind::LeftoverBlock => Kind::Leftover,
@@ -630,7 +655,7 @@ impl Rules {
             return !source.locked()
                 && !source.app_busy()
                 && blockfile_cache(&path).is_some()
-                && item.target.open_dir().is_ok();
+                && item.target.open_block().is_ok();
         }
         let min_days = rules::rule_by_name(&item.source)
             .map(|r| r.min_days)
@@ -652,20 +677,36 @@ impl Rules {
         if source.locked() || !source.verified() {
             return false;
         }
-        if source.kind == Kind::Script {
+        if source.needs_closed_app() {
             // Profile lock markers are checked for every entry. Also look for
-            // running editors without repeatedly taking a full process snapshot.
+            // running apps without repeatedly taking a full process snapshot.
             if let Some((name, at, blocked)) = &self.editor_sample {
                 if name == &source.label && (*blocked || at.elapsed() < Duration::from_millis(250)) {
                     return !blocked;
                 }
             }
-            let blocked = source.editor_busy();
+            let blocked = source.app_busy();
             self.editor_sample = Some((source.label.clone(), Instant::now(), blocked));
             return !blocked;
         }
         true
     }
+}
+
+pub(super) fn first_file(dir: &Path) -> Option<PathBuf> {
+    rules::first_regular_file(dir)
+}
+
+pub(super) fn what_comes_back(source: &str) -> Option<&'static str> {
+    rules::rule_by_name(source).map(|rule| rule.what_comes_back)
+}
+
+/// Only these may be freed later without another question.
+pub(super) fn released_later(item: &Pick) -> bool {
+    item.kind.rebuilds()
+        && rules::rule_by_name(&item.source).map_or(item.kind != Kind::SafeCache, |rule| {
+            rule.risk == rules::Risk::Rebuilds && rule.disposal == rules::Disposal::OneClickDelete
+        })
 }
 
 #[cfg(test)]
@@ -695,17 +736,39 @@ pub(super) fn restricted(browser: bool, stop: &AtomicBool) -> Result<Scan> {
         status: "Permission needed".into(),
         count: 0,
         waiting: None,
+        returns: None,
     });
     Ok(result)
 }
 
-pub(super) fn discover(browser: bool, folders: bool, stop: &AtomicBool) -> Result<Scan> {
+pub(super) fn discover(browser: bool, stop: &AtomicBool) -> Result<Scan> {
+    scan(sources(&home()?, browser), stop)
+}
+
+/// Whole build folders, whole tool caches and old installers. They all go to the system Trash,
+/// so they are never in one group with caches that can be freed at once.
+pub(super) fn folders(protected: bool, personal: bool, stop: &AtomicBool) -> Result<Scan> {
     let home = home()?;
-    let mut result = scan(sources(&home, browser), stop)?;
-    if !browser && folders && !stop.load(Relaxed) {
-        let (project_picks, project_source) = rules::discover_project_build_dirs(&home, stop, true);
-        result.picks.extend(project_picks);
-        result.sources.push(project_source);
+    let installers = personal.then(|| rules::installer_source(&home)).flatten();
+    let mut result = scan(installers.into_iter().collect(), stop)?;
+    let (picks, sources) = rules::discover_cache_folders(&home, protected, stop);
+    result.picks.extend(picks);
+    result.sources.extend(sources);
+    if personal {
+        let (picks, source) = rules::discover_project_build_dirs(&home, stop, true);
+        result.picks.extend(picks);
+        result.sources.push(source);
+    } else {
+        result.sources.push(CareSource {
+            name: "Projects and installers".into(),
+            status: "Permission needed".into(),
+            count: 0,
+            waiting: None,
+            returns: None,
+        });
+    }
+    if stop.load(Relaxed) {
+        return Err(FfError::Cancelled);
     }
     Ok(result)
 }
@@ -753,7 +816,7 @@ impl Walk {
                 } else {
                     "Partial"
                 }
-            } else if source.locked() {
+            } else if source.locked() || source.needs_closed_app() && source.app_busy() {
                 if source.verified() {
                     pending.push((source.dir.clone(), 0));
                 }
@@ -764,7 +827,7 @@ impl Walk {
                 pending.push((source.dir.clone(), 0));
                 "Checked"
             }
-        } else if source.locked() || source.editor_busy() {
+        } else if source.locked() || source.needs_closed_app() && source.app_busy() {
             // Metadata only. A locked walk never creates a selectable item, even
             // when a later read error changes its display status to Partial.
             if source.verified() {
@@ -838,13 +901,7 @@ impl Walk {
             }
             if let Ok(m) = fs::symlink_metadata(&path) {
                 if m.is_dir() && ordinary(&m) {
-                    let max_depth = rules::rule_by_name(&self.source.label).map_or(0, |r| match r.pattern {
-                        rules::Pattern::OldInstallers => 0,
-                        rules::Pattern::VerifiedThumbnails => 1,
-                        rules::Pattern::OldLogs | rules::Pattern::CrashReports => 2,
-                        rules::Pattern::SafeCacheFiles => 5,
-                        _ => 0,
-                    });
+                    let max_depth = rules::rule_by_name(&self.source.label).map_or(0, rules::walk_depth);
                     if *level < max_depth {
                         self.pending.push((path, *level + 1));
                     }
@@ -874,7 +931,10 @@ impl Walk {
             *skipped += 1;
             return;
         };
-        if !self.source.accepts(&target.path()) {
+        if !self.source.accepts(&target.path())
+            || rules::rule_by_name(&self.source.label)
+                .is_some_and(|rule| !rules::rule_accepts_content(rule, &target.path()))
+        {
             self.status = "Partial";
             *skipped += 1;
             return;
@@ -963,6 +1023,7 @@ fn scan_up_to(sources: Vec<Source>, stop: &AtomicBool, item_limit: usize) -> Res
     for walk in walks {
         let status = if walk.active() { "Partial" } else { walk.status };
         scan.sources.push(CareSource {
+            returns: None,
             waiting: (walk.waiting.recent != 0 || walk.waiting.locked != 0).then_some(walk.waiting),
             name: walk.source.label,
             status: status.into(),
@@ -1228,7 +1289,7 @@ mod tests {
         assert_eq!(found.picks.len(), 1, "block-file cache must be one folder pick");
         assert_eq!(found.picks[0].kind, Kind::ChromiumBlock);
         assert_eq!(found.picks[0].target.path(), cache);
-        assert!(found.picks[0].kind.discardable() && found.picks[0].kind.rebuildable());
+        assert!(found.picks[0].kind.discardable() && released_later(&found.picks[0]));
 
         // 2. Chromium-based app leftovers (Slack, Discord) also recognise block-file folders as Trash-only.
         let leftover_found = scan(

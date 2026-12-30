@@ -1,19 +1,25 @@
-//! Multi-threaded space scanner (using `getattrlistbulk` on macOS and
-//! `FindFirstFileExW` on Windows), private saved-map cache, drill-down actions
-//! and macOS local Time Machine snapshot inspection.
+//! Folder browsing with several threads (using `getattrlistbulk` on macOS and
+//! `FindFirstFileExW` on Windows), the private saved map, actions on its folders
+//! and the local Time Machine snapshots of macOS.
 
-use super::super::{label, ordinary, unavailable, CareFolder, MAX_BYTES, MAX_DEPTH};
+use super::{
+    super::{label, ordinary, unavailable, CareFolder, MAX_BYTES, MAX_DEPTH},
+    access::Access,
+};
 use ff_core::{FfError, Result};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{BTreeSet, HashMap, HashSet, VecDeque},
     fs,
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
+        atomic::{
+            AtomicBool, AtomicUsize,
+            Ordering::{Relaxed, SeqCst},
+        },
         Mutex,
     },
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use ts_rs::TS;
 
@@ -38,9 +44,34 @@ pub(crate) struct ChildSummary {
     pub allocated: u64,
 }
 
-/// Fast multi-threaded scan of `root` using platform bulk metadata calls where available.
+#[derive(Default)]
+struct Bucket {
+    files: usize,
+    directories: usize,
+    logical: u64,
+    allocated: u64,
+    skipped: usize,
+}
+
+/// Counts a folder as finished however its thread ends. The others wait until none is active.
+struct Active<'a>(&'a AtomicUsize);
+
+impl Drop for Active<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, SeqCst);
+    }
+}
+
+/// Fast scan of `root` with the bulk calls of the system where they exist.
 /// Never crosses devices, never follows symlinks, and never requests administrator rights.
-pub(crate) fn scan_tree(root: &Path, stop: &AtomicBool, max_entries: usize) -> Result<TreeTotals> {
+/// `omit` names places that must not be opened.
+pub(crate) fn scan_tree(
+    root: &Path,
+    omit: &(dyn Fn(&Path) -> bool + Sync),
+    stop: &AtomicBool,
+    max_entries: usize,
+) -> Result<TreeTotals> {
+    let until = Instant::now() + Duration::from_secs(60);
     let meta = fs::symlink_metadata(root).map_err(|_| unavailable())?;
     if !ordinary(&meta) || !meta.is_dir() {
         return Err(unavailable());
@@ -59,7 +90,7 @@ pub(crate) fn scan_tree(root: &Path, stop: &AtomicBool, max_entries: usize) -> R
 
     // Enumerate top-level entries first so each top-level child becomes an independent work unit.
     let top_entries = read_dir_entries(&root)?;
-    for (idx, entry) in top_entries.into_iter().enumerate() {
+    for entry in top_entries {
         if stop.load(Relaxed) {
             return Err(FfError::Cancelled);
         }
@@ -69,17 +100,20 @@ pub(crate) fn scan_tree(root: &Path, stop: &AtomicBool, max_entries: usize) -> R
             continue;
         }
         let child_path = root.join(&entry.name);
-        if entry.is_dir {
+        if omit(&child_path) {
+            totals.skipped += 1;
+        } else if entry.is_dir {
             totals.directories += 1;
+            // Not every entry becomes a child, so the place in this list is what counts.
+            work_items.push_back((direct_children.len(), child_path.clone(), 1usize));
             direct_children.push(ChildSummary {
                 name: label(entry.name.as_ref()),
-                path: child_path.clone(),
+                path: child_path,
                 directory: true,
                 files: 0,
                 logical: 0,
                 allocated: 0,
             });
-            work_items.push_back((idx, child_path, 1usize));
         } else if entry.is_file {
             if let Some(key) = entry.multi_link_key {
                 if !seen.lock().unwrap_or_else(|e| e.into_inner()).insert(key) {
@@ -103,9 +137,7 @@ pub(crate) fn scan_tree(root: &Path, stop: &AtomicBool, max_entries: usize) -> R
     }
 
     let queue = Mutex::new(work_items);
-    let child_stats: Vec<Mutex<(usize, u64, u64, usize, usize)>> = (0..direct_children.len())
-        .map(|_| Mutex::new((0, 0, 0, 0, 0)))
-        .collect();
+    let child_stats: Vec<Mutex<Bucket>> = direct_children.iter().map(|_| Mutex::default()).collect();
     let count = AtomicUsize::new(direct_children.len());
     let truncated = AtomicBool::new(false);
     let active = AtomicUsize::new(0);
@@ -128,29 +160,26 @@ pub(crate) fn scan_tree(root: &Path, stop: &AtomicBool, max_entries: usize) -> R
                 let next = {
                     let mut q = queue.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(item) = q.pop_front() {
-                        active.fetch_add(1, Relaxed);
+                        // Raised while the queue is locked, so an empty queue with no one active is the end.
+                        active.fetch_add(1, SeqCst);
                         Some(item)
                     } else {
                         None
                     }
                 };
                 let Some((bucket, dir, depth)) = next else {
-                    if active.load(Relaxed) == 0 {
+                    if active.load(SeqCst) == 0 && queue.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
                         return;
                     }
-                    std::thread::yield_now();
+                    std::thread::sleep(Duration::from_micros(200));
                     continue;
                 };
-                if count.load(Relaxed) >= max_entries {
+                let _active = Active(active);
+                if count.load(Relaxed) >= max_entries || Instant::now() >= until {
                     truncated.store(true, Relaxed);
-                    active.fetch_sub(1, Relaxed);
                     return;
                 }
-                let mut local_files = 0usize;
-                let mut local_dirs = 0usize;
-                let mut local_logical = 0u64;
-                let mut local_alloc = 0u64;
-                let mut local_skipped = 0usize;
+                let mut local = Bucket::default();
                 let mut subdirs = Vec::new();
                 match read_dir_entries(&dir) {
                     Ok(entries) => {
@@ -164,20 +193,22 @@ pub(crate) fn scan_tree(root: &Path, stop: &AtomicBool, max_entries: usize) -> R
                             }
                             for entry in entries.into_iter().take(budget) {
                                 if stop.load(Relaxed) {
-                                    active.fetch_sub(1, Relaxed);
                                     return;
                                 }
                                 #[cfg(unix)]
                                 if entry.dev.is_some_and(|d| d != root_dev) {
-                                    local_skipped += 1;
+                                    local.skipped += 1;
                                     continue;
                                 }
-                                if entry.is_dir {
-                                    local_dirs += 1;
+                                let path = dir.join(&entry.name);
+                                if omit(&path) {
+                                    local.skipped += 1;
+                                } else if entry.is_dir {
+                                    local.directories += 1;
                                     if depth < MAX_DEPTH {
-                                        subdirs.push((bucket, dir.join(&entry.name), depth + 1));
+                                        subdirs.push((bucket, path, depth + 1));
                                     } else {
-                                        local_skipped += 1;
+                                        local.skipped += 1;
                                         truncated.store(true, Relaxed);
                                     }
                                 } else if entry.is_file {
@@ -186,17 +217,17 @@ pub(crate) fn scan_tree(root: &Path, stop: &AtomicBool, max_entries: usize) -> R
                                             continue;
                                         }
                                     }
-                                    local_files += 1;
-                                    local_logical = local_logical.saturating_add(entry.logical);
-                                    local_alloc = local_alloc.saturating_add(entry.allocated);
+                                    local.files += 1;
+                                    local.logical = local.logical.saturating_add(entry.logical);
+                                    local.allocated = local.allocated.saturating_add(entry.allocated);
                                 } else {
-                                    local_skipped += 1;
+                                    local.skipped += 1;
                                 }
                             }
                         }
                     }
                     Err(_) => {
-                        local_skipped += 1;
+                        local.skipped += 1;
                     }
                 }
                 if !subdirs.is_empty() {
@@ -206,14 +237,13 @@ pub(crate) fn scan_tree(root: &Path, stop: &AtomicBool, max_entries: usize) -> R
                     }
                 }
                 {
-                    let mut s = child_stats[bucket].lock().unwrap_or_else(|e| e.into_inner());
-                    s.0 += local_files;
-                    s.1 = s.1.saturating_add(local_logical);
-                    s.2 = s.2.saturating_add(local_alloc);
-                    s.3 += local_dirs;
-                    s.4 += local_skipped;
+                    let mut sum = child_stats[bucket].lock().unwrap_or_else(|e| e.into_inner());
+                    sum.files += local.files;
+                    sum.directories += local.directories;
+                    sum.logical = sum.logical.saturating_add(local.logical);
+                    sum.allocated = sum.allocated.saturating_add(local.allocated);
+                    sum.skipped += local.skipped;
                 }
-                active.fetch_sub(1, Relaxed);
             });
         }
     });
@@ -221,17 +251,16 @@ pub(crate) fn scan_tree(root: &Path, stop: &AtomicBool, max_entries: usize) -> R
     if stop.load(Relaxed) {
         return Err(FfError::Cancelled);
     }
-    for (idx, stats) in child_stats.into_iter().enumerate() {
-        let (f, l, a, d, sk) = stats.into_inner().unwrap_or_else(|e| e.into_inner());
-        let child = &mut direct_children[idx];
-        child.files += f;
-        child.logical = child.logical.saturating_add(l).min(MAX_BYTES);
-        child.allocated = child.allocated.saturating_add(a).min(MAX_BYTES);
-        totals.files += f;
-        totals.directories += d;
-        totals.logical = totals.logical.saturating_add(l).min(MAX_BYTES);
-        totals.allocated = totals.allocated.saturating_add(a).min(MAX_BYTES);
-        totals.skipped += sk;
+    for (child, sum) in direct_children.iter_mut().zip(child_stats) {
+        let sum = sum.into_inner().unwrap_or_else(|e| e.into_inner());
+        child.files += sum.files;
+        child.logical = child.logical.saturating_add(sum.logical).min(MAX_BYTES);
+        child.allocated = child.allocated.saturating_add(sum.allocated).min(MAX_BYTES);
+        totals.files += sum.files;
+        totals.directories += sum.directories;
+        totals.logical = totals.logical.saturating_add(sum.logical).min(MAX_BYTES);
+        totals.allocated = totals.allocated.saturating_add(sum.allocated).min(MAX_BYTES);
+        totals.skipped += sum.skipped;
     }
     totals.truncated = truncated.load(Relaxed);
     direct_children.sort_by(|a, b| b.logical.cmp(&a.logical).then(a.name.cmp(&b.name)));
@@ -425,7 +454,7 @@ fn read_dir_entries(dir: &Path) -> Result<Vec<BulkEntry>> {
 fn read_dir_entries(dir: &Path) -> Result<Vec<BulkEntry>> {
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use windows_sys::Win32::{
-        Foundation::INVALID_HANDLE_VALUE,
+        Foundation::{ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE},
         Storage::FileSystem::{
             FindClose, FindExInfoBasic, FindExSearchNameMatch, FindFirstFileExW, FindNextFileW,
             FILE_ATTRIBUTE_DIRECTORY, FIND_FIRST_EX_LARGE_FETCH, WIN32_FIND_DATAW,
@@ -454,6 +483,7 @@ fn read_dir_entries(dir: &Path) -> Result<Vec<BulkEntry>> {
         return Err(unavailable());
     }
     let mut out = Vec::new();
+    let complete;
     loop {
         let len = data
             .cFileName
@@ -474,16 +504,22 @@ fn read_dir_entries(dir: &Path) -> Result<Vec<BulkEntry>> {
                 is_file,
                 logical,
                 allocated: logical,
+                // This call does not tell how many names a file has. A second name counts again here.
                 multi_link_key: None,
             });
         }
         // SAFETY: `handle` is live and `data` is writable.
         if unsafe { FindNextFileW(handle, &raw mut data) } == 0 {
+            // Read the reason before another call replaces it. Only this one means a complete list.
+            complete = std::io::Error::last_os_error().raw_os_error() == Some(ERROR_NO_MORE_FILES as i32);
             break;
         }
     }
     // SAFETY: `handle` was returned by FindFirstFileExW.
     unsafe { FindClose(handle) };
+    if !complete {
+        return Err(unavailable());
+    }
     Ok(out)
 }
 
@@ -510,17 +546,18 @@ fn read_dir_entries(dir: &Path) -> Result<Vec<BulkEntry>> {
     Ok(out)
 }
 
-// --- Saved Space Map cache (Phase 3.2 & 3.3) ---
+// --- Saved Space Map cache ---
 
 #[derive(Debug, Serialize, Deserialize, TS)]
 #[ts(export)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct CareSavedMap {
     pub saved_at: u64,
-    pub event_id: Option<u64>,
     #[ts(type = "Record<string, unknown>")]
     pub map: serde_json::Value,
 }
+
+const PRIVATE_LIMIT: u64 = 8 << 20;
 
 fn cache_path(config: &Path) -> PathBuf {
     config.join("care-space-cache.json")
@@ -528,38 +565,41 @@ fn cache_path(config: &Path) -> PathBuf {
 
 /// Save the last Space Map privately (owner-only 0o600 on Unix). Only called when opted in.
 pub(crate) fn save_map_cache(config: &Path, map: &CareFolder) -> Result<()> {
-    use std::io::Write;
     let payload = CareSavedMap {
         saved_at: SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis() as u64,
-        event_id: current_fs_event_id(),
         map: serde_json::to_value(map).map_err(|_| unavailable())?,
     };
-    let bytes = serde_json::to_vec(&payload).map_err(|_| unavailable())?;
-    if bytes.len() > (8 << 20) {
+    write_private(
+        &cache_path(config),
+        &serde_json::to_vec(&payload).map_err(|_| unavailable())?,
+    )
+}
+
+/// Names of folders are private, so only the owner may read these files.
+fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
+    use std::io::Write;
+    if bytes.len() > PRIVATE_LIMIT as usize {
         return Err(unavailable());
     }
-    fs::create_dir_all(config)?;
-    let path = cache_path(config);
-    crate::settings::write_with(&path, |f| {
-        f.write_all(&bytes)?;
+    fs::create_dir_all(path.parent().ok_or_else(unavailable)?)?;
+    crate::settings::write_with(path, |f| {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            f.set_permissions(fs::Permissions::from_mode(0o600))?;
+        }
+        f.write_all(bytes)?;
         Ok(())
     })?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
-    }
     Ok(())
 }
 
-/// Load the private saved Space Map if present and valid.
-pub(crate) fn load_map_cache(config: &Path) -> Option<CareSavedMap> {
-    let path = cache_path(config);
-    let meta = fs::symlink_metadata(&path).ok()?;
-    if !ordinary(&meta) || !meta.is_file() || meta.len() > (8 << 20) {
+fn read_private(path: &Path) -> Option<Vec<u8>> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if !ordinary(&meta) || !meta.is_file() || meta.len() > PRIVATE_LIMIT {
         return None;
     }
     #[cfg(unix)]
@@ -570,8 +610,12 @@ pub(crate) fn load_map_cache(config: &Path) -> Option<CareSavedMap> {
             return None;
         }
     }
-    let data = fs::read(&path).ok()?;
-    serde_json::from_slice(&data).ok()
+    fs::read(path).ok()
+}
+
+/// Load the private saved Space Map if present and valid.
+pub(crate) fn load_map_cache(config: &Path) -> Option<CareSavedMap> {
+    serde_json::from_slice(&read_private(&cache_path(config))?).ok()
 }
 
 /// Delete the saved Space Map immediately (called when folder access or map saving is turned off).
@@ -579,23 +623,7 @@ pub(crate) fn clear_map_cache(config: &Path) {
     let _ = fs::remove_file(cache_path(config));
 }
 
-#[cfg(target_os = "macos")]
-fn current_fs_event_id() -> Option<u64> {
-    #[link(name = "CoreServices", kind = "framework")]
-    unsafe extern "C" {
-        fn FSEventsGetCurrentEventId() -> u64;
-    }
-    // SAFETY: takes no arguments and returns a monotonic event counter.
-    let id = unsafe { FSEventsGetCurrentEventId() };
-    (id != 0).then_some(id)
-}
-
-#[cfg(not(target_os = "macos"))]
-fn current_fs_event_id() -> Option<u64> {
-    None
-}
-
-// --- macOS local Time Machine snapshots (Phase 3.6) ---
+// --- macOS local Time Machine snapshots ---
 
 #[derive(Debug, Serialize, TS)]
 #[ts(export)]
@@ -663,7 +691,7 @@ pub(crate) fn mac_snapshots(_thin_bytes: Option<u64>) -> CareSnapshots {
     }
 }
 
-// --- Drill-down & per-item map actions without a second picker (Phase 3.4 & 3.5) ---
+// --- Drill-down & per-item map actions without a second picker ---
 
 #[derive(Debug, Serialize, TS)]
 #[ts(export)]
@@ -675,7 +703,8 @@ pub(crate) struct CareMapNode {
     pub logical: u64,
     pub files: usize,
     pub can_trash: bool,
-    pub can_show: bool,
+    /// The person chose to always leave this place.
+    pub left: bool,
 }
 
 #[derive(Debug, Serialize, TS)]
@@ -686,6 +715,10 @@ pub(crate) struct CareMapView {
     pub entries: Vec<CareMapNode>,
     pub total_bytes: u64,
     pub truncated: bool,
+    /// Entries that could not be read or were left out.
+    pub skipped: usize,
+    /// Smaller entries that are not listed.
+    pub more: usize,
 }
 
 #[derive(Debug, Serialize, TS)]
@@ -708,45 +741,65 @@ struct MapTarget {
 #[derive(Default)]
 pub(crate) struct MapSession {
     nodes: Mutex<HashMap<String, MapTarget>>,
+    /// Places the person chose to leave alone. Read from the private settings folder once.
+    left: Mutex<Option<BTreeSet<PathBuf>>>,
 }
 
-/// System and protected locations that NEVER get a Move to Trash button on the Space Map.
-pub(crate) fn protected_map_path(home: &Path, path: &Path) -> bool {
-    if !path.starts_with(home) || path == home {
-        return true;
-    }
-    let Ok(rel) = path.strip_prefix(home) else {
-        return true;
+const ENTRIES: usize = 200;
+const LEFT: usize = 100;
+/// Folders that belong to the person. Only something inside one of them can go to the Trash.
+/// Everything else on the map, known or not, is only shown.
+const PERSONAL: &[&str] = &[
+    "desktop",
+    "documents",
+    "downloads",
+    "pictures",
+    "movies",
+    "videos",
+    "music",
+];
+
+pub(crate) fn may_trash(home: &Path, path: &Path) -> bool {
+    let Ok(relative) = path.strip_prefix(home) else {
+        return false;
     };
-    let mut parts = rel.components();
-    let Some(first) = parts
-        .next()
-        .map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase())
-    else {
-        return true;
-    };
-    // Direct top-level system/home roots and OS-protected directories never get a Trash button.
-    if parts.next().is_none()
-        && matches!(
-            first.as_str(),
-            "desktop"
-                | "documents"
-                | "downloads"
-                | "pictures"
-                | "movies"
-                | "music"
-                | "applications"
-                | "library"
-                | "appdata"
-        )
-    {
-        return true;
+    let names: Vec<_> = relative
+        .iter()
+        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+        .collect();
+    names.len() > 1
+        && PERSONAL.contains(&names[0].as_str())
+        && !names
+            .iter()
+            .any(|n| n.starts_with('.') || super::photo(n) || super::cloud(n))
+}
+
+/// A photo library or a cloud folder deeper down would go along, and changes there reach other devices.
+fn holds_managed(dir: &Path) -> Result<bool> {
+    let until = Instant::now() + Duration::from_secs(20);
+    let mut dirs = vec![dir.to_path_buf()];
+    let mut left = 500_000usize;
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(dir).map_err(|_| unavailable())? {
+            let entry = entry.map_err(|_| unavailable())?;
+            left = left.checked_sub(1).ok_or_else(unavailable)?;
+            if Instant::now() >= until {
+                return Err(unavailable());
+            }
+            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            if super::photo(&name) || super::cloud(&name) {
+                return Ok(true);
+            }
+            if entry.file_type().map_err(|_| unavailable())?.is_dir() {
+                dirs.push(entry.path());
+            }
+        }
     }
-    matches!(first.as_str(), "library" | "appdata" | ".ssh" | ".gnupg" | ".trash")
-        || rel.components().any(|c| {
-            let s = c.as_os_str().to_string_lossy().to_ascii_lowercase();
-            s.starts_with('.') || super::super::duplicates::managed(c.as_os_str())
-        })
+    Ok(false)
+}
+
+fn left_path(config: &Path) -> PathBuf {
+    config.join("care-left-places.json")
 }
 
 impl MapSession {
@@ -754,114 +807,138 @@ impl MapSession {
         self.nodes.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
 
-    /// Browse `token` (or the user's home folder when `token` is None) with breadcrumb trail.
-    pub(crate) fn browse(&self, home: &Path, token: Option<&str>, stop: &AtomicBool) -> Result<CareMapView> {
+    fn with_left<T>(&self, config: &Path, work: impl FnOnce(&mut BTreeSet<PathBuf>) -> T) -> T {
+        let mut left = self.left.lock().unwrap_or_else(|e| e.into_inner());
+        work(left.get_or_insert_with(|| {
+            read_private(&left_path(config))
+                .and_then(|data| serde_json::from_slice(&data).ok())
+                .unwrap_or_default()
+        }))
+    }
+
+    /// Whether the person chose to always leave this place, or one that holds it.
+    pub(crate) fn is_left(&self, config: &Path, path: &Path) -> bool {
+        self.with_left(config, |left| path.ancestors().any(|p| left.contains(p)))
+    }
+
+    /// Remember or forget a place. Nothing changes when the choice could not be saved.
+    pub(crate) fn leave(&self, config: &Path, home: &Path, token: &str, on: bool) -> Result<()> {
+        let path = self.seen(home, token)?.path;
+        self.with_left(config, |left| {
+            let mut next = left.clone();
+            if on {
+                next.insert(path);
+            } else {
+                next.remove(&path);
+            }
+            if next.len() > LEFT {
+                return Err(FfError::invalid("too many places are left alone"));
+            }
+            write_private(
+                &left_path(config),
+                &serde_json::to_vec(&next).map_err(|_| unavailable())?,
+            )?;
+            *left = next;
+            Ok(())
+        })
+    }
+
+    /// Browse `token` (or the user's home folder when `token` is None) with a trail back to the top.
+    pub(crate) fn browse(
+        &self,
+        config: &Path,
+        home: &Path,
+        protected: bool,
+        token: Option<&str>,
+        stop: &AtomicBool,
+    ) -> Result<CareMapView> {
         let home = home.canonicalize().map_err(|_| unavailable())?;
+        let access = Access {
+            protected,
+            drives: false,
+        };
+        let omit = |path: &Path| {
+            path.strip_prefix(&home).is_ok_and(|p| access.omits(p))
+                || path
+                    .file_name()
+                    .is_some_and(|n| super::cloud(&n.to_string_lossy().to_ascii_lowercase()))
+        };
         let current = match token {
             None | Some("") => home.clone(),
-            Some(tok) => {
-                let target = self
-                    .nodes
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .get(tok)
-                    .cloned()
-                    .ok_or_else(unavailable)?;
-                if !target.is_dir || !target.path.starts_with(&home) {
+            Some(token) => {
+                let target = self.seen(&home, token)?;
+                if !target.is_dir {
                     return Err(unavailable());
-                }
-                if let Some(root) = &target.dir_root {
-                    root.check()?;
                 }
                 target.path
             }
         };
-        let summary = scan_tree(&current, stop, 250_000)?;
+        if omit(&current) {
+            return Err(unavailable());
+        }
+        let summary = scan_tree(&current, &omit, stop, 2_000_000)?;
         let mut nodes = self.nodes.lock().unwrap_or_else(|e| e.into_inner());
         if nodes.len() > 4096 {
             nodes.clear();
         }
-        let mut trail = Vec::new();
-        let home_tok = ff_jobs::id();
-        nodes.insert(
-            home_tok.clone(),
-            MapTarget {
-                path: home.clone(),
-                is_dir: true,
-                can_trash: false,
-                identity: None,
-                dir_root: ff_export::transfer::Root::new(&home).ok(),
-            },
-        );
-        trail.push(CareMapCrumb {
-            token: home_tok,
-            name: "Home".into(),
-        });
-        if let Ok(rel) = current.strip_prefix(&home) {
-            let mut acc = home.clone();
-            for comp in rel.components() {
-                acc.push(comp);
-                let tok = ff_jobs::id();
-                nodes.insert(
-                    tok.clone(),
-                    MapTarget {
-                        path: acc.clone(),
-                        is_dir: true,
-                        can_trash: !protected_map_path(&home, &acc),
-                        identity: None,
-                        dir_root: ff_export::transfer::Root::new(&acc).ok(),
-                    },
-                );
-                trail.push(CareMapCrumb {
-                    token: tok,
-                    name: label(comp.as_os_str()),
-                });
-            }
-        }
-        let mut entries = Vec::with_capacity(summary.children.len().min(200));
-        for child in summary.children.into_iter().take(200) {
-            let can_trash = !protected_map_path(&home, &child.path);
-            let identity = if !child.directory {
-                ff_export::Identity::of(&child.path).ok()
-            } else {
-                None
-            };
-            let dir_root = if child.directory {
-                ff_export::transfer::Root::new(&child.path).ok()
-            } else {
-                None
-            };
-            let tok = ff_jobs::id();
+        let mut remember = |path: &Path, is_dir: bool, can_trash: bool| {
+            let token = ff_jobs::id();
             nodes.insert(
-                tok.clone(),
+                token.clone(),
                 MapTarget {
-                    path: child.path,
-                    is_dir: child.directory,
+                    path: path.to_owned(),
+                    is_dir,
                     can_trash,
-                    identity,
-                    dir_root,
+                    identity: (!is_dir).then(|| ff_export::Identity::of(path).ok()).flatten(),
+                    dir_root: is_dir.then(|| ff_export::transfer::Root::new(path).ok()).flatten(),
                 },
             );
-            entries.push(CareMapNode {
-                token: tok,
-                name: child.name,
-                directory: child.directory,
-                logical: child.logical,
-                files: child.files,
-                can_trash,
-                can_show: true,
+            token
+        };
+        let mut place = home.clone();
+        let mut trail = vec![CareMapCrumb {
+            token: remember(&home, true, false),
+            name: "Home".into(),
+        }];
+        for part in current.strip_prefix(&home).map_err(|_| unavailable())? {
+            place.push(part);
+            trail.push(CareMapCrumb {
+                token: remember(&place, true, false),
+                name: label(part),
             });
         }
+        let more = summary.children.len().saturating_sub(ENTRIES);
+        let entries = summary
+            .children
+            .into_iter()
+            .take(ENTRIES)
+            .map(|child| {
+                let left = self.is_left(config, &child.path);
+                // An empty folder has nothing by which it could be recognised again.
+                let can_trash = !left && child.files > 0 && may_trash(&home, &child.path);
+                CareMapNode {
+                    token: remember(&child.path, child.directory, can_trash),
+                    name: child.name,
+                    directory: child.directory,
+                    logical: child.logical,
+                    files: child.files,
+                    can_trash,
+                    left,
+                }
+            })
+            .collect();
         Ok(CareMapView {
             trail,
             entries,
             total_bytes: summary.logical,
             truncated: summary.truncated,
+            skipped: summary.skipped,
+            more,
         })
     }
 
-    /// Revalidate identity and resolve a map token for `show` or `trash`.
-    pub(crate) fn resolve_action(&self, home: &Path, token: &str, for_trash: bool) -> Result<(PathBuf, bool)> {
+    /// The place behind a token, if it is still the same object.
+    fn seen(&self, home: &Path, token: &str) -> Result<MapTarget> {
         let home = home.canonicalize().map_err(|_| unavailable())?;
         let target = self
             .nodes
@@ -873,28 +950,43 @@ impl MapSession {
         if !target.path.starts_with(&home) {
             return Err(unavailable());
         }
-        if for_trash && (!target.can_trash || protected_map_path(&home, &target.path)) {
-            return Err(FfError::invalid("this location cannot be moved to Trash"));
-        }
-        // Recheck identity just before acting.
         let meta = fs::symlink_metadata(&target.path).map_err(|_| FfError::InputChanged)?;
         if !ordinary(&meta) || meta.is_dir() != target.is_dir {
             return Err(FfError::InputChanged);
         }
-        if let Some(id) = &target.identity {
-            id.check(&target.path)?;
+        match (&target.identity, &target.dir_root) {
+            (Some(id), None) if !target.is_dir => id.check(&target.path)?,
+            (None, Some(root)) if target.is_dir && root.path == target.path => root.check()?,
+            // What could not be recognised when it was listed can't be recognised now.
+            _ => return Err(FfError::InputChanged),
         }
-        if let Some(root) = &target.dir_root {
-            root.check()?;
+        Ok(target)
+    }
+
+    pub(crate) fn show(&self, home: &Path, token: &str) -> Result<PathBuf> {
+        Ok(self.seen(home, token)?.path)
+    }
+
+    /// Move one listed item to the Trash. `free` says whether nothing uses a place or anything inside it.
+    pub(crate) fn trash(&self, config: &Path, home: &Path, token: &str, free: impl Fn(&Path) -> bool) -> Result<()> {
+        let target = self.seen(home, token)?;
+        let home = home.canonicalize().map_err(|_| unavailable())?;
+        if !target.can_trash || !may_trash(&home, &target.path) || self.is_left(config, &target.path) {
+            return Err(FfError::invalid("this place can't be moved to Trash here"));
         }
-        Ok((target.path, target.is_dir))
+        if !free(&target.path) {
+            return Err(FfError::invalid("something in this place is in use"));
+        }
+        if target.is_dir && holds_managed(&target.path)? {
+            return Err(FfError::invalid("a photo library or cloud folder is inside"));
+        }
+        crate::system_care::cleanup::trash_now(&target.path, target.identity.as_ref(), target.dir_root.as_ref())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{Duration, Instant};
 
     fn single_thread_walk(root: &Path) -> (usize, u64) {
         let mut stack = vec![root.to_path_buf()];
@@ -918,7 +1010,7 @@ mod tests {
     }
 
     #[test]
-    fn fast_multithreaded_scan_matches_exact_totals_and_beats_single_thread_walk() {
+    fn a_scan_on_several_threads_finds_the_same_totals_as_a_plain_walk() {
         let d = tempfile::Builder::new().prefix("care-fast-scan-").tempdir().unwrap();
         let root = d.path().canonicalize().unwrap();
         for dir_i in 0..40 {
@@ -935,13 +1027,14 @@ mod tests {
         let old_ms = t_old.elapsed().as_secs_f64() * 1000.0;
 
         let t_new = Instant::now();
-        let fast = scan_tree(&root, &AtomicBool::new(false), 500_000).unwrap();
+        let fast = scan_tree(&root, &|_| false, &AtomicBool::new(false), 500_000).unwrap();
         let new_ms = t_new.elapsed().as_secs_f64() * 1000.0;
 
         assert_eq!(fast.files, old_files);
         assert_eq!(fast.files, 10_000);
         assert_eq!(fast.logical, old_bytes);
         assert!(!fast.truncated);
+        // Times depend on the computer. The measured ones are in the documentation.
         eprintln!(
             "SCAN 10,000 files: single-thread={old_ms:.2} ms, fast_walk={new_ms:.2} ms (speedup={:.2}x)",
             old_ms / new_ms.max(0.001)
@@ -973,38 +1066,155 @@ mod tests {
         assert!(load_map_cache(&cfg).is_none());
     }
 
+    #[cfg(unix)]
     #[test]
-    fn map_drill_down_navigates_without_picker_and_protects_system_and_top_level_folders() {
-        let d = tempfile::Builder::new().prefix("care-drill-").tempdir().unwrap();
-        let home = d.path().canonicalize().unwrap();
-        fs::create_dir_all(home.join("Documents/Reports")).unwrap();
-        fs::create_dir_all(home.join("Library/Caches")).unwrap();
-        fs::write(home.join("Documents/Reports/q1.pdf"), b"pdf").unwrap();
-        fs::write(home.join("Library/Caches/app.cache"), b"cache").unwrap();
+    fn links_and_second_names_never_shift_the_sizes_of_other_folders() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().canonicalize().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(outside.path().join("large"), vec![1; 9000]).unwrap();
+        for n in 0..6 {
+            // Every second entry is one that adds no row.
+            std::os::unix::fs::symlink(outside.path(), root.join(format!("{n}-link"))).unwrap();
+            fs::create_dir_all(root.join(format!("{n}-dir/deep"))).unwrap();
+            fs::write(root.join(format!("{n}-dir/deep/file")), vec![0; 100 * (n + 1)]).unwrap();
+        }
+        fs::write(root.join("one"), b"12345").unwrap();
+        fs::hard_link(root.join("one"), root.join("two")).unwrap();
+        for _ in 0..20 {
+            let found = scan_tree(&root, &|_| false, &AtomicBool::new(false), 1000).unwrap();
+            assert_eq!((found.files, found.logical, found.skipped), (7, 2105, 6));
+            for child in found.children.iter().filter(|c| c.directory) {
+                let n: u64 = child.name[..1].parse().unwrap();
+                assert_eq!((child.files, child.logical), (1, 100 * (n + 1)), "{}", child.name);
+            }
+        }
+        let some = scan_tree(&root, &|p| p.ends_with("5-dir"), &AtomicBool::new(false), 1000).unwrap();
+        assert_eq!((some.files, some.skipped), (6, 7));
+        assert!(
+            scan_tree(&root, &|_| false, &AtomicBool::new(false), 15)
+                .unwrap()
+                .truncated
+        );
+    }
 
+    #[test]
+    fn every_folder_opens_without_a_picker_and_only_personal_things_can_go_to_the_trash() {
+        let d = tempfile::Builder::new().prefix("care-drill-").tempdir().unwrap();
+        let base = d.path().canonicalize().unwrap();
+        let (home, config) = (base.join("home"), base.join("config"));
+        for file in [
+            "Documents/Reports/q1.pdf",
+            "Documents/Dropbox/x",
+            "Documents/Holiday/Old.photoslibrary/data",
+            "Library/Caches/app.cache",
+            "Library/Mail/private",
+            "snap/app/data",
+            "Dokumente/brief.odt",
+            "Videos/film.mp4",
+            ".ssh/key",
+        ] {
+            fs::create_dir_all(home.join(file).parent().unwrap()).unwrap();
+            fs::write(home.join(file), b"made up").unwrap();
+        }
         let session = MapSession::default();
         let stop = AtomicBool::new(false);
-        let top = session.browse(&home, None, &stop).unwrap();
-        let docs = top.entries.iter().find(|e| e.name == "Documents").unwrap();
-        let lib = top.entries.iter().find(|e| e.name == "Library").unwrap();
-        // Top-level Documents and Library never get Trash buttons.
-        assert!(!docs.can_trash);
-        assert!(!lib.can_trash);
-        assert!(session.resolve_action(&home, &docs.token, true).is_err());
+        let open = |token: Option<&str>, protected| session.browse(&config, &home, protected, token, &stop).unwrap();
+        let find = |view: &CareMapView, name: &str| {
+            let entry = view
+                .entries
+                .iter()
+                .find(|e| e.name == name)
+                .unwrap_or_else(|| panic!("{name}"));
+            (entry.token.clone(), entry.can_trash, entry.left)
+        };
+        let free = |_: &Path| true;
+        let top = open(None, true);
+        assert!(
+            top.entries.iter().all(|e| !e.can_trash),
+            "nothing directly in the home folder"
+        );
+        for name in ["Library", "snap", "Dokumente", ".ssh"] {
+            let inside = open(Some(&find(&top, name).0), true);
+            assert!(inside.entries.iter().all(|e| !e.can_trash), "{name}");
+            assert!(
+                session.trash(&config, &home, &inside.entries[0].token, free).is_err(),
+                "{name}"
+            );
+        }
 
-        // Drill down into Documents -> Reports without a second picker.
-        let sub = session.browse(&home, Some(&docs.token), &stop).unwrap();
-        assert_eq!(sub.trail.len(), 2);
-        let reports = sub.entries.iter().find(|e| e.name == "Reports").unwrap();
-        assert!(reports.can_trash);
-        let leaf = session.browse(&home, Some(&reports.token), &stop).unwrap();
-        assert_eq!(leaf.trail.len(), 3);
-        let pdf = leaf.entries.iter().find(|e| e.name == "q1.pdf").unwrap();
-        assert!(pdf.can_trash);
-        assert!(session.resolve_action(&home, &pdf.token, true).is_ok());
+        // Without the choice for protected app data its names and sizes stay out.
+        let closed = open(None, false);
+        let library = open(Some(&find(&closed, "Library").0), false);
+        assert_eq!(
+            library.entries.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(),
+            ["Caches"]
+        );
+        assert_eq!(library.skipped, 1);
 
-        // If the file changes on disk before acting, identity check refuses the action!
-        fs::write(home.join("Documents/Reports/q1.pdf"), b"modified pdf content").unwrap();
-        assert!(session.resolve_action(&home, &pdf.token, true).is_err());
+        let documents = open(Some(&find(&top, "Documents").0), true);
+        assert_eq!(documents.trail.len(), 2);
+        assert!(!documents.entries.iter().any(|e| e.name == "Dropbox"));
+        let holiday = find(&documents, "Holiday");
+        assert!(
+            session.trash(&config, &home, &holiday.0, free).is_err(),
+            "a photo library is inside"
+        );
+        let (reports, can_trash, _) = find(&documents, "Reports");
+        assert!(can_trash);
+        assert!(
+            session.trash(&config, &home, &reports, |_| false).is_err(),
+            "something is open inside"
+        );
+
+        // A place that always stays has no button, and neither has anything in it. The choice lasts.
+        session.leave(&config, &home, &reports, true).unwrap();
+        assert!(session.trash(&config, &home, &reports, free).is_err());
+        let later = MapSession::default();
+        assert!(later.is_left(&config, &home.join("Documents/Reports/q1.pdf")));
+        let leaf = open(Some(&reports), true);
+        assert!(!find(&leaf, "q1.pdf").1);
+        session.leave(&config, &home, &reports, false).unwrap();
+        let leaf = open(Some(&reports), true);
+        let (pdf, can_trash, left) = find(&leaf, "q1.pdf");
+        assert!(can_trash && !left);
+        assert_eq!(
+            session.show(&home, &pdf).unwrap(),
+            home.join("Documents/Reports/q1.pdf")
+        );
+
+        // A file or folder that was replaced since the list was made stays.
+        fs::write(home.join("Documents/Reports/q1.pdf"), b"other words").unwrap();
+        assert!(session.trash(&config, &home, &pdf, free).is_err());
+        fs::rename(home.join("Documents/Reports"), home.join("Documents/Kept")).unwrap();
+        fs::create_dir(home.join("Documents/Reports")).unwrap();
+        fs::write(home.join("Documents/Reports/new.pdf"), b"new").unwrap();
+        assert!(session.trash(&config, &home, &reports, free).is_err());
+        assert!(home.join("Documents/Reports/new.pdf").exists());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_folder_from_the_map_reaches_the_trash_as_one_item() {
+        let d = tempfile::Builder::new().prefix("care-map-trash-").tempdir().unwrap();
+        let base = d.path().canonicalize().unwrap();
+        let (home, config) = (base.join("home"), base.join("config"));
+        let name = format!("Made up {}", ff_jobs::id());
+        fs::create_dir_all(home.join("Documents").join(&name)).unwrap();
+        fs::write(home.join("Documents").join(&name).join("a.txt"), b"made up").unwrap();
+        let session = MapSession::default();
+        let stop = AtomicBool::new(false);
+        let top = session.browse(&config, &home, true, None, &stop).unwrap();
+        let documents = session
+            .browse(&config, &home, true, Some(&top.entries[0].token), &stop)
+            .unwrap();
+        session
+            .trash(&config, &home, &documents.entries[0].token, |_| true)
+            .unwrap();
+        assert!(!home.join("Documents").join(&name).exists());
+        let moved = crate::system_care::cleanup::take_test_trashed();
+        assert_eq!(moved.len(), 1);
+        assert_eq!(fs::read(moved[0].join("a.txt")).unwrap(), b"made up");
+        fs::remove_dir_all(&moved[0]).unwrap();
     }
 }

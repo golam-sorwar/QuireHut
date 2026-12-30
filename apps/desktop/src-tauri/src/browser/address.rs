@@ -274,9 +274,15 @@ fn search(input: &str, engine: &str) -> Intent {
 // Persian half-spaces) confined to the exact destinations we can produce.
 fn encoded_search(url: &Url) -> Option<Intent> {
     let input = url.as_str();
-    let (endpoint, _) = input.split_once("?q=")?;
+    let (endpoint, _) = input.split_once('?')?;
     let (name, _) = ENGINES.iter().find(|(_, url)| *url == endpoint)?;
-    let (_, query) = url.query_pairs().next()?;
+    // Decode keys before checking the words. Different engines can disagree
+    // on which value wins if the same parameter appears more than once.
+    let mut queries = url.query_pairs().filter(|(key, _)| key == "q");
+    let (_, query) = queries.next()?;
+    if queries.next().is_some() {
+        return Some(PRIVATE);
+    }
     match search(query.trim_matches(SPACES), name) {
         Intent::Search(candidate) if candidate.as_str() != input && !search_needs_confirmation(url) => None,
         Intent::Search(candidate) if candidate.as_str() != input => Some(PRIVATE),
@@ -632,6 +638,24 @@ mod tests {
                     "{candidate}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn encoded_searches_cannot_hide_local_names_in_reordered_or_repeated_parameters() {
+        for (_, endpoint) in ENGINES {
+            for query in [
+                "lang=en&q=localhost",
+                "%71=office.local",
+                "q=birds&q=router",
+                "q=birds&%71=192.168.0.1",
+            ] {
+                let input = format!("{endpoint}?{query}");
+                assert!(matches!(submitted(&input, "google"), Intent::Reject(_)), "{input}");
+                assert!(matches!(classify(&input, ""), Intent::Reject(_)), "{input}");
+            }
+            let ordinary = format!("{endpoint}?lang=en&q=class+notes");
+            assert!(matches!(classify(&ordinary, ""), Intent::Read(url) if url.as_str() == ordinary));
         }
     }
 

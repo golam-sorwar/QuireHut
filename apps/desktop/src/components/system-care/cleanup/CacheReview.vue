@@ -139,6 +139,12 @@ function canDiscard(batch: Batch) {
 function canTrash(batch: Batch) {
   return !props.browser && !batch.cache && !batch.items.some((item) => protectedSource(item.source, settings.careIgnored));
 }
+function heldName(batch: CareBatch) {
+  if (batch.project) return 'Project builds';
+  if (batch.leftover) return 'App leftovers';
+  if (batch.cache) return 'Cache';
+  return batch.items.some((item) => item.keeper) ? 'Copies' : 'Build folders and installers';
+}
 const discardNeedsWord = computed(() => confirmation.value?.action === 'discard' && needsTypedDelete(confirmation.value.items));
 const ready = computed(() => {
   const change = confirmation.value;
@@ -849,10 +855,7 @@ async function confirm() {
           "
         >
           <summary>
-            <strong
-              >{{ batch.project ? 'Project builds' : batch.leftover ? 'App leftovers' : batch.cache ? 'Cache' : 'Copies' }} ·
-              {{ new Date(batch.when).toLocaleString() }}</strong
-            >
+            <strong>{{ heldName(batch) }} · {{ new Date(batch.when).toLocaleString() }}</strong>
             <span class="hint"> · {{ plural(batch.items.length, 'item') }} · {{ bytes(total(batch.items)) }}</span>
           </summary>
           <ul class="care-list scroll" tabindex="0">
@@ -1014,7 +1017,7 @@ async function confirm() {
       <template v-if="confirmation.action === 'trash'">
         <p>
           Move these files to {{ binName }}.
-          {{ !confirmation.leftover && !confirmation.project ? 'Your verified kept original stays in place. ' : '' }}You can still
+          {{ confirmation.items.some((item) => item.keeper) ? 'Your verified kept original stays in place. ' : '' }}You can still
           restore them from {{ binName }}. Space comes back only when you empty {{ binName }}. QuireHut never empties it.
         </p>
       </template>

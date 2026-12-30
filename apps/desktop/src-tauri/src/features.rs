@@ -244,13 +244,14 @@ impl Registry {
         self.transaction(Some((id, action)))
     }
 
-    // Save before allowing the helper to discard anything. Keep other changes
-    // out until the helper confirms it closed or we restore the old choices.
-    pub fn close_browser(
+    // Save before allowing the helper to discard work or enable Writing. Keep
+    // other readers out until the pipe succeeds or the old choices are restored.
+    pub fn change_with_browser(
         &self,
-        reset: bool,
+        change: Option<(&str, &str)>,
         commit: impl FnOnce() -> Result<(), &'static str>,
     ) -> Result<Snapshot, String> {
+        let reset = change.is_none();
         let root = self.0.lock().map_err(|_| UNAVAILABLE)?;
         let dir = root.join("features");
         for path in [&*root, &dir] {
@@ -275,12 +276,12 @@ impl Registry {
             Err(e) if reset && e.kind() == ErrorKind::NotFound => None,
             Err(_) => return Err(UNAVAILABLE.into()),
         };
-        let next = if reset {
-            Record::fresh()
-        } else {
+        let next = if let Some((id, action)) = change {
             let mut next = Record::decode(before.as_deref().ok_or(DAMAGED)?)?;
-            next.change("browser", "disable")?;
+            next.change(id, action)?;
             next
+        } else {
+            Record::fresh()
         };
         next.write(&dir)?;
         if let Err(error) = commit() {
@@ -296,7 +297,7 @@ impl Registry {
                 fs::remove_file(file).is_ok()
             };
             if !restored {
-                return Err("Browser did not confirm closing. Check your feature settings before continuing.".into());
+                return Err("Could not restore the previous feature settings. Choose Retry to check them.".into());
             }
             return Err(error.into());
         }
@@ -311,6 +312,7 @@ impl Registry {
         if !base.is_dir() || linked(&base) {
             return Err(UNAVAILABLE.into());
         }
+        let _idle = crate::browser_process::idle_browser(&root)?;
         let fresh = Record::fresh();
         match fs::symlink_metadata(&dir) {
             Ok(m) if m.is_dir() && !linked(&m) => {
@@ -351,6 +353,10 @@ impl Registry {
         if !base.is_dir() || linked(&base) {
             return Err(UNAVAILABLE.into());
         }
+        let _idle = match change {
+            Some(("browser", "disable") | ("writing-assistant", _)) => crate::browser_process::idle_browser(&root)?,
+            _ => None,
+        };
         match fs::symlink_metadata(&dir) {
             Ok(m) if m.is_dir() && !linked(&m) => {}
             Err(e) if e.kind() == ErrorKind::NotFound => {
@@ -611,11 +617,11 @@ mod tests {
                 fs::remove_file(&file).unwrap();
             }
             assert_eq!(
-                registry.close_browser(true, || Err("cancelled")).err().as_deref(),
+                registry.change_with_browser(None, || Err("cancelled")).err().as_deref(),
                 Some("cancelled")
             );
             assert_eq!(fs::read(&file).ok(), original);
-            registry.close_browser(true, || Ok(())).unwrap();
+            registry.change_with_browser(None, || Ok(())).unwrap();
             assert_eq!(registry.status().unwrap().guide_text, Some(GUIDE));
             assert!(!registry.browser_ready());
         }

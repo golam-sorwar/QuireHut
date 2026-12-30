@@ -73,7 +73,7 @@ Picture previews accept up to 8,388,608 bytes and PDF previews up to 20,971,520 
 | Folder sizes | Up to 1,000,000 entries, 24 levels and about three minutes of active checking. Resume a pause within five minutes. The 100 largest top-level entries and five recent readings can be shown. Save up to 12 totals on this device |
 | Matching files in Space | Up to 100,000 entries in the first 30 seconds, 16 GB per file and 64 GB read in about 120 seconds. Up to 80 groups with 12 names each |
 | Similar pictures and videos | Up to 256 previews of JPEG, PNG, WebP or HEIC pictures (up to 64 MB each) and up to 48 videos (up to 4 GB each) |
-| Check copies in Clean up | Choose 2 to 128 files, each up to 16 GB. Comparisons can read 16 GB in total, including repeated reads |
+| Check copies in Clean up | Choose 2 to 128 files, each up to 16 GB. Comparisons can read 64 GB in total, counting both files of each pair |
 | Developer & AI tools | Up to 4,096 entries and 32 model rows per source. About three seconds for all sources |
 | Trash on Mac and Linux | Up to 20,000 entries and 24 levels in about five seconds |
 | Cache review | Up to 100,000 entries in about 15 seconds. Browser files must be at least 7 days old. Other cache files must be at least 30 days old |
@@ -159,6 +159,8 @@ These limits apply to [local Browser trials on Linux and Windows](help.md#browse
 Reader Mode reads up to 1,048,576 bytes per web page and rejects unusually complex pages. Open larger pages in your usual browser. For writing, select up to 16,384 text units at a time. Some characters use two units. Suggestions can contain twice as many units. Choose a smaller passage if the limit is reached. These checks protect memory and keep editing responsive.
 
 Reader sends a table to Markdown Studio as a list if filling in missing columns would make it more than eight times its original size in cells.
+
+Browser can keep up to 8,388,608 bytes of sent article text across tabs for retries. If you reach the limit, save those articles in Studio and close their Browser tabs before sending more.
 
 The Linux preview is not in the installers. It accepts local HTTP addresses with an explicit port of 1024 or higher. Some ports and routes are reserved for private services. If a server responds slowly or needs unsupported features, use your usual browser.
 

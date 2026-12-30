@@ -126,7 +126,8 @@ fn selection(raw: &str) -> Result<Selection, &'static str> {
                         || matches!(c as u32,
                             0x0300..=0x036f | 0x093c | 0x094d | 0x09bc | 0x09cd | 0x0a3c | 0x0a4d |
                             0x0abc | 0x0acd | 0x0b3c | 0x0b4d | 0x0bcd | 0x0c3c | 0x0c4d | 0x0cbc |
-                            0x0ccd | 0x0d3b..=0x0d3c | 0x0d4d | 0x0dca | 0x0e3a | 0x1039..=0x103a | 0x17d2)
+                            0x0ccd | 0x0d3b..=0x0d3c | 0x0d4d | 0x0dca | 0x0e3a | 0x0e47..=0x0e4e |
+                            0x1039..=0x103a | 0x17d2 | 0x3099..=0x309a)
                 })
         }
         Action::Custom => {
@@ -448,8 +449,16 @@ mod tests {
             request["language"] = json!(invalid);
             assert!(selection(&request.to_string()).is_err());
         }
-        for language in ["বাংলা", "हिन्दी", "தமிழ்", "العربية", "English (UK)", "Français"]
-        {
+        for language in [
+            "বাংলা",
+            "हिन्दी",
+            "தமிழ்",
+            "العربية",
+            "English (UK)",
+            "Français",
+            "ภาษาไทใหญ่",
+            "にほんこ\u{3099}",
+        ] {
             request["language"] = json!(language);
             let translation = body(&selection(&request.to_string()).unwrap()).unwrap();
             let data: serde_json::Value = serde_json::from_slice(&translation).unwrap();
