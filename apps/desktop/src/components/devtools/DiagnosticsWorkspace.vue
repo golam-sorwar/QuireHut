@@ -34,6 +34,7 @@ import {
   maskedEventJson,
   parseLogEntries,
   summarizeHar,
+  verifyJwtSignature,
   type HarFilterState,
   type LogSeverity,
 } from '@/lib/devtools/diagnostics';
@@ -264,11 +265,18 @@ const harCompareRows = computed(() => {
 const jwtInput = ref('');
 const jwtShowToken = ref(false);
 const jwtFreezeIso = ref('');
+// The signature key lives only here in memory. Nothing saves, shows or sends it.
+const jwtKey = ref('');
+const jwtVerdict = ref('');
+const jwtChecking = ref(false);
 const now = ref(Date.now());
 let timer: ReturnType<typeof setInterval> | undefined;
 const mounted = ref(true);
 function conceal() {
   jwtShowToken.value = false;
+  // A changed token or a new view starts the signature check over, and the key goes with it.
+  jwtKey.value = '';
+  jwtVerdict.value = '';
   revealSecrets.value = false;
   harRevealSecrets.value = false;
   harRevealBodies.value = false;
@@ -299,6 +307,18 @@ const jwtRefMs = computed(() => {
 });
 const timeError = computed(() => !!jwtFreezeIso.value.trim() && !Number.isFinite(Date.parse(jwtFreezeIso.value)));
 const jwtResult = computed(() => inspectJwtDetailed(jwtInput.value, jwtRefMs.value));
+
+async function checkSignature() {
+  if (jwtChecking.value || !jwtResult.value.valid) return;
+  jwtChecking.value = true;
+  try {
+    jwtVerdict.value = (await verifyJwtSignature(jwtInput.value, jwtKey.value)).message;
+  } catch (e) {
+    jwtVerdict.value = explain(asError(e)).title;
+  } finally {
+    jwtChecking.value = false;
+  }
+}
 
 // Always reset sensitive reveals whenever switching modes.
 watch(
@@ -1465,6 +1485,36 @@ defineExpose({
             aria-label="JWT token"
           />
           <p v-if="timeError" role="alert">Enter a valid reference time or clear it to use the current time.</p>
+          <div class="jwt-signature">
+            <input
+              id="u06-jwt-key"
+              v-model="jwtKey"
+              type="password"
+              class="dt-input bordered mono"
+              placeholder="Shared key (used once, never saved)"
+              aria-label="Shared key for the signature"
+              autocomplete="off"
+              spellcheck="false"
+              maxlength="4096"
+            />
+            <button
+              type="button"
+              class="dt-btn"
+              data-testid="jwt-check-signature"
+              :disabled="!jwtResult.valid || !jwtKey || jwtChecking"
+              @click="checkSignature"
+            >
+              {{ jwtChecking ? 'Checking…' : 'Check signature' }}
+            </button>
+            <span
+              v-if="jwtVerdict"
+              class="dt-chip"
+              :class="{ valid: jwtVerdict.includes('matches'), invalid: !jwtVerdict.includes('matches') }"
+              role="status"
+              data-testid="jwt-signature-verdict"
+              >{{ jwtVerdict }}</span
+            >
+          </div>
           <div v-if="jwtResult.valid" class="jwt-summary">
             <div>
               <strong>Algorithm:</strong> <code>{{ jwtResult.algorithm ?? 'Not stated' }}</code>
@@ -1783,5 +1833,15 @@ defineExpose({
 .result-pre {
   white-space: pre-wrap;
   word-break: break-word;
+}
+.jwt-signature {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.jwt-signature input {
+  flex: 1 1 220px;
+  min-width: 0;
 }
 </style>
