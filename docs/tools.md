@@ -1,179 +1,59 @@
-# Tool guides
+# Features {#tool-guides}
 
-On **Home**, search for a tool by the name in bold. With a document open, press **Ctrl+K** (**⌘K** on Mac). Check which file is selected before you start. [Find a saved result](help.md#save-and-find-a-copy) or [check a file format](formats.md).
+Find a tool by what you want to do, or by file type.
 
-[PDFs and forms](#pdfs-and-forms) · [Pictures and scans](#pictures-and-scans) · [Markdown](#markdown-studio) · [Spreadsheets](#data-studio) · [Video and audio](#capture-and-media) · [Files and automation](#files-and-automation)
+<FeatureExplorer />
 
-## QuireHut Computer Care
+## Guides by subject {#focused-module-guides}
 
-Open [QuireHut Computer Care](help.md#quirehut-computer-care) from Home without a document.
+### PDFs and forms {#pdfs-and-forms}
 
-| You want to | Start here |
-| --- | --- |
-| Explain hard-to-find disk usage | [Space → Hidden space](help.md#understand-hidden-space) |
-| Check or change what Computer Care may inspect | [Privacy → Permissions](help.md#choose-what-computer-care-can-check) |
-| Sort files by kind | **Space → All tools → Tidy Downloads** |
-| Find an app using a file | **Speed → What is using this?** |
-| Understand helpers and old versions | **Apps → Behind the scenes** |
-| Find the right room for a question | **Ask Care** |
-| Check all six areas | **Overview → Check this computer** |
-| Check memory, processor, battery details or free space | **Device info** in the [QuireHut Computer Care header](help.md#quirehut-computer-care) |
-| Find matching files or similar photos | **Space → Another drive or folder**, then **Compare file contents** |
-| Review older caches or move an extra copy | **Clean up → Check caches** or **Check copies** |
-| Undo a move after restarting | **Safety Net → Open Recovery** |
-| Investigate an app that opens at sign-in | **Apps → Review local apps** |
-| Review an uninstall and check for leftover caches | [Remove an app](help.md#review-an-app-before-removing-it) in **Apps** |
-| Check browser caches or clear the recent list | **Privacy** |
-| Compare queue activity during a slowdown | **Speed → See what’s busy → Start checking** |
-| Estimate space for a job | **Fix it → Check space** |
-| Watch free space or CPU while using other tools | [Fix it → Background checks](help.md#get-warnings-while-quirehut-is-open) |
+#### [Compress a PDF to 500 KB](guides/pdfs.md#compress-a-pdf-to-500-kb) {#compress-a-pdf-to-500-kb}
+#### [Fill and sign a PDF](guides/pdfs.md#fill-and-sign-a-pdf) {#fill-and-sign-a-pdf}
+#### [Merge, split and organise PDFs](guides/pdfs.md#merge-pdfs) {#merge-pdfs}
+#### [Convert a PDF table or statement to Excel](guides/pdfs.md#convert-a-pdf-table-to-excel) {#convert-a-pdf-table-to-excel}
 
-A move keeps the files on the same drive. [How to restore them](help.md#move-files-and-undo-a-move)
+Also in this guide: [Edit text and pages](guides/pdfs.md#edit-a-pdf) · [Redact a PDF permanently](guides/pdfs.md#redact-a-pdf) · [Convert PDF, Word, Excel & slides](guides/pdfs.md#convert-pdfs-and-office) · [Protect, check & compare PDFs](guides/pdfs.md#check-and-protect) · [Print and booklet presets](guides/pdfs.md#print-documents)
 
-## PDFs and forms
+### Spreadsheet Studio {#data-studio}
 
-To correct a sentence, [edit a paragraph in the PDF](help.md#change-what-is-already-on-the-page). Compare the saved copy with the original, especially line endings, page breaks and fonts.
+#### [Edit workbooks & compare spreadsheets offline](guides/spreadsheets.md#compare-spreadsheets-offline) {#compare-spreadsheets-offline}
+#### [Find an order and save one campus](guides/spreadsheets.md#edit-workbooks) {#find-an-order-and-save-one-campus}
 
-### Compress a PDF to 500 KB
+Edit multi-sheet Excel workbooks with formulas, charts, slicers and saved views, or compare two spreadsheets offline.
 
-For a portal with an upload limit, start with the original PDF and the exact limit in the instructions.
+### Document Studio & Notes {#upcoming-in-1-3-0}
 
-1. Open **Compress PDF** and add the file. Set **Compression** to **Custom target size**.
-2. Under **Size limit**, choose **500 KB**. Choose **At most** if 500 KB is allowed or **Under** for a strict limit.
-3. Choose **Compress**. Check the measured size, then choose **Save as…** and reopen the copy to check the small print.
+#### [Edit Word documents and create mail-merge letters](guides/documents.md#edit-word-document) {#edit-word-document-guide}
+#### [Read a letter and set a reminder](guides/notes.md#local-notes) {#read-a-letter-and-set-a-reminder}
 
-If no result fits, review **What you can do**. [Rebuilding pages as images](help.md#compress-a-pdf) can remove links, form fields and searchable text.
+[Document Studio guide](guides/documents.md) · [Notes & Reminders guide](guides/notes.md)
 
-### Fill and sign a PDF
+### Pictures and scans {#pictures-and-scans}
 
-Use an unsigned PDF with fillable fields. Check whether the recipient accepts a visible signature.
+#### [Make a scan searchable (OCR)](guides/images-scans.md#make-a-scan-searchable) {#make-a-scan-searchable}
+#### [Resize an image](guides/images-scans.md#resize-an-image) {#resize-an-image}
+#### [Prepare an application photo (600 × 600 px under 200 KB)](guides/images-scans.md#resize-an-image) {#prepare-an-application-photo}
 
-1. Open the PDF and select **Fill & Sign → Fill in**. Type directly in the fields. Use **Tab** to move between them.
-2. Review missing answers and choose **Apply** with the number of entries shown.
-3. Choose **Add a visual signature or initials**, then **Draw or type visual mark**. Draw or type your signature and select **Use signature**.
-4. Drag a box where the mark belongs. Choose **Add to page**, then **Save a copy**. Reopen it to check the answers and signature.
+Also in this guide: [Scan from a connected scanner](guides/images-scans.md#scan-from-a-device) · [Compress, convert & edit photos](guides/images-scans.md#compress-and-clean-photos) · [Remove background and enlarge](guides/images-scans.md#remove-background-and-enlarge)
 
-A visible mark cannot verify identity. If the recipient requires a digital signature, use [Sign with a certificate](help.md#passwords-and-signatures) on the final document. XFA forms cannot be filled here.
+### Markdown Studio {#markdown-studio}
 
-For repeated forms, [fill many copies from a spreadsheet](help.md#fill-many-forms-from-a-spreadsheet).
+#### [Convert Markdown to PDF, Word or HTML](guides/markdown.md#convert-markdown-to-pdf) {#convert-markdown-to-pdf}
 
-![The name and news columns mapped to fields for four copies of a PDF form](screenshots/forms.webp)
+[Write and preview Markdown with tables, formulas and diagrams](guides/markdown.md#markdown-studio).
 
-### Merge PDFs
+### Capture, video and audio {#capture-and-media}
 
-Combine two or more PDFs into one file, for example a cover letter followed by supporting documents.
+#### [Capture screenshots and record your screen](guides/media-capture.md#capture-screenshots-and-record-your-screen) {#capture-screenshots-and-record-your-screen}
+#### [Convert video or extract audio](guides/media-capture.md#convert-video-or-extract-audio) {#convert-video-or-extract-audio}
 
-1. Open **Merge** and select **Choose files**.
-2. Drag the files or use the up and down arrows to put them in order. Leave **Start each file on a front page** off to avoid extra blank pages.
-3. Choose **Merge**, then **Save as…**. Open the combined PDF and check the page order.
+Check [Windows, macOS and Linux recording differences](guides/media-capture.md#platform-recording-differences) before recording computer sound or screen regions.
 
-Keep digitally signed originals. Their signatures do not authenticate the combined file. To reorder individual pages, use [Pages in the PDF editor](help.md#edit-a-pdf).
+### QuireHut Computer Care {#quirehut-computer-care}
 
-### Convert a PDF table to Excel
+[Space Map, Hidden space and duplicate finder](guides/computer-care.md#space-map-and-duplicates) · [Cleanup, Apps, Privacy and Safety Net Recovery](guides/computer-care.md#cleanup-apps-and-recovery)
 
-Start with a PDF containing selectable text. For a scanned statement, [recognise the text first](#make-a-scan-searchable).
+### Files, automation & developer tools {#files-and-automation}
 
-1. Open **Choose tables in a PDF**, add the file and choose **Find tables**.
-2. If the table is missing, choose **Mark a table**. Check **Columns** and **Rows** and drag misplaced lines to the cell boundaries.
-3. Choose **Create Excel file** and save the workbook. Compare its rows and totals against the PDF.
-
-Check warnings and the **To check** sheet for missing text or uncertain cells. For automatic extraction across pages, try [PDF to Excel for bank statements](help.md#bank-statements-to-excel).
-
-## Pictures and scans
-
-### Make a scan searchable
-
-For a PDF of printed pages, try selecting text on each page. A file can contain both typed pages and scans.
-
-1. Open **Recognise text** and add the PDF, even if the tool was not suggested.
-2. Select **Languages in the document**. Leave **Redo earlier recognition** off to work on pages missing text.
-3. Choose **Recognise text**, then **Save as…**. Open the new PDF and search for a word you can see on a scanned page.
-
-Recognition can misread names and numbers. [Check recognised text](help.md#recognise-text-in-scans) before relying on it. For a phone photo, [straighten the page](help.md#turn-a-phone-photo-into-a-clean-page) first.
-
-![Four corner handles around a photographed page before straightening](screenshots/scan.webp)
-
-### Resize an image
-
-For an exact pixel size, such as a 1200 × 630 banner, start with a photo large enough to crop.
-
-1. Open **Resize image**, select the photo and choose **px**.
-2. If the dimensions change together, select the link between **Width** and **Height** to unlock them. Enter both dimensions.
-3. Choose **Fill and crop** to trim the edges or **Add borders** to keep the whole picture. Check the preview and choose **Save a copy**.
-
-**Fit inside** can leave one side smaller. For offline image compression without changing dimensions, use [Compress image](help.md#compress-a-picture).
-
-### Prepare an application photo
-
-Check the form's rules for framing, dimensions, format and file size. For a square JPG under 200 KB, use a clear portrait.
-
-1. Open the photo in **Resize image**. Under **Ready-made sizes**, choose **ID photo upload, 600 × 600 px JPG under 200 KB**.
-2. Check the crop. Under **Export**, confirm the format and **Size limit**. Changing the format clears the limit.
-3. Choose **Save a copy**. Check that the JPG is 600 × 600 pixels and below 200 KB before submitting it.
-
-The website decides whether to accept the photo. For different rules or several files, try [Prepare for upload](help.md#meet-the-rules-of-an-upload-form).
-
-## Markdown Studio
-
-[Write and preview Markdown](help.md#markdown-studio) alongside a table or [diagram](diagrams.md).
-
-![Garden plan in Markdown beside a preview of its table and flowchart](screenshots/markdown.webp)
-
-### Convert Markdown to PDF
-
-To share a report, gather the Markdown file and any pictures or data files it uses.
-
-1. Open **Markdown to PDF**, add the source file and set **Make** to **PDF**.
-2. Under **Pictures and sources the files refer to**, select the local files the report needs. Choose the **Paper size**.
-3. Choose **Convert to PDF** and review any warnings. Choose **Save as…** and check the page breaks and pictures in the PDF.
-
-Remote images are not fetched. If a drawing appears as source text, check [supported diagram syntax](diagrams.md) and [export settings](help.md#markdown-to-pdf).
-
-## Spreadsheet Studio {#data-studio}
-
-### Find an order and save one campus
-
-1. Open a CSV, TSV or XLSX file. Press **Ctrl+F** (**⌘F** on Mac) and type the full order number, including any leading zeros.
-2. Press **Escape**. With the grid in focus, press **Shift+Space** to select the row. Press **Ctrl+P** (**⌘P** on Mac) and check the number of rows before printing.
-3. Filter the campus column to one value. Choose **Save a copy → Visible rows** and check the count. Pick Excel or CSV and a new file name.
-
-### Read a letter and set a reminder
-
-Search the [document preview](help.md#document-studio) for a date. Choose **New note**, write down the date and choose **Remind me**. Use **Pick a date** and **Save reminder**. The reminder opens your [note](help.md#notes-and-reminders).
-
-### Compare spreadsheets offline
-
-To find changed or missing orders, use two Excel or CSV files with a shared order number column.
-
-1. Open **Spreadsheet Studio → Compare two files**. Use **Choose first file** for the earlier list and **Choose second file** for the newer one.
-2. Choose **Match columns**. Pair the order number columns and tick **Identifies a row** for that row. Check the other column pairs.
-3. Select **Compare tables**. Review changed rows and orders found on only one side. Resolve duplicate keys against the originals.
-4. Choose **Save results → Save Excel workbook** to keep a report with your review decisions.
-
-A repeated key can make a match uncertain. Check date order and currency units in both sources before relying on [the comparison](help.md#data-studio).
-
-[Try a request with linked sample orders in Developer Tools](developer-tools.md#api-studio).
-
-## Capture and media
-
-[Capture a screenshot](help.md#capture-and-record) or record a short test before a walkthrough. Play it back to check framing and sound. [Recording support](help.md#capture) varies by system.
-
-![A picture open for inspection in Capture and record](screenshots/capture.webp)
-
-### Convert video or extract audio
-
-Use a video with a sound track, such as an MP4 recording.
-
-1. Open **Convert and compress video** for another video format or **Convert and extract audio** for sound alone. Add the recording.
-2. Under **Save as**, choose a format such as WebM for video or MP3 for audio. Check which tracks will be included.
-3. Select **Process video** or **Process audio**, then **Save as…**. Play the new file to check the result.
-
-A video from a newer phone may only allow taking out the sound or copying it with **Original**. [Check the video formats](formats.md#video-and-sound) before trimming or converting.
-
-## Files and automation
-
-[Preview changes to files](help.md#files) before renaming or copying. Try a [batch operation](help.md#many-files) on a small sample. Save a recipe to repeat the same work later.
-
-![The original filenames and proposed names before a batch rename](screenshots/files.webp)
-
-Building software or managing computers? [Browse Developer Tools](developer-tools.md), [explore JSON](developer-tools.md#json-studio) or [test email locally](developer-tools.md#test-emails-locally).
+[Bulk rename, folder sync and ZIP/TAR archives](guides/files-automation.md#files-rename-and-sync) · [Batch jobs, recipes, safe copy and upload checks](guides/files-automation.md#batch-and-safe-copy) · [Developer Tools](developer-tools.md)

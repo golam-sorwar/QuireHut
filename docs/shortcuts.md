@@ -103,7 +103,10 @@ These shortcuts apply only while the separate **QuireHut Browser** window has fo
 | Open or close split view | ⌘⇧S | Ctrl+Shift+S |
 | Zoom in / out / reset | ⌘+ / ⌘- / ⌘0 | Ctrl++ / Ctrl+- / Ctrl+0 |
 | Close panel, find bar, or cancel review | Escape | Escape |
-In [the request editor](developer-tools.md#api-studio), these keys work anywhere in the project.
+
+### API Studio {#request-editor}
+
+These keys work anywhere in a project of [API Studio](developer-tools.md#api-studio).
 
 | Action | macOS | Windows and Linux |
 | --- | --- | --- |
