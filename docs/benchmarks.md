@@ -54,6 +54,8 @@ The earlier pattern was slower still when a letter outside ASCII stood beside th
 
 A message of nothing but unclosed comments was never slow and takes about the same time as before. The reader stops at the last `>`, because nothing after it can be hidden.
 
+The new reader looks at every `<` before the last `>`, so messages full of them now take longer in a development build. A second check on the same machine timed 4,096 KB of each. Unclosed comments with one `>` at the end took 95 ms before and 304 ms after. Nothing but `<` with one `>` at the end took 113 ms before and 801 ms after, or 90 ms and 193 ms with the mail reader optimised. Ordinary paragraphs took 329 ms before and 353 ms after. All of these times still grow in step with the size.
+
 For every message in this table the plain text has the same length as before. Tests compare the new reader with the earlier pattern on 50,000 short made-up texts, and on every character up to U+30FF in each place of a name, after it and inside a closing.
 
 These runs time the reader alone. They do not measure the built desktop program or an optimised build.

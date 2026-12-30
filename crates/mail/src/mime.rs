@@ -1225,6 +1225,7 @@ Content-Transfer-Encoding: quoted-printable\r\n\
             "<!--",
             "-->",
             "<!-->",
+            "<!-",
             "--",
             "-",
             "!",
