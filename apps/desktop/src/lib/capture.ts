@@ -1216,12 +1216,23 @@ export function describeCapabilities(h: Host, nativeCaps: NativeCaptureCapabilit
       reason: 'The system chooser decides whether the pointer appears in the capture.',
     });
   }
-  notes.push({
-    id: 'global-shortcut',
-    label: 'Global shortcut from other apps',
-    status: 'unsupported',
-    reason: 'Use the Capture menu or set a 3–10 second delay to switch to another app before capture.',
-  });
+  if (nativeCaps?.globalShortcuts) {
+    notes.push({
+      id: 'global-shortcut',
+      label: 'Global shortcut from other apps',
+      status: 'available',
+      reason: 'Capture shortcuts work while another program is in front.',
+    });
+  } else {
+    notes.push({
+      id: 'global-shortcut',
+      label: 'Global shortcut from other apps',
+      status: 'unsupported',
+      reason: nativeCaps
+        ? 'Set a shortcut for QuireHut in the system settings, or use the Capture menu.'
+        : 'Use the Capture menu or set a 3–10 second delay to switch to another app before capture.',
+    });
+  }
   return notes;
 }
 
@@ -1237,7 +1248,17 @@ interface CaptureOwner {
 }
 const owners: CaptureOwner[] = [];
 let pendingAction: string | null = null;
-const SETUP_ACTIONS = new Set(['take-screenshot', 'capture-area', 'start-recording', 'toggle-recording', 'show-main']);
+const SETUP_ACTIONS = new Set([
+  'take-screenshot',
+  'capture-area',
+  'capture-window',
+  'capture-screen',
+  'capture-text',
+  'capture-same-area',
+  'start-recording',
+  'toggle-recording',
+  'show-main',
+]);
 
 /** Registers a mounted Capture view. Setup commands use the visible tab. Live commands use its session. */
 export function registerCaptureOwner(

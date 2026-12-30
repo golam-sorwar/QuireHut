@@ -1,5 +1,5 @@
 //! A small window for a quick note over other programs. Its shortcut is off until a person chooses one.
-use crate::{run, tray, updates};
+use crate::{run, tray};
 use ff_broker::{Broker, Command, Event, Reply};
 use ff_core::FfError;
 use serde_json::json;
@@ -7,12 +7,9 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Wry};
-use tauri_plugin_global_shortcut::{GlobalShortcut, GlobalShortcutExt, Shortcut, ShortcutState};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 pub const LABEL: &str = "quick-note";
-/// The name of the shortcut in the settings.
-const NAME: &str = "quick-note";
 const LONGEST: usize = 100_000;
 
 /// Whether the small window still answers when the application wants to end.
@@ -83,56 +80,6 @@ async fn kept(answers: &Answers, ask: impl FnOnce(), gone: impl Fn() -> bool, tr
     }
 }
 
-/// The keys as the settings write them, such as `Mod+Alt+N`.
-fn shortcut(keys: &str) -> Option<Shortcut> {
-    let mut parts: Vec<&str> = keys.split('+').collect();
-    let key = parts.pop()?;
-    // A single key would be lost for every other program.
-    if key.is_empty() || !parts.iter().any(|p| matches!(*p, "Mod" | "Alt")) {
-        return None;
-    }
-    let mut all: Vec<&str> = parts
-        .iter()
-        .map(|p| if *p == "Mod" { "CommandOrControl" } else { p })
-        .collect();
-    all.push(key);
-    all.join("+").parse().ok()
-}
-
-/// Uses these keys from now on, or none. False when another program has them already.
-fn set(app: &AppHandle, keys: Option<&str>) -> bool {
-    let all = app.global_shortcut();
-    let _ = all.unregister_all();
-    match keys.filter(|k| !k.is_empty()) {
-        None => true,
-        Some(k) => shortcut(k).is_some_and(|s| all.register(s).is_ok()),
-    }
-}
-
-pub fn start(app: &AppHandle) {
-    let handler = tauri_plugin_global_shortcut::Builder::new().with_handler(|app, _, event| {
-        if event.state() != ShortcutState::Pressed {
-            return;
-        }
-        // A note begun now would be lost when the new version starts. The large window says what is going on.
-        if updates::installing(app) {
-            tray::show(app);
-        } else if !app
-            .state::<crate::Leaving>()
-            .0
-            .load(std::sync::atomic::Ordering::Acquire)
-        {
-            open(app);
-        }
-    });
-    // Some desktops have no shortcuts for all programs. Everything else works there as before.
-    if app.plugin(handler.build()).is_err() {
-        return;
-    }
-    if let Some(settings) = settings(app) {
-        set(app, settings["shortcuts"][NAME].as_str());
-    }
-}
 fn settings(app: &AppHandle) -> Option<serde_json::Value> {
     match app.state::<Arc<Broker>>().run(Command::Settings) {
         Ok(Reply::Json(settings)) => Some(settings),
@@ -140,7 +87,7 @@ fn settings(app: &AppHandle) -> Option<serde_json::Value> {
     }
 }
 
-fn open(app: &AppHandle) {
+pub(crate) fn open(app: &AppHandle) {
     if let Some(w) = app.get_webview_window(LABEL) {
         let _ = w.show();
         let _ = w.unminimize();
@@ -179,10 +126,10 @@ pub async fn finish(app: &AppHandle) -> bool {
 
 #[tauri::command]
 pub fn quick_key(app: AppHandle, window: WebviewWindow, keys: Option<String>) -> Result<bool, FfError> {
-    if window.label() != "main" || app.try_state::<GlobalShortcut<Wry>>().is_none() {
+    if window.label() != "main" {
         return Ok(false);
     }
-    Ok(set(&app, keys.as_deref()))
+    Ok(crate::capture::keys::apply(&app, "quick-note", keys.as_deref()))
 }
 
 /// Keeps the words of the small window as a new note. Without words, or once they are kept, the window goes away.
@@ -273,15 +220,5 @@ mod tests {
         assert_eq!(twice, (Kept::Held, Kept::Held));
         // A person who asks again after that has seen it stay open.
         assert_eq!(block_on(kept(&answers, || (), || false, 1)), Kept::Stuck);
-    }
-
-    #[test]
-    fn a_shortcut_for_every_program_needs_a_key_that_is_held() {
-        for keys in ["Mod+Alt+N", "Alt+Shift+Q", "Mod+Space", "Alt+F9", "Mod+Alt+ArrowUp"] {
-            assert!(super::shortcut(keys).is_some(), "{keys}");
-        }
-        for keys in ["", "N", "Shift+N", "F9", "Mod+", "Mod+Nothing", "Ctrl"] {
-            assert!(super::shortcut(keys).is_none(), "{keys}");
-        }
     }
 }

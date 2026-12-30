@@ -542,6 +542,7 @@ export interface NativeCaptureCapabilities {
   clipboardFile: boolean;
   nativeScreenRecorder: boolean;
   systemAudioNative: boolean;
+  globalShortcuts: boolean;
 }
 
 export interface NativeMonitor {
@@ -855,15 +856,32 @@ export async function openBrowser() {
   return invoke<void>('open_browser');
 }
 
-/** The keys that open the small window over other programs. False when they can't be used there. */
-export async function quickKey(keys: string | null): Promise<boolean> {
+export interface GlobalShortcutInfo {
+  mode: 'ready' | 'portal' | 'manual' | 'local';
+  message: string;
+  platform: string;
+}
+
+/** Uses these keys for one system-wide action from now on, or none. False when another program has them. */
+export async function globalKey(name: string, keys: string | null): Promise<boolean> {
   if (!native) return false;
   const { invoke } = await import('@tauri-apps/api/core');
-  return invoke<boolean>('quick_key', { keys }).catch(() => false);
+  return invoke<boolean>('global_key', { name, keys }).catch(() => false);
 }
-/** Tells when the keys that open the small window belong to another program since QuireHut was last open. */
-export async function quickKeyTaken(keys: string | undefined): Promise<boolean> {
-  return native && !!keys && !(await quickKey(keys));
+/** Names of saved shortcuts that another program or this computer did not allow at this start. */
+export async function globalKeysTaken(): Promise<string[]> {
+  if (!native) return [];
+  const { invoke } = await import('@tauri-apps/api/core');
+  return invoke<string[]>('global_keys_taken').catch(() => []);
+}
+export async function globalShortcutInfo(): Promise<GlobalShortcutInfo> {
+  if (!native) return { mode: 'local', message: '', platform: '' };
+  const { invoke } = await import('@tauri-apps/api/core');
+  return invoke<GlobalShortcutInfo>('global_shortcut_info').catch(() => ({
+    mode: 'manual',
+    message: 'Set a shortcut for QuireHut in the system settings, or use the Capture menu.',
+    platform: '',
+  }));
 }
 /** Keeps the words of the small window as a note and closes it. `show` brings the large window to the front. */
 export async function quickNote(title: string, text: string, show = false): Promise<void> {

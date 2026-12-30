@@ -349,7 +349,9 @@ const newCaptureDisabled = computed(() => {
   return false;
 });
 
-function captureSource(source: ShotSource): void {
+const readAfterShot = ref(false);
+function captureSource(source: ShotSource, thenRead = false): void {
+  readAfterShot.value = thenRead;
   shotSource.value = source;
   tool.value = source === 'display' ? 'screen' : source;
   mode.value = 'screenshot';
@@ -577,16 +579,27 @@ const summaryText = computed(() => {
 
 /* ── Lifecycle & authoritative session action routing ── */
 
+function afterShot() {
+  mode.value = 'inspect';
+  if (!readAfterShot.value) return;
+  readAfterShot.value = false;
+  if (inspectStage.value) void inspectStage.value.inspect.read();
+}
+
 function handleCaptureAction(action: string) {
   if (session.handleAction(action)) return;
   if (action === 'take-screenshot') {
+    readAfterShot.value = false;
     mode.value = 'screenshot';
     void shotStage.value?.shoot();
-  } else if (action === 'capture-area') {
-    mode.value = 'screenshot';
-    shotSource.value = 'area';
-    tool.value = 'area';
-    void shotStage.value?.shoot();
+  } else if (action === 'capture-area' || action === 'capture-same-area') {
+    captureSource('area');
+  } else if (action === 'capture-window') {
+    captureSource('window');
+  } else if (action === 'capture-screen') {
+    captureSource('display');
+  } else if (action === 'capture-text') {
+    captureSource('area', true);
   } else if (action === 'start-recording' || action === 'toggle-recording') {
     mode.value = 'record';
     if (!running.value) recordStage.value?.record();
@@ -800,7 +813,7 @@ onBeforeUnmount(() => {
           :can-take-shot="canTakeShot"
           :takes="takes"
           :show="showPicture"
-          @inspect="mode = 'inspect'"
+          @inspect="afterShot"
         />
       </SidePanel>
     </div>

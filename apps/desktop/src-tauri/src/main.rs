@@ -315,7 +315,7 @@ fn main() {
             app.manage(Broker::new(Arc::new(Desktop(app.handle().clone())), places)?);
             tray::start(app.handle());
             tray::refresh_browser(app.handle());
-            quick::start(app.handle());
+            capture::keys::start(app.handle());
             Ok(())
         })
         .on_window_event(|w, e| match e {
@@ -343,6 +343,9 @@ fn main() {
             start_quiet::quiet_start,
             quick::quick_key,
             quick::quick_note,
+            capture::keys::global_key,
+            capture::keys::global_keys_taken,
+            capture::keys::global_shortcut_info,
             api_send::oauth::api_sign_in,
             api_send::live::api_live,
             api_send::api_settings,

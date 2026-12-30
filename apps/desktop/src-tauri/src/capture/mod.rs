@@ -2,6 +2,7 @@
 pub mod engine;
 #[cfg(debug_assertions)]
 mod fake;
+pub mod keys;
 #[cfg(any(all(not(target_os = "macos"), not(target_os = "windows")), test))]
 mod linux;
 #[cfg(target_os = "macos")]
@@ -46,6 +47,7 @@ pub struct NativeCapabilities {
     pub clipboard_file: bool,
     pub native_screen_recorder: bool,
     pub system_audio_native: bool,
+    pub global_shortcuts: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -149,6 +151,10 @@ pub fn allowed_control_action(action: &str) -> bool {
             | "hide-controller"
             | "take-screenshot"
             | "capture-area"
+            | "capture-window"
+            | "capture-screen"
+            | "capture-text"
+            | "capture-same-area"
             | "start-recording"
             | "toggle-recording"
     )
@@ -172,6 +178,10 @@ pub fn resolve_toggle_action(phase: &str, action: &str) -> Option<&'static str> 
         "bookmark" => Some("bookmark"),
         "take-screenshot" => Some("take-screenshot"),
         "capture-area" => Some("capture-area"),
+        "capture-window" => Some("capture-window"),
+        "capture-screen" => Some("capture-screen"),
+        "capture-text" => Some("capture-text"),
+        "capture-same-area" => Some("capture-same-area"),
         "start-recording" => Some("start-recording"),
         "toggle-recording" => match phase {
             "idle" | "done" => Some("start-recording"),
@@ -183,7 +193,7 @@ pub fn resolve_toggle_action(phase: &str, action: &str) -> Option<&'static str> 
     }
 }
 
-pub fn detect_capabilities() -> NativeCapabilities {
+pub fn detect_capabilities_with(global_shortcuts: bool) -> NativeCapabilities {
     let has_macos_screencapture =
         cfg!(target_os = "macos") && std::path::Path::new("/usr/sbin/screencapture").is_file();
     let abilities = engine::current().abilities();
@@ -202,12 +212,13 @@ pub fn detect_capabilities() -> NativeCapabilities {
         clipboard_file: true,
         native_screen_recorder: abilities.most_fps > 0,
         system_audio_native: abilities.computer_sound.state == CaptureState::Yes,
+        global_shortcuts,
     }
 }
 
 #[tauri::command]
-pub fn capture_capabilities() -> NativeCapabilities {
-    detect_capabilities()
+pub fn capture_capabilities(app: AppHandle) -> NativeCapabilities {
+    detect_capabilities_with(keys::available(&app))
 }
 
 #[tauri::command]
@@ -815,7 +826,7 @@ mod tests {
         assert_eq!(resolve_toggle_action("recording", "toggle-recording"), Some("stop"));
         assert_eq!(resolve_toggle_action("paused", "toggle-recording"), Some("stop"));
         assert_eq!(resolve_toggle_action("countdown", "toggle-recording"), Some("discard"));
-        assert!(!detect_capabilities().controller_exclusion_guaranteed);
+        assert!(!detect_capabilities_with(false).controller_exclusion_guaranteed);
     }
 
     #[test]
