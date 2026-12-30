@@ -749,6 +749,10 @@ impl Viewer {
                 }
                 small(b, max)
             }
+            Ask::TakePreview { input, kind, to } => {
+                crate::media::take_preview(&input.path, &kind, &to)?;
+                just(Answer::Done)
+            }
             Ask::Open { id, input, edits, at } => {
                 let b = pipeline::read(&input)?;
                 if pipeline::is_pdf(&b) {

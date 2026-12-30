@@ -5,8 +5,9 @@
 use crate::{store::missing, Broker, Visit};
 use ff_core::{
     capture::{GuidePlan, MarkPlan, StudioPlan, TakeDetails, TakePart, MAX_RECORD_MS},
+    protocol::{Answer, Ask, Input},
     recipe::Conflict,
-    FfError, Result,
+    FfError, Result, Secret,
 };
 use ff_export::{publish, Outcome};
 use serde::{Deserialize, Serialize};
@@ -192,6 +193,21 @@ fn note_json<T: serde::de::DeserializeOwned>(folder: &Path, kind: NoteKind) -> O
     serde_json::from_slice(&bytes).ok()
 }
 
+/// Whether a take has a whole stored preview, without reading the whole file for a listing.
+fn has_preview(folder: &Path) -> bool {
+    let path = folder.join(NoteKind::Preview.filename());
+    let Ok(meta) = fs::metadata(&path) else {
+        return false;
+    };
+    if !meta.is_file() || !(12..=NOTE_LIMIT).contains(&meta.len()) {
+        return false;
+    }
+    let mut head = [0u8; 12];
+    fs::File::open(path).and_then(|mut f| f.read_exact(&mut head)).is_ok()
+        && &head[..4] == b"RIFF"
+        && &head[8..12] == b"WEBP"
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Made {
@@ -296,7 +312,12 @@ fn default_schema() -> u32 {
 }
 
 #[derive(Deserialize)]
-#[serde(tag = "step", rename_all = "lowercase", deny_unknown_fields)]
+#[serde(
+    tag = "step",
+    rename_all = "lowercase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
 enum Step {
     Start {
         made: Made,
@@ -361,6 +382,10 @@ enum Step {
     Notes {
         take: String,
         kind: String,
+    },
+    /// Makes the small stored picture of a finished take, or repairs a damaged one.
+    Preview {
+        take: String,
     },
     Drop {
         take: String,
@@ -511,6 +536,39 @@ impl Broker {
         Err(missing("recording"))
     }
 
+    /// Asks the worker for a new preview, then moves it into place only when it is a whole picture.
+    fn make_take_preview(&self, folder: &Path, made: Made, output: &Path) -> Result<()> {
+        let temp = folder.join(format!(".preview-{}.webp", ff_jobs::id()));
+        let input = Input {
+            path: output.to_path_buf(),
+            name: made.name().into(),
+            password: Secret::default(),
+        };
+        let ask = Ask::TakePreview {
+            input,
+            kind: made.ext().into(),
+            to: temp.clone(),
+        };
+        let result = self.thumbs.ask(None, ask).and_then(|(answer, _)| match answer {
+            Answer::Done => Ok(()),
+            Answer::Failed(e) => Err(e),
+            _ => Err(FfError::invalid("the take preview could not be made")),
+        });
+        let done = (|| -> Result<()> {
+            result?;
+            let bytes = fs::read(&temp)?;
+            check_note(NoteKind::Preview, &bytes)?;
+            fs::rename(&temp, folder.join(NoteKind::Preview.filename()))?;
+            Ok(())
+        })();
+        let _ = fs::remove_file(&temp);
+        done
+    }
+
+    fn preview_after_ready(&self, folder: &Path, made: Made, output: &Path) {
+        let _ = self.make_take_preview(folder, made, output);
+    }
+
     /// The small stored preview of one take, served only when it is a whole picture.
     pub(crate) fn take_preview_path(&self, take: &str) -> Option<PathBuf> {
         let folder = self.take_folder(take).ok()?;
@@ -606,7 +664,8 @@ impl Broker {
             return Verdict::Unusable;
         }
         if made == Made::Png {
-            return if image::open(path).is_ok() {
+            // A listing asks for many takes at once, so read only the picture header.
+            return if image::image_dimensions(path).is_ok() {
                 Verdict::Playable
             } else {
                 Verdict::Unusable
@@ -793,6 +852,7 @@ impl Broker {
             saved_name: None,
         };
         write_manifest(&folder, &manifest)?;
+        self.preview_after_ready(&folder, made, &dst);
         let file = self.add(vec![dst]).pop();
         Ok(serde_json::json!({
             "take": take,
@@ -868,6 +928,7 @@ impl Broker {
             }
             write_manifest(&folder, &manifest)?;
         }
+        self.preview_after_ready(&folder, made, &first);
         let file = self.add(vec![first]).pop();
         Ok(serde_json::json!({
             "take": take,
@@ -1068,6 +1129,7 @@ impl Broker {
                     }
                     write_manifest(&folder, &manifest)?;
                 }
+                self.preview_after_ready(&folder, made, &output);
                 serde_json::to_value(self.add(vec![output]).pop()).map_err(|_| FfError::invalid("reply"))
             }
             Step::Save { take, name } => {
@@ -1178,7 +1240,7 @@ impl Broker {
                             }
                             let details: TakeDetails = note_json(&folder, NoteKind::Details).unwrap_or_default();
                             let parts: Vec<TakePart> = note_json(&folder, NoteKind::Parts).unwrap_or_default();
-                            let preview = folder.join(NoteKind::Preview.filename()).is_file();
+                            let preview = has_preview(&folder);
                             items.push(serde_json::json!({
                                 "take": take_id,
                                 "kind": manifest.made.kind(),
@@ -1234,6 +1296,9 @@ impl Broker {
                         };
                         let _ = write_manifest(&folder, m);
                     }
+                }
+                if !has_preview(&folder) {
+                    self.preview_after_ready(&folder, made, &output);
                 }
                 let file = self.add(vec![output]).pop();
                 Ok(serde_json::json!({
@@ -1321,6 +1386,15 @@ impl Broker {
                 };
                 check_note(kind, &raw).map_err(|_| FfError::damaged("the take file is damaged"))?;
                 serde_json::from_slice(&raw).map_err(|_| FfError::damaged("the take file is damaged"))
+            }
+            Step::Preview { take } => {
+                let (_first, made, folder) = self.taken_file(&take)?;
+                if self.live_take(&folder) {
+                    return Err(FfError::invalid("this recording is still in progress"));
+                }
+                let (output, _lost) = self.resolve_output(&folder, made)?;
+                self.make_take_preview(&folder, made, &output)?;
+                Ok(serde_json::Value::Null)
             }
             Step::Drop { take, release } => {
                 let folder = self.take_folder(&take)?;

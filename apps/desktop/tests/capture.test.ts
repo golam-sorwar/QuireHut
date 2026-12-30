@@ -1534,6 +1534,167 @@ describe('the page', () => {
     await settle();
   });
 
+  it('draws only the tiles on the screen when there are a thousand takes', async () => {
+    const entries: TakeEntry[] = Array.from({ length: 1000 }, (_, i) => ({
+      take: `t${i}`,
+      kind: i === 0 ? 'recording' : 'screenshot',
+      made: 'png',
+      status: 'unsaved',
+      createdAt: 1000 - i,
+      bytes: 128,
+      segments: 1,
+      durationMs: i === 0 ? 62_000 : 0,
+      width: 160,
+      height: 90,
+      label: `Shot ${i}`,
+      preview: true,
+    }));
+    const sink = { ...store(), list: vi.fn(async () => entries), preview: vi.fn(async () => {}) };
+    const w = page(world().host, sink);
+    await settle();
+    const tiles = w.findAll('.tray-item');
+    expect(tiles.length).toBeGreaterThan(0);
+    expect(tiles.length).toBeLessThan(100);
+    expect(at(w, 'take-t0').text()).toContain('01:02');
+    // Scrolling far keeps only the tiles in view.
+    const pane = w.find('.pane');
+    (pane.element as HTMLElement).scrollTop = 40 * 156;
+    await pane.trigger('scroll');
+    await settle();
+    expect(w.findAll('.tray-item').length).toBeLessThan(100);
+    expect(w.findAll('.tray-item').some((t) => t.attributes('data-testid') !== 'take-t0')).toBe(true);
+    w.unmount();
+  });
+
+  it('gives an old take a preview one at a time and only while the page is visible', async () => {
+    const old = (take: string): TakeEntry => ({
+      take,
+      kind: 'screenshot',
+      made: 'png',
+      status: 'unsaved',
+      createdAt: 1,
+      bytes: 128,
+      segments: 1,
+      durationMs: 0,
+      width: 160,
+      height: 90,
+      label: take,
+      preview: false,
+    });
+    const entries = [old('old1'), old('old2')];
+    let resolveFirst!: () => void;
+    const asked: string[] = [];
+    const sink: Sink = {
+      ...store(),
+      list: vi.fn(async () => entries),
+      preview: vi.fn(
+        (take: string) =>
+          new Promise<void>((ok) => {
+            asked.push(take);
+            if (take === 'old1') resolveFirst = ok;
+            else ok();
+          }),
+      ),
+    };
+    const own = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+    let visible = 'hidden';
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => visible });
+    const w = page(world().host, sink);
+    await settle();
+    expect(asked).toEqual([]);
+    visible = 'visible';
+    document.dispatchEvent(new Event('visibilitychange'));
+    await settle();
+    expect(asked).toEqual(['old1']);
+    resolveFirst();
+    await settle();
+    expect(asked).toEqual(['old1', 'old2']);
+    expect(at(w, 'take-old1').find('img').attributes('src')).toBe('/ffmedia/take/old1/preview');
+    expect(at(w, 'take-old2').find('img').attributes('src')).toBe('/ffmedia/take/old2/preview');
+    if (own) Object.defineProperty(document, 'visibilityState', own);
+    else delete (document as unknown as { visibilityState?: string }).visibilityState;
+    w.unmount();
+  });
+
+  it('shows a plain sign for a damaged preview and repairs it', async () => {
+    const entry: TakeEntry = {
+      take: 'old',
+      kind: 'recording',
+      made: 'webm',
+      status: 'unsaved',
+      createdAt: 1,
+      bytes: 128,
+      segments: 1,
+      durationMs: 4000,
+      width: 320,
+      height: 180,
+      label: 'Kept recording',
+      preview: true,
+    };
+    const sink: Sink = {
+      ...store(),
+      list: vi.fn(async () => [entry]),
+      preview: vi.fn(async () => undefined),
+    };
+    const w = page(world().host, sink);
+    await settle();
+    const tile = at(w, 'take-old');
+    await tile.find('img').trigger('error');
+    await settle();
+    expect(tile.find('img').exists()).toBe(false);
+    expect(tile.find('.mark.damaged').exists()).toBe(true);
+    const repair = tile.findAll('button').find((b) => b.text() === 'Repair');
+    expect(repair).toBeDefined();
+    await repair!.trigger('click');
+    await settle();
+    expect(sink.preview).toHaveBeenCalledWith('old');
+    expect(tile.find('.mark.damaged').exists()).toBe(false);
+    expect(tile.find('img').attributes('src')).toBe('/ffmedia/take/old/preview');
+    w.unmount();
+  });
+
+  it('moves with arrow keys, opens with Enter, discards with Delete and picks several', async () => {
+    const old = (take: string): TakeEntry => ({
+      take,
+      kind: 'screenshot',
+      made: 'png',
+      status: 'recoverable',
+      createdAt: 1,
+      bytes: 128,
+      segments: 1,
+      durationMs: 0,
+      width: 160,
+      height: 90,
+      label: take,
+      preview: true,
+    });
+    const sink: Sink = {
+      ...store(),
+      list: vi.fn(async () => [old('k0'), old('k1'), old('k2')]),
+      preview: vi.fn(async () => undefined),
+      recover: vi.fn(async (take: string) => ({ take, file: picture('picture.png', take) })),
+    };
+    const w = page(world().host, sink);
+    await settle();
+    await at(w, 'take-k0').find('.pick').trigger('keydown', { key: 'ArrowRight' });
+    await settle();
+    expect(at(w, 'take-k1').find('.pick').attributes('aria-pressed')).toBe('true');
+    await at(w, 'take-k0').find('.pick').trigger('click', { ctrlKey: true });
+    await settle();
+    expect(at(w, 'take-k0').find('.pick').attributes('aria-pressed')).toBe('true');
+    expect(at(w, 'take-k1').find('.pick').attributes('aria-pressed')).toBe('true');
+    await at(w, 'take-k2').find('.pick').trigger('click', { shiftKey: true });
+    await settle();
+    for (const take of ['k0', 'k1', 'k2']) expect(at(w, `take-${take}`).find('.pick').attributes('aria-pressed')).toBe('true');
+    await at(w, 'take-k1').find('.pick').trigger('keydown', { key: 'Enter' });
+    await settle();
+    expect(sink.recover).toHaveBeenCalledWith('k1');
+    await at(w, 'take-k2').find('.pick').trigger('keydown', { key: 'Delete' });
+    await settle();
+    expect(w.text()).toContain('Discard this capture?');
+    w.unmount();
+  });
+
   it('hides tools this system cannot do yet', async () => {
     const w = page({ ...world().host, devices: undefined, Recorder: undefined });
     await settle();

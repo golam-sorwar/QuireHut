@@ -274,6 +274,7 @@ export interface TakeEntry {
   bookmarks?: number[];
   lostSegments?: number[];
   savedName?: string | null;
+  preview?: boolean;
 }
 
 export interface CaptureStorageStatus {
@@ -299,6 +300,7 @@ export interface Sink {
   /** Optional extended broker operations for clipboard copy, metadata, listing and crash recovery. */
   copy?(take: string, file?: boolean): Promise<{ copied: boolean }>;
   list?(): Promise<TakeEntry[]>;
+  preview?(take: string): Promise<unknown>;
   recover?(take: string): Promise<{ take: string; file: OpenedFile | null; manifest?: TakeEntry | null }>;
   meta?(
     take: string,
@@ -315,6 +317,7 @@ export const application: Sink = {
   drop: (id, release) => take({ step: 'drop', take: id, ...(release ? { release: true } : {}) }),
   copy: (id, file = false) => take({ step: 'copy', take: id, file }),
   list: () => take({ step: 'list' }),
+  preview: (id) => take({ step: 'preview', take: id }),
   recover: (id) => take({ step: 'recover', take: id }),
   meta: (id, info) => take({ step: 'meta', take: id, ...info }),
   status: () => take({ step: 'status' }),

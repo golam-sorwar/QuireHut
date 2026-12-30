@@ -1,5 +1,5 @@
 /** Independent multi-take tray, saving, copying and discarding. */
-import { computed, markRaw, reactive, ref } from 'vue';
+import { computed, markRaw, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 import type { OpenedFile } from '@/bindings/OpenedFile';
 import { call } from '@/lib/bridge';
 import type { CaptureStorageStatus, Sink, TakeEntry, TakeStatus } from '@/lib/capture';
@@ -19,6 +19,7 @@ export interface SessionTake {
   label: string;
   bookmarks?: number[];
   copied?: boolean;
+  preview?: boolean;
 }
 
 export interface TakeHooks {
@@ -44,12 +45,69 @@ export function useTakes(sink: Sink, session: CaptureSession, hooks: TakeHooks) 
   const storageStatus = ref<CaptureStorageStatus | null>(null);
   /** Files handed to another tool remain alive until QuireHut closes. */
   const handed = markRaw(new Set<string>());
+  const canPreview = computed(() => typeof sink.preview === 'function');
+  const previewFailed = reactive(new Set<string>());
+  const previewTried = new Set<string>();
+  let previewBusy = false;
+  let gone = false;
 
   const unsavedCount = computed(
     () =>
       sessionTakes.value.filter((t) => t.status !== 'saved').length +
       diskTakes.value.filter((d) => d.status !== 'saved' && !sessionTakes.value.some((s) => s.take === d.take)).length,
   );
+
+  const pageVisible = () => typeof document === 'undefined' || document.visibilityState !== 'hidden';
+
+  async function previewTake(take: string): Promise<boolean> {
+    if (!sink.preview) return false;
+    try {
+      await sink.preview(take);
+      const disk = diskTakes.value.find((t) => t.take === take);
+      if (disk) disk.preview = true;
+      const session = sessionTakes.value.find((t) => t.take === take);
+      if (session) session.preview = true;
+      previewFailed.delete(take);
+      return true;
+    } catch {
+      previewFailed.add(take);
+      return false;
+    }
+  }
+
+  /** Makes missing previews for older takes one at a time, and only while the page is visible. */
+  async function fillPreviews() {
+    if (!canPreview.value || previewBusy || gone) return;
+    previewBusy = true;
+    try {
+      while (!gone && pageVisible()) {
+        const next = diskTakes.value.find(
+          (item) =>
+            item.preview !== true &&
+            !previewTried.has(item.take) &&
+            !item.active &&
+            !sessionTakes.value.some((t) => t.take === item.take),
+        );
+        if (!next) break;
+        previewTried.add(next.take);
+        await previewTake(next.take);
+      }
+    } finally {
+      previewBusy = false;
+    }
+  }
+
+  const onVisibility = () => {
+    if (pageVisible()) void fillPreviews();
+  };
+  onMounted(() => {
+    document.addEventListener('visibilitychange', onVisibility);
+    void fillPreviews();
+  });
+  onBeforeUnmount(() => {
+    gone = true;
+    document.removeEventListener('visibilitychange', onVisibility);
+  });
 
   async function refreshStorage() {
     try {
@@ -58,9 +116,11 @@ export function useTakes(sink: Sink, session: CaptureSession, hooks: TakeHooks) 
     } catch {
       // Storage listing is advisory; never block capture.
     }
+    void fillPreviews();
   }
 
   function registerTake(entry: SessionTake) {
+    if (entry.preview === undefined) entry.preview = true;
     const idx = sessionTakes.value.findIndex((t) => t.take === entry.take);
     if (idx >= 0) sessionTakes.value[idx] = entry;
     else sessionTakes.value.unshift(entry);
@@ -238,6 +298,9 @@ export function useTakes(sink: Sink, session: CaptureSession, hooks: TakeHooks) 
     unsavedCount,
     savingTakes,
     discardTarget,
+    canPreview,
+    previewFailed,
+    previewTake,
     refreshStorage,
     registerTake,
     saveTake,

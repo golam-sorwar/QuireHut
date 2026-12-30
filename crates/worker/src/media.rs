@@ -20,7 +20,7 @@ use settings::{container, parse, title, Container, Settings};
 use source::Source;
 use std::{
     fs,
-    io::{BufRead, BufReader, Read},
+    io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::OnceLock,
@@ -58,6 +58,86 @@ fn programs() -> Option<[PathBuf; 2]> {
 
 pub fn available() -> bool {
     programs().is_some()
+}
+
+/// Makes the small stored preview of a finished take: 480 px wide WebP. A video uses a frame
+/// from the first second.
+pub fn take_preview(input: &Path, kind: &str, to: &Path) -> Result<()> {
+    let frame = match kind {
+        "png" => {
+            let meta = fs::metadata(input)?;
+            if !meta.is_file() || meta.len() > 256 << 20 {
+                return Err(FfError::invalid("choose a smaller picture"));
+            }
+            let bytes = fs::read(input)?;
+            let mut p = ff_imaging::decode::decode(&bytes, None)?;
+            ff_imaging::geometry::orient(&mut p)?;
+            p.frames.into_iter().next().map(|f| f.image)
+        }
+        "webm" | "mp4" => {
+            let meta = fs::metadata(input)?;
+            if !meta.is_file() {
+                return Err(FfError::invalid("select a regular media file"));
+            }
+            let source = Source::read(input)?;
+            let at = if source.duration >= 1.0 { 1.0 } else { 0.0 };
+            let scratch = tempfile::Builder::new()
+                .prefix("take-preview-")
+                .suffix(".png")
+                .tempfile()?;
+            let ready = draw::frame_at(&source, at, Some(480), false, scratch.path())?
+                || (at > 0.0 && draw::frame_at(&source, 0.0, Some(480), false, scratch.path())?);
+            if !ready {
+                return Err(FfError::damaged("a take preview could not be made"));
+            }
+            let bytes = fs::read(scratch.path())?;
+            ff_imaging::decode::decode(&bytes, None)?
+                .frames
+                .into_iter()
+                .next()
+                .map(|f| f.image)
+        }
+        _ => return Err(FfError::invalid("capture kind")),
+    }
+    .ok_or_else(|| FfError::damaged("the take has no picture"))?;
+    let (w, h) = (frame.width(), frame.height());
+    if w == 0 || h == 0 {
+        return Err(FfError::damaged("the take has no picture"));
+    }
+    let wide = 480u32;
+    let high = ((h as u64 * wide as u64 + w as u64 / 2) / w as u64).clamp(1, 16_383) as u32;
+    let small = frame.resize_exact(wide, high, image::imageops::FilterType::Lanczos3);
+    let picture = ff_imaging::Picture {
+        frames: vec![ff_imaging::Frame {
+            image: small,
+            delay_ms: 0,
+        }],
+        icc: None,
+        hdr: None,
+        exif: None,
+        ppi: None,
+        source_format: "png".into(),
+        orientation: 1,
+        plays: 0,
+        touched: true,
+        policy: ff_core::MetadataPolicy::Preserve,
+        warnings: vec![],
+    };
+    let settings = ff_imaging::codec::Settings {
+        quality: 75,
+        lossless: false,
+        progressive: false,
+        full_chroma: false,
+        background: [255; 4],
+    };
+    let bytes = ff_imaging::codec::encode(&picture, ff_core::ImageFormat::Webp, &settings)?;
+    if bytes.len() < 12 || &bytes[..4] != b"RIFF" || &bytes[8..12] != b"WEBP" {
+        return Err(FfError::damaged("the take preview could not be made"));
+    }
+    let mut file = fs::OpenOptions::new();
+    file.write(true).create_new(true);
+    file.open(to)?.write_all(&bytes)?;
+    Ok(())
 }
 
 fn engine(name: &str) -> Result<Command> {
@@ -2075,6 +2155,21 @@ mod tests {
     use super::*;
     use serde_json::json;
     use source::probe;
+
+    #[test]
+    fn a_take_preview_is_a_480_pixel_wide_webp_picture() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("shot.png");
+        let out = tmp.path().join("preview.webp");
+        let img = image::RgbaImage::from_fn(96, 54, |x, y| image::Rgba([(x * 2) as u8, (y * 4) as u8, 70, 255]));
+        img.save(&source).unwrap();
+        take_preview(&source, "png", &out).unwrap();
+        let bytes = fs::read(&out).unwrap();
+        assert!(&bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP");
+        let made = image::open(&out).unwrap();
+        assert_eq!((made.width(), made.height()), (480, 270));
+        assert!(take_preview(&source, "exe", &out).is_err());
+    }
 
     #[test]
     fn decoder_threads_are_limited_for_each_input() {

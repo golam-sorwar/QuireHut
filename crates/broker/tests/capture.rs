@@ -385,6 +385,14 @@ fn real_multi_segment_recording_assembles_all_segments_and_reports_lost_interval
         .unwrap();
     a.take(json!({"step":"keep","take":take}), &[]).unwrap();
 
+    // The preview is taken after the first second, inside the middle (green) segment.
+    let preview = image::open(folder_of(&a, &take).join("preview.webp"))
+        .unwrap()
+        .to_rgb8();
+    assert_eq!(preview.width(), 480);
+    let centre = preview.get_pixel(preview.width() / 2, preview.height() / 2).0;
+    assert!(centre[1] > 100 && centre[0] < 100, "video preview frame was {centre:?}");
+
     let out_path = a.choose("assembled-3s.webm");
     let saved = a.take(json!({"step":"save","take":take}), &[]).unwrap();
     assert_eq!(saved["name"], "assembled-3s.webm");
@@ -549,7 +557,7 @@ fn a_damaged_extra_file_never_hides_the_main_file() {
     assert_eq!(entry["tags"], json!([]));
     assert_eq!(entry["favourite"], false);
     assert_eq!(entry["parts"], json!([]));
-    assert_eq!(entry["preview"], true);
+    assert_eq!(entry["preview"], false);
 
     assert!(a
         .take(json!({"step":"notes","take":take,"kind":"details"}), &[])
@@ -673,6 +681,62 @@ fn extra_files_are_read_back_and_refuse_wrong_or_oversized_bodies() {
     assert_eq!(entry["title"], "Demo");
     assert_eq!(entry["tags"], json!(["a"]));
     assert_eq!(entry["favourite"], true);
+}
+
+#[test]
+fn a_finished_take_gets_a_480_wide_preview_and_a_damaged_one_is_repaired() {
+    let a = App::new();
+    let img = RgbaImage::from_fn(960, 540, |x, y| Rgba([(x / 4) as u8, (y / 4) as u8, 80, 255]));
+    let mut png = Cursor::new(Vec::new());
+    img.write_to(&mut png, ImageFormat::Png).unwrap();
+    let take = a.start("png");
+    a.piece(&take, 0, png.get_ref()).unwrap();
+    a.take(json!({"step":"keep","take":take}), &[]).unwrap();
+    let folder = folder_of(&a, &take);
+    let preview = folder.join("preview.webp");
+    let made = image::open(&preview).unwrap();
+    assert_eq!((made.width(), made.height()), (480, 270));
+    let listed = |a: &App| a.take(json!({"step":"list"}), &[]).unwrap();
+    let entry = listed(&a)
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["take"] == take)
+        .unwrap()
+        .clone();
+    assert_eq!(entry["preview"], true);
+
+    // An older take without one gets it from the same request the page sends in the background.
+    std::fs::remove_file(&preview).unwrap();
+    let entry = listed(&a)
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["take"] == take)
+        .unwrap()
+        .clone();
+    assert_eq!(entry["preview"], false);
+    a.take(json!({"step":"preview","take":take}), &[]).unwrap();
+    let made = image::open(&preview).unwrap();
+    assert_eq!((made.width(), made.height()), (480, 270));
+
+    // A damaged preview is not listed as a picture, and the repair replaces it.
+    std::fs::write(&preview, b"broken").unwrap();
+    let entry = listed(&a)
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["take"] == take)
+        .unwrap()
+        .clone();
+    assert_eq!(entry["preview"], false);
+    assert!(a.b.preview(&format!("take/{take}/preview"), None, false).is_none());
+    a.take(json!({"step":"preview","take":take}), &[]).unwrap();
+    let made = image::open(&preview).unwrap();
+    assert_eq!((made.width(), made.height()), (480, 270));
+    let served = a.b.preview(&format!("take/{take}/preview"), None, false).unwrap();
+    assert_eq!(served.mime, "image/webp");
+    assert!(&served.data[..4] == b"RIFF" && &served.data[8..12] == b"WEBP");
 }
 
 #[test]

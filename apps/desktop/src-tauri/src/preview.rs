@@ -89,13 +89,32 @@ pub fn serve(broker: &Broker, stills: &Stills, request: Request<Vec<u8>>) -> Res
     serve_parts(Some(broker), stills, request)
 }
 
+fn unescaped(raw: &str) -> Option<String> {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
 fn serve_parts(broker: Option<&Broker>, stills: &Stills, request: Request<Vec<u8>>) -> Response<Vec<u8>> {
     let response = headers();
     let head = request.method() == "HEAD";
     if !head && request.method() != "GET" {
         return response.status(405).body(vec![]).unwrap();
     }
-    let handle = request.uri().path().trim_start_matches('/');
+    let raw = request.uri().path().trim_start_matches('/');
+    let decoded = unescaped(raw);
+    let handle = decoded.as_deref().unwrap_or(raw);
     if let Some(token) = handle.strip_prefix("still/") {
         let Some(data) = stills.bytes(token) else {
             return response.status(404).body(vec![]).unwrap();
@@ -161,6 +180,14 @@ mod tests {
         stills.forget(&token);
         let old = serve_parts(None, &stills, get(&format!("/still/{token}")));
         assert_eq!(old.status(), 404);
+    }
+
+    #[test]
+    fn an_encoded_media_handle_is_read_as_the_same_handle() {
+        assert_eq!(unescaped("take%2Fabc%2Fpreview").as_deref(), Some("take/abc/preview"));
+        assert_eq!(unescaped("take/abc/preview").as_deref(), Some("take/abc/preview"));
+        assert_eq!(unescaped("take%2").as_deref(), None);
+        assert_eq!(unescaped("take%zz").as_deref(), None);
     }
 
     #[test]
