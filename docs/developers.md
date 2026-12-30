@@ -53,7 +53,7 @@ gh release view vX.Y.Z --json tagName,publishedAt,assets | node scripts/release-
 cd docs && npm run build
 ```
 
-Updating `docs/.vitepress/release-assets.json` keeps the displayed version, installer sizes, Windows single- vs two-installer options, structured data and verification checks aligned in one place. Nothing else has to change for a new version. For a feature on `main` that is not published yet, set `minVersion` in `docs/.vitepress/theme/catalog.js` and add `<AvailabilityNotice min="X.Y.Z" />` to its guide. Both notices disappear once that version is out. The site build refuses text that says by hand which version is current or still to come.
+The published website does this by itself for the latest public release. The copy in the repository serves local builds and pull requests. `docs/.vitepress/release-assets.json` keeps the displayed version, installer sizes, Windows single- vs two-installer options, structured data and verification checks aligned in one place. Nothing else has to change for a new version. For a feature on `main` that is not published yet, set `minVersion` in `docs/.vitepress/theme/catalog.js` and add `<AvailabilityNotice min="X.Y.Z" />` to its guide. Both notices disappear once that version is out. The site build refuses text that says by hand which version is current or still to come.
 
 After a change to the look or the search, run `npm run test:browser` in `docs`. It opens every page in phone, tablet and desktop sizes, in dark mode and at 200% zoom, and goes through the search, the downloads and the menus. It uses the Playwright of `tests/ui` and names each browser that is not installed.
 
