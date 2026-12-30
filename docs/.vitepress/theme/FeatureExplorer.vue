@@ -1,12 +1,10 @@
 <script setup>
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { withBase } from 'vitepress'
 import Icon from './Icon.vue'
 import { href } from './nav.js'
 import { CURRENT_RELEASE, capabilities, categories, isInRelease, platformFilters } from './catalog.js'
 import { searchCatalog } from './featureSearch.js'
-
-const DEFAULT_LIMIT = 8
 
 const query = ref('')
 const category = ref('all')
@@ -17,14 +15,21 @@ let hydrated = false
 // Only useful while something on this page is not in the download yet.
 const someUnreleased = capabilities.some(item => !isInRelease(item.minVersion))
 
-const results = computed(() =>
-  searchCatalog({
-    query: query.value,
-    category: category.value,
-    platform: platform.value,
-    releaseOnly: releaseOnly.value
-  })
-)
+const search = subject =>
+  searchCatalog({ query: query.value, category: subject, platform: platform.value, releaseOnly: releaseOnly.value })
+const results = computed(() => search(category.value))
+
+const subjectIcons = { all: 'search', pdf: 'pdf', data: 'table', documents: 'text', images: 'image', media: 'media', care: 'gauge', files: 'layers', dev: 'code' }
+// How much each subject holds for the same words and system, so an empty one is seen before it is opened.
+const counts = computed(() => {
+  const found = search('all').supported
+  return Object.fromEntries(categories.map(({ id }) => [id, id === 'all' ? found.length : found.filter(item => item.category === id).length]))
+})
+const subject = computed(() => categories.find(c => c.id === category.value))
+
+// Cards are short. Where to find a tool, its files and its limits open below it.
+const opened = reactive(new Set())
+const toggle = id => { if (!opened.delete(id)) opened.add(id) }
 
 const hasFilters = computed(() =>
   Boolean(query.value.trim() || category.value !== 'all' || platform.value !== 'all' || releaseOnly.value)
@@ -32,7 +37,9 @@ const hasFilters = computed(() =>
 
 const visibleSupported = computed(() => {
   if (hasFilters.value || showAll.value) return results.value.supported
-  return results.value.supported.slice(0, DEFAULT_LIMIT)
+  // One of each subject, so that a first look shows how much there is.
+  const seen = new Set()
+  return results.value.supported.filter(item => !seen.has(item.category) && seen.add(item.category))
 })
 
 const hiddenCount = computed(() =>
@@ -42,11 +49,21 @@ const hiddenCount = computed(() =>
 const platformLabel = { windows: 'Windows', macos: 'macOS', linux: 'Linux' }
 // Naming the systems one by one only helps when they differ.
 const everywhere = item => Object.keys(platformLabel).every(os => item.platforms[os] === 'supported')
+const systemsNote = item => {
+  const there = Object.keys(platformLabel).filter(os => item.platforms[os] !== 'unavailable')
+  const names = there.map(os => platformLabel[os]).join(' and ')
+  return there.length === 3 ? '' : there.length === 1 ? names + ' only' : names
+}
 const statusLabel = {
   supported: '',
   optional: 'Optional setup',
   experimental: 'Not tried on a real computer yet'
 }
+// What a person should know before opening the card. The same words for several systems are said once.
+const cautions = item => Object.entries(statusLabel).flatMap(([status, label]) => {
+  const systems = Object.keys(platformLabel).filter(os => label && item.platforms[os] === status)
+  return systems.length ? `${systems.map(os => platformLabel[os]).join(' and ')}: ${label.toLowerCase()}` : []
+})
 
 // The address holds everything, so the back button brings it back and a fresh visit starts clean.
 function readAddress() {
@@ -56,6 +73,8 @@ function readAddress() {
   platform.value = platformFilters.some(p => p.id === params.get('os')) ? params.get('os') : 'all'
   releaseOnly.value = someUnreleased && params.get('rel') === '1'
   showAll.value = params.get('all') === '1'
+  opened.clear()
+  for (const id of (params.get('open') || '').split(',')) if (capabilities.some(item => item.id === id)) opened.add(id)
 }
 
 function syncState() {
@@ -71,6 +90,8 @@ function syncState() {
   else url.searchParams.delete('rel')
   if (showAll.value) url.searchParams.set('all', '1')
   else url.searchParams.delete('all')
+  if (opened.size) url.searchParams.set('open', [...opened].join(','))
+  else url.searchParams.delete('open')
   if (url.href !== window.location.href) window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash)
 }
 
@@ -80,9 +101,10 @@ function reset() {
   platform.value = 'all'
   releaseOnly.value = false
   showAll.value = false
+  opened.clear()
 }
 
-watch([query, category, platform, releaseOnly, showAll], syncState)
+watch([query, category, platform, releaseOnly, showAll, opened], syncState)
 
 onMounted(async () => {
   readAddress()
@@ -160,11 +182,29 @@ onUnmounted(() => {
       </div>
     </div>
 
+    <!-- A phone has the same choice in the list above, where it takes one line. -->
+    <div class="q-subjects" role="group" aria-label="Choose a subject">
+      <button
+        v-for="cat in categories"
+        :key="cat.id"
+        type="button"
+        class="q-subject"
+        :class="{ 'is-empty': !counts[cat.id] }"
+        :aria-pressed="category === cat.id"
+        @click="category = cat.id"
+      >
+        <Icon :name="subjectIcons[cat.id]" :size="18" />
+        <span>{{ cat.label }}</span>
+        <small>{{ counts[cat.id] }}<span class="visually-hidden"> {{ counts[cat.id] === 1 ? 'feature' : 'features' }}</span></small>
+      </button>
+    </div>
+
     <div class="q-explorer-bar">
       <p class="q-explorer-count" role="status" aria-live="polite">
         <template v-if="results.supported.length">
           <strong>{{ results.supported.length }}</strong>
           {{ results.supported.length === 1 ? 'result' : 'results' }}
+          <template v-if="category !== 'all'"> in {{ subject.label }}</template>
           <template v-if="releaseOnly">in {{ CURRENT_RELEASE }}</template>
           <template v-if="platform !== 'all'"> for {{ platformLabel[platform] }}</template>
         </template>
@@ -202,43 +242,52 @@ onUnmounted(() => {
     <!-- What was found. The whole card opens the guide, with one link for the keyboard. -->
     <h2 class="visually-hidden">Results</h2>
     <ul v-if="visibleSupported.length" class="q-feature-grid">
-      <li v-for="item in visibleSupported" :key="item.id" class="q-feature-card">
-        <div class="q-feature-head">
-          <span class="q-chip"><Icon :name="item.icon" :size="18" /></span>
-          <div class="q-feature-title-wrap">
-            <h3><a :href="withBase(href(item.link))">{{ item.name }}</a></h3>
-            <p class="q-feature-path"><template v-if="item.matchedTool && item.matchedTool !== item.name">Tool: {{ item.matchedTool }}</template><template v-else>{{ item.path }}</template></p>
+      <li v-for="item in visibleSupported" :key="item.id" class="q-feature-card" :class="{ open: opened.has(item.id) }">
+        <span class="q-chip"><Icon :name="item.icon" :size="18" /></span>
+        <div class="q-feature-body">
+          <h3><a :href="withBase(href(item.link))">{{ item.name }}</a></h3>
+          <p v-if="item.matchedTool && item.matchedTool !== item.name" class="q-feature-path">Tool: {{ item.matchedTool }}</p>
+          <p class="q-feature-summary">{{ item.summary }}</p>
+          <p v-if="item.requiresVersion || !everywhere(item)" class="q-feature-tags">
+            <span v-if="item.requiresVersion" class="qh-pill qh-pill-upcoming">Not in the download yet</span>
+            <span v-if="systemsNote(item)" class="qh-pill qh-pill-subtle">{{ systemsNote(item) }}</span>
+            <span v-for="caution in cautions(item)" :key="caution" class="qh-pill qh-pill-upcoming">{{ caution }}</span>
+          </p>
+          <p v-if="platform !== 'all' && item.platformNotes?.[platform]" class="q-feature-note">
+            <strong>{{ platformLabel[platform] }}:</strong> {{ item.platformNotes[platform] }}
+          </p>
+        </div>
+        <button
+          type="button"
+          class="q-feature-toggle"
+          :aria-expanded="opened.has(item.id)"
+          :aria-controls="`about-${item.id}`"
+          :aria-label="`Details of ${item.name}`"
+          title="Details"
+          @click="toggle(item.id)"
+        ><Icon name="chevron" :size="18" /></button>
+
+        <dl v-show="opened.has(item.id)" :id="`about-${item.id}`" class="q-feature-details">
+          <div><dt>In the app</dt><dd>{{ item.path }}</dd></div>
+          <div><dt>Files</dt><dd>{{ item.inputsOutputs }}</dd></div>
+          <div v-if="item.offlineNote !== '100% offline'"><dt>Offline</dt><dd>{{ item.offlineNote }}</dd></div>
+          <div><dt>Good to know</dt><dd>{{ item.limitation }}</dd></div>
+          <div>
+            <dt>Systems</dt>
+            <dd v-if="everywhere(item)">Windows, macOS and Linux</dd>
+            <dd v-else>
+              <ul class="q-os-tags">
+                <li
+                  v-for="(label, os) in platformLabel"
+                  :key="os"
+                  :class="{ unavailable: item.platforms[os] === 'unavailable' }"
+                >
+                  {{ label }}<template v-if="item.platforms[os] === 'unavailable'"> (not available)</template><template v-else-if="statusLabel[item.platforms[os]]"> · {{ statusLabel[item.platforms[os]] }}</template>
+                </li>
+              </ul>
+            </dd>
           </div>
-          <span v-if="item.requiresVersion" class="qh-pill qh-pill-upcoming">Not in the download yet</span>
-        </div>
-
-        <p class="q-feature-summary">{{ item.summary }}</p>
-
-        <p class="q-feature-meta-line">
-          <span>{{ item.inputsOutputs }}</span>
-          <template v-if="item.offlineNote !== '100% offline'"><span>{{ item.offlineNote }}</span></template>
-        </p>
-
-        <p v-if="platform !== 'all' && item.platformNotes?.[platform]" class="q-feature-note">
-          <strong>{{ platformLabel[platform] }}:</strong> {{ item.platformNotes[platform] }}
-        </p>
-        <p v-else class="q-feature-note">
-          <strong>Good to know:</strong> {{ item.limitation }}
-        </p>
-
-        <div class="q-feature-foot">
-          <p v-if="everywhere(item)" class="q-os-all">Windows, macOS and Linux</p>
-          <ul v-else class="q-os-tags" aria-label="Supported systems">
-            <li
-              v-for="os in ['windows', 'macos', 'linux']"
-              :key="os"
-              :class="{ unavailable: item.platforms[os] === 'unavailable' }"
-            >
-              {{ platformLabel[os] }}<template v-if="item.platforms[os] === 'unavailable'"> (not available)</template><template v-else-if="statusLabel[item.platforms[os]]"> · {{ statusLabel[item.platforms[os]] }}</template>
-            </li>
-          </ul>
-          <span class="q-feature-link" aria-hidden="true">Open guide<Icon name="arrow" :size="15" /></span>
-        </div>
+        </dl>
       </li>
     </ul>
 
@@ -397,13 +446,68 @@ onUnmounted(() => {
   color: var(--qh-ink-muted);
 }
 
+.q-subjects {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 14px;
+}
+.q-subject {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  min-height: 48px;
+  padding: 6px 14px;
+  border: 1px solid var(--qh-border);
+  border-radius: var(--qh-radius-md);
+  background: var(--qh-surface-elevated);
+  color: var(--qh-ink);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.25;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color .15s, background-color .15s, color .15s;
+}
+.q-subject svg {
+  flex: none;
+  color: var(--qh-accent);
+}
+.q-subject > span {
+  flex: 1;
+  min-width: 0;
+}
+.q-subject small {
+  font-size: 12.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--qh-ink-subtle);
+}
+.q-subject:hover {
+  border-color: var(--qh-accent);
+}
+.q-subject.is-empty:not([aria-pressed='true']) > :is(span, svg) {
+  opacity: .6;
+}
+.q-subject[aria-pressed='true'] {
+  border-color: var(--qh-accent);
+  background: var(--qh-accent);
+  color: var(--qh-accent-ink);
+}
+.q-subject[aria-pressed='true'] :is(svg, small) {
+  color: inherit;
+}
+
 .q-explorer-bar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin: 12px 2px;
+  /* The button to reset comes and goes without moving the list. */
+  min-height: 44px;
+  margin: 8px 2px;
 }
 .q-explorer-count {
   margin: 0 !important;
@@ -479,24 +583,42 @@ h2.visually-hidden {
 }
 .q-feature-card {
   position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-content: start;
+  column-gap: 14px;
   margin: 0 !important;
-  padding: 15px;
+  padding: 16px 8px 16px 16px;
   border: 1px solid var(--qh-border);
   border-radius: var(--qh-radius-lg);
-  background: var(--qh-bg);
-  transition: border-color .15s, box-shadow .15s;
+  background: var(--qh-surface-elevated);
+  transition: border-color .18s, box-shadow .18s, transform .18s;
 }
 .q-feature-card:hover {
-  border-color: var(--qh-accent);
+  border-color: color-mix(in srgb, var(--qh-accent) 45%, var(--qh-border));
   box-shadow: var(--qh-shadow-md);
+  transform: translateY(-1px);
+}
+.q-feature-card.open {
+  border-color: var(--qh-border-strong);
+}
+.q-feature-body {
+  min-width: 0;
+}
+.q-feature-card h3 {
+  margin: 0 !important;
+  font-size: 15.5px !important;
+  font-weight: 700;
+  line-height: 1.35;
+  letter-spacing: -.01em;
 }
 .q-feature-card h3 a {
-  color: inherit;
+  color: var(--qh-ink);
   font-weight: 700;
   text-decoration: none;
+}
+.q-feature-card:hover h3 a {
+  color: var(--qh-accent);
 }
 .q-feature-card h3 a::after {
   content: '';
@@ -511,22 +633,6 @@ h2.visually-hidden {
   outline: 3px solid var(--vp-c-brand-2);
   outline-offset: 2px;
 }
-.q-feature-head {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-}
-.q-feature-title-wrap {
-  flex: 1;
-  min-width: 0;
-}
-.q-feature-title-wrap h3 {
-  margin: 0 !important;
-  font-size: 15.5px !important;
-  font-weight: 700;
-  line-height: 1.3;
-  color: var(--qh-ink);
-}
 .q-feature-path {
   margin: 2px 0 0 !important;
   font-size: 12.5px;
@@ -535,42 +641,83 @@ h2.visually-hidden {
   font-weight: 600;
 }
 .q-feature-summary {
-  margin: 0 !important;
+  display: -webkit-box;
+  overflow: hidden;
+  margin: 3px 0 0 !important;
   font-size: 13.5px;
   line-height: 1.5;
-  color: var(--qh-ink);
+  color: var(--qh-ink-muted);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
 }
-.q-feature-meta-line {
+.q-feature-card.open .q-feature-summary {
+  display: block;
+}
+.q-feature-tags .qh-pill {
+  white-space: normal;
+}
+.q-feature-tags {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px 8px;
-  margin: 0 !important;
-  font-size: 12px;
-  color: var(--qh-ink-subtle);
+  gap: 6px;
+  margin: 8px 0 0 !important;
 }
 .q-feature-note {
-  margin: 0 !important;
-  padding: 7px 10px;
-  border-radius: var(--qh-radius-sm);
-  background: var(--qh-surface);
+  margin: 8px 0 0 !important;
   font-size: 12.5px;
   line-height: 1.45;
   color: var(--qh-ink-muted);
 }
-.q-feature-foot {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-top: auto;
-  padding-top: 8px;
-  border-top: 1px solid var(--qh-border);
+/* Above the link that covers the card. */
+.q-feature-toggle {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin-top: -4px;
+  border-radius: var(--qh-radius-md);
+  color: var(--qh-ink-subtle);
+  cursor: pointer;
+  transition: background-color .15s, color .15s;
 }
-.q-os-all {
-  margin: 0 !important;
-  font-size: 12.5px;
-  color: var(--qh-ink-muted);
+.q-feature-toggle:hover {
+  background: var(--qh-accent-soft);
+  color: var(--qh-accent);
+}
+.q-feature-toggle svg {
+  transition: transform .2s;
+}
+.q-feature-toggle[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+.q-feature-details {
+  position: relative;
+  z-index: 1;
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 8px;
+  margin: 14px 8px 0 0;
+  padding: 12px 14px;
+  border-radius: var(--qh-radius-md);
+  background: var(--qh-surface);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.q-feature-details > div {
+  display: grid;
+  grid-template-columns: 92px minmax(0, 1fr);
+  gap: 10px;
+}
+.q-feature-details dt {
+  font-weight: 600;
+  color: var(--qh-ink-subtle);
+}
+.q-feature-details dd {
+  margin: 0;
+  color: var(--qh-ink);
 }
 .q-os-tags {
   display: flex;
@@ -594,18 +741,6 @@ h2.visually-hidden {
   border-style: dashed;
   opacity: 0.72;
 }
-.q-feature-link {
-  margin-left: auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  min-height: 44px;
-  font-size: 13.5px;
-  font-weight: 650;
-  color: var(--qh-accent);
-  text-decoration: none;
-}
-
 .q-more-wrap {
   display: flex;
   justify-content: center;
@@ -632,77 +767,26 @@ h2.visually-hidden {
   font-size: 14px;
 }
 
-.q-upcoming-box {
-  margin-top: 16px;
-  border: 1px solid var(--qh-border);
-  border-radius: var(--qh-radius-lg);
-  background: var(--qh-bg);
-  overflow: hidden;
+@media (min-width: 768px) {
+  .q-explorer-top {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+  }
+  .q-cat-select-wrap {
+    display: none;
+  }
 }
-.q-upcoming-box summary {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  min-height: 52px;
-  padding: 10px 14px;
-  cursor: pointer;
-  list-style: none;
-}
-.q-upcoming-box summary::-webkit-details-marker {
-  display: none;
-}
-.q-upcoming-box summary strong {
-  display: block;
-  font-size: 14px;
-  color: var(--qh-ink);
-}
-.q-upcoming-box summary small {
-  display: block;
-  font-size: 12.5px;
-  color: var(--qh-ink-muted);
-}
-.q-upcoming-box[open] summary svg {
-  transform: rotate(180deg);
-}
-.q-upcoming-list {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-  margin: 0 !important;
-  padding: 0 14px 14px !important;
-  list-style: none !important;
-}
-.q-upcoming-list li {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  margin: 0 !important;
-  padding: 12px;
-  border: 1px solid var(--qh-border);
-  border-radius: var(--qh-radius-md);
-  background: var(--qh-surface);
-}
-.q-upcoming-list strong {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  font-size: 14px;
-  color: var(--qh-ink);
-}
-.q-upcoming-list p {
-  margin: 4px 0 6px !important;
-  font-size: 13px;
-  line-height: 1.45;
-  color: var(--qh-ink-muted);
-}
-.q-upcoming-list a {
-  font-size: 13px;
-  font-weight: 600;
-}
-
 @media (max-width: 767px) {
+  .q-subjects {
+    display: none;
+  }
+  .q-feature-card {
+    padding: 14px 4px 14px 14px;
+    column-gap: 12px;
+  }
+  .q-feature-details {
+    margin-right: 10px;
+  }
   .q-explorer-top {
     gap: 8px;
     padding: 10px;
@@ -727,12 +811,51 @@ h2.visually-hidden {
     max-width: none;
     width: 100%;
   }
-  .q-feature-grid,
-  .q-upcoming-list {
+  .q-feature-grid {
     grid-template-columns: minmax(0, 1fr);
   }
   .q-more-wrap .qh-btn {
     width: 100%;
   }
+}
+</style>
+
+<!-- The guides below the finder come from tools.md, so they stay in search and keep their addresses. -->
+<style>
+.q-guide-index {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 200px), 1fr));
+  gap: 12px;
+  margin-top: 18px;
+}
+.q-guide-index > section {
+  padding: 18px;
+  border: 1px solid var(--qh-border);
+  border-radius: var(--qh-radius-lg);
+  background: var(--qh-surface);
+}
+.vp-doc .q-guide-index h3 {
+  margin: 0 0 8px;
+  font-size: 15.5px;
+  font-weight: 700;
+  line-height: 1.35;
+}
+.vp-doc .q-guide-index h4 {
+  margin: 0;
+  padding: 4px 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+.vp-doc .q-guide-index p {
+  margin: 8px 0 0;
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--qh-ink-muted);
+}
+.vp-doc .q-guide-index a:not(.header-anchor) {
+  text-decoration-color: transparent;
+}
+.vp-doc .q-guide-index a:not(.header-anchor):hover {
+  text-decoration-color: currentColor;
 }
 </style>
