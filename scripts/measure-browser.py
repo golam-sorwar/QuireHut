@@ -236,6 +236,11 @@ def production_check(process, window, cycle, samples):
     report(cycle=cycle, stage="new-tab-resize", width=560, height=400)
 
 
+def approve_destination():
+    # The review heading precedes Cancel, privacy details and the primary action.
+    x("key", "Tab", "Tab", "Tab", "Return")
+
+
 def project_check(process, window, cycle, reset, draft):
     """Exercise two live stores through the native UI on an isolated display."""
     def click(left, top):
@@ -305,8 +310,7 @@ def project_check(process, window, cycle, reset, draft):
             if select.select([server.stdout], [], [], 0)[0]:
                 raise RuntimeError("Project contacted before confirmation")
             begin = monotonic()
-            # The review heading precedes Cancel, privacy details and Open.
-            x("key", "Tab", "Tab", "Tab", "Return")
+            approve_destination()
             check_window(process, "Project session", count + 1)
             report(cycle=cycle, stage="project-open", session=count + 1,
                    view_created_ms=round((monotonic() - begin) * 1000))
@@ -444,11 +448,6 @@ def link_check(process, window, cycle, log):
         accepted.extend(rows)
         sleep(0.3)
 
-    def approve():
-        x("key", "Tab")
-        sleep(0.2)
-        x("key", "Return")
-
     def visit(private):
         click(350, 84)
         x("key", "ctrl+a")
@@ -456,7 +455,7 @@ def link_check(process, window, cycle, log):
         x("key", "Return")
         expect("Private tab" if private else "New tab", 2 if private else 0)
         unchanged()
-        approve()
+        approve_destination()
         expect("Website", 3 if private else 1)
         role("Guest", opened=True)
 
@@ -480,7 +479,7 @@ def link_check(process, window, cycle, log):
     x("mousemove", "--window", window, "622", "447", "keydown", "ctrl", "click", "1", "keyup", "ctrl")
     expect("Review link", 1)
     unchanged()
-    approve()
+    approve_destination()
     expect("Website", 2)
     role("Guest", opened=True)
     click(224, 224)
@@ -497,7 +496,7 @@ def link_check(process, window, cycle, log):
     click(622, 447, 2)
     expect("Review private link", 3)
     unchanged()
-    approve()
+    approve_destination()
     expect("Website", 4)
     role("Guest", opened=True)
     unchanged()
@@ -673,6 +672,8 @@ def run(options, cycle, home):
             raise RuntimeError("Browser did not approve the close request")
         process.stdin.write(b"commit:1\n")
         process.stdin.flush()
+        if not select.select([process.stdout], [], [], 5)[0] or process.stdout.readline() != b"close:1:leaving\n":
+            raise RuntimeError("Browser did not confirm shutdown")
         if process.wait(timeout=10):
             raise RuntimeError(f"Browser exited with {process.returncode}")
         report(cycle=cycle, stage="helper-exit", shutdown_ms=round((monotonic() - close) * 1000))

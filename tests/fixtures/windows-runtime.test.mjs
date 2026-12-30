@@ -151,6 +151,10 @@ test('an old runtime explains the Browser-only limit without blocking offline to
           assert.ok(result.details[0].includes(minimum));
           assert.match(result.details[0], /Offline tools can still be installed/);
           assert.match(result.details[0], /Setup will not download or update WebView2/);
+          for (const text of [...result.details, ...result.messages]) {
+            assert.match(text, /administrator/);
+            assert.doesNotMatch(text, /setup\.exe|releases\/latest|full offline/i);
+          }
         }
         const repeated = runHook(registry, silent, result.vars);
         assert.equal(repeated.stopped, 'Return');

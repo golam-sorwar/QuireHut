@@ -57,7 +57,7 @@ class Measurements(unittest.TestCase):
             self.assertTrue(choices["version"].endswith("+browser-opt-in"))
             code = ("assert input() == 'quirehut-browser-v1'; print('ready', flush=True); "
                     "assert input() == 'prepare:1'; print('close:1:clear', flush=True); "
-                    "assert input() == 'commit:1'")
+                    "assert input() == 'commit:1'; print('close:1:leaving', flush=True)")
             return python([sys.executable, "-c", code], **kwargs)
 
         with patch.object(subprocess, "Popen", side_effect=launch), patch.object(collector, "production_check"):
@@ -74,6 +74,21 @@ class Measurements(unittest.TestCase):
         self.assertEqual(len(blank["processes"]), 1)
         self.assertEqual(exit_row["stage"], "helper-exit")
         self.assertEqual(closed["remaining"], [])
+
+    def test_exit_without_a_matching_commit_reply_is_not_a_clean_close(self):
+        python = subprocess.Popen
+
+        def launch(command, **kwargs):
+            code = ("input(); print('ready', flush=True); input(); "
+                    "print('close:1:clear', flush=True); input()")
+            return python([sys.executable, "-c", code], **kwargs)
+
+        with patch.object(subprocess, "Popen", side_effect=launch), patch.object(collector, "production_check"):
+            with self.assertRaises(SystemExit) as failure:
+                self.cli()
+        self.assertEqual(failure.exception.code, 1)
+        self.assertIn("confirm shutdown", str(failure.exception.__cause__))
+        self.assertNotIn("helper-exit", [row["stage"] for row in self.rows()])
 
     def test_five_whole_app_states_include_only_the_helper_branch_in_its_subtotal(self):
         app = Mock(pid=10)
