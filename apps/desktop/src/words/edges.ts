@@ -229,7 +229,8 @@ function add(edge: Edge | undefined, side: Side, pieces: Piece[]): Edge {
   else if (next.lines.length < MOST_LINES) next.lines = [...next.lines, { ...emptyLine(), [side]: pieces }];
   return next;
 }
-export function setNumbers(blocks: readonly Block[], setup: Paper, to: Numbers): Block[] {
+/** `was` is what holds for all pages until now. A file that was only opened has it beside the blocks. */
+export function setNumbers(blocks: readonly Block[], setup: Paper, to: Numbers, was?: Book): Block[] {
   const [before, between] = numberLooks[to.look];
   const pieces: Piece[] = [
     ...(before ? [{ text: before }] : []),
@@ -239,10 +240,14 @@ export function setNumbers(blocks: readonly Block[], setup: Paper, to: Numbers):
   const outside = to.side === 'outside',
     side: Side = to.side === 'outside' ? 'right' : to.side;
   let next = removeNumbers(blocks, setup);
+  const begins = outside && !(was ?? next[0]!.book)?.evenPages;
   if (outside) next[0] = { ...next[0]!, book: { mirrored: false, ...next[0]!.book, evenPages: true } };
   const book = next[0]!.book;
   const all = papersOf(next, setup);
-  next = eachPaper(next, setup, (p, i) => {
+  // Even pages that become a kind of their own go on with what they showed, so that only the number moves.
+  const shown = (edges: Edges): Edges => (begins && edges.usual && !edges.even ? { ...edges, even: edges.usual } : edges);
+  next = eachPaper(next, setup, (old, i) => {
+    const p: Paper = { ...old, headers: shown(old.headers), footers: shown(old.footers) };
     const edges: Edges = { ...p[to.part] };
     const usual = edges.usual ?? (i ? undefined : emptyEdge());
     if (usual) edges.usual = add(usual, side, pieces);

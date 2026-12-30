@@ -202,7 +202,7 @@ export function pagesOf(editor: WordEditor, name: ComputedRef<string>) {
   // ---- numbers ----
   const numbers = computed(() => numbersIn(papers.value, book.value));
   function number(to: Numbers) {
-    const next = setNumbers(blocks.value, setup.value, to),
+    const next = setNumbers(blocks.value, setup.value, to, book.value),
       all = papersOf(next, setup.value),
       made = numbersIn(all, next[0]?.book ?? book.value);
     const place = to.part === 'headers' ? 'header' : 'footer';

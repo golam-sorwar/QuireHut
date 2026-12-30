@@ -143,6 +143,31 @@ it('adds, changes and removes page numbers without touching other words', () => 
   expect([1, 26, 27].map((n) => numberWord(n, 'lowerLetter'))).toEqual(['a', 'z', 'aa']);
 });
 
+it('keeps the header and footer of even pages when the numbers go outside', () => {
+  const head = (text: string) => ({ usual: edge({ left: [{ text }] }, { watermark: 'Draft' }) });
+  const foot = (text: string) => ({ usual: edge({ middle: [{ text }] }) });
+  const first = paper({ headers: head('Report'), footers: foot('Ltd') }),
+    middle = paper({ origin: 1 }),
+    last = paper({ headers: head('Annex'), footers: foot('End'), origin: 2 });
+  const blocks = [line('one', { ends: first, paper: last }), line('two', { ends: middle }), line('three')];
+  const setup = paper();
+  const outside = { part: 'footers', side: 'outside', look: 'plain', format: 'decimal', skipFirst: false } as const;
+  const next = setNumbers(blocks, setup, outside);
+  const all = papersOf(next, setup);
+  expect(next[0]!.book).toMatchObject({ evenPages: true });
+  // Until now every page showed the usual ones, so the even pages go on with them.
+  expect(all.map((p) => p.headers.even)).toEqual([first.headers.usual, undefined, last.headers.usual]);
+  expect(all.map((p) => words(p, 'footers'))).toEqual([[['', 'Ltd', '{page}']], undefined, [['', 'End', '{page}']]]);
+  expect(all.map((p) => words(p, 'footers', 'even'))).toEqual([[['{page}', 'Ltd', '']], undefined, [['{page}', 'End', '']]]);
+  // A section without its own goes on with the section before, on even pages as on the others.
+  expect(edgeOf(all, 1, 'headers', 'even')).toEqual(first.headers.usual);
+  expect(edgeOf(all, 1, 'footers', 'even')).toBe(all[0]!.footers.even);
+  // A document that had other even pages already keeps what it left empty on them.
+  const on = papersOf(setNumbers(blocks, setup, outside, { mirrored: false, evenPages: true }), setup);
+  expect(on.map((p) => p.headers.even)).toEqual([undefined, undefined, undefined]);
+  expect(on.map((p) => words(p, 'footers', 'even'))).toEqual([[['{page}', 'Ltd', '']], undefined, undefined]);
+});
+
 it('puts words behind the text of the chosen sections only', () => {
   const blocks = [line('one', { ends: paper({ headers: { usual: edge({ left: [{ text: 'A' }] }) } }) }), line('two')];
   const next = setWatermark(blocks, paper(), (i) => i === 0, 'Draft');
@@ -205,6 +230,30 @@ it('says when page numbers do not fit in', async () => {
   });
   await flushPromises();
   expect(ui.text()).toContain('No page numbers were added. The footer is full');
+});
+
+it('saves the header for even pages too when the numbers go outside', async () => {
+  const head = edge({ left: [{ text: 'Report' }] });
+  const { ui, saved } = await setup([line('One', { source: 0 })], { setup: paper({ headers: { usual: head } }) });
+  ui.findAllComponents(EdgeBand)
+    .find((e) => !e.props('copy') && e.props('part') === 'footers')!
+    .vm.$emit('numbers');
+  await flushPromises();
+  ui.findComponent(PageNumbers).vm.$emit('apply', {
+    part: 'footers',
+    side: 'outside',
+    look: 'plain',
+    format: 'decimal',
+    skipFirst: false,
+  });
+  await flushPromises();
+  expect(ui.text()).toContain('Page numbers added.');
+  const first = (await saved())[0]!;
+  expect(first.book).toMatchObject({ evenPages: true });
+  expect(first.paper!.headers).toEqual({ usual: head, even: head });
+  expect(words(first.paper!, 'footers')).toEqual([['', '', '{page}']]);
+  expect(words(first.paper!, 'footers', 'even')).toEqual([['{page}', '', '']]);
+  ui.unmount();
 });
 
 it('brings an unsaved copy of an older window to the new settings', () => {
