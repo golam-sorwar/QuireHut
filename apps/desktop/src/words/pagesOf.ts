@@ -214,6 +214,8 @@ export function pagesOf(editor: WordEditor, name: ComputedRef<string>) {
     const said = ['Page numbers added.'];
     if (closedTo(all, to.part, next[0]?.book ?? book.value))
       said.push(`Pages with a ${place} that can’t be changed here have none.`);
+    if (all.some((p) => p.numberFormat !== all[0]!.numberFormat))
+      said.push('Sections that count their pages in another way still do.');
     const own = to.side === 'outside' ? unusedEven(blocks.value, setup.value, book.value) : [];
     if (own.length) {
       const names = own.map((part) => (part === 'headers' ? 'header' : 'footer')).join(' and ');
