@@ -5,7 +5,11 @@ use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_dialog::{DialogExt, FileDialogBuilder, FilePath};
 use tauri_plugin_opener::OpenerExt;
 
-const REMINDER: &str = "reminder";
+pub const REMINDER: &str = "reminder";
+
+pub fn opens_reminder(action: &str, kind: Option<&str>) -> bool {
+    kind == Some(REMINDER) && matches!(action, "tap" | "done" | "snooze")
+}
 
 pub fn reminder_actions(app: &AppHandle) {
     use tauri_plugin_notification::{Action, ActionType, NotificationExt};
@@ -19,10 +23,10 @@ pub fn reminder_actions(app: &AppHandle) {
     let _ = desktop.register_action_types(vec![actions]);
     let handle = app.clone();
     let _ = desktop.on_action(move |event| {
-        let Some(alert) = event.notification().filter(|n| n.action_type_id() == Some(REMINDER)) else {
+        let Some(alert) = event.notification() else {
             return;
         };
-        if matches!(event.action_id(), "tap" | "done" | "snooze") {
+        if opens_reminder(event.action_id(), alert.action_type_id()) {
             crate::tray::show(&handle);
             let _ = handle.emit_to("main", "reminder-action", (alert.id(), event.action_id()));
         }

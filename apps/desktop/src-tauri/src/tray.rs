@@ -112,8 +112,9 @@ fn open_care(app: &AppHandle, place: &str) {
     let _ = app.emit_to("main", "app", Event::CareOpen(place.into()));
 }
 
-fn opens_care(action: &str, notice: Option<i32>) -> bool {
-    action == "tap" && notice == Some(CARE_NOTICE)
+/// Reminders count their own numbers up and can reach this one. Only they have a kind.
+fn opens_care(action: &str, notice: Option<(i32, Option<&str>)>) -> bool {
+    action == "tap" && notice == Some((CARE_NOTICE, None))
 }
 
 /// Opens the result when the person selects the message, where the system reports that.
@@ -121,7 +122,10 @@ pub fn follow_notices(app: &AppHandle) {
     use tauri_plugin_notification::NotificationExt;
     let handle = app.clone();
     let _ = app.notification().on_action(move |done| {
-        if opens_care(done.action_id(), done.notification().map(|n| n.id())) {
+        if opens_care(
+            done.action_id(),
+            done.notification().map(|n| (n.id(), n.action_type_id())),
+        ) {
             open_care(&handle, "monitor");
         }
     });
@@ -450,9 +454,16 @@ mod tests {
 
     #[test]
     fn only_a_click_on_the_message_of_a_check_opens_its_result() {
-        assert!(opens_care("tap", Some(CARE_NOTICE)));
-        assert!(!opens_care("tap", Some(1)) && !opens_care("tap", None));
-        assert!(!opens_care("dismiss", Some(CARE_NOTICE)));
+        use crate::shell::{opens_reminder, REMINDER};
+        let care = Some((CARE_NOTICE, None));
+        assert!(opens_care("tap", care) && !opens_reminder("tap", None));
+        assert!(!opens_care("tap", Some((1, None))) && !opens_care("tap", None));
+        assert!(!opens_care("dismiss", care));
+        // A reminder opens itself, also when it has the number of the other message.
+        for id in [1, CARE_NOTICE] {
+            assert!(opens_reminder("tap", Some(REMINDER)) && !opens_care("tap", Some((id, Some(REMINDER)))));
+        }
+        assert!(!opens_reminder("dismiss", Some(REMINDER)) && !opens_reminder("tap", Some("other")));
     }
 
     #[test]
