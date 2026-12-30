@@ -348,7 +348,8 @@ pub(super) async fn local_request(stream: &mut TcpStream, endpoint: Endpoint<'_>
     let mut first = lines.next().ok_or_else(bad)?.split(' ');
     let method = first.next().ok_or_else(bad)?.to_owned();
     let target = first.next().ok_or_else(bad)?;
-    if first.next() != Some("HTTP/1.1")
+    let version = first.next();
+    if !(version == Some("HTTP/1.1") || inbox && version == Some("HTTP/1.0"))
         || first.next().is_some()
         || !target.starts_with('/')
         || target.starts_with("//")
@@ -422,7 +423,7 @@ async fn receive(stream: &mut TcpStream, token: &str, log: &Log, status: u16, bo
     let (method, path, payload) = local_request(stream, Endpoint::Inbox(token)).await?;
     let message = std::str::from_utf8(&payload).unwrap_or("[binary message]");
     // A partially redacted delivery must not become a different request on replay.
-    if message.contains(token) || path.contains(token) {
+    if log.scrub.holds(message) || log.scrub.holds(&path) {
         log.push("webhook", "[private message]", None);
     } else {
         log.push("webhook", message, Some((&method, &path)));
@@ -741,11 +742,15 @@ mod tests {
         let request = format!("POST /hook?token=synthetic HTTP/1.1\r\nAuthorization: Bearer synthetic\r\n{headers}\r\nContent-Length: 3\r\n\r\none");
         let reply = local_reply(address, &request).await;
         assert!(reply.starts_with("HTTP/1.1 202") && reply.ends_with("accepted"));
+        let first = token.as_bytes()[0];
+        let rest = &token[1..];
         for (path, payload) in [
             ("/hook".to_owned(), token.to_owned()),
             (format!("/{token}"), "one".to_owned()),
             (format!("/{token}"), token.to_owned()),
             ("/hook".to_owned(), format!("{{\"value\":\"{token}\"}}")),
+            (format!("/%{first:02X}{rest}"), "one".to_owned()),
+            ("/hook".to_owned(), format!(r#"{{"value":"\u{first:04x}{rest}"}}"#)),
         ] {
             let echo = format!(
                 "POST {path} HTTP/1.1\r\n{headers}\r\nContent-Length: {}\r\n\r\n{payload}",
@@ -763,7 +768,9 @@ mod tests {
             assert!(message.get("method").is_none());
             assert!(message.get("path").is_none());
         }
-        assert_eq!(snapshot["messages"].as_array().unwrap().len(), 5);
+        assert_eq!(snapshot["messages"].as_array().unwrap().len(), 7);
+        let legacy = request.replace("HTTP/1.1", "HTTP/1.0");
+        assert!(local_reply(address, &legacy).await.starts_with("HTTP/1.1 202"));
     }
     #[tokio::test]
     async fn websocket_client_masks_frames_and_rejects_bad_server_frames() {

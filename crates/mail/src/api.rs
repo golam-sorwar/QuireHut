@@ -340,14 +340,16 @@ pub(crate) fn read_local_head(
         }
         let (name, value) = field.split_once(':').ok_or(400u16)?;
         if name.is_empty()
-            || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+            || !name
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
             || value.chars().any(|c| c.is_control() && c != '\t')
         {
             return Err(400);
         }
         let key = name.to_ascii_lowercase();
         let value = value.trim_matches([' ', '\t']);
-        if browser_header(&key, value) {
+        if browser_header(&key, value) || key.contains('_') && browser_header(&key.replace('_', "-"), value) {
             return Err(403);
         }
         match key.as_str() {
@@ -656,7 +658,7 @@ mod tests {
             ("[::1]:8100", "[::1]:8100"),
         ] {
             let text = format!(
-                "POST /a?q=b HTTP/1.1\r\nHost: {host}\r\nUser-Agent: quirehut-cli\r\nContent-Length: 2\r\n\r\n{{}}"
+                "POST /a?q=b HTTP/1.1\r\nHost: {host}\r\nUser-Agent: quirehut-cli\r\nX_Test_Run: 1\r\nContent-Length: 2\r\n\r\n{{}}"
             );
             let mut input = text.as_bytes();
             let head = read_local_head(&mut input, address.parse().unwrap(), |_, _| {}).unwrap();
@@ -679,6 +681,8 @@ mod tests {
             "Upgrade: websocket",
             "Forwarded: host=example.invalid",
             "X-Forwarded-For: 127.0.0.1",
+            "X_Forwarded_For: 127.0.0.1",
+            "Sec_Fetch_Site: cross-site",
         ] {
             let text = format!("GET / HTTP/1.1\r\nHost: localhost:8100\r\n{field}\r\n\r\n");
             assert_eq!(
