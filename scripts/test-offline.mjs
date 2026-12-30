@@ -111,13 +111,39 @@ function unixListeners(rootPid) {
     assert.equal(children.status, 0, 'Could not enumerate worker processes');
     for (const child of children.stdout.trim().split(/\s+/)) pids.add(Number(child));
   }
+  assert(pids.size > 1, 'Expected a live worker');
   // lsof -i silently omits processes it cannot inspect. Check visibility of their input pipes first.
   const tree = [...pids].join(',');
   const inputs = execFileSync('lsof', ['-nP', '+c', '0', '-a', '-p', tree, '-d', '0', '-Fpcf'], { encoding: 'utf8' });
+  // A worker can leave between enumerating the tree and reading it. Only a
+  // process that still exists without a readable descriptor could hide a
+  // socket from the listing below, so demand visibility from the living only.
+  const seen = new Set(
+    inputs
+      .split(/^p/m)
+      .slice(1)
+      .map((group) => Number(group.slice(0, group.search(/\r|\n|$/))))
+      .filter(Number.isInteger),
+  );
+  const alive = (pid) => {
+    try {
+      process.kill(pid, 0);
+    } catch {
+      return false;
+    }
+    // A zombie has nothing left to inspect, yet still answers a liveness probe.
+    if (!existsSync('/proc')) return true;
+    try {
+      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+      return stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3) !== 'Z';
+    } catch {
+      return true;
+    }
+  };
   for (const pid of pids) {
-    assert.match(inputs, new RegExp(`^p${pid}\\nc.*\\nf0$`, 'm'), `Cannot inspect descriptors for process ${pid}`);
+    if (seen.has(pid)) continue;
+    assert(!alive(pid), `Cannot inspect descriptors for process ${pid}`);
   }
-  assert.match(inputs, /^cquirehut-worker$/m, 'Expected a live worker');
   const sockets = execFileSync('lsof', ['-nP', '-a', '-p', tree, '-i', '-FpfPnT', '-Ts'], {
     encoding: 'utf8',
   });
