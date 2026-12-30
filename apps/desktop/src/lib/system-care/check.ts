@@ -12,7 +12,7 @@ import type { CareMonitorStatus } from '@/bindings/CareMonitorStatus';
 import type { IconName } from '@/lib/icons';
 import type { Section } from './contract';
 import { bytes, plural } from '@/lib/format';
-import { download } from './cleanup/impact';
+import { download, rebuildableCache } from './cleanup/impact';
 
 export type CacheKind = 'cleanup' | 'privacy';
 export type PlanKind = CacheKind | 'copies' | 'leftovers' | 'project';
@@ -29,13 +29,33 @@ export function keyFor(source: string) {
   return source.startsWith('Firefox · profile ') ? 'Firefox' : source;
 }
 export function protectedSource(source: string, ignored: readonly string[]) {
-  return source.startsWith('Thumbnail cache') || ignored.includes(keyFor(source));
+  return (source.startsWith('Thumbnail cache') && source !== 'Thumbnail cache · verified') || ignored.includes(keyFor(source));
 }
 export function classify(item: CareItem, ignored: readonly string[], browser: boolean): Safety {
   if (protectedSource(item.source, ignored)) return 'Protected';
-  if (item.keeper) return 'Yours to judge';
-  if (!browser && ['VS Code · compiled scripts', 'VSCodium · compiled scripts'].includes(item.source)) return 'Rebuilds itself';
-  if (browser || download(item.source)) return 'Rebuilds at a cost';
+  if (item.keeper || item.source === 'Old installers' || item.source.startsWith('Project builds')) return 'Yours to judge';
+  if (
+    !browser &&
+    (item.source === 'VS Code · compiled scripts' ||
+      item.source === 'VSCodium · compiled scripts' ||
+      [
+        'VS Code · GPU cache',
+        'VS Code · old logs',
+        'Cursor · old logs',
+        'Diagnostic reports',
+        'App logs',
+        'Windows temp files',
+        'Windows crash dumps',
+        'Windows error reports',
+        'Linux app logs',
+        'Thumbnail cache · verified',
+        'Go build cache',
+        'Gradle build transforms',
+        'NuGet HTTP cache',
+      ].includes(item.source))
+  )
+    return 'Rebuilds itself';
+  if (browser || download(item.source) || rebuildableCache(item.source)) return 'Rebuilds at a cost';
   return 'Yours to judge';
 }
 

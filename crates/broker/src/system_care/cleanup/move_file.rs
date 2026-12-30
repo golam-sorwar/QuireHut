@@ -306,6 +306,19 @@ pub(super) fn trash_block_dir(held: &Target, original: &Target) -> Result<()> {
     Ok(())
 }
 
+/// Move a verified held project build folder from Recovery to the system Trash as one unit.
+pub(super) fn trash_any_dir(held: &Target, original: &Target) -> Result<()> {
+    if !plain(held) || !leaf_safe(&original.leaf) || held.identity.file_key().is_none() {
+        return Err(invalid());
+    }
+    held.open_dir()?;
+    trash_dir_verified(held, original)?;
+    if !matches!(fs::symlink_metadata(held.path()), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+        return Err(changed());
+    }
+    Ok(())
+}
+
 #[cfg(target_os = "macos")]
 fn trash_dir_verified(held: &Target, original: &Target) -> Result<()> {
     use objc2::rc::autoreleasepool;

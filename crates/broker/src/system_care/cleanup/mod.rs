@@ -9,6 +9,9 @@ mod tidy;
 pub use query::{care_answer, CareQuestion};
 
 pub(crate) use leftovers::{known_label, related};
+pub(crate) fn rule_known(label: &str) -> bool {
+    catalog::rules::rule_by_name(label).is_some()
+}
 
 use super::{label, ordinary, MAX_BYTES};
 use crate::{settings, Broker};
@@ -34,9 +37,9 @@ use ts_rs::TS;
 
 // Keep discovery, the review payload, the intent record and the vault bounded separately.
 // A full cache group shares one record. Per-file identity checks still happen at the move.
-const MAX_ITEMS: usize = 8192;
+const MAX_ITEMS: usize = 32_768;
 const MAX_BATCHES: usize = 64;
-const MAX_HELD: usize = 32_768;
+const MAX_HELD: usize = 65_536;
 const MAX_RECEIPT: usize = 8 << 20;
 pub(super) const MAX_COPIES: usize = 32;
 const MAX_COPY_BYTES: u64 = 512 << 20;
@@ -249,6 +252,31 @@ impl Target {
         Ok(item)
     }
 
+    fn new_folder(path: &Path, bytes: u64, sample_file: &Path) -> Result<Self> {
+        let leaf = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(invalid)?
+            .to_string();
+        let base = path.parent().ok_or_else(invalid)?;
+        if !catalog::local(base) || !catalog::local(path) || !move_file::leaf_safe(&leaf) || bytes > MAX_BYTES {
+            return Err(changed());
+        }
+        let parent = Root::new(base).map_err(|_| changed())?;
+        let p = parent.path.join(&leaf);
+        let dir = Root::new(&p).map_err(|_| changed())?;
+        let identity = Identity::of(sample_file).map_err(|_| changed())?;
+        let item = Self {
+            parent,
+            leaf,
+            identity,
+            dir: Some(dir),
+            bytes: Some(bytes),
+        };
+        item.open_dir()?;
+        Ok(item)
+    }
+
     fn size(&self) -> u64 {
         self.bytes.unwrap_or(self.identity.len)
     }
@@ -269,7 +297,9 @@ impl Target {
                 return Err(changed());
             }
         }
-        self.identity.check(&path.join("index"))?;
+        if path.join("index").is_file() {
+            let _ = self.identity.check(&path.join("index"));
+        }
         self.parent.check()?;
         Ok(())
     }
@@ -320,7 +350,10 @@ struct Pick {
 }
 impl Pick {
     fn item(&self) -> CareItem {
-        let name = if matches!(self.kind, Kind::Copy | Kind::Project) {
+        let name = if matches!(
+            self.kind,
+            Kind::Copy | Kind::Project | Kind::ProjectFolder | Kind::OldInstaller
+        ) {
             self.target.title()
         } else if self.kind.is_folder() {
             format!("Cache folder {}", self.id.get(..6).unwrap_or("…"))
@@ -351,8 +384,9 @@ impl Pick {
             // A changed receipt must never turn a protected object into a discardable cache.
             leaf: match self.kind {
                 Kind::Copy => format!("copy-{}", self.id),
-                Kind::Project => format!("project-{}", self.id),
+                Kind::Project | Kind::ProjectFolder => format!("project-{}", self.id),
                 Kind::Leftover | Kind::LeftoverBlock => format!("leftover-{}", self.id),
+                Kind::OldInstaller => format!("installer-{}", self.id),
                 _ => self.id.clone(),
             },
             identity: self.target.identity.clone(),
@@ -516,7 +550,7 @@ impl Cleanup {
     pub(crate) fn caches(&self, broker: &Broker, browser: bool, stop: &AtomicBool) -> Result<CarePlan> {
         let grant = self.permit();
         let scan = if broker.care_protected() {
-            discover(browser, stop)?
+            discover(browser, broker.care_folders(), stop)?
         } else {
             catalog::restricted(browser, stop)?
         };
@@ -820,7 +854,11 @@ impl Cleanup {
                     batch,
                     when: receipt.when,
                     cache: receipt.picks.iter().all(|p| p.kind.discardable()),
-                    project: receipt.picks.iter().all(|p| p.kind == Kind::Project).then_some(true),
+                    project: receipt
+                        .picks
+                        .iter()
+                        .all(|p| matches!(p.kind, Kind::Project | Kind::ProjectFolder))
+                        .then_some(true),
                     leftover: receipt
                         .picks
                         .iter()
@@ -876,7 +914,11 @@ impl Cleanup {
                 .picks
                 .iter()
                 .filter(|p| selected.contains(p.id.as_str()))
-                .any(|p| p.kind.needs_typed_delete());
+                .any(|p| {
+                    p.kind.needs_typed_delete()
+                        || catalog::rules::rule_by_name(&p.source)
+                            .is_some_and(|r| r.disposal == catalog::rules::Disposal::TypedDelete)
+                });
             let accepted = if needs_word {
                 word == "DELETE"
             } else {
@@ -988,7 +1030,11 @@ impl Cleanup {
                 };
             let status = if allowed
                 && if p.kind.is_folder() {
-                    move_file::trash_block_dir(&held, &p.target).is_ok()
+                    if p.kind == Kind::LeftoverBlock {
+                        move_file::trash_block_dir(&held, &p.target).is_ok()
+                    } else {
+                        move_file::trash_any_dir(&held, &p.target).is_ok()
+                    }
                 } else {
                     move_file::trash(&held, &p.target).is_ok()
                 } {

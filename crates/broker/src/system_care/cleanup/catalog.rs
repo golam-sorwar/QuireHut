@@ -3,6 +3,7 @@
 mod downloads;
 mod extra;
 mod project;
+pub(crate) mod rules;
 use super::{invalid, leftovers, ordinary, CacheWait, CareSource, Pick, Target, MAX_ITEMS};
 pub(crate) use extra::extra_sources;
 use ff_core::{FfError, Result};
@@ -19,10 +20,14 @@ use std::{
 pub(super) enum Kind {
     Copy,
     Project,
+    ProjectFolder,
     Leftover,
     LeftoverBlock,
+    OldInstaller,
     Thumbnail,
     Script,
+    SafeCache,
+    CacheFolder,
     Chromium,
     ChromiumBlock,
     Firefox,
@@ -40,6 +45,8 @@ impl Kind {
             self,
             Self::Thumbnail
                 | Self::Script
+                | Self::SafeCache
+                | Self::CacheFolder
                 | Self::Chromium
                 | Self::ChromiumBlock
                 | Self::Firefox
@@ -52,7 +59,15 @@ impl Kind {
         )
     }
     pub(super) fn trashable(self) -> bool {
-        matches!(self, Self::Copy | Self::Leftover | Self::LeftoverBlock | Self::Project)
+        matches!(
+            self,
+            Self::Copy
+                | Self::Leftover
+                | Self::LeftoverBlock
+                | Self::Project
+                | Self::ProjectFolder
+                | Self::OldInstaller
+        )
     }
     pub(super) fn needs_typed_delete(self) -> bool {
         matches!(
@@ -63,15 +78,19 @@ impl Kind {
     pub(super) fn rebuildable(self) -> bool {
         matches!(
             self,
-            Self::Script | Self::Chromium | Self::ChromiumBlock | Self::Firefox
+            Self::Script | Self::SafeCache | Self::CacheFolder | Self::Chromium | Self::ChromiumBlock | Self::Firefox
         )
     }
     pub(super) fn is_folder(self) -> bool {
-        matches!(self, Self::ChromiumBlock | Self::LeftoverBlock)
+        matches!(
+            self,
+            Self::ChromiumBlock | Self::LeftoverBlock | Self::ProjectFolder | Self::CacheFolder
+        )
     }
     fn days(self) -> u64 {
         match self {
             Self::Chromium | Self::ChromiumBlock | Self::Firefox => 7,
+            Self::SafeCache | Self::CacheFolder => 14,
             _ => 30,
         }
     }
@@ -90,7 +109,14 @@ impl Kind {
                 .split_once("--")
                 .is_some_and(|(s, suffix)| hex(s, 64) && !suffix.is_empty() && !suffix.ends_with(".incomplete")),
             Self::Cargo | Self::Composer | Self::Go => self.archive_name(name),
-            Self::Copy | Self::Project | Self::ChromiumBlock | Self::LeftoverBlock => false,
+            Self::SafeCache => rules::pattern_accepts(rules::Pattern::SafeCacheFiles, name),
+            Self::OldInstaller => rules::pattern_accepts(rules::Pattern::OldInstallers, name),
+            Self::Copy
+            | Self::Project
+            | Self::ProjectFolder
+            | Self::ChromiumBlock
+            | Self::LeftoverBlock
+            | Self::CacheFolder => false,
         }
     }
 }
@@ -242,6 +268,16 @@ impl Source {
                     &["electron"]
                 }
             }
+            Kind::SafeCache | Kind::CacheFolder => {
+                if let Some(rule) = rules::rule_by_name(&self.label) {
+                    if rule.app_processes.is_empty() {
+                        return false;
+                    }
+                    rule.app_processes
+                } else {
+                    return false;
+                }
+            }
             _ => return false,
         };
         super::super::activity::may_be_running(names)
@@ -252,6 +288,14 @@ impl Source {
     }
 
     fn accepts(&self, p: &Path) -> bool {
+        if rules::is_trap_path(p) {
+            return false;
+        }
+        if matches!(self.kind, Kind::SafeCache | Kind::OldInstaller) {
+            if let Some(rule) = rules::rule_by_name(&self.label) {
+                return rules::rule_accepts_file(rule, &self.dir, p);
+            }
+        }
         p.strip_prefix(&self.dir).ok().is_some_and(|rel| {
             let parts = rel.components().count();
             let n = self.kind.depth();
@@ -386,6 +430,7 @@ fn sources(home: &Path, browser: bool) -> Vec<Source> {
                 locks,
             });
         }
+        list.extend(rules::extra_rule_sources(home, false));
         return list;
     }
     #[cfg(target_os = "macos")]
@@ -483,6 +528,7 @@ fn sources(home: &Path, browser: bool) -> Vec<Source> {
             });
         }
     }
+    list.extend(rules::extra_rule_sources(home, true));
     list
 }
 
@@ -531,7 +577,11 @@ impl Rules {
     fn resolve(home: &Path, item: &Pick) -> Vec<Source> {
         match item.kind {
             Kind::Leftover | Kind::LeftoverBlock => leftovers::source(home, &item.source).into_iter().collect(),
-            Kind::Copy | Kind::Project => vec![],
+            Kind::Copy | Kind::Project | Kind::ProjectFolder => vec![],
+            Kind::SafeCache | Kind::CacheFolder => {
+                let browser = rules::rule_by_name(&item.source).is_some_and(|r| r.browser);
+                sources(home, browser)
+            }
             kind => sources(
                 home,
                 matches!(kind, Kind::Firefox | Kind::Chromium | Kind::ChromiumBlock),
@@ -543,8 +593,28 @@ impl Rules {
         if !local(&item.target.parent.path) {
             return false;
         }
+        if item.kind == Kind::ProjectFolder {
+            let path = item.target.path();
+            return rules::eligible_project_build_dir(&path, &AtomicBool::new(false), true).is_some()
+                && item.target.open_dir().is_ok();
+        }
         if item.kind.is_folder() {
             let path = item.target.path();
+            if item.kind == Kind::CacheFolder {
+                let Some(rule) = rules::rule_by_name(&item.source) else {
+                    return false;
+                };
+                if rule.pattern != rules::Pattern::DisposableChildDirs {
+                    return false;
+                }
+                let Some(source) = self.sources.iter().find(|s| s.label == item.source) else {
+                    return false;
+                };
+                return path.parent() == Some(source.dir.as_path())
+                    && !source.app_busy()
+                    && !rules::is_trap_path(&path)
+                    && item.target.open_dir().is_ok();
+            }
             let base_kind = match item.kind {
                 Kind::ChromiumBlock => Kind::Chromium,
                 Kind::LeftoverBlock => Kind::Leftover,
@@ -562,7 +632,10 @@ impl Rules {
                 && blockfile_cache(&path).is_some()
                 && item.target.open_dir().is_ok();
         }
-        if !old_enough(&item.target, item.kind) {
+        let min_days = rules::rule_by_name(&item.source)
+            .map(|r| r.min_days)
+            .unwrap_or_else(|| item.kind.days());
+        if !rules::older_than_days(&item.target, min_days) {
             return false;
         }
         if item.kind == Kind::Project {
@@ -612,7 +685,7 @@ pub(super) fn restricted(browser: bool, stop: &AtomicBool) -> Result<Scan> {
         scan(
             sources(&home()?, false)
                 .into_iter()
-                .filter(|s| s.kind != Kind::Script)
+                .filter(|s| s.kind != Kind::Script && !rules::rule_by_name(&s.label).is_some_and(|r| r.needs_protected))
                 .collect(),
             stop,
         )?
@@ -626,8 +699,15 @@ pub(super) fn restricted(browser: bool, stop: &AtomicBool) -> Result<Scan> {
     Ok(result)
 }
 
-pub(super) fn discover(browser: bool, stop: &AtomicBool) -> Result<Scan> {
-    scan(sources(&home()?, browser), stop)
+pub(super) fn discover(browser: bool, folders: bool, stop: &AtomicBool) -> Result<Scan> {
+    let home = home()?;
+    let mut result = scan(sources(&home, browser), stop)?;
+    if !browser && folders && !stop.load(Relaxed) {
+        let (project_picks, project_source) = rules::discover_project_build_dirs(&home, stop, true);
+        result.picks.extend(project_picks);
+        result.sources.push(project_source);
+    }
+    Ok(result)
 }
 
 // Keep a single directory reader per active source. Alternating entries lets a smaller
@@ -751,6 +831,27 @@ impl Walk {
         };
         let name = e.file_name();
         let n = name.to_string_lossy();
+        if matches!(self.source.kind, Kind::SafeCache | Kind::OldInstaller) {
+            let path = e.path();
+            if rules::is_trap_path(&path) {
+                return;
+            }
+            if let Ok(m) = fs::symlink_metadata(&path) {
+                if m.is_dir() && ordinary(&m) {
+                    let max_depth = rules::rule_by_name(&self.source.label).map_or(0, |r| match r.pattern {
+                        rules::Pattern::OldInstallers => 0,
+                        rules::Pattern::VerifiedThumbnails => 1,
+                        rules::Pattern::OldLogs | rules::Pattern::CrashReports => 2,
+                        rules::Pattern::SafeCacheFiles => 5,
+                        _ => 0,
+                    });
+                    if *level < max_depth {
+                        self.pending.push((path, *level + 1));
+                    }
+                    return;
+                }
+            }
+        }
         if *level < self.source.kind.depth() {
             if self.source.kind.cache_dir(*level, &n) {
                 if e.metadata().is_ok_and(|m| ordinary(&m) && m.is_dir()) {
@@ -762,7 +863,10 @@ impl Walk {
             }
             return;
         }
-        if !self.source.kind.matches(&n) {
+        if !matches!(self.source.kind, Kind::SafeCache | Kind::OldInstaller) && !self.source.kind.matches(&n) {
+            return;
+        }
+        if matches!(self.source.kind, Kind::SafeCache | Kind::OldInstaller) && !self.source.accepts(&e.path()) {
             return;
         }
         let Ok(target) = Target::new(&e.path()) else {
@@ -775,7 +879,10 @@ impl Walk {
             *skipped += 1;
             return;
         }
-        let recent = !old_enough(&target, self.source.kind);
+        let min_days = rules::rule_by_name(&self.source.label)
+            .map(|r| r.min_days)
+            .unwrap_or_else(|| self.source.kind.days());
+        let recent = !rules::older_than_days(&target, min_days);
         if recent || self.locked {
             *skipped += 1;
             let bucket = if recent {

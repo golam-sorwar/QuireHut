@@ -186,4 +186,22 @@ describe('Care Check', () => {
       .trigger('click');
     expect(w.get('[data-testid=sc-check-item]').attributes('disabled')).toBeUndefined();
   });
+
+  it('preselects only rebuildable sources and never preselects old installers, project builds or downloads', () => {
+    const items: CareItem[] = [
+      { id: '1', source: 'VS Code · GPU cache', name: 'shader', bytes: 100, keeper: null, modified: 1 },
+      { id: '2', source: 'Go build cache', name: 'obj', bytes: 200, keeper: null, modified: 1 },
+      { id: '3', source: 'Old installers', name: 'Downloads / app.dmg', bytes: 300, keeper: null, modified: 1 },
+      { id: '4', source: 'Project builds · demo', name: 'demo / node_modules', bytes: 400, keeper: null, modified: 1 },
+      { id: '5', source: 'Yarn downloads', name: 'pkg.tgz', bytes: 500, keeper: null, modified: 1 },
+    ];
+    const rows = eligibleRows({ cleanup: { plan: 'p', items, skipped: 0, limited: false, sources: [] } }, []);
+    expect(rows.map((r) => [r.item.source, r.safety])).toEqual([
+      ['VS Code · GPU cache', 'Rebuilds itself'],
+      ['Go build cache', 'Rebuilds itself'],
+      ['Old installers', 'Yours to judge'],
+      ['Project builds · demo', 'Yours to judge'],
+      ['Yarn downloads', 'Rebuilds at a cost'],
+    ]);
+  });
 });

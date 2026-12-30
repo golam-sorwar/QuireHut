@@ -123,7 +123,11 @@ fn source_label(label: &str) -> bool {
             | "Cursor · compiled scripts"
             | "Windsurf · compiled scripts"
             | "Exact copy"
-    ) || crate::system_care::cleanup::known_label(label)
+            | "Old installers"
+            | "Project builds"
+    ) || label.starts_with("Project builds · ")
+        || crate::system_care::cleanup::known_label(label)
+        || crate::system_care::cleanup::rule_known(label)
     {
         return true;
     }
