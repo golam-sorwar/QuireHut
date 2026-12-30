@@ -15,4 +15,4 @@ description: Finds evidence before committing when the answer is not known. Use 
 
 Keep apart what you measured, what a source says and what you infer. Name the systems you did not test. Never report a run, number or check that did not happen.
 
-Put measurements worth keeping in `docs/benchmarks.md` and working notes in `.private/`. Do not write a separate report unless asked.
+Record measurements worth keeping where "Documents to keep true" in `AGENTS.md` says, and working notes in `.private/`. Do not write a separate report unless asked.
