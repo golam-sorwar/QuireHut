@@ -189,6 +189,31 @@ fn a_long_table_comes_in_stretches() {
 }
 
 #[test]
+fn quoted_code_keeps_its_text_without_sending_a_record_per_line() {
+    for language in ["", "rust"] {
+        let text = format!(
+            "> ```{language}\n> fn main() {{\n{}>     // 𝄞\n> }}\n> ```",
+            ">\n".repeat(1024)
+        );
+        let expected = format!("fn main() {{\n{}    // 𝄞\n}}\n", "\n".repeat(1024));
+        let d = Desk::open(text.as_bytes(), &[], None).unwrap();
+        let pieces = d.look(0, 1);
+        assert!(serde_json::to_vec(&pieces).unwrap().len() < 2 * text.len());
+        let code = &pieces[0].blocks[1];
+        assert_eq!(code.inlines.len(), 1);
+        let line = &code.inlines[0];
+        assert_eq!(line.text, expected);
+        assert_eq!(line.range, code.content);
+        assert_eq!((line.parent, line.next), (None, 1));
+        assert_eq!(code.range.end as usize, text.encode_utf16().count());
+        if !language.is_empty() {
+            let coloured = pieces[0].hues[0].1.iter().map(|h| h[1] as usize).sum::<usize>();
+            assert_eq!(coloured, expected.encode_utf16().count());
+        }
+    }
+}
+
+#[test]
 fn wrong_places_are_refused_and_change_nothing() {
     let mut d = Desk::open(b"abc", &[], None).unwrap();
     for (a, z) in [(2, 1), (0, 99), (99, 99)] {

@@ -360,10 +360,13 @@ describe('Browser Writing Assistant', () => {
   });
 
   it('stops waiting on disconnection instead of inviting a retry', () => {
-    const { dom, click, edit, el, sent } = timedPad();
+    const { dom, click, draft, edit, el, sent } = timedPad();
+    click('writingButton');
     edit('first');
+    el('sendDraftStudio').focus();
     click('sendDraftStudio');
     dom.ownerDisconnected();
+    expect(dom.document.activeElement === draft).toBe(true);
     vi.advanceTimersByTime(30000);
     dom.draftReceipt(1, false, 'Too late.', false);
     expect(el('studioStatus').textContent).toMatch(/lost contact/i);
@@ -805,7 +808,9 @@ describe('Browser Writing Assistant', () => {
     edit(original);
     dom.checkDraft();
     expect(el('sendDraftOnClose').hidden).toBe(false);
+    el('sendDraftOnClose').focus();
     dom.ownerDisconnected();
+    expect(dom.document.activeElement === el('keepDraft')).toBe(true);
     const keepAndCopy = () => {
       expect(el('sendDraftOnClose').hidden).toBe(true);
       expect(el('closeDraft').textContent).toMatch(/copy unsaved work/i);

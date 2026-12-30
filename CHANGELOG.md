@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Markdown Studio keeps edits marked as unsaved if it can’t confirm the latest text. Try **Save** again to send the full text. Long code examples inside quotes now open and save without overwhelming the preview.
+- In Browser trials, hide **Return to QuireHut** when the main window disconnects. If **Send to Studio** had keyboard focus in the close dialog, focus moves to **Keep open**.
+- Keep line breaks, blank lines and indentation when sending plain text and preformatted examples from Reader Mode to Markdown Studio.
+- Keep words and numbers separate when sending a short code example with a line break from Reader Mode to Markdown Studio.
+
 ## 1.3.3 · Keep earlier files and work across retries
 
 - Keep a recovered scan available to retry if it cannot open. When quitting interrupts a batch, offer the remaining work without repeating finished or cancelled items.
