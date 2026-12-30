@@ -65,40 +65,46 @@ fn sensitive(text: &str) -> bool {
 /// Check the decoded query of an Intent::Search before offering to send it.
 /// These are warning signs, not exceptions to the credential rejection above.
 pub fn search_needs_confirmation(url: &Url) -> bool {
-    url.query_pairs().any(|(key, query)| {
-        if key != "q" {
-            return false;
+    url.query_pairs()
+        .any(|(key, query)| key == "q" && looks_private(&query))
+}
+
+pub(super) fn safe_heading(text: &str) -> bool {
+    !text.contains(['@', '?', '#', '=', '/'])
+        && !text.chars().any(invisible)
+        && !sensitive(&search_comparison(text))
+        && !looks_private(text)
+}
+
+fn looks_private(query: &str) -> bool {
+    let lower = search_comparison(query);
+    let mut previous = "";
+    for word in lower.split(|c: char| !c.is_alphanumeric()).filter(|s| !s.is_empty()) {
+        if matches!(word, "passphrase" | "passcode" | "pin" | "cvv")
+            || matches!(
+                (previous, word),
+                ("api" | "access" | "private" | "recovery", "key" | "keys")
+                    | (
+                        "verification" | "security" | "login" | "backup" | "recovery" | "reset" | "time" | "onetime",
+                        "code" | "codes"
+                    )
+                    | ("seed" | "recovery", "phrase")
+                    | ("card", "number")
+            )
+            || (word.is_ascii() && (word.len() >= 20 || (word.len() >= 12 && word.bytes().any(|b| b.is_ascii_digit()))))
+        {
+            return true;
         }
-        let lower = search_comparison(&query);
-        let mut previous = "";
-        for word in lower.split(|c: char| !c.is_alphanumeric()).filter(|s| !s.is_empty()) {
-            if matches!(word, "passphrase" | "passcode" | "pin" | "cvv")
-                || matches!(
-                    (previous, word),
-                    ("api" | "access" | "private" | "recovery", "key" | "keys")
-                        | (
-                            "verification" | "security" | "login" | "backup" | "recovery",
-                            "code" | "codes"
-                        )
-                        | ("seed" | "recovery", "phrase")
-                        | ("card", "number")
-                )
-                || (word.is_ascii()
-                    && (word.len() >= 20 || (word.len() >= 12 && word.bytes().any(|b| b.is_ascii_digit()))))
-            {
-                return true;
-            }
-            previous = word;
-        }
-        query.chars().filter(|c| c.is_numeric()).count() >= 6
-            || query.split(SPACES).any(|part| {
-                part.len() >= 8
-                    && part.bytes().any(|b| b.is_ascii_uppercase())
-                    && part.bytes().any(|b| b.is_ascii_lowercase())
-                    && part.bytes().any(|b| b.is_ascii_digit())
-                    && part.bytes().any(|b| b.is_ascii_punctuation())
-            })
-    })
+        previous = word;
+    }
+    query.chars().filter(|c| c.is_numeric()).count() >= 6
+        || query.split(SPACES).any(|part| {
+            part.len() >= 8
+                && part.bytes().any(|b| b.is_ascii_uppercase())
+                && part.bytes().any(|b| b.is_ascii_lowercase())
+                && part.bytes().any(|b| b.is_ascii_digit())
+                && part.bytes().any(|b| b.is_ascii_punctuation())
+        })
 }
 
 // Alphabetic includes some dependent vowels but misses other marks, such as
@@ -266,7 +272,8 @@ fn search(input: &str, engine: &str) -> Intent {
 
 // Live checks the encoded URL a second time. Keep the query rules (including
 // Persian half-spaces) confined to the exact destinations we can produce.
-fn encoded_search(input: &str, url: &Url) -> Option<Intent> {
+fn encoded_search(url: &Url) -> Option<Intent> {
+    let input = url.as_str();
     let (endpoint, _) = input.split_once("?q=")?;
     let (name, _) = ENGINES.iter().find(|(_, url)| *url == endpoint)?;
     let (_, query) = url.query_pairs().next()?;
@@ -373,7 +380,7 @@ pub fn classify(input: &str, engine: &str) -> Intent {
     }
     let Ok(mut url) = Url::parse(&text) else { return EDIT };
     let Some(host) = url.host_str() else { return EDIT };
-    if let Some(intent) = encoded_search(input, &url) {
+    if let Some(intent) = encoded_search(&url) {
         return intent;
     }
     if sensitive(input)

@@ -1,6 +1,7 @@
 //! One user-approved, main-frame HTTPS attachment per live tab. The page
 //! never chooses a path. WebKit writes to private staging after Save.
 use super::{
+    backend::public_navigation,
     download_file::{can_record_source, numbered_copy, suggested, Staging},
     reader, Action,
 };
@@ -60,6 +61,22 @@ struct Grant {
     clicked: Instant,
 }
 impl Grant {
+    fn direct_link(
+        uri: &str,
+        method: Option<&str>,
+        kind: NavigationType,
+        gesture: bool,
+        redirect: bool,
+    ) -> Option<Self> {
+        if kind != NavigationType::LinkClicked || !gesture || redirect || method != Some("GET") {
+            return None;
+        }
+        Some(Self {
+            url: download_url(uri)?,
+            clicked: Instant::now(),
+        })
+    }
+
     fn matches(&self, url: &Url) -> bool {
         self.clicked.elapsed() < Duration::from_secs(30) && &self.url == url && reader::allowed(url)
     }
@@ -82,12 +99,17 @@ fn public_get(request: &webkit2gtk::URIRequest) -> Option<Url> {
 }
 
 fn download_url(uri: &str) -> Option<Url> {
+    if uri.len() > 4096 {
+        return None;
+    }
     let mut url = Url::parse(uri).ok()?;
     if !can_record_source(&url) {
         return None;
     }
+    // Check callbacks before removing the fragment, then check the exact
+    // network destination. An attachment click cannot approve a search.
     url.set_fragment(None);
-    Some(url)
+    public_navigation(&url).then_some(url)
 }
 
 fn attachment(value: &str) -> bool {
@@ -120,22 +142,23 @@ impl Downloads {
         state
     }
 
-    pub fn navigation(&self, page: &WebView, action: &mut NavigationAction) {
+    pub fn navigation(&self, page: &WebView, action: &mut NavigationAction, uri: &str, method: Option<&str>) -> bool {
         self.click.take();
         self.allowed.take();
-        if page.is_drawable()
-            && action.navigation_type() == NavigationType::LinkClicked
-            && action.is_user_gesture()
-            && !action.is_redirect()
-            && !self.busy()
-        {
-            if let Some(url) = action.request().as_ref().and_then(public_get) {
-                self.click.replace(Some(Grant {
-                    url,
-                    clicked: Instant::now(),
-                }));
-            }
+        if !page.is_drawable() || self.busy() {
+            return false;
         }
+        let Some(grant) = Grant::direct_link(
+            uri,
+            method,
+            action.navigation_type(),
+            action.is_user_gesture(),
+            action.is_redirect(),
+        ) else {
+            return false;
+        };
+        self.click.replace(Some(grant));
+        true
     }
 
     /// Consume a response only for an explicit attachment. Ordinary content
@@ -165,10 +188,9 @@ impl Downloads {
             && headers
                 .one("Content-Encoding")
                 .is_none_or(|v| v.eq_ignore_ascii_case("identity"))
-            && link
-                .as_ref()
-                .zip(url.as_ref())
-                .is_some_and(|(grant, url)| grant.matches(url));
+            && link.as_ref().zip(url.as_ref()).is_some_and(|(grant, url)| {
+                grant.matches(url) && response.uri().and_then(|s| download_url(&s)).as_ref() == Some(url)
+            });
         if accepted {
             self.allowed.replace(link);
             policy.download();
@@ -212,7 +234,7 @@ impl Downloads {
         let Some(response) = download.response() else {
             return false;
         };
-        if response.uri().and_then(|s| Url::parse(&s).ok()).as_ref() != Some(url) {
+        if response.uri().and_then(|s| download_url(&s)).as_ref() != Some(url) {
             return false;
         }
         let total = match response.http_headers().and_then(|h| h.one("Content-Length")) {
@@ -461,6 +483,9 @@ mod tests {
         for input in [
             "https://123456.example.org/report.pdf",
             "https://example.org/report#id_token=sample",
+            "https://example.org/report#%73tate=sample",
+            "https://example.org/report?ticket=sample#page=4",
+            "https://www.google.com/search?q=backup+codes#page=4",
             "https://example.org/report?%73tate=sample",
             "https://example.org/%63allback/report",
         ] {
@@ -468,6 +493,19 @@ mod tests {
         }
         let ordinary = "https://files.example.org/files/report.pdf?part=2";
         assert_eq!(download_url(&format!("{ordinary}#page=4")).unwrap().as_str(), ordinary);
+    }
+
+    #[test]
+    fn only_a_direct_link_can_request_an_attachment_with_a_fragment() {
+        let uri = "https://files.example.org/report.pdf?part=2#page=4";
+        let link = NavigationType::LinkClicked;
+        assert!(!public_navigation(&Url::parse(uri).unwrap()));
+        let grant = Grant::direct_link(uri, Some("GET"), link, true, false).unwrap();
+        assert!(grant.matches(&Url::parse("https://files.example.org/report.pdf?part=2").unwrap()));
+        assert!(Grant::direct_link(uri, Some("GET"), link, true, true).is_none());
+        assert!(Grant::direct_link(uri, Some("GET"), link, false, false).is_none());
+        assert!(Grant::direct_link(uri, Some("POST"), link, true, false).is_none());
+        assert!(Grant::direct_link(uri, Some("GET"), NavigationType::Reload, true, false).is_none());
     }
 
     #[test]

@@ -8,7 +8,7 @@
 //!    or notifications).
 //! 3. Expose zero desktop IPC bridges, custom schemes, or document handles to page content.
 use super::{
-    address::{classify, Intent},
+    address::{classify, search_needs_confirmation, Intent},
     project::{Movement, Status},
     reader, Action, Host,
 };
@@ -189,10 +189,24 @@ fn valid_local_project_path(path: &str) -> bool {
         )
 }
 
-// Opening a destination does not give permission to keep it or share it.
-fn public_navigation(url: &Url) -> bool {
-    reader::allowed(url)
-        && matches!(classify(url.as_str(), ""), Intent::Read(target) | Intent::Search(target) if target == *url)
+// A destination eligible for toolbar review is not necessarily safe for a page to open.
+fn public_destination(url: &Url) -> Option<Intent> {
+    if !reader::allowed(url) {
+        return None;
+    }
+    let intent = classify(url.as_str(), "");
+    match &intent {
+        // Reordered parameters or an escaped q can hide a sensitive query
+        // from the exact search format. They cannot receive a search review.
+        Intent::Read(target) if target == url && !search_needs_confirmation(url) => Some(intent),
+        Intent::Search(target) if target == url => Some(intent),
+        _ => None,
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "project-preview"))]
+pub(super) fn public_navigation(url: &Url) -> bool {
+    matches!(public_destination(url), Some(Intent::Read(_)))
 }
 
 impl SessionSpec {
@@ -221,7 +235,7 @@ impl SessionSpec {
                 }
             }
             SessionMode::PublicBrowse => {
-                if !public_navigation(&self.url) {
+                if public_destination(&self.url).is_none() {
                     return Err(BackendError("URL is not a permitted public HTTPS destination.".into()));
                 }
             }

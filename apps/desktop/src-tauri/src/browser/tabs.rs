@@ -73,13 +73,14 @@ impl<V> Tabs<V> {
             tab.transfer = Some(crate::browser_process::transfer_id()?);
         }
         let source = tab.url().and_then(super::library::clean);
-        let fallback = source
+        let markdown = tab.markdown.as_deref().unwrap_or_default();
+        let title = source
             .as_ref()
             .and_then(tauri::Url::host_str)
-            .unwrap_or("Reader article");
-        let markdown = tab.markdown.as_deref().unwrap_or_default();
+            .map(|host| super::reader::studio_title(markdown, host))
+            .unwrap_or_else(|| "Reader article".into());
         crate::browser_process::encode_studio_handoff(
-            &super::reader::studio_title(markdown, fallback),
+            &title,
             markdown,
             tab.transfer.as_deref().ok_or("Try sending again.")?,
             document,
@@ -253,23 +254,30 @@ mod tests {
     use std::rc::Rc;
 
     #[test]
-    fn an_empty_heading_cannot_expose_a_rejected_host_in_the_studio_filename() {
-        for (input, title) in [
-            ("https://123456.example.org/", "Reader article.md"),
-            ("https://idp.example.org/", "Reader article.md"),
-            ("https://example.org/guide?ref=sample", "example.org.md"),
+    fn studio_filenames_leave_out_rejected_sources_and_sensitive_headings() {
+        for (input, heading, title) in [
+            ("https://123456.example.org/", "", "Reader article.md"),
+            ("https://idp.example.org/", "", "Reader article.md"),
+            ("https://idp.example.org/", "Account details", "Reader article.md"),
+            ("https://example.org/guide?ref=sample", "", "example.org.md"),
+            ("https://example.org/", "Recovery code 123456", "example.org.md"),
+            ("https://example.org/", "One-time code 1234", "example.org.md"),
+            ("https://example.org/", "Reset code AT4Z", "example.org.md"),
+            ("https://example.org/", "Guide to maps", "Guide to maps.md"),
         ] {
             let mut tabs = Tabs::default();
             let tab = tabs.readers.active_mut();
             let id = tab.id;
             let url = tauri::Url::parse(input).unwrap();
-            let markdown = crate::browser::reader::html_to_markdown(&url, "<main><h1></h1><p>Body</p></main>");
+            let html = format!("<main><h1>{heading}</h1><p>Body</p></main>");
+            let markdown = crate::browser::reader::html_to_markdown(&url, &html);
             tab.commit((), 1, url, None);
             tab.markdown = Some(markdown);
             tabs.reveal();
             let frame = tabs.send_article(id, 1).unwrap();
             let article = crate::browser_process::parse_studio_handoff(&frame).unwrap();
             assert_eq!(article.title, title);
+            assert!(article.markdown.contains(heading));
             assert!(article.markdown.ends_with("Body"));
         }
     }

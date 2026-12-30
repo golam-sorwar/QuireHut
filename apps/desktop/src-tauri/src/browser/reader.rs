@@ -487,7 +487,7 @@ fn render(base: &Url, text: &str, plain: bool) -> Result<String, &'static str> {
 /// The same limits as in the document itself, sent as a header as well.
 pub(super) const POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; object-src 'none'; frame-ancestors 'none'";
 
-/// Use the first article heading whether or not the source address was safe to keep.
+/// An article heading can contain private details that do not belong in a filename.
 pub(super) fn studio_title(markdown: &str, fallback: &str) -> String {
     let heading = |line: &str| {
         let mut title = String::new();
@@ -504,6 +504,7 @@ pub(super) fn studio_title(markdown: &str, fallback: &str) -> String {
     markdown
         .lines()
         .find_map(heading)
+        .filter(|title| super::address::safe_heading(title))
         .unwrap_or_else(|| fallback.to_owned())
 }
 
