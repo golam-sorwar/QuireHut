@@ -1,0 +1,254 @@
+/** Independent multi-take tray, saving, copying and discarding. */
+import { computed, markRaw, reactive, ref } from 'vue';
+import type { OpenedFile } from '@/bindings/OpenedFile';
+import { call } from '@/lib/bridge';
+import type { CaptureStorageStatus, Sink, TakeEntry, TakeStatus } from '@/lib/capture';
+import { notify, report } from '@/lib/store';
+import type { CaptureSession } from './session';
+
+export interface SessionTake {
+  take: string;
+  kind: 'screenshot' | 'recording';
+  file: OpenedFile;
+  status: TakeStatus;
+  createdAt: number;
+  width?: number;
+  height?: number;
+  durationMs?: number;
+  bytes?: number;
+  label: string;
+  bookmarks?: number[];
+  copied?: boolean;
+}
+
+export interface TakeHooks {
+  openInspect(file: OpenedFile, take: string, alreadySaved: boolean): Promise<void> | void;
+  openRecording(
+    take: string,
+    file: OpenedFile,
+    saved: boolean,
+    details?: { bookmarks?: number[]; durationMs?: number; width?: number; height?: number; label?: string },
+  ): void;
+  setInspectMode(): void;
+  closeTray(): void;
+  forgetPicture(take: string): void;
+  markPictureSaved(take: string): void;
+  pictureCanvas(take: string): HTMLCanvasElement | null;
+}
+
+export function useTakes(sink: Sink, session: CaptureSession, hooks: TakeHooks) {
+  const { recorder, rec, running, dropping, recordingSaved } = session;
+
+  const sessionTakes = ref<SessionTake[]>([]);
+  const diskTakes = ref<TakeEntry[]>([]);
+  const storageStatus = ref<CaptureStorageStatus | null>(null);
+  /** Files handed to another tool remain alive until QuireHut closes. */
+  const handed = markRaw(new Set<string>());
+
+  const unsavedCount = computed(
+    () =>
+      sessionTakes.value.filter((t) => t.status !== 'saved').length +
+      diskTakes.value.filter((d) => d.status !== 'saved' && !sessionTakes.value.some((s) => s.take === d.take)).length,
+  );
+
+  async function refreshStorage() {
+    try {
+      if (sink.list) diskTakes.value = await sink.list();
+      if (sink.status) storageStatus.value = await sink.status();
+    } catch {
+      // Storage listing is advisory; never block capture.
+    }
+  }
+
+  function registerTake(entry: SessionTake) {
+    const idx = sessionTakes.value.findIndex((t) => t.take === entry.take);
+    if (idx >= 0) sessionTakes.value[idx] = entry;
+    else sessionTakes.value.unshift(entry);
+    void refreshStorage();
+  }
+
+  const savedNotice = (file: OpenedFile) =>
+    notify('Saved', file.name, 'info', {
+      label: 'Show in folder',
+      run: () => void call('revealFile', { handle: file.handle }).catch(report),
+    });
+
+  const savingTakes = ref(new Set<string>());
+  async function saveTake(take: string | undefined, customName?: string) {
+    if (!take || savingTakes.value.has(take)) return;
+    savingTakes.value.add(take);
+    try {
+      const file = await sink.save(take, customName);
+      if (!file) return;
+      const item = sessionTakes.value.find((t) => t.take === take);
+      // Keep partial takes marked partial so unmount never drops preserved recovery segments.
+      if (item && item.status !== 'partial') item.status = 'saved';
+      if (rec.result?.take === take) recordingSaved.value = true;
+      hooks.markPictureSaved(take);
+      savedNotice(file);
+      void refreshStorage();
+    } catch (e) {
+      report(e);
+    } finally {
+      savingTakes.value.delete(take);
+    }
+  }
+
+  async function copyTake(take: string | undefined, asFile = false) {
+    if (!take) return;
+    if (sink.copy) {
+      try {
+        await sink.copy(take, asFile);
+        const item = sessionTakes.value.find((t) => t.take === take);
+        if (item) item.copied = true;
+        notify('Copied', asFile ? 'File copied to the clipboard.' : 'Picture copied to the clipboard.');
+        return;
+      } catch {
+        // Fall through to browser clipboard fallback below for PNGs when available.
+      }
+    }
+    if (!asFile) {
+      const canvas = hooks.pictureCanvas(take);
+      if (canvas) {
+        try {
+          const blob = await new Promise<Blob | null>((ok) => canvas.toBlob(ok, 'image/png'));
+          if (blob && 'ClipboardItem' in window && navigator.clipboard?.write) {
+            await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+            notify('Copied', 'Picture copied to the clipboard.');
+            return;
+          }
+        } catch {
+          // Handled below.
+        }
+      }
+    }
+    notify('Not copied', 'Clipboard access was unavailable. Use Save as… instead.', 'error');
+  }
+
+  const discardTarget = ref<string | null>(null);
+
+  function askDiscard(take: string) {
+    if (!take) return;
+    if (running.value && rec.take === take) {
+      dropping.value = true;
+      return;
+    }
+    discardTarget.value = take;
+  }
+
+  async function discardTake(take: string) {
+    if (running.value && rec.take === take) return;
+    const idx = sessionTakes.value.findIndex((t) => t.take === take);
+    if (idx >= 0) sessionTakes.value.splice(idx, 1);
+    hooks.forgetPicture(take);
+    // Only the recorder that owns this id may be reset. Another take is removed by itself.
+    if (!running.value && rec.take === take && rec.result?.take === take) {
+      if (handed.has(take)) recorder.reset();
+      else await recorder.cancel();
+      void refreshStorage();
+      return;
+    }
+    if (rec.result?.take === take && rec.take !== take) rec.result = null;
+    if (!handed.has(take)) {
+      await sink.drop(take).catch(() => undefined);
+    }
+    void refreshStorage();
+  }
+
+  async function confirmDiscardTarget() {
+    const take = discardTarget.value;
+    discardTarget.value = null;
+    if (!take || (running.value && rec.take === take)) return;
+    await discardTake(take);
+  }
+
+  async function saveAllUnsaved() {
+    const live = running.value ? rec.take : '';
+    const seen = new Set<string>();
+    const ready: string[] = [];
+    let skipped = 0;
+    const consider = (take: string, status: string, active?: boolean, lost = 0) => {
+      if (!take || take === live || active || status === 'saved' || seen.has(take)) return;
+      seen.add(take);
+      if (status === 'partial' || status === 'incomplete' || lost > 0) skipped += 1;
+      else ready.push(take);
+    };
+    for (const item of sessionTakes.value) consider(item.take, item.status);
+    for (const disk of diskTakes.value) consider(disk.take, disk.status, disk.active, disk.lostSegments?.length ?? 0);
+    if (skipped) {
+      notify(
+        'Some captures need a choice',
+        skipped === 1
+          ? 'One incomplete capture stays unsaved until you recover it.'
+          : `${skipped} incomplete captures stay unsaved until you recover each one.`,
+      );
+    }
+    for (const take of ready) await saveTake(take);
+  }
+
+  function openTake(item: SessionTake) {
+    if (item.kind === 'screenshot') {
+      void hooks.openInspect(item.file, item.take, item.status === 'saved');
+      hooks.setInspectMode();
+    } else {
+      hooks.openRecording(item.take, item.file, item.status === 'saved', item);
+    }
+    hooks.closeTray();
+  }
+
+  async function openRecoveredTake(entry: TakeEntry) {
+    if (!sink.recover) return;
+    if (entry.active || (running.value && rec.take === entry.take)) {
+      notify('Still recording', 'This recording is still in progress.');
+      return;
+    }
+    try {
+      const res = await sink.recover(entry.take);
+      if (!res.file) return;
+      registerTake({
+        take: entry.take,
+        kind: entry.kind,
+        file: res.file,
+        status: entry.status,
+        createdAt: entry.createdAt * 1000,
+        width: entry.width || undefined,
+        height: entry.height || undefined,
+        durationMs: entry.durationMs || undefined,
+        bytes: entry.bytes || undefined,
+        label: entry.label || (entry.kind === 'screenshot' ? 'Recovered screenshot' : 'Recovered recording'),
+        bookmarks: entry.bookmarks ? [...entry.bookmarks] : undefined,
+      });
+      if (entry.kind === 'screenshot') {
+        await hooks.openInspect(res.file, entry.take, entry.status === 'saved');
+        hooks.setInspectMode();
+      } else {
+        hooks.openRecording(entry.take, res.file, entry.status === 'saved', entry);
+      }
+      hooks.closeTray();
+    } catch (e) {
+      report(e);
+    }
+  }
+
+  return reactive({
+    handed,
+    sessionTakes,
+    diskTakes,
+    storageStatus,
+    unsavedCount,
+    savingTakes,
+    discardTarget,
+    refreshStorage,
+    registerTake,
+    saveTake,
+    copyTake,
+    askDiscard,
+    discardTake,
+    confirmDiscardTarget,
+    saveAllUnsaved,
+    openTake,
+    openRecoveredTake,
+  });
+}
+
+export type CaptureTakes = ReturnType<typeof useTakes>;
