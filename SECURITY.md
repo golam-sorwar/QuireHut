@@ -156,6 +156,12 @@ With **Keep unfinished work** on, a non-private Browser draft can remain in its 
 
 Read the [Browser security notes](docs/security.md#browser-and-writing-boundary) for routing and permission limits. Verify behavior on each shipped engine before enabling it. An isolated helper is still a user process. Private pipes cannot protect against a malicious executable running as that user. Report a profile crossover, private-service request, unrequested disclosure, surviving relay or unexpected permission grant privately.
 
+## Screen capture windows
+
+The screen overlay, the small card and pinned pictures are separate windows. Each has its own capability file with a single command: finish the selection, act on its capture, or act on its pin. None can read files, call the main commands or use the network. The overlay shows still pictures held in memory until it closes. Global shortcuts are off until a person chooses them.
+
+Marks are kept beside the original capture. Save, copy, frame, pin, preview and text recognition use the picture with its covers drawn in. If the marks are damaged, out of date or do not match the picture size, the broker returns an error and never the original. Saving a cover deletes the recognised words and makes open cards and pins load their picture again. Only the Mark editor reads the original, until **Remove hidden parts for good** replaces it. Copies saved or sent before the cover are not changed.
+
 ## Shutdown and test services
 
 Native Quit and main-window close request the same unsaved-work review. Repeated requests do not authorise discard. Broker shutdown clears retained recovery copies only after an approved exit or when recovery is off. An unexpected shutdown with recovery on leaves those copies available; it does not guarantee the latest edit reached a checkpoint. Retained copies may contain private document content.

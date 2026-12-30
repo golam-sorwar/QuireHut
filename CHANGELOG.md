@@ -4,7 +4,7 @@
 
 - Take a picture of an area or a whole screen from a still picture of it on Mac. Adjust the edges, type an exact size, take the same area again or copy a colour. If the overlay can't open, the system picker opens and QuireHut says why. On Windows and Linux the system picker stays the usual way.
 - Copy, save, mark, pin, read or discard a new picture from a small card. Choose its corner and how long it stays in **Settings → Capture**.
-- Mark a capture with arrows, shapes, text, numbers and covers and change the marks later. Every copy you save or share leaves out what is covered.
+- Mark a capture with arrows, shapes, text, numbers and covers and change the marks later. Every copy you save or share leaves out what is covered, and open pins and cards change at once.
 - Put a frame and background around a picture and keep up to 20 pictures pinned above other windows.
 - Give captures a title, tags and a star. Search them by title, tag, kind and date, and by the words in pictures when you turn that on.
 - Bring back a discarded capture for ten seconds. Let QuireHut clean up captures after 7, 30 or 90 days, after showing what will go.
