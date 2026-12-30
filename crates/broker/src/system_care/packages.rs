@@ -206,9 +206,14 @@ mod linux {
         Deployment::new(reference, &commit).map(Some)
     }
 
-    pub(super) fn request(label: &str, deployment: &Deployment) -> Option<bool> {
+    /// `None` means that the list of open apps could not be read.
+    pub(super) fn running(label: &str) -> Option<bool> {
         let active = query(&["ps", "--columns=application"])?;
-        if active.lines().any(|id| id.trim() == label) {
+        Some(active.lines().any(|id| id.trim().eq_ignore_ascii_case(label)))
+    }
+
+    pub(super) fn request(label: &str, deployment: &Deployment) -> Option<bool> {
+        if running(label)? {
             return None;
         }
         if installed(label)?.as_ref() != Some(deployment) {
@@ -229,6 +234,12 @@ mod linux {
             Err(_) => None,
         }
     }
+}
+
+/// Whether a Flatpak app is open. An unreadable list counts as open.
+#[cfg(target_os = "linux")]
+pub(super) fn flatpak_running(id: &str) -> bool {
+    linux::running(id).unwrap_or(true)
 }
 
 #[cfg(target_os = "linux")]
@@ -269,87 +280,120 @@ fn guid(s: &str) -> bool {
         })
 }
 
+/// Programs that run something else. None of them is an app's own uninstaller.
 #[cfg(any(windows, test))]
-const BLOCKED_SHELLS: &[&str] = &[
-    "cmd",
-    "powershell",
-    "pwsh",
-    "rundll32",
-    "mshta",
-    "wscript",
-    "cscript",
-    "msiexec",
-    "conhost",
-    "wt",
+const HOSTS: &[&str] = &[
     "bash",
-    "sh",
-    "regsvr32",
-    "certutil",
     "bitsadmin",
+    "certutil",
+    "cmd",
+    "conhost",
+    "control",
+    "cscript",
+    "explorer",
+    "forfiles",
+    "hh",
+    "installutil",
+    "java",
+    "javaw",
+    "mshta",
+    "msiexec",
+    "node",
+    "pcalua",
+    "powershell",
+    "powershell_ise",
+    "pwsh",
+    "python",
+    "pythonw",
+    "reg",
+    "regasm",
+    "regsvcs",
+    "regsvr32",
+    "rundll32",
+    "runas",
+    "schtasks",
+    "scriptrunner",
+    "sh",
+    "wmic",
+    "wscript",
+    "wsl",
+    "wt",
 ];
 
+/// Folders of this computer, already resolved by the system. `programs` have a shown name.
 #[cfg(any(windows, test))]
-const BLOCKED_UNINSTALL_FLAGS: &[&str] = &[
-    "/s",
-    "/silent",
-    "/verysilent",
-    "/qn",
-    "/qb",
-    "/quiet",
-    "/q",
-    "-s",
-    "--silent",
-    "--quiet",
-    "/f",
-    "-f",
-    "--force",
-    "/norestart",
-];
+struct Places {
+    programs: Vec<(&'static str, String)>,
+    /// The person's own folder and the folder of Windows.
+    profile: String,
+    system: String,
+}
 
-/// Validate a Windows app's own `.exe` uninstaller against all five Phase 4 safety rules:
-/// 1. Existing `.exe` on a local fixed drive.
-/// 2. Inside the app's install folder or a standard Program Files / AppData\Local\Programs folder.
-/// 3. Not a script host or shell (`cmd`, `powershell`, `rundll32`, `mshta`, `wscript`, etc.).
-/// 4. No silent or force flags added.
-/// 5. Launched directly (never through a shell).
+/// The program named by an uninstall entry. Options are never passed on, so an entry that
+/// needs any is refused.
 #[cfg(any(windows, test))]
-pub(crate) fn validate_windows_uninstaller(
-    exe: &std::path::Path,
-    install_dir: Option<&std::path::Path>,
-    args: &[&str],
-    fixed_drive_ok: bool,
-) -> std::result::Result<(), &'static str> {
-    if !fixed_drive_ok {
-        return Err("uninstaller must be on a local fixed drive");
-    }
-    let exe_norm = exe.to_string_lossy().replace('/', "\\").to_ascii_lowercase();
-    let file_name = exe_norm.rsplit('\\').next().unwrap_or("");
-    let Some(stem) = file_name.strip_suffix(".exe") else {
-        return Err("uninstaller must be an .exe file");
+fn uninstall_program(command: &str) -> Option<&str> {
+    let command = command.trim();
+    let path = match command.strip_prefix('"') {
+        Some(rest) => rest.strip_suffix('"')?,
+        None => command,
     };
-    if stem.is_empty() || BLOCKED_SHELLS.contains(&stem) {
-        return Err("script hosts and shells are never started as uninstallers");
+    let lower = path.to_ascii_lowercase();
+    (lower.ends_with(".exe") && lower.matches(".exe").count() == 1 && !path.contains(['"', '%', '/'])).then_some(path)
+}
+
+/// Whether an app's own uninstaller may start, and how its place is shown. Every path must be
+/// the final one: no link, no short name and no step up.
+#[cfg(any(windows, test))]
+fn uninstaller_place(exe: &str, install: Option<&str>, places: &Places) -> Option<String> {
+    let inside = |dir: &str| {
+        let dir = dir.trim_end_matches('\\');
+        let (head, rest) = exe.split_at_checked(dir.len())?;
+        (head.eq_ignore_ascii_case(dir) && !dir.is_empty())
+            .then(|| rest.strip_prefix('\\'))
+            .flatten()
+    };
+    let name = exe.rsplit('\\').next()?;
+    let stem = name.to_ascii_lowercase().strip_suffix(".exe")?.to_owned();
+    if exe.split('\\').any(|part| matches!(part, "" | "." | ".."))
+        || exe.contains('/')
+        || stem.trim() != stem
+        || HOSTS.contains(&stem.as_str())
+        || inside(&places.system).is_some()
+    {
+        return None;
     }
-    let in_install = install_dir.is_some_and(|dir| {
-        let mut d = dir.to_string_lossy().replace('/', "\\").to_ascii_lowercase();
-        if !d.ends_with('\\') {
-            d.push('\\');
+    let shown = |place: &str, rest: &str| Some(format!("{place} › {}", rest.replace('\\', " › ")));
+    for (label, dir) in &places.programs {
+        // A program directly in the shared folder belongs to no single app.
+        if let Some(rest) = inside(dir).filter(|rest| rest.contains('\\')) {
+            return shown(label, rest);
         }
-        exe_norm.starts_with(&d)
-    });
-    let in_standard = exe_norm.contains("\\program files\\")
-        || exe_norm.contains("\\program files (x86)\\")
-        || exe_norm.contains("\\appdata\\local\\programs\\");
-    if !in_install && !in_standard {
-        return Err("uninstaller must live in the app install folder or a standard program folder");
     }
-    for arg in args {
-        let lower = arg.trim().to_ascii_lowercase();
-        if BLOCKED_UNINSTALL_FLAGS.contains(&lower.as_str()) {
-            return Err("silent and force options are not allowed");
+    let install = install?.trim_end_matches('\\');
+    // A drive, the person's folder or anything above it is no install folder.
+    let above = |place: &str| {
+        let place = place.to_ascii_lowercase() + "\\";
+        place.starts_with(&(install.to_ascii_lowercase() + "\\"))
+    };
+    if install.matches('\\').count() < 1
+        || above(&places.profile)
+        || above(&places.system)
+        || places.programs.iter().any(|(_, dir)| above(dir))
+    {
+        return None;
+    }
+    inside(install)?;
+    match inside(&places.profile) {
+        Some(rest) => {
+            let first = rest.split('\\').next()?.to_ascii_lowercase();
+            // Files that were only downloaded or unpacked are not an installed app.
+            let loose = matches!(first.as_str(), "desktop" | "documents" | "downloads")
+                || rest.to_ascii_lowercase().starts_with(r"appdata\local\temp\");
+            (!loose).then(|| shown("Your folder", rest)).flatten()
         }
+        None => shown("This computer", exe),
     }
-    Ok(())
 }
 
 #[cfg(any(windows, test))]
@@ -377,13 +421,14 @@ fn standalone(label: &str) -> bool {
 
 #[cfg(windows)]
 mod windows {
-    use super::{guid, standalone};
+    use super::{guid, standalone, uninstall_program, uninstaller_place, Places};
+    use ff_export::Identity;
     use std::{
         ffi::OsString,
         fs,
         mem::size_of_val,
         os::windows::ffi::OsStringExt,
-        path::PathBuf,
+        path::{Path, PathBuf},
         process::Command,
         ptr::{null, null_mut},
         time::{Duration, Instant},
@@ -392,6 +437,8 @@ mod windows {
         Foundation::{ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS},
         System::{ApplicationInstallationAndServicing::*, Registry::*, SystemInformation::GetSystemDirectoryW},
     };
+
+    const UNINSTALL: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
 
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub(super) enum Product {
@@ -404,6 +451,9 @@ mod windows {
         },
         OwnUninstaller {
             exe: PathBuf,
+            /// The program that was reviewed. Another one in its place is not started.
+            seen: Identity,
+            shown: String,
             publisher: String,
             account: bool,
         },
@@ -424,17 +474,17 @@ mod windows {
                     format!("Windows Installer · {scope} · {version} · {}", &code[1..9])
                 }
                 Self::OwnUninstaller {
-                    exe,
+                    shown,
                     publisher,
                     account,
+                    ..
                 } => {
                     let scope = if *account { "This account" } else { "All users" };
-                    let pub_label = if publisher.is_empty() {
-                        "Unknown publisher"
-                    } else {
-                        publisher.as_str()
+                    let publisher = match publisher.as_str() {
+                        "" => "Unknown publisher".into(),
+                        name => super::super::label(name.as_ref()),
                     };
-                    format!("App uninstaller · {scope} · {pub_label} · {}", exe.display())
+                    format!("App uninstaller · {scope} · {publisher} · {shown}")
                 }
             }
         }
@@ -502,14 +552,17 @@ mod windows {
     }
     impl Registration {
         fn name(&self) -> Option<String> {
-            let mut buf = [0u16; 161];
+            self.text("DisplayName")
+        }
+        fn text(&self, field: &str) -> Option<String> {
+            let mut buf = [0u16; 521];
             let mut n = size_of_val(&buf) as u32;
             // SAFETY: key and value are terminated and the output byte capacity matches the buffer.
             let status = unsafe {
                 RegGetValueW(
                     self.root,
                     self.key.as_ptr(),
-                    wide("DisplayName").as_ptr(),
+                    wide(field).as_ptr(),
                     self.view | RRF_RT_REG_SZ | RRF_NOEXPAND,
                     null_mut(),
                     buf.as_mut_ptr().cast(),
@@ -557,8 +610,8 @@ mod windows {
             };
             status == ERROR_FILE_NOT_FOUND
         }
-        fn removable(&self) -> bool {
-            self.flag("WindowsInstaller") == Some(1)
+        fn removable(&self, installer: u32) -> bool {
+            self.flag("WindowsInstaller") == Some(installer)
                 && self.flag("NoRemove") == Some(0)
                 && self.flag("SystemComponent") == Some(0)
                 && self.absent("ParentKeyName")
@@ -586,14 +639,14 @@ mod windows {
             for &view in views {
                 let reg = Registration {
                     root: if account { HKEY_CURRENT_USER } else { HKEY_LOCAL_MACHINE },
-                    key: wide(&format!(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{code}")),
+                    key: wide(&format!(r"{UNINSTALL}\{code}")),
                     view,
                 };
                 if reg.name().as_deref() != Some(label) {
                     continue;
                 }
                 if found.is_some()
-                    || !reg.removable()
+                    || !reg.removable(1)
                     || !matches!(*scope, MSIINSTALLCONTEXT_MACHINE | MSIINSTALLCONTEXT_USERUNMANAGED)
                     || products
                         .iter()
@@ -628,106 +681,141 @@ mod windows {
         if found.is_some() {
             return found;
         }
-        resolve_own_uninstaller(label)
+        own_uninstaller(label)
     }
 
-    fn reg_string(root: HKEY, subkey: &[u16], view: u32, field: &str) -> Option<String> {
-        let mut buf = [0u16; 512];
-        let mut n = size_of_val(&buf) as u32;
-        // SAFETY: subkey and field are NUL-terminated UTF-16 and buf matches n bytes.
-        let status = unsafe {
-            RegGetValueW(
-                root,
-                subkey.as_ptr(),
-                wide(field).as_ptr(),
-                view | RRF_RT_REG_SZ | RRF_NOEXPAND,
-                null_mut(),
-                buf.as_mut_ptr().cast(),
-                &mut n,
-            )
+    /// Names below one uninstall key.
+    fn registrations(root: HKEY, access: u32) -> Vec<String> {
+        let parent = wide(UNINSTALL);
+        let mut key = null_mut();
+        // SAFETY: parent is terminated and key receives the opened handle.
+        if unsafe { RegOpenKeyExW(root, parent.as_ptr(), 0, KEY_READ | access, &raw mut key) } != ERROR_SUCCESS {
+            return Vec::new();
+        }
+        let mut names = Vec::new();
+        for index in 0..4096 {
+            let mut buf = [0u16; 256];
+            let mut len = buf.len() as u32;
+            // SAFETY: len is the capacity of the live buffer. No other output is requested.
+            let status = unsafe {
+                RegEnumKeyExW(
+                    key,
+                    index,
+                    buf.as_mut_ptr(),
+                    &raw mut len,
+                    null_mut(),
+                    null_mut(),
+                    null_mut(),
+                    null_mut(),
+                )
+            };
+            match status {
+                ERROR_SUCCESS => names.extend(String::from_utf16(&buf[..len as usize])),
+                _ => break,
+            }
+        }
+        // SAFETY: balances the successful open.
+        unsafe { RegCloseKey(key) };
+        names
+    }
+
+    /// The path without its long form, when it is already the final one on a local drive.
+    /// A link, a short name or a step up gives another path and is refused.
+    fn settled(path: &str) -> Option<String> {
+        let path = path.trim_end_matches('\\');
+        let found = fs::canonicalize(path).ok()?;
+        let found = found.to_str()?.strip_prefix(r"\\?\")?.to_owned();
+        (found.eq_ignore_ascii_case(path) && super::super::apps::fixed_drive(Path::new(&found))).then_some(found)
+    }
+
+    fn places() -> Option<Places> {
+        use ::windows::Win32::{
+            System::Com::CoTaskMemFree,
+            UI::Shell::{
+                FOLDERID_Profile, FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86, FOLDERID_UserProgramFiles,
+                FOLDERID_Windows, SHGetKnownFolderPath, KF_FLAG_DONT_VERIFY,
+            },
         };
-        if status != ERROR_SUCCESS || !n.is_multiple_of(2) {
+        let folder = |id: &_| {
+            // SAFETY: the id is a constant. The returned text is copied and then freed once.
+            unsafe {
+                let text = SHGetKnownFolderPath(id, KF_FLAG_DONT_VERIFY, None).ok()?;
+                let path = text.to_string().ok();
+                CoTaskMemFree(Some(text.0 as *const _));
+                path
+            }
+        };
+        let shared = folder(&FOLDERID_ProgramFiles)?;
+        let mut programs = vec![("Program Files", shared)];
+        programs.extend(folder(&FOLDERID_ProgramFilesX86).map(|p| ("Program Files (x86)", p)));
+        programs.extend(folder(&FOLDERID_UserProgramFiles).map(|p| ("Your programs", p)));
+        Some(Places {
+            programs,
+            profile: folder(&FOLDERID_Profile)?,
+            system: folder(&FOLDERID_Windows)?,
+        })
+    }
+
+    fn own_uninstaller(label: &str) -> Option<Product> {
+        let bases = [
+            (HKEY_CURRENT_USER, 0, 0, true),
+            (HKEY_LOCAL_MACHINE, RRF_SUBKEY_WOW6464KEY, KEY_WOW64_64KEY, false),
+            (HKEY_LOCAL_MACHINE, RRF_SUBKEY_WOW6432KEY, KEY_WOW64_32KEY, false),
+        ];
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut found = None;
+        for (root, view, access, account) in bases {
+            for name in registrations(root, access) {
+                if Instant::now() >= deadline {
+                    return None;
+                }
+                let reg = Registration {
+                    root,
+                    key: wide(&format!(r"{UNINSTALL}\{name}")),
+                    view,
+                };
+                if reg.name().as_deref() != Some(label) {
+                    continue;
+                }
+                // Two entries with one name cannot be told apart by the person.
+                if found.replace((reg, account)).is_some() {
+                    return None;
+                }
+            }
+        }
+        let (reg, account) = found?;
+        let publisher = reg.text("Publisher").unwrap_or_default();
+        if !reg.removable(0) || publisher.to_ascii_lowercase().contains("microsoft") {
             return None;
         }
-        String::from_utf16(buf.get(..n as usize / 2)?.strip_suffix(&[0])?).ok()
+        let exe = settled(uninstall_program(&reg.text("UninstallString")?)?)?;
+        let install = reg
+            .text("InstallLocation")
+            .and_then(|dir| settled(dir.trim().trim_matches('"')));
+        let shown = uninstaller_place(&exe, install.as_deref(), &places()?)?;
+        let seen = Identity::of_file(&hold(exe.as_ref())?).ok()?;
+        seen.file_key()?;
+        Some(Product::OwnUninstaller {
+            exe: exe.into(),
+            seen,
+            shown,
+            publisher,
+            account,
+        })
     }
 
-    fn resolve_own_uninstaller(label: &str) -> Option<Product> {
-        let bases: &[(HKEY, u32, bool)] = &[
-            (HKEY_CURRENT_USER, 0, true),
-            (HKEY_LOCAL_MACHINE, RRF_SUBKEY_WOW6464KEY, false),
-            (HKEY_LOCAL_MACHINE, RRF_SUBKEY_WOW6432KEY, false),
-        ];
-        for &(root, view, account) in bases {
-            let parent = wide(r"Software\Microsoft\Windows\CurrentVersion\Uninstall");
-            let mut hkey = null_mut();
-            // SAFETY: parent is NUL-terminated and hkey receives the opened handle.
-            if unsafe { RegOpenKeyExW(root, parent.as_ptr(), 0, KEY_READ | view, &raw mut hkey) } != ERROR_SUCCESS {
-                continue;
-            }
-            let mut found = None;
-            for index in 0..1024u32 {
-                let mut name_buf = [0u16; 256];
-                let mut len = name_buf.len() as u32;
-                // SAFETY: enumerates subkey names into bounded buffer.
-                if unsafe {
-                    RegEnumKeyExW(
-                        hkey,
-                        index,
-                        name_buf.as_mut_ptr(),
-                        &raw mut len,
-                        null_mut(),
-                        null_mut(),
-                        null_mut(),
-                        null_mut(),
-                    )
-                } != ERROR_SUCCESS
-                {
-                    break;
-                }
-                let Ok(sub) = String::from_utf16(&name_buf[..len as usize]) else {
-                    continue;
-                };
-                let full = wide(&format!(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{sub}"));
-                if reg_string(root, &full, view, "DisplayName").as_deref() != Some(label) {
-                    continue;
-                }
-                let raw_cmd = reg_string(root, &full, view, "UninstallString")?;
-                let trimmed = raw_cmd.trim();
-                let (exe_str, rest) = if let Some(after) = trimmed.strip_prefix('"') {
-                    let end = after.find('"')?;
-                    (&after[..end], after[end + 1..].trim())
-                } else {
-                    trimmed.split_once(char::is_whitespace).unwrap_or((trimmed, ""))
-                };
-                if !rest.is_empty() {
-                    // Refuse arbitrary extra arguments on a registry UninstallString.
-                    break;
-                }
-                let exe = PathBuf::from(exe_str);
-                let install_dir = reg_string(root, &full, view, "InstallLocation")
-                    .filter(|s| !s.trim().is_empty())
-                    .map(PathBuf::from);
-                let fixed = super::super::apps::fixed_drive(&exe);
-                if super::validate_windows_uninstaller(&exe, install_dir.as_deref(), &[], fixed).is_ok()
-                    && fs::symlink_metadata(&exe).is_ok_and(|m| m.is_file() && super::super::ordinary(&m))
-                {
-                    let publisher = reg_string(root, &full, view, "Publisher").unwrap_or_default();
-                    found = Some(Product::OwnUninstaller {
-                        exe,
-                        publisher,
-                        account,
-                    });
-                }
-                break;
-            }
-            // SAFETY: balances successful RegOpenKeyExW.
-            unsafe { RegCloseKey(hkey) };
-            if found.is_some() {
-                return found;
-            }
-        }
-        None
+    /// Open a program so that nobody can write, replace or delete it while it is held.
+    fn hold(exe: &Path) -> Option<fs::File> {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ};
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(exe)
+            .ok()?;
+        let meta = file.metadata().ok()?;
+        (meta.is_file() && super::super::ordinary(&meta)).then_some(file)
     }
 
     pub(super) fn present(product: &Product) -> Option<bool> {
@@ -784,15 +872,16 @@ mod windows {
                     .ok()?;
                 Some(true)
             }
-            Product::OwnUninstaller { exe, .. } => {
-                let fixed = super::super::apps::fixed_drive(exe);
-                super::validate_windows_uninstaller(exe, None, &[], fixed).ok()?;
-                if !fs::symlink_metadata(exe).is_ok_and(|m| m.is_file() && super::super::ordinary(&m)) {
+            Product::OwnUninstaller { exe, seen, .. } => {
+                let program = hold(exe)?;
+                if Identity::of_file(&program).ok()? != *seen {
                     return None;
                 }
-                // Spawn directly with no shell and no silent/force arguments.
-                let _proc = Command::new(exe).spawn().ok()?;
-                Some(true)
+                // Started directly, with no option added and no shell. A program that needs an
+                // administrator does not start this way, and the person continues in Settings.
+                let started = Command::new(exe).current_dir(exe.parent()?).spawn().is_ok();
+                drop(program);
+                Some(started)
             }
         }
     }
@@ -808,6 +897,12 @@ impl Package {
     }
     pub(super) fn account(&self) -> bool {
         self.product.account()
+    }
+    pub(super) fn method(&self) -> &'static str {
+        match self.product {
+            windows::Product::Msi { .. } => "msi",
+            windows::Product::OwnUninstaller { .. } => "uninstaller",
+        }
     }
     pub(super) fn detail(&self) -> String {
         self.product.detail()
@@ -903,42 +998,90 @@ mod tests {
         );
     }
 
-    #[test]
-    fn windows_own_uninstaller_enforces_all_five_safety_rules() {
-        use std::path::Path;
-        let good = Path::new(r"C:\Program Files\ExampleApp\uninstall.exe");
-        let install_dir = Path::new(r"C:\Program Files\ExampleApp");
-        assert!(validate_windows_uninstaller(good, Some(install_dir), &[], true).is_ok());
-
-        // Rule 1: must be local fixed drive and .exe
-        assert!(validate_windows_uninstaller(good, Some(install_dir), &[], false).is_err());
-        assert!(validate_windows_uninstaller(
-            Path::new(r"C:\Program Files\ExampleApp\uninstall.bat"),
-            Some(install_dir),
-            &[],
-            true
-        )
-        .is_err());
-
-        // Rule 2: must live in install folder or standard Program Files / AppData\Local\Programs
-        assert!(
-            validate_windows_uninstaller(Path::new(r"C:\Users\Alice\Downloads\setup.exe"), None, &[], true).is_err()
-        );
-
-        // Rule 3: script hosts and shells must never run
-        for shell in [
-            r"C:\Program Files\ExampleApp\cmd.exe",
-            r"C:\Program Files\ExampleApp\powershell.exe",
-            r"C:\Program Files\ExampleApp\rundll32.exe",
-            r"C:\Program Files\ExampleApp\mshta.exe",
-            r"C:\Program Files\ExampleApp\wscript.exe",
-        ] {
-            assert!(validate_windows_uninstaller(Path::new(shell), Some(install_dir), &[], true).is_err());
+    fn places() -> Places {
+        Places {
+            programs: vec![
+                ("Program Files", r"C:\Program Files".into()),
+                ("Your programs", r"C:\Users\Sample\AppData\Local\Programs".into()),
+            ],
+            profile: r"C:\Users\Sample".into(),
+            system: r"C:\Windows".into(),
         }
+    }
 
-        // Rule 4: silent and force flags must never be added
-        for flag in ["/S", "/silent", "/qn", "/quiet", "--force", "/verysilent"] {
-            assert!(validate_windows_uninstaller(good, Some(install_dir), &[flag], true).is_err());
+    #[test]
+    fn only_a_plain_program_in_a_real_install_folder_can_start_as_an_uninstaller() {
+        let place = |exe, install| uninstaller_place(exe, install, &places());
+        assert_eq!(
+            place(r"c:\program files\Example\uninstall.exe", None).as_deref(),
+            Some("Program Files › Example › uninstall.exe")
+        );
+        assert_eq!(
+            place(r"C:\Users\Sample\AppData\Local\Programs\Example\unins000.exe", None).as_deref(),
+            Some("Your programs › Example › unins000.exe")
+        );
+        assert_eq!(
+            place(r"D:\Games\Example\remove.exe", Some(r"D:\Games\Example\")).as_deref(),
+            Some("This computer › D: › Games › Example › remove.exe")
+        );
+        // The person's own name is never part of what is shown.
+        assert_eq!(
+            place(
+                r"C:\Users\Sample\AppData\Roaming\Example\u.exe",
+                Some(r"C:\Users\Sample\AppData\Roaming\Example")
+            )
+            .as_deref(),
+            Some("Your folder › AppData › Roaming › Example › u.exe")
+        );
+        for (exe, install) in [
+            (r"C:\Users\Sample\Downloads\Program Files\a.exe", None),
+            (
+                r"C:\Users\Sample\Downloads\App\a.exe",
+                Some(r"C:\Users\Sample\Downloads\App"),
+            ),
+            (
+                r"C:\Users\Sample\AppData\Local\Temp\App\a.exe",
+                Some(r"C:\Users\Sample\AppData\Local\Temp\App"),
+            ),
+            (r"C:\Program Files\..\Temp\a.exe", None),
+            (r"C:\Program Files\a.exe", None),
+            (r"C:\Program FilesX\App\a.exe", None),
+            (r"C:\Tools\a.exe", Some(r"C:\")),
+            (r"C:\Users\Sample\a.exe", Some(r"C:\Users\Sample")),
+            (r"C:\Users\Sample\App\a.exe", Some(r"C:\Users")),
+            (r"C:\Windows\System32\App\a.exe", Some(r"C:\Windows\System32\App")),
+            (r"D:\Games\Other\a.exe", Some(r"D:\Games\Example")),
+            (r"D:\Games\Example\a.exe", None),
+            (r"\\server\share\App\a.exe", Some(r"\\server\share\App")),
+            (r"C:\Program Files\Example\a.bat", None),
+            (r"C:\Program Files\Example\cmd.exe", None),
+            (r"C:\Program Files\Example\PowerShell.exe", None),
+            (r"C:\Program Files\Example\rundll32.exe", None),
+            (r"C:\Program Files\Example\mshta.exe", None),
+            (r"C:\Program Files\Example\wscript.exe", None),
+        ] {
+            assert_eq!(place(exe, install), None, "{exe}");
+        }
+    }
+
+    #[test]
+    fn an_uninstall_entry_with_options_is_not_started() {
+        for command in [
+            r#""C:\Program Files\Example\u.exe""#,
+            r" C:\Program Files\Example\u.exe ",
+        ] {
+            assert_eq!(uninstall_program(command), Some(r"C:\Program Files\Example\u.exe"));
+        }
+        for command in [
+            r#""C:\Program Files\Example\u.exe" /S"#,
+            r"C:\Program Files\Example\u.exe /silent",
+            r"cmd.exe /c C:\Example\u.exe",
+            r#"rundll32.exe C:\Example\a.dll,Remove"#,
+            r"C:\a.exe C:\Example\u.exe",
+            r"%TEMP%\u.exe",
+            r"C:\Example\u.msi",
+        ] {
+            assert_eq!(uninstall_program(command), None, "{command}");
         }
     }
 }

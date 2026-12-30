@@ -749,8 +749,7 @@ pub enum Command {
         confirmation: String,
     },
     CareAppRelated {
-        app_name: String,
-        owner_id: String,
+        plan: String,
         #[serde(default)]
         reset: bool,
     },
@@ -771,10 +770,14 @@ pub enum Command {
     CareSetLoginItem {
         token: String,
         enabled: bool,
+        #[serde(default)]
+        confirmed: bool,
     },
     CareRepairs,
     CareRunRepair {
         id: String,
+        #[serde(default)]
+        confirmed: bool,
     },
     CareLeftovers {
         id: String,

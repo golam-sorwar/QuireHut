@@ -29,7 +29,7 @@ const tasks = [
   {
     id: 'repairs',
     title: 'Quick repairs',
-    hint: 'Refresh Finder, rebuild thumbnails or reset user fonts without admin rights.',
+    hint: 'Fix previews, icons or a stuck file manager. No administrator rights.',
     icon: 'repair',
   },
   { id: 'monitor', title: 'Get warnings', hint: 'Watch for low space or high CPU use while QuireHut is open.', icon: 'desktop' },
@@ -153,6 +153,7 @@ const free = computed(() => {
 const repairs = ref<CareRepairTask[]>([]);
 const repairBusy = ref('');
 const repairMessage = ref('');
+const repairAsk = ref('');
 watch(task, async (next) => {
   if (next === 'repairs' && !repairs.value.length) {
     try {
@@ -162,12 +163,17 @@ watch(task, async (next) => {
     }
   }
 });
-async function runRepair(id: string) {
+async function runRepair({ id, warning }: CareRepairTask, confirmed = false) {
   if (repairBusy.value) return;
+  if (warning && !confirmed) {
+    repairAsk.value = id;
+    return;
+  }
+  repairAsk.value = '';
   repairBusy.value = id;
   repairMessage.value = '';
   try {
-    const res = await call('careRunRepair', { id });
+    const res = await call('careRunRepair', { id, confirmed });
     repairMessage.value = res.message;
   } catch {
     repairMessage.value = 'Could not run this repair right now.';
@@ -208,10 +214,10 @@ function check() {
     </CareHero>
     <section v-if="task === 'repairs'" class="care-card" data-testid="sc-repairs-panel">
       <div class="care-actions">
-        <h3 class="grow">Safe user-level repairs</h3>
+        <h3 class="grow">Quick repairs</h3>
         <button type="button" class="btn quiet" @click="task = ''">Back</button>
       </div>
-      <p class="hint">None of these ask for administrator rights or change your documents.</p>
+      <p class="hint">None of these needs an administrator or changes your documents.</p>
       <p v-if="repairMessage" role="status" class="note">{{ repairMessage }}</p>
       <ul class="care-list">
         <li v-for="item in repairs" :key="item.id">
@@ -219,8 +225,25 @@ function check() {
             <strong>{{ item.title }}</strong>
             <p class="hint">{{ item.description }}</p>
           </div>
-          <button type="button" class="btn" :disabled="!item.available || !!repairBusy" @click="runRepair(item.id)">
-            {{ repairBusy === item.id ? 'Running…' : item.available ? 'Run' : 'Unavailable' }}
+          <div v-if="repairAsk === item.id" role="alert">
+            <p>{{ item.warning }}</p>
+            <div class="care-actions">
+              <button type="button" class="btn danger" data-testid="sc-repair-confirm" @click="runRepair(item, true)">
+                Continue
+              </button>
+              <button type="button" class="btn" @click="repairAsk = ''">Cancel</button>
+            </div>
+          </div>
+          <button
+            v-else
+            type="button"
+            class="btn"
+            :data-testid="'sc-repair-' + item.id"
+            :aria-label="item.title"
+            :disabled="!!repairBusy"
+            @click="runRepair(item)"
+          >
+            {{ repairBusy === item.id ? 'Running…' : 'Run' }}
           </button>
         </li>
       </ul>

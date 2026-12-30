@@ -2,15 +2,14 @@
 import { computed, ref, watch } from 'vue';
 import type { AppsInventory } from '@/bindings/AppsInventory';
 import type { AppObservation } from '@/bindings/AppObservation';
-import type { CareLoginItem } from '@/bindings/CareLoginItem';
-import type { CareOrphans } from '@/bindings/CareOrphans';
-import { bytes } from '@/lib/format';
 import type { SystemCareContext, SystemCareRequest } from '@/lib/system-care/contract';
 import { assess, answers, guides, type SceneItem, type Answer } from '@/lib/system-care/apps/behind';
 import { sourceGap } from '@/lib/system-care/apps/summary';
 import { call } from '@/lib/bridge';
 import CareIcon from '../CareIcon.vue';
 import NativeAppIcon from '../NativeAppIcon.vue';
+import LoginItems from './LoginItems.vue';
+import OrphanFiles from './OrphanFiles.vue';
 import AppIcon from '@/components/AppIcon.vue';
 
 const props = defineProps<{ context: SystemCareContext; inventory: AppsInventory | null; loading: boolean; error: string }>();
@@ -20,79 +19,8 @@ const scope = ref<Answer | 'guides'>();
 const key = ref('');
 const expanded = ref(false);
 const busy = ref(false);
+const panel = ref<'login' | 'orphans'>();
 const message = ref('');
-const loginItems = ref<CareLoginItem[] | null>(null);
-const loginBusy = ref(false);
-const loginNote = ref('');
-const cautionConfirm = ref<string>('');
-const orphans = ref<CareOrphans | null>(null);
-const orphanPicks = ref<string[]>([]);
-const orphanNote = ref('');
-async function loadLoginItems() {
-  if (loginBusy.value) return;
-  loginBusy.value = true;
-  loginNote.value = '';
-  try {
-    loginItems.value = await call('careLoginItems');
-  } catch {
-    loginNote.value = 'Could not read your account login items.';
-  } finally {
-    loginBusy.value = false;
-  }
-}
-async function toggleLogin(item: CareLoginItem) {
-  if (!item.controllable || loginBusy.value) return;
-  if (item.enabled && item.caution && cautionConfirm.value !== item.token) {
-    cautionConfirm.value = item.token;
-    loginNote.value = item.cautionReason ?? 'This looks like a security, backup or sync tool. Click again to confirm.';
-    return;
-  }
-  cautionConfirm.value = '';
-  loginBusy.value = true;
-  loginNote.value = '';
-  try {
-    const next = await call('careSetLoginItem', { token: item.token, enabled: !item.enabled });
-    item.enabled = next;
-    loginNote.value = next ? `Turned ${item.name} back on.` : `Turned ${item.name} off. You can turn it back on anytime.`;
-  } catch {
-    loginNote.value = `Could not change ${item.name}. Use system Login Items instead.`;
-  } finally {
-    loginBusy.value = false;
-  }
-}
-async function scanOrphans() {
-  if (loginBusy.value) return;
-  loginBusy.value = true;
-  orphanNote.value = '';
-  orphanPicks.value = [];
-  try {
-    orphans.value = await call('careOrphans');
-  } catch {
-    orphanNote.value = 'Could not scan for orphaned files.';
-  } finally {
-    loginBusy.value = false;
-  }
-}
-function toggleOrphan(token: string) {
-  orphanPicks.value = orphanPicks.value.includes(token)
-    ? orphanPicks.value.filter((t) => t !== token)
-    : [...orphanPicks.value, token];
-}
-async function trashOrphans() {
-  if (!orphanPicks.value.length || loginBusy.value) return;
-  loginBusy.value = true;
-  try {
-    const res = await call('careTrashOrphans', { tokens: orphanPicks.value });
-    const count = res.filter((r) => r.status === 'trashed').length;
-    orphanNote.value = `Moved ${count} orphaned item(s) to Trash. Space returns when you empty Trash.`;
-    orphans.value = await call('careOrphans');
-    orphanPicks.value = [];
-  } catch {
-    orphanNote.value = 'Could not move selected orphaned files to Trash.';
-  } finally {
-    loginBusy.value = false;
-  }
-}
 const shown = ref(48);
 const rows = computed(() => [
   ...assess(props.inventory, platform.value),
@@ -183,60 +111,25 @@ async function act(row: SceneItem) {
       >
         <AppIcon name="info" :size="16" />{{ scope === 'guides' ? 'See findings' : 'More to check' }}
       </button>
-      <button type="button" class="again" :disabled="!enabled" @click="loadLoginItems">Your login items</button>
-      <button type="button" class="again" :disabled="!enabled" @click="scanOrphans">Find orphaned files</button>
+      <button type="button" class="again" data-testid="sc-show-login" :disabled="!enabled" @click="panel = 'login'">
+        Your login items
+      </button>
+      <button
+        v-if="context.snapshot?.platform !== 'windows'"
+        type="button"
+        class="again"
+        data-testid="sc-show-orphans"
+        :disabled="!enabled"
+        @click="panel = 'orphans'"
+      >
+        Files without an app
+      </button>
       <button type="button" class="again" :disabled="!enabled" @click="emit('refresh')">
         <AppIcon name="retry" :size="16" />Check again
       </button>
     </div>
-    <section v-if="loginItems" class="explain" data-testid="sc-login-items">
-      <div class="top">
-        <strong>Your account login items</strong>
-        <button type="button" class="again" @click="loginItems = null">Close</button>
-      </div>
-      <p v-if="loginNote" role="status">{{ loginNote }}</p>
-      <p v-if="!loginItems.length">No controllable user login items found. Open system Login Items for system-managed entries.</p>
-      <div v-for="item in loginItems" :key="item.token" class="item">
-        <span class="words">
-          <bdi>{{ item.name }}</bdi>
-          <small
-            >{{ item.source }} · {{ item.enabled ? 'On' : 'Off'
-            }}<template v-if="item.caution"> · Security/backup/sync</template></small
-          >
-        </span>
-        <button type="button" class="again" :disabled="loginBusy || !item.controllable" @click="toggleLogin(item)">
-          {{ cautionConfirm === item.token ? 'Confirm turn off' : item.enabled ? 'Turn off' : 'Turn back on (Undo)' }}
-        </button>
-      </div>
-    </section>
-    <section v-if="orphans" class="explain" data-testid="sc-orphans">
-      <div class="top">
-        <strong>Orphaned app files</strong>
-        <button type="button" class="again" @click="orphans = null">Close</button>
-      </div>
-      <p v-if="!orphans.complete">
-        Some app folders could not be checked ({{ orphans.skippedLocations.join(', ') }}). Every item is marked Not sure with no
-        action.
-      </p>
-      <p v-if="orphanNote" role="status">{{ orphanNote }}</p>
-      <p v-if="!orphans.items.length">No orphaned reverse-DNS app folders found.</p>
-      <div v-for="(item, idx) in orphans.items" :key="idx" class="item">
-        <input
-          v-if="item.canTrash && item.token"
-          type="checkbox"
-          :checked="orphanPicks.includes(item.token)"
-          :aria-label="'Select orphan ' + item.name"
-          @change="toggleOrphan(item.token)"
-        />
-        <span class="words">
-          <bdi>{{ item.name }}</bdi>
-          <small>{{ item.category }} · {{ bytes(item.bytes) }} · {{ item.status }}</small>
-        </span>
-      </div>
-      <button v-if="orphans.complete && orphanPicks.length" type="button" class="go" :disabled="loginBusy" @click="trashOrphans">
-        Move selected to Trash
-      </button>
-    </section>
+    <LoginItems v-if="panel === 'login'" @close="panel = undefined" />
+    <OrphanFiles v-else-if="panel === 'orphans'" @close="panel = undefined" />
     <div class="filters" aria-label="Filter by assessment" role="group">
       <button
         v-for="chip in chips"

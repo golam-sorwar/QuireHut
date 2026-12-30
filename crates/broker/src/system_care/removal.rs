@@ -1,6 +1,7 @@
 //! An inventory token only opens a review. A short-lived, single-use plan binds the
 //! observed entry to a native installation. Verification is separate from the request.
 use super::apps::{self, Candidate};
+use super::apps_actions::{AppActions, CareRelatedOutcome, CareRelatedReview};
 #[cfg(target_os = "macos")]
 use super::bundle::Package;
 #[cfg(any(windows, target_os = "linux"))]
@@ -29,9 +30,8 @@ pub(crate) struct CareAppReview {
     detail: String,
     state: &'static str,
     leftovers: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    owner_id: Option<String>,
+    /// The app has an identifier, so its own files can be reviewed.
+    related: bool,
 }
 
 #[derive(Debug, Serialize, TS)]
@@ -41,7 +41,6 @@ pub(crate) struct CareAppBatchOutcome {
     plan: String,
     name: String,
     state: &'static str,
-    detail: String,
 }
 
 fn resolve(app: &Candidate) -> Option<Package> {
@@ -71,6 +70,36 @@ fn resolve(app: &Candidate) -> Option<Package> {
     }
 }
 
+/// The identifier that the app itself declares. Windows apps have none for their data.
+fn owner_id(app: &Candidate) -> Option<String> {
+    #[cfg(target_os = "macos")]
+    let id = {
+        if app.source != "Applications" {
+            return None;
+        }
+        let root = if app.account {
+            std::env::home_dir()?.join("Applications")
+        } else {
+            "/Applications".into()
+        };
+        super::installed::read_bundle_id(&root.join(format!("{}.app", app.name)))
+    };
+    #[cfg(target_os = "linux")]
+    let id = (app.source == "Flatpak").then(|| app.name.clone());
+    #[cfg(windows)]
+    let id: Option<String> = {
+        let _ = app;
+        None
+    };
+    id.filter(|id| super::installed::valid_owner_id(id))
+}
+
+/// Several apps can go at once only when nothing is lost for good: Trash on a Mac, and
+/// Flatpaks that keep their data. An uninstaller always gets its own typed confirmation.
+fn batchable(method: &str) -> bool {
+    matches!(method, "trash" | "flatpak")
+}
+
 fn expired() -> FfError {
     FfError::invalid("check the app again before continuing")
 }
@@ -81,6 +110,8 @@ struct Entry {
     token: String,
     app: Candidate,
     package: Option<Package>,
+    /// Read at review time, because the app is gone when its files are reviewed.
+    owner_id: Option<String>,
     used: bool,
     verified: bool,
 }
@@ -94,54 +125,17 @@ fn confirm_once(used: &mut bool, elapsed: Duration, expected: &str, typed: &str)
 }
 
 impl Entry {
-    fn owner_id(&self) -> Option<String> {
-        #[cfg(target_os = "macos")]
-        {
-            if self.app.source == "Applications" {
-                let roots: Vec<std::path::PathBuf> = if self.app.account {
-                    std::env::home_dir()
-                        .map(|h| vec![h.join("Applications")])
-                        .unwrap_or_default()
-                } else {
-                    vec![std::path::PathBuf::from("/Applications")]
-                };
-                for root in roots {
-                    let candidate = root.join(format!("{}.app", self.app.name));
-                    if let Some(id) = super::apps_actions::read_mac_bundle_id(&candidate) {
-                        return Some(id);
-                    }
-                }
-            }
-            None
-        }
-        #[cfg(target_os = "linux")]
-        {
-            if self.app.source == "Flatpak" && super::apps_actions::valid_owner_id(&self.app.name) {
-                return Some(self.app.name.clone());
-            }
-            None
-        }
-        #[cfg(windows)]
-        {
-            None
-        }
-    }
-
     fn view(&self, plan: &str, state: &'static str) -> CareAppReview {
-        let method = if self.package.is_none() {
-            if cfg!(target_os = "macos") && self.app.source == "Applications" {
-                "finder"
-            } else {
-                "manual"
-            }
-        } else if cfg!(target_os = "macos") {
-            "trash"
-        } else if cfg!(windows) {
-            "msi"
-        } else {
-            "flatpak"
+        let method = match &self.package {
+            None if cfg!(target_os = "macos") && self.app.source == "Applications" => "finder",
+            None => "manual",
+            #[cfg(windows)]
+            Some(package) => package.method(),
+            #[cfg(not(windows))]
+            Some(_) if cfg!(target_os = "macos") => "trash",
+            #[cfg(not(windows))]
+            Some(_) => "flatpak",
         };
-        let owner_id = self.owner_id();
         CareAppReview {
             plan: plan.to_owned(),
             name: self.app.name.clone(),
@@ -151,15 +145,15 @@ impl Entry {
                 .as_ref()
                 .map_or_else(|| self.app.source.into(), Package::detail),
             state,
-            // An exact user Flatpak ID or Mac bundle ID is attested by the OS.
+            // An exact user Flatpak ID is a namespace attested by the local
+            // package manager. A desktop file with the same name is not.
             leftovers: state == "absent"
-                && (owner_id.is_some()
-                    || super::cleanup::known_label(&self.app.name)
+                && (super::cleanup::known_label(&self.app.name)
                     || (cfg!(target_os = "linux")
                         && self.app.source == "Flatpak"
                         && self.app.account
                         && self.package.is_some())),
-            owner_id,
+            related: self.owner_id.is_some(),
         }
     }
 
@@ -190,7 +184,8 @@ impl Entry {
 pub(crate) struct Reviews {
     plans: Mutex<HashMap<String, Entry>>,
     changes: Mutex<()>,
-    pub(crate) actions: super::apps_actions::AppActions,
+    pub(crate) actions: AppActions,
+    pub(crate) login: super::login::LoginItems,
 }
 
 impl Reviews {
@@ -206,11 +201,13 @@ impl Reviews {
         }
         let app = apps::inventory().candidate(token).ok_or_else(expired)?;
         let package = resolve(&app);
+        let owner_id = owner_id(&app);
         let entry = Entry {
             start: Instant::now(),
             token: token.to_owned(),
             app,
             package,
+            owner_id,
             used: false,
             verified: false,
         };
@@ -243,6 +240,12 @@ impl Reviews {
             return Err(expired());
         }
         let accepted = package.remove()?;
+        #[cfg(windows)]
+        if !accepted {
+            // Windows did not start it, for example because it needs an administrator.
+            broker.shell.manage_apps(false)?;
+            return Ok(entry.view(plan, "settings"));
+        }
         Ok(entry.view(plan, if accepted { "requested" } else { "unknown" }))
     }
 
@@ -284,32 +287,60 @@ impl Reviews {
         }
         let mut outcomes = Vec::with_capacity(plan_ids.len());
         for plan in plan_ids {
-            let name = self.plans().get(plan).map(|e| e.app.name.clone()).unwrap_or_default();
-            if name.is_empty() {
+            let name = self
+                .plans()
+                .get(plan)
+                .filter(|e| batchable(e.view(plan, "ready").method))
+                .map(|e| e.app.name.clone());
+            let Some(name) = name else {
                 outcomes.push(CareAppBatchOutcome {
                     plan: plan.clone(),
-                    name,
+                    name: String::new(),
                     state: "unknown",
-                    detail: "Review expired. Check the app again.".into(),
                 });
                 continue;
-            }
+            };
             match self.remove(broker, plan, &name) {
                 Ok(view) => outcomes.push(CareAppBatchOutcome {
                     plan: plan.clone(),
                     name: view.name,
                     state: view.state,
-                    detail: view.detail,
                 }),
-                Err(err) => outcomes.push(CareAppBatchOutcome {
+                Err(_) => outcomes.push(CareAppBatchOutcome {
                     plan: plan.clone(),
                     name,
                     state: "unknown",
-                    detail: err.to_string(),
                 }),
             }
         }
         Ok(outcomes)
+    }
+
+    /// Files of an app are reviewed after it was removed, or to reset an app that is still here.
+    fn related_entry(&self, plan: &str, reset: bool) -> Result<(String, String)> {
+        let entry = self.plans().get(plan).cloned().ok_or_else(expired)?;
+        let state = entry.observation();
+        let owner_id = entry.owner_id.ok_or_else(expired)?;
+        if state != if reset { "present" } else { "absent" } {
+            return Err(expired());
+        }
+        Ok((entry.app.name, owner_id))
+    }
+
+    pub(crate) fn related(&self, plan: &str, reset: bool) -> Result<CareRelatedReview> {
+        let (name, owner_id) = self.related_entry(plan, reset)?;
+        self.actions.preview_related(&name, &owner_id, plan, reset)
+    }
+
+    pub(crate) fn trash_related(&self, plan: &str, items: &[String]) -> Result<Vec<CareRelatedOutcome>> {
+        let _guard = self.changes.try_lock().map_err(|_| expired())?;
+        let plan = self.actions.take_related(plan)?;
+        // The app may have been installed again, or removed, since the files were reviewed.
+        let (_, owner_id) = self.related_entry(&plan.review, plan.reset)?;
+        if owner_id != plan.owner_id {
+            return Err(expired());
+        }
+        AppActions::trash_related(&plan, items)
     }
 
     pub(crate) fn dismiss(&self, plan: &str) {
@@ -336,5 +367,16 @@ mod tests {
         assert!(reviews.review("../Example.app").is_err());
         assert!(reviews.verify("unknown").is_err());
         assert!(reviews.removed_label("unknown").is_err());
+        assert!(reviews.related("unknown", false).is_err());
+        assert!(reviews.related("com.example.Studio", true).is_err());
+        assert!(reviews.trash_related("unknown", &["any".into()]).is_err());
+    }
+
+    #[test]
+    fn only_removals_that_can_be_undone_or_keep_data_go_together() {
+        assert!(batchable("trash") && batchable("flatpak"));
+        for method in ["msi", "uninstaller", "finder", "manual"] {
+            assert!(!batchable(method));
+        }
     }
 }
