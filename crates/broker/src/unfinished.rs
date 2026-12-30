@@ -44,7 +44,7 @@ fn keep(i: usize, x: &Item) -> Option<Kept> {
         pattern: x.pattern.clone(),
         to: to.clone(),
         conflict: *conflict,
-        number: x.number.unwrap_or(i + 1),
+        number: x.resumed_number.unwrap_or(i + 1),
     })
 }
 
@@ -58,8 +58,8 @@ pub fn begin(notes: &Notes, id: &str, items: &[Item]) {
     }
 }
 /// Hears of every change in the queue.
-pub fn heard(notes: &Notes, e: &JobEvent) {
-    if e.state.finished() {
+pub fn heard(notes: &Notes, e: &JobEvent, interrupted: bool) {
+    if e.state.finished() && !interrupted {
         notes.end(&e.job);
     } else if matches!(e.item.state, JobState::Completed | JobState::Cancelled) {
         notes.add(&e.job, &e.index);
@@ -105,7 +105,7 @@ pub fn rest(notes: &Notes, id: &str) -> Result<Vec<Item>> {
             pattern: k.pattern,
             target: Target::Folder(k.to, k.conflict),
             private: vec![],
-            number: Some(k.number),
+            resumed_number: Some(k.number),
         })
         .collect())
 }

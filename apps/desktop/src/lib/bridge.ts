@@ -256,6 +256,7 @@ interface Results {
   careProjectCaches: CarePlan;
   careDuplicates: CareDuplicates;
   careCaches: CarePlan;
+  careFolders: CarePlan;
   careCopies: CarePlan | null;
   careApply: CareResult;
   careDismiss: null;

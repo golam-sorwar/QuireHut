@@ -5,7 +5,7 @@ use tao::event_loop::EventLoopProxy;
 use wry::WebView;
 
 pub(super) enum Event {
-    Enable(bool),
+    Enable(bool, Option<u64>),
     Loaded(Page),
     #[cfg(feature = "project-preview")]
     Site(u64),
@@ -79,8 +79,11 @@ impl Editor {
         proxy: &EventLoopProxy<Action>,
     ) -> bool {
         match event {
-            Event::Enable(on) => {
+            Event::Enable(on, request) => {
                 if self.enabled == on {
+                    if let Some(id) = request {
+                        super::close_reply(id, "applied");
+                    }
                     return false;
                 }
                 if let Some(page) = self.target {
@@ -95,6 +98,9 @@ impl Editor {
                 }
                 for page in [Page::Admin, Page::Student] {
                     self.set_enabled(page, tabs);
+                }
+                if let Some(id) = request {
+                    super::close_reply(id, "applied");
                 }
                 return true;
             }

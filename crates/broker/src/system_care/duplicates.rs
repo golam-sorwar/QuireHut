@@ -55,6 +55,9 @@ pub(crate) struct CareDuplicates {
     similar: Vec<Vec<CarePhoto>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     similar_videos: Vec<Vec<CareVideo>>,
+    /// Videos of which enough pictures could be compared, and those that were left out.
+    videos: usize,
+    video_skipped: usize,
     #[serde(skip)]
     #[ts(skip)]
     offered: HashMap<String, Offered>,
@@ -63,6 +66,10 @@ pub(crate) struct CareDuplicates {
 impl CareDuplicates {
     pub(crate) fn set_grant(&mut self, grant: String) {
         self.grant = Some(grant);
+    }
+
+    pub(super) fn offered(&self) -> HashMap<String, Offered> {
+        self.offered.clone()
     }
 }
 
@@ -475,35 +482,39 @@ impl Picture {
 }
 
 struct VideoSignature {
-    hashes: Vec<u64>,
+    /// One place for each sampled moment. A dark or plain picture says nothing and stays empty.
+    hashes: Vec<Option<u64>>,
     preview: CareVideo,
+}
+
+const MOMENTS: u32 = 5;
+const NEEDED: usize = 3;
+
+/// The average difference, if enough moments show something and every one of them is alike.
+fn video_difference(a: &[Option<u64>], b: &[Option<u64>]) -> Option<u32> {
+    let pairs: Vec<u32> = a
+        .iter()
+        .zip(b)
+        .filter_map(|(a, b)| Some((a.as_ref()? ^ b.as_ref()?).count_ones()))
+        .collect();
+    if pairs.len() < NEEDED || pairs.iter().any(|n| *n > 12) {
+        return None;
+    }
+    Some(pairs.iter().sum::<u32>() / pairs.len() as u32).filter(|n| *n <= 8)
 }
 
 fn group_videos(mut videos: Vec<VideoSignature>) -> Vec<Vec<CareVideo>> {
     let mut groups = Vec::new();
     while let Some(reference) = videos.pop() {
-        if reference.hashes.is_empty() {
-            continue;
-        }
         let mut matches = Vec::new();
         let mut others = Vec::new();
         for mut video in videos {
-            let count = reference.hashes.len().min(video.hashes.len());
-            if count > 0 {
-                let total: u32 = reference
-                    .hashes
-                    .iter()
-                    .zip(video.hashes.iter())
-                    .map(|(a, b)| (a ^ b).count_ones())
-                    .sum();
-                let avg = total / count as u32;
-                if avg <= 10 {
-                    video.preview.difference = avg;
-                    matches.push(video.preview);
-                    continue;
-                }
+            if let Some(difference) = video_difference(&reference.hashes, &video.hashes) {
+                video.preview.difference = difference;
+                matches.push(video.preview);
+            } else {
+                others.push(video);
             }
-            others.push(video);
         }
         if !matches.is_empty() {
             matches.sort_by_key(|m| m.difference);
@@ -515,56 +526,46 @@ fn group_videos(mut videos: Vec<VideoSignature>) -> Vec<Vec<CareVideo>> {
     groups
 }
 
-fn sample_video_signature(
+/// The worker reads the video, without a network, and returns a few small pictures. They are
+/// decoded by the worker too, so that nothing taken from a person's file is parsed here.
+fn sample_video(
     broker: &Broker,
-    ffmpeg: &Path,
+    viewer: &Viewer,
     scope: &Scope,
     item: &Candidate,
     limit: &Limit<'_>,
 ) -> Option<VideoSignature> {
-    if limit.stopped() || item.size > VIDEO_LIMIT {
-        return None;
-    }
-    let path = scope.path.join(&item.rel);
+    use base64::Engine as _;
     let (_, id) = item.open(scope).ok()?;
-    let mut hashes = Vec::new();
-    let mut first_png = Vec::new();
-    for second in ["1", "3", "5"] {
-        if limit.stopped() {
-            return None;
+    let ask = Ask::Media {
+        input: Input {
+            path: scope.path.join(&item.rel),
+            ..Default::default()
+        },
+        look: ff_core::MediaAsk::Film {
+            count: MOMENTS,
+            start: 0.,
+            // No end means the whole film.
+            end: 0.,
+        },
+    };
+    let (Answer::Media(film), _) = viewer.ask_if(|| !limit.stopped(), ask).ok()? else {
+        return None;
+    };
+    let (mut hashes, mut shown) = (Vec::new(), String::new());
+    for moment in film.as_array()?.iter().take(MOMENTS as usize) {
+        let picture = moment.as_str().unwrap_or_default();
+        hashes.push(picture.strip_prefix("data:image/jpeg;base64,").and_then(|data| {
+            let jpeg = base64::engine::general_purpose::STANDARD.decode(data).ok()?;
+            let image = small_picture(broker, viewer, &jpeg, limit)?;
+            let (hash, spread) = dhash_8x8(&image);
+            (spread >= 12).then_some(hash)
+        }));
+        if shown.is_empty() && hashes.last().is_some_and(Option::is_some) {
+            shown = picture.to_owned();
         }
-        let frame_path = broker.scratch.join(format!("care-vf-{}.png", ff_jobs::id()));
-        let status = std::process::Command::new(ffmpeg)
-            .args([
-                "-v",
-                "error",
-                "-ss",
-                second,
-                "-i",
-                path.to_str()?,
-                "-frames:v",
-                "1",
-                "-vf",
-                "scale=128:-1",
-                "-y",
-                frame_path.to_str()?,
-            ])
-            .status();
-        if status.is_ok_and(|s| s.success()) {
-            if let Ok(bytes) = fs::read(&frame_path) {
-                if let Ok(img) = image::load_from_memory(&bytes) {
-                    let rgba = img.to_rgba8();
-                    let (h, _) = dhash_8x8(&rgba);
-                    hashes.push(h);
-                    if first_png.is_empty() {
-                        first_png = bytes;
-                    }
-                }
-            }
-        }
-        let _ = fs::remove_file(&frame_path);
     }
-    if hashes.is_empty() || item.open(scope).ok()?.1 != id {
+    if hashes.iter().flatten().count() < NEEDED || limit.stopped() || item.open(scope).ok()?.1 != id {
         return None;
     }
     Some(VideoSignature {
@@ -572,10 +573,34 @@ fn sample_video_signature(
         preview: CareVideo {
             file: item.shown(),
             bytes: item.size,
-            data_url: ff_mail::store::png_data_url(&first_png),
+            data_url: shown,
             difference: 0,
         },
     })
+}
+
+fn small_picture(broker: &Broker, viewer: &Viewer, data: &[u8], limit: &Limit<'_>) -> Option<image::RgbaImage> {
+    let path = broker.scratch.join(ff_jobs::id());
+    fs::write(&path, data).ok()?;
+    let ask = Ask::Thumb {
+        input: Input {
+            path: path.clone(),
+            ..Default::default()
+        },
+        max: SIDE,
+    };
+    let answer = viewer.ask_if(|| !limit.stopped(), ask);
+    let _ = fs::remove_file(path);
+    match answer.ok()? {
+        (Answer::Pixels { width, height, .. }, pixels)
+            if (1..=SIDE).contains(&width)
+                && (1..=SIDE).contains(&height)
+                && pixels.len() == (width * height * 4) as usize =>
+        {
+            image::RgbaImage::from_raw(width, height, pixels)
+        }
+        _ => None,
+    }
 }
 
 fn has_copy_suffix(name: &str) -> bool {
@@ -678,6 +703,7 @@ fn group_photos(mut pictures: Vec<Picture>) -> Vec<Vec<CarePhoto>> {
     groups
 }
 
+#[cfg(test)]
 fn scan(
     scope: &Scope,
     recursive: bool,
@@ -688,13 +714,13 @@ fn scan(
     let mut report = CareDuplicates::default();
     limit.tick()?;
     let sizes = collect(scope, recursive, limit.stop, &mut report)?;
-    scan_sizes(scope, sizes, photos, &mut limit, &mut report, &mut preview)?;
+    scan_sizes(scope, &sizes, photos, &mut limit, &mut report, &mut preview)?;
     Ok(report)
 }
 
 fn scan_sizes(
     scope: &Scope,
-    sizes: BTreeMap<u64, Vec<Candidate>>,
+    sizes: &BTreeMap<u64, Vec<Candidate>>,
     photos: bool,
     limit: &mut Limit<'_>,
     report: &mut CareDuplicates,
@@ -881,8 +907,12 @@ impl Reviews {
         if !(2..=LABELS).contains(&members.len()) {
             return Err(unavailable());
         }
+        let home = self.copies_scope(grant);
         let state = self.state();
-        let scope = state.scopes.get(grant).ok_or_else(unavailable)?;
+        let scope = home
+            .as_ref()
+            .or_else(|| state.scopes.get(grant))
+            .ok_or_else(unavailable)?;
         let offered = state.matches.get(grant).ok_or_else(unavailable)?;
         let keeper = offered.get(&members[0]).ok_or_else(unavailable)?;
         let mut seen = HashSet::new();
@@ -918,8 +948,9 @@ impl Reviews {
         grant: &str,
         groups: &[Vec<String>],
     ) -> Result<cleanup::CarePlan> {
-        self.task(id, Some(grant), |scope, stop| {
-            let scope = scope.ok_or_else(unavailable)?;
+        let home = self.copies_scope(grant);
+        self.task(id, home.is_none().then_some(grant), |scope, stop| {
+            let scope = scope.or(home).ok_or_else(unavailable)?;
             scope.root.check()?;
             // Only the members of one explicit, still-current content comparison qualify.
             // Rechecking, the final confirmation, and the move all use the same cleanup engine.
@@ -935,78 +966,66 @@ pub(crate) fn find(
     photos: bool,
     stop: &AtomicBool,
 ) -> Result<CareDuplicates> {
-    let until = Instant::now() + Duration::from_secs(120);
-    let mut limit = Limit {
-        stop,
-        until,
-        remaining: READ_LIMIT,
-    };
-    let viewer = Viewer::new(broker.worker_path().to_path_buf(), broker.scratch.clone());
-    // Give this review its own worker. Cancelling it must never interrupt a document or another review.
-    let mut report = std::thread::scope(|threads| {
-        let (finished, wait) = mpsc::channel::<()>();
-        if photos {
-            let worker = &viewer;
-            std::thread::Builder::new().spawn_scoped(threads, move || {
-                while let Err(mpsc::RecvTimeoutError::Timeout) = wait.recv_timeout(Duration::from_millis(50)) {
-                    if stop.load(Relaxed) || Instant::now() >= until {
-                        worker.cancel();
-                    }
-                }
-            })?;
-        }
-        let mut report = CareDuplicates::default();
-        limit.tick()?;
-        let sizes = collect(scope, recursive, limit.stop, &mut report)?;
-        let video_candidates: Vec<Candidate> = if photos {
-            sizes
-                .values()
-                .flatten()
-                .filter(|c| c.video())
-                .take(VIDEOS)
-                .map(|c| Candidate {
-                    rel: c.rel.clone(),
-                    size: c.size,
-                    modified: c.modified,
-                    key: c.key,
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-        scan_sizes(
-            scope,
-            sizes,
-            photos,
-            &mut limit,
-            &mut report,
-            &mut |file, size, limit| render(broker, &viewer, file, size, limit),
-        )?;
-        if photos && !video_candidates.is_empty() {
-            if let Some(ffmpeg) = crate::capture::find_media_tool(broker.worker_path(), "quirehut-ffmpeg") {
-                let sigs: Vec<_> = video_candidates
-                    .iter()
-                    .filter_map(|c| sample_video_signature(broker, &ffmpeg, scope, c, &limit))
-                    .collect();
-                report.similar_videos = group_videos(sigs);
-            }
-        }
-        drop(finished);
-        Ok::<_, FfError>(report)
-    })?;
-    let _ = &mut report;
-    Ok(report)
+    compare(broker, scope, photos, stop, |report| {
+        collect(scope, recursive, stop, report)
+    })
 }
 
-/// Automatically scan the person's allowed personal folders inside `home` without a folder picker.
-/// Never touches Library, AppData, hidden folders, cloud placeholders or managed photo libraries.
+/// Compare the person's own folders without a folder picker. Hidden folders, cloud placeholders
+/// and managed photo libraries stay out.
 pub(crate) fn find_home(broker: &Broker, home: &Scope, photos: bool, stop: &AtomicBool) -> Result<CareDuplicates> {
+    compare(broker, home, photos, stop, |report| collect_home(home, stop, report))
+}
+
+fn collect_home(home: &Scope, stop: &AtomicBool, report: &mut CareDuplicates) -> Result<BTreeMap<u64, Vec<Candidate>>> {
+    let mut all = BTreeMap::<u64, Vec<Candidate>>::new();
+    for name in [
+        "Downloads",
+        "Documents",
+        "Desktop",
+        "Pictures",
+        "Movies",
+        "Videos",
+        "Music",
+    ] {
+        let folder = home.path.join(name);
+        match fs::symlink_metadata(&folder) {
+            Ok(meta) if home.accepts(&folder, &meta) && meta.is_dir() => (),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            _ => {
+                report.skipped += 1;
+                continue;
+            }
+        }
+        let Ok(sizes) = Scope::new(&folder).and_then(|scope| collect(&scope, true, stop, report)) else {
+            // A folder without access must not look like a folder without copies.
+            report.skipped += 1;
+            continue;
+        };
+        for (size, items) in sizes {
+            all.entry(size).or_default().extend(items.into_iter().map(|mut item| {
+                item.rel = Path::new(name).join(item.rel);
+                item
+            }));
+        }
+    }
+    Ok(all)
+}
+
+fn compare(
+    broker: &Broker,
+    scope: &Scope,
+    photos: bool,
+    stop: &AtomicBool,
+    gather: impl FnOnce(&mut CareDuplicates) -> Result<BTreeMap<u64, Vec<Candidate>>>,
+) -> Result<CareDuplicates> {
     let until = Instant::now() + Duration::from_secs(120);
     let mut limit = Limit {
         stop,
         until,
         remaining: READ_LIMIT,
     };
+    // Give this review its own worker. Cancelling it must never interrupt a document or another review.
     let viewer = Viewer::new(broker.worker_path().to_path_buf(), broker.scratch.clone());
     std::thread::scope(|threads| {
         let (finished, wait) = mpsc::channel::<()>();
@@ -1022,48 +1041,30 @@ pub(crate) fn find_home(broker: &Broker, home: &Scope, photos: bool, stop: &Atom
         }
         let mut report = CareDuplicates::default();
         limit.tick()?;
-        let mut combined = BTreeMap::<u64, Vec<Candidate>>::new();
-        for dir_name in [
-            "Downloads",
-            "Documents",
-            "Desktop",
-            "Pictures",
-            "Movies",
-            "Videos",
-            "Music",
-        ] {
-            if limit.stopped() {
-                report.truncated = true;
-                break;
-            }
-            let sub = home.path.join(dir_name);
-            let Ok(meta) = fs::symlink_metadata(&sub) else {
-                continue;
-            };
-            if !home.accepts(&sub, &meta) || !meta.is_dir() {
-                continue;
-            }
-            let Ok(sub_scope) = Scope::new(&sub) else {
-                continue;
-            };
-            if let Ok(sub_sizes) = collect(&sub_scope, true, limit.stop, &mut report) {
-                for (sz, items) in sub_sizes {
-                    let entry = combined.entry(sz).or_default();
-                    for mut item in items {
-                        item.rel = PathBuf::from(dir_name).join(item.rel);
-                        entry.push(item);
-                    }
-                }
-            }
-        }
+        let sizes = gather(&mut report)?;
         scan_sizes(
-            home,
-            combined,
+            scope,
+            &sizes,
             photos,
             &mut limit,
             &mut report,
             &mut |file, size, limit| render(broker, &viewer, file, size, limit),
         )?;
+        if photos {
+            // Large videos hold the most space, so they come first.
+            let mut found = Vec::new();
+            for item in sizes.values().rev().flatten().filter(|item| item.video()) {
+                let sample = (item.size <= VIDEO_LIMIT && found.len() < VIDEOS && !limit.stopped())
+                    .then(|| sample_video(broker, &viewer, scope, item, &limit))
+                    .flatten();
+                match sample {
+                    Some(sample) => found.push(sample),
+                    None => report.video_skipped += 1,
+                }
+            }
+            report.videos = found.len();
+            report.similar_videos = group_videos(found);
+        }
         drop(finished);
         Ok(report)
     })
@@ -1329,8 +1330,8 @@ mod tests {
 
     #[test]
     fn similar_video_signatures_group_matching_frames_without_preselection() {
-        let mk = |name: &str, hashes: Vec<u64>| VideoSignature {
-            hashes,
+        let mk = |name: &str, hashes: [Option<u64>; 5]| VideoSignature {
+            hashes: hashes.to_vec(),
             preview: CareVideo {
                 file: CareMatch {
                     token: None,
@@ -1342,13 +1343,71 @@ mod tests {
                 difference: 0,
             },
         };
+        let film = [0xAAAA_5555, 0x1234_5678, 0xF0F0_0F0F, 0x7777_1111, 0x9999_3333].map(Some);
+        let mut again = film.map(|n| n.map(|n| n ^ 1));
+        again[4] = None;
+        // The same start does not make two films alike, and dark moments prove nothing.
+        let mut other_end = film;
+        other_end[3] = Some(!0x7777_1111);
+        let dark = [film[0], film[1], None, None, None];
         let groups = group_videos(vec![
-            mk("clip-a.mp4", vec![0xAAAA_5555, 0x1234_5678, 0xF0F0_0F0F]),
-            mk("clip-a-reencoded.mov", vec![0xAAAA_5554, 0x1234_5679, 0xF0F0_0F0E]),
-            mk("unrelated.mp4", vec![0x0000_FFFF, 0xFFFF_0000, 0x0F0F_F0F0]),
+            mk("film.mp4", film),
+            mk("other-end.mp4", other_end),
+            mk("dark.mp4", dark),
+            mk("film-again.mov", again),
         ]);
         assert_eq!(groups.len(), 1);
-        assert_eq!(groups[0].len(), 2);
+        let names: Vec<_> = groups[0].iter().map(|v| v.file.name.as_str()).collect();
+        assert_eq!(names, ["film-again.mov", "film.mp4"]);
         assert!(groups[0].iter().all(|v| v.file.token.is_none()));
+    }
+
+    #[test]
+    fn the_personal_folders_are_compared_together_and_nothing_else_is() {
+        let source = tempdir().unwrap();
+        let home = source.path().canonicalize().unwrap();
+        for file in [
+            "Downloads/a.bin",
+            "Documents/Work/b.bin",
+            "Library/c.bin",
+            "Projects/d.bin",
+            "Documents/.hidden/e.bin",
+        ] {
+            fs::create_dir_all(home.join(file).parent().unwrap()).unwrap();
+            fs::write(home.join(file), b"the same words").unwrap();
+        }
+        let scope = Scope::new(&home).unwrap();
+        let stop = AtomicBool::new(false);
+        let mut report = CareDuplicates::default();
+        let sizes = collect_home(&scope, &stop, &mut report).unwrap();
+        let mut limit = budget(&stop);
+        scan_sizes(
+            &scope,
+            &sizes,
+            false,
+            &mut limit,
+            &mut report,
+            &mut |_, _, _| unreachable!(),
+        )
+        .unwrap();
+        assert_eq!((report.groups, report.exact[0].count), (1, 2));
+
+        // A second comparison replaces the first one, and stopping access ends the last.
+        let reviews = Reviews::default();
+        let first = reviews.offer_home_copies(scope.clone(), &report);
+        let mut last = String::new();
+        for _ in 0..40 {
+            last = reviews.offer_home_copies(scope.clone(), &report);
+        }
+        let tokens: Vec<String> = report.offered.keys().cloned().collect();
+        assert!(reviews.exact_members(&first, &tokens).is_err());
+        assert_eq!(reviews.exact_members(&last, &tokens).unwrap().len(), 2);
+        assert!(reviews.grant(home.join("Downloads")).is_ok());
+        assert!(
+            reviews.task("other", Some(&last), |_, _| Ok(())).is_err(),
+            "it opens no other tool"
+        );
+        reviews.cancel_automatic();
+        assert!(reviews.exact_members(&last, &tokens).is_err());
     }
 }

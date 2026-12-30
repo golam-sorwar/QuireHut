@@ -2,4 +2,12 @@
 import type { CareMapCrumb } from "./CareMapCrumb";
 import type { CareMapNode } from "./CareMapNode";
 
-export type CareMapView = { trail: Array<CareMapCrumb>, entries: Array<CareMapNode>, totalBytes: number, truncated: boolean, };
+export type CareMapView = { trail: Array<CareMapCrumb>, entries: Array<CareMapNode>, totalBytes: number, truncated: boolean, 
+/**
+ * Entries that could not be read or were left out.
+ */
+skipped: number, 
+/**
+ * Smaller entries that are not listed.
+ */
+more: number, };

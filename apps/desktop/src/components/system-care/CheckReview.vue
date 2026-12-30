@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue';
 import type { CarePlan } from '@/bindings/CarePlan';
 import { groups, keyFor, total, type eligibleRows, type PlanKind } from '@/lib/system-care/check';
-import { download } from '@/lib/system-care/cleanup/impact';
+import { consequence, download } from '@/lib/system-care/cleanup/impact';
 import { savingSettings, settings } from '@/lib/store';
 import { bytes, exact, plural } from '@/lib/format';
 import AppIcon from '@/components/AppIcon.vue';
@@ -139,11 +139,13 @@ function toggle() {
                   ? 'The contents matched. Keep ' + (current.item.keeper ?? 'the chosen original') + '.'
                   : mode === 'project'
                     ? 'A build tool made this file. Your next build may take longer. Stop builds before moving it.'
-                    : mode === 'leftovers'
-                      ? 'A removed app used this cache. Keep it if you plan to reinstall.'
-                      : current.safety === 'Rebuilds itself'
-                        ? 'The editor can compile these scripts again.'
-                        : 'The original picture may be missing. Its preview stays protected.'
+                    : mode === 'folders'
+                      ? consequence(current.item.source, false, false)
+                      : mode === 'leftovers'
+                        ? 'A removed app used this cache. Keep it if you plan to reinstall.'
+                        : current.safety === 'Rebuilds itself'
+                          ? 'The editor can compile these scripts again.'
+                          : 'The original picture may be missing. Its preview stays protected.'
           }}
         </p>
         <p v-if="current.allowed">

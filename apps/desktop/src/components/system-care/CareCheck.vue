@@ -164,7 +164,9 @@ function openRecovery() {
 }
 const welcome = computed(() => hero('overview', data.value, 0, held.value, null));
 const available = computed(() =>
-  groups.value.filter((g) => g.kind === 'cleanup' || g.kind === 'privacy').reduce((n, g) => n + g.bytes, 0),
+  groups.value
+    .filter((g) => g.kind === 'cleanup' || g.kind === 'privacy' || g.kind === 'folders')
+    .reduce((n, g) => n + g.bytes, 0),
 );
 const current = computed(() => cards.value.find((c) => !finished.value.includes(c.id)) ?? cards.value[0]!);
 const fact = computed(() => {
@@ -281,7 +283,9 @@ function explain(kind: string, name: string) {
   if (kind === 'project') return 'Close the editor and stop builds first. Your next build may take longer.';
   if (kind === 'copies') return 'Only extra copies move. The copy you chose stays.';
   if (name.endsWith(' · compiled scripts')) return 'The editor rebuilds this code as you use it.';
-  return consequence(name, kind === 'privacy', kind === 'leftovers');
+  const plans = [data.value.cleanup, data.value.privacy, data.value.folders];
+  const known = plans.flatMap((plan) => plan?.sources ?? []).find((source) => source.name === name)?.returns;
+  return known ?? consequence(name, kind === 'privacy', kind === 'leftovers');
 }
 const icons: Record<PlanKind, string> = {
   privacy: 'privacy',
@@ -289,9 +293,11 @@ const icons: Record<PlanKind, string> = {
   leftovers: 'apps',
   cleanup: 'package',
   project: 'code',
+  folders: 'package',
 };
-const labels = {
+const labels: Record<PlanKind, string> = {
   project: 'Project builds',
+  folders: 'Build folders and installers',
   cleanup: 'App caches',
   privacy: 'Browser caches',
   copies: 'Exact copies',
@@ -404,7 +410,7 @@ async function undoAll() {
         {{ mode === 'privacy' ? 'Other caches' : 'Browser caches' }}
       </button>
     </div>
-    <CacheCoverage :drive="context.drive" :plans="[data.cleanup, data.privacy]" />
+    <CacheCoverage :drive="context.drive" :plans="[data.cleanup, data.privacy, data.folders]" />
     <template v-if="!detailed">
       <div v-if="!groups.length" class="care-note">No eligible files in the locations checked.</div>
       <div v-for="g in groups" :key="g.key" class="group" :class="{ marked: g.picked }">
@@ -627,7 +633,7 @@ async function undoAll() {
           type="button"
           class="btn"
           :disabled="changing || part.moved.some((item) => protectedSource(item.source, settings.careIgnored))"
-          v-if="part.kind === 'copies' || part.kind === 'leftovers' || part.kind === 'project'"
+          v-if="part.kind !== 'cleanup' && part.kind !== 'privacy'"
           data-testid="sc-check-trash"
           @click="trashIndex = i"
         >

@@ -15,8 +15,8 @@ import { bytes, plural } from '@/lib/format';
 import { download, rebuildableCache } from './cleanup/impact';
 
 export type CacheKind = 'cleanup' | 'privacy';
-export type PlanKind = CacheKind | 'copies' | 'leftovers' | 'project';
-export const kinds: PlanKind[] = ['cleanup', 'privacy', 'copies', 'leftovers', 'project'];
+export type PlanKind = CacheKind | 'copies' | 'leftovers' | 'project' | 'folders';
+export const kinds: PlanKind[] = ['cleanup', 'privacy', 'copies', 'leftovers', 'project', 'folders'];
 export type Safety = 'Rebuilds itself' | 'Rebuilds at a cost' | 'Yours to judge' | 'Managed elsewhere' | 'Protected';
 export const groups: Record<Safety, IconName> = {
   'Rebuilds itself': 'retry',
@@ -44,17 +44,17 @@ export function classify(item: CareItem, ignored: readonly string[], browser: bo
         'Cursor · old logs',
         'Diagnostic reports',
         'App logs',
-        'Windows temp files',
         'Windows crash dumps',
         'Windows error reports',
         'Linux app logs',
         'Thumbnail cache · verified',
         'Go build cache',
-        'Gradle build transforms',
+        'Gradle build cache',
         'NuGet HTTP cache',
       ].includes(item.source))
   )
     return 'Rebuilds itself';
+  if (item.source === 'Windows temp files') return 'Yours to judge';
   if (browser || download(item.source) || rebuildableCache(item.source)) return 'Rebuilds at a cost';
   return 'Yours to judge';
 }
@@ -63,6 +63,8 @@ export interface Observations {
   project?: CarePlan | null;
   copies?: CarePlan | null;
   leftovers?: CarePlan | null;
+  /** Whole build folders, whole tool caches and old installers. They only go to the Trash. */
+  folders?: CarePlan | null;
   cleanup?: CarePlan | null;
   privacy?: CarePlan | null;
   storage?: CareVitals | null;

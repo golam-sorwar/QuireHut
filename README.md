@@ -23,14 +23,14 @@ Work on PDFs, scans, pictures, video and sound. Edit workbooks in [Spreadsheet S
 
 [**Help me choose an installer →**](https://quirehut.golamsorwar.com/start.html) or pick your computer below to download the [latest release](https://github.com/golam-sorwar/QuireHut/releases/latest).
 
-| System | Download | Size (v1.3.1) |
+| System | Download | Approx. size |
 | --- | --- | ---: |
 | **Windows** · PC with WebView2 | [Standard setup (.exe)](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-windows-x64-standard-setup.exe) | 143 MB |
 | **Windows** 10 or 11 · x64 | [Full offline setup (.exe)](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-windows-x64-setup.exe) | 442 MB |
 | **Mac** · macOS 12+ | [Apple silicon](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-macos-apple-silicon.dmg) | 136 MB |
-| **Mac** · macOS 12+ | [Intel](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-macos-intel.dmg) | 147 MB |
+| **Mac** · macOS 12+ | [Intel](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-macos-intel.dmg) | 146 MB |
 | **Linux** · Ubuntu 24.04+ or Debian 13+ · x64 | [Package (.deb)](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-linux-x64.deb) | 137 MB |
-| **Linux** · Other recent versions · x64 | [AppImage](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-linux-x64.AppImage) | 234 MB |
+| **Linux** · Other recent versions · x64 | [AppImage](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-linux-x64.AppImage) | 233 MB |
 | **Linux** · Guided install · x64 | [Setup (.tar.gz)](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-linux-x64-setup.tar.gz) | 233 MB |
 
 **Which Windows installer?** There are two for the same app. **Standard** is smaller and needs Microsoft WebView2, which Windows 11 includes. **Full offline** brings everything along. If you aren’t sure, choose **Full offline**.
@@ -109,9 +109,9 @@ Choose the Debian package for Ubuntu 24.04 or Debian 13 and later. On other rece
 
 Versions 1.3.0 and 1.3.1 enabled Reader Mode by default. In both versions, Browser drafts last only until you close the window. After upgrading past 1.3.1, bookmarks, saved tab addresses and preferences stay on this device. You can’t manage them in Browser, and QuireHut won’t transfer them to your usual browser automatically.
 
-**Writing Assistant** remains available for offline edits in Markdown Studio. In compatible local trials on Linux and Windows, enable Browser in **Settings → Manage Features** to use Browser drafts or the optional local Ollama action. These trials are unavailable on Mac.
+Enable **Writing Assistant** in **Settings → Manage Features** for offline edits in Markdown Studio. Browser drafts and the optional local Ollama action also require **Browser** to be enabled in a compatible local trial on Linux or Windows. These trials are unavailable on Mac.
 
-In a trial build, **Keep unfinished work** can retain one Browser draft. Check its recovery message or send it to Markdown Studio and save it. Website edits and temporary sign-ins are not recovered. Browser close review also applies before quitting, installing an update, disabling Browser or resetting features; **Keep open** and **Send to Studio** cancel that action.
+In a trial build, **Keep unfinished work** can retain one Browser draft. Check its recovery message or send it to Markdown Studio and save it. Website edits and temporary sign-ins are not recovered. Browser close review also applies before quitting, disabling Browser or resetting features; **Keep open** and **Send to Studio** cancel that action.
 
 ## First steps
 
