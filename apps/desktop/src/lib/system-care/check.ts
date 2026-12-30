@@ -42,19 +42,18 @@ export function classify(item: CareItem, ignored: readonly string[], browser: bo
         'VS Code · GPU cache',
         'VS Code · old logs',
         'Cursor · old logs',
-        'Diagnostic reports',
         'App logs',
-        'Windows crash dumps',
-        'Windows error reports',
         'Linux app logs',
         'Thumbnail cache · verified',
         'Go build cache',
+        'golangci-lint cache',
         'Gradle build cache',
         'NuGet HTTP cache',
       ].includes(item.source))
   )
     return 'Rebuilds itself';
-  if (item.source === 'Windows temp files') return 'Yours to judge';
+  if (['Windows temp files', 'Diagnostic reports', 'Windows crash dumps', 'Windows error reports'].includes(item.source))
+    return 'Yours to judge';
   if (browser || download(item.source) || rebuildableCache(item.source)) return 'Rebuilds at a cost';
   return 'Yours to judge';
 }
