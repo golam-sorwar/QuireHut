@@ -276,6 +276,7 @@ fn a_transfer_must_name_one_received_revision_and_one_text() {
     }
     assert_eq!(a.b.unsaved(), 0);
     assert!(!a.path("cache/unsaved").exists());
+    assert!(!a.b.markdown_transfer_closed(TRANSFER));
     let o = a.ask("new", article()).unwrap();
     assert_eq!(o["receipt"], json!({"id":TRANSFER,"revision":7,"durable":true}));
     assert_eq!(o["saved"], false);
@@ -290,9 +291,13 @@ fn a_transfer_must_name_one_received_revision_and_one_text() {
     changed["text"] = json!("different");
     assert!(a.ask("new", changed).is_err());
     assert_eq!(a.b.unsaved(), 1);
-    assert!(a.b.markdown_open(&id(&o)));
+    assert!(!a.b.markdown_transfer_closed(TRANSFER));
+    assert_eq!(json!(a.b.markdown_session_transfer(&id(&o))), article()["transfer"]);
     a.ask("close", json!({"session":id(&o)})).unwrap();
-    assert!(!a.b.markdown_open(&id(&o)));
+    assert!(a.b.markdown_session_transfer(&id(&o)).is_none());
+    assert!(a.b.markdown_transfer_closed(TRANSFER));
+    assert!(a.b.markdown_transfer_closed(&TRANSFER.to_ascii_uppercase()));
+    assert!(!a.b.markdown_transfer_closed(&"f".repeat(32)));
     assert!(a.ask("new", article()).is_err());
     assert_eq!(a.b.unsaved(), 0);
     assert!(!a.path("cache/unsaved").exists());

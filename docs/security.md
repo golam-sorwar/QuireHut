@@ -85,7 +85,9 @@ With **Keep unfinished work** on, one non-private Browser draft is retained in t
 
 Sending a draft to Markdown Studio carries a transfer identifier and revision. Browser removes its matching recovery record only after the broker confirms durable receipt for that exact text. Newer edits are not acknowledged by an older receipt. A successful open without recovery is not durable receipt; save the document yourself. Website fields and sign-in state are not included.
 
-Native Quit, main-window close, update installation, disable and feature reset ask the Browser helper to prepare closing. Keep open, Send to Studio or a failed acknowledgement cancels the action instead of killing it. Send to Studio keeps Browser open and requires another decision after review. A failed update close leaves the staged update available. Repeated Quit is not consent to discard. An unapproved shutdown preserves retained broker recovery when enabled, but cannot recover edits that never reached a checkpoint.
+Native Quit, main-window close, disable and feature reset ask the Browser helper to prepare closing. Keep open, Send to Studio or a failed acknowledgement cancels the action. Send to Studio keeps Browser open and requires another decision after review. Repeated Quit and silence are not consent to discard. Explicitly forcing an unresponsive helper to close cancels the original action. An unapproved shutdown preserves retained broker recovery when enabled, but cannot recover edits that never reached a checkpoint.
+
+Debug trials cannot install updates. The packaged updater requires the helper to exit and takes its lifetime lock before installation. It rechecks unsaved work before replacement. If a helper or new work blocks installation, the download remains ready for this session.
 
 ### Maintaining the Browser runtime boundary
 

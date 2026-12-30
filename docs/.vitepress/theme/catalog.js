@@ -1,6 +1,6 @@
 // What QuireHut can do, on which systems, and what it cannot do yet.
 //
-// Whether a feature can be downloaded comes only from release-assets.json, which every release updates.
+// Whether a feature can be downloaded comes only from release-assets.json, which the published website fills from the latest release.
 // Give a feature that is not published yet the version it needs as `minVersion`. Its notices go away by
 // themselves once that version is out. Never write in the text which version is current or still to come.
 import release from '../release-assets.json' with { type: 'json' }

@@ -1231,6 +1231,40 @@ fn one_hundred_inputs_with_a_collision_retry_only_the_bad_picture() {
 }
 
 #[test]
+fn a_retry_keeps_the_first_result_when_two_pictures_share_a_name() {
+    let t = folder();
+    let d = t.path();
+    std::fs::create_dir(d.join("other")).unwrap();
+    std::fs::write(d.join("other/photo.jpg"), b"truncated").unwrap();
+    let job = |flag: &str| {
+        run(
+            d,
+            &[
+                "convert",
+                "--to",
+                "png",
+                "-o",
+                "out",
+                "--conflict",
+                "replace",
+                flag,
+                "state.json",
+                "photo.jpg",
+                "other/photo.jpg",
+            ],
+        )
+    };
+    assert_eq!(job("--state").status.code(), Some(1));
+    let saved = std::fs::read(d.join("out/photo.png")).unwrap();
+    image::RgbImage::from_pixel(17, 29, image::Rgb([210, 10, 20]))
+        .save(d.join("other/photo.jpg"))
+        .unwrap();
+    assert!(job("--retry-failed").status.success());
+    assert_eq!(std::fs::read(d.join("out/photo.png")).unwrap(), saved);
+    assert_eq!(image::image_dimensions(d.join("out/photo (2).png")).unwrap(), (17, 29));
+}
+
+#[test]
 fn folder_comparison_keeps_missing_files_counted_when_content_is_duplicated() {
     let t = tempfile::tempdir().unwrap();
     let d = t.path();

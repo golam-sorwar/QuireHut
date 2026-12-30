@@ -148,8 +148,8 @@ function review(event) {
   selection = {start,end,text,revision};
   menu.hidden = false;
   const box = field.getBoundingClientRect();
-  menu.style.left = Math.max(6, Math.min(event.clientX || box.left, innerWidth-menu.offsetWidth-8)) + 'px';
-  menu.style.top = Math.max(6, Math.min(event.clientY || box.top, innerHeight-menu.offsetHeight-8)) + 'px';
+  menu.style.left = `clamp(6px, ${event.clientX || box.left}px, 100vw - ${menu.offsetWidth + 8}px)`;
+  menu.style.top = `clamp(6px, ${event.clientY || box.top}px, 100vh - ${menu.offsetHeight + 8}px)`;
   byId('rewrite').focus();
 }
 field.oncontextmenu = review;
