@@ -218,4 +218,5 @@ it('shows the row count and plain time words while a large comparison is checked
   await flushPromises();
   w.unmount();
   await flushPromises();
-});
+  // The clock above asks for a pause after every 256 rows, and each one takes about 16 ms on Windows.
+}, 20_000);
