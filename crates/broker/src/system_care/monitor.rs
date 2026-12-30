@@ -13,6 +13,9 @@ use ts_rs::TS;
 const FILE: &str = "system-care-monitor.json";
 const HISTORY: usize = 20;
 const GIB: u64 = 1 << 30;
+const WEEK_MS: u64 = 7 * 86_400_000;
+const FORECAST_MIN_READINGS: usize = 4;
+const FORECAST_MIN_SPAN_MS: u64 = 14 * 86_400_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
@@ -25,6 +28,9 @@ pub struct CareMonitorSettings {
     pub cpu_percent: u8,
     pub mains_only: bool,
     pub quiet: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub weekly: Option<bool>,
 }
 
 impl Default for CareMonitorSettings {
@@ -36,16 +42,20 @@ impl Default for CareMonitorSettings {
             cpu_percent: 90,
             mains_only: false,
             quiet: false,
+            weekly: None,
         }
     }
 }
 
 impl CareMonitorSettings {
+    fn weekly_on(&self) -> bool {
+        self.weekly == Some(true)
+    }
     fn valid(&self) -> bool {
         matches!(self.interval_minutes, 1 | 5 | 15 | 30 | 60)
             && self.minimum_gib <= 16_384
             && matches!(self.cpu_percent, 0 | 10..=100)
-            && (!self.enabled || self.minimum_gib > 0 || self.cpu_percent > 0)
+            && (!self.enabled || self.minimum_gib > 0 || self.cpu_percent > 0 || self.weekly_on())
     }
     fn interval(self) -> Duration {
         Duration::from_secs(u64::from(self.interval_minutes) * 60)
@@ -55,9 +65,77 @@ impl CareMonitorSettings {
 #[derive(Debug, Clone, Default, Serialize, TS)]
 #[ts(export)]
 #[serde(rename_all = "camelCase")]
+pub struct CareSpaceForecast {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub days_until_full: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub bytes_per_day: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub grew_note: Option<String>,
+    pub estimate_label: String,
+}
+
+/// Compute a "drive full in" estimate strictly from saved readings.
+/// Only produces a day estimate after at least 4 readings spanning at least 14 days,
+/// and always labels the result clearly as an estimate.
+pub(crate) fn forecast_drive_full(readings: &[(u64, u64)], current_free: u64) -> CareSpaceForecast {
+    if readings.len() < FORECAST_MIN_READINGS {
+        return CareSpaceForecast {
+            days_until_full: None,
+            bytes_per_day: None,
+            grew_note: None,
+            estimate_label: "Estimate unavailable: need at least 4 readings over 14 days.".into(),
+        };
+    }
+    let mut sorted = readings.to_vec();
+    sorted.sort_by_key(|(at, _)| *at);
+    let first = sorted[0];
+    let last = *sorted.last().unwrap();
+    let span_ms = last.0.saturating_sub(first.0);
+    if span_ms < FORECAST_MIN_SPAN_MS {
+        return CareSpaceForecast {
+            days_until_full: None,
+            bytes_per_day: None,
+            grew_note: None,
+            estimate_label: "Estimate unavailable: need at least 4 readings spanning 14 days.".into(),
+        };
+    }
+    let days_elapsed = (span_ms as f64) / 86_400_000.0;
+    let delta = (last.1 as i128) - (first.1 as i128);
+    let per_day = ((delta as f64) / days_elapsed).round() as i64;
+    if per_day <= 0 {
+        return CareSpaceForecast {
+            days_until_full: None,
+            bytes_per_day: Some(per_day),
+            grew_note: Some("Measured usage stayed steady or decreased over the last two weeks.".into()),
+            estimate_label: "Estimate: drive usage is not currently growing.".into(),
+        };
+    }
+    let days = ((current_free as f64) / (per_day as f64)).floor().clamp(0.0, 9999.0) as u32;
+    CareSpaceForecast {
+        days_until_full: Some(days),
+        bytes_per_day: Some(per_day),
+        grew_note: Some(format!(
+            "Measured storage grew by about {} MiB/day over {:.0} days.",
+            (per_day / (1 << 20)).max(1),
+            days_elapsed.round()
+        )),
+        estimate_label: format!("Estimate: drive may fill in about {days} days at recent growth."),
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
 pub struct CareMonitorReading {
     pub at: u64,
     pub free: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub home_free: Option<u64>,
     pub cpu: Option<u8>,
     #[serde(rename = "freeMemoryMiB", skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -77,7 +155,16 @@ pub struct CareMonitorStatus {
     pub running: bool,
     pub error: bool,
     pub low_space: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub home_low_space: Option<bool>,
     pub high_cpu: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last_weekly_at: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub forecast: Option<CareSpaceForecast>,
     pub history: Vec<CareMonitorReading>,
 }
 
@@ -108,6 +195,7 @@ struct State {
     next: Option<Instant>,
     ticks: Option<(u64, u64)>,
     previous_low: Option<bool>,
+    previous_home_low: Option<bool>,
     previous_high: Option<bool>,
 }
 
@@ -128,9 +216,11 @@ impl Shared {
     fn schedule(self: &Arc<Self>, state: &mut State) {
         state.status.revision += 1;
         state.previous_low = None;
+        state.previous_home_low = None;
         state.previous_high = None;
         state.ticks = None;
         state.status.low_space = false;
+        state.status.home_low_space = None;
         state.status.high_cpu = false;
         state.status.history.clear();
         state.status.running = state.status.settings.enabled && !state.closed;
@@ -168,16 +258,27 @@ impl Shared {
             // Never keep the broker alive during a wait or hold its locks during event delivery.
             let Some(broker) = owner.upgrade() else { return };
             let sample = observe(&broker, config);
-            let status = {
+            let (status, notify_msg, run_auto_release) = {
                 let mut state = self.lock();
                 // An in-flight system call may complete after a stop or a new configuration.
                 if state.status.revision != revision || state.closed {
                     continue;
                 }
-                state.record(sample);
+                let notify_msg = state.record(sample);
+                let run_auto_release = notify_msg.is_some();
+                if let Some(free) = state.status.history.first().and_then(|r| r.home_free.or(r.free)) {
+                    let saved = broker.saved_care_readings();
+                    state.status.forecast = Some(forecast_drive_full(&saved, free));
+                }
                 state.next = Instant::now().checked_add(config.interval());
-                state.status.clone()
+                (state.status.clone(), notify_msg, run_auto_release)
             };
+            if run_auto_release {
+                broker.maybe_auto_release_caches();
+            }
+            if let Some(summary) = notify_msg {
+                broker.shell.care_notify(summary);
+            }
             broker.shell.emit(Event::CareMonitor(Box::new(status)));
         }
     }
@@ -193,6 +294,22 @@ impl Monitor {
 
     pub(crate) fn status(&self) -> CareMonitorStatus {
         self.0.lock().status.clone()
+    }
+
+    pub(crate) fn check_now(&self, broker: &Broker) -> CareMonitorStatus {
+        let config = self.0.lock().status.settings;
+        let sample = observe(broker, config);
+        let status = {
+            let mut state = self.0.lock();
+            let _ = state.record(sample);
+            if let Some(free) = state.status.history.first().and_then(|r| r.home_free.or(r.free)) {
+                let saved = broker.saved_care_readings();
+                state.status.forecast = Some(forecast_drive_full(&saved, free));
+            }
+            state.status.clone()
+        };
+        broker.shell.emit(Event::CareMonitor(Box::new(status.clone())));
+        status
     }
 
     pub(crate) fn configure(&self, broker: &Broker, settings: CareMonitorSettings) -> Result<CareMonitorStatus> {
@@ -232,6 +349,7 @@ impl Drop for Monitor {
 struct Sample {
     at: u64,
     free: Option<u64>,
+    home_free: Option<u64>,
     ticks: Option<(u64, u64)>,
     free_memory_mib: Option<u64>,
     on_battery: Option<bool>,
@@ -245,6 +363,7 @@ fn observe(broker: &Broker, config: CareMonitorSettings) -> Sample {
             .unwrap_or_default()
             .as_millis() as u64,
         free: None,
+        home_free: None,
         ticks: None,
         free_memory_mib: None,
         on_battery: None,
@@ -263,10 +382,13 @@ fn observe(broker: &Broker, config: CareMonitorSettings) -> Sample {
             return sample;
         }
         sample.free_memory_mib = super::memory(&computer).filter(|n| *n <= super::MAX_BYTES);
-        if config.minimum_gib > 0 {
+        if config.minimum_gib > 0 || config.weekly_on() {
             let scratch = broker.scratch_place();
             if !scratch.missing {
                 sample.free = scratch.free.filter(|n| *n <= super::MAX_BYTES);
+            }
+            if let Some(home) = std::env::home_dir() {
+                sample.home_free = ff_export::disk::free(&home).filter(|n| *n <= super::MAX_BYTES);
             }
         }
         if config.cpu_percent > 0 {
@@ -322,7 +444,9 @@ fn sustained(open: bool, previous: &mut Option<bool>, signal: Option<bool>) -> b
 }
 
 impl State {
-    fn record(&mut self, sample: Sample) {
+    /// Record one sample and return an optional generic notification message
+    /// (at most one per weekly check, never containing personal names or paths).
+    fn record(&mut self, sample: Sample) -> Option<&'static str> {
         let config = self.status.settings;
         let gap =
             self.status.history.first().is_some_and(|last| {
@@ -330,14 +454,29 @@ impl State {
             });
         if gap {
             self.previous_low = None;
+            self.previous_home_low = None;
             self.previous_high = None;
             self.ticks = None;
         }
         let cpu = self.ticks.zip(sample.ticks).and_then(|(a, b)| load(a, b));
         self.ticks = sample.ticks;
-        let low = sample.free.map(|n| n < u64::from(config.minimum_gib) * GIB);
-        let high = cpu.map(|n| n >= config.cpu_percent);
+        let threshold = u64::from(config.minimum_gib) * GIB;
+        let low = (config.minimum_gib > 0)
+            .then(|| sample.free.map(|n| n < threshold))
+            .flatten();
+        let home_low = (config.minimum_gib > 0)
+            .then(|| sample.home_free.map(|n| n < threshold))
+            .flatten();
+        let high = (config.cpu_percent > 0)
+            .then(|| cpu.map(|n| n >= config.cpu_percent))
+            .flatten();
         self.status.low_space = sustained(self.status.low_space, &mut self.previous_low, low) || sample.free == Some(0);
+        let next_home_low = sustained(
+            self.status.home_low_space == Some(true),
+            &mut self.previous_home_low,
+            home_low,
+        ) || sample.home_free == Some(0);
+        self.status.home_low_space = next_home_low.then_some(true);
         self.status.high_cpu = sustained(self.status.high_cpu, &mut self.previous_high, high);
         self.status.history.truncate(HISTORY - 1);
         self.status.history.insert(
@@ -345,6 +484,7 @@ impl State {
             CareMonitorReading {
                 at: sample.at,
                 free: sample.free,
+                home_free: sample.home_free,
                 cpu,
                 free_memory_mib: sample.free_memory_mib,
                 on_battery: sample.on_battery,
@@ -352,6 +492,22 @@ impl State {
             },
         );
         self.status.revision += 1;
+
+        // Weekly check notification: at most one generic message per 7-day period when not deferred.
+        if config.weekly_on() && sample.reason == "checked" {
+            let due = self
+                .status
+                .last_weekly_at
+                .is_none_or(|prev| sample.at.saturating_sub(prev) >= WEEK_MS);
+            if due {
+                self.status.last_weekly_at = Some(sample.at);
+                if self.status.low_space || self.status.home_low_space == Some(true) {
+                    return Some("Computer Care noticed low drive space. Open QuireHut to review.");
+                }
+                return Some("Computer Care finished its weekly check. Open QuireHut to review.");
+            }
+        }
+        None
     }
 }
 
@@ -362,6 +518,7 @@ mod tests {
         Sample {
             at,
             free,
+            home_free: None,
             ticks,
             free_memory_mib: None,
             on_battery: None,
@@ -450,5 +607,72 @@ mod tests {
         monitor.close();
         assert!(monitor.status().history.is_empty());
         assert!(!monitor.status().low_space && !monitor.status().running);
+    }
+
+    #[test]
+    fn weekly_checks_send_at_most_one_generic_notification_per_week_and_monitor_home_drive() {
+        let mut state = State::default();
+        state.status.settings.enabled = true;
+        state.status.settings.weekly = Some(true);
+        state.status.settings.minimum_gib = 5;
+
+        // Deferred during work/quiet/power sends NO notification.
+        let mut deferred = sample(WEEK_MS, None, None);
+        deferred.reason = "work";
+        assert!(state.record(deferred).is_none());
+
+        // First real check in week 1 sends exactly one generic notification.
+        let mut s1 = sample(WEEK_MS + 60_000, Some(10 * GIB), None);
+        s1.home_free = Some(2 * GIB);
+        let msg1 = state.record(s1);
+        assert!(msg1.is_some());
+        let text = msg1.unwrap();
+        assert!(!text.contains('/') && !text.contains('\\'));
+
+        // Subsequent checks within the same week send NO second notification,
+        // and consecutive low home-drive readings raise home_low_space.
+        let mut s2 = sample(WEEK_MS + 120_000, Some(10 * GIB), None);
+        s2.home_free = Some(2 * GIB);
+        assert!(state.record(s2).is_none());
+        assert_eq!(state.status.home_low_space, Some(true));
+
+        // Next week (7+ days later) sends one new notification.
+        let mut s3 = sample(WEEK_MS * 2 + 120_000, Some(10 * GIB), None);
+        s3.home_free = Some(2 * GIB);
+        assert!(state.record(s3).is_some());
+    }
+
+    #[test]
+    fn drive_full_estimate_requires_four_readings_over_fourteen_days_and_labels_as_estimate() {
+        let day = 86_400_000u64;
+        // Fewer than 4 readings -> no estimate.
+        let few = forecast_drive_full(&[(0, 10 * GIB), (7 * day, 15 * GIB), (15 * day, 20 * GIB)], 50 * GIB);
+        assert!(few.days_until_full.is_none());
+
+        // 4 readings over less than 14 days -> no estimate.
+        let short = forecast_drive_full(
+            &[
+                (0, 10 * GIB),
+                (3 * day, 12 * GIB),
+                (6 * day, 14 * GIB),
+                (10 * day, 16 * GIB),
+            ],
+            50 * GIB,
+        );
+        assert!(short.days_until_full.is_none());
+
+        // 4 readings over 15 days growing 1 GiB/day with 30 GiB free -> ~30 days estimate.
+        let ok = forecast_drive_full(
+            &[
+                (0, 10 * GIB),
+                (5 * day, 15 * GIB),
+                (10 * day, 20 * GIB),
+                (15 * day, 25 * GIB),
+            ],
+            30 * GIB,
+        );
+        assert_eq!(ok.days_until_full, Some(30));
+        assert!(ok.estimate_label.to_ascii_lowercase().contains("estimate"));
+        assert!(ok.grew_note.is_some());
     }
 }

@@ -123,7 +123,7 @@ Check suggested repairs before applying them. Changing formats can change the or
 
 **Speed** changes how much new QuireHut work can start. The main processor reading covers the whole computer. **Running apps** can miss short-lived apps. Memory figures use different measures across systems. Some apps lack a reading. Two readings cannot tell you what caused a slowdown. Battery health and charge cycles depend on the laptop and its drivers. Device details may be incomplete, and the number of processors available to QuireHut can differ from the installed count.
 
-**Fix it** estimates cannot reserve space or guarantee that a job will finish. Panel checks stop when hidden. Optional background checks work only while QuireHut is open. Jobs, sleep, quiet hours or missing measurements can delay warnings. There is no automatic cleanup or repair. See [review limits](limits.md#quirehut-computer-care).
+**Fix it** estimates cannot reserve space or guarantee that a job will finish. Panel checks stop when hidden. Optional background checks and weekly checks work only while QuireHut is open (or started quietly at sign-in). Jobs, sleep, quiet hours, battery power or missing measurements can delay checks. Weekly notifications use generic wording without file names or paths, and never delete anything except automatic release you turned on. A "drive full in" estimate appears only after at least four readings over two weeks and is always an estimate. Disk health, battery wear and heat show **Not available** when the system does not report them without administrator rights. Safe user-level repairs never ask for administrator rights. See [review limits](limits.md#quirehut-computer-care).
 
 ## Not fully tested
 

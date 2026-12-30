@@ -117,6 +117,9 @@ fn build(app: &AppHandle) -> tauri::Result<Tray> {
         care.append(&row)?;
         facts.push(row);
     }
+    care.append(&PredefinedMenuItem::separator(app)?)?;
+    care.append(&item("care-check-now", "Check now", true)?)?;
+    care.append(&item("care-open-main", "Open Computer Care", true)?)?;
     let t = Tray {
         menu: Menu::new(app)?,
         care,
@@ -156,6 +159,16 @@ fn build(app: &AppHandle) -> tauri::Result<Tray> {
             return;
         }
         match e.id.as_ref() {
+            "care-check-now" => {
+                let _ = b.care_check_now();
+                show(app);
+                let _ = app.emit_to("main", "app", Event::CareOpen("maintenance".into()));
+                update(app);
+            }
+            "care-open-main" => {
+                show(app);
+                let _ = app.emit_to("main", "app", Event::CareOpen("overview".into()));
+            }
             "show" => show(app),
             "quick-note" => {
                 show(app);

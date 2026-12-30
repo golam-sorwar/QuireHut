@@ -176,6 +176,16 @@ impl Shell for Desktop {
             .body("You have a reminder")
             .show();
     }
+    fn care_notify(&self, summary: &str) {
+        use tauri_plugin_notification::NotificationExt;
+        let _ = self
+            .0
+            .notification()
+            .builder()
+            .title("QuireHut Computer Care")
+            .body(summary)
+            .show();
+    }
     fn emit(&self, event: Event) {
         let _ = self.0.emit("app", event);
     }

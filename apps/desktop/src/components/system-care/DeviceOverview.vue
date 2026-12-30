@@ -11,6 +11,16 @@ const { details, meters } = useDeviceReadings(
   () => props.context.visible && !props.context.busy,
   'overview',
 );
+const health = computed(() => {
+  const d = details.value;
+  const diskHealth = d?.diskHealth ?? 'Not available';
+  const batteryWear =
+    d?.batteryCapacityPercent != null
+      ? `${d.batteryCapacityPercent}% capacity${d.batteryCycles != null ? ` · ${d.batteryCycles} cycles` : ''}`
+      : (d?.batteryCondition ?? 'Not available');
+  const heat = d?.cpuCelsius != null ? `${d.cpuCelsius} °C` : (d?.thermalPressure ?? 'Not available');
+  return { diskHealth, batteryWear, heat };
+});
 const tiles = computed(() => {
   const { cpu, memory, disk, power } = meters.value;
   return [
@@ -85,6 +95,17 @@ const tiles = computed(() => {
       </span>
       <AppIcon name="chevron" :size="14" class="go" />
     </button>
+    <p v-if="details" class="health-bar" data-testid="sc-health-summary">
+      <span
+        >Disk health · <strong>{{ health.diskHealth }}</strong></span
+      >
+      <span
+        >Battery wear · <strong>{{ health.batteryWear }}</strong></span
+      >
+      <span
+        >Heat · <strong>{{ health.heat }}</strong></span
+      >
+    </p>
   </div>
 </template>
 
@@ -93,6 +114,23 @@ const tiles = computed(() => {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 10px;
+}
+.health-bar {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 20px;
+  margin: 0;
+  padding: 8px 14px;
+  font-size: 12px;
+  color: var(--muted);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+}
+.health-bar strong {
+  color: var(--ink);
+  font-weight: 550;
 }
 .tile {
   display: grid;

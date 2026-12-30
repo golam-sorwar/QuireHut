@@ -25,11 +25,12 @@ const minimum = ref<number | ''>(2);
 const maximum = ref<number | ''>(90);
 const quiet = ref(false);
 const mains = ref(false);
+const weekly = ref(false);
 const running = computed(() => status.value?.running === true);
 const decline = computed(() => (props.visible ? fallingSpace(status.value, Date.now()) : null));
 const latest = computed(() => status.value?.history[0]);
 const options = computed<CareMonitorSettings | null>(() => {
-  if (!space.value && !cpu.value) return null;
+  if (!space.value && !cpu.value && !weekly.value) return null;
   if (space.value && (!Number.isInteger(minimum.value) || !minimum.value || minimum.value < 1 || minimum.value > 16_384))
     return null;
   if (cpu.value && (!Number.isInteger(maximum.value) || !maximum.value || maximum.value < 10 || maximum.value > 100)) return null;
@@ -40,6 +41,7 @@ const options = computed<CareMonitorSettings | null>(() => {
     cpuPercent: cpu.value ? Number(maximum.value) : 0,
     mainsOnly: mains.value,
     quiet: quiet.value,
+    ...(weekly.value ? { weekly: true } : {}),
   };
 });
 
@@ -56,6 +58,7 @@ function edit() {
   maximum.value = values.cpuPercent || 90;
   mains.value = values.mainsOnly;
   quiet.value = values.quiet;
+  weekly.value = !!values.weekly;
   editing.value = true;
 }
 watch(
@@ -213,6 +216,10 @@ function summary(reading: CareMonitorReading) {
         </div>
       </div>
       <div class="care-actions">
+        <label class="row"
+          ><input v-model="weekly" type="checkbox" :disabled="busy" data-testid="sc-background-weekly" />Weekly check notification
+          (at most once a week)</label
+        >
         <label class="row"><input v-model="quiet" type="checkbox" :disabled="busy" />Pause 22:00–07:00 local</label>
         <label class="row"><input v-model="mains" type="checkbox" :disabled="busy" />External power only</label>
       </div>
@@ -241,12 +248,21 @@ function summary(reading: CareMonitorReading) {
     <template v-if="status && running">
       <div class="care-actions hint">
         <span>{{ status.settings.intervalMinutes }} min</span>
-        <span v-if="status.settings.minimumGiB">Below {{ status.settings.minimumGiB }} GiB</span>
+        <span v-if="status.settings.minimumGiB">Below {{ status.settings.minimumGiB }} GiB (work &amp; home drive)</span>
         <span v-if="status.settings.cpuPercent">CPU ≥ {{ status.settings.cpuPercent }}%</span>
+        <span v-if="status.settings.weekly">Weekly check on</span>
         <span v-if="status.settings.quiet">Quiet 22:00–07:00</span>
         <span v-if="status.settings.mainsOnly">External power only</span>
       </div>
-      <div v-if="status.lowSpace || status.highCpu" class="care-actions note warn" data-testid="sc-background-warning">
+      <div v-if="status.forecast" class="care-note" data-testid="sc-drive-forecast">
+        <strong>{{ status.forecast.estimateLabel }}</strong>
+        <p v-if="status.forecast.grewNote" class="hint">{{ status.forecast.grewNote }}</p>
+      </div>
+      <div
+        v-if="status.lowSpace || status.homeLowSpace || status.highCpu"
+        class="care-actions note warn"
+        data-testid="sc-background-warning"
+      >
         <AppIcon name="warning" :size="18" />
         <span v-if="status.lowSpace">Low temporary space</span>
         <span v-if="status.highCpu">High CPU use</span>

@@ -612,6 +612,27 @@ impl Broker {
     pub fn care_monitor(&self) -> crate::CareMonitorStatus {
         self.monitor.status()
     }
+    pub fn care_check_now(&self) -> crate::CareMonitorStatus {
+        self.monitor.check_now(self)
+    }
+    pub(crate) fn saved_care_readings(&self) -> Vec<(u64, u64)> {
+        self.lock()
+            .settings
+            .care_readings
+            .iter()
+            .map(|r| (r.at, r.logical))
+            .collect()
+    }
+    pub(crate) fn maybe_auto_release_caches(&self) {
+        let days = self.lock().settings.care_auto_release_days;
+        if let Some(days) = days {
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64;
+            let _ = self.cleanup.release_expired(self, days, now_ms);
+        }
+    }
     pub(crate) fn scratch_place(&self) -> ScratchPlace {
         let chosen = read::<PathBuf>(&self.config().join("scratch.json"));
         let used = self.places().last().map(|p| p.0.clone());

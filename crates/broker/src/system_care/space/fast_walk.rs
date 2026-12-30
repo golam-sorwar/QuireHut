@@ -13,7 +13,7 @@ use std::{
         atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
         Mutex,
     },
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{SystemTime, UNIX_EPOCH},
 };
 use ts_rs::TS;
 
@@ -894,6 +894,7 @@ impl MapSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{Duration, Instant};
 
     fn single_thread_walk(root: &Path) -> (usize, u64) {
         let mut stack = vec![root.to_path_buf()];
