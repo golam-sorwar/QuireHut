@@ -187,6 +187,41 @@ afterEach(() => {
   unsaved.clear();
 });
 
+function watchable() {
+  const video = document.createElement('video');
+  video.play = vi.fn(async () => undefined);
+  Object.defineProperties(video, {
+    srcObject: { value: null, writable: true },
+    readyState: { value: 2 },
+    videoWidth: { value: 400, writable: true },
+    videoHeight: { value: 200, writable: true },
+  });
+  const context = { fillStyle: '', fillRect: vi.fn(), drawImage: vi.fn() };
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(() => context as never);
+  const oldCapture = HTMLCanvasElement.prototype.captureStream;
+  const capture = vi.fn(() => new Stream([new Track('video')]) as unknown as MediaStream);
+  HTMLCanvasElement.prototype.captureStream = capture;
+  const ticks: { onmessage: (() => void) | null; postMessage: ReturnType<typeof vi.fn>; terminate: ReturnType<typeof vi.fn> }[] =
+    [];
+  vi.stubGlobal(
+    'Worker',
+    class {
+      onmessage: (() => void) | null = null;
+      postMessage = vi.fn();
+      terminate = vi.fn();
+      constructor() {
+        ticks.push(this);
+      }
+    },
+  );
+  const cleanup = () => {
+    HTMLCanvasElement.prototype.captureStream = oldCapture;
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  };
+  return { video, ticks, capture, cleanup };
+}
+
 describe('what the web view offers', () => {
   it('keeps each control unavailable with a reason when its part is missing', () => {
     const none = support({ ...world().host, devices: undefined, Recorder: undefined });
@@ -560,11 +595,12 @@ describe('an area of the screen', () => {
       return context as never;
     });
     HTMLCanvasElement.prototype.captureStream = () => new Stream([track]) as unknown as MediaStream;
-    const ticks: { onmessage: (() => void) | null; terminate: () => void }[] = [];
+    const ticks: { onmessage: (() => void) | null; postMessage: ReturnType<typeof vi.fn>; terminate: () => void }[] = [];
     vi.stubGlobal(
       'Worker',
       class {
         onmessage: (() => void) | null = null;
+        postMessage = vi.fn();
         terminate = vi.fn();
         constructor() {
           ticks.push(this);
@@ -573,6 +609,7 @@ describe('an area of the screen', () => {
     );
     const screen = await watchScreen(new Stream([new Track('video')]) as unknown as MediaStream, video);
     const part = screen.cut({ x: 11, y: 20, w: 101, h: 51 });
+    expect(ticks[0]!.postMessage).toHaveBeenCalledWith(30);
     expect([made!.width, made!.height]).toEqual([100, 50]);
     const before = drawn.length;
     await vi.advanceTimersByTimeAsync(1000);
@@ -588,6 +625,40 @@ describe('an area of the screen', () => {
     expect(track.readyState).toBe('ended');
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it('a framed recording never uses a timer of the page', async () => {
+    const w = watchable();
+    const interval = vi.spyOn(window, 'setInterval');
+    const screen = await watchScreen(new Stream([new Track('video')]) as unknown as MediaStream, w.video);
+    const part = screen.frame!({ width: 320, height: 180, fps: 24, fit: 'fit' });
+    expect(interval).not.toHaveBeenCalled();
+    expect(w.ticks[0]!.postMessage).toHaveBeenCalledWith(24);
+    part.close();
+    w.cleanup();
+  });
+
+  it('a chosen rate of 60 reaches the worker', async () => {
+    const w = watchable();
+    const screen = await watchScreen(new Stream([new Track('video')]) as unknown as MediaStream, w.video);
+    const framed = screen.frame!({ width: 320, height: 180, fps: 60, fit: 'fit' });
+    expect(w.ticks[0]!.postMessage).toHaveBeenCalledWith(60);
+    expect(w.capture).toHaveBeenCalledWith(60);
+    const cut = screen.cut({ x: 0, y: 0, w: 100, h: 100 }, 60);
+    expect(w.ticks[1]!.postMessage).toHaveBeenCalledWith(60);
+    expect(w.capture).toHaveBeenCalledWith(60);
+    framed.close();
+    cut.close();
+    w.cleanup();
+  });
+
+  it('closing ends the worker', async () => {
+    const w = watchable();
+    const screen = await watchScreen(new Stream([new Track('video')]) as unknown as MediaStream, w.video);
+    const part = screen.frame!({ width: 320, height: 180, fps: 30, fit: 'fit' });
+    part.close();
+    expect(w.ticks[0]!.terminate).toHaveBeenCalled();
+    w.cleanup();
   });
 });
 

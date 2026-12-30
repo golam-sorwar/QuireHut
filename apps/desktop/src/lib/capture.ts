@@ -26,7 +26,7 @@ export interface Screen {
   /** Width and height of that frame. */
   size(): [number, number];
   /** A picture that goes on showing only this part of the screen. */
-  cut(area: Area): Part;
+  cut(area: Area, fps?: number): Part;
   /** Scales and frames the source (or an area of it) into exact output dimensions and frame rate. */
   frame?(options: FrameOptions): Part;
   close(): void;
@@ -63,7 +63,7 @@ export function watchScreen(stream: MediaStream, video = document.createElement(
   const screen: Screen = {
     close,
     size: () => [video.videoWidth, video.videoHeight],
-    cut(area) {
+    cut(area, fps = 30) {
       // Video encoders need even sides.
       const even = (v: number) => Math.max(2, Math.round(v) & ~1),
         x = Math.round(area.x),
@@ -71,6 +71,7 @@ export function watchScreen(stream: MediaStream, video = document.createElement(
         canvas = document.createElement('canvas'),
         w = (canvas.width = even(area.w)),
         h = (canvas.height = even(area.h)),
+        rate = Math.max(1, Math.min(60, Math.round(fps))),
         context = canvas.getContext('2d');
       if (!context) throw new Error('no canvas');
       const draw = () => {
@@ -80,9 +81,10 @@ export function watchScreen(stream: MediaStream, video = document.createElement(
         context.drawImage(video, x, y, w, h, 0, 0, w, h);
       };
       draw();
-      const track = canvas.captureStream(30).getVideoTracks()[0]!;
+      const track = canvas.captureStream(rate).getVideoTracks()[0]!;
       const ticks = new Worker(new URL('./ticks.worker.ts', import.meta.url), { type: 'module' });
       ticks.onmessage = draw;
+      ticks.postMessage(rate);
       return {
         track,
         close() {
@@ -118,11 +120,13 @@ export function watchScreen(stream: MediaStream, video = document.createElement(
       };
       draw();
       const track = canvas.captureStream(fps).getVideoTracks()[0]!;
-      const interval = window.setInterval(draw, Math.max(16, Math.round(1000 / fps)));
+      const ticks = new Worker(new URL('./ticks.worker.ts', import.meta.url), { type: 'module' });
+      ticks.onmessage = draw;
+      ticks.postMessage(fps);
       return {
         track,
         close() {
-          clearInterval(interval);
+          ticks.terminate();
           track.stop();
         },
       };
@@ -792,7 +796,7 @@ export function createRecorder(h: Host, sink: Sink, clock: () => number = () => 
           state.note =
             'This system records the shared picture as it is. The preset’s size and frame rate could not be applied here.';
         } else if (chosenArea) {
-          cut = seen.cut(chosenArea);
+          cut = seen.cut(chosenArea, plan.fps);
           state.actual = { width: plan.width, height: plan.height, fps: plan.fps, mime: format.mime };
         } else {
           state.actual = { width: plan.width, height: plan.height, fps: plan.fps, mime: format.mime };
