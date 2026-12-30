@@ -80,6 +80,7 @@ function last() {
 }
 
 function onKeydown(event: KeyboardEvent) {
+  if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
   if (event.key === 'ArrowRight') {
     event.preventDefault();
     step(event, 1);
@@ -121,18 +122,19 @@ function onKeydown(event: KeyboardEvent) {
   display: flex;
   align-items: center;
   min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: thin;
 }
 .tab-strip.underline {
   gap: 12px;
   padding: 0 12px;
   border-bottom: 1px solid var(--line);
-  overflow-x: auto;
-  scrollbar-width: thin;
   flex: none;
 }
 .tab-strip.toolbar {
   gap: 2px;
-  flex: none;
+  flex: 0 1 auto;
 }
 .tab-item {
   flex: none;

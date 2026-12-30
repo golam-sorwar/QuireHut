@@ -64,6 +64,9 @@ fn routes_page_edit_and_reset_records_without_logging_values() {
     assert!(ask(p, "GET", "/items", "").contains("\"b\""));
     assert!(!ask(p, "GET", "/items", "").contains("changed"));
     ask(p, "GET", "/items/synthetic-secret?token=synthetic-secret", "");
+    let missing_row = &server.status()["activity"][0];
+    assert_eq!(missing_row["status"], 404);
+    assert_eq!(missing_row["decision"]["matched"], 2);
     assert!(!server.status().to_string().contains("synthetic-secret"));
 }
 #[test]
@@ -249,10 +252,55 @@ fn the_first_route_matching_all_fields_wins_without_retaining_request_values() {
     assert!(send("A%20B", "delivery", "West+Coast", "{}").ends_with("second"));
     assert!(send("A%20B", "delivery", "East", body).ends_with("default"));
     let activity = m.status();
-    assert_eq!(activity["activity"].as_array().unwrap().len(), 5);
-    for value in ["000127", "pickup", "West", "A%20B", "East", "delivery"] {
+    let entries = activity["activity"].as_array().unwrap();
+    assert_eq!(entries.len(), 5);
+    assert_eq!(
+        entries[4]["decision"],
+        json!({"matched": 1, "conditions": 4, "firstMiss": null})
+    );
+    for (entry, (matched, count, condition, source)) in entries.iter().zip([
+        (3, 0, 2, "query"),
+        (2, 1, 4, "body"),
+        (2, 1, 1, "path"),
+        (2, 1, 3, "header"),
+    ]) {
+        assert_eq!(
+            entry["decision"],
+            json!({
+                "matched": matched, "conditions": count,
+                "firstMiss": {"route": 1, "condition": condition, "source": source}
+            })
+        );
+    }
+    for value in [
+        "000127", "pickup", "West", "A%20B", "East", "delivery", "region", "X-Mode", "sku",
+    ] {
         assert!(!activity.to_string().contains(value));
     }
+}
+
+#[test]
+fn unmatched_requests_explain_the_path_method_or_first_failed_condition_without_echoing_input() {
+    let route = fixed("/orders/:id", "answer", vec![conditional("query", "region", "demo")]);
+    let server = Mock::start(0, vec![route], vec![]).unwrap();
+    for (method, target, reason) in [
+        ("POST", "/private", "path"),
+        ("GET", "/orders/private", "method"),
+        ("POST", "/orders/private?region=private", "condition"),
+    ] {
+        assert!(ask(server.port(), method, target, "private").contains("No matching route"));
+        let status = server.status();
+        let entry = &status["activity"][0];
+        assert_eq!(entry["decision"]["reason"], reason);
+        assert_eq!(entry["status"], 404);
+        for value in ["private", "region", "demo", "synthetic-secret"] {
+            assert!(!status.to_string().contains(value));
+        }
+    }
+    assert_eq!(
+        server.status()["activity"][0]["decision"]["firstMiss"],
+        json!({"route":1, "condition":1, "source":"query"})
+    );
 }
 
 #[test]

@@ -110,6 +110,11 @@ it('sends only an opaque save grant with the answer id', async () => {
   const send = vi.spyOn(bridge, 'call').mockResolvedValueOnce({ grant: 'destination' }).mockResolvedValueOnce(true);
   const w = mount(AnswerViewer, { props: { response: { ...reply, more: false }, environment: 'local', tab: 'Body' } });
   await w.get('button.download').trigger('click');
+  expect(w.get('[role="dialog"]').text()).toContain('passwords');
+  await w.get('button[autofocus]').trigger('click');
+  expect(send).not.toHaveBeenCalled();
+  await w.get('button.download').trigger('click');
+  await w.get('button.danger').trigger('click');
   await flushPromises();
   expect(send).toHaveBeenNthCalledWith(1, 'pickSave', { name: 'answer.txt' });
   expect(send).toHaveBeenNthCalledWith(2, 'apiStudio', { ask: { act: 'download', id: 'a', grant: 'destination' } });
@@ -154,6 +159,29 @@ it('loads recent metadata without request references and clears it only when con
   await flushPromises();
   expect(send).toHaveBeenNthCalledWith(2, 'apiStudio', { ask: { act: 'clearHistory' } });
   expect(w.text()).toContain('No requests');
+  w.unmount();
+});
+it('distinguishes interrupted writes from incomplete HTTP replies without inventing missing measurements', async () => {
+  const { default: ApiHistory } = await import('@/components/devtools/api/ApiHistory.vue');
+  const row = { method: 'POST', at: 1700000000000, local: true, elapsed: null, bytes: null, status: null };
+  vi.spyOn(bridge, 'call').mockResolvedValueOnce({
+    enabled: true,
+    saved: true,
+    entries: [
+      { ...row, outcome: 'uncertain' },
+      { ...row, outcome: 'incomplete', status: 201 },
+    ],
+  });
+  const w = mount(ApiHistory);
+  await flushPromises();
+  expect(w.text()).toContain('May have been applied');
+  expect(w.text()).not.toMatch(/0 ms|0 B|NaN|undefined/);
+  await w.get('[aria-label="Search history"]').setValue('incomplete');
+  const found = w.findAll('button.branch');
+  expect(found).toHaveLength(1);
+  await found[0]!.trigger('click');
+  expect(w.get('.details').text()).toContain('201');
+  expect(w.get('.details').text()).toContain('incomplete body');
   w.unmount();
 });
 it('explains how to restore history when recent items are disabled', async () => {

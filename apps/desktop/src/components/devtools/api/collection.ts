@@ -2,10 +2,53 @@ import type { ApiField } from '@/bindings/ApiField';
 import type { ApiProject } from '@/bindings/ApiProject';
 import type { ApiRequest } from '@/bindings/ApiRequest';
 import { readJson } from '@/lib/exact_json';
-import { methods, projectProblem, prepare, readyRequest, snippets } from './request';
+import { methods, projectProblem, prepare, readyRequest, serializable, snippets, usedVariables } from './request';
 
 /** This is the entire import response. Raw file data stays in the worker. */
 export type Collection = { project: ApiProject; skippedScripts: number; omitted: number; warnings: string[]; skipped?: string[] };
+
+/** Add only requests. An imported template must not pick up a secret or a captured value from this project. */
+export function appendRequests(
+  project: ApiProject,
+  source: ApiProject,
+  secrets: readonly string[],
+  captures: ReadonlyMap<number, Map<string, string>>,
+) {
+  const existing = new Set(project.environments.flatMap((env) => env.variables.map((v) => v.name.trim())));
+  for (const values of captures.values()) for (const name of values.keys()) existing.add(name);
+  for (const list of project.checks ?? []) for (const check of list) if (check.kind === 'capture') existing.add(check.value);
+  for (const request of project.requests) for (const name of usedVariables(request)) existing.add(name);
+  if (
+    source.requests.some((request) => usedVariables(request).some((name) => existing.has(name))) ||
+    source.checks?.some((list) => list.some((check) => check.kind === 'capture' && existing.has(check.value))) ||
+    project.groups?.some((group) => !group.path.length && group.signIn && group.signIn.kind !== 'none')
+  )
+    return 'The requests could share variables or sign-in. Use a separate project or rename the variables first.';
+  if (source.folders?.some((path) => path.length >= 32) || source.groups?.length)
+    return 'These folders cannot fit inside a new folder. Import into a separate project instead.';
+
+  const taken = new Set([...(project.folders ?? []).map((path) => path[0]), ...(project.groups ?? []).map((g) => g.path[0])]);
+  let folder = 'Imported';
+  for (let n = 2; taken.has(folder); n++) folder = 'Imported ' + n;
+  const additions = {
+    requests: [...project.requests, ...source.requests],
+    folders: [
+      ...project.requests.map((_, i) => project.folders?.[i] ?? []),
+      ...source.requests.map((_, i) => [folder, ...(source.folders?.[i] ?? [])]),
+    ],
+    checks: [
+      ...project.requests.map((_, i) => project.checks?.[i] ?? []),
+      ...source.requests.map((_, i) => source.checks?.[i] ?? []),
+    ],
+  };
+  const combined = { ...project, ...additions, format: 2 };
+  const problem = projectProblem(combined, secrets);
+  if (problem) return problem;
+  if (new TextEncoder().encode(JSON.stringify(serializable(combined), null, 2)).length > 4 << 20)
+    return 'The combined project is too large. Keep it under 4 MiB or import separately.';
+  Object.assign(project, additions);
+}
+
 export const formats = {
   Postman: '.postman_collection.json',
   OpenAPI: '.openapi.json',
@@ -53,7 +96,7 @@ function apiBody(r: ApiRequest) {
   return { content: { [mime]: { example } } };
 }
 
-export function exportCollection(project: ApiProject, format: Format, environment = 0) {
+export function exportCollection(project: ApiProject, format: Format, environment = 0, guideRequests?: ReadonlySet<number>) {
   if (projectProblem(project)) throw Error('Remove secrets from the project before exporting.');
   const env = project.environments[environment]!;
   const requests = project.requests.map((_, i) => {
@@ -148,7 +191,9 @@ export function exportCollection(project: ApiProject, format: Format, environmen
       })
       .join('\n\n');
   }
-  const sections = requests.map(({ r, address, folder }) => {
+  const included = guideRequests ? requests.filter((_, i) => guideRequests.has(i)) : requests;
+  if (!included.length) return '';
+  const sections = included.map(({ r, address, folder }) => {
     const title = [...folder, r.name].join(' / ');
     const lines = [
       r.method + ' ' + address,
@@ -162,7 +207,9 @@ export function exportCollection(project: ApiProject, format: Format, environmen
     const description = r.description ?? '';
     return format === 'HTML'
       ? '<h2>' + escapeText(title) + '</h2><p>' + escapeText(description) + '</p><pre>' + escapeText(lines) + '</pre>'
-      : '## ' + heading(title) + '\n\n' + heading(description) + '\n\n    ' + lines.replace(/\r\n?|\n/g, '\n    ');
+      : ['## ' + heading(title), heading(description), '    ' + lines.replace(/\r\n?|\n/g, '\n    ')]
+          .filter(Boolean)
+          .join('\n\n');
   });
   if (format === 'HTML') {
     const title = escapeText(project.name);

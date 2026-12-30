@@ -3,11 +3,15 @@ import { onActivated, onDeactivated, computed, ref, watch, onBeforeUnmount, next
 import AppIcon from '../AppIcon.vue';
 import StudioEditor from './StudioEditor.vue';
 import StudioOptions from './StudioOptions.vue';
+import LineInspection from './LineInspection.vue';
+import PatchPanel from './PatchPanel.vue';
+import RecipeBar from './RecipeBar.vue';
 import Explorer from './Explorer.vue';
 import Grid from './Grid.vue';
 import { modes, type Mode } from '@/lib/studio/engine';
 import { session } from '@/lib/studio/session';
-import { defaults, repair, checkSize, offsetForLineColumn, path, type Branch } from '@/lib/studio/document';
+import { defaults, parse, repair, checkSize, limit, offsetForLineColumn, path, type Branch } from '@/lib/studio/document';
+import { schemaFor } from '@/lib/studio/schema';
 import { languages } from '@/lib/studio/models';
 import { call, asError } from '@/lib/bridge';
 import { bytes, explain, plural } from '@/lib/format';
@@ -44,6 +48,8 @@ const editor = ref<InstanceType<typeof StudioEditor>>(),
 const status = ref(''),
   note = ref(0),
   settings = ref(false),
+  showRecipe = ref(true),
+  optionsPanel = ref<HTMLElement>(),
   wrap = ref(false),
   size = ref(13),
   sync = ref(false),
@@ -58,6 +64,8 @@ const saving = ref(false),
   search = ref(false),
   findBox = ref<HTMLInputElement>();
 const review = ref<ReturnType<typeof repair>>(),
+  pastePatch = ref(false),
+  showPatched = ref(false),
   diff = ref(0),
   side = ref(false),
   compact = ref(true),
@@ -77,14 +85,16 @@ const icon: Record<Mode, IconName> = {
   Table: 'table',
 };
 const extensions = ['ts', 'dart', 'php', 'sql', 'json', 'py', 'go', 'rs', 'cs', 'java', 'kt', 'swift'];
+const patch = computed(() => mode.value === 'Compare' && o.value.patch && o.value.compare === 'Semantic' && !o.value.matchKey);
+const makesJson = computed(() => ['transform', 'samples'].includes(formatName.value));
 const ext = computed(() =>
   mode.value === 'Generate Code'
     ? extensions[languages.indexOf(o.value.target)]
-    : mode.value === 'Convert'
+    : mode.value === 'Convert' && !makesJson.value
       ? o.value.to
       : mode.value === 'Table'
         ? 'csv'
-        : mode.value === 'Compare' && !(o.value.patch && o.value.compare === 'Semantic' && !o.value.matchKey)
+        : mode.value === 'Compare' && !patch.value
           ? 'diff'
           : 'json',
 );
@@ -119,17 +129,18 @@ function route(id: string) {
   mode.value = id === 'codegen' ? 'Generate Code' : id === 'compare' ? 'Compare' : 'Format';
 }
 function inspectResponse(body: string) {
-  update(body);
+  if (!update(body)) return;
   file.value = undefined;
   reverse.value = false;
   mode.value = 'Tree';
 }
 defineExpose({ dirty, route, inspectResponse });
 watch([reverse, formatName], () => {
+  if (makesJson.value) reverse.value = false;
   o.value.from = reverse.value ? formatName.value : 'json';
   o.value.to = reverse.value ? 'json' : formatName.value;
 });
-watch([mode, source, secondary], () => {
+watch([mode, source, secondary, () => o.value.recipe], () => {
   review.value = undefined;
   status.value = '';
   diff.value = 0;
@@ -140,18 +151,35 @@ watch(source, () => {
 });
 watch(mode, () => {
   settings.value = false;
+  pastePatch.value = false;
   if (!['Generate Code', 'Compare'].includes(mode.value)) o.value.scope = -1;
 });
 watch(r, () => {
   diff.value = 0;
   note.value = 0;
 });
+watch(
+  [source, secondary, patch, () => o.value.scope, () => o.value.mergePatch, r],
+  () => {
+    showPatched.value = false;
+  },
+  { flush: 'sync' },
+);
+function applyPatch() {
+  if (!patch.value || !showPatched.value || !r.value.applied || busy.value || stale.value) return;
+  update(r.value.applied);
+}
+function applyPastedPatch(before: string, result: string) {
+  if (!pastePatch.value || source.value !== before || !result) return;
+  pastePatch.value = false;
+  update(result);
+}
 function update(text: string) {
   try {
     checkSize(text);
   } catch (e) {
     status.value = errorText(e);
-    return;
+    return false;
   }
   history.value.unshift({
     text: source.value,
@@ -164,6 +192,7 @@ function update(text: string) {
   source.value = text;
   void nextTick(() => editor.value?.reset());
   review.value = undefined;
+  return true;
 }
 function swap() {
   try {
@@ -194,6 +223,7 @@ function undo() {
   }
 }
 function useOutput() {
+  if (!r.value.output || busy.value || stale.value) return;
   try {
     checkSize(r.value.output);
   } catch (e) {
@@ -201,10 +231,14 @@ function useOutput() {
     return;
   }
   update(r.value.output);
-  if (mode.value === 'Convert') reverse.value = !reverse.value;
+  if (mode.value === 'Convert') {
+    if (makesJson.value) mode.value = 'Format';
+    else reverse.value = !reverse.value;
+  }
 }
 function example() {
-  update(examples);
+  const asSchema = mode.value === 'Convert' && o.value.to === 'samples' && !o.value.sampleTemplate;
+  update(asSchema ? schemaFor(parse(examples).root) : examples);
   secondary.value = examples.replace('Atlas', 'Orion');
   file.value = undefined;
   reverse.value = false;
@@ -231,34 +265,45 @@ function scope(id: number, m: Mode) {
   o.value.scope = id;
   mode.value = m;
 }
+const inspection = ref<{ id: number; file: OpenedFile }>();
+let loadId = 0;
 async function load(files: OpenedFile[]) {
   const f = files[0];
   if (!f || files.length !== 1) {
     if (files.length) status.value = 'Choose one file at a time.';
     return;
   }
+  const id = ++loadId;
+  const suffix = f.name.split('.').pop()?.toLowerCase();
+  if (f.bytes > limit && (suffix === 'jsonl' || suffix === 'ndjson')) {
+    status.value = '';
+    inspection.value = { id, file: f };
+    return;
+  }
+  inspection.value = undefined;
   const original = source.value;
   try {
     const data = await invokeDevTool<{ text: string }>('devtools.open', {}, [f.handle]);
+    if (id !== loadId) return;
     if (source.value !== original) {
       status.value = 'The input changed. Open the file again.';
       return;
     }
     update(data.text);
     file.value = f;
-    const suffix = f.name.split('.').pop()?.toLowerCase();
     if (suffix && ['yaml', 'yml', 'xml', 'csv', 'toml', 'jsonl', 'ndjson'].includes(suffix)) {
       formatName.value = suffix === 'yml' ? 'yaml' : suffix === 'ndjson' ? 'jsonl' : suffix;
       reverse.value = true;
       mode.value = 'Convert';
     } else reverse.value = false;
   } catch (e) {
-    status.value = explain(asError(e)).title;
+    if (id === loadId) status.value = explain(asError(e)).title;
   }
 }
 async function open() {
   try {
-    await load(await call('pickFiles', { many: false, kinds: ['file'], only: ['json', 'geojson', 'topojson', 'txt'] }));
+    const only = ['json', 'jsonl', 'ndjson', 'geojson', 'topojson', 'txt'];
+    await load(await call('pickFiles', { many: false, kinds: ['file'], only }));
   } catch (e) {
     status.value = explain(asError(e)).title;
   }
@@ -276,15 +321,13 @@ watch(
 );
 onBeforeUnmount(release);
 async function copy(text: string) {
-  try {
-    status.value = (await copyText(text)) ? 'Copied to clipboard.' : 'Could not copy.';
-  } catch {
-    status.value = 'Could not copy.';
-  }
+  const recipe = o.value.recipe;
+  const copied = await copyText(text).catch(() => false);
+  if (recipe === o.value.recipe) status.value = copied ? 'Copied to clipboard.' : 'Could not copy.';
 }
 const content = () => grid.value?.exportCsv() ?? r.value.output;
 async function save() {
-  if (saving.value || !r.value.output) return;
+  if (saving.value || !r.value.output || showPatched.value) return;
   saving.value = true;
   try {
     const text = content(),
@@ -317,6 +360,19 @@ function locate(n: number, col = 1, right = false) {
 }
 function diagnostic() {
   const m = r.value.error.match(/Line (\d+), column (\d+)/);
+  if (r.value.schemaError) {
+    settings.value = true;
+    void nextTick(() => {
+      const field = optionsPanel.value?.querySelector('textarea');
+      if (!field) return;
+      field.focus();
+      const offset = m ? errorOffset(+m[1]!, +m[2]!, field.value) : 0;
+      field.setSelectionRange(offset, offset);
+    });
+    return;
+  }
+  const at = r.value.locations[note.value];
+  if (isFormat.value && o.value.schema && at !== undefined) return editor.value?.revealSource(at);
   if (m) locate(+m[1]!, +m[2]!, r.value.error.startsWith('Right'));
 }
 function showFind() {
@@ -369,9 +425,24 @@ const counts = computed(() => {
 });
 const current = computed(() => r.value.diffs[diff.value]);
 const scopeRow = computed(() => r.value.rows[o.value.scope]);
+const lists = computed(() => {
+  const choices = [];
+  const transform = mode.value === 'Convert';
+  let candidates = 0;
+  for (const row of r.value.rows) {
+    if (row.depth && row.kind === 'array' && r.value.rows[row.id + 1]?.kind === 'object' && row.count) {
+      if (++candidates > 200) break;
+      if (transform && row.depth > 64) continue;
+      const label = path(r.value.rows, row, transform, transform ? 2048 : Infinity);
+      if (!label) continue;
+      choices.push({ id: row.id, label: transform ? label : label.slice(0, 160), count: row.count });
+    }
+  }
+  return choices;
+});
 // Colouring each line is for reading. A very long comparison stays plain text, which draws much faster.
 const changes = computed(() =>
-  r.value.output.length > 48000
+  patch.value || r.value.output.length > 48000
     ? undefined
     : r.value.output
         .split('\n')
@@ -416,6 +487,7 @@ function replaceAll() {
       </button>
       <slot name="size" />
     </div>
+    <LineInspection v-if="inspection" :key="inspection.id" :file="inspection.file" @close="inspection = undefined" />
     <div class="deck">
       <nav ref="modeNav" class="bar modes" role="tablist" aria-label="JSON modes">
         <button
@@ -451,6 +523,9 @@ function replaceAll() {
             <option :value="0">Tab</option>
             <option v-for="n in 8" :key="n" :value="n">{{ n }} spaces</option>
           </select>
+          <button aria-label="Paste a patch" aria-haspopup="dialog" :disabled="!source" @click="pastePatch = true">
+            Paste a patch…
+          </button>
         </template>
         <template v-if="mode === 'Generate Code'">
           <div class="seg">
@@ -481,18 +556,47 @@ function replaceAll() {
           <button :disabled="!!scopeRow" @click="swap"><AppIcon name="convert" :size="15" />Swap</button>
           <label><input class="switch" type="checkbox" v-model="compact" /> Changes only</label>
         </template>
-        <button v-if="scopeRow" class="active-scope" @click="o.scope = -1" title="Use whole document">
+        <label v-if="mode === 'Table' && lists.length"
+          >Records
+          <select v-model="o.scope" aria-label="List of records" style="max-width: 16em">
+            <option :value="-1">Whole document</option>
+            <option v-for="list in lists" :key="list.id" :value="list.id">{{ list.label }} ({{ list.count }})</option>
+          </select>
+        </label>
+        <button v-else-if="scopeRow" class="active-scope" @click="o.scope = -1" title="Use whole document">
           {{ path(r.rows, scopeRow) || '$' }} ×
         </button>
         <template v-if="mode === 'Convert'">
-          <button @click="reverse = !reverse" title="Reverse conversion">
+          <button v-if="!makesJson" @click="reverse = !reverse" title="Reverse conversion">
             <AppIcon name="convert" :size="15" />{{ reverse ? 'To JSON ←' : 'JSON →' }}
           </button>
           <select v-model="formatName" aria-label="Other format">
             <option v-for="f in ['yaml', 'toml', 'xml', 'csv', 'jsonl']" :key="f" :value="f">
               {{ f === 'jsonl' ? 'JSON Lines' : f.toUpperCase() }}
             </option>
+            <option value="transform">Transform</option>
+            <option value="samples">Sample data</option>
           </select>
+          <button v-if="o.to === 'transform'" :aria-expanded="showRecipe" @click="showRecipe = !showRecipe">
+            {{ showRecipe ? 'Hide recipe' : 'Show recipe' }}
+          </button>
+          <template v-if="o.to === 'samples'">
+            <label
+              >Input
+              <select v-model="o.sampleTemplate" aria-label="Sample source">
+                <option :value="false">Local JSON Schema</option>
+                <option :value="true">JSON template</option>
+              </select>
+            </label>
+            <label
+              >Count <input v-model.number="o.sampleCount" type="number" aria-label="Sample count" min="1" max="1000"
+            /></label>
+            <label>Seed <input v-model.number="o.seed" type="number" aria-label="Sample seed" min="0" max="4294967295" /></label>
+            <span class="hint"
+              >{{ o.sampleTemplate ? 'Uses field names and types, not values.' : 'Local 2020-12 subset only.' }} Makes a list of
+              up to 1,000 samples.</span
+            >
+          </template>
         </template>
         <span v-if="mode === 'Graph' || mode === 'Tree'" class="hint"
           >{{ plural(r.rows.length, 'value') }} · Select a node to reveal it in the source</span
@@ -514,7 +618,14 @@ function replaceAll() {
           <AppIcon name="sliders" :size="15" />Options
         </button>
       </div>
-      <div v-if="settings" id="json-studio-options" class="bar options">
+      <RecipeBar
+        v-if="mode === 'Convert' && o.to === 'transform' && showRecipe"
+        v-model="o.recipe"
+        :preview="r.recipePreview"
+        :lists="lists"
+        @copy="copy"
+      />
+      <div v-if="settings" id="json-studio-options" ref="optionsPanel" class="bar options">
         <StudioOptions v-model="o" :mode="mode">
           <label
             >Font
@@ -632,7 +743,7 @@ function replaceAll() {
           :wrap="wrap"
           :rows="r.rows"
           :text="source"
-          :error="r.error.startsWith('Right') ? '' : r.error"
+          :error="r.schemaError || r.error.startsWith('Right') ? '' : r.error"
           @change="source = $event"
           @cursor="
             (l, c) => {
@@ -677,7 +788,9 @@ function replaceAll() {
                 : mode === 'Format'
                   ? 'Result'
                   : mode === 'Convert'
-                    ? o.to.toUpperCase()
+                    ? makesJson
+                      ? 'JSON preview'
+                      : o.to.toUpperCase()
                     : mode
           }}</strong>
           <span class="grow" />
@@ -689,12 +802,22 @@ function replaceAll() {
           >
             <AppIcon name="undo" :size="15" /><span class="word">Use as input</span>
           </button>
-          <button class="accent" data-testid="copy-output-btn" :disabled="!r.output" @click="copy(content())">
+          <button class="accent" data-testid="copy-output-btn" :disabled="!r.output || showPatched" @click="copy(content())">
             <AppIcon name="copy" :size="15" />Copy
           </button>
-          <button data-testid="save-output-btn" aria-label="Save…" title="Save…" :disabled="!r.output || saving" @click="save">
+          <button
+            data-testid="save-output-btn"
+            aria-label="Save…"
+            title="Save…"
+            :disabled="!r.output || saving || showPatched"
+            @click="save"
+          >
             <AppIcon name="save" :size="15" /><span class="word">Save…</span>
           </button>
+        </div>
+        <div v-if="r.recipePreview" class="bar hint" role="status">
+          Records: {{ r.recipePreview.counts.join(' → ') }}
+          <span v-if="r.recipePreview.skipped">· {{ plural(r.recipePreview.skipped, 'empty list') }} skipped</span>
         </div>
         <Explorer
           v-if="mode === 'Tree' || mode === 'Graph'"
@@ -708,7 +831,15 @@ function replaceAll() {
         />
         <Grid v-else-if="mode === 'Table' && r.data" ref="grid" :data="r.data" :options="o" />
         <template v-else-if="isCompare">
-          <div class="bar hint">
+          <div v-if="patch" class="bar hint">
+            {{
+              o.mergePatch
+                ? 'Merge Patch replaces arrays. A null field deletes the key.'
+                : 'JSON Patch adds, removes or replaces values by path.'
+            }}
+            {{ scopeRow ? 'Paths start at the selection.' : '' }}
+          </div>
+          <div v-else class="bar hint">
             {{ o.compare === 'Semantic' ? 'Object key order is ignored. 1 and 1.0 are equal.' : 'Spelling and key order count.' }}
           </div>
           <StudioEditor
@@ -740,12 +871,20 @@ function replaceAll() {
           <div v-if="!compact" class="change selectable parallel">
             <span>{{ source }}</span><span>{{ secondary }}</span>
           </div>
+          <div v-if="patch && r.applied" class="bar">
+            <button v-if="!showPatched" @click="showPatched = true">Review result</button>
+            <template v-else>
+              <span>New input · compact JSON</span>
+              <button aria-label="Apply patch" @click="applyPatch">Apply patch</button>
+              <button @click="showPatched = false">Cancel</button>
+            </template>
+          </div>
           <pre
             class="change selectable"
             tabindex="0"
-            aria-label="Comparison diff output"
+            :aria-label="showPatched ? 'Patched input' : patch ? 'Patch output' : 'Comparison diff output'"
             data-testid="preview-output"
-          ><template v-if="r.output && changes"><span v-for="(line, n) in changes" :key="n" :class="line.cls">{{ line.text }}
+          ><template v-if="showPatched">{{ r.applied }}</template><template v-else-if="r.output && changes"><span v-for="(line, n) in changes" :key="n" :class="line.cls">{{ line.text }}
 </span></template><template v-else>{{ r.output || 'Enter both documents to compare.' }}</template></pre>
         </template>
         <StudioEditor
@@ -760,7 +899,10 @@ function replaceAll() {
         />
         <div v-else class="blank">
           <span class="emblem" :class="{ wrong: r.error }"><AppIcon :name="r.error ? 'warning' : icon[mode]" :size="26" /></span>
-          <b>{{ busy ? 'Processing…' : stale ? 'Preview paused' : r.error ? 'Check the input' : 'Ready for your data' }}</b>
+          <b v-if="r.schemaError">Check the local schema</b>
+          <b v-else>{{
+            busy ? 'Processing…' : stale ? 'Preview paused' : r.error ? 'Check the input' : 'Ready for your data'
+          }}</b>
           <template v-if="!source">
             <span>Drop a UTF-8 file or paste text. Nothing leaves this computer.</span>
             <span class="starts">
@@ -772,6 +914,9 @@ function replaceAll() {
               <kbd>{{ keyName('Mod+Shift+F') }}</kbd> Beautify</span
             >
           </template>
+          <span v-else-if="r.schemaError">Select the error to open the schema in Options.</span>
+          <span v-else-if="isFormat && o.schema && r.error && r.locations.length">Select a note to find it in the input.</span>
+          <span v-else-if="mode === 'Convert' && makesJson && r.error">Check the input and settings. Nothing was changed.</span>
           <span v-else-if="r.error">The result appears again as soon as the text can be read.</span>
         </div>
       </div>
@@ -779,7 +924,8 @@ function replaceAll() {
     <footer class="bar status" role="status" aria-live="polite" aria-atomic="true" data-testid="devtools-status">
       <span v-if="status">{{ status }}</span>
       <span v-else-if="busy">Processing…</span><span v-else-if="stale">Preview paused</span>
-      <span v-else-if="r.valid && !r.error" class="valid">✓ Valid JSON</span
+      <span v-else-if="r.valid && !r.error" class="valid"
+        >✓ {{ isFormat && o.schema ? 'Matches local schema' : 'Valid JSON' }}</span
       ><span v-else-if="r.error" class="invalid">1 error</span><span v-else>UTF-8</span>
       <span v-if="r.issues.length">{{ plural(r.issues.length, 'note') }}</span>
       <template v-if="source"
@@ -792,6 +938,7 @@ function replaceAll() {
       >
       <span class="grow" /><span>Ln {{ line }} · Col {{ column }}</span>
     </footer>
+    <PatchPanel v-if="pastePatch" :source="source" @close="pastePatch = false" @apply="applyPastedPatch" />
   </section>
 </template>
 <style scoped src="./studio.css"></style>

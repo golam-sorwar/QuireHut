@@ -1,12 +1,31 @@
 use crate::{settings, store::to_json, Broker, NotebookAsk, Reply};
 use ff_core::{FfError, Reminder, ReminderState, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
     fs,
     path::Path,
+    time::UNIX_EPOCH,
 };
 use ts_rs::TS;
+
+/// A desktop may accept an alert without ever displaying it.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DesktopAlert {
+    Disabled,
+    Unavailable,
+    Unknown,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AlertReply {
+    #[serde(flatten)]
+    reminder: Reminder,
+    desktop_alert: DesktopAlert,
+    desktop_id: i32,
+}
 
 #[derive(Debug, Clone, Deserialize, TS)]
 #[serde(
@@ -49,10 +68,18 @@ fn save(path: &Path, r: &Reminder, alert: bool) -> Result<bool> {
     }
     let mut reminders = list(path)?;
     if let Some(old) = reminders.iter_mut().find(|item| item.id == r.id) {
-        // Mark the occurrence before asking the desktop. A declined notification must not cause another attempt.
-        if alert
-            && (old == r
+        if alert {
+            // Only the next unseen date or an expired snooze may ring. A late request cannot undo Later or Done.
+            let next = r.shown.split_last().is_some_and(|(date, previous)| {
+                !old.shown.contains(date) && previous == &old.shown[old.shown.len().saturating_sub(399)..]
+            });
+            let snoozed = old
+                .later_until
+                .is_some_and(|until| u128::from(until) > UNIX_EPOCH.elapsed().unwrap_or_default().as_millis());
+            if snoozed
+                || (!next && (old.later_until.is_none() || old.shown != r.shown))
                 || old.state == ReminderState::Done
+                || old.title != r.title
                 || old.date != r.date
                 || old.time != r.time
                 || old.zone != r.zone
@@ -60,9 +87,11 @@ fn save(path: &Path, r: &Reminder, alert: bool) -> Result<bool> {
                 || old.note != r.note
                 || old.place != r.place
                 || r.state != ReminderState::Due
-                || r.shown.is_empty())
-        {
-            return Ok(false);
+                || r.later_until.is_some()
+                || r.shown.is_empty()
+            {
+                return Ok(false);
+            }
         }
         *old = r.clone();
     } else if alert {
@@ -124,9 +153,21 @@ impl Broker {
                 let notify = save(&path, &reminder, alert)?;
                 drop(ids);
                 if notify {
-                    self.shell.remind();
+                    // A snooze can ring twice on the same date. Never send a note or task ID to the desktop.
+                    use std::sync::atomic::{AtomicI32, Ordering};
+                    static NEXT: AtomicI32 = AtomicI32::new(1);
+                    let desktop_id = NEXT.fetch_add(1, Ordering::Relaxed);
+                    to_json(AlertReply {
+                        reminder,
+                        desktop_alert: self.shell.remind(desktop_id),
+                        desktop_id,
+                    })
+                } else if alert {
+                    // A newer edit won. The page must read it instead of displaying its stale proposal.
+                    Ok(Reply::Json(serde_json::Value::Null))
+                } else {
+                    to_json(reminder)
                 }
-                to_json(reminder)
             }
         }
     }

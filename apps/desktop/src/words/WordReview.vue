@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch } from 'vue';
 import type { OpenedFile } from '@/bindings/OpenedFile';
 import type { Warning } from '@/bindings/Warning';
 import { call, asError } from '@/lib/bridge';
 import { explain, note } from '@/lib/format';
-import { modals, useShortcuts, useVisible } from '@/lib/shortcuts';
+import { combo, modals, useShortcuts, useVisible } from '@/lib/shortcuts';
 import { refreshHistory, savers, unsaved, settings } from '@/lib/store';
+import { decodeLink, type Place } from '@/notes/links/place';
 import StatusBar from '@/components/work/StatusBar.vue';
 import ToolButton from '@/components/work/ToolButton.vue';
 import ToolGroup from '@/components/work/ToolGroup.vue';
@@ -21,6 +22,7 @@ import {
   fromInput,
   frame,
   fromRight,
+  linkOf,
   mergeLook,
   pageStyle,
   paragraph,
@@ -38,6 +40,7 @@ import { GAP, px } from './sheets';
 import { pageCount } from './pageCount';
 import WordFormat from './WordFormat.vue';
 import WordPages from './WordPages.vue';
+import ParagraphSettings from './ParagraphSettings.vue';
 import PageSetup from './PageSetup.vue';
 import PageNumbers from './PageNumbers.vue';
 import EdgeBand from './EdgeBand.vue';
@@ -57,22 +60,29 @@ import { useWordRecovery } from './recovery';
 import { LOOKS, refill } from './older';
 import { wordEditor } from './editor';
 import { wordKeys } from './keys';
-import { pieceAt, markers, spliceText } from './runs';
+import { applyStyle, markers, note as runNote, pieceAt, portion, spliceText } from './runs';
 import OutlinePanel from './OutlinePanel.vue';
 import ReviewMargin from './ReviewMargin.vue';
+import RepeatedField from './RepeatedField.vue';
+import Bibliography from './Bibliography.vue';
+import Captions from './Captions.vue';
+import ShareCheck from './ShareCheck.vue';
+import SpellingReview from './SpellingReview.vue';
 import { wordMenus } from './menus';
 import { allowedLink } from './clipboard';
-import { compare, edit, resolve, type Block, type EdgeKind, type Look, type Review } from './review';
+import { compare, edit, resolve, track, type Block, type EdgeKind, type Look, type Move, type Review } from './review';
 
 const props = defineProps<{ id: string; file?: OpenedFile; input?: WordInput }>();
 const emit = defineEmits<{ close: []; refuse: [reason: string] }>();
 const letters = ref(false),
   settingPaper = ref(false),
+  settingParagraph = ref(false),
   numbering = ref(false);
 const title = computed(
   () => props.file?.name ?? (props.input?.name ? props.input.name.replace(/\.docx$/i, '') + '.docx' : 'Untitled.docx'),
 );
 const pages = ref(false);
+const preview = useTemplateRef<InstanceType<typeof WordPages>>('preview');
 const leave = ref(false);
 const panels = usePanels('document', ['outline', 'review']);
 const rail = computed({ get: () => panels.state.outline.value, set: (on) => panels.set('outline', on) });
@@ -106,7 +116,8 @@ function fitPage() {
     p = allPages.value[pageNow.value];
   if (!room || !p) return;
   const high = px(papers.value[p.section]!.height);
-  zoom.value = Math.max(50, Math.min(widest() ?? 200, Math.floor(((room - (ruler.value ? 40 : 16)) * 100) / high)));
+  const rulerHeight = canvas.value?.querySelector<HTMLElement>('.over')?.offsetHeight ?? 0;
+  zoom.value = Math.max(50, Math.min(widest() ?? 200, Math.floor(((room - rulerHeight - 16) * 100) / high)));
   void nextTick(() => stack.show(p, true));
 }
 let resized: ResizeObserver | undefined;
@@ -128,8 +139,10 @@ function narrow() {
 }
 onBeforeUnmount(() => resized?.disconnect());
 const shell = ref<HTMLElement>();
+const visible = useVisible();
 const editor = wordEditor({
-  page: () => page.value,
+  // A delayed read must not place the caret in a pane that has since given up the keyboard.
+  page: () => (visible.value && !modals.open ? page.value : undefined),
   review: () => {
     panel.value = true;
   },
@@ -141,8 +154,7 @@ const { blocks, saved, loaded, index, span, message, busy, draft, mode, back, fo
 const { selected, ready, canFormat, activeFormat } = editor;
 const { change, replace, undo, focus, append, activeRange, mark, format, listStyle, indent, clear } = editor;
 const { insertItems, clipboard, looks, settle, pageBreak, untracked } = editor;
-const visible = useVisible(),
-  keyOf = rowKeys(blocks);
+const keyOf = rowKeys(blocks);
 const typeKeys = wordKeys(editor, () => openAnnotation('Link'));
 const slash = slashMenu(editor, () => page.value),
   slashOpen = slash.open,
@@ -193,17 +205,44 @@ const slashItems = computed<WorkAction[]>(() => {
     { label: 'Date', icon: 'calendar', run: () => insertWords(new Date().toLocaleDateString([], { dateStyle: 'long' })) },
   ];
 });
+const symbol = ref(false);
+const symbols = [
+  ['–', 'En dash'],
+  ['—', 'Em dash'],
+  ['…', 'Ellipsis'],
+  ['•', 'Bullet'],
+  ['§', 'Section sign'],
+  ['¶', 'Paragraph sign'],
+  ['©', 'Copyright'],
+  ['®', 'Registered mark'],
+  ['™', 'Trademark'],
+  ['°', 'Degree sign'],
+  ['±', 'Plus or minus'],
+  ['×', 'Multiplication sign'],
+  ['÷', 'Division sign'],
+  ['≠', 'Not equal'],
+  ['≤', 'Less than or equal'],
+  ['≥', 'Greater than or equal'],
+  ['∞', 'Infinity'],
+  ['→', 'Right arrow'],
+] as const;
 function insertWords(words: string) {
   const s = editor.current(),
     b = selected.value;
-  if (!b || s.start !== s.end) return;
-  replace(s.start, spliceText(b, s.from, s.to, words));
+  if (!ready.value || !paragraph(b) || s.start !== s.end || openEdge.value) return;
+  if (s.from !== s.to && portion(b, s.from, s.to).some(runNote)) {
+    message.value = 'Choose text without a footnote or endnote first.';
+    return;
+  }
+  replace(s.start, track(b, spliceText(b, s.from, s.to, words), mode.value === 'suggest', settings.author));
   focus(s.start, s.from + words.length);
 }
 async function startComment() {
+  quiet.value = false;
+  pages.value = false;
   panel.value = true;
   await nextTick();
-  shell.value?.querySelector<HTMLElement>('#word-comment')?.focus();
+  reviewMargin.value?.comment();
 }
 const counted = new WeakMap<Block, number>();
 /** Counted once for each paragraph, so a long document costs no more per letter than a short one. */
@@ -214,8 +253,20 @@ function wordsIn(b: Block) {
 }
 const words = computed(() => blocks.value.reduce((sum, b) => sum + wordsIn(b), 0));
 const paragraphs = computed(() => blocks.value.filter((b) => !b.table && !b.picture && !b.contents).length);
+const details = ref(false);
+const checking = ref(false);
+const field = ref(false);
+const bibliography = ref(false);
+const caption = ref<'caption' | 'reference'>();
+const characters = computed(() => {
+  let count = 0;
+  for (const b of blocks.value) for (const _ of b.text) count++;
+  return count;
+});
+const comments = computed(() => blocks.value.filter((b) => b.comment).length + (loaded.value?.notes?.length ?? 0));
 const dirty = computed(() => blocks.value !== saved.value || !!draft.value.trim());
-const { available, issue, resume, discard } = useWordRecovery<{
+const tableNotice = 'If a table was linked to a spreadsheet, recovery keeps the values only. The table won’t refresh.';
+const { previous, issue, resume, discard } = useWordRecovery<{
   revision: string;
   blocks: Block[];
   draft: string;
@@ -229,7 +280,7 @@ const { available, issue, resume, discard } = useWordRecovery<{
       : null,
   (value) => {
     const file = value.revision === loaded.value?.revision ? loaded.value.blocks : undefined;
-    const older = file && (value.looks === LOOKS ? value.blocks : refill(value.blocks, file, value.looks));
+    const older = file && (value.looks === LOOKS ? value.blocks : refill(value.blocks, file, value.looks, loaded.value?.styles));
     const next = older && modernBlocks(older, loaded.value?.setup);
     if (!next?.length) {
       message.value = 'This file has changed. Its recovery copy cannot be applied safely.';
@@ -238,7 +289,7 @@ const { available, issue, resume, discard } = useWordRecovery<{
     change(next);
     index.value = Math.max(0, Math.min(value.index, next.length - 1));
     draft.value = value.draft;
-    message.value = 'Recovered your changes. Save a copy to keep them.';
+    message.value = 'Recovered your changes. Save a copy to keep them.' + (next.some((b) => b.table) ? ' ' + tableNotice : '');
     focus(index.value);
   },
 );
@@ -255,8 +306,21 @@ const status = computed(() =>
 );
 const savedOnce = ref(false);
 let alive = true;
-const read = async (file?: OpenedFile) =>
-  (await call('runTool', { kind: 'words.read', handles: file ? [file.handle] : [], params: {} })) as Review;
+type TableSource = Pick<Place, 'id' | 'cells' | 'sheet' | 'reading' | 'name'> & { at: number };
+async function read(file?: OpenedFile) {
+  const { tableSources = [], ...doc } = (await call('runTool', {
+    kind: 'words.read',
+    handles: file ? [file.handle] : [],
+    params: {},
+  })) as Review & { tableSources?: TableSource[] };
+  for (const { at, ...source } of tableSources) {
+    const block = doc.blocks[at];
+    if (!block?.table || block.table.original || block.locked || tableSources.filter((s) => s.at === at).length !== 1) continue;
+    const place = decodeLink(JSON.stringify({ version: 1, key: crypto.randomUUID(), ...source, table: block.table.rows }));
+    if (place) block.table = tableBlock(block.table, place).table;
+  }
+  return doc;
+}
 function error(e: unknown) {
   const problem = explain(asError(e));
   message.value = problem.title + ' ' + problem.next;
@@ -447,25 +511,47 @@ function drop(i: number) {
   change(next.length ? next : [{ text: '', locked: false }]);
   focus(Math.min(i, blocks.value.length - 1));
 }
-const adding = ref<'Link' | 'Footnote'>(),
-  annotation = ref('');
-function openAnnotation(kind: 'Link' | 'Footnote') {
-  const s = activeRange();
+type Annotation = 'Link' | 'Footnote' | 'Endnote';
+const adding = ref<Annotation>(),
+  annotation = ref(''),
+  existing = ref(false);
+function openAnnotation(kind: Annotation) {
+  const s = kind === 'Link' ? activeRange() : editor.current();
   const b = blocks.value[s.start];
-  if (!b || s.start !== s.end || s.from === s.to) {
-    message.value = 'Select words in one paragraph first.';
+  if (!paragraph(b) || s.start !== s.end || !s.to || /[\uD800-\uDBFF]/.test(b.text.charAt(s.to - 1))) {
+    message.value = kind === 'Link' ? 'Select words in one paragraph first.' : 'Place the cursor after a word in one paragraph.';
     return;
   }
-  const piece = pieceAt(b, s.from);
-  annotation.value = (kind === 'Link' ? piece.link : piece.footnote) ?? '';
+  if (kind === 'Link') annotation.value = pieceAt(b, s.from).link ?? '';
+  else {
+    const anchor = portion(b, 0, s.to).at(-1);
+    if (!anchor) return;
+    if (kind === 'Endnote' ? anchor.footnote : anchor.endnote) {
+      message.value = 'There is already a note here. Remove it first or choose a different place.';
+      return;
+    }
+    annotation.value = runNote(anchor) ?? '';
+  }
+  existing.value = !!annotation.value;
   adding.value = kind;
 }
-const validAnnotation = computed(() => adding.value !== 'Link' || !annotation.value || allowedLink(annotation.value.trim()));
+const validAnnotation = computed(() =>
+  adding.value === 'Link'
+    ? !annotation.value || allowedLink(annotation.value.trim())
+    : !/[\p{Cc}\p{Cs}\ufffe\uffff]/u.test(annotation.value) && new TextEncoder().encode(annotation.value).length <= 4096,
+);
 function annotate() {
   if (!validAnnotation.value) return;
   const value = annotation.value.trim() || undefined;
-  const look = adding.value === 'Link' ? { link: value } : { footnote: value };
-  void closeAnnotation(() => mark(look));
+  if (adding.value === 'Link') return void closeAnnotation(() => mark({ link: value }));
+  const s = editor.current(),
+    b = blocks.value[s.start];
+  if (!paragraph(b) || (!value && !existing.value)) return;
+  const look = adding.value === 'Footnote' ? { footnote: value } : { endnote: value };
+  void closeAnnotation(() => {
+    replace(s.start, applyStyle(b, 0, s.to, look));
+    settle();
+  });
 }
 /** The words were selected before the dialog opened, and the keyboard goes back to them. */
 async function closeAnnotation(then = settle) {
@@ -499,18 +585,61 @@ const showPagesButton = useTemplateRef<InstanceType<typeof ToolButton>>('showPag
 function showPages(on: boolean) {
   const wasOpen = pages.value;
   pages.value = on;
-  if (on) panel.value = false;
-  else if (wasOpen) {
+  if (on) {
+    panel.value = false;
+    void nextTick(() => preview.value?.focus());
+  } else if (wasOpen) {
     void nextTick(() => {
       (showPagesButton.value?.$el as HTMLButtonElement | undefined)?.focus();
     });
   }
 }
 function find() {
+  quiet.value = false;
   rail.value = true;
-  void nextTick(() => shell.value?.querySelector<HTMLInputElement>('input[type=search]')?.focus());
+  void nextTick(() => shell.value?.querySelector<HTMLInputElement>('.outline input[type=search]')?.focus());
 }
-async function older() {
+function closeOutline() {
+  rail.value = false;
+  void nextTick(settle);
+}
+const moves = shallowRef<Move[]>();
+// Positions belong to this comparison only, never to the saved copy or a later edit.
+watch(blocks, () => (moves.value = undefined), { flush: 'sync' });
+const restoration = shallowRef<{ snapshot: Block[]; name: string; changes: { i: number; text: string }[] }>();
+const choice = ref(0);
+const earlier = computed(() => restoration.value?.changes[choice.value]);
+function restoreText() {
+  const plan = restoration.value,
+    item = earlier.value;
+  restoration.value = undefined;
+  if (!ready.value || !plan || !item || blocks.value !== plan.snapshot || draft.value.trim() || openEdge.value) {
+    message.value = 'The copy changed. Choose the earlier file again.';
+    return;
+  }
+  const { i, text } = item,
+    suggest = mode.value === 'suggest';
+  const next = blocks.value.slice(),
+    current = next[i]!;
+  next[i] = edit(current, text, suggest, settings.author);
+  // A paragraph has one author and date for both its comment and its suggestion.
+  if (suggest && current.comment) next[i] = { ...next[i], author: current.author, date: current.date };
+  const encoder = new TextEncoder();
+  if (
+    next[i].text !== text ||
+    next.reduce((size, b) => size + encoder.encode(b.text).length, 0) > 2 << 20 ||
+    next.reduce((count, b) => count + (b.runs?.length ?? 0), 0) > 100_000
+  ) {
+    message.value = 'This copy cannot hold the earlier text. Nothing changed.';
+    return;
+  }
+  change(next);
+  if (suggest) panel.value = true;
+  pages.value = false;
+  message.value = `${suggest ? 'Suggested' : 'Restored'} the earlier text of paragraph ${i + 1}. Undo to go back.`;
+  void nextTick(() => focus(i));
+}
+async function older(restore: boolean) {
   if (!ready.value) return;
   busy.value = true;
   try {
@@ -522,36 +651,58 @@ async function older() {
     }
     const doc = await read(file);
     if (!alive) return;
-    const next = compare(blocks.value, doc.blocks, settings.author);
-    if (!next) {
-      message.value =
-        'Compare needs matching paragraphs. Existing suggestions and protected content must match the earlier version.';
+    if (!restore) moves.value = undefined;
+    const result = compare(blocks.value, doc.blocks);
+    if (typeof result === 'string') {
+      message.value = result;
       return;
     }
-    if (!next.some((b, i) => b !== blocks.value[i])) {
+    const { changes } = result;
+    if (restore) {
+      if (!changes.length) {
+        message.value = 'No changed wording to restore. Moved text and existing suggestions stay as they are.';
+        return;
+      }
+      choice.value = Math.max(
+        0,
+        changes.findIndex((c) => c.i === index.value),
+      );
+      restoration.value = { snapshot: blocks.value, name: file.name, changes };
+      return;
+    }
+    if (!changes.length && !result.moves.length) {
       message.value = 'No new differences in matching paragraphs. Existing suggestions are unchanged.';
       return;
     }
-    busy.value = false;
-    change(next);
-    panel.value = true;
+    if (changes.length) {
+      const next = blocks.value.slice(),
+        date = new Date().toISOString();
+      for (const { i, text } of changes) {
+        const b = next[i]!;
+        next[i] = { ...b, before: text, date: b.date ?? date, author: b.author ?? settings.author };
+      }
+      busy.value = false;
+      change(next);
+    }
+    moves.value = result.moves;
+    openReview();
     message.value =
-      'Compared paragraph text with ' +
-      file.name +
-      '. Refuse a new suggestion to restore its earlier wording. Formatting and objects were not compared.';
+      `Compared paragraph text with ${file.name}. Formatting and objects were not compared.` +
+      (changes.length ? ' Refuse a new suggestion to restore its earlier wording.' : ' No wording changed.');
   } catch (e) {
     error(e);
   } finally {
     busy.value = false;
   }
 }
-async function save(format = 'docx'): Promise<boolean> {
+async function save(format = 'docx', selection?: { pages: number[]; pageCount: number }): Promise<boolean> {
   if (!ready.value) return false;
   if (draft.value.trim()) {
     panel.value = true;
     message.value = 'Add or clear the comment before saving.';
     return false;
   }
+  const snapshot = blocks.value;
   busy.value = true;
   message.value = '';
   try {
@@ -559,22 +710,46 @@ async function save(format = 'docx'): Promise<boolean> {
       name: title.value.replace(/\.docx$/i, '') + (props.file ? ' (edited)' : '') + '.' + format,
     });
     if (!choice || !alive) return false;
-    const snapshot = blocks.value;
+    const tableSources =
+      format === 'docx'
+        ? snapshot.flatMap((block, at) => {
+            const place = block.table && linkOf(block.table);
+            if (!place?.cells) return [];
+            const { id, cells, sheet, reading } = place;
+            return [{ at, id, cells, sheet, reading }];
+          })
+        : undefined;
     const result = (await call('runTool', {
       kind: 'words.save',
       saveGrant: choice.grant,
       handles: props.file ? [props.file.handle] : [],
-      params: { revision: loaded.value!.revision, comments: loaded.value!.comments, blocks: snapshot, format },
-    })) as { warnings: Warning[] };
+      params: {
+        revision: loaded.value!.revision,
+        comments: loaded.value!.comments,
+        blocks: snapshot,
+        format,
+        ...selection,
+      },
+    })) as { warnings: Warning[]; tableReceipt?: string };
+    let linksSaved = !tableSources?.length || !!result.tableReceipt;
     if (format === 'docx') {
       discard();
       saved.value = snapshot;
       savedOnce.value = true;
+      if (result.tableReceipt && tableSources) {
+        // This separate, private write cannot invalidate the saved document.
+        await call('rememberTables', { grant: choice.grant, receipt: result.tableReceipt, tables: tableSources }).catch(() => {
+          linksSaved = false;
+        });
+      }
     }
+    const output = selection ? `PDF (${selection.pages.length} of ${selection.pageCount} pages)` : format.toUpperCase();
     message.value =
       (format === 'docx'
-        ? 'Word copy saved.'
-        : 'Exported ' + format.toUpperCase() + ' with proposed wording. Save a Word copy to keep review marks.') +
+        ? !linksSaved
+          ? 'Word copy saved. Could not update the private spreadsheet links.'
+          : 'Word copy saved.'
+        : 'Exported ' + output + ' with proposed wording. Save a Word copy to keep review marks.') +
       ' ' +
       (result.warnings ?? []).map((w) => note(w)).join(' ');
     return format === 'docx' && !dirty.value;
@@ -640,7 +815,7 @@ const quote = computed(() => {
 /** Lists, links and the like belong to the text, so they wait while a header is open. */
 const canText = computed(() => canFormat.value && !openEdge.value),
   canInsertHere = computed(() => canInsert.value && !openEdge.value);
-const menus = wordMenus(
+const baseMenus = wordMenus(
   { ...editor, mark: markHere, canFormat: canText, activeFormat: computed(() => edgeBlock.value ?? activeFormat.value) },
   {
     inEdge: computed(() => !!openEdge.value),
@@ -655,6 +830,13 @@ const menus = wordMenus(
     save,
     close,
     find,
+    details: () => (details.value = true),
+    check: () => (checking.value = true),
+    field: () => (field.value = true),
+    bibliography: () => (bibliography.value = true),
+    caption: (reference) => (caption.value = reference ? 'reference' : 'caption'),
+    symbol: () => (symbol.value = true),
+    paragraph: () => (settingParagraph.value = true),
     showPages,
     toggleReview,
     quiet,
@@ -675,16 +857,39 @@ const menus = wordMenus(
     resolveAll: (accept) => change(blocks.value.map((b) => (b.before !== undefined ? resolve(b, accept) : b))),
   },
 );
+const spelling = ref(false);
+const menus = computed(() => ({
+  ...baseMenus.value,
+  Tools: [
+    { label: 'Check spelling', disabled: !canInsertHere.value || pages.value, run: () => (spelling.value = true) },
+    ...baseMenus.value.Tools!,
+  ],
+}));
+const reviewMargin = useTemplateRef<InstanceType<typeof ReviewMargin>>('reviewMargin');
+const reviewButton = useTemplateRef<HTMLButtonElement>('reviewButton');
+function openReview() {
+  checking.value = false;
+  quiet.value = false;
+  pages.value = false;
+  panel.value = true;
+  void nextTick(() => reviewMargin.value?.focus());
+}
 function toggleReview() {
   panel.value = pages.value || !panel.value;
   pages.value = false;
+  void nextTick(() => {
+    if (panel.value) reviewMargin.value?.focus();
+    else reviewButton.value?.focus();
+  });
 }
 </script>
 <template>
   <section ref="shell" class="writer" :class="{ quiet }" data-studio="document" aria-label="Word copy" @keydown="keys">
     <StudioHeader kind="document" :name="title" :state="status" :menus="menus">
       <template #actions>
-        <button class="btn" :disabled="!ready" @click="save('pdf')"><AppIcon name="doc" :size="17" />Save as PDF</button>
+        <button class="btn" :disabled="!ready" @click="save('pdf')">
+          <AppIcon name="doc" :size="17" />{{ preview?.choosing ? 'Save full PDF' : 'Save as PDF' }}
+        </button>
         <button class="btn primary" :disabled="!ready" @click="save()"><AppIcon name="save" :size="17" />Save copy</button>
       </template>
       <template #toolbar>
@@ -723,7 +928,16 @@ function toggleReview() {
             <ToolButton name="Indent more" icon="indent-more" :disabled="!canText" @click="indent(1)" />
           </ToolGroup>
           <ToolGroup :rank="3">
-            <ToolButton name="Insert link" icon="link" combo="Mod+K" :disabled="!canText" @click="openAnnotation('Link')" />
+            <ToolButton
+              name="Insert link"
+              :hint="
+                combo('palette') === 'Mod+K' ? 'Insert link in a paragraph; elsewhere, find a tool' : 'Insert link in a paragraph'
+              "
+              icon="link"
+              combo="Mod+K"
+              :disabled="!canText"
+              @click="openAnnotation('Link')"
+            />
             <ToolButton
               name="Insert picture"
               hint="Insert a reduced PNG or JPEG copy without camera metadata"
@@ -778,10 +992,12 @@ function toggleReview() {
               :task-words="chosen"
             />
             <button
+              ref="reviewButton"
               class="btn quiet"
               title="Changes and comments"
               :aria-label="'Review (' + remarks + ')'"
               :aria-pressed="panel && !pages"
+              :aria-expanded="panel && !pages"
               @click="toggleReview"
             >
               <AppIcon name="note" :size="18" /><span class="wide">Review</span
@@ -797,7 +1013,7 @@ function toggleReview() {
       Hidden text stays in the Word copy. Letters omit paragraphs with hidden text.
     </div>
     <div class="desk">
-      <OutlinePanel v-if="rail && !quiet" :editor="editor" />
+      <OutlinePanel v-if="rail && !quiet" :editor="editor" :in-edge="!!openEdge" @close="closeOutline" />
       <div ref="canvas" class="canvas scroll">
         <PageRuler
           v-if="ruler && paged && loaded && paper && !quiet"
@@ -954,13 +1170,16 @@ function toggleReview() {
       </div>
       <WordPages
         v-if="pages && loaded && !quiet"
+        ref="preview"
         :blocks="blocks"
         :file="file"
         :comments="loaded.comments"
         :revision="loaded.revision"
+        :saving="busy"
+        @save="save('pdf', $event)"
         @close="showPages(false)"
       />
-      <ReviewMargin v-if="panel && !pages && !quiet" :editor="editor" />
+      <ReviewMargin v-if="panel && !pages && !quiet" ref="reviewMargin" :editor="editor" :moves="moves" @close="toggleReview" />
     </div>
     <StatusBar v-model:zoom="zoom" :fit="fitWidth" :whole="paged ? fitPage : undefined">
       <button
@@ -1003,35 +1222,113 @@ function toggleReview() {
       :place="slashOpen.place"
       @pick="slash.pick"
     />
-    <ModalDialog v-if="available && loaded" title="Recover unsaved changes?" @close="resume">
+    <ModalDialog v-if="previous && loaded" title="Recover unsaved changes?" @close="resume">
       <p>An earlier editing session left a copy on this computer. The original stays unchanged.</p>
+      <p v-if="previous.blocks.some((b) => b?.table)">{{ tableNotice }}</p>
       <div class="row">
         <button class="btn" @click="discard">Discard changes</button
         ><button class="btn primary" @click="resume">Recover changes</button>
       </div>
     </ModalDialog>
+    <ModalDialog v-if="symbol" title="Insert symbol" @close="symbol = false">
+      <div class="symbols">
+        <button
+          v-for="[sign, name] of symbols"
+          :key="sign"
+          class="btn"
+          :aria-label="name"
+          :title="name"
+          @click="
+            symbol = false;
+            insertWords(sign);
+          "
+        >
+          {{ sign }}
+        </button>
+      </div>
+      <div class="actions"><button class="btn" @click="symbol = false">Cancel</button></div>
+    </ModalDialog>
+    <ModalDialog v-if="restoration && earlier" title="Restore paragraph from DOCX" @close="restoration = undefined">
+      <strong class="clip">{{ restoration.name }}</strong>
+      <select v-model="choice" class="input" aria-label="Paragraph to restore">
+        <option v-for="(item, n) in restoration.changes" :key="item.i" :value="n">Paragraph {{ item.i + 1 }}</option>
+      </select>
+      <div aria-live="polite">
+        <strong>Current text</strong>
+        <p class="wording scroll" dir="auto">{{ restoration.snapshot[earlier.i]!.text || '(Empty paragraph)' }}</p>
+        <strong>Earlier text</strong>
+        <p class="wording scroll" dir="auto">{{ earlier.text || '(Empty paragraph)' }}</p>
+      </div>
+      <small>Only the words change. No formatting or objects are copied. Save a Word copy to keep this version.</small>
+      <div class="actions">
+        <button class="btn" @click="restoration = undefined">Cancel</button>
+        <button class="btn primary" @click="restoreText">{{ mode === 'suggest' ? 'Suggest text' : 'Restore text' }}</button>
+      </div>
+    </ModalDialog>
+    <ShareCheck v-if="checking" :editor="editor" @close="checking = false" @review="openReview" />
+    <SpellingReview v-if="spelling" :editor="editor" @close="spelling = false" />
+    <ParagraphSettings v-if="settingParagraph" :editor="editor" :papers="papers" @close="settingParagraph = false" />
+    <Bibliography v-if="bibliography" :editor="editor" :disabled="!canInsertHere" @close="bibliography = false" />
+    <Captions
+      v-if="caption"
+      :editor="editor"
+      :reference="caption === 'reference'"
+      :disabled="!canInsertHere"
+      @close="caption = undefined"
+    />
+    <RepeatedField
+      v-if="field"
+      :editor="editor"
+      :disabled="!canInsertHere"
+      @close="field = false"
+      @insert="
+        field = false;
+        insertWords($event);
+      "
+    />
+    <ModalDialog v-if="details" title="Document details" @close="details = false">
+      <strong class="clip">{{ title }}</strong>
+      <p>{{ status }} · {{ papers.length }} {{ papers.length === 1 ? 'section' : 'sections' }}</p>
+      <p>
+        Body text, including tables and proposed changes:<br />
+        {{ words.toLocaleString() }} {{ words === 1 ? 'word' : 'words' }} · {{ characters.toLocaleString() }}
+        {{ characters === 1 ? 'character' : 'characters' }} including spaces
+      </p>
+      <p>
+        {{ pending }} pending {{ pending === 1 ? 'suggestion' : 'suggestions' }} · {{ comments }}
+        {{ comments === 1 ? 'comment' : 'comments' }}
+      </p>
+      <p v-if="comments || pending">Word keeps comments and suggestions. PDF and text use the proposed wording.</p>
+      <p v-if="loaded?.blocks.some((b) => b.hidden)">The Word copy keeps hidden text.</p>
+      <div class="actions"><button class="btn" @click="details = false">Close</button></div>
+    </ModalDialog>
     <ModalDialog v-if="adding" :title="adding" @close="closeAnnotation()">
       <form class="annotation" @submit.prevent="annotate">
         <label
-          >{{ adding === 'Link' ? 'Web or email address' : 'Footnote text'
+          >{{ adding === 'Link' ? 'Web or email address' : adding + ' text'
           }}<input
             class="input"
             v-model="annotation"
-            :maxlength="adding === 'Link' ? 2048 : 800"
+            :maxlength="adding === 'Link' ? 2048 : 4096"
             :placeholder="adding === 'Link' ? 'https://…' : 'Write a note'"
             :aria-invalid="!validAnnotation"
-            :aria-describedby="
-              !validAnnotation ? 'word-annotation-error' : adding === 'Link' ? 'word-annotation-hint' : undefined
-            "
+            :aria-describedby="!validAnnotation ? 'word-annotation-error' : 'word-annotation-hint'"
         /></label>
         <p v-if="!validAnnotation" id="word-annotation-error" role="alert">
-          Use https://, http:// or mailto: without sign-in details.
+          {{
+            adding === 'Link' ? 'Use https://, http:// or mailto: without sign-in details.' : 'Use a shorter note on one line.'
+          }}
         </p>
         <p v-else-if="adding === 'Link'" id="word-annotation-hint">The address is saved in the copy. Nothing is opened.</p>
+        <p v-else id="word-annotation-hint">
+          Shown below the paragraph here. In Word, look
+          {{ adding === 'Footnote' ? 'at the foot of the page' : 'at the end of the document' }}.
+          <template v-if="existing">Clear the text to remove it.</template>
+        </p>
         <div class="row">
           <button type="button" class="btn" @click="closeAnnotation()">Cancel</button
-          ><button type="submit" class="btn primary" :disabled="!validAnnotation">
-            {{ annotation.trim() ? 'Apply' : 'Remove' }}
+          ><button type="submit" class="btn primary" :disabled="!validAnnotation || (!existing && !annotation.trim())">
+            {{ existing && !annotation.trim() ? 'Remove' : 'Apply' }}
           </button>
         </div>
       </form>
@@ -1069,6 +1366,7 @@ function toggleReview() {
     />
     <Letters
       :initial="props.input?.lettersFrom"
+      :initial-scope="props.input?.letterScope"
       v-if="letters && loaded"
       :blocks="blocks"
       :index="index"
@@ -1150,7 +1448,7 @@ small {
   margin: -16px auto 8px;
 }
 .canvas:has(> .over) {
-  scroll-padding-top: 32px;
+  scroll-padding-top: 66px;
 }
 article.paper-sheet {
   position: relative;
@@ -1244,6 +1542,22 @@ article.paged {
 /* All lines of a longer selection get one colour, also the one the browser marks by itself. */
 .several :deep(::selection) {
   background: transparent;
+}
+.wording {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 18vh;
+  overflow: auto;
+}
+.symbols {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(48px, 1fr));
+  gap: 8px;
+}
+.symbols .btn {
+  font-size: var(--text-xl);
+  justify-content: center;
+  min-height: 40px;
 }
 .annotation .input {
   display: block;

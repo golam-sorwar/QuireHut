@@ -16,8 +16,12 @@ async function show(event: MouseEvent | KeyboardEvent, entries: readonly MenuEnt
   if (!entries.length) return;
   event.preventDefault();
   items.value = entries;
-  owner = document.activeElement as HTMLElement | null;
-  const anchor = (event.currentTarget as HTMLElement | null) ?? (event.target as HTMLElement | null);
+  if (!panel.value?.contains(document.activeElement)) owner = document.activeElement as HTMLElement | null;
+  // A delegated menu key belongs to the focused row, not the whole list.
+  const anchor =
+    event instanceof KeyboardEvent && event.target instanceof HTMLElement
+      ? event.target
+      : ((event.currentTarget ?? event.target) as HTMLElement | null);
   studio.value = anchor?.closest<HTMLElement>('[data-studio]')?.dataset.studio;
   let x = 'clientX' in event ? event.clientX : 0;
   let y = 'clientY' in event ? event.clientY : 0;
@@ -28,6 +32,7 @@ async function show(event: MouseEvent | KeyboardEvent, entries: readonly MenuEnt
   }
   place.value = { left: x + 'px', top: y + 'px' };
   open.value = true;
+  window.addEventListener('resize', close);
   await nextTick();
   const box = panel.value;
   if (!box) return;
@@ -38,7 +43,9 @@ async function show(event: MouseEvent | KeyboardEvent, entries: readonly MenuEnt
   list.value?.focus();
 }
 function hide() {
+  window.removeEventListener('resize', close);
   open.value = false;
+  items.value = [];
 }
 function close() {
   hide();
@@ -49,9 +56,7 @@ useDismiss(
   () => [panel.value],
   hide,
 );
-// What it belongs to moves with the window, so it would stand beside something else.
-window.addEventListener('resize', hide);
-onBeforeUnmount(() => window.removeEventListener('resize', hide));
+onBeforeUnmount(hide);
 defineExpose({ show });
 </script>
 <template>

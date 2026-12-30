@@ -2,6 +2,7 @@
 import {
   MASKED_SECRET,
   UNVERIFIED_JWT_BADGE,
+  inspectHar,
   isSecretEnvKey,
   isSecretEnvValue,
   maskLogLine,
@@ -164,9 +165,57 @@ export function maskedMessage(ev: ParsedLogEvent, customKeys: readonly string[],
   return reveal ? ev.message : maskField(ev, ['message', 'msg', 'error'], ev.message, customKeys);
 }
 
+export function maskedLogFields(ev: ParsedLogEvent, customKeys: readonly string[]) {
+  if (!ev.jsonFields) return [];
+  try {
+    // Redact before extracting any field so nested and custom keys retain their context.
+    const safe = JSON.parse(maskWithCustomKeys(ev.rawLines[0]!, customKeys)) as Record<string, unknown>;
+    return Object.entries(safe)
+      .slice(0, 50)
+      .map(([name, value]) => {
+        const display =
+          typeof value === 'object' && value !== null
+            ? Array.isArray(value)
+              ? '[array]'
+              : '[object]'
+            : typeof value === 'number' && !Number.isSafeInteger(value)
+              ? 'See original number in raw lines'
+              : JSON.stringify(value);
+        return { name, display: display.length > 256 ? `${display.slice(0, 256)}…` : display };
+      });
+  } catch {
+    return [];
+  }
+}
+
+export function logHistogram(events: readonly ParsedLogEvent[]) {
+  let start = Infinity,
+    end = -Infinity,
+    untimed = 0;
+  for (const { timestampMs } of events) {
+    if (timestampMs === null) untimed++;
+    else {
+      start = Math.min(start, timestampMs);
+      end = Math.max(end, timestampMs);
+    }
+  }
+  start = Math.floor(start / 60_000) * 60_000;
+  const minutes = Math.max(1, Math.ceil((Math.floor((end - start) / 60_000) + 1) / 48));
+  const width = minutes * 60_000;
+  const bins = Array.from({ length: start > end ? 0 : Math.floor((end - start) / width) + 1 }, (_, i) => ({
+    from: new Date(start + i * width).toISOString(),
+    count: 0,
+  }));
+  for (const { timestampMs } of events) {
+    if (timestampMs !== null) bins[Math.floor((timestampMs - start) / width)]!.count++;
+  }
+  return { bins, minutes, untimed, peak: Math.max(1, ...bins.map((bin) => bin.count)) };
+}
+
 export interface LogFilterOptions {
   severity: 'ALL' | LogSeverity;
   query: string;
+  field?: string;
   caseSensitive: boolean;
   includeUntimed: boolean;
   fromMs?: number | null;
@@ -196,8 +245,11 @@ export function filterLogEntries(
         if (opts.toMs != null && ev.timestampMs > opts.toMs) continue;
       }
     }
+    if (opts.field && (!ev.jsonFields || !Object.hasOwn(ev.jsonFields, opts.field))) continue;
     if (needle) {
-      const hay = opts.caseSensitive ? ev.rawLines.join('\n') : ev.rawLines.join('\n').toLowerCase();
+      const value = opts.field ? ev.jsonFields![opts.field] : ev.rawLines.join('\n');
+      if (value !== null && typeof value === 'object') continue;
+      const hay = opts.caseSensitive ? String(value) : String(value).toLowerCase();
       if (!hay.includes(needle)) continue;
     }
     matched.push(ev);
@@ -444,33 +496,80 @@ export function exportKeysOnlyTemplate(rows: readonly EnvCompareRowDetailed[]): 
 export interface MultiEnvMatrix {
   keys: string[];
   names: string[];
+  warnings: { kind: EnvWarning['kind']; message: string }[];
   rows: { key: string; isSecret: boolean; cells: { present: boolean; status: 'baseline' | 'same' | 'changed' | 'missing' }[] }[];
 }
 
-export function compareMultiEnv(sources: readonly { name: string; text: string }[]): MultiEnvMatrix {
-  if (!sources.length) return { keys: [], names: [], rows: [] };
+export function compareMultiEnv(
+  sources: readonly { name: string; text: string }[],
+  options: { trimValues?: boolean; preserveOrder?: boolean; customSecretKeys?: readonly string[] } = {},
+): MultiEnvMatrix {
+  if (!sources.length) return { keys: [], names: [], rows: [], warnings: [] };
   const parsed = sources.map((s) => parseEnvDetailed(s.text));
-  const keys = Array.from(new Set(parsed.flatMap((p) => p.order))).sort();
+  // The original parse warning can include invalid key text, which could itself be a value.
+  const warnings = parsed.flatMap((p, i) =>
+    p.warnings.map((w) => ({ kind: w.kind, message: `${sources[i]!.name} line ${w.line}: ${w.kind}` })),
+  );
+  const keys = Array.from(new Set(parsed.flatMap((p) => p.order)));
+  if (!options.preserveOrder) keys.sort();
+  const custom = new Set(options.customSecretKeys?.map((k) => k.trim().toLowerCase()));
+  const value = (v: string) => (options.trimValues ? v.trim() : v);
   const base = parsed[0]!;
   const rows = keys.map((key) => {
     const baseHas = Object.prototype.hasOwnProperty.call(base.values, key);
-    const baseVal = baseHas ? base.values[key]! : '';
+    const baseVal = baseHas ? value(base.values[key]!) : '';
     const isSecret =
       isSecretEnvKey(key) ||
+      custom.has(key.toLowerCase()) ||
       parsed.some((p) => Object.prototype.hasOwnProperty.call(p.values, key) && isSecretEnvValue(p.values[key]!));
     const cells = parsed.map((p, i) => {
       const has = Object.prototype.hasOwnProperty.call(p.values, key);
       if (i === 0) return { present: has, status: has ? ('baseline' as const) : ('missing' as const) };
       if (!has) return { present: false, status: 'missing' as const };
-      if (!baseHas || p.values[key] !== baseVal) return { present: true, status: 'changed' as const };
+      if (!baseHas || value(p.values[key]!) !== baseVal) return { present: true, status: 'changed' as const };
       return { present: true, status: 'same' as const };
     });
     return { key, isSecret, cells };
   });
-  return { keys, names: sources.map((s) => s.name), rows };
+  return { keys, names: sources.map((s) => s.name), rows, warnings };
 }
 
 /* ─────────────────────────── HAR browser & compare ─────────────────────────── */
+
+export function inspectHarTimeline(raw: string) {
+  const masked = inspectHar(raw);
+  // Only revisit a bounded, validated capture. Keep relative offsets, never the raw timestamps.
+  const entries: { startedDateTime?: unknown }[] = masked.ok ? JSON.parse(raw).log.entries : [];
+  let origin = Infinity;
+  const starts = entries.map(({ startedDateTime: stamp }) => {
+    if (typeof stamp !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?(?:Z|[+-]\d\d:\d\d)$/i.test(stamp))
+      return null;
+    const ms = Date.parse(stamp);
+    if (!Number.isFinite(ms)) return null;
+    origin = Math.min(origin, ms);
+    return ms;
+  });
+  let spanMs = 1;
+  const report = masked.entries.map(({ status, timeMs, timings }, i) => {
+    const start = starts[i];
+    const startMs = start == null ? null : start - origin;
+    if (startMs !== null) spanMs = Math.max(spanMs, startMs + (timeMs ?? 0));
+    return { request: i + 1, status, startMs, timeMs, timings };
+  });
+  return { masked, report, spanMs };
+}
+
+export function harPhases(entry: HarEntryView) {
+  // HAR includes TLS negotiation in connect. Unknown or inconsistent phases must not extend the request.
+  const phases = ['blocked', 'dns', 'connect', 'send', 'wait', 'receive'].flatMap((name) => {
+    const ms = entry.timings?.[name];
+    return ms ? [{ name, ms }] : [];
+  });
+  const total = phases.reduce((sum, phase) => sum + phase.ms, 0);
+  const duration = entry.timeMs ?? 0;
+  if (!duration || total > duration + 0.5) return [];
+  return phases.map(({ name, ms }) => ({ name, ms, width: (ms / Math.max(duration, total)) * 100 }));
+}
 
 export interface HarRowMeta {
   index: number;

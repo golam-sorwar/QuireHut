@@ -1,13 +1,16 @@
-//! QR, Code 128 and EAN-13: payload preview, generation, independent decoding and dataset batches.
+//! QR, Code 39, Code 128 and EAN-13: payload preview, generation, decoding and dataset batches.
 //! Payloads are only shown as data. Nothing is opened, visited or joined.
 use ff_core::{DataTable, FfError, Result};
 use image::{DynamicImage, GrayImage, Rgba, RgbaImage};
 use serde::{Deserialize, Serialize};
+use std::io::{Read, Seek, SeekFrom, Write};
+use zip::{write::SimpleFileOptions, ZipArchive, ZipWriter};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Symbology {
     Qr,
+    Code39,
     Code128,
     Ean13,
 }
@@ -269,6 +272,117 @@ fn code128_modules(payload: &str) -> Result<Vec<bool>> {
     Ok(m)
 }
 
+// ISO/IEC 16388 basic Code 39. Each symbol has five bars and four spaces, three of them wide.
+// At eight pixels per module, 40 characters still fit the image reader's four-megapixel limit.
+const CODE39_MAX: usize = 40;
+const CODE39_DATA: &[u8; 43] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ-. $/+%";
+const CODE39_GUARD: &str = "121121211";
+const C39: [&str; 43] = [
+    "111221211",
+    "211211112",
+    "112211112",
+    "212211111",
+    "111221112",
+    "211221111",
+    "112221111",
+    "111211212",
+    "211211211",
+    "112211211",
+    "211112112",
+    "112112112",
+    "212112111",
+    "111122112",
+    "211122111",
+    "112122111",
+    "111112212",
+    "211112211",
+    "112112211",
+    "111122211",
+    "211111122",
+    "112111122",
+    "212111121",
+    "111121122",
+    "211121121",
+    "112121121",
+    "111111222",
+    "211111221",
+    "112111221",
+    "111121221",
+    "221111112",
+    "122111112",
+    "222111111",
+    "121121112",
+    "221121111",
+    "122121111",
+    "121111212",
+    "221111211",
+    "122111211",
+    "121212111",
+    "121211121",
+    "121112121",
+    "111212121",
+];
+
+fn code39_modules(payload: &str) -> Result<Vec<bool>> {
+    if payload.len() > CODE39_MAX || payload.trim().is_empty() {
+        return Err(FfError::invalid("enter a Code 39 value up to 40 characters"));
+    }
+    let mut row = Vec::new();
+    widths_to_modules(CODE39_GUARD, &mut row);
+    for byte in payload.bytes() {
+        let index = CODE39_DATA
+            .iter()
+            .position(|&b| b == byte)
+            .ok_or_else(|| FfError::invalid("Code 39 accepts A–Z, digits, spaces and - . $ / + % only"))?;
+        row.push(false);
+        widths_to_modules(C39[index], &mut row);
+    }
+    row.push(false);
+    widths_to_modules(CODE39_GUARD, &mut row);
+    Ok(row)
+}
+
+fn decode_code39(runs: &[(bool, u32)]) -> Option<String> {
+    for (i, pair) in runs.windows(2).enumerate() {
+        // The start symbol begins with a narrow bar after at least ten clear modules.
+        let unit = pair[1].1;
+        if pair[0].0 || pair[0].1 < 10 * unit {
+            continue;
+        }
+        let mut text = String::new();
+        let (symbols, _) = runs[i + 1..].as_chunks::<10>();
+        for (n, symbol) in symbols.iter().take(CODE39_MAX + 2).enumerate() {
+            let mut widths = [0; 9];
+            for (width, &(_, pixels)) in widths.iter_mut().zip(symbol) {
+                // Allow small edge shifts and both 2:1 and 3:1 wide elements.
+                *width = match 2 * pixels {
+                    x if (unit..3 * unit).contains(&x) => b'1',
+                    x if (3 * unit..=7 * unit).contains(&x) => b'2',
+                    _ => 0,
+                };
+            }
+            let guard = widths == CODE39_GUARD.as_bytes();
+            let gap = symbol[9].1;
+            if n > 0 && guard {
+                if gap >= 10 * unit && !text.trim().is_empty() {
+                    return Some(text);
+                }
+                break;
+            }
+            if 2 * gap < unit || gap > 3 * unit || (n == 0 && !guard) {
+                break;
+            }
+            if n > 0 {
+                let Some(index) = C39.iter().position(|p| p.as_bytes() == widths) else {
+                    break;
+                };
+                text.push(char::from(CODE39_DATA[index]));
+            }
+        }
+    }
+    None
+}
+
 fn runs_of(row: &[bool]) -> Vec<(bool, u32)> {
     let mut v: Vec<(bool, u32)> = vec![];
     for &d in row {
@@ -427,25 +541,41 @@ pub struct BatchCodeResult {
     pub sheet_pdf: Option<Vec<u8>>,
 }
 
-fn render(grid: &[Vec<bool>], scale: u32, quiet: u32) -> (RgbaImage, String) {
+fn render_svg(grid: &[Vec<bool>], scale: u32, quiet: u32) -> String {
     let (h, w) = (grid.len() as u32, grid[0].len() as u32);
     let (iw, ih) = ((w + 2 * quiet) * scale, (h + 2 * quiet) * scale);
-    let mut img = RgbaImage::from_pixel(iw, ih, Rgba([255, 255, 255, 255]));
     let mut svg = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {} {}\" width=\"{iw}\" height=\"{ih}\" shape-rendering=\"crispEdges\"><rect width=\"100%\" height=\"100%\" fill=\"#fff\"/>",
         w + 2 * quiet,
         h + 2 * quiet
     );
-    for (y, row) in grid.iter().enumerate() {
+    // A barcode repeats one row. A single tall bar avoids thousands of identical rectangles per copy.
+    let height = if grid.iter().all(|r| *r == grid[0]) { h } else { 1 };
+    for (y, row) in grid.iter().enumerate().step_by(height as usize) {
         for (x, &d) in row.iter().enumerate() {
             if !d {
                 continue;
             }
             svg += &format!(
-                "<rect x=\"{}\" y=\"{}\" width=\"1\" height=\"1\"/>",
+                "<rect x=\"{}\" y=\"{}\" width=\"1\" height=\"{height}\"/>",
                 x as u32 + quiet,
                 y as u32 + quiet
             );
+        }
+    }
+    svg += "</svg>";
+    svg
+}
+
+fn raster(grid: &[Vec<bool>], scale: u32, quiet: u32) -> RgbaImage {
+    let (h, w) = (grid.len() as u32, grid[0].len() as u32);
+    let (iw, ih) = ((w + 2 * quiet) * scale, (h + 2 * quiet) * scale);
+    let mut img = RgbaImage::from_pixel(iw, ih, Rgba([255, 255, 255, 255]));
+    for (y, row) in grid.iter().enumerate() {
+        for (x, &d) in row.iter().enumerate() {
+            if !d {
+                continue;
+            }
             for dy in 0..scale {
                 for dx in 0..scale {
                     img.put_pixel(
@@ -457,8 +587,7 @@ fn render(grid: &[Vec<bool>], scale: u32, quiet: u32) -> (RgbaImage, String) {
             }
         }
     }
-    svg += "</svg>";
-    (img, svg)
+    img
 }
 fn png(img: &RgbaImage) -> Result<Vec<u8>> {
     let mut c = std::io::Cursor::new(vec![]);
@@ -485,6 +614,12 @@ pub(super) fn modules(symbology: Symbology, payload: &str) -> Result<Modules> {
                 .collect();
             (grid, 4, payload.to_owned())
         }
+        Symbology::Code39 => {
+            let row = code39_modules(payload)?;
+            // Keep bar height at least 15% of the symbol length, even on long labels.
+            let height = (row.len() * 15).div_ceil(100).max(40);
+            (vec![row; height], 10, payload.to_owned())
+        }
         Symbology::Code128 => {
             let m = code128_modules(payload)?;
             (vec![m; 40], 10, payload.to_owned())
@@ -501,16 +636,115 @@ pub(super) fn modules(symbology: Symbology, payload: &str) -> Result<Modules> {
 pub fn generate_code(symbology: Symbology, payload: &str, scale: u32) -> Result<GeneratedCode> {
     let scale = scale.clamp(1, 32);
     let Modules { grid, quiet, payload } = modules(symbology, payload)?;
-    let (img, svg) = render(&grid, scale, quiet);
+    let img = raster(&grid, scale, quiet);
     Ok(GeneratedCode {
         symbology,
         preview: preview_payload(&payload),
         payload,
-        svg,
+        svg: render_svg(&grid, scale, quiet),
         png: png(&img)?,
         width: img.width(),
         height: img.height(),
     })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CodeArchive<'a> {
+    symbology: Symbology,
+    archive: &'a str,
+    #[serde(borrow)]
+    records: Vec<ArchiveRow<'a>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ArchiveRow<'a> {
+    row: usize,
+    payload: &'a str,
+    copies: usize,
+}
+
+impl CodeArchive<'_> {
+    /// Only one image is in memory at a time. The destination is a private staging file.
+    pub fn write(&self, output: impl Read + Write + Seek, scale: u32) -> Result<usize> {
+        const LIMIT: u64 = 64 << 20;
+        let too_large = || FfError::invalid("Split the batch. Images and the ZIP must each total at most 64 MiB.");
+        let bad = || FfError::damaged("The code images in the ZIP could not be verified.");
+        if !matches!(self.archive, "svg" | "png") || !(1..=500).contains(&self.records.len()) {
+            return Err(FfError::invalid("Choose SVG or PNG and 1 to 500 rows."));
+        }
+        let mut previous = 0;
+        let mut total = 0;
+        for r in &self.records {
+            if r.row <= previous
+                || !(1..=100).contains(&r.copies)
+                || r.payload.len() > 4096
+                || r.payload.trim().is_empty()
+            {
+                return Err(FfError::invalid(format!(
+                    "Check the value, row number and copies for row {}.",
+                    r.row
+                )));
+            }
+            previous = r.row;
+            total += r.copies;
+        }
+        if total > 5000 {
+            return Err(FfError::invalid("Use at most 5,000 images per ZIP."));
+        }
+
+        let scale = scale.clamp(1, 8);
+        let mut writer = ZipWriter::new(output);
+        let options = SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated)
+            .last_modified_time(zip::DateTime::default());
+        let mut remaining = LIMIT;
+        let mut expected = Vec::with_capacity(total);
+        for r in &self.records {
+            let invalid = || FfError::invalid(format!("Row {} cannot be encoded. Check its length and format.", r.row));
+            let Modules { grid, quiet, payload } = modules(self.symbology, r.payload).map_err(|_| invalid())?;
+            if payload != r.payload {
+                return Err(invalid());
+            }
+            let data = if self.archive == "svg" {
+                render_svg(&grid, scale, quiet).into_bytes()
+            } else {
+                png(&raster(&grid, scale, quiet))?
+            };
+            let size = data.len() as u64;
+            remaining = remaining.checked_sub(size * r.copies as u64).ok_or_else(too_large)?;
+            let crc = crc32fast::hash(&data);
+            for copy in 1..=r.copies {
+                let name = format!("row-{:04}-copy-{copy:03}.{}", r.row, self.archive);
+                writer.start_file(&name, options).map_err(|_| bad())?;
+                writer.write_all(&data)?;
+                expected.push((name, size, crc));
+            }
+        }
+        let mut file = writer.finish().map_err(|_| bad())?;
+        file.flush()?;
+        if file.seek(SeekFrom::End(0))? > LIMIT {
+            return Err(too_large());
+        }
+        file.rewind()?;
+        let mut zip = ZipArchive::new(file).map_err(|_| bad())?;
+        if zip.len() != total {
+            return Err(bad());
+        }
+        for (i, (name, size, crc)) in expected.into_iter().enumerate() {
+            let entry = zip.by_index(i).map_err(|_| bad())?;
+            // Read to EOF so the ZIP reader verifies the contents against the declared CRC as well.
+            if entry.name().map_err(|_| bad())? != name
+                || entry.size() != size
+                || entry.crc32() != crc
+                || std::io::copy(&mut entry.take(size + 1), &mut std::io::sink())? != size
+            {
+                return Err(bad());
+            }
+        }
+        Ok(total)
+    }
 }
 
 pub fn decode_image(img: &DynamicImage) -> Result<Vec<DecodedCode>> {
@@ -529,19 +763,12 @@ pub fn decode_image(img: &DynamicImage) -> Result<Vec<DecodedCode>> {
     for y in (0..h).step_by((h / 12).max(1)) {
         let row: Vec<bool> = (0..w).map(|x| gray.get_pixel(x as u32, y as u32)[0] < 128).collect();
         let runs = runs_of(&row);
-        if let Some(p) = decode_ean13(&runs) {
-            let d = DecodedCode {
-                symbology: Symbology::Ean13,
-                payload: p,
-            };
-            if !found.contains(&d) {
-                found.push(d);
-            }
-        } else if let Some(p) = decode_code128(&runs) {
-            let d = DecodedCode {
-                symbology: Symbology::Code128,
-                payload: p,
-            };
+        let barcode = decode_code39(&runs)
+            .map(|p| (Symbology::Code39, p))
+            .or_else(|| decode_ean13(&runs).map(|p| (Symbology::Ean13, p)))
+            .or_else(|| decode_code128(&runs).map(|p| (Symbology::Code128, p)));
+        if let Some((symbology, payload)) = barcode {
+            let d = DecodedCode { symbology, payload };
             if !found.contains(&d) {
                 found.push(d);
             }
@@ -565,7 +792,12 @@ pub fn generate_from_table(
     let label_at = label_column.and_then(|l| table.headers.iter().position(|h| h == l));
     let (mut items, mut invalid, mut labels) = (vec![], vec![], vec![]);
     for r in &table.rows {
-        let v = r.cells.get(at).map(|s| s.trim()).unwrap_or("");
+        let raw = r.cells.get(at).map(String::as_str).unwrap_or("");
+        let v = if symbology == Symbology::Code39 {
+            raw
+        } else {
+            raw.trim()
+        };
         if v.is_empty() {
             invalid.push(InvalidCodeRecord {
                 row: r.source_row,
@@ -650,6 +882,49 @@ mod tests {
         modules.iter().map(|&d| if d { '1' } else { '0' }).collect()
     }
 
+    #[test]
+    fn zip_keeps_repeated_ids_and_copies_separate_and_matches_single_images() {
+        let payload = " 00A-Z .$/+% ";
+        let single = generate_code(Symbology::Code39, payload, 2).unwrap();
+        for (archive, bytes) in [("svg", single.svg.as_bytes()), ("png", single.png.as_slice())] {
+            let data = serde_json::json!({"symbology":"code39", "archive":archive, "records":[
+                {"row":2,"payload":payload,"copies":2}, {"row":10001,"payload":payload,"copies":1}
+            ]});
+            let batch = CodeArchive::deserialize(&data).unwrap();
+            let mut output = std::io::Cursor::new(Vec::new());
+            assert_eq!(batch.write(&mut output, 2).unwrap(), 3);
+            let mut opened = ZipArchive::new(output).unwrap();
+            assert_eq!(opened.len(), 3);
+            for stem in ["row-0002-copy-001", "row-0002-copy-002", "row-10001-copy-001"] {
+                let mut file = opened.by_name(&format!("{stem}.{archive}")).unwrap();
+                let mut saved = Vec::new();
+                file.read_to_end(&mut saved).unwrap();
+                assert_eq!(saved, bytes);
+            }
+        }
+    }
+
+    #[test]
+    fn zip_rejects_ambiguous_rows_invalid_ids_and_excessive_copies_or_bytes() {
+        use serde_json::json;
+        let row = |n: usize, value: &str, copies: usize| json!({"row":n,"payload":value,"copies":copies});
+        let write = |symbology: &str, records: Vec<serde_json::Value>| {
+            let data = json!({"symbology":symbology, "archive":"svg", "records":records});
+            CodeArchive::deserialize(&data)
+                .unwrap()
+                .write(std::io::Cursor::new(Vec::new()), 2)
+        };
+        let good = row(1, "0001", 1);
+        for invalid in [row(1, "0002", 1), row(2, "*", 1), row(2, "A", 0), row(2, "A", 101)] {
+            assert!(write("code39", vec![good.clone(), invalid]).is_err());
+        }
+        assert!(write("ean13", vec![row(1, "400638133393", 1)]).is_err());
+        assert!(write("qr", (1..=51).map(|i| row(i, "A", 100)).collect()).is_err());
+        let dense = "a".repeat(2300);
+        let error = write("qr", vec![row(1, &dense, 100)]).unwrap_err();
+        assert!(error.to_string().contains("64 MiB"));
+    }
+
     /// The expected rows were made by other encoders, so a change to the tables here shows.
     #[test]
     fn modules_match_other_encoders() {
@@ -660,6 +935,10 @@ mod tests {
         assert_eq!(
             row_of(&code128_modules("QuireHut").unwrap()),
             "110100100001101000111010011110010100001101001001001111010110010000110001010001001111001010011110100100011011101100011101011"
+        );
+        assert_eq!(
+            row_of(&code39_modules("00A-Z").unwrap()),
+            "100101101101010100110110101010011011010110101001011010010101101101001101101010100101101101"
         );
         let code = generate_code(Symbology::Qr, "quire", 1).unwrap();
         let img = image::load_from_memory(&code.png).unwrap().to_luma8();
@@ -753,6 +1032,37 @@ mod tests {
     fn a_barcode_too_wide_to_scan_is_refused() {
         assert!(generate_code(Symbology::Code128, &"x".repeat(80), 1).is_ok());
         assert!(generate_code(Symbology::Code128, &"x".repeat(81), 1).is_err());
+    }
+
+    #[test]
+    fn code39_keeps_spaces_and_zeros_and_never_converts_unsupported_characters() {
+        for text in [" 00A-Z .$/+% ", "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ-.$/"] {
+            let c = generate_code(Symbology::Code39, text, 2).unwrap();
+            assert_eq!(c.width as usize, 2 * (20 + (text.len() + 2) * 13 - 1));
+            assert!(decode(&c)
+                .iter()
+                .any(|d| d.symbology == Symbology::Code39 && d.payload == text));
+        }
+        for bad in ["", " ", "abc", "*", "A*B", "É", "A\t", &"0".repeat(41)] {
+            assert!(code39_modules(bad).is_err());
+        }
+    }
+
+    #[test]
+    fn code39_requires_both_guards_and_clear_margins() {
+        let mut row = vec![false; 10];
+        row.extend(code39_modules("A").unwrap());
+        row.extend([false; 10]);
+        let mut runs = runs_of(&row);
+        assert_eq!(decode_code39(&runs).as_deref(), Some("A"));
+        runs[0].1 = 9;
+        assert_eq!(decode_code39(&runs), None);
+        runs[0].1 = 10;
+        runs.pop();
+        assert_eq!(decode_code39(&runs), None);
+        runs.truncate(21);
+        runs[20].1 = 10;
+        assert_eq!(decode_code39(&runs), None);
     }
 
     #[test]

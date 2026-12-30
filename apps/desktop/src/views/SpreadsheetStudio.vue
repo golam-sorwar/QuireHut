@@ -100,6 +100,13 @@ async function load(file: OpenedFile, requested?: string, options = defaultImpor
   loading.value = 'Reading ' + (requested ?? file.name) + '…';
   try {
     const previous = view.value;
+    // The current grid stays usable while the worker reads another sheet or import setting.
+    const canSwitch = () => {
+      if (current !== generation || previous !== view.value) return false;
+      if (!previous?.protectedEdits?.()) return true;
+      notify('Kept your spreadsheet edits.', 'Save a copy or finish editing before reading again.');
+      return false;
+    };
     const book =
       available.value && requested && options.headerRow === null && !options.delimiter
         ? available.value
@@ -110,12 +117,12 @@ async function load(file: OpenedFile, requested?: string, options = defaultImpor
               handles: [file.handle],
               params: { options, windowed: options.headerRow === null },
             })) as WorkbookSummary & { windowed?: boolean });
-    if (current === generation && 'windowed' in book && book.windowed) {
+    if (!canSwitch()) return;
+    if ('windowed' in book && book.windowed) {
       windowed.value = true;
       view.value = undefined;
       return;
     }
-    if (current !== generation) return;
     const info = requested
       ? book.sheets.find((s) => s.name === requested)
       : (book.sheets.find((s) => !s.hidden) ?? book.sheets[0]);
@@ -126,7 +133,7 @@ async function load(file: OpenedFile, requested?: string, options = defaultImpor
     available.value = book;
     attempted.value = info.name;
     const { sheet, table } = await content(file, info.name, options);
-    if (current !== generation) return;
+    if (!canSwitch()) return;
     if (previous)
       positions.set(previous.sheet.name, {
         heading: previous.heading,

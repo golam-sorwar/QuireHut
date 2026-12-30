@@ -189,7 +189,7 @@ export function wordEditor(o: Options) {
   /** After a tool was used, writing goes on where it was. A field of the toolbar keeps the keyboard. */
   function settle() {
     const active = document.activeElement;
-    if (active?.matches('input,select') && !active.closest('[data-at]')) return;
+    if (active?.matches('input,select,[role=slider]') && !active.closest('[data-at]')) return;
     const s = current();
     if (s.start === s.end) return focus(s.start, s.from, s.to);
     void nextTick(() =>

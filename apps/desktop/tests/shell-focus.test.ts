@@ -2,7 +2,7 @@ import { flushPromises, mount, shallowMount } from '@vue/test-utils';
 import { afterEach, expect, it, vi } from 'vitest';
 import App from '@/App.vue';
 import ModalDialog from '@/components/ModalDialog.vue';
-import { activeId, closing, jobs, settings, show, tabs, unsaved } from '@/lib/store';
+import { activeId, closing, jobs, running, settings, show, tabs, unsaved } from '@/lib/store';
 
 afterEach(() => {
   activeId.value = 'home';
@@ -157,6 +157,105 @@ it('names duplicate work items, preserves keyboard switching and focuses the sur
     expect(document.activeElement?.id).toBe('main');
     expect(nav.find('[aria-current]').exists()).toBe(false);
   } finally {
+    w.unmount();
+  }
+});
+
+it('moves focus and reorders open work without switching, closing or remounting a draft', async () => {
+  tabs.push(
+    { id: 'a', kind: 'tool', title: 'Orders', tool: 'data-studio', files: [] },
+    { id: 'history', kind: 'history', title: 'History' },
+    { id: 'b', kind: 'tool', title: 'Letter', tool: 'document-studio', files: [] },
+    { id: 'c', kind: 'tool', title: 'Notes', tool: 'notes', files: [] },
+  );
+  activeId.value = 'b';
+  unsaved.set('a', () => true);
+  const w = shallowMount(App, {
+    attachTo: document.body,
+    global: { stubs: { TabHost: { props: ['tab'], template: '<input :id="tab.id">' } } },
+  });
+  try {
+    const draft = w.get<HTMLInputElement>('#a').element;
+    draft.value = 'Unfinished';
+    const orders = w.get<HTMLButtonElement>('.tab [title="Orders"]');
+    const letter = w.get<HTMLButtonElement>('.tab [title="Letter"]');
+    const notes = w.get<HTMLButtonElement>('.tab [title="Notes"]');
+    orders.element.focus();
+    await orders.trigger('keydown', { key: 'ArrowRight' });
+    expect(document.activeElement).toBe(letter.element);
+    await letter.trigger('keydown', { key: 'End' });
+    expect(document.activeElement).toBe(notes.element);
+    await notes.trigger('keydown', { key: 'Home' });
+    expect(document.activeElement).toBe(orders.element);
+    await orders.trigger('keydown', { key: 'ArrowRight', ctrlKey: true, shiftKey: true });
+    await flushPromises();
+    expect(tabs.map((t) => t.id)).toEqual(['home', 'b', 'history', 'a', 'c']);
+    expect(document.activeElement).toBe(orders.element);
+    expect(activeId.value).toBe('b');
+    expect(w.get('#a').element).toBe(draft);
+    expect(draft.value).toBe('Unfinished');
+    expect(orders.text()).toContain('unsaved changes');
+    await orders.trigger('keydown', { key: 'ArrowLeft', altKey: true });
+    await orders.trigger('keydown', { key: 'ArrowLeft', ctrlKey: true, shiftKey: true, isComposing: true });
+    expect(document.activeElement).toBe(orders.element);
+    expect(tabs[3]?.id).toBe('a');
+    await orders.trigger('keydown', { key: 'ArrowLeft', metaKey: true, shiftKey: true });
+    await flushPromises();
+    expect(tabs[1]?.id).toBe('a');
+    await orders.trigger('click');
+    await flushPromises();
+    expect(activeId.value).toBe('a');
+    expect(document.activeElement).toBe(orders.element);
+    const move = orders.trigger('keydown', { key: 'ArrowRight', ctrlKey: true, shiftKey: true });
+    draft.focus();
+    await move;
+    await flushPromises();
+    expect(document.activeElement).toBe(draft);
+    expect(tabs[3]?.id).toBe('a');
+  } finally {
+    w.unmount();
+  }
+});
+
+it('lists offscreen work and keeps a focused menu choice stable when its busy state changes', async () => {
+  for (let i = 0; i < 12; i++) tabs.push({ id: 't' + i, kind: 'tool', title: 'Merge', tool: 'merge', files: [] });
+  activeId.value = 't0';
+  unsaved.set('t11', () => true);
+  running.set('t11', () => true);
+  const w = mount(App, {
+    attachTo: document.body,
+    global: { stubs: { TabHost: true, ReminderClock: true, AmbientBackdrop: true } },
+  });
+  try {
+    const more = w.get<HTMLButtonElement>('nav.tabs [aria-label="All tabs"]');
+    more.element.focus();
+    await more.trigger('keydown', { key: 'ArrowDown' });
+    await flushPromises();
+    const buttons = () => [...document.querySelectorAll<HTMLButtonElement>('.drop-panel button')];
+    expect(document.activeElement).toBe(buttons()[0]);
+    expect(buttons()[0]?.getAttribute('aria-pressed')).toBe('true');
+    const choice = buttons()[11]!;
+    expect(choice.textContent).toContain('Merge, 12 of 12, unsaved changes, working');
+    choice.focus();
+    running.delete('t11');
+    await w.vm.$nextTick();
+    expect(document.activeElement).toBe(choice);
+    expect(choice.textContent).not.toContain('working');
+    choice.click();
+    await flushPromises();
+    expect(activeId.value).toBe('t11');
+    expect(document.activeElement).toBe(w.get('.tab.on button').element);
+    await more.trigger('click');
+    await flushPromises();
+    expect(buttons().find((b) => b.textContent?.includes('Move tab right'))?.disabled).toBe(true);
+    buttons()
+      .find((b) => b.textContent?.includes('Move tab left'))!
+      .click();
+    await flushPromises();
+    expect(tabs[11]?.id).toBe('t11');
+    expect(document.activeElement).toBe(w.get('.tab.on button').element);
+  } finally {
+    running.delete('t11');
     w.unmount();
   }
 });

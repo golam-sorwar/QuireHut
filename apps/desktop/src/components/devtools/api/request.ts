@@ -1,4 +1,5 @@
 import { readJson } from '@/lib/exact_json';
+import { bytes } from '@/lib/studio/document';
 import type { MockRoute } from '@/bindings/MockRoute';
 import type { ApiSignIn } from '@/bindings/ApiSignIn';
 import type { ApiCheck } from '@/bindings/ApiCheck';
@@ -9,6 +10,7 @@ import type { ApiField } from '@/bindings/ApiField';
 import { findCredential } from './inspect';
 import { fieldSteps } from './path';
 import {
+  addHeaderSecrets,
   asWritten,
   basicSignIns,
   basicToken,
@@ -23,7 +25,18 @@ import {
   type Secrets,
 } from './variables';
 import { holdsAny } from './spelling';
-import { addressCredential, literal, params, pasted, pastedField, sensitive, template } from './credentials';
+import {
+  addressCredential,
+  filterQuery,
+  literal,
+  ordinaryFilter,
+  params,
+  pasted,
+  pastedField,
+  queryCredential,
+  sensitive,
+  template,
+} from './credentials';
 
 export type { Secrets };
 export { addressCredential, pastedField, sensitive };
@@ -32,7 +45,10 @@ export const methods = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTION
 export const languages = ['cURL', 'JavaScript', 'PHP', 'Laravel', 'Python', 'Dart'] as const;
 export type Language = (typeof languages)[number];
 type Plain = Extract<ApiField, { kind: 'plain' }>;
-export type VisibleRequest = Omit<ApiRequest, 'headers' | 'query'> & { headers: Plain[]; query: Plain[] };
+// A symbol follows the request through sign-in and variable expansion, but never enters project JSON.
+export const omitCookies = Symbol('omit session cookies');
+export type SessionRequest = ApiRequest & { [omitCookies]?: boolean };
+export type VisibleRequest = Omit<SessionRequest, 'headers' | 'query'> & { headers: Plain[]; query: Plain[] };
 
 export function blankRequest(): ApiRequest {
   return {
@@ -62,12 +78,15 @@ function persisted(field: ApiField): ApiField {
   return { kind: 'plain', name, value: field.value };
 }
 
-export function storedRequest(request: ApiRequest): ApiRequest {
+export function storedRequest({ [omitCookies]: _, ...request }: SessionRequest): ApiRequest {
+  const filters = filterQuery(request);
   return {
     ...request,
     fields: request.fields?.map(persisted),
     headers: request.headers.map(persisted),
-    query: request.query.map(persisted),
+    query: request.query.map((field) =>
+      filters && field.kind === 'plain' && ordinaryFilter(field.name, field.value) ? field : persisted(field),
+    ),
   };
 }
 
@@ -103,8 +122,9 @@ export function unsafeRoute(route: MockRoute) {
 
 /** The part of a request that holds a credential itself, or nothing. */
 function credentialPart(request: ApiRequest): string {
-  if (addressCredential(request.address)) return 'address';
-  if (request.query.some(pastedField)) return 'query';
+  const filters = filterQuery(request);
+  if (addressCredential(request.address, filters)) return 'address';
+  if (request.query.some((field) => queryCredential(field, filters))) return 'query';
   if (request.headers.some(pastedField)) return 'headers';
   if (request.fields?.some(pastedField) || (request.format === 'form' ? params(request.body) : pasted(request.body)))
     return 'body';
@@ -115,7 +135,7 @@ function credentialPart(request: ApiRequest): string {
 export const inlineCredential = (request: ApiRequest) => !!credentialPart(request);
 
 /** Request settings win. An explicit “none” also stops inheritance. */
-export function readyRequest(project: ApiProject, index: number): ApiRequest {
+export function readyRequest(project: ApiProject, index: number): SessionRequest {
   const request = project.requests[index]!;
   if (request.signIn) return request;
   const path = project.folders?.[index] ?? [];
@@ -227,6 +247,15 @@ export function usedVariables(request: ApiRequest, list: readonly ApiField[] = [
   return [...names];
 }
 
+/** Dependency checks and expansion must agree on which saved fields are active. */
+export function requestInputs(input: ApiRequest) {
+  const sign = input.signIn && ['bearer', 'basic', 'key'].includes(input.signIn.kind) ? input.signIn : undefined;
+  const headerName = sign?.kind === 'key' ? sign.header?.trim() || 'X-API-Key' : 'Authorization';
+  const headers = sign ? input.headers.filter((f) => f.name.trim().toLowerCase() !== headerName.toLowerCase()) : input.headers;
+  const form = input.format === 'multipart' || input.format === 'form' ? (input.fields ?? []) : undefined;
+  return { sign, headerName, headers, form };
+}
+
 type Notes = { missing: Set<string>; problems: Set<string>; secrets: Set<string> };
 /** A request with its variables filled in. In a preview the secrets keep their names. */
 function complete(
@@ -260,13 +289,9 @@ function complete(
       return { kind: 'plain', name, value: f.kind === 'secret' ? own(f) : expand(f.value) };
     });
   }
-  const sign = input.signIn;
-  const active = sign && ['bearer', 'basic', 'key'].includes(sign.kind);
-  const headerName = sign?.kind === 'key' ? sign.header?.trim() || 'X-API-Key' : 'Authorization';
-  const headers = fields(
-    active ? input.headers.filter((f) => f.name.trim().toLowerCase() !== headerName.toLowerCase()) : input.headers,
-  );
-  if (active) {
+  const { sign, headerName, headers: activeHeaders, form } = requestInputs(input);
+  const headers = fields(activeHeaders);
+  if (sign) {
     const name = sign.slot.trim(),
       hides = reader.isSecret(name);
     const placeholder = '{{' + name + '}}';
@@ -285,7 +310,7 @@ function complete(
     if (!preview && secret !== placeholder) hide(token);
     headers.push({ kind: 'plain', name: headerName, value: token });
   }
-  const formFields = input.format === 'multipart' || input.format === 'form' ? fields(input.fields ?? []) : undefined;
+  const formFields = form && fields(form);
   const rawBody = expand(input.body);
   const variablesText = input.format === 'graphql' ? expand(input.variables ?? '') : undefined;
   let body = rawBody;
@@ -335,11 +360,23 @@ export function prepare(
   const notes = { missing, problems, secrets };
   const request = complete(input, reader, false, budget(), notes, values),
     preview = complete(input, reader, true, budget(), notes, values);
+  // A variable can supply the entire header, including the scheme or several cookies.
+  for (const [i, { name, value }] of request.headers.entries())
+    if (value !== preview.headers[i]?.value) addHeaderSecrets(secrets, name, value);
+  const known = [...secrets];
+  let left = 65536;
+  const tooMany = known.length > 128 || known.some((text) => text.length > left || (left -= bytes(text)) < 0);
+  if (tooMany) problems.add('Use fewer or shorter secret values.');
   // The public expansion substitutes plain values but leaves marked secrets as
   // placeholders. A harmless-looking variable can be used as a password.
-  const blocked = inlineCredential(input) || inlineCredential(preview) || !!(input.signIn && unsafeSignIn(input.signIn));
+  const blocked =
+    tooMany ||
+    inlineCredential(input) ||
+    inlineCredential(preview) ||
+    !!(input.signIn && unsafeSignIn(input.signIn)) ||
+    holdsAny([preview.address, preview.body, preview.query, preview.headers, preview.fields], known);
   if (blocked) {
-    problems.add('Move passwords and tokens into a secret variable before sending, saving or copying.');
+    if (!tooMany) problems.add('Move passwords and tokens into a secret variable before sending, saving or copying.');
     missing.clear();
     preview.headers = [];
     preview.query = [];
@@ -365,7 +402,7 @@ export function prepare(
       problems.add('Check the JSON body.');
     }
   }
-  return { request, preview, blocked, missing: [...missing], problems: [...problems], secrets: [...secrets] };
+  return { request, preview, blocked, missing: [...missing], problems: [...problems], secrets: known };
 }
 
 const shell = (v: string) => "'" + v.replaceAll("'", "'\\''") + "'";

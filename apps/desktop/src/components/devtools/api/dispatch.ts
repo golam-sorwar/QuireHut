@@ -1,10 +1,13 @@
-import { ref } from 'vue';
-import type { ApiRequest } from '@/bindings/ApiRequest';
+import type { ApiHistorySource } from '@/bindings/ApiHistorySource';
+import { otherServers as enabled } from '@/lib/features';
 import { AppError, asError, call, native } from '@/lib/bridge';
 import type { Reply } from './checks';
+import { SendError, type Failure } from './outcome';
+import { omitCookies, type SessionRequest } from './request';
 
-export const enabled = ref(false);
+export { enabled };
 type Options = {
+  source?: ApiHistorySource;
   protected?: boolean;
   run?: boolean;
   hosts?: string[];
@@ -45,7 +48,7 @@ export function reach(destination: string, allowed: boolean) {
 
 type Setting = { act: 'clear' | 'enable' | 'identity' | 'authority' } | { act: 'proxy'; address: string };
 function refused(detail: string) {
-  return new AppError({ code: 'invalidRequest', detail });
+  return new SendError({ failure: { code: 'invalidRequest', detail }, outcome: 'notSent', status: null });
 }
 async function desktop<T>(command: string, args: Record<string, unknown>) {
   if (!native) throw refused('QuireHut sends requests only to this computer.');
@@ -62,7 +65,7 @@ export async function configure(setting: Setting) {
   if (setting.act === 'enable') enabled.value = true;
 }
 export async function sendApi(
-  request: ApiRequest,
+  { [omitCookies]: omitSessionCookies = false, ...request }: SessionRequest,
   secrets: string[],
   operation: string,
   environment: string,
@@ -79,17 +82,24 @@ export async function sendApi(
     runId: options.runId ?? '',
     hosts: options.hosts ?? [],
   };
-  const data = { request, secrets, operation, environment, uploads };
+  const data = { request, source: options.source, secrets, operation, environment, uploads, omitSessionCookies };
+  let result: Reply | Failure;
   if (local(url) && url.protocol === 'http:' && !['client', 'pkce'].includes(request.signIn?.kind ?? '')) {
     if (options.protected && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method)) {
-      if (native) await desktop('api_confirm_local', { action, method: request.method });
+      if (native)
+        await desktop('api_confirm_local', { action, method: request.method }).catch((error) => {
+          throw new SendError({ failure: asError(error), outcome: 'notSent', status: null });
+        });
       else if (!window.confirm('Send ' + request.method + ' to this protected environment on this computer?'))
         throw refused('Request cancelled. Review the environment before sending.');
     }
-    return (await call('apiStudio', { ask: { act: 'send', ...data } })) as Reply;
+    result = (await call('apiStudio', { ask: { act: 'send', ...data } })) as Reply | Failure;
+  } else {
+    if (!local(url) && !enabled.value) throw refused('QuireHut sends requests only to this computer.');
+    result = await desktop<Reply | Failure>('api_send', { exchange: { ...data, action } });
   }
-  if (!local(url) && !enabled.value) throw refused('QuireHut sends requests only to this computer.');
-  return desktop<Reply>('api_send', { exchange: { ...data, action } });
+  if ('failure' in result) throw new SendError(result);
+  return result;
 }
 export async function cancelApi(operation: string) {
   await call('apiStudio', { ask: { act: 'cancel', operation } });

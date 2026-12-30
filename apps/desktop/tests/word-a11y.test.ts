@@ -1,4 +1,4 @@
-import { choose } from './word-hand';
+import { caret, choose } from './word-hand';
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils';
 import { nextTick } from 'vue';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -81,6 +81,42 @@ it('restores focus and announces via editor.message after Accept, Refuse, and Re
   expect((document.activeElement as HTMLElement)?.id).toBe('word-comment');
 });
 
+it('opens Review at its heading, keeps focus after posting and returns to the toggle on Escape', async () => {
+  send.mockResolvedValue({ revision: 'r', comments: true, blocks: [{ text: 'Hello', locked: false }] });
+  const ui = mount(WordReview, { props: { id: 'review-keys', file }, attachTo: document.body });
+  await flushPromises();
+  const toggle = ui.get('[aria-label="Review (0)"]');
+  await toggle.trigger('click');
+  await flushPromises();
+  expect(document.activeElement).toBe(ui.get('.review h2').element);
+  const input = ui.get('.review textarea');
+  await input.setValue('Check this');
+  await ui.get('.review .btn').trigger('click');
+  await nextTick();
+  const title = ui.get('.review .card-title');
+  expect(document.activeElement).toBe(title.element);
+  await title.trigger('keydown', { key: 'Escape' });
+  await nextTick();
+  expect(ui.find('.review').exists()).toBe(false);
+  expect(document.activeElement).toBe(toggle.element);
+  expect(ui.get('[aria-label="Insert link"]').attributes('title')).toContain('paragraph');
+});
+
+it('keeps the keyboard on the ruler through successive changes to the selected paragraph', async () => {
+  send.mockResolvedValue({ revision: 'r', comments: true, blocks: [{ text: 'Hello', locked: false }] });
+  const ui = mount(WordReview, { props: { id: 'ruler-keys', file }, attachTo: document.body });
+  await flushPromises();
+  const slider = ui.get<HTMLButtonElement>('[aria-label="Left indent"]');
+  slider.element.focus();
+  for (let i = 0; i < 2; i++) {
+    const was = Number(slider.attributes('aria-valuenow'));
+    await slider.trigger('keydown', { key: 'ArrowRight' });
+    await nextTick();
+    expect(Number(slider.attributes('aria-valuenow'))).toBeGreaterThan(was);
+    expect(document.activeElement).toBe(slider.element);
+  }
+});
+
 it('closes WordPages on Escape and restores focus to PDF preview toggle in WordReview', async () => {
   const review: Review = {
     revision: 'r1',
@@ -155,4 +191,52 @@ it('wires role="alert", aria-describedby, and aria-invalid on the WordReview Lin
   expect(alert.text()).toContain('Use https://, http:// or mailto:');
   expect(input.attributes('aria-invalid')).toBe('true');
   expect(input.attributes('aria-describedby')).toBe('word-annotation-error');
+});
+
+it('adds and edits each note at the selected endpoint without moving the caret or changing the words', async () => {
+  send.mockImplementation(async (_, args) =>
+    args?.kind === 'words.read' ? { revision: 'r', comments: true, blocks: [{ text: 'One two three', locked: false }] } : null,
+  );
+  const ui = mount(WordReview, {
+    props: { id: 'word-notes', file },
+    attachTo: document.body,
+    global: { stubs: { teleport: true } },
+  });
+  await flushPromises();
+  const line = ui.get('[aria-label="Paragraph 1"]');
+  async function open(kind: 'Footnote' | 'Endnote', from: number, to = from) {
+    await choose(line, from, to);
+    await ui.get('[data-title=Insert]').trigger('click');
+    await ui.get(`[aria-label="${kind}"]`).trigger('click');
+    await flushPromises();
+  }
+  async function apply(text: string, prior = '') {
+    const input = ui.get<HTMLInputElement>('form.annotation input');
+    expect(input.element.value).toBe(prior);
+    await input.setValue(text);
+    await ui.get('form.annotation').trigger('submit');
+    await flushPromises();
+    expect(document.activeElement).toBe(line.element);
+    expect(line.text()).toBe('One two three');
+  }
+  await open('Endnote', 7);
+  expect(ui.get('#word-annotation-hint').text()).toContain('end of the document');
+  await apply('At the end');
+  expect(caret(line)).toBe(7);
+  await open('Footnote', 0, 3);
+  expect(ui.get('#word-annotation-hint').text()).toContain('foot of the page');
+  await apply('On this page');
+  expect(line.findAll('[data-note]').map((r) => [r.text(), r.attributes('title')])).toEqual([
+    ['One', 'Footnote: On this page'],
+    ['two', 'Endnote: At the end'],
+  ]);
+  await open('Footnote', 7);
+  expect(ui.find('form.annotation').exists()).toBe(false);
+  await open('Endnote', 0, 7);
+  await apply('Revised', 'At the end');
+  await open('Endnote', 7);
+  await apply('', 'Revised');
+  expect(line.findAll('[data-note]')).toHaveLength(1);
+  await ui.get('[aria-label=Undo]').trigger('click');
+  expect(line.get('[data-note="2"]').attributes('title')).toBe('Endnote: Revised');
 });

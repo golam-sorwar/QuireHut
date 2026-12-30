@@ -2,6 +2,7 @@
 //!
 //! The document itself is never copied. Anything that holds a password, and any change to a
 //! protected document, stays out of these files.
+mod quick;
 use crate::settings::{read_up_to, write, write_with};
 use ff_core::{
     protocol::{Edit, Input},
@@ -251,10 +252,15 @@ impl Recovery {
         if !self.root.try_exists()? {
             return Ok(());
         }
+        if !self.root.symlink_metadata()?.is_dir() {
+            return Err(FfError::PermissionDenied);
+        }
         for entry in fs::read_dir(&self.root)? {
             let entry = entry?;
             let name = entry.file_name().to_string_lossy().into_owned();
-            if plain(&name) && entry.file_type()?.is_dir() && !ff_jobs::notes::goes_on(&work.join(&name)) {
+            if name == quick::FILE {
+                fs::remove_file(entry.path())?;
+            } else if plain(&name) && entry.file_type()?.is_dir() && !ff_jobs::notes::goes_on(&work.join(&name)) {
                 fs::remove_dir_all(entry.path())?;
             }
         }

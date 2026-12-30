@@ -1,7 +1,187 @@
 import { compactJson, compareJsonSemantic, type JsonNode, type JsonDiffEntry } from '../exact_json';
-import { parse, format, endings, bytes, type Options, limit } from './document';
+import { parse, format, endings, bytes, indexDocument, type Branch, type Options, limit } from './document';
+import { reviewPatch } from './patch';
+import { query } from './query';
 
-export type Table = { columns: string[]; rows: string[][] };
+export const stepLimit = 8;
+export type Step = { op: 'expand' | 'unpack' | 'remove'; from: string };
+export type Recipe = { records: string; steps?: Step[]; fields: { from: string; name: string }[] };
+export type RecipePreview = {
+  choices: { from: string; name: string; op?: Step['op'] }[];
+  counts: number[];
+  skipped: number;
+};
+
+function checkPointer(from: string, label: string) {
+  if (!from.startsWith('/') || /~(?![01])|[\r\n]/.test(from) || from.length > 512 || from.split('/').length > 33)
+    throw Error(`${label}: use a JSON Pointer like /customer/name with up to 32 parts and 512 characters.`);
+}
+
+export function readRecipe(text: string): Recipe {
+  if (text.length > 65536) throw Error('Shorten the recipe to 65,536 characters or fewer.');
+  if (parse(text).repeated.length) throw Error('Use unique keys in the recipe.');
+  const recipe = JSON.parse(text.replace(/^\uFEFF/, '')) as Recipe;
+  if (
+    typeof recipe?.records !== 'string' ||
+    /[\r\n]/.test(recipe.records) ||
+    !Array.isArray(recipe.fields) ||
+    Object.keys(recipe).some((key) => !['records', 'steps', 'fields'].includes(key))
+  )
+    throw Error('A recipe needs a record path (records), optional steps and a list of fields (fields).');
+  query(recipe.records, [], '');
+  if (recipe.steps !== undefined) {
+    if (!Array.isArray(recipe.steps) || recipe.steps.length > stepLimit) throw Error(`Choose up to ${stepLimit} steps.`);
+    for (const [i, step] of recipe.steps.entries()) {
+      if (typeof step?.from !== 'string' || !['expand', 'unpack', 'remove'].includes(step.op) || Object.keys(step).length !== 2)
+        throw Error(`Step ${i + 1}: use only op (expand, unpack or remove) and from.`);
+      checkPointer(step.from, `Step ${i + 1}`);
+    }
+  }
+  if (recipe.fields.length > 32) throw Error('Choose up to 32 fields.');
+  const names = new Set<string>();
+  for (const [i, field] of recipe.fields.entries()) {
+    if (typeof field?.from !== 'string' || typeof field.name !== 'string' || Object.keys(field).length !== 2)
+      throw Error(`Field ${i + 1}: use only from and name.`);
+    if (!field.name.trim() || names.has(field.name) || field.name.length > 128 || /[\r\n]/.test(field.name))
+      throw Error(`Field ${i + 1}: choose a unique output name of up to 128 characters.`);
+    names.add(field.name);
+    checkPointer(field.from, `Field ${i + 1}`);
+  }
+  return recipe;
+}
+
+function keys(from: string) {
+  return from
+    .slice(1)
+    .split('/')
+    .map((key) => key.replaceAll('~1', '/').replaceAll('~0', '~'));
+}
+
+// Offer paths from the reshaped record, not the original list or the final projection.
+function choices(rows: Branch[], record: Branch) {
+  const fields: RecipePreview['choices'] = [];
+  const paths = new Map([[record.id, '']]);
+  for (let i = record.id + 1; i <= Math.min(record.last, record.id + 100); i++) {
+    const row = rows[i]!;
+    const parent = paths.get(row.parent);
+    if (parent === undefined || row.depth - record.depth > 32 || row.key.length > 512 || /[\r\n]/.test(row.key)) continue;
+    const from = parent + '/' + row.key.replaceAll('~', '~0').replaceAll('/', '~1');
+    if (from.length > 512) continue;
+    paths.set(i, from);
+    const op = row.kind === 'array' ? 'expand' : row.keyStart < 0 ? undefined : row.kind === 'object' ? 'unpack' : 'remove';
+    fields.push({ from, name: row.key.slice(0, 128), op });
+  }
+  return fields;
+}
+
+// Read only indexed source ranges. Even a repeated selection keeps the original digits and escapes.
+export function transform(source: string, rows: Branch[], text: string) {
+  const { records, fields, steps = [] } = readRecipe(text);
+  let hits = query(records, rows, source);
+  if (!hits.length) throw Error('No records found. Check the record path.');
+  const preview: RecipePreview = { choices: [], counts: [], skipped: 0 };
+  let budget = 300000;
+  function find(row: Branch, path: string[], label: string) {
+    for (const key of path) {
+      let id = row.id + 1;
+      while (id <= row.last) {
+        if (--budget < 0) throw Error('Too many field checks. Choose fewer fields or records.');
+        if (rows[id]!.key === key) break;
+        id = rows[id]!.last + 1;
+      }
+      if (id > row.last) throw Error(`${label} is missing. Check its path.`);
+      row = rows[id]!;
+    }
+    return row;
+  }
+  const mappings = fields.map(({ from, name }) => ({ path: keys(from), prefix: JSON.stringify(name) + ':' }));
+  function stage(step?: Step) {
+    const path = step ? keys(step.from) : [];
+    const output: string[] = [];
+    let length = 1,
+      count = 1,
+      number = 0;
+    function reserve(values: number, chars: number) {
+      if ((count += values) > 100000) throw Error('Reduce the selection to output up to 100,000 values.');
+      if ((length += chars + 1) > limit) throw Error('Reduce the selection to output up to 2 MiB.');
+    }
+    function record(row: Branch) {
+      number++;
+      if (row.kind !== 'object') throw Error(`Record ${number}: choose objects or lists of objects.`);
+      const size = row.last - row.id + 1;
+      if (!step) {
+        if (number === 1) preview.choices = choices(rows, row);
+        if (!mappings.length) {
+          reserve(size, row.end - row.start);
+          output.push(source.slice(row.start, row.end));
+          return;
+        }
+        count++;
+        length += 2;
+        const values = mappings.map(({ path, prefix }, i) => {
+          const value = find(row, path, `Record ${number}: field ${i + 1}`);
+          reserve(value.last - value.id + 1, prefix.length + value.end - value.start);
+          return prefix + source.slice(value.start, value.end);
+        });
+        output.push('{' + values.join(',') + '}');
+        return;
+      }
+      const value = find(row, path, `Record ${number}: field`);
+      const retained = size - (value.last - value.id + 1);
+      function replace(start: number, end: number, replacement: string, added: number) {
+        reserve(retained + added, start - row.start + replacement.length + row.end - end);
+        output.push(source.slice(row.start, start) + replacement + source.slice(end, row.end));
+      }
+      if (step.op === 'expand') {
+        if (value.kind !== 'array') throw Error(`Record ${number}: choose a list to expand.`);
+        if (!value.count) preview.skipped++;
+        for (let i = value.id + 1; i <= value.last; i = rows[i]!.last + 1) {
+          const item = rows[i]!;
+          replace(value.start, value.end, source.slice(item.start, item.end), item.last - item.id + 1);
+        }
+        return;
+      }
+      const parent = rows[value.parent]!;
+      if (parent.kind !== 'object') throw Error(`Record ${number}: choose a field of an object.`);
+      if (step.op === 'unpack') {
+        if (value.kind !== 'object') throw Error(`Record ${number}: choose an object to unpack.`);
+        if (value.count) {
+          replace(value.keyStart, value.end, source.slice(value.start + 1, value.end - 1), value.last - value.id);
+          return;
+        }
+      }
+      // Remove one adjacent separator, including when an empty object contributes no keys.
+      const last = value.last === parent.last;
+      const start = last && parent.count > 1 ? source.lastIndexOf(',', value.keyStart) : value.keyStart;
+      replace(start, last ? value.end : rows[value.last + 1]!.keyStart, '', 0);
+    }
+    for (const hit of hits) {
+      if (hit.kind === 'array') {
+        for (let i = hit.id + 1; i <= hit.last; i = rows[i]!.last + 1) record(rows[i]!);
+      } else record(hit);
+    }
+    if (!output.length) throw Error(number ? 'All selected lists are empty.' : 'The selected list has no records.');
+    preview.counts.push(number);
+    const result = '[' + output.join(',') + ']';
+    const doc = parse(result);
+    if (doc.repeated.length) throw Error('Unpacking creates a repeated name. Choose a different field.');
+    return { result, doc };
+  }
+  for (const [i, step] of steps.entries()) {
+    try {
+      const { result, doc } = stage(step);
+      source = result;
+      rows = indexDocument(source, doc);
+      hits = [rows[0]!];
+    } catch (e) {
+      throw Error(`Step ${i + 1} · ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+  return { doc: stage().doc, preview };
+}
+
+export type CellKind = JsonNode['kind'] | 'missing';
+export type Table = { columns: string[]; rows: string[][]; kinds?: CellKind[][] };
 export function table(root: JsonNode, options: Options): Table {
   let expanded = 0;
   const items = root.kind === 'array' ? root.items : [root];
@@ -9,7 +189,7 @@ export function table(root: JsonNode, options: Options): Table {
   const names = new Set<string>();
   const rows = items.map((item) => {
     if (item.kind !== 'object') throw Error('Choose an object or an array of records.');
-    const row = new Map<string, string>();
+    const row = new Map<string, JsonNode>();
     const add = (name: string, value: JsonNode) => {
       if ((expanded += name.length) > limit * 2) throw Error('Flattened keys exceed the display limit.');
       if (options.flatten && value.kind === 'object' && value.entries.length) {
@@ -18,7 +198,7 @@ export function table(root: JsonNode, options: Options): Table {
       }
       if (row.has(name)) throw Error('Two columns share a name. Check duplicate keys or turn off flattening.');
       names.add(name);
-      row.set(name, value.kind === 'string' ? value.value : value.kind === 'null' ? options.nullText : compactJson(value));
+      row.set(name, value);
     };
     item.entries.forEach(([k, v]) => add(k, v));
     return row;
@@ -26,7 +206,17 @@ export function table(root: JsonNode, options: Options): Table {
   if (!names.size || names.size > 1024 || rows.length * names.size > 250000)
     throw Error('Choose 1–1,024 fields and up to 250,000 cells.');
   const columns = [...names];
-  return { columns, rows: rows.map((r) => columns.map((c) => r.get(c) ?? '')) };
+  return {
+    columns,
+    kinds: rows.map((r) => columns.map((c) => r.get(c)?.kind ?? 'missing')),
+    rows: rows.map((r) =>
+      columns.map((c) => {
+        const value = r.get(c);
+        if (!value) return '';
+        return value.kind === 'string' ? value.value : value.kind === 'null' ? options.nullText : compactJson(value);
+      }),
+    ),
+  };
 }
 export function csv(data: Table, o: Options) {
   let budget = 0;
@@ -179,6 +369,7 @@ export function compare(left: string, right: string, o: Options) {
     );
     if (!result.ok) throw Error(result.error);
     diffs = result.diffs;
+    if (o.patch && !o.matchKey) return reviewPatch(a.root, b.root, diffs, o.mergePatch);
   } else {
     const x = o.ignoreSpace ? a.tokens : left.split('\n', 100001),
       y = o.ignoreSpace ? b.tokens : right.split('\n', 100001);
@@ -193,22 +384,16 @@ export function compare(left: string, right: string, o: Options) {
         });
     }
   }
-  // Replacing the complete value avoids index shifts when several array items disappear.
-  const patch = o.patch && semantic && !o.matchKey;
-  const output = patch
-    ? diffs.length
-      ? '[{"op":"replace","path":"","value":' + b.tokens.join('') + '}]'
-      : '[]'
-    : diffs.length
-      ? diffs
-          .flatMap((d) => {
-            const label = d.path || '(root)';
-            return [
-              ...(d.left === undefined ? [] : ['- ' + label + ': ' + d.left]),
-              ...(d.right === undefined ? [] : ['+ ' + label + ': ' + d.right]),
-            ];
-          })
-          .join('\n')
-      : 'No differences.';
-  return { output, diffs };
+  const output = diffs.length
+    ? diffs
+        .flatMap((d) => {
+          const label = d.path || '(root)';
+          return [
+            ...(d.left === undefined ? [] : ['- ' + label + ': ' + d.left]),
+            ...(d.right === undefined ? [] : ['+ ' + label + ': ' + d.right]),
+          ];
+        })
+        .join('\n')
+    : 'No differences.';
+  return { output, diffs, applied: '' };
 }

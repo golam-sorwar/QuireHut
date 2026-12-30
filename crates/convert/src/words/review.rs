@@ -1,6 +1,6 @@
 //! Word's existing review data. Only resolve run-level changes that can be
 //! unwrapped in place, keeping all neighbouring formatting and range anchors.
-use super::{bad, has, large, tree, xml, Block, Node, Parts, Result, COMMENTS, W};
+use super::{bad, large, Block, Node, Result, W};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -12,16 +12,15 @@ pub struct Note {
     pub text: String,
 }
 
-pub(super) fn notes(parts: &Parts, body: Node<'_, '_>, styles: &super::privacy::Styles) -> Result<Vec<Note>> {
-    if !has(parts, COMMENTS) {
+pub(super) fn notes(
+    root: Option<Node<'_, '_>>,
+    body: Node<'_, '_>,
+    styles: &super::privacy::Styles,
+) -> Result<Vec<Note>> {
+    let Some(root) = root else {
         return Ok(vec![]);
-    }
-    let raw = xml(parts, COMMENTS)?;
-    if raw.len() > 4 << 20 {
-        return Err(large());
-    }
-    let doc = tree(raw)?;
-    let hidden = styles.hidden(doc.root_element());
+    };
+    let hidden = styles.hidden(root);
     let mut anchors = BTreeMap::new();
     for (i, p) in body.children().filter(super::paragraph).enumerate() {
         for n in p
@@ -34,7 +33,7 @@ pub(super) fn notes(parts: &Parts, body: Node<'_, '_>, styles: &super::privacy::
         }
     }
     let mut out = vec![];
-    for note in doc.root_element().children().filter(|n| n.has_tag_name((W, "comment"))) {
+    for note in root.children().filter(|n| n.has_tag_name((W, "comment"))) {
         if out.len() >= 4000 {
             return Err(large());
         }
@@ -45,6 +44,8 @@ pub(super) fn notes(parts: &Parts, body: Node<'_, '_>, styles: &super::privacy::
             }
             if child.has_tag_name((W, "t")) {
                 text.push_str(child.text().unwrap_or_default())
+            } else if child.has_tag_name((W, "tab")) && child.parent().is_some_and(|p| p.has_tag_name((W, "r"))) {
+                text.push('\t')
             } else if child.has_tag_name((W, "br")) || child.has_tag_name((W, "p")) && !text.is_empty() {
                 text.push('\n')
             }
@@ -85,6 +86,7 @@ pub(super) fn recognize(n: Node<'_, '_>, src: &str, block: &mut Block) {
                         || t.has_tag_name((W, "tab"))
                         || t.has_tag_name((W, "br"))
                         || t.has_tag_name((W, "footnoteReference"))
+                        || t.has_tag_name((W, "endnoteReference"))
                         || if node.has_tag_name((W, "ins")) {
                             t.has_tag_name((W, "t"))
                         } else {

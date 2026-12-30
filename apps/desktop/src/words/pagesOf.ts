@@ -11,6 +11,7 @@ import {
   putEdge,
   removeNumbers,
   closedTo,
+  separateEven,
   setNumbers,
   unusedEven,
   setWatermark,
@@ -137,11 +138,6 @@ export function pagesOf(editor: WordEditor, name: ComputedRef<string>) {
     }
     const kind = what === 'firstPage' ? 'first' : 'even';
     // A new kind begins with what these pages have shown until now, so that nothing is gone from them.
-    const filled = (p: Paper, i: number): Paper => {
-      if (!on || i > 0) return p;
-      const own = (part: Part): Edges => ({ ...p[part], [kind]: p[part][kind] ?? edgeOf(all, i, part, 'usual') ?? emptyEdge() });
-      return { ...p, headers: own('headers'), footers: own('footers') };
-    };
     let next: Block[];
     if (what === 'firstPage') {
       next = withPaper(blocks.value, setup.value, o.section, (p) => {
@@ -154,7 +150,7 @@ export function pagesOf(editor: WordEditor, name: ComputedRef<string>) {
         return { ...result, headers: own('headers'), footers: own('footers') };
       });
     } else {
-      next = withPaper(blocks.value, setup.value, 0, (p) => filled(p, 0));
+      next = on ? separateEven(blocks.value, setup.value) : blocks.value.slice();
       next[0] = { ...next[0]!, book: { ...book.value, evenPages: on } };
     }
     change(next);

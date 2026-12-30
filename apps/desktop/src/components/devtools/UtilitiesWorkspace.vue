@@ -3,22 +3,27 @@
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue';
 import AppIcon from '@/components/AppIcon.vue';
 import ModeBar from './ModeBar.vue';
-import { TEXT_UTILITIES_MODES, type TextUtilitiesMode } from '@/lib/devtools/navigation';
+import { UTILITY_MODES, type TextUtilitiesMode } from '@/lib/devtools/navigation';
 import {
   COMMON_TIMEZONES,
+  INTEGER_BASES,
   builderStateToCron,
   computeCronNextRuns,
+  convertInteger,
   convertTimestamp,
   convertTimestampBatch,
+  cronReference,
   cronToBuilderState,
   formatUuidList,
   generateUuidBatch,
   validateUuidBits,
+  type CronBuilderState,
+  type IntegerBase,
   type TimestampInputKind,
   type UuidVersion,
 } from '@/lib/devtools/utilities';
 import { copyToClipboard, invokeDevTool } from '@/lib/devtools';
-import { REGEX_TEXT_LIMIT, lookRegex, type RegexResult } from '@/lib/regex';
+import { REGEX_TEXT_LIMIT, explainRegex, lookRegex, regexAssertions, type RegexResult } from '@/lib/regex';
 import { asError, call } from '@/lib/bridge';
 import { explain } from '@/lib/format';
 import { useVisible } from '@/lib/shortcuts';
@@ -39,6 +44,22 @@ const saving = ref(false);
 const settings = ref(false);
 const split = ref(48);
 const panesEl = ref<HTMLElement>();
+const basesOpen = ref(false);
+const activeMode = computed(() => (basesOpen.value ? 'bases' : props.activeMode));
+const integer = ref('');
+const base = ref<IntegerBase>(10);
+const converted = computed(() => (integer.value ? convertInteger(integer.value, base.value) : null));
+watch(
+  () => props.activeMode,
+  () => {
+    basesOpen.value = false;
+  },
+);
+function selectMode(mode: TextUtilitiesMode | 'bases') {
+  status.value = '';
+  basesOpen.value = mode === 'bases';
+  if (mode !== 'bases') emit('selectMode', mode);
+}
 
 /* ─────────────────────────── Regex state ─────────────────────────── */
 const regexPattern = ref('');
@@ -46,6 +67,11 @@ const regexFlags = ref('g');
 const regexText = ref('');
 const regexReplace = ref('');
 const regexResult = ref<RegexResult | null>(null);
+const expectedCount = ref('');
+const expectedFirst = ref('');
+const assertions = computed(() =>
+  regexResult.value ? regexAssertions(regexResult.value, expectedCount.value, expectedFirst.value) : '',
+);
 const regexSearching = ref(false);
 const selectedMatch = ref(0);
 let stopRegex = () => {};
@@ -61,6 +87,7 @@ watch(
     const job = lookRegex(regexPattern.value, regexText.value, regexFlags.value, 2000, regexReplace.value);
     stopRegex = job.stop;
     void job.answer.then((found) => {
+      if (stopRegex !== job.stop || !regexPattern.value) return;
       regexResult.value = found;
       regexSearching.value = false;
     });
@@ -86,10 +113,10 @@ const regexSegments = computed(() => {
   return segs;
 });
 
-const regexReplacePreview = computed(() => regexResult.value?.replacement ?? '');
+const regexReplacePreview = computed(() => regexResult.value?.replacement);
 
 function applyRegexReplace() {
-  if (!regexReplacePreview.value) return;
+  if (regexReplacePreview.value === undefined) return;
   regexText.value = regexReplacePreview.value;
   status.value = 'Applied replacement preview to test text.';
 }
@@ -133,6 +160,7 @@ const tsInput = ref('1735689600');
 const tsUnit = ref<TimestampInputKind>('auto');
 const previousTime = ref<{ input: string; unit: TimestampInputKind; batch: boolean }>();
 function inspectSeconds(seconds: string) {
+  basesOpen.value = false;
   previousTime.value ??= { input: tsInput.value, unit: tsUnit.value, batch: tsBatchMode.value };
   tsInput.value = seconds;
   tsUnit.value = 'seconds';
@@ -159,7 +187,7 @@ function syncTimer() {
     clearInterval(tickTimer);
     tickTimer = null;
   }
-  if (tsTicking.value && visible.value && props.activeMode === 'timestamp') {
+  if (tsTicking.value && visible.value && activeMode.value === 'timestamp') {
     tsNow.value = Date.now();
     tickTimer = setInterval(() => {
       tsNow.value = Date.now();
@@ -167,7 +195,7 @@ function syncTimer() {
   }
 }
 
-watch([tsTicking, visible, () => props.activeMode], syncTimer);
+watch([tsTicking, visible, activeMode], syncTimer);
 onBeforeUnmount(() => {
   stopRegex();
   if (tickTimer) clearInterval(tickTimer);
@@ -190,7 +218,7 @@ const cronExpr = ref('');
 const cronZone = ref('UTC');
 const cronRef = ref('');
 const cronCount = ref(5);
-const cronBuilder = reactive({
+const cronBuilder = reactive<CronBuilderState>({
   minute: '0',
   hour: '9',
   dayOfMonth: '*',
@@ -198,6 +226,10 @@ const cronBuilder = reactive({
   dayOfWeek: '1-5',
 });
 const cronBuilderEditable = computed(() => cronToBuilderState(cronExpr.value) !== null);
+// A missing or split field could turn six fields into five, or vice versa.
+const invalidCronField = computed(
+  () => cronBuilderEditable.value && Object.values(cronBuilder).some((field) => field !== undefined && !/^\S+$/.test(field)),
+);
 
 watch(
   cronExpr,
@@ -209,25 +241,22 @@ watch(
 );
 
 function applyBuilder() {
-  cronExpr.value = builderStateToCron(cronBuilder);
+  if (!invalidCronField.value) cronExpr.value = builderStateToCron(cronBuilder);
 }
 
 const cronExamples = [
   { label: 'Weekdays 09:00', expr: '0 9 * * 1-5' },
   { label: 'Every 15 min', expr: '*/15 * * * *' },
+  { label: 'Every 10 sec', expr: '*/10 * * * * *' },
   { label: 'Daily midnight', expr: '0 0 * * *' },
   { label: 'First of month', expr: '30 8 1 * *' },
 ];
 
-const cronFromMs = computed(() => {
-  if (!cronRef.value.trim()) return Date.now();
-  const parsed = Date.parse(cronRef.value);
-  return Number.isFinite(parsed) ? parsed : Date.now();
+const cronRuns = computed(() => {
+  if (!cronExpr.value.trim()) return null;
+  if (invalidCronField.value) return { ok: false, error: 'Enter one value without spaces in each cron field.' } as const;
+  return computeCronNextRuns(cronExpr.value, cronReference(cronRef.value), cronZone.value, cronCount.value);
 });
-
-const cronRuns = computed(() =>
-  cronExpr.value.trim() ? computeCronNextRuns(cronExpr.value, cronFromMs.value, cronZone.value, cronCount.value) : null,
-);
 
 /* ─────────────────────────── Shared preview & actions ─────────────────────────── */
 const dirty = computed(() =>
@@ -235,6 +264,9 @@ const dirty = computed(() =>
     regexPattern.value ||
     regexText.value ||
     regexReplace.value ||
+    expectedCount.value ||
+    expectedFirst.value ||
+    integer.value ||
     uuidBatch.value.length ||
     previousTime.value ||
     (tsInput.value && tsInput.value !== '1735689600') ||
@@ -245,6 +277,7 @@ const dirty = computed(() =>
 watch(dirty, (val) => emit('dirty', val), { immediate: true });
 
 const errorText = computed(() => {
+  if (activeMode.value === 'bases') return converted.value && !converted.value.ok ? converted.value.error : '';
   if (props.activeMode === 'regex') return regexResult.value && !regexResult.value.ok ? (regexResult.value.error ?? '') : '';
   if (props.activeMode === 'uuid') return uuidError.value;
   if (props.activeMode === 'timestamp') {
@@ -255,16 +288,25 @@ const errorText = computed(() => {
 });
 
 const previewText = computed(() => {
+  if (activeMode.value === 'bases') {
+    const result = converted.value;
+    return result?.ok ? INTEGER_BASES.map((item) => `${item.name}: ${result.values[item.base]}`).join('\n') : '';
+  }
   if (props.activeMode === 'regex') {
     const res = regexResult.value;
     if (!res) return regexPattern.value ? '' : 'No matches.';
     if (!res.ok) return '';
-    const lines = res.matches.map(
-      (m, idx) => `#${idx + 1} @${m.index}: ${m.match}${m.groups.length ? `  groups=[${m.groups.join(', ')}]` : ''}`,
-    );
-    if (!lines.length) lines.push('No matches.');
+    const lines = res.matches.map((m, idx) => {
+      const named = Object.entries(m.named ?? {})
+        .map(([key, value]) => `  ${key}=${value === undefined ? '(unmatched)' : JSON.stringify(value)}`)
+        .join('');
+      return `#${idx + 1} @${m.index}: ${m.match}${m.groups.length ? `  groups=[${m.groups.join(', ')}]` : ''}${named}`;
+    });
+    if (assertions.value) lines.unshift(assertions.value);
+    if (!res.matches.length && !res.truncated) lines.push('No matches.');
     if (res.truncated) lines.push('... more matches are not listed');
     if (res.cut) lines.push(`Only the first ${REGEX_TEXT_LIMIT.toLocaleString('en-US')} characters were searched.`);
+    if (regexReplace.value && (res.cut || res.truncated)) lines.unshift('Shorten the search to preview a replacement.');
     return lines.join('\n');
   }
   if (props.activeMode === 'uuid') return uuidFormatted.value;
@@ -294,14 +336,19 @@ const previewText = computed(() => {
   const r = cronRuns.value;
   if (!r || !r.ok) return '';
   const fields = cronExpr.value.trim().split(/\s+/);
-  const header = `Minute: ${fields[0]} | Hour: ${fields[1]} | Day of month: ${fields[2]} | Month: ${fields[3]} | Day of week: ${fields[4]}`;
+  const seconds = fields.length === 6 ? `Second: ${fields.shift()} | ` : '';
+  const header = `${seconds}Minute: ${fields[0]} | Hour: ${fields[1]} | Day of month: ${fields[2]} | Month: ${fields[3]} | Day of week: ${fields[4]}`;
   const runs = r.runs.map((run, i) => `${i + 1}. ${run.formatted} (${run.utcIso})`);
-  return [header, '', `Next ${r.runs.length} occurrences (${cronZone.value}):`, ...runs].join('\n');
+  return [header, r.note, '', `Next ${r.runs.length} occurrences (${cronZone.value}):`, ...runs].join('\n');
 });
 
 function loadExample() {
-  if (props.activeMode === 'regex') {
-    regexPattern.value = 'order-(\\d+)';
+  if (activeMode.value === 'bases') {
+    base.value = 10;
+    integer.value = '340282366920938463463374607431768211455';
+    status.value = 'Loaded a 128-bit integer.';
+  } else if (props.activeMode === 'regex') {
+    regexPattern.value = 'order-(?<id>\\d+)';
     regexFlags.value = 'g';
     regexText.value = 'order-42 paid\norder-73 pending\norder-108 shipped';
     status.value = 'Loaded example: sample order numbers.';
@@ -324,11 +371,17 @@ function loadExample() {
 
 function clear() {
   status.value = '';
-  switch (props.activeMode) {
+  switch (activeMode.value) {
+    case 'bases':
+      integer.value = '';
+      base.value = 10;
+      break;
     case 'regex':
       regexPattern.value = '';
       regexText.value = '';
       regexReplace.value = '';
+      expectedCount.value = '';
+      expectedFirst.value = '';
       regexFlags.value = 'g';
       break;
     case 'uuid':
@@ -354,16 +407,17 @@ async function copyOutput() {
 }
 
 async function saveOutput() {
-  if (!previewText.value || saving.value) return;
+  const content = previewText.value;
+  if (!content || saving.value) return;
   saving.value = true;
   try {
-    const ext = props.activeMode === 'uuid' && uuidFormat.value !== 'text' ? uuidFormat.value : 'txt';
-    const grant = await call('pickSave', { name: `utilities-${props.activeMode}.${ext}` });
+    const ext = activeMode.value === 'uuid' && uuidFormat.value !== 'text' ? uuidFormat.value : 'txt';
+    const grant = await call('pickSave', { name: `utilities-${activeMode.value}.${ext}` });
     if (!grant) {
       status.value = 'Save cancelled.';
       return;
     }
-    await invokeDevTool('devtools.save', { tool: 'utilities', content: previewText.value }, [], grant.grant);
+    await invokeDevTool('devtools.save', { tool: 'utilities', content }, [], grant.grant);
     status.value = 'Saved output locally.';
   } catch (e) {
     status.value = explain(asError(e)).title;
@@ -419,7 +473,7 @@ defineExpose({
       <span class="dt-emblem"><AppIcon name="sliders" :size="20" /></span>
       <div class="dt-name">
         <h2 id="devtool-title">Dev Utilities</h2>
-        <p>Regex, UUID v4/v7, timestamps and cron previews</p>
+        <p>Regex, UUID v4/v7, timestamps, cron and number bases</p>
       </div>
       <button
         type="button"
@@ -438,13 +492,7 @@ defineExpose({
     </div>
 
     <div class="dt-deck">
-      <ModeBar
-        ref="modeBar"
-        :modes="TEXT_UTILITIES_MODES"
-        :active="activeMode"
-        label="Text and utility modes"
-        @select="emit('selectMode', $event)"
-      />
+      <ModeBar ref="modeBar" :modes="UTILITY_MODES" :active="activeMode" label="Text and utility modes" @select="selectMode" />
 
       <div class="dt-bar dt-actions">
         <template v-if="activeMode === 'regex'">
@@ -478,6 +526,15 @@ defineExpose({
           <button type="button" class="dt-btn" @click="setNow">Now</button>
           <label class="dt-label"><input v-model="tsBatchMode" class="dt-check" type="checkbox" /><span>Batch</span></label>
           <label class="dt-label"><input v-model="tsTicking" class="dt-check" type="checkbox" /><span>Clock</span></label>
+        </template>
+        <template v-else-if="activeMode === 'bases'">
+          <label class="dt-label"
+            >Input base
+            <select v-model="base" aria-label="Input base" class="dt-select">
+              <option v-for="item in INTEGER_BASES" :key="item.base" :value="item.base">{{ item.name }} ({{ item.base }})</option>
+            </select>
+          </label>
+          <span class="dt-option-note">Exact integers · up to 4,096 bits</span>
         </template>
         <template v-else>
           <select v-model="cronZone" class="dt-select" aria-label="Cron timezone">
@@ -552,11 +609,13 @@ defineExpose({
                 ? 'Generated identifiers'
                 : activeMode === 'timestamp'
                   ? 'Input time'
-                  : 'Cron expression'
+                  : activeMode === 'bases'
+                    ? 'Integer'
+                    : 'Cron expression'
           }}</strong>
         </div>
 
-        <div v-if="activeMode === 'regex'" class="util-form">
+        <div v-if="activeMode === 'regex'" class="util-form scroll-body">
           <div class="util-row">
             <label class="util-field grow-field">
               <span>Pattern (bounded)</span>
@@ -570,16 +629,48 @@ defineExpose({
             </label>
             <label class="util-field flags-w">
               <span>Flags</span>
-              <input id="u04-flags" v-model="regexFlags" class="dt-input full-input mono" type="text" />
+              <input id="u04-flags" v-model="regexFlags" maxlength="16" class="dt-input full-input mono" type="text" />
             </label>
           </div>
-          <label class="util-field">
-            <span>Replacement preview (optional)</span>
+          <div class="util-field">
+            <label for="u04-replace">Replacement preview (optional)</label>
             <div class="util-row">
-              <input v-model="regexReplace" class="dt-input full-input mono" type="text" placeholder="id:$1" />
-              <button type="button" class="dt-btn" :disabled="!regexReplacePreview" @click="applyRegexReplace">Apply</button>
+              <input
+                id="u04-replace"
+                v-model="regexReplace"
+                class="dt-input full-input mono"
+                type="text"
+                placeholder="id:$1 or id:$<name>"
+              />
+              <button type="button" class="dt-btn" :disabled="regexReplacePreview === undefined" @click="applyRegexReplace">
+                Apply
+              </button>
             </div>
-          </label>
+          </div>
+          <details>
+            <summary>Explain common tokens</summary>
+            <p class="dt-option-note">
+              Enter a JavaScript pattern without enclosing slashes. Search is always global. This guide explains common tokens
+              only. Use <code>(?&lt;id&gt;\d+)</code> to capture digits and <code>\k&lt;id&gt;</code> to match them again.
+            </p>
+            <p class="dt-option-note">
+              In replacements, use $&amp; for the match, $1 or $&lt;id&gt; for a group and $$ for a dollar sign. Prefix and suffix
+              substitutions are not supported. Apply changes only the test text.
+            </p>
+            <pre class="result-pre selectable" tabindex="0">{{ explainRegex(regexPattern, regexFlags) }}</pre>
+          </details>
+          <details>
+            <summary>Test assertions</summary>
+            <p class="dt-option-note">Enter 0 to check for no matches. Leave a field blank to skip that check.</p>
+            <div class="util-row">
+              <label class="util-field"
+                >Expected count<input v-model="expectedCount" class="dt-input num-sm" inputmode="numeric" maxlength="6"
+              /></label>
+              <label class="util-field grow-field"
+                >Expected first match<input v-model="expectedFirst" class="dt-input full-input mono" maxlength="4096"
+              /></label>
+            </div>
+          </details>
           <label class="util-field fill-field">
             <span>Test text</span>
             <textarea
@@ -642,12 +733,32 @@ defineExpose({
           </p>
         </div>
 
-        <div v-else class="util-form">
+        <div v-else-if="activeMode === 'bases'" class="util-form scroll-body">
+          <label class="util-field fill-field"
+            >Integer to convert
+            <textarea
+              id="u04-integer"
+              v-model="integer"
+              class="dt-textarea bordered mono selectable wrap"
+              spellcheck="false"
+              placeholder="Paste a whole number…"
+            />
+          </label>
+          <span class="dt-option-note">Optional sign and matching prefix (0b, 0o or 0x). Leading zeros are not preserved.</span>
+        </div>
+        <div v-else class="util-form scroll-body">
           <label class="util-field">
-            <span>5-field cron expression</span>
+            <span>5 or 6 fields (optional seconds first)</span>
             <input id="u04-cron" v-model="cronExpr" class="dt-input full-input mono" type="text" placeholder="0 9 * * 1-5" />
           </label>
+          <p class="dt-option-note">
+            [Second] minute hour day month weekday. Use * for any value, lists (1,3), ranges (1-5) or steps (*/10). Months and
+            weekdays also accept three-letter names. Sunday is 0 or 7.
+          </p>
           <div v-if="cronBuilderEditable" class="cron-grid">
+            <label v-if="cronBuilder.second !== undefined" class="util-field"
+              ><span>Second</span><input v-model="cronBuilder.second" class="dt-input full-input mono" @change="applyBuilder"
+            /></label>
             <label class="util-field"
               ><span>Minute</span><input v-model="cronBuilder.minute" class="dt-input full-input mono" @change="applyBuilder"
             /></label>
@@ -666,7 +777,7 @@ defineExpose({
               ><input v-model="cronBuilder.dayOfWeek" class="dt-input full-input mono" @change="applyBuilder"
             /></label>
           </div>
-          <p v-else class="dt-option-note">Complex expression kept in text mode so nothing is lost.</p>
+          <p v-else-if="cronExpr" class="dt-option-note">Complex expression kept in text mode so nothing is lost.</p>
           <p v-if="cronRuns && cronRuns.ok" class="dt-option-note">{{ cronRuns.note }}</p>
         </div>
       </div>
@@ -719,9 +830,10 @@ defineExpose({
           </button>
         </div>
 
-        <div v-if="activeMode === 'regex' && regexReplacePreview" class="replace-box selectable">
+        <div v-if="activeMode === 'regex' && regexReplacePreview !== undefined" class="replace-box selectable">
           <span class="dt-option-note">Replacement preview:</span>
-          <pre class="mono" tabindex="0">{{ regexReplacePreview }}</pre>
+          <pre v-if="regexReplacePreview" class="mono" tabindex="0">{{ regexReplacePreview }}</pre>
+          <span v-else> Empty text</span>
         </div>
 
         <pre class="dt-textarea selectable result-pre" data-testid="preview-output" tabindex="0">{{

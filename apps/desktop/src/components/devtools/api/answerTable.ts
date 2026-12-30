@@ -1,8 +1,7 @@
-import { isSecretEnvValue } from '@/lib/devtools';
 import { compactJson, type JsonNode } from '@/lib/exact_json';
 import { bytes, limit } from '@/lib/studio/document';
 import { readReply, type Reply } from './checks';
-import { sensitive } from './request';
+import { privateValue, sensitive } from './cover';
 import { asTable } from './response';
 import type { RunResult } from './runner';
 import { holdsSecret } from './spelling';
@@ -14,10 +13,10 @@ export function answerTable() {
     const known = (text: string) => holdsSecret(text, secrets);
     if (node.kind === 'object')
       return node.entries.every(
-        ([name, value]) => !sensitive(name) && !isSecretEnvValue(name) && !known(name) && safe(value, secrets),
+        ([name, value]) => !sensitive(name) && !privateValue(name) && !known(name) && safe(value, secrets),
       );
     if (node.kind === 'array') return node.items.every((item) => safe(item, secrets));
-    if (node.kind === 'string') return !known(node.value) && !isSecretEnvValue(node.value);
+    if (node.kind === 'string') return !known(node.value) && !privateValue(node.value);
     return !known(compactJson(node));
   }
   const records = new Map<RunResult, JsonNode>();

@@ -1,15 +1,23 @@
 <script setup lang="ts">
-import { computed, nextTick, useTemplateRef } from 'vue';
+import { computed, nextTick, ref, useTemplateRef, watch } from 'vue';
 import { settings } from '@/lib/store';
 import type { WordEditor } from './editor';
 import { paragraph } from './layout';
-import { resolve } from './review';
+import { resolve, type Move } from './review';
 
-const props = defineProps<{ editor: WordEditor }>();
+const props = defineProps<{ editor: WordEditor; moves?: Move[] }>();
+const emit = defineEmits<{ close: [] }>();
 const { blocks, loaded, index, busy, draft, selected, message, change, replace, focus } = props.editor;
+const position = ref(0);
+watch(
+  () => props.moves,
+  () => (position.value = 0),
+);
+const move = computed(() => props.moves?.[position.value]);
 const aside = useTemplateRef<HTMLElement>('aside');
 const heading = useTemplateRef<HTMLElement>('heading');
 const commentInput = useTemplateRef<HTMLTextAreaElement>('commentInput');
+defineExpose({ focus: () => heading.value?.focus(), comment: () => commentInput.value?.focus() });
 async function restoreReviewFocus(pos: number) {
   await nextTick();
   const titles = aside.value?.querySelectorAll<HTMLButtonElement>('section.card button.card-title');
@@ -60,6 +68,8 @@ function addComment() {
     comment: (b.comment ? b.comment + '\nReply — ' : '') + draft.value.trim(),
   });
   draft.value = '';
+  message.value = b.comment ? 'Reply added.' : 'Comment added.';
+  void restoreReviewFocus(changes.value.findIndex((c) => c.i === index.value));
 }
 function done(i: number) {
   const pos = changes.value.findIndex((c) => c.i === i);
@@ -75,10 +85,26 @@ function done(i: number) {
 }
 </script>
 <template>
-  <aside ref="aside" class="review scroll">
+  <aside ref="aside" class="review scroll" aria-label="Review" @keydown.esc.stop.prevent="emit('close')">
     <h2 ref="heading" tabindex="-1">
       Review <small>{{ pending }} pending</small>
+      <button type="button" class="close" aria-label="Close review" @click="emit('close')">Close</button>
     </h2>
+    <section v-if="move && moves" class="card">
+      <strong>Moved text</strong>
+      <small>Earlier → now. Positions only, not suggestions.</small>
+      <div aria-live="polite">
+        <button class="decision" :title="'Go to paragraph ' + (move.to + 1)" @click="focus(move.to)">
+          Paragraph {{ move.from + 1 }} → {{ move.to + 1 }}
+        </button>
+        <p dir="auto" class="moved scroll">{{ blocks[move.to]!.text }}</p>
+        <small>{{ position + 1 }} of {{ moves.length }}</small>
+      </div>
+      <div class="row">
+        <button class="decision" :disabled="!position" @click="position--">Previous move</button>
+        <button class="decision" :disabled="position + 1 === moves.length" @click="position++">Next move</button>
+      </div>
+    </section>
     <p class="muted">Review one paragraph at a time. Word keeps suggestions and comments. PDF and text use proposed wording.</p>
     <p v-if="loaded?.blocks.some((b) => b.before !== undefined)" class="muted">
       Accept or refuse imported text changes by paragraph. More complex changes stay in the original parts.
@@ -190,12 +216,17 @@ textarea {
 .card.active {
   background: color-mix(in srgb, var(--blue) 5%, var(--panel));
 }
+.moved {
+  max-height: 9em;
+  overflow: auto;
+}
 .card.suggestion {
   border-left-color: var(--green);
 }
 .card-title {
   display: flex;
   width: 100%;
+  min-height: 28px;
   align-items: center;
   gap: 8px;
   font-size: 13px;
@@ -223,10 +254,11 @@ textarea {
 .suggestion .badge {
   background: var(--green);
 }
+.close,
 .decision {
   color: var(--blue);
   font-weight: 500;
-  min-height: 26px;
+  min-height: 28px;
   border: none;
   padding: 1px 4px;
   background: none;

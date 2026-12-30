@@ -3,9 +3,11 @@ import type { ApiRequest } from '@/bindings/ApiRequest';
 import type { OpenedFile } from '@/bindings/OpenedFile';
 import { asError, call } from '@/lib/bridge';
 import { explain } from '@/lib/format';
-import { checkedReply, evaluate, type Reply } from './checks';
+import { answerSecrets, checkedReply, evaluate, type Reply } from './checks';
 import { cancelApi, displayTarget, sendApi } from './dispatch';
 import { mock, refresh, routeFromAnswer } from './mock';
+import { interrupted, outcomes } from './outcome';
+import { coverText } from './cover';
 import { blankRequest, projectProblem } from './request';
 import type { Other } from './response';
 import { releaseReply } from './runner';
@@ -18,6 +20,9 @@ export function createSending(session: Session, waiting: () => boolean) {
     previous = shallowRef<Reply | null>(null),
     problem = ref('');
   const sentRequest = shallowRef<ApiRequest>();
+  const protectedValues = computed(() => [
+    ...new Set([...session.known.value, ...((response.value && answerSecrets.get(response.value)) || [])]),
+  ]);
   const operation = ref(''),
     cancelled = ref(false);
   // Keep the destination of the in-flight request visible even if the user
@@ -86,6 +91,7 @@ export function createSending(session: Session, waiting: () => boolean) {
     const line = session.log.add(input.preview, input.secrets);
     try {
       const sent = await sendApi(input.request, input.secrets, operation.value, scope, {
+        source: { send: session.selected.value + 1 },
         protected: session.active.value.protected,
         uploads: session.uploads.value,
       });
@@ -94,7 +100,8 @@ export function createSending(session: Session, waiting: () => boolean) {
       if (!project.value.requests.includes(target) || scope !== environmentId.value || cancelled.value) {
         void releaseReply(reply);
         if (cancelled.value) line.failed('Cancelled');
-        if (cancelled.value) problem.value = 'Request cancelled. Send again when ready.';
+        if (cancelled.value && target === request.value && scope === environmentId.value)
+          problem.value = `Request cancelled. The server answered with HTTP ${reply.status}.`;
         return;
       }
       if (target !== request.value) {
@@ -102,6 +109,7 @@ export function createSending(session: Session, waiting: () => boolean) {
         return;
       }
       sentRequest.value = template;
+      answerSecrets.set(reply, input.secrets);
       response.value = reply;
       answered = clock.format(new Date());
       const { captured, results } = evaluate(reply, rules);
@@ -112,9 +120,17 @@ export function createSending(session: Session, waiting: () => boolean) {
       // A new list, so that everything that was worked out from the old one is worked out again.
       captures.value.set(env, new Map([...values, ...captured]));
     } catch (e) {
-      line.failed(cancelled.value ? 'Cancelled' : explain(asError(e)).title);
+      const receipt = interrupted(input.request.method, e);
+      const { outcome, status } = receipt;
+      const message = cancelled.value ? 'Cancelled' : coverText(explain(asError(e)).title, input.secrets);
+      line.failed(message, receipt);
       if (target === request.value && scope === environmentId.value)
-        problem.value = cancelled.value ? 'Request cancelled. Send again when ready.' : explain(asError(e)).title;
+        problem.value =
+          outcome === 'uncertain'
+            ? 'May have been applied. Check the server before repeating this change.'
+            : status
+              ? `HTTP ${status} · ${outcomes[outcome]}`
+              : outcomes[outcome] + ' · ' + message;
     } finally {
       operation.value = '';
       sending.value = false;
@@ -135,8 +151,7 @@ export function createSending(session: Session, waiting: () => boolean) {
       failure.value = 'Stop the mock server before changing its routes.';
       return;
     }
-    const route = candidate.value;
-    if (!route) {
+    if (!candidate.value || !response.value || !sentRequest.value) {
       failure.value = 'Couldn’t create a route. Choose a complete text answer without credentials.';
       return;
     }
@@ -144,7 +159,9 @@ export function createSending(session: Session, waiting: () => boolean) {
       failure.value = 'Remove a route before adding more. A server can have up to 200 routes.';
       return;
     }
-    if (projectProblem({ ...project.value, routes: [route] }, session.known.value)) {
+    // Build a fresh example at the boundary, checking individual JSON values even for short credentials.
+    const route = routeFromAnswer(sentRequest.value, response.value, protectedValues.value);
+    if (!route || projectProblem({ ...project.value, routes: [route] }, protectedValues.value)) {
       failure.value = 'Remove secret values before creating a route.';
       return;
     }
@@ -158,10 +175,11 @@ export function createSending(session: Session, waiting: () => boolean) {
   async function sheetAnswer() {
     const id = response.value?.id;
     if (!id) throw Error();
-    return (await call('apiStudio', { ask: { act: 'sheet', id, secrets: [...session.known.value] } })) as OpenedFile;
+    return (await call('apiStudio', { ask: { act: 'sheet', id, secrets: protectedValues.value } })) as OpenedFile;
   }
   return {
     response,
+    protectedValues,
     previous,
     others,
     problem,

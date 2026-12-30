@@ -11,6 +11,15 @@ export interface Transfer {
   page?: number;
   sheet?: string;
   cells?: string;
+  scope?: {
+    selected: number;
+    visible: number;
+    all: number;
+    dirty?: boolean;
+    blocked?: string;
+    hiddenColumns?: number;
+    read: (scope: 'selected' | 'visible') => Promise<number[]>;
+  };
   quote?: string;
   session?: Session;
   sample?: string[][];
@@ -23,7 +32,7 @@ export interface Transfer {
   literalText?: () => string;
   markdown?: () => string;
   picture?: () => Promise<string>;
-  records?: () => DataTable | Promise<DataTable>;
+  records?: () => (DataTable & { kinds?: string[][] }) | Promise<DataTable>;
   openSheet?: () => Promise<OpenedFile>;
   mock?: () => void;
   /** Looks for a table when the choices are shown, such as the one at the cursor. */

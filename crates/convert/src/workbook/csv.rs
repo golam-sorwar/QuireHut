@@ -1,9 +1,56 @@
 //! Safe record boundaries are located before parallel parsing. Even an escaped double quote
 //! next to a line break cannot split a record between readers.
 use super::store::{limit, Row, Span, Store, MAX_BYTES, MAX_CELL, MAX_COLUMNS, MAX_ROWS, MAX_SPANS, PREVIEW, TEXT};
-use crate::data::import;
-use ff_core::{DataImportOptions, FfError, Result, SheetLook};
+use crate::data::{import, transform};
+use ff_core::{DataCellType, DataImportOptions, DataRow, FfError, Result, SheetKind, SheetLook};
 use std::io::{Read, Seek, SeekFrom};
+
+/// A column of versions such as 1.10 can look just like a column of prices.
+pub(super) fn kinds<'a>(
+    columns: usize,
+    sample: &[DataRow],
+    dates: &str,
+    heading: impl Fn(usize) -> &'a str,
+) -> Vec<SheetKind> {
+    const LABELS: [&str; 8] = [
+        "id",
+        "ids",
+        "identifier",
+        "identifiers",
+        "code",
+        "codes",
+        "version",
+        "versions",
+    ];
+    transform::infer_columns(&vec![String::new(); columns], sample, dates)
+        .into_iter()
+        .map(|meta| {
+            // Plain integer keys still participate in numeric lookups. Padded and
+            // long keys have already been classified as text by inference.
+            if meta.inferred != DataCellType::Number
+                && heading(meta.index)
+                    .split(|c: char| !c.is_ascii_alphanumeric())
+                    .any(|word| !word.is_empty() && LABELS.iter().any(|label| word.eq_ignore_ascii_case(label)))
+            {
+                return SheetKind::Text;
+            }
+            match meta.inferred {
+                DataCellType::Number | DataCellType::Decimal => SheetKind::Number,
+                DataCellType::Date => SheetKind::Date,
+                DataCellType::Boolean => SheetKind::Boolean,
+                _ => SheetKind::Text,
+            }
+        })
+        .collect()
+}
+
+/// A late code or a decimal too precise for Excel must not inherit the sample's number type.
+pub(super) fn cell_kind(kind: &SheetKind, raw: &str) -> SheetKind {
+    match kind {
+        SheetKind::Number if super::formula::number(raw).is_err() => SheetKind::Text,
+        _ => kind.clone(),
+    }
+}
 
 pub(super) fn read(
     mut input: impl Read + Seek,

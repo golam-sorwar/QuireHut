@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { apiFrame } from '@/components/devtools/api/frame';
 import BackToSource from '@/components/work/BackToSource.vue';
+import DropMenu from '@/components/work/DropMenu.vue';
+import type { WorkAction } from '@/components/work/action';
 import ReminderClock from '@/notes/reminders/ReminderClock.vue';
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, useTemplateRef, watch } from 'vue';
 import { batchPane, history, openTool, showRunning, working as busy } from '@/lib/store';
@@ -15,7 +17,7 @@ import { updates, openUpdates } from '@/lib/updates';
 import { native, onCaptureAction, windowDo } from '@/lib/bridge';
 import { dispatchCaptureAction } from '@/lib/capture';
 import { carried, editors, send } from '@/lib/carry';
-import { hint, modals, useShortcuts } from '@/lib/shortcuts';
+import { hint, label, modals, useShortcuts } from '@/lib/shortcuts';
 import {
   active,
   activeId,
@@ -40,8 +42,6 @@ import {
   tabs,
   type Tab,
 } from '@/lib/store';
-import { returnTo } from '@/lib/nextSteps';
-import { returns } from '@/lib/sendTo/route';
 import { toolById } from '@/lib/tools';
 import HomeView from '@/views/HomeView.vue';
 import TabHost from '@/views/TabHost.vue';
@@ -93,14 +93,19 @@ const narrow = ref(false),
     return false;
   });
 const query = matchMedia('(max-width: 1100px)'),
+  single = matchMedia('(max-width: 1199px)'),
+  compact = ref(single.matches),
   measure = () => {
     narrow.value = query.matches;
+    compact.value = single.matches;
   };
-// One way back is enough. Work that was sent somewhere has its own.
-const previousTab = computed(() =>
-  returns.has(activeId.value) ? undefined : tabs.find((t) => t.id === returnTo.get(active.value)),
-);
 const files = computed(() => tabs.filter((t) => t.kind === 'document' || t.kind === 'tool'));
+// A third tab, a dialog or a narrow window only suspends the pair. Closing either member ends it.
+const pair = ref<[string, string]>();
+watch(files, (open) => {
+  if (pair.value?.some((id) => !open.some((t) => t.id === id))) pair.value = undefined;
+});
+const split = computed(() => (!compact.value && !modals.open && pair.value?.includes(activeId.value) ? pair.value : undefined));
 const ordinals = computed(() => {
   const groups = new Map<string, string[]>();
   for (const t of files.value) {
@@ -129,11 +134,13 @@ const block = (e: DragEvent) => {
 onMounted(() => {
   measure();
   query.addEventListener('change', measure);
+  single.addEventListener('change', measure);
   window.addEventListener('dragover', block);
   window.addEventListener('drop', block);
 });
 onUnmounted(() => {
   query.removeEventListener('change', measure);
+  single.removeEventListener('change', measure);
   window.removeEventListener('dragover', block);
   window.removeEventListener('drop', block);
 });
@@ -146,8 +153,93 @@ function switchWork(id: string) {
   switched = id;
   activeId.value = id;
 }
+const workButtons = () => row.value?.querySelectorAll<HTMLButtonElement>('.tab > button:first-child');
+const moved = ref('');
+function moveWork(index: number, by: number) {
+  const from = files.value[index],
+    to = files.value[index + by];
+  if (!from || !to) return;
+  // Swap only the two work slots. Home and other places stay in their original positions.
+  const a = tabs.indexOf(from),
+    b = tabs.indexOf(to);
+  const start = Math.min(a, b),
+    end = Math.max(a, b);
+  const before = document.activeElement,
+    current = activeId.value;
+  tabs.splice(start, end - start + 1, tabs[end]!, ...tabs.slice(start + 1, end), tabs[start]!);
+  moved.value = `${from.title} moved to ${index + by + 1} of ${files.value.length}`;
+  void nextTick(() => {
+    if (
+      modals.open ||
+      current !== activeId.value ||
+      (document.activeElement !== before && document.activeElement !== document.body)
+    )
+      return;
+    const button = workButtons()?.[files.value.indexOf(from)];
+    button?.focus();
+    button?.parentElement?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+  });
+}
+function workKey(e: KeyboardEvent, index: number) {
+  if (e.defaultPrevented || e.isComposing || e.altKey || modals.open) return;
+  const by = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+  if (e.ctrlKey || e.metaKey || e.shiftKey) {
+    if (!by || !e.shiftKey || e.ctrlKey === e.metaKey) return;
+    e.preventDefault();
+    moveWork(index, by);
+    return;
+  }
+  const count = files.value.length;
+  const next = by ? (index + by + count) % count : { Home: 0, End: count - 1 }[e.key];
+  if (next === undefined) return;
+  e.preventDefault();
+  workButtons()?.[next]?.focus();
+}
+const tabMenu = computed(() => {
+  const items: (WorkAction & { key?: string })[] = files.value.map((t, index) => ({
+    key: t.id,
+    label:
+      t.title + (ordinals.value.get(t.id) ?? '') + (hasUnsaved(t) ? ', unsaved changes' : '') + (isRunning(t) ? ', working' : ''),
+    icon: icon(t),
+    checked: t.id === activeId.value,
+    run: () => {
+      switchWork(t.id);
+      workButtons()?.[index]?.focus();
+    },
+  }));
+  const index = files.value.findIndex((t) => t.id === activeId.value);
+  if (index >= 0)
+    items.push(
+      { label: 'Move tab left', keys: label('Mod+Shift+←'), divide: true, disabled: index === 0, run: () => moveWork(index, -1) },
+      {
+        label: 'Move tab right',
+        keys: label('Mod+Shift+→'),
+        disabled: index === files.value.length - 1,
+        run: () => moveWork(index, 1),
+      },
+    );
+  const current = active.value;
+  if (pair.value?.includes(current.id))
+    items.push({ label: 'End split view', icon: 'compare', divide: true, run: () => (pair.value = undefined) });
+  const partner = current.kind === 'tool' && { 'data-studio': 'document-studio', 'document-studio': 'data-studio' }[current.tool];
+  if (partner && !compact.value) {
+    for (const t of files.value) {
+      if (t.kind !== 'tool' || t.tool !== partner || split.value?.includes(t.id)) continue;
+      items.push({
+        key: 'beside:' + t.id,
+        label: `Show beside ${t.title}${ordinals.value.get(t.id) ?? ''}`,
+        icon: 'compare',
+        run: () => {
+          if (activeId.value !== current.id || modals.open || !files.value.includes(t)) return;
+          pair.value = [current.id, t.id];
+        },
+      });
+    }
+  }
+  return items;
+});
 function focusDestination() {
-  const container = main.value;
+  const container = main.value?.querySelector<HTMLElement>('.pane-active') ?? main.value;
   if (!container) return;
   const heading = [...container.querySelectorAll<HTMLElement>('h1, h2')].find((el) => {
     if (el.closest('[hidden], [inert], [aria-hidden="true"]')) return false;
@@ -175,9 +267,11 @@ watch(activeId, async (id) => {
   await nextTick();
   if (id !== activeId.value) return;
   row.value?.querySelector('.tab.on')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
-  if (stay || modals.open || !main.value) return;
+  if (modals.open || !main.value) return;
   const now = document.activeElement;
-  if (now === document.body || now === before) focusDestination();
+  if (stay && now?.closest('.host.pane:not(.pane-active)'))
+    row.value?.querySelector<HTMLButtonElement>('.tab.on button')?.focus();
+  else if (!stay && (now === document.body || now === before)) focusDestination();
 });
 function closeWork(id: string, confirmed = false) {
   const index = files.value.findIndex((t) => t.id === id);
@@ -186,7 +280,7 @@ function closeWork(id: string, confirmed = false) {
   const activeAfter = activeId.value;
   void nextTick(() => {
     if (modals.open || activeId.value !== activeAfter) return;
-    const buttons = row.value?.querySelectorAll<HTMLButtonElement>('.tab > button:first-child');
+    const buttons = workButtons();
     const targetButton = buttons?.[index] ?? buttons?.[index - 1];
     if (targetButton) targetButton.focus();
     else focusDestination();
@@ -360,46 +454,48 @@ const pinOpen = (id: string) =>
     </nav>
     <div class="main">
       <AmbientBackdrop v-if="showAmbient" />
-      <nav v-if="files.length" ref="row" class="tabs scroll" aria-label="Open work">
+      <nav v-if="files.length" ref="row" class="tabs" aria-label="Open work">
         <BackToSource />
-        <button
-          v-if="previousTab"
-          class="btn quiet back-link"
-          type="button"
-          :aria-label="`Back to ${previousTab.title}`"
-          @click="switchWork(previousTab.id)"
-        >
-          <AppIcon name="left" :size="16" /> Back
-        </button>
-        <div
-          v-for="t in files"
-          :key="t.id"
-          class="tab"
-          :class="{ on: t.id === activeId, target: t.id === target }"
-          @mousedown.middle.prevent="closeWork(t.id)"
-          @dragover="hover($event, t)"
-          @dragleave="away"
-          @drop="drop(t)"
-        >
-          <button type="button" :aria-current="t.id === activeId ? 'page' : undefined" :title="t.title" @click="switchWork(t.id)">
-            <span class="sr">Switch to </span><AppIcon :name="icon(t)" :size="16" /><span class="clip">{{ t.title }}</span
-            ><span v-if="ordinals.has(t.id)" class="sr">{{ ordinals.get(t.id) }}</span
-            ><i
-              v-if="(t.kind === 'document' && t.session.dirty) || (savers.has(t.id) && hasUnsaved(t))"
-              class="dot"
-              title="Unsaved changes"
-              ><span class="sr">, unsaved changes</span></i
-            >
-          </button>
-          <button
-            type="button"
-            class="x"
-            :aria-label="`Close ${t.title}${ordinals.get(t.id) ?? ''}`"
-            :title="`Close ${t.title}`"
-            @click="closeWork(t.id)"
+        <DropMenu v-if="files.length > 1" label="All tabs" icon="chevron-down" plain :items="tabMenu" />
+        <span class="sr" role="status">{{ moved }}</span>
+        <div class="tab-list scroll">
+          <div
+            v-for="(t, index) in files"
+            :key="t.id"
+            class="tab"
+            :class="{ on: t.id === activeId, target: t.id === target }"
+            @mousedown.middle.prevent="closeWork(t.id)"
+            @dragover="hover($event, t)"
+            @dragleave="away"
+            @drop="drop(t)"
           >
-            <AppIcon name="close" :size="14" />
-          </button>
+            <button
+              type="button"
+              :aria-current="t.id === activeId ? 'page' : undefined"
+              :title="t.title"
+              :aria-keyshortcuts="
+                files.length > 1
+                  ? 'Control+Shift+ArrowLeft Control+Shift+ArrowRight Meta+Shift+ArrowLeft Meta+Shift+ArrowRight'
+                  : undefined
+              "
+              @keydown="workKey($event, index)"
+              @click="switchWork(t.id)"
+            >
+              <span class="sr">Switch to </span><AppIcon :name="icon(t)" :size="16" /><span class="clip">{{ t.title }}</span
+              ><span v-if="ordinals.has(t.id)" class="sr">{{ ordinals.get(t.id) }}</span
+              ><i v-if="hasUnsaved(t)" class="dot" title="Unsaved changes"><span class="sr">, unsaved changes</span></i>
+              <span v-if="isRunning(t)" title="Working"><AppIcon name="play" :size="14" /><span class="sr">, working</span></span>
+            </button>
+            <button
+              type="button"
+              class="x"
+              :aria-label="`Close ${t.title}${ordinals.get(t.id) ?? ''}`"
+              :title="`Close ${t.title}`"
+              @click="closeWork(t.id)"
+            >
+              <AppIcon name="close" :size="14" />
+            </button>
+          </div>
         </div>
       </nav>
       <div role="status" aria-live="polite">
@@ -408,12 +504,19 @@ const pinOpen = (id: string) =>
           <div class="progress unknown"><i /></div>
         </div>
       </div>
-      <main ref="main" id="main" tabindex="-1">
+      <main ref="main" id="main" tabindex="-1" :class="{ split: !!split }">
         <HomeView v-if="active.kind === 'home'" />
         <ToolsView v-else-if="active.kind === 'tools'" @vue:mounted="focusIfMain" />
         <HistoryView v-else-if="active.kind === 'history'" @vue:mounted="focusIfMain" />
         <SettingsView v-else-if="active.kind === 'settings'" @vue:mounted="focusIfMain" />
-        <TabHost v-for="t in kept" v-show="t.id === activeId" :key="t.id" :tab="t" />
+        <TabHost
+          v-for="t in kept"
+          v-show="t.id === activeId || split?.includes(t.id)"
+          :key="t.id"
+          :tab="t"
+          :pane="split?.includes(t.id) ? t.title + (ordinals.get(t.id) ?? '') : undefined"
+          @activate="switchWork(t.id)"
+        />
       </main>
     </div>
     <TransitionGroup tag="div" name="fade" class="notices" role="status" aria-live="polite">
@@ -740,6 +843,13 @@ main {
   flex: 1;
   min-height: 0;
 }
+main.split {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: minmax(0, 1fr);
+  gap: 4px;
+  background: var(--line);
+}
 main:focus-visible {
   outline: none;
 }
@@ -784,20 +894,25 @@ main :is(h1, h2):focus-visible {
   padding: 6px 8px 0;
   background: var(--sunken);
   border-bottom: 1px solid var(--line);
+}
+.tab-list {
+  display: flex;
+  flex: 1;
+  gap: 2px;
+  min-width: 0;
   overflow-y: hidden;
 }
-.back-link {
+.tabs :deep(.drop) {
+  width: 34px;
+  padding: 0;
   flex: none;
-  position: sticky;
-  left: 0;
-  z-index: 1;
-  background: var(--sunken);
+  align-self: flex-start;
 }
 .tab {
   display: flex;
   align-items: center;
   max-width: 230px;
-  min-width: 110px;
+  min-width: min(144px, 100%);
   height: 34px;
   padding-right: 5px;
   border-radius: 9px 9px 0 0;
@@ -828,6 +943,10 @@ main :is(h1, h2):focus-visible {
 .tab > button:first-child svg {
   flex: none;
 }
+.tab .x {
+  width: 28px;
+  height: 28px;
+}
 .x {
   display: grid;
   place-items: center;
@@ -852,7 +971,7 @@ main :is(h1, h2):focus-visible {
   position: fixed;
   left: 226px;
   bottom: 44px;
-  z-index: 80;
+  z-index: 59;
   display: grid;
   gap: 8px;
   width: min(370px, calc(100vw - 36px));

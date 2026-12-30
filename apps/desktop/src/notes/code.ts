@@ -30,6 +30,13 @@ export class Fence {
     [this.mark, this.quotes] = [mark, quotes];
     return true;
   }
+  /** When rewriting prose, protect indentation too, including inside quotes. */
+  code(line: string): boolean {
+    if (this.holds(line)) return true;
+    let at = 0;
+    for (let end; (end = past(/ {0,3}> ?/y, line, at));) at = end;
+    return !!past(/ {4}| {0,3}\t/y, line, at);
+  }
 }
 /** Where something ends that starts at a place, or 0. */
 function past(what: RegExp, line: string, at: number): number {
@@ -73,7 +80,7 @@ export function* links(lines: readonly string[]): Generator<{ line: number; at: 
   const fence = new Fence();
   for (let line = 0; line < lines.length; line++) {
     const s = lines[line]!;
-    if (fence.holds(s) || !s.includes('[[')) continue;
+    if (fence.code(s) || !s.includes('[[')) continue;
     const code = spans(s);
     for (const m of s.matchAll(/\[\[([^[\]\r\n]{1,240})\]\]/g))
       if (!code.some(([a, z]) => m.index >= a && m.index < z)) yield { line, at: m.index + 2, words: m[1]! };

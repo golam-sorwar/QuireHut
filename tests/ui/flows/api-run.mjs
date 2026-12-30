@@ -82,7 +82,7 @@ export default async function apiRun({ page, view, tool, press, shot, answer, ou
     assert.equal(visited.size, 0);
     await runner.getByRole('button', { name: 'Run', exact: true }).press('Enter');
     await view()
-      .getByText(/100 passed · 0 failed/)
+      .getByText(/^100 passed · 0 failed/)
       .waitFor({ timeout: 60000 });
     assert.equal(refused, 0);
     assert.equal(visited.size, 100);

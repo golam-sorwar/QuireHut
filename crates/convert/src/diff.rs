@@ -938,7 +938,7 @@ fn decimal(raw: &str) -> Option<(bool, String, i64)> {
 }
 
 /// Compare the exact decimal digits, including scientific notation, without rounding identifiers.
-fn numbers_equal(a: &str, b: &str) -> bool {
+pub(crate) fn numbers_equal(a: &str, b: &str) -> bool {
     if a == b {
         return true;
     }

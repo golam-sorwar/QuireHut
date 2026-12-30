@@ -1,11 +1,14 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, shallowRef } from 'vue';
+import { computed, onMounted, ref, shallowRef, watch } from 'vue';
 import type { ApiHistoryList } from '@/bindings/ApiHistoryList';
+import type { ApiHistorySource } from '@/bindings/ApiHistorySource';
 import AppIcon from '@/components/AppIcon.vue';
 import EmptyScreen from '@/components/work/EmptyScreen.vue';
 import { call } from '@/lib/bridge';
 import { bytes } from '@/lib/format';
+import { clearedHistory, savingSettings, settings } from '@/lib/store';
 import AreaList from './AreaList.vue';
+import { outcomes, type Outcome } from './outcome';
 import { statusWords } from './response';
 
 const history = shallowRef<ApiHistoryList>();
@@ -17,18 +20,29 @@ const query = ref(''),
 const when = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'medium' }),
   clock = new Intl.DateTimeFormat(undefined, { timeStyle: 'short' }),
   day = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
+function identify(source?: ApiHistorySource) {
+  if (!source || typeof source !== 'object') return;
+  const number = 'send' in source ? source.send : 'run' in source ? source.run : source.schema;
+  if (!Number.isInteger(number) || number < 1 || number > 0xffffffff) return;
+  const action = 'send' in source ? 'Send' : 'run' in source ? 'Run' : 'Schema';
+  return { number, label: `Request ${number} · ${action}` };
+}
 const entries = computed(() =>
   (history.value?.entries ?? []).map((item, index) => {
     const at = new Date(item.at),
       known = Number.isFinite(at.getTime());
+    const { outcome = 'answered' }: { outcome?: Outcome; status: number | null } = item;
     return {
       index,
+      source: identify(item.source),
       method: item.method,
       status: item.status,
-      words: statusWords[item.status] ?? '',
+      words: item.status == null ? '' : (statusWords[item.status] ?? ''),
+      outcome: outcomes[outcome],
+      uncertain: outcome === 'uncertain',
       server: item.local ? 'This computer' : 'Other server',
-      size: bytes(item.bytes),
-      elapsed: item.elapsed,
+      size: item.bytes == null ? 'Unknown' : bytes(item.bytes),
+      elapsed: item.elapsed == null ? 'Unknown' : item.elapsed + ' ms',
       when: known ? when.format(at) : 'Unknown',
       time: known ? clock.format(at) : '',
       day: known ? day.format(at) : 'Unknown day',
@@ -36,26 +50,54 @@ const entries = computed(() =>
   }),
 );
 const found = computed(() => {
-  const words = query.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  // A status or a date containing the same digit is not a match for “Request 2”.
+  const request = /\brequest\s+(\d+)\b/i;
+  const number = query.value.match(request)?.[1];
+  const words = query.value.replace(request, '').toLowerCase().split(/\s+/).filter(Boolean);
   return entries.value.filter((item) => {
-    const text = [item.method, item.status, item.words, item.server, item.when].join(' ').toLowerCase();
+    if (number && item.source?.number !== Number(number)) return false;
+    const text = [item.source?.label, item.method, item.status, item.words, item.outcome, item.server, item.when]
+      .join(' ')
+      .toLowerCase();
     return words.every((word) => text.includes(word));
   });
 });
-const current = computed(() => entries.value[chosen.value]);
+const current = computed(() => found.value.find((item) => item.index === chosen.value) ?? found.value[0]);
+function reset() {
+  history.value = { enabled: settings.keepRecents, saved: true, entries: [] };
+  query.value = '';
+  failure.value = '';
+  confirm.value = false;
+  pending.value = false;
+}
+watch(clearedHistory, reset, { flush: 'sync' });
+watch(
+  () => settings.keepRecents && !savingSettings.value,
+  (enabled) => {
+    if (enabled && history.value?.enabled === false) void refresh();
+  },
+);
 async function refresh(clear = false) {
   if (pending.value) return;
+  const generation = clearedHistory.value;
   confirm.value = false;
   pending.value = true;
   failure.value = '';
   try {
-    if (clear) await call('apiStudio', { ask: { act: 'clearHistory' } });
-    history.value = (await call('apiStudio', { ask: { act: 'history' } })) as ApiHistoryList;
+    if (clear) {
+      await call('apiStudio', { ask: { act: 'clearHistory' } });
+      if (generation === clearedHistory.value) reset();
+      return;
+    }
+    const list = (await call('apiStudio', { ask: { act: 'history' } })) as ApiHistoryList;
+    if (generation !== clearedHistory.value) return;
+    history.value = list;
     chosen.value = 0;
   } catch {
-    failure.value = 'Couldn’t update API history. Check access to the settings folder and try again.';
+    if (generation === clearedHistory.value)
+      failure.value = 'Couldn’t update API history. Check access to the settings folder and try again.';
   } finally {
-    pending.value = false;
+    if (generation === clearedHistory.value) pending.value = false;
   }
 }
 onMounted(() => refresh());
@@ -73,7 +115,7 @@ onMounted(() => refresh());
       :problem="failure"
       :total="history?.enabled === false ? 0 : entries.length"
       :found="found.length"
-      :chosen="chosen"
+      :chosen="current?.index"
       @retry="refresh()"
     >
       <template #actions>
@@ -99,13 +141,13 @@ onMounted(() => refresh());
       </template>
       <template v-for="(item, i) in found" :key="item.index">
         <p v-if="item.day !== found[i - 1]?.day" class="day">{{ item.day }}</p>
-        <button type="button" class="branch" :aria-pressed="chosen === item.index" @click="chosen = item.index">
-          <b :data-method="item.method">{{ item.method }}</b>
-          <span class="facts">
-            <span class="clip">{{ item.status }} {{ item.words }}</span>
-            <span class="clip">{{ item.server }} · {{ item.elapsed }} ms</span>
+        <button type="button" class="branch" :aria-pressed="current?.index === item.index" @click="chosen = item.index">
+          <span class="row wrap">
+            <b :data-method="item.method">{{ item.method }}</b>
+            <span v-if="item.source">{{ item.source.label }}</span>
           </span>
-          <span class="count">{{ item.time }}</span>
+          <span>{{ item.status }} {{ item.words }} {{ item.outcome }}</span>
+          <span class="facts">{{ item.server }} · {{ item.elapsed }} · {{ item.time }}</span>
         </button>
       </template>
     </AreaList>
@@ -123,17 +165,28 @@ onMounted(() => refresh());
         <h2>
           <span :data-method="current.method">{{ current.method }}</span> {{ current.status }} {{ current.words }}
         </h2>
+        <strong>{{ current.outcome }}</strong>
+        <p v-if="current.uncertain">Check the server before repeating this change. It could create a duplicate.</p>
         <dl>
+          <template v-if="current.source">
+            <dt>Source</dt>
+            <dd>{{ current.source.label }}</dd>
+          </template>
           <dt>When</dt>
           <dd>{{ current.when }}</dd>
           <dt>Server</dt>
           <dd>{{ current.server }}</dd>
           <dt>Time</dt>
-          <dd>{{ current.elapsed }} ms</dd>
+          <dd>{{ current.elapsed }}</dd>
           <dt>Size</dt>
           <dd>{{ current.size }}</dd>
         </dl>
-        <p class="hint">The last 500 replies stay on this computer as a summary. Addresses, headers and bodies are left out.</p>
+        <p v-if="current.source" class="hint">
+          The number is the request’s position in its project at the time. Other projects can use the same number.
+        </p>
+        <p class="hint">
+          The last 500 attempts stay on this computer as a summary. Names, addresses, headers and bodies are left out.
+        </p>
       </template>
     </div>
   </section>
@@ -167,22 +220,15 @@ onMounted(() => refresh());
   color: var(--muted);
   font-size: 12px;
 }
-.branch {
-  align-items: baseline;
-}
-.branch .count {
-  white-space: nowrap;
+.api-history .branch {
+  display: grid;
+  gap: 0;
+  overflow-wrap: anywhere;
 }
 .branch b {
-  flex: none;
-  min-width: 48px;
   font-size: 12px;
 }
 .facts {
-  display: grid;
-  min-width: 0;
-}
-.facts .clip + .clip {
   color: var(--muted);
   font-size: 12px;
   font-weight: 400;

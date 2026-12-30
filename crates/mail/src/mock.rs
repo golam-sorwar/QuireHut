@@ -236,17 +236,36 @@ impl Server {
             return;
         }
         let parsed = rules::Body::default();
-        let found = self.routes.iter().find_map(|r| {
-            if r.method == request.method {
-                captures(&r.path, &request.path)
-                    .filter(|params| rules::matches(r.when.as_deref().unwrap_or_default(), &request, params, &parsed))
-                    .map(|p| (r, p))
-            } else {
-                None
+        let mut first_miss = None;
+        let found = self.routes.iter().enumerate().find_map(|(i, r)| {
+            if r.method != request.method {
+                return None;
             }
+            let params = captures(&r.path, &request.path)?;
+            let conditions = r.when.as_deref().unwrap_or_default();
+            if let Some(at) = rules::first_mismatch(conditions, &request, &params, &parsed) {
+                // Keep one diagnostic per request, never field names or either side of a comparison.
+                first_miss.get_or_insert_with(
+                    || json!({"route": i + 1, "condition": at + 1, "source": conditions[at].source}),
+                );
+                return None;
+            }
+            Some((i + 1, r, params, conditions.len()))
         });
-        let Some((route, args)) = found else {
-            self.record("Other", "No matching route", 404);
+        let Some((matched, route, args, conditions)) = found else {
+            let reason = if first_miss.is_some() {
+                "condition"
+            } else if self
+                .routes
+                .iter()
+                .any(|r| r.method != request.method && captures(&r.path, &request.path).is_some())
+            {
+                "method"
+            } else {
+                "path"
+            };
+            let decision = json!({"reason": reason, "firstMiss": first_miss});
+            self.record("Other", "No matching route", 404, decision);
             respond(
                 &mut socket,
                 404,
@@ -300,16 +319,17 @@ impl Server {
                 body = body.replace(&needle, &value);
             }
         }
-        self.record(&route.method, &route.path, code);
+        let decision = json!({"matched": matched, "conditions": conditions, "firstMiss": first_miss});
+        self.record(&route.method, &route.path, code, decision);
         if code == 204 || route.method == "HEAD" {
             body.clear()
         }
         respond(&mut socket, code, kind, body.as_bytes(), &extra)
     }
-    fn record(&self, method: &str, route: &str, status: u16) {
+    fn record(&self, method: &str, route: &str, status: u16, decision: Value) {
         let mut d = self.data.lock().unwrap_or_else(|e| e.into_inner());
         d.activity
-            .push_front(json!({"method":method,"route":route,"status":status}));
+            .push_front(json!({"method":method,"route":route,"status":status,"decision": decision}));
         d.activity.truncate(200);
     }
 }

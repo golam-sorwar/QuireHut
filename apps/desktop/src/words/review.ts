@@ -1,6 +1,7 @@
 import { words } from './clean';
-import { typed, type Piece } from './runs';
-import type { Appearance, Grid, Picture } from './layout';
+import { findText } from './find';
+import { note, typed, type Piece } from './runs';
+import { paragraph, type Appearance, type Grid, type Picture } from './layout';
 /** The pages of one section. All sizes are twentieths of a point, as Word writes them. */
 export interface Paper {
   /** The section of the file it comes from. What is not listed here is copied from it. */
@@ -143,6 +144,8 @@ export interface TableLook {
 }
 export interface BlockLook {
   para?: Look;
+  /** A fixed or minimum line height written directly on this paragraph. */
+  lineTwips?: number;
   runs?: Record<number, Look>;
   table?: TableLook;
   /** A page break stands in this paragraph, so the page ends with it. */
@@ -183,33 +186,39 @@ export function edit(block: Block, text: string, suggest: boolean, author = 'Rev
 }
 /** Walk the matches and the inline pieces in order. A match can extend into the next
  * piece. Its replacement inherits the formatting of its first letter. */
-export function replaceMatches(block: Block, query: string, value: string, suggest: boolean, author: string): Block {
-  if (!query || query === value || block.locked || block.table || block.picture) return block;
-  let match = block.text.indexOf(query);
-  if (match < 0) return block;
-  if (!block.runs?.length)
-    return edit(
-      block,
-      block.text.replaceAll(query, () => value),
-      suggest,
-      author,
-    );
+export function replaceMatches(
+  block: Block,
+  query: string,
+  value: string,
+  suggest: boolean,
+  author: string,
+  offsets?: number[],
+): Block {
+  if (!offsets) {
+    const found = findText([block], query, value);
+    if (found.problem) return block;
+    offsets = found.rows[0]?.edits;
+  }
+  if (!offsets?.length) return block;
+  const matches = offsets;
   let start = 0,
+    i = 0,
     cursor = 0;
-  const runs = block.runs.flatMap((piece) => {
+  const runs = (block.runs?.length ? block.runs : [{ text: block.text }]).flatMap((piece) => {
     const end = start + piece.text.length;
     let text = '';
-    while (match >= 0 && match < end) {
+    while (i < matches.length && matches[i]! < end) {
+      const match = matches[i++]!;
       text += block.text.slice(cursor, match) + value;
       cursor = match + query.length;
-      match = block.text.indexOf(query, cursor);
     }
     text += block.text.slice(cursor, end);
     cursor = Math.max(cursor, end);
     start = end;
-    return text ? [{ ...piece, text }] : [];
+    return text || !piece.text ? [{ ...piece, text }] : [];
   });
-  const result = { ...block, text: runs.map((p) => p.text).join(''), runs: runs.length ? runs : undefined };
+  const result = { ...block, text: runs.map((p) => p.text).join('') };
+  if (block.runs?.length) result.runs = runs.length ? runs : undefined;
   return track(block, result, suggest, author);
 }
 export function track(block: Block, out: Block, suggest: boolean, author: string) {
@@ -237,25 +246,62 @@ export function resolve(block: Block, accept: boolean): Block {
   }
   return out;
 }
-/** Only offer aligned paragraph changes. Refuse ambiguous insertions, protected
- * differences and collisions with pending review, instead of guessing at matches. */
-export function compare(current: Block[], older: Block[], author = 'Reviewer'): Block[] | undefined {
-  if (
-    current.length !== older.length ||
-    current.some(
-      (b, i) =>
-        (b.before !== undefined && b.before !== older[i]!.text && b.text !== older[i]!.text) ||
-        b.locked !== older[i]!.locked ||
-        ((b.table || b.picture || older[i]!.table || older[i]!.picture) && b.text !== older[i]!.text) ||
-        !b.contents !== !older[i]!.contents ||
-        b.heading !== older[i]!.heading ||
-        (b.locked && b.text !== older[i]!.text),
+export interface Move {
+  from: number;
+  to: number;
+}
+/** Count the whole document, including identical lines that stayed in place. */
+function positions(blocks: Block[]) {
+  const at = new Map<string, number>();
+  blocks.forEach(({ text }, i) => at.set(text, at.has(text) ? -1 : i));
+  return at;
+}
+/** Only a complete rearrangement of unique paragraphs is a move. A one-sided
+ * match could instead be an insertion or deletion that shifted the rest. */
+export function compare(current: Block[], older: Block[]) {
+  const mismatch = 'The paragraphs do not line up. Choose a copy with the same structure and protected content.';
+  if (current.length !== older.length) return mismatch;
+  const now = positions(current),
+    then = positions(older);
+  const moves: Move[] = [],
+    changes: { i: number; text: string }[] = [];
+  for (const [i, b] of current.entries()) {
+    const prior = older[i]!;
+    if (
+      b.locked !== prior.locked ||
+      !!b.table !== !!prior.table ||
+      !!b.picture !== !!prior.picture ||
+      !!b.contents !== !!prior.contents
     )
-  )
-    return;
-  return current.map((b, i) =>
-    b.before !== undefined || b.text === older[i]!.text
-      ? b
-      : { ...b, before: older[i]!.text, date: b.date ?? new Date().toISOString(), author: b.author ?? author },
-  );
+      return mismatch;
+    if (b.text === prior.text) {
+      if (b.heading !== prior.heading) return mismatch;
+      continue;
+    }
+    if (!paragraph(b) || b.hidden || prior.hidden) return mismatch;
+    const from = then.get(b.text),
+      to = now.get(prior.text);
+    if (from === -1 || to === -1 || now.get(b.text) === -1 || then.get(prior.text) === -1)
+      return `Repeated text makes paragraph ${i + 1} unclear. Check the two copies separately.`;
+    if (from !== undefined || to !== undefined) {
+      if (
+        from === undefined ||
+        to === undefined ||
+        !b.text.trim() ||
+        b.heading !== older[from]!.heading ||
+        b.before !== undefined ||
+        prior.before !== undefined
+      )
+        return mismatch;
+      moves.push({ from, to: i });
+      continue;
+    }
+    if (b.heading !== prior.heading) return mismatch;
+    if (b.before === prior.text) continue;
+    if (b.before !== undefined || prior.before !== undefined) return 'Review existing suggestions before comparing these copies.';
+    if ([b, prior].some((p) => p.runs?.some((r) => note(r) || r.link || r.field || r.picture)))
+      return `Paragraph ${i + 1} contains more than text. Check the two copies separately.`;
+    changes.push({ i, text: prior.text });
+  }
+  return { changes, moves };
 }

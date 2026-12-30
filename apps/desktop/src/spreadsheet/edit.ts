@@ -827,7 +827,7 @@ export function createEditor(view: SheetView) {
               delimiter: s.delimiter,
               encoding: s.encoding.toLowerCase(),
               dateConvention: s.dateConvention,
-              headerRow: 0,
+              headerRow: Math.max(0, origSheet.heading - 1),
             },
           }
         : {}),
@@ -845,7 +845,7 @@ export function createEditor(view: SheetView) {
       cell: {
         column,
         look: source?.look ?? 0,
-        kind: numeric ? 'number' : kind ? 'text' : (source?.kind ?? 'text'),
+        kind: numeric ? 'number' : kind === 'date' ? 'date' : kind ? 'text' : (source?.kind ?? 'text'),
         formula: kind === 'formula' ? value!.slice(1) : null,
         raw,
         text,

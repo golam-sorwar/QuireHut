@@ -1,2 +1,7 @@
 import { processDocument, type Request } from './engine';
-self.onmessage = (event: MessageEvent<Request>) => self.postMessage(processDocument(event.data));
+import { lineCounter, type LineChunk } from './lines';
+
+const count = lineCounter();
+self.onmessage = ({ data }: MessageEvent<Request | LineChunk>) => {
+  self.postMessage('section' in data ? count(data) : processDocument(data));
+};

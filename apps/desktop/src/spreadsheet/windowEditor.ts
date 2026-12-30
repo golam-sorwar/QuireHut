@@ -7,7 +7,7 @@ import type { GridRange } from '@/components/grid/grid';
 import type WorkGrid from '@/components/grid/WorkGrid.vue';
 import { call } from '@/lib/bridge';
 import { unsaved, savers, settings } from '@/lib/store';
-import { useShortcuts } from '@/lib/shortcuts';
+import { modals, useShortcuts, useVisible } from '@/lib/shortcuts';
 import { reason } from './read';
 import type { Aside } from './aside';
 import { isUsual, plainBlock, readTyped, showCell, type Numbers } from './numbers';
@@ -86,6 +86,7 @@ const sensitive = /password|passphrase|secret|token|authorization|cookie|api[ _-
 export function windowEditor(o: Options) {
   const state = shallowRef<State>();
   const line = ref<HTMLTextAreaElement>();
+  const visible = useVisible();
   const draft = ref<{ row: number; column: number; initial?: string; text: string }>();
   const changing = ref(false),
     replace = ref(false),
@@ -277,7 +278,7 @@ export function windowEditor(o: Options) {
   }
   function focusLine() {
     void nextTick(() => {
-      if (!draft.value) return;
+      if (!draft.value || !visible.value || modals.open) return;
       line.value?.focus();
       line.value?.setSelectionRange(draft.value.text.length, draft.value.text.length);
     });
@@ -425,7 +426,7 @@ export function windowEditor(o: Options) {
   /** Writes the parts of split texts from the first selected cell on, also past the last column. */
   const putParts = (
     parts: string[][],
-    read = (value: string, _column: number): Partial<Edit> => readTyped(value, false, o.numbers()),
+    read = (value: string, _column: number, _row: number): Partial<Edit> => readTyped(value, false, o.numbers()),
   ) =>
     run(() => {
       const { firstRow, firstColumn } = o.range.value;
@@ -437,7 +438,9 @@ export function windowEditor(o: Options) {
         return update('change', { operation: 'paste', row: firstRow + from, column: firstColumn, text, formulas: false });
       }
       return change(
-        lines.flatMap((l, i) => l.map((value, j) => ({ row: firstRow + from + i, column: firstColumn + j, ...read(value, j) }))),
+        lines.flatMap((l, i) =>
+          l.map((value, j) => ({ row: firstRow + from + i, column: firstColumn + j, ...read(value, j, i) })),
+        ),
       );
     });
   const layout = (step: Record<string, unknown>, edits: Edit[] = []) =>

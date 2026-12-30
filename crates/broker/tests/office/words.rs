@@ -104,6 +104,25 @@ fn a_word_copy_never_replaces_its_source_or_takes_a_wrong_ending() {
 }
 
 #[test]
+fn a_word_save_cannot_replace_a_newer_destination() {
+    let a = app();
+    let copy = json!({"revision":"","blocks":[{"text":"Reviewed"}],"comments":true,"format":"docx"});
+    let save = |grant| tool(&a, "words.save", json!([]), copy.clone(), grant);
+    let path = a.path("Report.docx");
+    let missing = grant(&a, "Report.docx");
+    std::fs::write(&path, b"another file").unwrap();
+    assert!(matches!(save(missing), Err(FfError::DestinationExists)));
+    assert_eq!(std::fs::read(&path).unwrap(), b"another file");
+
+    let earlier = grant(&a, "Report.docx");
+    save(grant(&a, "Report.docx")).unwrap();
+    let approved = std::fs::read(&path).unwrap();
+    assert!(approved.starts_with(b"PK"));
+    assert!(matches!(save(earlier), Err(FfError::InputChanged)));
+    assert_eq!(std::fs::read(path).unwrap(), approved);
+}
+
+#[test]
 fn a_word_file_that_changed_since_it_was_opened_is_neither_read_nor_copied() {
     let a = app();
     let file = letter(&a, "Letter.docx");

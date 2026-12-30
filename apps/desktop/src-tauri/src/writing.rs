@@ -1,5 +1,5 @@
-//! One explicit generation from the trusted writing box. No browser session,
-//! page URL, provider discovery, chat history or file handles enter this module.
+//! Local writing rules for the desktop and Browser. Only Browser's trusted
+//! writing box can request generation. No session or file handles enter here.
 use reqwest::{header, Client, StatusCode};
 use serde::Deserialize;
 use std::time::Duration;

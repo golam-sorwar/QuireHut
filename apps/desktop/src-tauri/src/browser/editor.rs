@@ -1,6 +1,7 @@
 //! Site selection review is requested from native controls. There is no
 //! page bridge. The selection never travels in a URL or command line.
-use super::{writing, Action, Page, Tabs};
+use super::{Action, Page, Tabs};
+use crate::writing;
 use tao::event_loop::EventLoopProxy;
 use wry::WebView;
 

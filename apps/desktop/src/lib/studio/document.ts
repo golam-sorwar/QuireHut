@@ -13,8 +13,13 @@ export const defaults = {
   ignoreSpace: false,
   matchKey: '',
   patch: false,
+  mergePatch: false,
   from: 'json',
   to: 'yaml',
+  recipe: '{"records":"$","fields":[]}',
+  sampleTemplate: false,
+  sampleCount: 5,
+  seed: 1,
   delimiter: ',',
   header: true,
   flatten: false,
@@ -90,9 +95,12 @@ export interface Branch {
   last: number;
   duplicate: boolean;
 }
-export function path(rows: Branch[], row: Branch, jsonPath = false) {
+export function path(rows: Branch[], row: Branch, jsonPath = false, maxLength = Infinity) {
   const parts: string[] = [];
+  if (jsonPath) maxLength--;
   while (row.parent >= 0) {
+    // Avoid expanding a long shared prefix for every candidate in the record picker.
+    if (row.key.length > maxLength) return '';
     const parent = rows[row.parent]!;
     parts.unshift(
       jsonPath
@@ -101,6 +109,8 @@ export function path(rows: Branch[], row: Branch, jsonPath = false) {
           : '[' + JSON.stringify(row.key) + ']'
         : '/' + row.key.replaceAll('~', '~0').replaceAll('/', '~1'),
     );
+    maxLength -= parts[0]!.length;
+    if (maxLength < 0) return '';
     row = parent;
   }
   return (jsonPath ? '$' : '') + parts.join('');

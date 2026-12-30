@@ -273,8 +273,8 @@ const apply = (style: StyleOf) => props.formatting?.apply(style);
       >
         <AppIcon :name="iconOf(id)" :size="18" />
       </button>
-      <slot />
     </ToolGroup>
+    <slot />
     <button
       v-for="id in has('back', 'original')"
       :key="id"

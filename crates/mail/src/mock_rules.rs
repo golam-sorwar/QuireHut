@@ -111,11 +111,16 @@ impl Body {
     }
 }
 
-pub(super) fn matches(rules: &[ApiMockRule], request: &Request, params: &HashMap<String, String>, body: &Body) -> bool {
-    rules.iter().all(|rule| {
+pub(super) fn first_mismatch(
+    rules: &[ApiMockRule],
+    request: &Request,
+    params: &HashMap<String, String>,
+    body: &Body,
+) -> Option<usize> {
+    rules.iter().position(|rule| {
         let expected = rule.equals.as_str();
         let key = rule.field.as_str();
-        match rule.source.as_str() {
+        !match rule.source.as_str() {
             "path" if key.is_empty() => request.path == expected,
             "path" => params.get(key).is_some_and(|v| v == expected || *v == encode(expected)),
             "query" => request.query.get(key).is_some_and(|v| v == expected),

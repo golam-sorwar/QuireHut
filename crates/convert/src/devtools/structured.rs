@@ -3,8 +3,8 @@
 
 use ff_core::{FfError, Result, Warning};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Number, Value};
-use std::collections::HashSet;
+use std::collections::{BTreeMap as Map, HashSet};
+use ExactJson as Value;
 
 /// Upper bound on text size processed in memory to protect against hostile inputs.
 const MAX_INPUT_BYTES: usize = 32 * 1024 * 1024;
@@ -102,14 +102,7 @@ pub fn byte_offset_to_line_col(input: &str, offset: usize) -> (usize, usize) {
 /// Scan JSON text strictly per RFC 8259 to detect duplicate object keys before conversion
 /// and report exact 1-based line and column error positions.
 pub fn detect_duplicate_json_keys(input: &str) -> std::result::Result<Vec<DuplicateKey>, PositionError> {
-    if input.len() > MAX_INPUT_BYTES {
-        return Err(PositionError {
-            line: 1,
-            column: 1,
-            message: format!("input exceeds the {} MiB limit", MAX_INPUT_BYTES / (1024 * 1024)),
-        });
-    }
-    scan_json(input, false).map(|(_, duplicates)| duplicates)
+    bounded_json(input, false).map(|(_, duplicates)| duplicates)
 }
 
 /// Keep each number as written. Object keys and strings compare by decoded value.
@@ -137,6 +130,16 @@ pub(crate) fn unique_json(input: &str, retain: bool) -> Result<ExactJson<'_>> {
         )));
     }
     Ok(value)
+}
+
+fn bounded_json(input: &str, retain: bool) -> std::result::Result<(ExactJson<'_>, Vec<DuplicateKey>), PositionError> {
+    if input.len() > MAX_INPUT_BYTES {
+        return Err(JsonScanner::new(input).err(format!(
+            "input exceeds the {} MiB limit",
+            MAX_INPUT_BYTES / (1024 * 1024)
+        )));
+    }
+    scan_json(input, retain)
 }
 
 fn scan_json(input: &str, retain: bool) -> std::result::Result<(ExactJson<'_>, Vec<DuplicateKey>), PositionError> {
@@ -485,26 +488,12 @@ impl<'a> JsonScanner<'a> {
 }
 
 pub fn validate_json(input: &str) -> ValidationResult {
-    let duplicates = match detect_duplicate_json_keys(input) {
+    let (val, duplicates) = match bounded_json(input, true) {
         Ok(d) => d,
         Err(err) => {
             return ValidationResult {
                 valid: false,
                 error: Some(err),
-                warnings: Vec::new(),
-            };
-        }
-    };
-    let val: Value = match serde_json::from_str(input) {
-        Ok(v) => v,
-        Err(err) => {
-            return ValidationResult {
-                valid: false,
-                error: Some(PositionError {
-                    line: err.line(),
-                    column: err.column(),
-                    message: err.to_string(),
-                }),
                 warnings: Vec::new(),
             };
         }
@@ -519,22 +508,14 @@ pub fn validate_json(input: &str) -> ValidationResult {
 }
 
 pub fn format_json(input: &str, indent: usize) -> Result<ConversionOutput> {
-    check_size(input)?;
-    let duplicates = detect_duplicate_json_keys(input).map_err(|e| {
-        FfError::invalid(format!(
-            "JSON error at line {}, column {}: {}",
-            e.line, e.column, e.message
-        ))
-    })?;
-    let val: Value = serde_json::from_str(input)
-        .map_err(|e| FfError::invalid(format!("JSON error at line {}, column {}: {e}", e.line(), e.column())))?;
-    let mut warnings = duplicate_warnings(&duplicates);
-    collect_value_warnings(&val, "$", &mut warnings);
-    let output = layout_json(input, indent.clamp(1, 8));
-    Ok(ConversionOutput { output, warnings })
+    render_json(input, indent.clamp(1, 8))
 }
 
 pub fn minify_json(input: &str) -> Result<ConversionOutput> {
+    render_json(input, 0)
+}
+
+fn render_json(input: &str, indent: usize) -> Result<ConversionOutput> {
     let result = validate_json(input);
     if let Some(e) = result.error {
         return Err(FfError::invalid(format!(
@@ -543,7 +524,7 @@ pub fn minify_json(input: &str) -> Result<ConversionOutput> {
         )));
     }
     Ok(ConversionOutput {
-        output: layout_json(input, 0),
+        output: layout_json(input, indent),
         warnings: result.warnings,
     })
 }
@@ -605,25 +586,19 @@ fn duplicate_warnings(duplicates: &[DuplicateKey]) -> Vec<Warning> {
 }
 
 fn collect_value_warnings(val: &Value, path: &str, warnings: &mut Vec<Warning>) {
+    if warnings.len() >= 50 {
+        return;
+    }
     match val {
         Value::Number(n) => {
-            if let Some(i) = n.as_i64() {
-                if !(MIN_SAFE_INT..=MAX_SAFE_INT).contains(&i) {
-                    warnings.push(Warning::new(
-                        "int64-precision-loss",
-                        format!("integer {i} at {path} exceeds IEEE-754 53-bit exact precision"),
-                    ));
-                }
-            } else if let Some(u) = n.as_u64() {
-                if u > MAX_SAFE_INT as u64 {
-                    warnings.push(Warning::new(
-                        "int64-precision-loss",
-                        format!("integer {u} at {path} exceeds IEEE-754 53-bit exact precision"),
-                    ));
-                }
+            if !n.contains(['.', 'e', 'E']) && !matches!(n.parse::<i64>(), Ok(MIN_SAFE_INT..=MAX_SAFE_INT)) {
+                warnings.push(Warning::new(
+                    "int64-precision-loss",
+                    format!("Some readers may round the large integer at {path}."),
+                ));
             }
         }
-        Value::Array(items) => {
+        Value::Array(items, _) => {
             let mut kinds: HashSet<&'static str> = HashSet::new();
             for (idx, item) in items.iter().enumerate() {
                 let k = match item {
@@ -631,8 +606,8 @@ fn collect_value_warnings(val: &Value, path: &str, warnings: &mut Vec<Warning>) 
                     Value::Bool(_) => "boolean",
                     Value::Number(_) => "number",
                     Value::String(_) => "string",
-                    Value::Array(_) => "array",
-                    Value::Object(_) => "object",
+                    Value::Array(..) => "array",
+                    Value::Object(..) => "object",
                 };
                 kinds.insert(k);
                 collect_value_warnings(item, &format!("{path}[{idx}]"), warnings);
@@ -649,7 +624,7 @@ fn collect_value_warnings(val: &Value, path: &str, warnings: &mut Vec<Warning>) 
                 ));
             }
         }
-        Value::Object(map) => {
+        Value::Object(map, _) => {
             for (k, v) in map {
                 collect_value_warnings(v, &format!("{path}.{k}"), warnings);
             }
@@ -1014,7 +989,7 @@ struct InlineMapCtx<'a> {
     depth: usize,
 }
 
-fn parse_yaml(input: &str) -> std::result::Result<(Value, Vec<DuplicateKey>), PositionError> {
+fn parse_yaml(input: &str) -> std::result::Result<(Value<'_>, Vec<DuplicateKey>), PositionError> {
     if input.len() > MAX_INPUT_BYTES {
         return Err(PositionError {
             line: 1,
@@ -1026,6 +1001,13 @@ fn parse_yaml(input: &str) -> std::result::Result<(Value, Vec<DuplicateKey>), Po
     for (i, raw_line) in input.lines().enumerate() {
         let line_no = i + 1;
         let raw = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        if let Some(at) = raw.find('\r') {
+            return Err(PositionError {
+                line: line_no,
+                column: raw[..at].chars().count() + 1,
+                message: "Use LF or CRLF line endings in YAML.".into(),
+            });
+        }
         let mut indent = 0usize;
         for b in raw.bytes() {
             if b == b' ' {
@@ -1057,12 +1039,17 @@ fn parse_yaml(input: &str) -> std::result::Result<(Value, Vec<DuplicateKey>), Po
     parser.skip_blank_and_comments();
     // Skip leading document start marker `---` if present.
     if let Some(l) = parser.current() {
-        if l.indent == 0 && (l.content == "---" || l.content.starts_with("--- ")) {
+        if l.indent == 0 && (l.content == "---" || l.content.starts_with("--- ") || l.content.starts_with("---\t")) {
             let rest = l.content.strip_prefix("---").unwrap_or("").trim();
-            if rest.is_empty() || rest.starts_with('#') {
-                parser.idx += 1;
-                parser.skip_blank_and_comments();
+            if !rest.is_empty() && !rest.starts_with('#') {
+                return Err(PositionError {
+                    line: l.line_no,
+                    column: 4,
+                    message: "Put the YAML marker ‘---’ on its own line.".into(),
+                });
             }
+            parser.idx += 1;
+            parser.skip_blank_and_comments();
         }
     }
     if parser.current().is_none() {
@@ -1109,7 +1096,7 @@ impl<'a> YamlParser<'a> {
         min_indent: usize,
         path: &str,
         depth: usize,
-    ) -> std::result::Result<Value, PositionError> {
+    ) -> std::result::Result<Value<'a>, PositionError> {
         if depth > MAX_DEPTH {
             let line = self.current().map_or(1, |l| l.line_no);
             return Err(PositionError {
@@ -1151,7 +1138,12 @@ impl<'a> YamlParser<'a> {
         parse_yaml_scalar(content, line_no, block_indent + 1)
     }
 
-    fn parse_sequence(&mut self, indent: usize, path: &str, depth: usize) -> std::result::Result<Value, PositionError> {
+    fn parse_sequence(
+        &mut self,
+        indent: usize,
+        path: &str,
+        depth: usize,
+    ) -> std::result::Result<Value<'a>, PositionError> {
         let mut items = Vec::new();
         loop {
             self.skip_blank_and_comments();
@@ -1193,6 +1185,15 @@ impl<'a> YamlParser<'a> {
             } else if is_seq_item(trimmed_after) {
                 // Nested inline sequence `- - item`.
                 self.parse_inline_sequence(trimmed_after, line_no, inline_col_indent, &item_path, depth + 1)?
+            } else if cleaned.starts_with(['[', '{']) {
+                parse_flow_value(
+                    cleaned,
+                    line_no,
+                    inline_col_indent + 1,
+                    &item_path,
+                    &mut self.duplicates,
+                    depth + 1,
+                )?
             } else if let Some((k_raw, v_raw)) = split_mapping_entry(trimmed_after) {
                 // Inline mapping inside sequence item: `- key: val` followed by sibling keys at `inline_col_indent`.
                 let ctx = InlineMapCtx {
@@ -1203,21 +1204,12 @@ impl<'a> YamlParser<'a> {
                     depth: depth + 1,
                 };
                 self.parse_inline_mapping(k_raw, v_raw, ctx)?
-            } else if cleaned.starts_with('[') || cleaned.starts_with('{') {
-                parse_flow_value(
-                    cleaned,
-                    line_no,
-                    inline_col_indent + 1,
-                    &item_path,
-                    &mut self.duplicates,
-                    depth + 1,
-                )?
             } else {
                 parse_yaml_scalar(trimmed_after, line_no, inline_col_indent + 1)?
             };
             items.push(val);
         }
-        Ok(Value::Array(items))
+        Ok(Value::Array(items, ""))
     }
 
     fn parse_inline_sequence(
@@ -1227,7 +1219,7 @@ impl<'a> YamlParser<'a> {
         col_indent: usize,
         path: &str,
         depth: usize,
-    ) -> std::result::Result<Value, PositionError> {
+    ) -> std::result::Result<Value<'a>, PositionError> {
         if depth > MAX_DEPTH {
             return Err(PositionError {
                 line: line_no,
@@ -1238,6 +1230,21 @@ impl<'a> YamlParser<'a> {
         let rest = first_text.strip_prefix('-').unwrap_or("").trim_start_matches(' ');
         let first_val = if strip_yaml_comment(rest).trim().is_empty() {
             Value::Null
+        } else if rest.starts_with(['[', '{']) {
+            parse_flow_value(
+                strip_yaml_comment(rest),
+                line_no,
+                col_indent + 3,
+                path,
+                &mut self.duplicates,
+                depth + 1,
+            )?
+        } else if split_mapping_entry(rest).is_some() || is_seq_item(rest) {
+            return Err(PositionError {
+                line: line_no,
+                column: col_indent + 3,
+                message: "Start the nested YAML collection on a new line.".into(),
+            });
         } else {
             parse_yaml_scalar(rest, line_no, col_indent + 3)?
         };
@@ -1247,11 +1254,11 @@ impl<'a> YamlParser<'a> {
             .current()
             .is_some_and(|n| n.indent == col_indent && is_seq_item(n.content))
         {
-            if let Value::Array(mut more) = self.parse_sequence(col_indent, path, depth + 1)? {
+            if let Value::Array(mut more, _) = self.parse_sequence(col_indent, path, depth + 1)? {
                 items.append(&mut more);
             }
         }
-        Ok(Value::Array(items))
+        Ok(Value::Array(items, ""))
     }
 
     fn parse_inline_mapping(
@@ -1259,7 +1266,7 @@ impl<'a> YamlParser<'a> {
         first_key_raw: &'a str,
         first_val_raw: &'a str,
         ctx: InlineMapCtx<'_>,
-    ) -> std::result::Result<Value, PositionError> {
+    ) -> std::result::Result<Value<'a>, PositionError> {
         if ctx.depth > MAX_DEPTH {
             return Err(PositionError {
                 line: ctx.line_no,
@@ -1275,26 +1282,31 @@ impl<'a> YamlParser<'a> {
         let first_val = self.parse_mapping_value(
             first_val_raw,
             ctx.line_no,
-            ctx.map_indent + first_key_raw.len() + 2,
+            ctx.map_indent + first_key_raw.chars().count() + 2,
             ctx.parent_indent,
             &child_path,
             ctx.depth + 1,
         )?;
         map.insert(first_key, first_val);
         self.parse_mapping_entries(&mut map, &mut seen, ctx.map_indent, ctx.path, ctx.depth + 1)?;
-        Ok(Value::Object(map))
+        Ok(Value::Object(map, ""))
     }
 
-    fn parse_mapping(&mut self, indent: usize, path: &str, depth: usize) -> std::result::Result<Value, PositionError> {
+    fn parse_mapping(
+        &mut self,
+        indent: usize,
+        path: &str,
+        depth: usize,
+    ) -> std::result::Result<Value<'a>, PositionError> {
         let mut map = Map::new();
         let mut seen = HashSet::new();
         self.parse_mapping_entries(&mut map, &mut seen, indent, path, depth)?;
-        Ok(Value::Object(map))
+        Ok(Value::Object(map, ""))
     }
 
     fn parse_mapping_entries(
         &mut self,
-        map: &mut Map<String, Value>,
+        map: &mut Map<String, Value<'a>>,
         seen: &mut HashSet<String>,
         indent: usize,
         path: &str,
@@ -1338,7 +1350,7 @@ impl<'a> YamlParser<'a> {
                 });
             }
             self.idx += 1;
-            let val_col = indent + key_raw.len() + 2;
+            let val_col = indent + key_raw.chars().count() + 2;
             let val = self.parse_mapping_value(val_raw, line_no, val_col, indent, &child_path, depth + 1)?;
             map.insert(key, val);
         }
@@ -1353,8 +1365,9 @@ impl<'a> YamlParser<'a> {
         key_indent: usize,
         path: &str,
         depth: usize,
-    ) -> std::result::Result<Value, PositionError> {
+    ) -> std::result::Result<Value<'a>, PositionError> {
         let trimmed = val_raw.trim_start_matches(' ');
+        let val_col = val_col + val_raw.len() - trimmed.len();
         let cleaned = strip_yaml_comment(trimmed).trim();
         if cleaned.is_empty() {
             self.skip_blank_and_comments();
@@ -1381,7 +1394,7 @@ impl<'a> YamlParser<'a> {
         header: &str,
         parent_indent: usize,
         header_line: usize,
-    ) -> std::result::Result<Value, PositionError> {
+    ) -> std::result::Result<Value<'a>, PositionError> {
         let folded = header.starts_with('>');
         let rest = header.get(1..).unwrap_or("");
         let mut chomp = 'c'; // clip
@@ -1588,7 +1601,7 @@ fn parse_yaml_key(raw: &str, line: usize, col: usize) -> std::result::Result<Str
     }
 }
 
-fn parse_yaml_scalar(raw: &str, line: usize, col: usize) -> std::result::Result<Value, PositionError> {
+fn parse_yaml_scalar(raw: &str, line: usize, col: usize) -> std::result::Result<Value<'_>, PositionError> {
     let cleaned = strip_yaml_comment(raw).trim();
     if cleaned.is_empty() {
         return Ok(Value::Null);
@@ -1599,40 +1612,42 @@ fn parse_yaml_scalar(raw: &str, line: usize, col: usize) -> std::result::Result<
     if cleaned.starts_with('\'') {
         return Ok(Value::String(parse_single_quoted(cleaned, line, col)?));
     }
-    Ok(parse_plain_scalar(cleaned))
+    parse_plain_scalar(cleaned).map_err(|message| PositionError {
+        line,
+        column: col,
+        message: message.into(),
+    })
 }
 
-fn parse_plain_scalar(s: &str) -> Value {
+fn json_number(s: &str) -> bool {
+    let mut scanner = JsonScanner::new(s);
+    scanner.parse_number().is_ok() && scanner.is_eof()
+}
+
+fn parse_plain_scalar(s: &str) -> std::result::Result<Value<'_>, &'static str> {
     match s {
-        "null" | "Null" | "NULL" | "~" => return Value::Null,
-        "true" | "True" | "TRUE" => return Value::Bool(true),
-        "false" | "False" | "FALSE" => return Value::Bool(false),
+        "null" | "Null" | "NULL" | "~" => return Ok(Value::Null),
+        "true" | "True" | "TRUE" => return Ok(Value::Bool(true)),
+        "false" | "False" | "FALSE" => return Ok(Value::Bool(false)),
         _ => {}
     }
-    if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
-        if let Ok(v) = i64::from_str_radix(hex, 16) {
-            return Value::Number(v.into());
-        }
+    if json_number(s) {
+        return Ok(Value::Number(s));
     }
-    if let Some(oct) = s.strip_prefix("0o").or_else(|| s.strip_prefix("0O")) {
-        if let Ok(v) = i64::from_str_radix(oct, 8) {
-            return Value::Number(v.into());
-        }
+    if s.starts_with(['!', '*', '&']) {
+        return Err("YAML tags, anchors and aliases are not supported.");
     }
-    if let Ok(v) = s.parse::<i64>() {
-        return Value::Number(v.into());
+    let unsigned = s.trim_start_matches(['+', '-']);
+    if unsigned.eq_ignore_ascii_case(".inf")
+        || unsigned.eq_ignore_ascii_case(".nan")
+        || ["0x", "0X", "0o", "0O", "0b"]
+            .iter()
+            .any(|prefix| unsigned.starts_with(prefix))
+        || s.replace('_', "").parse::<f64>().is_ok()
+    {
+        return Err("This YAML number has no matching JSON spelling. Use decimal notation or quote it as text.");
     }
-    if let Ok(v) = s.parse::<u64>() {
-        return Value::Number(v.into());
-    }
-    if s.contains('.') || s.contains('e') || s.contains('E') {
-        if let Ok(f) = s.parse::<f64>() {
-            if let Some(n) = Number::from_f64(f) {
-                return Value::Number(n);
-            }
-        }
-    }
-    Value::String(s.to_string())
+    Ok(Value::String(s.to_string()))
 }
 
 fn parse_single_quoted(s: &str, line: usize, col: usize) -> std::result::Result<String, PositionError> {
@@ -1729,14 +1744,14 @@ fn parse_double_quoted(s: &str, line: usize, col: usize) -> std::result::Result<
     Ok(out)
 }
 
-fn parse_flow_value(
-    input: &str,
+fn parse_flow_value<'a>(
+    input: &'a str,
     line: usize,
     base_col: usize,
     path: &str,
     duplicates: &mut Vec<DuplicateKey>,
     depth: usize,
-) -> std::result::Result<Value, PositionError> {
+) -> std::result::Result<Value<'a>, PositionError> {
     let mut fp = FlowParser {
         src: input,
         pos: 0,
@@ -1783,7 +1798,7 @@ impl<'a, 'd> FlowParser<'a, 'd> {
         }
     }
 
-    fn parse_value(&mut self, path: &str, depth: usize) -> std::result::Result<Value, PositionError> {
+    fn parse_value(&mut self, path: &str, depth: usize) -> std::result::Result<Value<'a>, PositionError> {
         if depth > MAX_DEPTH {
             return Err(self.err(format!("YAML nesting depth exceeds {MAX_DEPTH}")));
         }
@@ -1803,18 +1818,18 @@ impl<'a, 'd> FlowParser<'a, 'd> {
                     self.pos += 1;
                 }
                 let token = self.src.get(start..self.pos).unwrap_or("").trim();
-                Ok(parse_plain_scalar(token))
+                parse_plain_scalar(token).map_err(|message| self.err(message))
             }
         }
     }
 
-    fn parse_seq(&mut self, path: &str, depth: usize) -> std::result::Result<Value, PositionError> {
+    fn parse_seq(&mut self, path: &str, depth: usize) -> std::result::Result<Value<'a>, PositionError> {
         self.pos += 1; // '['
         let mut items = Vec::new();
         self.skip_ws();
         if self.peek() == Some(b']') {
             self.pos += 1;
-            return Ok(Value::Array(items));
+            return Ok(Value::Array(items, ""));
         }
         loop {
             let item_path = format!("{path}[{}]", items.len());
@@ -1826,26 +1841,26 @@ impl<'a, 'd> FlowParser<'a, 'd> {
                     self.skip_ws();
                     if self.peek() == Some(b']') {
                         self.pos += 1;
-                        return Ok(Value::Array(items));
+                        return Ok(Value::Array(items, ""));
                     }
                 }
                 Some(b']') => {
                     self.pos += 1;
-                    return Ok(Value::Array(items));
+                    return Ok(Value::Array(items, ""));
                 }
                 _ => return Err(self.err("expected ',' or ']' in YAML flow sequence")),
             }
         }
     }
 
-    fn parse_map(&mut self, path: &str, depth: usize) -> std::result::Result<Value, PositionError> {
+    fn parse_map(&mut self, path: &str, depth: usize) -> std::result::Result<Value<'a>, PositionError> {
         self.pos += 1; // '{'
         let mut map = Map::new();
         let mut seen = HashSet::new();
         self.skip_ws();
         if self.peek() == Some(b'}') {
             self.pos += 1;
-            return Ok(Value::Object(map));
+            return Ok(Value::Object(map, ""));
         }
         loop {
             self.skip_ws();
@@ -1891,12 +1906,12 @@ impl<'a, 'd> FlowParser<'a, 'd> {
                     self.skip_ws();
                     if self.peek() == Some(b'}') {
                         self.pos += 1;
-                        return Ok(Value::Object(map));
+                        return Ok(Value::Object(map, ""));
                     }
                 }
                 Some(b'}') => {
                     self.pos += 1;
-                    return Ok(Value::Object(map));
+                    return Ok(Value::Object(map, ""));
                 }
                 _ => return Err(self.err("expected ',' or '}' in YAML flow mapping")),
             }
@@ -1953,9 +1968,9 @@ fn write_yaml_value(val: &Value, out: &mut String, indent: usize) {
     match val {
         Value::Null => out.push_str("null"),
         Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-        Value::Number(n) => out.push_str(&n.to_string()),
+        Value::Number(n) => out.push_str(n),
         Value::String(s) => write_yaml_string(s, out, indent),
-        Value::Array(items) => {
+        Value::Array(items, _) => {
             if items.is_empty() {
                 out.push_str("[]");
                 return;
@@ -1968,11 +1983,11 @@ fn write_yaml_value(val: &Value, out: &mut String, indent: usize) {
                     }
                 }
                 match item {
-                    Value::Object(map) if !map.is_empty() => {
+                    Value::Object(map, _) if !map.is_empty() => {
                         out.push_str("- ");
                         write_yaml_mapping(map, out, indent + 2, true);
                     }
-                    Value::Array(sub) if !sub.is_empty() => {
+                    Value::Array(sub, _) if !sub.is_empty() => {
                         out.push_str("-\n");
                         for _ in 0..indent + 2 {
                             out.push(' ');
@@ -1986,7 +2001,7 @@ fn write_yaml_value(val: &Value, out: &mut String, indent: usize) {
                 }
             }
         }
-        Value::Object(map) => {
+        Value::Object(map, _) => {
             if map.is_empty() {
                 out.push_str("{}");
             } else {
@@ -2008,11 +2023,11 @@ fn write_yaml_mapping(map: &Map<String, Value>, out: &mut String, indent: usize,
         }
         write_yaml_key(k, out);
         match v {
-            Value::Object(m) if !m.is_empty() => {
+            Value::Object(m, _) if !m.is_empty() => {
                 out.push_str(":\n");
                 write_yaml_mapping(m, out, indent + 2, false);
             }
-            Value::Array(a) if !a.is_empty() => {
+            Value::Array(a, _) if !a.is_empty() => {
                 out.push_str(":\n");
                 for _ in 0..indent + 2 {
                     out.push(' ');
@@ -2077,7 +2092,7 @@ fn needs_yaml_quoting(s: &str) -> bool {
     ) {
         return true;
     }
-    if s.parse::<i64>().is_ok() || s.parse::<f64>().is_ok() {
+    if !matches!(parse_plain_scalar(s), Ok(Value::String(_))) {
         return true;
     }
     if let Some(first) = s.chars().next() {
@@ -2150,7 +2165,7 @@ pub fn validate_yaml(input: &str) -> ValidationResult {
 // TOML parsing, validation, and JSON <-> TOML value conversion
 // ============================================================================
 
-fn parse_toml_with_pos(input: &str) -> std::result::Result<toml::Value, PositionError> {
+fn parse_toml_with_pos(input: &str, converting: bool) -> std::result::Result<Value<'_>, PositionError> {
     if input.len() > MAX_INPUT_BYTES {
         return Err(PositionError {
             line: 1,
@@ -2158,7 +2173,7 @@ fn parse_toml_with_pos(input: &str) -> std::result::Result<toml::Value, Position
             message: format!("input exceeds the {} MiB limit", MAX_INPUT_BYTES / (1024 * 1024)),
         });
     }
-    toml::from_str::<toml::Value>(input).map_err(|err| {
+    let table = toml::de::DeTable::parse(input).map_err(|err| {
         let (line, column) = err
             .span()
             .map(|span| byte_offset_to_line_col(input, span.start))
@@ -2168,15 +2183,16 @@ fn parse_toml_with_pos(input: &str) -> std::result::Result<toml::Value, Position
             column,
             message: err.message().to_string(),
         }
-    })
+    })?;
+    let root = toml::Spanned::new(table.span(), toml::de::DeValue::Table(table.into_inner()));
+    toml_value(input, &root, converting, 0)
 }
 
 pub fn validate_toml(input: &str) -> ValidationResult {
-    match parse_toml_with_pos(input) {
-        Ok(tv) => {
+    match parse_toml_with_pos(input, false) {
+        Ok(value) => {
             let mut warnings = Vec::new();
-            let jv = toml_to_json(&tv, "$", &mut warnings);
-            collect_value_warnings(&jv, "$", &mut warnings);
+            collect_value_warnings(&value, "$", &mut warnings);
             ValidationResult {
                 valid: true,
                 error: None,
@@ -2191,106 +2207,145 @@ pub fn validate_toml(input: &str) -> ValidationResult {
     }
 }
 
-fn toml_to_json(val: &toml::Value, path: &str, warnings: &mut Vec<Warning>) -> Value {
-    match val {
-        toml::Value::String(s) => Value::String(s.clone()),
-        toml::Value::Integer(i) => Value::Number((*i).into()),
-        toml::Value::Float(f) => Number::from_f64(*f).map(Value::Number).unwrap_or_else(|| {
-            warnings.push(Warning::new(
-                "non-finite-float",
-                format!("non-finite float at {path} cannot be represented in JSON; emitted as null"),
-            ));
-            Value::Null
-        }),
-        toml::Value::Boolean(b) => Value::Bool(*b),
-        toml::Value::Datetime(dt) => Value::String(dt.to_string()),
-        toml::Value::Array(arr) => Value::Array(
-            arr.iter()
-                .enumerate()
-                .map(|(i, item)| toml_to_json(item, &format!("{path}[{i}]"), warnings))
-                .collect(),
-        ),
-        toml::Value::Table(tbl) => {
-            let mut map = Map::new();
-            for (k, v) in tbl {
-                map.insert(k.clone(), toml_to_json(v, &format!("{path}.{k}"), warnings));
-            }
-            Value::Object(map)
+// Read number spans, not toml::Value: it has already converted each decimal to a binary float.
+fn toml_value<'a>(
+    input: &'a str,
+    node: &toml::Spanned<toml::de::DeValue<'_>>,
+    converting: bool,
+    depth: usize,
+) -> std::result::Result<Value<'a>, PositionError> {
+    use toml::de::DeValue;
+    let error = |message: &str| {
+        let (line, column) = byte_offset_to_line_col(input, node.span().start);
+        PositionError {
+            line,
+            column,
+            message: message.into(),
         }
-    }
-}
-
-fn json_to_toml_root(val: &Value, warnings: &mut Vec<Warning>) -> Result<toml::Value> {
-    match val {
-        Value::Object(_) => {
-            json_to_toml(val, "$", warnings, 0)?.ok_or_else(|| FfError::invalid("document produced an empty TOML root"))
-        }
-        other => {
-            warnings.push(Warning::new(
-                "unsupported-toml-root",
-                "TOML requires a top-level table; wrapped root value under key 'value'",
-            ));
-            let mut root = toml::map::Map::new();
-            if let Some(converted) = json_to_toml(other, "$.value", warnings, 1)? {
-                root.insert("value".into(), converted);
-            }
-            Ok(toml::Value::Table(root))
-        }
-    }
-}
-
-fn json_to_toml(val: &Value, path: &str, warnings: &mut Vec<Warning>, depth: usize) -> Result<Option<toml::Value>> {
+    };
     if depth > MAX_DEPTH {
-        return Err(FfError::invalid(format!("nesting depth exceeds {MAX_DEPTH}")));
+        return Err(error("TOML nesting is too deep."));
     }
-    match val {
-        Value::Null => {
-            warnings.push(Warning::new(
-                "unsupported-toml-null",
-                format!("TOML does not support null values; omitted {path}"),
+    Ok(match node.get_ref() {
+        DeValue::String(s) => Value::String(s.to_string()),
+        DeValue::Boolean(b) => Value::Bool(*b),
+        DeValue::Datetime(dt) => Value::String(dt.to_string()),
+        DeValue::Integer(_) | DeValue::Float(_) => {
+            let raw = input.get(node.span()).ok_or_else(|| error("Invalid TOML number."))?;
+            if converting && !json_number(raw) {
+                return Err(error(
+                    "This TOML number has no matching JSON spelling. Use a finite decimal or quote it as text.",
+                ));
+            }
+            Value::Number(raw)
+        }
+        DeValue::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|v| toml_value(input, v, converting, depth + 1))
+                .collect::<std::result::Result<_, _>>()?,
+            "",
+        ),
+        DeValue::Table(fields) => {
+            let mut map = Map::new();
+            for (key, value) in fields {
+                map.insert(
+                    key.get_ref().to_string(),
+                    toml_value(input, value, converting, depth + 1)?,
+                );
+            }
+            Value::Object(map, "")
+        }
+    })
+}
+
+fn toml_number(raw: &str) -> Result<()> {
+    if raw.contains(['.', 'e', 'E']) {
+        // Check the target reader's shortest decimal but always emit the original token.
+        if !raw
+            .parse::<f64>()
+            .is_ok_and(|n| n.is_finite() && crate::diff::numbers_equal(raw, &n.to_string()))
+        {
+            return Err(FfError::invalid(
+                "TOML would round this number or exceed its range. Use YAML instead.",
             ));
-            Ok(None)
         }
-        Value::Bool(b) => Ok(Some(toml::Value::Boolean(*b))),
+    } else if raw.parse::<i64>().is_err() {
+        return Err(FfError::invalid(
+            "This integer exceeds TOML’s signed 64-bit range. Use YAML instead.",
+        ));
+    }
+    Ok(())
+}
+
+// Inline tables and arrays let both formats share the same walk, without numeric placeholders.
+fn write_record(value: &Value, out: &mut String, toml: bool, root: bool, warnings: &mut Vec<Warning>) -> Result<()> {
+    let quote = |text: &str| -> Result<String> {
+        let quoted = serde_json::to_string(text).map_err(|_| FfError::invalid("Invalid text."))?;
+        Ok(if toml {
+            quoted.replace('\u{7f}', "\\u007f")
+        } else {
+            quoted
+        })
+    };
+    match value {
+        Value::Null if toml => return Err(FfError::invalid("TOML cannot keep null values. Use YAML instead.")),
+        Value::Null => out.push_str("null"),
+        Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
         Value::Number(n) => {
-            if let Some(i) = n.as_i64() {
-                Ok(Some(toml::Value::Integer(i)))
-            } else if let Some(u) = n.as_u64() {
-                if let Ok(i) = i64::try_from(u) {
-                    Ok(Some(toml::Value::Integer(i)))
-                } else {
-                    warnings.push(Warning::new(
-                        "toml-u64-overflow",
-                        format!("unsigned integer {u} at {path} exceeds TOML signed 64-bit integer range; emitted as string"),
-                    ));
-                    Ok(Some(toml::Value::String(u.to_string())))
-                }
-            } else if let Some(f) = n.as_f64() {
-                Ok(Some(toml::Value::Float(f)))
-            } else {
-                Err(FfError::invalid(format!("unsupported numeric value at {path}")))
+            if toml {
+                toml_number(n)?;
             }
+            out.push_str(n);
         }
-        Value::String(s) => Ok(Some(toml::Value::String(s.clone()))),
-        Value::Array(items) => {
-            let mut out = Vec::with_capacity(items.len());
+        Value::String(s) => out.push_str(&quote(s)?),
+        Value::Array(items, _) => {
+            out.push('[');
             for (i, item) in items.iter().enumerate() {
-                if let Some(v) = json_to_toml(item, &format!("{path}[{i}]"), warnings, depth + 1)? {
-                    out.push(v);
+                if i != 0 {
+                    out.push_str(", ");
                 }
+                write_record(item, out, toml, false, warnings)?;
             }
-            Ok(Some(toml::Value::Array(out)))
+            out.push(']');
         }
-        Value::Object(map) => {
-            let mut tbl = toml::map::Map::new();
-            for (k, v) in map {
-                if let Some(tv) = json_to_toml(v, &format!("{path}.{k}"), warnings, depth + 1)? {
-                    tbl.insert(k.clone(), tv);
-                }
+        Value::Object(fields, _) => {
+            let table = toml && root;
+            if !table {
+                out.push('{');
             }
-            Ok(Some(toml::Value::Table(tbl)))
+            let mut first = true;
+            for (key, item) in fields {
+                if toml && matches!(item, Value::Null) {
+                    warnings.push(Warning::new(
+                        "unsupported-toml-null",
+                        "TOML does not support null. A field was omitted.",
+                    ));
+                    continue;
+                }
+                if !first {
+                    out.push_str(if table { "\n" } else { ", " });
+                }
+                first = false;
+                if toml
+                    && !key.is_empty()
+                    && key
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                {
+                    out.push_str(key);
+                } else {
+                    out.push_str(&quote(key)?);
+                }
+                out.push_str(if toml { " = " } else { ": " });
+                write_record(item, out, toml, false, warnings)?;
+            }
+            if !table {
+                out.push('}');
+            }
         }
     }
+    Ok(())
 }
 
 // ============================================================================
@@ -2308,6 +2363,7 @@ pub fn validate_structured(input: &str, format: StructuredFormat) -> ValidationR
 
 pub fn convert_structured(input: &str, from: StructuredFormat, to: StructuredFormat) -> Result<ConversionOutput> {
     check_size(input)?;
+    let input = input.strip_prefix('\u{feff}').unwrap_or(input);
     if from == StructuredFormat::Json && to == StructuredFormat::Json {
         return format_json(input, 2);
     }
@@ -2323,50 +2379,52 @@ pub fn convert_structured(input: &str, from: StructuredFormat, to: StructuredFor
     let mut warnings = Vec::new();
     let value: Value = match from {
         StructuredFormat::Json => {
-            let dups = detect_duplicate_json_keys(input).map_err(|e| {
+            let (val, dups) = scan_json(input, true).map_err(|e| {
                 FfError::invalid(format!(
                     "JSON error at line {}, column {}: {}",
                     e.line, e.column, e.message
                 ))
             })?;
             warnings.extend(duplicate_warnings(&dups));
-            serde_json::from_str(input)
-                .map_err(|e| FfError::invalid(format!("JSON error at line {}, column {}: {e}", e.line(), e.column())))?
-        }
-        StructuredFormat::Yaml => {
-            let (val, dups) = parse_yaml(input).map_err(|e| {
-                FfError::invalid(format!(
-                    "YAML error at line {}, column {}: {}",
-                    e.line, e.column, e.message
-                ))
-            })?;
-            warnings.extend(duplicate_warnings(&dups));
             val
         }
-        StructuredFormat::Toml => {
-            let tv = parse_toml_with_pos(input).map_err(|e| {
-                FfError::invalid(format!(
-                    "TOML error at line {}, column {}: {}",
-                    e.line, e.column, e.message
-                ))
-            })?;
-            toml_to_json(&tv, "$", &mut warnings)
+        StructuredFormat::Yaml => {
+            let (val, dups) = parse_yaml(input)
+                .map_err(|e| FfError::invalid(format!("Line {}, column {}: YAML · {}", e.line, e.column, e.message)))?;
+            if let Some(first) = dups.first() {
+                return Err(FfError::invalid(format!(
+                    "Line {}, column {}: Repeated YAML key. Use a unique name.",
+                    first.line, first.column
+                )));
+            }
+            val
         }
+        StructuredFormat::Toml => parse_toml_with_pos(input, true)
+            .map_err(|e| FfError::invalid(format!("Line {}, column {}: TOML · {}", e.line, e.column, e.message)))?,
         StructuredFormat::Xml => unreachable!(),
     };
 
     collect_value_warnings(&value, "$", &mut warnings);
 
-    let output = match to {
-        StructuredFormat::Json => {
-            serde_json::to_string_pretty(&value).map_err(|e| FfError::invalid(format!("failed to emit JSON: {e}")))?
+    let output = if to == StructuredFormat::Yaml {
+        emit_yaml(&value)
+    } else {
+        let toml = to == StructuredFormat::Toml;
+        let mut out = String::new();
+        if toml && !matches!(value, Value::Object(..)) {
+            warnings.push(Warning::new(
+                "unsupported-toml-root",
+                "TOML requires a top-level table; wrapped root value under key 'value'",
+            ));
+            out.push_str("value = ");
         }
-        StructuredFormat::Yaml => emit_yaml(&value),
-        StructuredFormat::Toml => {
-            let tv = json_to_toml_root(&value, &mut warnings)?;
-            toml::to_string_pretty(&tv).map_err(|e| FfError::invalid(format!("failed to emit TOML: {e}")))?
+        write_record(&value, &mut out, toml, true, &mut warnings)?;
+        if toml {
+            toml::de::DeTable::parse(&out)
+                .map_err(|_| FfError::invalid("This result cannot be represented safely in TOML."))?;
+            out.push('\n');
         }
-        StructuredFormat::Xml => unreachable!(),
+        out
     };
 
     Ok(ConversionOutput { output, warnings })
@@ -2375,6 +2433,55 @@ pub fn convert_structured(input: &str, from: StructuredFormat, to: StructuredFor
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
+
+    #[test]
+    fn json_syntax_does_not_depend_on_the_target_number_range() {
+        use StructuredFormat::{Json, Toml, Yaml};
+        for number in ["1e400", "-1e-500", "9223372036854775808", "9007199254740993.0"] {
+            let text = format!(r#"{{"n":{number}}}"#);
+            assert!(validate_json(&text).valid);
+            assert_eq!(
+                minify_json(&format_json(&text, 2).unwrap().output).unwrap().output,
+                text
+            );
+            assert!(convert_structured(&text, Json, Yaml).unwrap().output.contains(number));
+            assert!(convert_structured(&text, Json, Toml)
+                .unwrap_err()
+                .to_string()
+                .contains("TOML"));
+        }
+        for number in ["1e", "1.", "01", "-", "+5"] {
+            assert!(!validate_json(number).valid);
+        }
+    }
+
+    #[test]
+    fn imports_use_numeric_source_spans_not_strings_or_rounded_floats() {
+        use StructuredFormat::{Json, Toml, Yaml};
+        for (from, source) in [
+            (Toml, "[x]\nn = [1.234567890123456789, -0, 2.00E-01, '1e400'] # 42"),
+            (Yaml, "x:\n  n: [1.234567890123456789, -0, 2.00E-01, '1e400'] # 42"),
+        ] {
+            let out = convert_structured(source, from, Json).unwrap();
+            assert_eq!(
+                minify_json(&out.output).unwrap().output,
+                r#"{"x":{"n":[1.234567890123456789,-0,2.00E-01,"1e400"]}}"#
+            );
+        }
+        for (from, source) in [
+            (Toml, "x = 1_000"),
+            (Toml, "x = +1"),
+            (Yaml, "x: 0x20"),
+            (Yaml, "x: 001"),
+            (Yaml, "--- {x: 1, x: 2}"),
+            (Yaml, "x: 1\rx: 2"),
+        ] {
+            assert!(convert_structured(source, from, Json).is_err());
+        }
+        let duplicate = convert_structured("a: 1\n'a': 2", Yaml, Json).unwrap_err();
+        assert!(duplicate.to_string().contains("Line 2, column 1: Repeated YAML key"));
+    }
 
     #[test]
     fn exact_json_reformatting_preserves_duplicates_escapes_and_numbers() {

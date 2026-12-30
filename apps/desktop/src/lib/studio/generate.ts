@@ -1,5 +1,6 @@
 import { defaults, type Options } from './document';
 import { compactJson, readJson, type JsonNode } from '../exact_json';
+import { childName, integerRange } from './models';
 /** Rows times fields. Above this the text would be too large to show. */
 const MOST_CELLS = 1_000_000;
 
@@ -12,31 +13,27 @@ interface RecordField {
   /** Some records hold null. */
   empty: boolean;
   kinds: Set<Kind>;
+  /** An integer that a JavaScript number cannot safely hold. */
+  wide: boolean;
   /** A whole number that does not fit in 64 bits. */
   long: boolean;
 }
 
-function fieldsOf(records: Map<string, JsonNode>[], names: Set<string>): RecordField[] {
-  return [...names].map((name) => {
-    const field: RecordField = { name, missing: false, empty: false, kinds: new Set(), long: false };
-    for (const record of records) {
-      const value = record.get(name);
-      if (!value) field.missing = true;
-      else if (value.kind === 'null') field.empty = true;
-      else if (value.kind === 'boolean') field.kinds.add('bool');
-      else if (value.kind !== 'number') field.kinds.add(value.kind);
-      else if (/^-?\d+$/.test(value.text)) {
-        field.kinds.add('int');
-        if (value.text.length > 20) {
-          field.long = true;
-          continue;
-        }
-        const whole = BigInt(value.text);
-        field.long ||= whole !== BigInt.asIntN(64, whole);
-      } else field.kinds.add('float');
-    }
-    return field;
-  });
+function fieldOf(name: string, values: (JsonNode | undefined)[]): RecordField {
+  const field: RecordField = { name, missing: false, empty: false, kinds: new Set(), wide: false, long: false };
+  for (const value of values) {
+    if (!value) field.missing = true;
+    else if (value.kind === 'null') field.empty = true;
+    else if (value.kind === 'boolean') field.kinds.add('bool');
+    else if (value.kind !== 'number') field.kinds.add(value.kind);
+    else if (/^-?\d+$/.test(value.text)) {
+      field.kinds.add('int');
+      const range = integerRange(value.text);
+      field.wide ||= range !== 'safe';
+      field.long ||= range === 'large';
+    } else field.kinds.add('float');
+  }
+  return field;
 }
 
 /** A name that may be used as it is, once, in the generated language. */
@@ -82,7 +79,7 @@ const PHP_RESERVED = new Set(['this', 'GLOBALS']);
 
 const typeScript = (field: RecordField): string => {
   const names: Record<Kind, string> = {
-    int: 'number',
+    int: field.wide ? 'bigint' : 'number',
     float: 'number',
     bool: 'boolean',
     string: 'string',
@@ -173,7 +170,21 @@ export function generateCodeFromJson(
   if (records.length * names.size > MOST_CELLS) return refuse('There are too many records and fields to show at once.');
   if (read.repeated.length) return refuse('Resolve duplicate fields before generating code.');
   if (names.size > 1000 || [...names].some((n) => n.length > 1024)) return refuse('Choose fewer or shorter fields.');
-  const fields = fieldsOf(records, names);
+  const fields = [...names].map((name) =>
+    fieldOf(
+      name,
+      records.map((record) => record.get(name)),
+    ),
+  );
+  if (target === 'php' || target === 'dart') {
+    if (fields.some((f) => f.wide && f.kinds.has('float')))
+      return refuse('This field mixes large integers and decimals. Choose a narrower sample.');
+    if (
+      (target === 'php' || options.methods) &&
+      read.tokens.some((token) => /^-?\d{19,}$/.test(token) && integerRange(token) === 'large')
+    )
+      return refuse('An integer exceeds the signed 64-bit range. Choose Python or Java.');
+  }
   const cleaned = typeName.replace(/[^A-Za-z0-9_]/g, '') || 'RecordItem';
   const reserved =
     target === 'dart'
@@ -194,24 +205,29 @@ export function generateCodeFromJson(
             .toLowerCase()
         : key;
   const children: string[] = [];
-  const models = new Map<string, { name: string; array: boolean }>();
-  if (options.nested && (target === 'typescript' || target === 'dart')) {
+  const models = new Map<string, { name: string; array: boolean; nullableItem: boolean }>();
+  const items = new Map<string, RecordField>();
+  if (options.nested && target !== 'sql') {
     for (const [i, f] of fields.entries()) {
       if (f.kinds.size !== 1 || (!f.kinds.has('array') && !f.kinds.has('object'))) continue;
       const values = records.flatMap((r) => {
         const n = r.get(f.name);
         return !n || n.kind === 'null' ? [] : n.kind === 'array' ? n.items : [n];
       });
-      if (
-        !values.length ||
-        !values.every((n) => n.kind === 'object') ||
-        !values.some((n) => n.kind === 'object' && n.entries.length)
-      )
+      const present = values.filter((v) => v.kind !== 'null');
+      if (!present.every((n) => n.kind === 'object') || !present.some((n) => n.kind === 'object' && n.entries.length)) {
+        if (f.kinds.has('array') && values.length && target !== 'php') {
+          const element = fieldOf(f.name, values);
+          if (target === 'dart' && element.wide && element.kinds.has('float'))
+            return refuse('This list mixes large integers and decimals. Choose a narrower sample.');
+          items.set(f.name, element);
+        }
         continue;
-      const name = safeName + '_' + (i + 1) + '_' + (f.name.replace(/[^A-Za-z0-9]/g, '').slice(0, 24) || 'Child');
-      const child = generateCodeFromJson('[' + values.map(compactJson).join(',') + ']', target, name, options, depth + 1);
+      }
+      const name = childName(safeName, f.name, i);
+      const child = generateCodeFromJson('[' + present.map(compactJson).join(',') + ']', target, name, options, depth + 1);
       if (!child.ok) return child;
-      models.set(f.name, { name, array: f.kinds.has('array') });
+      models.set(f.name, { name, array: f.kinds.has('array'), nullableItem: present.length !== values.length });
       children.push(child.output);
     }
   }
@@ -220,7 +236,10 @@ export function generateCodeFromJson(
     const lines = fields.map((f) => {
       const key = /^[A-Za-z_$][\w$]*$/.test(f.name) ? f.name : JSON.stringify(f.name);
       const model = models.get(f.name);
-      const type = model ? model.name + (model.array ? '[]' : '') + (f.empty ? ' | null' : '') : typeScript(f);
+      const element = items.get(f.name);
+      let type = model ? model.name + (model.nullableItem ? ' | null' : '') : element ? typeScript(element) : typeScript(f);
+      if (model?.array || element) type = (type.includes(' | ') ? '(' + type + ')' : type) + '[]';
+      if ((model || element) && f.empty) type += ' | null';
       return '  ' + (options.immutable ? 'readonly ' : '') + key + (f.missing ? '?' : '') + ': ' + type + ';';
     });
     return append(
@@ -242,7 +261,10 @@ export function generateCodeFromJson(
     const named = fields.map((f) => ({ f, name: identifier(casing(f.name), /[^A-Za-z0-9_$]/g, DART_RESERVED, used) }));
     const types = named.map(({ f }) => {
       const model = models.get(f.name);
-      return model ? (model.array ? 'List<' + model.name + '>' : model.name) + (f.missing || f.empty ? '?' : '') : dartType(f);
+      const element = items.get(f.name);
+      const type = model ? model.name + (model.nullableItem ? '?' : '') : element ? dartType(element) : '';
+      if (!type) return dartType(f);
+      return (model?.array || element ? 'List<' + type + '>' : type) + (f.missing || f.empty ? '?' : '');
     });
     const lines = named.map(({ f, name }, i) => note(f.name, name) + '  final ' + types[i] + ' ' + name + ';');
     const ctor = named.map(({ name }, i) => '    ' + (types[i]!.endsWith('?') ? '' : 'required ') + 'this.' + name + ',');
@@ -252,27 +274,28 @@ export function generateCodeFromJson(
       const read = named.map(({ name, f }, i) => {
         const t = types[i]!,
           raw = 'json[' + key(f.name) + ']',
-          model = models.get(f.name);
-        const convert = model
-          ? model.array
-            ? '(' + raw + ' as List).map((v) => ' + model.name + '.fromJson(v as Map<String, dynamic>)).toList()'
-            : model.name + '.fromJson(' + raw + ' as Map<String, dynamic>)'
-          : t.startsWith('BigInt')
-            ? 'BigInt.parse(' + raw + '.toString())'
-            : t.startsWith('double')
-              ? '(' + raw + ' as num).toDouble()'
-              : raw + ' as ' + t;
+          model = models.get(f.name),
+          element = items.get(f.name);
+        const one = (v: string, type: string) =>
+          model
+            ? model.name + '.fromJson(' + v + ' as Map<String, dynamic>)'
+            : type.startsWith('double')
+              ? '(' + v + ' as num).toDouble()'
+              : v + ' as ' + type;
+        const convert =
+          model?.array || element
+            ? '(' +
+              raw +
+              ' as List).map((v) => ' +
+              (model?.nullableItem || element?.empty ? 'v == null ? null : ' : '') +
+              one('v', element ? dartType(element) : '') +
+              ').toList()'
+            : one(raw, t);
         return '    ' + name + ': ' + (t.endsWith('?') ? raw + ' == null ? null : ' : '') + convert + ',';
       });
       const write = named.map(({ name, f }, i) => {
         const m = models.get(f.name);
-        const suffix = m
-          ? m.array
-            ? '.map((v) => v.toJson()).toList()'
-            : '.toJson()'
-          : types[i]!.startsWith('BigInt')
-            ? '.toString()'
-            : '';
+        const suffix = !m ? '' : m.array ? '.map((v) => v' + (m.nullableItem ? '?' : '') + '.toJson()).toList()' : '.toJson()';
         return '    ' + key(f.name) + ': ' + name + (suffix && types[i]!.endsWith('?') ? '?' : '') + suffix + ',';
       });
       body +=
@@ -306,23 +329,43 @@ export function generateCodeFromJson(
     const props = fields.map((f) => ({ f, name: identifier(casing(f.name), /[^A-Za-z0-9_]/g, PHP_RESERVED, used) }));
     const key = (s: string) => "'" + s.replaceAll('\\', '\\\\').replaceAll("'", "\\'") + "'";
     if (fields.some((f) => f.name.includes('\0'))) return refuse('PHP property keys cannot contain a null byte here.');
-    const args = props.map(({ name, f }) => note(f.name, name) + '    public ' + phpType(f) + ' $' + name + ',');
+    const args = props.map(({ name, f }) => {
+      const child = models.get(f.name);
+      const type = child && !child.array ? (f.empty || f.missing ? '?' : '') + child.name : phpType(f);
+      const item = child?.array
+        ? '    /** @var ' +
+          (child.nullableItem ? '(' + child.name + '|null)' : child.name) +
+          '[]' +
+          (f.empty || f.missing ? '|null' : '') +
+          ' */\n'
+        : '';
+      return note(f.name, name) + item + '    public ' + type + ' $' + name + ',';
+    });
     let body =
-      '<?php\n' +
-      (options.namespace ? 'namespace ' + options.namespace + ';\n\n' : '') +
+      (depth ? '' : '<?php\n' + (options.namespace ? 'namespace ' + options.namespace + ';\n\n' : '')) +
       'final class ' +
       safeName +
       '\n{\n  public function __construct(\n' +
       args.join('\n') +
       '\n  ) {}';
-    if (options.methods)
+    if (options.methods) {
+      const convert = (f: RecordField, raw: string, read: boolean) => {
+        const child = models.get(f.name);
+        if (!child) return raw + (read && f.missing ? ' ?? null' : '');
+        const one = (value: string) => (read ? child.name + '::fromArray(' + value + ')' : value + '->toArray()');
+        const expression = child.array
+          ? 'array_map(fn($v) => ' + (child.nullableItem ? '$v === null ? null : ' : '') + one('$v') + ', ' + raw + ')'
+          : one(raw);
+        return f.empty || f.missing ? 'isset(' + raw + ') ? ' + expression + ' : null' : expression;
+      };
       body +=
         '\n\n  public static function fromArray(array $data): self\n  {\n    return new self(\n' +
-        props.map(({ f }) => '      $data[' + key(f.name) + ']' + (f.missing ? ' ?? null' : '') + ',').join('\n') +
+        props.map(({ f }) => '      ' + convert(f, '$data[' + key(f.name) + ']', true) + ',').join('\n') +
         '\n    );\n  }\n\n  public function toArray(): array\n  {\n    return [\n' +
-        props.map(({ f, name }) => '      ' + key(f.name) + ' => $this->' + name + ',').join('\n') +
+        props.map(({ f, name }) => '      ' + key(f.name) + ' => ' + convert(f, '$this->' + name, false) + ',').join('\n') +
         '\n    ];\n  }';
-    return done(body + '\n}');
+    }
+    return append(body + '\n}');
   }
   const quote = options.dialect === 'MySQL' ? '\x60' : '"';
   const sqlName = (s: string) => quote + s.replaceAll(quote, quote + quote) + quote;

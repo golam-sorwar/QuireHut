@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue';
+import { ref, useId } from 'vue';
 import AppIcon from '@/components/AppIcon.vue';
 import FigureDrawing from './FigureDrawing.vue';
 import type { SheetChart } from './figure';
@@ -98,6 +98,7 @@ function key(event: KeyboardEvent, c: SheetChart) {
   event.stopPropagation();
 }
 const nameOf = (c: SheetChart) => c.look?.title || c.title || 'Chart';
+const id = useId();
 </script>
 <template>
   <div
@@ -107,7 +108,7 @@ const nameOf = (c: SheetChart) => c.look?.title || c.title || 'Chart';
     role="group"
     tabindex="0"
     :aria-label="nameOf(c)"
-    aria-describedby="sheet-chart-keys"
+    :aria-describedby="`${id}-${c.id} ${id}-keys`"
     :class="{ chosen: chosen === c.id, fixed: !editable }"
     :style="{
       left: boxOf(c).x + 'px',
@@ -127,8 +128,15 @@ const nameOf = (c: SheetChart) => c.look?.title || c.title || 'Chart';
     @contextmenu.prevent.stop
     @keydown="key($event, c)"
   >
-    <FigureDrawing v-if="c.look && c.data" :look="c.look" :data="c.data" :width="boxOf(c).width" :height="boxOf(c).height" />
-    <p v-else class="named">
+    <FigureDrawing
+      v-if="c.look && c.data"
+      :description-id="`${id}-${c.id}`"
+      :look="c.look"
+      :data="c.data"
+      :width="boxOf(c).width"
+      :height="boxOf(c).height"
+    />
+    <p v-else class="named" :id="`${id}-${c.id}`">
       <AppIcon name="chart" :size="20" /><strong>{{ nameOf(c) }}</strong
       ><span>This chart stays in the file. It can’t be drawn here.</span>
     </p>
@@ -165,8 +173,10 @@ const nameOf = (c: SheetChart) => c.look?.title || c.title || 'Chart';
       />
     </template>
   </div>
-  <span v-if="charts.length" id="sheet-chart-keys" class="sr"
-    >Arrows move the chart, with Alt they change its size. Enter opens its settings. Delete removes it.</span
+  <span v-if="charts.length" :id="`${id}-keys`" class="sr"
+    >Enter opens chart settings.<template v-if="editable">
+      Arrows move the chart, with Alt they change its size. Delete removes it.</template
+    ></span
   >
 </template>
 <style scoped>

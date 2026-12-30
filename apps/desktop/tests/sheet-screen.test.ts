@@ -28,7 +28,7 @@ const cells = [
 ];
 let open: ReturnType<typeof mount> | undefined;
 afterEach(() => open?.unmount());
-async function screen() {
+async function screen(name = 'List.xlsx') {
   const steps: Record<string, unknown>[] = [];
   const kept: Record<string, Record<string, string>> = {};
   let revision = 0;
@@ -83,6 +83,8 @@ async function screen() {
           ],
         })),
       };
+    if (kind === 'table.position') return { version, row: params.source <= cells.length ? params.source : null };
+    if (kind === 'table.view') return { version, rows: cells.length, heading: 1, choices: [] };
     if (kind === 'table.cell') {
       const text = cells[params.row - 1]![params.column - 1]!;
       return {
@@ -108,7 +110,7 @@ async function screen() {
   });
   const w = mount(LargeWorkbook, {
     attachTo: document.body,
-    props: { file: { name: 'List.xlsx', bytes: 900, handle: 'one', revision: 'x', info: null, error: null } },
+    props: { file: { name, bytes: 900, handle: 'one', revision: 'x', info: null, error: null } },
   });
   open = w;
   await flushPromises();
@@ -130,6 +132,97 @@ async function screen() {
   };
   return { w, grid, go, press, changes };
 }
+
+it('looks up CSV source rows past the Excel limit and ignores a reply after Escape', async () => {
+  const { w, grid } = await screen('List.csv');
+  const original = call.getMockImplementation()!;
+  let reply!: () => void;
+  call.mockImplementation((command, request) => {
+    if (request.kind !== 'table.position') return original(command, request);
+    return new Promise((resolve) => {
+      reply = () => resolve({ version: request.params.version, row: 3 });
+    });
+  });
+  await grid.trigger('keydown', { key: 'g', ctrlKey: true });
+  const dialog = w.get('[role=dialog]');
+  await dialog.get('input').setValue('B1500000');
+  await dialog.get('form').trigger('submit');
+  expect(call.mock.calls.some(([, p]) => p.kind === 'table.position' && p.params.source === 1500000)).toBe(true);
+  await dialog.trigger('keydown', { key: 'Escape' });
+  await grid.trigger('keydown', { key: 'ArrowDown' });
+  reply();
+  await flushPromises();
+  expect(w.get('.formula strong').text()).toBe('A2');
+});
+
+it('reviews the visible range and target count before filling a series through the existing editor', async () => {
+  const { w, grid, changes, press } = await screen();
+  await grid.trigger('keydown', { key: 'g', ctrlKey: true });
+  const input = w.get('[role=dialog] input');
+  expect(document.activeElement).toBe(input.element);
+  for (const value of ['B0', 'B2:B9', 'B2:C3']) {
+    await input.setValue(value);
+    await w.get('[role=dialog] form').trigger('submit');
+    await flushPromises();
+    expect(w.get('[role=dialog] [role=alert]').text()).toBeTruthy();
+    expect(w.get('.formula strong').text()).toBe('A1');
+  }
+  await input.setValue('$b$2:B4');
+  await w.get('[role=dialog] form').trigger('submit');
+  await flushPromises();
+  expect(w.get('.formula strong').text()).toBe('B2:B4');
+  expect(document.activeElement).toBe(grid.element);
+  await w.get('[data-title=Edit]').trigger('click');
+  await press('Bulk edit…');
+  const dialog = w.get('[role=dialog]');
+  expect(dialog.text()).toContain('B2:B4');
+  expect(dialog.text()).toContain('3 visible cells');
+  await dialog.get('select').setValue('series');
+  expect(dialog.text()).toContain('2 cells');
+  expect(changes()).toEqual([]);
+  await dialog.get('form').trigger('submit');
+  await flushPromises();
+  expect(changes()).toMatchObject([
+    {
+      view: true,
+      edits: [
+        { row: 3, column: 2, value: '5' },
+        { row: 4, column: 2, value: '6' },
+      ],
+    },
+  ]);
+});
+
+it('shows sort priorities, changes direction in place and clears only sorting', async () => {
+  const { w, grid, press } = await screen();
+  const apply = async (name: string) => {
+    await w
+      .findAll('aside button')
+      .find((b) => b.text() === name)!
+      .trigger('click');
+    await flushPromises();
+  };
+  await press('Filter');
+  await w.get('input[aria-label=Value]').setValue('Paper');
+  await apply('Apply filter');
+  await apply('Sort ascending');
+  await grid.trigger('keydown', { key: 'ArrowRight' });
+  await w.get('aside input[type=checkbox]').setValue(true);
+  await apply('Sort descending');
+  await grid.trigger('keydown', { key: 'ArrowLeft' });
+  await apply('Sort descending');
+  const query = () => call.mock.calls.filter(([, p]) => p.kind === 'table.view' && !p.params.choices).at(-1)?.[1].params.query;
+  expect(query().sort).toEqual([
+    { col: 1, number: false, desc: true },
+    { col: 2, number: true, desc: true },
+  ]);
+  await press('Filter');
+  expect(w.text()).toContain('Item descending');
+  expect(w.text()).toContain('Amount descending');
+  await w.get('[data-title=Data]').trigger('click');
+  await press('Clear sort');
+  expect(query()).toEqual({ filters: [{ col: 1, op: 'equals', value: 'Paper' }], sort: [] });
+});
 
 it('formats the selected cells from the toolbar and the keyboard, then returns to the grid', async () => {
   const { w, grid, press, changes } = await screen();

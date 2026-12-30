@@ -154,12 +154,21 @@ fn task(line: &str) -> Option<bool> {
 
 /// The first picture that is kept beside the notes. A picture from anywhere else is never looked for.
 fn picture(text: &str) -> Option<String> {
+    pictures(text, 50).next().map(str::to_owned)
+}
+
+pub(super) fn pictures(text: &str, limit: usize) -> impl Iterator<Item = &str> {
     const START: &str = "](assets/";
-    text.match_indices(START).take(50).find_map(|(at, _)| {
-        let name = &text[at + START.len()..];
-        let name = &name[..name.find([')', ' ', '\n'])?];
+    text.match_indices(START).take(limit).filter_map(|(at, _)| {
+        let rest = &text[at + START.len()..];
+        let end = rest
+            .as_bytes()
+            .iter()
+            .take(38)
+            .position(|c| matches!(c, b')' | b' ' | b'\n'))?;
+        let name = &rest[..end];
         let (id, ext) = name.split_once('.')?;
-        (is_id(id) && matches!(ext, "png" | "jpeg" | "webp")).then(|| format!("assets/{name}"))
+        (is_id(id) && matches!(ext, "png" | "jpeg" | "webp")).then(|| &text[at + 2..at + START.len() + end])
     })
 }
 

@@ -1,5 +1,41 @@
 # Changelog
 
+## Unreleased · Work across studios
+
+- Go to a spreadsheet range and review the visible cells before filling or clearing them. Find the keyboard shortcuts in View.
+- Expand nested JSON lists in a reusable recipe. Check the row count after each step.
+- Preview task priority and repeat dates before saving. Repeat on chosen weekdays or from the day you finish.
+- Add a footnote or endnote in a Word copy. Crop and reduce a picture in a note or Word copy without changing the original.
+- Keep recognised password fields out of Live replays and API answer copies, including tables with a separator line.
+- Keep a spreadsheet edit on its original row when returning to a summary. Reading a sheet again no longer discards new edits made while waiting.
+- Stop a comparison even when its rows are still arriving. Other open comparisons keep running.
+- Keep the paper size, text styles, simple headers and inline logos in letters saved as Word or PDF files.
+- Review a due reminder from a desktop alert where supported. Choose whether to wait or force quit when the main window stops answering.
+- Find an API request in History by its number when sent, without keeping the address or request name.
+- Choose which requests appear in a Markdown, HTML or PDF guide. Test, copy and move values in a pasted JSON patch.
+- Include a paragraph only for recipients who match a condition. Keep the selected recipient in view beside the letter preview.
+- Open a plain text file as a Word copy, check common English typos offline and add comments beside existing ordinary Word comments.
+- See which mock route replied. Check selected live messages and save a report without message text or check values.
+- Back up saved notes and their pictures in a ZIP. Review missing files first. The copy is not encrypted.
+- Keep a whole row when two lists disagree about consent. Send just the filtered differences to a note.
+- Protect cookies and passwords echoed in API answers from being passed to later requests.
+- Keep amounts such as 450.00 numeric in Excel copies. Count selected text identifiers without adding them up.
+- Check named replacements and clock changes in Developer Tools. Map label columns and save Code 39 barcodes or a ZIP of individual SVG or PNG pictures.
+- Compare an imported API description with the open project and add only new requests. Existing edits and checks stay in place.
+- Check API connections and automatic updates in Privacy. Pin Developer Tools for the session. Compare plain and formatted email, inspect message parts and find missing images without contacting a website.
+- Reopen an unchanged Word copy to refresh a linked spreadsheet table on this computer. Add numbered references, review moved paragraphs and restore wording from an earlier copy.
+- Insert numbered captions and cross-references as editable text. Check the numbers after rearranging pictures or tables.
+- Review the week, filter tasks by tags and see what another task is waiting for. Find formulas that refer to a cell on the current sheet.
+- Check which values an API request needs and review incomplete answers without losing the server’s status.
+- Check recognised words beside a scan before sending the page as text or a small table. Adjust paragraph spacing and save selected pages of a document as a PDF.
+- Move a task with its subtasks, check calendar conflicts and see when a desktop alert could not be confirmed.
+- Reuse field choices and make repeatable sample data in JSON Studio. Test an API request without using or changing session cookies. See what happens to macros and outside links when saving a workbook.
+- Review selected, visible or all saved spreadsheet rows before making letters or running requests. Check recipients, omit individual letters and make a separate reminder for follow-up.
+- Cover recognised secrets when opening an API answer in JSON Studio. Review a nested list, keep identifiers as text and use amounts in an editable spreadsheet. Preview JSON patches before applying them.
+- Find studio commands from the keyboard, move tabs without dragging and return through linked work. Show a document beside a spreadsheet, review replacements and check what a document contains before sharing.
+- Recover unfinished Quick notes when recovery is enabled. Find unfiled notes, restore a paragraph from a previous version and check which task a reminder belongs to after an outside edit.
+- Compare repeated records before joining files. Check regional number and date choices before changing cells. Review interrupted requests in History before deciding whether to try again.
+
 ## 1.3.2 · Protect unfinished work and local services
 
 - **All tools** fits on far fewer screens. The studios come first, every other tool stands in columns by its name, and the list beside them opens one group with descriptions. The long Convert group is now **Convert to PDF**, **Convert from PDF** and **Scan and read**. The pin and the star of a tool appear when you point at it.

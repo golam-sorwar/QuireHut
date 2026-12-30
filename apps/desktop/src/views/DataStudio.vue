@@ -6,7 +6,10 @@ import type { IconName } from '@/lib/icons';
 import { computed, nextTick, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue';
 import type { OpenedFile } from '@/bindings/OpenedFile';
 import ModalDialog from '@/components/ModalDialog.vue';
-import { call } from '@/lib/bridge';
+import { asError, call } from '@/lib/bridge';
+import { comparisonNote, credentialField, credentialValue, privateComparison, sourceLabel } from '@/lib/comparisonNote';
+import { comparisonFits } from '@/lib/comparisonSize';
+import { literalNote } from '@/lib/sendTo';
 import { tables } from '@/spreadsheet/open';
 import {
   addStep,
@@ -91,6 +94,8 @@ const MAPPING_HEIGHT = 46;
 const step = ref<StepId>('open');
 const busy = ref('');
 const statusNote = ref('');
+const checking = shallowRef<AbortController | null>(null);
+const sizeProblem = ref('');
 const pasteText = ref('');
 const pasteOpen = ref(false);
 const pasteSide = ref<Side>('left');
@@ -132,6 +137,9 @@ const reconcileOptions = reactive<ReconcileOptions>({ ...defaultReconcileOptions
 const profileName = ref('Standard comparison');
 
 const decisionStack = shallowRef<DecisionStack | null>(props.initialReport ? createDecisionStack(props.initialReport) : null);
+type Page = { index: number; count: number; start: number; total: number };
+type ReportPage = ReconcileReport & { page: Page };
+const paged = shallowRef<{ comparison: string; report: ReportPage } | null>(null);
 const statusFilter = ref<MatchStatus | 'all'>('all');
 const searchQuery = ref('');
 const decisionNote = ref('');
@@ -298,6 +306,21 @@ const mappingErrors = computed(() => {
 const rules = computed(() => JSON.stringify(reconcileOptions));
 const inputs = () => ({ left: leftTable.value, right: rightTable.value, rules: rules.value });
 const compared = shallowRef<ReturnType<typeof inputs> | null>(null);
+watch([leftTable, rightTable, rules], releasePages, { flush: 'sync' });
+// Recovery starts a new comparison in the same turn as restoring the inputs. Invalidate only
+// the work that was running at the time of the change, not the new comparison.
+watch(
+  [leftTable, rightTable, rules, decisionStack],
+  () => {
+    sizeProblem.value = '';
+    if (checking.value) cancelCheck();
+  },
+  { flush: 'sync' },
+);
+const transferNames = computed(() => ({
+  left: sourceLabel(names.value.left, 'First table'),
+  right: sourceLabel(names.value.right, 'Second table'),
+}));
 function comparisonText() {
   const r = currentReport.value;
   if (!r) return '';
@@ -305,7 +328,7 @@ function comparisonText() {
   return [
     '## Comparison results',
     '',
-    r.leftSource + ' and ' + r.rightSource,
+    literalNote(transferNames.value.left + ' and ' + transferNames.value.right),
     '',
     '- Matched ' + s.matched,
     '- Changed ' + s.changed,
@@ -319,7 +342,7 @@ const currentReport = computed<ReconcileReport | null>(() => {
   if (pendingSides.value.length) return null;
   const from = compared.value;
   const current = from && from.left === leftTable.value && from.right === rightTable.value && from.rules === rules.value;
-  return current ? (decisionStack.value?.report ?? null) : null;
+  return current ? (paged.value?.report ?? decisionStack.value?.report ?? null) : null;
 });
 const outdated = computed(() => Boolean(decisionStack.value) && !currentReport.value);
 
@@ -350,8 +373,6 @@ let restoring = false;
 let closed = false;
 // Opened rows are immutable. Recheck a replacement once, never the entire table for each step or note.
 const sensitiveRows = new WeakMap<DataTable, boolean>();
-const credentialValue =
-  /\bbearer\s+\S|\bbasic\s+[a-z0-9+/]{8,}|(?:password|passwd|passphrase|secret|token|authorization|cookie|api[ _-]?key|private[ _-]?key)["']?\s*[:=]\s*\S|-----BEGIN [A-Z ]*PRIVATE KEY-----/i;
 function hasSensitiveRows(table: DataTable | null) {
   if (!table) return false;
   const known = sensitiveRows.get(table);
@@ -369,13 +390,12 @@ function hasSensitiveRows(table: DataTable | null) {
 }
 const sensitive = computed(() => {
   if (decisionStack.value?.decisions.some((d) => credentialValue.test(d.note))) return true;
-  const credential = /password|passphrase|secret|token|authorization|cookie|api[ _-]?key|private[ _-]?key|bearer\s/i;
   return sides.some((side) => {
     const table = side === 'left' ? leftTable.value : rightTable.value;
-    const containsSecret = (step: TransformStep) => credential.test(JSON.stringify(step));
+    const containsSecret = (step: TransformStep) => credentialField.test(JSON.stringify(step));
     return (
-      table?.headers.some((h) => credential.test(h)) ||
-      opened[side]?.headers.some((h) => credential.test(h)) ||
+      table?.headers.some((h) => credentialField.test(h)) ||
+      opened[side]?.headers.some((h) => credentialField.test(h)) ||
       hasSensitiveRows(opened[side]) ||
       transformStacks.value[side].steps.some(containsSecret) ||
       applied.value[side].some(containsSecret)
@@ -410,6 +430,8 @@ watch([decisionStack, checkpoint], () => {
 onBeforeUnmount(() => {
   if (props.id && unsaved.get(props.id) === hasUnsavedChanges) unsaved.delete(props.id);
   closed = true;
+  checking.value?.abort();
+  releasePages();
   void keeper([], null).catch(report);
 });
 
@@ -443,6 +465,22 @@ const filteredEntries = computed<ReconcileEntry[]>(() => {
     status: statusFilter.value,
     query: searchQuery.value,
   });
+});
+
+const sendScope = ref<'summary' | 'exceptions'>('summary');
+// Changing the review also unmounts the detail sender, invalidating any pending note selection.
+watch([step, currentReport, statusFilter, searchQuery], () => (sendScope.value = 'summary'));
+const exceptionPreview = computed(() => {
+  if (sendScope.value !== 'exceptions') return;
+  if (paged.value) return { problem: 'This comparison spans several pages. Save the CSV exceptions to include all pages.' };
+  if (sensitive.value) return privateComparison;
+  // Workbook imports do not carry row and column visibility into the comparison.
+  const locationsOnly = leftTable.value?.sourceKind === 'xlsx' || rightTable.value?.sourceKind === 'xlsx';
+  return comparisonNote(filteredEntries.value, transferNames.value, locationsOnly);
+});
+const exceptionText = computed(() => {
+  const preview = exceptionPreview.value;
+  if (preview && 'text' in preview) return () => preview.text;
 });
 
 const reviewWindow = computed(() =>
@@ -726,6 +764,7 @@ function onReviewScroll(event: Event) {
 }
 
 function reviewKey(event: KeyboardEvent) {
+  if (paged.value) return; // Use the viewport's native scrolling without decision buttons.
   if (event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey) return;
   if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
   if (event.ctrlKey || event.metaKey) {
@@ -865,7 +904,7 @@ async function restore(from: RecoveredReview) {
     }
     let verified = true;
     if (from.check) {
-      await runCompare();
+      if (!(await runCompare())) return;
       const stack = decisionStack.value;
       if (stack && reviewCheck(stack.base) === from.check) {
         recoveredDecisions = from.decisions;
@@ -914,21 +953,98 @@ function origins() {
   return [...new Set(files.flatMap((file) => (file?.handle ? [file.handle] : [])))];
 }
 
+const smallerTables = 'Remove unneeded columns or split both tables by the same key, then compare again.';
+const largeComparison = `This comparison is too large. ${smallerTables}`;
+
+function startCheck(label: string) {
+  checking.value = new AbortController();
+  busy.value = label;
+  sizeProblem.value = '';
+  statusNote.value = '';
+  return checking.value.signal;
+}
+
+function cancelCheck() {
+  checking.value?.abort();
+  checking.value = null;
+  statusNote.value = 'Request cancelled. Compare again to start over.';
+  busy.value = '';
+}
+
+function closeComparison(comparison: string) {
+  void call('runTool', { kind: 'data.closeComparison', handles: [], params: { comparison } }).catch(report);
+}
+
+function releasePages() {
+  if (paged.value) closeComparison(paged.value.comparison);
+  paged.value = null;
+}
+
+function choosePage(event: Event) {
+  const field = event.target as HTMLInputElement;
+  const index = field.valueAsNumber - 1;
+  // Keep showing the current page until another one arrives, including for invalid numbers.
+  if (paged.value) field.valueAsNumber = paged.value.report.page.index + 1;
+  void showPage(index);
+}
+
+async function showPage(index: number) {
+  const session = paged.value;
+  if (!session || busy.value || !Number.isInteger(index) || index < 0 || index >= session.report.page.count) return;
+  busy.value = 'Loading results';
+  try {
+    const { comparison } = session;
+    const page = (await call('runTool', { kind: 'data.page', handles: [], params: { comparison, index } })) as Pick<
+      ReportPage,
+      'entries' | 'page'
+    >;
+    if (paged.value !== session) return;
+    paged.value = { comparison, report: { ...session.report, ...page } };
+    reviewScrollTop.value = 0;
+    if (reviewScroller.value) reviewScroller.value.scrollTop = 0;
+  } catch (e) {
+    if (paged.value === session) report(e);
+  } finally {
+    busy.value = '';
+  }
+}
+
 async function runCompare() {
   if (!canOpen('match') || mappingErrors.value.length || busy.value) return;
-  busy.value = 'Comparing tables';
   const from = inputs();
+  if (!from.left || !from.right) return;
+  const signal = startCheck('Checking table size');
   try {
     // The rows on screen are sent, so a file that changed since cannot slip into the comparison.
-    const result = await invokeDataCommand<ReconcileReport>('dataReconcile', {
-      leftTable: leftTable.value,
-      rightTable: rightTable.value,
+    const request = {
+      comparison: crypto.randomUUID(),
+      leftTable: from.left,
+      rightTable: from.right,
       options: {
         ...reconcileOptions,
         mappings: reconcileOptions.mappings.map((m) => ({ ...m })),
       },
-    });
-    decisionStack.value = createDecisionStack(result);
+    };
+    const fits = await comparisonFits(request, signal);
+    if (signal.aborted) return;
+    if (!fits) {
+      sizeProblem.value = largeComparison;
+      return;
+    }
+    busy.value = 'Comparing tables';
+    releasePages();
+    signal.addEventListener('abort', () => closeComparison(request.comparison), { once: true });
+    const result = await invokeDataCommand<ReconcileReport | ReportPage>('dataReconcile', request);
+    if (signal.aborted) {
+      // Cancellation can reach the broker before the large request itself.
+      if ('page' in result) closeComparison(request.comparison);
+      return;
+    }
+    checking.value = null;
+    if ('page' in result) {
+      decisionStack.value = null;
+      paged.value = { comparison: request.comparison, report: result };
+    } else decisionStack.value = createDecisionStack(result);
     compared.value = from;
     statusFilter.value = 'all';
     searchQuery.value = '';
@@ -936,10 +1052,18 @@ async function runCompare() {
     if (currentReport.value) step.value = 'review';
     statusNote.value = `Compared ${result.summary.leftTotalRows.toLocaleString()} rows from ${names.value.left} and ${result.summary.rightTotalRows.toLocaleString()} from ${names.value.right}.`;
     await checkFiles();
+    return true;
   } catch (e) {
-    report(e);
+    if (signal.aborted) return;
+    const error = asError(e);
+    if (error.code === 'invalidRequest' && error.detail.startsWith('this comparison is too large')) {
+      sizeProblem.value = largeComparison;
+    } else report(e);
   } finally {
-    busy.value = '';
+    if (!signal.aborted) {
+      checking.value = null;
+      busy.value = '';
+    }
   }
 }
 
@@ -1188,35 +1312,51 @@ async function saveProfile() {
 async function exportResult(format: 'xlsx' | 'csv' | 'json') {
   const shown = currentReport.value;
   const stack = decisionStack.value;
+  const session = paged.value;
   if (!shown || busy.value) return;
-  busy.value = 'Choosing a destination';
+  let signal = startCheck('Checking report size');
   const defaultName =
     format === 'xlsx' ? 'comparison-report.xlsx' : format === 'csv' ? 'comparison-exceptions.csv' : 'comparison-report.json';
   try {
+    const fits = session || (await comparisonFits({ report: shown, format }, signal));
+    if (signal.aborted) return;
+    if (!fits) {
+      sizeProblem.value = `This report is too large to save. ${smallerTables}`;
+      return;
+    }
+    checking.value = null;
+    busy.value = 'Choosing a destination';
     const grant = await call('pickSave', { name: defaultName });
-    if (!grant) return;
+    if (!grant || closed) return;
     // The tables or rules can change while the file name is being chosen.
     if (currentReport.value !== shown) {
       notify('Nothing was saved', 'The comparison changed. Compare again, then save.', 'error');
       return;
     }
-    busy.value = `Saving ${format.toUpperCase()}`;
+    const saving = `Saving ${format.toUpperCase()}`;
+    if (session) {
+      // Only the worker holds the full result. Stopping its export also closes that result.
+      signal = startCheck(`${saving}. Cancelling closes these results.`);
+      signal.addEventListener('abort', releasePages, { once: true });
+    } else busy.value = saving;
     await invokeDataCommand('dataExport', {
       origins: origins(),
       grant: grant.grant,
       format,
-      report: shown,
-      decisions: stack?.decisions ?? [],
+      ...(session ? { comparison: session.comparison } : { report: shown }),
     });
     // The exceptions file leaves matched rows out, so it does not hold every decision.
-    if (format !== 'csv') {
+    if (!signal.aborted && format !== 'csv') {
       savedStack.value = stack;
     }
     notify('Saved', `${grant.name} was written.`);
   } catch (e) {
-    report(e);
+    if (!signal.aborted) report(e);
   } finally {
-    busy.value = '';
+    if (!signal.aborted) {
+      checking.value = null;
+      busy.value = '';
+    }
   }
 }
 
@@ -1252,6 +1392,7 @@ const statusLabels = computed<Record<MatchStatus | 'all', string>>(() => ({
         <h1>Compare tables</h1>
         <span v-if="busy" class="pill busy-pill" role="status" aria-live="polite">{{ busy }}</span>
         <span v-else-if="statusNote" class="hint clip" role="status" aria-live="polite">{{ statusNote }}</span>
+        <button v-if="checking" type="button" class="btn" @click="cancelCheck">Cancel</button>
         <span v-if="pendingSides.length" role="status" class="badge warn"
           >Apply preview to {{ pendingSides.map((side) => names[side]).join(' and ') }} before comparing.</span
         >
@@ -1275,6 +1416,7 @@ const statusLabels = computed<Record<MatchStatus | 'all', string>>(() => ({
           <AppIcon :name="item.icon" :size="18" /><span class="bar-word">{{ item.label }}</span>
         </button>
       </nav>
+      <p v-if="sizeProblem" class="warning-item" role="alert">{{ sizeProblem }}</p>
       <p v-if="sensitive && settings.keepUnsaved" class="hint" role="status">
         This table or recipe may contain credentials. Recovery is off. Save your work separately.
       </p>
@@ -2012,7 +2154,30 @@ const statusLabels = computed<Record<MatchStatus | 'all', string>>(() => ({
       aria-label="Review differences"
       @keydown="reviewKey"
     >
-      <SendTo title="Comparison results" :text="comparisonText" />
+      <div class="row wrap">
+        <label class="inline-field"
+          >What to send
+          <select v-model="sendScope" class="select" aria-label="What to send" :disabled="!!busy">
+            <option value="summary">Summary only</option>
+            <option value="exceptions">Filtered exceptions</option>
+          </select>
+        </label>
+        <SendTo v-if="sendScope === 'summary'" title="Comparison summary (counts only)" :text="comparisonText" />
+        <template v-else-if="exceptionText">
+          <SendTo title="Comparison exceptions" :literal-text="exceptionText" />
+          <span class="hint">Check the copy below for private information before sending.</span>
+        </template>
+        <span v-else-if="exceptionPreview && 'problem' in exceptionPreview" class="hint" role="status">{{
+          exceptionPreview.problem
+        }}</span>
+      </div>
+      <pre
+        v-if="exceptionText"
+        class="exception-preview scroll selectable"
+        tabindex="0"
+        role="region"
+        aria-label="Exception preview"
+        >{{ exceptionText() }}</pre>
       <div class="summary-strip" aria-label="Comparison summary">
         <div class="stat">
           <span class="hint">Matched</span>
@@ -2065,7 +2230,46 @@ const statusLabels = computed<Record<MatchStatus | 'all', string>>(() => ({
       </ul>
 
       <div class="workspace-card">
-        <div class="toolbar wrap fit-1280">
+        <div v-if="paged" class="toolbar wrap fit-1280">
+          <span class="hint">Large comparison. Read only. Reports include all pages.</span>
+          <button
+            type="button"
+            class="btn"
+            :disabled="!!busy || !paged.report.page.index"
+            @click="showPage(paged.report.page.index - 1)"
+          >
+            Previous page
+          </button>
+          <label class="inline-field">
+            Page
+            <input
+              type="number"
+              class="input compact-input"
+              min="1"
+              :max="paged.report.page.count"
+              :value="paged.report.page.index + 1"
+              :disabled="!!busy"
+              aria-label="Results page"
+              @change="choosePage"
+            />
+            of {{ paged.report.page.count }}
+          </label>
+          <span role="status"
+            >Entries {{ (paged.report.page.start + 1).toLocaleString() }}–{{
+              (paged.report.page.start + paged.report.entries.length).toLocaleString()
+            }}
+            of {{ paged.report.page.total.toLocaleString() }}</span
+          >
+          <button
+            type="button"
+            class="btn"
+            :disabled="!!busy || paged.report.page.index + 1 >= paged.report.page.count"
+            @click="showPage(paged.report.page.index + 1)"
+          >
+            Next page
+          </button>
+        </div>
+        <div v-else class="toolbar wrap fit-1280">
           <div class="pill-group" role="group" aria-label="Filter by status">
             <button
               v-for="key in ['all', 'matched', 'changed', 'left-only', 'right-only', 'ambiguous', 'invalid'] as const"
@@ -2170,7 +2374,7 @@ const statusLabels = computed<Record<MatchStatus | 'all', string>>(() => ({
                 </li>
               </ul>
 
-              <div class="row decision-bar">
+              <div v-if="!paged" class="row decision-bar">
                 <button type="button" :title="names.left" class="btn quiet" @click="applyManualDecision(entry.id, 'accept-left')">
                   Use {{ names.left }}
                 </button>
@@ -2734,6 +2938,16 @@ const statusLabels = computed<Record<MatchStatus | 'all', string>>(() => ({
 .profile-bar {
   padding-top: 8px;
   border-top: 1px solid var(--line);
+}
+
+.exception-preview {
+  flex: none;
+  max-height: 22vh;
+  margin: 0;
+  padding: 8px;
+  background: var(--panel);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .summary-strip {

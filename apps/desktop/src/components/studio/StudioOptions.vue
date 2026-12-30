@@ -1,8 +1,16 @@
 <script setup lang="ts">
+import { computed } from 'vue';
 import type { Options } from '@/lib/studio/document';
 import type { Mode } from '@/lib/studio/engine';
 defineProps<{ mode: Mode }>();
 const o = defineModel<Options>({ required: true });
+const comparison = computed({
+  get: () => (!o.value.patch ? 'Differences' : o.value.mergePatch ? 'Merge Patch' : 'JSON Patch'),
+  set(value: string) {
+    o.value.patch = value !== 'Differences';
+    o.value.mergePatch = value === 'Merge Patch';
+  },
+});
 </script>
 <template>
   <div class="opts">
@@ -46,7 +54,14 @@ const o = defineModel<Options>({ required: true });
     <template v-if="mode === 'Compare'">
       <template v-if="o.compare === 'Semantic'">
         <label>Match arrays by <input v-model="o.matchKey" placeholder="Key, e.g. id" /></label>
-        <label v-if="!o.matchKey"><input v-model="o.patch" type="checkbox" /> Export JSON Patch (replace root)</label>
+        <label v-if="!o.matchKey"
+          >Output
+          <select v-model="comparison" aria-label="Comparison output">
+            <option>Differences</option>
+            <option>JSON Patch</option>
+            <option>Merge Patch</option>
+          </select>
+        </label>
       </template>
       <label v-else><input v-model="o.ignoreSpace" type="checkbox" /> Ignore whitespace outside strings</label>
     </template>
@@ -72,7 +87,9 @@ const o = defineModel<Options>({ required: true });
         <label><input type="checkbox" v-model="o.alias" /> Type alias</label>
         <label><input type="checkbox" v-model="o.immutable" /> Readonly fields</label>
       </template>
-      <label v-if="['TypeScript', 'Dart'].includes(o.target)"><input type="checkbox" v-model="o.nested" /> Nested models</label>
+      <label v-if="!['SQL INSERT', 'JSON Schema'].includes(o.target)"
+        ><input type="checkbox" v-model="o.nested" /> Nested models</label
+      >
       <template v-if="['Dart', 'PHP'].includes(o.target)">
         <label
           >Field names
@@ -111,8 +128,15 @@ const o = defineModel<Options>({ required: true });
     </template>
     <slot />
     <label v-if="mode === 'Format'" class="schema"
-      >Local JSON Schema · 2020-12 subset (type, properties, required, items, additionalProperties)
-      <textarea v-model="o.schema" placeholder="Paste an optional schema…" rows="3" spellcheck="false" />
+      >Local JSON Schema · 2020-12 subset: type, properties, required, items, additionalProperties, boolean schemas, $defs and
+      local $ref
+      <textarea
+        v-model="o.schema"
+        aria-label="Local JSON Schema"
+        placeholder="Paste an optional schema…"
+        rows="3"
+        spellcheck="false"
+      />
     </label>
   </div>
 </template>

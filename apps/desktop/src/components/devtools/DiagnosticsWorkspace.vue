@@ -17,13 +17,18 @@ import { DIAGNOSTICS_MODES, type DiagnosticsMode } from '@/lib/devtools/navigati
 import {
   buildHarRows,
   compareEnvDetailed,
+  compareMultiEnv,
   compareHarEntries,
   exportKeysOnlyTemplate,
   exportMaskedEnvReport,
   filterAndSortHarRows,
   filterLogEntries,
   foldRepeatedEvents,
+  harPhases,
+  inspectHarTimeline,
   inspectJwtDetailed,
+  logHistogram,
+  maskedLogFields,
   maskedMessage,
   maskWithCustomKeys,
   maskedEventJson,
@@ -74,6 +79,7 @@ function resetFile() {
 }
 const logSeverity = ref<'ALL' | LogSeverity>('ALL');
 const logQuery = ref('');
+const logField = ref('');
 const logCase = ref(false);
 const logFold = ref(false);
 const logRawView = ref(false);
@@ -104,6 +110,7 @@ const parsedLogs = computed(() => {
 const logFilters = computed(() => ({
   severity: logSeverity.value,
   query: logQuery.value,
+  field: logField.value.trim(),
   caseSensitive: logCase.value,
   includeUntimed: includeUntimed.value,
   fromMs: Date.parse(logAfter.value),
@@ -128,6 +135,13 @@ const selectedLogEvent = computed(
     (logFold.value ? foldedLogs.value[logStart.value]?.events[0] : filteredLogs.value.matched[logStart.value]) ??
     null,
 );
+const histogram = computed(() => logHistogram(filteredLogs.value.matched));
+const hideLogTimes = computed(() => customSecretKeys.value.some((name) => /^(?:@?timestamp|time|ts)$/i.test(name)));
+const fields = computed(() => (selectedLogEvent.value ? maskedLogFields(selectedLogEvent.value, customSecretKeys.value) : []));
+const context = computed(() => {
+  const id = selectedLogEvent.value?.id;
+  return id ? parsedLogs.value.slice(Math.max(0, id - 3), id + 2) : [];
+});
 
 /* ─────────────────────────── .env state ─────────────────────────── */
 const leftEnv = ref('');
@@ -135,13 +149,39 @@ const rightEnv = ref('');
 const envFilter = ref<'ALL' | 'changed' | 'added' | 'removed' | 'same'>('ALL');
 const envTrim = ref(false);
 const envPreserveOrder = ref(false);
-const envResult = computed(() =>
-  compareEnvDetailed(leftEnv.value, rightEnv.value, {
-    trimValues: envTrim.value,
-    preserveOrder: envPreserveOrder.value,
-    customSecretKeys: customSecretKeys.value,
-  }),
-);
+const audit = ref(false);
+const extraEnvs = ref(['']);
+const envOptions = computed(() => ({
+  trimValues: envTrim.value,
+  preserveOrder: envPreserveOrder.value,
+  customSecretKeys: customSecretKeys.value,
+}));
+const envResult = computed(() => compareEnvDetailed(leftEnv.value, rightEnv.value, envOptions.value));
+const auditResult = computed(() => {
+  const texts = [leftEnv.value, rightEnv.value, ...extraEnvs.value];
+  if (texts.some((text) => text.length > 256_000 || text.split(/\r\n?|\n/, 2001).length > 2000)) return null;
+  return compareMultiEnv(
+    texts.map((text, i) => ({ name: ['Baseline', 'Compare with'][i] ?? `Environment ${i + 1}`, text })),
+    envOptions.value,
+  );
+});
+const auditError = computed(() => {
+  if (!audit.value) return '';
+  const matrix = auditResult.value;
+  if (!matrix || matrix.keys.length > 2000)
+    return 'Use at most 256,000 characters and 2,000 lines per source, with 2,000 distinct keys in total.';
+  if (matrix.warnings.some((w) => w.kind === 'parse')) return 'Check the settings syntax before exporting. Use KEY=value.';
+  return '';
+});
+const auditReport = computed(() => {
+  const matrix = auditResult.value;
+  if (!matrix || auditError.value || !matrix.rows.length) return '';
+  return [
+    ['Key', ...matrix.names].join('\t'),
+    ...matrix.rows.map((r) => [r.key + (r.isSecret ? ' [secret]' : ''), ...r.cells.map((cell) => cell.status)].join('\t')),
+    ...matrix.warnings.map((w) => w.message),
+  ].join('\n');
+});
 const visibleEnvRows = computed(() =>
   envFilter.value === 'ALL' ? envResult.value.rows : envResult.value.rows.filter((r) => r.status === envFilter.value),
 );
@@ -158,6 +198,7 @@ const harInput = ref('');
 const harCompareInput = ref('');
 const harRevealSecrets = ref(false);
 const harRevealBodies = ref(false);
+const timingsOnly = ref(false);
 const harStart = ref(0);
 const harPageSize = 100;
 const harSelectedIdx = ref<number>(0);
@@ -188,19 +229,27 @@ watch(harFilter, () => {
   harStart.value = 0;
   harSelectedIdx.value = -1;
 });
+const timeline = computed(() => inspectHarTimeline(harInput.value));
+const harMaskedAll = computed(() => timeline.value.masked);
 const harInspection = computed(() =>
-  inspectHar(harInput.value, {
-    revealSecrets: harRevealSecrets.value,
-    revealBodies: harRevealBodies.value,
-  }),
+  harRevealSecrets.value || harRevealBodies.value
+    ? inspectHar(harInput.value, {
+        revealSecrets: harRevealSecrets.value,
+        revealBodies: harRevealBodies.value,
+      })
+    : harMaskedAll.value,
 );
-const harMaskedAll = computed(() => inspectHar(harInput.value, { revealSecrets: false, revealBodies: false }));
 const harRows = computed(() => (harInspection.value.ok ? buildHarRows(harInspection.value.entries) : []));
 const harHosts = computed(() => Array.from(new Set(harRows.value.map((r) => r.host))).sort());
 const harMethods = computed(() => Array.from(new Set(harRows.value.map((r) => r.entry.method))).sort());
 const harSummary = computed(() => summarizeHar(harRows.value));
 const harFiltered = computed(() => filterAndSortHarRows(harRows.value, harFilter));
-const harPageRows = computed(() => harFiltered.value.slice(harStart.value, harStart.value + harPageSize));
+const harPageRows = computed(() =>
+  harFiltered.value.slice(harStart.value, harStart.value + harPageSize).map((row) => {
+    const start = timeline.value.report[row.index]!.startMs;
+    return { ...row, start, phases: harPhases(row.entry) };
+  }),
+);
 const harSelectedRow = computed(
   () => harPageRows.value.find((r) => r.index === harSelectedIdx.value) ?? harPageRows.value[0] ?? null,
 );
@@ -224,7 +273,7 @@ function conceal() {
   harRevealSecrets.value = false;
   harRevealBodies.value = false;
 }
-watch([leftEnv, rightEnv, logText, jwtInput], conceal);
+watch([leftEnv, rightEnv, logText, jwtInput, audit], conceal);
 onDeactivated(() => {
   mounted.value = false;
   conceal();
@@ -262,7 +311,15 @@ watch(
 );
 
 const dirty = computed(() =>
-  Boolean(logText.value || leftEnv.value || rightEnv.value || harInput.value || harCompareInput.value || jwtInput.value),
+  Boolean(
+    logText.value ||
+    leftEnv.value ||
+    rightEnv.value ||
+    extraEnvs.value.some(Boolean) ||
+    harInput.value ||
+    harCompareInput.value ||
+    jwtInput.value,
+  ),
 );
 watch(dirty, (v) => emit('dirty', v), { immediate: true });
 
@@ -274,6 +331,7 @@ const previewText = computed(() => {
       .join('\n');
   }
   if (props.activeMode === 'env-compare') {
+    if (audit.value) return auditReport.value;
     if (!envResult.value.rows.length) return 'No .env keys parsed.';
     return exportMaskedEnvReport(visibleEnvRows.value);
   }
@@ -299,10 +357,11 @@ function safeExportText(): string {
       .join('\n');
   }
   if (props.activeMode === 'env-compare') {
-    return exportMaskedEnvReport(envResult.value.rows);
+    return audit.value ? auditReport.value : visibleEnvRows.value.length ? exportMaskedEnvReport(visibleEnvRows.value) : '';
   }
   if (props.activeMode === 'har') {
-    return harMaskedAll.value.ok ? JSON.stringify(harMaskedAll.value.entries, null, 2) : '';
+    if (!harMaskedAll.value.ok) return '';
+    return JSON.stringify(timingsOnly.value ? timeline.value.report : harMaskedAll.value.entries, null, 2);
   }
   return previewText.value;
 }
@@ -319,7 +378,7 @@ async function copyOutput() {
 }
 
 async function copyEnvTemplate() {
-  const out = exportKeysOnlyTemplate(envResult.value.rows);
+  const out = exportKeysOnlyTemplate(visibleEnvRows.value);
   const res = await copyToClipboard(out, true);
   status.value = res.ok ? 'Copied keys-only template.' : (res.reason ?? 'Could not copy.');
 }
@@ -506,6 +565,8 @@ function loadExample() {
           version: '1.2',
           entries: [
             {
+              startedDateTime: '2026-01-01T00:00:00Z',
+              timings: { dns: 5, connect: 10, ssl: 8, wait: 22, receive: 5 },
               time: 42,
               request: {
                 method: 'GET',
@@ -522,6 +583,8 @@ function loadExample() {
               },
             },
             {
+              startedDateTime: '2026-01-01T00:00:00.030Z',
+              timings: { send: 12, wait: 280, receive: 26 },
               time: 318,
               request: {
                 method: 'POST',
@@ -568,6 +631,7 @@ function clear() {
     resetFile();
     logText.value = '';
     logQuery.value = '';
+    logField.value = '';
     logSeverity.value = 'ALL';
     logCase.value = false;
     logAfter.value = '';
@@ -576,6 +640,8 @@ function clear() {
   } else if (props.activeMode === 'env-compare') {
     leftEnv.value = '';
     rightEnv.value = '';
+    extraEnvs.value = [''];
+    audit.value = false;
   } else if (props.activeMode === 'har') {
     harInput.value = '';
     harCompareInput.value = '';
@@ -687,6 +753,14 @@ defineExpose({
             <option value="UNKNOWN">Unknown</option>
           </select>
           <input v-model="logQuery" class="dt-input" type="search" placeholder="Filter text…" aria-label="Filter logs" />
+          <input
+            v-model="logField"
+            class="dt-input"
+            type="search"
+            placeholder="JSONL field…"
+            aria-label="JSONL field"
+            title="Search a top-level field by name. Leave empty to search all lines."
+          />
           <label class="dt-label"><input v-model="logFold" class="dt-check" type="checkbox" /><span>Fold repeats</span></label>
           <label class="dt-label"><input v-model="logRawView" class="dt-check" type="checkbox" /><span>Raw lines</span></label>
           <label class="dt-label">
@@ -697,26 +771,45 @@ defineExpose({
 
         <!-- .env actions -->
         <template v-else-if="activeMode === 'env-compare'">
-          <div class="dt-seg" role="group" aria-label="Filter status">
-            <button
-              v-for="st in ['ALL', 'changed', 'added', 'removed', 'same'] as const"
-              :key="st"
-              type="button"
-              class="dt-btn"
-              :aria-pressed="envFilter === st"
-              @click="envFilter = st"
-            >
-              {{ st === 'ALL' ? 'All' : st[0]!.toUpperCase() + st.slice(1) }}
-            </button>
-          </div>
-          <button type="button" class="dt-btn framed" @click="swapEnv">Swap</button>
-          <button type="button" class="dt-btn framed" :disabled="!envResult.rows.length" @click="copyEnvTemplate">
-            Keys template
+          <button type="button" class="dt-btn framed" :aria-pressed="audit" data-testid="env-audit" @click="audit = !audit">
+            Multi-env audit
           </button>
-          <label class="dt-label">
-            <input v-model="revealSecrets" class="dt-check" type="checkbox" data-testid="env-reveal-checkbox" />
-            <span>Reveal locally</span>
-          </label>
+          <template v-if="audit">
+            <button type="button" class="dt-btn framed" :disabled="extraEnvs.length >= 3" @click="extraEnvs.push('')">
+              Add environment
+            </button>
+            <button
+              type="button"
+              class="dt-btn framed"
+              :disabled="extraEnvs.length <= 1 || !!extraEnvs.at(-1)"
+              @click="extraEnvs.pop()"
+            >
+              Remove empty last
+            </button>
+            <span class="dt-option-note">Status only. No values in the table or report.</span>
+          </template>
+          <template v-else>
+            <div class="dt-seg" role="group" aria-label="Filter status">
+              <button
+                v-for="st in ['ALL', 'changed', 'added', 'removed', 'same'] as const"
+                :key="st"
+                type="button"
+                class="dt-btn"
+                :aria-pressed="envFilter === st"
+                @click="envFilter = st"
+              >
+                {{ st === 'ALL' ? 'All' : st[0]!.toUpperCase() + st.slice(1) }}
+              </button>
+            </div>
+            <button type="button" class="dt-btn framed" @click="swapEnv">Swap</button>
+            <button type="button" class="dt-btn framed" :disabled="!visibleEnvRows.length" @click="copyEnvTemplate">
+              Keys template
+            </button>
+            <label class="dt-label">
+              <input v-model="revealSecrets" class="dt-check" type="checkbox" data-testid="env-reveal-checkbox" />
+              <span>Reveal locally</span>
+            </label>
+          </template>
         </template>
 
         <!-- HAR actions -->
@@ -824,7 +917,15 @@ defineExpose({
     </div>
     <div v-else-if="activeMode === 'har'" class="dt-bar dt-alert-bar warning" data-testid="har-privacy-badge">
       <AppIcon name="shield" :size="16" />
-      <span>Copy and Save include all entries with secrets and bodies masked.</span>
+      <span>{{
+        timingsOnly
+          ? 'Copy and Save include only request numbers, status and timings for all entries.'
+          : 'Copy and Save include all entries with recognised secrets and bodies masked. Review paths and custom headers.'
+      }}</span>
+      <label class="dt-label"
+        ><input v-model="timingsOnly" aria-label="Export timings only" type="checkbox" class="dt-check" />Export timings
+        only</label
+      >
     </div>
 
     <!-- Body: Log Filter -->
@@ -920,20 +1021,49 @@ defineExpose({
             Save all matches…
           </button>
         </div>
-        <div v-if="selectedLogEvent && !logRawView" class="ev-detail">
-          <div class="dt-hint">
-            Lines {{ selectedLogEvent.lineStart }}–{{ selectedLogEvent.lineEnd }}
-            <template v-if="selectedLogEvent.timestamp"> · {{ selectedLogEvent.timestamp }}</template>
-            <template v-if="selectedLogEvent.truncatedStack"> · Stack truncated at 200 frames</template>
+        <div v-if="selectedLogEvent && !logRawView" class="log-inspector" data-testid="log-inspector">
+          <div class="ev-detail">
+            <div class="dt-hint">
+              Lines {{ selectedLogEvent.lineStart }}–{{ selectedLogEvent.lineEnd }}
+              <template v-if="!hideLogTimes && selectedLogEvent.timestampMs !== null">
+                · {{ new Date(selectedLogEvent.timestampMs).toISOString() }}</template
+              >
+              <template v-if="selectedLogEvent.truncatedStack"> · Stack truncated at 200 frames</template>
+            </div>
+            <button
+              v-if="!hideLogTimes && selectedLogEvent.timestampMs !== null"
+              type="button"
+              class="dt-btn framed"
+              @click="emit('openTimestamp', String(Math.floor(selectedLogEvent.timestampMs! / 1000)))"
+            >
+              Open time in Unix Time
+            </button>
           </div>
-          <button
-            v-if="selectedLogEvent.timestampMs !== null"
-            type="button"
-            class="dt-btn framed"
-            @click="emit('openTimestamp', String(Math.floor(selectedLogEvent.timestampMs! / 1000)))"
-          >
-            Open time in Unix Time
-          </button>
+          <details v-if="selectedLogEvent.jsonFields">
+            <summary>JSONL fields · masked (first 50)</summary>
+            <table class="diag-table selectable">
+              <tbody>
+                <tr v-for="field in fields" :key="field.name">
+                  <th scope="row">{{ field.name }}</th>
+                  <td>{{ field.display }}</td>
+                </tr>
+              </tbody>
+            </table>
+            <span v-if="!fields.length">No fields to show after masking.</span>
+          </details>
+          <details>
+            <summary>Search context · masked, not exported</summary>
+            <div v-for="item in context" :key="item.id" class="selectable">
+              <strong>L{{ item.lineStart }} {{ item.id === selectedLogEvent.id ? 'Match' : '' }}</strong>
+              {{ maskedMessage(item, customSecretKeys) }}
+            </div>
+          </details>
+          <details v-if="!hideLogTimes">
+            <summary>Time histogram · {{ histogram.minutes }} min per bar · {{ histogram.untimed }} untimed</summary>
+            <div v-for="bar in histogram.bins" :key="bar.from" class="time-bin">
+              <span>{{ bar.from }}</span><meter :value="bar.count" :max="histogram.peak" :aria-label="bar.from" />{{ bar.count }}
+            </div>
+          </details>
         </div>
         <pre class="dt-textarea selectable result-pre" data-testid="preview-output" tabindex="0">{{
           previewText || 'Paste logs or load an example to filter events.'
@@ -943,7 +1073,7 @@ defineExpose({
 
     <!-- Body: .env Compare -->
     <div v-else-if="activeMode === 'env-compare'" class="env-layout">
-      <div class="env-inputs">
+      <div class="env-inputs" :class="{ 'audit-inputs': audit }">
         <div class="dt-pane">
           <div class="dt-bar dt-title"><AppIcon name="edit-text" :size="16" /><strong>Baseline</strong></div>
           <textarea
@@ -964,84 +1094,142 @@ defineExpose({
             aria-label="Compare with .env"
           />
         </div>
+        <template v-if="audit">
+          <div v-for="(_, i) in extraEnvs" :key="i" class="dt-pane">
+            <div class="dt-bar dt-title">
+              <strong>Environment {{ i + 3 }}</strong>
+            </div>
+            <textarea
+              v-model="extraEnvs[i]"
+              class="dt-textarea mono selectable"
+              placeholder="KEY=value"
+              :aria-label="`Environment ${i + 3}`"
+              spellcheck="false"
+            />
+          </div>
+        </template>
       </div>
-      <div v-if="envResult.baselineWarnings.length || envResult.compareWarnings.length" class="dt-bar dt-alert-bar warning">
-        <AppIcon name="warning" :size="15" />
-        <span>{{
-          [
-            ...envResult.baselineWarnings.map((w) => 'Baseline: ' + w.message),
-            ...envResult.compareWarnings.map((w) => 'Compare: ' + w.message),
-          ]
-            .slice(0, 3)
-            .join(' · ')
-        }}</span>
-      </div>
-      <div class="dt-pane env-table-pane">
+      <div v-if="audit" class="dt-pane env-table-pane">
         <div class="dt-bar dt-title">
-          <strong
-            >Comparison ({{ envResult.counts.changed }} changed · {{ envResult.counts.added }} added ·
-            {{ envResult.counts.removed }} removed · {{ envResult.counts.same }} same)</strong
-          >
-          <span class="dt-grow" />
-          <button
-            type="button"
-            class="dt-btn accent"
-            :disabled="!envResult.rows.length"
-            data-testid="copy-output-btn"
-            @click="copyOutput"
-          >
-            Copy masked
+          <strong>Compared with baseline</strong><span class="dt-grow" />
+          <button type="button" class="dt-btn accent" :disabled="!auditReport" data-testid="copy-output-btn" @click="copyOutput">
+            Copy status
           </button>
           <button
             type="button"
             class="dt-btn"
-            :disabled="!envResult.rows.length || saving"
+            :disabled="!auditReport || saving"
             data-testid="save-output-btn"
             @click="saveOutput"
           >
             Save…
           </button>
         </div>
-        <div class="table-scroll">
-          <table class="diag-table">
+        <div v-if="auditError || auditResult?.warnings.length" class="dt-bar dt-alert-bar warning" role="alert">
+          {{ auditError }}
+          {{
+            auditResult?.warnings
+              .slice(0, 3)
+              .map((w) => w.message)
+              .join(' · ')
+          }}
+        </div>
+        <div v-if="auditResult && !auditError" class="table-scroll" tabindex="0">
+          <table class="diag-table selectable">
             <thead>
               <tr>
-                <th>Key</th>
-                <th>Baseline</th>
-                <th>Compare with</th>
-                <th>Status</th>
+                <th scope="col">Key</th>
+                <th v-for="name in auditResult.names" :key="name" scope="col">{{ name }}</th>
               </tr>
             </thead>
             <tbody>
-              <tr v-for="row in visibleEnvRows" :key="row.key">
-                <td class="mono">{{ row.key }} <span v-if="row.isSecret" class="dt-chip warn">secret</span></td>
-                <td class="mono">
-                  {{ row.baselinePresent ? (revealSecrets ? row.baselineRaw : row.baselineMasked) : '(missing)' }}
-                </td>
-                <td class="mono">
-                  {{ row.comparePresent ? (revealSecrets ? row.compareRaw : row.compareMasked) : '(missing)' }}
-                </td>
-                <td>
-                  <span
-                    class="dt-chip"
-                    :class="
-                      row.status === 'changed'
-                        ? 'warn'
-                        : row.status === 'added'
-                          ? 'valid'
-                          : row.status === 'removed'
-                            ? 'invalid'
-                            : ''
-                    "
-                    >{{ row.status }}</span
-                  >
-                </td>
+              <tr v-for="row in auditResult.rows" :key="row.key">
+                <th scope="row">{{ row.key }} <span v-if="row.isSecret" class="dt-chip warn">secret</span></th>
+                <td v-for="(cell, i) in row.cells" :key="i">{{ cell.status }}</td>
               </tr>
             </tbody>
           </table>
         </div>
-        <pre class="sr" data-testid="preview-output">{{ previewText }}</pre>
       </div>
+      <template v-else>
+        <div v-if="envResult.baselineWarnings.length || envResult.compareWarnings.length" class="dt-bar dt-alert-bar warning">
+          <AppIcon name="warning" :size="15" />
+          <span>{{
+            [
+              ...envResult.baselineWarnings.map((w) => 'Baseline: ' + w.message),
+              ...envResult.compareWarnings.map((w) => 'Compare: ' + w.message),
+            ]
+              .slice(0, 3)
+              .join(' · ')
+          }}</span>
+        </div>
+        <div class="dt-pane env-table-pane">
+          <div class="dt-bar dt-title">
+            <strong
+              >Comparison ({{ envResult.counts.changed }} changed · {{ envResult.counts.added }} added ·
+              {{ envResult.counts.removed }} removed · {{ envResult.counts.same }} same)</strong
+            >
+            <span class="dt-grow" />
+            <button
+              type="button"
+              class="dt-btn accent"
+              :disabled="!visibleEnvRows.length"
+              data-testid="copy-output-btn"
+              @click="copyOutput"
+            >
+              Copy masked
+            </button>
+            <button
+              type="button"
+              class="dt-btn"
+              :disabled="!visibleEnvRows.length || saving"
+              data-testid="save-output-btn"
+              @click="saveOutput"
+            >
+              Save…
+            </button>
+          </div>
+          <div class="table-scroll">
+            <table class="diag-table">
+              <thead>
+                <tr>
+                  <th>Key</th>
+                  <th>Baseline</th>
+                  <th>Compare with</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="row in visibleEnvRows" :key="row.key">
+                  <td class="mono">{{ row.key }} <span v-if="row.isSecret" class="dt-chip warn">secret</span></td>
+                  <td class="mono">
+                    {{ row.baselinePresent ? (revealSecrets ? row.baselineRaw : row.baselineMasked) : '(missing)' }}
+                  </td>
+                  <td class="mono">
+                    {{ row.comparePresent ? (revealSecrets ? row.compareRaw : row.compareMasked) : '(missing)' }}
+                  </td>
+                  <td>
+                    <span
+                      class="dt-chip"
+                      :class="
+                        row.status === 'changed'
+                          ? 'warn'
+                          : row.status === 'added'
+                            ? 'valid'
+                            : row.status === 'removed'
+                              ? 'invalid'
+                              : ''
+                      "
+                      >{{ row.status }}</span
+                    >
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <pre class="sr" data-testid="preview-output">{{ previewText }}</pre>
+        </div>
+      </template>
     </div>
 
     <!-- Body: HAR Inspector -->
@@ -1102,7 +1290,7 @@ defineExpose({
                   <th>Host</th>
                   <th>Path</th>
                   <th>Status</th>
-                  <th>Duration</th>
+                  <th>Waterfall · start / duration</th>
                 </tr>
               </thead>
               <tbody>
@@ -1122,14 +1310,34 @@ defineExpose({
                   <td>
                     <span class="dt-chip" :class="r.entry.status >= 400 ? 'invalid' : 'valid'">{{ r.entry.status }}</span>
                   </td>
-                  <td class="mono">
+                  <td class="mono wf-cell">
+                    {{ r.start === null ? 'Start unknown' : `+${r.start} ms` }} /
                     {{ r.entry.timeMs === null ? 'Unknown' : r.entry.timeMs + ' ms' }}
-                    <span v-if="r.entry.timeMs !== null" class="wf-bar" aria-hidden="true">
+                    <span
+                      v-if="r.start !== null && r.entry.timeMs !== null"
+                      class="wf-bar"
+                      role="img"
+                      :aria-label="
+                        `Start +${r.start} ms, duration ${r.entry.timeMs} ms. ` +
+                        r.phases.map((p) => `${p.name} ${p.ms} ms`).join(', ')
+                      "
+                    >
                       <span
+                        class="wf-request"
                         :style="{
-                          width: Math.max(4, Math.round((r.entry.timeMs / Math.max(1, harSummary.slowestMs)) * 100)) + '%',
+                          marginLeft: (r.start / timeline.spanMs) * 100 + '%',
+                          width: (r.entry.timeMs / timeline.spanMs) * 100 + '%',
                         }"
-                      />
+                      >
+                        <span
+                          v-for="phase in r.phases"
+                          :key="phase.name"
+                          class="wf-phase"
+                          :class="phase.name"
+                          :title="`${phase.name} · ${phase.ms} ms`"
+                          :style="{ width: phase.width + '%' }"
+                        />
+                      </span>
                     </span>
                   </td>
                 </tr>
@@ -1224,8 +1432,17 @@ defineExpose({
               <pre class="mono" tabindex="0">{{ harSelectedRow.entry.responseBody ?? 'No response body recorded.' }}</pre>
             </template>
             <template v-else>
+              <p>
+                {{
+                  harSelectedRow.start === null
+                    ? 'Start unknown'
+                    : `Start +${harSelectedRow.start} ms from the first recorded start`
+                }}
+              </p>
               <p>Duration {{ harSelectedRow.entry.timeMs === null ? 'unknown' : harSelectedRow.entry.timeMs + ' ms' }}</p>
-              <p v-for="(ms, key) in harSelectedRow.entry.timings" :key="key">{{ key }} · {{ ms }} ms</p>
+              <p v-for="(ms, key) in harSelectedRow.entry.timings" :key="key">
+                <span class="wf-key" :class="key" /> {{ key }} · {{ ms }} ms {{ key === 'ssl' ? '(included in connect)' : '' }}
+              </p>
               <p v-if="!Object.keys(harSelectedRow.entry.timings ?? {}).length">No timing details recorded.</p>
             </template>
           </div>
@@ -1317,7 +1534,9 @@ defineExpose({
       <span v-else class="dt-chip valid">Local only</span>
       <span class="dt-grow" />
       <span v-if="activeMode === 'logs'">{{ filteredLogs.matched.length }} events{{ logFile ? ' in section' : '' }}</span>
-      <span v-else-if="activeMode === 'env-compare'">{{ envResult.rows.length }} keys</span>
+      <span v-else-if="activeMode === 'env-compare'"
+        >{{ audit ? (auditResult?.keys.length ?? 0) : visibleEnvRows.length }} keys</span
+      >
       <span v-else-if="activeMode === 'har'">{{ harFiltered.length }} matching requests</span>
     </footer>
   </section>
@@ -1404,6 +1623,21 @@ defineExpose({
   justify-content: space-between;
   gap: 8px;
 }
+.log-inspector {
+  padding: 6px 12px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  max-height: 60%;
+}
+.time-bin {
+  display: flex;
+  gap: var(--gap-2);
+  align-items: center;
+  font-variant-numeric: tabular-nums;
+}
+.time-bin meter {
+  flex: 1;
+}
 .env-layout {
   overflow: auto;
   display: flex;
@@ -1419,6 +1653,10 @@ defineExpose({
   gap: 10px;
   flex: none;
   height: 140px;
+}
+.env-inputs.audit-inputs {
+  height: auto;
+  grid-auto-rows: 140px;
 }
 .har-input-pane {
   height: 100%;
@@ -1462,20 +1700,46 @@ defineExpose({
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.wf-cell {
+  min-width: 158px;
+}
 .wf-bar {
-  display: inline-block;
-  width: 56px;
-  height: 6px;
+  display: block;
+  height: 9px;
   background: var(--sunken);
   border-radius: 99px;
-  margin-left: 6px;
-  vertical-align: middle;
+  margin-top: 4px;
   overflow: hidden;
 }
-.wf-bar span {
-  display: block;
+.wf-request {
+  display: flex;
   height: 100%;
+  background: var(--muted);
+}
+.wf-key {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+}
+.wf-key,
+.wf-phase {
   background: var(--action);
+  &.blocked {
+    background: var(--danger);
+  }
+  &.dns {
+    background: #976dd6;
+  }
+  &.connect,
+  &.ssl {
+    background: #468ac4;
+  }
+  &.send {
+    background: #339eac;
+  }
+  &.wait {
+    background: var(--warn);
+  }
 }
 .detail-body {
   padding: 10px 12px;

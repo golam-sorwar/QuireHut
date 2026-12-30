@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, useId, useTemplateRef, watch } from 'vue';
 import AppIcon from '@/components/AppIcon.vue';
 import ModalDialog from '@/components/ModalDialog.vue';
 import PageBreaks from './PageBreaks.vue';
@@ -33,6 +33,7 @@ const props = defineProps<{
   keep: (page: Page) => Promise<boolean>;
 }>();
 const emit = defineEmits<{ close: [] }>();
+const omissions = useId();
 const page = ref<Page>(props.page ? (JSON.parse(JSON.stringify(props.page)) as Page) : plainPage());
 const scope = ref<Scope>(props.page?.area ? 'area' : props.address.includes(':') ? 'selection' : 'sheet'),
   repeat = ref(!!props.page?.titleRows),
@@ -358,6 +359,7 @@ const firstNumber = computed({
           role="img"
           :aria-label="pages.length ? `Page ${shown + 1} of ${pages.length}` : 'No page'"
         />
+        <p class="hint" :id="omissions">Pictures and charts are left out of this preview and the printed pages.</p>
         <p v-if="wrong || error" role="alert">{{ wrong || error }}</p>
         <p v-else-if="working" role="status">Preparing the pages…</p>
         <p v-else-if="parts.some((p) => p.plan.cut)" role="status">
@@ -403,7 +405,7 @@ const firstNumber = computed({
         </button>
         <span class="grow" />
         <button class="btn" type="button" @click="emit('close')">Cancel</button>
-        <button class="btn primary" type="submit" autofocus :disabled="!pages.length && !working">
+        <button class="btn primary" type="submit" autofocus :aria-describedby="omissions" :disabled="!pages.length && !working">
           <AppIcon name="print" :size="16" />Print
         </button>
       </div>

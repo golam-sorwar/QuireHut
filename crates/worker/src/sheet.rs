@@ -31,7 +31,8 @@ pub(crate) fn run(kind: &str, inputs: &[Input], params: &Value, out: Option<&Pat
             .iter()
             .map(|r| {
                 let field = |i: usize| r[i].as_str().ok_or_else(workbook::too_wide);
-                Ok((Cow::Borrowed(field(0)?), Cow::Borrowed(field(1)?), field(2)?))
+                let currency = if r.get(3).is_some() { field(3)? } else { "" };
+                Ok((Cow::Borrowed(field(0)?), Cow::Borrowed(field(1)?), field(2)?, currency))
             })
             .collect::<Result<Vec<_>>>()?;
         let answer = if let Some(detail) = params["detail"].as_object() {
@@ -41,7 +42,7 @@ pub(crate) fn run(kind: &str, inputs: &[Input], params: &Value, out: Option<&Pat
             let matches = rows
                 .into_iter()
                 .enumerate()
-                .filter_map(|(i, (key, c, _))| {
+                .filter_map(|(i, (key, c, _, _))| {
                     (row.is_none_or(|v| workbook::summary::group(key, period, convention) == v)
                         && col.is_none_or(|v| c == v))
                     .then_some(i)
@@ -136,6 +137,10 @@ mod tests {
         let answer = run("sheet.aggregate", &[], &p, None).unwrap();
         assert_eq!(answer["rows"][0]["label"], "2025-02");
         assert_eq!(answer["rows"][0]["values"], json!([5., 8.]));
+        assert_eq!(answer["mixedCurrencies"], false);
+        p["data"][0] = json!(["01/02/2025", "Open", "001", "USD"]);
+        p["data"][2] = json!(["03/02/2025", "Open", "4", "EUR"]);
+        assert_eq!(run("sheet.aggregate", &[], &p, None).unwrap()["mixedCurrencies"], true);
         p["detail"] = json!({"row":"2025-02","column":"Open"});
         assert_eq!(run("sheet.aggregate", &[], &p, None).unwrap()["matches"], json!([0, 2]));
         p["data"] = json!([["missing"]]);

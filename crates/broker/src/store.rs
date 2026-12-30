@@ -22,7 +22,7 @@ use ff_jobs::{
 };
 use serde_json::{json, Value};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     fs,
     path::{Path, PathBuf},
     sync::{
@@ -75,8 +75,15 @@ pub(crate) struct State {
     sessions: HashMap<String, Sess>,
     pub(crate) office_jobs: HashMap<String, String>,
     pub(crate) preview_sources: HashMap<String, FileRef>,
-    grants: HashMap<String, Allowed>,
+    grants: HashMap<String, (Allowed, Option<Identity>)>,
     settings: Settings,
+}
+
+#[derive(Default)]
+struct Comparisons {
+    running: HashMap<String, Arc<Viewer>>,
+    // A small close message can arrive before the rows. A late close may have no matching request.
+    cancelled: VecDeque<String>,
 }
 
 pub struct Broker {
@@ -106,6 +113,8 @@ pub struct Broker {
     checks: Viewer,
     /// Comparisons and data tools, which may take minutes, so that nothing else waits for them.
     pub(crate) compares: Viewer,
+    /// A stopped comparison must never stop another tab or an unrelated tool.
+    comparisons: Mutex<Comparisons>,
     // A cancelled sheet must not interrupt a document preview or comparison.
     samples: Viewer,
     sample_job: Mutex<Option<(String, bool)>>,
@@ -115,6 +124,8 @@ pub struct Broker {
     pub(crate) notebook: crate::notebook::Notebook,
     /// Held while the drafts of Word copies are read or written.
     pub(crate) word_drafts: Mutex<()>,
+    /// Two saves can both have been approved against the same earlier copy.
+    word_publish: Mutex<()>,
     sheet_job: Mutex<Option<(String, bool)>>,
     /// The file being checked, then those whose check was given up before it began.
     checking: Mutex<(String, HashSet<String>)>,
@@ -352,12 +363,14 @@ impl Broker {
             writer: viewer(&scratch),
             checks: viewer(&scratch),
             compares: viewer(&scratch),
+            comparisons: Mutex::default(),
             samples: viewer(&scratch),
             sample_job: Mutex::new(None),
             sheets: viewer(&scratch),
             reminder_write: Mutex::default(),
             notebook: Default::default(),
             word_drafts: Mutex::default(),
+            word_publish: Mutex::default(),
             sheet_job: Mutex::new(None),
             checking: Mutex::default(),
             reader: viewer(&scratch),
@@ -414,6 +427,10 @@ impl Broker {
                     b.writer.tend(if no_papers { rest } else { idle });
                     for w in b.tables.lock().unwrap_or_else(|e| e.into_inner()).values() {
                         w.tend(idle);
+                    }
+                    // Enforce request timeouts, but keep the only copy of a paged result until close.
+                    for w in b.comparisons.lock().unwrap_or_else(|e| e.into_inner()).running.values() {
+                        w.tend(Duration::MAX);
                     }
                     for v in [&b.thumbs, &b.checks, &b.compares, &b.sheets, &b.samples, &b.reader] {
                         v.tend(if empty { rest } else { idle });
@@ -798,11 +815,19 @@ impl Broker {
             name,
             folder,
         };
-        self.lock().grants.insert(g.grant.clone(), a);
+        let approved = match &a {
+            Allowed::File(path) => Identity::of(path).ok(),
+            _ => None,
+        };
+        self.lock().grants.insert(g.grant.clone(), (a, approved));
         g
     }
     pub(crate) fn allowed(&self, g: &str) -> Result<Allowed> {
-        self.lock().grants.get(g).cloned().ok_or_else(|| missing("destination"))
+        self.lock()
+            .grants
+            .get(g)
+            .map(|(allowed, _)| allowed.clone())
+            .ok_or_else(|| missing("destination"))
     }
     pub(crate) fn folder(&self, g: &str) -> Result<PathBuf> {
         match self.allowed(g)? {
@@ -1749,6 +1774,64 @@ impl Broker {
         }
         r
     }
+    fn comparison(&self, ask: Ask) -> Result<(Answer, Vec<u8>)> {
+        let Ask::RunTool {
+            kind,
+            inputs,
+            params,
+            out,
+        } = &ask
+        else {
+            return Err(FfError::PermissionDenied);
+        };
+        let Some(key) = params.get("comparison") else {
+            check_comparison_frame(&ask, protocol::JSON_LIMIT as usize)?;
+            return self.compares.ask(None, ask);
+        };
+        let key = key
+            .as_str()
+            .filter(|s| !s.is_empty() && s.len() <= 64)
+            .ok_or(FfError::PermissionDenied)?
+            .to_owned();
+        let opening = kind == "data.reconcile";
+        if (kind == "data.export") != out.is_some() || (kind != "data.export" && !inputs.is_empty()) {
+            return Err(FfError::PermissionDenied);
+        }
+        let sessions = || self.comparisons.lock().unwrap_or_else(|e| e.into_inner());
+        let worker = {
+            let mut jobs = sessions();
+            if opening {
+                if let Some(i) = jobs.cancelled.iter().position(|id| id == &key) {
+                    jobs.cancelled.remove(i);
+                    return Err(FfError::Cancelled);
+                }
+                if jobs.running.len() >= 4 || jobs.running.contains_key(&key) {
+                    return Err(FfError::invalid("Close another comparison first."));
+                }
+                let worker = Arc::new(Viewer::new(self.program.clone(), self.scratch.clone()));
+                jobs.running.insert(key.clone(), worker.clone());
+                worker
+            } else {
+                jobs.running
+                    .get(&key)
+                    .cloned()
+                    .ok_or_else(|| FfError::invalid("Compare the tables again."))?
+            }
+        };
+        let wanted = |w: &Arc<Viewer>| Arc::ptr_eq(&worker, w);
+        let result = check_comparison_frame(&ask, protocol::JSON_LIMIT as usize)
+            .and_then(|()| worker.ask_if(|| sessions().running.get(&key).is_some_and(wanted), ask));
+        // Closing during an export discards the staged copy even if the worker just finished.
+        let mut jobs = sessions();
+        if !jobs.running.get(&key).is_some_and(wanted) {
+            return Err(FfError::Cancelled);
+        }
+        if opening && !matches!(&result, Ok((Answer::Tool(v), _)) if v.get("page").is_some()) {
+            jobs.running.remove(&key);
+        }
+        result
+    }
+
     /// A Word copy, letters and a calendar are only written to a file whose ending says what it holds.
     fn check_ending(&self, kind: &str, params: &Value, grant: &str) -> Result<()> {
         let format = params["format"].as_str().unwrap_or_default();
@@ -1757,6 +1840,10 @@ impl Broker {
             "words.letters" if matches!(format, "docx" | "pdf") && params["layout"] == "separate" => "zip",
             "words.letters" if matches!(format, "docx" | "pdf") => format,
             "calendar.write" => "ics",
+            "data.export" if params.get("comparison").is_some() => match format {
+                "json" | "csv" | "xlsx" => format,
+                _ => return Err(FfError::PermissionDenied),
+            },
             _ if kind.starts_with("words.") => return Err(FfError::PermissionDenied),
             _ => return Ok(()),
         };
@@ -2064,6 +2151,24 @@ impl Broker {
                 params,
                 save_grant,
             } => {
+                if kind == "data.closeComparison" {
+                    let key = params["comparison"]
+                        .as_str()
+                        .filter(|s| !s.is_empty() && s.len() <= 64)
+                        .ok_or(FfError::PermissionDenied)?;
+                    let mut jobs = self.comparisons.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(w) = jobs.running.remove(key) {
+                        drop(jobs);
+                        w.cancel();
+                        w.end();
+                    } else if !jobs.cancelled.iter().any(|id| id == key) {
+                        if jobs.cancelled.len() == 64 {
+                            jobs.cancelled.pop_front();
+                        }
+                        jobs.cancelled.push_back(key.to_owned());
+                    }
+                    return done();
+                }
                 if kind == "sheet.new" {
                     if !handles.is_empty() || save_grant.is_some() {
                         return Err(FfError::PermissionDenied);
@@ -2200,18 +2305,51 @@ impl Broker {
                 if kind == "table.history" && params["act"] == "restore" {
                     inputs.extend(crate::sheet::pictures::kept(self.config(), &params["steps"])?);
                 }
-                let guards: Vec<(PathBuf, Identity)> =
+                let mut guards: Vec<(PathBuf, Identity)> =
                     refs.iter().map(|f| (f.path.clone(), f.identity.clone())).collect();
+                if kind == "table.shape" {
+                    let mut seen = HashSet::new();
+                    if guards
+                        .iter()
+                        .filter_map(|(_, f)| f.file_key())
+                        .any(|key| !seen.insert(key))
+                    {
+                        return Err(FfError::invalid(
+                            "Include each file only once, including the open file.",
+                        ));
+                    }
+                }
                 let staged = save_grant.as_ref().map(|_| self.scratch.join(id()));
-                let log_page = kind == "devtools.logPage";
-                if log_page || words {
+                let check_source = words || matches!(kind.as_str(), "devtools.logPage" | "data.import");
+                if check_source {
                     for (path, identity) in &guards {
                         identity.check(path)?;
                     }
                 }
                 let mut params = params;
+                let read_word = kind == "words.read";
+                let table_positions = if kind == "words.save" && params["format"] == "docx" {
+                    params["blocks"]
+                        .as_array()
+                        .map(|blocks| {
+                            blocks
+                                .iter()
+                                .enumerate()
+                                .filter_map(|(at, block)| {
+                                    (block["table"].is_object()
+                                        && block["table"]["original"] != true
+                                        && block["locked"] != true)
+                                        .then_some(at)
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                        .filter(|positions| !positions.is_empty())
+                } else {
+                    None
+                };
                 let sample = kind == "api.sample";
-                let sheet = matches!(kind.as_str(), "devtools.sheet" | "words.letters");
+                let sheet = matches!(kind.as_str(), "devtools.sheet" | "words.letters")
+                    || (kind == "devtools.code" && params.get("archive").is_some());
                 let worker = if let Some(w) = table.as_deref() {
                     w
                 } else if sample {
@@ -2229,7 +2367,7 @@ impl Broker {
                 } else if sheet {
                     let grant = save_grant
                         .as_ref()
-                        .ok_or_else(|| FfError::invalid("Choose a PDF destination."))?;
+                        .ok_or_else(|| FfError::invalid("Choose where to save the export."))?;
                     let mut job = self.sheet_job.lock().unwrap_or_else(|e| e.into_inner());
                     if job.is_some() {
                         return Err(FfError::invalid("Wait for the current letters or labels to finish."));
@@ -2253,13 +2391,18 @@ impl Broker {
                     _ => None,
                 };
                 let whole = kind != "table.preview" && params["preview"] != true;
+                let comparison = matches!(kind.as_str(), "data.reconcile" | "data.page" | "data.export");
                 let ask = Ask::RunTool {
                     kind,
                     inputs,
                     params,
                     out: staged.clone(),
                 };
-                let mut result = worker.ask(None, ask);
+                let mut result = if comparison {
+                    self.comparison(ask)
+                } else {
+                    worker.ask(None, ask)
+                };
                 if let (Some(w), Ok(_)) = (table.as_deref(), &result) {
                     if whole {
                         w.mark_loaded();
@@ -2272,7 +2415,7 @@ impl Broker {
                         result = Err(FfError::Cancelled);
                     }
                 }
-                if (log_page || words || table.is_some())
+                if (check_source || table.is_some())
                     && guards.iter().any(|(path, identity)| identity.check(path).is_err())
                 {
                     result = Err(FfError::InputChanged);
@@ -2282,25 +2425,42 @@ impl Broker {
                         let _ = fs::remove_file(&f.path);
                     }
                 }
-                let answer = match result {
+                let mut answer = match result {
                     Ok((Answer::Tool(val), _)) => Ok(val),
                     Ok(_) => Err(FfError::WorkerCrashed),
                     Err(e) => Err(e),
                 };
-                if let (Ok(val), Some(grant), Some(tmp)) = (&answer, &save_grant, &staged) {
+                if let (Ok(val), Some(grant), Some(tmp)) = (&mut answer, &save_grant, &staged) {
                     let pub_res = (|| -> Result<()> {
-                        let Allowed::File(to) = self.allowed(grant)? else {
+                        let Some((Allowed::File(to), approved)) = self.lock().grants.get(grant).cloned() else {
                             return Err(FfError::invalid("choose a file name"));
                         };
                         keep_original(&to, &guards)?;
                         let dir = to.parent().unwrap_or(Path::new("."));
                         let name = to.file_name().unwrap_or_default().to_string_lossy();
-                        let conflict = if sample || new_workbook {
+                        let _save = words.then(|| self.word_publish.lock().unwrap_or_else(|e| e.into_inner()));
+                        let conflict = if words {
+                            if let Some(file) = approved {
+                                // The exporter checks guards again after staging, just before the rename.
+                                guards.push((to.clone(), file));
+                                Conflict::Replace
+                            } else {
+                                Conflict::Ask
+                            }
+                        } else if sample || new_workbook {
                             Conflict::Ask
                         } else {
                             Conflict::Replace
                         };
-                        publish(tmp, dir, &name, conflict, &guards)?;
+                        if let Some(positions) = table_positions {
+                            let digest = ff_export::sha256_file(tmp)?;
+                            let (_, file) = ff_export::publish_known(tmp, dir, &name, conflict, &guards)?;
+                            val["tableReceipt"] = file
+                                .and_then(|file| self.reading.published_tables(&to, file, digest, positions))
+                                .into();
+                        } else {
+                            publish(tmp, dir, &name, conflict, &guards)?;
+                        }
                         self.history.add(&[to], Visit::Saved);
                         Ok(())
                     })();
@@ -2311,7 +2471,16 @@ impl Broker {
                 if let Some(tmp) = staged {
                     let _ = fs::remove_file(tmp);
                 }
-                let answer = answer?;
+                let mut answer = answer?;
+                if read_word {
+                    if let ([file], Some(revision)) = (refs.as_slice(), answer["revision"].as_str()) {
+                        if let Ok(tables) = self.reading.table_sources(&file.path, revision) {
+                            if !tables.is_empty() {
+                                answer["tableSources"] = tables.into();
+                            }
+                        }
+                    }
+                }
                 if let Some(ordinary) = visit {
                     let paths: Vec<PathBuf> = refs
                         .iter()
@@ -3487,7 +3656,7 @@ impl Broker {
                     )
                 });
                 let path = self.config().join("settings.json");
-                write(&path, &settings)?;
+                settings::save_preferences(&path, &settings)?;
                 if !settings.keep_unsaved {
                     let clear = || -> Result<()> {
                         crate::api_studio::clear_draft(self.config())?;
@@ -3499,14 +3668,14 @@ impl Broker {
                         Ok(())
                     };
                     if clear().is_err() {
-                        write(&path, &previous)?;
+                        settings::save_preferences(&path, &previous)?;
                         return Err(FfError::invalid("recovery cleanup failed"));
                     }
                 }
                 if previous.keep_recents != settings.keep_recents {
                     let kept = self.reading.keep(settings.keep_recents);
                     if let Err(e) = kept.and_then(|()| self.api_history.keep(settings.keep_recents)) {
-                        write(&path, &previous)?;
+                        settings::save_preferences(&path, &previous)?;
                         return Err(e);
                     }
                     self.history.keep(settings.keep_recents);
@@ -3612,6 +3781,7 @@ impl Broker {
             Command::ClearHistory => {
                 self.clear_note_recents()?;
                 self.api_history.clear()?;
+                self.reading.clear_tables()?;
                 crate::sheet::kept::clear(self.config())?;
                 self.history.clear();
                 done()
@@ -3668,6 +3838,16 @@ impl Broker {
                 }
                 f.identity.check(&f.path)?;
                 to_json(self.reading.link(&f.path)?)
+            }
+            Command::RememberTables { grant, receipt, tables } => {
+                let Allowed::File(to) = self.allowed(&grant)? else {
+                    return Err(FfError::PermissionDenied);
+                };
+                if !to.extension().is_some_and(|s| s.eq_ignore_ascii_case("docx")) {
+                    return Err(FfError::PermissionDenied);
+                }
+                self.reading.remember_tables(&to, &receipt, tables)?;
+                done()
             }
             Command::OpenPlace { id } => {
                 let path = self.reading.linked(&id)?;
@@ -4098,6 +4278,15 @@ impl Broker {
         }
         self.checks.end();
         self.compares.end();
+        for (_, worker) in self
+            .comparisons
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .running
+            .drain()
+        {
+            worker.end();
+        }
         self.sheets.end();
         self.samples.end();
         self.reader.end();
@@ -4119,9 +4308,40 @@ impl Broker {
     }
 }
 
+// The page cannot count the broker's paths. Check the actual request, including the
+// destination and original-file guards, without making another copy of either table.
+fn check_comparison_frame(ask: &Ask, limit: usize) -> Result<()> {
+    struct Remaining(usize);
+    impl std::io::Write for Remaining {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 = self.0.checked_sub(bytes.len()).ok_or(std::io::ErrorKind::InvalidData)?;
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    serde_json::to_writer(Remaining(limit), ask).map_err(|_| {
+        FfError::invalid("this comparison is too large. Remove unneeded columns or split both tables by the same key")
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn comparison_size_includes_the_staged_destination() {
+        let ask = Ask::RunTool {
+            kind: "data.export".into(),
+            inputs: vec![],
+            params: json!({"report": {"entries": []}}),
+            out: Some("staged copy.json".into()),
+        };
+        let bytes = serde_json::to_vec(&ask).unwrap().len();
+        assert!(check_comparison_frame(&ask, bytes).is_ok());
+        assert!(check_comparison_frame(&ask, bytes - 1).is_err());
+    }
 
     #[test]
     fn a_working_folder_names_its_owner_beside_an_empty_lock_until_it_is_removed() {

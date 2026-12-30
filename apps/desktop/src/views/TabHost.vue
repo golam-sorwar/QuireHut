@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /** One open tab. Hidden tabs keep their state; closing a tab releases everything it held. */
-import { computed, defineAsyncComponent, provide } from 'vue';
-import { tabVisible } from '@/lib/shortcuts';
+import { computed, defineAsyncComponent, provide, useTemplateRef } from 'vue';
+import { modals, tabVisible } from '@/lib/shortcuts';
 import { commandTool, understand } from '@/lib/commands';
 import { activeId, capabilities, reviewedTables, settings, type Tab } from '@/lib/store';
 import { toolById } from '@/lib/tools';
@@ -29,11 +29,19 @@ const ReviewText = defineAsyncComponent(() => import('./ReviewText.vue'));
 const ImageStudio = defineAsyncComponent(() => import('./ImageStudio.vue')),
   PdfEditor = defineAsyncComponent(() => import('./PdfEditor.vue')),
   ToolView = defineAsyncComponent(() => import('./ToolView.vue'));
-const props = defineProps<{ tab: Tab }>();
-provide(
-  tabVisible,
-  computed(() => props.tab.id === activeId.value),
-);
+const props = defineProps<{ tab: Tab; pane?: string }>();
+const emit = defineEmits<{ activate: [] }>();
+const active = computed(() => props.tab.id === activeId.value);
+provide(tabVisible, active);
+const heading = useTemplateRef<HTMLButtonElement>('heading');
+function activate(event: Event) {
+  if (!props.pane || active.value) return;
+  // A recovery dialog can finish opening in the second pane. Keep its tab in front until it closes.
+  if (modals.open && !(event.target instanceof Element && event.target.closest('[role="dialog"]'))) return;
+  emit('activate');
+  // A click on blank space must not leave the caret in the editor that no longer owns commands.
+  if (event.type !== 'focusin') heading.value?.focus({ preventScroll: true });
+}
 const asked = props.tab.kind === 'tool' && props.tab.tool === 'command' ? props.tab.values : undefined;
 const command = asked
   ? understand(String(asked.text), capabilities.value?.ocrLanguages ?? [], settings.ocrLanguages).commands[Number(asked.option)]
@@ -54,7 +62,20 @@ const form = computed(() => {
 });
 </script>
 <template>
-  <div class="host">
+  <div
+    class="host"
+    :class="{ pane: !!pane, 'pane-active': pane && active }"
+    :role="pane ? 'region' : undefined"
+    :aria-label="pane"
+    :tabindex="pane ? -1 : undefined"
+    @pointerdown.capture="activate"
+    @focusin.capture="activate"
+    @contextmenu.capture="activate"
+    @click.capture="activate"
+  >
+    <button v-if="pane" ref="heading" class="pane-title" type="button" :aria-pressed="active" :title="pane">
+      <span class="clip">{{ pane }}</span><strong v-if="active">Active</strong>
+    </button>
     <BatchView v-if="tab.kind === 'batch'" />
     <template v-else-if="tab.kind === 'document'"
       ><PdfEditor v-if="tab.session.info.type === 'pdf'" :tab="tab" /><ImageStudio v-else :tab="tab"
@@ -121,5 +142,34 @@ const form = computed(() => {
 <style scoped>
 .host {
   height: 100%;
+}
+.pane {
+  position: relative;
+  min-width: 0;
+  padding-top: 32px;
+  background: var(--canvas);
+}
+.pane-title {
+  position: absolute;
+  inset: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding-inline: 12px;
+  color: var(--muted);
+  background: var(--sunken);
+  font-size: 13px;
+}
+.pane-active .pane-title {
+  color: var(--tint-ink);
+  background: var(--tint);
+  box-shadow: inset 0 -2px var(--focus);
+}
+.pane-title:focus-visible {
+  outline-offset: -2px;
+}
+.pane-title strong {
+  margin-left: auto;
 }
 </style>

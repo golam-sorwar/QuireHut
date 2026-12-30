@@ -313,6 +313,7 @@ function launch() {
           </button>
         </div>
         <div class="line" v-for="(rule, i) in route.when" :key="i">
+          <span class="at">{{ i + 1 }}</span>
           <select class="select" :aria-label="'Condition ' + (i + 1) + ' source'" v-model="rule.source">
             <option value="path">Path</option>
             <option value="query">Query</option>
@@ -422,7 +423,7 @@ function launch() {
       <section v-if="mock.port" class="pane">
         <div class="line">
           <h3>Recent requests</h3>
-          <span class="hint">Last 200. Only route templates and status are kept.</span>
+          <span class="hint">Last 200. The first matching route answers. Request values are not kept here.</span>
           <button class="btn quiet" type="button" @click="refresh">Refresh</button>
         </div>
         <p v-if="!mock.activity.length" class="hint">No requests yet. Send one from Requests.</p>
@@ -430,6 +431,7 @@ function launch() {
           <li v-for="(entry, i) in mock.activity" :key="i" class="line">
             <strong :data-method="entry.method">{{ entry.method }}</strong><span>{{ entry.route }}</span
             ><span class="num">{{ entry.status }}</span>
+            <span v-if="entry.explanation" class="hint grow">{{ entry.explanation }}</span>
           </li>
         </ol>
       </section>

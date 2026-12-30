@@ -3,7 +3,7 @@ import { reactive } from 'vue';
 import { afterEach, expect, it, vi } from 'vitest';
 import * as bridge from '@/lib/bridge';
 import { blankProject, blankRequest } from '@/components/devtools/api/request';
-import { mock, routeFromAnswer, routesFromRequests } from '@/components/devtools/api/mock';
+import { mock, refresh, routeFromAnswer, routesFromRequests } from '@/components/devtools/api/mock';
 import MockServer from '@/components/devtools/api/MockServer.vue';
 
 afterEach(() => {
@@ -67,5 +67,37 @@ it('can create OpenAPI routes, configure a condition and reorder duplicate templ
     .trigger('click');
   await flushPromises();
   expect(send).toHaveBeenCalledWith('apiStudio', { ask: expect.objectContaining({ act: 'start', routes: p.routes }) });
+  w.unmount();
+});
+
+it('explains the running server’s decisions without inferring matches from status or keeping request data', async () => {
+  const matched = { method: 'POST', route: '/orders/:id', status: 404 };
+  const missed = { method: 'Other', route: 'No matching route', status: 404 };
+  const firstMiss = { route: 1, condition: 2, source: 'header', field: 'private', value: 'private' };
+  const call = vi.spyOn(bridge, 'call').mockResolvedValue({
+    port: 12345,
+    activity: [
+      { ...matched, decision: { matched: 1, conditions: 2, body: 'private' } },
+      { ...matched, decision: { matched: 2, conditions: 1, firstMiss } },
+      { ...matched, decision: { matched: 3, conditions: 0, firstMiss } },
+      { ...missed, decision: { reason: 'condition', firstMiss: { ...firstMiss, source: 'body' } } },
+      { ...missed, decision: { reason: 'method' } },
+      { ...missed, decision: { reason: 'path' } },
+      { ...missed, decision: { reason: 'condition', firstMiss: { ...firstMiss, source: 'private' } } },
+    ],
+  });
+  const w = mount(MockServer, { props: { project: blankProject() } });
+  await refresh();
+  const rows = w.findAll('.activity li').map((row) => row.text());
+  expect(rows[0]).toContain('Route 1 matched the method, path and all 2 conditions.');
+  expect(rows[1]).toContain('Route 2 matched the method, path and its condition.');
+  expect(rows[1]).toContain('Route 1: condition 2 (header) did not match.');
+  expect(rows[2]).toContain('Route 3 matched the method and path. No conditions.');
+  expect(rows[3]).toContain('Route 1: condition 2 (body) did not match.');
+  expect(rows[4]).toContain('The path matched, but the method did not.');
+  expect(rows[5]).toContain('No route matched the path.');
+  expect(JSON.stringify(mock.activity)).not.toContain('private');
+  expect(w.text()).not.toContain('private');
+  expect(call).toHaveBeenCalledExactlyOnceWith('apiStudio', { ask: { act: 'status' } });
   w.unmount();
 });

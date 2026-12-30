@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { copyFileSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { checkProfiles } from '../profile-compatibility.mjs';
 
 const hint = 'Data Studio is now Spreadsheet Studio. Your comparisons are under Compare.';
 const sort = { op: 'sort', column: 'Amount', descending: false, numeric: true };
@@ -204,4 +205,6 @@ export default async function oldProfile({ page, view, home, fx, post, tool, pre
   await shot('old-profile-review');
   assert.deepEqual(readdirSync(target), []);
   for (const [file, before] of originals) assert.deepEqual(readFileSync(file), before);
+
+  await checkProfiles({ page, view, home, post, crash });
 }

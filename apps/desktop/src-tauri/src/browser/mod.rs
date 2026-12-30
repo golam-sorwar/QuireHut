@@ -38,7 +38,6 @@ mod session;
 mod site_prefs;
 mod tabs;
 mod window;
-pub(crate) mod writing;
 use actions::{listen, Action};
 use navigation::{Navigation, Request};
 use tabs::{Page, Tabs};

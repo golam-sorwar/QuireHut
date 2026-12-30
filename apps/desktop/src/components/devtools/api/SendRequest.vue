@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
+import { computed, inject, nextTick, onBeforeUnmount, ref, shallowRef, useTemplateRef, watch } from 'vue';
 import type { ApiCheck } from '@/bindings/ApiCheck';
 import type { OpenedFile } from '@/bindings/OpenedFile';
 import SendTo from '@/components/work/SendTo.vue';
@@ -8,19 +8,26 @@ import AppIcon from '@/components/AppIcon.vue';
 import { call } from '@/lib/bridge';
 import AnswerViewer from './AnswerViewer.vue';
 import { bytes } from '@/lib/format';
-import { notify, openReviewedTable } from '@/lib/store';
+import { notices, notify, openReviewedTable } from '@/lib/store';
 import { copyToClipboard, MASKED_SECRET } from '@/lib/devtools';
-import { defaults, format, limit } from '@/lib/studio/document';
+import { checkSize, defaults, format, limit } from '@/lib/studio/document';
+import { isSheetMarker, sheetMarkers } from '@/lib/studio/sheet';
 import AnswerCompare from './AnswerCompare.vue';
+import ExpectedAnswer from './ExpectedAnswer.vue';
+import { sessionKey } from './session';
 import AnswerText from './AnswerText.vue';
 import { answerText, fitsNote } from './answerText';
-import { coverDoc } from './cover';
+import { coverDoc, coveredAnswer, coverNode, mergedNames } from './cover';
+import { compactJson } from '@/lib/exact_json';
+import { coverSecrets } from './spelling';
+import OriginalReview from './OriginalReview.vue';
 import AnswerTree from './AnswerTree.vue';
-import { asTable, checkField, statusWords, stillPage, tableColumns, type Other } from './response';
-import { evaluate, readReply, wholeReply, type Reply } from './checks';
+import { asTable, checkField, statusWords, stillPage, recordLists, recordRows, type Other } from './response';
+import { evaluate, fieldCheck, publicCheck, readReply, wholeReply, type Reply } from './checks';
 const props = defineProps<{
   response: Reply | null;
   environment: string;
+  addCheck?: (check: ApiCheck) => void;
   createMock?: () => void;
   tryExample?: () => void;
   openSheet?: () => Promise<OpenedFile>;
@@ -38,7 +45,8 @@ const emit = defineEmits<{ json: [body: string] }>();
 const expected = ref(200),
   field = ref(''),
   value = ref('');
-const tabs = ['Body', 'Raw', 'Preview', 'Table', 'Headers', 'Cookies', 'Time', 'Compare', 'Checks'] as const;
+const session = inject(sessionKey, undefined);
+const tabs = ['Body', 'Raw', 'Preview', 'Table', 'Headers', 'Cookies', 'Time', 'Compare', 'Expected', 'Checks'] as const;
 const tab = ref<(typeof tabs)[number]>('Body'),
   tree = ref(false),
   finding = ref(false);
@@ -62,8 +70,11 @@ const pretty = computed(() => {
   return response.value?.body ?? '';
 });
 const complete = computed(() => !!response.value && !response.value.more && !response.value.binary);
+// Copy events inside the isolated preview cannot reach the surrounding answer.
 const page = computed(() =>
-  complete.value && /^text\/html\b/i.test(response.value!.mime ?? '') ? stillPage(response.value!.body) : '',
+  complete.value && /^text\/html\b/i.test(response.value!.mime ?? '')
+    ? stillPage(coverSecrets(response.value!.body, props.secrets ?? [], MASKED_SECRET))
+    : '',
 );
 const others = computed<readonly Other[]>(
   () =>
@@ -76,24 +87,76 @@ const shownTabs = computed(() =>
       (name !== 'Raw' || doc.value) &&
       (name !== 'Preview' || page.value) &&
       (name !== 'Table' || listed.value) &&
+      (name !== 'Expected' || session) &&
       (name !== 'Compare' || (complete.value && others.value.length)),
   ),
 );
 // Whether there is a table is known at once. A long one is only built when it is looked at or handed on.
-const listed = computed(() => !!tableColumns(doc.value));
-const table = computed(() => asTable(doc.value));
-const covered = () => notify('Secret values are covered', 'Passwords, tokens and secret variables show as dots.');
+const lists = computed(() => recordLists(doc.value, props.secrets ?? []));
+const listPath = ref('');
+watch(
+  lists,
+  (options) => {
+    listPath.value = options.keys().next().value ?? '';
+  },
+  { immediate: true },
+);
+const listed = computed(() => lists.value.get(listPath.value));
+function covered() {
+  const title = 'Secret values are covered';
+  if (!notices.some((notice) => notice.title === title)) notify(title, 'Passwords, tokens and secret variables show as dots.');
+}
 /** The table that leaves this answer. The one shown here is the answer as it came. */
-function tableCopy() {
-  const copy = asTable(coverDoc(doc.value, props.secrets ?? []))!;
+function tableCopy(editable = true) {
+  const copy = asTable(coverDoc(listed.value ?? null, props.secrets ?? []), editable);
+  if (!copy) throw Error('The covered column names are not unique.');
   if ([copy.headers, ...copy.rows.map((row) => row.cells)].some((row) => row.some((cell) => cell.includes(MASKED_SECRET))))
     covered();
   return copy;
+}
+function openTable() {
+  try {
+    openReviewedTable(tableCopy(false), undefined, true);
+  } catch {
+    notify('Could not open the table', 'Check for duplicate column names after covering private values.');
+  }
 }
 function textCopy() {
   const text = answerText(response.value!, doc.value, props.secrets ?? []);
   if (text.includes(MASKED_SECRET)) covered();
   return text;
+}
+function share(target: 'json' | 'clipboard') {
+  const original = doc.value?.ok ? doc.value.root : undefined;
+  const masked = original && coverNode(original, props.secrets ?? []);
+  if (original && masked && mergedNames(original, masked)) {
+    notify('Could not share the answer', 'Covering private values would merge different field names.', 'error');
+    return;
+  }
+  const text = masked ? compactJson(masked) : coveredAnswer(response.value!.body, doc.value, props.secrets ?? []);
+  if (target === 'json') {
+    try {
+      checkSize(text);
+    } catch {
+      notify('Could not open in JSON Studio', 'The covered copy exceeds 2 MiB. Try a smaller response.', 'error');
+      return;
+    }
+    emit('json', text);
+  } else void copy(text);
+  if (text.includes(MASKED_SECRET)) covered();
+}
+// A selection can begin in the middle of a secret and omit its field name.
+// Only let the browser copy fragments of answers that need no covering.
+function copySelection(event: ClipboardEvent) {
+  if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
+  if (
+    complete.value &&
+    ['Body', 'Raw', 'Table'].includes(tab.value) &&
+    !coveredAnswer(response.value!.body, doc.value, props.secrets ?? []).includes(MASKED_SECRET)
+  )
+    return;
+  event.preventDefault();
+  notify('Selection not copied', 'Use Copy response to cover private values, or review the original first.');
 }
 async function sheetCopy() {
   const file = await props.openSheet!();
@@ -101,9 +164,36 @@ async function sheetCopy() {
   return file;
 }
 const saved = computed(() => props.checks.filter((c) => c.kind !== 'capture'));
-const checks = computed(() => (response.value ? evaluate(response.value, saved.value, doc.value).results : []));
+const checks = computed(() => {
+  if (!response.value) return [];
+  const secrets = props.secrets ?? [];
+  return evaluate(response.value, saved.value, doc.value).results.map((result, i) => {
+    const { kind, field, value } = saved.value[i]!;
+    if (!result.ok && kind === 'equals' && publicCheck(field, value, secrets)) {
+      const actual = fieldCheck(doc.value, field, secrets);
+      if (actual) {
+        const brief = (text: string) => (text.length > 120 ? text.slice(0, 120) + '…' : text || '""');
+        return {
+          ...result,
+          field,
+          detail: `${field ? brief(field) : 'Whole answer'} · Expected ${brief(value)} · Got ${brief(actual.value)}`,
+        };
+      }
+    }
+    return { ...result, field: undefined, detail: '' };
+  });
+});
+const foldedTree = useTemplateRef<InstanceType<typeof AnswerTree>>('foldedTree');
+async function showField(field: string) {
+  tab.value = 'Body';
+  tree.value = true;
+  finding.value = false;
+  await nextTick();
+  await foldedTree.value?.showField(field);
+}
 function describe(i: number) {
   const item = saved.value[i]!;
+  if (!publicCheck(item.field, item.value, props.secrets ?? [])) return checks.value[i]?.label;
   if (item.kind === 'status') return 'Status is ' + item.value;
   if (item.kind === 'kind') return 'Field ' + item.field + ' is a ' + item.value;
   if (item.kind === 'time') return 'Answer in ' + item.value + ' ms or less';
@@ -132,17 +222,24 @@ const timing = computed(() =>
   }),
 );
 // A long answer goes to a sheet as a file, because all its rows at once are too much for the page.
-const openWhole = computed(() => ((!listed.value || props.response?.more) && props.openSheet ? sheetCopy : undefined));
+const openWhole = computed(() => {
+  if (!props.openSheet || gathering.value) return;
+  if (!doc.value || ((props.response?.more || !listed.value) && recordRows(doc.value))) return sheetCopy;
+});
+const table = computed(() => asTable(listed.value ?? null, !openWhole.value));
+const showMarkers = computed(() => table.value?.kinds && table.value.rows.some(({ cells }) => cells.some(isSheetMarker)));
 const searchable = computed(() => (tab.value === 'Body' && !!doc.value) || tab.value === 'Raw');
 const headers = computed(
   () => response.value?.headers.filter(([name]) => tab.value !== 'Cookies' || name.toLowerCase() === 'set-cookie') ?? [],
 );
 const downloadProblem = ref('');
+const original = ref<'Download' | 'Copy'>();
 let current = 0;
 watch(
   () => props.response,
   async (reply) => {
     const mine = ++current;
+    original.value = undefined;
     downloadProblem.value = '';
     whole.value = early.value = undefined;
     gathering.value = false;
@@ -167,7 +264,11 @@ watch(
   { immediate: true },
 );
 onBeforeUnmount(() => current++);
-async function download() {
+async function acceptOriginal() {
+  const action = original.value;
+  original.value = undefined;
+  if (!action || !response.value) return;
+  if (action === 'Copy') return copy(response.value.body);
   const id = response.value?.id;
   if (!id) return;
   downloadProblem.value = '';
@@ -193,20 +294,14 @@ async function copy(text: string) {
       <span class="hint">{{ response.elapsed }} ms · {{ bytes(response.bytes) }}</span>
       <div class="uses">
         <SendTo
-          v-if="listed || openSheet || fitsNote(response)"
+          v-if="listed || openWhole || fitsNote(response)"
+          :key="JSON.stringify([response.id, listPath])"
           title="API response"
           :records="listed && !openWhole ? tableCopy : undefined"
           :open-sheet="openWhole"
           :text="fitsNote(response) ? textCopy : undefined"
         />
-        <button
-          v-if="listed"
-          type="button"
-          class="btn quiet"
-          aria-label="Open as table"
-          title="Open as table"
-          @click="openReviewedTable(tableCopy(), undefined, true)"
-        >
+        <button v-if="listed" type="button" class="btn quiet" aria-label="Open as table" title="Open as table" @click="openTable">
           <AppIcon name="table" :size="18" />
         </button>
         <button
@@ -225,7 +320,7 @@ async function copy(text: string) {
           class="btn quiet"
           aria-label="Open in JSON Studio"
           title="Open in JSON Studio"
-          @click="emit('json', response.body)"
+          @click="share('json')"
         >
           <AppIcon name="braces" :size="18" />
         </button>
@@ -233,9 +328,9 @@ async function copy(text: string) {
           v-if="doc && response.id"
           type="button"
           class="btn quiet"
-          title="Save as a file"
-          aria-label="Download"
-          @click="download"
+          title="Download original, including private values"
+          aria-label="Download original"
+          @click="original = 'Download'"
         >
           <AppIcon name="save" :size="18" />
         </button>
@@ -244,13 +339,23 @@ async function copy(text: string) {
           class="btn quiet"
           type="button"
           aria-label="Copy response"
-          title="Copy response"
-          @click="copy(response.body)"
+          title="Copy response with secrets covered"
+          @click="share('clipboard')"
         >
           <AppIcon name="copy" :size="18" />
         </button>
       </div>
     </div>
+    <label v-if="listed && listPath" class="list-choice"
+      >List for table
+      <select class="select" aria-label="List for table" v-model="listPath">
+        <option v-for="[path, list] in lists" :key="path" :value="path">
+          {{ path }} · {{ list.root.kind === 'array' ? list.root.items.length : 0 }} rows
+        </option>
+      </select>
+      <span v-if="lists.size === 100" class="hint">Showing the first 100 lists.</span>
+    </label>
+    <OriginalReview v-if="original" :action="original" @close="original = undefined" @accept="acceptOriginal" />
     <div v-if="downloadProblem" role="alert" class="problem">{{ downloadProblem }}</div>
     <div v-if="problem" role="alert" class="problem">
       {{ problem }} <button type="button" v-if="curl" class="btn" @click="copy(curl)">Copy as cURL</button>
@@ -292,7 +397,7 @@ async function copy(text: string) {
           </button>
         </span>
       </div>
-      <section class="body scroll selectable">
+      <section class="body scroll selectable" @copy="copySelection">
         <p v-if="gathering" class="hint" role="status">Reading the whole answer…</p>
         <AnswerViewer
           v-if="tab === 'Cookies' || (tab === 'Body' && !doc)"
@@ -301,13 +406,26 @@ async function copy(text: string) {
           :tab="tab"
         />
         <template v-else-if="tab === 'Body' && doc">
-          <AnswerTree v-if="tree" v-model:finding="finding" :source="response.body" :doc="doc" @copy="copy" />
+          <AnswerTree
+            v-if="tree"
+            ref="foldedTree"
+            v-model:finding="finding"
+            :source="response.body"
+            :doc="doc"
+            :secrets="secrets"
+            :add-check="addCheck"
+            @copy="copy"
+          />
           <AnswerText v-else v-model:finding="finding" :text="pretty" json />
         </template>
-        <AnswerText v-if="tab === 'Raw'" v-model:finding="finding" :text="response.body" wrap />
+        <template v-if="tab === 'Raw'">
+          <button type="button" class="btn quiet" @click="original = 'Copy'">Copy original</button>
+          <AnswerText v-model:finding="finding" :text="response.body" wrap />
+        </template>
         <iframe v-if="tab === 'Preview'" class="page" sandbox="" title="Preview of the page" :srcdoc="page" />
         <template v-if="tab === 'Table' && table">
           <p class="hint">Showing {{ Math.min(100, table.rows.length) }} of {{ table.rows.length }} rows.</p>
+          <p v-if="showMarkers" class="hint">{{ sheetMarkers }}</p>
           <table>
             <thead>
               <tr>
@@ -316,7 +434,7 @@ async function copy(text: string) {
             </thead>
             <tbody>
               <tr v-for="row in table.rows.slice(0, 100)" :key="row.sourceRow">
-                <td v-for="(cell, i) in row.cells" :key="i">{{ cell }}</td>
+                <td v-for="(cell, i) in row.cells" :key="i">{{ table.kinds && !cell ? 'Missing' : cell }}</td>
               </tr>
             </tbody>
           </table>
@@ -347,6 +465,14 @@ async function copy(text: string) {
           </div>
         </template>
         <AnswerCompare v-if="tab === 'Compare'" :status="response.status" :body="response.body" :others="others" />
+        <ExpectedAnswer
+          v-if="tab === 'Expected' && session"
+          :request="session.request.value"
+          :environment="session.active.value"
+          :status="response.status"
+          :doc="doc"
+          :secrets="secrets ?? []"
+        />
         <template v-if="tab === 'Checks'"
           ><div v-if="!checks.length" class="quick">
             <label>Expected status<input type="number" min="100" max="599" class="input" v-model.number="expected" /></label>
@@ -356,6 +482,10 @@ async function copy(text: string) {
           <p v-if="!checks.length" class="hint">These try one value now. Add checks to the request to keep them.</p>
           <p v-for="(item, i) in checks" :key="i" :class="item.ok ? 'good' : 'bad'">
             {{ item.ok ? 'Passed' : 'Failed' }} · {{ item.label }}
+            <template v-if="item.field !== undefined">
+              · {{ item.detail }}
+              <button type="button" class="btn quiet" @click="showField(item.field)">Show field</button>
+            </template>
           </p>
         </template>
       </section>
@@ -399,6 +529,16 @@ async function copy(text: string) {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+}
+.list-choice {
+  display: flex;
+  flex: none;
+  align-items: center;
+  padding: 4px 12px;
+}
+.list-choice .select {
+  min-width: 0;
+  flex: 1;
 }
 .headline {
   min-height: 52px;

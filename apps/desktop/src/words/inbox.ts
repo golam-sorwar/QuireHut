@@ -11,6 +11,7 @@ export interface WordInput {
   blocks?: Block[];
   picture?: string;
   lettersFrom?: OpenedFile;
+  letterScope?: { sheet?: string; rows?: number[] };
   back?: () => void;
 }
 /** Consumed once by a newly opened tab. No contents in history or settings. */

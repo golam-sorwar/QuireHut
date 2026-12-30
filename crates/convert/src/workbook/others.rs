@@ -205,9 +205,7 @@ pub(super) fn ods(input: impl Read, name: &str, sheet: &str, preview: bool) -> R
         .notices
         .push("Only printable sheets and their saved values are shown. Check formulas in the original file.".into());
     if macros {
-        s.summary
-            .notices
-            .push("Macros are not run. Check the saved values.".into())
+        s.summary.notices.push(super::MACRO_NOTICE.into());
     }
     s.sheet.name = source.name.clone();
     s.sheet.hidden_rows = source

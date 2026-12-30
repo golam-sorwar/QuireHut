@@ -5,6 +5,7 @@ import type { Leaf, Look } from '@/lib/markdown/inline';
 import type { IconName } from '@/lib/icons';
 import type { Span } from '@/lib/markdown/text';
 import { label } from '@/lib/shortcuts';
+import { relative } from '../links/references';
 import { leafAt, relink } from './edits';
 import type FinishedText from './FinishedText.vue';
 import { useReach } from './reach';
@@ -168,6 +169,9 @@ defineExpose({
         <template v-else>
           <span class="address clip selectable" :title="leaf.to">{{ leaf.to }}</span>
           <template v-if="!leaf.address">
+            <button v-if="relative(leaf.to ?? '')" type="button" class="btn quiet text" @click="emit('follow', leaf)">
+              Open note
+            </button>
             <button type="button" class="btn quiet" title="Change the link" aria-label="Change the link" @click="ask">
               <AppIcon name="pen" :size="16" />
             </button>

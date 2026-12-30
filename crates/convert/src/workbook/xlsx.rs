@@ -316,7 +316,7 @@ pub(super) fn read(mut input: impl Read + Seek, name: &str, kind: &str, sheet: &
     }
     let mut names = HashSet::new();
     let mut total = 0u64;
-    let mut macros = false;
+    let mut evidence = super::WorkbookParts::default();
     for i in 0..zip.len() {
         let file = zip.by_index(i).map_err(|_| damaged())?;
         let path = file.name().map_err(|_| damaged())?;
@@ -335,7 +335,7 @@ pub(super) fn read(mut input: impl Read + Seek, name: &str, kind: &str, sheet: &
         if total > UNPACKED {
             return Err(limit());
         }
-        macros |= path.ends_with("vbaProject.bin");
+        evidence.inspect(&path);
     }
     let mut parts = vec![];
     let main = if names.contains("_rels/.rels") {
@@ -354,7 +354,7 @@ pub(super) fn read(mut input: impl Read + Seek, name: &str, kind: &str, sheet: &
         parts.push((part.clone(), small(&mut zip, &part)?));
     }
     let index = ooxml::package(&parts)?;
-    let book = Book::open(&index)?;
+    let book = Book::from_index(Pack::open(&index)?, evidence)?;
     let (info, path) = if sheet.is_empty() {
         book.sheets
             .iter()
@@ -369,11 +369,6 @@ pub(super) fn read(mut input: impl Read + Seek, name: &str, kind: &str, sheet: &
     s.sheet.date_convention = if book.late { "1904" } else { "1900" }.into();
     s.summary.sheets = book.sheets.iter().map(|(info, _)| info.clone()).collect();
     s.summary.notices = book.notices;
-    if macros {
-        s.summary
-            .notices
-            .push("Macros are not run. Check the saved values.".into())
-    }
     let mut layout = Layout {
         path: path.clone(),
         workbook_path: main.clone(),

@@ -6,13 +6,43 @@ import { explain } from '@/lib/format';
 import type { ApiRequest } from '@/bindings/ApiRequest';
 import type { MockRoute } from '@/bindings/MockRoute';
 import { methods, unsafeRoute } from './request';
+import { readJson } from '@/lib/exact_json';
+import { MASKED_SECRET } from '@/lib/devtools';
+import { coveredAnswer } from './cover';
 
-type Activity = { method: string; route: string; status: number };
-type Status = { port: number | null; activity: Activity[] };
+type Activity = { method: string; route: string; status: number; explanation: string };
+type Decision = ({ matched: number; conditions: number } | { reason: 'method' | 'path' | 'condition' }) & {
+  firstMiss?: { route: number; condition: number; source: string } | null;
+};
+type Status = { port: number | null; activity: (Omit<Activity, 'explanation'> & { decision?: Decision })[] };
 type Action = Extract<ApiStudioAsk, { act: 'start' | 'reset' | 'stop' | 'status' }>;
 
 export const mock = reactive({ port: null as number | null, activity: [] as Activity[], busy: false, warning: '' });
 let version = 0;
+
+// Use the server's route order, not the open project's routes or the response status.
+function explanation(decision?: Decision) {
+  if (!decision) return '';
+  const miss = decision.firstMiss;
+  const skipped =
+    miss &&
+    Number.isInteger(miss.route) &&
+    Number.isInteger(miss.condition) &&
+    ['path', 'query', 'header', 'body'].includes(miss.source)
+      ? `Route ${miss.route}: condition ${miss.condition} (${miss.source}) did not match.`
+      : '';
+  if ('reason' in decision) {
+    if (decision.reason === 'method') return 'The path matched, but the method did not.';
+    if (decision.reason === 'path') return 'No route matched the path.';
+    return skipped;
+  }
+  const { matched, conditions } = decision;
+  if (!Number.isInteger(matched) || !Number.isInteger(conditions)) return '';
+  const why = conditions
+    ? `the method, path and ${conditions === 1 ? 'its condition' : `all ${conditions} conditions`}.`
+    : 'the method and path. No conditions.';
+  return `Route ${matched} matched ${why}` + (skipped ? ' ' + skipped : '');
+}
 
 async function update(ask: Action) {
   if (mock.busy) return;
@@ -26,8 +56,12 @@ async function update(ask: Action) {
     const reply = (await call('apiStudio', { ask })) as Status;
     if (current !== version) return;
     mock.port = reply.port;
-    // Keep only route templates and status, never request values.
-    mock.activity = reply.activity.slice(0, 200).map(({ method, route, status }) => ({ method, route, status }));
+    mock.activity = reply.activity.slice(0, 200).map(({ method, route, status, decision }) => ({
+      method,
+      route,
+      status,
+      explanation: explanation(decision),
+    }));
   } catch (error) {
     if (current === version) mock.warning = explain(asError(error)).title;
   } finally {
@@ -50,7 +84,7 @@ export function stop() {
 type Reply = { status: number; body: string; binary?: boolean; more?: boolean; mime?: string };
 
 /** Use the saved address template, never expanded variables or an actual response URL. */
-export function routeFromAnswer(request: ApiRequest, reply: Reply): MockRoute | null {
+export function routeFromAnswer(request: ApiRequest, reply: Reply, secrets: readonly string[] = []): MockRoute | null {
   if (
     reply.binary ||
     reply.more ||
@@ -75,16 +109,19 @@ export function routeFromAnswer(request: ApiRequest, reply: Reply): MockRoute | 
   )
     return null;
   const mime = (reply.mime ?? '').split(';', 1)[0]?.trim().toLowerCase();
+  const doc = readJson(reply.body);
+  const body = coveredAnswer(reply.body, doc, secrets);
+  if (body.includes(MASKED_SECRET) || body.includes('{{')) return null;
   const route: MockRoute = {
     method: request.method,
     path,
     status: reply.status,
     delay: 0,
-    body: reply.body,
+    body,
     table: null,
     headers: [],
   };
-  if (mime && /^(application\/(?:[\w.+-]+\+)?(?:json|xml)|text\/(?:plain|csv|xml))$/.test(mime)) {
+  if (mime && /^(application\/(?:json|xml)|text\/(?:plain|csv|xml))$/.test(mime)) {
     route.headers.push({ kind: 'plain', name: 'Content-Type', value: mime });
   }
   return unsafeRoute(route) ? null : route;
