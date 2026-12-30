@@ -67,7 +67,7 @@ pub fn render_svg(b: &[u8], at_least: Option<u32>, warn: &mut Vec<Warning>) -> R
     )?))
 }
 
-fn escape(s: &str) -> String {
+pub(crate) fn escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
@@ -313,7 +313,7 @@ pub fn picture(pic: &mut Picture, top: &DynamicImage, op: &Operation) -> Result<
 }
 
 /// A copy with as many bits as `like`, which blending needs.
-fn matched(i: &DynamicImage, like: &DynamicImage) -> DynamicImage {
+pub(crate) fn matched(i: &DynamicImage, like: &DynamicImage) -> DynamicImage {
     if matches!(like, DynamicImage::ImageRgba16(_)) {
         DynamicImage::ImageRgba16(i.to_rgba16())
     } else {
@@ -321,7 +321,7 @@ fn matched(i: &DynamicImage, like: &DynamicImage) -> DynamicImage {
     }
 }
 
-fn lay(pic: &mut Picture, layer: RgbaImage) -> Result<()> {
+pub(crate) fn lay(pic: &mut Picture, layer: RgbaImage) -> Result<()> {
     let layer = DynamicImage::ImageRgba8(layer);
     pic.map(|i| {
         let mut o = i.clone();

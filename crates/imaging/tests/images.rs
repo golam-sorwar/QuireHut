@@ -585,6 +585,7 @@ fn shapes_scale_with_the_picture() {
             width: 0.04,
             fill: fill.map(Into::into),
             opacity: 1.0,
+            text: None,
         };
         ff_imaging::apply(
             &mut p,
