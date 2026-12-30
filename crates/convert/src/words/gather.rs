@@ -18,7 +18,7 @@ use std::collections::HashMap;
 
 /// Longest text of the document itself, as in the editor.
 const MAIN: usize = 12 << 20;
-/// Longest footnote.
+/// Longest footnote. The end of a longer one is left out, and the preview says so.
 const NOTE: usize = 4_096;
 
 /// What a style says about the words that have it.
@@ -59,8 +59,8 @@ struct Reader<'p, 'b> {
     looks: HashMap<String, Look>,
     lists: Lists,
     hidden: Hidden,
-    /// Footnotes and endnotes by their number. Endnotes have `true`.
-    notes: HashMap<(bool, i64), String>,
+    /// Footnotes and endnotes by their number, and whether the end of one is missing. Endnotes have `true`.
+    notes: HashMap<(bool, i64), (String, bool)>,
     /// Text boxes that stand in the paragraph being read. They follow it.
     boxes: Vec<roxmltree::NodeId>,
 }
@@ -112,7 +112,13 @@ pub(crate) fn word(bytes: &[u8]) -> Result<Flow> {
                         words.push_str(t.text().unwrap_or_default());
                     }
                 }
-                notes.insert((*end, id), words.trim().chars().take(NOTE).collect());
+                let words = words.trim();
+                let kept = words
+                    .char_indices()
+                    .nth(NOTE)
+                    .map(|(at, _)| format!("{}…", &words[..at]));
+                let cut = kept.is_some();
+                notes.insert((*end, id), (kept.unwrap_or_else(|| words.to_owned()), cut));
             }
         }
     }
@@ -320,7 +326,10 @@ impl Reader<'_, '_> {
                     let note = n
                         .whole("id")
                         .and_then(|id| self.notes.get(&(name == "endnoteReference", id)));
-                    if let Some(note) = note.filter(|n| !n.is_empty()).cloned() {
+                    if let Some((note, cut)) = note.filter(|n| !n.0.is_empty()).cloned() {
+                        if cut {
+                            self.flow.left.add("the end of notes with more than 4,096 letters");
+                        }
                         self.flow.say(out, piece(std::mem::take(&mut text)))?;
                         let reference = Piece {
                             footnote: Some(note),

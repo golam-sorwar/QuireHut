@@ -99,6 +99,7 @@ The [everyday page](limits.md) lists the limits people meet. This one names ever
 | 24 column groups per summary | display | `crates/convert/src/workbook/summary.rs` `WIDTH: usize = 24` | Choose fewer columns |
 | 32 MiB note import | safety measure | `crates/convert/src/notes_import.rs` `MAX: usize = 32 << 20` | Split the export |
 | 1,000 rows and 50 columns per table in an imported file | safety measure | `crates/convert/src/words/flow.rs` `ROWS: usize = 1_000` and `COLUMNS: usize = 50` | Open the file as a spreadsheet |
+| 4,096 letters per footnote of an imported Word file | safety measure | `crates/convert/src/words/gather.rs` `NOTE: usize = 4_096` | Copy the rest of the footnote by hand |
 | 2 MiB of text per imported file | safety measure | `crates/convert/src/words/flow.rs` `BODY: usize = 2 << 20` | Split the file |
 | 12 MiB of Word text with its marks per imported file | safety measure | `crates/convert/src/words/gather.rs` `MAIN: usize = 12 << 20` | Split the file |
 | 256 MiB per unpacked Office file and 1 GiB together per import | safety measure | `crates/convert/src/notes_import/files.rs` `UNPACKED: u64 = 256 << 20` and `ROOM: u64 = 1 << 30` | Import fewer files at a time |

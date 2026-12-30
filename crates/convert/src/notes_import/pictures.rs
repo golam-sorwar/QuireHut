@@ -2,6 +2,7 @@
 use ff_imaging::{
     decode::{decode, sniff, Source},
     geometry::orient,
+    metadata::frame_count,
 };
 use image::{DynamicImage, ImageFormat, ImageReader};
 use std::{borrow::Cow, io::Cursor};
@@ -15,6 +16,10 @@ fn write(image: &DynamicImage, format: ImageFormat) -> Option<Vec<u8>> {
     let mut out = Cursor::new(vec![]);
     image.write_to(&mut out, format).ok()?;
     Some(out.into_inner())
+}
+/// Whether it is made of several pictures that follow each other.
+pub(super) fn moves(data: &[u8]) -> bool {
+    matches!(sniff(data), Some(Source::Raster(format)) if frame_count(data, format) > 1)
 }
 /// The picture as it is when a note can hold it, or a copy as PNG or JPEG that is small enough.
 pub(super) fn fit<'a>(data: &'a [u8], spent: &mut u64) -> Option<(&'static str, Cow<'a, [u8]>)> {
