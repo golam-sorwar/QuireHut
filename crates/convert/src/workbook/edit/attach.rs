@@ -109,6 +109,27 @@ pub(super) fn beside_sheet(
     };
     Ok((path, rels))
 }
+/// Takes a part out of the workbook, with its kind and the relations of its own. Gives back what the file has of it.
+pub(super) fn forget(book: &mut Book, changed: &mut HashMap<String, String>, path: &str) -> Result<Vec<String>> {
+    let types = part(book, changed, TYPES)?;
+    let own = format!("/{path}");
+    let doc = tree(&types)?;
+    let kinds = doc.root_element().kids("Override");
+    let gone = kinds
+        .filter(|o| o.at("PartName").is_some_and(|p| p.eq_ignore_ascii_case(&own)))
+        .map(|o| (o.range(), String::new()));
+    changed.insert(TYPES.into(), patch(&types, gone.collect())?);
+    let mut removed = vec![];
+    for name in [path.to_owned(), beside(path)?] {
+        changed.remove(&name);
+        // One that was only made in this change is not in the file yet.
+        if let Some(name) = book.pack.written(&name) {
+            changed.remove(&name);
+            removed.push(name);
+        }
+    }
+    Ok(removed)
+}
 fn parts(book: &mut Book, changed: &HashMap<String, String>, sheet: &str) -> Result<Parts> {
     let (path, rels) = beside_sheet(book, changed, sheet)?;
     let mut found = Parts {

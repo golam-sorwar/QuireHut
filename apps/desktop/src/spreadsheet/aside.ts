@@ -68,6 +68,8 @@ export interface SheetTable {
   last: boolean;
   /** It is filled from somewhere else, such as a database. */
   linked: boolean;
+  /** Excel has buttons that filter it. */
+  slicers: boolean;
 }
 /** The colours of a ready-made table, as they are in this workbook. */
 export interface TableLook {

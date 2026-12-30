@@ -35,6 +35,7 @@ pub use picture::{units, Frame, How, Media, MOST as PICTURES, WORDS};
 mod rename;
 pub use rename::rename_sheets;
 mod rules;
+mod slicers;
 mod structure;
 use calculate::Data;
 pub(crate) use structure::{

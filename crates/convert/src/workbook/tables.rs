@@ -30,6 +30,8 @@ pub(super) struct Table {
     pub marks: [bool; 3],
     /// It is filled from somewhere else, such as a database.
     pub linked: bool,
+    /// The number by which other parts of the workbook know it.
+    pub id: Option<u32>,
 }
 impl Table {
     pub fn read(root: El) -> Option<Self> {
@@ -49,6 +51,7 @@ impl Table {
             look: style.and_then(|s| s.at("name")).unwrap_or("").to_owned(),
             marks: ["showRowStripes", "showFirstColumn", "showLastColumn"].map(mark),
             linked: root.at("tableType").is_some_and(|t| t != "worksheet"),
+            id: root.at("id").and_then(|i| i.trim().parse().ok()),
             columns,
         };
         (table.columns.len() == d - b + 1 && a + usize::from(table.heads) + usize::from(table.totals) <= c + 1)
@@ -158,9 +161,21 @@ pub(super) struct Tables {
     /// The looks of the tables of the sheet, and then those that can be chosen, in the colours of this workbook.
     looks: Vec<Look>,
     offered: usize,
+    /// The numbers of the tables that have a slicer of Excel.
+    sliced: HashSet<u32>,
+}
+/// The numbers of the tables that these parts filter. One that can't be read counts for none.
+pub(super) fn sliced(parts: impl Iterator<Item = String>) -> HashSet<u32> {
+    let mut out = HashSet::new();
+    for text in parts {
+        let Ok(doc) = tree(&text) else { continue };
+        let own = doc.descendants().filter(|n| n.is("tableSlicerCache"));
+        out.extend(own.filter_map(|n| n.at("tableId")?.trim().parse::<u32>().ok()));
+    }
+    out
 }
 impl Tables {
-    pub fn read<'a>(parts: impl Iterator<Item = &'a str>, formats: &Formats) -> Self {
+    pub fn read<'a>(parts: impl Iterator<Item = &'a str>, formats: &Formats, sliced: HashSet<u32>) -> Self {
         let read = |text: &str| Table::read(tree(text).ok()?.root_element());
         let mut list: Vec<Table> = parts.take(MOST).filter_map(read).collect();
         list.sort_by_key(|t| t.area);
@@ -188,12 +203,18 @@ impl Tables {
                 looks.extend(look(table.look.clone()));
             }
         }
-        Self { list, looks, offered }
+        Self {
+            list,
+            looks,
+            offered,
+            sliced,
+        }
     }
     pub fn summary(&self) -> Value {
         let one = |t: &Table| {
             json!({"name":t.name,"area":t.area,"headings":t.heads,"totals":t.totals,"columns":t.columns,
-                "look":t.look,"bands":t.marks[0],"first":t.marks[1],"last":t.marks[2],"linked":t.linked})
+                "look":t.look,"bands":t.marks[0],"first":t.marks[1],"last":t.marks[2],"linked":t.linked,
+                "slicers":t.id.is_some_and(|id| self.sliced.contains(&id))})
         };
         json!({"list":self.list.iter().map(one).collect::<Vec<_>>(),"looks":self.looks[..self.offered]})
     }
