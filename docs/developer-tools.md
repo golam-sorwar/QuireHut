@@ -311,7 +311,7 @@ For **GraphQL**, choose it as the body type and press **Schema → Read fields f
 1. Open **Sample data → Create linked tables**. Choose **Generate rows** to make 50 customers and 80 orders. Check that the orders refer to customer numbers. Reuse the same starting number to repeat a sample.
 2. In **Mock server**, choose **Add table routes** for customers. Choose **Start server**. A port of zero lets QuireHut find a free one.
 3. In **Requests**, choose **GET → Use server address → Send request**. Check the status, time, size and response headers. For a field check, open **Checks** in the answer and enter `0.id` and the first customer’s number.
-4. Choose **Open as table** for an array of records or **Open in JSON Studio** to explore the result. Return to **Mock server** to **Reset data** or **Stop server**.
+4. Choose **Open as table** for an array of records or **Open in JSON Studio** to explore the result. Return to **Mock server** to **Reset scenario** or **Stop server**.
 
 Create mock routes from an OpenAPI import or a response. Add conditions on the path, query, headers or body. Put specific rules first because the first match wins. Other programs on this computer can contact a running mock server. Use made-up data. Changes to records last until you reset or stop it.
 
