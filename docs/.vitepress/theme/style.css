@@ -394,27 +394,28 @@ html:has(.q-search[open]) { overflow: hidden }
   18%, 78% { opacity: 1 }
   100% { transform: translate3d(14px, 0, 0); opacity: 0 }
 }
-/* The footer stands outside the part of the page that holds the button. */
-:root:has(.q-paused) .q-footer::before,
-:root:has(.q-paused) .q-footer::after,
-.q-paused,
-.q-paused *,
-.q-paused *::before,
-.q-paused *::after {
+/* The button stands on the home page and counts for every page. */
+:root.q-still :is(.welcome, .q-head, .q-footer),
+:root.q-still :is(.welcome, .q-head, .q-footer)::before,
+:root.q-still :is(.welcome, .q-head, .q-footer)::after,
+:root.q-still .welcome *,
+:root.q-still .welcome *::before,
+:root.q-still .welcome *::after {
   animation-play-state: paused !important;
 }
+/* Paused before it has arrived, the house would never be seen. */
+:root.q-still .q-piece { animation: none }
 .q-motion {
   position: absolute;
+  top: 14px;
   right: 16px;
-  bottom: 14px;
-  display: inline-flex;
-  align-items: center;
-  min-height: 36px;
-  padding: 0 13px;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
   border: 1px solid var(--qh-border);
   border-radius: 999px;
-  font-size: 12.5px;
-  font-weight: 600;
   color: var(--qh-ink-muted);
   background: color-mix(in srgb, var(--qh-bg) 88%, transparent);
   cursor: pointer;
@@ -946,7 +947,6 @@ html:has(.q-search[open]) { overflow: hidden }
   .q-hero { padding: 20px 0 46px }
   .q-house { height: 420px }
   .q-house > svg { top: 64px; width: 820px; opacity: .16 }
-  .q-motion { right: 12px; bottom: 8px }
   .q-hero-badge { margin-bottom: 12px; font-size: 11.5px; padding: 4px 10px 4px 4px; gap: 6px }
   .q-hero-badge span:nth-child(2) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
   .q-hero h1 { margin-bottom: 10px; font-size: clamp(28px, 8vw, 34px) }
@@ -1003,4 +1003,11 @@ html:has(.q-search[open]) { overflow: hidden }
 @keyframes q-appear { from { opacity: 0; transform: translateY(8px) } }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; transition-duration: 0s !important; animation-duration: 0s !important }
+}
+/* Phones have no room for the button, and a person may have asked for less motion. The backgrounds stand still. */
+@media (max-width: 767px), (prefers-reduced-motion: reduce) {
+  .q-motion, .q-sheet { display: none }
+  .q-backdrop, .q-piece, .q-sheen, .q-spark, .q-flow li + li::after, .q-home li + li::after,
+  :is(.q-private, .q-dev-compact, .q-head, .q-footer)::before,
+  :is(.q-private, .q-head, .q-footer)::after { animation: none !important }
 }

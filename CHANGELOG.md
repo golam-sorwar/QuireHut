@@ -5,7 +5,7 @@
 - Before updating from 1.3.0 or 1.3.1, copy important addresses, save drafts and articles as files and close Browser. Public builds after 1.3.1 disable Browser and Reader Mode on every system. Saved bookmarks, tab addresses and preferences stay on your computer, but you cannot manage them in Browser. Only compatible local trials on Linux and Windows let you enable Browser.
 - Give pages more room in Browser trials. Flat tabs use a solid underline for the active tab. Search open tabs, right-click tabs for actions and use **More → Browser settings** for the theme, search engine, shortcuts, bookmarks bar and Reader layout.
 - Update intact copies of the Browser guide from 1.3.0 and 1.3.1 without asking for a repair. A disabled or removed guide stays that way.
-- The website’s home page has a calm moving background again: the house of the logo, with cards for the kinds of files QuireHut opens. **Pause motion** stops it, and it stays still when your system asks for less motion.
+- The website’s home page has a calm moving background again: the house of the logo, with cards for the kinds of files QuireHut opens. The button at the top right stops it on every page. It stands still on phones and when your system asks for less motion.
 - Keep the open article in view if Browser cannot save a bookmark. Leave rejected sources and likely private headings out of suggested Studio filenames.
 - Keep saved Browser data when disabling Browser or resetting feature settings. Reset leaves Browser off. Writing Assistant remains independently available for offline edits in Markdown Studio.
 - Show eligible older bookmarks without rewriting a list that contains hidden addresses. Skip duplicate address suggestions when moving through them with the arrow keys.
