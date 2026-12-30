@@ -18,7 +18,7 @@ Write structured documents, project plans and technical reports beside a live pr
 
 ## Publish Markdown to PDF, Word or HTML {#convert-markdown-to-pdf}
 
-- **Tool:** **File → Print or save as PDF…** or **Save in another format…** in Markdown Studio, or **All tools → Markdown to PDF**
+- **Tool:** the arrow beside **Save** in Markdown Studio, then **Print or save as PDF…** or **Save in another format…**. Or use **All tools → Markdown to PDF**
 - **Input / output:** `.md`, `.markdown`, `.mdown` + local pictures/data files → tagged PDF, Word (`.docx`), static web page, page images or SVG drawings
 
 1. Open **Markdown to PDF**, add your source file and pick your target format under **Make**.

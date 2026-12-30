@@ -252,7 +252,7 @@ for (const query of ['combine files', 'one file', 'merge into one file', 'online
   const [notice] = searchCatalog({ query }).unsupportedNotices
   if (notice) throw new Error(`Searching “${query}” says: ${notice.title}`)
 }
-for (const [query, id] of [['join pdf', 'merge-split-pdf'], ['combine files', 'merge-split-pdf'], ['delete pages', 'merge-split-pdf'], ['add signature', 'fill-sign-pdf'], ['crop video', 'video-audio-tools'], ['m4a', 'video-audio-tools'], ['blur face', 'compress-convert-image']]) {
+for (const [query, id] of [['join pdf', 'merge-split-pdf'], ['combine files', 'merge-split-pdf'], ['combine files into one pdf', 'merge-split-pdf'], ['delete pages', 'merge-split-pdf'], ['add signature', 'fill-sign-pdf'], ['crop video', 'video-audio-tools'], ['m4a', 'video-audio-tools'], ['blur face', 'compress-convert-image']]) {
   if (searchCatalog({ query }).supported[0]?.id !== id) throw new Error(`Searching “${query}” does not find ${id} first`)
 }
 const searchAssertions = [

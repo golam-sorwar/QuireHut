@@ -17,7 +17,7 @@ Keep private Markdown notes in a folder you choose, manage checklists and repeat
 4. For a reminder, choose **Remind me**, then **Pick a date** and **Save reminder**. The reminder opens your note.
 5. Deleted notes stay recoverable under **Deleted**, and earlier edits remain accessible from version history.
 
-**A letter with a date to remember:** open it in [Document Studio](documents.md), look for the date, choose **New note** and write the date down. Then set the reminder as above.
+**A letter with a date to remember:** open it in [Document Studio](documents.md), look for the date, then choose **New note** on **Home** and write the date down. Then set the reminder as above.
 
 ## Tasks, reminders & importing notes {#tasks-and-imports}
 

@@ -94,7 +94,7 @@ function matchUnsupported(qNorm, qCompact) {
   )
 }
 
-const LITTLE = new Set(['a', 'an', 'the', 'to', 'of', 'in', 'on', 'for', 'from', 'with', 'my', 'and', 'or', 'how', 'do', 'i', 'can', 'is'])
+const LITTLE = new Set(['a', 'an', 'the', 'to', 'of', 'in', 'on', 'for', 'from', 'with', 'my', 'and', 'or', 'how', 'do', 'i', 'can', 'is', 'into', 'one'])
 
 // `version` and `items` let the checks ask about an earlier release or a feature that does not exist yet.
 export function searchCatalog({
