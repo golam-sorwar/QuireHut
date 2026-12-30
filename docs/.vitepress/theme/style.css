@@ -262,23 +262,128 @@ html:has(.q-search[open]) { overflow: hidden }
   overflow: hidden;
   padding: clamp(36px, 4.5vw, 60px) 0 56px;
   text-align: center;
-  background: var(--qh-bg);
+  background: linear-gradient(180deg, var(--qh-bg) 0%, color-mix(in srgb, var(--q-mint) 12%, var(--qh-bg)) 48%, var(--qh-surface) 100%);
   border-bottom: 1px solid var(--qh-border);
+}
+.dark .q-hero {
+  background: linear-gradient(180deg, var(--qh-bg) 0%, #0d2621 52%, var(--qh-bg) 100%);
 }
 .q-backdrop {
   position: absolute;
-  inset: 0;
-  z-index: -1;
+  inset: -12% -8%;
+  z-index: -2;
   pointer-events: none;
   background:
-    radial-gradient(ellipse 72% 46% at 50% 0%, color-mix(in srgb, var(--q-mint) 16%, transparent), transparent 72%),
-    linear-gradient(180deg, transparent 55%, var(--qh-surface) 100%);
+    radial-gradient(ellipse 56% 42% at 24% 12%, color-mix(in srgb, var(--q-mint) 22%, transparent), transparent 70%),
+    radial-gradient(ellipse 46% 36% at 80% 18%, color-mix(in srgb, var(--q-amber) 14%, transparent), transparent 72%);
+  will-change: transform, opacity;
+  animation: q-glow-drift 16s ease-in-out infinite alternate;
 }
 .dark .q-backdrop {
   background:
-    radial-gradient(ellipse 72% 46% at 50% 0%, color-mix(in srgb, var(--q-mint) 12%, transparent), transparent 72%),
-    linear-gradient(180deg, transparent 55%, var(--qh-surface) 100%);
+    radial-gradient(ellipse 56% 42% at 24% 12%, color-mix(in srgb, var(--q-mint) 16%, transparent), transparent 70%),
+    radial-gradient(ellipse 46% 36% at 80% 18%, color-mix(in srgb, var(--q-amber) 10%, transparent), transparent 72%);
 }
+
+/* Home: the logo as a house around the words, with drifting file cards along the outer edges. */
+.q-house {
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: -1;
+  height: 900px;
+  overflow: hidden;
+  pointer-events: none;
+  mask-image: linear-gradient(#000 58%, transparent);
+}
+.q-house > svg {
+  position: absolute;
+  top: 56px;
+  left: 50%;
+  width: max(1640px, 114vw);
+  height: auto;
+  overflow: visible;
+  translate: -50% 0;
+  opacity: .22;
+}
+.dark .q-house > svg { opacity: .28 }
+.q-piece {
+  will-change: transform, opacity;
+  animation: q-build 1.1s cubic-bezier(.2, .8, .2, 1) backwards, q-breathe 9s ease-in-out 1.1s infinite alternate;
+}
+.q-piece-1 { --from: -84px, -64px; --to: -7px, -5px }
+.q-piece-2 { --from: 84px, -64px; --to: 7px, -5px; animation-delay: .1s, 1.2s }
+.q-piece-3 { --from: -84px, 56px; --to: -7px, 5px; animation-delay: .2s, 1.3s }
+.q-piece-4 { --from: 84px, 56px; --to: 7px, 5px; animation-delay: .3s, 1.4s }
+.q-sheen { opacity: .2; animation: q-sheen 6s ease-in-out infinite alternate }
+.q-sheet {
+  position: absolute;
+  top: 230px;
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 4px;
+  width: 62px;
+  height: 78px;
+  margin-left: -18px;
+  border-radius: 12px 20px 12px 12px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--q-navy);
+  background: #ffffffeb;
+  box-shadow: 0 0 0 1px #1b263b14, 0 14px 28px -14px #1b263b52;
+  opacity: .62;
+  will-change: transform, opacity;
+  animation: q-drift 17s linear infinite;
+}
+.dark .q-sheet {
+  color: var(--qh-ink);
+  background: #141c2bd9;
+  box-shadow: 0 0 0 1px #ffffff1a, 0 14px 28px -14px #000b;
+  opacity: .56;
+}
+.q-sheet.is-forest svg { color: var(--q-forest) }
+.dark .q-sheet.is-forest svg { color: var(--q-mint) }
+.q-sheet.is-amber svg { color: #c77400 }
+.dark .q-sheet.is-amber svg { color: var(--q-amber) }
+@keyframes q-build { from { transform: translate(var(--from)); opacity: 0 } }
+@keyframes q-breathe { to { transform: translate(var(--to)) } }
+@keyframes q-sheen { to { opacity: .42 } }
+@keyframes q-drift {
+  0% { transform: translate3d(0, -340px, 0) rotate(-8deg); opacity: 0 }
+  12% { opacity: .62 }
+  35% { transform: translate3d(14px, -120px, 0) rotate(5deg) }
+  65% { transform: translate3d(-8px, 90px, 0) rotate(-5deg) }
+  82% { opacity: .62 }
+  100% { transform: translate3d(12px, 380px, 0) rotate(7deg); opacity: 0 }
+}
+@keyframes q-glow-drift {
+  0% { transform: translate3d(-1.5%, -1%, 0) scale(1); opacity: .88 }
+  100% { transform: translate3d(1.5%, 1.5%, 0) scale(1.04); opacity: 1 }
+}
+@keyframes q-ambient-float {
+  0% { transform: translate3d(0, 0, 0) scale(1) }
+  100% { transform: translate3d(-14px, 12px, 0) scale(1.04) }
+}
+.q-paused :is(.q-backdrop, .q-piece, .q-sheen, .q-sheet, .q-private::before, .q-private::after, .q-dev-compact::before) {
+  animation-play-state: paused !important;
+}
+.q-motion {
+  position: absolute;
+  right: 16px;
+  bottom: 14px;
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  padding: 0 13px;
+  border: 1px solid var(--qh-border);
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--qh-ink-muted);
+  background: color-mix(in srgb, var(--qh-bg) 88%, transparent);
+  cursor: pointer;
+}
+.q-motion:hover { border-color: var(--qh-accent); color: var(--qh-ink) }
 .q-hero-badge {
   display: inline-flex;
   align-items: center;
@@ -486,9 +591,36 @@ html:has(.q-search[open]) { overflow: hidden }
 
 /* Home: what stays on the computer */
 .q-private-wrap { margin-top: clamp(56px, 8vw, 100px) }
-.q-private { position: relative; overflow: hidden; display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: clamp(28px, 5vw, 64px); align-items: center; padding: clamp(26px, 5vw, 64px); border-radius: 32px; color: #dcf3e6; background: var(--q-forest) }
-.q-private::before { content: ''; position: absolute; right: -90px; top: -110px; width: 460px; height: 340px; background: var(--q-mint); opacity: .22; clip-path: polygon(0 0, 46% 0, 100% 52%, 100% 100%, 62% 100%, 62% 66%) }
-.q-private > * { position: relative }
+.q-private { position: relative; isolation: isolate; overflow: hidden; display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: clamp(28px, 5vw, 64px); align-items: center; padding: clamp(26px, 5vw, 64px); border-radius: 32px; color: #dcf3e6; background: var(--q-forest) }
+.q-private::before {
+  content: '';
+  position: absolute;
+  right: -90px;
+  top: -110px;
+  z-index: 0;
+  pointer-events: none;
+  width: 460px;
+  height: 340px;
+  background: var(--q-mint);
+  opacity: .22;
+  clip-path: polygon(0 0, 46% 0, 100% 52%, 100% 100%, 62% 100%, 62% 66%);
+  will-change: transform;
+  animation: q-ambient-float 13s ease-in-out infinite alternate;
+}
+.q-private::after {
+  content: '';
+  position: absolute;
+  left: -12%;
+  bottom: -24%;
+  z-index: 0;
+  pointer-events: none;
+  width: 55%;
+  height: 65%;
+  background: radial-gradient(circle, color-mix(in srgb, var(--q-mint) 24%, transparent), transparent 68%);
+  will-change: transform, opacity;
+  animation: q-glow-drift 15s ease-in-out infinite alternate-reverse;
+}
+.q-private > * { position: relative; z-index: 1 }
 .q-private h2 { color: #fff; text-wrap: balance }
 .q-private > div > p { margin: 18px 0 28px; font-size: 17.5px; line-height: 1.6 }
 .q-private .q-actions { justify-content: flex-start; margin: 0 }
@@ -521,7 +653,20 @@ html:has(.q-search[open]) { overflow: hidden }
 .q-answers aside small { font-size: 13.5px; color: var(--vp-c-text-2) }
 
 /* Home: developers (compact overview; full CLI examples live on /cli.html) */
-.q-dev-compact { padding: clamp(36px, 5vw, 56px) 0; border-top: 1px solid var(--qh-border); background: var(--qh-surface) }
+.q-dev-compact { position: relative; isolation: isolate; overflow: hidden; padding: clamp(36px, 5vw, 56px) 0; border-top: 1px solid var(--qh-border); background: var(--qh-surface) }
+.q-dev-compact::before {
+  content: '';
+  position: absolute;
+  inset: -16% -10%;
+  z-index: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse 46% 52% at 15% 20%, color-mix(in srgb, var(--q-mint) 14%, transparent), transparent 72%),
+    radial-gradient(ellipse 42% 48% at 86% 78%, color-mix(in srgb, var(--q-amber) 11%, transparent), transparent 74%);
+  will-change: transform, opacity;
+  animation: q-glow-drift 18s ease-in-out infinite alternate;
+}
+.q-dev-compact > .q-wrap { position: relative; z-index: 1 }
 .q-dev-links { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-top: 20px }
 .q-dev-links a { display: grid; gap: 4px; height: 100%; align-content: start; padding: 18px; border: 1px solid var(--qh-border); border-radius: 16px; background: var(--qh-bg); transition: border-color .2s, box-shadow .2s }
 .q-dev-links a:hover { border-color: var(--qh-accent); box-shadow: var(--q-shadow) }
@@ -538,9 +683,10 @@ html:has(.q-search[open]) { overflow: hidden }
 .welcome .vp-doc details[open] summary::after { transform: rotate(45deg) }
 .welcome .vp-doc details p { padding-bottom: 16px }
 
-/* Guide pages: calm, structured header banner */
+/* Guide pages: calm, structured header banner with subtle ambient background motion */
 .q-head {
   position: relative;
+  isolation: isolate;
   overflow: hidden;
   padding: clamp(24px, 3.5vw, 36px);
   border: 1px solid color-mix(in srgb, var(--q-mint) 26%, var(--q-forest));
@@ -552,10 +698,29 @@ html:has(.q-search[open]) { overflow: hidden }
 .q-head::before {
   content: '';
   position: absolute;
-  inset: 0;
+  inset: -18% -10%;
   z-index: 0;
   pointer-events: none;
-  background: radial-gradient(circle at 92% 12%, color-mix(in srgb, var(--q-mint) 22%, transparent), transparent 52%);
+  background:
+    radial-gradient(circle at 88% 18%, color-mix(in srgb, var(--q-mint) 28%, transparent), transparent 48%),
+    radial-gradient(circle at 14% 88%, color-mix(in srgb, var(--q-amber) 14%, transparent), transparent 44%);
+  will-change: transform, opacity;
+  animation: q-glow-drift 14s ease-in-out infinite alternate;
+}
+.q-head::after {
+  content: '';
+  position: absolute;
+  right: -46px;
+  bottom: -64px;
+  z-index: 0;
+  pointer-events: none;
+  width: 260px;
+  height: 190px;
+  background: var(--q-mint);
+  opacity: .12;
+  clip-path: polygon(0 0, 46% 0, 100% 52%, 100% 100%, 62% 100%, 62% 66%);
+  will-change: transform;
+  animation: q-ambient-float 13s ease-in-out infinite alternate;
 }
 .q-head > * { position: relative; z-index: 1 }
 .vp-doc .q-head h1 { margin: 10px 0 0; color: #fff; font-size: clamp(28px, 4vw, 42px); font-weight: 700; line-height: 1.12; letter-spacing: -.035em; text-wrap: balance }
@@ -605,7 +770,19 @@ html:has(.q-search[open]) { overflow: hidden }
 .vp-doc div[class*='language-'] pre { tab-size: 2 }
 
 /* Footer */
-.q-footer { position: relative; z-index: calc(var(--vp-z-index-sidebar) + 1); color: #d3eede; background: var(--q-forest); padding: 48px 0 28px }
+.q-footer { position: relative; isolation: isolate; overflow: hidden; z-index: calc(var(--vp-z-index-sidebar) + 1); color: #d3eede; background: var(--q-forest); padding: 48px 0 28px }
+.q-footer::before {
+  content: '';
+  position: absolute;
+  inset: -20% -10%;
+  z-index: -1;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse 46% 48% at 86% 14%, color-mix(in srgb, var(--q-mint) 18%, transparent), transparent 68%),
+    radial-gradient(ellipse 38% 44% at 10% 88%, color-mix(in srgb, var(--q-amber) 11%, transparent), transparent 70%);
+  will-change: transform, opacity;
+  animation: q-glow-drift 18s ease-in-out infinite alternate;
+}
 .q-footer-cta { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 20px; padding-bottom: 36px; border-bottom: 1px solid #ffffff2e }
 .q-footer-title { font-size: clamp(24px, 3vw, 34px); font-weight: 800; letter-spacing: -.035em; line-height: 1.2; color: #fff }
 .q-footer-links { display: grid; grid-template-columns: 1.5fr repeat(4, minmax(0, 1fr)); gap: 28px; padding-block: 36px }
@@ -633,8 +810,12 @@ html:has(.q-search[open]) { overflow: hidden }
   .VPNavBar.has-sidebar .q-nav-toggle { width: 22px }
   .q-nav-download svg { display: none }
 }
+@media (max-width: 1279px) {
+  .q-sheet:is(:nth-of-type(2), :nth-of-type(6), :nth-of-type(7)) { display: none }
+}
 @media (max-width: 1023px) {
   .q-promises { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+  .q-sheet { display: none }
   .q-tabs { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px }
   .q-tabs button { flex: 0 1 auto; justify-content: center; padding: 0 14px }
   .q-scene { display: none }
@@ -673,7 +854,10 @@ html:has(.q-search[open]) { overflow: hidden }
   .VPDoc { padding-top: 20px !important }
   .q-actions { gap: 10px; margin: 16px 0 10px }
   .q-actions .q-button { width: 100%; min-height: 46px }
-  .q-hero { padding: 20px 0 28px }
+  .q-hero { padding: 20px 0 46px }
+  .q-house { height: 420px }
+  .q-house > svg { top: 64px; width: 820px; opacity: .16 }
+  .q-motion { right: 12px; bottom: 8px }
   .q-hero-badge { margin-bottom: 12px; font-size: 11.5px; padding: 4px 10px 4px 4px; gap: 6px }
   .q-hero-badge span:nth-child(2) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
   .q-hero h1 { margin-bottom: 10px; font-size: clamp(28px, 8vw, 34px) }

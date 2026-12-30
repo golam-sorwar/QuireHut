@@ -29,6 +29,7 @@ const current = ref('pdf')
 const controls = ref()
 const split = ref(50)
 const isPhone = ref(false)
+const paused = ref(false)
 const copyState = ref('')
 let copyTimer
 
@@ -113,7 +114,7 @@ const help = [
 </script>
 
 <template>
-  <main class="welcome">
+  <main class="welcome" :class="{ 'q-paused': paused }">
     <section class="q-hero" aria-labelledby="welcome">
       <HeroScene />
       <div class="q-wrap">
@@ -224,6 +225,9 @@ const help = [
           <a v-for="[id, name, , anchor] in tools" v-show="current === id" :key="id" :href="withBase(anchor)">Open the {{ name }} guide<Icon name="arrow" :size="16" /></a>
         </p>
       </div>
+      <button type="button" class="q-motion" :aria-pressed="paused" @click="paused = !paused">
+        {{ paused ? 'Play background motion' : 'Pause motion' }}
+      </button>
     </section>
 
     <ul class="q-promises q-wrap" aria-label="What you can count on">
