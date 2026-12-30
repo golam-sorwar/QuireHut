@@ -5,6 +5,6 @@ import type { CareSpaceForecast } from "./CareSpaceForecast";
 
 export type CareMonitorStatus = { settings: CareMonitorSettings, revision: number, running: boolean, error: boolean, lowSpace: boolean, homeLowSpace?: boolean, highCpu: boolean, lastWeeklyAt?: number, 
 /**
- * What a weekly check that is due waits for: "work", "quiet", "power" or "space".
+ * What a weekly check that is due waits for: "work", "quiet", "power", "space", "start" or "clock".
  */
 weeklyWait?: string, forecast?: CareSpaceForecast, history: Array<CareMonitorReading>, };

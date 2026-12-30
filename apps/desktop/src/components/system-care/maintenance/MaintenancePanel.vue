@@ -248,11 +248,19 @@ function check() {
         </li>
       </ul>
     </section>
-    <p v-if="!task && (background?.error || background?.lowSpace || background?.highCpu)" class="note warn" role="status">
+    <p
+      v-if="!task && (background?.error || background?.lowSpace || background?.homeLowSpace || background?.highCpu)"
+      class="note warn"
+      role="status"
+    >
       {{
         background.error
           ? 'Background checks stopped. Check your warning settings.'
-          : [background.lowSpace ? 'Low temporary space' : '', background.highCpu ? 'High CPU use' : '']
+          : [
+              background.lowSpace ? 'Low temporary space' : '',
+              background.homeLowSpace ? 'Low space on your home drive' : '',
+              background.highCpu ? 'High CPU use' : '',
+            ]
               .filter(Boolean)
               .join(' · ')
       }}

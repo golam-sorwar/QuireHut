@@ -239,6 +239,8 @@ The [everyday page](limits.md) lists the limits people meet. This one names ever
 | 1, 5, 15, 30 or 60 minutes while the app runs | user setting | `crates/broker/src/system_care/monitor.rs` `interval_minutes` | One optional schedule across tabs. Quiet hours run from 22:00 to 07:00 local time |
 | 1–16,384 GiB and 10–100% CPU | user setting | `crates/broker/src/system_care/monitor.rs` `fn valid` | Zero disables one signal. At least one threshold must be active to enable checks |
 | 20 recent background readings | display | `crates/broker/src/system_care/monitor.rs` `HISTORY: usize = 20` | Cleared on changing settings, stopping or quitting |
+| 5 minutes before the first weekly decision | safety measure | `crates/broker/src/system_care/monitor.rs` `SETTLE_MS: u64 = 5 * 60_000` | After the start and after saving the options |
+| 15 minutes of an even clock after a jump | safety measure | `crates/broker/src/system_care/monitor.rs` `STEADY_MS: u64 = 15 * 60_000` | Also after sleep of more than a day |
 | 26 saved readings of home drive space, one a day | safety measure | `crates/broker/src/system_care/monitor.rs` `POINTS: usize = 26` | Only while the weekly check is on. An estimate needs 4 over 14 days |
 
 ## Files and jobs

@@ -116,6 +116,23 @@ describe('Computer Care background monitoring', () => {
     await flushPromises();
     expect(panel.get('[data-testid="sc-weekly-state"]').text()).toContain('last on');
   });
+  it('always shows the free space of the home drive and names it in the panel', async () => {
+    const low = { ...state(1, true), homeLowSpace: true };
+    const reading = { at: 100, free: 1e9, homeFree: 1e9, cpu: null, reason: 'checked' };
+    low.settings = { ...low.settings, minimumGiB: 0, cpuPercent: 0, weekly: true };
+    acceptMonitor({ ...low, history: [reading] });
+    const panel = mount(BackgroundMonitor, { props: { visible: true } });
+    expect(panel.get(field('latest')).text()).toMatch(/Home drive 1(\.0+)? GB free/);
+    acceptMonitor({ ...low, revision: 2, weeklyWait: 'start', history: [{ ...reading, homeFree: undefined }] });
+    await flushPromises();
+    expect(panel.get(field('latest')).text()).toContain('Home drive unavailable');
+    expect(panel.get(field('warning')).text()).toContain('Last confirmed earlier');
+    expect(panel.get('[data-testid="sc-weekly-state"]').text()).toContain('the first few minutes');
+    const whole = mount(MaintenancePanel, {
+      props: { context: { tabId: 'test', revision: 1, visible: true, busy: false, error: '', snapshot: null, folder: null } },
+    });
+    expect(whole.text()).toContain('Low space on your home drive');
+  });
   it('calls the time until the drive is full an estimate and first asks for enough readings', async () => {
     const forecast = '[data-testid="sc-drive-forecast"]';
     acceptMonitor({ ...state(1, true), forecast: { readings: 2 } });

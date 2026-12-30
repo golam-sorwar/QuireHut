@@ -48,6 +48,8 @@ const waits: Record<string, string> = {
   quiet: 'the end of quiet hours',
   power: 'a charger',
   space: 'a reading of your drive',
+  start: 'the first few minutes to pass',
+  clock: 'your clock to run steadily',
 };
 const options = computed<CareMonitorSettings | null>(() => {
   if (!space.value && !cpu.value && !weekly.value) return null;
@@ -121,10 +123,9 @@ function summary(reading: CareMonitorReading) {
   if (reading.reason === 'work') return 'Waiting for active jobs';
   if (reading.reason === 'power') return 'Waiting for confirmed external power';
   const readings = [];
-  if (settings?.minimumGiB)
+  if (settings?.minimumGiB || reading.free != null)
     readings.push(reading.free == null ? 'Space unavailable' : bytes(reading.free) + ' · ' + gib(reading.free) + ' free');
-  if (reading.homeFree != null && reading.homeFree !== reading.free)
-    readings.push('Home drive ' + bytes(reading.homeFree) + ' free');
+  readings.push('Home drive ' + (reading.homeFree == null ? 'unavailable' : bytes(reading.homeFree) + ' free'));
   if (settings?.cpuPercent) readings.push(reading.cpu == null ? 'CPU pending or unavailable' : reading.cpu + '% CPU');
   return readings.join(' · ');
 }
@@ -253,7 +254,7 @@ function summary(reading: CareMonitorReading) {
       </section>
       <p class="hint">
         Checks wait for jobs to finish. Changing or stopping checks clears recent readings. The weekly check also waits for a
-        charger and for daytime. It saves its time and the free space of your home drive, until you turn it off here.
+        charger and for daytime. It saves its time and the free space of your home drive, until you turn it or all checks off.
       </p>
       <div class="care-actions">
         <button
@@ -308,7 +309,10 @@ function summary(reading: CareMonitorReading) {
         <span v-if="status.highCpu">High CPU use</span>
         <span
           v-if="
-            latest?.reason !== 'checked' || (status.lowSpace && latest?.free == null) || (status.highCpu && latest?.cpu == null)
+            latest?.reason !== 'checked' ||
+            (status.lowSpace && latest?.free == null) ||
+            (status.homeLowSpace && latest?.homeFree == null) ||
+            (status.highCpu && latest?.cpu == null)
           "
           >Last confirmed earlier</span
         >

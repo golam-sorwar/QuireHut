@@ -318,9 +318,10 @@ fn main() {
                 cache: paths.app_cache_dir()?,
                 version: app.package_info().version.to_string(),
             };
+            // The broker can send a message, so what a click on it does is set first.
+            tray::follow_notices(app.handle());
             app.manage(Broker::new(Arc::new(Desktop(app.handle().clone())), places)?);
             tray::start(app.handle());
-            tray::follow_notices(app.handle());
             tray::refresh_browser(app.handle());
             quick::start(app.handle());
             Ok(())

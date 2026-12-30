@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     fs,
     path::Path,
-    sync::{Arc, Condvar, Mutex, MutexGuard, Weak},
+    sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, Weak},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use ts_rs::TS;
@@ -21,6 +21,10 @@ const WEEK_MS: u64 = 7 * DAY_MS;
 const POINTS: usize = 26;
 /// The weekly check looks at space even when no limit was chosen.
 const USUAL_MINIMUM_GIB: u16 = 2;
+/// After the start or a change of the options, the person gets time before the first decision.
+const SETTLE_MS: u64 = 5 * 60_000;
+/// How long the clock must run evenly after a jump before a decision follows it.
+const STEADY_MS: u64 = 15 * 60_000;
 const LOW: &str = "Space is getting low. Open QuireHut to review it.";
 const FINISHED: &str = "Your weekly check is done. Open QuireHut to see it.";
 
@@ -56,7 +60,15 @@ impl Default for CareMonitorSettings {
 
 impl CareMonitorSettings {
     fn weekly_on(&self) -> bool {
-        self.weekly == Some(true)
+        self.enabled && self.weekly == Some(true)
+    }
+    /// Below this many bytes space counts as low. The weekly check needs a limit even when none was chosen.
+    fn low_below(&self) -> Option<u64> {
+        let gib = match self.minimum_gib {
+            0 if self.weekly_on() => USUAL_MINIMUM_GIB,
+            chosen => chosen,
+        };
+        (gib > 0).then(|| u64::from(gib) * GIB)
     }
     fn valid(&self) -> bool {
         matches!(self.interval_minutes, 1 | 5 | 15 | 30 | 60)
@@ -100,14 +112,19 @@ struct SpacePoint {
 struct Checks {
     last_weekly_at: Option<u64>,
     last_message_at: Option<u64>,
-    /// The person was told about low space, and it has been low since.
+    /// The person was told about low space at or after the last weekly check.
     low_told: bool,
     space: Vec<SpacePoint>,
 }
 
-/// Whether enough time went by. A time from the future means that the clock was wrong then.
 fn due(last: Option<u64>, at: u64, every: u64) -> bool {
-    last.is_none_or(|last| at >= last.saturating_add(every) || last > at.saturating_add(DAY_MS))
+    last.is_none_or(|last| at >= last.saturating_add(every))
+}
+
+/// Time since QuireHut started, which no change of the clock moves. It can stand still during sleep.
+fn steady_now() -> u64 {
+    static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+    START.elapsed().as_millis() as u64
 }
 
 impl Checks {
@@ -121,11 +138,31 @@ impl Checks {
             .unwrap_or_default()
     }
 
+    /// Whether something happened later than now, so the clock was or is wrong.
+    fn ahead(&self, at: u64) -> bool {
+        let last = self.space.last().map(|p| p.at);
+        [self.last_weekly_at, self.last_message_at, last]
+            .into_iter()
+            .flatten()
+            .any(|time| time > at)
+    }
+
+    /// Lets go of times that a wrong clock left behind.
+    fn correct(&mut self, at: u64) {
+        for time in [&mut self.last_weekly_at, &mut self.last_message_at] {
+            *time = time.filter(|t| *t <= at.saturating_add(DAY_MS)).map(|t| t.min(at));
+        }
+        self.space.retain(|p| p.at <= at);
+    }
+
     /// One reading a day is enough, so checks by hand can't crowd out the weeks before.
     fn keep(&mut self, at: u64, home: Option<(u64, u64)>) {
         let Some((free, total)) = home else { return };
-        self.space.retain(|p| p.at < at);
-        if self.space.last().is_some_and(|p| at - p.at < DAY_MS * 5 / 6) {
+        if self
+            .space
+            .last()
+            .is_some_and(|p| at < p.at.saturating_add(DAY_MS * 5 / 6))
+        {
             return;
         }
         self.space.push(SpacePoint { at, free, total });
@@ -203,7 +240,7 @@ pub struct CareMonitorStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub last_weekly_at: Option<u64>,
-    /// What a weekly check that is due waits for: "work", "quiet", "power" or "space".
+    /// What a weekly check that is due waits for: "work", "quiet", "power", "space", "start" or "clock".
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub weekly_wait: Option<String>,
@@ -243,6 +280,12 @@ struct State {
     previous_low: Option<bool>,
     previous_home_low: Option<bool>,
     previous_high: Option<bool>,
+    /// Steady time of the start or of the last change of the options.
+    begun: u64,
+    /// Clock and steady time of the last reading.
+    clock: Option<(u64, u64)>,
+    /// Steady time when the clock was last found to be wrong.
+    doubted: Option<u64>,
 }
 
 /// What follows from one reading. At most one message.
@@ -268,6 +311,7 @@ impl Shared {
 
     fn schedule(self: &Arc<Self>, state: &mut State) {
         state.status.revision += 1;
+        state.begun = steady_now();
         state.previous_low = None;
         state.previous_home_low = None;
         state.previous_high = None;
@@ -319,7 +363,7 @@ impl Shared {
                     continue;
                 }
                 let outcome = state.finish(sample, &broker.config().join(CHECKS));
-                state.next = Instant::now().checked_add(config.interval());
+                state.next = Instant::now().checked_add(state.pause(steady_now()));
                 (state.status.clone(), outcome)
             };
             if outcome.weekly {
@@ -338,7 +382,13 @@ impl Monitor {
         let mut state = self.0.lock();
         state.owner = Arc::downgrade(broker);
         state.status = read_config(&broker.config().join(FILE));
-        state.checks = Checks::read(&broker.config().join(CHECKS));
+        let checks = broker.config().join(CHECKS);
+        if state.status.settings.weekly_on() {
+            state.checks = Checks::read(&checks);
+        } else if !state.status.error {
+            // An earlier deletion can have failed.
+            let _ = fs::remove_file(checks);
+        }
         state.show_checks();
         self.0.schedule(&mut state);
     }
@@ -410,6 +460,8 @@ impl Drop for Monitor {
 
 struct Sample {
     at: u64,
+    /// The same moment on a clock that nobody can set.
+    steady: u64,
     free: Option<u64>,
     /// Free and total space of the drive with the person's files.
     home: Option<(u64, u64)>,
@@ -439,6 +491,7 @@ fn observe(broker: &Broker, config: CareMonitorSettings, by_hand: bool) -> Sampl
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis() as u64,
+        steady: steady_now(),
         free: None,
         home: None,
         before: None,
@@ -464,15 +517,16 @@ fn observe(broker: &Broker, config: CareMonitorSettings, by_hand: bool) -> Sampl
             return sample;
         }
         sample.free_memory_mib = super::memory(&computer).filter(|n| *n <= super::MAX_BYTES);
-        if config.minimum_gib > 0 || config.weekly_on() {
+        if config.low_below().is_some() {
             let scratch = broker.scratch_place();
             if !scratch.missing {
                 sample.free = scratch.free.filter(|n| *n <= super::MAX_BYTES);
             }
-            if let Some(home) = std::env::home_dir() {
-                sample.home =
-                    ff_export::disk::space(&home).filter(|(free, total)| free <= total && *total <= super::MAX_BYTES);
-            }
+        }
+        // The result always shows this drive, whatever the warnings look at.
+        if let Some(home) = std::env::home_dir() {
+            sample.home =
+                ff_export::disk::space(&home).filter(|(free, total)| free <= total && *total <= super::MAX_BYTES);
         }
         if config.cpu_percent > 0 {
             sample.ticks = super::cpu::counters();
@@ -544,8 +598,48 @@ impl State {
         outcome
     }
 
+    /// The time until the next reading. A decision that only waits for time to pass gets its own.
+    fn pause(&self, steady: u64) -> Duration {
+        let usual = self.status.settings.interval();
+        if !self.status.settings.weekly_on() {
+            return usual;
+        }
+        [
+            Some(self.begun + SETTLE_MS),
+            self.doubted.map(|since| since + STEADY_MS),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|end| *end > steady)
+        .max()
+        .map_or(usual, |end| usual.min(Duration::from_millis(end - steady)))
+    }
+
+    /// Whether the clock can be believed. After a jump or a saved time that lies ahead, it first has to run
+    /// evenly for a while. Long sleep looks like a jump, so it only delays the next decision.
+    fn clock_runs(&mut self, sample: &Sample) -> bool {
+        let jumped = self.clock.is_some_and(|(at, steady)| {
+            let clock = i128::from(sample.at) - i128::from(at);
+            let passed = i128::from(sample.steady) - i128::from(steady);
+            (clock - passed).unsigned_abs() > u128::from(DAY_MS)
+        });
+        self.clock = Some((sample.at, sample.steady));
+        if jumped || (self.doubted.is_none() && self.checks.ahead(sample.at)) {
+            self.doubted = Some(sample.steady);
+        }
+        if let Some(since) = self.doubted {
+            if sample.steady.saturating_sub(since) < STEADY_MS {
+                return false;
+            }
+            self.doubted = None;
+            self.checks.correct(sample.at);
+        }
+        true
+    }
+
     fn record(&mut self, sample: Sample) -> Outcome {
         let config = self.status.settings;
+        let clock_runs = self.clock_runs(&sample);
         let gap =
             self.status.history.first().is_some_and(|last| {
                 sample.at <= last.at || sample.at - last.at > 2 * config.interval().as_millis() as u64
@@ -563,13 +657,9 @@ impl State {
             .zip(sample.ticks)
             .and_then(|(a, b)| load(a, b));
         self.ticks = sample.ticks;
-        let threshold = u64::from(config.minimum_gib) * GIB;
-        let low = (config.minimum_gib > 0)
-            .then(|| sample.free.map(|n| n < threshold))
-            .flatten();
-        let home_low = (config.minimum_gib > 0)
-            .then(|| home_free.map(|n| n < threshold))
-            .flatten();
+        let limit = config.low_below();
+        let below = |free: Option<u64>| free.zip(limit).map(|(n, limit)| n < limit);
+        let (low, home_low) = (below(sample.free), below(home_free));
         let high = (config.cpu_percent > 0)
             .then(|| cpu.map(|n| n >= config.cpu_percent))
             .flatten();
@@ -596,35 +686,38 @@ impl State {
         );
         self.status.revision += 1;
 
-        self.weekly(&sample)
+        self.weekly(&sample, clock_runs)
     }
 
     /// The weekly check, and low space that began since. Only the weekly check may release caches.
-    fn weekly(&mut self, sample: &Sample) -> Outcome {
+    fn weekly(&mut self, sample: &Sample, clock_runs: bool) -> Outcome {
         let config = self.status.settings;
         self.status.weekly_wait = None;
-        if !config.weekly_on() {
+        let Some(limit) = config.low_below().filter(|_| config.weekly_on()) else {
             return Outcome::default();
-        }
-        if sample.by_hand {
-            self.checks.keep(sample.at, sample.home);
-            return Outcome::default();
-        }
-        let gib = if config.minimum_gib == 0 {
-            USUAL_MINIMUM_GIB
-        } else {
-            config.minimum_gib
         };
+        if sample.by_hand {
+            if clock_runs {
+                self.checks.keep(sample.at, sample.home);
+            }
+            return Outcome::default();
+        }
         let readings = [sample.free, sample.home.map(|(free, _)| free)];
-        let low = readings.iter().flatten().any(|n| *n < u64::from(gib) * GIB);
+        let low = readings.iter().flatten().any(|n| *n < limit);
         let lasting = self.status.low_space || self.status.home_low_space == Some(true);
         let read = readings.iter().any(Option::is_some);
         let wait = if sample.reason != "checked" {
             Some(sample.reason)
+        } else if sample.hold.is_some() {
+            sample.hold
+        } else if !read {
+            Some("space")
+        } else if !clock_runs {
+            Some("clock")
         } else {
-            sample.hold.or((!read).then_some("space"))
+            (sample.steady.saturating_sub(self.begun) < SETTLE_MS).then_some("start")
         };
-        let due_now = self.status.settings.enabled && due(self.checks.last_weekly_at, sample.at, WEEK_MS);
+        let due_now = due(self.checks.last_weekly_at, sample.at, WEEK_MS);
         if let Some(wait) = wait {
             self.status.weekly_wait = due_now.then(|| wait.into());
             return Outcome::default();
@@ -638,7 +731,6 @@ impl State {
             self.checks.low_told = true;
             Some(LOW)
         } else {
-            self.checks.low_told &= low || lasting;
             None
         };
         if message.is_some() {
@@ -657,6 +749,7 @@ mod tests {
     fn sample(at: u64, free: Option<u64>, ticks: Option<(u64, u64)>) -> Sample {
         Sample {
             at,
+            steady: at,
             free,
             home: None,
             before: None,
@@ -886,9 +979,166 @@ mod tests {
                 .weekly
         );
         assert_eq!(state.status.weekly_wait, None);
-        // A clock that was once far ahead must not stop the check for years.
-        assert!(due(Some(50 * WEEK_MS), WEEK_MS, WEEK_MS));
-        assert!(!due(Some(WEEK_MS + 1000), WEEK_MS, WEEK_MS));
+    }
+
+    /// A reading of a drive with this much space, on a clock that differs from the steady one.
+    fn moment(at: u64, steady: u64, free: u64) -> Sample {
+        let mut now = sample(at, Some(50 * GIB), None);
+        now.steady = steady;
+        now.home = Some((free, 100 * GIB));
+        now
+    }
+    const MIN: u64 = 60_000;
+
+    #[test]
+    fn nothing_is_decided_in_the_first_five_minutes() {
+        let profile = tempfile::tempdir().unwrap();
+        let file = profile.path().join(CHECKS);
+        let mut state = weekly(profile.path());
+        state.begun = 7 * MIN;
+        state.status.settings.interval_minutes = 60;
+        for minute in 7..12 {
+            let outcome = state.finish(moment(WEEK_MS + minute * MIN, minute * MIN, GIB), &file);
+            assert!(outcome.message.is_none() && !outcome.weekly);
+            assert_eq!(state.status.weekly_wait.as_deref(), Some("start"));
+            // A long schedule must not postpone the decision for people who open the app briefly.
+            assert_eq!(state.pause(minute * MIN), Duration::from_millis((12 - minute) * MIN));
+        }
+        let outcome = state.finish(moment(WEEK_MS + 12 * MIN, 12 * MIN, GIB), &file);
+        assert_eq!((outcome.message, outcome.weekly), (Some(LOW), true));
+        assert_eq!(state.pause(12 * MIN), Duration::from_secs(3600));
+    }
+
+    #[test]
+    fn space_that_swings_around_the_limit_is_told_once_between_two_weekly_checks() {
+        let profile = tempfile::tempdir().unwrap();
+        let file = profile.path().join(CHECKS);
+        let mut state = weekly(profile.path());
+        let mut told = vec![];
+        // Three hours below the limit, three hours above it.
+        for step in 0..2 * 7 * 24 * 12 + 1 {
+            let at = 100 * WEEK_MS + step * 5 * MIN;
+            let free = if step > 0 && step / 36 % 2 == 0 { 3 } else { 9 } * GIB;
+            told.extend(
+                state
+                    .finish(moment(at, at, free), &file)
+                    .message
+                    .map(|m| (step / 288, m)),
+            );
+        }
+        assert_eq!(told, [(0, FINISHED), (1, LOW), (7, LOW), (14, LOW)]);
+    }
+
+    #[test]
+    fn turning_everything_off_deletes_the_saved_times() {
+        let profile = tempfile::tempdir().unwrap();
+        let file = profile.path().join(CHECKS);
+        let mut state = weekly(profile.path());
+        state.status.settings.enabled = false;
+        assert!(!state.status.settings.weekly_on());
+        let mut asked = moment(WEEK_MS, WEEK_MS, GIB);
+        asked.by_hand = true;
+        state.finish(asked, &file);
+        assert!(state.status.forecast.is_none() && !file.exists());
+    }
+
+    #[test]
+    fn without_a_chosen_limit_the_weekly_check_uses_and_shows_its_own() {
+        let profile = tempfile::tempdir().unwrap();
+        let mut state = weekly(profile.path());
+        state.status.settings.minimum_gib = 0;
+        for minute in 0..2 {
+            state.record(moment(WEEK_MS + minute * MIN, WEEK_MS + minute * MIN, GIB));
+        }
+        assert_eq!(state.status.home_low_space, Some(true));
+        assert_eq!(state.status.history[0].home_free, Some(GIB));
+        state.status.settings.weekly = None;
+        assert_eq!(state.status.settings.low_below(), None);
+    }
+
+    /// Checks once in week 100, then goes on with the clock of `at` and one reading a minute.
+    /// Returns the minutes with a decision and what was saved before the first of them.
+    fn after_a_jump(at: u64, minutes: u64) -> (Vec<u64>, Checks) {
+        let profile = tempfile::tempdir().unwrap();
+        let file = profile.path().join(CHECKS);
+        let mut state = weekly(profile.path());
+        let start = 100 * WEEK_MS;
+        for week in (1..4).rev() {
+            state.checks.keep(start - week * WEEK_MS, Some((50 * GIB, 100 * GIB)));
+        }
+        assert!(state.finish(moment(start, WEEK_MS, 50 * GIB), &file).weekly);
+        let mut saved = state.checks.clone();
+        let mut decided = vec![];
+        for minute in 1..=minutes {
+            let outcome = state.finish(moment(at + minute * MIN, WEEK_MS + minute * MIN, 50 * GIB), &file);
+            if outcome.weekly || outcome.message.is_some() {
+                decided.push(minute);
+            }
+            if decided.is_empty() {
+                saved = Checks::read(&file);
+            }
+        }
+        (decided, saved)
+    }
+
+    #[test]
+    fn a_clock_that_jumps_must_run_evenly_before_anything_is_decided() {
+        let start = 100 * WEEK_MS;
+        // Ahead by years: nothing is told or lost before the clock ran evenly for a while.
+        let (decided, saved) = after_a_jump(start + 200 * WEEK_MS, 14);
+        assert!(decided.is_empty());
+        assert_eq!((saved.space.len(), saved.last_weekly_at), (4, Some(start)));
+        // Asleep from Friday to Monday after the check was due: later, but on the same morning.
+        assert_eq!(after_a_jump(start + 9 * DAY_MS, 60).0, [16]);
+        assert!(after_a_jump(start + 3 * DAY_MS, 60).0.is_empty());
+        // Back by years: the saved times wait too, and don't stop the check for years.
+        let (decided, saved) = after_a_jump(start - 90 * WEEK_MS, 14);
+        assert!(decided.is_empty());
+        assert_eq!((saved.space.len(), saved.last_weekly_at), (4, Some(start)));
+        assert_eq!(after_a_jump(start - 90 * WEEK_MS, 60).0, [16]);
+        // Back by an hour: no second check in the same week.
+        assert!(after_a_jump(start - 60 * MIN, 120).0.is_empty());
+    }
+
+    #[test]
+    fn a_wrong_clock_that_is_corrected_soon_loses_nothing() {
+        let profile = tempfile::tempdir().unwrap();
+        let file = profile.path().join(CHECKS);
+        let start = 100 * WEEK_MS;
+        let mut state = weekly(profile.path());
+        assert!(state.finish(moment(start, WEEK_MS, 50 * GIB), &file).weekly);
+        let saved = Checks::read(&file);
+        // After a restart the clock stands at 1970, and is right again ten minutes later.
+        let mut state = weekly(profile.path());
+        for minute in 0..60 {
+            let at = if minute < 10 { 0 } else { start + DAY_MS } + minute * MIN;
+            let outcome = state.finish(moment(at, minute * MIN, 50 * GIB), &file);
+            assert!(outcome.message.is_none() && !outcome.weekly);
+        }
+        assert_eq!(Checks::read(&file), saved);
+    }
+
+    #[test]
+    fn times_saved_by_a_clock_that_was_years_ahead_do_not_stop_the_check() {
+        let profile = tempfile::tempdir().unwrap();
+        let file = profile.path().join(CHECKS);
+        let mut state = weekly(profile.path());
+        let ahead = 300 * WEEK_MS;
+        assert!(state.finish(moment(ahead, WEEK_MS, 50 * GIB), &file).weekly);
+        let saved = Checks::read(&file);
+        // The clock is right after the restart, so no reading sees a jump.
+        let mut state = weekly(profile.path());
+        let mut decided = vec![];
+        for minute in 0..60 {
+            let now = moment(100 * WEEK_MS + minute * MIN, minute * MIN, 50 * GIB);
+            if state.finish(now, &file).weekly {
+                decided.push(minute);
+            } else if decided.is_empty() {
+                assert_eq!(Checks::read(&file), saved);
+            }
+        }
+        assert_eq!(decided, [15]);
+        assert_eq!(state.status.last_weekly_at, Some(100 * WEEK_MS + 15 * MIN));
     }
 
     #[test]

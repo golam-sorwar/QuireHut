@@ -61,6 +61,13 @@ function reading(scratchFree: number | null): Observations {
   };
 }
 describe('The room summaries', () => {
+  it('says that the home drive is low when only that drive is', () => {
+    const data = reading(10_000_000_000);
+    data.maintenance!.homeLowSpace = true;
+    const card = findings(data, [], false).find((c) => c.id === 'maintenance')!;
+    expect([card.state, card.detail]).toEqual(['attention', 'Your home drive is low on space.']);
+    expect(hero('maintenance', data, 0, null, null).title).toBe('Your home drive is low on space');
+  });
   it('distinguishes a nearly full workspace with warnings off from an unknown one and a quiet one with login items', () => {
     const title = (free: number | null) => verdict(findings(reading(free), [], false)).title;
     expect(title(null)).toBe('Not fully checked');
