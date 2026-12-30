@@ -26,7 +26,39 @@ use tauri::{ipc, Emitter, Manager, State, WebviewWindow, WindowEvent};
 type App<'a> = State<'a, Arc<Broker>>;
 /// Files handed over by the system before the interface was listening; `None` once it is.
 struct Waiting(Mutex<Option<Vec<PathBuf>>>);
+/// When the interface was asked whether the window may close, until it answers.
 struct Leaving(Mutex<Option<Instant>>);
+
+impl Leaving {
+    /// A request to close the window. True when the interface was asked a while ago and still has not answered:
+    /// it is stuck, and the window closes. Otherwise it is asked.
+    fn stuck(&self, now: Instant) -> bool {
+        let mut asked = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if asked.is_some_and(|t| now.saturating_duration_since(t) > Duration::from_millis(1500)) {
+            return true;
+        }
+        asked.get_or_insert(now);
+        false
+    }
+    /// The interface answered, so the next request to close asks it again.
+    fn answered(&self) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+    /// The interface let the application end. Tells whether it does: a quick note that could not keep its
+    /// words holds it back, and the interface has answered all the same.
+    fn ends(&self, kept: bool) -> bool {
+        if !kept {
+            self.answered();
+        }
+        kept
+    }
+    /// The interface let the application end, and `finish` tells whether the quick note kept its words.
+    /// Agreeing is an answer at once: a request to close that comes while the note is still busy asks again.
+    async fn agreed(&self, finish: impl std::future::Future<Output = bool>) -> bool {
+        self.answered();
+        self.ends(finish.await)
+    }
+}
 
 impl Waiting {
     fn take(&self) -> Vec<PathBuf> {
@@ -105,14 +137,15 @@ async fn ready(app: App<'_>, waiting: State<'_, Waiting>, window: WebviewWindow)
 /// The person agreed to close, or nothing was unsaved.
 #[tauri::command]
 async fn leave(app: tauri::AppHandle) {
-    if quick::finish(&app).await {
+    let leaving = app.state::<Leaving>();
+    if leaving.agreed(quick::finish(&app)).await {
         app.exit(0);
     }
 }
 /// The interface is asking the person first. Answers whether work could go on without the window.
 #[tauri::command]
 fn stay(app: tauri::AppHandle, leaving: State<'_, Leaving>) -> bool {
-    *leaving.0.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    leaving.answered();
     tray::show(&app);
     tray::here(&app)
 }
@@ -258,12 +291,9 @@ fn main() {
                 }
                 // The interface checks for unsaved work and answers with `leave` or `stay`.
                 // If it is stuck and does not answer, asking a second time closes the window.
-                let state = w.state::<Leaving>();
-                let mut asked = state.0.lock().unwrap_or_else(|e| e.into_inner());
-                if asked.is_some_and(|t| t.elapsed() > Duration::from_millis(1500)) {
+                if w.state::<Leaving>().stuck(Instant::now()) {
                     return;
                 }
-                asked.get_or_insert_with(Instant::now);
                 api.prevent_close();
                 let _ = w.emit("leave", ());
             }
@@ -330,6 +360,67 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    use super::Leaving;
+    use std::{
+        sync::Mutex,
+        time::{Duration, Instant},
+    };
+
+    #[test]
+    fn a_window_that_was_held_back_asks_again_before_it_closes() {
+        let leaving = Leaving(Mutex::new(None));
+        let first = Instant::now();
+        let later = |seconds| first + Duration::from_secs(seconds);
+        assert!(!leaving.stuck(first));
+        // Nothing was unsaved, but a quick note could not keep its words, so the application stays.
+        assert!(!leaving.ends(false));
+        // Work that came after that must be asked about, however much later the window is closed.
+        assert!(!leaving.stuck(later(60)));
+        assert!(leaving.ends(true));
+    }
+
+    #[test]
+    fn a_window_that_agreed_to_close_has_answered_while_a_quick_note_is_kept() {
+        let leaving = Leaving(Mutex::new(None));
+        let first = Instant::now();
+        let later = |millis| first + Duration::from_millis(millis);
+        assert!(!leaving.stuck(first));
+        let ends = tauri::async_runtime::block_on(leaving.agreed(async {
+            // The note may take two seconds. A request in that time asks the interface, which is not stuck.
+            assert!(!leaving.stuck(later(1700)));
+            false
+        }));
+        // The note could not keep its words, so the application stays and the next request asks again.
+        assert!(!ends);
+        assert!(!leaving.stuck(later(60_000)));
+        assert!(tauri::async_runtime::block_on(leaving.agreed(async { true })));
+    }
+
+    /// The command itself needs a window, so no test can call it. This notices one that decides on its own.
+    #[test]
+    fn closing_goes_through_the_one_decision() {
+        let main = include_str!("main.rs");
+        let command = main.split_once("\nasync fn leave(").unwrap().1;
+        let body = command.split_once("\n}\n").unwrap().0;
+        assert!(body.contains(".agreed(quick::finish(&app)).await"), "{body}");
+        assert_eq!(body.matches("quick::finish").count(), 1, "{body}");
+        assert_eq!(body.matches("app.exit(").count(), 1, "{body}");
+    }
+
+    #[test]
+    fn a_window_that_does_not_answer_closes_at_the_second_request() {
+        let leaving = Leaving(Mutex::new(None));
+        let first = Instant::now();
+        let later = |millis| first + Duration::from_millis(millis);
+        assert!(!leaving.stuck(first));
+        // A second click right away is not yet a sign that the interface is stuck.
+        assert!(!leaving.stuck(later(500)));
+        assert!(leaving.stuck(later(2000)));
+        // Once it answers that the window stays, the next request asks again.
+        leaving.answered();
+        assert!(!leaving.stuck(later(9000)));
+    }
+
     /// The tests in a browser reach the commands without the window, so they can't see one that is refused there.
     #[test]
     fn the_windows_may_use_every_command() {

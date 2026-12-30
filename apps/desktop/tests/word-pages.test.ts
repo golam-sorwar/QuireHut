@@ -30,6 +30,7 @@ import {
   removeNumbers,
   setNumbers,
   setWatermark,
+  unusedEven,
   stylePieces,
 } from '@/words/edges';
 import { merge, split } from '@/words/runs';
@@ -143,6 +144,58 @@ it('adds, changes and removes page numbers without touching other words', () => 
   expect([1, 26, 27].map((n) => numberWord(n, 'lowerLetter'))).toEqual(['a', 'z', 'aa']);
 });
 
+it('keeps the header and footer of even pages when the numbers go outside', () => {
+  const head = (text: string) => ({ usual: edge({ left: [{ text }] }, { watermark: 'Draft' }) });
+  const foot = (text: string) => ({ usual: edge({ middle: [{ text }] }) });
+  const first = paper({ headers: head('Report'), footers: foot('Ltd') }),
+    middle = paper({ origin: 1 }),
+    last = paper({ headers: head('Annex'), footers: foot('End'), origin: 2 });
+  const blocks = [line('one', { ends: first, paper: last }), line('two', { ends: middle }), line('three')];
+  const setup = paper();
+  const outside = { part: 'footers', side: 'outside', look: 'plain', format: 'decimal', skipFirst: false } as const;
+  const next = setNumbers(blocks, setup, outside);
+  const all = papersOf(next, setup);
+  expect(next[0]!.book).toMatchObject({ evenPages: true });
+  // Until now every page showed the usual ones, so the even pages go on with them.
+  expect(all.map((p) => p.headers.even)).toEqual([first.headers.usual, undefined, last.headers.usual]);
+  expect(all.map((p) => words(p, 'footers'))).toEqual([[['', 'Ltd', '{page}']], undefined, [['', 'End', '{page}']]]);
+  expect(all.map((p) => words(p, 'footers', 'even'))).toEqual([[['{page}', 'Ltd', '']], undefined, [['{page}', 'End', '']]]);
+  // A section without its own goes on with the section before, on even pages as on the others.
+  expect(edgeOf(all, 1, 'headers', 'even')).toEqual(first.headers.usual);
+  expect(edgeOf(all, 1, 'footers', 'even')).toBe(all[0]!.footers.even);
+  // A document that had other even pages already keeps what it left empty on them.
+  const on = papersOf(setNumbers(blocks, setup, outside, { mirrored: false, evenPages: true }), setup);
+  expect(on.map((p) => p.headers.even)).toEqual([undefined, undefined, undefined]);
+  expect(on.map((p) => words(p, 'footers', 'even'))).toEqual([[['{page}', 'Ltd', '']], undefined, undefined]);
+});
+
+it('fills even pages that the file left empty when the numbers go outside', () => {
+  // Word leaves such a part behind when even pages were different once.
+  const empty = (part: string) => ({ ...emptyEdge(), part });
+  const first = paper({
+    headers: { usual: edge({ left: [{ text: 'Report' }] }), even: empty('rId8') },
+    footers: { usual: edge({ middle: [{ text: 'Ltd' }] }), even: empty('rId9') },
+  });
+  const last = paper({ headers: { even: empty('rId10') }, origin: 1 });
+  const blocks = [line('one', { ends: first, paper: last }), line('two')];
+  const setup = paper();
+  const outside = { part: 'footers', side: 'outside', look: 'plain', format: 'decimal', skipFirst: false } as const;
+  const book = { mirrored: false, evenPages: false };
+  const all = papersOf(setNumbers(blocks, setup, outside, book), setup);
+  expect(all[0]!.headers.even).toEqual(first.headers.usual);
+  expect(words(all[0]!, 'footers')).toEqual([['', 'Ltd', '{page}']]);
+  expect(words(all[0]!, 'footers', 'even')).toEqual([['{page}', 'Ltd', '']]);
+  // A section that goes on with the header before does so on even pages too.
+  expect(all[1]!.headers).toEqual({});
+  expect(edgeOf(all, 1, 'headers', 'even')).toEqual(first.headers.usual);
+  expect(unusedEven(blocks, setup, book)).toEqual([]);
+  // An old number alone is nothing to keep either.
+  const numbered = paper({ footers: { ...first.footers, even: edge({ right: [{ text: '1', field: 'page' }] }) } });
+  const again = [line('one', { paper: numbered })];
+  expect(unusedEven(again, setup, book)).toEqual([]);
+  expect(words(papersOf(setNumbers(again, setup, outside, book), setup)[0]!, 'footers', 'even')).toEqual([['{page}', 'Ltd', '']]);
+});
+
 it('puts words behind the text of the chosen sections only', () => {
   const blocks = [line('one', { ends: paper({ headers: { usual: edge({ left: [{ text: 'A' }] }) } }) }), line('two')];
   const next = setWatermark(blocks, paper(), (i) => i === 0, 'Draft');
@@ -205,6 +258,102 @@ it('says when page numbers do not fit in', async () => {
   });
   await flushPromises();
   expect(ui.text()).toContain('No page numbers were added. The footer is full');
+});
+
+it('saves the header for even pages too when the numbers go outside', async () => {
+  const head = edge({ left: [{ text: 'Report' }] });
+  const { ui, saved } = await setup([line('One', { source: 0 })], { setup: paper({ headers: { usual: head } }) });
+  ui.findAllComponents(EdgeBand)
+    .find((e) => !e.props('copy') && e.props('part') === 'footers')!
+    .vm.$emit('numbers');
+  await flushPromises();
+  ui.findComponent(PageNumbers).vm.$emit('apply', {
+    part: 'footers',
+    side: 'outside',
+    look: 'plain',
+    format: 'decimal',
+    skipFirst: false,
+  });
+  await flushPromises();
+  expect(ui.text()).toContain('Page numbers added.');
+  expect(ui.text()).not.toContain('Even pages now show');
+  const first = (await saved())[0]!;
+  expect(first.book).toMatchObject({ evenPages: true });
+  expect(first.paper!.headers).toEqual({ usual: head, even: head });
+  expect(words(first.paper!, 'footers')).toEqual([['', '', '{page}']]);
+  expect(words(first.paper!, 'footers', 'even')).toEqual([['{page}', '', '']]);
+  ui.unmount();
+});
+
+it('keeps the page colour and the mirrored margins of a file when the numbers go outside', async () => {
+  const book = { color: 'FFF8E7', mirrored: true, evenPages: false };
+  const { ui, saved } = await setup([line('One', { source: 0 })], { book });
+  ui.findAllComponents(EdgeBand)
+    .find((e) => !e.props('copy') && e.props('part') === 'footers')!
+    .vm.$emit('numbers');
+  await flushPromises();
+  ui.findComponent(PageNumbers).vm.$emit('apply', {
+    part: 'footers',
+    side: 'outside',
+    look: 'plain',
+    format: 'decimal',
+    skipFirst: false,
+  });
+  await flushPromises();
+  expect(ui.text()).toContain('Page numbers added.');
+  expect((await saved())[0]!.book).toEqual({ ...book, evenPages: true });
+  ui.unmount();
+});
+
+it('keeps a header that the file had for even pages, and says that it shows now', async () => {
+  const head = edge({ left: [{ text: 'Report' }] }),
+    old = edge({ right: [{ text: 'Chapter' }] }, { part: 'rId8' });
+  const { ui, saved } = await setup([line('One', { source: 0 })], { setup: paper({ headers: { usual: head, even: old } }) });
+  ui.findAllComponents(EdgeBand)
+    .find((e) => !e.props('copy') && e.props('part') === 'footers')!
+    .vm.$emit('numbers');
+  await flushPromises();
+  ui.findComponent(PageNumbers).vm.$emit('apply', {
+    part: 'footers',
+    side: 'outside',
+    look: 'plain',
+    format: 'decimal',
+    skipFirst: false,
+  });
+  await flushPromises();
+  expect(ui.text()).toContain(
+    'Page numbers added. Even pages now show their own header, which the file already had. Check an even page.',
+  );
+  const first = (await saved())[0]!;
+  expect(first.paper!.headers).toEqual({ usual: head, even: old });
+  expect(words(first.paper!, 'footers', 'even')).toEqual([['{page}', '', '']]);
+  ui.unmount();
+});
+
+it('numbers the even pages of a file that has its own, also in the middle', async () => {
+  const usual = edge({ left: [{ text: 'Odd' }] }, { part: 'rId8' }),
+    even = edge({ left: [{ text: 'Even' }] }, { part: 'rId9' });
+  const book = { mirrored: false, evenPages: true };
+  const { ui, saved } = await setup([line('One', { source: 0 })], { book, setup: paper({ footers: { usual, even } }) });
+  ui.findAllComponents(EdgeBand)
+    .find((e) => !e.props('copy') && e.props('part') === 'footers')!
+    .vm.$emit('numbers');
+  await flushPromises();
+  ui.findComponent(PageNumbers).vm.$emit('apply', {
+    part: 'footers',
+    side: 'middle',
+    look: 'plain',
+    format: 'decimal',
+    skipFirst: false,
+  });
+  await flushPromises();
+  expect(ui.text()).toContain('Page numbers added.');
+  const first = (await saved())[0]!;
+  expect(words(first.paper!, 'footers')).toEqual([['Odd', '{page}', '']]);
+  expect(words(first.paper!, 'footers', 'even')).toEqual([['Even', '{page}', '']]);
+  // The settings of the file itself were not asked to change.
+  expect(first.book).toBeUndefined();
+  ui.unmount();
 });
 
 it('brings an unsaved copy of an older window to the new settings', () => {
