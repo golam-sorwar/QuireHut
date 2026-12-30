@@ -744,7 +744,28 @@ impl Cleanup {
         Ok(CareRecovery { batches, unavailable })
     }
 
+    pub(crate) fn discard(
+        &self,
+        broker: &Broker,
+        batch: &str,
+        ids: &[String],
+        confirmation: &str,
+    ) -> Result<CareResult> {
+        self.finish_inner(broker, batch, ids, Some(confirmation))
+    }
+
     pub(crate) fn finish(&self, broker: &Broker, batch: &str, ids: &[String], discard: bool) -> Result<CareResult> {
+        self.finish_inner(broker, batch, ids, discard.then_some("DELETE"))
+    }
+
+    fn finish_inner(
+        &self,
+        broker: &Broker,
+        batch: &str,
+        ids: &[String],
+        confirmation: Option<&str>,
+    ) -> Result<CareResult> {
+        let discard = confirmation.is_some();
         let _guard = self.change.try_lock().map_err(|_| invalid())?;
         let root = vault(broker.config(), false)?;
         let _lock = lock_vault(&root)?;
@@ -760,6 +781,21 @@ impl Cleanup {
         }
         // Treat the last displayed set as an upper bound even when a missing file reappears.
         let selected = checked_selection(ids, &receipt.picks)?;
+        if let Some(word) = confirmation {
+            let needs_word = receipt
+                .picks
+                .iter()
+                .filter(|p| selected.contains(p.id.as_str()))
+                .any(|p| p.kind.needs_typed_delete());
+            let accepted = if needs_word {
+                word == "DELETE"
+            } else {
+                word == "CONFIRM" || word == "DELETE"
+            };
+            if !accepted {
+                return Err(FfError::invalid("confirm removal"));
+            }
+        }
         let mut outcomes = Vec::with_capacity(ids.len());
         let mut rules = catalog::Rules::for_picks(&receipt.picks);
         for p in receipt.picks.iter().filter(|p| selected.contains(p.id.as_str())) {
@@ -1475,5 +1511,92 @@ mod tests {
         let remaining_copy = held.batches.iter().find(|b| b.batch == copy_batch).unwrap();
         assert_eq!(remaining_copy.items.len(), 1);
         assert_eq!(remaining_copy.items[0].id, copy_ids[1]);
+    }
+
+    #[test]
+    fn compiled_scripts_and_browser_caches_accept_button_confirm_while_package_downloads_require_typed_delete() {
+        use std::sync::Arc;
+        let d = tempfile::Builder::new().prefix("care-confirm-").tempdir().unwrap();
+        let base = d.path().canonicalize().unwrap();
+        let broker = Broker::new(
+            Arc::new(QuietShell),
+            crate::Places {
+                worker: base.join("unused"),
+                config: base.join("config"),
+                cache: base.join("cache"),
+                version: "test".into(),
+            },
+        )
+        .unwrap();
+        let root = vault(broker.config(), true).unwrap();
+
+        let make_pick = |name: &str, kind: Kind, source: &str| {
+            let p = base.join(name);
+            fs::write(&p, b"synthetic cache payload").unwrap();
+            Pick {
+                id: ff_jobs::id(),
+                target: Target::new(&p).unwrap(),
+                keeper: None,
+                kind,
+                source: source.into(),
+            }
+        };
+        let stage = |picks: Vec<Pick>| -> (String, Vec<String>) {
+            let batch = ff_jobs::id();
+            let receipt = Receipt { when: now(), picks };
+            let dir = journal(&root, &batch, &receipt).unwrap();
+            let mut ids = Vec::new();
+            for p in &receipt.picks {
+                move_file::move_one(&p.target, &p.held(&dir).unwrap()).unwrap();
+                ids.push(p.id.clone());
+            }
+            (batch, ids)
+        };
+        let discard = |batch: &str, items: &[String], word: &str| -> Result<serde_json::Value> {
+            let cmd: crate::Command = serde_json::from_value(serde_json::json!({
+                "do": "careDiscardCache",
+                "batch": batch,
+                "items": items,
+                "confirmation": word,
+            }))
+            .unwrap();
+            match broker.run(cmd)? {
+                crate::Reply::Json(v) => Ok(v),
+                _ => Err(invalid()),
+            }
+        };
+
+        let (script_batch, script_ids) = stage(vec![make_pick(
+            "0123456789abcdef_0",
+            Kind::Script,
+            "VS Code · compiled scripts",
+        )]);
+        let (browser_batch, browser_ids) = stage(vec![make_pick(
+            "fedcba9876543210_0",
+            Kind::Chromium,
+            "Chrome · Default",
+        )]);
+        let (mixed_batch, mixed_ids) = stage(vec![
+            make_pick("1111111111111111_0", Kind::Script, "VS Code · compiled scripts"),
+            make_pick("pkg.tgz", Kind::Npm, "npm downloads"),
+        ]);
+
+        // Empty or wrong case must always fail.
+        assert!(discard(&script_batch, &script_ids, "").is_err());
+        assert!(discard(&script_batch, &script_ids, "confirm").is_err());
+        assert!(discard(&script_batch, &script_ids, "delete").is_err());
+
+        // Rebuildable compiled scripts and browser page caches accept button confirmation ("CONFIRM").
+        let s_res = discard(&script_batch, &script_ids, "CONFIRM").unwrap();
+        assert_eq!(s_res["outcomes"][0]["status"], "discarded");
+        let b_res = discard(&browser_batch, &browser_ids, "CONFIRM").unwrap();
+        assert_eq!(b_res["outcomes"][0]["status"], "discarded");
+
+        // Any batch selecting a package download refuses "CONFIRM" and still requires "DELETE".
+        assert!(discard(&mixed_batch, &mixed_ids, "CONFIRM").is_err());
+        assert!(discard(&mixed_batch, &[mixed_ids[1].clone()], "CONFIRM").is_err());
+        let m_res = discard(&mixed_batch, &mixed_ids, "DELETE").unwrap();
+        assert_eq!(m_res["outcomes"][0]["status"], "discarded");
+        assert_eq!(m_res["outcomes"][1]["status"], "discarded");
     }
 }

@@ -51,6 +51,12 @@ impl Kind {
     pub(super) fn trashable(self) -> bool {
         matches!(self, Self::Copy | Self::Leftover | Self::Project)
     }
+    pub(super) fn needs_typed_delete(self) -> bool {
+        matches!(
+            self,
+            Self::Npm | Self::Pip | Self::Brew | Self::Cargo | Self::Composer | Self::Go
+        )
+    }
     fn days(self) -> u64 {
         match self {
             Self::Chromium | Self::Firefox => 7,

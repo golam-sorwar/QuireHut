@@ -17,7 +17,7 @@ import { browserCheck, waitingCaches, spaceLevel, warningLimit } from '@/lib/sys
 import CacheCoverage from './cleanup/CacheCoverage.vue';
 import { rooms, scene, steps, speed, hero, appCount, appLabel } from '@/lib/system-care/scenes';
 import { useCarePlan, shareCarePlan } from '@/lib/system-care/sharedPlan';
-import { consequence } from '@/lib/system-care/cleanup/impact';
+import { consequence, needsTypedDelete } from '@/lib/system-care/cleanup/impact';
 import CheckReview from './CheckReview.vue';
 import CarePreferences from './CarePreferences.vue';
 const props = defineProps<{ context: SystemCareContext; enabled: boolean }>();
@@ -62,6 +62,7 @@ const word = ref('');
 const discard = ref<number>();
 const trashIndex = ref<number>();
 const batch = computed(() => (discard.value === undefined ? undefined : parts.value[discard.value]));
+const batchNeedsDelete = computed(() => !batch.value || needsTypedDelete(batch.value.moved));
 const trashBatch = computed(() => (trashIndex.value === undefined ? undefined : parts.value[trashIndex.value]));
 const binName = computed(() => (props.context.snapshot?.platform === 'windows' ? 'Recycle Bin' : 'Trash'));
 const changing = computed(() => props.context.busy || !props.context.visible || !!savingSettings.value || pending.value);
@@ -134,8 +135,10 @@ function close() {
   trashIndex.value = undefined;
 }
 function remove() {
-  if (discard.value === undefined || word.value !== 'DELETE') return;
-  void finish(discard.value, 'discard', word.value);
+  if (discard.value === undefined) return;
+  const token = batchNeedsDelete.value ? word.value : 'CONFIRM';
+  if (batchNeedsDelete.value && token !== 'DELETE') return;
+  void finish(discard.value, 'discard', token);
   close();
 }
 function moveToTrash() {
@@ -501,7 +504,7 @@ async function undoAll() {
       <div class="care-actions">
         <button type="button" class="btn" @click="stage = 'results'">Back to results</button>
         <button type="button" class="btn primary" :disabled="changing || !confirmed" data-testid="sc-check-apply" @click="apply">
-          Move {{ bytes(amount) }} to Recovery
+          Clean {{ bytes(amount) }}
         </button>
       </div>
     </template>
@@ -521,9 +524,17 @@ async function undoAll() {
       <CareIcon name="overview" class="settle" />
       <div class="grow">
         <h2 tabindex="-1" ref="title" data-testid="sc-check-finished">
-          {{ result.length ? bytes(total(result)) + ' in Recovery' : 'Check complete' }}
+          {{ result.length ? 'Ready to free ' + bytes(total(result)) : 'Check complete' }}
         </h2>
-        <p>{{ result.length ? 'Moving freed 0 B. Undo the move or review permanent deletion.' : 'Review each result below.' }}</p>
+        <p>
+          {{
+            result.length
+              ? 'Held in Recovery until you choose Free space now or Move to ' +
+                binName +
+                '. Moving freed 0 B yet — undo anytime before freeing.'
+              : 'Review each result below.'
+          }}
+        </p>
       </div>
       <button class="btn" type="button" :disabled="changing" @click="openRecovery">Open Recovery</button>
       <button class="btn" type="button" :disabled="changing" @click="leave()">Done</button>
@@ -610,7 +621,7 @@ async function undoAll() {
           data-testid="sc-check-delete"
           @click="discard = i"
         >
-          Free this space now · {{ bytes(total(part.moved)) }}
+          Free space now · {{ bytes(total(part.moved)) }}
         </button>
         <button
           type="button"
@@ -626,19 +637,31 @@ async function undoAll() {
     </article>
   </template>
   <p v-if="message" role="alert" class="care-note">{{ message }}</p>
-  <ModalDialog v-if="batch" title="Permanently delete these files?" @close="close">
+  <ModalDialog v-if="batch" title="Free space now?" @close="close">
     <p>
-      {{ plural(batch.moved.length, 'item') }} · {{ exact(total(batch.moved)) }}. You cannot undo this. Apps may need to download
-      these again.
+      {{ plural(batch.moved.length, 'item') }} · {{ exact(total(batch.moved)) }}. You cannot undo this.
+      {{
+        batchNeedsDelete
+          ? 'Apps may need to download these again, and an older version may no longer be available.'
+          : 'These files rebuild themselves when the app or browser runs again.'
+      }}
     </p>
     <ul class="care-list scroll chosen" tabindex="0">
       <li v-for="item in batch.moved" :key="item.id">{{ item.source }} · {{ item.name }} · {{ bytes(item.bytes) }}</li>
     </ul>
-    <label>Type DELETE to confirm <input v-model="word" class="input" autocomplete="off" /></label>
+    <label v-if="batchNeedsDelete"
+      >Type DELETE to confirm <input v-model="word" class="input" autocomplete="off" data-testid="sc-check-delete-word"
+    /></label>
     <div class="care-actions">
       <button type="button" class="btn" @click="close">Cancel</button
-      ><button type="button" class="btn danger" :disabled="word !== 'DELETE' || changing" @click="remove">
-        Delete permanently
+      ><button
+        type="button"
+        class="btn danger"
+        data-testid="sc-check-delete-confirm"
+        :disabled="(batchNeedsDelete && word !== 'DELETE') || changing"
+        @click="remove"
+      >
+        Free space now
       </button>
     </div>
   </ModalDialog>

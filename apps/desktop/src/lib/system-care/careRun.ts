@@ -18,6 +18,7 @@ import {
   type PlanKind,
   type Observations,
 } from './check';
+import { needsTypedDelete } from './cleanup/impact';
 import { freshness } from './maintenance/model';
 
 type Stage = 'welcome' | 'checking' | 'stopped' | 'results' | 'review' | 'confirm' | 'moving' | 'finished' | 'expired';
@@ -295,10 +296,11 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
     )
       return;
     const items = part.moved;
+    const validWord = needsTypedDelete(items) ? word === 'DELETE' : word === 'CONFIRM' || word === 'DELETE';
     if (
       action === 'discard' &&
       ((part.kind !== 'cleanup' && part.kind !== 'privacy') ||
-        word !== 'DELETE' ||
+        !validWord ||
         items.some((i) => protectedSource(i.source, settings.careIgnored)))
     )
       return;

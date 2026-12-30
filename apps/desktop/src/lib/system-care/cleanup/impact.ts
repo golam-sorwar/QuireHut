@@ -11,6 +11,17 @@ export function download(source: string) {
   ].includes(source);
 }
 
+export function rebuildableCache(source: string) {
+  return (
+    source.endsWith(' · compiled scripts') ||
+    ['Chrome · ', 'Chromium · ', 'Edge · ', 'Brave · ', 'Vivaldi · ', 'Firefox · '].some((prefix) => source.startsWith(prefix))
+  );
+}
+
+export function needsTypedDelete(items: readonly CareItem[]) {
+  return !items.length || items.some((item) => !rebuildableCache(item.source));
+}
+
 export function consequence(source: string, browser: boolean, leftover: boolean) {
   if (browser) return 'Pages may need a fresh download.';
   if (leftover) return 'Keep if you plan to reinstall.';

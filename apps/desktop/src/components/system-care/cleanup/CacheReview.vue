@@ -21,7 +21,7 @@ import ExtraSources from './ExtraSources.vue';
 import { settings, saveSettings, savingSettings } from '@/lib/store';
 import { keyFor, protectedSource } from '@/lib/system-care/check';
 import ModalDialog from '@/components/ModalDialog.vue';
-import { cacheImpact, consequence, download } from '@/lib/system-care/cleanup/impact';
+import { cacheImpact, consequence, download, needsTypedDelete } from '@/lib/system-care/cleanup/impact';
 import { call } from '@/lib/bridge';
 import { bytes, exact, plural } from '@/lib/format';
 import type { SystemCareContext, SystemCareRequest } from '@/lib/system-care/contract';
@@ -139,10 +139,11 @@ function canDiscard(batch: Batch) {
 function canTrash(batch: Batch) {
   return !props.browser && !batch.cache && !batch.items.some((item) => protectedSource(item.source, settings.careIgnored));
 }
+const discardNeedsWord = computed(() => confirmation.value?.action === 'discard' && needsTypedDelete(confirmation.value.items));
 const ready = computed(() => {
   const change = confirmation.value;
   if (!enabled.value || !change?.items.length) return false;
-  if (change.action === 'discard') return canDiscard(change) && word.value === 'DELETE';
+  if (change.action === 'discard') return canDiscard(change) && (!needsTypedDelete(change.items) || word.value === 'DELETE');
   if (change.action === 'trash') return canTrash(change);
   return (!change.cache && !change.leftover && !change.project) || closed.value;
 });
@@ -480,7 +481,7 @@ async function confirm() {
             : await call('careDiscardCache', {
                 batch: change.batch,
                 items: change.items.map((item) => item.id),
-                confirmation: 'DELETE',
+                confirmation: needsTypedDelete(change.items) ? 'DELETE' : 'CONFIRM',
               });
     if (current !== visit) return;
     result.value = reply;
@@ -936,7 +937,7 @@ async function confirm() {
         </button>
       </div>
       <p v-if="undo" class="hint">
-        {{ bytes(total(undo.items)) }} moved · 0 B freed by moving. Open Recovery in System Cleanup to restore files later, even
+        Ready to free {{ bytes(total(undo.items)) }}. Held in Recovery until you free the space or move to {{ binName }}, even
         after a restart.
       </p>
       <p
@@ -993,9 +994,14 @@ async function confirm() {
       </template>
       <template v-else-if="confirmation.action === 'discard'">
         <p class="note warn">
-          This permanently deletes the listed cache items. You cannot undo this. Apps may need to download these files again.
+          This permanently deletes the listed cache items. You cannot undo this.
+          {{
+            discardNeedsWord
+              ? 'Apps may need to download these files again, and an older version may no longer be available.'
+              : 'These files rebuild themselves when the app or browser runs again.'
+          }}
         </p>
-        <label class="field">
+        <label v-if="discardNeedsWord" class="field">
           <span class="label">Type DELETE to confirm</span>
           <input v-model="word" class="input" type="text" autocomplete="off" spellcheck="false" data-testid="sc-discard-word" />
         </label>

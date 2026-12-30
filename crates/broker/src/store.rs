@@ -3958,12 +3958,7 @@ impl Broker {
                 batch,
                 items,
                 confirmation,
-            } => {
-                if confirmation != "DELETE" {
-                    return Err(FfError::invalid("confirm removal"));
-                }
-                to_json(self.cleanup.finish(self, &batch, &items, true)?)
-            }
+            } => to_json(self.cleanup.discard(self, &batch, &items, &confirmation)?),
             Command::CareScanProgress { id, paused } => to_json(self.care.progress(&id, paused)),
             Command::EnterCareFolder { grant, token } => to_json(self.care.enter(&grant, &token)?),
             Command::CareReference { grant, protect } => to_json(self.care.reference(&grant, protect)?),

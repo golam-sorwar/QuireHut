@@ -310,6 +310,51 @@ describe('cleanup review and recovery', () => {
     expect(panel.get(field('clean-results')).text()).toContain('Skipped');
   });
 
+  it('uses one confirm button for compiled scripts and browser caches and keeps DELETE for package downloads', async () => {
+    const { panel, click } = open();
+    const scriptItem = { ...cache, id: 'scr-1', source: 'VS Code · compiled scripts', name: 'Cache item s' };
+    const browserItem = { ...cache, id: 'brw-1', source: 'Chrome · Default', name: 'Cache item b' };
+    const pkgItem = { ...cache, id: 'pkg-1', source: 'npm downloads', name: 'Cache item p' };
+    call.mockResolvedValueOnce({
+      unavailable: 0,
+      batches: [
+        { batch: 'b-script', cache: true, when: 3000, items: [scriptItem] },
+        { batch: 'b-browser', cache: true, when: 2000, items: [browserItem] },
+        { batch: 'b-pkg', cache: true, when: 1000, items: [pkgItem] },
+      ],
+    });
+    await click('recovery');
+    await panel.findAll(field('discard'))[0]!.trigger('click');
+    await flushPromises();
+    expect(panel.find(field('discard-word')).exists()).toBe(false);
+    expect(panel.get(field('clean-confirm')).attributes('disabled')).toBeUndefined();
+    call.mockResolvedValueOnce({ batch: 'b-script', outcomes: [{ ...scriptItem, status: 'discarded' }] });
+    await click('clean-confirm');
+    expect(call).toHaveBeenLastCalledWith('careDiscardCache', {
+      batch: 'b-script',
+      items: ['scr-1'],
+      confirmation: 'CONFIRM',
+    });
+
+    await click('task-back');
+    call.mockResolvedValueOnce({
+      unavailable: 0,
+      batches: [{ batch: 'b-pkg', cache: true, when: 1000, items: [pkgItem] }],
+    });
+    await click('recovery');
+    await click('discard');
+    expect(panel.find(field('discard-word')).exists()).toBe(true);
+    expect(panel.get(field('clean-confirm')).attributes('disabled')).toBeDefined();
+    await panel.get(field('discard-word')).setValue('DELETE');
+    call.mockResolvedValueOnce({ batch: 'b-pkg', outcomes: [{ ...pkgItem, status: 'discarded' }] });
+    await click('clean-confirm');
+    expect(call).toHaveBeenLastCalledWith('careDiscardCache', {
+      batch: 'b-pkg',
+      items: ['pkg-1'],
+      confirmation: 'DELETE',
+    });
+  });
+
   it('cancels the active check and dismisses a plan arriving after cancellation', async () => {
     const { panel, click } = open();
     let finish!: (value: CarePlan) => void;
