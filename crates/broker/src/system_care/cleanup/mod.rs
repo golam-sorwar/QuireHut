@@ -2187,12 +2187,17 @@ mod tests {
         assert!(!dist.exists() && project.join("package.json").exists());
 
         // It left the project already, so an open program is no reason to keep it out of the Trash.
+        // Another folder in its place is refused, so this test ends before the real Trash and after the
+        // check for programs.
         set_test_programs(&["cargo"]);
+        let batch = vault(broker.config(), false).unwrap().path.join(&moved.batch);
+        let held = batch.join(format!("project-{id}"));
+        fs::rename(&held, base.join("aside")).unwrap();
+        fs::create_dir(&held).unwrap();
         assert_eq!(
             cleanup.trash(&broker, &moved.batch, &[id]).unwrap().outcomes[0].status,
-            "trashed"
+            "skipped"
         );
-        take_test_trashed();
     }
 
     #[test]
