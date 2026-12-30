@@ -52,6 +52,12 @@ impl Leaving {
         }
         kept
     }
+    /// The interface let the application end, and `finish` tells whether the quick note kept its words.
+    /// Agreeing is an answer at once: a request to close that comes while the note is still busy asks again.
+    async fn agreed(&self, finish: impl std::future::Future<Output = bool>) -> bool {
+        self.answered();
+        self.ends(finish.await)
+    }
 }
 
 impl Waiting {
@@ -131,8 +137,8 @@ async fn ready(app: App<'_>, waiting: State<'_, Waiting>, window: WebviewWindow)
 /// The person agreed to close, or nothing was unsaved.
 #[tauri::command]
 async fn leave(app: tauri::AppHandle) {
-    let kept = quick::finish(&app).await;
-    if app.state::<Leaving>().ends(kept) {
+    let leaving = app.state::<Leaving>();
+    if leaving.agreed(quick::finish(&app)).await {
         app.exit(0);
     }
 }
@@ -371,6 +377,34 @@ mod tests {
         // Work that came after that must be asked about, however much later the window is closed.
         assert!(!leaving.stuck(later(60)));
         assert!(leaving.ends(true));
+    }
+
+    #[test]
+    fn a_window_that_agreed_to_close_has_answered_while_a_quick_note_is_kept() {
+        let leaving = Leaving(Mutex::new(None));
+        let first = Instant::now();
+        let later = |millis| first + Duration::from_millis(millis);
+        assert!(!leaving.stuck(first));
+        let ends = tauri::async_runtime::block_on(leaving.agreed(async {
+            // The note may take two seconds. A request in that time asks the interface, which is not stuck.
+            assert!(!leaving.stuck(later(1700)));
+            false
+        }));
+        // The note could not keep its words, so the application stays and the next request asks again.
+        assert!(!ends);
+        assert!(!leaving.stuck(later(60_000)));
+        assert!(tauri::async_runtime::block_on(leaving.agreed(async { true })));
+    }
+
+    /// The command itself needs a window, so no test can call it. This notices one that decides on its own.
+    #[test]
+    fn closing_goes_through_the_one_decision() {
+        let main = include_str!("main.rs");
+        let command = main.split_once("\nasync fn leave(").unwrap().1;
+        let body = command.split_once("\n}\n").unwrap().0;
+        assert!(body.contains(".agreed(quick::finish(&app)).await"), "{body}");
+        assert_eq!(body.matches("quick::finish").count(), 1, "{body}");
+        assert_eq!(body.matches("app.exit(").count(), 1, "{body}");
     }
 
     #[test]
