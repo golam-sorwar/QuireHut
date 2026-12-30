@@ -1,3 +1,7 @@
+---
+aside: false
+---
+
 # Features {#tool-guides}
 
 Find a tool by what you want to do, or by file type.
