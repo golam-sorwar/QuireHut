@@ -167,6 +167,42 @@ test('a gh that knows the raw output option downloads an asset with a single rea
     ],
   ]);
   assert.equal(readFileSync(target, 'utf8'), 'new\x1b[32m');
+  // The archive of an artifact is asked for in the ordinary way. GitHub answers HTTP 415 to a request for bytes.
+  calls.length = 0;
+  await downloadAsset('artifact', 8, join(dir, 'archive'));
+  assert.deepEqual(calls, [
+    [
+      'api',
+      '--allow-escape-sequences',
+      '-H',
+      'Accept: application/vnd.github+json',
+      'repos/golam-sorwar/QuireHut/actions/artifacts/8/zip',
+    ],
+  ]);
+});
+
+test('a refused download names the number of the answer and nothing else of it', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'refused '));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { downloadAsset } = await import('./download-asset.mjs');
+  const { spawn } = subprocess;
+  let said = "gh: Unsupported 'Accept' header: secret-looking text (HTTP 415)";
+  const mock = t.mock.method(subprocess, 'spawn', (command, args, options) =>
+    spawn(process.execPath, ['-e', 'process.stderr.write(' + JSON.stringify(said) + '); process.exit(1)'], options),
+  );
+  syncBuiltinESMExports();
+  t.after(() => {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  });
+  await assert.rejects(downloadAsset('artifact', 9, join(dir, 'a')), (error) => {
+    assert.equal(error.message, 'GitHub download failed (HTTP 415)');
+    assert.equal(error.code, undefined);
+    return true;
+  });
+  assert.equal(mock.mock.callCount(), 1);
+  said = 'something went wrong';
+  await assert.rejects(downloadAsset('artifact', 9, join(dir, 'b')), { message: 'GitHub download failed' });
 });
 
 test('the website check receives only the page and a failed fetch cannot offer partial data', async () => {

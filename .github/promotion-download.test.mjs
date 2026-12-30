@@ -30,7 +30,11 @@ fi
 [[ "$1" == api ]]
 shift
 if [[ "$1" == --allow-escape-sequences ]]; then shift; fi
-if [[ "$1" == -H ]]; then [[ "$2" == 'Accept: application/octet-stream' ]]; shift 2; fi
+# GitHub refuses a request for bytes here and answers the ordinary request with the archive.
+[[ "$1" == -H ]]
+if [[ "$2" == 'Accept: application/octet-stream' ]]; then echo 'gh: Unsupported Accept header (HTTP 415)' >&2; exit 1; fi
+[[ "$2" == 'Accept: application/vnd.github+json' ]]
+shift 2
 [[ $# == 1 && "$1" =~ ^repos/golam-sorwar/QuireHut/actions/artifacts/([1-5])/zip$ ]]
 id=\${BASH_REMATCH[1]}
 echo "$id" >> reads
