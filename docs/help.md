@@ -476,6 +476,8 @@ Open **All tools → Batch and recipes** to run the same steps on many files. To
 
 Use **Try one file** to inspect a draft. The trial leaves your destination folder untouched. Choose **Run all** with the file count when you are ready. Filter the results by **Done**, **With a notice** or **Failed**. **Try failed again** leaves successful and cancelled files alone.
 
+When you resume an interrupted batch from Home, **Replace** saves a numbered copy if the name is taken. This protects earlier files and results, even if you retry a failed item after resuming.
+
 ## The four studios
 
 The studios for spreadsheets, documents, notes and requests have the same places. The name and what is saved stand at the top, then the menus and one row of tools. The last line shows facts about your work and, for spreadsheets and Word copies, the zoom.

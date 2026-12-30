@@ -178,6 +178,59 @@ it('offers a matte and keeps the transformation after saving a clear cutout of a
   expect(imageEdits.has('img')).toBe(false);
 });
 
+it('keeps a recovered scan unsaved through reset and cancelled save until a matching copy is saved', async () => {
+  const d = draft();
+  d.save.mockResolvedValueOnce(null);
+  mocks.candidate.mockReturnValue(d);
+  const scan = { ...file, name: 'Scanned page 001.png', info: { ...info, format: 'png' } };
+  const tab = {
+    id: 'scan',
+    title: scan.name,
+    kind: 'document' as const,
+    session: { ...session('scan'), name: scan.name, info: scan.info, dirty: true },
+    file: scan,
+    mode: 'export',
+  };
+  const w = shallowMount(ImageStudio, { props: { tab } });
+  try {
+    const click = (name: string) =>
+      w
+        .findAll('button')
+        .find((b) => b.text().includes(name))!
+        .trigger('click');
+    const reset = w.get<HTMLButtonElement>('button[aria-label="Reset"]');
+    expect(reset.element.disabled).toBe(true);
+    await click('JPG');
+    expect(imageEdits.get(tab.id)?.changed()).toBe(true);
+    expect(reset.element.disabled).toBe(false);
+    await reset.trigger('click');
+    expect(reset.element.disabled).toBe(true);
+    expect(imageEdits.get(tab.id)?.changed()).toBe(false);
+    expect(tab.session.dirty).toBe(true);
+    await click('Save a copy');
+    await flushPromises();
+    expect(tab.session.dirty).toBe(true);
+    let finish!: (result: OutputFile) => void;
+    d.save.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+    await click('Save a copy');
+    await click('JPG');
+    finish(output('earlier'));
+    await flushPromises();
+    expect(tab.session.dirty).toBe(true);
+    await click('Save a copy');
+    await flushPromises();
+    expect(tab.session.dirty).toBe(false);
+    expect(reset.element.disabled).toBe(false);
+    await reset.trigger('click');
+    expect(reset.element.disabled).toBe(true);
+    expect(tab.session.dirty).toBe(true);
+    await click('JPG');
+    expect(tab.session.dirty).toBe(false);
+  } finally {
+    w.unmount();
+  }
+});
+
 it('previews a video track without known dimensions and offers a fallback when only audio plays', async () => {
   const movie = { ...file, name: 'movie.flv', info: { type: 'media', details: { videoTracks: 1, width: 0 } } } as OpenedFile;
   mocks.call.mockResolvedValueOnce([]);

@@ -222,7 +222,7 @@ impl Broker {
                 pattern: String::new(),
                 target: Target::File(to),
                 private: vec![path.clone()],
-                number: None,
+                resumed_number: None,
             }])
         })();
         if job.is_err() {
@@ -245,7 +245,7 @@ impl Broker {
             pattern: String::new(),
             target: Target::Draft,
             private: vec![],
-            number: None,
+            resumed_number: None,
         };
         // A preview is disposable. It uses the same worker and limits as an export, without a batch recovery record.
         let job = {
