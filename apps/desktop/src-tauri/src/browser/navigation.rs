@@ -385,7 +385,6 @@ impl Navigation {
     fn review<V>(&mut self, intent: Intent, index: Option<usize>, source: &Tab<V>) {
         self.cancel();
         let external = matches!(intent, Intent::External(_));
-        let sensitive_search = matches!(&intent, Intent::Search(url) if super::address::search_needs_confirmation(url));
         let url = match intent {
             Intent::Reject(message) => {
                 self.message = message;
@@ -400,7 +399,8 @@ impl Navigation {
         self.pending = Some(Review {
             source: source.id,
             handoff: super::project::handoff(&url, source),
-            sensitive_search,
+            // Reload and history also arrive here as ordinary reads.
+            sensitive_search: !external && super::address::search_needs_confirmation(&url),
             url,
             external,
             remembered: false,
@@ -855,6 +855,25 @@ mod tests {
             assert!(!nav.local_allowed(&tabs));
         }
     }
+    #[test]
+    fn normalized_and_revisited_searches_need_the_same_explicit_warning() {
+        let mut nav = Navigation::default();
+        let tabs = Tabs::<()>::default();
+        let url = Url::parse("https://www.google.com/search?q=backup+codes").unwrap();
+        for intent in [
+            classify("https://WWW.GOOGLE.COM/search?q=backup+codes", ""),
+            classify("www.google.com/search?q=backup+codes", ""),
+            classify("https://www.google.com:443/search?q=backup+codes", ""),
+            Intent::Read(url.clone()),
+        ] {
+            nav.review(intent, None, tabs.readers.active());
+            assert_eq!(nav.snapshot(&tabs)["review"], url.as_str());
+            assert!(nav.stale(&Request::Browse(nav.serial), &tabs));
+            assert!(nav.stale(&Request::Confirm(nav.serial, false), &tabs));
+            assert!(!nav.stale(&Request::ReviewSearch(nav.serial), &tabs));
+        }
+    }
+
     #[test]
     fn a_saved_preference_cannot_hide_the_search_under_review() {
         let mut nav = Navigation::default();

@@ -1,6 +1,6 @@
 use super::{
-    public_navigation, BackendCapabilities, BackendError, IsolationMode, NativeSession, NativeSessionBackend,
-    ProbeResult, SessionMode, SessionSpec, UnsupportedReason, MIN_WEBKITGTK_VERSION,
+    public_destination, public_navigation, BackendCapabilities, BackendError, Intent, IsolationMode, NativeSession,
+    NativeSessionBackend, ProbeResult, SessionMode, SessionSpec, UnsupportedReason, MIN_WEBKITGTK_VERSION,
 };
 use crate::browser::project::{Movement, Status};
 use crate::browser::{
@@ -22,10 +22,10 @@ use tao::event_loop::EventLoopProxy;
 use tauri::Url;
 use webkit2gtk::{
     DownloadExt, FileChooserRequestExt, FindControllerExt, NavigationPolicyDecision, NavigationPolicyDecisionExt,
-    NetworkProxyMode, NetworkProxySettings, PermissionRequestExt, PolicyDecisionExt, PolicyDecisionType,
-    ResponsePolicyDecision, ResponsePolicyDecisionExt, SettingsExt, URIRequestExt, UserContentInjectedFrames,
-    UserContentManagerExt, UserStyleLevel, UserStyleSheet, WebContext, WebContextExt, WebView, WebViewExt,
-    WebsiteDataManagerExt,
+    NavigationType, NetworkProxyMode, NetworkProxySettings, PermissionRequestExt, PolicyDecisionExt,
+    PolicyDecisionType, ResponsePolicyDecision, ResponsePolicyDecisionExt, SettingsExt, URIRequestExt, URIResponseExt,
+    UserContentInjectedFrames, UserContentManagerExt, UserStyleLevel, UserStyleSheet, WebContext, WebContextExt,
+    WebView, WebViewExt, WebsiteDataManagerExt,
 };
 
 /// Pictures and films are turned back, so they keep their colours.
@@ -81,7 +81,7 @@ impl NativeSessionBackend for LinuxBackend {
                 "bwrap or xdg-dbus-proxy is missing",
             ));
         }
-        if !(permitted(url) || public_navigation(url)) {
+        if !permitted(url) && public_destination(url).is_none() {
             return ProbeResult::Unsupported(UnsupportedReason::UrlNotPermitted);
         }
         ProbeResult::Supported(Self::CAPABILITIES)
@@ -110,6 +110,7 @@ impl NativeSessionBackend for LinuxBackend {
 pub(super) struct Session {
     mode: SessionMode,
     start: Url,
+    search: Rc<SearchApproval>,
     pub(in crate::browser) view: WebView,
     pub(in crate::browser) writing: Rc<Cell<bool>>,
     picker: Option<Rc<Picker>>,
@@ -125,6 +126,49 @@ pub(super) struct Session {
     origin_changed: Rc<Cell<bool>>,
     pending: Rc<Cell<bool>>,
     darkened: RefCell<Vec<String>>,
+}
+
+// Only a reviewed load_uri may start a sensitive search. WebKit asks twice:
+// once before sending the request and again before showing its response.
+#[derive(Default)]
+struct SearchApproval {
+    request: Cell<Option<Url>>,
+    response: Cell<Option<Url>>,
+}
+
+impl SearchApproval {
+    fn reviewed_load(&self, url: &Url) -> bool {
+        self.clear();
+        let Some(intent) = public_destination(url) else {
+            return false;
+        };
+        if let Intent::Search(url) = intent {
+            self.request.set(Some(url));
+        }
+        true
+    }
+
+    fn clear(&self) {
+        self.request.set(None);
+        self.response.set(None);
+    }
+
+    fn action(&self, uri: &str, method: Option<&str>, kind: NavigationType, redirect: bool) -> bool {
+        self.response.set(None);
+        let Some(url) = self.request.take() else { return false };
+        if redirect || kind != NavigationType::Other || method != Some("GET") || uri != url.as_str() {
+            return false;
+        }
+        self.response.set(Some(url));
+        true
+    }
+
+    fn response(&self, request: &str, response: &str, main: bool) -> bool {
+        main && self
+            .response
+            .take()
+            .is_some_and(|url| request == url.as_str() && response == request)
+    }
 }
 
 fn within(origin: &Url, uri: &str) -> bool {
@@ -247,12 +291,14 @@ impl Session {
         };
         let guard = Guard::install(&view);
         view.connect_show_notification(|_, _| true);
-        let origin = url.clone();
+        let start = url.join("/")?;
+        let origin = start.clone();
+        let search = Rc::new(SearchApproval::default());
+        let approval = search.clone();
         let transfers = downloads.clone();
         let clicks = links.clone();
         view.connect_decide_policy(move |page, decision, kind| {
             let mut gesture = false;
-            let allowed = |request: &webkit2gtk::URIRequest| request.uri().is_some_and(|uri| within(&origin, &uri));
             let approved = match kind {
                 PolicyDecisionType::NavigationAction | PolicyDecisionType::NewWindowAction => decision
                     .downcast_ref::<NavigationPolicyDecision>()
@@ -263,34 +309,48 @@ impl Session {
                             gesture &= matches!(result, LinkDecision::Block);
                             return false;
                         }
-                        if kind == PolicyDecisionType::NewWindowAction
-                            || !action.request().as_ref().is_some_and(allowed)
-                        {
+                        if kind == PolicyDecisionType::NewWindowAction {
                             return false;
                         }
-                        if let Some(downloads) = &transfers {
-                            downloads.navigation(page, &mut action);
-                        }
-                        true
+                        // Direct clicks check the full attachment address before
+                        // removing a fragment. Ordinary navigation never does.
+                        let Some(request) = action.request() else { return false };
+                        let Some(uri) = request.uri() else { return false };
+                        let method = request.http_method();
+                        let download = transfers
+                            .as_ref()
+                            .is_some_and(|d| d.navigation(page, &mut action, &uri, method.as_deref()));
+                        let reviewed =
+                            approval.action(&uri, method.as_deref(), action.navigation_type(), action.is_redirect());
+                        reviewed || download || within(&origin, &uri)
                     }),
                 PolicyDecisionType::Response => {
-                    let response = decision
-                        .downcast_ref::<ResponsePolicyDecision>()
-                        .filter(|policy| policy.request().as_ref().is_some_and(allowed));
+                    let response = decision.downcast_ref::<ResponsePolicyDecision>();
                     if let (Some(downloads), Some(policy)) = (&transfers, response) {
                         if downloads.response(page, policy) {
+                            approval.clear();
                             return true;
                         }
                     }
-                    response.is_some_and(|p| p.is_mime_type_supported())
+                    response.is_some_and(|policy| {
+                        let Some(request) = policy.request().and_then(|r| r.uri()) else {
+                            return false;
+                        };
+                        let Some(uri) = policy.response().and_then(|r| r.uri()) else {
+                            return false;
+                        };
+                        let reviewed = approval.response(&request, &uri, policy.is_main_frame_main_resource());
+                        policy.is_mime_type_supported()
+                            && (reviewed || within(&origin, &request) && (uri == request || within(&origin, &uri)))
+                    })
                 }
                 _ => false,
             };
             if approved {
                 decision.use_();
             } else {
-                // Rejected requests bypass the transfer handlers. Retire any
-                // unspent click without cancelling a save already in progress.
+                approval.clear();
+                // Retire any unspent click without cancelling an ongoing save.
                 let retire = kind == PolicyDecisionType::NavigationAction
                     || decision
                         .downcast_ref::<ResponsePolicyDecision>()
@@ -325,7 +385,11 @@ impl Session {
         let active_picker = picker.clone();
         let active_guard = guard.clone();
         let warning = blocked.clone();
+        let approval = search.clone();
         view.connect_load_changed(move |page, event| {
+            if event != webkit2gtk::LoadEvent::Started {
+                approval.clear();
+            }
             match event {
                 webkit2gtk::LoadEvent::Started => {
                     if let Some(picker) = &active_picker {
@@ -377,11 +441,15 @@ impl Session {
             }
             notify()
         });
+        if live && !search.reviewed_load(url) {
+            return Err("This destination is unavailable.".into());
+        }
         host.body.pack_start(&view, true, true, 0);
         view.load_uri(url.as_str());
         Ok(Self {
             mode,
-            start: url.join("/")?,
+            start,
+            search,
             view,
             writing,
             picker,
@@ -442,9 +510,18 @@ impl Session {
         }
     }
     pub(super) fn navigate(&self, step: Movement) {
+        self.search.clear();
         match step {
             Movement::Back => self.view.go_back(),
             Movement::Forward => self.view.go_forward(),
+            // A script can rewrite its current URL without a new load. Reload
+            // is not a destination review, even when the toolbar requested it.
+            Movement::Reload
+                if self.mode == SessionMode::PublicBrowse
+                    && !self.view.uri().is_some_and(|uri| within(&self.start, &uri)) =>
+            {
+                self.blocked.set(true)
+            }
             Movement::Reload => self.view.reload(),
             Movement::Stop => self.view.stop_loading(),
         }
@@ -459,6 +536,7 @@ impl Session {
     pub(super) fn show(&self, visible: bool) {
         if self.view.is_visible() != visible {
             if !visible {
+                self.search.clear();
                 self.guard.stay();
                 if let Some(downloads) = &self.downloads {
                     downloads.hide();
@@ -494,7 +572,7 @@ impl NativeSession for Session {
             .ascii_serialization()
     }
     fn navigate(&self, url: &Url) -> bool {
-        if self.mode != SessionMode::PublicBrowse || !public_navigation(url) {
+        if self.mode != SessionMode::PublicBrowse || !self.search.reviewed_load(url) {
             return false;
         }
         self.view.load_uri(url.as_str());
@@ -591,6 +669,7 @@ impl NativeSession for Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
+        self.search.clear();
         self.guard.stay();
         if let Some(picker) = &self.picker {
             picker.cancel();
@@ -613,7 +692,11 @@ mod tests {
     fn public_navigation_and_redirects_must_pass_the_opening_checks() {
         let origin = Url::parse("https://example.org/class").unwrap();
         assert!(within(&origin, "https://other.example.org/lesson?part=2"));
+        assert!(within(&origin, "https://www.google.com/search?q=class+notes"));
         for denied in [
+            "https://www.google.com/search?q=backup+codes",
+            "https://www.google.com/search?lang=en&q=backup+codes",
+            "https://www.google.com/search?%71=backup+codes",
             "https://example.org/?ticket=sample",
             "https://example.org/?%73tate=sample",
             "https://example.org/#private",
@@ -626,6 +709,46 @@ mod tests {
         ] {
             assert!(!within(&origin, denied), "{denied}");
         }
+    }
+
+    #[test]
+    fn a_reviewed_search_allows_one_exact_request_and_main_response() {
+        let url = Url::parse("https://www.google.com/search?q=backup+codes").unwrap();
+        let other = "https://www.google.com/search?q=recovery+phrase";
+        let uri = url.as_str();
+        let approval = SearchApproval::default();
+        let load = || approval.action(uri, Some("GET"), NavigationType::Other, false);
+        assert!(!load());
+        assert!(approval.reviewed_load(&url));
+        assert!(load());
+        assert!(!approval.response(uri, uri, false));
+        assert!(approval.response(uri, uri, true));
+        assert!(!approval.response(uri, uri, true));
+        assert!(!load());
+        for (request, method, kind, redirect) in [
+            (other, "GET", NavigationType::Other, false),
+            (uri, "POST", NavigationType::Other, false),
+            (uri, "GET", NavigationType::Other, true),
+            (uri, "GET", NavigationType::LinkClicked, false),
+            (uri, "GET", NavigationType::Reload, false),
+            (uri, "GET", NavigationType::BackForward, false),
+        ] {
+            assert!(approval.reviewed_load(&url));
+            assert!(!approval.action(request, Some(method), kind, redirect));
+            assert!(!load());
+            assert!(!approval.response(uri, uri, true));
+        }
+        assert!(approval.reviewed_load(&url));
+        assert!(load());
+        assert!(!approval.response(uri, other, true));
+        assert!(!approval.response(uri, uri, true));
+        assert!(approval.reviewed_load(&url));
+        assert!(load());
+        assert!(!load());
+        assert!(!approval.response(uri, uri, true));
+        assert!(approval.reviewed_load(&url));
+        approval.clear();
+        assert!(!load());
     }
 
     #[test]
