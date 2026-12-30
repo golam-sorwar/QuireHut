@@ -8,33 +8,35 @@
   <style>
     :root {
       color-scheme:light;
-      --bg:#f4f6f5; --card:#ffffff; --ink:#1b263b; --sub:#55665f; --line:#dce3df;
-      --accent:#0d5c36; --on-accent:#ffffff; --soft:#e3f0ea; --warn:#8a5200; --amber:#fdf1dc; --focus:#1a7fd4;
-      --shadow:0 2px 6px rgb(24 40 34 / 0.07),0 10px 28px rgb(24 40 34 / 0.09);
-      --backdrop:rgb(24 40 34 / 0.25);
+      --bg:#f5f7fb; --card:#ffffff; --ink:#1b263b; --sub:#52617a; --line:#d4dce8;
+      --accent:#1760a5; --on-accent:#ffffff; --soft:#e3effe; --warn:#8a5200; --amber:#fdf1dc; --focus:#1760a5;
+      --go:#f09a00; --on-go:#1b263b;
+      --shadow:0 4px 16px rgb(27 38 59 / 0.14);
+      --backdrop:rgb(27 38 59 / 0.25);
       font:14px/1.5 system-ui,sans-serif;
       color:var(--ink); background:var(--bg);
     }
     :root[data-theme="dark"] {
       color-scheme:dark;
-      --bg:#141917; --card:#1d2622; --ink:#f0f5f2; --sub:#a9b8b1; --line:#2d3934;
-      --accent:#4ed98a; --on-accent:#0b2219; --soft:#20392f; --warn:#f09a00; --amber:#372b17; --focus:#7cc0ff;
-      --shadow:0 2px 6px rgb(0 0 0 / 0.3),0 10px 28px rgb(0 0 0 / 0.35);
+      --bg:#121b2b; --card:#1b263b; --ink:#f2f6fc; --sub:#b2bfd4; --line:#384960;
+      --accent:#8cc4ff; --on-accent:#121b2b; --soft:#243d5c; --warn:#ffbe58; --amber:#372b17; --focus:#8cc4ff;
+      --shadow:0 4px 16px rgb(0 0 0 / 0.35);
       --backdrop:rgb(0 0 0 / 0.45);
     }
     @media(prefers-color-scheme:dark) {
       :root[data-theme="system"], :root:not([data-theme]) {
         color-scheme:dark;
-        --bg:#141917; --card:#1d2622; --ink:#f0f5f2; --sub:#a9b8b1; --line:#2d3934;
-        --accent:#4ed98a; --on-accent:#0b2219; --soft:#20392f; --warn:#f09a00; --amber:#372b17; --focus:#7cc0ff;
-        --shadow:0 2px 6px rgb(0 0 0 / 0.3),0 10px 28px rgb(0 0 0 / 0.35);
+        --bg:#121b2b; --card:#1b263b; --ink:#f2f6fc; --sub:#b2bfd4; --line:#384960;
+        --accent:#8cc4ff; --on-accent:#121b2b; --soft:#243d5c; --warn:#ffbe58; --amber:#372b17; --focus:#8cc4ff;
+        --shadow:0 4px 16px rgb(0 0 0 / 0.35);
         --backdrop:rgb(0 0 0 / 0.45);
       }
     }
     :root[data-theme="contrast"] {
       color-scheme:light;
       --bg:#ffffff; --card:#ffffff; --ink:#000000; --sub:#000000; --line:#000000;
-      --accent:#00452f; --on-accent:#ffffff; --soft:#ffffff; --warn:#5a3400; --amber:#ffffff; --focus:#0037da;
+      --accent:#003a76; --on-accent:#ffffff; --soft:#ffffff; --warn:#5a3400; --amber:#ffffff; --focus:#0037da;
+      --go:#000; --on-go:#fff;
       --shadow:none; --backdrop:rgb(0 0 0 / 0.35);
     }
     * { box-sizing:border-box }
@@ -51,7 +53,7 @@
     header { background:var(--card); border-bottom:1px solid var(--line) }
     nav,section,.row,.tab,.actions,.bar,.buttons,.kicker { display:flex; align-items:center; gap:8px }
     nav,section { padding:0 10px; height:44px; white-space:nowrap; gap:3px }
-    nav {height:37px;background:var(--bg);padding-top:4px}
+    nav {height:37px;padding-top:4px}
     header .icon {width:32px;height:32px;min-width:32px;padding:6px}
     header svg {width:18px;height:18px}
     #tabs {display:flex;gap:2px;overflow-x:auto;min-width:72px;scrollbar-width:none}
@@ -121,14 +123,15 @@
     .row .tools button {font-size:13px;padding:7px}
     .row .tools svg {width:16px;height:16px}
     .reverse svg {transform:rotate(180deg)}
-    .tab { flex:0 1 206px; min-width:108px; height:33px; gap:0; border-radius:9px 9px 0 0; color:var(--sub); font-size:12px }
-    .tab.active {background:var(--card);color:var(--ink);box-shadow:inset 0 2px var(--accent)}
-    .tab:not(.active):hover {background:var(--soft)}
+    .tab { width:206px; min-width:108px; height:33px; gap:0; border-bottom:2px solid transparent; color:var(--sub); font-size:12px }
+    .tab.active {color:var(--accent);border-bottom-color:currentColor}
+    .tab.active .label {font-weight:650}
+    .tab:not(.active):hover {background:var(--bg)}
     .tab.open .label svg {color:var(--accent)}
     .dragging {opacity:.65}
     .drop-target {outline:2px solid var(--accent);outline-offset:-2px}
     .tab.private .label svg {color:var(--warn)}
-    .tab.pinned {flex-basis:144px}
+    .tab.pinned {width:144px}
     .tab.loading .label svg {border:2px solid var(--line);border-top-color:var(--accent);border-radius:50%;stroke:none}
     .tab:has(.badge) {min-width:155px}
     #allTabs {scroll-padding-top:44px;padding-top:0}
@@ -143,7 +146,7 @@
     .icon { padding:8px; min-width:34px }
     section {gap:4px}
     .bar { flex:1; min-width:110px; height:39px; border:1px solid var(--line); border-radius:12px; background:var(--bg); padding:0 11px; margin:0 5px }
-    .bar:focus-within { border-color:var(--accent); box-shadow:0 0 0 3px var(--soft); background:var(--card) }
+    .bar:focus-within { border-color:var(--focus); outline:1px solid var(--focus); background:var(--card) }
     .bar svg { color:var(--sub); width:17px }
     input { width:100%; height:100%; border-radius:0 }
     input:focus-visible { outline:none }
@@ -159,13 +162,12 @@
     #home {max-width:570px;margin:auto;padding-top:clamp(0px,15vh - 56px,140px)}
     #home h1 {display:flex;align-items:center;justify-content:center;gap:10px;margin:0 0 22px;font-size:27px}
     #home h1 svg {height:1.35em;width:1.35em;stroke:none}
-    #startBar {height:48px;padding:0 7px 0 16px;margin:0;border-radius:24px;box-shadow:var(--shadow);background:var(--card)}
-    #startBar:focus-within {box-shadow:0 0 0 3px var(--soft),var(--shadow)}
+    #startBar {height:48px;padding:0 7px 0 16px;margin:0;border-radius:24px;background:var(--card)}
     #startSearch {font-size:16px}
-    #go {background:var(--accent);border-radius:50%}
-    #go svg {color:var(--card)}
+    #go {background:var(--go);border-radius:50%}
+    #go svg {color:var(--on-go)}
     #go:hover {filter:brightness(.9)}
-    #go:focus-visible {outline-color:var(--card);outline-offset:-4px}
+    #go:focus-visible {outline-color:var(--on-go);outline-offset:-4px}
     #complete span,.links button span {overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
     #complete svg,.links button svg {width:15px;height:15px;color:var(--accent)}
     .startTools {display:flex;justify-content:center;gap:4px;margin-top:12px;flex-wrap:wrap}
@@ -268,10 +270,10 @@
     #splitBar {display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:6px 14px;border-bottom:1px solid var(--line);background:var(--card);font-size:13px}
     #splitBar p {margin:0;flex:1 1 200px}
     #splitBar button {border:1px solid var(--line);background:var(--bg);padding:5px 10px;border-radius:8px;font-size:13px}
-    #sessionRestore {border:1px solid var(--line);background:var(--card);border-radius:14px;padding:14px 16px;margin:14px 0;box-shadow:var(--shadow)}
+    #sessionRestore {border:1px solid var(--line);background:var(--card);border-radius:14px;padding:14px 16px;margin:14px 0}
     #sessionRestore p {margin:0;font-weight:500}
     #sessionRestore .buttons {margin-top:10px}
-    .tab.split {box-shadow:inset 0 -2px 0 var(--accent)}
+    .tab.split:not(.active) {border-bottom:2px dashed var(--sub)}
     #sitePrefsSection {margin-top:20px}
     #sitePrefsList .badges {display:flex;gap:6px;flex-wrap:wrap;margin-top:4px}
     #sitePrefsList .prefBadge {font-size:12px;padding:2px 8px;border-radius:999px;background:var(--soft);color:var(--accent)}
@@ -279,7 +281,8 @@
     #memory {font-size:14px;font-weight:600;color:var(--accent)}
     #resourceNotice {color:var(--warn)}
     .actions { align-items:stretch; gap:14px; margin:28px 0 20px; flex-wrap:wrap }
-    .actions button { display:block; flex:1 1 152px; padding:19px; text-align:left; border:1px solid var(--line); background:var(--card); border-radius:16px; font-size:16px; box-shadow:var(--shadow) }
+    .actions button { display:block; flex:1 1 152px; padding:19px; text-align:left; border:1px solid var(--line); background:var(--card); border-radius:16px; font-size:16px }
+    .actions button:hover {border-color:var(--accent)}
     .actions strong { display:grid; place-items:center; width:38px; height:38px; color:var(--accent); background:var(--soft); border-radius:12px; margin-bottom:16px }
     .actions strong svg { width:22px; height:22px }
     .actions button:last-child strong { background:var(--amber);color:var(--warn) }
@@ -295,7 +298,7 @@
     #moreWays .buttons {margin-top:10px}
     .primary:hover:focus-visible {outline-color:var(--accent)}
     #message,#warning {color:var(--warn);font-weight:600;overflow-wrap:anywhere}
-    #destination {display:block; white-space:pre-wrap; overflow-wrap:anywhere; border:1px solid var(--line); background:var(--card); padding:18px; border-radius:14px; margin:18px 0; font:500 15px/1.6 ui-monospace,monospace; box-shadow:var(--shadow)}
+    #destination {display:block; white-space:pre-wrap; overflow-wrap:anywhere; border:1px solid var(--line); background:var(--card); padding:18px; border-radius:14px; margin:18px 0; font:500 15px/1.6 ui-monospace,monospace}
     p+p {margin-top:8px}
     @media(max-height:540px) {
       main {margin:8px auto}
@@ -352,7 +355,7 @@
       #cancelReview {font-size:13px;padding:7px}
       #home h1 {font-size:24px}
     }
-    /* System colours replace backgrounds and shadows, which are the only signs of a chosen item. */
+    /* Keep the selection distinct when the system replaces colours. */
     @media(forced-colors:active) {
       button[aria-pressed=true],.tab.active,#list .switch[aria-current=true] {forced-color-adjust:none;background:Highlight;color:HighlightText;border-color:Highlight}
       :is(button[aria-pressed=true],.tab.active,#list .switch[aria-current=true]) :is(span,.badge,button) {background:transparent;color:inherit}
@@ -360,8 +363,7 @@
       .tab.split {border-style:dashed}
     }
     @media(prefers-reduced-motion:no-preference) {
-      :root:not([data-motion="reduced"]) :is(button,.bar) {transition:background .15s, color .15s, box-shadow .15s, border-color .15s, transform .15s}
-      :root:not([data-motion="reduced"]) .actions button:hover { transform:translateY(-2px);border-color:var(--accent) }
+      :root:not([data-motion="reduced"]) :is(button,.bar) {transition:background .15s, color .15s, border-color .15s}
       :root:not([data-motion="reduced"]) :is(#loading:not([hidden]) .kicker svg,.tab.loading .label svg) {animation:spin 1.4s linear infinite}
       @keyframes spin {to{transform:rotate(360deg)}}
     }
