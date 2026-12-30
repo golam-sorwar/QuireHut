@@ -170,8 +170,13 @@ test('the test matrix, the builds and the heavy steps read the scope outputs and
   const workflow = execFileSync('cat', ['.github/workflows/ci.yml'], { encoding: 'utf8' });
   ok(workflow.includes("(needs.scope.outputs.route == 'frontend' || needs.scope.outputs.os_targets == 'linux')"));
   ok(workflow.includes('os_targets=all\\nheavy=run'));
+  // Default builds keep the workspace feature graph. Only the separate preview check selects one package.
   deepStrictEqual(
-    [...workflow.matchAll(/cargo (?:build|test) --config \.github\/ci-profile\.toml --locked (\S+)/g)].map((m) => m[1]),
-    ['--workspace', '--workspace'],
+    [...workflow.matchAll(/cargo (?:build|test) --config \.github\/ci-profile\.toml --locked [^\n]+/g)].map((m) => m[0]),
+    [
+      'cargo build --config .github/ci-profile.toml --locked --workspace --timings $FEATURES',
+      'cargo test --config .github/ci-profile.toml --locked --workspace --no-run $FEATURES',
+      'cargo test --config .github/ci-profile.toml --locked -p quirehut-desktop --features quirehut-desktop/project-preview browser::',
+    ],
   );
 });

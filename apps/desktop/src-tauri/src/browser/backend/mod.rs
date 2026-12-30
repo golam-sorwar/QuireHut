@@ -189,6 +189,12 @@ fn valid_local_project_path(path: &str) -> bool {
         )
 }
 
+// Opening a destination does not give permission to keep it or share it.
+fn public_navigation(url: &Url) -> bool {
+    reader::allowed(url)
+        && matches!(classify(url.as_str(), ""), Intent::Read(target) | Intent::Search(target) if target == *url)
+}
+
 impl SessionSpec {
     /// Centralized fail-closed validation called by every `NativeSessionBackend::open`.
     pub(crate) fn validate(&self) -> std::result::Result<(), BackendError> {
@@ -215,9 +221,7 @@ impl SessionSpec {
                 }
             }
             SessionMode::PublicBrowse => {
-                let ok = reader::allowed(&self.url)
-                    && matches!(classify(self.url.as_str(), ""), Intent::Read(_) | Intent::Search(_));
-                if !ok {
+                if !public_navigation(&self.url) {
                     return Err(BackendError("URL is not a permitted public HTTPS destination.".into()));
                 }
             }
@@ -238,11 +242,9 @@ pub trait NativeSessionBackend {
 }
 
 /// UI-thread-bound (`!Send`, `?Sync`) isolated native browsing session.
+/// Each adapter must handle every operation, including refusal and cancellation.
 pub trait NativeSession {
     fn mode(&self) -> SessionMode;
-    fn live(&self) -> bool {
-        self.mode() == SessionMode::PublicBrowse
-    }
     fn status(&self) -> Status;
     fn origin(&self) -> String;
     fn navigate(&self, url: &Url) -> bool;
@@ -259,36 +261,34 @@ pub trait NativeSession {
     fn downloading(&self) -> bool;
     #[cfg(feature = "project-preview")]
     fn cancel_download(&self, id: u64);
-
-    fn download_snapshot(&self) -> serde_json::Value {
-        serde_json::Value::Null
-    }
+    fn download_snapshot(&self) -> serde_json::Value;
     #[cfg(feature = "project-preview")]
-    fn dismiss_download(&self, _id: u64) {}
+    fn dismiss_download(&self, id: u64);
     #[cfg(feature = "project-preview")]
-    fn acknowledge_download(&self) {}
+    fn acknowledge_download(&self);
     #[cfg(feature = "project-preview")]
-    fn find(&self, _command: &str) {}
+    fn find(&self, command: &str);
     #[cfg(feature = "project-preview")]
-    fn take_origin_change(&self) -> bool {
-        false
-    }
+    fn take_origin_change(&self) -> bool;
     #[cfg(feature = "project-preview")]
-    fn changed(&self) -> bool {
-        false
-    }
+    fn changed(&self) -> bool;
     #[cfg(feature = "project-preview")]
-    fn focus_content(&self) {}
+    fn focus_content(&self);
     #[cfg(feature = "project-preview")]
-    fn link_revision_current(&self, _revision: u64) -> bool {
-        false
-    }
+    fn link_revision_current(&self, revision: u64) -> bool;
     #[cfg(feature = "project-preview")]
-    fn read_site_selection(&self, _serial: u64, _proxy: EventLoopProxy<Action>) {}
+    fn read_site_selection(&self, serial: u64, proxy: EventLoopProxy<Action>);
     #[cfg(feature = "project-preview")]
-    fn finish_site_selection(&self, _serial: u64, _replacement: Option<String>, _proxy: EventLoopProxy<Action>) {}
+    fn finish_site_selection(&self, serial: u64, replacement: Option<String>, proxy: EventLoopProxy<Action>);
     #[cfg(target_os = "linux")]
-    fn reorder_in(&self, _container: &gtk::Box, _position: i32) {}
+    fn reorder_in(&self, container: &gtk::Box, position: i32);
+}
+
+impl dyn NativeSession {
+    // An adapter cannot promote a local project to public browsing.
+    pub fn live(&self) -> bool {
+        self.mode() == SessionMode::PublicBrowse
+    }
 }
 
 pub(crate) fn active() -> &'static dyn NativeSessionBackend {
