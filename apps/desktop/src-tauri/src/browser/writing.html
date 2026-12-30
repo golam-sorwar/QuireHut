@@ -41,7 +41,7 @@
   #writerNotice,#draftNotice {color:var(--warn)}
   .writer button {font-size:13px;padding:8px 11px}
   @media(prefers-reduced-motion:no-preference) {
-    .writer[open] {animation:appear .12s ease-out}
+    :root:not([data-motion="reduced"]) .writer[open] {animation:appear .12s ease-out}
     @keyframes appear {from{opacity:0;transform:translateY(4px)}}
   }
 </style>
@@ -52,8 +52,13 @@
   </div>
   <p id="enableWriting">Enable Writing Assistant in Settings → Manage Features to use it here.</p>
   <div id="draftPanel" hidden>
-    <p>Select words, then right-click or choose Rewrite. Copy your draft before closing Browser. It stays here only while the window is open.</p>
-    <textarea id="draft" rows="3" aria-label="Temporary draft" autocomplete="off" spellcheck="false" dir="auto" placeholder="Type or paste a draft, then select a passage…"></textarea>
+    <p id="rewriteHint">Select words, then right-click or choose Rewrite.</p>
+    <textarea id="draft" rows="3" aria-label="Browser draft" aria-describedby="recoveryNotice" autocomplete="off" spellcheck="false" dir="auto" placeholder="Type or paste a draft, then select a passage…"></textarea>
+    <div class="writeLine">
+      <p id="recoveryNotice" role="status">Recovery is off. Any saved copy stays unchanged.</p>
+      <button id="retryDraft" hidden>Retry saving</button>
+      <button id="replaceSavedDraft" hidden>Replace saved copy with this draft</button>
+    </div>
     <div class="buttons">
       <button id="reviewDraft" class="primary"><svg aria-hidden="true"><use href="#pen"/></svg>Rewrite</button>
       <button id="undoDraft" disabled>Undo rewrite</button>
@@ -63,11 +68,13 @@
     <p id="draftNotice" role="status"></p>
   </div>
 </aside>
-<dialog id="closeDraft" class="writer" aria-labelledby="closeDraftTitle" aria-describedby="closeDraftMessage">
+<dialog id="closeDraft" class="writer" aria-labelledby="closeDraftTitle" aria-describedby="closeDraftMessage closeRecoveryNotice">
   <h2 id="closeDraftTitle">Discard your Browser draft?</h2>
   <p id="closeDraftMessage"></p>
+  <p id="closeRecoveryNotice" role="status"></p>
   <div class="buttons">
     <button class="primary" id="keepDraft" autofocus>Keep open</button>
+    <button id="sendDraftOnClose" hidden>Send to Studio</button>
     <button id="discardDraft">Discard and close</button>
   </div>
 </dialog>
@@ -132,15 +139,6 @@
   const notice = get('writerNotice'), model = get('modelName'), draftNotice = get('draftNotice');
   const language = get('targetLanguage'), instruction = get('customInstruction');
   const modelOptions = get('modelActions').querySelectorAll('option');
-  get('sendDraftStudio').onclick = () => {
-    const text = draft.value.trim();
-    if (!text) {
-      draftNotice.textContent = 'Type or paste a draft first.';
-      return;
-    }
-    emit('send-draft-studio:' + text);
-    draftNotice.textContent = 'Sending draft to Markdown Studio…';
-  };
   function updateEngineBadge() {
     const badge = get('engineBadge');
     const note = get('engineNote');
@@ -191,13 +189,132 @@
   let enabled = false, local = false, home = false, opening = false;
   let revision = 0, target = null, undo = null, pending = false;
   get('home').before(scratch);
-  const closeDraft = get('closeDraft');
-  window.checkDraft = (mode = 'window', session = '') => {
+  const closeDraft = get('closeDraft'), sendOnClose = get('sendDraftOnClose');
+  const recoveryNotice = get('recoveryNotice'), retry = get('retryDraft'), replaceSaved = get('replaceSavedDraft');
+  const recoveryOff = recoveryNotice.textContent, recoveryOn = 'Draft recovery is on for this device.';
+  // A late recovery record can advance the stored version without changing the
+  // selection or invalidating an undoable edit in this window.
+  let version = 0, recovery = false, publicWriting = null, conflict = null, unsaved = false;
+  let deferredRecovery = null;
+  let pauseTimer, deadline;
+  function showRecovery(message) {
+    recoveryNotice.textContent = message;
+    if (closeDraft.open && !sendOnClose.hidden) get('closeRecoveryNotice').textContent = message;
+  }
+  function stopSaving() {
+    clearTimeout(pauseTimer);
+    clearTimeout(deadline);
+    pauseTimer = deadline = undefined;
+  }
+  function canSave() {
+    return recovery && publicWriting && !conflict && unsaved;
+  }
+  function saveDraft() {
+    stopSaving();
+    if (!canSave()) return;
+    unsaved = false;
+    retry.hidden = true;
+    showRecovery(recoveryOn);
+    emit('save-draft:' + version + ':' + draft.value);
+  }
+  function scheduleSave() {
+    if (!canSave()) return;
+    clearTimeout(pauseTimer);
+    pauseTimer = setTimeout(saveDraft,750);
+    // Leave time for the next keystroke, the helper and the disk within five seconds.
+    deadline ??= setTimeout(saveDraft,4000);
+  }
+  function matchDraft(saved) {
+    emit('match-draft:' + saved.revision + ':' + saved.transferId);
+  }
+  window.draftRecovery = (on,saved,message) => {
+    recovery = on;
+    retry.hidden = true;
+    deferredRecovery = null;
+    if (!on) {
+      stopSaving();
+      conflict = saved && saved.text !== draft.value ? saved : null;
+      replaceSaved.hidden = true;
+      showRecovery(message ? message + ' ' + recoveryOff : recoveryOff);
+      return;
+    }
+    if (saved) {
+      stopSaving();
+      if (!publicWriting) {
+        deferredRecovery = {saved,message};
+        return;
+      }
+      if (!revision && !draft.value) draft.value = saved.text;
+      conflict = draft.value !== saved.text ? saved : null;
+      version = Math.max(version,saved.revision + Number(!!conflict));
+      unsaved = version > saved.revision;
+      if (!conflict) matchDraft(saved);
+    }
+    replaceSaved.hidden = !conflict;
+    if (conflict) {
+      showRecovery('A different draft is saved. Recovery is paused to keep both copies.');
+      return;
+    }
+    showRecovery(message || (saved ? 'Recovered your Browser draft.' : recoveryOn));
+    retry.hidden = !message || !!saved || !revision;
+    if (pauseTimer === undefined) scheduleSave();
+  };
+  retry.onclick = replaceSaved.onclick = event => {
+    if (event.currentTarget.hidden || !recovery || !publicWriting) return;
+    if (conflict) {
+      if (event.currentTarget !== replaceSaved || !draft.value) return;
+      matchDraft(conflict);
+      conflict = null;
+    }
+    replaceSaved.hidden = true;
+    unsaved = true;
+    saveDraft();
+    draft.focus();
+  };
+  function sendDraft() {
+    if (!publicWriting) return;
+    if (!draft.value) {
+      draftNotice.textContent = 'Type or paste a draft first.';
+      return;
+    }
+    saveDraft();
+    draftNotice.textContent = 'Sending draft to Markdown Studio…';
+    emit('send-draft-studio:' + version + ':' + draft.value);
+  }
+  get('sendDraftStudio').onclick = sendDraft;
+  window.draftReceipt = (sentVersion,durable,message) => {
+    const current = sentVersion === version;
+    draftNotice.textContent = current ? message : message + ' You have newer edits.';
+    if (current && durable) {
+      stopSaving();
+      unsaved = false;
+      retry.hidden = true;
+      emit('ack-draft:' + sentVersion);
+    }
+    if (scratch.hidden && publicWriting) {
+      const status = get('studioStatus');
+      status.textContent = draftNotice.textContent;
+      status.hidden = false;
+      window.reportChrome?.();
+    }
+  };
+  let activePrompt, heartbeat;
+  window.cancelDraftClose = prompt => {
+    if (activePrompt !== prompt) return;
+    clearInterval(heartbeat);
+    activePrompt = undefined;
+    closeDraft.close();
+  };
+  window.checkDraft = (mode = 'window', session = '', prompt, watch) => {
     if (closeDraft.open) return;
-    if (mode === 'window' && !draft.value.length) return emit('discard-draft');
+    saveDraft();
+    if (mode === 'window' && !draft.value.length && !conflict) return emit('discard-draft:' + prompt + ':0');
     const project = mode === 'project' || mode === 'projects';
     const reload = mode === 'reload' || mode === 'reload-site';
     const closingWindow = mode === 'window' || mode === 'all';
+    const exiting = closingWindow || mode === 'projects' || mode === 'sites' || mode === 'downloads';
+    sendOnClose.hidden = !exiting || !publicWriting || !draft.value;
+    get('closeRecoveryNotice').textContent = exiting && publicWriting && (draft.value || conflict) ? recoveryNotice.textContent : '';
     get('closeDraftTitle').textContent = closingWindow ? 'Discard unsaved writing?' : 'Discard changes to your reply?';
     const affected = mode === 'window' ? 'your Browser draft' :
       draft.value.length ? 'your Browser draft and changes to replies' : 'changes to replies';
@@ -229,13 +346,32 @@
       get('keepDraft').textContent = 'Keep session';
       get('discardDraft').textContent = 'Reset session';
     }
-    // Escape should keep the draft, even if the previous prompt was discarded.
-    closeDraft.returnValue = '';
+    if (!sendOnClose.hidden) get('closeDraftMessage').textContent += ' Send to Studio keeps Browser open and sends only your Browser draft.';
+    // Only the live prompt can answer, and only for the draft it asked about.
+    const discardVersion = exiting && recovery && !conflict && draft.value ? version : 0;
+    function finishClose(choice) {
+      if (activePrompt !== prompt || !closeDraft.open) return;
+      window.cancelDraftClose(prompt);
+      emit(choice === 'discard' ? 'discard-draft:' + prompt + ':' + discardVersion : 'keep-draft:' + prompt);
+      if (choice === 'send') sendDraft();
+    }
+    closeDraft.oncancel = event => {
+      event.preventDefault();
+      finishClose('keep');
+    };
+    get('keepDraft').onclick = () => finishClose('keep');
+    sendOnClose.onclick = () => { if (!sendOnClose.hidden && publicWriting) finishClose('send'); };
+    get('discardDraft').onclick = () => finishClose('discard');
+    activePrompt = prompt;
     closeDraft.showModal();
+    if (watch) {
+      const asking = () => {
+        if (activePrompt === prompt && closeDraft.open) emit('asking-draft:' + prompt);
+      };
+      asking();
+      heartbeat = setInterval(asking,1000);
+    }
   };
-  get('keepDraft').onclick = () => closeDraft.close();
-  closeDraft.onclose = () => emit(closeDraft.returnValue === 'discard' ? 'discard-draft' : 'keep-draft');
-  get('discardDraft').onclick = () => closeDraft.close('discard');
 
   function showDraft(show) {
     scratch.hidden = !show;
@@ -253,6 +389,7 @@
 
   function setBusy(busy) {
     pending = busy;
+    if (busy) get('fallbackRules').hidden = true;
     for (const control of [provider,action,model,language,instruction,get('generate')]) control.disabled = busy || !!target?.stale;
     get('replaceText').disabled = get('copySuggestion').disabled = busy;
     result.readOnly = busy;
@@ -261,6 +398,7 @@
     get('generate').textContent = busy ? (target?.applying ? 'Replacing…' : 'Generating…') : get('suggestionField').hidden ? 'Generate' : 'Regenerate';
   }
   function resetResult() {
+    get('fallbackRules').hidden = true;
     const connected = local && provider.value === 'local';
     for (const option of modelOptions) option.disabled = !connected;
     if (!connected && !['rewrite','shorten'].includes(action.value)) action.value = 'rewrite';
@@ -294,10 +432,24 @@
   window.writingRender = (next, isHome, keepPreferences = !!next.writing) => {
     home = isHome;
     enabled = !!next.writing;
+    // Unlike the pad itself, public writing stays available when a live page
+    // covers it. Private tabs and disabling the feature suspend both timers.
+    if (publicWriting !== keepPreferences) {
+      publicWriting = keepPreferences;
+      if (!publicWriting) {
+        stopSaving();
+        sendOnClose.hidden = true;
+      } else if (deferredRecovery) {
+        window.draftRecovery(true,deferredRecovery.saved,deferredRecovery.message);
+      } else scheduleSave();
+    }
     local = enabled && !!next.ollama;
     get('localOption').disabled = get('localOption').hidden = !local;
     get('enableWriting').hidden = enabled;
-    get('draftPanel').hidden = !enabled;
+    get('draftPanel').hidden = !enabled && !(home && draft.value);
+    draft.readOnly = !enabled;
+    for (const id of ['rewriteHint','reviewDraft','undoDraft','sendDraftStudio']) get(id).hidden = !enabled;
+    retry.disabled = replaceSaved.disabled = !enabled;
     if (!enabled || !home) {
       window.closeWriting();
       if (!keepPreferences) {model.value = ''; provider.value = 'basic';}
@@ -497,6 +649,7 @@
   });
   model.addEventListener('input', updateEngineBadge);
   get('fallbackRules').onclick = () => {
+    if (pending || get('fallbackRules').hidden) return;
     provider.value = 'basic';
     if (action.value !== 'rewrite' && action.value !== 'shorten') action.value = 'rewrite';
     get('fallbackRules').hidden = true;
@@ -521,6 +674,9 @@
 
   draft.oninput = () => {
     revision++;
+    version++;
+    unsaved = true;
+    scheduleSave();
     undo = null;
     get('undoDraft').disabled = true;
     draftNotice.textContent = '';
@@ -542,12 +698,13 @@
     clearPopup();
     draft.focus();
     draft.setRangeText(replacement,start,end,'select');
-    undo = {start,text,replacement,revision:++revision};
+    draft.oninput();
+    undo = {start,text,replacement,revision};
     get('undoDraft').disabled = false;
     draftNotice.textContent = 'Selection replaced. You can undo this edit.';
   };
   function undoRewrite() {
-    if (!undo || revision !== undo.revision) return;
+    if (!enabled || !undo || revision !== undo.revision) return;
     const {start,text,replacement} = undo;
     draft.setRangeText(text,start,start+replacement.length,'select');
     draft.oninput();

@@ -1,5 +1,5 @@
 //! A chooser-approved download is staged next to its destination. WebKit never
-//! gets the final name. Only a fresh selection can resolve an output collision.
+//! gets the final name. A numbered suggestion still needs the chooser's approval.
 use super::reader;
 use gtk::gio::{self, prelude::FileExt};
 use std::ffi::CString;
@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::Url;
 
 const BODY: &str = "payload";
+const PARTIAL: &str = "payload.wkdownload";
 const BAD: ErrorKind = ErrorKind::InvalidInput;
 const CHANGED: ErrorKind = ErrorKind::InvalidData;
 
@@ -87,52 +88,100 @@ fn stable(a: &Metadata, b: &Metadata) -> bool {
         && a.mtime_nsec() == b.mtime_nsec()
 }
 
+fn absent(path: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+        Ok(_) => Err(ErrorKind::AlreadyExists.into()),
+    }
+}
+
+fn selection(destination: &Path) -> io::Result<(&Path, &str)> {
+    let name = destination
+        .file_name()
+        .and_then(|v| v.to_str())
+        .filter(|n| safe(n))
+        .ok_or(BAD)?;
+    let base = destination.parent().ok_or(BAD)?;
+    if base.join(name).as_os_str() != destination.as_os_str() {
+        return Err(BAD.into());
+    }
+    Ok((base, name))
+}
+
+// This is a hint, not a reservation. Recheck the actual choice before staging
+// and let linkat reject a competing creation during the transfer.
+pub(super) fn numbered_copy(destination: &Path) -> io::Result<String> {
+    let (base, name) = selection(destination)?;
+    let parent = directory(base)?;
+    let root = fd_path(&parent);
+    let (stem, extension) = name.rfind('.').map_or((name, ""), |i| name.split_at(i));
+    for n in 2..=1000 {
+        let candidate = format!("{stem} ({n}){extension}");
+        if !safe(&candidate) {
+            break;
+        }
+        match absent(&root.join(&candidate)) {
+            Ok(()) => return Ok(candidate),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(ErrorKind::AlreadyExists.into())
+}
+
+enum Cleanup {
+    Empty,
+    Receiving,
+    Pinned { dev: u64, ino: u64 },
+}
+
+fn remove_scratch(path: &Path, ours: &Metadata) {
+    if fs::symlink_metadata(path).is_ok_and(|entry| same(&entry, ours)) {
+        let _ = fs::remove_dir(path);
+    }
+}
+
 pub(super) struct Staging {
     parent: File,
     directory: File,
     path: PathBuf,
     anchored: PathBuf,
     name: CString,
+    cleanup: Cleanup,
 }
 
 impl Staging {
     pub(super) fn new(destination: &Path) -> io::Result<Self> {
-        let name = destination
-            .file_name()
-            .and_then(|v| v.to_str())
-            .filter(|n| safe(n))
-            .ok_or(BAD)?;
-        let base = destination.parent().ok_or(BAD)?;
-        if base.join(name).as_os_str() != destination.as_os_str() {
-            return Err(BAD.into());
-        }
+        let (base, name) = selection(destination)?;
         let parent = directory(base)?;
         let root = fd_path(&parent);
-        match fs::symlink_metadata(root.join(name)) {
-            Err(e) if e.kind() == ErrorKind::NotFound => (),
-            Err(e) => return Err(e),
-            Ok(_) => return Err(ErrorKind::AlreadyExists.into()),
-        }
+        absent(&root.join(name))?;
         let name = CString::new(name).map_err(|_| BAD)?;
-        let scratch = tempfile::Builder::new()
+        // Never let a temporary-directory destructor recurse into a path
+        // that may have been swapped out from under the pinned parent.
+        let anchored = tempfile::Builder::new()
             .prefix(".partial-")
             .permissions(Permissions::from_mode(0o700))
-            .tempdir_in(&root)?;
-        let path = base.join(scratch.path().file_name().ok_or(BAD)?);
+            .tempdir_in(&root)?
+            .keep();
+        let scratch = fs::symlink_metadata(&anchored)?;
+        let path = base.join(anchored.file_name().ok_or(BAD)?);
         let directory = OpenOptions::new()
             .read(true)
-            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-            .open(scratch.path())?;
-        let meta = directory.metadata()?;
-        if meta.mode() & 0o077 != 0 || meta.dev() != parent.metadata()?.dev() {
-            return Err(ErrorKind::PermissionDenied.into());
+            .custom_flags(libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(&anchored)
+            .inspect_err(|_| remove_scratch(&anchored, &scratch))?;
+        if !same(&scratch, &directory.metadata()?) {
+            return Err(CHANGED.into());
         }
         let stage = Self {
             parent,
             directory,
             path,
-            anchored: scratch.keep(),
+            anchored,
             name,
+            cleanup: Cleanup::Empty,
         };
         stage.check()?;
         Ok(stage)
@@ -140,40 +189,48 @@ impl Staging {
     fn check(&self) -> io::Result<()> {
         let scratch = self.directory.metadata()?;
         let parent = directory(self.path.parent().ok_or(BAD)?)?;
+        let pinned = self.parent.metadata()?;
         if scratch.mode() & 0o077 != 0
-            || !same(&parent.metadata()?, &self.parent.metadata()?)
+            || scratch.dev() != pinned.dev()
+            || !same(&parent.metadata()?, &pinned)
             || !same(&fs::symlink_metadata(&self.anchored)?, &scratch)
         {
             return Err(CHANGED.into());
         }
         Ok(())
     }
-    pub(super) fn uri(&self) -> io::Result<String> {
-        self.check()?;
-        let file = self.path.join(BODY);
-        match fs::symlink_metadata(&file) {
-            Err(e) if e.kind() == ErrorKind::NotFound => {
-                Url::from_file_path(file).map(String::from).map_err(|_| BAD.into())
-            }
-            Err(e) => Err(e),
-            Ok(_) => Err(ErrorKind::AlreadyExists.into()),
+    pub(super) fn uri(&mut self) -> io::Result<String> {
+        if !matches!(self.cleanup, Cleanup::Empty) {
+            return Err(CHANGED.into());
         }
+        self.check()?;
+        let root = fd_path(&self.directory);
+        absent(&root.join(BODY))?;
+        absent(&root.join(PARTIAL))?;
+        let uri = Url::from_file_path(self.path.join(BODY)).map_err(|_| BAD)?;
+        self.cleanup = Cleanup::Receiving;
+        Ok(uri.into())
     }
 
     pub(super) fn verify(
-        self,
+        mut self,
         received: u64,
         expected: Option<u64>,
         origin: &str,
         cancelled: &AtomicBool,
     ) -> io::Result<Verified> {
         check_cancel(cancelled)?;
+        if !matches!(self.cleanup, Cleanup::Receiving) {
+            return Err(CHANGED.into());
+        }
         self.check()?;
         let url = Url::parse(origin).map_err(|_| BAD)?;
         if !reader::allowed(&url) {
             return Err(BAD.into());
         }
-        let path = fd_path(&self.directory).join(BODY);
+        let root = fd_path(&self.directory);
+        absent(&root.join(PARTIAL))?;
+        let path = root.join(BODY);
         let before = fs::symlink_metadata(&path)?;
         if !before.is_file()
             || before.uid() != self.directory.metadata()?.uid()
@@ -190,6 +247,10 @@ impl Staging {
         if !stable(&before, &file.metadata()?) {
             return Err(CHANGED.into());
         }
+        self.cleanup = Cleanup::Pinned {
+            dev: before.dev(),
+            ino: before.ino(),
+        };
         // Read back bounded chunks, including the final EOF. A counter or
         // directory entry alone cannot establish that the data can be read.
         let mut buffer = vec![0; 64 * 1024];
@@ -211,9 +272,11 @@ impl Staging {
         }
         check_cancel(cancelled)?;
         file.set_permissions(Permissions::from_mode(0o600))?;
-        provenance(&file, &self.path.join(BODY), &url.origin().ascii_serialization())?;
+        let origin = url.origin().ascii_serialization();
+        provenance(&file, &self.path.join(BODY), &origin)?;
         file.sync_all()?;
         let checked = file.metadata()?;
+        check_provenance(&file, &origin)?;
         // chmod and the origin attributes change ctime, never content mtime.
         if checked.mode() & 0o7777 != 0o600
             || checked.len() != received
@@ -244,14 +307,23 @@ impl Drop for Staging {
     fn drop(&mut self) {
         // Clean only the two names owned by this transfer. Never recurse
         // through a substituted directory or remove an unrelated entry.
+        let Ok(ours) = self.directory.metadata() else { return };
         let root = fd_path(&self.directory);
-        let _ = fs::remove_file(root.join(BODY));
-        let _ = fs::remove_file(root.join(BODY).with_extension("wkdownload"));
-        if let (Ok(path), Ok(ours)) = (fs::symlink_metadata(&self.anchored), self.directory.metadata()) {
-            if same(&path, &ours) {
-                let _ = fs::remove_dir(&self.anchored);
+        for name in [BODY, PARTIAL] {
+            let path = root.join(name);
+            let Ok(entry) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            let owned = match self.cleanup {
+                Cleanup::Empty => false,
+                Cleanup::Receiving => entry.is_file() && entry.uid() == ours.uid() && entry.nlink() == 1,
+                Cleanup::Pinned { dev, ino } => name == BODY && entry.dev() == dev && entry.ino() == ino,
+            };
+            if owned {
+                let _ = fs::remove_file(path);
             }
         }
+        remove_scratch(&self.anchored, &ours);
     }
 }
 
@@ -261,13 +333,24 @@ fn provenance(file: &File, path: &Path, origin: &str) -> io::Result<()> {
     let item = gio::File::for_path(path);
     let flags = gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS;
     let cancel = None::<&gio::Cancellable>;
-    let info = item
-        .query_info("metadata::download-uri,metadata::referrer-uri", flags, cancel)
-        .map_err(|_| CHANGED)?;
-    for attr in ["metadata::download-uri", "metadata::referrer-uri"] {
+    let query = || {
+        item.query_info("metadata::download-uri,metadata::referrer-uri", flags, cancel)
+            .map_err(|_| CHANGED)
+    };
+    let attributes = ["metadata::download-uri", "metadata::referrer-uri"];
+    let info = query()?;
+    for attr in attributes {
         if info.has_attribute(attr) {
             item.set_attribute_string(attr, origin, flags, cancel)
                 .map_err(|_| CHANGED)?;
+        }
+    }
+    let after = query()?;
+    for attr in attributes {
+        if (info.has_attribute(attr) || after.has_attribute(attr))
+            && after.attribute_string(attr).as_deref() != Some(origin)
+        {
+            return Err(CHANGED.into());
         }
     }
     // SAFETY: the live file, NUL-terminated keys and origin bytes remain
@@ -290,6 +373,37 @@ fn provenance(file: &File, path: &Path, origin: &str) -> io::Result<()> {
         if e.raw_os_error() != Some(libc::ENODATA) {
             return Err(e);
         }
+    }
+    Ok(())
+}
+
+fn check_provenance(file: &File, origin: &str) -> io::Result<()> {
+    let mut value = vec![0u8; origin.len()];
+    // SAFETY: both reads use the pinned file and static keys. The first
+    // buffer fits exactly the origin; a size-only probe needs no buffer.
+    let size = unsafe {
+        libc::fgetxattr(
+            file.as_raw_fd(),
+            c"user.xdg.origin.url".as_ptr(),
+            value.as_mut_ptr().cast(),
+            value.len(),
+        )
+    };
+    if usize::try_from(size).ok() != Some(value.len()) || value != origin.as_bytes() {
+        return Err(CHANGED.into());
+    }
+    // Even a zero-length referrer is present. Only ENODATA means absent.
+    // SAFETY: the file and key remain live during the size-only probe.
+    let size = unsafe {
+        libc::fgetxattr(
+            file.as_raw_fd(),
+            c"user.xdg.referrer.url".as_ptr(),
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if size >= 0 || io::Error::last_os_error().raw_os_error() != Some(libc::ENODATA) {
+        return Err(CHANGED.into());
     }
     Ok(())
 }
@@ -346,7 +460,7 @@ mod tests {
         tempfile::Builder::new().prefix("folder বাংলা # ").tempdir().unwrap()
     }
     fn staging(destination: &Path) -> (Staging, PathBuf) {
-        let stage = Staging::new(destination).unwrap();
+        let mut stage = Staging::new(destination).unwrap();
         let uri = stage.uri().unwrap();
         let path = Url::parse(&uri).unwrap().to_file_path().unwrap();
         assert_eq!(path, stage.path.join(BODY));
@@ -358,6 +472,11 @@ mod tests {
         let (stage, path) = staging(destination);
         fs::write(path, b"saved").unwrap();
         stage.verify(5, None, ORIGIN, &AtomicBool::new(false)).unwrap()
+    }
+    fn set_attr(file: &File, key: &std::ffi::CStr, value: &str) {
+        // SAFETY: synthetic attributes on a live temporary file.
+        let result = unsafe { libc::fsetxattr(file.as_raw_fd(), key.as_ptr(), value.as_ptr().cast(), value.len(), 0) };
+        assert_eq!(result, 0);
     }
 
     #[test]
@@ -387,6 +506,58 @@ mod tests {
     }
 
     #[test]
+    fn a_numbered_suggestion_writes_nothing_until_the_new_choice_is_accepted() {
+        let dir = workspace();
+        let original = dir.path().join("ফাইল.v2.pdf");
+        fs::write(&original, b"old").unwrap();
+        let second = dir.path().join("ফাইল.v2 (2).pdf");
+        symlink("missing", &second).unwrap();
+        fs::create_dir(dir.path().join("ফাইল.v2 (3).pdf")).unwrap();
+        let suggested = numbered_copy(&original).unwrap();
+        assert_eq!(suggested, "ফাইল.v2 (4).pdf");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 3);
+        let choice = dir.path().join(suggested);
+        fs::write(&choice, b"concurrent").unwrap();
+        assert!(Staging::new(&choice).is_err());
+        let next = numbered_copy(&original).unwrap();
+        assert_eq!(next, "ফাইল.v2 (5).pdf");
+        let approved = dir.path().join(next);
+        download(&approved).publish().unwrap();
+        assert_eq!(fs::read(approved).unwrap(), b"saved");
+        assert_eq!(fs::read(original).unwrap(), b"old");
+        assert_eq!(fs::read(choice).unwrap(), b"concurrent");
+        assert!(second.is_symlink());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 5);
+    }
+
+    #[test]
+    fn numbering_respects_name_and_folder_checks() {
+        let dir = workspace();
+        assert_eq!(numbered_copy(&dir.path().join("report")).unwrap(), "report (2)");
+        assert!(numbered_copy(&dir.path().join("x".repeat(255))).is_err());
+        assert!(numbered_copy(&dir.path().join("bad.desktop")).is_err());
+        let link = dir.path().join("alias");
+        symlink(dir.path(), &link).unwrap();
+        assert!(numbered_copy(&link.join("report")).is_err());
+    }
+
+    #[test]
+    fn provenance_requires_the_exact_origin_and_an_absent_referrer() {
+        let file = tempfile::tempfile().unwrap();
+        assert!(check_provenance(&file, ORIGIN).is_err());
+        for wrong in [ADDRESS, "https://sample.example.com", "https://sample.example.or"] {
+            set_attr(&file, c"user.xdg.origin.url", wrong);
+            assert!(check_provenance(&file, ORIGIN).is_err());
+        }
+        set_attr(&file, c"user.xdg.origin.url", ORIGIN);
+        check_provenance(&file, ORIGIN).unwrap();
+        for value in ["", ADDRESS] {
+            set_attr(&file, c"user.xdg.referrer.url", value);
+            assert!(check_provenance(&file, ORIGIN).is_err());
+        }
+    }
+
+    #[test]
     fn verification_keeps_bytes_private_and_only_releases_the_reviewed_inode() {
         fn send<T: Send>() {}
         send::<Staging>();
@@ -399,19 +570,7 @@ mod tests {
         fs::set_permissions(&path, Permissions::from_mode(0o755)).unwrap();
         let input = File::open(&path).unwrap();
         for attr in [c"user.xdg.origin.url", c"user.xdg.referrer.url"] {
-            // SAFETY: synthetic attributes on a live temporary file.
-            assert_eq!(
-                unsafe {
-                    libc::fsetxattr(
-                        input.as_raw_fd(),
-                        attr.as_ptr(),
-                        ADDRESS.as_ptr().cast(),
-                        ADDRESS.len(),
-                        0,
-                    )
-                },
-                0
-            );
+            set_attr(&input, attr, ADDRESS);
         }
         let size = data.len() as u64;
         let verified = stage
@@ -459,8 +618,33 @@ mod tests {
         let (stage, path) = staging(&destination);
         fs::write(path.with_extension("wkdownload"), b"partial").unwrap();
         drop(stage);
+        let (stage, path) = staging(&destination);
+        fs::write(&path, b"saved").unwrap();
+        fs::write(path.with_extension("wkdownload"), b"partial").unwrap();
+        assert!(stage.verify(5, Some(5), ORIGIN, &AtomicBool::new(false)).is_err());
         drop(download(&destination));
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn failed_staging_never_claims_existing_entries_or_substituted_files() {
+        let dir = workspace();
+        let destination = dir.path().join("report");
+        for name in [BODY, PARTIAL] {
+            let mut stage = Staging::new(&destination).unwrap();
+            let path = stage.path.join(name);
+            fs::write(&path, b"unrelated").unwrap();
+            assert!(stage.uri().is_err());
+            assert!(stage.verify(9, Some(9), ORIGIN, &AtomicBool::new(false)).is_err());
+            assert_eq!(fs::read(path).unwrap(), b"unrelated");
+        }
+        let ready = download(&destination);
+        let path = ready.stage.path.join(BODY);
+        fs::remove_file(&path).unwrap();
+        fs::write(&path, b"replacement").unwrap();
+        assert!(ready.publish().is_err());
+        assert_eq!(fs::read(path).unwrap(), b"replacement");
+        assert!(!destination.exists());
     }
 
     #[test]

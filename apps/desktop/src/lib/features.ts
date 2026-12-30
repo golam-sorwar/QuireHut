@@ -4,7 +4,7 @@ import { featureRequest, native } from './bridge';
 export type Feature = 'browser' | 'writing-assistant' | 'sample-guide';
 export type Change = 'enable' | 'disable' | 'remove' | 'reinstall' | 'repair' | 'reset';
 export interface FeatureStatus {
-  browser: 'ready' | 'disabled';
+  browser: 'ready' | 'disabled' | 'unavailable';
   writing: 'setup' | 'ready' | 'disabled';
   guide: 'ready' | 'disabled' | 'removed' | 'repair';
   guideBytes: number;
@@ -35,6 +35,7 @@ export async function refreshFeatures(id?: Feature, action?: Change) {
   try {
     features.value = await featureRequest(id, action);
   } catch (e) {
+    if (!action) features.value = undefined;
     featureError.value = typeof e === 'string' ? e : 'Could not read feature settings. Try again.';
   } finally {
     changing.value = false;

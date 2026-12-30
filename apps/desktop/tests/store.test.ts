@@ -7,11 +7,12 @@ const bridge = vi.hoisted(() => ({
   reply: {} as Record<string, (a: never) => unknown>,
   emit: (_: unknown) => {},
   studio: (_: { title: string; markdown: string }) => {},
+  windowDo: vi.fn(async (_name: string) => {}),
 }));
 vi.mock('@/lib/bridge', async (real) => ({
   ...(await real<typeof import('@/lib/bridge')>()),
   call: (name: string, args: never) => Promise.resolve(bridge.reply[name]?.(args) ?? null),
-  windowDo: () => Promise.resolve(),
+  windowDo: bridge.windowDo,
   windowStays: () => Promise.resolve(true),
   listen: (f: (e: unknown) => void) => {
     bridge.emit = f;
@@ -89,15 +90,46 @@ describe('tabs', () => {
   it('keeps an article from Browser while a close question is waiting', async () => {
     await store.start();
     const made: unknown[] = [];
-    bridge.reply.markdown = ({ ask }: { ask: { name: string } }) => made.push(ask) && { name: ask.name };
+    bridge.reply.markdown = ({ ask }: { ask: { name: string; text: string } }) => {
+      made.push(ask);
+      return { session: 'article', name: ask.name, text: ask.text, saved: false };
+    };
     store.closing.value = doc('pending', true);
-    bridge.studio({ title: 'Article.md', markdown: '# Article' });
+    bridge.studio({ title: '記事.md', markdown: '# 記事' });
     await tick();
     expect(store.tabs).toHaveLength(1);
+    expect(made).toEqual([{ act: 'new', name: '記事.md', text: '# 記事', received: true }]);
     store.closing.value = null;
     await tick();
-    expect(store.tabs[1]).toMatchObject({ tool: 'markdown-studio', title: 'Article.md' });
-    expect(made).toEqual([{ act: 'new', name: 'Article.md', text: '# Article' }]);
+    expect(store.tabs[1]).toMatchObject({ tool: 'markdown-studio', title: '記事.md' });
+    expect(store.written.get(store.tabs[1]!.id)).toMatchObject({ text: '# 記事', saved: false });
+    expect(made).toHaveLength(1);
+    const id = store.tabs[1]!.id;
+    store.written.delete(id); // The mounted editor has taken ownership.
+    store.activeId.value = 'home';
+    bridge.studio({ title: '記事.md', markdown: '# 記事' });
+    await tick();
+    expect(store.tabs).toHaveLength(2);
+    expect(store.activeId.value).toBe(id);
+    expect(store.written.has(id)).toBe(false);
+    store.closeTab(id, true);
+  });
+  it('withdraws quit consent when an already unsaved page changes during the Browser question', async () => {
+    store.tabs.push(doc('pending', true));
+    const page = window as Window & { quireHutLeaveReady?: () => boolean };
+    const replies: (boolean | undefined)[] = [];
+    bridge.windowDo.mockImplementationOnce(async () => {
+      document.dispatchEvent(new Event('input'));
+      replies.push(page.quireHutLeaveReady?.());
+    });
+    await store.confirmLeave();
+    expect(replies).toEqual([false]);
+    expect(page.quireHutLeaveReady).toBeUndefined();
+    bridge.windowDo.mockImplementationOnce(async () => {
+      replies.push(page.quireHutLeaveReady?.());
+    });
+    await store.confirmLeave();
+    expect(replies).toEqual([false, true]);
   });
   it('waits for the window close question before asking for a password after inspection', async () => {
     const file = { handle: 'locked', name: 'locked.pdf' } as OpenedFile;

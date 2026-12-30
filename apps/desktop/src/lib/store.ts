@@ -475,8 +475,14 @@ export function openReview(review: RecoveredReview): void {
 export const written = new Map<string, MarkdownOpened>();
 /** Opens a tab for a Markdown document that came from a crash or from another tab. */
 export function openMarkdown(o: MarkdownOpened): void {
-  const id = `tool-${++next}`;
+  // A retry returns the same session. Only its original editor may close it.
+  const id = `markdown-${o.session}`;
+  if (tabs.some((tab) => tab.id === id)) {
+    activeId.value = id;
+    return;
+  }
   written.set(id, o);
+  if (!o.saved) unsaved.set(id, () => true);
   tabs.push({ id, kind: 'tool', title: o.name, tool: 'markdown-studio', files: [] });
   activeId.value = id;
 }
@@ -710,6 +716,7 @@ export function closeTab(id: string, sure = false): void {
   handovers.delete(id);
   reviewedTables.delete(id);
   recoveredReviews.delete(id);
+  written.delete(id);
   if (originId.value === id) {
     originId.value = '';
     offerCurrent.value = false;
@@ -858,11 +865,38 @@ export const working = computed(
 );
 /** Closing the window: at once when nothing would be lost, otherwise after a question. */
 export const leaving = ref<{ unsaved: string[]; working: boolean; background?: boolean } | null>(null);
+let receiving = 0;
+export async function confirmLeave() {
+  const page = window as Window & { quireHutLeaveReady?: () => boolean };
+  if (page.quireHutLeaveReady) return;
+  leaving.value = null;
+  if (receiving) {
+    notify('Wait for Markdown Studio to finish opening your text.', '', 'info');
+    return;
+  }
+  // The Browser question may stay open while the person returns here to edit.
+  const work = () => JSON.stringify([working.value, tabs.map((t) => [t.id, hasUnsaved(t), isRunning(t)])]);
+  const approved = work();
+  let changed = false;
+  const revoke = () => (changed = true);
+  const events = ['input', 'pointerdown', 'keydown', 'drop'];
+  for (const event of events) document.addEventListener(event, revoke, true);
+  page.quireHutLeaveReady = () => !changed && !receiving && !dialogPending() && work() === approved;
+  try {
+    await windowDo('leave');
+  } catch (error) {
+    notify('QuireHut stayed open', String(error));
+  } finally {
+    for (const event of events) document.removeEventListener(event, revoke, true);
+    delete page.quireHutLeaveReady;
+  }
+}
 function leave() {
+  if ('quireHutLeaveReady' in window) return;
   const names = tabs.filter(hasUnsaved).map((t) => t.title),
     busy = working.value > 0 || tabs.some(isRunning);
   if (!names.length && !busy) {
-    void windowDo('leave');
+    void confirmLeave();
     return;
   }
   leaving.value = { unsaved: names, working: busy };
@@ -954,15 +988,19 @@ export async function start(): Promise<void> {
     r.dataset.theme = settings.theme;
     r.dataset.motion = settings.motion;
   });
-  void listenStudioHandoff(async ({ title, markdown }) => {
-    while (dialogPending()) await waitForDialog();
+  void listenStudioHandoff(async ({ title, markdown, transfer }) => {
+    receiving++;
     try {
-      const opened = (await call('markdown', { ask: { act: 'new', name: title, text: markdown } })) as MarkdownOpened;
+      const opened = (await call('markdown', {
+        ask: { act: 'new', name: title, text: markdown, received: true, transfer },
+      })) as MarkdownOpened;
       // A question can appear while the document is made. It keeps its place in front.
       while (dialogPending()) await waitForDialog();
       openMarkdown(opened);
     } catch (e) {
       report(e);
+    } finally {
+      receiving--;
     }
   });
   onVisit(() => void refreshHistory());

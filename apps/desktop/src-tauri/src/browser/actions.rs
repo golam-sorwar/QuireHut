@@ -1,0 +1,328 @@
+//! Commands from the trusted toolbar and the owning desktop process.
+use super::{
+    editor, navigation, readers,
+    window::{BAR, MAX_CHROME},
+    Page, Request,
+};
+use std::io::{BufRead, Read};
+use tao::event_loop::EventLoopProxy;
+
+fn parse_chrome_height(s: &str) -> Option<u32> {
+    let digits = s.strip_prefix("chrome-height:")?;
+    if digits.is_empty() || digits.len() > 4 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some(digits.parse::<u32>().ok()?.clamp(BAR, MAX_CHROME))
+}
+
+pub(super) enum Action {
+    #[cfg(feature = "project-preview")]
+    PageChanged(u64),
+    #[cfg(feature = "project-preview")]
+    DownloadChanged(u64),
+    #[cfg(feature = "project-preview")]
+    Transfer(u64, bool),
+    #[cfg(target_os = "linux")]
+    Shortcut(u64, String, bool),
+    #[cfg(target_os = "linux")]
+    Pane(u64),
+    #[cfg(target_os = "macos")]
+    Menu(&'static str, bool),
+    #[cfg(feature = "project-preview")]
+    Find(String),
+    #[cfg(feature = "project-preview")]
+    Matches(u64, u32),
+    Memory(Option<u64>),
+    ResourceTick,
+    Writing(editor::Event),
+    Navigate(Request),
+    Open(Page),
+    Close(Page),
+    Ready,
+    Reader(readers::Command),
+    Reload,
+    Resources,
+    Protect,
+    Unload,
+    Focus,
+    FocusPage,
+    Appearance((ff_broker::Theme, ff_broker::Motion)),
+    AlwaysExternal(String, bool),
+    ForgetDarken(String),
+    ResetSitePrefs(String),
+    ClearSitePrefs,
+    ToggleDarken,
+    SendArticle(u64, u64),
+    SendDraft(u64, String),
+    SaveDraft(u64, String),
+    MatchDraft(u64, String),
+    Acknowledge(u64),
+    Recovery(bool),
+    Receipt(String, u64, Option<bool>),
+    Prepare(u64),
+    Commit(u64),
+    CancelClose(u64),
+    Disconnected,
+    ChromeHeight(u32),
+    Edited(Page, bool),
+    AskingDraft(u64),
+    KeepDraft(u64),
+    DiscardDraft(u64, u64),
+    Exit,
+}
+
+pub(super) fn command(s: &str) -> Option<Action> {
+    #[cfg(feature = "project-preview")]
+    if let Some((op @ ("cancel-download" | "dismiss-download"), id)) = s.split_once(':') {
+        return Some(Action::Transfer(id.parse().ok()?, op == "cancel-download"));
+    }
+    Some(match s {
+        #[cfg(feature = "project-preview")]
+        "find-next" | "find-prev" | "find-close" => Action::Find(s.into()),
+        #[cfg(feature = "project-preview")]
+        _ if s.starts_with("find:")
+            && (6..=4101).contains(&s.len())
+            && s[5..].encode_utf16().count() <= 1024
+            && !s.contains(char::is_control) =>
+        {
+            Action::Find(s.into())
+        }
+        "ready" => Action::Ready,
+        "focus-page" => Action::FocusPage,
+        _ if s.starts_with("ack-draft:") => Action::Acknowledge(s.strip_prefix("ack-draft:")?.parse().ok()?),
+        _ if s.starts_with("asking-draft:") => Action::AskingDraft(s.strip_prefix("asking-draft:")?.parse().ok()?),
+        _ if s.starts_with("keep-draft:") => Action::KeepDraft(s.strip_prefix("keep-draft:")?.parse().ok()?),
+        _ if s.starts_with("discard-draft:") => {
+            let (prompt, revision) = s.strip_prefix("discard-draft:")?.split_once(':')?;
+            Action::DiscardDraft(prompt.parse().ok()?, revision.parse().ok()?)
+        }
+        "reload" => Action::Reload,
+        "resources" => Action::Resources,
+        "protect" if cfg!(feature = "browser-fixtures") => Action::Protect,
+        "unload" if cfg!(feature = "browser-fixtures") => Action::Unload,
+        "toggle-darken" => Action::ToggleDarken,
+        "clear-site-prefs" => Action::ClearSitePrefs,
+        _ if s.starts_with("chrome-height:") => Action::ChromeHeight(parse_chrome_height(s)?),
+        "Admin" if cfg!(feature = "browser-fixtures") => Action::Open(Page::Admin),
+        "Student" if cfg!(feature = "browser-fixtures") => Action::Open(Page::Student),
+        "Guide" if cfg!(feature = "browser-fixtures") => Action::Open(Page::Guide),
+        "close-Admin" if cfg!(feature = "browser-fixtures") => Action::Close(Page::Admin),
+        "close-Student" if cfg!(feature = "browser-fixtures") => Action::Close(Page::Student),
+        "close-Guide" if cfg!(feature = "browser-fixtures") => Action::Close(Page::Guide),
+        _ => {
+            if let Some(host) = s.strip_prefix("always-external-on:") {
+                return Some(Action::AlwaysExternal(host.to_owned(), true));
+            }
+            if let Some(host) = s
+                .strip_prefix("always-external-off:")
+                .or_else(|| s.strip_prefix("forget-external:"))
+            {
+                return Some(Action::AlwaysExternal(host.to_owned(), false));
+            }
+            if let Some(host) = s.strip_prefix("forget-darken:") {
+                return Some(Action::ForgetDarken(host.to_owned()));
+            }
+            if let Some(host) = s.strip_prefix("reset-site-prefs:") {
+                return Some(Action::ResetSitePrefs(host.to_owned()));
+            }
+            if let Some(source) = s.strip_prefix("send-studio:") {
+                let (tab, document) = source.split_once(':')?;
+                return Some(Action::SendArticle(tab.parse().ok()?, document.parse().ok()?));
+            }
+            if let Some((op @ ("save-draft" | "send-draft-studio" | "match-draft"), body)) = s.split_once(':') {
+                let (revision, text) = body.split_once(':')?;
+                let revision = revision.parse::<u64>().ok()?;
+                if !(1..=9_007_199_254_740_991).contains(&revision) {
+                    return None;
+                }
+                return Some(match op {
+                    "save-draft" => Action::SaveDraft(revision, text.into()),
+                    "send-draft-studio" => Action::SendDraft(revision, text.into()),
+                    _ if text.len() == 32 && text.bytes().all(|b| b.is_ascii_hexdigit()) => {
+                        Action::MatchDraft(revision, text.into())
+                    }
+                    _ => return None,
+                });
+            }
+            return editor::command(s)
+                .map(Action::Writing)
+                .or_else(|| navigation::parse(s).map(Action::Navigate))
+                .or_else(|| readers::parse(s).map(Action::Reader));
+        }
+    })
+}
+
+pub(super) fn listen(proxy: EventLoopProxy<Action>) -> std::io::Result<()> {
+    std::thread::Builder::new().name("owner".into()).spawn(move || {
+        let mut input = std::io::stdin().lock();
+        let mut line = String::new();
+        loop {
+            line.clear();
+            if !matches!(input.by_ref().take(128).read_line(&mut line), Ok(1..)) || !line.ends_with('\n') {
+                let _ = proxy.send_event(Action::Disconnected);
+                return;
+            }
+            let action = match line.as_str() {
+                "close\n" => Action::Exit,
+                "recovery-on\n" => Action::Recovery(true),
+                "recovery-off\n" => Action::Recovery(false),
+                "focus\n" => Action::Focus,
+                "writing-on\n" => Action::Writing(editor::Event::Enable(true)),
+                "writing-off\n" => Action::Writing(editor::Event::Enable(false)),
+                s if s.starts_with("appearance:") => {
+                    let Ok(pair) = serde_json::from_str(&s["appearance:".len()..]) else {
+                        continue;
+                    };
+                    Action::Appearance(pair)
+                }
+                _ => {
+                    let Some((name, arg)) = line.trim_end().split_once(':') else {
+                        continue;
+                    };
+                    if let Some((id, revision)) = arg.split_once(':') {
+                        let Ok(revision) = revision.parse() else { continue };
+                        if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+                            continue;
+                        }
+                        let outcome = match name {
+                            "durable" => Some(true),
+                            "opened" => Some(false),
+                            "refused" => None,
+                            _ => continue,
+                        };
+                        Action::Receipt(id.to_owned(), revision, outcome)
+                    } else {
+                        let Ok(id) = arg.parse() else { continue };
+                        match name {
+                            "prepare" => Action::Prepare(id),
+                            "commit" => Action::Commit(id),
+                            "cancel" => Action::CancelClose(id),
+                            _ => continue,
+                        }
+                    }
+                }
+            };
+            if proxy.send_event(action).is_err() {
+                return;
+            }
+        }
+    })?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod slice3_command_tests {
+    use super::super::resources;
+    use super::*;
+
+    #[test]
+    fn draft_replies_identify_the_record_or_prompt_they_answer() {
+        let id = "0123456789abcdef0123456789abcdef";
+        assert!(
+            matches!(command(&format!("match-draft:5:{id}")), Some(Action::MatchDraft(5, transfer)) if transfer == id)
+        );
+        assert!(matches!(command("asking-draft:12"), Some(Action::AskingDraft(12))));
+        assert!(matches!(command("keep-draft:12"), Some(Action::KeepDraft(12))));
+        assert!(matches!(
+            command("discard-draft:12:5"),
+            Some(Action::DiscardDraft(12, 5))
+        ));
+        for malformed in [
+            "match-draft:5:bad",
+            "keep-draft",
+            "discard-draft",
+            "discard-draft:12",
+            "asking-draft:1:2",
+        ] {
+            assert!(command(malformed).is_none());
+        }
+    }
+
+    #[test]
+    fn parses_slice3_ipc_commands() {
+        assert!(matches!(
+            command("always-external-on:accounts.google.com"),
+            Some(Action::AlwaysExternal(h, true)) if h == "accounts.google.com"
+        ));
+        assert!(matches!(
+            command("always-external-off:accounts.google.com"),
+            Some(Action::AlwaysExternal(h, false)) if h == "accounts.google.com"
+        ));
+        assert!(matches!(
+            command("forget-external:mail.google.com"),
+            Some(Action::AlwaysExternal(h, false)) if h == "mail.google.com"
+        ));
+        assert!(matches!(command("toggle-darken"), Some(Action::ToggleDarken)));
+        assert!(command("send-studio").is_none());
+        assert!(command("send-studio:7:stale").is_none());
+        assert!(matches!(command("send-studio:7:19"), Some(Action::SendArticle(7, 19))));
+        assert!(matches!(
+            command("send-draft-studio:3:hello world"),
+            Some(Action::SendDraft(3,t)) if t == "hello world"
+        ));
+        assert!(command("commit:1").is_none());
+        assert!(command("prepare:1").is_none());
+        assert!(command("save-draft:0:invalid").is_none());
+        assert!(matches!(command("chrome-height:168"), Some(Action::ChromeHeight(168))));
+        assert!(matches!(command("chrome-height:20"), Some(Action::ChromeHeight(112))));
+        assert!(matches!(command("chrome-height:9999"), Some(Action::ChromeHeight(480))));
+        for bad in [
+            "chrome-height:",
+            "chrome-height:-1",
+            "chrome-height:12.5",
+            "chrome-height:12345",
+            "chrome-height:1e3",
+        ] {
+            assert!(command(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn parses_slice4_ipc_commands() {
+        assert!(matches!(
+            command("suspend-tab:4"),
+            Some(Action::Reader(readers::Command::Tab("suspend-tab", 4)))
+        ));
+        assert!(matches!(
+            command("wake-tab:4"),
+            Some(Action::Reader(readers::Command::Tab("wake-tab", 4)))
+        ));
+        assert!(matches!(
+            command("split-toggle"),
+            Some(Action::Reader(readers::Command::SplitToggle))
+        ));
+        assert!(matches!(
+            command("split-swap"),
+            Some(Action::Reader(readers::Command::SplitSwap))
+        ));
+        assert!(matches!(
+            command("split-close"),
+            Some(Action::Reader(readers::Command::SplitClose))
+        ));
+        assert!(matches!(
+            command("split-tab:2"),
+            Some(Action::Reader(readers::Command::Tab("split-tab", 2)))
+        ));
+        assert!(matches!(
+            command("restore-session"),
+            Some(Action::Reader(readers::Command::RestoreSession))
+        ));
+        assert!(matches!(
+            command("dismiss-session"),
+            Some(Action::Reader(readers::Command::DismissSession))
+        ));
+        assert!(matches!(
+            command("idle:10"),
+            Some(Action::Reader(readers::Command::Resources(
+                resources::Setting::IdleMinutes(10)
+            )))
+        ));
+        assert!(
+            matches!(command("forget-darken:docs.example.org"), Some(Action::ForgetDarken(h)) if h == "docs.example.org")
+        );
+        assert!(
+            matches!(command("reset-site-prefs:docs.example.org"), Some(Action::ResetSitePrefs(h)) if h == "docs.example.org")
+        );
+        assert!(matches!(command("clear-site-prefs"), Some(Action::ClearSitePrefs)));
+    }
+}

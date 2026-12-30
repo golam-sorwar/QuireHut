@@ -2,7 +2,7 @@ import { computed, reactive, ref, watch } from 'vue';
 import { native, updater, updateEvents, type UpdateOffer } from './bridge';
 import { settingsAt } from './components';
 import { modals } from './shortcuts';
-import { hasUnsaved, leftovers, settings, show, tabs, unsaved, working, savingSettings } from './store';
+import { activeId, hasUnsaved, leftovers, settings, show, tabs, unsaved, working, savingSettings } from './store';
 
 type Phase = 'idle' | 'checking' | 'current' | 'available' | 'downloading' | 'cancelling' | 'ready' | 'installing';
 const day = 86400000;
@@ -40,6 +40,7 @@ const errors = {
   space: 'There isn’t enough free disk space for this update. Free some space and try again.',
   durability: 'Update replaced the application, but the drive could not confirm the change. Check the drive before restarting.',
   install: 'Installation failed. Check permissions and disk space, then download again.',
+  browser: 'The update is still ready. Close Browser and try again.',
   work: 'Save your changes and finish running tasks before restarting.',
   expired: 'The download is no longer available. Check for updates again.',
   desktop: 'Open the desktop application to check for updates.',
@@ -129,16 +130,21 @@ export async function installUpdate() {
   updates.confirm = false;
   updates.phase = 'installing';
   updates.error = '';
+  // A transfer may open a tab before it registers its unsaved work.
+  const confirmedIn = activeId.value;
+  const page = window as Window & { quireHutUpdateReady?: () => boolean };
+  page.quireHutUpdateReady = () => updates.phase === 'installing' && activeId.value === confirmedIn && !blocked.value;
   try {
     await updater('install');
   } catch (e) {
     updates.error = message(e);
-    // The download is still there when the only trouble is running work or a full disk.
-    updates.phase = e === 'work' || e === 'space' ? 'ready' : 'available';
+    updates.phase = e === 'browser' || e === 'work' || e === 'space' ? 'ready' : 'available';
     if (e === 'signature' || e === 'expired' || e === 'durability') {
       updates.offer = null;
       updates.phase = 'idle';
     }
+  } finally {
+    delete page.quireHutUpdateReady;
   }
 }
 export async function startUpdates() {

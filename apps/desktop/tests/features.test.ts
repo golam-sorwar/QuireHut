@@ -31,6 +31,35 @@ afterEach(() => {
 });
 
 describe('optional workspaces', () => {
+  it('distinguishes an eligible trial from an unavailable build before and after enabling', async () => {
+    features.value = { ...initial, browser: 'disabled' };
+    const view = mount(ManageFeatures);
+    const card = view.get('article');
+    expect(card.get('.state').text()).toBe('Off');
+    expect(card.text()).not.toContain('Unavailable');
+    vi.mocked(featureRequest).mockResolvedValueOnce(initial);
+    await card.get('[aria-label="Enable Browser"]').trigger('click');
+    await flushPromises();
+    expect(card.get('.state').text()).toBe('Enabled');
+    expect(card.find('[aria-label="Open Browser"]').exists()).toBe(true);
+    expect(openBrowser).not.toHaveBeenCalled();
+    view.unmount();
+  });
+
+  it('explains a restricted build without offering to enable Browser or blocking offline writing', async () => {
+    features.value = { ...initial, browser: 'unavailable', writing: 'ready' };
+    const view = mount(ManageFeatures);
+    const card = view.get('article');
+    expect(card.text()).toContain('Unavailable');
+    expect(card.text()).toContain('saved Browser data');
+    expect(card.find('button').exists()).toBe(false);
+    expect(featureReady('writing-assistant')).toBe(true);
+    openTool('browser');
+    expect(openBrowser).not.toHaveBeenCalled();
+    expect(toolById('browser')).toBeUndefined();
+    view.unmount();
+  });
+
   it('only exposes locally enabled tools, including stale favourites and repeated searches', () => {
     for (const enabled of [false, true, false]) {
       features.value = enabled ? { ...initial, writing: 'ready' } : { ...initial, browser: 'disabled', writing: 'disabled' };

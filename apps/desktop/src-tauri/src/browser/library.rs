@@ -49,6 +49,13 @@ pub(super) fn opaque(segment: &str) -> bool {
                     | "nonce"
                     | "access"
                     | "sid"
+                    | "join"
+                    | "share"
+                    | "shared"
+                    | "redirect"
+                    | "passcode"
+                    | "passphrase"
+                    | "pin"
             ) || word.len() >= 24
                 || (word.len() >= 12 && word.bytes().all(|c| c.is_ascii_hexdigit()))
                 || word.bytes().filter(u8::is_ascii_digit).count() >= 6
@@ -58,15 +65,32 @@ pub(super) fn opaque(segment: &str) -> bool {
             && (segment.contains('_') || segment.bytes().any(|c| c.is_ascii_uppercase())))
 }
 
+// Short IDs can look harmless to the credential checks. Keep only simple
+// page names and named sections of public collections, never arbitrary routes.
+fn public_path(path: &str) -> bool {
+    let path = path.strip_prefix('/').unwrap_or(path);
+    let path = path.strip_suffix('/').unwrap_or(path);
+    let name = |part: &str| {
+        !part.is_empty() && part.len() <= 12 && part.bytes().all(|b| b.is_ascii_lowercase()) && !opaque(part)
+    };
+    match path.split_once('/') {
+        None => path.is_empty() || name(path),
+        Some(("articles" | "blog" | "docs" | "guides" | "help" | "papers" | "products" | "topics" | "wiki", page)) => {
+            name(page)
+        }
+        _ => false,
+    }
+}
+
 pub(super) fn clean(url: &Url) -> Option<Url> {
-    if !reader::allowed(url) {
+    // Check the original transition before stripping its query and fragment.
+    if !reader::allowed(url) || super::project::sign_in(url) || !public_path(url.path()) {
         return None;
     }
     let mut address = url.clone();
     address.set_query(None);
     address.set_fragment(None);
     if address.domain()?.split('.').any(opaque)
-        || address.path_segments()?.any(opaque)
         || !matches!(address::classify(address.as_str(), ""), address::Intent::Read(_))
     {
         return None;
@@ -82,6 +106,7 @@ struct Entry {
 
 pub(super) struct Library {
     root: Option<PathBuf>,
+    present: bool,
     bookmarks: Vec<Entry>,
     history: Vec<Entry>,
     recording: bool,
@@ -92,6 +117,7 @@ impl Library {
     pub(super) fn new(root: Option<PathBuf>) -> Self {
         let mut library = Self {
             root: None,
+            present: false,
             bookmarks: Vec::new(),
             history: Vec::new(),
             recording: false,
@@ -100,7 +126,8 @@ impl Library {
         if let Some(dir) = root {
             if let Ok(urls) = load(&dir) {
                 library.root = Some(dir);
-                for url in urls {
+                library.present = urls.is_some();
+                for url in urls.unwrap_or_default() {
                     let entry = library.entry(url);
                     library.bookmarks.push(entry);
                 }
@@ -201,23 +228,14 @@ impl Library {
                 return Err(FULL);
             }
         }
-        directory(dir, true)?;
-        let mut stage = tempfile::NamedTempFile::new_in(dir).map_err(|_| UNAVAILABLE)?;
-        let mut copy = Vec::new();
-        stage
-            .write_all(&bytes)
-            .and_then(|()| stage.as_file().sync_all())
-            .and_then(|()| stage.rewind())
-            .and_then(|()| stage.as_file().take(bytes.len() as u64 + 1).read_to_end(&mut copy))
-            .map_err(|_| UNAVAILABLE)?;
-        if copy != bytes {
-            return Err(UNAVAILABLE);
-        }
+        let stage = stage(dir, &bytes)?;
         // Refuse to overwrite a file modified or replaced since this window opened.
-        if load(dir)?.iter().ne(self.bookmarks.iter().map(|b| &b.url)) {
+        let current = load(dir)?;
+        if current.is_some() != self.present || current.iter().flatten().ne(self.bookmarks.iter().map(|b| &b.url)) {
             return Err(CHANGED);
         }
-        stage.persist(dir.join(FILE)).map_err(|_| UNAVAILABLE)?;
+        publish(stage, dir.join(FILE), self.present)?;
+        self.present = true;
         self.bookmarks = next;
         Ok(())
     }
@@ -272,14 +290,15 @@ pub(super) fn directory(dir: &Path, create: bool) -> Result<bool> {
     Ok(true)
 }
 
-fn load(dir: &Path) -> Result<Vec<String>> {
+/// Missing and unreadable files must never have the same meaning to a writer.
+pub(super) fn read(dir: &Path, name: &str, limit: usize) -> Result<Option<Vec<u8>>> {
     if !directory(dir, false)? {
-        return Ok(Vec::new());
+        return Ok(None);
     }
-    let path = dir.join(FILE);
+    let path = dir.join(name);
     match fs::symlink_metadata(&path) {
-        Ok(meta) if meta.is_file() && !linked(&meta) && meta.len() <= MAX_BYTES as u64 => (),
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Ok(meta) if meta.is_file() && !linked(&meta) && meta.len() <= limit as u64 => (),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         _ => return Err(UNAVAILABLE),
     }
     let mut options = File::options();
@@ -289,12 +308,52 @@ fn load(dir: &Path) -> Result<Vec<String>> {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
-    let mut text = String::new();
-    options
-        .open(&path)
-        .and_then(|f| f.take(MAX_BYTES as u64 + 1).read_to_string(&mut text))
+    let file = options.open(path).map_err(|_| UNAVAILABLE)?;
+    let meta = file.metadata().map_err(|_| UNAVAILABLE)?;
+    if !meta.is_file() || linked(&meta) || meta.len() > limit as u64 {
+        return Err(UNAVAILABLE);
+    }
+    let mut bytes = Vec::new();
+    file.take(limit as u64 + 1)
+        .read_to_end(&mut bytes)
         .map_err(|_| UNAVAILABLE)?;
-    if text.len() > MAX_BYTES || (!text.is_empty() && !text.ends_with('\n')) {
+    if bytes.len() as u64 != meta.len() {
+        return Err(UNAVAILABLE);
+    }
+    Ok(Some(bytes))
+}
+
+pub(super) fn stage(dir: &Path, bytes: &[u8]) -> Result<tempfile::NamedTempFile> {
+    directory(dir, true)?;
+    let mut stage = tempfile::NamedTempFile::new_in(dir).map_err(|_| UNAVAILABLE)?;
+    let mut copy = Vec::with_capacity(bytes.len());
+    stage
+        .write_all(bytes)
+        .and_then(|()| stage.as_file().sync_all())
+        .and_then(|()| stage.rewind())
+        .and_then(|()| stage.as_file().take(bytes.len() as u64 + 1).read_to_end(&mut copy))
+        .map_err(|_| UNAVAILABLE)?;
+    if copy != bytes {
+        return Err(UNAVAILABLE);
+    }
+    Ok(stage)
+}
+
+pub(super) fn publish(stage: tempfile::NamedTempFile, path: PathBuf, replace: bool) -> Result<()> {
+    if replace {
+        stage.persist(path).map_err(|_| UNAVAILABLE)?;
+    } else {
+        stage.persist_noclobber(path).map_err(|_| UNAVAILABLE)?;
+    }
+    Ok(())
+}
+
+fn load(dir: &Path) -> Result<Option<Vec<String>>> {
+    let Some(bytes) = read(dir, FILE, MAX_BYTES)? else {
+        return Ok(None);
+    };
+    let text = std::str::from_utf8(&bytes).map_err(|_| UNAVAILABLE)?;
+    if !text.is_empty() && !text.ends_with('\n') {
         return Err(UNAVAILABLE);
     }
     let mut seen = HashSet::new();
@@ -309,7 +368,7 @@ fn load(dir: &Path) -> Result<Vec<String>> {
         }
         urls.push(line.to_owned());
     }
-    Ok(urls)
+    Ok(Some(urls))
 }
 
 #[cfg(test)]
@@ -425,6 +484,25 @@ mod tests {
     }
 
     #[test]
+    fn forgetting_a_bookmark_does_not_replace_a_newer_library() {
+        let (_home, dir) = root();
+        let mut library = Library::new(Some(dir.clone()));
+        library
+            .handle("bookmark", Some(&url("https://example.org/one")))
+            .unwrap();
+        let mut newer = Library::new(Some(dir.clone()));
+        newer.handle("bookmark", Some(&url("https://example.org/two"))).unwrap();
+        let file = dir.join(FILE);
+        let before = fs::read(&file).unwrap();
+        assert_eq!(library.handle("forget-bookmark:1", None), Err(CHANGED));
+        assert_eq!(fs::read(&file).unwrap(), before);
+        assert_eq!(library.bookmarks.len(), 1);
+        fs::remove_file(&file).unwrap();
+        assert_eq!(library.handle("forget-bookmark:1", None), Err(CHANGED));
+        assert!(!file.exists());
+    }
+
+    #[test]
     fn corrupt_changed_or_oversized_storage_is_never_overwritten() {
         let (_home, dir) = root();
         fs::create_dir(&dir).unwrap();
@@ -432,6 +510,9 @@ mod tests {
         let mut stale = Library::new(Some(dir.clone()));
         let page = url("https://example.org/one");
         let another = "https://example.org/two\n";
+        fs::write(&file, "").unwrap();
+        assert_eq!(stale.handle("bookmark", Some(&page)), Err(CHANGED));
+        assert_eq!(fs::read(&file).unwrap(), b"");
         fs::write(&file, another).unwrap();
         assert_eq!(stale.handle("bookmark", Some(&page)), Err(CHANGED));
         assert_eq!(fs::read_to_string(&file).unwrap(), another);

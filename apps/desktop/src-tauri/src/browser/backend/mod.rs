@@ -22,17 +22,56 @@ mod linux;
 mod stub;
 
 /// Minimum WebView2 runtime version required for fail-closed per-tab isolation on Windows.
-#[cfg(test)]
+#[cfg(any(test, windows))]
 pub const MIN_WEBVIEW2_VERSION: (u32, u32, u32, u32) = (101, 0, 1210, 39);
 
 /// Minimum WebKitGTK version required for named-world selection and native Save dialogs on Linux.
-#[cfg(all(target_os = "linux", feature = "project-preview"))]
+#[cfg(target_os = "linux")]
 pub const MIN_WEBKITGTK_VERSION: (u32, u32) = (2, 40);
 
 /// Returns true iff a detected WebView2 runtime version meets the fail-closed minimum gate.
-#[cfg(test)]
+#[cfg(any(test, windows))]
 pub fn webview2_version_supported(version: (u32, u32, u32, u32)) -> bool {
     version >= MIN_WEBVIEW2_VERSION
+}
+
+#[cfg(any(target_os = "linux", windows, test))]
+fn version_parts<const N: usize>(version: &str) -> Option<[u32; N]> {
+    let mut parts = version.split('.');
+    let mut numbers = [0; N];
+    for number in &mut numbers {
+        let part = parts.next()?;
+        if !part.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        *number = part.parse().ok()?;
+    }
+    parts.next().is_none().then_some(numbers)
+}
+
+pub(crate) fn reader_available() -> bool {
+    if env!("QUIREHUT_BROWSER_MODE") == "off" {
+        return false;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        wry::webview_version()
+            .ok()
+            .and_then(|v| version_parts(&v))
+            .is_some_and(|[major, minor, _]| (major, minor) >= MIN_WEBKITGTK_VERSION)
+    }
+    #[cfg(windows)]
+    {
+        wry::webview_version()
+            .ok()
+            .and_then(|v| version_parts(&v))
+            .is_some_and(|[a, b, c, d]| webview2_version_supported((a, b, c, d)))
+    }
+    // No approved WebKit bundle floor yet. Its version is not a macOS version.
+    #[cfg(not(any(target_os = "linux", windows)))]
+    {
+        false
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -271,6 +310,16 @@ mod tests {
 
     #[test]
     fn webview2_version_gate_fails_closed_below_minimum() {
+        assert_eq!(version_parts("101.0.1210.39"), Some([101, 0, 1210, 39]));
+        for invalid in [
+            "",
+            "101.0.1210",
+            "101.0.1210.39 beta",
+            "101.0.1210.39.1",
+            "101.+0.1210.39",
+        ] {
+            assert_eq!(version_parts::<4>(invalid), None);
+        }
         assert!(!webview2_version_supported((100, 0, 1185, 50)));
         assert!(!webview2_version_supported((101, 0, 1210, 38)));
         assert!(webview2_version_supported((101, 0, 1210, 39)));

@@ -40,7 +40,16 @@ fn set(app: &AppHandle, keys: Option<&str>) -> bool {
 
 pub fn start(app: &AppHandle) {
     let handler = tauri_plugin_global_shortcut::Builder::new().with_handler(|app, _, event| {
-        if event.state() == ShortcutState::Pressed {
+        if event.state() == ShortcutState::Pressed
+            && !app
+                .state::<crate::Leaving>()
+                .0
+                .load(std::sync::atomic::Ordering::Acquire)
+            && !app
+                .state::<crate::updates::Updates>()
+                .installing
+                .load(std::sync::atomic::Ordering::Acquire)
+        {
             open(app);
         }
     });

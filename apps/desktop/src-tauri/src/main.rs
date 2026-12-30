@@ -16,8 +16,10 @@ use ff_core::FfError;
 use shell::Desktop;
 use std::{
     path::PathBuf,
-    sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
 };
 #[cfg(target_os = "linux")]
 use tauri::webview::{PermissionKind, PermissionResponse};
@@ -26,7 +28,8 @@ use tauri::{ipc, Emitter, Manager, State, WebviewWindow, WindowEvent};
 type App<'a> = State<'a, Arc<Broker>>;
 /// Files handed over by the system before the interface was listening; `None` once it is.
 struct Waiting(Mutex<Option<Vec<PathBuf>>>);
-struct Leaving(Mutex<Option<Instant>>);
+#[derive(Default)]
+struct Leaving(AtomicBool);
 
 impl Waiting {
     fn take(&self) -> Vec<PathBuf> {
@@ -47,14 +50,37 @@ async fn run(b: Arc<Broker>, command: serde_json::Value) -> Result<Reply, FfErro
 #[tauri::command]
 async fn call(
     app: App<'_>,
+    features: State<'_, Arc<browser_process::DesktopFeatures>>,
     updates: State<'_, updates::Updates>,
     command: serde_json::Value,
 ) -> Result<serde_json::Value, FfError> {
     if updates.installing.load(std::sync::atomic::Ordering::Acquire) {
         return Err(FfError::invalid("installing update"));
     }
-    match run(app.inner().clone(), command).await? {
-        Reply::Json(v) => Ok(v),
+    let broker = app.inner().clone();
+    let result = if command["do"] == "setSettings" {
+        let browser = features.inner().clone();
+        let settings = serde_json::from_value(command).map_err(|_| FfError::invalid("command"))?;
+        tauri::async_runtime::spawn_blocking(move || browser.settings(&broker, settings))
+            .await
+            .map_err(|_| FfError::WorkerCrashed)?
+    } else {
+        let transfer = (command["do"] == "markdown" && command["ask"]["act"] == "new")
+            .then(|| command["ask"].get("transfer").cloned())
+            .flatten();
+        run(broker, command).await.inspect_err(|_| {
+            if let Some(transfer) = transfer {
+                features.receipt(&transfer);
+            }
+        })
+    };
+    match result? {
+        Reply::Json(v) => {
+            if let Some(receipt) = v.get("receipt") {
+                features.receipt(receipt);
+            }
+            Ok(v)
+        }
         Reply::Pixels(_) => Err(FfError::invalid("command")),
     }
 }
@@ -104,15 +130,37 @@ async fn ready(app: App<'_>, waiting: State<'_, Waiting>, window: WebviewWindow)
 }
 /// The person agreed to close, or nothing was unsaved.
 #[tauri::command]
-async fn leave(app: tauri::AppHandle) {
-    if quick::finish(&app).await {
-        app.exit(0);
+async fn leave(app: tauri::AppHandle) -> Result<(), &'static str> {
+    if !quick::finish(&app).await {
+        return Err("Finish your quick note before closing.");
     }
+    let browser = app.state::<Arc<browser_process::DesktopFeatures>>().inner().clone();
+    let broker = app.state::<Arc<Broker>>();
+    let unsaved = broker.unsaved();
+    tauri::async_runtime::spawn_blocking(move || browser.close())
+        .await
+        .map_err(|_| "Browser could not close.")??;
+    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    if let Some(main) = app.get_webview_window("main") {
+        let _ = main.eval_with_callback("window.quireHutLeaveReady?.() === true", move |value| {
+            let _ = tx.try_send(value == "true");
+        });
+    }
+    let approved = tokio::time::timeout(std::time::Duration::from_secs(3), rx.recv()).await;
+    if !matches!(approved, Ok(Some(true)))
+        || broker.unsaved() > unsaved
+        || app.get_webview_window(quick::LABEL).is_some()
+    {
+        app.state::<Arc<browser_process::DesktopFeatures>>().resume();
+        return Err("New work arrived. Check it before closing.");
+    }
+    app.state::<Leaving>().0.store(true, Ordering::Release);
+    app.exit(0);
+    Ok(())
 }
 /// The interface is asking the person first. Answers whether work could go on without the window.
 #[tauri::command]
-fn stay(app: tauri::AppHandle, leaving: State<'_, Leaving>) -> bool {
-    *leaving.0.lock().unwrap_or_else(|e| e.into_inner()) = None;
+fn stay(app: tauri::AppHandle) -> bool {
     tray::show(&app);
     tray::here(&app)
 }
@@ -180,7 +228,7 @@ fn arguments(list: impl Iterator<Item = impl AsRef<std::ffi::OsStr>>, folder: Pa
 fn initial_state<R: tauri::Runtime>(builder: tauri::Builder<R>, files: Vec<PathBuf>) -> tauri::Builder<R> {
     builder
         .manage(Waiting(Mutex::new(Some(files))))
-        .manage(Leaving(Mutex::new(None)))
+        .manage(Leaving::default())
         .manage(api_send::Session::default())
         .manage(updates::Updates::default())
         .manage(capture::CaptureSession::default())
@@ -233,6 +281,7 @@ fn main() {
             };
             app.manage(Broker::new(Arc::new(Desktop(app.handle().clone())), places)?);
             tray::start(app.handle());
+            tray::refresh_browser(app.handle());
             quick::start(app.handle());
             Ok(())
         })
@@ -248,24 +297,9 @@ fn main() {
                 let files = paths.clone();
                 tauri::async_runtime::spawn_blocking(move || b.dropped(files));
             }
-            WindowEvent::CloseRequested { api, .. } => {
-                if w.state::<updates::Updates>()
-                    .installing
-                    .load(std::sync::atomic::Ordering::Acquire)
-                {
-                    api.prevent_close();
-                    return;
-                }
-                // The interface checks for unsaved work and answers with `leave` or `stay`.
-                // If it is stuck and does not answer, asking a second time closes the window.
-                let state = w.state::<Leaving>();
-                let mut asked = state.0.lock().unwrap_or_else(|e| e.into_inner());
-                if asked.is_some_and(|t| t.elapsed() > Duration::from_millis(1500)) {
-                    return;
-                }
-                asked.get_or_insert_with(Instant::now);
+            WindowEvent::CloseRequested { api, .. } if w.label() == "main" => {
                 api.prevent_close();
-                let _ = w.emit("leave", ());
+                request_quit(w.app_handle());
             }
             _ => {}
         })
@@ -310,26 +344,60 @@ fn main() {
             tray::show(app);
             hand_over(app, urls.into_iter().filter_map(local_file).collect())
         }
-        // Keep native Quit from interrupting replacement. Tauri's restart has an explicit exit code.
+        // Menu, Dock and keyboard Quit must ask just like the window. An approved
+        // exit or updater restart has an explicit code and must not ask twice.
         tauri::RunEvent::ExitRequested { code: None, api, .. } => {
-            if app
-                .state::<updates::Updates>()
-                .installing
-                .load(std::sync::atomic::Ordering::Acquire)
-            {
-                api.prevent_exit();
-            }
+            api.prevent_exit();
+            request_quit(app);
         }
         tauri::RunEvent::Exit => {
-            app.state::<Arc<browser_process::DesktopFeatures>>().close();
-            app.state::<Arc<Broker>>().close();
+            let broker = app.state::<Arc<Broker>>();
+            if app.state::<Leaving>().0.load(Ordering::Acquire) {
+                broker.close_cleanly();
+            } else {
+                broker.close();
+            }
         }
         _ => {}
     });
 }
 
+fn request_quit<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    if !app.state::<updates::Updates>().installing.load(Ordering::Acquire)
+        && !app.state::<Leaving>().0.load(Ordering::Acquire)
+    {
+        let _ = app.emit_to("main", "leave", ());
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn repeated_quit_requests_ask_the_main_window_and_never_approve_discard() {
+        use super::*;
+        use tauri::{
+            test::{mock_builder, mock_context, noop_assets},
+            Listener,
+        };
+        let app = initial_state(mock_builder(), vec![])
+            .build(mock_context(noop_assets()))
+            .unwrap();
+        let main = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        main.listen("leave", move |_| tx.send(()).unwrap());
+        request_quit(app.handle());
+        request_quit(app.handle());
+        assert_eq!(rx.try_iter().count(), 2);
+        assert!(!app.state::<Leaving>().0.load(Ordering::Acquire));
+        app.state::<updates::Updates>()
+            .installing
+            .store(true, Ordering::Release);
+        request_quit(app.handle());
+        assert!(rx.try_recv().is_err());
+    }
+
     /// The tests in a browser reach the commands without the window, so they can't see one that is refused there.
     #[test]
     fn the_windows_may_use_every_command() {

@@ -288,8 +288,7 @@ impl<V> Tabs<V> {
         if self.dialog {
             return false;
         }
-        let focused = self.in_reader();
-        let (loaded, oldest) = self.readers.background(focused, now);
+        let (loaded, oldest) = self.readers.background(now);
         let s = &mut self.readers.scheduler;
         let opening = self.resources && !s.panel;
         s.panel = self.resources;
@@ -300,7 +299,7 @@ impl<V> Tabs<V> {
             s.measured = None;
             // Recompute the next deadline, including the mandatory pause
             // before another release. Stop waking if only protected tabs remain.
-            let (remaining, next) = self.readers.background(focused, now);
+            let (remaining, next) = self.readers.background(now);
             self.readers.scheduler.decide(now, remaining, next);
         }
         let s = &mut self.readers.scheduler;
@@ -548,10 +547,10 @@ mod tests {
             tabs.review_at(start + Duration::from_secs(i));
         }
         tabs.tab("pin-tab", 2);
-        // Return to the first reader, making tab two the oldest despite its pin.
+        // The oldest reader is pinned, so tab three sets the deadline.
         tabs.tab("select-tab", 1);
         tabs.review_at(start + Duration::from_secs(4));
-        let due = start + Duration::from_secs(182);
+        let due = start + Duration::from_secs(183);
         assert!(matches!(tabs.resource_flow(), ControlFlow::WaitUntil(t) if t == due));
         tabs.review_at(due - Duration::from_millis(1));
         assert!(tabs.readers.slots.iter().all(|t| t.loaded()));
@@ -563,9 +562,11 @@ mod tests {
                 .filter(|t| !t.loaded())
                 .map(|t| t.id)
                 .collect::<Vec<_>>(),
-            vec![2]
+            vec![3]
         );
         assert!(matches!(tabs.resource_flow(), ControlFlow::WaitUntil(t) if t == due + BACKOFF));
+        // Unpinning starts a new idle interval. At the target count the timer stops anyway.
+        tabs.tab("pin-tab", 2);
         tabs.review_at(due + BACKOFF);
         assert_eq!(
             tabs.readers
@@ -574,10 +575,10 @@ mod tests {
                 .filter(|t| !t.loaded())
                 .map(|t| t.id)
                 .collect::<Vec<_>>(),
-            vec![2, 3]
+            vec![3, 4]
         );
         assert!(matches!(tabs.resource_flow(), ControlFlow::Wait));
-        assert_eq!(tabs.tab("select-tab", 2).unwrap().as_str(), "https://example.org/guide");
+        assert_eq!(tabs.tab("select-tab", 3).unwrap().as_str(), "https://example.org/guide");
         assert!(!tabs.readers.active().loaded());
     }
 
@@ -618,6 +619,28 @@ mod tests {
         tabs.review_at(due);
         assert!(!tabs.readers.slots[4].loaded());
         assert!(matches!(tabs.resource_flow(), ControlFlow::Wait));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_pending_memory_reading_cannot_override_new_tab_protection() {
+        for protect in ["pin-tab", "keep-tab", "split-tab"] {
+            let mut tabs = Tabs::default();
+            setting(&mut tabs, "budget:256");
+            load(&mut tabs, "https://example.org/guide");
+            tabs.start(false);
+            load(&mut tabs, "https://example.org/current");
+            let start = Instant::now();
+            tabs.review_at(start);
+            let due = start + Duration::from_secs(900);
+            assert!(tabs.review_at(due));
+
+            tabs.tab(protect, 1);
+            tabs.readers.scheduler.record(due, Some(512));
+            assert!(!tabs.review_at(due));
+            assert!(tabs.readers.slots.iter().all(|t| t.loaded()), "{protect}");
+            assert!(matches!(tabs.resource_flow(), ControlFlow::Wait));
+        }
     }
 
     #[cfg(target_os = "linux")]

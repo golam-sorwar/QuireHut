@@ -1,12 +1,13 @@
 //! One user-approved, main-frame HTTPS attachment per live tab. The page
 //! never chooses a path. WebKit writes to private staging after Save.
 use super::{
-    download_file::{suggested, Staging},
+    download_file::{numbered_copy, suggested, Staging},
     reader, Action,
 };
 use gtk::prelude::*;
 use std::{
     cell::{Cell, RefCell},
+    io::{self, ErrorKind},
     rc::Rc,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -244,24 +245,25 @@ impl Downloads {
             last: Instant::now(),
         }));
         let weak = Rc::downgrade(self);
+        let source = page.downgrade();
         chooser.connect_response(move |dialog, answer| {
             let Some(owner) = weak.upgrade() else { return };
             if !owner
                 .work
                 .borrow()
                 .as_ref()
-                .is_some_and(|w| Arc::ptr_eq(&w.stop, &stop))
+                .is_some_and(|w| Arc::ptr_eq(&w.stop, &stop) && w.dialog.as_ref() == Some(dialog))
             {
                 return;
             }
-            if answer != gtk::ResponseType::Accept {
+            if answer != gtk::ResponseType::Accept || !source.upgrade().is_some_and(|page| page.is_drawable()) {
                 owner.cancel();
                 return;
             }
             if let Err(e) = owner.destination(dialog) {
                 owner.end(
                     Phase::Failed,
-                    if e.kind() == std::io::ErrorKind::AlreadyExists {
+                    if e.kind() == ErrorKind::AlreadyExists {
                         "A file already has this name. Choose a different name."
                     } else {
                         WRITE_ERROR
@@ -299,9 +301,31 @@ impl Downloads {
         true
     }
 
-    fn destination(&self, dialog: &gtk::FileChooserNative) -> std::io::Result<()> {
-        let path = dialog.filename().ok_or(std::io::ErrorKind::InvalidInput)?;
-        let file = Staging::new(&path)?;
+    fn destination(&self, dialog: &gtk::FileChooserNative) -> io::Result<()> {
+        let path = dialog.filename().ok_or(ErrorKind::InvalidInput)?;
+        let mut file = match Staging::new(&path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+                // Keep the same pending transfer. Do not give WebKit a URI
+                // until the person accepts a free name in the native chooser.
+                let name = numbered_copy(&path)?;
+                if !dialog.set_current_folder(path.parent().ok_or(ErrorKind::InvalidInput)?) {
+                    return Err(e);
+                }
+                let title = {
+                    let mut state = self.work.borrow_mut();
+                    let Some(work) = state.as_mut() else { return Ok(()) };
+                    work.status.name.clone_from(&name);
+                    format!("Name in use. Save a copy from {}", work.status.origin)
+                };
+                dialog.set_title(&title);
+                dialog.set_current_name(&name);
+                self.notify();
+                dialog.show();
+                return Ok(());
+            }
+            Err(e) => return Err(e),
+        };
         let uri = file.uri()?;
         let transfer = {
             let mut state = self.work.borrow_mut();
@@ -366,13 +390,13 @@ impl Downloads {
         self.work.borrow().as_ref().and_then(|w| w.transfer.as_ref()) == Some(item)
     }
     fn end(&self, phase: Phase, message: &'static str) {
-        let (dialog, transfer) = {
+        let (dialog, transfer, file) = {
             let mut state = self.work.borrow_mut();
             let Some(work) = state.as_mut() else { return };
             work.stop.store(true, Ordering::Release);
             work.status.phase = phase;
             work.status.message = message;
-            (work.dialog.take(), work.transfer.take())
+            (work.dialog.take(), work.transfer.take(), work.file.take())
         };
         if let Some(dialog) = dialog {
             dialog.hide();
@@ -380,9 +404,8 @@ impl Downloads {
         if let Some(item) = transfer {
             item.cancel();
         }
-        if let Some(work) = self.work.borrow_mut().as_mut() {
-            work.file.take();
-        }
+        // Native cancellation can dispatch callbacks. Clean only this transfer.
+        drop(file);
         self.notify();
     }
     pub fn busy(&self) -> bool {

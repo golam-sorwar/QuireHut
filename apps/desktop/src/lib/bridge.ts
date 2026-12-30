@@ -449,6 +449,7 @@ export function unpack(b: ArrayBuffer): Pixels {
 export interface StudioHandoff {
   title: string;
   markdown: string;
+  transfer: { id: string; revision: number };
 }
 
 export async function listenStudioHandoff(heard: (handoff: StudioHandoff) => void): Promise<void> {
@@ -670,8 +671,7 @@ export async function rewriteOffline(text: string, action: 'rewrite' | 'shorten'
 
 export async function openBrowser() {
   const { invoke } = await import('@tauri-apps/api/core');
-  const theme = typeof document !== 'undefined' ? document.documentElement.dataset.theme : undefined;
-  return invoke<void>('open_browser', theme ? { theme } : {});
+  return invoke<void>('open_browser');
 }
 
 /** The keys that open the small window over other programs. False when they can't be used there. */

@@ -333,12 +333,13 @@ mod tests {
 
     #[tokio::test]
     async fn desktop_rules_match_browser_rules_and_cannot_select_a_model() {
-        for action in ["rewrite", "shorten"] {
-            let text = "can you please review this by friday";
-            assert_eq!(
-                offline(text.into(), action.into()),
-                generate(input(text, action, "")).await
-            );
+        let text = "can you please review €15 by friday";
+        for (action, expected) in [
+            ("rewrite", "Could you please review €15 by Friday?"),
+            ("shorten", "Please review €15 by Friday"),
+        ] {
+            assert_eq!(generate(input(text, action, "")).await.unwrap(), expected);
+            assert_eq!(offline(text.into(), action.into()).unwrap(), expected);
         }
         assert_eq!(offline("Sample".into(), "custom".into()), Err(INVALID));
         assert_eq!(offline("password: sample".into(), "rewrite".into()), Err(PRIVATE));
@@ -425,6 +426,8 @@ mod tests {
     #[test]
     fn ollama_actions_are_explicit_and_never_fall_back_to_rules() {
         for (action, phrase) in [
+            ("rewrite", "Rewrite"),
+            ("shorten", "Shorten"),
             ("grammar", "grammar"),
             ("professional", "professional"),
             ("friendly", "friendly"),
@@ -435,7 +438,9 @@ mod tests {
             let data: serde_json::Value = serde_json::from_slice(&body(&parsed).unwrap()).unwrap();
             assert!(data["system"].as_str().unwrap().contains(phrase));
             assert_eq!(data["prompt"], "Keep 12.50 intact");
-            assert!(selection(&input("Hi", action, "")).is_err());
+        }
+        for action in ["grammar", "professional", "friendly", "expand", "translate", "custom"] {
+            assert!(matches!(selection(&input("Hi", action, "")), Err(MODEL)));
         }
         let mut request = json!({"model":"example","text":"Hello","action":"translate"});
         assert!(selection(&request.to_string()).is_err());

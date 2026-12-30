@@ -14,7 +14,10 @@ pub(super) struct Tab<V> {
     inactive_since: Option<Instant>,
     pub zoom: i32,
     pub view: Option<V>,
+    #[cfg(target_os = "linux")]
+    pub palette: std::cell::Cell<Option<ff_broker::Theme>>,
     pub markdown: Option<String>,
+    pub transfer: Option<String>,
     pub project: Option<super::project::Project>,
     pub document: u64,
     pub history: Vec<Url>,
@@ -33,7 +36,10 @@ impl<V> Tab<V> {
             inactive_since: None,
             zoom: 100,
             view: None,
+            #[cfg(target_os = "linux")]
+            palette: std::cell::Cell::new(None),
             markdown: None,
+            transfer: None,
             project: None,
             document: 0,
             history: Vec::new(),
@@ -53,21 +59,18 @@ impl<V> Tab<V> {
         let url = self.url()?;
         library::clean(url).filter(|clean| clean == url)
     }
-    fn eligible(&self, current: bool) -> bool {
-        !current && !self.keep && self.view.is_some() && self.restorable().is_some()
+    fn eligible(&self, active: u64, split: Option<u64>) -> bool {
+        self.id != active
+            && split != Some(self.id)
+            && !self.pinned
+            && !self.keep
+            && self.view.is_some()
+            && self.restorable().is_some()
     }
     pub(super) fn unload(&mut self) {
         self.view = None;
         self.markdown = None;
-        self.inactive_since = None;
-        self.suspended = true;
-    }
-    /// Suspend a background non-private tab by releasing its native WebView surface
-    /// while preserving URL, history, zoom, pinned/keep flags and session label.
-    pub(super) fn suspend(&mut self) {
-        self.view = None;
-        self.markdown = None;
-        self.project = None;
+        self.transfer = None;
         self.inactive_since = None;
         self.suspended = true;
     }
@@ -80,8 +83,11 @@ impl<V> Tab<V> {
             self.index = self.history.len() - 1;
         }
         self.document = document;
+        self.transfer = None;
         self.inactive_since = None;
         self.suspended = false;
+        #[cfg(target_os = "linux")]
+        self.palette.set(None);
         self.view = Some(view);
     }
 }
@@ -241,14 +247,12 @@ impl<V> Readers<V> {
         self.closed.clear()
     }
     // Derive eligibility from native state, including on the timer event.
-    // Pinning only changes position, while Keep active protects the view.
-    pub(super) fn background(&mut self, focused: bool, now: Instant) -> (usize, Option<(usize, Instant)>) {
+    pub(super) fn background(&mut self, now: Instant) -> (usize, Option<(usize, Instant)>) {
         let mut loaded = 0;
         let mut oldest = None;
         for (index, tab) in self.slots.iter_mut().enumerate() {
             loaded += usize::from(tab.loaded());
-            let visible = focused && (self.active == tab.id || self.split == Some(tab.id));
-            if tab.eligible(visible) {
+            if tab.eligible(self.active, self.split) {
                 let since = *tab.inactive_since.get_or_insert(now);
                 if oldest.is_none_or(|(_, t)| since < t) {
                     oldest = Some((index, since));
@@ -283,12 +287,12 @@ impl<V> Readers<V> {
                 };
                 let split_member = self.split == Some(t.id);
                 let suspended = t.suspended || (!t.loaded() && t.url().is_some());
-                let can_suspend = !current && !split_member && !t.private && t.loaded() && t.restorable().is_some();
+                let eligible = t.eligible(self.active, self.split);
                 serde_json::json!({"id":t.id.to_string(),"title":title,"label":label,"local":origin.is_some()&&!live,"origin":origin,
                 "live":live,"muted":muted,"download":download,
                 "current":current,"split":split_member,"private":t.private,"pinned":t.pinned,"keep":t.keep,
-                "loaded":t.loaded(),"suspended":suspended,"canSuspend":can_suspend,
-                "blank":!t.loaded()&&t.url().is_none(),"eligible":t.eligible(current || split_member)})
+                "loaded":t.loaded(),"suspended":suspended,"canSuspend":eligible,
+                "blank":!t.loaded()&&t.url().is_none(),"eligible":eligible})
             })
             .collect()
     }
@@ -445,12 +449,12 @@ impl<V> Tabs<V> {
     pub fn tab(&mut self, op: &str, id: u64) -> Option<Url> {
         let index = self.readers.slots.iter().position(|t| t.id == id)?;
         let current = self.in_reader() && self.readers.active == id;
-        let split_member = self.readers.split == Some(id);
         let slots = &mut self.readers.slots;
         let t = &mut slots[index];
         match op {
             "pin-tab" => {
                 t.pinned = !t.pinned;
+                t.inactive_since = None;
                 slots.sort_by_key(|t| !t.pinned);
             }
             "mute-tab" => {
@@ -462,13 +466,10 @@ impl<V> Tabs<V> {
                 t.keep = !t.keep;
                 t.inactive_since = None;
             }
-            "unload-tab" if self.resources && t.eligible(current || split_member) => {
+            "unload-tab" | "suspend-tab"
+                if (self.resources || op == "suspend-tab") && t.eligible(self.readers.active, self.readers.split) =>
+            {
                 t.unload();
-            }
-            // Manual tab suspension works from the tab strip or Resources panel.
-            // Invariant: active tabs, visible split panes, and private tabs are never suspended.
-            "suspend-tab" if !current && !split_member && !t.private && t.loaded() && t.restorable().is_some() => {
-                t.suspend();
             }
             "select-tab" | "wake-tab" => {
                 t.suspended = false;
@@ -702,11 +703,23 @@ mod tests {
         tabs.tab("unload-tab", 1);
         assert!(weak.upgrade().is_some());
         tabs.start(false);
-        tabs.resources = true;
-        tabs.tab("keep-tab", 1);
         tabs.tab("unload-tab", 1);
         assert!(weak.upgrade().is_some());
-        tabs.tab("keep-tab", 1);
+        tabs.resources = true;
+        for protect in ["keep-tab", "pin-tab"] {
+            tabs.tab(protect, 1);
+            let state = tabs.readers.describe(true);
+            assert_eq!(state[0]["canSuspend"], false);
+            assert_eq!(state[0]["eligible"], false);
+            tabs.tab("suspend-tab", 1);
+            tabs.tab("unload-tab", 1);
+            assert!(weak.upgrade().is_some(), "{protect}");
+            assert!(!tabs.readers.slots[0].suspended);
+            tabs.tab(protect, 1);
+        }
+        let state = tabs.readers.describe(true);
+        assert_eq!(state[0]["canSuspend"], true);
+        assert_eq!(state[0]["eligible"], true);
         tabs.tab("unload-tab", 1);
         assert!(weak.upgrade().is_none());
         assert_eq!(tabs.tab("select-tab", 1), Some(url.clone()));
@@ -748,6 +761,7 @@ mod tests {
             tabs.tab("select-tab", 1);
             tabs.resources = true;
             tabs.tab("unload-tab", id);
+            tabs.tab("suspend-tab", id);
             assert!(tabs.readers.slots.last().unwrap().view.is_some());
             tabs.tab("close-tab", id);
             assert!(!tabs.readers.can_reopen());
@@ -773,7 +787,6 @@ mod tests {
         let b = Url::parse("https://wiki.example.org/b").unwrap();
         tabs.readers.active_mut().commit((), 1, a.clone(), None);
         tabs.readers.active_mut().zoom = 120;
-        tabs.tab("pin-tab", 1);
         tabs.reveal();
 
         // Active tab cannot be manually suspended.
@@ -781,15 +794,18 @@ mod tests {
         assert!(tabs.readers.slots[0].loaded());
         assert!(!tabs.readers.slots[0].suspended);
 
-        // Switch to second tab; now tab 1 can be manually suspended even with resources closed.
+        // The tab strip must recheck a pin applied after the control was drawn.
         tabs.start(false);
         tabs.readers.active_mut().commit((), 2, b, None);
         tabs.reveal();
         assert!(!tabs.resources);
+        tabs.tab("pin-tab", 1);
+        tabs.tab("suspend-tab", 1);
+        assert!(tabs.readers.slots[0].pinned && tabs.readers.slots[0].loaded());
+        tabs.tab("pin-tab", 1);
         tabs.tab("suspend-tab", 1);
         assert!(!tabs.readers.slots[0].loaded());
         assert!(tabs.readers.slots[0].suspended);
-        assert!(tabs.readers.slots[0].pinned);
         assert_eq!(tabs.readers.slots[0].zoom, 120);
         assert_eq!(tabs.readers.slots[0].url(), Some(&a));
 
@@ -825,10 +841,19 @@ mod tests {
         assert!(tabs.readers.toggle_split());
         assert_eq!(tabs.readers.active().id, 2);
         assert_eq!(tabs.readers.split, Some(1));
-
-        // Both split panes are protected from manual suspension.
         tabs.tab("suspend-tab", 1);
         assert!(tabs.readers.slots[0].loaded());
+
+        // Changing focus to the guide does not break the pair or its protection.
+        tabs.select(Page::Guide, || Ok(())).unwrap();
+        tabs.resources = true;
+        for id in [1, 2] {
+            tabs.tab("suspend-tab", id);
+            tabs.tab("unload-tab", id);
+        }
+        assert!(tabs.readers.slots.iter().all(|t| t.loaded()));
+        assert_eq!(tabs.readers.background(Instant::now()), (2, None));
+        tabs.reveal();
 
         // Swap primary and secondary.
         assert!(tabs.readers.swap_split());

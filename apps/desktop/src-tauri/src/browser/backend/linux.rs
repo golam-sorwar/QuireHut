@@ -51,6 +51,9 @@ impl LinuxBackend {
 
 impl NativeSessionBackend for LinuxBackend {
     fn probe(&self, url: &Url) -> ProbeResult {
+        if env!("QUIREHUT_BROWSER_MODE") != "live" {
+            return ProbeResult::Unsupported(UnsupportedReason::SandboxUnavailable("Interactive browsing is off"));
+        }
         // SAFETY: these version getters have no parameters or initialization
         // preconditions and return the version of the linked system library.
         let version = unsafe {
@@ -91,6 +94,9 @@ impl NativeSessionBackend for LinuxBackend {
         proxy: EventLoopProxy<Action>,
     ) -> std::result::Result<Box<dyn NativeSession>, BackendError> {
         spec.validate()?;
+        if !self.probe(&spec.url).is_supported() {
+            return Err(BackendError("Interactive browsing is unavailable.".into()));
+        }
         if spec.isolation != IsolationMode::Ephemeral {
             return Err(BackendError(
                 "Persistent isolated profiles are not yet enabled on Linux.".into(),

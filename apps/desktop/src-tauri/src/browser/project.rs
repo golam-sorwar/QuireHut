@@ -29,6 +29,93 @@ pub(super) enum Movement {
 pub(super) struct Project {
     start: Url,
     session: Box<dyn NativeSession>,
+    last_site: std::cell::RefCell<Option<Url>>,
+}
+
+// A sign-in endpoint isn't the site the person was visiting. Never take a
+// return address from the provider, including one in its query or fragment.
+pub(super) fn sign_in(url: &Url) -> bool {
+    let marker = |word: &str| {
+        matches!(
+            word,
+            "accounts"
+                | "auth"
+                | "auth0"
+                | "authenticate"
+                | "authentication"
+                | "authorize"
+                | "authorization"
+                | "callback"
+                | "identity"
+                | "idp"
+                | "login"
+                | "logon"
+                | "oauth"
+                | "oauth2"
+                | "oidc"
+                | "openid"
+                | "passkey"
+                | "passkeys"
+                | "saml"
+                | "saml2"
+                | "samlrequest"
+                | "samlresponse"
+                | "signin"
+                | "sso"
+                | "webauthn"
+        )
+    };
+    let endpoint = |part: &str| {
+        let lower = part.to_ascii_lowercase();
+        lower.split(|c: char| !c.is_ascii_alphanumeric()).any(marker)
+            || ["sign-in", "sign_in", "log-in", "log_in", "access_token", "id_token"]
+                .into_iter()
+                .any(|s| lower.contains(s))
+    };
+    let callback = |key: &str| {
+        endpoint(key)
+            || matches!(
+                key.to_ascii_lowercase().as_str(),
+                "client_id" | "redirect_uri" | "response_type" | "code" | "state" | "refresh_token" | "relaystate"
+            )
+    };
+    // Check escaped path markers and fragment parameters with the same URL
+    // decoder as query keys. Never follow an embedded return address.
+    let encoded = |part: &str| {
+        let mut parsed = url.clone();
+        parsed.set_query(Some(part));
+        parsed
+            .query_pairs()
+            .any(|(key, value)| callback(&key) || endpoint(&value))
+    };
+    url.domain().is_some_and(endpoint)
+        || endpoint(url.path())
+        || (url.path().contains('%') && encoded(url.path()))
+        || url.fragment().is_some_and(|part| endpoint(part) || encoded(part))
+        || url.query_pairs().any(|(key, _)| callback(&key))
+}
+
+fn ordinary_site(url: &Url) -> Option<Url> {
+    library::clean(url)?.join("/").ok()
+}
+
+pub(super) fn handoff<V>(url: &Url, source: &super::readers::Tab<V>) -> Option<Url> {
+    let origin = url.join("/").ok()?;
+    if url.as_str().len() > 4096 || !reader::allowed(&origin) {
+        return None;
+    }
+    if sign_in(url) {
+        return match &source.project {
+            Some(project) => project.last_site.borrow().clone(),
+            None => source
+                .history
+                .get(..=source.index)?
+                .iter()
+                .rev()
+                .find_map(ordinary_site),
+        };
+    }
+    library::clean(url).or_else(|| library::clean(&origin))
 }
 
 // New sessions propose only a safe route from the committed document.
@@ -105,7 +192,16 @@ impl Project {
 
     #[cfg(feature = "project-preview")]
     pub fn changed(&self) -> bool {
-        self.session.changed()
+        let loaded = self.session.changed();
+        if loaded && self.live() {
+            let status = self.status();
+            if !status.failed && !status.loading {
+                if let Some(site) = status.url.as_ref().and_then(ordinary_site) {
+                    self.last_site.replace(Some(site));
+                }
+            }
+        }
+        loaded
     }
 
     #[cfg(feature = "project-preview")]
@@ -177,6 +273,7 @@ impl Project {
         Ok(Self {
             start: url.join("/")?,
             session,
+            last_site: Default::default(),
         })
     }
 
@@ -202,6 +299,36 @@ impl Project {
 #[cfg(test)]
 mod route_tests {
     use super::*;
+
+    #[test]
+    fn a_sign_in_cannot_supply_its_own_return_site() {
+        let mut tabs = crate::browser::Tabs::default();
+        tabs.start(true);
+        let tab = tabs.readers.active_mut();
+        for input in [
+            "https://login.example.org/",
+            "https://example.org/sign-in",
+            "https://example.org/oidc/callback?code=sample",
+            "https://example.org/start?redirect_uri=https://other.example.org/",
+            "https://example.org/#access_token=sample",
+            "https://example.org/%63allback",
+            "https://example.org/#%73tate=sample",
+            "https://example.org/?%69d_token=sample",
+            "https://example.org/?RelayState=sample",
+        ] {
+            let url = Url::parse(input).unwrap();
+            assert!(ordinary_site(&url).is_none());
+            assert!(handoff(&url, tab).is_none());
+        }
+        let previous = Url::parse("https://class.example.org/lesson?view=sample").unwrap();
+        let provider = Url::parse("https://example.org/oauth2/authorize").unwrap();
+        tab.commit((), 1, previous, None);
+        tab.commit((), 2, provider.clone(), None);
+        tab.commit((), 3, Url::parse("https://later.example.org/").unwrap(), None);
+        tab.index = 1;
+        assert_eq!(handoff(&provider, tab).unwrap().as_str(), "https://class.example.org/");
+    }
+
     #[test]
     fn new_sessions_use_the_committed_route_without_replaying_secrets() {
         let start = Url::parse("https://example.org/first").unwrap();

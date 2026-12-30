@@ -11,12 +11,17 @@ pub fn watch(view: &WebView, tab: u64, events: EventLoopProxy<Action>) {
     let keys = events.clone();
     view.connect_key_press_event(move |page, event| {
         let mods = event.state();
-        if !mods.contains(ModifierType::CONTROL_MASK)
-            || mods.intersects(ModifierType::MOD1_MASK | ModifierType::SUPER_MASK)
-        {
+        if mods.intersects(ModifierType::MOD1_MASK | ModifierType::SUPER_MASK) {
             return Propagation::Proceed;
         }
         let shift = mods.contains(ModifierType::SHIFT_MASK);
+        if !mods.contains(ModifierType::CONTROL_MASK) {
+            if event.keyval() == gtk::gdk::keys::constants::F6 {
+                let _ = keys.send_event(Action::Shortcut(tab, "F6".into(), shift));
+                return Propagation::Stop;
+            }
+            return Propagation::Proceed;
+        }
         let Some(key) = event.keyval().to_lower().to_unicode() else {
             return Propagation::Proceed;
         };
@@ -24,7 +29,8 @@ pub fn watch(view: &WebView, tab: u64, events: EventLoopProxy<Action>) {
             page.execute_editing_command(if shift { "Redo" } else { "Undo" });
             return Propagation::Stop;
         }
-        if (if shift { "apst+\t" } else { "tfhlwdr0123456789-=+\t" }).contains(key) {
+        if (if shift { "anpst+\t" } else { "tfhlwdr0123456789-=+\t" }).contains(key) {
+            let key = if key == '\t' { "Tab".into() } else { key.to_string() };
             let _ = keys.send_event(Action::Shortcut(tab, key, shift));
             return Propagation::Stop;
         }
