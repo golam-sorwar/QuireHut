@@ -323,6 +323,10 @@ fn ticket(base: &Url, href: &str) -> Option<String> {
     // A place within a page may carry private details, so it is never sent on.
     // Without it, a link to this same page would lead nowhere.
     if dest.fragment().is_some() {
+        // A sign-in return address must not become an ordinary link in the draft.
+        if super::project::sign_in(&dest) {
+            return None;
+        }
         dest.set_fragment(None);
         let mut here = base.clone();
         here.set_fragment(None);
@@ -505,18 +509,22 @@ pub(super) fn studio_title(markdown: &str, fallback: &str) -> String {
 
 /// Turns the rebuilt text of a page into Markdown for Markdown Studio. Nothing
 /// is left out, and no word of the page becomes markup.
-pub(super) fn html_to_markdown(fallback_title: &str, url: &Url, html: &str) -> String {
+pub(super) fn html_to_markdown(url: &Url, html: &str) -> String {
     let doc = Document::from(html);
     let main = doc.select_single("main");
     let mut out = String::new();
+    // Recovery can keep both the source and the heading.
+    let source = super::library::clean(url);
     // The article body already carries its heading, including any inline formatting.
-    if main.select("h1").length() == 0 && !fallback_title.trim().is_empty() {
+    if main.select("h1").length() == 0 {
         out.push_str("# ");
-        append_text(fallback_title.trim(), &mut out);
+        append_text(
+            source.as_ref().and_then(Url::host_str).unwrap_or("Reader article"),
+            &mut out,
+        );
         out.push_str("\n\n");
     }
-    // Recovery may persist this draft. Use the same address rules as bookmarks.
-    if let Some(source) = super::library::clean(url) {
+    if let Some(source) = source {
         out.push_str("Source: ");
         out.push_str(source.as_str());
         out.push_str("\n\n");
@@ -1024,7 +1032,7 @@ mod tests {
             false,
         )
         .unwrap();
-        let md = html_to_markdown("example.org", &url, &html);
+        let md = html_to_markdown(&url, &html);
         assert_eq!(md.matches("# Real Guide Title").count(), 1);
         assert!(md.contains("Source: https://example.org/guide"));
         assert!(md.contains("[the docs](https://example.org/docs)"));
@@ -1038,7 +1046,15 @@ mod tests {
 
     fn studio(body: &str) -> String {
         let html = render(&base(), body, false).unwrap();
-        html_to_markdown("example.org", &base(), &html)
+        html_to_markdown(&base(), &html)
+    }
+
+    #[test]
+    fn a_sign_in_fragment_never_turns_into_an_ordinary_studio_link() {
+        let md = studio(
+            r#"<a href="https://other.example.org/account#id_token=sample">Account</a> <a href="/guide#%73tate=sample">Return</a> <a href="/docs#section">Docs</a>"#,
+        );
+        assert!(md.ends_with("Account Return [Docs](https://example.org/docs)"), "{md}");
     }
 
     #[test]
@@ -1076,12 +1092,12 @@ mod tests {
             false,
         )
         .unwrap();
-        let md = html_to_markdown("example.org", &url, &html);
+        let md = html_to_markdown(&url, &html);
         assert!(md.contains("Source: https://example.org/guide\n"));
         assert!(md.contains("Join Book [Guide](https://example.org/guide)"));
         assert!(!md.contains("hidden") && !md.contains("private"));
         let invite = Url::parse("https://example.org/invite/hidden").unwrap();
-        assert!(!html_to_markdown("example.org", &invite, &html).contains("Source: "));
+        assert!(!html_to_markdown(&invite, &html).contains("Source: "));
     }
 
     #[test]
@@ -1151,10 +1167,9 @@ mod tests {
             false,
         )
         .unwrap();
-        let md = html_to_markdown("example.org", &url, &html);
+        let md = html_to_markdown(&url, &html);
         assert_eq!(studio_title(&md, "example.org"), "Real Guide Title");
         let untitled = html_to_markdown(
-            "example.org",
             &url,
             &render(&url, "<html><body><h2>Section</h2><p>Body</p></body></html>", false).unwrap(),
         );

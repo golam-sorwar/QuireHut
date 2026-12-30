@@ -72,7 +72,11 @@ impl<V> Tabs<V> {
         if tab.transfer.is_none() {
             tab.transfer = Some(crate::browser_process::transfer_id()?);
         }
-        let fallback = tab.url().and_then(|u| u.host_str()).unwrap_or("Reader article");
+        let source = tab.url().and_then(super::library::clean);
+        let fallback = source
+            .as_ref()
+            .and_then(tauri::Url::host_str)
+            .unwrap_or("Reader article");
         let markdown = tab.markdown.as_deref().unwrap_or_default();
         crate::browser_process::encode_studio_handoff(
             &super::reader::studio_title(markdown, fallback),
@@ -247,6 +251,28 @@ impl<V> Tabs<V> {
 mod tests {
     use super::*;
     use std::rc::Rc;
+
+    #[test]
+    fn an_empty_heading_cannot_expose_a_rejected_host_in_the_studio_filename() {
+        for (input, title) in [
+            ("https://123456.example.org/", "Reader article.md"),
+            ("https://idp.example.org/", "Reader article.md"),
+            ("https://example.org/guide?ref=sample", "example.org.md"),
+        ] {
+            let mut tabs = Tabs::default();
+            let tab = tabs.readers.active_mut();
+            let id = tab.id;
+            let url = tauri::Url::parse(input).unwrap();
+            let markdown = crate::browser::reader::html_to_markdown(&url, "<main><h1></h1><p>Body</p></main>");
+            tab.commit((), 1, url, None);
+            tab.markdown = Some(markdown);
+            tabs.reveal();
+            let frame = tabs.send_article(id, 1).unwrap();
+            let article = crate::browser_process::parse_studio_handoff(&frame).unwrap();
+            assert_eq!(article.title, title);
+            assert!(article.markdown.ends_with("Body"));
+        }
+    }
 
     #[test]
     fn only_the_current_public_reader_revision_can_be_sent_to_studio() {

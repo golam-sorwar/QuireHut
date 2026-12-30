@@ -178,6 +178,15 @@ impl SitePrefs {
         if !valid_host(&host) {
             return Err(UNAVAILABLE);
         }
+        // An older choice must remain removable even if its host can no longer be saved.
+        if enabled
+            && Url::parse(&format!("https://{host}/"))
+                .ok()
+                .and_then(|url| library::clean(&url))
+                .is_none()
+        {
+            return Err("Browser cannot remember preferences for this site.");
+        }
         hosts.retain(|h| h != &host);
         if enabled {
             if hosts.len() >= MAX_HOSTS {
@@ -342,6 +351,32 @@ mod tests {
         let final_reload = SitePrefs::new(Some(dir));
         assert!(!final_reload.is_always_external(&gmail));
         assert!(!final_reload.is_darkened(&docs));
+    }
+
+    #[test]
+    fn private_hosts_cannot_be_added_but_an_older_choice_can_be_removed() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().canonicalize().unwrap();
+        let file = dir.join(FILE);
+        let mut prefs = SitePrefs::new(Some(dir.clone()));
+        for host in [
+            "123456.example.org",
+            "idp.example.org",
+            "token.example.org",
+            "localhost",
+            "127.0.0.1",
+        ] {
+            assert!(prefs.toggle_darkened(host).is_err());
+            assert!(prefs.set_always_external(host, true).is_err());
+        }
+        assert!(!file.exists());
+        let older =
+            json!({"alwaysExternal": ["123456.example.org"], "darkened": ["example.org", "123456.example.org"]});
+        fs::write(&file, older.to_string()).unwrap();
+        let mut prefs = SitePrefs::new(Some(dir));
+        prefs.clear_host("123456.example.org").unwrap();
+        let saved: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        assert_eq!(saved, json!({"alwaysExternal": [], "darkened": ["example.org"]}));
     }
 
     #[test]

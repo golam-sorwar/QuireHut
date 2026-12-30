@@ -1,7 +1,7 @@
 //! One user-approved, main-frame HTTPS attachment per live tab. The page
 //! never chooses a path. WebKit writes to private staging after Save.
 use super::{
-    download_file::{numbered_copy, suggested, Staging},
+    download_file::{can_record_source, numbered_copy, suggested, Staging},
     reader, Action,
 };
 use gtk::prelude::*;
@@ -78,9 +78,16 @@ fn public_get(request: &webkit2gtk::URIRequest) -> Option<Url> {
     if request.http_method().as_deref() != Some("GET") {
         return None;
     }
-    let mut url = Url::parse(&request.uri()?).ok()?;
+    download_url(&request.uri()?)
+}
+
+fn download_url(uri: &str) -> Option<Url> {
+    let mut url = Url::parse(uri).ok()?;
+    if !can_record_source(&url) {
+        return None;
+    }
     url.set_fragment(None);
-    reader::allowed(&url).then_some(url)
+    Some(url)
 }
 
 fn attachment(value: &str) -> bool {
@@ -448,6 +455,21 @@ impl Downloads {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_download_needs_a_recordable_origin_before_the_fragment_is_removed() {
+        for input in [
+            "https://123456.example.org/report.pdf",
+            "https://example.org/report#id_token=sample",
+            "https://example.org/report?%73tate=sample",
+            "https://example.org/%63allback/report",
+        ] {
+            assert!(download_url(input).is_none(), "{input}");
+        }
+        let ordinary = "https://files.example.org/files/report.pdf?part=2";
+        assert_eq!(download_url(&format!("{ordinary}#page=4")).unwrap().as_str(), ordinary);
+    }
+
     #[test]
     fn a_grant_binds_the_exact_live_https_request() {
         let url = Url::parse("https://example.org/doc?id=1").unwrap();

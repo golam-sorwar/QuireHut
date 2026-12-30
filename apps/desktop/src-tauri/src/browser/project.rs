@@ -152,6 +152,10 @@ fn remember_site(last: &mut Option<Url>, status: &Status) {
 // New sessions propose only a safe route from the committed document.
 // Keep session-bearing queries, fragments and opaque paths in the source.
 fn route(start: &Url, current: &Url) -> Option<Url> {
+    // Removing the callback parameters first could make a return site look ordinary.
+    if sign_in(current) {
+        return None;
+    }
     let mut address = current.clone();
     address.set_query(None);
     address.set_fragment(None);
@@ -429,6 +433,9 @@ mod route_tests {
         let start = Url::parse("https://example.org/first").unwrap();
         let now = Url::parse("https://other.example.org/inbox?view=mine#message").unwrap();
         assert_eq!(route(&start, &now).unwrap().as_str(), "https://other.example.org/inbox");
+        for callback in ["?client_id=sample", "#%73tate=sample", "/%63allback", "/login/short"] {
+            assert!(route(&start, &now.join(callback).unwrap()).is_none(), "{callback}");
+        }
         let token = now.join("/reset/ticket").unwrap();
         assert_eq!(route(&start, &token).unwrap().as_str(), "https://other.example.org/");
         let local = Url::parse("http://localhost:8089/class").unwrap();
