@@ -188,7 +188,7 @@ export const capabilities = [
     status: 'released',
     platforms: ALL_OS,
     icon: 'layers',
-    path: 'All tools → Convert (PDF to Word / Documents to PDF / PDF for archiving)',
+    path: 'All tools → PDF to Word / Documents to PDF / PDF for archiving',
     appTools: [
       'Documents to PDF',
       'Spreadsheet to PDF',

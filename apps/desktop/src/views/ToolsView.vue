@@ -476,13 +476,11 @@ strong {
 .brief .card {
   gap: 10px;
 }
+/* Beside the marks a long name takes two lines, which fit in the same row. */
 .brief strong {
-  overflow: hidden;
-  padding: 4px 0;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   font-size: 13px;
   font-weight: 500;
+  line-height: 1.2;
 }
 /* Out of the way until the row is pointed at or reached with the keyboard. A chosen mark stays. */
 @media (hover: hover) {
