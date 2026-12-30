@@ -123,9 +123,19 @@ const WAIT: &str = "Wait";
 const FORCE: &str = "Force close Browser";
 const SILENCE: Duration = Duration::from_secs(3);
 
+/// Held while a helper runs or its files change. A program that is being started can briefly
+/// hold a copy of the open file, so closing it alone would not always end the lock at once.
+pub struct Lifetime(std::fs::File);
+
+impl Drop for Lifetime {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 // The helper can outlive its parent, even when recovery is off. Never replace
 // the executable or open another writer while that helper is still running.
-fn lifetime(root: &std::path::Path) -> Result<std::fs::File, &'static str> {
+fn lifetime(root: &std::path::Path) -> Result<Lifetime, &'static str> {
     let mut options = std::fs::File::options();
     options.read(true).write(true).create(true).truncate(false);
     #[cfg(target_os = "linux")]
@@ -140,12 +150,12 @@ fn lifetime(root: &std::path::Path) -> Result<std::fs::File, &'static str> {
     }
     let file = options.open(root.join("browser.lock")).map_err(|_| STOP_ERROR)?;
     file.try_lock().map_err(|_| STOP_ERROR)?;
-    Ok(file)
+    Ok(Lifetime(file))
 }
 
 // An empty session after a restart does not prove the previous helper exited.
 // Off builds can change offline Writing without opening any Browser files.
-pub(super) fn idle_browser(root: &std::path::Path) -> Result<Option<std::fs::File>, &'static str> {
+pub(super) fn idle_browser(root: &std::path::Path) -> Result<Option<Lifetime>, &'static str> {
     cfg!(feature = "browser-reader")
         .then(|| lifetime(root).map_err(|_| ORPHAN))
         .transpose()
@@ -556,7 +566,7 @@ impl DesktopFeatures {
         self.closing.store(false, Ordering::Release);
     }
 
-    pub fn installation_lock(&self) -> Result<std::fs::File, &'static str> {
+    pub fn installation_lock(&self) -> Result<Lifetime, &'static str> {
         lifetime(&self.root)
     }
 
@@ -756,6 +766,18 @@ mod tests {
             "stop() stalled for {:?} on an already-exited child",
             started.elapsed()
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_finished_helper_frees_its_lock_while_another_program_has_a_copy_of_the_file() {
+        let root = tempfile::tempdir().unwrap();
+        let helper = lifetime(root.path()).unwrap();
+        let copy = helper.0.try_clone().unwrap();
+        assert!(lifetime(root.path()).is_err());
+        drop(helper);
+        assert!(lifetime(root.path()).is_ok());
+        drop(copy);
     }
 
     #[test]
