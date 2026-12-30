@@ -1045,7 +1045,13 @@ impl Broker {
                 file.identity.check(&file.path)?;
                 to_json(keep_picture(&book.folder, &bytes, picture_extension(&bytes)?)?)
             }
-            NotebookAsk::Place { session } => to_json(self.place_notes(&session, &book.folder)?),
+            NotebookAsk::Place { session } => {
+                // A busy document may be waiting for recovery cleanup, which can need the notebook.
+                let folder = book.folder.clone();
+                self.follow(book);
+                drop(active);
+                return to_json(self.place_notes(&session, &folder)?);
+            }
             NotebookAsk::Image { reference } => to_json(image_data(&book.folder, &reference)?),
             NotebookAsk::PictureWords { reference, words } => {
                 let (file, ..) = own_picture(&book.folder, &reference)?;
