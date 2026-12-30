@@ -146,6 +146,9 @@ pub(super) fn directory(root: &ff_export::transfer::Root) -> Result<File> {
     Ok(handle)
 }
 
+#[cfg(test)]
+pub(super) static DIR_SYNCS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 #[cfg(unix)]
 fn exclusive(from: &Target, to: &Target) -> Result<()> {
     use std::{ffi::CString, os::fd::AsRawFd};
@@ -178,8 +181,6 @@ fn exclusive(from: &Target, to: &Target) -> Result<()> {
     if status != 0 {
         return Err(changed());
     }
-    let _ = source.sync_all();
-    let _ = dest.sync_all();
     Ok(())
 }
 
@@ -188,7 +189,6 @@ fn exclusive(from: &Target, to: &Target) -> Result<()> {
     use std::os::windows::{ffi::OsStrExt, fs::OpenOptionsExt};
     use windows_sys::Win32::Storage::FileSystem::{
         MoveFileExW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
-        MOVEFILE_WRITE_THROUGH,
     };
     let dir = |path: &Path| {
         fs::OpenOptions::new()
@@ -203,7 +203,8 @@ fn exclusive(from: &Target, to: &Target) -> Result<()> {
     let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
     let (a, b) = (wide(&from.path()), wide(&to.path()));
     // SAFETY: both allocated, terminated buffers outlive the call. No replace or copy flags.
-    if unsafe { MoveFileExW(a.as_ptr(), b.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0 {
+    // The batch journal is already synced before moves begin; callers sync directories once at the end.
+    if unsafe { MoveFileExW(a.as_ptr(), b.as_ptr(), 0) } == 0 {
         return Err(changed());
     }
     Ok(())
@@ -253,7 +254,11 @@ pub(super) fn reconcile(held: &Target) -> Result<()> {
     match fs::symlink_metadata(isolated.path()) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e.into()),
-        Ok(_) => move_one(&isolated, held),
+        Ok(_) => {
+            move_one(&isolated, held)?;
+            let _ = sync(&held.parent.path);
+            Ok(())
+        }
     }
 }
 
@@ -697,6 +702,8 @@ fn remove_verified(held: &Target) -> Result<()> {
 }
 
 pub(super) fn sync(_path: &Path) -> Result<()> {
+    #[cfg(test)]
+    DIR_SYNCS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     #[cfg(unix)]
     File::open(_path)?.sync_all()?;
     Ok(())

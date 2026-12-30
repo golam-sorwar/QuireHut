@@ -625,6 +625,7 @@ impl Cleanup {
         let dir = journal(&root, &batch, &receipt)?;
         let mut rules = catalog::Rules::for_picks(&receipt.picks);
         let mut outcomes = Vec::with_capacity(receipt.picks.len());
+        let mut touched_parents = HashSet::new();
         for p in &receipt.picks {
             let result = (|| -> Result<()> {
                 grant.check()?;
@@ -656,8 +657,10 @@ impl Cleanup {
                 grant.run(|| move_file::move_one(&p.target, &p.held(&dir)?))
             })();
             let status = if result.is_ok() {
+                touched_parents.insert(p.target.parent.path.as_path());
                 "moved"
             } else if fs::symlink_metadata(p.held(&dir)?.path()).is_ok() {
+                touched_parents.insert(p.target.parent.path.as_path());
                 "unverified"
             } else {
                 "skipped"
@@ -667,6 +670,13 @@ impl Cleanup {
                 status: status.into(),
             });
             outcomes.push(outcome(p, status));
+        }
+        // The receipt was synced before the first move; sync each touched folder once at the end.
+        if !touched_parents.is_empty() {
+            let _ = move_file::sync(&dir.path);
+            for parent in touched_parents {
+                let _ = move_file::sync(parent);
+            }
         }
         tidy(&dir);
         Ok(CareResult {
@@ -798,6 +808,7 @@ impl Cleanup {
         }
         let mut outcomes = Vec::with_capacity(ids.len());
         let mut rules = catalog::Rules::for_picks(&receipt.picks);
+        let mut restored_parents = HashSet::new();
         for p in receipt.picks.iter().filter(|p| selected.contains(p.id.as_str())) {
             let held = p.held(&dir)?;
             if matches!(held.path().try_exists(), Ok(false)) {
@@ -830,11 +841,18 @@ impl Cleanup {
             {
                 "conflict"
             } else if move_file::move_one(&held, &p.target).is_ok() {
+                restored_parents.insert(p.target.parent.path.as_path());
                 "restored"
             } else {
                 "skipped"
             };
             outcomes.push(outcome(p, status));
+        }
+        if !restored_parents.is_empty() {
+            let _ = move_file::sync(&dir.path);
+            for parent in restored_parents {
+                let _ = move_file::sync(parent);
+            }
         }
         tidy(&dir);
         let after = if discard { super::free(&root.path) } else { None };
@@ -1739,5 +1757,58 @@ mod tests {
         for kept in [&fresh_script, &old_npm, &old_copy, &old_leftover, &old_project] {
             assert!(remaining.contains(&kept.as_str()), "must keep {kept}");
         }
+    }
+
+    #[test]
+    fn moving_a_batch_syncs_once_per_directory_and_recovers_if_stopped_before_final_sync() {
+        let d = tempfile::Builder::new().prefix("care-fast-move-").tempdir().unwrap();
+        let base = d.path().canonicalize().unwrap();
+        let src = base.join("cache");
+        fs::create_dir(&src).unwrap();
+        let mut picks = Vec::with_capacity(64);
+        for n in 0_u32..64 {
+            let path = src.join(format!("{n:016x}_0"));
+            fs::write(&path, format!("item-{n}")).unwrap();
+            picks.push(Pick {
+                id: ff_jobs::id(),
+                target: Target::new(&path).unwrap(),
+                keeper: None,
+                kind: Kind::Chromium,
+                source: "Chrome · Default".into(),
+            });
+        }
+        let root = vault(&base, true).unwrap();
+        let batch = ff_jobs::id();
+        let receipt = Receipt { when: now(), picks };
+        let dir = journal(&root, &batch, &receipt).unwrap();
+
+        let before = move_file::DIR_SYNCS.load(Relaxed);
+        // Simulate stopping halfway through the batch before the final directory sync.
+        for p in &receipt.picks[..32] {
+            move_file::move_one(&p.target, &p.held(&dir).unwrap()).unwrap();
+        }
+        let after_half = move_file::DIR_SYNCS.load(Relaxed);
+        // Recovery still sees the 32 completed moves after a crash before the final sync.
+        let report = Cleanup::default().recovery(&base).unwrap();
+        assert_eq!(report.unavailable, 0);
+        assert_eq!(report.batches.len(), 1);
+        assert_eq!(report.batches[0].items.len(), 32);
+        // Unmoved files remain untouched at their original paths.
+        assert_eq!(fs::read(receipt.picks[32].target.path()).unwrap(), b"item-32");
+        // Finish the remaining moves and sync each directory once at the end.
+        for p in &receipt.picks[32..] {
+            move_file::move_one(&p.target, &p.held(&dir).unwrap()).unwrap();
+        }
+        move_file::sync(&dir.path).unwrap();
+        move_file::sync(&src).unwrap();
+        let total_syncs = move_file::DIR_SYNCS.load(Relaxed) - before;
+        assert!(
+            after_half == before && total_syncs <= 4,
+            "expected no per-file syncs; got {total_syncs} syncs for 64 moves"
+        );
+        // Restore one item from the batch and verify identical bytes.
+        let first = &receipt.picks[0];
+        move_file::move_one(&first.held(&dir).unwrap(), &first.target).unwrap();
+        assert_eq!(fs::read(first.target.path()).unwrap(), b"item-0");
     }
 }
