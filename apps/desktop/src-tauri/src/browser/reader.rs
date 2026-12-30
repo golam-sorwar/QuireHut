@@ -11,6 +11,7 @@ use tauri::Url;
 // Bound the HTML parser's input, nesting, and expansion from relative links.
 const MAX_BYTES: usize = 1024 * 1024;
 const MAX_TAGS: usize = 8192;
+const TABLE_EXPANSION: usize = 8;
 const OVER_LIMIT: &str = "This page exceeds the 1 MiB limit for Reader Mode. Try your default browser.";
 const TOO_LARGE: &str = "This page is too complex for Reader Mode. Try your default browser.";
 const UNSUPPORTED: &str = "Text view supports UTF-8 web pages and plain text.";
@@ -320,7 +321,11 @@ fn escape(text: &str, out: &mut String) -> bool {
             _ => {}
         }
     }
-    !out[start..].trim().is_empty()
+    // Direction and joining marks belong in words but do not make a page readable.
+    out[start..].chars().any(|c| {
+        !c.is_whitespace()
+            && !matches!(c, '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+    })
 }
 
 // Use an inert scheme so even a speculative connection cannot contact a
@@ -375,6 +380,61 @@ fn excluded(node: &NodeRef<'_>) -> bool {
         )
 }
 
+// HTML spans stop at the end of their row group. Leave gaps only where a
+// later value would otherwise move under a different heading in either view.
+fn append_rows(
+    group: &NodeRef<'_>,
+    base: &Url,
+    out: &mut String,
+    depth: usize,
+    visible: &mut bool,
+) -> Result<(), &'static str> {
+    let rows = group
+        .children_it(false)
+        .filter(|r| r.has_name("tr") && !excluded(r))
+        .map(|r| {
+            r.children_it(false)
+                .filter(|c| (c.has_name("td") || c.has_name("th")) && !excluded(c))
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    let mut gaps = (TABLE_EXPANSION - 1) * rows.iter().map(Vec::len).sum::<usize>();
+    let mut covered = Vec::new();
+    for (index, row) in rows.iter().enumerate() {
+        // Keep a nested table's caption separate from its first cell when flattened.
+        out.push_str("\n<tr>");
+        let mut col = 0;
+        for cell in row {
+            while covered.get(col).is_some_and(|&end| end > index) {
+                gaps = gaps.checked_sub(1).ok_or(TOO_LARGE)?;
+                out.push_str("<td data-covered></td>");
+                col += 1;
+            }
+            let span = |key| {
+                cell.attr(key).map_or(Ok(1), |s| {
+                    let value = s.trim();
+                    if value.is_empty() {
+                        return Ok(1);
+                    }
+                    value.parse::<u16>().map(usize::from).map_err(|_| TOO_LARGE)
+                })
+            };
+            let across = span("colspan")?.clamp(1, 1000);
+            let down = span("rowspan")?;
+            let end = if down == 0 { rows.len() } else { index + down };
+            covered.resize(covered.len().max(col + across), 0);
+            if covered[col..col + across].iter().any(|&last| last > index) {
+                return Err("Reader Mode cannot show overlapping table cells. Try your default browser.");
+            }
+            covered[col..col + across].fill(end);
+            append(cell, base, out, depth + 2, visible)?;
+            col += 1;
+        }
+        out.push_str("</tr>");
+    }
+    Ok(())
+}
+
 fn append(
     node: &NodeRef<'_>,
     base: &Url,
@@ -404,11 +464,18 @@ fn append(
                 ""
             }
         }
+        // Formatted cell text reads preformatted content as text without its tags.
+        "br" if node.ancestors_it(Some(80)).any(|n| n.has_name("pre")) => {
+            out.push('\n');
+            return Ok(());
+        }
         "br" | "hr" => {
             out.push_str(if name.as_ref() == "br" { "<br>" } else { "<hr>" });
             return Ok(());
         }
-        "article" | "section" | "header" | "footer" | "dt" | "dd" | "figcaption" => {
+        "thead" | "tbody" | "tfoot" => return append_rows(node, base, out, depth, visible),
+        "article" | "section" | "header" | "footer" | "dt" | "dd" | "figcaption" | "figure" | "details" | "summary"
+        | "aside" | "address" | "nav" => {
             out.push_str("<div>");
             "div"
         }
@@ -418,13 +485,21 @@ fn append(
             "pre"
         }
         tag @ ("h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "p" | "ul" | "ol" | "li" | "strong" | "em" | "b" | "i"
-        | "code" | "blockquote" | "table" | "tr" | "th" | "td" | "div") => {
+        | "sub" | "sup" | "code" | "blockquote" | "table" | "caption" | "tr" | "th" | "td" | "div") => {
             out.push('<');
             out.push_str(tag);
             out.push('>');
             tag
         }
         _ => "",
+    };
+    // Keep navigation with the text, but don't mistake a menu or footer for
+    // an article when the main part of the page is empty.
+    let mut surrounding = false;
+    let visible = if matches!(name.as_ref(), "nav" | "footer") {
+        &mut surrounding
+    } else {
+        visible
     };
     for child in node.children_it(false) {
         append(&child, base, out, depth + 1, visible)?;
@@ -494,7 +569,7 @@ fn render(base: &Url, text: &str, plain: bool) -> Result<String, &'static str> {
             )?;
         }
         if !visible {
-            return Err("This page has no readable text. It may require scripts or sign-in.");
+            return Err("Reader Mode found no readable text for this article. Try your default browser.");
         }
     }
     if out.len() > MAX_BYTES * 2 {
@@ -541,6 +616,14 @@ pub(super) fn studio_title(markdown: &str, fallback: &str) -> String {
 pub(super) fn html_to_markdown(url: &Url, html: &str) -> String {
     let doc = Document::from(html);
     let main = doc.select_single("main");
+    // Use plain notation even in link labels and cells: 10 squared must not become 102.
+    for node in main.select("sup, sub").nodes() {
+        if !node.text().trim().is_empty() {
+            let sign = if node.has_name("sup") { "^(" } else { "_(" };
+            node.prepend_child(&doc.tree.new_text(sign));
+            node.append_child(&doc.tree.new_text(")"));
+        }
+    }
     let mut out = String::new();
     // Recovery can keep both the source and the heading.
     let source = super::library::clean(url);
@@ -684,12 +767,22 @@ fn append_markdown(node: &NodeRef<'_>, out: &mut String) {
                 out.push_str("\n\n");
             }
         }
-        "p" | "div" => {
+        "p" | "div" | "li" | "caption" => {
             block(out);
             append_children(node, out);
             block(out);
         }
         "a" => {
+            // A Markdown link label cannot contain article blocks.
+            if node.descendants_it().any(|n| {
+                !matches!(
+                    n.node_name().as_deref(),
+                    None | Some("strong" | "em" | "b" | "i" | "sub" | "sup" | "code" | "br")
+                )
+            }) {
+                append_children(node, out);
+                return;
+            }
             let text = node.text();
             let mut label = String::new();
             append_text(node.formatted_text().trim(), &mut label, false);
@@ -722,10 +815,19 @@ fn append_markdown(node: &NodeRef<'_>, out: &mut String) {
         }
         "ol" | "ul" => {
             block(out);
-            let items = node.children_it(false);
-            for (n, item) in items.filter(|c| c.node_name().as_deref() == Some("li")).enumerate() {
+            let mut n = 0;
+            for item in node.children_it(false) {
+                if !item.has_name("li") {
+                    if !item.is_text() || !item.text().trim().is_empty() {
+                        block(out);
+                        append_markdown(&item, out);
+                        block(out);
+                    }
+                    continue;
+                }
+                n += 1;
                 let mark = if name.as_ref() == "ol" {
-                    format!("{}. ", n + 1)
+                    format!("{n}. ")
                 } else {
                     "- ".to_owned()
                 };
@@ -736,13 +838,16 @@ fn append_markdown(node: &NodeRef<'_>, out: &mut String) {
             block(out);
         }
         "table" => {
+            for caption in node.children_it(false).filter(|n| n.has_name("caption")) {
+                append_markdown(&caption, out);
+            }
             let mut rows: Vec<Vec<String>> = Vec::new();
-            collect_table_rows(node, &mut rows);
+            let source_cells = collect_table_rows(node, &mut rows);
             if let Some(cols) = rows.iter().map(Vec::len).max() {
                 block(out);
                 // Studio fills every missing cell. Keep the total proportional to the
                 // source across all tables, even when just one row is very wide.
-                if cols * rows.len() > 8 * rows.iter().map(Vec::len).sum::<usize>() {
+                if cols * rows.len() > TABLE_EXPANSION * source_cells {
                     for row in rows {
                         // Delimit even a single cell so it cannot become a Studio directive.
                         out.push_str("- \\| ");
@@ -823,13 +928,15 @@ fn append_markdown(node: &NodeRef<'_>, out: &mut String) {
     }
 }
 
-fn collect_table_rows(node: &NodeRef<'_>, rows: &mut Vec<Vec<String>>) {
+fn collect_table_rows(node: &NodeRef<'_>, rows: &mut Vec<Vec<String>>) -> usize {
+    let mut source_cells = 0;
     for child in node.children_it(false) {
         match child.node_name().as_deref() {
             Some("tr") => {
                 let mut cells = Vec::new();
                 for cell in child.children_it(false) {
                     if matches!(cell.node_name().as_deref(), Some("th" | "td")) {
+                        source_cells += usize::from(!cell.has_attr("data-covered"));
                         let mut text = String::new();
                         append_text(cell.formatted_text().trim(), &mut text, false);
                         cells.push(text);
@@ -839,10 +946,11 @@ fn collect_table_rows(node: &NodeRef<'_>, rows: &mut Vec<Vec<String>>) {
                     rows.push(cells);
                 }
             }
-            Some("thead" | "tbody" | "tfoot") => collect_table_rows(&child, rows),
+            Some("thead" | "tbody" | "tfoot") => source_cells += collect_table_rows(&child, rows),
             _ => {}
         }
     }
+    source_cells
 }
 
 #[cfg(test)]
@@ -1089,8 +1197,20 @@ mod tests {
     #[test]
     fn attachments_encodings_and_pathological_documents_fail_closed() {
         assert!(render(&base(), "<script>text()</script><div> </div>", false).is_err());
+        for page in [
+            "<main hidden><p>Lost</p></main><nav>Sign in</nav>",
+            "<nav>About</nav><main><script>draw()</script></main><footer>Contact</footer>",
+        ] {
+            assert!(render(&base(), page, false).is_err_and(|reason| reason.contains("no readable text")));
+        }
         for plain in [true, false] {
-            for text in ["", "\n \t", "\u{feff}\u{3000}", "\u{7f}\t\u{1f}"] {
+            for text in [
+                "",
+                "\n \t",
+                "\u{feff}\u{3000}",
+                "\u{7f}\t\u{1f}",
+                "\u{200b}\u{200f}\u{2060}",
+            ] {
                 assert!(render(&base(), text, plain).is_err_and(|reason| reason.contains("no readable text")));
             }
         }
@@ -1170,6 +1290,58 @@ mod tests {
         );
         assert!(md.contains("| দোয়েল |  |\n| --- | --- |"));
         assert!(md.contains("| শ্রেণী | পক্ষী |"));
+    }
+
+    #[test]
+    fn merged_cells_do_not_move_values_under_the_wrong_heading() {
+        let body = "<table><tr><th>Day<th>Low<th>High<tbody>\
+            <tr><td rowspan=0>月<td>১<td>২<tr><td>৩<td>৪\
+            <tbody><tr><td colspan=2>Week<td>৫</table>";
+        let html = render(&base(), body, false).unwrap();
+        let doc = Document::from(html.as_str());
+        for row in doc.select("tr").nodes() {
+            assert_eq!(row.element_children().len(), 3);
+        }
+        let md = html_to_markdown(&base(), &html);
+        assert!(md.ends_with("| 月 | ১ | ২ |\n|  | ৩ | ৪ |\n| Week |  | ৫ |"), "{md}");
+        for span in ["colspan=999999999999999999999", "colspan=1000 rowspan=0"] {
+            let body = format!("<table><tr><td {span}>One<td>Two</table>");
+            assert_eq!(render(&base(), &body, false), Err(TOO_LARGE));
+        }
+        let crossed = "<table><tr><td>A<td rowspan=2>B<tr><td colspan=2>C</table>";
+        assert!(render(&base(), crossed, false).is_err_and(|reason| reason.contains("overlapping")));
+    }
+
+    #[test]
+    fn studio_keeps_captions_and_separates_numbers_inside_cells() {
+        let md = studio(
+            "Before<table><caption>Table: 価格</caption><tr><th>A<th>B\
+             <tr><td><pre>১২<br>৩৪</pre><td><details><summary>١</summary>٢</details></table>After",
+        );
+        assert!(
+            md.ends_with("Before\n\nTable\\: 価格\n\n| A | B |\n| --- | --- |\n| ১২ ৩৪ | ١ ٢ |\n\nAfter"),
+            "{md}"
+        );
+        let md = studio("<table><tr><td>First<table><caption>৩</caption><tr><td>৪<td>৫</table>Last</table>");
+        assert!(md.contains("| First ৩ ৪ ৫ Last |"), "{md}");
+        let md = studio("<table><tr><td>১০<sup>২</sup><td>T<sub>1</sub></table>");
+        assert!(md.contains(r"| ১০\^(২) | T\_(1) |"), "{md}");
+    }
+
+    #[test]
+    fn links_and_lists_do_not_swallow_article_blocks() {
+        let md = studio(
+            "<a href='/guide'><h1>Guide</h1><p>One</p><p>Two</p><table><tr><th>A<th>B<tr><td>১<td>২</table></a>\
+             <ul>Start<li>Item</li><div>Other</div><li>Next</li>End</ul><aside>三</aside><aside>四</aside>",
+        );
+        assert!(
+            md.contains("# Guide\n\nOne\n\nTwo\n\n| A | B |\n| --- | --- |\n| ১ | ২ |"),
+            "{md}"
+        );
+        assert!(
+            md.ends_with("Start\n\n- Item\n\nOther\n\n- Next\n\nEnd\n\n三\n\n四"),
+            "{md}"
+        );
     }
 
     #[test]

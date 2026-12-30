@@ -287,7 +287,14 @@ impl Session {
         if let Ok(parent) = root.canonicalize() {
             cmd.env("QUIREHUT_BROWSER_HOME", parent.join("browser"));
         }
-        let mut child = cmd.spawn().map_err(|_| START_ERROR)?;
+        Self::connect(cmd.spawn().map_err(|_| START_ERROR)?, writing, app)
+    }
+
+    fn connect(
+        mut child: std::process::Child,
+        writing: bool,
+        app: Option<tauri::AppHandle>,
+    ) -> Result<(Self, mpsc::Receiver<()>), &'static str> {
         let mut input = child.stdin.take().ok_or(START_ERROR)?;
         let output = child.stdout.take().ok_or(START_ERROR)?;
         let child = Arc::new(Mutex::new(child));
@@ -304,6 +311,9 @@ impl Session {
             .spawn(move || {
                 frames(BufReader::new(output), |line| {
                     if line == "ready\n" {
+                        // A slow launch can recover while the force question is open.
+                        // This invalidates force but never counts as a close approval.
+                        let _ = reply.try_send("ready".into());
                         let _ = start.try_send(());
                     } else if line == "return-to-app\n" {
                         if let Some(handle) = &app {
@@ -1026,6 +1036,47 @@ mod tests {
             String::from_utf8(output.stdout).unwrap(),
             "prepare:1\ncancel:1\nopened:0123456789abcdef0123456789abcdef:7\ndurable:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:8\nclosed:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb:9\nrefused:cccccccccccccccccccccccccccccccc:10\nprepare:2\ncancel:2\nprepare:3\ncancel:3\n"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn readiness_during_the_force_question_cancels_close_and_spares_the_launch() {
+        use std::os::fd::AsFd;
+        // Hold readiness until the question opens. Do not answer the first prepare:
+        // only the startup frame can invalidate the stale force decision.
+        let child = Command::new("sh")
+            .args([
+                "-c",
+                r#"
+                expect() { read -r line && [ "$line" = "$1" ] || exit 1; }
+                expect quirehut-browser-v1
+                expect prepare:1
+                expect release
+                echo ready
+                expect cancel:1
+                expect prepare:2
+                echo close:2:clear
+                expect commit:2
+                echo close:2:leaving
+            "#,
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let (mut live, ready) = Session::connect(child, false, None).unwrap();
+        let mut gate = std::fs::File::from(live.input.as_fd().try_clone_to_owned().unwrap());
+        live.ask = Box::new(move || {
+            writeln!(gate, "release").unwrap();
+            ready.recv_timeout(SILENCE).unwrap();
+            MessageDialogResult::Custom(FORCE.into())
+        });
+        let state = DesktopFeatures::new(Default::default());
+        *state.session.lock().unwrap() = Some(live);
+        assert_eq!(state.close(), Err(STAY));
+        assert_eq!(state.recovery_generation(), 1);
+        state.close().unwrap();
+        assert!(state.session.lock().unwrap().is_none());
     }
 
     #[cfg(unix)]

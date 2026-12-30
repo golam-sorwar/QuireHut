@@ -2,7 +2,7 @@
 //! never chooses a path. WebKit writes to private staging after Save.
 use super::{
     backend::public_navigation,
-    download_file::{can_record_source, numbered_copy, suggested, Staging},
+    download_file::{can_record_source, suggested, Numbering, Staging},
     reader, Action,
 };
 use gtk::prelude::*;
@@ -275,6 +275,7 @@ impl Downloads {
         }));
         let weak = Rc::downgrade(self);
         let source = page.downgrade();
+        let numbering = RefCell::new(Numbering::default());
         chooser.connect_response(move |dialog, answer| {
             let Some(owner) = weak.upgrade() else { return };
             if !owner
@@ -289,7 +290,7 @@ impl Downloads {
                 owner.cancel();
                 return;
             }
-            if let Err(e) = owner.destination(dialog) {
+            if let Err(e) = owner.destination(dialog, &numbering) {
                 owner.end(
                     Phase::Failed,
                     if e.kind() == ErrorKind::AlreadyExists {
@@ -330,14 +331,14 @@ impl Downloads {
         true
     }
 
-    fn destination(&self, dialog: &gtk::FileChooserNative) -> io::Result<()> {
+    fn destination(&self, dialog: &gtk::FileChooserNative, numbering: &RefCell<Numbering>) -> io::Result<()> {
         let path = dialog.filename().ok_or(ErrorKind::InvalidInput)?;
         let mut file = match Staging::new(&path) {
             Ok(file) => file,
             Err(e) if e.kind() == ErrorKind::AlreadyExists => {
                 // Keep the same pending transfer. Do not give WebKit a URI
                 // until the person accepts a free name in the native chooser.
-                let name = numbered_copy(&path)?;
+                let name = numbering.borrow_mut().suggest(&path)?;
                 if !dialog.set_current_folder(path.parent().ok_or(ErrorKind::InvalidInput)?) {
                     return Err(e);
                 }

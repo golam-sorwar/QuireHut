@@ -625,10 +625,22 @@ impl Viewer {
         }
         Ok(MdTold::Drawing(Some(Box::new(shelf.show(fence.block, &ask).into()))))
     }
-    fn markdown(&mut self, id: String, ask: MdAsk) -> Result<(Answer, Vec<u8>)> {
+    fn markdown(&mut self, id: String, ask: MdAsk, bytes: &[u8]) -> Result<(Answer, Vec<u8>)> {
         let told = |t| Ok((Answer::Markdown(t), vec![]));
         let answer = |a| told(MdTold::Answer(Box::new(a), vec![]));
         match ask {
+            MdAsk::Digest => {
+                use ff_convert::devtools::utilities::{checksum_bytes, ChecksumAlgorithm};
+                if bytes.len() > desk::LARGEST {
+                    return Err(FfError::invalid("documents up to 32 MB can be written here"));
+                }
+                return told(MdTold::Digest(checksum_bytes(bytes, ChecksumAlgorithm::Sha256)));
+            }
+            MdAsk::OpenMemory { steps, agreed } => {
+                let d = Desk::open(bytes, &steps, agreed)?;
+                self.desks.insert(id, d);
+                return told(MdTold::Done);
+            }
             MdAsk::Open { path, steps, agreed } => {
                 let d = Desk::open(&std::fs::read(path)?, &steps, agreed)?;
                 self.desks.insert(id, d);
@@ -662,6 +674,7 @@ impl Viewer {
                 d.agree(utf8);
                 answer(MdAnswer::Frame(Box::new(d.frame())))
             }
+            MdAsk::Bytes => Ok((Answer::Markdown(MdTold::Done), d.doc().source().save()?)),
             MdAsk::Save(to) => {
                 std::fs::write(to, d.doc().source().save()?)?;
                 told(MdTold::Done)
@@ -674,6 +687,13 @@ impl Viewer {
             MdAsk::Compare { theirs, base } => {
                 let c = d.compare(&std::fs::read(theirs)?, &std::fs::read(base)?)?;
                 answer(MdAnswer::Compared(Box::new(c)))
+            }
+            MdAsk::CompareMemory { split } => {
+                let (theirs, base) = bytes.split_at_checked(split).ok_or(FfError::InputChanged)?;
+                if theirs.len() > desk::LARGEST || base.len() > desk::LARGEST {
+                    return Err(FfError::invalid("documents up to 32 MB can be written here"));
+                }
+                answer(MdAnswer::Compared(Box::new(d.compare(theirs, base)?)))
             }
             MdAsk::Wish(w) => match w {
                 MdWish::Frame => answer(MdAnswer::Frame(Box::new(d.frame()))),
@@ -695,8 +715,12 @@ impl Viewer {
         }
     }
 
-    pub fn answer(&mut self, ask: Ask) -> (Answer, Vec<u8>) {
-        self.go(ask).unwrap_or_else(|e| (Answer::Failed(e), vec![]))
+    pub fn answer(&mut self, ask: Ask, bytes: &[u8]) -> (Answer, Vec<u8>) {
+        let result = match ask {
+            Ask::Markdown { id, request } => self.markdown(id, request, bytes),
+            other => self.go(other),
+        };
+        result.unwrap_or_else(|e| (Answer::Failed(e), vec![]))
     }
 
     fn go(&mut self, ask: Ask) -> Result<(Answer, Vec<u8>)> {
@@ -780,7 +804,7 @@ impl Viewer {
                     })
                 }
             }
-            Ask::Markdown { id, request } => self.markdown(id, request),
+            Ask::Markdown { id, request } => self.markdown(id, request, &[]),
             Ask::Close { id } => {
                 self.docs.remove(&id);
                 just(Answer::Done)

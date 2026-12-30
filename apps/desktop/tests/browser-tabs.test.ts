@@ -217,6 +217,62 @@ describe('Reader keyboard navigation', () => {
     expect(sent).toEqual([]);
   });
 
+  it('keeps the search and focused result in step with changes to a hundred open tabs', () => {
+    const { click, el, dom, press, sent, reader, render, action } = setup();
+    const readers = Array.from({ length: 100 }, (_, i) => ({
+      ...reader,
+      id: String(i + 1),
+      current: i === 0,
+      title: `chapter-${i + 1}.example.org`,
+    }));
+    render({ readers });
+    click('#resources');
+    const filter = el('#quickFilter') as HTMLInputElement;
+    const popup = el('#allTabs');
+    filter.value = 'CHAPTER';
+    filter.dispatchEvent(new dom.Event('input'));
+    filter.setSelectionRange(2, 4);
+    popup.scrollTop = 500;
+    const revised = readers.map((tab, i) => (i === 99 ? { ...tab, title: 'chapter-final.example.org' } : tab));
+    render({ readers: revised });
+    expect(dom.document.activeElement === filter).toBe(true);
+    expect([filter.value, filter.selectionStart, filter.selectionEnd, popup.scrollTop]).toEqual(['CHAPTER', 2, 4, 500]);
+    press('ArrowUp');
+    const last = el('#allTabs ' + action('select-tab:100'));
+    expect(last.textContent).toBe('chapter-final.example.org');
+    expect(dom.document.activeElement === last).toBe(true);
+    render({ readers: [revised[99], ...revised.slice(0, 99)] });
+    expect(dom.document.activeElement === el('#allTabs button')).toBe(true);
+    render({ readers: revised.slice(0, 99) });
+    expect(dom.document.activeElement === filter).toBe(true);
+    filter.value = 'https://chapter-99.example.org/';
+    filter.dispatchEvent(new dom.Event('input'));
+    press('Enter');
+    expect(sent).toEqual(['select-tab:99']);
+  });
+
+  it('keeps Private and ordinary tab searches separate and dismisses an empty search without switching', () => {
+    const { click, el, dom, press, sent, reader, render } = setup();
+    const privateTab = { ...reader, id: '52', private: true, title: 'private.example.net' };
+    const filter = el('#quickFilter') as HTMLInputElement;
+    for (const current of [reader, privateTab]) {
+      const other = current === reader ? privateTab : reader;
+      render({ readers: [current, { ...other, current: false }] });
+      click('#resources');
+      filter.value = other.title;
+      filter.dispatchEvent(new dom.Event('input'));
+      expect(el('#allTabs [role="status"]').textContent).toBe('No matching tabs.');
+      press('ArrowDown');
+      press('Enter');
+      expect(dom.document.activeElement === filter).toBe(true);
+      expect(press('Escape')).toBe(false);
+      expect(dom.document.activeElement === el('#resources')).toBe(true);
+      expect(filter.value).toBe('');
+      expect(el('#allTabs').textContent).not.toContain(current.title);
+    }
+    expect(sent).toEqual([]);
+  });
+
   it('keeps focus on New private tab when the session popup updates', () => {
     const { click, el, dom, press, render, reader, sent } = setup();
     click('#identity');
@@ -436,6 +492,27 @@ describe('Reader keyboard navigation', () => {
     expect(sent).toEqual([]);
     press('Escape');
     expect(sent).toEqual(['cancel']);
+  });
+
+  it.each(['Linux x86_64', 'Win32', 'MacIntel'])('uses only the platform shortcut for tab commands on %s', (platform) => {
+    const { dom, address, sent } = setup(platform);
+    const mac = platform === 'MacIntel';
+    const mod = { ctrlKey: !mac, metaKey: mac };
+    const wrong = { ctrlKey: mac, metaKey: !mac };
+    const shortcut = (key: string, modifiers: { ctrlKey?: boolean; metaKey?: boolean; altKey?: boolean; shiftKey?: boolean }) =>
+      address.dispatchEvent(new dom.KeyboardEvent('keydown', { key, ...modifiers, bubbles: true, cancelable: true }));
+    for (const key of ['w', 't', '9', 'l', 'r']) expect(shortcut(key, wrong)).toBe(true);
+    expect(shortcut('w', { ctrlKey: true, metaKey: true })).toBe(true);
+    expect(shortcut('w', { ...mod, altKey: true })).toBe(true);
+    expect(shortcut('Tab', { metaKey: true })).toBe(true);
+    expect(sent).toEqual([]);
+    expect(shortcut('w', mod)).toBe(false);
+    expect(shortcut('Tab', { ctrlKey: true })).toBe(false);
+    expect(shortcut('Tab', { ctrlKey: true, shiftKey: true })).toBe(false);
+    dom.pressKey('w', false);
+    dom.pressKey('Tab', true);
+    dom.pressKey('n', true);
+    expect(sent).toEqual(['close-tab:47', 'select-tab:52', 'select-tab:52', 'close-tab:47', 'select-tab:52', 'new-private']);
   });
 
   it('reserves Command-H for Hide and uses Command-Y for history on a Mac', () => {

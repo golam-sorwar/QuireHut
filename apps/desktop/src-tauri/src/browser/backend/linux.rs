@@ -49,6 +49,11 @@ impl LinuxBackend {
     };
 }
 
+fn sandbox_helper(path: &std::path::Path) -> bool {
+    // Absolute paths make GLib check execute access without searching PATH.
+    path.is_absolute() && path.is_file() && gtk::glib::find_program_in_path(path).is_some()
+}
+
 impl NativeSessionBackend for LinuxBackend {
     fn probe(&self, url: &Url) -> ProbeResult {
         if env!("QUIREHUT_BROWSER_MODE") != "live" {
@@ -75,10 +80,10 @@ impl NativeSessionBackend for LinuxBackend {
         }
         if !["/usr/bin/bwrap", "/usr/bin/xdg-dbus-proxy"]
             .iter()
-            .all(|p| std::path::Path::new(p).is_file())
+            .all(|p| sandbox_helper(std::path::Path::new(p)))
         {
             return ProbeResult::Unsupported(UnsupportedReason::SandboxUnavailable(
-                "bwrap or xdg-dbus-proxy is missing",
+                "bwrap or xdg-dbus-proxy is missing or not executable",
             ));
         }
         if !permitted(url) && public_destination(url).is_none() {
@@ -687,6 +692,14 @@ impl Drop for Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sandbox_helpers_need_execute_permission() {
+        let temp = tempfile::NamedTempFile::new().unwrap();
+        assert!(sandbox_helper(&std::env::current_exe().unwrap()));
+        assert!(!sandbox_helper(temp.path().parent().unwrap()));
+        assert!(!sandbox_helper(temp.path()));
+    }
 
     #[test]
     fn public_navigation_and_redirects_must_pass_the_opening_checks() {

@@ -171,7 +171,9 @@ Browser can read eligible bookmarks from an older list. If it hides any for priv
 
 In those builds, Reader Mode accepts public HTTPS pages and plain text in UTF-8. It displays text and links without running site scripts. The [Linux development preview](help.md#test-a-local-project-on-linux) also opens interactive HTTPS pages and local web projects that allow access. It is not in public installers.
 
-**Send to Studio** copies article tables as Markdown tables or, when a few rows are much wider than the others, as lists. Merged cells can change the layout.
+**Send to Studio** copies article tables as Markdown tables or, when a few rows are much wider than the others, as lists. Captions appear above the table. Merged cells become text and blank spaces, not a merged layout. Tables inside cells become plain text.
+
+If the page uses formatting to raise or lower text, Studio shows it as `10^(2)` for ten squared or `H_(2)O` for water. For a link around several paragraphs or a table, Studio may keep only the content.
 
 In interactive HTTPS tabs on Linux, the new-tab menu accepts ordinary public HTTPS links. You can review the destination and open it with a separate sign-in or in Reader Mode.
 

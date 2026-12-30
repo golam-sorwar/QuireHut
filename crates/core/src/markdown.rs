@@ -724,6 +724,15 @@ pub enum MdAsk {
         steps: Vec<MdStep>,
         agreed: Option<bool>,
     },
+    /// The original bytes follow the request in the binary part of the frame.
+    OpenMemory {
+        steps: Vec<MdStep>,
+        agreed: Option<bool>,
+    },
+    /// Identifies the exact received bytes, before decoding or editing.
+    Digest,
+    /// Returns the bytes to save in the binary part of the reply.
+    Bytes,
     Close,
     Wish(MdWish),
     /// Confirms what was read when the encoding is a guess. `true` saves as UTF-8 from now on.
@@ -742,6 +751,10 @@ pub enum MdAsk {
     Compare {
         theirs: std::path::PathBuf,
         base: std::path::PathBuf,
+    },
+    /// The outside file and the saved bytes follow, separated at this byte offset.
+    CompareMemory {
+        split: usize,
     },
     /// Gives pixels, and as the second number of the full size how many stand below the line.
     Formula(MdFormula),
@@ -764,6 +777,7 @@ pub enum MdAsk {
 pub enum MdTold {
     /// Names of files as sources of drawings write them.
     Files(Vec<String>),
+    Digest(String),
     /// Nothing when this version doesn't draw the language.
     Drawing(Option<Box<crate::MdDrawing>>),
     Templates(Vec<crate::MdDrawingTemplate>),

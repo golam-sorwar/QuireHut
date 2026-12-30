@@ -857,7 +857,7 @@ Enter an address or search in the middle of the page or the address bar. Typing 
 
 Choose **More → Browser settings** to search for a setting, change the search engine or choose a theme. In Reader Mode, use the book beside the address to adjust line spacing and reading width. Use **More → Zoom** to change the size of the text in this tab.
 
-Press Enter and check the destination. Remove private details before continuing.
+Press Enter and check the destination. Browser refuses some searches that look like computer names, file paths or sign-in details. If it warns about private information, **Don’t send** is selected. Remove private details before continuing.
 
 - **Reader Mode** shows text and links from public HTTPS pages without site scripts, cookies or external images. When the page marks a single main section or article, Reader tries to show just that part. For example, it skips the language menu on Wikipedia pages it recognises. Some formatting and surrounding text may be missing. A link to another place on the same page shows as plain text. A link to a place on another page opens that page from the top.
 - **Open in default browser** uses that browser’s own sign-ins and privacy settings. Review the displayed address; a safer site address may replace private details, so it may not open the exact page. If no safe address is available, the action is unavailable. QuireHut does not transfer your cookies. Use this option for unsupported downloads, meetings, sign-ins and complex attachment forms.
@@ -869,9 +869,9 @@ In the Linux preview, a simple file input on a public page can open a system pic
 
 This needs the Linux preview, which is not in the installers.
 
-In **Browse**, click a direct link that the site sends as an attachment. Check the site in the save dialog, choose a new name in a local folder and select **Save copy**. An existing file is never replaced. Saved copies stay on disk even after you close a private tab.
+In **Browse**, click a direct link that the site sends as an attachment. Check the site in the save dialog, choose a new name in a local folder and select **Save copy**. If the name is taken, check the suggested numbered name and confirm it or choose another. An existing file is never replaced. Saved copies stay on disk even after you close a private tab.
 
-Select the download indicator to open **Resources**. You can check progress, cancel or switch tabs while the transfer continues. **Saved** means Browser read the file back and checked its size. It does not mean the file is safe to open. To retry a failed transfer, click the link again. Try a different name or local folder if saving fails.
+Select the download indicator to open **Resources**. You can check progress, cancel or switch tabs while the transfer continues. **Saved** means Browser read the file back, checked its size and verified the source site recorded on the file. It does not mean the file is safe to open. To retry a failed transfer, click the link again. Try a different name or local folder if saving fails.
 
 Use **Open in default browser** if no dialog appears. Redirects, generated links, embedded frames, Reader Mode and local development tabs cannot start a download here.
 
@@ -880,6 +880,8 @@ Use **Open in default browser** if no dialog appears. Redirects, generated links
 In trial builds, tabs sit in a flat row. An underline marks the selected tab.
 
 Choose **+** for a new tab or **More → New private tab** for a private one. Private tabs skip bookmarks, history, recently closed addresses and Writing Assistant. The site and your network can still see your requests.
+
+Changes to reading width, line spacing, theme and search engine in a private tab apply to all private tabs until you close the last one. Memory settings stay shared with normal tabs.
 
 In an interactive HTTPS tab in the Linux preview, enter an address or search and choose **Browse in this tab** to keep using its cookies and site storage. Save any unfinished edits first. Choose **New session** to leave that page open and start with separate storage. **Reader Mode** opens a separate reading tab.
 
@@ -905,6 +907,8 @@ To find your tabs again after closing Browser, open **Browser settings** and tur
 
 Clearing history removes the saved list. If the choice stays on, Browser can save eligible open tabs again. Turn it off to remove the list and stop saving tabs. Browser leaves a list it cannot recognise or safely change untouched.
 
+If Browser says the saved tabs changed elsewhere, copy any new addresses you need and reopen Browser. Restore or dismiss the previous list before saving a new one.
+
 ### Read two tabs side by side
 
 Open two tabs, then choose **More → Split view**. Both pages stay in view. **Swap panes** changes their sides and **Close split** returns to one page. The toolbar belongs to the current tab. To use it for the other pane, choose that tab. On Linux you can also click the pane. A private tab can only be paired with another private tab.
@@ -919,13 +923,15 @@ In Reader Mode, choose **More → Send to Markdown Studio** to open the whole ar
 
 If Studio doesn’t confirm the transfer, choose **Retry** in Writing Assistant or **More → Retry sending to Markdown Studio** for an article. If the tab unloaded, retry while reviewing its original address, before reopening the page. After confirmation, choose **Show in Studio** for a draft or **More → Show in Markdown Studio** for an article. This returns to the open document without replacing your edits.
 
+Until Studio confirms it can recover the article, another page may open in a new tab to keep the original available. If Browser warns you when closing the article tab or window, choose **Keep open**. Save the article in Studio or copy the text to a file before closing.
+
 If you close the Studio document, Browser won’t reopen it. Copy your draft or edit it to send a new version. Reload an article to send a fresh copy.
 
 Studio shows plain text pages and preformatted examples as code blocks. It keeps their line breaks, blank lines and indentation. In a short code example within a paragraph, Studio uses a space for a line break so words and numbers stay separate.
 
-If a table has more columns than headings, Studio leaves the extra headings blank. If a few rows are much wider than the rest, you may see a list with one item per row. Check the layout of tables with merged cells before sharing.
+Studio places table captions above the table. It leaves extra headings blank and uses blank cells to keep later values under the right headings when a cell spans rows or columns. If a few rows are much wider than the rest, you may see a list with one item per row. Check the layout before sharing.
 
-Wait for Browser to confirm that Markdown Studio opened the draft. With **Keep unfinished work** on, Browser reports whether a recovery copy is available. Opening a tab alone is not proof of recovery. If the message asks you to save, save the document before closing. A confirmed transfer can remove the matching Browser recovery copy; newer edits stay separate.
+Wait for Browser to confirm that Markdown Studio opened the draft. With **Keep unfinished work** on, Browser reports whether a recovery copy is available. With it off, save the document before printing or exporting. Opening a tab alone is not proof of recovery. If the message asks you to save, save the document before closing. A confirmed transfer can remove the matching Browser recovery copy; newer edits stay separate.
 
 In Markdown Studio, select words in the source and choose **Send to** on the bottom bar. Choose **Notes & Reminders** or **Document Studio** to copy just those words. You can use this with an article from Reader Mode too.
 
@@ -949,7 +955,9 @@ In **Find in page**, press Enter to search and again to move to the next match. 
 
 ### Manage memory
 
-Use the down arrow at the end of the tab strip to search open tabs. Drag a tab to move it or right-click it for more actions. With the tab focused, Shift+F10 opens the same menu. Middle-click closes a tab.
+Use the down arrow at the end of the tab strip to search open tabs by label or site name. A check mark shows the current tab. Typing filters normal and private tabs separately. Press Enter for the first match or Escape to cancel.
+
+In a local trial, Ctrl+Tab moves to the next tab and Ctrl+Shift+Tab moves back. On Windows, focus the toolbar first. Drag a tab to move it or right-click it for more actions. With the tab focused, Shift+F10 opens the same menu. Middle-click closes a tab.
 
 Open **More → Tabs and resources** to manage tabs and memory. Pinning keeps a tab at the front. **Keep active** protects a reader page from unloading. To release an eligible background page immediately, choose **Unload**. Review its address when you return. The content may have changed.
 

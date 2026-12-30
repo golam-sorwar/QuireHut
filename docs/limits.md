@@ -177,7 +177,7 @@ These limits apply to [local Browser trials on Linux and Windows](help.md#browse
 
 Reader Mode reads up to 1,048,576 bytes per web page and rejects unusually complex pages. Open larger pages in your usual browser. For writing, select up to 16,384 text units at a time. Some characters use two units. Suggestions can contain twice as many units. Choose a smaller passage if the limit is reached. These checks protect memory and keep editing responsive.
 
-Reader sends a table to Markdown Studio as a list if filling in missing columns would make it more than eight times its original size in cells.
+Reader stops if merged cells overlap or if lining up a group of rows would take more than eight times its original number of cells. Try your usual browser instead. If padding short rows to the full table width would exceed the same limit for the whole table, Reader sends it to Markdown Studio as a list.
 
 Browser can keep up to 8,388,608 bytes of sent article text across tabs for retries. If you reach the limit, save those articles in Studio and close their Browser tabs before sending more.
 
