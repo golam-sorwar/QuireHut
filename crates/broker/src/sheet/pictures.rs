@@ -68,7 +68,9 @@ pub(super) fn prune(config: &Path, drafts: &[PathBuf]) -> Result<()> {
         if loose.is_empty() {
             return Ok(());
         }
-        let text = fs::read_to_string(draft)?;
+        let Ok(text) = fs::read_to_string(draft) else {
+            return Ok(());
+        };
         loose.retain(|(id, _)| !text.contains(id.as_str()));
     }
     for (_, path) in loose {
