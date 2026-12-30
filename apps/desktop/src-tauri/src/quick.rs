@@ -270,12 +270,8 @@ mod tests {
     #[test]
     fn two_requests_at_once_count_as_one_for_a_note_window_that_is_busy() {
         let answers = Answers::default();
-        let twice = block_on(async {
-            tokio::join!(
-                kept(&answers, || (), || false, 2),
-                kept(&answers, || (), || false, 4)
-            )
-        });
+        let twice =
+            block_on(async { tokio::join!(kept(&answers, || (), || false, 2), kept(&answers, || (), || false, 4)) });
         assert_eq!(twice, (Kept::Held, Kept::Held));
         // A person who asks again after that has seen it stay open.
         assert_eq!(block_on(kept(&answers, || (), || false, 1)), Kept::Stuck);

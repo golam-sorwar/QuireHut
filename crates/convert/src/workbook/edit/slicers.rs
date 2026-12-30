@@ -2,8 +2,8 @@
 //! it filters, in a part of the sheet that shows it and in the drawing of that sheet. All of them go together, because
 //! Excel repairs a file in which one of them leads nowhere.
 use super::{
-    attach::{beside_sheet, forget, full},
-    metadata::{self, part, remove_item},
+    attach::{beside_sheet, forget_all, full},
+    metadata::{self, part, unrelated},
     *,
 };
 
@@ -105,11 +105,12 @@ pub(super) fn remove(book: &mut Book, changed: &mut HashMap<String, String>, tab
     let root = doc.root_element();
     let ids: Vec<&str> = gone.iter().map(|c| c.id.as_str()).collect();
     let mut ranges = listed(root, "slicerCache", &ids);
-    // Excel keeps a name without a place for each of them.
+    // Excel keeps a name without a place for each of them. One that leads to cells is a name of the person.
     if let Some(list) = root.kid("definedNames") {
         let own = list.kids("definedName");
         let own: Ranges = own
             .filter(|n| n.at("name").is_some_and(|n| names.contains(&n)))
+            .filter(|n| n.at("localSheetId").is_none() && n.words().trim() == "#N/A")
             .map(|n| n.range())
             .collect();
         if !own.is_empty() && own.len() == list.kids("definedName").count() {
@@ -119,11 +120,10 @@ pub(super) fn remove(book: &mut Book, changed: &mut HashMap<String, String>, tab
         }
     }
     changed.insert(metadata::INDEX.into(), without(&index, ranges)?);
-    for cache in &gone {
-        let rels = part(book, changed, metadata::RELS)?;
-        changed.insert(metadata::RELS.into(), remove_item(&rels, "Id", &cache.id)?);
-        removed.extend(forget(book, changed, &cache.path)?);
-    }
+    let rels = part(book, changed, metadata::RELS)?;
+    changed.insert(metadata::RELS.into(), unrelated(&rels, &ids)?);
+    let paths: Vec<&str> = gone.iter().map(|c| c.path.as_str()).collect();
+    removed.extend(forget_all(book, changed, &paths)?);
     Ok(removed)
 }
 /// Takes the buttons that belong to these caches away from a sheet.
@@ -133,11 +133,10 @@ fn on_sheet(
     sheet: &str,
     caches: &[&str],
 ) -> Result<Vec<String>> {
-    let (path, mut rels) = beside_sheet(book, changed, sheet)?;
+    let (path, rels) = beside_sheet(book, changed, sheet)?;
     // The names of the buttons, and the parts that keep none.
     let (mut names, mut parts) = (HashSet::new(), vec![]);
-    let list = rels.clone();
-    let list = tree(&list)?;
+    let list = tree(&rels)?;
     for rel in list.root_element().kids("Relationship") {
         if !rel.at("Type").is_some_and(|t| t.ends_with("/slicer")) {
             continue;
@@ -165,11 +164,9 @@ fn on_sheet(
         let ids: Vec<&str> = parts.iter().map(|(id, _)| *id).collect();
         let ranges = listed(tree(&src)?.root_element(), "slicer", &ids);
         changed.insert(sheet.to_owned(), without(&src, ranges)?);
-        for (id, file) in parts {
-            rels = remove_item(&rels, "Id", id)?;
-            removed.extend(forget(book, changed, &file)?);
-        }
-        changed.insert(path, rels);
+        changed.insert(path, unrelated(&rels, &ids)?);
+        let files: Vec<&str> = parts.iter().map(|(_, file)| file.as_str()).collect();
+        removed.extend(forget_all(book, changed, &files)?);
     }
     if names.is_empty() {
         return Ok(removed);
@@ -181,18 +178,38 @@ fn on_sheet(
     let doc = tree(&src)?;
     let root = doc.root_element();
     // In a group only the buttons go. Elsewhere their place goes with them, and so does what older programs show there.
-    let place = |n: El| {
+    fn place<'a>(n: El<'a, 'a>, root: El<'a, 'a>) -> Option<El<'a, 'a>> {
         let mut up = n.ancestors();
         up.find(|a| a.parent().is_some_and(|p| p == root || p.is("grpSp")))
-            .map(|a| a.range())
-    };
-    let mut ranges: Ranges = doc
+    }
+    let mut next: Vec<El> = doc
         .descendants()
         .filter(|n| n.is("slicer") && n.at("name").is_some_and(|n| names.contains(n)))
-        .filter_map(place)
+        .filter_map(|n| place(n, root))
         .collect();
-    ranges.sort_by_key(|r| (r.start, r.end));
-    ranges.dedup();
+    let (mut gone, mut ranges) = (HashSet::new(), Ranges::new());
+    while let Some(n) = next.pop() {
+        if !gone.insert(n.id()) {
+            continue;
+        }
+        ranges.push(n.range());
+        // A group without anything in it goes as well.
+        if let Some(group) = n.parent().filter(|p| p.is("grpSp")) {
+            let mut shapes = group
+                .children()
+                .filter(|c| c.is_element() && !["nvGrpSpPr", "grpSpPr", "extLst"].iter().any(|name| c.is(name)));
+            if shapes.all(|c| gone.contains(&c.id())) {
+                next.extend(place(group, root));
+            }
+        }
+    }
+    ranges.sort_by_key(|r| (r.start, std::cmp::Reverse(r.end)));
+    let mut end = 0;
+    ranges.retain(|r| {
+        let outside = r.start >= end;
+        end = end.max(r.end);
+        outside
+    });
     if !ranges.is_empty() {
         let next = without(&src, ranges)?;
         changed.insert(drawing, next);

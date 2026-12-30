@@ -987,6 +987,17 @@ pub(super) fn remove_item(src: &str, key: &str, value: &str) -> Result<String> {
     }
     patch(src, vec![(item.range(), String::new())])
 }
+/// Takes away the relations with these names, each of which is there once.
+pub(super) fn unrelated(src: &str, ids: &[&str]) -> Result<String> {
+    let doc = tree(src)?;
+    let own = doc.root_element().children();
+    let gone = own.filter(|n| n.at("Id").is_some_and(|id| ids.contains(&id)));
+    let gone: Vec<_> = gone.map(|n| (n.range(), String::new())).collect();
+    if gone.len() != ids.len() {
+        return Err(unsupported());
+    }
+    patch(src, gone)
+}
 pub(super) fn refused(change: &str, has: &str) -> FfError {
     FfError::invalid(format!(
         "This sheet can't be {change} here, because the workbook has {has}. Nothing was changed. Use the program that made the workbook."
@@ -1579,6 +1590,11 @@ pub(super) fn apply(
     }
     let titles: HashMap<String, String> = tabs.iter().map(|t| (t.source.clone(), t.name.clone())).collect();
     if reorder {
+        // Other steps may have changed the index since it was read, so only what these steps did is written into it.
+        let index = changed.get(INDEX).cloned().ok_or_else(unsupported)?;
+        let doc = tree(&index)?;
+        let root = doc.root_element();
+        let group = root.kid("sheets").ok_or_else(unsupported)?;
         let mut changes = Vec::new();
         if let Some(views) = root.kid("bookViews") {
             for view in views.kids("workbookView") {
@@ -1603,8 +1619,18 @@ pub(super) fn apply(
                 }
             }
         }
-        for (node, value) in names {
-            if value != node.words() {
+        let mut renamed: HashMap<_, _> = names
+            .into_iter()
+            .filter(|(node, value)| *value != node.words())
+            .map(|(node, value)| ((node.at("name"), node.at("localSheetId")), (node.words(), value)))
+            .collect();
+        for node in root.kid("definedNames").into_iter().flat_map(|n| n.kids("definedName")) {
+            // One that is no longer there went with what it belonged to.
+            let key = (node.at("name"), node.at("localSheetId"));
+            if let Some((before, value)) = renamed.remove(&key) {
+                if node.words() != before {
+                    return Err(unsupported());
+                }
                 changes.push((rename::text_range(&index, node)?, rename::text(&value)));
             }
         }

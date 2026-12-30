@@ -133,16 +133,16 @@ fn request(config: &Path, rev: &str, params: &Value, keep: bool) -> Result<Value
 }
 /// The same, and then removes the pictures that no recovery copy names any more.
 fn answer(config: &Path, rev: &str, params: &Value, keep: bool) -> Result<Value> {
-    let reply = request(config, rev, params, keep)?;
+    let reply = request(config, rev, params, keep);
     // Reading leaves everything as it is.
     if params["act"] != "read" {
         let tidied = files(config).and_then(|drafts| pictures::prune(config, &drafts));
         // The changes are safe by now. A picture that stays too long is no reason to say that they are not.
-        if !keep || params["act"] != "save" {
+        if reply.is_ok() && (!keep || params["act"] != "save") {
             tidied?;
         }
     }
-    Ok(reply)
+    reply
 }
 impl Broker {
     pub(crate) fn sheet_draft(&self, handles: &[String], params: &Value) -> Result<Reply> {
@@ -239,6 +239,18 @@ mod tests {
         // Turning recovery off removes all of them.
         assert_eq!(answer(p, "a", &save, false).unwrap(), false);
         assert!(!damaged.exists() && !there.exists());
+    }
+    #[test]
+    fn a_refused_recovery_copy_leaves_no_picture_behind() {
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path();
+        let picture = "b".repeat(32);
+        pictures::keep(p, &[(picture.clone(), vec![1])]).unwrap();
+        let there = p.join(format!("sheet-drafts/picture-{picture}"));
+        assert!(there.exists());
+        let much = json!({"act":"save","sheet":"Orders","edits":[],"steps":vec![0; 10_001]});
+        assert!(answer(p, "a", &much, true).is_err());
+        assert!(!there.exists());
     }
     #[test]
     fn recovery_is_specific_to_a_revision_and_clears_on_opt_out() {

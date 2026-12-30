@@ -299,9 +299,9 @@ fn locked(field: Node<'_, '_>) -> bool {
 }
 enum Token {
     Piece(Box<Origin>),
-    /// With its bytes.
-    Tab(String),
-    Zone(usize, String),
+    /// With its bytes and the controls it is in.
+    Tab(String, Vec<usize>),
+    Zone(usize, String, Vec<usize>),
 }
 /// A field that is written with several runs.
 #[derive(Default)]
@@ -312,6 +312,8 @@ struct Open {
     donor: Option<usize>,
     result: bool,
     depth: usize,
+    /// It has another field in its code.
+    nested: bool,
     locked: bool,
 }
 struct Reader<'a> {
@@ -359,7 +361,7 @@ impl<'a> Reader<'a> {
     }
     fn control(&mut self, sdt: Node<'a, '_>, depth: usize) -> Option<()> {
         let inside = kid(sdt, "sdtContent")?;
-        let (tokens, marked) = (self.tokens.len(), self.mark.is_some());
+        let (tokens, marked, empty) = (self.tokens.len(), self.mark.is_some(), self.empty.len());
         if let Some(control) = Control::read(sdt, inside) {
             self.within.push(self.controls.len());
             self.controls.push(control);
@@ -370,8 +372,11 @@ impl<'a> Reader<'a> {
         if self.open.is_some() {
             return None;
         }
-        let alone = inside.children().filter(Node::is_element).count() == 1;
-        if let Some((_, range)) = self.mark.as_mut().filter(|_| !marked && alone) {
+        // A control around a watermark and nothing else goes with it.
+        let mut within = inside.children().filter(Node::is_element);
+        let alone = within.next().filter(|_| within.next().is_none()).map(|n| n.range());
+        let holds = |m: &&mut (&str, Range<usize>)| !marked && alone == Some(m.1.clone());
+        if let Some((_, range)) = self.mark.as_mut().filter(holds) {
             *range = sdt.range();
         } else if self.tokens.len() == tokens
             && self.mark.is_some() == marked
@@ -379,6 +384,8 @@ impl<'a> Reader<'a> {
                 .descendants()
                 .any(|n| matches!(n.tag_name().name(), "bookmarkStart" | "bookmarkEnd"))
         {
+            // Those inside of it are in its bytes.
+            self.empty.truncate(empty);
             self.empty.push_str(&self.src[sdt.range()]);
         }
         Some(())
@@ -464,14 +471,15 @@ impl<'a> Reader<'a> {
                 "noBreakHyphen" => text.push('\u{2011}'),
                 "tab" => {
                     flush(self, &mut text);
-                    self.tokens.push(Token::Tab(raw(n)));
+                    self.tokens.push(Token::Tab(raw(n), self.within.clone()));
                 }
                 "ptab" => {
                     flush(self, &mut text);
+                    let within = self.within.clone();
                     self.tokens.push(match n.attribute((W, "alignment")) {
-                        Some("center") => Token::Zone(1, raw(n)),
-                        Some("right") => Token::Zone(2, raw(n)),
-                        _ => Token::Tab(raw(n)),
+                        Some("center") => Token::Zone(1, raw(n), within),
+                        Some("right") => Token::Zone(2, raw(n), within),
+                        _ => Token::Tab(raw(n), within),
                     });
                 }
                 _ => {}
@@ -492,7 +500,10 @@ impl<'a> Reader<'a> {
             match n.tag_name().name() {
                 "fldChar" => match n.attribute((W, "fldCharType")) {
                     Some("begin") => match &mut self.open {
-                        Some(o) => o.depth += 1,
+                        Some(o) => {
+                            o.depth += 1;
+                            o.nested = true;
+                        }
                         None => {
                             self.open = Some(Open {
                                 start: r.range().start,
@@ -531,7 +542,10 @@ impl<'a> Reader<'a> {
                             o.start..r.range().end,
                             o.donor,
                         );
-                        self.code(&o.code, o.locked);
+                        // The words around a field in the code say nothing without it.
+                        if !o.nested {
+                            self.code(&o.code, o.locked);
+                        }
                     }
                     _ => return None,
                 },
@@ -565,20 +579,39 @@ struct Wraps<'a> {
     open: Vec<usize>,
 }
 impl<'a> Wraps<'a> {
-    fn new(old: &'a Source, doc: Option<&'a Document<'a>>, lines: &[Line]) -> Self {
-        let said = |lines: &[Line]| {
+    /// `claims` says which line of the file each line is.
+    fn new(old: &'a Source, doc: Option<&'a Document<'a>>, lines: &[Line], claims: &[Option<usize>]) -> Self {
+        let said = |lines: &[Line], claims: &[Option<usize>]| {
             let mut all = vec![String::new(); old.controls.len()];
-            for p in lines.iter().flat_map(Line::zones).flatten() {
-                let Some(o) = p.origin.and_then(|at| old.origins.get(&at)) else {
-                    continue;
-                };
-                for c in old.holds.get(o.line).into_iter().flatten().chain(&o.within) {
-                    all[*c].push_str(&p.text);
+            for (i, line) in lines.iter().enumerate() {
+                let around = old.around(claims, i);
+                // A line that is new counts, also without words.
+                if claims[i].is_none() {
+                    around.iter().for_each(|c| all[*c].push('\n'));
+                }
+                let pieces: Vec<&Piece> = line.zones().into_iter().flatten().collect();
+                let origin = |p: &&Piece| p.origin.and_then(|at| old.origins.get(&at));
+                let hold = |p: &&Piece| origin(p).map(|o| o.within.as_slice());
+                // What the last piece from the file before each one is in.
+                let mut last = None;
+                for (n, p) in pieces.iter().enumerate() {
+                    let (outer, inner) = match origin(p) {
+                        Some(o) => {
+                            last = hold(p);
+                            (old.holds.get(o.line).map_or(&[][..], Vec::as_slice), &o.within[..])
+                        }
+                        // One without a place in the file goes where both of its neighbours are.
+                        None => (around, shared(last, pieces[n + 1..].iter().find_map(hold))),
+                    };
+                    for c in outer.iter().chain(inner) {
+                        all[*c].push_str(&p.text);
+                    }
                 }
             }
             all
         };
-        let (before, now) = (said(&old.edge.lines), said(lines));
+        let same: Vec<_> = (0..old.edge.lines.len()).map(Some).collect();
+        let (before, now) = (said(&old.edge.lines, &same), said(lines, claims));
         Self {
             old,
             doc,
@@ -629,6 +662,16 @@ fn other_words(doc: &Document<'_>, raw: &str, control: &Control) -> String {
         out.replace_range(r.start - control.open.start..r.end - control.open.start, "");
     }
     out
+}
+impl Source {
+    /// The controls around a line. A new one is in a control when the lines before and behind it are.
+    fn around(&self, claims: &[Option<usize>], i: usize) -> &[usize] {
+        let hold = |i: usize| Some(self.holds.get(claims[i]?)?.as_slice());
+        hold(i).unwrap_or_else(|| {
+            let next = (i + 1..claims.len()).find_map(hold);
+            shared((0..i).rev().find_map(hold), next)
+        })
+    }
 }
 /// The controls that both have in common, from the outside.
 fn shared<'a>(a: Option<&'a [usize]>, b: Option<&[usize]>) -> &'a [usize] {
@@ -799,14 +842,14 @@ impl Desk {
             };
             let mut frame = Frame::default();
             // Tabs that lead to another part, and those without a place of their own, which stay a part of the words.
-            let (mut ways, mut held) = (String::new(), Vec::<String>::new());
+            let (mut ways, mut held, mut places) = (String::new(), Vec::<String>::new(), vec![]);
             for t in r.tokens {
-                let (to, tab) = match t {
-                    Token::Zone(z, tab) => (z, tab),
-                    Token::Tab(tab) => match stops.next().as_ref().map(|s| s.0.as_str()) {
-                        Some("center") => (1, tab),
-                        Some("right" | "end") => (2, tab),
-                        _ => (0, tab),
+                let (to, tab, within) = match t {
+                    Token::Zone(z, tab, within) => (z, tab, within),
+                    Token::Tab(tab, within) => match stops.next().as_ref().map(|s| s.0.as_str()) {
+                        Some("center") => (1, tab, within),
+                        Some("right" | "end") => (2, tab, within),
+                        _ => (0, tab, within),
                     },
                     Token::Piece(mut o) => {
                         let list = match zone {
@@ -817,7 +860,9 @@ impl Desk {
                         let tabs = "\t".repeat(held.len());
                         letters += held.len() + o.piece.text.chars().count();
                         frame.gaps[zone].push_str(&std::mem::take(&mut ways));
-                        if !held.is_empty() && o.piece.field.is_some() {
+                        // One in front of a control stays there. In it, the next words would take its place.
+                        let outside = places.iter().any(|w| *w != o.within);
+                        if !held.is_empty() && (o.piece.field.is_some() || outside) {
                             list.push(Piece {
                                 text: tabs,
                                 ..Default::default()
@@ -827,6 +872,7 @@ impl Desk {
                             o.split = true;
                         }
                         held.clear();
+                        places.clear();
                         list.push(o.piece.clone());
                         if let Some(at) = o.piece.origin {
                             out.origins.insert(at, *o);
@@ -839,8 +885,10 @@ impl Desk {
                     ways.push_str(&held.concat::<str>());
                     ways.push_str(&tab);
                     held.clear();
+                    places.clear();
                 } else {
                     held.push(tab);
+                    places.push(within);
                 }
             }
             frame.tail = ways + &held.concat::<str>();
@@ -1082,20 +1130,14 @@ impl Desk {
         let holder = first
             .and_then(|m| claims.iter().position(|c| *c == m))
             .unwrap_or_else(|| old.mark.as_ref().map_or(0, |m| m.0).min(lines.len() - 1));
-        let mut wraps = Wraps::new(old, doc.as_ref(), lines);
-        let hold = |i: usize| Some(old.holds.get(claims[i]?)?.as_slice());
+        let mut wraps = Wraps::new(old, doc.as_ref(), lines, &claims);
         let mut body = String::new();
         let mut near = known.len().checked_sub(1);
         for (i, line) in lines.iter().enumerate() {
             let claim = claims[i];
             let own = claim.is_none() || ruled && (i == at || claim == old_at);
             let frame = claim.and_then(|c| old.frames.get(c)).cloned().unwrap_or_default();
-            // A new line is in a control when the lines before and behind it are.
-            let around = hold(i).unwrap_or_else(|| {
-                let next = (i + 1..lines.len()).find_map(hold);
-                shared((0..i).rev().find_map(hold), next)
-            });
-            wraps.go(0, around, &mut body);
+            wraps.go(0, old.around(&claims, i), &mut body);
             body.push_str(&frame.before);
             let was = claim.and_then(|c| old_lines.get(c));
             let shifts = moved && line.stops();

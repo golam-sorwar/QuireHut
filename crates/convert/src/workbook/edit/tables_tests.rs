@@ -585,6 +585,20 @@ fn whole(file: &[u8]) {
             seen.insert(path);
         }
     }
+    // And the other way round: what a part asks for is in its list.
+    for (name, text) in files.iter().filter(|(n, _)| *n != TYPES && !n.ends_with(".rels")) {
+        let (dir, file) = name.rsplit_once('/').unwrap();
+        let list = files.get(&format!("{dir}/_rels/{file}.rels"));
+        for part in tree(text).unwrap().descendants() {
+            for a in part.attributes().filter(|a| {
+                a.namespace()
+                    .is_some_and(|n| n.ends_with("officeDocument/2006/relationships"))
+            }) {
+                let own = format!(r#"Id="{}""#, a.value());
+                assert!(list.is_some_and(|l| l.contains(&own)), "{name} asks for {own}");
+            }
+        }
+    }
     let types = tree(&files[TYPES]).unwrap();
     for o in types.root_element().kids("Override") {
         assert!(files.contains_key(&o.at("PartName").unwrap()[1..]), "{o:?}");
@@ -635,6 +649,68 @@ fn the_slicers_of_a_table_go_with_it() {
         super::advanced_tests::parts_of(&steps(&source, "Data", both).unwrap()).len(),
         files.len()
     );
+}
+#[test]
+fn a_removed_slicer_stays_away_when_the_list_of_sheets_changes_too() {
+    let source = steps(&sliced(), "Data", json!([{"op":"addSheet","name":"Two"}])).unwrap();
+    whole(&source);
+    let drop = json!({"op":"dropTable","table":"Sales"});
+    for all in [
+        json!([{"op":"renameSheet","name":"New"}, drop]),
+        json!([{"op":"hideSheet","name":"Two"}, drop]),
+        json!([drop, {"op":"addSheet","name":"Third"}]),
+    ] {
+        let done = steps(&source, "Data", all.clone()).unwrap();
+        whole(&done);
+        let files = super::advanced_tests::parts_of(&done);
+        assert!(!files[INDEX].contains("Slicer_Region"), "{all}");
+        // The other name follows a new name of its sheet as before.
+        let place = if all[0]["op"] == "renameSheet" { "New" } else { "Data" };
+        assert!(
+            files[INDEX].replace('\'', "").contains(&format!("{place}!$A$5")),
+            "{}",
+            files[INDEX]
+        );
+    }
+}
+#[test]
+fn a_name_follows_a_new_row_when_another_sheet_is_hidden_too() {
+    let two = json!([{"op":"name","name":"Rate","area":[5,1,5,1]},{"op":"addSheet","name":"Two"}]);
+    let source = steps(&sales(), "Data", two).unwrap();
+    let all = json!([{"op":"insertRow","at":2},{"op":"hideSheet","name":"Two"}]);
+    let files = super::advanced_tests::parts_of(&steps(&source, "Data", all).unwrap());
+    assert!(files[INDEX].contains("'Data'!$A$6"), "{}", files[INDEX]);
+    assert!(files[INDEX].contains(r#"state="hidden""#));
+}
+#[test]
+fn a_group_of_slicers_goes_as_a_whole_and_a_name_of_the_person_stays() {
+    let mut files = super::advanced_tests::parts_of(&sliced());
+    let drawing = files.get_mut("xl/drawings/drawing1.xml").unwrap();
+    // Excel puts the group itself beside a shape for older programs.
+    *drawing = drawing
+        .replace(
+            "<xdr:grpSp><xdr:grpSpPr/>",
+            r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="sle15"><xdr:grpSp><xdr:grpSpPr/><xdr:grpSp><xdr:grpSpPr/>"#,
+        )
+        .replace(
+            "<xdr:cxnSp/></xdr:grpSp>",
+            "</xdr:grpSp></xdr:grpSp></mc:Choice><mc:Fallback><xdr:sp/></mc:Fallback></mc:AlternateContent>",
+        );
+    let index = files.get_mut(INDEX).unwrap();
+    *index = index.replace(
+        r#"<definedName name="Slicer_Region">#N/A<"#,
+        r#"<definedName name="Slicer_Region">Data!$A$2<"#,
+    );
+    let files: Vec<_> = files.into_iter().map(|(n, t)| (n, t.into_bytes())).collect();
+    let source = crate::ooxml::package(&files).unwrap();
+    whole(&source);
+    let gone = steps(&source, "Data", json!([{"op":"dropTable","table":"Sales"}])).unwrap();
+    whole(&gone);
+    let files = super::advanced_tests::parts_of(&gone);
+    let drawing = &files["xl/drawings/drawing1.xml"];
+    assert_eq!(drawing.matches("<xdr:twoCellAnchor>").count(), 1);
+    assert!(!drawing.contains("grpSp") && drawing.contains(r#"name="More""#));
+    assert!(files[INDEX].contains(">Data!$A$2<") && !files[INDEX].contains(r#""Slicer_Name""#));
 }
 #[test]
 fn a_column_with_a_slicer_stays_in_its_table() {

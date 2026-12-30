@@ -111,21 +111,31 @@ pub(super) fn beside_sheet(
 }
 /// Takes a part out of the workbook, with its kind and the relations of its own. Gives back what the file has of it.
 pub(super) fn forget(book: &mut Book, changed: &mut HashMap<String, String>, path: &str) -> Result<Vec<String>> {
+    forget_all(book, changed, &[path])
+}
+/// The same for several parts, which reads the list of all parts only once.
+pub(super) fn forget_all(
+    book: &mut Book,
+    changed: &mut HashMap<String, String>,
+    paths: &[&str],
+) -> Result<Vec<String>> {
     let types = part(book, changed, TYPES)?;
-    let own = format!("/{path}");
+    let own: HashSet<String> = paths.iter().map(|p| format!("/{p}").to_ascii_lowercase()).collect();
     let doc = tree(&types)?;
     let kinds = doc.root_element().kids("Override");
     let gone = kinds
-        .filter(|o| o.at("PartName").is_some_and(|p| p.eq_ignore_ascii_case(&own)))
+        .filter(|o| o.at("PartName").is_some_and(|p| own.contains(&p.to_ascii_lowercase())))
         .map(|o| (o.range(), String::new()));
     changed.insert(TYPES.into(), patch(&types, gone.collect())?);
     let mut removed = vec![];
-    for name in [path.to_owned(), beside(path)?] {
-        changed.remove(&name);
-        // One that was only made in this change is not in the file yet.
-        if let Some(name) = book.pack.written(&name) {
+    for path in paths {
+        for name in [path.to_string(), beside(path)?] {
             changed.remove(&name);
-            removed.push(name);
+            // One that was only made in this change is not in the file yet.
+            if let Some(name) = book.pack.written(&name) {
+                changed.remove(&name);
+                removed.push(name);
+            }
         }
     }
     Ok(removed)
