@@ -17,6 +17,7 @@ import {
   share,
   speedVerdict,
 } from '@/lib/system-care/performance/accuracy';
+import QuitApp from './QuitApp.vue';
 import AppIcon from '@/components/AppIcon.vue';
 
 const props = defineProps<{ context: SystemCareContext }>();
@@ -246,6 +247,14 @@ onBeforeUnmount(() => {
             <p v-if="prior && choice.previous !== undefined" class="change num" data-testid="sc-process-change">
               {{ label }} · {{ value(choice.previous) }} → {{ value(choice.value) }}
             </p>
+            <QuitApp
+              v-if="row.entry.quitToken"
+              :key="row.entry.name"
+              :token="row.entry.quitToken"
+              :name="row.entry.name"
+              :asked="row.entry.quitAsked"
+              :disabled="busy"
+            />
             <section v-if="parts.length > 1 || relations.length > 1" class="family" aria-label="Related processes">
               <h4>{{ parts.length > 1 ? 'Included in this app' : 'Related processes · measured separately' }}</h4>
               <div v-for="part in parts.length > 1 ? parts : relations" :key="part.name" class="care-actions">

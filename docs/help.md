@@ -212,21 +212,29 @@ Only standard and browser cache batches offer **Review deletion…**. Compiled s
 
 ### Review an app before removing it
 
-In **Apps**, use **Watch an installation** to compare readings before and after installing something. You can watch for changes while the screen stays open. Other changes can appear too. Try going without a login item through the system controls. Recheck the item in Apps. Return to the system controls to put it back.
+In **Apps**, use **Watch an installation** to compare readings before and after installing something. You can watch for changes while the screen stays open. Other changes can appear too. To try going without a login item of your own, open **Behind the scenes → Your login items** and choose **Turn off**. It applies the next time you sign in. **Turn on** lets it start again. Security, backup and sync tools ask you to confirm. For all other items, use the system controls.
 
-Choose an app to explore **Overview**, **Files**, **Startup** and **Remove**. Look for its source, publisher, reported size and last use when available. Check what a startup entry might affect before opening system controls. A second installation or a helper may explain why an entry reappeared. **Behind the scenes** explains helpers, older versions and other findings. Open **More to check** for guidance. This page cannot remove apps or turn off background services.
+Choose an app to explore **Overview**, **Files**, **Startup** and **Remove**. Look for its source, publisher, reported size and last use when available. Check what a startup entry might affect before opening system controls. A second installation or a helper may explain why an entry reappeared. **Behind the scenes** explains helpers, older versions and other findings. Open **More to check** for guidance. The findings are for information. They cannot turn off background services of the system.
 
 In **Apps → Compare apps**, select up to eight apps to check for shared helpers or data. Check running names for signs of activity. Matching names are clues. They cannot prove who owns a file or which app is running.
 
 1. Open **Apps → Your apps**. Select the app, open **Remove** and choose **Review uninstall**. Check the name, installation scope and method. Save your work, back up data you need and quit the app and its helpers.
-2. For direct removal, check the impact and tick the confirmation. Confirm **Move to Trash** on a Mac. Windows Installer and Flatpak also require the exact app name. Confirm within five minutes. When direct removal is unavailable, choose **Show in Finder** or **Show app folder** if offered. Otherwise use **Open app manager** or **Continue manually** and follow your operating system or publisher’s instructions. Keep the same review open.
+2. For direct removal, check the impact and tick the confirmation. Confirm **Move to Trash** on a Mac. Windows Installer, an app’s own uninstaller and Flatpak also require the exact app name. Confirm within five minutes. When direct removal is unavailable, choose **Show in Finder** or **Show app folder** if offered. Otherwise use **Open app manager** or **Continue manually** and follow your operating system or publisher’s instructions. Keep the same review open.
 3. Finish any installer prompts. Choose **Verify removal** in that review before changing the selection. If the result is uncertain, check the system’s app list before trying again. A request can still be in progress.
 
 | Platform | What the removal request does |
 | --- | --- |
-| macOS | **Move to Trash** sends an eligible app bundle you own to Trash. To restore it, look for **Put Back** in Finder before emptying Trash. |
-| Windows | **Open Windows Installer** starts the installer for an eligible MSI product. Check its prompts carefully, especially for a shared installation. |
+| macOS | **Move to Trash** sends an eligible app bundle you own to Trash. To restore it, look for **Put Back** in Finder before emptying Trash. An App Store app, or one your account does not own, is shown in Finder. Remove it there. |
+| Windows | **Open Windows Installer** starts the installer for an eligible MSI product. Check its prompts carefully, especially for a shared installation. **Start its uninstaller** starts the app’s own uninstaller. Check the name, publisher and program first. If it needs an administrator or a check fails, Installed apps opens. |
 | Linux | **Uninstall Flatpak** requests removal of a single Flatpak for your account. It keeps local package objects and leaves app data in place. For other packages, use your software manager. Deleting a launcher only removes the shortcut. |
+
+**Remove several apps.** On a Mac or with personal Flatpaks, choose **Remove several**, pick up to 16 apps and choose **Check**. Confirm once. Each app gets its own result. Apps that need their own steps are named, so you can remove them on their own page.
+
+**Other files of an app.** Allow protected app data under **Privacy** first. After **Verify removal** finds that the app is gone, choose **Review its other files**. Caches and logs are selected. Settings, data and sign-ins are your choice. Folders that several apps can share stay and are listed. If another copy of the app is still on this computer, nothing is offered, because both use the same files. **At least** means that a folder was only partly measured. Everything goes to Trash.
+
+**Reset app** does the same for an app you keep. Close it first. It works only if you have a single copy of the app. You may lose its settings and have to sign in again. Restore the files from Trash to undo this.
+
+**Files without an app.** Open **Apps → Behind the scenes → Files without an app**. Nothing is selected. If one of your apps could not be read, everything is marked **Not sure** and nothing can be moved. Names that many apps share are always **Not sure**. An app on a drive that is not connected can’t be seen, so connect your drives first. These choices are not offered on Windows.
 
 **Recovery cannot reinstall an app.** You may need the original installer or software manager. Removal can affect shared helpers, file associations and other accounts.
 
@@ -263,8 +271,9 @@ After your first check, you can choose whether to get low-space warnings. Choosi
 
 1. Open **Fix it → Get warnings** and choose **Turn on warnings**, or **Adjust** to select a frequency and a threshold for free space on the temporary drive, CPU use or both. You can pause overnight or require external power.
 2. Choose **Enable background checks**. This replaces the panel timer. Checks continue when you leave QuireHut Computer Care or minimise QuireHut. They wait for active jobs to finish.
-3. Look for an alert in QuireHut or check the tray menu where available. Select a tray reading to open the matching section. Space, processor, memory and power readings can be unavailable or out of date. Open **Recent checks** for readings and reasons a check was skipped. Select a bar on the chart to inspect a reading. Two consecutive readings raise or clear a warning. A full drive warns immediately.
-4. Choose **Adjust** to preview how many earlier readings would have crossed a new threshold. Save your changes or choose **Turn off** to stop. Changing settings clears the readings. Quitting stops checks. If enabled, they resume the next time QuireHut starts. A warning never starts cleanup.
+3. Look for an alert in QuireHut or check the tray menu where available. Select a tray reading to open the matching section. **Check now** takes one reading, even while checks are off, and **Open Computer Care** opens the overview. Space, processor, memory and power readings can be unavailable or out of date. Open **Recent checks** for readings and reasons a check was skipped. Select a bar on the chart to inspect a reading. Two consecutive readings raise or clear a warning. A full drive warns immediately.
+4. For a check once a week, choose **Adjust** and select **Weekly check with a system message**. It looks at the space on your drives, also on the one with your files. It waits for finished jobs, daytime and a charger, and for five minutes after you open QuireHut or save the options. You get one short message. If space gets low later that week, you get at most one more. Select it to open the result, if your system allows that. After four weekly readings you see an estimate of when your home drive may be full. Nothing is deleted, apart from the automatic release of caches if you chose that.
+5. Choose **Adjust** to preview how many earlier readings would have crossed a new threshold. Save your changes or choose **Turn off** to stop. That also deletes what the weekly check saved. Changing settings clears the recent readings. Quitting stops checks. If enabled, they resume the next time QuireHut starts. A warning never starts cleanup.
 
 See [review limits](limits.md#quirehut-computer-care), [what can be missed](limitations.md#quirehut-computer-care) and [what stays on disk](privacy.md#what-can-remain-on-disk).
 

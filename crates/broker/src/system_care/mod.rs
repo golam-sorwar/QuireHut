@@ -1,6 +1,7 @@
 //! Folder grants allow inspection only. Moving a file requires a separate short-lived selection.
 pub(crate) mod activity;
 pub(crate) mod apps;
+pub(crate) mod apps_actions;
 #[cfg(target_os = "macos")]
 mod bundle;
 pub(crate) mod cleanup;
@@ -8,11 +9,14 @@ mod cpu;
 pub(crate) mod device;
 pub(crate) mod icons;
 pub(crate) mod insight;
+mod installed;
+pub(crate) mod login;
 pub(crate) mod monitor;
 #[cfg(any(windows, target_os = "linux", test))]
 mod packages;
 pub(crate) mod permissions;
 pub(crate) mod removal;
+pub(crate) mod repairs;
 mod scan;
 mod space;
 pub(crate) use space::{

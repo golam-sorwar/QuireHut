@@ -545,6 +545,14 @@ impl Broker {
         !cfg!(target_os = "macos") || self.lock().settings.care_protected_choice == Some(true)
     }
 
+    fn care_app_data(&self) -> Result<()> {
+        if self.care_protected() {
+            Ok(())
+        } else {
+            Err(FfError::invalid("review protected app data first"))
+        }
+    }
+
     fn care_folder_access(&self) -> Result<()> {
         if self.lock().settings.care_folder_choice != Some(true) {
             return Err(FfError::invalid("allow folder sizes in Computer Care first"));
@@ -632,6 +640,20 @@ impl Broker {
     }
     pub fn care_monitor(&self) -> crate::CareMonitorStatus {
         self.monitor.status()
+    }
+    /// Takes half a second, so call it away from the window.
+    pub fn care_check_now(&self) {
+        self.monitor.check_now(self);
+    }
+    pub(crate) fn maybe_auto_release_caches(&self) {
+        let days = self.lock().settings.care_auto_release_days;
+        if let Some(days) = days {
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64;
+            let _ = self.cleanup.release_expired(self, days, now_ms);
+        }
     }
     pub(crate) fn scratch_place(&self) -> ScratchPlace {
         let chosen = read::<PathBuf>(&self.config().join("scratch.json"));
@@ -3876,10 +3898,36 @@ impl Broker {
                 self.removals.dismiss(&plan);
                 done()
             }
+            Command::CareAppBatchRemove { plans, confirmation } => {
+                to_json(self.removals.batch_remove(self, &plans, &confirmation)?)
+            }
+            Command::CareAppRelated { plan, reset } => {
+                self.care_app_data()?;
+                to_json(self.removals.related(&plan, reset)?)
+            }
+            Command::CareAppTrashRelated { plan, items } => {
+                self.care_app_data()?;
+                to_json(self.removals.trash_related(&plan, &items)?)
+            }
+            Command::CareOrphans => {
+                self.care_app_data()?;
+                to_json(self.removals.actions.scan_orphans()?)
+            }
+            Command::CareTrashOrphans { tokens } => {
+                self.care_app_data()?;
+                to_json(self.removals.actions.trash_orphans(&tokens)?)
+            }
+            Command::CareQuitApp { token, force } => to_json(crate::system_care::activity::quit_app(&token, force)?),
+            Command::CareLoginItems => to_json(self.removals.login.list()),
+            Command::CareSetLoginItem {
+                token,
+                enabled,
+                confirmed,
+            } => to_json(self.removals.login.set(&token, enabled, confirmed)?),
+            Command::CareRepairs => to_json(crate::system_care::repairs::tasks()),
+            Command::CareRunRepair { id, confirmed } => to_json(crate::system_care::repairs::run(&id, confirmed)?),
             Command::CareLeftovers { id, plan } => {
-                if !self.care_protected() {
-                    return Err(FfError::invalid("review protected app data first"));
-                }
+                self.care_app_data()?;
                 let label = self.removals.removed_label(&plan)?;
                 to_json(
                     self.care

@@ -744,6 +744,41 @@ pub enum Command {
     CareAppDismiss {
         plan: String,
     },
+    CareAppBatchRemove {
+        plans: Vec<String>,
+        confirmation: String,
+    },
+    CareAppRelated {
+        plan: String,
+        #[serde(default)]
+        reset: bool,
+    },
+    CareAppTrashRelated {
+        plan: String,
+        items: Vec<String>,
+    },
+    CareOrphans,
+    CareTrashOrphans {
+        tokens: Vec<String>,
+    },
+    CareQuitApp {
+        token: String,
+        #[serde(default)]
+        force: bool,
+    },
+    CareLoginItems,
+    CareSetLoginItem {
+        token: String,
+        enabled: bool,
+        #[serde(default)]
+        confirmed: bool,
+    },
+    CareRepairs,
+    CareRunRepair {
+        id: String,
+        #[serde(default)]
+        confirmed: bool,
+    },
     CareLeftovers {
         id: String,
         plan: String,

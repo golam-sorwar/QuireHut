@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import AppIcon from '@/components/AppIcon.vue';
+import { plural } from '@/lib/format';
 import type { SystemCareContext, SystemCareRequest } from '@/lib/system-care/contract';
-import { unavailable, uptime, useDeviceReadings } from '@/lib/system-care/device';
+import { batteryFacts, unavailable, uptime, useDeviceReadings } from '@/lib/system-care/device';
 
 const props = defineProps<{ context: SystemCareContext }>();
 const emit = defineEmits<{ request: [request: SystemCareRequest] }>();
@@ -11,6 +12,20 @@ const { details, meters } = useDeviceReadings(
   () => props.context.visible && !props.context.busy,
   'overview',
 );
+const missing = 'Not available';
+const health = computed(() => {
+  const d = details.value;
+  const battery = batteryFacts(d);
+  const parts = [
+    battery?.capacity != null && `${battery.capacity}% capacity`,
+    battery?.cycles != null && plural(battery.cycles, 'cycle'),
+  ].filter(Boolean);
+  return {
+    disk: d?.diskHealth ?? missing,
+    battery: parts.join(' · ') || battery?.condition || missing,
+    heat: d?.cpuCelsius != null ? `${d.cpuCelsius} °C` : (d?.thermalPressure ?? missing),
+  };
+});
 const tiles = computed(() => {
   const { cpu, memory, disk, power } = meters.value;
   return [
@@ -85,6 +100,17 @@ const tiles = computed(() => {
       </span>
       <AppIcon name="chevron" :size="14" class="go" />
     </button>
+    <p v-if="details" class="health-bar" data-testid="sc-health-summary">
+      <span
+        >Disk health · <strong>{{ health.disk }}</strong></span
+      >
+      <span
+        >Battery wear · <strong>{{ health.battery }}</strong></span
+      >
+      <span
+        >Heat · <strong>{{ health.heat }}</strong></span
+      >
+    </p>
   </div>
 </template>
 
@@ -93,6 +119,23 @@ const tiles = computed(() => {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 10px;
+}
+.health-bar {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 20px;
+  margin: 0;
+  padding: 8px 14px;
+  font-size: 12px;
+  color: var(--muted);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+}
+.health-bar strong {
+  color: var(--ink);
+  font-weight: 550;
 }
 .tile {
   display: grid;

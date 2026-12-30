@@ -172,7 +172,8 @@ export function findings(data: Observations, ignored: readonly string[], recents
   const free = storage && !storage.scratchMissing ? storage.scratchFree : null;
   const level = spaceLevel(free, storage?.scratchCapacity);
   const low = ['full', 'low', 'urgent'].includes(level);
-  const alert = maintenance?.lowSpace || maintenance?.highCpu;
+  const homeLow = !!maintenance?.homeLowSpace;
+  const alert = maintenance?.lowSpace || homeLow || maintenance?.highCpu;
   const work = storage ? Math.max(storage.draftCount, storage.unsavedCount) : null;
   return [
     cache('cleanup'),
@@ -237,7 +238,9 @@ export function findings(data: Observations, ignored: readonly string[], recents
               ? plural(storage.activeCount, 'active job')
               : 'No pending work',
       detail: alert
-        ? 'Check the latest space and CPU readings.'
+        ? homeLow
+          ? 'Your home drive is low on space.'
+          : 'Check the latest space and CPU readings.'
         : work
           ? 'Save your work before starting another job.'
           : 'Check the space a new job will need.',

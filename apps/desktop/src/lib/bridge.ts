@@ -220,6 +220,16 @@ interface Results {
   careAppRemove: CareAppReview;
   careAppVerify: CareAppReview;
   careAppDismiss: null;
+  careAppBatchRemove: import('@/bindings/CareAppBatchOutcome').CareAppBatchOutcome[];
+  careAppRelated: import('@/bindings/CareRelatedReview').CareRelatedReview;
+  careAppTrashRelated: import('@/bindings/CareRelatedOutcome').CareRelatedOutcome[];
+  careOrphans: import('@/bindings/CareOrphans').CareOrphans;
+  careTrashOrphans: import('@/bindings/CareRelatedOutcome').CareRelatedOutcome[];
+  careQuitApp: boolean;
+  careLoginItems: import('@/bindings/CareLoginItem').CareLoginItem[];
+  careSetLoginItem: boolean;
+  careRepairs: import('@/bindings/CareRepairTask').CareRepairTask[];
+  careRunRepair: import('@/bindings/CareRepairResult').CareRepairResult;
   careLeftovers: CarePlan;
   careMonitor: CareMonitorStatus;
   careSetMonitor: CareMonitorStatus;

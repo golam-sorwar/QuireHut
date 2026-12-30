@@ -8,6 +8,8 @@ use std::{
 use ts_rs::TS;
 
 mod memory;
+mod quit;
+pub(crate) use quit::quit_app;
 
 // A ceiling on work for an untrusted, rapidly changing process table. Never a display limit.
 const MAX_PROCESSES: usize = 16384;
@@ -72,9 +74,17 @@ struct CareProcess {
     parent: Option<String>,
     memory_bytes: Option<u64>,
     cpu_percent: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    quit_token: Option<String>,
+    /// The app was asked to close normally and is still open.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    quit_asked: Option<bool>,
 }
 
 // The start marker prevents assigning CPU use to a process that reused a PID.
+#[derive(Clone)]
 struct Reading {
     pid: u32,
     parent: u32,
@@ -158,6 +168,8 @@ fn combine(first: Snapshot, last: Snapshot, elapsed: Duration, capacity: Option<
                 parent: None,
                 cpu_percent: percent(ticks.zip(capacity).map(|(ticks, total)| 100. * ticks as f64 / total)),
                 memory_bytes: p.memory.filter(|n| *n <= super::MAX_BYTES),
+                quit_token: None,
+                quit_asked: None,
             });
         }
         let row = groups.entry(p.name.clone()).or_insert_with(|| CareProcess {
@@ -166,6 +178,8 @@ fn combine(first: Snapshot, last: Snapshot, elapsed: Duration, capacity: Option<
             instances: 0,
             cpu_percent: Some(0.),
             memory_bytes: Some(0),
+            quit_token: None,
+            quit_asked: None,
         });
         if row.parent != parent {
             row.parent = None;
@@ -292,7 +306,9 @@ fn measure(running: &Mutex<()>, interval: Duration) -> CareActivity {
     let capacity = capacity(elapsed);
     let mut last = capture();
     memory::measure(&mut last);
+    let offers = quit::offers(&last);
     let mut report = combine(first, last, elapsed, capacity);
+    offers.attach(&mut report.entries);
     if let Some((busy, total)) = delta.filter(|_| elapsed < Duration::from_secs(3)) {
         reconcile(&mut report, busy, total);
     }

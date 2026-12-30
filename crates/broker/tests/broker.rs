@@ -3601,6 +3601,36 @@ fn system_care_monitoring_requires_consent_and_keeps_only_the_settings_after_res
 }
 
 #[test]
+fn turning_background_checks_off_deletes_what_the_weekly_check_saved() {
+    let a = app();
+    let file = a.path("config/system-care-checks.json");
+    let saved = br#"{"lastWeeklyAt":1000,"lastMessageAt":1000,"lowTold":false,"space":[]}"#;
+    let mut settings = a.call(json!({"do":"careMonitor"})).unwrap()["settings"].clone();
+    settings["weekly"] = json!(true);
+    settings["enabled"] = json!(true);
+    std::fs::write(&file, saved).unwrap();
+    a.call(json!({"do":"careSetMonitor","settings":settings})).unwrap();
+    assert!(file.exists());
+    settings["enabled"] = json!(false);
+    let off = a.call(json!({"do":"careSetMonitor","settings":settings})).unwrap();
+    assert!(!file.exists());
+    assert!(off.get("lastWeeklyAt").is_none() && off.get("forecast").is_none());
+    let before = a.b.care_monitor().revision;
+    a.b.care_check_now();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while a.b.care_monitor().revision == before && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let asked = a.b.care_monitor();
+    assert!(asked.revision > before && asked.history[0].home_free.is_some());
+    assert!(!file.exists());
+    // A file that could not be deleted earlier goes at the next start.
+    std::fs::write(&file, saved).unwrap();
+    let _again = a.reopen();
+    assert!(!file.exists());
+}
+
+#[test]
 fn system_care_rejects_unreviewed_app_changes_and_cannot_take_a_path_or_command() {
     let a = app();
     for mut request in [

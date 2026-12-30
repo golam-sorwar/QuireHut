@@ -74,6 +74,8 @@ pub trait Shell: Send + Sync {
         Err(std::io::ErrorKind::Unsupported.into())
     }
     fn remind(&self) {}
+    /// Generic, privacy-safe notification for Computer Care (never includes file names or paths).
+    fn care_notify(&self, _summary: &str) {}
     fn emit(&self, event: Event);
 }
 

@@ -35,6 +35,49 @@ pub(crate) struct CareDevice {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     cpu_celsius: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    disk_health: Option<String>,
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn parse_diskutil_smart(output: &str) -> Option<String> {
+    for line in output.lines() {
+        if let Some((_, val)) = line.split_once("SMART Status:") {
+            let status = val.trim();
+            return match status {
+                "Verified" => Some("Verified".into()),
+                "Failing" => Some("Needs attention".into()),
+                "Not Supported" => None,
+                _ => None,
+            };
+        }
+    }
+    None
+}
+
+/// Windows and Linux tell the health of a drive only to an administrator. A drive that answers isn't
+/// proof of its health, so nothing is said there.
+fn disk_health() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        super::insight::bounded(&BUSY, || {
+            let out = std::process::Command::new("/usr/sbin/diskutil")
+                .args(["info", "/"])
+                .stdin(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .output()
+                .ok()?;
+            out.status
+                .success()
+                .then(|| parse_diskutil_smart(&String::from_utf8_lossy(&out.stdout)))
+                .flatten()
+        })
+        .flatten()
+    }
+    #[cfg(not(target_os = "macos"))]
+    None
 }
 
 pub(crate) fn details() -> CareDevice {
@@ -54,6 +97,7 @@ pub(crate) fn details() -> CareDevice {
         battery_capacity_percent: pack.and_then(|b| b.capacity),
         thermal_pressure: thermal_pressure(),
         cpu_celsius: cpu_temperature(),
+        disk_health: disk_health(),
         uptime_seconds: uptime().filter(|n| *n <= super::MAX_BYTES),
     }
 }
@@ -487,6 +531,7 @@ mod tests {
             battery_percent: None,
             thermal_pressure: None,
             cpu_celsius: None,
+            disk_health: None,
         };
         assert_eq!(
             serde_json::to_value(data).unwrap(),
@@ -494,6 +539,22 @@ mod tests {
                 "platform":"linux", "osVersion":null, "cpuModel":null, "architecture":"aarch64",
                 "logicalProcessors":null, "totalMemoryMiB":null, "uptimeSeconds":null
             })
+        );
+    }
+
+    #[test]
+    fn disk_health_parser_extracts_verified_and_failing_smart_status() {
+        assert_eq!(
+            parse_diskutil_smart("   SMART Status:              Verified\n").as_deref(),
+            Some("Verified")
+        );
+        assert_eq!(
+            parse_diskutil_smart("   SMART Status:              Failing\n").as_deref(),
+            Some("Needs attention")
+        );
+        assert_eq!(
+            parse_diskutil_smart("   SMART Status:              Not Supported\n"),
+            None
         );
     }
 }
