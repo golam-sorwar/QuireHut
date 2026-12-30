@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.3.3 · Keep earlier files and work across retries
+
+- Keep a recovered scan available to retry if it cannot open. When quitting interrupts a batch, offer the remaining work without repeating finished or cancelled items.
+- Keep earlier files and results when resuming an interrupted batch from Home or the command line. If a name is taken, **Replace** saves a numbered copy instead.
+- If recovery copies cannot be cleared, QuireHut warns you and tries to restore the previous setting. Some copies may already be gone.
+- Browser trials: retry an unconfirmed article or draft without making a second document. Return to the open Studio document without replacing your edits. Browser stops offering it when you close it in Studio.
+- Browser trials: if Browser loses contact with QuireHut, paste your writing into another document and save it before closing Browser.
+- Computer Care: one check now finds old caches and logs of many more apps on Mac, Windows and Linux. A cache is left alone while its app is open, and the review says what comes back.
+- Computer Care: with access to personal folders, the check also finds build folders of projects you have not touched for 30 days and old installers in Downloads. Nothing in this group is chosen for you. It moves to Trash as whole folders and can be restored.
+- Computer Care: reviewed extra copies, app leftovers and project builds can now move from Recovery to your system Trash after verifying that kept originals stay in place. Space returns once you empty Trash, and QuireHut offers to open it without ever emptying it.
+- Computer Care: compiled scripts and browser page caches now free space with one confirm button instead of typing DELETE, while package downloads keep typed DELETE. Safety Net adds an optional 7- or 30-day automatic release for rebuildable caches, faster batch moves, Windows browser block-file cache support when closed, and an editor activity check that ignores unrelated processes.
+
 ## 1.3.2 · Protect unfinished work and local services
 
 - **All tools** fits on far fewer screens. The studios come first, every other tool stands in columns by its name, and the list beside them opens one group with descriptions. The long Convert group is now **Convert to PDF**, **Convert from PDF** and **Scan and read**. The pin and the star of a tool appear when you point at it.
@@ -11,9 +23,6 @@
 - Keep saved Browser data when disabling Browser or resetting feature settings. Reset leaves Browser off. Writing Assistant remains independently available for offline edits in Markdown Studio.
 - Show eligible older bookmarks without rewriting a list that contains hidden addresses. Skip duplicate address suggestions when moving through them with the arrow keys.
 - Keep shortcuts working after switching from a page to a blank tab in the Linux trial. Skip Wikipedia’s language and page menus when Reader Mode recognises the article layout.
-- Computer Care: added a reviewed per-system cache catalogue with more than 25 safe sources on each of Mac, Windows and Linux (covering Safari, Arc, Opera, Spotify, Zoom, Figma, Slack, Discord, Teams, Xcode DerivedData, Go, Gradle, Yarn, NuGet, uv, old logs, crash reports, Windows Temp and verified Linux thumbnails), automatic discovery of idle Git-ignored project build folders (`node_modules`, `target`, `build`, `dist`, `.venv`, `.next`), and old installers in Downloads (never preselected, Trash-only). Hard-linked files, JetBrains Local History, `.m2/repository`, Xcode Archives, phone backups, AI models, Docker data and virtual machines stay excluded.
-- Computer Care: reviewed extra copies, app leftovers and project builds can now move from Recovery to your system Trash after verifying that kept originals stay in place. Space returns once you empty Trash, and QuireHut offers to open it without ever emptying it.
-- Computer Care: compiled scripts and browser page caches now free space with one confirm button instead of typing DELETE, while package downloads keep typed DELETE. Safety Net adds an optional 7- or 30-day automatic release for rebuildable caches, faster batch moves, Windows browser block-file cache support when closed, and an editor activity check that ignores unrelated processes.
 - Computer Care: the large picture of each section moves gently inside its own outline. It stays still when your system asks for less motion.
 - Keep values visible in Markdown Studio when a Reader table has fewer headings than columns. Send unusually sparse tables as lists so the preview still shows the rest of the article.
 - Reuse the open Markdown document when sending the same loaded Reader article twice. Show whether Studio opened the text and whether it kept a recovery copy.

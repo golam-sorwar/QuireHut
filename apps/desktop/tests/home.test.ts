@@ -69,6 +69,25 @@ describe('Home', () => {
       store.leftovers.value = [];
     }
   });
+  it.each(['Scanned page 001.png', 'Untitled'])('warns before discarding the only copy of %s', async (name) => {
+    store.leftovers.value = [{ id: 'run/one', name, changes: 0, when: 1000 }];
+    const w = mount(HomeView);
+    try {
+      const kept = w.get('[aria-labelledby="kept"]');
+      expect(kept.text()).not.toMatch(/original/i);
+      expect(kept.get(`[aria-label="Open ${name} with its changes"]`).text()).toContain('Open');
+      await kept.get(`[aria-label="Discard unsaved work in ${name}"]`).trigger('click');
+      const dialog = w.get('[role=dialog]');
+      expect(dialog.text()).toContain(name);
+      expect(dialog.text()).toContain('only copy');
+      expect(dialog.text()).toContain('cannot be undone');
+      expect(dialog.text()).not.toMatch(/original/i);
+      expect(dialog.get('[autofocus]').text()).toBe('Keep');
+    } finally {
+      w.unmount();
+      store.leftovers.value = [];
+    }
+  });
   it('shows everyday tools beside favourites, without repeating one', async () => {
     const w = mount(HomeView);
     await flushPromises();
@@ -209,7 +228,7 @@ it('opens files directly and protects recovered changes until discard is confirm
       .find((b) => b.text().includes('Open files'))!
       .trigger('click');
     expect(bridge.calls).toContainEqual(['pickFiles', { many: true, kinds: [] }]);
-    const remove = () => w.get('[aria-label="Discard the changes to First.pdf"]').trigger('click');
+    const remove = () => w.get('[aria-label="Discard unsaved work in First.pdf"]').trigger('click');
     await remove();
     await w.get('[autofocus]').trigger('click');
     expect(bridge.calls.some(([name]) => name === 'forgetUnsaved')).toBe(false);

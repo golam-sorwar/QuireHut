@@ -75,6 +75,10 @@ if (info.format === 'svg') s.format = 'png';
 const plain = () => JSON.parse(JSON.stringify(toRaw(s))) as Studio;
 const history = shallowRef<HistoryState>(createHistory(plain()));
 const first = history.value.current.snapshot;
+const snapshot = computed(() => JSON.stringify(s));
+const changed = computed(() => snapshot.value !== first);
+// Resetting a recovered scan restores its pixels, not a saved file.
+const needsCopy = props.tab.session.dirty;
 const past = computed(() => history.value.past);
 const future = computed(() => history.value.future);
 const historySteps = computed(() => listHistory(history.value));
@@ -91,10 +95,10 @@ let settle = 0,
 let savedCopy: { settings: string; handle: string } | undefined;
 imageEdits.set(props.tab.id, {
   saved: () =>
-    savedCopy && savedCopy.settings === JSON.stringify(plain()) && ready.value && output.value?.handle === savedCopy.handle
+    savedCopy && savedCopy.settings === snapshot.value && ready.value && output.value?.handle === savedCopy.handle
       ? savedCopy.handle
       : undefined,
-  changed: () => JSON.stringify(plain()) !== first,
+  changed: () => changed.value,
   showExport: () => {
     comparing.value = false;
     panel.value = 'export';
@@ -283,7 +287,7 @@ watch(
       clearTimeout(settle);
       settle = window.setTimeout(commit, 450);
     }
-    props.tab.session.dirty = JSON.stringify(plain()) !== first;
+    props.tab.session.dirty = needsCopy ? snapshot.value !== savedCopy?.settings : changed.value;
     later();
     touch();
   },
@@ -885,7 +889,7 @@ async function keep() {
   commit();
   const savingState = history.value.current.snapshot;
   const result = await save();
-  if (result && JSON.stringify(plain()) === savingState) {
+  if (result && snapshot.value === savingState) {
     savedCopy = { settings: savingState, handle: result.handle };
     props.tab.session.dirty = false;
   }
@@ -1016,7 +1020,7 @@ useShortcuts({
           <p v-if="historySteps.length === 1" class="hint history-empty">Changes appear here as you edit.</p>
         </div>
       </div>
-      <button type="button" class="btn quiet" aria-label="Reset" title="Reset" :disabled="!tab.session.dirty" @click="reset">
+      <button type="button" class="btn quiet" aria-label="Reset" title="Reset" :disabled="!changed" @click="reset">
         <AppIcon name="retry" :size="18" /><span class="bar-word">Reset</span>
       </button>
     </div>

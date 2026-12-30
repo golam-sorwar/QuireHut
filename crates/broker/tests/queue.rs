@@ -6,9 +6,11 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::Command as Process,
-    sync::{Arc, Mutex},
+    sync::{mpsc, Arc, Mutex},
     time::{Duration, Instant},
 };
+
+type Hold = (fn(&JobEvent) -> bool, mpsc::Receiver<()>);
 
 #[derive(Default)]
 struct Desk {
@@ -16,6 +18,7 @@ struct Desk {
     files: Mutex<Vec<PathBuf>>,
     save: Mutex<Option<PathBuf>>,
     heard: Mutex<Vec<(Instant, Event)>>,
+    hold: Mutex<Option<Hold>>,
 }
 impl Shell for Desk {
     fn pick_files(&self, _: bool, _: &[&str]) -> Vec<PathBuf> {
@@ -40,7 +43,14 @@ impl Shell for Desk {
         None
     }
     fn emit(&self, e: Event) {
+        let hold = match &e {
+            Event::Job(job) => self.hold.lock().unwrap().take_if(|(matches, _)| matches(job)),
+            _ => None,
+        };
         self.heard.lock().unwrap().push((Instant::now(), e));
+        if let Some((_, release)) = hold {
+            release.recv_timeout(Duration::from_secs(30)).unwrap();
+        }
     }
 }
 struct App {
@@ -48,10 +58,15 @@ struct App {
     desk: Arc<Desk>,
     home: PathBuf,
 }
-fn open(home: &Path) -> App {
-    let worker = Path::new(env!("CARGO_MANIFEST_DIR"))
+fn worker() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../target/debug")
-        .join(format!("quirehut-worker{}", std::env::consts::EXE_SUFFIX));
+        .join(format!("quirehut-worker{}", std::env::consts::EXE_SUFFIX))
+}
+fn open(home: &Path) -> App {
+    open_with_worker(home, worker())
+}
+fn open_with_worker(home: &Path, worker: PathBuf) -> App {
     assert!(worker.is_file(), "build ff-worker first");
     let desk = Arc::new(Desk::default());
     let places = Places {
@@ -127,6 +142,35 @@ impl App {
     }
     fn over(&self, j: &str, seconds: u64) -> JobSnapshot {
         self.wait(j, seconds, |s| s.state.finished())
+    }
+    fn hold(&self, matches: fn(&JobEvent) -> bool) -> mpsc::Sender<()> {
+        let (tx, rx) = mpsc::channel();
+        *self.desk.hold.lock().unwrap() = Some((matches, rx));
+        tx
+    }
+    // A snapshot can change before the listener has processed the worker's exit.
+    fn event(&self, j: &str, matches: impl Fn(&JobEvent) -> bool) -> JobEvent {
+        let began = Instant::now();
+        loop {
+            if let Some(e) = self
+                .desk
+                .heard
+                .lock()
+                .unwrap()
+                .iter()
+                .find_map(|(_, event)| match event {
+                    Event::Job(e) if e.job == j && matches(e) => Some(e.clone()),
+                    _ => None,
+                })
+            {
+                return e;
+            }
+            assert!(began.elapsed() < Duration::from_secs(30));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    fn terminal_event(&self, j: &str) -> JobEvent {
+        self.event(j, |e| e.state.finished())
     }
     fn out(&self) -> usize {
         fs::read_dir(self.at("out")).unwrap().count()
@@ -367,6 +411,313 @@ fn stopping_a_running_task_is_heard_at_once() {
     );
     assert!(times[5] < Duration::from_millis(150), "{times:?}");
     assert_eq!(a.out(), 0);
+}
+
+#[test]
+fn a_batch_interrupted_by_shutdown_keeps_only_the_remaining_work() {
+    let t = tempfile::tempdir().unwrap();
+    let a = open(t.path());
+    fs::write(a.at("in/a.jpg"), picture(24, 16)).unwrap();
+    fs::write(a.at("in/b.jpg"), picture(1400, 1000)).unwrap();
+    let j = a.start(heavy(), "eco").unwrap();
+    a.event(&j, |e| e.index == 0 && e.item.state == JobState::Completed);
+    a.event(&j, |e| {
+        e.index == 1 && e.item.state == JobState::Running && !e.item.phase.is_empty()
+    });
+    a.b.close();
+    let e = a.terminal_event(&j);
+    assert_eq!(e.state, JobState::Failed);
+    assert_eq!(e.item.error, Some(FfError::WorkerCrashed));
+    drop(a);
+    let a = open(t.path());
+    let left = a.call(json!({"do":"unfinished"})).unwrap();
+    assert_eq!(left.as_array().unwrap().len(), 1, "{left}");
+    assert_eq!((&left[0]["files"], &left[0]["done"]), (&json!(2), &json!(1)));
+    let resumed = a.call(json!({"do":"resume","id":left[0]["id"]})).unwrap();
+    let job = resumed.as_str().unwrap();
+    let s = a.wait(job, 60, |s| {
+        s.items[0].state == JobState::Running && !s.items[0].phase.is_empty()
+    });
+    assert_eq!(s.items.len(), 1);
+    assert_eq!(s.items[0].name, "b.jpg");
+    a.call(json!({"do":"cancel","job":job})).unwrap();
+    a.b.close();
+    assert_eq!(a.terminal_event(job).state, JobState::Cancelled);
+    drop(a);
+    assert_eq!(open(t.path()).call(json!({"do":"unfinished"})).unwrap(), json!([]));
+}
+
+#[test]
+fn resuming_or_retrying_a_batch_cannot_replace_an_earlier_input() {
+    for conflict in ["replace", "ask"] {
+        let t = tempfile::tempdir().unwrap();
+        let a = open(t.path());
+        let blue = a.at("in/p.webp");
+        let red = a.at("in/p.png");
+        image::RgbImage::from_pixel(40, 30, image::Rgb([0, 0, 200]))
+            .save(&blue)
+            .unwrap();
+        image::RgbImage::from_pixel(40, 30, image::Rgb([200, 0, 0]))
+            .save(&red)
+            .unwrap();
+        let original = fs::read(&blue).unwrap();
+        *a.desk.files.lock().unwrap() = vec![blue.clone(), red];
+        let files = a.call(json!({"do":"pickFiles","many":true})).unwrap();
+        let inputs = files
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| json!({"handle":f["handle"],"revision":f["revision"]}))
+            .collect::<Vec<_>>();
+        let release = a.hold(|e| e.index == 1 && e.item.state == JobState::Running);
+        let request = json!({"schema":1,"inputs":inputs,"names":["copy","p"],"resource":"eco",
+            "steps":[{"op":"encode","format":"webp","quality":80}],
+            "destination":{"grant":a.grant("in"),"conflict":conflict}});
+        let started = a.call(json!({"do":"start","request":request})).unwrap();
+        let j = started.as_str().unwrap();
+        a.event(j, |e| e.index == 0 && e.item.state == JobState::Completed);
+        a.event(j, |e| e.index == 1 && e.item.state == JobState::Running);
+        let copy = fs::read(a.at("in/copy.webp")).unwrap();
+        a.b.close();
+        release.send(()).unwrap();
+        a.terminal_event(j);
+        drop(a);
+
+        let a = open(t.path());
+        let left = a.call(json!({"do":"unfinished"})).unwrap();
+        assert_eq!(left[0]["done"], 1);
+        let resumed = a.call(json!({"do":"resume","id":left[0]["id"]})).unwrap();
+        let j = resumed.as_str().unwrap();
+        if conflict == "ask" {
+            assert_eq!(a.terminal_event(j).state, JobState::Failed);
+            assert_eq!(a.call(json!({"do":"retry","job":j,"conflict":"replace"})).unwrap(), 1);
+        }
+        assert_eq!(a.over(j, 30).state, JobState::Completed);
+        assert_eq!(fs::read(&blue).unwrap(), original, "{conflict}");
+        assert_eq!(fs::read(a.at("in/copy.webp")).unwrap(), copy);
+        assert!(image::open(a.at("in/p (2).webp")).unwrap().to_rgb8().get_pixel(5, 5)[0] > 150);
+    }
+}
+
+#[test]
+fn shutdown_does_not_revive_a_cancelled_batch_after_an_earlier_failure() {
+    let t = tempfile::tempdir().unwrap();
+    let a = open(t.path());
+    fs::write(a.at("in/a.jpg"), b"not a picture").unwrap();
+    fs::write(a.at("in/b.jpg"), picture(24, 16)).unwrap();
+    let release = a.hold(|e| e.index == 1 && e.item.state == JobState::Running);
+    let j = a.start(heavy(), "eco").unwrap();
+    a.event(&j, |e| e.index == 0 && e.item.state == JobState::Failed);
+    a.event(&j, |e| e.index == 1 && e.item.state == JobState::Running);
+    a.call(json!({"do":"cancel","job":j})).unwrap();
+    a.b.close();
+    let early = open(t.path()).call(json!({"do":"unfinished"})).unwrap();
+    release.send(()).unwrap();
+    let e = a.terminal_event(&j);
+    assert_eq!((e.state, e.item.state), (JobState::Failed, JobState::Cancelled));
+    drop(a);
+    assert_eq!(early, json!([]));
+    assert_eq!(open(t.path()).call(json!({"do":"unfinished"})).unwrap(), json!([]));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn shutdown_does_not_claim_an_already_exited_worker() {
+    // Only this test's child processes may be stopped.
+    if std::env::var_os("FF_ALONE").is_none() {
+        let status = Process::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "shutdown_does_not_claim_an_already_exited_worker",
+                "--nocapture",
+            ])
+            .env("FF_ALONE", "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    for exited in [false, true] {
+        let t = tempfile::tempdir().unwrap();
+        let a = open(t.path());
+        fs::write(a.at("in/p.jpg"), picture(24, 16)).unwrap();
+        let release = a.hold(|e| e.item.state == JobState::Running);
+        let j = a.start(heavy(), "eco").unwrap();
+        a.event(&j, |e| e.item.state == JobState::Running);
+        if exited {
+            let running = workers("job");
+            assert_eq!(running.len(), 1);
+            let pid = running[0].0;
+            ff_jobs::process::stop(pid);
+            let began = Instant::now();
+            while !fs::read_to_string(format!("/proc/{pid}/stat"))
+                .unwrap()
+                .contains(") Z ")
+            {
+                assert!(began.elapsed() < Duration::from_secs(5));
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        a.b.close();
+        let left = || {
+            open(t.path())
+                .call(json!({"do":"unfinished"}))
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .len()
+        };
+        let early = left();
+        release.send(()).unwrap();
+        assert_eq!(a.terminal_event(&j).item.error, Some(FfError::WorkerCrashed));
+        drop(a);
+        let expected = usize::from(!exited);
+        assert_eq!((early, left()), (expected, expected), "exited before close: {exited}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn shutdown_keeps_unpublished_results_and_stops_the_exited_leaders_helpers() {
+    use ff_core::protocol::{receive, Report};
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    let mut observed = vec![];
+    for code in [0, 1] {
+        let t = tempfile::tempdir().unwrap();
+        let wrapper = t.path().join("wrapper");
+        symlink(worker(), t.path().join("worker")).unwrap();
+        // Run the real conversion, but leave a helper in the leader's group and vary its exit status.
+        fs::write(
+            &wrapper,
+            format!(
+                r#"#!/bin/sh
+exec setsid sh -c '
+echo $$ > "$0/leader"
+sleep 10 </dev/null >/dev/null 2>&1 & echo $! > "$0/helper"
+"$0/worker" job | tee "$0/reports"
+exit {code}
+' "${{0%/*}}"
+"#
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+        let a = open_with_worker(t.path(), wrapper);
+        fs::write(a.at("in/p.jpg"), picture(24, 16)).unwrap();
+        let progress = |e: &JobEvent| e.item.state == JobState::Running && !e.item.phase.is_empty();
+        let release = a.hold(progress);
+        let j = a.start(heavy(), "eco").unwrap();
+        a.event(&j, progress);
+        let running = |name| {
+            let pid = fs::read_to_string(a.at(name)).unwrap();
+            fs::read_to_string(format!("/proc/{}/stat", pid.trim())).is_ok_and(|s| !s.contains(") Z "))
+        };
+        let began = Instant::now();
+        while running("leader") {
+            assert!(began.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(running("helper"));
+        let mut reports = fs::File::open(a.at("reports")).unwrap();
+        loop {
+            if let (Report::Done(files), _) = receive(&mut reports).unwrap() {
+                assert!(files[0].file.is_file());
+                break;
+            }
+        }
+        a.b.close();
+        let left = || {
+            open(t.path())
+                .call(json!({"do":"unfinished"}))
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .len()
+        };
+        let early = left();
+        let began = Instant::now();
+        while running("helper") && began.elapsed() < Duration::from_secs(1) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let survived = running("helper");
+        release.send(()).unwrap();
+        assert_eq!(a.terminal_event(&j).state, JobState::Failed);
+        assert_eq!(a.out(), 0);
+        observed.push((code, early, left(), survived));
+    }
+    assert_eq!(observed, [(0, 1, 1, false), (1, 1, 1, false)]);
+}
+
+#[test]
+fn shutdown_keeps_a_save_that_cannot_finish_before_cleanup() {
+    let t = tempfile::tempdir().unwrap();
+    let a = open(t.path());
+    fs::write(a.at("in/p.jpg"), picture(24, 16)).unwrap();
+    let release = a.hold(|e| e.item.state == JobState::Committing);
+    let j = a.start(heavy(), "eco").unwrap();
+    a.event(&j, |e| e.item.state == JobState::Committing);
+    a.b.close();
+    release.send(()).unwrap();
+    assert_eq!(a.terminal_event(&j).state, JobState::Failed);
+    assert_eq!(a.out(), 0);
+    let left = open(t.path()).call(json!({"do":"unfinished"})).unwrap();
+    assert_eq!(left.as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn an_ordinary_save_failure_during_shutdown_is_not_an_interruption() {
+    let t = tempfile::tempdir().unwrap();
+    let a = open(t.path());
+    for name in ["in/a.jpg", "in/b.jpg"] {
+        fs::write(a.at(name), picture(24, 16)).unwrap();
+    }
+    let release = a.hold(|e| e.item.state == JobState::Committing);
+    let j = a.start(heavy(), "eco").unwrap();
+    a.event(&j, |e| e.item.state == JobState::Committing);
+    fs::remove_dir(a.at("out")).unwrap();
+    // Closing clears the waiting list before it waits for the save to finish.
+    let order = || a.call(json!({"do":"queueOrder"})).unwrap();
+    assert_eq!(order(), json!([j]));
+    std::thread::scope(|scope| {
+        scope.spawn(|| a.b.close());
+        let began = Instant::now();
+        while order() != json!([]) {
+            assert!(began.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        a.call(json!({"do":"cancel","job":j,"item":1})).unwrap();
+        release.send(()).unwrap();
+    });
+    let e = a.terminal_event(&j);
+    assert_eq!((e.index, e.state), (0, JobState::Failed));
+    assert_ne!(e.item.error, Some(FfError::WorkerCrashed));
+    drop(a);
+    assert_eq!(open(t.path()).call(json!({"do":"unfinished"})).unwrap(), json!([]));
+}
+
+#[test]
+fn shutdown_does_not_offer_finished_batches_or_discarded_work_again() {
+    let t = tempfile::tempdir().unwrap();
+    let a = open(t.path());
+    fs::write(a.at("in/p.jpg"), picture(24, 16)).unwrap();
+    let done = a.start(heavy(), "eco").unwrap();
+    assert_eq!(a.terminal_event(&done).state, JobState::Completed);
+    fs::write(a.at("in/p.jpg"), b"not a picture").unwrap();
+    let failed = a.start(heavy(), "eco").unwrap();
+    assert_eq!(a.terminal_event(&failed).state, JobState::Failed);
+    drop(a);
+    let a = open(t.path());
+    assert_eq!(a.call(json!({"do":"unfinished"})).unwrap(), json!([]));
+    fs::write(a.at("in/p.jpg"), picture(1400, 1000)).unwrap();
+    let j = a.start(heavy(), "eco").unwrap();
+    a.wait(&j, 60, |s| {
+        s.items[0].state == JobState::Running && !s.items[0].phase.is_empty()
+    });
+    a.b.close_cleanly();
+    assert_eq!(a.terminal_event(&j).item.error, Some(FfError::WorkerCrashed));
+    drop(a);
+    assert_eq!(open(t.path()).call(json!({"do":"unfinished"})).unwrap(), json!([]));
 }
 
 const REST: usize = 40;

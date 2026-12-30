@@ -160,6 +160,8 @@ Reader Mode reads up to 1,048,576 bytes per web page and rejects unusually compl
 
 Reader sends a table to Markdown Studio as a list if filling in missing columns would make it more than eight times its original size in cells.
 
+Browser can keep up to 8,388,608 bytes of sent article text across tabs for retries. If you reach the limit, save those articles in Studio and close their Browser tabs before sending more.
+
 The Linux preview is not in the installers. It accepts local HTTP addresses with an explicit port of 1024 or higher. Some ports and routes are reserved for private services. If a server responds slowly or needs unsupported features, use your usual browser.
 
 The Linux preview handles one download at a time per interactive tab. Finish or cancel it before starting another in that tab. The link must return an attachment within 30 seconds of the click. This protects against stale requests. The transfer itself has no countdown.

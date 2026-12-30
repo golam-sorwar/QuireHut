@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 const FILE: &str = "draft.json";
 const LOCK: &str = "draft.lock";
 pub(super) const MAX_BYTES: usize = 1024 * 1024;
+// The toolbar and Studio must be able to acknowledge this exact revision.
+const REVISIONS: std::ops::Range<u64> = 1..1 << 53;
 // A JSON escape can take six bytes for one byte of text.
 const MAX_RECORD: u64 = (MAX_BYTES * 6 + 256) as u64;
 const UNAVAILABLE: &str = "Draft recovery is unavailable. Check the Browser data folder and try again.";
@@ -28,7 +30,7 @@ pub(super) struct Draft {
 
 impl Draft {
     pub(super) fn new(revision: u64, text: &str) -> Result<Self> {
-        if revision == 0 || text.is_empty() {
+        if !REVISIONS.contains(&revision) || text.is_empty() {
             return Err(CHANGED);
         }
         if text.len() > MAX_BYTES {
@@ -62,16 +64,24 @@ pub(super) struct Pad {
     sent: Option<Draft>,
     // None until sent under the current recovery preference. Keep the transfer
     // ID for retries even when the old receipt can no longer authorise removal.
-    durable: Option<bool>,
+    receipt: Option<Receipt>,
     // Opening a store, even on a save retry, does not grant permission to
     // replace or discard a record the toolbar has not reconciled yet.
     reconciled: Option<(u64, String)>,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Receipt {
+    Unconfirmed,
+    Opened,
+    Durable,
+    Closed,
+}
+
 impl Pad {
     pub(super) fn configure(&mut self, root: Option<&Path>, enabled: bool) -> Result<()> {
-        if enabled != self.enabled {
-            self.durable = None;
+        if enabled != self.enabled && self.receipt != Some(Receipt::Closed) {
+            self.receipt = None;
         }
         self.enabled = enabled;
         if !enabled || self.store.is_none() {
@@ -106,6 +116,11 @@ impl Pad {
         self.reconciled.is_none() && self.store.as_ref().and_then(DraftStore::saved).is_some()
     }
 
+    pub(super) fn report_checkpoint(&self, toolbar: &wry::WebView, attempted: u64) {
+        let saved = self.reconciled.as_ref().map_or(0, |(revision, _)| *revision);
+        let _ = toolbar.evaluate_script(&format!("window.draftCheckpoint?.({attempted},{saved})"));
+    }
+
     pub(super) fn save(&mut self, root: Option<&Path>, revision: u64, text: &str) -> Result<()> {
         if !self.enabled {
             return Ok(());
@@ -130,22 +145,38 @@ impl Pad {
                 .and_then(DraftStore::saved)
                 .filter(|_| self.reconciled.is_some());
             self.sent = Some(Draft::for_edit(revision, text, saved)?);
+        } else if self.receipt == Some(Receipt::Closed) {
+            return Err(CHANGED);
         }
         let sent = self.sent.as_ref().ok_or(CHANGED)?;
-        self.durable = Some(false);
+        self.receipt = Some(Receipt::Unconfirmed);
         crate::browser_process::encode_draft(text, &sent.transfer_id, revision)
     }
 
-    pub(super) fn receipt(&mut self, id: &str, revision: u64, durable: bool) -> bool {
-        let Some(confirmed) = &mut self.durable else {
+    pub(super) fn show_sent(&mut self, revision: u64) -> Result<String> {
+        let sent = self.sent.as_ref().filter(|d| d.revision == revision).ok_or(CHANGED)?;
+        if !matches!(self.receipt, Some(Receipt::Opened | Receipt::Durable)) {
+            return Err(CHANGED);
+        }
+        self.receipt = Some(Receipt::Unconfirmed);
+        crate::browser_process::encode_draft(&sent.text, &sent.transfer_id, revision)
+    }
+
+    pub(super) fn receipt(&mut self, id: &str, revision: u64, outcome: Receipt) -> bool {
+        // Changing recovery revokes permission to clear a copy, not the fact
+        // that the matching document has since closed.
+        if self.receipt == Some(Receipt::Closed) || (self.receipt.is_none() && outcome != Receipt::Closed) {
             return false;
-        };
+        }
         if self
             .sent
             .as_ref()
             .is_some_and(|d| d.revision == revision && d.transfer_id == id)
         {
-            *confirmed = durable && self.enabled;
+            self.receipt = Some(match outcome {
+                Receipt::Durable if !self.enabled => Receipt::Opened,
+                other => other,
+            });
             return true;
         }
         false
@@ -153,7 +184,7 @@ impl Pad {
 
     pub(super) fn acknowledge(&mut self, revision: u64) -> Result<()> {
         if let (Some(store), Some(sent)) = (&mut self.store, &self.sent) {
-            if self.durable == Some(true) && sent.revision == revision && store.saved() == Some(sent) {
+            if self.receipt == Some(Receipt::Durable) && sent.revision == revision && store.saved() == Some(sent) {
                 return self.discard(revision);
             }
         }
@@ -217,7 +248,7 @@ fn read(dir: &Path) -> Result<Option<Draft>> {
     }
     let draft: Draft = serde_json::from_slice(&bytes).map_err(|_| UNREADABLE)?;
     if draft.version != 1
-        || draft.revision == 0
+        || !REVISIONS.contains(&draft.revision)
         || draft.transfer_id.len() != 32
         || !draft.transfer_id.bytes().all(|c| c.is_ascii_hexdigit())
         || draft.text.is_empty()
@@ -416,7 +447,7 @@ mod tests {
             pad.send(2, "draft").unwrap();
             let id = pad.sent.as_ref().unwrap().transfer_id.clone();
             pad.save(Some(&dir), revision, text).unwrap();
-            assert!(pad.receipt(&id, 2, true));
+            assert!(pad.receipt(&id, 2, Receipt::Durable));
             pad.acknowledge(2).unwrap();
             assert_eq!(pad.save(Some(&dir), 2, "draft"), Err(CHANGED));
             let saved = read(&dir).unwrap().unwrap();
@@ -424,6 +455,30 @@ mod tests {
             assert_eq!(saved.revision, revision);
             assert_eq!(saved.text, text);
         }
+    }
+
+    #[test]
+    fn closing_studio_revokes_a_delayed_acknowledgement_until_a_new_edit() {
+        let (_home, dir) = root();
+        let mut pad = Pad::default();
+        pad.configure(Some(&dir), true).unwrap();
+        pad.save(Some(&dir), 1, "A").unwrap();
+        pad.send(1, "A").unwrap();
+        let id = read(&dir).unwrap().unwrap().transfer_id;
+        assert!(pad.receipt(&id, 1, Receipt::Durable));
+        assert!(pad.receipt(&id, 1, Receipt::Closed));
+        assert!(!pad.receipt(&id, 1, Receipt::Durable));
+        pad.acknowledge(1).unwrap();
+        assert_eq!(read(&dir).unwrap().unwrap().text, "A");
+        assert!(pad.show_sent(1).is_err());
+        assert!(pad.send(1, "A").is_err());
+        assert!(pad.send(2, "B").is_ok());
+        let next = pad.sent.as_ref().unwrap().transfer_id.clone();
+        pad.configure(Some(&dir), false).unwrap();
+        assert!(!pad.receipt(&next, 2, Receipt::Durable));
+        assert!(!pad.receipt(&id, 1, Receipt::Closed));
+        assert!(pad.receipt(&next, 2, Receipt::Closed));
+        assert!(pad.send(2, "B").is_err());
     }
 
     #[test]
@@ -446,7 +501,9 @@ mod tests {
         pad.save(Some(&dir), 1, "A").unwrap();
         let frame = pad.send(1, "A").unwrap();
         let id = read(&dir).unwrap().unwrap().transfer_id;
-        assert!(pad.receipt(&id, 1, true));
+        assert!(pad.show_sent(1).is_err());
+        assert!(pad.receipt(&id, 1, Receipt::Durable));
+        assert!(pad.show_sent(2).is_err());
         pad.configure(Some(&dir), false).unwrap();
         pad.save(Some(&dir), 2, "B").unwrap();
         pad.configure(Some(&dir), true).unwrap();
@@ -455,9 +512,13 @@ mod tests {
         pad.reconcile(1, id.clone());
         pad.acknowledge(1).unwrap();
         assert_eq!(read(&dir).unwrap().unwrap().text, "A");
-        assert!(!pad.receipt(&id, 1, true));
+        assert!(!pad.receipt(&id, 1, Receipt::Durable));
+        assert!(pad.show_sent(1).is_err());
         assert_eq!(pad.send(1, "A").unwrap(), frame);
-        assert!(pad.receipt(&id, 1, false));
+        assert!(pad.receipt(&id, 1, Receipt::Opened));
+        assert_eq!(pad.show_sent(1).unwrap(), frame);
+        assert!(pad.receipt(&id, 1, Receipt::Unconfirmed));
+        assert!(pad.show_sent(1).is_err());
         pad.acknowledge(1).unwrap();
         assert_eq!(read(&dir).unwrap().unwrap().text, "A");
 
@@ -572,6 +633,7 @@ mod tests {
         for (field, value) in [
             ("version", "2"),
             ("revision", "0"),
+            ("revision", "9007199254740992"),
             ("transferId", "\"bad\""),
             ("extra", "true"),
         ] {

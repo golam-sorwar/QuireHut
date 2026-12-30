@@ -111,7 +111,7 @@ Check suggested repairs before applying them. Changing formats can change the or
 
 **Ask Care** recognises some phrases. It can take you to a screen, but cannot change your files. Sorting Downloads only moves supported local files at the top of Downloads. It can leave empty folders. A changed file or a name in use can prevent undo. A private document check can miss things or flag an ordinary name. The size of a waiting job is only a starting point. Check your backup app before relying on a backup.
 
-**Project builds** may be in use or have changed since the preview. Most project files stay outside cleanup. Moving them to Recovery keeps them for undo; move them to Trash and empty Trash to reclaim space. Rebuilding or changing the project may prevent a restore.
+**Project builds** may be in use or have changed since the preview. Most project files stay outside cleanup. Moving them to Recovery keeps them for undo; move them to Trash and empty Trash to reclaim space. Rebuilding or changing the project may prevent a restore. The check finds build folders only in common project places, and only for projects you have not touched for 30 days.
 
 **File and drive checks** can miss apps. On Windows a drive check looks for apps running from that drive. An empty list cannot tell you it is safe to unplug it. Some drives and backup tools do not report their status. A backup date cannot confirm that a file can be restored.
 
@@ -155,7 +155,7 @@ In the Linux preview, opening a link in a new tab starts a separate sign-in. If 
 
 Right-click rewriting supports some plain text fields. Use the Browser draft for other fields and review the result before pasting. With **Keep unfinished work** on, one Browser draft can be recovered. Turning recovery off leaves an earlier Browser copy unchanged. Website fields and sign-ins cannot be recovered. Save important text yourself.
 
-Browser and Writing Assistant can each be disabled. Closing Browser, quitting, installing an update, disabling Browser or resetting features can ask you to review its work. **Keep open** cancels the action. **Send to Studio** sends only the Browser draft and keeps Browser open; review and save it before trying again. Only the guide can be removed and reinstalled separately.
+Browser and Writing Assistant can each be disabled. Closing Browser, quitting, disabling Browser or resetting features can ask you to review its work. **Keep open** cancels the action. **Send to Studio** sends only the Browser draft and keeps Browser open; review and save it before trying again. Only the guide can be removed and reinstalled separately. Local Browser trials can check for updates but cannot install them.
 
 If Browser stops answering, [wait or cancel](help.md#recovery-and-sync-safety) to protect your work. Forcing Browser to close can lose any changes since the last recovery copy. If Browser loses contact with QuireHut, copy your text before closing it.
 

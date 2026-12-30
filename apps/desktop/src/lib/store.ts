@@ -634,10 +634,13 @@ export async function openFiles(files: OpenedFile[], mode = '', again = false, v
   if (other.length) openTool('office-to-pdf', other);
   if (video.length || audio.length || office.length) void refreshHistory();
 }
-export async function openDocument(f: OpenedFile, mode = '', visual = false): Promise<void> {
+async function openSession(f: OpenedFile): Promise<Session> {
   const session = await call('open', { handle: f.handle });
   while (dialogPending()) await waitForDialog();
-  adopt(f, session, mode, visual);
+  return session;
+}
+export async function openDocument(f: OpenedFile, mode = '', visual = false): Promise<void> {
+  adopt(f, await openSession(f), mode, visual);
 }
 function adopt(f: OpenedFile, session: Session, mode = '', visual = false): void {
   const id = `doc-${session.session}`;
@@ -662,11 +665,22 @@ export async function recover(u: Unsaved): Promise<void> {
   try {
     await whileOpening(`recover:${u.id}`, u.name, async () => {
       const r = await call('recover', { id: u.id });
-      leftovers.value = leftovers.value.filter((x) => x.id !== u.id);
-      if ('media' in r) await openFiles([r.media]);
+      if ('media' in r && r.media.name.endsWith('.png')) {
+        try {
+          const file = await identify(r.media);
+          if (file.error) throw file.error;
+          if (file.info?.type !== 'image') throw { code: 'damaged', detail: 'Scanned page' };
+          // A restored scan has no original outside this run, even before its first edit.
+          adopt(file, { ...(await openSession(file)), dirty: true });
+        } catch (e) {
+          await call('forget', { handles: [r.media.handle] }).catch(report);
+          throw e;
+        }
+      } else if ('media' in r) await openFiles([r.media]);
       else if ('markdown' in r) openMarkdown(r.markdown);
       else if ('review' in r) openReview(r.review);
       else adopt(r.file, r.session);
+      leftovers.value = leftovers.value.filter((x) => x.id !== u.id);
     });
   } catch (e) {
     report(e);

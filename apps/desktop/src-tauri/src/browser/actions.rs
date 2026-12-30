@@ -1,5 +1,6 @@
 //! Commands from the trusted toolbar and the owning desktop process.
 use super::{
+    draft::Receipt,
     editor, navigation, readers,
     window::{BAR, MAX_CHROME},
     Page, Request,
@@ -55,12 +56,15 @@ pub(super) enum Action {
     ClearSitePrefs,
     ToggleDarken,
     SendArticle(u64, u64),
+    ShowArticle(u64, u64),
     SendDraft(u64, String),
+    ShowDraft(u64),
     SaveDraft(u64, String),
     MatchDraft(u64, String),
     Acknowledge(u64),
-    Recovery(bool),
-    Receipt(String, u64, Option<bool>),
+    RecoveryOn,
+    RecoveryOff(u64),
+    Receipt(String, u64, Receipt),
     Prepare(u64),
     ReviewClose(u64),
     Commit(u64),
@@ -131,9 +135,17 @@ pub(super) fn command(s: &str) -> Option<Action> {
             if let Some(host) = s.strip_prefix("reset-site-prefs:") {
                 return Some(Action::ResetSitePrefs(host.to_owned()));
             }
-            if let Some(source) = s.strip_prefix("send-studio:") {
+            if let Some(revision) = s.strip_prefix("show-draft:") {
+                return Some(Action::ShowDraft(revision.parse().ok()?));
+            }
+            if let Some((op @ ("send-studio" | "show-studio"), source)) = s.split_once(':') {
                 let (tab, document) = source.split_once(':')?;
-                return Some(Action::SendArticle(tab.parse().ok()?, document.parse().ok()?));
+                let action = if op == "show-studio" {
+                    Action::ShowArticle
+                } else {
+                    Action::SendArticle
+                };
+                return Some(action(tab.parse().ok()?, document.parse().ok()?));
             }
             if let Some((op @ ("save-draft" | "send-draft-studio" | "match-draft"), body)) = s.split_once(':') {
                 let (revision, text) = body.split_once(':')?;
@@ -170,11 +182,10 @@ pub(super) fn listen(proxy: EventLoopProxy<Action>) -> std::io::Result<()> {
             }
             let action = match line.as_str() {
                 "close\n" => Action::Exit,
-                "recovery-on\n" => Action::Recovery(true),
-                "recovery-off\n" => Action::Recovery(false),
+                "recovery-on\n" => Action::RecoveryOn,
                 "focus\n" => Action::Focus,
-                "writing-on\n" => Action::Writing(editor::Event::Enable(true)),
-                "writing-off\n" => Action::Writing(editor::Event::Enable(false)),
+                "writing-on\n" => Action::Writing(editor::Event::Enable(true, None)),
+                "writing-off\n" => Action::Writing(editor::Event::Enable(false, None)),
                 s if s.starts_with("appearance:") => {
                     let Ok(pair) = serde_json::from_str(&s["appearance:".len()..]) else {
                         continue;
@@ -191,15 +202,20 @@ pub(super) fn listen(proxy: EventLoopProxy<Action>) -> std::io::Result<()> {
                             continue;
                         }
                         let outcome = match name {
-                            "durable" => Some(true),
-                            "opened" => Some(false),
-                            "refused" => None,
+                            "durable" => Receipt::Durable,
+                            "opened" => Receipt::Opened,
+                            "refused" => Receipt::Unconfirmed,
+                            "closed" => Receipt::Closed,
                             _ => continue,
                         };
                         Action::Receipt(id.to_owned(), revision, outcome)
                     } else {
                         let Ok(id) = arg.parse() else { continue };
                         match name {
+                            "recovery-off" => Action::RecoveryOff(id),
+                            "writing-on" | "writing-off" => {
+                                Action::Writing(editor::Event::Enable(name == "writing-on", Some(id)))
+                            }
                             "prepare" => Action::Prepare(id),
                             "commit" => Action::Commit(id),
                             "cancel" => Action::CancelClose(id),
@@ -262,6 +278,9 @@ mod slice3_command_tests {
         assert!(command("send-studio").is_none());
         assert!(command("send-studio:7:stale").is_none());
         assert!(matches!(command("send-studio:7:19"), Some(Action::SendArticle(7, 19))));
+        assert!(matches!(command("show-studio:7:19"), Some(Action::ShowArticle(7, 19))));
+        assert!(matches!(command("show-draft:3"), Some(Action::ShowDraft(3))));
+        assert!(command("show-draft:3:changed").is_none());
         assert!(matches!(
             command("send-draft-studio:3:hello world"),
             Some(Action::SendDraft(3,t)) if t == "hello world"
