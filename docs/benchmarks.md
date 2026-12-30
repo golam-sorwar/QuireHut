@@ -33,25 +33,28 @@ Five more pairs isolated the cost of decoding consecutive identical query parame
 
 ## HTML messages in Email Sandbox on Linux
 
-On 30 December 2026, a development build of the mail reader read made-up HTML messages on a shared virtual Linux machine with 4 cores of an Intel Xeon at 2.10 GHz. Other programs were running. The timer covered `parse_mail`, which makes the plain text, the preview and the list of links. Each figure is one run. A KB is 1,024 bytes here.
+On 30 December 2026, a development build of the mail reader read made-up HTML messages on a shared virtual Linux machine with 4 cores of an Intel Xeon at 2.10 GHz. Other programs were running, and single runs of the same message differed by up to a third. The timer covered `parse_mail`, which makes the plain text, the preview and the list of links. The messages that took seconds before the change were timed once. Every other figure is the lowest of two or three runs. A KB is 1,024 bytes here.
 
 | Message | Size | Before | After |
 | --- | ---: | ---: | ---: |
-| Ordinary paragraphs | 800 KB | 62 ms | 66 ms |
-| Ordinary paragraphs | 4,096 KB | 311 ms | 339 ms |
-| Only comments that never close | 800 KB | 52 ms | 82 ms |
-| Only comments that never close | 4,096 KB | 346 ms | 413 ms |
+| Ordinary paragraphs | 800 KB | 52 ms | 59 ms |
+| Ordinary paragraphs | 4,096 KB | 292 ms | 296 ms |
+| Only comments that never close | 800 KB | 70 ms | 55 ms |
+| Only comments that never close | 4,096 KB | 298 ms | 277 ms |
 | A comment that never closes before each style | 200 KB | 1.61 s | 15 ms |
-| A comment that never closes before each style | 800 KB | 26.1 s | 51 ms |
-| A comment that never closes before each style | 1,600 KB | 100.9 s | 101 ms |
-| A comment that never closes before each style | 4,096 KB | 640.3 s | 214 ms |
-| The same inside the text of one link | 800 KB | 76.6 s | 117 ms |
+| A comment that never closes before each style | 800 KB | 26.1 s | 48 ms |
+| A comment that never closes before each style | 1,600 KB | 100.9 s | 96 ms |
+| A comment that never closes before each style | 4,096 KB | 640.3 s | 247 ms |
+| The same inside the text of one link | 800 KB | 76.6 s | 112 ms |
+| 100 links, each with 64 KB of unclosed comments and `é` as its text | 6,403 KB | 2.27 s | 0.70 s |
 
-The slow messages repeat `<!-- a <style>b</style> `. A single pattern used to find comments, scripts, styles, the head and the title. After each style it searched to the end of the message again for the end of the comment, so four times the size took about sixteen times as long. An unclosed script, style, head or title before each closed comment took 1.6 to 2.0 s at 200 KB and 27 to 32 s at 800 KB. The reader now looks for each kind of closing from where its last search ended. For every message in this table the plain text has the same length as before, and a test compares the new reader with the earlier pattern on 50,000 short made-up texts. An opening without a closing still hides nothing.
+The slow messages repeat `<!-- a <style>b</style> `. A single pattern used to find comments, scripts, styles, the head and the title. After each style it searched to the end of the message again for the end of the comment, so four times the size took about sixteen times as long. An unclosed script, style, head or title before each closed comment took 1.6 to 2.0 s at 200 KB and 27 to 32 s at 800 KB. The reader now looks for each kind of closing from where its last search ended. An opening without a closing still hides nothing.
 
-A message of nothing but unclosed comments was never slow. It now takes somewhat longer, because each opening is looked at once.
+The earlier pattern was slower still when a letter outside ASCII stood beside the openings. With `é` in each repeat, the 200 KB message took 21.6 s before and 14 ms after. At 800 KB the earlier reader gave no answer within 4 minutes, and the new one took 44 ms. The last row of the table repeats `<!--é` in each link text. An ordinary message of that size took 0.52 s before and 0.56 s after. The reader now finds openings without a pattern, so such a letter costs no more than any other.
 
-With one letter outside ASCII in each repeat, the 200 KB message took 21.6 s before and 31 ms after. At 800 KB the earlier reader gave no answer within 4 minutes, and the new one took 79 ms.
+A message of nothing but unclosed comments was never slow and takes about the same time as before. The reader stops at the last `>`, because nothing after it can be hidden.
+
+For every message in this table the plain text has the same length as before. Tests compare the new reader with the earlier pattern on 50,000 short made-up texts, and on every character up to U+30FF in each place of a name, after it and inside a closing.
 
 These runs time the reader alone. They do not measure the built desktop program or an optimised build.
 

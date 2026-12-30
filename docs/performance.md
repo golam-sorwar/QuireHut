@@ -61,7 +61,7 @@ In a project with 500 requests, one letter typed into an address took 3.9 ms of 
 
 ## Email Sandbox
 
-In a [Linux check of HTML messages](benchmarks.md#html-messages-in-email-sandbox-on-linux), an 800 KB message with a comment that never closes before each of many styles was read in 51 ms, down from 26.1 seconds. An ordinary message of that size took 66 ms. At 4,096 KB the times were 214 ms and 640 seconds. The check timed the mail reader alone in a development build, without the desktop program.
+In a [Linux check of HTML messages](benchmarks.md#html-messages-in-email-sandbox-on-linux), an 800 KB message with a comment that never closes before each of many styles was read in 48 ms, down from 26.1 seconds. An ordinary message of that size took 59 ms. At 4,096 KB the times were 247 ms and 640 seconds. The check timed the mail reader alone in a development build, without the desktop program.
 
 ## JSON Studio
 
