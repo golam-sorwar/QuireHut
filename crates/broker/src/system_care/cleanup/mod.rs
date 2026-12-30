@@ -2321,7 +2321,7 @@ mod tests {
         assert!(on.check().is_ok());
         broker
             .run(crate::Command::SetSettings {
-                settings: on,
+                settings: Box::new(on),
                 review: None,
             })
             .unwrap();

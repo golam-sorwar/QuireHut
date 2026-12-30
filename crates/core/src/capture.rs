@@ -782,16 +782,18 @@ mod tests {
         ask.stop_after = MAX_RECORD_MS + 1;
         assert!(ask.check().is_err());
 
-        let mut mark = MarkPlan::default();
-        mark.operations = vec![
-            Operation::Crop {
-                x: 0,
-                y: 0,
-                width: 1,
-                height: 1,
-            };
-            MAX_MARKS + 1
-        ];
+        let mut mark = MarkPlan {
+            operations: vec![
+                Operation::Crop {
+                    x: 0,
+                    y: 0,
+                    width: 1,
+                    height: 1,
+                };
+                MAX_MARKS + 1
+            ],
+            ..Default::default()
+        };
         assert!(mark.check().is_err());
         mark.operations.pop();
         assert!(mark.check().is_err(), "marks without width/height must be refused");
@@ -799,22 +801,28 @@ mod tests {
         mark.height = 80;
         assert!(mark.check().is_ok());
 
-        let mut studio = StudioPlan::default();
-        studio.zooms = vec![StudioZoom::default(); MAX_ZOOMS + 1];
+        let mut studio = StudioPlan {
+            zooms: vec![StudioZoom::default(); MAX_ZOOMS + 1],
+            ..Default::default()
+        };
         assert!(studio.check().is_err());
         studio.zooms = vec![StudioZoom::default(); MAX_ZOOMS];
         assert!(studio.check().is_ok());
         studio.pointer = vec![PointerEntry::default(); MAX_POINTER_ENTRIES + 1];
         assert!(studio.check().is_err());
 
-        let mut guide = GuidePlan::default();
-        guide.steps = vec![GuideStep::default(); MAX_STEPS + 1];
+        let mut guide = GuidePlan {
+            steps: vec![GuideStep::default(); MAX_STEPS + 1],
+            ..Default::default()
+        };
         assert!(guide.check().is_err());
         guide.steps.pop();
         assert!(guide.check().is_ok());
 
-        let mut details = TakeDetails::default();
-        details.tags = vec!["tag".into(); MAX_TAGS + 1];
+        let mut details = TakeDetails {
+            tags: vec!["tag".into(); MAX_TAGS + 1],
+            ..Default::default()
+        };
         assert!(details.check().is_err());
         details.tags.pop();
         assert!(details.check().is_ok());

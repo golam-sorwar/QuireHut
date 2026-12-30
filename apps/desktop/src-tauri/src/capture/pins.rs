@@ -184,16 +184,8 @@ pub struct PinStore {
 }
 
 impl PinStore {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     pub fn len(&self) -> usize {
         self.pins.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.pins.is_empty()
     }
 
     pub fn get(&self, token: &str) -> Option<PinRecord> {
@@ -203,16 +195,7 @@ impl PinStore {
         self.pins.get(token).cloned()
     }
 
-    pub fn list(&self) -> Vec<PinRecord> {
-        self.pins.values().cloned().collect()
-    }
-
     /// Registers a new pinned picture, enforcing `MAX_PINS` and dimension bounds.
-    pub fn open(&mut self, take: impl Into<String>, x: i32, y: i32, w: u32, h: u32) -> Result<PinRecord, FfError> {
-        self.open_with_label(take, x, y, w, h, DEFAULT_LABEL)
-    }
-
-    /// Registers a new pinned picture with a sanitized display label.
     pub fn open_with_label(
         &mut self,
         take: impl Into<String>,
@@ -306,11 +289,6 @@ impl PinStore {
     pub fn close_all(&mut self) -> Vec<PinRecord> {
         self.pins.drain().map(|(_, record)| record).collect()
     }
-
-    /// Returns true if any open pin currently ignores pointer clicks.
-    pub fn any_click_through(&self) -> bool {
-        self.pins.values().any(|pin| pin.click_through)
-    }
 }
 
 fn lookup_take_meta(broker: &Broker, take: &str) -> (u32, u32, String) {
@@ -364,14 +342,6 @@ pub struct PinState {
 impl PinState {
     pub fn new() -> Self {
         Self::default()
-    }
-
-    pub fn any_click_through(&self) -> bool {
-        self.store.lock().unwrap_or_else(|e| e.into_inner()).any_click_through()
-    }
-
-    pub fn list(&self) -> Vec<PinRecord> {
-        self.store.lock().unwrap_or_else(|e| e.into_inner()).list()
     }
 
     /// Opens a new always-on-top frameless pinned picture window for a capture take.
@@ -580,9 +550,26 @@ impl PinState {
 mod tests {
     use super::*;
 
+    impl PinStore {
+        fn is_empty(&self) -> bool {
+            self.pins.is_empty()
+        }
+
+        /// Registers a new pinned picture, enforcing `MAX_PINS` and dimension bounds.
+        fn open(&mut self, take: impl Into<String>, x: i32, y: i32, w: u32, h: u32) -> Result<PinRecord, FfError> {
+            self.open_with_label(take, x, y, w, h, DEFAULT_LABEL)
+        }
+
+        /// Registers a new pinned picture with a sanitized display label.
+        /// Returns true if any open pin currently ignores pointer clicks.
+        fn any_click_through(&self) -> bool {
+            self.pins.values().any(|pin| pin.click_through)
+        }
+    }
+
     #[test]
     fn refuses_the_twenty_first_pin_and_allows_another_after_closing_one() {
-        let mut store = PinStore::new();
+        let mut store = PinStore::default();
         let mut tokens = Vec::new();
         for i in 0..MAX_PINS {
             let pin = store.open(format!("take-{i}"), i as i32 * 10, 20, 320, 240).unwrap();
@@ -604,7 +591,7 @@ mod tests {
 
     #[test]
     fn preserves_aspect_ratio_and_bounds_during_resize() {
-        let mut store = PinStore::new();
+        let mut store = PinStore::default();
         let pin = store.open("take-wide", 0, 0, 800, 400).unwrap();
         assert!((pin.aspect - 2.0).abs() < 1e-9);
 
@@ -630,7 +617,7 @@ mod tests {
 
     #[test]
     fn clamps_opacity_to_valid_range_and_rejects_non_finite_values() {
-        let mut store = PinStore::new();
+        let mut store = PinStore::default();
         let pin = store.open("take-alpha", 0, 0, 300, 200).unwrap();
         assert_eq!(pin.opacity, 1.0);
 
@@ -646,7 +633,7 @@ mod tests {
 
     #[test]
     fn click_through_can_always_be_reversed_individually_and_for_all_pins() {
-        let mut store = PinStore::new();
+        let mut store = PinStore::default();
         let first = store.open("take-1", 0, 0, 200, 200).unwrap();
         let second = store.open("take-2", 20, 20, 200, 200).unwrap();
         let third = store.open("take-3", 40, 40, 200, 200).unwrap();
@@ -672,7 +659,7 @@ mod tests {
 
     #[test]
     fn close_all_empties_the_store_and_returns_every_removed_pin() {
-        let mut store = PinStore::new();
+        let mut store = PinStore::default();
         let a = store.open("take-a", 10, 20, 200, 150).unwrap();
         let b = store.open("take-b", 30, 40, 240, 180).unwrap();
         let removed = store.close_all();
@@ -685,7 +672,7 @@ mod tests {
 
     #[test]
     fn unknown_tokens_and_path_like_takes_error_cleanly_without_panicking() {
-        let mut store = PinStore::new();
+        let mut store = PinStore::default();
         let unknown = "0123456789abcdef0123456789abcdef";
         assert!(store.get(unknown).is_none());
         assert!(store.get("not-a-token").is_none());
@@ -703,7 +690,7 @@ mod tests {
 
     #[test]
     fn move_by_updates_position_with_saturating_arithmetic() {
-        let mut store = PinStore::new();
+        let mut store = PinStore::default();
         let pin = store.open("take-move", i32::MAX - 2, -10, 200, 100).unwrap();
         let moved = store.move_by(&pin.token, 10, -5).unwrap();
         assert_eq!((moved.x, moved.y), (i32::MAX, -15));

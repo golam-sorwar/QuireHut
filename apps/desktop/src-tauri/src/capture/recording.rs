@@ -559,6 +559,7 @@ mod tests {
             let duration_ms = 500 + (next_u64() % 3_600_000);
             let crash_at_ms = next_u64() % (duration_ms + 250);
             let clamped = crash_at_ms.min(duration_ms);
+            const { assert!(DEFAULT_FRAGMENT_MS <= MAX_RECOVERABLE_LOSS_MS) };
             let (recoverable_ms, lost_ms) = simulate_forced_end(duration_ms, DEFAULT_FRAGMENT_MS, crash_at_ms);
 
             assert_eq!(
@@ -571,7 +572,7 @@ mod tests {
                 "run {run}: recoverable prefix must stay within recording length"
             );
             assert!(
-                lost_ms < DEFAULT_FRAGMENT_MS && lost_ms <= MAX_RECOVERABLE_LOSS_MS,
+                lost_ms < DEFAULT_FRAGMENT_MS,
                 "run {run}: lost {lost_ms} ms exceeded fragment bound"
             );
         }

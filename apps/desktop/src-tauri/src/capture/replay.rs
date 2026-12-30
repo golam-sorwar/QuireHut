@@ -492,12 +492,6 @@ impl ReplayState {
         }
     }
 
-    /// Sets or updates the staging directory used for segment files.
-    pub fn set_staging_dir(&self, dir: PathBuf) {
-        let mut slot = self.inner.staging_dir.lock().unwrap_or_else(|e| e.into_inner());
-        *slot = Some(dir);
-    }
-
     fn staging_dir(&self) -> Option<PathBuf> {
         self.inner.staging_dir.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
@@ -525,19 +519,6 @@ impl ReplayState {
         Ok(status)
     }
 
-    /// Changes the rolling window length and removes any segment files evicted by shrinking it.
-    pub fn set_minutes(&self, minutes: u32) -> Result<ReplayStatus, FfError> {
-        let (evicted, status) = {
-            let mut buffer = self.inner.buffer.lock().unwrap_or_else(|e| e.into_inner());
-            let evicted = buffer.set_minutes(minutes)?;
-            (evicted, buffer.status())
-        };
-        if let Some(ref path) = self.staging_dir() {
-            delete_segment_files(path, &evicted);
-        }
-        Ok(status)
-    }
-
     /// Turns off the buffer, deletes tracked segment files, and purges the staging directory.
     pub fn turn_off(&self) -> Result<usize, FfError> {
         let evicted = {
@@ -550,18 +531,6 @@ impl ReplayState {
         } else {
             Ok(evicted.len())
         }
-    }
-
-    /// Records a staged segment and deletes any segment files evicted by the window or disk cap.
-    pub fn push_segment(&self, meta: SegmentMeta) -> Result<Vec<SegmentMeta>, FfError> {
-        let evicted = {
-            let mut buffer = self.inner.buffer.lock().unwrap_or_else(|e| e.into_inner());
-            buffer.push_segment(meta)?
-        };
-        if let Some(ref dir) = self.staging_dir() {
-            delete_segment_files(dir, &evicted);
-        }
-        Ok(evicted)
     }
 
     /// Atomically writes one segment into the staging directory, registers it, and evicts excess files.
@@ -643,11 +612,6 @@ impl ReplayState {
         };
         delete_segment_files(&dir, &drained);
         Ok(snapshot)
-    }
-
-    /// Disables the buffer and deletes every file inside the staging directory (startup/exit cleanup).
-    pub fn purge(&self) -> Result<usize, FfError> {
-        self.turn_off()
     }
 }
 

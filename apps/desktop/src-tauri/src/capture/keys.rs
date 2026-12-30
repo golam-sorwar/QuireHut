@@ -86,6 +86,14 @@ pub const ACTIONS: &[Action] = &[
         separate: false,
     },
     Action {
+        id: "global-capture-card",
+        name: "Move to the newest capture card",
+        suggested: "",
+        target: Target::Capture("focus-card"),
+        windows_only: false,
+        separate: false,
+    },
+    Action {
         id: "global-capture-print-screen",
         name: "Capture a screen with Print Screen",
         suggested: "PrintScreen",

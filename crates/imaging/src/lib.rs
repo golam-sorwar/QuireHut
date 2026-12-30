@@ -160,14 +160,11 @@ pub fn apply(pic: &mut Picture, op: &Operation) -> Result<()> {
             ff_core::FfError::invalid("this step needs more than the picture itself"),
         ),
         Operation::TextOverlay { .. } => overlay::text(pic, op),
-        Operation::ShapeOverlay { kind, .. }
-            if matches!(
-                kind,
-                ShapeKind::Highlight | ShapeKind::Step | ShapeKind::Callout | ShapeKind::Spotlight | ShapeKind::Magnify
-            ) =>
-        {
-            crate::marks::shape(pic, op)
-        }
+        Operation::ShapeOverlay {
+            kind:
+                ShapeKind::Highlight | ShapeKind::Step | ShapeKind::Callout | ShapeKind::Spotlight | ShapeKind::Magnify,
+            ..
+        } => crate::marks::shape(pic, op),
         Operation::ShapeOverlay { .. } => overlay::shape(pic, op),
         Operation::Frame { .. } => crate::marks::frame(pic, op),
         Operation::JoinScroll { .. } => crate::marks::join_scroll(pic, op),

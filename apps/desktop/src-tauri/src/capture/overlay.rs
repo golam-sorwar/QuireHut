@@ -103,7 +103,6 @@ pub struct OverlayRefreshPayload {
 
 #[derive(Debug)]
 struct ActiveOverlay {
-    mode: String,
     label: Option<String>,
     stills: Vec<StillPixels>,
 }
@@ -186,14 +185,6 @@ impl Drop for OpeningGuard {
 }
 
 impl OverlayState {
-    pub fn is_active(&self) -> bool {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).active.is_some()
-    }
-
-    pub fn active_tokens(&self) -> Option<Vec<String>> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).active_tokens()
-    }
-
     pub fn window_labels(&self) -> Vec<String> {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).window_labels.clone()
     }
@@ -213,13 +204,13 @@ impl OverlayState {
         Ok(BeginOpen::Proceed(OpeningGuard(self.clone())))
     }
 
-    fn install_active(&self, mode: String, label: Option<String>, stills: Vec<StillPixels>) -> Result<Vec<String>> {
+    fn install_active(&self, label: Option<String>, stills: Vec<StillPixels>) -> Result<Vec<String>> {
         let mut inner = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(existing) = inner.active_tokens() {
             return Ok(existing);
         }
         let tokens = stills.iter().map(|s| s.token.clone()).collect();
-        inner.active = Some(ActiveOverlay { mode, label, stills });
+        inner.active = Some(ActiveOverlay { label, stills });
         inner.hidden_at = None;
         inner.idle_generation = inner.idle_generation.wrapping_add(1);
         Ok(tokens)
@@ -541,19 +532,6 @@ fn schedule_idle_drop(app: AppHandle, generation: u64) {
     });
 }
 
-/// Closes any hidden overlay windows that have been idle for at least [`IDLE_DROP`].
-pub fn close_idle(app: &AppHandle) {
-    let Some(state) = app.try_state::<OverlayState>() else {
-        return;
-    };
-    let stale = state.take_idle_windows(Instant::now(), None);
-    for label in stale {
-        if let Some(win) = app.get_webview_window(&label) {
-            let _ = win.close();
-        }
-    }
-}
-
 /// Captures every screen first, stores full-resolution pixels in memory, and shows or reuses
 /// one frameless always-on-top overlay window per screen.
 ///
@@ -623,7 +601,7 @@ pub fn open(
         stored.push(pixels);
     }
 
-    let tokens = state.install_active(ask.mode, ask.label, stored)?;
+    let tokens = state.install_active(ask.label, stored)?;
     let mut used_labels: Vec<String> = Vec::with_capacity(payloads.len());
 
     for (index, payload) in payloads.iter().enumerate() {
@@ -783,6 +761,16 @@ pub fn done(
 mod tests {
     use super::*;
 
+    impl OverlayState {
+        fn is_active(&self) -> bool {
+            self.0.lock().unwrap_or_else(|e| e.into_inner()).active.is_some()
+        }
+
+        fn active_tokens(&self) -> Option<Vec<String>> {
+            self.0.lock().unwrap_or_else(|e| e.into_inner()).active_tokens()
+        }
+    }
+
     fn make_still(token: &str, origin_x: i32, origin_y: i32, width: u32, height: u32, scale: f32) -> StillPixels {
         let mut rgba = Vec::with_capacity((width * height * 4) as usize);
         for y in 0..height {
@@ -883,9 +871,7 @@ mod tests {
     fn a_second_open_while_active_keeps_existing_session_and_tokens() {
         let state = OverlayState::default();
         let first = make_still("11111111111111111111111111111111", 0, 0, 10, 10, 1.0);
-        let tokens = state
-            .install_active("area".into(), Some("First".into()), vec![first])
-            .unwrap();
+        let tokens = state.install_active(Some("First".into()), vec![first]).unwrap();
         assert_eq!(tokens, vec!["11111111111111111111111111111111"]);
         state.set_window_labels(vec![window_label(0)]);
 
@@ -906,7 +892,7 @@ mod tests {
     fn cancel_clears_active_session_and_starts_idle_clock_without_drop_before_five_minutes() {
         let state = OverlayState::default();
         let still = make_still("22222222222222222222222222222222", 0, 0, 10, 10, 1.0);
-        state.install_active("area".into(), None, vec![still]).unwrap();
+        state.install_active(None, vec![still]).unwrap();
         state.set_window_labels(vec![window_label(0)]);
 
         let (active, labels, _gen) = state.finish_for_token("22222222222222222222222222222222").unwrap();

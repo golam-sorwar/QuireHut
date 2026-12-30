@@ -1163,7 +1163,7 @@ fn marks_and_solid_covers_apply_to_save_copy_preview_words_and_flatten() {
         .clone()
         .expect("copied pixels missing");
     assert_eq!((copied.0, copied.1), (64, 48));
-    for chunk in copied.2.chunks_exact(4) {
+    for chunk in copied.2.as_chunks::<4>().0 {
         assert_ne!(
             [chunk[0], chunk[1], chunk[2]],
             secret_rgb,

@@ -214,7 +214,7 @@ impl CaptureSession {
             }
             Err(error) => {
                 self.publish(|state| state.phase = "recoverable".into());
-                return Err(error);
+                Err(error)
             }
         }
     }

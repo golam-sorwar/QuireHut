@@ -1,6 +1,6 @@
 //! Compact capture notification cards: bounded stack, corner placement, pauseable countdown, and safe actions.
 use super::{CardActAsk, CardOpenAsk};
-use ff_broker::Broker;
+use ff_broker::{Broker, Command, Reply};
 use ff_core::FfError;
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
@@ -60,15 +60,6 @@ impl CardCorner {
             _ => None,
         }
     }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::TopLeft => "top-left",
-            Self::TopRight => "top-right",
-            Self::BottomLeft => "bottom-left",
-            Self::BottomRight => "bottom-right",
-        }
-    }
 }
 
 /// Whether a card shows a picture or a recording.
@@ -124,6 +115,7 @@ pub struct OpenCardInput {
     pub available_actions: Vec<String>,
     pub token: Option<String>,
     pub corner: CardCorner,
+    pub close_after_ms: u64,
 }
 
 /// One open capture card. Holds only opaque handles and metadata, never file paths.
@@ -240,15 +232,6 @@ pub fn compute_position(corner: CardCorner, monitor: MonitorWorkArea, index: usi
     }
 }
 
-/// Remaining auto-close milliseconds at `now_ms` without mutating the card.
-pub fn remaining_ms(card: &CardEntry, now_ms: u64) -> u64 {
-    if card.hovered || card.focused {
-        return card.remaining_ms;
-    }
-    card.remaining_ms
-        .saturating_sub(now_ms.saturating_sub(card.last_tick_ms))
-}
-
 /// Pure, bounded stack of open capture cards ordered oldest to newest.
 #[derive(Debug, Default)]
 pub struct CardStack {
@@ -264,14 +247,6 @@ impl CardStack {
         &self.cards
     }
 
-    pub fn len(&self) -> usize {
-        self.cards.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.cards.is_empty()
-    }
-
     /// Returns the newest open card.
     pub fn latest(&self) -> Option<&CardEntry> {
         self.cards.last()
@@ -279,10 +254,6 @@ impl CardStack {
 
     pub fn find(&self, take: &str) -> Option<&CardEntry> {
         self.cards.iter().find(|c| c.take == take)
-    }
-
-    pub fn find_by_label(&self, label: &str) -> Option<&CardEntry> {
-        self.cards.iter().find(|c| c.label == label)
     }
 
     /// Adds a card (or refreshes an existing card for the same take) and drops the oldest if over [`MAX_CARDS`].
@@ -327,7 +298,7 @@ impl CardStack {
             corner: input.corner,
             x: monitor.x,
             y: monitor.y,
-            remaining_ms: AUTO_CLOSE_MS,
+            remaining_ms: input.close_after_ms,
             hovered: false,
             focused: false,
             needs_discard_confirm: confirm,
@@ -471,10 +442,30 @@ impl CardStack {
     }
 }
 
+/// The corner and time from the settings. Unknown values keep the usual ones.
+fn chosen(broker: &Broker) -> (CardCorner, u64) {
+    let Ok(Reply::Json(settings)) = broker.run(Command::Settings) else {
+        return (CardCorner::default(), AUTO_CLOSE_MS);
+    };
+    choice(&settings["capture"])
+}
+
+fn choice(capture: &serde_json::Value) -> (CardCorner, u64) {
+    (
+        capture["cardCorner"]
+            .as_str()
+            .and_then(CardCorner::parse)
+            .unwrap_or_default(),
+        capture["cardSeconds"]
+            .as_u64()
+            .filter(|s| (1..=60).contains(s))
+            .map_or(AUTO_CLOSE_MS, |s| s * 1000),
+    )
+}
+
 /// Managed Tauri state for the capture notification card stack.
 pub struct CardState {
     stack: Mutex<CardStack>,
-    corner: Mutex<CardCorner>,
     origin: Instant,
 }
 
@@ -482,7 +473,6 @@ impl Default for CardState {
     fn default() -> Self {
         Self {
             stack: Mutex::new(CardStack::new()),
-            corner: Mutex::new(CardCorner::BottomRight),
             origin: Instant::now(),
         }
     }
@@ -491,14 +481,6 @@ impl Default for CardState {
 impl CardState {
     pub fn monotonic_ms(&self) -> u64 {
         self.origin.elapsed().as_millis().min(u64::MAX as u128) as u64
-    }
-
-    pub fn corner(&self) -> CardCorner {
-        *self.corner.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    pub fn set_corner(&self, corner: CardCorner) {
-        *self.corner.lock().unwrap_or_else(|e| e.into_inner()) = corner;
     }
 
     pub fn snapshot(&self) -> Vec<CardEntry> {
@@ -530,7 +512,7 @@ impl CardState {
             .map(|list| filter_available_actions(info.kind, list))
             .unwrap_or_else(|| default_available_actions(info.kind));
         let monitor = current_monitor_area(app);
-        let corner = self.corner();
+        let (corner, close_after_ms) = chosen(broker);
         let now_ms = self.monotonic_ms();
 
         let (outcome, all_cards) = {
@@ -546,6 +528,7 @@ impl CardState {
                     available_actions: actions,
                     token: ask.token.clone(),
                     corner,
+                    close_after_ms,
                 },
                 monitor,
                 now_ms,
@@ -986,6 +969,30 @@ mod tests {
     const TAKE_3: &str = "00000000000000000000000000000003";
     const TAKE_4: &str = "00000000000000000000000000000004";
 
+    /// Remaining auto-close milliseconds at `now_ms` without mutating the card.
+    fn remaining_ms(card: &CardEntry, now_ms: u64) -> u64 {
+        if card.hovered || card.focused {
+            return card.remaining_ms;
+        }
+        card.remaining_ms
+            .saturating_sub(now_ms.saturating_sub(card.last_tick_ms))
+    }
+
+    #[test]
+    fn the_corner_and_time_come_from_the_settings() {
+        let read = |v| choice(&v);
+        assert_eq!(
+            read(serde_json::json!({"cardCorner": "top-left", "cardSeconds": 12})),
+            (CardCorner::TopLeft, 12_000)
+        );
+        for odd in [
+            serde_json::json!({}),
+            serde_json::json!({"cardCorner": "middle", "cardSeconds": 0}),
+        ] {
+            assert_eq!(read(odd), (CardCorner::BottomRight, AUTO_CLOSE_MS));
+        }
+    }
+
     fn standard_monitor() -> MonitorWorkArea {
         MonitorWorkArea {
             x: 0,
@@ -1006,6 +1013,7 @@ mod tests {
             available_actions: default_available_actions(CardKind::Picture),
             token: None,
             corner,
+            close_after_ms: AUTO_CLOSE_MS,
         }
     }
 
@@ -1020,6 +1028,7 @@ mod tests {
             available_actions: default_available_actions(CardKind::Video),
             token: None,
             corner,
+            close_after_ms: AUTO_CLOSE_MS,
         }
     }
 
@@ -1043,12 +1052,12 @@ mod tests {
             .unwrap()
             .evicted
             .is_none());
-        assert_eq!(stack.len(), MAX_CARDS);
+        assert_eq!(stack.cards().len(), MAX_CARDS);
 
         let fourth = stack
             .open(picture_input(TAKE_4, CardCorner::BottomRight), monitor, 300)
             .unwrap();
-        assert_eq!(stack.len(), MAX_CARDS);
+        assert_eq!(stack.cards().len(), MAX_CARDS);
         assert_eq!(fourth.evicted.as_ref().map(|c| c.take.as_str()), Some(TAKE_1));
         assert!(stack.find(TAKE_1).is_none());
         assert_eq!(stack.latest().map(|c| c.take.as_str()), Some(TAKE_4));
@@ -1155,7 +1164,7 @@ mod tests {
         let expired = stack.expired_cards(33_500);
         assert_eq!(expired.len(), 1);
         assert_eq!(expired[0].take, TAKE_1);
-        assert!(stack.is_empty());
+        assert!(stack.cards().is_empty());
     }
 
     #[test]

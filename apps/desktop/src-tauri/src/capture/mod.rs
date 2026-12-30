@@ -1,6 +1,9 @@
 //! Native screen capture commands, monitor discovery, floating recording controller and shared session state.
+// Parts marked for tests are finished and tested, but no command reaches them yet. Remove the mark with the
+// change that connects one, so the program never holds code that nothing can start.
 pub mod card;
-pub mod drag;
+#[cfg(test)]
+mod drag;
 pub mod engine;
 #[cfg(debug_assertions)]
 mod fake;
@@ -9,15 +12,21 @@ pub mod keys;
 mod linux;
 #[cfg(target_os = "macos")]
 mod mac;
-pub mod motion;
+#[cfg(test)]
+mod motion;
 pub mod overlay;
 pub mod pins;
-pub mod recording;
-pub mod replay;
-pub mod scroll;
+#[cfg(test)]
+mod recording;
+#[cfg(test)]
+mod replay;
+#[cfg(test)]
+mod scroll;
 mod session;
-pub mod stage;
-pub mod steps;
+#[cfg(test)]
+mod stage;
+#[cfg(test)]
+mod steps;
 #[cfg(any(target_os = "windows", test))]
 mod windows;
 use ff_broker::{Broker, Command, Reply};
@@ -159,6 +168,7 @@ pub fn allowed_control_action(action: &str) -> bool {
             | "bookmark"
             | "show-main"
             | "hide-controller"
+            | "focus-card"
             | "take-screenshot"
             | "capture-area"
             | "capture-window"
@@ -395,6 +405,12 @@ fn handle_control(
     if action == "hide-controller" {
         if let Some(ctrl) = app.get_webview_window("capture-controller") {
             let _ = ctrl.close();
+        }
+        return Ok(());
+    }
+    if action == "focus-card" {
+        if let Some(cards) = app.try_state::<card::CardState>() {
+            cards.focus_latest(app);
         }
         return Ok(());
     }
@@ -853,6 +869,7 @@ mod tests {
             "bookmark",
             "show-main",
             "hide-controller",
+            "focus-card",
         ] {
             assert!(allowed_control_action(ok), "{ok}");
         }

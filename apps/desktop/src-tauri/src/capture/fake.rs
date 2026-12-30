@@ -215,7 +215,7 @@ fn put_file(temp: &Path, target: &Path) -> Result<()> {
 fn write_moving_picture(folder: &Path, fps: u32, duration_ms: u64) -> Result<()> {
     let fps = fps.clamp(1, FPS_MAX);
     let ms = duration_ms.clamp(200, 4_000);
-    let frames = ((fps as u64 * ms + 999) / 1000).max(1) as usize;
+    let frames = (fps as u64 * ms).div_ceil(1000).max(1) as usize;
     let temp = folder.join(".fake-screen.mp4");
     let target = folder.join("Screen recording.mp4");
     let mut child = Command::new(media_program())
@@ -396,7 +396,7 @@ impl Running for FakeRunning {
     }
 
     fn stop(self: Box<Self>) -> Result<Vec<TakePart>> {
-        let duration_ms = self.elapsed_ms().max(100).min(ff_core::capture::MAX_RECORD_MS);
+        let duration_ms = self.elapsed_ms().clamp(100, ff_core::capture::MAX_RECORD_MS);
         write_moving_picture(&self.folder, self.ask.fps, duration_ms)?;
         let mut parts = vec![TakePart {
             kind: TakePartKind::Screen,

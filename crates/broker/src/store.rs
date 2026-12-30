@@ -3780,7 +3780,7 @@ impl Broker {
                     {
                         crate::system_care::forget_selections();
                     }
-                    state.settings = settings.clone();
+                    state.settings = (*settings).clone();
                 }
                 self.release.set(settings.care_auto_release_days.is_some());
                 drop(drafts);
@@ -3789,7 +3789,7 @@ impl Broker {
                     self.clear_note_recents()?;
                     crate::sheet::kept::clear(self.config())?;
                 }
-                self.shell.emit(Event::SettingsChanged(Box::new(settings)));
+                self.shell.emit(Event::SettingsChanged(settings));
                 done()
             }
             Command::Recipes => {

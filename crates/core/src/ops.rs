@@ -1743,12 +1743,9 @@ impl Operation {
                     && matches!(shape, ShapeKind::Rectangle | ShapeKind::Ellipse)
             }
             RenderTake { plan } => plan.check().is_ok(),
-            JoinScroll { steps } => match steps {
-                Some(list) => {
-                    (1..=MOST_SCROLL_STEPS).contains(&list.len()) && list.iter().all(|n| *n <= MOST_SCROLL_INDEX)
-                }
-                None => true,
-            },
+            JoinScroll { steps: Some(list) } => {
+                (1..=MOST_SCROLL_STEPS).contains(&list.len()) && list.iter().all(|n| *n <= MOST_SCROLL_INDEX)
+            }
             _ => true,
         };
         if fits {

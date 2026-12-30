@@ -293,7 +293,7 @@ pub(crate) fn file_uri_path(uri: &str) -> Result<PathBuf> {
     if !host.is_empty() && host != "localhost" {
         return Err(bad());
     }
-    let bytes = percent_decode(rest[slash..].as_bytes())?;
+    let bytes = percent_decode(&rest.as_bytes()[slash..])?;
     if bytes.is_empty() || bytes.len() > 4096 || bytes.contains(&0) {
         return Err(bad());
     }
@@ -508,21 +508,33 @@ pub(crate) fn display_source(index: usize, width: u32, height: u32) -> Result<Ca
     Ok(source)
 }
 
+/// The pointer of XFixes at its place in root coordinates.
+pub(crate) struct Cursor<'a> {
+    pub x: i64,
+    pub y: i64,
+    pub width: u32,
+    pub height: u32,
+    pub xhot: u32,
+    pub yhot: u32,
+    pub pixels: &'a [u32],
+}
+
 /// Draws an XFixes cursor image over an image whose top-left is at `origin` in root coordinates.
 pub(crate) fn blend_pointer(
-    width: u32,
-    height: u32,
+    (width, height): (u32, u32),
     rgba: &mut [u8],
-    origin_x: i64,
-    origin_y: i64,
-    pointer_x: i64,
-    pointer_y: i64,
-    cursor_width: u32,
-    cursor_height: u32,
-    xhot: u32,
-    yhot: u32,
-    pixels: &[u32],
+    (origin_x, origin_y): (i64, i64),
+    cursor: &Cursor,
 ) -> Result<()> {
+    let &Cursor {
+        x: pointer_x,
+        y: pointer_y,
+        width: cursor_width,
+        height: cursor_height,
+        xhot,
+        yhot,
+        pixels,
+    } = cursor;
     if width == 0 || height == 0 || width > MAX_DIMENSION || height > MAX_DIMENSION {
         return Err(FfError::invalid("the screen picture is out of range"));
     }
@@ -1009,18 +1021,18 @@ mod platform {
             .reply()
             .map_err(|e| failed(e, "the pointer is not available"))?;
         blend_pointer(
-            image.width,
-            image.height,
+            (image.width, image.height),
             &mut image.rgba,
-            origin_x,
-            origin_y,
-            i64::from(pointer.root_x),
-            i64::from(pointer.root_y),
-            u32::from(cursor.width),
-            u32::from(cursor.height),
-            u32::from(cursor.xhot),
-            u32::from(cursor.yhot),
-            &cursor.cursor_image,
+            (origin_x, origin_y),
+            &Cursor {
+                x: i64::from(pointer.root_x),
+                y: i64::from(pointer.root_y),
+                width: u32::from(cursor.width),
+                height: u32::from(cursor.height),
+                xhot: u32::from(cursor.xhot),
+                yhot: u32::from(cursor.yhot),
+                pixels: &cursor.cursor_image,
+            },
         )
     }
 
@@ -1251,20 +1263,90 @@ mod tests {
     #[test]
     fn pointer_overlay_blends_and_clips() {
         let mut image = vec![0u8, 0, 255, 255, 0, 0, 255, 255];
-        blend_pointer(2, 1, &mut image, 0, 0, 1, 0, 1, 1, 0, 0, &[0x8080_0000]).unwrap();
+        blend_pointer(
+            (2, 1),
+            &mut image,
+            (0, 0),
+            &Cursor {
+                x: 1,
+                y: 0,
+                width: 1,
+                height: 1,
+                xhot: 0,
+                yhot: 0,
+                pixels: &[0x8080_0000],
+            },
+        )
+        .unwrap();
         assert_eq!(image[0..4], [0, 0, 255, 255]);
         assert_eq!(image[4..8], [128, 0, 127, 255]);
 
         let mut image = vec![0u8, 0, 255, 255, 0, 0, 255, 255];
-        blend_pointer(2, 1, &mut image, 10, 5, 11, 5, 1, 1, 1, 0, &[0xff00_ff00]).unwrap();
+        blend_pointer(
+            (2, 1),
+            &mut image,
+            (10, 5),
+            &Cursor {
+                x: 11,
+                y: 5,
+                width: 1,
+                height: 1,
+                xhot: 1,
+                yhot: 0,
+                pixels: &[0xff00_ff00],
+            },
+        )
+        .unwrap();
         assert_eq!(image[0..4], [0, 255, 0, 255]);
         assert_eq!(image[4..8], [0, 0, 255, 255]);
 
         let mut image = vec![0u8, 0, 255, 255];
-        blend_pointer(1, 1, &mut image, 0, 0, 9, 9, 1, 1, 0, 0, &[0xffff_ffff]).unwrap();
+        blend_pointer(
+            (1, 1),
+            &mut image,
+            (0, 0),
+            &Cursor {
+                x: 9,
+                y: 9,
+                width: 1,
+                height: 1,
+                xhot: 0,
+                yhot: 0,
+                pixels: &[0xffff_ffff],
+            },
+        )
+        .unwrap();
         assert_eq!(image, vec![0, 0, 255, 255]);
-        assert!(blend_pointer(1, 1, &mut image, 0, 0, 0, 0, 1, 1, 0, 0, &[1, 2]).is_err());
-        assert!(blend_pointer(1, 1, &mut [0u8; 3], 0, 0, 0, 0, 1, 1, 0, 0, &[0xffff_ffff]).is_err());
+        assert!(blend_pointer(
+            (1, 1),
+            &mut image,
+            (0, 0),
+            &Cursor {
+                x: 0,
+                y: 0,
+                width: 1,
+                height: 1,
+                xhot: 0,
+                yhot: 0,
+                pixels: &[1, 2]
+            }
+        )
+        .is_err());
+        assert!(blend_pointer(
+            (1, 1),
+            &mut [0u8; 3],
+            (0, 0),
+            &Cursor {
+                x: 0,
+                y: 0,
+                width: 1,
+                height: 1,
+                xhot: 0,
+                yhot: 0,
+                pixels: &[0xffff_ffff]
+            }
+        )
+        .is_err());
     }
 
     #[test]

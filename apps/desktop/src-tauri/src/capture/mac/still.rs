@@ -125,7 +125,7 @@ pub(crate) fn bgra_to_rgba(width: u32, height: u32, bytes_per_row: usize, data: 
     let mut out = Vec::with_capacity(total);
     for row in 0..height as usize {
         let start = row * bytes_per_row;
-        for px in data[start..start + row_bytes].chunks_exact(4) {
+        for px in data[start..start + row_bytes].as_chunks::<4>().0 {
             out.push(px[2]);
             out.push(px[1]);
             out.push(px[0]);
@@ -136,7 +136,7 @@ pub(crate) fn bgra_to_rgba(width: u32, height: u32, bytes_per_row: usize, data: 
 }
 
 pub(crate) fn unpremultiply_rgba(rgba: &mut [u8]) {
-    for px in rgba.chunks_exact_mut(4) {
+    for px in rgba.as_chunks_mut::<4>().0 {
         let alpha = px[3] as u32;
         if alpha == 0 || alpha == 255 {
             continue;
@@ -293,12 +293,12 @@ fn window_info(window: &SCWindow) -> WindowInfo {
     unsafe {
         let app = window.owningApplication();
         let (owner_pid, app_name) = match app.as_ref() {
-            Some(app) => (Some(app.processID() as i32), app.applicationName().to_string()),
+            Some(app) => (Some(app.processID()), app.applicationName().to_string()),
             None => (None, String::new()),
         };
         let frame = window.frame();
         WindowInfo {
-            id: window.windowID() as u32,
+            id: window.windowID(),
             owner_pid,
             on_screen: window.isOnScreen(),
             layer: window.windowLayer() as i64,
@@ -366,7 +366,7 @@ fn ordered_displays(content: &SCShareableContent) -> Vec<(Retained<SCDisplay>, D
         .into_iter()
         .map(|display| {
             // SAFETY: The display is a live object from shareable content.
-            let id = unsafe { display.displayID() as u32 };
+            let id = unsafe { display.displayID() };
             (display, display_geometry(id))
         })
         .collect();
@@ -489,11 +489,7 @@ fn own_windows(content: &SCShareableContent) -> Vec<Retained<SCWindow>> {
         .into_iter()
         .filter(|window| {
             // SAFETY: The window and its owning application stay alive while retained.
-            unsafe {
-                window
-                    .owningApplication()
-                    .is_some_and(|app| app.processID() as i32 == own_pid)
-            }
+            unsafe { window.owningApplication().is_some_and(|app| app.processID() == own_pid) }
         })
         .collect()
 }

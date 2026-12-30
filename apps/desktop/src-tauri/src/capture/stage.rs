@@ -180,7 +180,7 @@ impl StageRenderer {
                 continue;
             };
 
-            for (dx, dst_px) in dst_row.chunks_exact_mut(BYTES_PER_PIXEL).enumerate() {
+            for (dx, dst_px) in dst_row.as_chunks_mut::<BYTES_PER_PIXEL>().0.iter_mut().enumerate() {
                 let u = (dx as f64 + 0.5) / dst_w_f;
                 let sx_norm = vp.left + u * vp.w;
                 let sx = (sx_norm * src_w_f).floor().clamp(0.0, max_sx_f) as usize;
@@ -238,7 +238,7 @@ impl StageRenderer {
             for py in py0..py1 {
                 let row_start = ((dst.y0 + py) * out_w + dst.x0 + px0) * BYTES_PER_PIXEL;
                 if let Some(row) = self.frame_buf.get_mut(row_start..row_start + span_bytes) {
-                    for px in row.chunks_exact_mut(BYTES_PER_PIXEL) {
+                    for px in row.as_chunks_mut::<BYTES_PER_PIXEL>().0 {
                         px.copy_from_slice(&fill);
                     }
                 }
@@ -333,7 +333,7 @@ fn render_gradient(out_w: u32, out_h: u32, top: [u8; 3], bottom: [u8; 3], total_
             lerp_u8(top[2], bottom[2], t),
             255,
         ];
-        for px in row.chunks_exact_mut(BYTES_PER_PIXEL) {
+        for px in row.as_chunks_mut::<BYTES_PER_PIXEL>().0 {
             px.copy_from_slice(&rgba);
         }
     }
@@ -358,7 +358,7 @@ mod tests {
 
     fn make_source(width: u32, height: u32, fill: [u8; 4]) -> Vec<u8> {
         let mut buf = vec![0u8; width as usize * height as usize * BYTES_PER_PIXEL];
-        for px in buf.chunks_exact_mut(BYTES_PER_PIXEL) {
+        for px in buf.as_chunks_mut::<BYTES_PER_PIXEL>().0 {
             px.copy_from_slice(&fill);
         }
         buf
@@ -374,7 +374,9 @@ mod tests {
     }
 
     fn count_rgb(buf: &[u8], target: [u8; 3]) -> usize {
-        buf.chunks_exact(BYTES_PER_PIXEL)
+        buf.as_chunks::<BYTES_PER_PIXEL>()
+            .0
+            .iter()
             .filter(|px| px[0] == target[0] && px[1] == target[1] && px[2] == target[2])
             .count()
     }
