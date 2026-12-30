@@ -4,8 +4,9 @@ name: pull-request
 run-name: "PR #${{ github.event.pull_request.number }} against ${{ github.event.pull_request.base.sha }}"
 on:
   pull_request:
-    # "edited" is for the title, which becomes the subject of the commit on main.
-    types: [opened, reopened, synchronize, edited]
+    # "edited" is for the title, which becomes the subject of the commit on main. A draft gets its first checks
+    # when it is marked as ready for review.
+    types: [opened, reopened, synchronize, edited, ready_for_review]
 permissions:
   contents: read
 concurrency:
@@ -13,8 +14,10 @@ concurrency:
   cancel-in-progress: true
 jobs:
   checks:
-    # The rules of main and owner-merge.mjs ask for this name.
-    name: Pull request checks
+    # The rules of main and owner-merge.mjs ask for the name "Pull request checks". GitHub counts a skipped job as
+    # passed, so the skipped job of a draft must never carry that name.
+    name: ${{ github.event.pull_request.draft && 'Not run for a draft' || 'Pull request checks' }}
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
