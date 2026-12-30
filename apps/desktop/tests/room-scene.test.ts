@@ -11,19 +11,48 @@ const sampleHero: Hero = {
   task: 'check',
 };
 
-const expectedInnerSelector: Record<Room, string> = {
-  overview: '.in-overview .ov-layer',
-  cleanup: '.in-cleanup .cl-spark',
-  storage: '.in-storage .st-block',
-  apps: '.in-apps .ap-bar',
-  performance: '.in-performance .sp-arc',
-  privacy: '.in-privacy .pr-scan',
-  maintenance: '.in-maintenance .fx-ring',
-  safety: '.in-safety .sf-arrow',
+const expectedInnerCounts: Record<Room, [string, number][]> = {
+  overview: [
+    ['.in-overview .ov-layer', 6],
+    ['.in-overview .ov-roof-trace', 1],
+  ],
+  cleanup: [
+    ['.in-cleanup .cl-spark', 3],
+    ['.in-cleanup .cl-sweep', 1],
+    ['.in-cleanup .cl-collar', 1],
+    ['.in-cleanup .cl-handle', 1],
+  ],
+  storage: [['.in-storage .st-block', 5]],
+  apps: [
+    ['.in-apps .ap-bar', 3],
+    ['.in-apps .ap-play', 1],
+    ['.in-apps .ap-check', 1],
+    ['.in-apps .ap-dot', 3],
+  ],
+  performance: [
+    ['.in-performance .sp-arc', 3],
+    ['.in-performance .sp-needle', 1],
+    ['.in-performance .sp-hub', 1],
+  ],
+  privacy: [
+    ['.in-privacy .pr-scan', 1],
+    ['.in-privacy .pr-rim', 1],
+    ['.in-privacy .pr-shackle', 1],
+    ['.in-privacy .pr-keyhole', 1],
+  ],
+  maintenance: [
+    ['.in-maintenance .fx-ring', 1],
+    ['.in-maintenance .fx-rope', 1],
+  ],
+  safety: [
+    ['.in-safety .sf-arrow', 1],
+    ['.in-safety .sf-head', 1],
+    ['.in-safety .sf-line', 3],
+  ],
 };
 
 describe('RoomScene', () => {
-  it('renders masked within-icon animations tailored to every Computer Care room without external elements', () => {
+  it('renders masked within-icon animations aligned to every Computer Care room without external elements', () => {
     for (const room of rail) {
       const wrapper = mount(RoomScene, {
         props: { room, info: sampleHero },
@@ -33,10 +62,23 @@ describe('RoomScene', () => {
       expect(frame.attributes('style')).toContain('--icon-mask: url(');
       expect(frame.find('img.care-object').exists()).toBe(true);
       expect(frame.find('svg.icon-inner').exists()).toBe(true);
-      expect(frame.find(expectedInnerSelector[room]).exists()).toBe(true);
+      for (const [selector, count] of expectedInnerCounts[room]) {
+        expect(frame.findAll(selector)).toHaveLength(count);
+      }
       // No external aura or floating outside chips around the icon.
       expect(wrapper.find('.figure-aura').exists()).toBe(false);
     }
+  });
+
+  it('scopes SVG gradient and clipPath IDs uniquely across sibling RoomScene instances', () => {
+    const wrapper = mount({
+      components: { RoomScene },
+      data: () => ({ hero: sampleHero }),
+      template: '<div><RoomScene room="cleanup" :info="hero" /><RoomScene room="privacy" :info="hero" /></div>',
+    });
+    const ids = wrapper.findAll('defs [id]').map((el) => el.attributes('id'));
+    expect(ids.length).toBeGreaterThan(0);
+    expect(new Set(ids).size).toBe(ids.length);
   });
 
   it('applies active loading class to speed up within-icon animation during a check', () => {
@@ -45,6 +87,6 @@ describe('RoomScene', () => {
     });
 
     expect(wrapper.get('.figure').classes()).toContain('is-loading');
-    expect(wrapper.find('.in-performance .sp-arc').exists()).toBe(true);
+    expect(wrapper.findAll('.in-performance .sp-arc')).toHaveLength(3);
   });
 });
