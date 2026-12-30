@@ -1,4 +1,5 @@
 //! Uses a decoder the computer already has when the bundled engine can't read a video.
+//! On macOS this uses AVFoundation, so it works in the worker's sandbox without a system FFmpeg.
 //! No program is ever looked up through the search path, and nothing is sent over the network.
 use super::{local_input, Progress, Source};
 use ff_core::{FfError, Result};
@@ -97,8 +98,7 @@ fn system_command() -> Option<Command> {
     Some(c)
 }
 
-/// Whether the computer's own FFmpeg can decode this codec.
-pub fn can_read(codec: &str) -> bool {
+fn ffmpeg_can_read(codec: &str) -> bool {
     static KNOWN: OnceLock<Vec<String>> = OnceLock::new();
     let known = KNOWN.get_or_init(|| {
         let Some(mut c) = system_command() else {
@@ -117,6 +117,15 @@ pub fn can_read(codec: &str) -> bool {
             .collect()
     });
     known.iter().any(|k| k == codec)
+}
+
+/// Whether the computer's own decoder can read this codec.
+pub fn can_read(codec: &str) -> bool {
+    #[cfg(target_os = "macos")]
+    if macos::can_read(codec) {
+        return true;
+    }
+    ffmpeg_can_read(codec)
 }
 
 fn available_bytes(dir: &Path) -> Option<u64> {
@@ -197,8 +206,7 @@ fn run_prepare(mut cmd: Command, seconds: f64, progress: &Progress<'_>) -> Resul
     Ok(())
 }
 
-/// Makes a private working copy the bundled engine can read.
-pub fn prepare(source: &Source, to: &Path, progress: &Progress<'_>) -> Result<PathBuf> {
+fn prepare_with_ffmpeg(source: &Source, to: &Path, progress: &Progress<'_>) -> Result<PathBuf> {
     let Some(mut cmd) = system_command() else {
         return Err(FfError::invalid(
             "this video needs a decoder that is not on this computer. Install FFmpeg, or choose Original as the quality",
@@ -278,5 +286,255 @@ pub fn prepare(source: &Source, to: &Path, progress: &Progress<'_>) -> Result<Pa
             let _ = fs::remove_file(&out);
             Err(e)
         }
+    }
+}
+
+/// Makes a private working copy the bundled engine can read.
+pub fn prepare(source: &Source, to: &Path, progress: &Progress<'_>) -> Result<PathBuf> {
+    #[cfg(target_os = "macos")]
+    if macos::can_read(source.codec()) {
+        match macos::prepare(source, to, progress) {
+            Ok(out) => return Ok(out),
+            Err(_) => {
+                // Fall back to a system FFmpeg copy when AVFoundation can't make one.
+            }
+        }
+    }
+    prepare_with_ffmpeg(source, to, progress)
+}
+
+#[cfg(target_os = "macos")]
+mod macos {
+    use super::*;
+    use objc2::rc::Retained;
+    use objc2_av_foundation::{
+        AVAssetReader, AVAssetReaderStatus, AVAssetReaderTrackOutput, AVAssetWriter, AVAssetWriterInput,
+        AVAssetWriterStatus, AVFileTypeMPEG4, AVFileTypeQuickTimeMovie, AVMediaTypeAudio, AVMediaTypeVideo, AVURLAsset,
+        AVVideoCodecKey, AVVideoCodecTypeAppleProRes422, AVVideoCodecTypeH264, AVVideoHeightKey, AVVideoWidthKey,
+    };
+    use objc2_core_media::CMTime;
+    use objc2_foundation::{NSDictionary, NSNumber, NSString, NSURL};
+
+    pub fn can_read(codec: &str) -> bool {
+        matches!(codec, "hevc" | "h265")
+    }
+
+    fn err() -> FfError {
+        FfError::invalid("this video could not be prepared for editing on this computer")
+    }
+
+    fn seconds(t: CMTime) -> f64 {
+        if t.timescale == 0 {
+            0.0
+        } else {
+            t.value as f64 / t.timescale as f64
+        }
+    }
+
+    fn ns(path: &Path) -> Result<Retained<NSString>> {
+        let s = path
+            .to_str()
+            .ok_or_else(|| FfError::invalid("this file name could not be read"))?;
+        Ok(NSString::from_str(s))
+    }
+
+    #[allow(deprecated)]
+    pub fn prepare(source: &Source, to: &Path, progress: &Progress<'_>) -> Result<PathBuf> {
+        check_space(source, to)?;
+        let deep = source.hdr || source.deep;
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let name = if deep {
+            format!("prepared-{n}.mov")
+        } else {
+            format!("prepared-{n}.mp4")
+        };
+        let out = to.join(name);
+        let _ = fs::remove_file(&out);
+
+        progress("preparing", 0, None);
+        unsafe {
+            let in_path = ns(&source.path)?;
+            let url = NSURL::fileURLWithPath(&in_path);
+            let asset = AVURLAsset::URLAssetWithURL_options(&url, None);
+
+            let video_type = AVMediaTypeVideo.ok_or_else(err)?;
+            let audio_type = AVMediaTypeAudio.ok_or_else(err)?;
+            let video_tracks = asset.tracksWithMediaType(video_type);
+            let video_track = video_tracks
+                .firstObject()
+                .ok_or_else(|| FfError::invalid("no video track"))?;
+
+            let out_path = ns(&out)?;
+            let out_url = NSURL::fileURLWithPath(&out_path);
+            let file_type = if deep {
+                AVFileTypeQuickTimeMovie.ok_or_else(err)?
+            } else {
+                AVFileTypeMPEG4.ok_or_else(err)?
+            };
+            let writer = AVAssetWriter::assetWriterWithURL_fileType_error(&out_url, file_type)
+                .map_err(|_| FfError::invalid("writer create failed"))?;
+
+            // Decoded frames in, encoded working copy out.
+            let pixel_key = NSString::from_str("PixelFormatType");
+            let pixel_format: u32 = if deep { 2016686640 } else { 875704438 }; // 10-bit 4:2:0 or 8-bit 4:2:0
+            let pixel_val = NSNumber::new_u32(pixel_format);
+            let v_out_keys = [&*pixel_key];
+            let v_out_vals = [&*pixel_val as &objc2::runtime::AnyObject];
+            let video_out = NSDictionary::<NSString, objc2::runtime::AnyObject>::from_slices(&v_out_keys, &v_out_vals);
+            let reader_video = AVAssetReaderTrackOutput::assetReaderTrackOutputWithTrack_outputSettings(
+                &video_track,
+                Some(&video_out),
+            );
+
+            let codec_key = AVVideoCodecKey.ok_or_else(err)?;
+            let width_key = AVVideoWidthKey.ok_or_else(err)?;
+            let height_key = AVVideoHeightKey.ok_or_else(err)?;
+            let (codec, width, height) = if deep {
+                (
+                    AVVideoCodecTypeAppleProRes422.ok_or_else(err)?,
+                    NSNumber::new_u64(source.width),
+                    NSNumber::new_u64(source.height),
+                )
+            } else {
+                (
+                    AVVideoCodecTypeH264.ok_or_else(err)?,
+                    NSNumber::new_u64(source.width),
+                    NSNumber::new_u64(source.height),
+                )
+            };
+            let keys = [codec_key, width_key, height_key];
+            let values: [&objc2::runtime::AnyObject; 3] = [
+                &*codec as &objc2::runtime::AnyObject,
+                &*width as &objc2::runtime::AnyObject,
+                &*height as &objc2::runtime::AnyObject,
+            ];
+            let settings = NSDictionary::<NSString, objc2::runtime::AnyObject>::from_slices(&keys, &values);
+            let writer_video =
+                AVAssetWriterInput::assetWriterInputWithMediaType_outputSettings(video_type, Some(&settings));
+            writer_video.setExpectsMediaDataInRealTime(false);
+            // Keep the picture turned the same way.
+            writer_video.setTransform(video_track.preferredTransform());
+
+            let reader = AVAssetReader::assetReaderWithAsset_error(&asset).map_err(|_| err())?;
+            if !reader.canAddOutput(&reader_video) || !writer.canAddInput(&writer_video) {
+                let _ = fs::remove_file(&out);
+                return Err(FfError::invalid("cannot add video"));
+            }
+            reader.addOutput(&reader_video);
+            writer.addInput(&writer_video);
+
+            // Copy sound without changing it when the container accepts it.
+            let audio_tracks = asset.tracksWithMediaType(audio_type);
+            let mut audio_pair = None;
+            if let Some(audio_track) = audio_tracks.firstObject() {
+                let reader_audio =
+                    AVAssetReaderTrackOutput::assetReaderTrackOutputWithTrack_outputSettings(&audio_track, None);
+                let descs = audio_track.formatDescriptions();
+                let hint_obj = descs.firstObject();
+                let hint = hint_obj
+                    .as_deref()
+                    .map(|o| &*(o as *const objc2::runtime::AnyObject as *const objc2_core_media::CMFormatDescription));
+                let writer_audio = AVAssetWriterInput::assetWriterInputWithMediaType_outputSettings_sourceFormatHint(
+                    audio_type, None, hint,
+                );
+                writer_audio.setExpectsMediaDataInRealTime(false);
+                if reader.canAddOutput(&reader_audio) && writer.canAddInput(&writer_audio) {
+                    reader.addOutput(&reader_audio);
+                    writer.addInput(&writer_audio);
+                    audio_pair = Some((reader_audio, writer_audio));
+                } else {
+                    // Can't pass audio through here; let the FFmpeg path try.
+                    let _ = fs::remove_file(&out);
+                    return Err(FfError::invalid("cannot pass audio"));
+                }
+            }
+
+            if !writer.startWriting() {
+                let _ = fs::remove_file(&out);
+                return Err(FfError::invalid("startWriting failed"));
+            }
+            writer.startSessionAtSourceTime(CMTime::new(0, 1));
+            if !reader.startReading() {
+                writer.cancelWriting();
+                let _ = fs::remove_file(&out);
+                return Err(FfError::invalid("startReading failed"));
+            }
+
+            let mut last = 0u32;
+            let mut video_done = false;
+            let mut audio_done = audio_pair.is_none();
+            while reader.status() == AVAssetReaderStatus::Reading && (!video_done || !audio_done) {
+                let mut did = false;
+                if !video_done && writer_video.isReadyForMoreMediaData() {
+                    match reader_video.copyNextSampleBuffer() {
+                        Some(sample) => {
+                            let t = seconds(sample.presentation_time_stamp());
+                            if source.duration > 0.0 {
+                                let p = ((t / source.duration).clamp(0.0, 1.0) * 1000.0) as u32;
+                                if p != last {
+                                    last = p;
+                                    progress("preparing", p, Some(1000));
+                                }
+                            }
+                            if !writer_video.appendSampleBuffer(&sample) {
+                                reader.cancelReading();
+                                writer.cancelWriting();
+                                let _ = fs::remove_file(&out);
+                                return Err(FfError::invalid("append video failed"));
+                            }
+                            did = true;
+                        }
+                        None => {
+                            writer_video.markAsFinished();
+                            video_done = true;
+                            did = true;
+                        }
+                    }
+                }
+
+                if let Some((ref ra, ref wa)) = audio_pair {
+                    if !audio_done && wa.isReadyForMoreMediaData() {
+                        match ra.copyNextSampleBuffer() {
+                            Some(sample) => {
+                                if !wa.appendSampleBuffer(&sample) {
+                                    reader.cancelReading();
+                                    writer.cancelWriting();
+                                    let _ = fs::remove_file(&out);
+                                    return Err(err());
+                                }
+                                did = true;
+                            }
+                            None => {
+                                wa.markAsFinished();
+                                audio_done = true;
+                                did = true;
+                            }
+                        }
+                    }
+                }
+
+                if !did {
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+            }
+
+            if !video_done {
+                writer_video.markAsFinished();
+            }
+            if let Some((_, ref wa)) = audio_pair {
+                if !audio_done {
+                    wa.markAsFinished();
+                }
+            }
+
+            // Drain status.
+            let ok = writer.finishWriting();
+            if !ok || writer.status() != AVAssetWriterStatus::Completed {
+                let _ = fs::remove_file(&out);
+                return Err(FfError::invalid("finishWriting failed"));
+            }
+            let _ = reader.status();
+        }
+        Ok(out)
     }
 }
