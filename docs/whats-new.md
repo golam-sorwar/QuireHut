@@ -7,8 +7,13 @@
 <AvailabilityNotice min="1.3.1" />
 
 - **Spreadsheet Studio:** Text you are still typing stays in its own row. Sorting and filtering wait until you finish the cell.
-- **Document Studio:** Page numbers set to **Outside, for a book** keep the header and footer on even pages.
-- **Closing the app:** QuireHut asks about unsaved work again after a quick note could not be saved.
+- **Spreadsheet Studio:** Making ordinary cells of a table also takes away its slicers and its link to a source. Very long groups keep their levels.
+- **Document Studio:** Page numbers set to **Outside, for a book** keep the header and footer on even pages. Later sections keep their own way of counting.
+- **Document Studio:** A section break after a cover page can be saved, and editing a header keeps its content controls.
+- **Closing the app:** An open quick note is saved before an update or a Quit from a menu. QuireHut asks about unsaved work again after a note could not be saved.
+- **Notes & Reminders:** Use the tools of a picture or a link from the keyboard. An import says what it shortened.
+- **History:** **Clear history** says that saved spreadsheet views go too. **Clear private notes** leaves them alone.
+- **Email Sandbox:** Messages with comments that never close open quickly.
 
 ## New in 1.3.0 {#new-in-1-3-0}
 
