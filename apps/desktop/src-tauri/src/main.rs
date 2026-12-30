@@ -139,7 +139,8 @@ async fn ready(app: App<'_>, waiting: State<'_, Waiting>, window: WebviewWindow)
 async fn leave(app: tauri::AppHandle) -> bool {
     let leaving = app.state::<Leaving>();
     let ends = leaving.agreed(quick::finish(&app)).await;
-    if ends {
+    // An update may have begun while the note was saved. It starts QuireHut again by itself.
+    if ends && !updates::installing(&app) {
         app.exit(0);
     }
     ends

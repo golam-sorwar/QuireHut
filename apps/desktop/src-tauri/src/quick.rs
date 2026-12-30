@@ -37,11 +37,19 @@ impl Answers {
     fn ends(&self) {
         self.change(|a| a.saving = a.saving.saturating_sub(1));
     }
-    /// It is still open after the wait. True when it was silent twice in a row, so that waiting again is useless.
-    fn stuck(&self) -> bool {
+    /// A request begins. Tells whether an earlier one had already ended without an answer.
+    fn asked(&self) -> bool {
         self.change(|a| {
-            let silent = !a.heard && a.saving == 0;
-            std::mem::replace(&mut a.silent, silent) && silent
+            a.heard = false;
+            a.silent
+        })
+    }
+    /// It is still open after the wait. True when it was silent twice in a row, so that waiting again is useless.
+    /// Requests at the same time, such as a double click, are one: only what was known `before` counts.
+    fn stuck(&self, before: bool) -> bool {
+        self.change(|a| {
+            a.silent = !a.heard && a.saving == 0;
+            before && a.silent
         })
     }
 }
@@ -60,7 +68,7 @@ async fn kept(answers: &Answers, ask: impl FnOnce(), gone: impl Fn() -> bool, tr
     if gone() {
         return Kept::Gone;
     }
-    answers.change(|a| a.heard = false);
+    let before = answers.asked();
     ask();
     for _ in 0..tries {
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -68,7 +76,7 @@ async fn kept(answers: &Answers, ask: impl FnOnce(), gone: impl Fn() -> bool, tr
             return Kept::Gone;
         }
     }
-    if answers.stuck() {
+    if answers.stuck(before) {
         Kept::Stuck
     } else {
         Kept::Held
@@ -135,6 +143,8 @@ fn open(app: &AppHandle) {
         let _ = w.set_focus();
         return;
     }
+    // What an earlier window left unanswered says nothing about this one.
+    app.state::<Answers>().change(|a| a.silent = false);
     // The small window has no settings of its own, only the look of the large one.
     let look = settings(app).and_then(|s| s["theme"].as_str().map(str::to_owned));
     let address = format!("index.html?window={LABEL}&theme={}", look.unwrap_or_default());
@@ -255,6 +265,20 @@ mod tests {
         assert_eq!((ask(), ask()), (Kept::Held, Kept::Held));
         answers.ends();
         assert_eq!((ask(), ask()), (Kept::Held, Kept::Stuck));
+    }
+
+    #[test]
+    fn two_requests_at_once_count_as_one_for_a_note_window_that_is_busy() {
+        let answers = Answers::default();
+        let twice = block_on(async {
+            tokio::join!(
+                kept(&answers, || (), || false, 2),
+                kept(&answers, || (), || false, 4)
+            )
+        });
+        assert_eq!(twice, (Kept::Held, Kept::Held));
+        // A person who asks again after that has seen it stay open.
+        assert_eq!(block_on(kept(&answers, || (), || false, 1)), Kept::Stuck);
     }
 
     #[test]

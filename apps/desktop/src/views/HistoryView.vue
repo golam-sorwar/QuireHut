@@ -10,6 +10,7 @@ import { call } from '@/lib/bridge';
 import { bytes, plural } from '@/lib/format';
 import { history, pickAndOpen, refreshHistory, reopen, report, saveSettings, settings } from '@/lib/store';
 import { byDay } from '@/lib/history';
+import { clearedHistory } from '@/editor/lastPlace';
 const query = ref(''),
   only = ref<'all' | 'opened' | 'saved'>('all'),
   asking = ref(false);
@@ -33,7 +34,12 @@ async function forget(h: HistoryItem) {
 }
 async function clear() {
   asking.value = false;
-  await call('clearHistory').catch(report);
+  try {
+    await call('clearHistory');
+    clearedHistory.value++;
+  } catch (e) {
+    report(e);
+  }
   await refreshHistory();
 }
 onMounted(refreshHistory);

@@ -1,6 +1,8 @@
 import { flushPromises, mount } from '@vue/test-utils';
 import { beforeEach, expect, it, vi } from 'vitest';
 import SavedViews from '@/spreadsheet/SavedViews.vue';
+import { clearedHistory } from '@/editor/lastPlace';
+import { settings } from '@/lib/store';
 import { useKept } from '@/spreadsheet/kept';
 import { newName, readViews, said, same, saved, shown, type SavedView } from '@/spreadsheet/views';
 import type { MenuEntry } from '@/components/work/action';
@@ -18,6 +20,26 @@ beforeEach(() => {
   });
 });
 const rome = [{ col: 1, op: 'equals', value: 'Rome' }];
+
+it('does not write deleted views back while the spreadsheet stays open', async () => {
+  const views = { List: [{ id: 'a', name: 'Only Rome', filters: rome, sort: [], columns: null, headings: { 1: 'City' } }] };
+  const ways = [
+    () => clearedHistory.value++,
+    () => (settings.keepRecents = false),
+    // Turning it on again deletes nothing.
+  ];
+  for (const deleted of ways) {
+    store = { views };
+    const kept = useKept(file);
+    await kept.ready;
+    expect(kept.data.value).toEqual({ views });
+    store = null;
+    deleted();
+    settings.keepRecents = true;
+    await kept.set('numbers', 'comma');
+    expect(store).toEqual({ numbers: 'comma' });
+  }
+});
 
 it('keeps a view by the columns of the file and finds them again when one is hidden', () => {
   const v = saved([{ col: 2, op: 'greater', value: '5' }], [{ col: 1, desc: true }], [1, 3], ['City', 'Amount']);

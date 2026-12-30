@@ -1,5 +1,7 @@
-import { computed, ref, shallowRef } from 'vue';
+import { computed, ref, shallowRef, watch } from 'vue';
+import { clearedHistory } from '@/editor/lastPlace';
 import { call } from '@/lib/bridge';
+import { settings } from '@/lib/store';
 import type { OpenedFile } from '@/bindings/OpenedFile';
 import { readViews, type SavedView } from './views';
 
@@ -9,6 +11,14 @@ export function useKept(file: OpenedFile) {
   /** Whether it is there again when the file is opened the next time. */
   const lasting = ref(true);
   let writes: Promise<unknown> = Promise.resolve();
+  // Deleted with the history. Otherwise the next change in this open file would write everything back.
+  watch(
+    [clearedHistory, () => settings.keepRecents],
+    ([, keeps], [, kept]) => {
+      if (!keeps || kept) data.value = {};
+    },
+    { flush: 'sync' },
+  );
   const send = (act: 'read' | 'save', more = {}) =>
     call('runTool', { kind: 'sheet.kept', handles: [file.handle], params: { act, ...more } });
   /** Done once the settings of the file are there, also when reading them failed. */
