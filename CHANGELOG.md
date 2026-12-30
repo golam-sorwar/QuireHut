@@ -7,6 +7,8 @@
 - If recovery copies cannot be cleared, QuireHut warns you and tries to restore the previous setting. Some copies may already be gone.
 - Browser trials: retry an unconfirmed article or draft without making a second document. Return to the open Studio document without replacing your edits. Browser stops offering it when you close it in Studio.
 - Browser trials: if Browser loses contact with QuireHut, paste your writing into another document and save it before closing Browser.
+- Computer Care: reviewed extra copies, app leftovers and project builds can now move from Recovery to your system Trash after verifying that kept originals stay in place. Space returns once you empty Trash, and QuireHut offers to open it without ever emptying it.
+- Computer Care: compiled scripts and browser page caches now free space with one confirm button instead of typing DELETE, while package downloads keep typed DELETE. Safety Net adds an optional 7- or 30-day automatic release for rebuildable caches, faster batch moves, Windows browser block-file cache support when closed, and an editor activity check that ignores unrelated processes.
 
 ## 1.3.2 · Protect unfinished work and local services
 
@@ -19,8 +21,6 @@
 - Keep saved Browser data when disabling Browser or resetting feature settings. Reset leaves Browser off. Writing Assistant remains independently available for offline edits in Markdown Studio.
 - Show eligible older bookmarks without rewriting a list that contains hidden addresses. Skip duplicate address suggestions when moving through them with the arrow keys.
 - Keep shortcuts working after switching from a page to a blank tab in the Linux trial. Skip Wikipedia’s language and page menus when Reader Mode recognises the article layout.
-- Computer Care: reviewed extra copies, app leftovers and project builds can now move from Recovery to your system Trash after verifying that kept originals stay in place. Space returns once you empty Trash, and QuireHut offers to open it without ever emptying it.
-- Computer Care: compiled scripts and browser page caches now free space with one confirm button instead of typing DELETE, while package downloads keep typed DELETE. Safety Net adds an optional 7- or 30-day automatic release for rebuildable caches, faster batch moves, Windows browser block-file cache support when closed, and an editor activity check that ignores unrelated processes.
 - Computer Care: the large picture of each section moves gently inside its own outline. It stays still when your system asks for less motion.
 - Keep values visible in Markdown Studio when a Reader table has fewer headings than columns. Send unusually sparse tables as lists so the preview still shows the rest of the article.
 - Reuse the open Markdown document when sending the same loaded Reader article twice. Show whether Studio opened the text and whether it kept a recovery copy.
