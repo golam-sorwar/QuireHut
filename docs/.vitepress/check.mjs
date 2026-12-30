@@ -4,9 +4,9 @@ import { join } from 'node:path'
 import MiniSearch from 'minisearch'
 import config from './config.mjs'
 import { everyday, technical } from './audience.mjs'
-import { capabilities, unsupportedTopics } from './theme/catalog.js'
+import { CURRENT_VERSION, capabilities, isInRelease, longDate, unsupportedTopics } from './theme/catalog.js'
 import { searchCatalog } from './theme/featureSearch.js'
-import { normalizeSearchQuery, plain, preferTool } from './theme/search.js'
+import { groups, normalizeSearchQuery, notYet, plain, preferTool, sectionOf } from './theme/search.js'
 import { href, sections } from './theme/nav.js'
 
 const dist = '.vitepress/dist'
@@ -111,15 +111,66 @@ const everydayQueries = [
   ['Computer Care', '/guides/computer-care.html#space-map-and-duplicates'],
   ['Mac Intel', '/start.html#install-on-macos']
 ]
-for (const [query, expectedId] of everydayQueries) {
+// Search exactly as SearchBox.vue does.
+const read = sectionOf(index)
+function searchSite(query) {
   const normalized = normalizeSearchQuery(query)
   let hits = index.search(normalized, { combineWith: 'AND' })
   if (!hits.length) hits = index.search(normalized)
-  const top = preferTool(hits, normalized)[0]?.id
+  return preferTool(hits, normalized, read)
+}
+for (const [query, expectedId] of everydayQueries) {
+  const top = searchSite(query)[0]?.id
   if (top !== expectedId) {
     throw new Error(`Expected search "${query}" to lead to ${expectedId}, got ${top ?? 'nothing'}`)
   }
 }
+
+// What people come for. Both searches must open the same section, and the section must be about it.
+// [what someone types, the entry in the list of features, the section, words that must be there]
+const journeys = [
+  ['Compress PDF to 500KB', 'compress-pdf', '/guides/pdfs.html#compress-a-pdf-to-500-kb', ['500 KB', 'Compress PDF']],
+  ['Edit PDF text', 'edit-pdf', '/guides/pdfs.html#edit-a-pdf', ['Edit']],
+  ['Protect PDF', 'protect-pdf', '/guides/pdfs.html#check-and-protect', ['Protect PDF', 'password']],
+  ['Sign PDF', 'fill-sign-pdf', '/guides/pdfs.html#fill-and-sign-a-pdf', ['signature', 'Sign with a certificate']],
+  ['PDF to Excel', 'pdf-to-excel', '/guides/pdfs.html#convert-a-pdf-table-to-excel', ['Excel']],
+  ['Word to PDF', 'pdf-office-convert', '/guides/pdfs.html#convert-pdfs-and-office', ['Documents to PDF', 'Word']],
+  ['Scan document', 'scan-from-device', '/guides/images-scans.html#scan-from-a-device', ['scanner', 'Windows']],
+  ['Remove background', 'remove-background-enlarge', '/guides/images-scans.html#remove-background-and-enlarge', ['Remove background']],
+  ['Crop image', 'compress-convert-image', '/guides/images-scans.html#compress-and-clean-photos', ['Crop image']],
+  ['Trim video', 'video-audio-tools', '/guides/media-capture.html#convert-video-or-extract-audio', ['remove on the timeline']],
+  ['Record screen', 'screen-capture-mic', '/guides/media-capture.html#capture-screenshots-and-record-your-screen', ['Start recording']],
+  ['Record computer sound', 'record-computer-audio', '/guides/media-capture.html#platform-recording-differences', ['computer sound', 'Windows', 'macOS', 'Linux']],
+  ['Compare spreadsheets', 'spreadsheet-studio', '/guides/spreadsheets.html#compare-spreadsheets-offline', ['Compare two files']],
+  ['Spreadsheet Studio', 'spreadsheet-studio', '/guides/spreadsheets.html#compare-spreadsheets-offline', ['Spreadsheet Studio']],
+  ['Data Studio', 'spreadsheet-studio', '/guides/spreadsheets.html#compare-spreadsheets-offline', ['Spreadsheet Studio']],
+  ['API Studio', 'api-studio', '/developer-tools.html#api-studio', ['Send']],
+  ['request editor', 'api-studio', '/developer-tools.html#api-studio', ['Send']],
+  ['JSON Studio', 'json-studio', '/developer-tools.html#json-studio', ['JSON']],
+  ['Browser', 'browser-writing', '/help.html#browser-and-writing-assistant', ['Browser']],
+  ['Writing Assistant', 'browser-writing', '/help.html#browser-and-writing-assistant', ['writing']]
+]
+for (const [query, id, target, words] of journeys) {
+  const feature = searchCatalog({ query }).supported[0]
+  if (feature?.id !== id) throw new Error(`The list of features answers "${query}" with ${feature?.id ?? 'nothing'} instead of ${id}`)
+  if (href(feature.link) !== target) throw new Error(`The feature for "${query}" opens ${href(feature.link)} instead of ${target}`)
+  const top = searchSite(query)[0]
+  if (top?.id !== target) throw new Error(`Search "${query}" leads to ${top?.id ?? 'nothing'} instead of ${target}`)
+  if (groups([top], technical)[0]?.rows[0]?.id !== target) throw new Error(`Search does not show the section for "${query}"`)
+  const text = plain(top.titles.join(' ') + ' ' + top.title + ' ' + top.text).toLowerCase()
+  for (const word of words) {
+    if (!text.includes(word.toLowerCase())) throw new Error(`The section for "${query}" does not mention "${word}"`)
+  }
+}
+// What it cannot do is said first, in both searches, and never offered as a feature.
+for (const [query, id, target] of [
+  ['7z', '7z-archives', '/limitations.html#not-available'],
+  ['HEVC', 'hevc-convert', '/limitations.html#video-sound-and-recording']
+]) {
+  if (searchCatalog({ query }).unsupportedNotices[0]?.id !== id || notYet(query)?.id !== id) throw new Error(`No notice that ${query} is not supported`)
+  if (searchSite(query)[0]?.id !== target) throw new Error(`Search "${query}" should lead to ${target}`)
+}
+console.log('Verified', journeys.length + 2, 'search journeys in both searches')
 
 // Automatically verify every historical anchor recorded from origin/main plus newly introduced key anchors.
 const historicalAnchors = JSON.parse(readFileSync('.vitepress/historical-anchors.json', 'utf8'))
@@ -135,11 +186,11 @@ for (const [file, ids] of Object.entries(historicalAnchors)) {
   }
 }
 const extraAnchors = {
-  'tools.html': ['tool-guides', 'pdfs-and-forms', 'compress-a-pdf-to-500-kb', 'pictures-and-scans', 'data-studio', 'compare-spreadsheets-offline', 'markdown-studio', 'capture-and-media', 'quirehut-computer-care', 'files-and-automation', 'upcoming-in-1-3-0'],
+  'tools.html': ['tool-guides', 'pdfs-and-forms', 'compress-a-pdf-to-500-kb', 'pictures-and-scans', 'data-studio', 'compare-spreadsheets-offline', 'markdown-studio', 'capture-and-media', 'quirehut-computer-care', 'files-and-automation', 'focused-module-guides'],
   'formats.html': ['video-and-audio'],
-  'whats-new.html': ['current-public-release-v1-1-0', 'upcoming-1-3-0'],
+  'whats-new.html': ['new-in-1-3-0', 'new-in-1-1-0', 'how-to-stay-up-to-date'],
   'guides/pdfs.html': ['compress-a-pdf-to-500-kb', 'edit-a-pdf', 'redact-a-pdf', 'fill-and-sign-a-pdf', 'merge-pdfs', 'convert-pdfs-and-office', 'convert-a-pdf-table-to-excel', 'check-and-protect', 'print-documents'],
-  'guides/spreadsheets.html': ['edit-workbooks', 'compare-spreadsheets-offline', 'upcoming-spreadsheet-studio'],
+  'guides/spreadsheets.html': ['edit-workbooks', 'compare-spreadsheets-offline'],
   'guides/documents.html': ['edit-word-document', 'letters-and-compare'],
   'guides/notes.html': ['local-notes', 'tasks-and-imports'],
   'guides/images-scans.html': ['make-a-scan-searchable', 'scan-from-a-device', 'resize-an-image', 'compress-and-clean-photos'],
@@ -205,7 +256,6 @@ const searchAssertions = [
   ['Protect PDF', 'all', false, r => r.supported[0]?.link === '/guides/pdfs#check-and-protect', 'Protect PDF must open #check-and-protect'],
   ['Password', 'all', false, r => r.supported[0]?.link === '/guides/pdfs#check-and-protect', 'Password must open #check-and-protect'],
   ['API Studio', 'all', false, r => r.supported[0]?.id === 'api-studio' && r.supported[0]?.link === '/developer-tools#api-studio', 'API Studio must be discoverable in latest suite'],
-  ['API Studio', 'all', true, r => r.supported.length === 0 && r.upcomingMatches.some(u => u.id === 'api-studio'), 'API Studio must be flagged as requiring 1.3.0 when filtering to v1.1.0 download'],
   ['computer sound', 'macos', false, r => r.supported.length === 0 && r.unavailableForPlatform.some(u => u.id === 'record-computer-audio'), 'computer sound on macOS must be flagged unavailable'],
   ['redact', 'all', false, r => r.supported[0]?.id === 'redact-pdf' && r.supported[0]?.link === '/guides/pdfs#redact-a-pdf', 'redact must open #redact-a-pdf'],
   ['print', 'all', false, r => r.supported[0]?.id === 'print-pdf' && !r.supported.some(c => c.id === 'ocr-scans'), 'print must exclude OCR'],
@@ -220,9 +270,88 @@ for (const [q, platform, releaseOnly, checkFn, msg] of searchAssertions) {
   const res = searchCatalog({ query: q, platform, category: 'all', releaseOnly })
   if (!checkFn(res)) throw new Error(`Feature search regression failed: ${msg}`)
 }
+// Whether something can be downloaded depends only on the version in release-assets.json. Fixed versions keep
+// these checks true for every later release.
+const planned = {
+  ...capabilities.find(item => item.id === 'api-studio'), id: 'made-up', name: 'Made-up Studio',
+  appTools: ['Made-up Studio'], legacyAliases: [], keywords: ['made up'], minVersion: '99.0.0'
+}
+const availability = [
+  // [version of the download, what is looked for, in the download, version it needs]
+  ['1.1.0', 'API Studio', false, '1.3.0'],
+  ['1.1.0', 'Compress PDF', true, null],
+  ['1.2.9', 'Document Studio', false, '1.3.0'],
+  ['1.3.0', 'API Studio', true, null],
+  ['1.3.0', 'Document Studio', true, null],
+  ['1.3.0', 'Notes & Reminders', true, null],
+  ['1.3.0', 'Spreadsheet Studio', true, null],
+  ['1.10.0', 'API Studio', true, null],
+  ['2.0.0', 'API Studio', true, null],
+  ['2.0.0', 'Made-up Studio', false, '99.0.0'],
+  ['99.0.0', 'Made-up Studio', true, null]
+]
+for (const [version, query, there, needs] of availability) {
+  const items = [...capabilities, planned]
+  const all = searchCatalog({ query, version, items }).supported[0]
+  const only = searchCatalog({ query, version, items, releaseOnly: true })
+  const said = version + ' and ' + query
+  if (!all || all.inCurrentRelease !== there || all.requiresVersion !== needs) throw new Error('Wrong availability for ' + said)
+  if (there ? only.supported[0]?.id !== all.id : only.supported.some(item => item.id === all.id) || only.upcomingMatches[0]?.id !== all.id) {
+    throw new Error('The filter for the download is wrong for ' + said)
+  }
+}
+for (const cap of capabilities) {
+  if (cap.minVersion && !/^\d+\.\d+\.\d+$/.test(cap.minVersion)) throw new Error('Unusual minVersion of ' + cap.id)
+  const shown = searchCatalog({ query: cap.name }).supported.find(item => item.id === cap.id)
+  if (!shown || shown.inCurrentRelease !== isInRelease(cap.minVersion) || Boolean(shown.requiresVersion) === isInRelease(cap.minVersion)) {
+    throw new Error('Published and unpublished are mixed up for ' + cap.id)
+  }
+}
+
+// Which version is current, or still to come, may only come from release-assets.json. Written by hand it is
+// wrong after the next release, as in "Upcoming in 1.3.0" when 1.3.0 is out. This never depends on the
+// present version, so a new release can't break it. History such as "New in 1.3.0" is fine.
+const status = String.raw`(?:current(?:ly)?|latest|newest|upcoming|coming(?: soon)?|arriv(?:es?|ing)|in development|planned|not yet|not available|requires?|included in|ships? in|available in|preview|download)`
+// Only versions of QuireHut count, not those of the parts it uses.
+const own = [...readFileSync('../CHANGELOG.md', 'utf8').matchAll(/^## (\d+\.\d+\.\d+)/gm)].map(match => match[1])
+for (const version of ['1.1.0', '1.3.0']) if (!own.includes(version)) throw new Error('CHANGELOG.md does not list ' + version)
+const number = `\\*{0,2}v?(?:${own.join('|').replaceAll('.', '\\.')})\\b`
+const byHand = new RegExp(`\\b${status}\\b[^.\\n|]{0,40}?(?<![\\w.])${number}|(?<![\\w.])${number}[^.\\n|]{0,40}?\\b${status}\\b`, 'i')
+for (const text of ['Upcoming in version 1.3.0', 'the current **v1.1.0** release', 'Requires 1.3.0', '1.3.0 is in development', 'Included in **v1.1.0**']) {
+  if (!byHand.test(text)) throw new Error('The check for hand-written release status misses: ' + text)
+}
+for (const text of ['## New in 1.3.0', 'Fixed in 1.3.1', 'The work on 1.2.0 was never published']) {
+  if (byHand.test(text)) throw new Error('The check for hand-written release status refuses: ' + text)
+}
+const theme = readdirSync('.vitepress/theme').filter(name => /\.(?:vue|js)$/.test(name)).map(name => '.vitepress/theme/' + name)
+const handWritten = ['../README.md', '.vitepress/metadata.mjs', ...theme, ...[...everyday, ...technical, 'index'].map(name => name + '.md')]
+for (const name of new Set(handWritten)) {
+  let fenced = false
+  readFileSync(name, 'utf8').split('\n').forEach((line, i) => {
+    if (line.startsWith('```')) fenced = !fenced
+    if (fenced) return
+    // Addresses, code and the version a notice waits for are not statements.
+    const prose = line.replace(/\]\([^)]*\)/g, ']').replace(/https?:\S+/g, '').replace(/<AvailabilityNotice\b[^>]*>/g, '').replace(/\{#[^}]*\}/g, '').replace(/minVersion: '[^']*'/g, '')
+    const found = prose.match(byHand)
+    if (found) throw new Error(`${name}:${i + 1} says by hand “${found[0].trim()}”. Use minVersion or <AvailabilityNotice min="…" /> instead (docs/developers.md)`)
+  })
+}
+// A notice that can no longer show is left over.
+const notes = pages.get('whats-new.html')
+for (const [, version] of readFileSync('whats-new.md', 'utf8').matchAll(/<AvailabilityNotice min="([^"]+)"/g)) {
+  if (notes.includes('comes with version ' + version) === isInRelease(version)) throw new Error('What’s new is wrong about ' + version)
+}
+if (!new RegExp('<strong[^>]*>v' + CURRENT_VERSION.replaceAll('.', '\\.') + '</strong> is the current download').test(notes)) throw new Error('What’s new does not name the present download')
+console.log('Verified release status for', availability.length, 'version and feature pairs, and no hand-written status')
 console.log('Verified', historicalChecked, 'historical anchors,', appToolNames.size, 'implemented app tools (100% coverage),', capabilities.length + unsupportedTopics.length, 'catalog entries and', searchAssertions.length, 'feature search regression checks')
 // Verify every top-level section overview is reachable in desktop navigation and wired in mobile navigation.
 const homeHtml = pages.get('index.html')
+// The logo is square on every page, so it can't look squeezed.
+for (const [file, html] of pages) {
+  for (const [img] of html.matchAll(/<img\b[^>]*quirehut\.png[^>]*>/g)) {
+    if (img.match(/\swidth="(\d+)"/)?.[1] !== img.match(/\sheight="(\d+)"/)?.[1]) throw new Error('The logo is not square in ' + file)
+  }
+}
 const desktopNav = homeHtml.match(/<nav class="q-nav"[^>]*>.*?<\/nav>/s)?.[0] ?? ''
 const navScreenSource = readFileSync('.vitepress/theme/NavScreen.vue', 'utf8')
 if (!navScreenSource.includes('href(section.link)')) {
@@ -312,7 +441,7 @@ if (releaseAssets.releaseUrl !== releases + 'tag/' + releaseAssets.tag ||
     !startHtml.includes('href="' + releaseAssets.releaseUrl + '"') ||
     !startHtml.includes('href="' + releaseAssets.checksumsUrl + '"') ||
     !startHtml.includes('>' + releaseAssets.tag + '</span>') ||
-    !startHtml.includes('Published ' + releaseAssets.publishedAt)) {
+    !new RegExp(`Published <time datetime="${releaseAssets.publishedAt}"[^>]*>${longDate(releaseAssets.publishedAt)}</time>`).test(startHtml)) {
   throw new Error('The download page and release metadata disagree')
 }
 const anchors = [...startHtml.matchAll(/<a\s([^>]+)>(.*?)<\/a>/gs)]
@@ -368,8 +497,8 @@ console.log('Verified', urls.length, 'sitemap entries, page metadata, applicatio
 const inside = /\b(crates|apps)\/|\bcargo\b|quirehut-cli|\bSMTP\b|\bAPI\b|\bloopback\b|\b[MG]iB\b|127\.0\.0\.1|\bworker\b|\bnode scripts\b|\bcodecs?\b|\bSQLite\b/
 for (const name of everyday) {
   readFileSync(name + '.md', 'utf8').split('\n').forEach((line, i) => {
-    // The address of a link is not prose.
-    const found = line.replace(/\]\([^)]*\)/g, ']').match(inside)
+    // The address of a link is not prose. API Studio is the name people see in the app; API alone stays refused.
+    const found = line.replace(/\]\([^)]*\)/g, ']').replace(/\bAPI Studio\b/g, '').match(inside)
     if (found) {
       throw new Error(name + '.md:' + (i + 1) + ' says “' + found[0] + '”. Move technical details to a technical page (see audience.mjs)')
     }

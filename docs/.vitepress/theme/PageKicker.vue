@@ -5,8 +5,8 @@ import Icon from './Icon.vue'
 
 const kickers = {
   help: ['book', 'User guides'],
-  tools: ['layers', 'Features & guides'],
-  'whats-new': ['layers', 'Releases & roadmap'],
+  tools: ['layers', 'Features'],
+  'whats-new': ['layers', 'Versions'],
   developers: ['code', 'For developers'],
   'developer-tools': ['code', 'Desktop guide'],
   privacy: ['lock', 'Privacy'],

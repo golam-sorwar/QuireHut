@@ -1,13 +1,13 @@
 # Local models for translation and pictures
 
-Three things need trained models: translating, enlarging or cleaning pictures, and removing backgrounds. The model for backgrounds comes with the application. The others are optional and added by you. QuireHut does not download these models for you.
+Three things need trained models: translating, enlarging or cleaning pictures, and removing backgrounds. The models for backgrounds and enlarging come with the application. Only translation needs files that you add. QuireHut does not download them for you.
 
 ## Getting them
 
 On a computer with a connection and Node.js 22 or later:
 
 ```sh
-node scripts/models.mjs bundle my-models en-de de-en restore
+node scripts/models.mjs bundle my-models en-de de-en
 ```
 
 This fetches the chosen models, compares each file with the digest in `crates/core/assets/components.tsv`, and writes the licences beside them. Copy the folder to the other computer and choose **Settings › Extras › Add a folder…**, or run `quirehut-cli components add my-models`.
@@ -66,7 +66,7 @@ Expect useful everyday sentences between large European languages. Bengali and H
 
 A picture is worked on in squares of 192 pixels that overlap, so memory does not grow with the work. Results are 1, 2 or 4 times the size. **Fine detail is made up.** Letters that cannot be read before may come out as other letters, and faces may change. Every result carries that note, and the tool is not offered for identity photos. Animations are refused.
 
-It is slow without a graphics card: about 2 minutes of processor time for each million pixels of the original, spread over up to four cores, with about 150 MB of memory for the work itself.
+It uses only the processor and is slow: about 2 minutes of processor time for each million pixels of the original, spread over up to four cores, with about 150 MB of memory for the work itself.
 
 ## Questions and overviews
 

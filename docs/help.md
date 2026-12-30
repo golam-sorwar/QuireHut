@@ -14,7 +14,7 @@ On **Home**, choose **Open files…**, drop a file on the window or press **Ctrl
 
 Right-click a supported file in your file manager and choose **Open with → QuireHut**. On Mac, you can also Control-click in Finder. If QuireHut is already your default for that kind of file, double-click it. If QuireHut is missing from the menu, use **Open files…**.
 
-PDFs and pictures open in separate tabs. Markdown files open in **Markdown Studio** (drop a picture on the open note or Markdown source to insert it). CSV, TSV, XLSX, XLSM and ODS files open in [Spreadsheet Studio](#data-studio). Word files, presentations, web pages and plain text open in [Document Studio](#document-studio). *(In v1.1.0, opening Office or spreadsheet files from **Open files…** opens **Documents to PDF**; open **Data Studio** directly for table work.)* Search for **Word to PDF** or **Excel to PDF** to convert directly. Video and audio files go to their conversion tools so you can review settings before starting. Opening more than five files offers **Batch** or opening all.
+PDFs and pictures open in separate tabs. Markdown files open in **Markdown Studio** (drop a picture on the open note or Markdown source to insert it). CSV, TSV, XLSX, XLSM and ODS files open in [Spreadsheet Studio](#data-studio). Word files, presentations, web pages and plain text open in [Document Studio](#document-studio). Search for **Word to PDF** or **Excel to PDF** to convert directly. Video and audio files go to their conversion tools so you can review settings before starting. Opening more than five files offers **Batch** or opening all.
 
 Check the suggested tool, file, format and size before running. If a word was missed or the results are unexpected, search by tool name or browse **All tools**. For a visible signature, search for “add my signature”. For a digital signature with a certificate, choose **Sign with a certificate**. You can fill existing fields in **Fill & Sign**.
 
@@ -26,7 +26,7 @@ The sidebar is **Home**, **All tools** and **History**, with **Settings** at the
 
 ![QuireHut home and tool shortcuts](screenshots/home-light.webp)
 
-Try **bank statement** in search to reach **PDF to Excel**. For **remove duplicates**, start in **Spreadsheet Studio** *(Data Studio in v1.1.0)*. With history on, you can reopen recent CSV and Excel files there. A tool tab shows the file name or the number of files.
+Try **bank statement** in search to reach **PDF to Excel**. For **remove duplicates**, start in **Spreadsheet Studio**. With history on, you can reopen recent CSV and Excel files there. A tool tab shows the file name or the number of files.
 
 ### Save and find a copy
 
@@ -216,7 +216,7 @@ Choose an app to explore **Overview**, **Files**, **Startup** and **Remove**. Lo
 
 In **Apps → Compare apps**, select up to eight apps to check for shared helpers or data. Check running names for signs of activity. Matching names are clues. They cannot prove who owns a file or which app is running.
 
-1. Choose **Apps → Uninstall apps**. Select the installed app and choose **Review uninstall**. Check the name, installation scope and method. Save your work, back up data you need and quit the app and its helpers.
+1. Open **Apps → Your apps**. Select the app, open **Remove** and choose **Review uninstall**. Check the name, installation scope and method. Save your work, back up data you need and quit the app and its helpers.
 2. For direct removal, check the impact and tick the confirmation. Confirm **Move to Trash** on a Mac. Windows Installer and Flatpak also require the exact app name. Confirm within five minutes. When direct removal is unavailable, choose **Show in Finder** or **Show app folder** if offered. Otherwise use **Open app manager** or **Continue manually** and follow your operating system or publisher’s instructions. Keep the same review open.
 3. Finish any installer prompts. Choose **Verify removal** in that review before changing the selection. If the result is uncertain, check the system’s app list before trying again. A request can still be in progress.
 
@@ -243,7 +243,7 @@ If the reviewed app is absent from the checked locations, **Check leftovers** ma
 
 Open **Speed** for a short observation. The ten busiest groups are only part of the measured programs. A sustained warning needs several readings. In **Speed**, open **Just now** to compare recent samples. In **Running apps**, compare processor and memory use. Take another reading to see what changed. Apps with the same name can appear together. A short check can miss a spike.
 
-In **Speed → See what’s busy**, choose **Start checking** and **Mark slowdown** to compare processor use and active workers before and after a delay. The timeline compares processor use, available memory, free space on the temporary drive and power when measured. The processor chart needs two readings. Choose **Keep for comparison** to compare another run. Choose **Free unused previews** to release idle previews. Files load again when you return to them. Open **Adjust job speed** to preview a change before choosing **Save speed**. Active files continue. You can restore the previous choice here until the speed changes again or the tab closes.
+In **Speed → See what’s busy**, choose **Start checking**, then **It was slow just now** when it happens, to compare processor use and active workers before and after a delay. The timeline compares processor use, available memory, free space on the temporary drive and power when measured. The processor chart needs two readings. Choose **Keep for comparison** to compare another run. Choose **Free unused previews** to release idle previews. Files load again when you return to them. Open **Adjust job speed** to preview a change before choosing **Save speed**. Active files continue. You can restore the previous choice here until the speed changes again or the tab closes.
 
 Use **Speed → Protect my work** to try a different job speed during a call, recording, edit or export. Take the first reading, review the suggested change and repeat the same work after changing speed. Decide whether to keep it. This affects new QuireHut work only.
 
@@ -259,7 +259,7 @@ For a call, recording, presentation or trip, open **Get ready**. **Help someone*
 
 After your first check, you can choose whether to get low-space warnings. Choosing **Yes** checks space for your work every five minutes while the app is open. It never changes files. For more choices, use **Fix it**.
 
-1. Open **Fix it → Get warnings → Choose warnings**. Select a frequency and a threshold for free space on the temporary drive, CPU use or both. You can pause overnight or require external power.
+1. Open **Fix it → Get warnings** and choose **Turn on warnings**, or **Adjust** to select a frequency and a threshold for free space on the temporary drive, CPU use or both. You can pause overnight or require external power.
 2. Choose **Enable background checks**. This replaces the panel timer. Checks continue when you leave QuireHut Computer Care or minimise QuireHut. They wait for active jobs to finish.
 3. Look for an alert in QuireHut or check the tray menu where available. Select a tray reading to open the matching section. Space, processor, memory and power readings can be unavailable or out of date. Open **Recent checks** for readings and reasons a check was skipped. Select a bar on the chart to inspect a reading. Two consecutive readings raise or clear a warning. A full drive warns immediately.
 4. Choose **Adjust** to preview how many earlier readings would have crossed a new threshold. Save your changes or choose **Turn off** to stop. Changing settings clears the readings. Quitting stops checks. If enabled, they resume the next time QuireHut starts. A warning never starts cleanup.
@@ -417,7 +417,7 @@ Diagrams, charts and maps in fences such as ```` ```mermaid ```` are drawn. [Dia
 
 While a scan or export starts, wait for the result before submitting again. After a partial export, check which pages were saved before closing.
 
-Choose **Scan from a device** and what you scan. On Linux this needs the SANE scanner software. Scanners on a network aren’t searched. Use **Test connection** to ask the scanner for its options without feeding a sheet, and **Refresh** to look again without losing your choices.
+Choose **Scan from a device** and what you scan. On a Mac and on Linux this needs the free SANE scanner software. Scanners on a network aren’t searched. Use **Test connection** to ask the scanner for its options without feeding a sheet, and **Refresh** to look again without losing your choices.
 
 - **Parts of the glass:** choose **Quick preview…**, draw around each part and choose **Scan**. **Photos on the glass** finds separate photos by itself.
 - **ID card:** scan the front, turn the card over and scan the other side. Both go on one A4 or Letter page in their real size.
@@ -431,7 +431,7 @@ Choose **Scan from a device** and what you scan. On Linux this needs the SANE sc
 
 **Stop after this file** lets the current file finish and leaves the rest pending. Passing a document to the system dialog does not tell QuireHut whether you printed or cancelled it. Submission to a queue does not confirm paper output. Check the printer before trying again.
 
-Choose a **Preset**, such as a draft, a booklet or a poster, or save your own settings as one. For a printer that prints one side, choose **Turn the pile by hand** under **Two-sided**, try two sheets with the calibration guide, and follow the reload steps. Page shortcuts include the current, selected, odd and even pages. Turn **Form values** off to hide filled answers from the printout. **Print several files** queues documents in order with a total, proof copy and explicit retry. The preview warns when pages would be cut off and the sheet count is the true physical count.
+Choose a **Preset**, such as a draft, a booklet or a poster, or save your own settings as one. For a printer that prints one side, choose **Turn the pile by hand** under **Two-sided** (on Mac and Linux), try two sheets with the calibration guide, and follow the reload steps. Page shortcuts include the current, selected, odd and even pages. Turn **Form values** off to hide filled answers from the printout. **Print several files** queues documents in order with a total, proof copy and explicit retry. The preview warns when pages would be cut off and the sheet count is the true physical count.
 
 ## Recognise text in scans
 
@@ -478,8 +478,6 @@ Use **Try one file** to inspect a draft. The trial leaves your destination folde
 
 ## The four studios
 
-<AvailabilityNotice min="1.3.0" />
-
 The studios for spreadsheets, documents, notes and requests have the same places. The name and what is saved stand at the top, then the menus and one row of tools. The last line shows facts about your work and, for spreadsheets and Word copies, the zoom.
 
 - Tools that do not fit wait behind **Show all tools** (•••). Every command is also in a menu. **Find a function** beside the menus searches them by name.
@@ -488,8 +486,6 @@ The studios for spreadsheets, documents, notes and requests have the same places
 - Drag the edge of a side panel to make it wider. It keeps that width. In a narrow window only one panel is open.
 
 ## Document Studio
-
-<AvailabilityNotice min="1.3.0" note="Use Documents to PDF or PDF to Word for Office conversions in v1.1.0." />
 
 Open a document to read or change it. Press **Ctrl+F** (**⌘F** on Mac) to find a phrase. Fonts and page breaks can differ from the program that made it. See [supported documents](formats.md#documents) if a file needs LibreOffice.
 
@@ -535,8 +531,6 @@ Choose **Edit as PDF** to work on a PDF copy. **Export text** saves the text of 
 
 ## Notes & Reminders {#notes-and-reminders}
 
-<AvailabilityNotice min="1.3.0" />
-
 Choose a folder for your notebook. Use **New note** on Home or in search and start typing. The first line becomes the title until you write one. A note without a word is not kept. QuireHut saves after a pause. Wait for **Saved** before quitting. If another program changed the note, compare both versions and choose one, or keep both as two notes. Deleted notes can be restored from **Deleted**.
 
 ![A garden plan with ticked tasks and a table beside the list of notes](screenshots/notes.webp)
@@ -571,16 +565,14 @@ QuireHut reminds you while it is running. Missed reminders appear when you open 
 
 ## Spreadsheet Studio {#data-studio}
 
-<AvailabilityNotice min="1.3.0" note="Table comparison, cleaning and joining ship in v1.1.0 as Data Studio (column labelled Key instead of Identifies a row)." />
-
 ### Compare, clean and transform tables {#data-studio-released}
 
 Compare two tables (such as a bank export and your own list), filter, clean or join rows offline. A table can be CSV, TSV, Excel, JSON, XML, HTML, Markdown, or cells you paste. Your original files are never changed.
 
 1. Under **1. Open**, choose the first and second tables. HTML and Markdown use the first table. If a JSON or XML file has several levels, choose **Records are under** after it opens.
-2. Under **2. Match columns**, tick **Identifies a row** *(labelled **Key** in v1.1.0 Data Studio)* for at least one matching pair of columns. Rows are compared exactly unless you open the rules for dates, amounts and phone numbers.
+2. Under **2. Match columns**, tick **Identifies a row** for at least one matching pair of columns. Rows are compared exactly unless you open the rules for dates, amounts and phone numbers.
 3. Under **3. Review**, inspect rows that changed, are missing or can't be matched for sure. Nothing is decided for you.
-4. Choose **Save results** (**4. Save**) to save CSV exceptions, an Excel workbook or a JSON report. Choose **Save mapping profile** *(**Save profile** in v1.1.0)* to reuse column rules.
+4. Choose **Save results** (**4. Save**) to save CSV exceptions, an Excel workbook or a JSON report. Choose **Save mapping profile** to reuse column rules.
 
 A table you checked under **Choose tables in a PDF** can be opened here with its cells. The other tabs join, filter and clean a table.
 
@@ -679,9 +671,7 @@ To copy a card or a drive, use [Copy files safely](#copy-a-card-stick-or-folder-
 
 ## Developer Tools
 
-Open **All tools → Developer Tools** to use nine local utilities: **JSON Studio**, **Text & Encoding**, **Logs & .env Compare**, **HAR & JWT Inspector**, **Email Sandbox**, **QR & Barcodes**, **Design & Web Helpers**, **Dev Utilities** and [the request editor](developer-tools.md#api-studio).
-
-<AvailabilityNotice min="1.3.0" note="The first eight Developer Tools are included in v1.1.0; the request editor and Spreadsheet Studio/Notes hand-offs arrive in 1.3.0." />
+Open **All tools → Developer Tools** to use nine local utilities: **JSON Studio**, **Text & Encoding**, **Logs & .env Compare**, **HAR & JWT Inspector**, **Email Sandbox**, **QR & Barcodes**, **Design & Web Helpers**, **Dev Utilities** and [**API Studio**](developer-tools.md#api-studio).
 
 In any Developer Tool, including **Email Sandbox**, choose **Expand workspace** at the top right for more room. Choose **Restore workspace** or press Escape to return.
 
@@ -726,8 +716,6 @@ If the first folder holds only hidden or system files, nothing is deleted from t
 For ambiguous reconciliation dates, choose the date order for each table. Check unresolved dates before accepting the result.
 
 ## Browser and Writing Assistant
-
-<AvailabilityNotice min="1.3.0" note="Interactive Browse is a Linux source-build preview only and is excluded from installers." />
 
 Search for **Browser** on Home or open it from **All tools**. The separate window starts on a local new tab. Enter an address or search in the middle of the page or the address bar. Choose a search engine beside the address bar. Typing sends nothing. A completion comes from your bookmarks or session history. Click it or press the right arrow at the end of your text to accept it.
 

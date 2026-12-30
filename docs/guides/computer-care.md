@@ -1,6 +1,6 @@
 # QuireHut Computer Care
 
-[Features](../tools.md) / **Computer Care** · Included in **v1.1.0** · Windows, macOS & Linux · 100% offline
+[Features](../tools.md) / **Computer Care** · Windows, macOS & Linux · 100% offline
 
 See where storage went, uncover hidden space, find exact duplicate files or similar photos, tidy Downloads, review installed apps and undo eligible moves safely through Recovery.
 
@@ -8,7 +8,7 @@ See where storage went, uncover hidden space, find exact duplicate files or simi
 
 ## Space Map, Hidden space and duplicate finder {#space-map-and-duplicates}
 
-- **Tool:** **Home → Computer Care → Space** (start without opening a document)
+- **Tool:** **All tools → Computer Care → Space** (start without opening a document)
 
 1. Open **Space** to measure recognised locations on your drive. Turn on **Look at my folders** only if you want a broader check across your home folder and connected local drives.
 2. Inspect **Hidden space** to see areas that are easy to miss (app data, tool downloads, backups, virtual disks). A size reading alone never selects anything for removal.

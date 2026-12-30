@@ -1,5 +1,6 @@
 <script setup>
 import { platformSupport } from './catalog.js'
+import Icon from './Icon.vue'
 
 function choose(anchor, event) {
   event.stopPropagation()
@@ -24,26 +25,27 @@ function choose(anchor, event) {
           <strong>{{ item.name }}</strong>
           <small>{{ item.os }} · {{ item.cpu }}</small>
         </div>
-        <a :href="item.anchor" @click="choose(item.anchor, $event)">Choose {{ item.name }}</a>
+        <Icon class="q-matrix-arrow" name="chevron" :size="18" />
       </summary>
       <dl class="q-matrix-list">
         <div>
-          <dt>Package choice</dt>
+          <dt>Installers</dt>
           <dd>{{ item.packages }}</dd>
         </div>
         <div>
-          <dt>Extra software</dt>
+          <dt>What you need</dt>
           <dd>{{ item.extras }}</dd>
         </div>
         <div>
-          <dt>Permissions &amp; warnings</dt>
+          <dt>At the first start</dt>
           <dd>{{ item.permissions }}</dd>
         </div>
         <div>
-          <dt>Platform differences</dt>
+          <dt>Good to know</dt>
           <dd>{{ item.differences }}</dd>
         </div>
       </dl>
+      <a class="q-matrix-link" :href="item.anchor" @click="choose(item.anchor, $event)">Choose a {{ item.name }} installer</a>
     </details>
   </div>
 </template>
@@ -51,22 +53,22 @@ function choose(anchor, event) {
 <style scoped>
 .q-matrix {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
+  gap: 10px;
   margin: 14px 0 20px;
 }
 .q-matrix-card {
   border: 1px solid var(--qh-border);
   border-radius: var(--qh-radius-lg);
   background: var(--qh-surface);
-  padding: 14px;
 }
 .q-matrix-head {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 6px 10px;
+  gap: 12px;
+  min-height: 60px;
+  margin: 0 !important;
+  padding: 10px 18px;
   cursor: pointer;
   list-style: none;
 }
@@ -76,52 +78,52 @@ function choose(anchor, event) {
 .q-matrix-head strong {
   display: block;
   font-size: 16px;
+  line-height: 1.4;
   color: var(--qh-ink);
 }
 .q-matrix-head small {
   display: block;
-  font-size: 12.5px;
+  font-size: 13px;
+  line-height: 1.45;
   color: var(--qh-ink-muted);
 }
-.q-matrix-head a {
-  font-size: 12.5px;
-  font-weight: 650;
+.q-matrix-arrow {
+  flex: none;
   color: var(--qh-accent);
-  text-decoration: underline;
-  text-underline-offset: 2px;
+  transition: transform 0.2s;
+}
+[open] > .q-matrix-head .q-matrix-arrow {
+  transform: rotate(180deg);
 }
 .q-matrix-list {
   display: grid;
-  gap: 8px;
-  margin: 12px 0 0;
-  padding-top: 10px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px 28px;
+  margin: 0 18px;
+  padding-top: 14px;
   border-top: 1px solid var(--qh-border);
 }
 .q-matrix-list dt {
-  font-size: 11px;
+  font-size: 13.5px;
   font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.03em;
-  color: var(--qh-ink-subtle);
+  color: var(--qh-ink);
 }
 .q-matrix-list dd {
   margin: 2px 0 0;
-  font-size: 13px;
-  line-height: 1.45;
-  color: var(--qh-ink);
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--qh-ink-muted);
 }
-
-@media (min-width: 960px) {
-  .q-matrix-card {
-    display: flex;
-    flex-direction: column;
-  }
-  .q-matrix-card:not([open]) .q-matrix-list {
-    display: grid;
-  }
+.q-matrix-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  margin: 6px 18px 8px;
+  font-size: 14px;
+  font-weight: 650;
 }
-@media (max-width: 959px) {
-  .q-matrix {
+@media (max-width: 639px) {
+  .q-matrix-list {
     grid-template-columns: minmax(0, 1fr);
   }
 }

@@ -28,8 +28,6 @@ Undo affects the open document. To check a file on disk, [find the saved copy](h
 
 ## Spreadsheets, document previews and notes
 
-<AvailabilityNotice min="1.3.0" note="In v1.1.0 Data Studio, use ⌘F / Ctrl+F to search a table." />
-
 | Action | macOS | Windows and Linux |
 | --- | --- | --- |
 | Find in a sheet or document preview | ⌘F | Ctrl+F |
@@ -85,8 +83,6 @@ In [JSON Studio](developer-tools.md#json-studio), use these keys while working i
 
 ## Browser
 
-<AvailabilityNotice min="1.3.0" />
-
 These shortcuts apply only while the separate **QuireHut Browser** window has focus. In the main QuireHut window, ⌘K / Ctrl+K stays reserved for **Find a tool** and ⌘H / Ctrl+H stays reserved for **Markdown: replace**. On Windows, click the Browser toolbar first when a page has the focus. On a Mac, ⌘H opens the Library here, so hide the window from the Dock instead.
 
 | Action | macOS | Windows and Linux |
@@ -108,11 +104,9 @@ These shortcuts apply only while the separate **QuireHut Browser** window has fo
 | Zoom in / out / reset | ⌘+ / ⌘- / ⌘0 | Ctrl++ / Ctrl+- / Ctrl+0 |
 | Close panel, find bar, or cancel review | Escape | Escape |
 
-### Request editor
+### API Studio {#request-editor}
 
-<AvailabilityNotice min="1.3.0" />
-
-In [the request editor](developer-tools.md#api-studio), these keys work anywhere in the project.
+These keys work anywhere in a project of [API Studio](developer-tools.md#api-studio).
 
 | Action | macOS | Windows and Linux |
 | --- | --- | --- |

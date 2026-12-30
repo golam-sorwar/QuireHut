@@ -2,7 +2,7 @@
 
 [Report a suspected vulnerability privately](https://github.com/golam-sorwar/QuireHut/security/advisories/new). For storage choices and update preferences, see [Privacy](privacy.md).
 
-These safeguards cover the current **v1.1.0** release together with upcoming **1.3.0** components (such as API Studio and Browser). They depend on the platform and cannot guarantee safe handling of every file. Work on a copy and verify sensitive results independently.
+These safeguards depend on the platform and cannot guarantee safe handling of every file. Work on a copy and verify sensitive results independently.
 
 ## What the application protects against
 

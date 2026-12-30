@@ -1,6 +1,6 @@
 // Pure, deterministic capability search and platform filtering engine.
 // Tested directly by docs/.vitepress/check.mjs and used by FeatureExplorer.vue.
-import { capabilities, isInCurrentRelease, unsupportedTopics } from './catalog.js'
+import { CURRENT_VERSION, capabilities, isInRelease, unsupportedTopics } from './catalog.js'
 
 export function normalizeText(raw) {
   return String(raw ?? '')
@@ -72,6 +72,18 @@ function scoreCapability(item, qNorm, qCompact, tokens) {
   return score
 }
 
+// The tool of an entry that the person seems to mean, such as Crop image among the picture tools.
+function matchingTool(item, qNorm, tokens) {
+  const tools = item.appTools || []
+  const words = tool => normalizeText(tool).split(' ')
+  return tools.find(tool => normalizeText(tool) === qNorm) ??
+    tools.find(tool => {
+      // In the same order: Word to PDF is not PDF to Word.
+      const places = tokens.map(token => words(tool).indexOf(token))
+      return places.every((place, at) => place >= 0 && (at === 0 || place > places[at - 1]))
+    }) ?? null
+}
+
 function matchUnsupported(qNorm, qCompact) {
   if (!qNorm) return []
   return unsupportedTopics.filter(topic =>
@@ -83,27 +95,36 @@ function matchUnsupported(qNorm, qCompact) {
   )
 }
 
-export function searchCatalog({ query = '', category = 'all', platform = 'all', releaseOnly = false } = {}) {
+const LITTLE = new Set(['a', 'an', 'the', 'to', 'of', 'in', 'on', 'for', 'from', 'with', 'my', 'and', 'or', 'how', 'do', 'i', 'can', 'is'])
+
+// `version` and `items` let the checks ask about an earlier release or a feature that does not exist yet.
+export function searchCatalog({
+  query = '', category = 'all', platform = 'all', releaseOnly = false, version = CURRENT_VERSION, items = capabilities
+} = {}) {
   const qNorm = normalizeText(query)
   const qCompact = compactText(query)
-  const tokens = qNorm ? qNorm.split(' ').filter(Boolean) : []
+  const words = qNorm.split(' ').filter(Boolean)
+  // “Compress a PDF to 500 KB” is about compress, PDF and 500 KB.
+  const meant = words.filter(word => !LITTLE.has(word))
+  const tokens = meant.length ? meant : words
 
   const unsupportedNotices = matchUnsupported(qNorm, qCompact)
   const supported = []
   const unavailableForPlatform = []
   const upcomingMatches = []
 
-  for (const item of capabilities) {
+  for (const item of items) {
     if (category !== 'all' && item.category !== category) continue
     const score = qNorm ? scoreCapability(item, qNorm, qCompact, tokens) : 1
     if (score <= 0) continue
 
-    const inRelease = isInCurrentRelease(item.minVersion || '1.1.0')
+    const inRelease = isInRelease(item.minVersion, version)
     const enriched = {
       ...item,
       _score: score,
+      matchedTool: qNorm ? matchingTool(item, qNorm, tokens) : null,
       inCurrentRelease: inRelease,
-      requiresVersion: inRelease ? null : (item.minVersion || '1.3.0')
+      requiresVersion: inRelease ? null : item.minVersion
     }
 
     if (releaseOnly && !inRelease) {

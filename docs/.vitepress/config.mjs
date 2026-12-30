@@ -64,7 +64,7 @@ export default defineConfig({
     config(md) {
       md.options.html = false
       // Only specific reviewed site components are allowed as blocks. Keep raw HTML disabled in guides.
-      const allowedBlocks = new Set(['<Downloads />', '<FeatureExplorer />', '<PlatformMatrix />'])
+      const allowedBlocks = new Set(['<Downloads />', '<FeatureExplorer />', '<PlatformMatrix />', '<ReleaseSummary />'])
       const isAllowedBlock = raw => allowedBlocks.has(raw) || /^<AvailabilityNotice(?:\s+[^<>]*)?\s*\/>$/.test(raw)
       md.block.ruler.before('paragraph', 'site-components', (state, line, end, silent) => {
         const raw = state.src.slice(state.bMarks[line], state.eMarks[line]).trim()
@@ -146,7 +146,7 @@ export default defineConfig({
     }
   },
   themeConfig: {
-    logo: { src: '/quirehut.png', width: 24, height: 24, alt: '' },
+    logo: { src: '/quirehut.png', width: 36, height: 36, alt: '' },
     // The main navigation is theme/NavMenu.vue.
     sidebar: {
       ...Object.fromEntries(technical.map(name => ['/' + name, technicalPages])),

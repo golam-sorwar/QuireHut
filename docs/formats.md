@@ -16,7 +16,7 @@ In **Files**, press Space on a file selected for renaming or packing. You can pr
 | PNG | Yes | Yes | 16-bit and animated PNG are kept |
 | WebP | Yes | Yes | True lossless, and animation |
 | AVIF | Yes | Yes | Animations are read with their times; stills are written, with up to 10 bits, HDR, Display P3 and BT.2020 colours |
-| HEIC | On Linux; on macOS and Windows if your system can open it | No | Main picture only, without a Live Photo's movement or the extra brightness for HDR screens, which is said. Not tried yet in the macOS and Windows packages |
+| HEIC | If your system can open it | No | Main picture only, without a Live Photo's movement or the extra brightness for HDR screens, which is said. Not tried yet in the macOS and Windows packages |
 | TIFF | Yes | Yes | Every page goes into a PDF. Picture tools use the first page and say so |
 | GIF | Yes | Yes | Animation is kept. Fewer colours, hard edges and rounded frame times are named before saving |
 | BMP, ICO | Yes | Yes | ICO is written in several sizes |
@@ -61,8 +61,6 @@ To [make a scanned PDF searchable](guides/images-scans.md#make-a-scan-searchable
 
 ### Document Studio, Spreadsheet Studio and Notes
 
-<AvailabilityNotice min="1.3.0" note="Table comparisons in Data Studio and the conversions above are included in v1.1.0." />
-
 [Document Studio](help.md#document-studio) can edit selected words in a DOCX copy, including words with different fonts or colours in the same paragraph. Add links, footnotes, nested lists, tables and pictures. You can edit regular Word tables and change the page settings, headers and footers of every section. In [page view](help.md#writing-across-pages), use the ruler to set margins and paragraph indents. The contents list updates its page numbers as you type. The Word copy saves the list as a field. Check columns and final page breaks in **PDF preview**.
 
 Paste from Word or a web page to keep simple bold, italic and underlined text and supported links. If the formatting cannot be matched to the copied words, QuireHut uses plain text. Paste a block of spreadsheet cells to make a table.
@@ -75,7 +73,7 @@ Create letters from a CSV, TSV or XLSX list. Review comments and suggestions tra
 
 [Document Studio](help.md#document-studio) previews DOCX, PPTX, ODT, RTF, plain text and local HTML. Older Word, PowerPoint and Excel files and ODP presentations need LibreOffice. Save a PDF copy or export plain text or Markdown.
 
-[Notes & Reminders](help.md#notes-and-reminders) uses Markdown files and a separate folder for pictures. A note can be saved as PDF, Word, a web page or Markdown. Import accepts Word (.docx), Excel (.xlsx, .xlsm), OpenDocument sheets (.ods), CSV, TSV, PowerPoint (.pptx), PDF, HTML, plain text and Markdown files, also inside a ZIP file. It also accepts Evernote ENEX, Google Keep JSON and ZIP exports of Keep or Notion Markdown. Dated tasks can use calendar files ending in .ics. [The request editor](developer-tools.md#api-studio) uses JSON project files. It can import cURL, Postman 2.1, Insomnia, OpenAPI 3 in JSON or YAML, and HAR. Review skipped items before replacing a project. Sample rows can be saved as JSON, JSON Lines, CSV, Excel or SQL text.
+[Notes & Reminders](help.md#notes-and-reminders) uses Markdown files and a separate folder for pictures. A note can be saved as PDF, Word, a web page or Markdown. Import accepts Word (.docx), Excel (.xlsx, .xlsm), OpenDocument sheets (.ods), CSV, TSV, PowerPoint (.pptx), PDF, HTML, plain text and Markdown files, also inside a ZIP file. It also accepts Evernote ENEX, Google Keep JSON and ZIP exports of Keep or Notion Markdown. Dated tasks can use calendar files ending in .ics. [API Studio](developer-tools.md#api-studio) uses JSON project files. It can import cURL, Postman 2.1, Insomnia, OpenAPI 3 in JSON or YAML, and HAR. Review skipped items before replacing a project. Sample rows can be saved as JSON, JSON Lines, CSV, Excel or SQL text.
 
 A local request test can use rows from a CSV, TSV or XLSX file. Save the results as a JUnit report in XML. The report lists each row and request by number and leaves out addresses and message contents.
 
@@ -118,7 +116,7 @@ The built-in [video and audio tools](tools.md#convert-video-or-extract-audio) ca
 
 | Format | Picture | Sound |
 | --- | --- | --- |
-| MP4, M4V | H.264, or AV1, VP9 and HEVC when chosen | AAC |
+| MP4, M4V | H.264, or AV1 and VP9 when chosen. HEVC only on a Mac, or on Windows with a suitable graphics card | AAC |
 | MOV, TS, FLV | H.264, or others the format can hold | AAC |
 | MKV | H.264, or any other when chosen | AAC |
 | WebM | VP9, or VP8 and AV1 when chosen | Opus |
@@ -144,8 +142,6 @@ Nothing else needs to be installed. If a file can't be saved in the format you c
 Developers and IT can read about [video encoders on each system](limitations-reference.md#video-encoders).
 
 ## Browser preview
-
-<AvailabilityNotice min="1.3.0" />
 
 Reader Mode accepts public HTTPS pages and plain text in UTF-8. It displays text and links without running site scripts. The [Linux development preview](help.md#test-a-local-project-on-linux) also opens interactive HTTPS pages and local web projects that allow access. It is not in the installers.
 

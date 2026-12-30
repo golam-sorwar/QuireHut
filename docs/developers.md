@@ -2,7 +2,7 @@
 
 ## Use Developer Tools
 
-Open [Developer Tools](developer-tools.md) to find the eight built-in desktop utilities in v1.1.0 (plus **API Studio** coming in version 1.3.0). Start with [JSON Studio](developer-tools.md#json-studio) to explore data and generate models, [compare settings and logs](developer-tools.md#logs-env-compare) or [inspect browser traffic](developer-tools.md#har-jwt-inspector).
+Open [Developer Tools](developer-tools.md) to find nine built-in desktop utilities. Start with [JSON Studio](developer-tools.md#json-studio) to explore data and generate models, [compare settings and logs](developer-tools.md#logs-env-compare) or [inspect browser traffic](developer-tools.md#har-jwt-inspector).
 
 To [test emails locally](developer-tools.md#test-emails-locally), start **Email Sandbox** and keep QuireHut running. The [command line](cli.md#inspect-local-test-email) can connect to that sandbox or start a separate temporary one without the desktop app.
 
@@ -53,7 +53,9 @@ gh release view vX.Y.Z --json tagName,publishedAt,assets | node scripts/release-
 cd docs && npm run build
 ```
 
-Updating `docs/.vitepress/release-assets.json` keeps the displayed version, installer sizes, Windows single- vs two-installer options, structured data and verification checks aligned in one place. Review `docs/.vitepress/theme/catalog.js` and `README.md` when newly released features move from upcoming to shipped.
+Updating `docs/.vitepress/release-assets.json` keeps the displayed version, installer sizes, Windows single- vs two-installer options, structured data and verification checks aligned in one place. Nothing else has to change for a new version. For a feature on `main` that is not published yet, set `minVersion` in `docs/.vitepress/theme/catalog.js` and add `<AvailabilityNotice min="X.Y.Z" />` to its guide. Both notices disappear once that version is out. The site build refuses text that says by hand which version is current or still to come.
+
+After a change to the look or the search, run `npm run test:browser` in `docs`. It opens every page in phone, tablet and desktop sizes, in dark mode and at 200% zoom, and goes through the search, the downloads and the menus. It uses the Playwright of `tests/ui` and names each browser that is not installed.
 
 ## Test and submit
 

@@ -48,10 +48,6 @@ When comparing spreadsheets with `--date`, use `--left-dates` and `--right-dates
 
 ## Run a local API project
 
-::: info Upcoming in version 1.3.0
-`quirehut-cli api` is in development for version 1.3.0 and is not included in the downloadable **v1.1.0** installers yet.
-:::
-
 ```sh
 quirehut-cli api project.json --environment Local
 quirehut-cli api project.json --environment Local --data cases.csv --junit results.xml
@@ -90,7 +86,7 @@ Other subcommands include `show`, `raw`, `attachments`, `attachment` (pass `--re
 
 ## Find the command
 
-After installing the `.deb`, the command is ready to use. On other systems it stands beside the application:
+After installing the `.deb`, the command is ready to use. The AppImage and the setup archive for Linux do not add the command to your system. On Windows and macOS it stands beside the application:
 
 | System | Path |
 | --- | --- |

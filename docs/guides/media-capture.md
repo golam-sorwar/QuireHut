@@ -1,6 +1,6 @@
 # Video, audio and screen capture
 
-[Features](../tools.md) / **Video, audio & capture** · Included in **v1.1.0** · Windows, macOS & Linux · 100% offline
+[Features](../tools.md) / **Video, audio & capture** · Windows, macOS & Linux · 100% offline
 
 Take screenshots or guided scrolling captures, record walkthrough videos, trim unwanted parts from clips, convert video formats, manage subtitles and extract soundtracks locally without installing extra media tools.
 
@@ -11,9 +11,9 @@ Take screenshots or guided scrolling captures, record walkthrough videos, trim u
 - **Tool:** **All tools → Capture and record**
 - **Outputs:** PNG, JPG or WebP screenshots; segmented crash-safe screen recordings
 
-1. Open **Capture and record**. For a still image, choose **Take a screen picture** (Area, Window, Display or **Guided scrolling capture** for tall pages).
+1. Open **Capture and record**. For a still image, choose **Take a screen picture** (Area, Window, Display or **Guided scrolling capture** for tall pages). On a Mac you select an area directly on the screen. On Windows and Linux you pick a window or screen first, then cut out the area.
 2. For video, turn on **Record the microphone** if you want narration, pick a preset and choose **Start recording**.
-3. Make a short 5-second test first. Use **Pause**, **Mute mic** or **Stop** from the recording bar.
+3. Make a short 5-second test first. Recordings are saved as MP4 where your system allows it, otherwise as WebM. Use **Pause**, **Mute mic** or **Stop** from the recording bar.
 4. Wait for saving to finish, play back your test to check framing and sound, then save a copy.
 
 ### Platform recording differences {#platform-recording-differences}

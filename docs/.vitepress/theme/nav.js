@@ -38,7 +38,7 @@ export const sections = [
     pages: ['help', 'shortcuts', 'troubleshooting', 'formats', 'limits', 'limitations'],
     items: [
       ['book', 'User manual', 'Every tool, setting by setting', '/help'],
-      ['layers', 'What’s new', 'Current v1.1.0 release and 1.3.0 preview', '/whats-new'],
+      ['layers', 'What’s new', 'What each version brought', '/whats-new'],
       ['keys', 'Shortcuts', 'Work faster from the keyboard', '/shortcuts'],
       ['help', 'Troubleshooting', 'Fix installer and file problems', '/troubleshooting'],
       ['layers', 'Supported formats', 'What can be read and written', '/formats'],

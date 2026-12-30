@@ -2,10 +2,12 @@ import DefaultTheme from 'vitepress/theme'
 import { defineAsyncComponent, h, inject, onMounted, onUnmounted } from 'vue'
 import AvailabilityNotice from './AvailabilityNotice.vue'
 import ImageLightbox from './ImageLightbox.vue'
+import NavDownload from './NavDownload.vue'
 import NavMenu from './NavMenu.vue'
 import NavScreen from './NavScreen.vue'
 import PageCards from './PageCards.vue'
 import PageKicker from './PageKicker.vue'
+import ReleaseSummary from './ReleaseSummary.vue'
 import SiteFooter from './SiteFooter.vue'
 import TechnicalNote from './TechnicalNote.vue'
 import './tokens.css'
@@ -69,6 +71,7 @@ export default {
   },
   Layout: () => h(DefaultTheme.Layout, null, {
     'nav-bar-content-before': () => h(NavMenu),
+    'nav-bar-content-after': () => h(NavDownload),
     'nav-screen-content-before': () => [h(MobileMenuFocus), h(NavScreen)],
     'layout-bottom': () => [h(SiteFooter), h(ImageLightbox)]
   }),
@@ -79,6 +82,7 @@ export default {
     app.component('FeatureExplorer', defineAsyncComponent(() => import('./FeatureExplorer.vue')))
     app.component('PlatformMatrix', defineAsyncComponent(() => import('./PlatformMatrix.vue')))
     app.component('PageKicker', PageKicker)
+    app.component('ReleaseSummary', ReleaseSummary)
     app.component('PageCards', PageCards)
     app.component('TechnicalNote', TechnicalNote)
 

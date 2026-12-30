@@ -1,6 +1,6 @@
 # Files, bulk rename, safe copy and batches
 
-[Features](../tools.md) / **Files & batch** · Included in **v1.1.0** · Windows, macOS & Linux · 100% offline
+[Features](../tools.md) / **Files & batch** · Windows, macOS & Linux · 100% offline
 
 Preview every filename change before renaming, compare and sync two folders safely, pack ZIP or TAR archives, copy memory cards with read-back verification and automate repeated jobs on many files.
 

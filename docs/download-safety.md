@@ -35,7 +35,7 @@ Proceed only for an unrecognised publisher warning after checking the source and
 If Windows displays **Windows protected your PC**:
 
 1. Click **More info**.
-2. Confirm the file name matches the installer you chose (`QuireHut-windows-x64-setup.exe` for Full offline, or `QuireHut-windows-x64-standard-setup.exe` once Standard ships in version 1.3.0) and that you downloaded it from the official GitHub release.
+2. Confirm the file name matches the installer you chose (for example `QuireHut-windows-x64-setup.exe` for Full offline or `QuireHut-windows-x64-standard-setup.exe` for Standard) and that you downloaded it from the official GitHub release.
 3. Choose **Run anyway** to start the installer.
 
 Leave Windows SmartScreen turned on. You do not need to disable any Windows protection to install or use QuireHut.

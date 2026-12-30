@@ -1,10 +1,10 @@
 # Features {#tool-guides}
 
-Search or filter every implemented QuireHut capability by task, operating system or release availability, or open a focused module guide below.
+Find a tool by what you want to do, or by file type.
 
 <FeatureExplorer />
 
-## Focused module guides
+## Guides by subject {#focused-module-guides}
 
 ### PDFs and forms {#pdfs-and-forms}
 
@@ -15,7 +15,7 @@ Search or filter every implemented QuireHut capability by task, operating system
 
 Also in this guide: [Edit text and pages](guides/pdfs.md#edit-a-pdf) · [Redact a PDF permanently](guides/pdfs.md#redact-a-pdf) · [Convert PDF, Word, Excel & slides](guides/pdfs.md#convert-pdfs-and-office) · [Protect, check & compare PDFs](guides/pdfs.md#check-and-protect) · [Print and booklet presets](guides/pdfs.md#print-documents)
 
-### Spreadsheet Studio (formerly Data Studio) {#data-studio}
+### Spreadsheet Studio {#data-studio}
 
 #### [Edit workbooks & compare spreadsheets offline](guides/spreadsheets.md#compare-spreadsheets-offline) {#compare-spreadsheets-offline}
 #### [Find an order and save one campus](guides/spreadsheets.md#edit-workbooks) {#find-an-order-and-save-one-campus}

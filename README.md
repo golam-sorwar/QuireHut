@@ -15,11 +15,7 @@
 
 <a id="install"></a>
 
-### Current download: v1.1.0 (and what is coming in 1.3.0)
-
-The current public installers (**v1.1.0**) include the PDF editor, form filling and signing, OCR for scans, picture tools, **Data Studio** for comparing and cleaning spreadsheets, Markdown Studio, video and audio tools, screen capture, QuireHut Computer Care, file batch tools, eight Developer Tools and `quirehut-cli`.
-
-**Coming in version 1.3.0 (in development on `main`, not in v1.1.0 installers yet):** full cell, formula and chart editing in [Spreadsheet Studio](docs/help.md#data-studio) (renaming Data Studio), [Document Studio](docs/help.md#document-studio) for Word copies, [Notes & Reminders](docs/help.md#notes-and-reminders), [API Studio](docs/developer-tools.md#api-studio), [local API CLI runs](docs/cli.md#run-a-local-api-project), and [Browser & Writing Assistant](docs/help.md#browser-and-writing-assistant).
+Work on PDFs, scans, pictures, video and sound. Edit workbooks in [Spreadsheet Studio](docs/help.md#data-studio), Word copies in [Document Studio](docs/help.md#document-studio) and your own notes in [Notes & Reminders](docs/help.md#notes-and-reminders). Test requests in [API Studio](docs/developer-tools.md#api-studio). [See what’s new](https://quirehut.golamsorwar.com/whats-new.html) in each version.
 
 ## Download
 
@@ -35,7 +31,7 @@ The current public installers (**v1.1.0**) include the PDF editor, form filling 
 | **Linux** · Other recent versions · x64 | [AppImage](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-linux-x64.AppImage) | 234 MB |
 | **Linux** · Guided install · x64 | [Setup (.tar.gz)](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-linux-x64-setup.tar.gz) | 233 MB |
 
-**Which Windows installer?** From version 1.3.0 there are two for the same app. **Standard** is smaller and needs Microsoft WebView2, which Windows 11 includes. **Full offline** brings everything along. If you aren’t sure, choose **Full offline**. The [download page](https://quirehut.golamsorwar.com/start.html#install-on-windows) lists each one once it is published.
+**Which Windows installer?** There are two for the same app. **Standard** is smaller and needs Microsoft WebView2, which Windows 11 includes. **Full offline** brings everything along. If you aren’t sure, choose **Full offline**.
 
 <a id="opening-it-on-a-mac"></a>
 
@@ -79,26 +75,26 @@ Choose the Debian package for Ubuntu 24.04 or Debian 13 and later. On other rece
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <strong><a href="docs/help.md#document-studio">Write a Word document</a> <em>(coming in 1.3.0)</em></strong><br>
+      <strong><a href="docs/help.md#document-studio">Write a Word document</a></strong><br>
       <img src="docs/screenshots/document-studio.webp" alt="A garden report with a table and a numbered list on a page in Document Studio"><br>
       See page breaks as you write. A Word file you open stays as it is, and your changes go to a copy.
     </td>
     <td width="50%" valign="top">
-      <strong><a href="docs/help.md#data-studio">Work on a spreadsheet</a> <em>(coming in 1.3.0)</em></strong><br>
+      <strong><a href="docs/help.md#data-studio">Work on a spreadsheet</a></strong><br>
       <img src="docs/screenshots/spreadsheet-studio.webp" alt="A garden budget with totals and a chart in Spreadsheet Studio"><br>
       Edit cells, formulas and charts in an Excel file. Check the pages before you print.
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <strong><a href="docs/help.md#notes-and-reminders">Keep notes and tasks</a> <em>(coming in 1.3.0)</em></strong><br>
+      <strong><a href="docs/help.md#notes-and-reminders">Keep notes and tasks</a></strong><br>
       <img src="docs/screenshots/notes.webp" alt="A garden plan with ticked tasks and a table in Notes and Reminders"><br>
       Notes are Markdown files in a folder you choose. Reminders arrive while QuireHut is running.
     </td>
     <td width="50%" valign="top">
       <strong><a href="docs/developer-tools.md">Inspect JSON and test email</a></strong><br>
       <img src="docs/screenshots/json-studio.png" alt="Developer Tools showing JSON Studio formatting an order"><br>
-      Eight Developer Tools in v1.1.0, including JSON Studio and Email Sandbox (plus API Studio coming in 1.3.0).
+      Nine Developer Tools, including JSON Studio, Email Sandbox and API Studio.
     </td>
   </tr>
 </table>
@@ -107,7 +103,7 @@ Choose the Debian package for Ubuntu 24.04 or Debian 13 and later. On other rece
 
 [Resize photos and scan pages](docs/tools.md#pictures-and-scans) · [Edit video and audio](docs/tools.md#capture-and-media) · [Process a folder](docs/tools.md#files-and-automation) · [Explore hidden space](docs/help.md#understand-hidden-space)
 
-### Browser and Writing Assistant *(coming in 1.3.0)*
+### Browser and Writing Assistant
 
 Search for [Browser](docs/help.md#browser-and-writing-assistant) on Home to find something on the web, bookmark a page or read public HTTPS content in **Reader Mode**. The window starts locally. Review a destination before connecting. For sign-ins and interactive sites, use **Open in default browser**. The downloads on every system work this way. Interactive pages are a [preview for developers](docs/help.md#test-a-local-project-on-linux) who build QuireHut on Linux themselves.
 

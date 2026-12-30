@@ -77,6 +77,5 @@ onUnmounted(() => {
       </div>
     </div>
     <a class="q-nav-link q-nav-solo" :href="withBase('/whats-new.html')" :aria-current="name === 'whats-new' ? 'page' : undefined">What’s new</a>
-    <a class="q-nav-download" :href="withBase('/start.html')" :aria-current="name === 'start' ? 'page' : undefined"><Icon name="download" :size="16" />Download</a>
   </nav>
 </template>

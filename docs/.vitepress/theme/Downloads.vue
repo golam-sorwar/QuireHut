@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { withBase } from 'vitepress'
 import Icon from './Icon.vue'
 import release from '../release-assets.json'
+import { RELEASE_DATE } from './catalog.js'
 
 const downloadBase = 'https://github.com/golam-sorwar/QuireHut/releases/latest/download/'
 const feedbackUrl = 'https://github.com/golam-sorwar/QuireHut/issues/new/choose'
@@ -181,6 +182,12 @@ function choosePlatform(os, event) {
   }
 }
 
+// The installers for this computer come first. The three buttons keep their places.
+const ordered = computed(() => {
+  const own = platforms.value.find(os => os.name === suggested.value)
+  return own ? [own, ...platforms.value.filter(os => os !== own)] : platforms.value
+})
+
 const highlighted = computed(() => selected.value || (suggested.value !== 'mobile' ? suggested.value : ''))
 
 function onHashOrPop() {
@@ -212,36 +219,27 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="downloads">
-    <div class="release-bar">
-      <div class="release-meta">
-        <span class="release-badge">{{ release.tag }}</span>
-        <span>Published {{ release.publishedAt }}</span>
-        <a :href="release.releaseUrl">Release notes</a>
-        <a :href="release.checksumsUrl">SHA-256 checksums</a>
-        <a :href="withBase('/download-safety.html')">Download safety</a>
-      </div>
-      <p v-if="suggested !== 'mobile'">
-        Downloads for {{ release.tag }} are {{ sizeRange }} and include offline PDF, image, OCR, spreadsheet and media tools.
-      </p>
-    </div>
+    <p class="release-line">
+      <span class="release-badge">{{ release.tag }}</span>
+      <span>Published <time :datetime="release.publishedAt">{{ RELEASE_DATE }}</time></span>
+      <span>{{ sizeRange }}, free</span>
+    </p>
 
     <div v-if="suggested === 'mobile'" class="mobile-notice" role="region" aria-label="Desktop app notice">
       <strong>QuireHut runs on Windows, macOS and Linux computers</strong>
-      <p>Copy or share this link to open on your computer, or inspect desktop installers below.</p>
+      <p>Send this page to your computer and open it there.</p>
       <div class="mobile-actions">
         <button type="button" class="mobile-btn mobile-btn-primary" @click="copyDownloadPageLink">
-          <Icon name="copy" :size="16" />Copy download page link
+          <Icon name="copy" :size="16" />Copy link
         </button>
         <button v-if="canShare" type="button" class="mobile-btn" @click="shareDownloadPageLink">
           <Icon name="share" :size="16" />Share link
         </button>
-        <a class="mobile-btn" :href="withBase('/tools.html')">Explore features</a>
       </div>
       <p v-if="linkCopyStatus" class="mobile-status" role="status" aria-live="polite">{{ linkCopyStatus }}</p>
     </div>
 
     <nav class="platform-jump" aria-label="Choose your system">
-      <span class="jump-label">System:</span>
       <a
         v-for="os in platforms"
         :key="os.id"
@@ -249,13 +247,14 @@ onBeforeUnmount(() => {
         :class="{ current: highlighted === os.name }"
         @click="choosePlatform(os, $event)"
       >
-        {{ os.name }}
-        <span v-if="suggested === os.name" class="jump-badge">Detected</span>
+        <svg width="22" height="22" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linejoin="round" aria-hidden="true"><path :d="os.icon" /></svg>
+        <span>{{ os.name }}</span>
+        <span v-if="suggested === os.name" class="visually-hidden">(this computer)</span>
       </a>
     </nav>
 
     <section
-      v-for="os in platforms"
+      v-for="os in ordered"
       :id="'download-' + os.id"
       :key="os.name"
       :aria-labelledby="'download-heading-' + os.id"
@@ -267,7 +266,7 @@ onBeforeUnmount(() => {
         </svg>
         <h2 :id="'download-heading-' + os.id" class="platform-name">{{ os.name }}</h2>
         <span class="platform-req">{{ os.requirements }}</span>
-        <small v-if="highlighted === os.name && suggested === os.name">Recommended for this computer</small>
+        <small v-if="highlighted === os.name && suggested === os.name">For this computer</small>
         <small v-else-if="highlighted === os.name">Selected</small>
       </div>
       <p v-if="os.note" class="platform-note">{{ os.note }}</p>
@@ -298,13 +297,19 @@ onBeforeUnmount(() => {
     </section>
 
     <div class="safety-notice" role="note" aria-label="Before you open the installer">
-      <strong>Installers are not code-signed yet</strong>
+      <strong>Your computer may warn you at the first start</strong>
       <p>
-        Windows and macOS may show an unknown publisher warning on first start. Confirm the official GitHub release, verify
-        <a :href="release.checksumsUrl">SHA256SUMS.txt</a> and follow the
+        The installers are not signed yet, so Windows and macOS may say that the publisher is unknown. Check that the file came from GitHub, compare it with
+        <a :href="release.checksumsUrl">SHA256SUMS.txt</a> and read the
         <a :href="withBase('/download-safety.html')">download safety guide</a>. Keep device protections on.
       </p>
     </div>
+
+    <p class="release-links">
+      <a :href="release.releaseUrl">Release notes</a>
+      <a :href="release.checksumsUrl">SHA-256 checksums</a>
+      <a :href="withBase('/download-safety.html')">Download safety</a>
+    </p>
 
     <div class="testing-note">
       <p>
@@ -322,17 +327,9 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.release-bar {
-  margin: 0 0 12px;
-  padding: 14px 16px;
-  border: 1px solid var(--qh-border);
-  border-radius: var(--qh-radius-lg);
-  background: var(--qh-surface);
-  color: var(--qh-ink-muted);
-  font-size: 13.5px;
-}
-.release-bar p { margin: 6px 0 0; line-height: 1.5 }
-.release-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; font-weight: 600; color: var(--qh-ink) }
+.downloads .release-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin: 18px 0 14px; font-size: 14px; line-height: 1.5; color: var(--qh-ink-muted) }
+.release-links { display: flex; flex-wrap: wrap; gap: 0 20px; margin: 12px 0 0; font-size: 14px }
+.release-links a { display: inline-flex; align-items: center; min-height: 44px; color: var(--qh-accent); font-weight: 600; text-decoration: underline; text-underline-offset: 3px }
 .release-badge {
   display: inline-flex;
   align-items: center;
@@ -343,7 +340,6 @@ onBeforeUnmount(() => {
   font-size: 12.5px;
   font-weight: 700;
 }
-.release-meta a { color: var(--qh-accent); text-decoration: underline; text-underline-offset: 2px }
 
 .mobile-notice {
   margin: 0 0 14px;
@@ -395,42 +391,28 @@ onBeforeUnmount(() => {
 .safety-notice p { margin: 0; line-height: 1.5; color: var(--qh-ink-muted) }
 .safety-notice a { color: var(--qh-accent); font-weight: 600; text-decoration: underline; text-underline-offset: 2px }
 
-.platform-jump {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  margin: 0 0 12px;
-  font-size: 13.5px;
-}
-.jump-label { color: var(--qh-ink-muted); font-weight: 600 }
+.platform-jump { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 0 0 16px }
 .platform-jump a {
-  display: inline-flex;
-  align-items: center;
+  display: grid;
+  justify-items: center;
+  align-content: center;
   gap: 6px;
-  min-height: 44px;
-  padding: 0 14px;
-  border: 1px solid var(--qh-border);
-  border-radius: var(--qh-radius-pill);
-  background: var(--qh-surface);
+  min-height: 84px;
+  padding: 12px 6px;
+  border: 1px solid var(--qh-border-strong);
+  border-radius: var(--qh-radius-lg);
+  background: var(--qh-bg);
   color: var(--qh-ink);
-  font-weight: 600;
+  font-size: 15px;
+  font-weight: 650;
+  text-align: center;
   text-decoration: none;
+  transition: border-color .15s, background .15s;
 }
+.platform-jump svg { color: var(--qh-accent) }
 .platform-jump a:hover,
-.platform-jump a.current {
-  border-color: var(--qh-accent);
-  background: var(--qh-accent-soft);
-  color: var(--qh-accent);
-}
-.jump-badge {
-  padding: 1px 7px;
-  border-radius: var(--qh-radius-pill);
-  background: var(--qh-accent);
-  color: var(--qh-accent-ink);
-  font-size: 11px;
-  font-weight: 700;
-}
+.platform-jump a.current { border-color: var(--qh-accent); background: var(--qh-accent-soft) }
+.platform-jump a.current { box-shadow: inset 0 0 0 1px var(--qh-accent) }
 
 .downloads section {
   scroll-margin-top: 128px;
@@ -486,6 +468,9 @@ onBeforeUnmount(() => {
 }
 .options a:hover { background: var(--qh-accent-hover); color: var(--qh-accent-ink); text-decoration: underline }
 .options svg { flex: none }
+.options .size { flex: 0 0 auto }
+.options a::after { content: ''; order: 1; flex: 0 0 100%; height: 0; margin-top: -10px }
+.options .size { order: 2 }
 .size {
   padding: 1px 8px;
   border-radius: var(--qh-radius-pill);
@@ -545,7 +530,7 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  min-height: 36px;
+  min-height: 44px;
   margin: 0 4px 0 6px;
   padding: 0 11px;
   border: 1px solid var(--qh-border);
@@ -562,8 +547,12 @@ onBeforeUnmount(() => {
 
 @media (max-width: 640px) {
   .downloads section { padding: 14px }
+  .release-line { font-size: 13px }
+  .platform-jump { gap: 6px }
+  .platform-jump a { min-height: 76px; font-size: 14px }
   .platform small { margin-left: 0 }
-  .optional-link,
-  .mobile-btn { width: 100% }
+  .optional-link { width: 100% }
+  .mobile-btn { flex: 1 1 120px }
+  .mobile-notice { padding: 14px }
 }
 </style>

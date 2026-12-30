@@ -2,15 +2,13 @@
 
 [Features](../tools.md) / **Notes & Reminders** · Windows, macOS & Linux · 100% offline
 
-<AvailabilityNotice min="1.3.0" note="Markdown Studio is available in v1.1.0 for standalone Markdown writing and PDF publishing." />
-
 Keep private Markdown notes in a folder you choose, manage checklists and repeating reminders across Today, Board and Calendar views, link notes directly to PDF pages or spreadsheet cells and import existing notes offline.
 
 ![A garden plan with ticked tasks and a table beside the list of notes](../screenshots/notes.webp)
 
 ## Keep local Markdown notes {#local-notes}
 
-- **Tool:** **Home → Notes & Reminders** (or press **Ctrl+K** / **⌘K** and type **New note**)
+- **Tool:** **All tools → Notes & Reminders** (or press **Ctrl+K** / **⌘K** and type **New note**)
 - **Storage & formats:** Ordinary Markdown files + local pictures in your chosen notebook folder. Exports to PDF, Word (`.docx`), HTML or Markdown.
 
 1. Choose a notebook folder on your computer the first time you open **Notes & Reminders**.

@@ -79,6 +79,9 @@ onBeforeUnmount(() => clearTimeout(copyTimer))
   color: #d3eede;
 }
 .q-footer-email {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
   color: #fff;
   font-weight: 600;
   text-decoration: underline;
@@ -92,7 +95,7 @@ onBeforeUnmount(() => clearTimeout(copyTimer))
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  min-height: 36px;
+  min-height: 44px;
   padding: 0 12px;
   border: 1px solid #ffffff4d;
   border-radius: 999px;
@@ -111,6 +114,7 @@ onBeforeUnmount(() => clearTimeout(copyTimer))
   outline-offset: 2px;
 }
 .q-footer-legal {
+  align-items: center;
   padding-top: 14px;
   border-top: 1px solid #ffffff1a;
 }

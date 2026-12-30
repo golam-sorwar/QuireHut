@@ -6,7 +6,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch 
 import { technical } from '../audience.mjs'
 import Icon from './Icon.vue'
 import { href } from './nav.js'
-import { excerpt, groups, normalizeSearchQuery, pieces, preferTool } from './search.js'
+import { excerpt, groups, normalizeSearchQuery, notYet, pieces, preferTool, sectionOf } from './search.js'
 
 const emit = defineEmits(['close'])
 const { theme } = useData()
@@ -16,7 +16,7 @@ const popular = [
   ['pdf', 'Compress a PDF', 'Meet the size limit of an upload form', '/guides/pdfs#compress-a-pdf-to-500-kb'],
   ['sign', 'Fill and sign a PDF', 'Complete a form without printing it', '/guides/pdfs#fill-and-sign-a-pdf'],
   ['scan', 'Make a scan searchable', 'Find words in scanned pages', '/guides/images-scans#make-a-scan-searchable'],
-  ['table', 'Compare spreadsheets', 'See missing and changed rows in Data Studio', '/guides/spreadsheets#compare-spreadsheets-offline'],
+  ['table', 'Compare spreadsheets', 'See missing and changed rows', '/guides/spreadsheets#compare-spreadsheets-offline'],
   ['media', 'Convert or cut a video', 'Change the format or take out the sound', '/guides/media-capture#convert-video-or-extract-audio'],
   ['download', 'Download and install', 'For Windows, macOS and Linux', '/start']
 ]
@@ -34,6 +34,7 @@ const chosen = ref(0)
 const wanted = computed(() => query.value.trim())
 const rows = computed(() => wanted.value ? found.value.flatMap(group => group.rows) : popular.map(([, , , link]) => ({ id: withBase(href(link)) })))
 const place = computed(() => new Map(rows.value.map((row, at) => [row.id, at])))
+const missing = computed(() => wanted.value ? notYet(wanted.value) : undefined)
 const nothing = computed(() => wanted.value && answered.value === wanted.value && !rows.value.length)
 const said = computed(() => {
   if (failed.value) return 'Search could not be loaded.'
@@ -47,7 +48,7 @@ function look() {
   // Every word should be there. Only when that finds nothing, any of them will do.
   let hits = index.value.search(normalized, { combineWith: 'AND' })
   if (!hits.length) hits = index.value.search(normalized)
-  found.value = groups(preferTool(hits, normalized), technical)
+  found.value = groups(preferTool(hits, normalized, sectionOf(index.value)), technical)
   answered.value = wanted.value
   chosen.value = 0
   nextTick(() => list.value?.scrollTo({ top: 0 }))
@@ -127,6 +128,7 @@ onBeforeUnmount(() => removeEventListener('popstate', back))
             Try fewer or simpler words, or look in the <a :href="withBase('/help.html')" @click="follow">user manual</a>.
           </div>
           <p v-else-if="wanted && !index" class="q-search-wait">Searching…</p>
+          <p v-if="missing && !failed" class="q-search-missing"><strong>{{ missing.title }}</strong>{{ missing.message }}</p>
           <div v-show="rows.length && !failed" id="q-search-list" role="listbox" aria-label="Results">
             <div v-if="!wanted" role="group" aria-labelledby="q-search-popular">
               <p id="q-search-popular" class="q-search-group">Popular guides</p>

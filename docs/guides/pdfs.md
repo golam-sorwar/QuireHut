@@ -1,6 +1,6 @@
 # PDFs, forms, redaction and tables
 
-[Features](../tools.md) / **PDFs & forms** · Included in **v1.1.0** · Windows, macOS & Linux · 100% offline
+[Features](../tools.md) / **PDFs & forms** · Windows, macOS & Linux · 100% offline
 
 Edit text directly on the page, shrink PDFs to exact upload limits, permanently remove sensitive information, fill and sign forms, merge pages, extract tables to Excel and print booklets — all without uploading your documents.
 
@@ -87,7 +87,7 @@ Turn Office documents, web pages, plain text or pictures into PDFs, or convert a
 
 ## Convert a PDF table or statement to Excel {#convert-a-pdf-table-to-excel}
 
-Pull structured rows out of a PDF report or bank statement so you can check totals in Excel or [Data Studio](spreadsheets.md).
+Pull structured rows out of a PDF report or bank statement so you can check totals in Excel or [Spreadsheet Studio](spreadsheets.md).
 
 - **Tool:** **All tools → Choose tables in a PDF** (or **PDF to Excel** for bank statements)
 - **Requirements:** A PDF with selectable text. For a scanned statement, [recognise the text first](images-scans.md#make-a-scan-searchable).
@@ -107,8 +107,8 @@ Pull structured rows out of a PDF report or bank statement so you can check tota
 
 ## Print and booklet presets {#print-documents}
 
-Open a PDF and choose **Print** for draft, booklet, poster or manual two-sided presets (**Turn the pile by hand**), optional hidden form values and multi-file queues. On Windows and system dialogs, pages print as pictures; check your printer output directly. [Full print reference](../help.md#print)
+Open a PDF and choose **Print** for draft, booklet, poster or manual two-sided presets (**Turn the pile by hand**, on Mac and Linux), optional hidden form values and multi-file queues. On Windows, choose the printer and two-sided printing in the Windows print window. There, pages print as pictures; check your printer output directly. [Full print reference](../help.md#print)
 
 ---
 
-**Related guides:** [Pictures, scans & OCR](images-scans.md) · [Data Studio](spreadsheets.md) · [Supported formats](../formats.md) · [PDF limitations](../limitations.md#pdfs)
+**Related guides:** [Pictures, scans & OCR](images-scans.md) · [Spreadsheet Studio](spreadsheets.md) · [Supported formats](../formats.md) · [PDF limitations](../limitations.md#pdfs)

@@ -154,8 +154,6 @@ If a file still doesn't open, see [troubleshooting](troubleshooting.md) or [what
 
 ## Browser preview
 
-<AvailabilityNotice min="1.3.0" />
-
 Reader Mode reads up to 1,048,576 bytes per web page and rejects unusually complex pages. Open larger pages in your usual browser. For writing, select up to 16,384 text units at a time. Some characters use two units. Suggestions can contain twice as many units. Choose a smaller passage if the limit is reached. These checks protect memory and keep editing responsive.
 
 The Linux preview is not in the installers. It accepts local HTTP addresses with an explicit port of 1024 or higher. Some ports and routes are reserved for private services. If a server responds slowly or needs unsupported features, use your usual browser.

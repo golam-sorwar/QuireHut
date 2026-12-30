@@ -20,8 +20,6 @@ In **Table**, select **Open in Spreadsheet Studio** to pass the filtered rows an
 
 ![JSON Studio with the nine tools in the sidebar and an order formatted beside its source](screenshots/json-studio.png)
 
-<AvailabilityNotice min="1.3.0" note="JSON Studio ships in v1.1.0; Table hand-offs into Spreadsheet Studio and Email Sandbox require 1.3.0." />
-
 ### Format and check JSON
 
 1. Choose **Format → Beautify** and set the indentation. Try **Compact** for fewer lines or **Minify** to remove spacing. Key order, repeated names and number spellings such as `1.00` are preserved by default.
@@ -238,8 +236,6 @@ Use the tabs above the input to move between these utilities and [Text & Encodin
 [All Developer Tools](#other-tools)
 
 ## API Studio {#api-studio}
-
-<AvailabilityNotice min="1.3.0" note="The first eight Developer Tools are included in v1.1.0." />
 
 Choose **Try an example** for a first answer: it opens three requests and a test server on this computer, ready for **Send**. Or choose **New project**, **Open project** or **Import**. The [command line](cli.md#run-a-local-api-project) can run a saved project against a local server with a row of data per run.
 

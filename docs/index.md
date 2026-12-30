@@ -17,8 +17,8 @@ titleTemplate: false
 Yes. The [Apache 2.0 licence](https://github.com/golam-sorwar/QuireHut/blob/main/LICENSE) allows personal and commercial use. There is no subscription, account or usage quota. Some operations have [file size limits](limits.md) to protect memory and keep your computer responsive.
 :::
 
-::: details What is in the current download (v1.1.0), and what is coming in 1.3.0?
-The current public download (**v1.1.0**) includes the PDF editor, form filling and signing, OCR for scans, picture resizing and background removal, **Data Studio** for comparing and cleaning spreadsheets, Markdown Studio, video and audio tools, screen capture, QuireHut Computer Care, file batch tools and eight Developer Tools. **Upcoming in version 1.3.0** (in development, not yet in the installers): full cell editing in Spreadsheet Studio, Document Studio for Word copies, Notes & Reminders, a local request editor and a separate reader window. Check the [latest release notes](https://github.com/golam-sorwar/QuireHut/releases/latest) for what is published today.
+::: details What is in the download?
+Everything on this site, unless a note beside it says otherwise: the PDF editor with forms, signing and redaction, text recognition for scans, picture tools, Spreadsheet Studio, Document Studio, Notes & Reminders, Markdown Studio, video and sound tools, screen capture, Computer Care, file and batch tools, a Browser with a reading view, and nine Developer Tools. [See what’s new](whats-new.md) in each version.
 :::
 
 ::: details Will my original file change?

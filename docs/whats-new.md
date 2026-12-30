@@ -1,52 +1,51 @@
 # What’s new in QuireHut
 
-See what is included in the current public download (**v1.1.0**), compare it with earlier releases, and preview what is being built for **version 1.3.0** before it ships.
+<ReleaseSummary />
 
-## Current public release: v1.1.0
+## Fixed in 1.3.1 {#new-in-1-3-1}
 
-Published **27 December 2026**. [Download v1.1.0 installers](start.md) · [Official GitHub release notes](https://github.com/golam-sorwar/QuireHut/releases/tag/v1.1.0) · [All previous releases](https://github.com/golam-sorwar/QuireHut/releases)
+<AvailabilityNotice min="1.3.1" />
 
-Everything below is included in the downloadable installers today for Windows 10/11 (x64), macOS 12+ (Apple silicon & Intel) and Linux (x64):
+- **Spreadsheet Studio:** Text you are still typing stays in its own row. Sorting and filtering wait until you finish the cell.
+- **Document Studio:** Page numbers set to **Outside, for a book** keep the header and footer on even pages.
+- **Closing the app:** QuireHut asks about unsaved work again after a quick note could not be saved.
 
-- **QuireHut Computer Care:** Map disk space and hidden storage, find exact duplicate files or similar photos, tidy Downloads, review installed apps and startup items, check browser caches and undo eligible moves in Safety Net Recovery. [Computer Care guide](tools.md#quirehut-computer-care)
-- **PDF editing, forms & conversion:** Edit paragraphs directly on the page while keeping unchanged lines intact, compress to exact upload targets such as 500 KB, fill and sign forms, merge or reorder pages, redact permanently and pull tables or bank statements into Excel. [PDF guides](tools.md#pdfs-and-forms)
-- **Pictures, scans & OCR:** Resize to exact pixel dimensions or ID upload rules, remove backgrounds offline, straighten photographed pages, scan directly on macOS and Linux (SANE) and make scans searchable in 60 bundled languages. [Picture and scan guides](tools.md#pictures-and-scans)
-- **Data Studio:** Compare two spreadsheets (such as orders and payments), filter, clean and join CSV, TSV, Excel, JSON, XML, HTML and Markdown tables offline. [Data Studio guide](tools.md#data-studio)
-- **Markdown Studio:** Side-by-side editing, live preview with tables, formulas and diagrams, and publishing to tagged PDF, Word, HTML or page images. [Markdown guide](tools.md#markdown-studio)
-- **Video, audio & screen capture:** Convert, compress, trim, split, join, subtitle and extract audio locally, plus screenshots, guided scrolling capture and segmented screen recording. [Video and capture guides](tools.md#capture-and-media)
-- **Files & automation:** Bulk rename with preview and undo, folder compare and sync, ZIP/TAR archives, safe file copying with read-back verification and repeatable batch recipes. [Files guide](tools.md#files-and-automation)
-- **Eight Developer Tools & command line:** JSON Studio, Text & Encoding, Logs & `.env` Compare with secret masking, HAR & JWT Inspector, Email Sandbox for local test mail, QR & Barcodes with printable PDF label sheets, Design & Web Helpers, Dev Utilities and command-line automation. [Developer Tools](developer-tools.md)
+## New in 1.3.0 {#new-in-1-3-0}
 
-## In development for version 1.3.0 (not yet downloadable) {#upcoming-1-3-0}
+This version also has the work on 1.2.0, which was never published.
 
-::: info Preview — not in the v1.1.0 installers
-The features below are in active development on the main source branch for **version 1.3.0** *(version 1.2.0 was never published, so its work is folded into 1.3.0)*. They are **not** included in the v1.1.0 installers yet. You can read the [full development changelog on GitHub](https://github.com/golam-sorwar/QuireHut/blob/main/CHANGELOG.md).
-:::
+### Spreadsheet Studio
 
-### Spreadsheet Studio (expanding Data Studio)
-
-Renames **Data Studio** to **Spreadsheet Studio** and adds direct cell editing across multiple sheets, Excel formulas, dropdowns, tick boxes, colour rules, editable Excel charts, slicers, saved filter views and print layout with page breaks. [Preview manual](help.md#data-studio)
+Data Studio is now **Spreadsheet Studio**. Edit cells on several sheets, write formulas, and add dropdowns, tick boxes, colour rules and Excel charts. Filter with slicers, save a view with a name, and see the pages before you print. Comparing two tables works as before. [Open the guide](guides/spreadsheets.md)
 
 ![A garden budget with totals and a chart in Spreadsheet Studio](screenshots/spreadsheet-studio.webp)
 
 ### Document Studio
 
-Open and edit Word (`.docx`) copies with live page breaks, margin and paragraph ruler, headers, footers, page numbers, tables, pictures, mail-merge letters from a spreadsheet and PDF preview — while keeping your original Word file untouched. [Preview manual](help.md#document-studio)
+Open a Word file and write in a copy, with page breaks, a ruler, headers, footers and page numbers. Suggest changes, compare two versions, or make letters from a list. The file you opened stays as it is. [Open the guide](guides/documents.md)
 
 ![A garden report with a table and a numbered list on a page in Document Studio](screenshots/document-studio.webp)
 
 ### Notes & Reminders
 
-Keep Markdown notes in a folder you choose with finished-look editing, checklists, Today / Board / Calendar task views, version history, document imports and local reminders while QuireHut is running. [Preview manual](help.md#notes-and-reminders)
+Keep notes as Markdown files in a folder you choose. Tick off tasks, plan them on a board or a calendar, and bring in notes from Word, Evernote, Google Keep or Notion. Reminders arrive while QuireHut is running. [Open the guide](guides/notes.md)
 
 ![A garden plan with ticked tasks and a table beside the list of notes](screenshots/notes.webp)
 
-### Request editor, Reader window & Windows Standard installer
+### Also new
 
-- **Request editor (Developer Tools):** Local mock servers, webhook inbox, collection imports, response comparisons and opt-in requests to other servers. [Preview guide](developer-tools.md#api-studio)
-- **Browser & Writing Assistant:** A separate window with script-free **Reader Mode**, optional local Ollama writing suggestions, and a Linux source-build preview for interactive tabs. [Preview manual](help.md#browser-and-writing-assistant)
-- **Smaller Windows Standard installer:** A second Windows setup option using existing Microsoft WebView2 alongside the Full offline installer. [Install on Windows](start.md#install-on-windows)
+- **API Studio:** Test a server on your computer, with example requests, a test server and imports from other tools. Requests to other servers stay off until you allow them. [Open the guide](developer-tools.md#api-studio)
+- **Browser:** Read public web pages in a separate window without their scripts. [Read about the Browser](help.md#browser-and-writing-assistant)
+- **Writing Assistant:** Check selected text offline, or use an Ollama service of your own. It starts off.
+- **Send to:** Move work between tools, such as a table from a PDF into a spreadsheet or a selection into a note.
+- **A smaller Windows installer:** **Standard** uses the Microsoft WebView2 that Windows 11 already has. [Choose an installer](start.md)
 
-## How to stay up to date
+## New in 1.1.0 {#new-in-1-1-0}
 
-QuireHut never checks the internet automatically unless you ask. Inside the app, open **Settings → Updates → Check for updates** whenever you want to see whether a newer version has been published, or watch the [GitHub releases page](https://github.com/golam-sorwar/QuireHut/releases).
+- **QuireHut Computer Care:** See what fills your disk, find copies and similar photos, tidy Downloads and undo moves in Recovery. [Open the guide](guides/computer-care.md)
+
+## Earlier versions and updates {#how-to-stay-up-to-date}
+
+The [release page on GitHub](https://github.com/golam-sorwar/QuireHut/releases) has the notes and files of every version. The [changelog](https://github.com/golam-sorwar/QuireHut/blob/main/CHANGELOG.md) lists every change.
+
+QuireHut does not look for updates until you ask. Open **Settings → Updates → Check for updates** when you want to know.

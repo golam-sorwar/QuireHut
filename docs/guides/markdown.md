@@ -1,6 +1,6 @@
 # Markdown Studio and PDF publishing
 
-[Features](../tools.md) / **Markdown** · Included in **v1.1.0** · Windows, macOS & Linux · 100% offline
+[Features](../tools.md) / **Markdown** · Windows, macOS & Linux · 100% offline
 
 Write structured documents, project plans and technical reports beside a live preview with tables, formulas and Mermaid diagrams, then publish to tagged PDF, Word, HTML or page images.
 

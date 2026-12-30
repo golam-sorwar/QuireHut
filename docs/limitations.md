@@ -9,7 +9,7 @@ Check this page before an important task. Keep your original and look over the s
 | Written answers or summaries of a document | **Ask a document** and **Key sentences** quote the document itself, with page numbers |
 | Scanning directly on Windows | Scan with your scanner's own program, or take a photo, then open the file |
 | Camera RAW photos | Save the photo as JPG or TIFF in another program first |
-| Opening a web address | Save the page in your browser, then open the file |
+| Using websites that need a sign-in, or converting a page from its address | **Browser** shows the text of public pages. For the rest, save the page in your usual browser and open the file |
 | 7z archives | Unpack them with another program. ZIP and TAR work |
 | Sending files between a phone and this computer | Use a cable, a memory stick or your usual service |
 | Languages other than English in the menus | None yet. Your documents can be in other languages |
@@ -30,7 +30,7 @@ Check this page before an important task. Keep your original and look over the s
 
 ## Pictures and scans
 
-- **iPhone photos (HEIC)** can be opened but not saved in that format. On Windows and Mac this depends on your system.
+- **iPhone photos (HEIC)** can be opened but not saved in that format. This depends on your system.
 - **Removing a background** is a guess around hair, glass and smoke. Use the brush to correct it.
 - **Enlarging** invents fine detail. Don't rely on it for faces, small print or evidence.
 - **Reading text in pictures** works for printed text, not handwriting. Small, blurred or shaded text loses letters.
@@ -39,17 +39,13 @@ Check this page before an important task. Keep your original and look over the s
 
 ## Spreadsheets {#spreadsheets}
 
-**In v1.1.0 (Data Studio table comparison):**
+When you compare or clean tables:
 
 - Check the date order before comparing, so `01/02` means the same in both files.
 - An unclear amount such as `13,734` is listed for you to decide. It is not guessed or added to totals.
 - Check currency totals yourself when amounts use several currencies.
 
-### Upcoming 1.3.0 studios (Spreadsheet editing, Document Studio, Notes & request editor) {#spreadsheets-document-previews-and-notes}
-
-::: info Upcoming in version 1.3.0
-The notes below cover features in development for version 1.3.0 that are not in the downloadable **v1.1.0** installers yet.
-:::
+### Editing spreadsheets, documents and notes {#spreadsheets-document-previews-and-notes}
 
 - **Spreadsheet Studio** keeps protected cells and unsupported objects unchanged. Save a copy and reopen it to check changes to the layout. On very large Excel sheets, some layout and formula changes are unavailable. Deleting a row or column used by a formula changes that reference to `#REF!`, as in Excel. Turned text is cut off on screen when its row is low, as all rows have one height here. A sheet with the newer kind of comments, which are conversations, keeps them unchanged. In a workbook with a sheet over 32 MB unpacked, links, comments, charts and most other layout changes don't work. Values, merged cells, lists and simple colour rules do. Rows can be added and removed there when no other part of the workbook uses the cells of that sheet, such as a formula on another sheet, a name, a link, a filter or a picture. Printing leaves out charts and prints up to 50,000 cells at a time. A table keeps its heading row and at least one row and column. It has no row of totals here, and a cell typed below it does not join it by itself. A table made in Excel with colours of its own keeps them in the file and is shown without them. A sheet protected with a password can be read here, but its protection can't be turned off. A long fill works with simple formulas in one column of a text table. Check flagged results, especially when another sheet depends on them. Macros stay off. An export of all rows includes hidden data. Table exports keep the values and leave out formatting and formulas.
 - **Saved views of a spreadsheet.** Excel files keep a view only when Excel would show the same rows. Other views stay on this computer. Views from Excel that sort or filter by colour, or show the ten largest values, are counted but can’t be opened here. A sheet with views in the workbook can’t be duplicated or deleted until you delete them.
@@ -64,7 +60,7 @@ The notes below cover features in development for version 1.3.0 that are not in 
 - **Links and files in notes.** When you rename a note, links stay as they are if two notes have the same name. An attached file is linked and not copied. Of a moving picture only the first one is kept. The search finds words in a picture after its note was open for a few seconds, and not when they are hard to read. If another program replaces a picture, its old words are found until the next start. You can't record sound in a note itself. Pictures larger than 8 MB come in as a copy of up to 4,096 pixels a side. Some Linux desktops don’t allow keys that work in every program.
 - **The note list.** Notes can't be sorted by the day they were made. Files that can't be read are counted and left alone, and so is a second copy of the same note.
 - **Tasks in plain words** work in English. Tasks repeat every day, weekday, week or month. There is no end date for a repeat and no early alert. If you delete a task from its note, its reminder stays until you finish it.
-- [The request editor](developer-tools.md#api-studio) needs your permission to contact another server. The test server and webhook inbox only accept requests on this computer. Imported scripts never run. Check skipped steps and fill in secret fields again.
+- [API Studio](developer-tools.md#api-studio) needs your permission to contact another server. The test server and webhook inbox only accept requests on this computer. Imported scripts never run. Check skipped steps and fill in secret fields again.
 
 ## Office files and Markdown
 
@@ -137,10 +133,6 @@ Check suggested repairs before applying them. Changing formats can change the or
 Developers and IT can read the [technical details of these gaps](limitations-reference.md).
 
 ## Browser preview
-
-::: info Upcoming in version 1.3.0
-Browser and Writing Assistant are in development for version 1.3.0 and are not in the downloadable **v1.1.0** installers.
-:::
 
 The standard Browser shows text and links in Reader Mode. Switching tabs can cancel a pending Reader request. Use your usual browser for sign-ins, downloads, meetings and screen sharing. QuireHut does not copy your login.
 

@@ -2,15 +2,13 @@
 
 [Features](../tools.md) / **Document Studio** · Windows, macOS & Linux · 100% offline
 
-<AvailabilityNotice min="1.3.0" note="In v1.1.0, use Documents to PDF or PDF to Word for Office conversions." />
-
 Write and edit Word (`.docx`) copies in a clean page view with a margin ruler, headers and footers, live updating contents lists, tracked suggestions, mail-merge letters and PDF preview — without uploading documents.
 
 ![A garden report with a table and a numbered list on a page in Document Studio](../screenshots/document-studio.webp)
 
 ## Edit a Word document in page view {#edit-word-document}
 
-- **Tool:** **Home → Document Studio** (or open a `.docx` file directly)
+- **Tool:** **All tools → Document Studio** (or open a `.docx` file directly)
 - **Input / output:** `.docx`, `.pptx`, `.odt`, `.rtf`, `.html`, plain text → edited `.docx` copy, PDF preview, Markdown or plain text (older `.doc` / `.odp` files require LibreOffice)
 
 1. Open a `.docx` file or choose **New document** (or a starter template such as **Letter** or **Invoice**).

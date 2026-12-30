@@ -1,5 +1,6 @@
 // What the search window shows, without markup.
-import { developerTools, sections } from './nav.js'
+import { searchCatalog } from './featureSearch.js'
+import { developerTools, href, sections } from './nav.js'
 
 const more = {
   start: ['download', 'Download and install'],
@@ -75,14 +76,33 @@ export function normalizeSearchQuery(query) {
     .replace(/\s+/g, ' ')
 }
 
-export function preferTool(hits, query) {
+// Where a person who types this most likely wants to go: a named place first, then the best tool in the
+// list of features. A tool must match well, because a guide can also answer a question in plain words.
+export function bestTarget(query) {
   const raw = String(query ?? '').trim().toLowerCase()
-  const norm = normalizeSearchQuery(query).toLowerCase()
-  const id = preferredTargets.get(raw) ?? preferredTargets.get(norm)
+  const named = preferredTargets.get(raw) ?? preferredTargets.get(normalizeSearchQuery(query).toLowerCase())
+  if (named) return named
+  const { supported, unsupportedNotices } = searchCatalog({ query })
+  if (unsupportedNotices.length) return href(unsupportedNotices[0].link)
+  return supported[0]?._score >= 36 ? href(supported[0].link) : undefined
+}
+
+/** `read` gives a section of the index that the search itself did not find. */
+export function preferTool(hits, query, read = () => undefined) {
+  const id = bestTarget(query)
   if (!id) return hits
-  const target = hits.find(hit => hit.id === id)
+  const target = hits.find(hit => hit.id === id) ?? read(id)
   return target ? [target, ...hits.filter(hit => hit !== target)] : hits
 }
+
+/** Read one section of the index by its address. */
+export const sectionOf = index => id => {
+  const stored = index.has(id) && index.getStoredFields(id)
+  return stored ? { id, terms: [], ...stored } : undefined
+}
+
+/** What to say first about something QuireHut cannot do. */
+export const notYet = query => searchCatalog({ query }).unsupportedNotices[0]
 
 /** The best results, collected under the page they are on. The page with the best result is first. */
 export function groups(hits, technical, most = 16, each = 5) {

@@ -10,7 +10,7 @@ const pages = {
     ['pdf', 'Edit a PDF', 'Change text, pages and pictures', '/help#edit-a-pdf'],
     ['image', 'Compress a picture', 'Smaller files with a preview', '/help#compress-a-picture'],
     ['text', 'Markdown Studio', 'Write, preview and export', '/help#markdown-studio'],
-    ['table', 'Data Studio', 'Compare and clean spreadsheets', '/help#data-studio']
+    ['table', 'Spreadsheet Studio', 'Compare and clean spreadsheets', '/help#data-studio']
   ],
   developers: [
     ['mail', 'Email Sandbox', 'Capture test mail locally', '/developer-tools#test-emails-locally'],

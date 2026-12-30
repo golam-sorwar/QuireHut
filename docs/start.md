@@ -1,6 +1,6 @@
 # Download and install QuireHut {#install-quirehut}
 
-Choose your system below to download the latest published release from GitHub. Everything for PDFs, images, OCR, spreadsheets and media is included offline.
+Choose your computer. Everything comes in one file, and QuireHut works offline after that.
 
 <Downloads />
 

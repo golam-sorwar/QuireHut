@@ -3,7 +3,7 @@ import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { withBase } from 'vitepress'
 import HeroScene from './HeroScene.vue'
 import Icon from './Icon.vue'
-import { CURRENT_RELEASE, isInCurrentRelease } from './catalog.js'
+import { CURRENT_RELEASE } from './catalog.js'
 import pdf from '../../screenshots/show-pdf.webp'
 import spreadsheet from '../../screenshots/spreadsheet-studio.webp'
 import documentShot from '../../screenshots/document-studio.webp'
@@ -16,7 +16,6 @@ import square from '../../screenshots/images-square.jpg'
 import portrait from '../../screenshots/images-portrait.jpg'
 
 const DOWNLOAD_URL = 'https://quirehut.golamsorwar.com/start.html'
-const has130 = isInCurrentRelease('1.3.0')
 
 const tools = [
   ['pdf', 'PDF editor', 'pdf', '/guides/pdfs.html#edit-a-pdf'],
@@ -24,7 +23,7 @@ const tools = [
   ['docs', 'Documents', 'text', '/guides/documents.html'],
   ['notes', 'Notes', 'book', '/guides/notes.html'],
   ['images', 'Images', 'image', '/guides/images-scans.html#resize-an-image'],
-  ['dev', 'Developer Tools', 'code', '/developer-tools.html']
+  ['dev', 'Developer', 'code', '/developer-tools.html']
 ]
 const current = ref('pdf')
 const controls = ref()
@@ -73,19 +72,19 @@ const outputs = [
 ]
 
 const promises = [
-  ['globe', 'Works offline', 'Documents, spreadsheets, notes and media stay on your computer with no account.'],
-  ['shield', 'Originals stay safe', 'Results save as new copies unless you explicitly choose Replace.'],
-  ['help', 'Honest warnings', 'Tells you upfront if a format or limit cannot preserve everything.'],
-  ['code', 'Free & open source', 'Apache 2.0 licence. No subscriptions, cloud lock-in or usage quotas.']
+  ['globe', 'Works offline', 'Your files are opened and saved on your computer. There is no account.'],
+  ['shield', 'Originals stay safe', 'Results are saved as new copies unless you choose Replace.'],
+  ['help', 'Honest warnings', 'QuireHut tells you when a format can’t keep everything.'],
+  ['code', 'Free & open source', 'No subscription and no limit on use. Anyone can read the code.']
 ]
 
 const tasks = [
-  ['PDFs, forms & redaction', 'Edit text in place, compress to 500 KB, redact permanently, fill forms and convert Office files.', '/guides/pdfs.html', 'pdf'],
-  ['Spreadsheet Studio', 'Edit Excel workbooks, write formulas and charts, or compare two spreadsheets offline.', '/guides/spreadsheets.html', 'table'],
-  ['Document Studio & Notes', 'Edit Word copies in page view with mail-merge letters, and keep local Markdown notes & reminders.', '/guides/documents.html', 'text'],
-  ['Pictures, scans & OCR', 'Make scans searchable in 60 bundled languages, resize ID photos and remove backgrounds.', '/guides/images-scans.html', 'scan'],
-  ['Video, audio & capture', 'Take screenshots, record your screen, trim or convert video, manage subtitles and extract audio.', '/guides/media-capture.html', 'media'],
-  ['Computer Care & files', 'Map disk space and duplicates with Safety Net recovery, bulk rename and run batch recipes.', '/guides/computer-care.html', 'gauge']
+  ['PDFs, forms & redaction', 'Change text on the page, make files smaller, remove private details, fill forms and convert Office files.', '/guides/pdfs.html', 'pdf'],
+  ['Spreadsheet Studio', 'Edit Excel workbooks with formulas and charts, or compare two lists.', '/guides/spreadsheets.html', 'table'],
+  ['Document Studio & Notes', 'Write in Word copies page by page, make letters from a list, and keep notes with reminders.', '/guides/documents.html', 'text'],
+  ['Pictures, scans & OCR', 'Search inside scans in 60 languages, resize ID photos and remove backgrounds.', '/guides/images-scans.html', 'scan'],
+  ['Video, audio & capture', 'Take screenshots, record your screen, cut or convert video, and add subtitles.', '/guides/media-capture.html', 'media'],
+  ['Computer Care & files', 'See what fills your disk, find copies, rename many files at once and repeat jobs.', '/guides/computer-care.html', 'gauge']
 ]
 
 const journey = [
@@ -94,10 +93,10 @@ const journey = [
   ['disk', 'Save a copy', 'report-edited.pdf']
 ]
 const contacts = [
-  ['Documents, spreadsheets & notes', 'Local on your computer'],
+  ['Documents, spreadsheets & notes', 'On your computer'],
   ['Account or sign-in', 'Not needed'],
   ['Update checks', 'Off until you turn them on'],
-  ['Optional network features', 'Off until you explicitly opt in']
+  ['Optional network features', 'Off until you allow them']
 ]
 const devLinks = [
   ['layers', 'Developer Tools', 'JSON Studio, Email Sandbox, API Studio, QR labels & more', '/developer-tools.html'],
@@ -107,7 +106,7 @@ const devLinks = [
 ]
 const help = [
   ['book', 'Complete user manual', 'Every studio and setting in detail', '/help.html'],
-  ['layers', 'What’s new', 'Published download and latest studios', '/whats-new.html'],
+  ['layers', 'What’s new', 'What each version brought', '/whats-new.html'],
   ['keys', 'Keyboard shortcuts', 'Work faster from the keyboard', '/shortcuts.html'],
   ['help', 'Troubleshooting', 'Fix installer warnings and file issues', '/troubleshooting.html']
 ]
@@ -123,8 +122,8 @@ const help = [
           <span>Windows, macOS &amp; Linux</span>
           <Icon name="arrow" :size="14" />
         </a>
-        <h1 id="welcome">Private desktop suite<br>for <em>everyday work</em></h1>
-        <p class="q-lead">Edit PDFs, spreadsheets, Word documents, notes, photos, video and disk space offline — free and open source, without an account.</p>
+        <h1 id="welcome">Your documents,<br><em>on your computer</em></h1>
+        <p class="q-lead">Edit PDFs, spreadsheets, Word files, photos and video without uploading them. QuireHut is free, works offline and needs no account.</p>
         <div class="q-actions">
           <a class="q-button q-button-main" :href="withBase('/start.html')"><Icon name="download" :size="18" />Download QuireHut</a>
           <a class="q-button q-button-ghost" :href="withBase('/tools.html')">Explore features<Icon name="arrow" :size="18" /></a>
@@ -222,10 +221,7 @@ const help = [
           </div>
         </div>
         <p class="q-guide-link">
-          <a v-for="[id, name, , anchor] in tools" v-show="current === id" :key="id" :href="withBase(anchor)">Read the {{ name }} guide<Icon name="arrow" :size="16" /></a>
-          <span v-if="!has130 && ['data', 'docs', 'notes', 'dev'].includes(current)" class="q-avail-hint">
-            · Some new studios require 1.3.0 (<a :href="withBase('/whats-new.html')">see release status</a>)
-          </span>
+          <a v-for="[id, name, , anchor] in tools" v-show="current === id" :key="id" :href="withBase(anchor)">Open the {{ name }} guide<Icon name="arrow" :size="16" /></a>
         </p>
       </div>
     </section>
@@ -243,8 +239,8 @@ const help = [
     <section class="q-section q-wrap" aria-labelledby="what-would-you-like-to-do">
       <div class="q-section-bar">
         <div>
-          <h2 id="what-would-you-like-to-do">Everything in one desktop suite</h2>
-          <p class="q-sub">Focused guides with real workflows, platform notes and clear limits.</p>
+          <h2 id="what-would-you-like-to-do">What would you like to do?</h2>
+          <p class="q-sub">Choose what you want to do. Each guide shows the steps and the limits.</p>
         </div>
         <a class="q-more" :href="withBase('/tools.html')">Search all features <span aria-hidden="true">→</span></a>
       </div>
@@ -261,7 +257,7 @@ const help = [
       <div class="q-private">
         <div>
           <h2 id="your-files-stay-on-your-computer">Your files stay on your computer</h2>
-          <p>Work on PDFs, spreadsheets, Word documents, notes, photos and media locally without creating an account or uploading your files.</p>
+          <p>Open a file, change it and save a copy. Nothing is uploaded, and there is nothing to sign up for.</p>
           <div class="q-actions">
             <a class="q-button" :href="withBase('/start.html')"><Icon name="download" />Download and install</a>
             <a class="q-button q-button-plain" :href="withBase('/privacy.html')">Privacy and storage</a>
@@ -296,8 +292,8 @@ const help = [
       <div class="q-wrap">
         <div class="q-section-bar">
           <div>
-            <h2 id="for-developers">Built for developers &amp; IT too</h2>
-            <p class="q-sub">Nine local Developer Tools plus command-line automation and open-source Rust engines.</p>
+            <h2 id="for-developers">For developers and IT</h2>
+            <p class="q-sub">Nine tools on your computer, a command line and open source code.</p>
           </div>
           <a class="q-more" :href="withBase('/developers.html')">Developer overview <span aria-hidden="true">→</span></a>
         </div>

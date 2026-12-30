@@ -3,11 +3,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { withBase } from 'vitepress'
 import Icon from './Icon.vue'
 import { href } from './nav.js'
-import {
-  CURRENT_RELEASE,
-  categories,
-  platformFilters
-} from './catalog.js'
+import { CURRENT_RELEASE, capabilities, categories, isInRelease, platformFilters } from './catalog.js'
 import { searchCatalog } from './featureSearch.js'
 
 const STORAGE_KEY = 'quirehut-features-state'
@@ -20,6 +16,8 @@ const platform = ref('all')
 const releaseOnly = ref(false)
 const showAll = ref(false)
 let hydrated = false
+// Only useful while something on this page is not in the download yet.
+const someUnreleased = capabilities.some(item => !isInRelease(item.minVersion))
 
 const results = computed(() =>
   searchCatalog({
@@ -44,10 +42,12 @@ const hiddenCount = computed(() =>
 )
 
 const platformLabel = { windows: 'Windows', macos: 'macOS', linux: 'Linux' }
+// Naming the systems one by one only helps when they differ.
+const everywhere = item => Object.keys(platformLabel).every(os => item.platforms[os] === 'supported')
 const statusLabel = {
   supported: '',
   optional: 'Optional setup',
-  experimental: 'Untested on hardware'
+  experimental: 'Not tried on a real computer yet'
 }
 
 function readStateFromUrlOrStorage() {
@@ -58,7 +58,7 @@ function readStateFromUrlOrStorage() {
     query.value = params.get('q') || ''
     category.value = categories.some(c => c.id === params.get('cat')) ? params.get('cat') : 'all'
     platform.value = platformFilters.some(p => p.id === params.get('os')) ? params.get('os') : 'all'
-    releaseOnly.value = params.get('rel') === '1'
+    releaseOnly.value = someUnreleased && params.get('rel') === '1'
     return
   }
   try {
@@ -67,7 +67,7 @@ function readStateFromUrlOrStorage() {
       query.value = typeof saved.q === 'string' ? saved.q : ''
       category.value = categories.some(c => c.id === saved.cat) ? saved.cat : 'all'
       platform.value = platformFilters.some(p => p.id === saved.os) ? saved.os : 'all'
-      releaseOnly.value = Boolean(saved.rel)
+      releaseOnly.value = someUnreleased && Boolean(saved.rel)
       showAll.value = Boolean(saved.showAll)
     }
   } catch {
@@ -154,7 +154,8 @@ onUnmounted(() => {
             id="qh-feature-search"
             v-model="query"
             type="search"
-            placeholder="Search a task, format or tool (e.g. 500kb, redact, JSON Studio)…"
+            placeholder="Try “sign a PDF”"
+            enterkeyhint="search"
             autocomplete="off"
           >
           <button
@@ -177,6 +178,7 @@ onUnmounted(() => {
             type="button"
             class="q-pill-btn"
             :aria-pressed="platform === item.id"
+            :aria-label="item.id === 'all' ? 'All systems' : undefined"
             @click="platform = item.id"
           >{{ item.label }}</button>
         </div>
@@ -186,9 +188,11 @@ onUnmounted(() => {
           <select v-model="category" aria-label="Filter by category">
             <option v-for="cat in categories" :key="cat.id" :value="cat.id">{{ cat.label }}</option>
           </select>
+          <Icon name="chevron" :size="14" />
         </label>
 
         <button
+          v-if="someUnreleased"
           type="button"
           class="q-pill-btn q-release-toggle"
           :aria-pressed="releaseOnly"
@@ -201,12 +205,12 @@ onUnmounted(() => {
       <p class="q-explorer-count" role="status" aria-live="polite">
         <template v-if="results.supported.length">
           <strong>{{ results.supported.length }}</strong>
-          {{ results.supported.length === 1 ? 'capability' : 'capabilities' }}
+          {{ results.supported.length === 1 ? 'result' : 'results' }}
           <template v-if="releaseOnly">in {{ CURRENT_RELEASE }}</template>
           <template v-if="platform !== 'all'"> for {{ platformLabel[platform] }}</template>
         </template>
         <template v-else>
-          No matching capability for “{{ results.query }}”<template v-if="platform !== 'all'"> on {{ platformLabel[platform] }}</template><template v-if="releaseOnly"> in {{ CURRENT_RELEASE }}</template>
+          Nothing found<template v-if="results.query"> for “{{ results.query }}”</template><template v-if="platform !== 'all'"> on {{ platformLabel[platform] }}</template><template v-if="releaseOnly"> in {{ CURRENT_RELEASE }}</template>
         </template>
       </p>
       <button v-if="hasFilters" type="button" class="q-reset-btn" @click="reset">Reset filters</button>
@@ -236,55 +240,51 @@ onUnmounted(() => {
       </div>
     </div>
 
-    <!-- Released matching capabilities -->
+    <!-- What was found. The whole card opens the guide, with one link for the keyboard. -->
     <ul v-if="visibleSupported.length" class="q-feature-grid">
       <li v-for="item in visibleSupported" :key="item.id" class="q-feature-card">
         <div class="q-feature-head">
           <span class="q-chip"><Icon :name="item.icon" :size="18" /></span>
           <div class="q-feature-title-wrap">
-            <h3>{{ item.name }}</h3>
-            <p class="q-feature-path">{{ item.path }}</p>
+            <h3><a :href="withBase(href(item.link))" @click="saveScroll">{{ item.name }}</a></h3>
+            <p class="q-feature-path"><template v-if="item.matchedTool && item.matchedTool !== item.name">Tool: {{ item.matchedTool }}</template><template v-else>{{ item.path }}</template></p>
           </div>
-          <span v-if="item.requiresVersion" class="qh-pill qh-pill-upcoming">Requires {{ item.requiresVersion }}</span>
-          <span v-else-if="item.status === 'optional'" class="qh-pill qh-pill-subtle">Optional setup</span>
+          <span v-if="item.requiresVersion" class="qh-pill qh-pill-upcoming">Not in the download yet</span>
         </div>
 
         <p class="q-feature-summary">{{ item.summary }}</p>
 
         <p class="q-feature-meta-line">
           <span>{{ item.inputsOutputs }}</span>
-          <span aria-hidden="true">·</span>
-          <span>{{ item.offlineNote }}</span>
+          <template v-if="item.offlineNote !== '100% offline'"><span>{{ item.offlineNote }}</span></template>
         </p>
 
         <p v-if="platform !== 'all' && item.platformNotes?.[platform]" class="q-feature-note">
           <strong>{{ platformLabel[platform] }}:</strong> {{ item.platformNotes[platform] }}
         </p>
         <p v-else class="q-feature-note">
-          <strong>Note:</strong> {{ item.limitation }}
+          <strong>Good to know:</strong> {{ item.limitation }}
         </p>
 
         <div class="q-feature-foot">
-          <ul class="q-os-tags" aria-label="Supported systems">
+          <p v-if="everywhere(item)" class="q-os-all">Windows, macOS and Linux</p>
+          <ul v-else class="q-os-tags" aria-label="Supported systems">
             <li
               v-for="os in ['windows', 'macos', 'linux']"
               :key="os"
               :class="{ unavailable: item.platforms[os] === 'unavailable' }"
             >
-              {{ platformLabel[os] }}<template v-if="item.platforms[os] === 'unavailable'"> (n/a)</template><template v-else-if="statusLabel[item.platforms[os]]"> · {{ statusLabel[item.platforms[os]] }}</template>
+              {{ platformLabel[os] }}<template v-if="item.platforms[os] === 'unavailable'"> (not available)</template><template v-else-if="statusLabel[item.platforms[os]]"> · {{ statusLabel[item.platforms[os]] }}</template>
             </li>
           </ul>
-          <a class="q-feature-link" :href="withBase(href(item.link))" @click="saveScroll">
-            Open guide
-            <Icon name="arrow" :size="15" />
-          </a>
+          <span class="q-feature-link" aria-hidden="true">Open guide<Icon name="arrow" :size="15" /></span>
         </div>
       </li>
     </ul>
 
     <div v-if="hiddenCount > 0" class="q-more-wrap">
       <button type="button" class="qh-btn qh-btn-secondary" @click="showAll = true">
-        Show all {{ results.supported.length }} capabilities (+{{ hiddenCount }} more)
+        Show all {{ results.supported.length }} features
       </button>
     </div>
 
@@ -292,7 +292,7 @@ onUnmounted(() => {
     <div v-if="results.query && results.upcomingMatches.length" class="q-notice-stack" role="region" aria-label="Requires newer release">
       <div v-for="item in results.upcomingMatches" :key="item.id" class="q-status-card is-upcoming">
         <div>
-          <span class="qh-pill qh-pill-upcoming">Requires {{ item.requiresVersion }} · Current download is {{ CURRENT_RELEASE }}</span>
+          <span class="qh-pill qh-pill-upcoming">Comes with {{ item.requiresVersion }} · The download is {{ CURRENT_RELEASE }}</span>
           <strong>{{ item.name }}</strong>
           <p>{{ item.summary }}</p>
         </div>
@@ -413,6 +413,7 @@ onUnmounted(() => {
   color: var(--qh-accent-ink);
 }
 .q-cat-select-wrap {
+  position: relative;
   flex: 1 1 180px;
   max-width: 260px;
 }
@@ -426,6 +427,14 @@ onUnmounted(() => {
   color: var(--qh-ink);
   font: inherit;
   font-size: 15px;
+  cursor: pointer;
+}
+.q-cat-select-wrap svg {
+  position: absolute;
+  top: 15px;
+  right: 14px;
+  pointer-events: none;
+  color: var(--qh-ink-muted);
 }
 
 .q-explorer-bar {
@@ -503,6 +512,7 @@ onUnmounted(() => {
   list-style: none !important;
 }
 .q-feature-card {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -511,6 +521,29 @@ onUnmounted(() => {
   border: 1px solid var(--qh-border);
   border-radius: var(--qh-radius-lg);
   background: var(--qh-bg);
+  transition: border-color .15s, box-shadow .15s;
+}
+.q-feature-card:hover {
+  border-color: var(--qh-accent);
+  box-shadow: var(--qh-shadow-md);
+}
+.q-feature-card h3 a {
+  color: inherit;
+  font-weight: 700;
+  text-decoration: none;
+}
+.q-feature-card h3 a::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: var(--qh-radius-lg);
+}
+.q-feature-card h3 a:focus-visible {
+  outline: none;
+}
+.q-feature-card:has(h3 a:focus-visible) {
+  outline: 3px solid var(--vp-c-brand-2);
+  outline-offset: 2px;
 }
 .q-feature-head {
   display: flex;
@@ -568,6 +601,11 @@ onUnmounted(() => {
   padding-top: 8px;
   border-top: 1px solid var(--qh-border);
 }
+.q-os-all {
+  margin: 0 !important;
+  font-size: 12.5px;
+  color: var(--qh-ink-muted);
+}
 .q-os-tags {
   display: flex;
   flex-wrap: wrap;
@@ -591,6 +629,7 @@ onUnmounted(() => {
   opacity: 0.72;
 }
 .q-feature-link {
+  margin-left: auto;
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -599,10 +638,6 @@ onUnmounted(() => {
   font-weight: 650;
   color: var(--qh-accent);
   text-decoration: none;
-}
-.q-feature-link:hover {
-  text-decoration: underline;
-  text-underline-offset: 3px;
 }
 
 .q-more-wrap {
@@ -703,7 +738,24 @@ onUnmounted(() => {
 
 @media (max-width: 767px) {
   .q-explorer-top {
-    padding: 12px;
+    gap: 8px;
+    padding: 10px;
+  }
+  /* One row for the four systems, at every phone width. */
+  .q-os-pills {
+    display: grid;
+    grid-template-columns: .7fr 1.2fr 1fr .9fr;
+    gap: 4px;
+    width: 100%;
+  }
+  .q-os-pills .q-pill-btn {
+    padding: 0 2px;
+    border-radius: var(--qh-radius-md);
+    font-size: 13px;
+  }
+  .q-explorer-bar {
+    min-height: 0;
+    margin: 10px 2px;
   }
   .q-cat-select-wrap {
     max-width: none;

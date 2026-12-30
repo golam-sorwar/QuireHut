@@ -1,12 +1,21 @@
-// Single structured source of truth for QuireHut release metadata, individual capabilities,
-// per-platform availability, upcoming previews and unsupported topics.
+// What QuireHut can do, on which systems, and what it cannot do yet.
+//
+// Whether a feature can be downloaded comes only from release-assets.json, which every release updates.
+// Give a feature that is not published yet the version it needs as `minVersion`. Its notices go away by
+// themselves once that version is out. Never write in the text which version is current or still to come.
 import release from '../release-assets.json' with { type: 'json' }
 
 export const CURRENT_RELEASE = release.tag
 export const CURRENT_VERSION = release.version
 export const PUBLISHED_AT = release.publishedAt
-export const APP_VERSION = '1.3.0'
-export const UPCOMING_VERSION = APP_VERSION
+export const RELEASE_NOTES = release.releaseUrl
+const months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
+// Written out by hand, so the server and every browser make the same words.
+export const longDate = date => {
+  const [year, month, day] = date.split('-').map(Number)
+  return `${day} ${months[month - 1]} ${year}`
+}
+export const RELEASE_DATE = longDate(PUBLISHED_AT)
 export const HAS_WINDOWS_STANDARD = Boolean(release.assets?.['QuireHut-windows-x64-standard-setup.exe'])
 export const HAS_LINUX_SETUP = Boolean(release.assets?.['QuireHut-linux-x64-setup.tar.gz'])
 
@@ -19,8 +28,9 @@ export function compareSemver(a, b) {
   return 0
 }
 
-export function isInCurrentRelease(minVersion = '1.1.0') {
-  return compareSemver(CURRENT_VERSION, minVersion) >= 0
+// Something without a version has been there since before this list was kept.
+export function isInRelease(minVersion, version = CURRENT_VERSION) {
+  return !minVersion || compareSemver(version, minVersion) >= 0
 }
 
 export const categories = [
@@ -36,7 +46,7 @@ export const categories = [
 ]
 
 export const platformFilters = [
-  { id: 'all', label: 'All systems' },
+  { id: 'all', label: 'All' },
   { id: 'windows', label: 'Windows' },
   { id: 'macos', label: 'macOS' },
   { id: 'linux', label: 'Linux' }
@@ -44,7 +54,6 @@ export const platformFilters = [
 
 const ALL_OS = { windows: 'supported', macos: 'supported', linux: 'supported' }
 
-// Granular capabilities verified against the v1.1.0 release tag (4b398c3d) and main (1.3.0 in development).
 // IMPORTANT: `keywords` must contain ONLY positive capability terms — never limitation prose.
 export const capabilities = [
   // --- PDFs & forms ---
@@ -61,12 +70,12 @@ export const capabilities = [
     inputsOutputs: 'PDF → smaller PDF copy',
     offlineNote: '100% offline',
     limitation: 'If selectable text cannot fit a tiny limit, rebuilding pages as images removes links and form fields.',
-    keywords: ['compress pdf', '500 kb', '500kb', '200 kb', '2 mb', 'shrink pdf', 'smaller pdf', 'upload limit', 'target size', 'reduce pdf size'],
+    keywords: ['compress pdf', 'make pdf smaller', 'reduce pdf', '500 kb', '500kb', '200 kb', '2 mb', 'shrink pdf', 'smaller pdf', 'upload limit', 'target size', 'reduce pdf size'],
     link: '/guides/pdfs#compress-a-pdf-to-500-kb'
   },
   {
     id: 'edit-pdf',
-    name: 'Edit, read, annotate & watermark PDFs',
+    name: 'Edit a PDF',
     category: 'pdf',
     status: 'released',
     platforms: ALL_OS,
@@ -108,7 +117,7 @@ export const capabilities = [
   },
   {
     id: 'fill-sign-pdf',
-    name: 'Fill, build & sign PDF forms',
+    name: 'Fill and sign PDF forms',
     category: 'pdf',
     status: 'released',
     platforms: ALL_OS,
@@ -130,7 +139,7 @@ export const capabilities = [
   },
   {
     id: 'merge-split-pdf',
-    name: 'Merge, split & organise PDF pages',
+    name: 'Merge, split and organise PDFs',
     category: 'pdf',
     status: 'released',
     platforms: ALL_OS,
@@ -158,7 +167,7 @@ export const capabilities = [
   },
   {
     id: 'pdf-to-excel',
-    name: 'Extract PDF tables & bank statements to Excel / CSV',
+    name: 'PDF tables and statements to Excel',
     category: 'pdf',
     status: 'released',
     platforms: ALL_OS,
@@ -174,7 +183,7 @@ export const capabilities = [
   },
   {
     id: 'pdf-office-convert',
-    name: 'Convert PDF, Word, Excel, slides, web pages & images',
+    name: 'Convert PDFs and Office files',
     category: 'pdf',
     status: 'released',
     platforms: ALL_OS,
@@ -207,7 +216,7 @@ export const capabilities = [
   },
   {
     id: 'protect-pdf',
-    name: 'Protect PDF, remove password & clean metadata',
+    name: 'Protect and clean a PDF',
     category: 'pdf',
     status: 'released',
     platforms: ALL_OS,
@@ -223,7 +232,7 @@ export const capabilities = [
   },
   {
     id: 'check-compare-pdf',
-    name: 'Check document, list comments & compare two PDFs',
+    name: 'Check and compare PDFs',
     category: 'pdf',
     status: 'released',
     platforms: ALL_OS,
@@ -233,7 +242,7 @@ export const capabilities = [
     summary: 'Inspect PDFs for hidden text, signatures and scans, export a list of comments, or compare two PDF versions side by side.',
     inputsOutputs: 'Two PDFs or a PDF/image → inspection, comment list or PDF diff report',
     offlineNote: '100% offline',
-    limitation: 'In v1.1.0, Compare documents compares PDFs only (DOCX comparison arrives in Document Studio in 1.3.0). Signature revocation checks never go online.',
+    limitation: 'Compare documents works with PDFs. To compare two Word files, use Document Studio. Checking a signature never goes online, so a revoked certificate is not noticed.',
     keywords: ['check document', 'compare documents', 'compare pdf', 'diff pdf', 'hidden text', 'list comments', 'export comments'],
     link: '/guides/pdfs#check-and-protect'
   },
@@ -255,7 +264,7 @@ export const capabilities = [
   },
   {
     id: 'translate-ask-pdf',
-    name: 'Translate, Key sentences & Ask a document',
+    name: 'Ask or translate a document',
     category: 'pdf',
     status: 'optional',
     platforms: ALL_OS,
@@ -273,7 +282,7 @@ export const capabilities = [
   // --- Pictures & scans ---
   {
     id: 'ocr-scans',
-    name: 'Recognise text (OCR) in scans',
+    name: 'Make scans searchable (OCR)',
     category: 'images',
     status: 'released',
     platforms: ALL_OS,
@@ -289,27 +298,28 @@ export const capabilities = [
   },
   {
     id: 'scan-from-device',
-    name: 'Scan from a connected scanner',
+    name: 'Scan from a device',
     category: 'images',
     status: 'optional',
-    platforms: { windows: 'unavailable', macos: 'supported', linux: 'optional' },
+    platforms: { windows: 'unavailable', macos: 'optional', linux: 'optional' },
     icon: 'scan',
     path: 'All tools → Scan from a device',
     appTools: ['Scan from a device'],
     summary: 'Scan documents, two-sided ID cards, receipts and books straight from local scanner hardware.',
     inputsOutputs: 'Local scanner → PDF, searchable PDF, PDF/A, JPG, PNG or WebP',
-    offlineNote: 'macOS built in; Linux requires SANE scanner software',
+    offlineNote: 'Needs the free SANE scanner software on macOS and Linux',
     platformNotes: {
       windows: 'Direct hardware scanning is not available on Windows yet. Scan with your scanner app or take a photo, then open the file in QuireHut.',
-      linux: 'Requires SANE scanner software installed on Linux. Network scanners are not searched.'
+      macos: 'Needs the free SANE scanner software, which you install yourself. Scanners on a network are not searched.',
+      linux: 'Needs the free SANE scanner software, which you install yourself. Scanners on a network are not searched.'
     },
-    limitation: 'Not available on Windows yet; tested with simulated scanners only.',
-    keywords: ['scan', 'scanner', 'scan from a device', 'sane', 'id card scan', 'receipt scan', 'book scan', 'feeder'],
+    limitation: 'Not available on Windows yet; elsewhere it needs the free SANE scanner software. Only tried with simulated scanners so far.',
+    keywords: ['scan', 'scanner', 'scan from a device', 'scan document', 'scan a document', 'scan paper', 'sane', 'id card scan', 'receipt scan', 'book scan', 'feeder'],
     link: '/guides/images-scans#scan-from-a-device'
   },
   {
     id: 'resize-image',
-    name: 'Resize image & ID photo presets',
+    name: 'Resize pictures and ID photos',
     category: 'images',
     status: 'released',
     platforms: ALL_OS,
@@ -319,13 +329,13 @@ export const capabilities = [
     summary: 'Resize photos to exact pixels, cm or inches, or pick ready-made presets such as 600 × 600 px JPG under 200 KB.',
     inputsOutputs: 'JPG, PNG, WebP, AVIF, TIFF, GIF, BMP → resized copy',
     offlineNote: '100% offline',
-    limitation: 'Camera RAW is unsupported; HEIC reading on macOS and Windows depends on system support.',
-    keywords: ['resize', 'resize image', 'id photo', 'passport photo', '600x600', '600 x 600', '200 kb', '200kb', 'banner'],
+    limitation: 'Camera RAW is unsupported; Opening HEIC photos depends on your system.',
+    keywords: ['resize photo', 'resize', 'resize image', 'id photo', 'passport photo', '600x600', '600 x 600', '200 kb', '200kb', 'banner'],
     link: '/guides/images-scans#resize-an-image'
   },
   {
     id: 'compress-convert-image',
-    name: 'Compress, convert, edit & clean photos',
+    name: 'Edit, compress and convert pictures',
     category: 'images',
     status: 'released',
     platforms: ALL_OS,
@@ -352,17 +362,17 @@ export const capabilities = [
   },
   {
     id: 'remove-background-enlarge',
-    name: 'Remove background & enlarge pictures',
+    name: 'Remove a background or enlarge',
     category: 'images',
-    status: 'optional',
+    status: 'released',
     platforms: ALL_OS,
     icon: 'image',
     path: 'All tools → Remove background / Enlarge and restore',
     appTools: ['Remove background', 'Enlarge and restore'],
-    summary: 'Cut out subjects locally with the built-in background model and touch-up brush, or enlarge photos with an optional local model.',
+    summary: 'Cut out subjects locally with the built-in background model and touch-up brush, or enlarge photos.',
     inputsOutputs: 'Image → transparent PNG/WebP or enlarged copy',
-    offlineNote: 'Background model bundled; enlarging requires optional offline model',
-    limitation: 'Enlarging invents fine detail (not for ID photos or evidence) and runs slowly without a GPU.',
+    offlineNote: '100% offline',
+    limitation: 'Enlarging invents fine detail (not for ID photos or evidence) and can take several minutes.',
     keywords: ['remove background', 'cutout', 'transparent background', 'enlarge', 'enlarge and restore', 'upscale', 'restore photo'],
     link: '/guides/images-scans#remove-background-and-enlarge'
   },
@@ -373,17 +383,16 @@ export const capabilities = [
     name: 'Spreadsheet Studio',
     category: 'data',
     status: 'released',
-    minVersion: '1.1.0',
-    expandedIn: '1.3.0',
+    minVersion: '1.3.0',
     platforms: ALL_OS,
     icon: 'table',
     path: 'Home → Spreadsheet Studio',
     appTools: ['Spreadsheet Studio'],
     legacyAliases: ['Data Studio'],
-    summary: 'Edit multi-sheet Excel workbooks with formulas, charts, slicers, saved views and print layout, or compare two spreadsheets offline to spot missing and changed rows.',
+    summary: 'Edit Excel workbooks with formulas, charts, slicers, saved views and print layout, or compare two tables to find missing and changed rows.',
     inputsOutputs: 'CSV, TSV, XLSX, XLSM, ODS, JSON, XML, HTML, Markdown → XLSX, CSV, JSON, PDF',
     offlineNote: '100% offline',
-    limitation: 'Table comparison and cleaning ship in v1.1.0 (as Data Studio); full cell, formula and chart editing requires 1.3.0.',
+    limitation: 'Comparing never changes either file. Macros in .xlsm files are kept but never run.',
     keywords: ['spreadsheet studio', 'data studio', 'compare spreadsheets', 'reconcile', 'orders', 'payments', 'edit excel', 'formulas', 'excel charts', 'slicers', 'saved views', 'csv', 'excel', 'xlsx', 'xlsm', 'ods', 'tsv', 'diff tables', 'clean table', 'join tables'],
     link: '/guides/spreadsheets#compare-spreadsheets-offline'
   },
@@ -397,7 +406,7 @@ export const capabilities = [
     minVersion: '1.3.0',
     platforms: ALL_OS,
     icon: 'text',
-    path: 'Home → Document Studio',
+    path: 'All tools → Document Studio',
     appTools: ['Document Studio'],
     legacyAliases: ['Word Studio'],
     summary: 'Edit Word (.docx) copies in page view with a margin ruler, headers and footers, live contents lists, tracked suggestions, mail-merge letters, DOCX comparison and PDF preview.',
@@ -415,7 +424,7 @@ export const capabilities = [
     minVersion: '1.3.0',
     platforms: ALL_OS,
     icon: 'book',
-    path: 'Home → Notes & Reminders',
+    path: 'All tools → Notes & Reminders',
     appTools: ['Notes & Reminders'],
     summary: 'Keep local Markdown notes in your chosen folder with checklists, Today/Board/Calendar views, version history, links to PDF pages or cells, and desktop reminders.',
     inputsOutputs: 'Markdown folder, Word/PDF/Excel/Evernote/Keep/Notion imports → local notes, PDF, DOCX, HTML or .ics',
@@ -426,10 +435,9 @@ export const capabilities = [
   },
   {
     id: 'markdown-studio',
-    name: 'Markdown Studio & PDF publishing',
+    name: 'Markdown Studio',
     category: 'documents',
     status: 'released',
-    minVersion: '1.1.0',
     platforms: ALL_OS,
     icon: 'text',
     path: 'Home → Markdown Studio / All tools → Markdown to PDF',
@@ -445,7 +453,7 @@ export const capabilities = [
   // --- Video, audio & capture ---
   {
     id: 'screen-capture-mic',
-    name: 'Screenshots & screen recording (microphone)',
+    name: 'Screenshots and screen recording',
     category: 'media',
     status: 'released',
     platforms: { windows: 'supported', macos: 'supported', linux: 'optional' },
@@ -465,7 +473,7 @@ export const capabilities = [
   },
   {
     id: 'record-computer-audio',
-    name: 'Record computer sound & screen region',
+    name: 'Record computer sound or a region',
     category: 'media',
     status: 'optional',
     platforms: { windows: 'experimental', macos: 'unavailable', linux: 'unavailable' },
@@ -486,7 +494,7 @@ export const capabilities = [
   },
   {
     id: 'video-audio-tools',
-    name: 'Convert, cut & join video and audio',
+    name: 'Cut, convert and join video or sound',
     category: 'media',
     status: 'released',
     platforms: ALL_OS,
@@ -517,28 +525,28 @@ export const capabilities = [
   // --- Computer Care ---
   {
     id: 'computer-care-space',
-    name: 'Computer Care: Space Map & duplicate finder',
+    name: 'Computer Care: space and copies',
     category: 'care',
     status: 'released',
     platforms: ALL_OS,
     icon: 'gauge',
-    path: 'Home → Computer Care → Space',
+    path: 'All tools → Computer Care → Space',
     appTools: ['Computer Care'],
     summary: 'Visualise disk usage and hidden storage, find exact duplicate files or similar photos and tidy your Downloads folder by kind.',
     inputsOutputs: 'Local folders → storage map, exact-copy review and reversible moves',
     offlineNote: '100% offline; personal folder access is opt-in',
     limitation: 'Similar photos are for visual comparison only and never auto-selected for removal.',
-    keywords: ['computer care', 'system care', 'disk space', 'space map', 'hidden space', 'duplicates', 'exact copies', 'similar photos', 'tidy downloads', 'large files'],
+    keywords: ['free up disk space', 'free up space', 'disk full', 'computer care', 'system care', 'disk space', 'space map', 'hidden space', 'duplicates', 'exact copies', 'similar photos', 'tidy downloads', 'large files'],
     link: '/guides/computer-care#space-map-and-duplicates'
   },
   {
     id: 'computer-care-cleanup',
-    name: 'Computer Care: Cleanup, Apps & Safety Net',
+    name: 'Computer Care: cleanup and recovery',
     category: 'care',
     status: 'released',
     platforms: ALL_OS,
     icon: 'shield',
-    path: 'Home → Computer Care → Clean up / Apps / Privacy / Safety Net',
+    path: 'All tools → Computer Care → Clean up / Apps / Privacy / Safety Net',
     appTools: [],
     summary: 'Review old caches, installed apps, startup items and browser caches, and undo eligible moves through Safety Net Recovery.',
     inputsOutputs: 'Caches & leftovers → Recovery on the same drive',
@@ -551,7 +559,7 @@ export const capabilities = [
   // --- Files & batch ---
   {
     id: 'files-rename-sync',
-    name: 'Bulk rename, folder sync & archives',
+    name: 'Rename, sync and pack files',
     category: 'files',
     status: 'released',
     platforms: ALL_OS,
@@ -567,7 +575,7 @@ export const capabilities = [
   },
   {
     id: 'safe-copy-batch',
-    name: 'Copy files safely, batches & recipes',
+    name: 'Safe copies, batches and recipes',
     category: 'files',
     status: 'released',
     platforms: ALL_OS,
@@ -582,7 +590,7 @@ export const capabilities = [
     link: '/guides/files-automation#batch-and-safe-copy'
   },
 
-  // --- Developer Tools (8 released in v1.1.0 + CLI) ---
+  // --- Developer Tools and the command line ---
   {
     id: 'json-studio',
     name: 'JSON Studio',
@@ -723,7 +731,7 @@ export const capabilities = [
     summary: 'Script PDF compression, image resizing, OCR, Markdown export, table comparisons, safe copies, recipes and temporary Email Sandbox instances.',
     inputsOutputs: 'Local files & recipes → processed files, CSV or JSON output',
     offlineNote: 'Local only',
-    limitation: 'Local API project runs (quirehut-cli api) arrive in upcoming version 1.3.0.',
+    limitation: 'API project runs only reach servers on this computer.',
     keywords: ['cli', 'quirehut-cli', 'command line', 'terminal', 'script', 'headless'],
     link: '/cli'
   },
@@ -754,7 +762,7 @@ export const capabilities = [
     minVersion: '1.3.0',
     platforms: ALL_OS,
     icon: 'globe',
-    path: 'Home → Browser / Settings → Writing Assistant',
+    path: 'All tools → Browser / Settings → Manage Features',
     appTools: ['Browser'],
     summary: 'Separate window with script-free Reader Mode, split view, bookmarks and optional local Ollama Writing Assistant. Interactive browsing is a Linux source-build preview only.',
     inputsOutputs: 'Public HTTPS articles → Reader Mode or Markdown Studio draft',
@@ -828,9 +836,9 @@ export const platformSupport = [
     packages: HAS_WINDOWS_STANDARD
       ? `Standard (.exe, ${release.assets['QuireHut-windows-x64-standard-setup.exe'].size}) or Full offline (.exe, ${release.assets['QuireHut-windows-x64-setup.exe'].size})`
       : `Full offline (.exe, ${release.assets['QuireHut-windows-x64-setup.exe']?.size || ''})`,
-    extras: 'All core PDF, image, OCR (60 languages) and media engines included. LibreOffice optional for .doc/.xls/.ppt.',
-    permissions: 'SmartScreen warns until code-signed (verify checksum first).',
-    differences: 'Direct scanner hardware is not available yet (scan with your scanner app, then open). Computer sound & region recording are offered in code but untested on physical Windows hardware. HEIC depends on OS support.'
+    extras: 'Nothing else for PDFs, pictures, text recognition and video. LibreOffice is only needed for old .doc, .xls and .ppt files.',
+    permissions: 'Windows may say that the publisher is unknown, because the installer is not signed yet. Check the file first.',
+    differences: 'Scan with the program of your scanner, then open the file here. Recording computer sound or a part of the screen has not been tried on a real Windows computer yet. HEIC photos open when Windows can read them.'
   },
   {
     id: 'macos',
@@ -839,9 +847,9 @@ export const platformSupport = [
     os: 'macOS 12 or later',
     cpu: 'Apple silicon (M1+) or Intel',
     packages: `Apple silicon (.dmg, ${release.assets['QuireHut-macos-apple-silicon.dmg']?.size || ''}) or Intel (.dmg, ${release.assets['QuireHut-macos-intel.dmg']?.size || ''})`,
-    extras: 'Check Apple menu → About This Mac for your chip. LibreOffice optional for older Office formats.',
-    permissions: 'Gatekeeper warns until notarised (verify checksum, then Privacy & Security → Open Anyway).',
-    differences: 'Native live screenshots and direct scanner support. Recording computer sound or a screen region alone is not available. HEIC depends on OS support.'
+    extras: 'Look under Apple menu → About This Mac to see which chip you have. LibreOffice is only needed for old .doc, .xls and .ppt files.',
+    permissions: 'macOS may refuse the app, because it is not signed yet. Check the file, then choose Privacy & Security → Open Anyway.',
+    differences: 'Scanning needs the free SANE software. Recording computer sound or only a part of the screen is not available. HEIC photos open when macOS can read them.'
   },
   {
     id: 'linux',
@@ -854,8 +862,8 @@ export const platformSupport = [
       `AppImage (${release.assets['QuireHut-linux-x64.AppImage']?.size || ''})`,
       HAS_LINUX_SETUP ? `optional setup .tar.gz (${release.assets['QuireHut-linux-x64-setup.tar.gz'].size})` : ''
     ].filter(Boolean).join(', '),
-    extras: 'Optional .tar.gz needs GTK 3 & Python 3 (PyGObject). Scanners need SANE. Screen recording needs GStreamer “bad” & “libav” plug-ins.',
-    permissions: 'Allow execution in AppImage Properties. Desktop portal prompts for screen sharing.',
-    differences: 'Most hands-on testing so far. HEIC reading built in. Screen recordings need Repair before editing; computer sound & region-only recording are unavailable.'
+    extras: 'Scanning needs SANE. Screen recording needs the GStreamer “bad” and “libav” plug-ins. The optional .tar.gz needs GTK 3 and Python 3 (PyGObject).',
+    permissions: 'Allow the AppImage to run under Properties. The system asks before the screen is recorded.',
+    differences: 'Linux has had the most testing by hand. A screen recording needs Repair before you edit it. Recording computer sound or only a part of the screen is not available. HEIC photos open when the system can read them.'
   }
 ]

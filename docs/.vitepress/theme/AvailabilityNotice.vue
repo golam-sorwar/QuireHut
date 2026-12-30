@@ -1,22 +1,21 @@
 <script setup>
 import { computed } from 'vue'
 import { withBase } from 'vitepress'
-import { CURRENT_RELEASE, isInCurrentRelease } from './catalog.js'
+import { CURRENT_RELEASE, isInRelease } from './catalog.js'
 
 const props = defineProps({
-  min: { type: String, default: '1.3.0' },
+  min: { type: String, required: true },
   note: { type: String, default: '' }
 })
 
-const needsNewerRelease = computed(() => !isInCurrentRelease(props.min))
+const needsNewerRelease = computed(() => !isInRelease(props.min))
 </script>
 
 <template>
   <aside v-if="needsNewerRelease" class="qh-avail" role="note" aria-label="Release availability">
-    <span class="qh-pill qh-pill-upcoming">Requires {{ min }}</span>
+    <span class="qh-pill qh-pill-upcoming">Not in the download yet</span>
     <p>
-      Implemented on <code>main</code> for version {{ min }}.
-      The current public download is <a :href="withBase('/start.html')">{{ CURRENT_RELEASE }}</a>.
+      This is ready and comes with version {{ min }}. The current download is <a :href="withBase('/start.html')">{{ CURRENT_RELEASE }}</a>.
       <template v-if="note"> {{ note }}</template>
     </p>
   </aside>
