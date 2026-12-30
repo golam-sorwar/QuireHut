@@ -141,11 +141,13 @@ Versions 1.3.0 and 1.3.1 enabled Reader Mode by default. Public releases after 1
 
 The following Browser limits apply only to compatible local trials on Linux and Windows. There is no Mac trial. Browser starts disabled. Turn it on in **Settings → Manage Features**. Disabling it or resetting feature settings keeps saved Browser data. Reset leaves Browser off. Writing Assistant remains available independently for offline edits in Markdown Studio.
 
-If Library hides older bookmarks for privacy, the list is read-only. The original bookmarks stay on this device. Turn off **Offer open tabs next time** to stop saving open tabs after clearing history.
+If Library hides older bookmarks for privacy, the list is read-only. The original bookmarks stay on this device. Turn off **Offer open tabs next time** to stop saving open tabs after clearing history. Browser leaves damaged lists of tabs and site choices untouched.
 
 In a trial build, Reader Mode shows text and links. Switching tabs can cancel a pending Reader request. QuireHut does not copy your login to your usual browser.
 
-Markdown Studio does not keep merged table cells from Reader. Tables with a few unusually wide rows may appear as lists.
+Reader may refuse a page with overlapping or unusually large merged cells. Markdown Studio leaves blanks instead of merging cells. Tables with a few unusually wide rows may appear as lists.
+
+Opening an article in Studio does not save it. If Browser warns you when you close the tab or window, choose **Keep open** and save a copy. With **Keep unfinished work** off, save the received document before printing or exporting it.
 
 Reader Mode identifies itself as QuireHut Reader and cannot open every site. Current Wikipedia compatibility is unverified. Use **Open in default browser** when a safe address is offered, and review it first. Private details may be removed, so it may not open the exact page. Reading pages on Windows still needs a check on a real computer. On Windows, Browser shortcuts work only after you click the toolbar. On Windows and in versions 1.3.0 and 1.3.1 on Mac, choose the other tab to switch panes in split view. Clicking the pane does not select it.
 

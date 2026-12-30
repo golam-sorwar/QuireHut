@@ -112,6 +112,8 @@ The [Browser rules](docs/specification-notes.md#a1-isolate-private-services) req
 
 Opening an address does not authorise saving or sharing it. Report a secret in a saved address, handoff, title or diagnostic, or a sign-in return address sent to another application. Only independently approved Personal and Work profiles may retain their own isolated engine data. Private and Local stay temporary. This grants no new network access or approval to enable profiles.
 
+Search checks run locally, including checks for alternate spellings of local hosts and credential names. They cannot identify every secret. A sign-in handoff must not use a later history entry or an unopened restored address. Private changes to Reader width, spacing, theme and search engine stay in memory until the last private tab closes. Memory management settings remain shared.
+
 The current development source forces Browser off in public release builds on Linux, macOS and Windows, including Reader Mode. The release manifest records `off` for every system; the build rejects Browser trial features in the release profile. This does not certify or describe a previously published installer. Compatible local trials need both an explicit enable choice and the native runtime gate. Earlier automatic readiness is not consent. macOS remains unavailable without an approved engine floor. Disabling Browser or resetting feature settings preserves saved Browser data; reset leaves Browser off.
 
 The main window can request offline writing rules only while the feature is enabled. The native command accepts no model, URL or custom prompt. Browser retains its separate reviewed local-model action. A failed request never selects another provider.
@@ -120,9 +122,13 @@ Writing Assistant remains available independently for offline edits in Markdown 
 
 In the Linux preview, opening a website link in another tab requires a user gesture and a separate destination review. The new session receives no cookies from the original. Report any link that skips review, silently leaves private browsing or opens a privileged address.
 
+The Linux preview checks that both sandbox helpers are executable. Before publishing a download it rechecks the staged file, the exact `user.xdg.origin.url` and the absence of `user.xdg.referrer.url`. A leftover partial file blocks publication. These checks do not certify the contents as safe.
+
 Reader Mode sends an honest `QuireHutReader/<version> (+https://github.com/golam-sorwar/QuireHut)` User-Agent. External handoff opens only the reviewed safe address, which may omit private details or use a site root. If no safe address exists, handoff is unavailable rather than falling back to the rejected original. No sign-in state is transferred.
 
-Reader bounds the number of empty cells a table can add to Markdown Studio. It sends unusually sparse tables as lists so a short article cannot fill the preview with empty cells.
+Reader refuses overlapping table cells and [bounds expansion](docs/limits-reference.md#browser-preview) when filling gaps from merged cells. It sends unusually sparse tables as lists so a short article cannot fill the preview with empty cells.
+
+Markdown Studio keeps working copies of received Browser text in memory rather than writing them to its working folder. Recovery can still write a copy when enabled. Browser warns before closing a tab or window with an unconfirmed article transfer. The copy held for retry is not crash recovery.
 
 With **Keep unfinished work** on, a non-private Browser draft can remain in its private local data folder. Turning recovery off stops new copies without deleting an earlier Browser draft. A conflicting saved draft pauses recovery until explicit replacement. A transfer to Markdown Studio removes the matching Browser recovery record only after the broker confirms durable receipt for that exact transfer and revision; newer edits stay separate. Opening a tab alone is not proof of recovery. Explicit discard checks the saved revision before removal. Website fields and sign-ins are not recovered. Disabling Browser and resetting features are not general data-erasure actions.
 

@@ -21,6 +21,7 @@ use std::{
     collections::HashMap,
     fs,
     hash::{Hash, Hasher},
+    io::Write,
     path::{Component, Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, Weak},
     time::Duration,
@@ -74,8 +75,8 @@ pub(crate) struct Article {
     digest: String,
 }
 impl Article {
-    fn check(&self, transfer: &MarkdownTransfer, base: &Path, bytes: &[u8], original: &[u8]) -> Result<()> {
-        if &self.transfer != transfer || original != bytes || ff_export::sha256_file(base)? != self.digest {
+    fn check(&self, transfer: &MarkdownTransfer, digest: &str, bytes: &[u8], original: &[u8]) -> Result<()> {
+        if &self.transfer != transfer || original != bytes || digest != self.digest {
             return Err(FfError::InputChanged);
         }
         Ok(())
@@ -296,6 +297,19 @@ pub struct MarkdownDrawing {
 }
 /// A file with the name it has in the document.
 pub(crate) type Named = (PathBuf, String);
+/// Received text stays in memory even when recovery is on: turning it off must not
+/// leave another copy in the working folder. Only private files belong here.
+enum Snapshot {
+    File(PathBuf),
+    Memory(Vec<u8>),
+}
+impl Drop for Snapshot {
+    fn drop(&mut self) {
+        if let Self::File(path) = self {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
 /// One open document.
 pub(crate) struct Paper {
     name: String,
@@ -307,8 +321,8 @@ pub(crate) struct Paper {
     /// A mark of the changed file that was compared, so that only what a person looked at is given up.
     compared: Option<u64>,
     /// Private copies: the bytes the steps begin with, and those of the file as last read or written.
-    base: PathBuf,
-    last: PathBuf,
+    base: Arc<Snapshot>,
+    last: Arc<Snapshot>,
     agreed: Option<bool>,
     log: Vec<MdStep>,
     weight: usize,
@@ -326,6 +340,9 @@ pub(crate) struct Paper {
     notebook: Option<PathBuf>,
 }
 impl Paper {
+    fn in_memory(&self) -> bool {
+        matches!(&*self.base, Snapshot::Memory(_))
+    }
     fn draft_key<'a>(&self, session: &'a str) -> Cow<'a, str> {
         self.article
             .as_ref()
@@ -466,9 +483,18 @@ impl Broker {
         let all: Vec<_> = lock(&self.papers).values().cloned().collect();
         all.iter().filter(|p| !lock(p).is_saved()).count()
     }
+    fn markdown_snapshot(&self, bytes: Vec<u8>, memory: bool) -> Result<Arc<Snapshot>> {
+        if memory {
+            return Ok(Arc::new(Snapshot::Memory(bytes)));
+        }
+        Ok(Arc::new(Snapshot::File(self.private(&bytes)?)))
+    }
     fn private(&self, bytes: &[u8]) -> Result<PathBuf> {
         let p = self.scratch.join(ff_jobs::id());
-        fs::write(&p, bytes)?;
+        let mut file = fs::File::create_new(&p)?;
+        file.write_all(bytes).inspect_err(|_| {
+            let _ = fs::remove_file(&p);
+        })?;
         Ok(p)
     }
 
@@ -480,21 +506,26 @@ impl Broker {
     }
     /// Asks the worker, which gets the document first when it is a new one.
     fn tell(&self, id: &str, p: &Paper, ask: MdAsk) -> Result<MdTold> {
-        let go = |request| {
-            let ask = Ask::Markdown { id: id.into(), request };
-            match self.writer.ask(None, ask)?.0 {
-                Answer::Markdown(t) => Ok(t),
-                _ => Err(FfError::WorkerCrashed),
-            }
-        };
+        Ok(self.exchange(id, p, ask, &[])?.0)
+    }
+    fn exchange(&self, id: &str, p: &Paper, ask: MdAsk, data: &[u8]) -> Result<(MdTold, Vec<u8>)> {
         for _ in 0..2 {
-            match go(ask.clone())? {
-                MdTold::Unknown => {
-                    go(MdAsk::Open {
-                        path: p.base.clone(),
-                        steps: p.log.clone(),
-                        agreed: p.agreed,
-                    })?;
+            match self.writer.ask_markdown(id, ask.clone(), data)? {
+                (MdTold::Unknown, _) => {
+                    let steps = p.log.clone();
+                    let agreed = p.agreed;
+                    let (open, bytes): (_, &[u8]) = match &*p.base {
+                        Snapshot::File(path) => (
+                            MdAsk::Open {
+                                path: path.clone(),
+                                steps,
+                                agreed,
+                            },
+                            &[],
+                        ),
+                        Snapshot::Memory(bytes) => (MdAsk::OpenMemory { steps, agreed }, bytes),
+                    };
+                    self.writer.ask_markdown(id, open, bytes)?;
                 }
                 t => return Ok(t),
             }
@@ -519,11 +550,11 @@ impl Broker {
             _ => Err(FfError::WorkerCrashed),
         }
     }
-    fn blank(&self, name: String, bytes: &[u8]) -> Result<Paper> {
+    fn blank(&self, name: String, bytes: Vec<u8>, received: bool) -> Result<Paper> {
         if lock(&self.papers).len() >= PAPERS {
             return Err(FfError::invalid(FULL));
         }
-        let base = self.private(bytes)?;
+        let base = self.markdown_snapshot(bytes, received)?;
         Ok(Paper {
             name,
             path: None,
@@ -582,9 +613,6 @@ impl Broker {
     fn leave(&self, id: &str, p: &Paper) {
         self.stages.leave(id);
         self.recovery.drop(&p.draft_key(id));
-        for f in [&p.base, &p.last] {
-            let _ = fs::remove_file(f);
-        }
         for w in [&self.writer, &self.thumbs] {
             if w.running() {
                 let request = MdAsk::Close;
@@ -635,12 +663,10 @@ impl Broker {
         let link = path.symlink_metadata().is_ok_and(|m| m.is_symlink());
         let path = if link { fs::canonicalize(&path)? } else { path };
         let (i, b) = read(&path)?;
-        let new = self.private(&b)?;
-        for old in [&p.base, &p.last] {
-            let _ = fs::remove_file(old);
-        }
+        let hash = mark(&b);
+        let new = self.markdown_snapshot(b, p.in_memory())?;
         (p.base, p.last) = (new.clone(), new);
-        p.known = Some((i, mark(&b)));
+        p.known = Some((i, hash));
         p.name = named(Some(&path));
         p.path = Some(path);
         p.told = None;
@@ -687,7 +713,16 @@ impl Broker {
             files: p.files.clone(),
             when: 0,
         };
-        self.recovery.keep_draft(id, d, &p.base, &p.log)
+        match &*p.base {
+            Snapshot::File(path) => self.recovery.keep_draft(id, d, path, &p.log),
+            Snapshot::Memory(bytes) => {
+                // Only the guarded recovery writer may stage a copy, never an edit or worker restart.
+                let path = self.private(bytes)?;
+                let result = self.recovery.keep_draft(id, d, &path, &p.log);
+                let _ = fs::remove_file(path);
+                result
+            }
+        }
     }
     /// Forgets a recovered draft only once the one that takes its place is on the disk. When that
     /// can't be done, the old draft stays and is offered again.
@@ -717,13 +752,12 @@ impl Broker {
                 return Err(FfError::InputChanged);
             }
             if let Some((transfer, bytes)) = retry {
-                article.check(transfer, &base, bytes, &original)?;
+                article.check(transfer, &ff_export::sha256_file(&base)?, bytes, &original)?;
             }
         } else if retry.is_some() || key.starts_with("studio") {
             return Err(FfError::InputChanged);
         }
-        let mut p = self.blank(d.name, &original)?;
-        drop(original);
+        let mut p = self.blank(d.name, original, d.article.is_some())?;
         p.article = d.article;
         // The file may be gone or changed; then saving asks as usual.
         p.known = d.path.as_deref().and_then(|f| {
@@ -733,7 +767,7 @@ impl Broker {
         if let (Some((i, _)), Some(f)) = (&p.known, &d.path) {
             let b = fs::read(f)?;
             i.check(f)?;
-            p.last = self.private(&b)?;
+            p.last = self.markdown_snapshot(b, p.in_memory())?;
         }
         (p.path, p.agreed, p.folders, p.files) = (d.path, d.agreed, d.folders, d.files);
         steps.iter().for_each(|s| p.note(s));
@@ -749,13 +783,25 @@ impl Broker {
 
     fn receive_article(&self, transfer: MarkdownTransfer, name: String, bytes: &[u8]) -> Result<MarkdownOpened> {
         let key = transfer_key(&transfer.id);
+        let digest = || match self.writer.ask_markdown("", MdAsk::Digest, bytes)?.0 {
+            MdTold::Digest(d) => Ok(d),
+            _ => Err(FfError::WorkerCrashed),
+        };
         // A retry may race the first send or a manual recovery. Only one can claim a transfer.
         let mut articles = lock(&self.recovery.articles);
         let mut o = if let Some(session) = articles.get(&key) {
             let own = self.paper(session)?;
-            let p = lock(&own);
+            let mut p = lock(&own);
             let article = p.article.as_ref().ok_or(FfError::InputChanged)?;
-            article.check(&transfer, &p.base, bytes, &read(&p.base)?.1)?;
+            let Snapshot::Memory(original) = &*p.base else {
+                return Err(FfError::InputChanged);
+            };
+            article.check(&transfer, &digest()?, bytes, original)?;
+            // Recovery may have been enabled again without any intervening edits.
+            if self.keeps_unsaved() && !p.is_saved() {
+                self.keep_draft(session, &mut p, &[]);
+                p.kept = p.kept && self.recovery.settle(&key).is_ok();
+            }
             self.frame(session, &p)?
         } else {
             if articles.len() >= 10_000 {
@@ -769,13 +815,10 @@ impl Broker {
             if let Some(old) = previous {
                 self.restore_draft(&old, &mut articles, Some((&transfer, bytes)))?
             } else {
-                let mut p = self.blank(name, bytes)?;
-                let digest = ff_export::sha256_file(&p.base).inspect_err(|_| {
-                    let _ = fs::remove_file(&p.base);
-                })?;
+                let mut p = self.blank(name, bytes.to_vec(), true)?;
                 p.article = Some(Article {
                     transfer: transfer.clone(),
-                    digest,
+                    digest: digest()?,
                 });
                 let opened = self.enter(p, true)?;
                 articles.insert(key.clone(), opened.session.clone());
@@ -832,11 +875,20 @@ impl Broker {
         Ok(())
     }
 
-    /// The present bytes as a private file.
-    fn written(&self, id: &str, p: &Paper) -> Result<PathBuf> {
+    /// Only the worker knows the encoding and byte order mark to save.
+    fn written(&self, id: &str, p: &Paper) -> Result<Arc<Snapshot>> {
+        if p.in_memory() {
+            let (MdTold::Done, bytes) = self.exchange(id, p, MdAsk::Bytes, &[])? else {
+                return Err(FfError::WorkerCrashed);
+            };
+            if bytes.len() > 32 << 20 {
+                return Err(FfError::invalid("documents up to 32 MB can be written here"));
+            }
+            return Ok(Arc::new(Snapshot::Memory(bytes)));
+        }
         let to = self.scratch.join(ff_jobs::id());
         self.told(id, p, MdAsk::Save(to.clone()))?;
-        Ok(to)
+        Ok(Arc::new(Snapshot::File(to)))
     }
     fn put(from: &Path, to: &Path, guards: &[(PathBuf, Identity)]) -> Result<()> {
         let (dir, name) = (to.parent().unwrap_or(Path::new(".")), named(Some(to)));
@@ -852,30 +904,69 @@ impl Broker {
         }
         Ok(fs::write(to, b"")?)
     }
+    /// Stage only beside the chosen destination. No file in the cache survives a failed save.
+    fn put_bytes(bytes: &[u8], to: &Path, guards: &[(PathBuf, Identity)]) -> Result<Identity> {
+        let dir = to.parent().ok_or_else(|| missing("folder"))?;
+        let temp = dir.join(format!(".{}.tmp", ff_jobs::id()));
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&temp)?;
+        let result = (|| {
+            file.write_all(bytes)?;
+            file.sync_all()?;
+            let staged = Identity::of_file(&file)?;
+            drop(file);
+            let (identity, verified) = read(&temp)?;
+            if staged != identity || verified != bytes {
+                return Err(FfError::verify("the saved bytes differ from the document"));
+            }
+            for (path, i) in guards {
+                i.check(path)?;
+            }
+            if let Ok(m) = to.symlink_metadata() {
+                if !m.is_file() {
+                    return Err(FfError::invalid("only a regular file can be replaced"));
+                }
+                fs::set_permissions(&temp, m.permissions())?;
+            }
+            staged.check(&temp)?;
+            ff_export::publish::place(&temp, dir, &named(Some(to)), Conflict::Replace)?;
+            Ok(identity)
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(temp);
+        }
+        result
+    }
     fn save(&self, id: &str, p: &mut Paper, to: PathBuf, copy: bool, guard: bool) -> Result<MarkdownSaved> {
         let from = self.written(id, p)?;
         let same = |_: &&(Identity, u64)| guard && p.path.as_ref() == Some(&to);
         let guards: Vec<_> = p.known.iter().filter(same).map(|k| (to.clone(), k.0.clone())).collect();
-        if let Err(e) = Self::put(&from, &to, &guards) {
-            let _ = fs::remove_file(&from);
-            return match e {
-                FfError::InputChanged => Ok(MarkdownSaved::Conflict),
-                e => Err(e),
-            };
-        }
+        let written = match &*from {
+            Snapshot::Memory(bytes) => Self::put_bytes(bytes, &to, &guards).map(|i| (i, mark(bytes))),
+            Snapshot::File(path) => {
+                Self::put(path, &to, &guards).and_then(|()| Ok((Identity::of(&to)?, mark(&fs::read(path)?))))
+            }
+        };
+        let known = match written {
+            Ok(known) => known,
+            Err(FfError::InputChanged) => return Ok(MarkdownSaved::Conflict),
+            Err(e) => return Err(e),
+        };
         self.history.add(std::slice::from_ref(&to), Visit::Saved);
         let r = MarkdownSaved::Saved {
             name: named(Some(&to)),
             folder: named(to.parent()),
         };
         if copy {
-            let _ = fs::remove_file(&from);
             return Ok(r);
         }
-        p.known = Some((Identity::of(&to)?, mark(&fs::read(&from)?)));
-        if p.last != p.base {
-            let _ = fs::remove_file(&p.last);
-        }
+        p.known = Some(known);
         p.last = from;
         p.name = named(Some(&to));
         p.path = Some(to);
@@ -925,6 +1016,11 @@ impl Broker {
     /// The present state with plain names for the files it uses, so that two of one name are not mistaken.
     /// Gives the written text, which is private, and the files with these names.
     pub(crate) fn gathered(&self, id: &str, p: &Paper, part: Option<[u32; 2]>) -> Result<(PathBuf, Vec<Named>)> {
+        // Print preview can start automatically. Its job needs a file, unlike the live preview.
+        let _writing = (p.in_memory() && !p.is_saved()).then(|| self.recovery.writing());
+        if _writing.is_some() && !self.keeps_unsaved() {
+            return Err(FfError::invalid("Save the document before printing or exporting it."));
+        }
         let MdAnswer::Assets(all) = self.answer(id, p, MdAsk::Wish(MdWish::Assets))? else {
             return Err(FfError::WorkerCrashed);
         };
@@ -974,7 +1070,7 @@ impl Broker {
             MarkdownAsk::Open { handle } => {
                 let f = self.file(&handle)?;
                 f.identity.check(&f.path)?;
-                let mut p = self.blank(f.name, b"")?;
+                let mut p = self.blank(f.name, vec![], false)?;
                 self.load(&mut p, f.path.clone())?;
                 let o = self.enter(p, false)?;
                 self.history.add(&[f.path], Visit::Opened);
@@ -995,7 +1091,8 @@ impl Broker {
                     }
                     return to_json(self.receive_article(transfer, name, text.as_bytes())?);
                 }
-                to_json(self.enter(self.blank(name, text.as_bytes())?, received && !text.is_empty())?)
+                let received = received && !text.is_empty();
+                to_json(self.enter(self.blank(name, text.into_bytes(), received)?, received)?)
             }
             MarkdownAsk::Formula { formula } => {
                 let ask = Ask::Markdown {
@@ -1098,16 +1195,30 @@ impl Broker {
             MarkdownAsk::Outside { session } => {
                 let p = self.paper(&session)?;
                 let mut p = lock(&p);
-                let theirs = read(p.path.as_deref().ok_or_else(|| missing("file"))?)?.1;
-                p.compared = Some(mark(&theirs));
-                let theirs = self.private(&theirs)?;
-                let ask = MdAsk::Compare {
-                    theirs: theirs.clone(),
-                    base: p.last.clone(),
+                let mut theirs = read(p.path.as_deref().ok_or_else(|| missing("file"))?)?.1;
+                let hash = mark(&theirs);
+                let answer = match &*p.last {
+                    Snapshot::Memory(base) => {
+                        let ask = MdAsk::CompareMemory { split: theirs.len() };
+                        theirs.extend_from_slice(base);
+                        let (MdTold::Answer(a, _), _) = self.exchange(&session, &p, ask, &theirs)? else {
+                            return Err(FfError::WorkerCrashed);
+                        };
+                        *a
+                    }
+                    Snapshot::File(base) => {
+                        let theirs = self.private(&theirs)?;
+                        let ask = MdAsk::Compare {
+                            theirs: theirs.clone(),
+                            base: base.clone(),
+                        };
+                        let r = self.answer(&session, &p, ask);
+                        let _ = fs::remove_file(theirs);
+                        r?
+                    }
                 };
-                let r = self.answer(&session, &p, ask);
-                let _ = fs::remove_file(theirs);
-                match r? {
+                p.compared = Some(hash);
+                match answer {
                     MdAnswer::Compared(c) => to_json(c),
                     _ => Err(FfError::WorkerCrashed),
                 }
@@ -1120,12 +1231,9 @@ impl Broker {
                     return Err(FfError::InputChanged);
                 }
                 p.compared = None;
-                let last = self.private(&b)?;
-                if p.last != p.base {
-                    let _ = fs::remove_file(&p.last);
-                }
-                p.last = last;
-                p.known = Some((i, mark(&b)));
+                let hash = mark(&b);
+                p.last = self.markdown_snapshot(b, p.in_memory())?;
+                p.known = Some((i, hash));
                 p.told = None;
                 // The file holds something else than any state of this document.
                 p.saved = u64::MAX;
@@ -1294,9 +1402,6 @@ impl Broker {
     fn begin_anew(&self, id: &str, p: &mut Paper) -> Result<MdAnswer> {
         let new = self.written(id, p)?;
         let saved = p.is_saved();
-        if p.base != p.last {
-            let _ = fs::remove_file(&p.base);
-        }
         p.base = new;
         p.log.clear();
         p.done.clear();

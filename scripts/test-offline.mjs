@@ -43,12 +43,14 @@ const offlineEnv = {
 // On Linux, isolate in a network namespace without external interfaces when permitted.
 let hasUnshareNet = false;
 if (process.platform === 'linux') {
-  try {
-    execFileSync('unshare', ['-rn', 'true'], { stdio: 'ignore' });
-    hasUnshareNet = true;
-  } catch {
-    hasUnshareNet = false;
+  // A Linux worker disables dumping, which also hides its descriptors from ordinary lsof.
+  // Keep the observer and harness in a private user namespace, without host privileges.
+  if (process.getuid() !== 0 && spawnSync('unshare', ['-r', 'true']).status === 0) {
+    const run = spawnSync('unshare', ['-r', process.execPath, ...process.argv.slice(1)], { stdio: 'inherit' });
+    if (run.error) throw run.error;
+    process.exit(run.status ?? 1);
   }
+  hasUnshareNet = spawnSync('unshare', ['-rn', 'true']).status === 0;
 }
 
 function runOffline(bin, args, cwd, useMacSandbox = false) {
@@ -70,7 +72,8 @@ function windowsListeners(rootPid) {
   // Query only the test process tree. An unavailable provider must fail the check.
   const output = execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', `
     $ErrorActionPreference = 'Stop'
-    $processes = Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,CreationDate
+    $processes = Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,CreationDate,Name |
+      Where-Object { $_.ProcessId -ne $PID }
     $family = @($processes | Where-Object { $_.ProcessId -eq ${rootPid} })
     if (!$family) { throw 'Harness process not found' }
     for ($i = 0; $i -lt $family.Count; $i++) {
@@ -81,6 +84,7 @@ function windowsListeners(rootPid) {
             $child.ProcessId -notin $family.ProcessId) { $family += $child }
       }
     }
+    if ('quirehut-worker.exe' -notin $family.Name) { throw 'Expected a live worker' }
     $tree = $family.ProcessId
     $udp = Get-NetUDPEndpoint | Where-Object { $_.OwningProcess -in $tree }
     if ($udp) { throw 'Unexpected UDP socket' }
@@ -107,7 +111,14 @@ function unixListeners(rootPid) {
     assert.equal(children.status, 0, 'Could not enumerate worker processes');
     for (const child of children.stdout.trim().split(/\s+/)) pids.add(Number(child));
   }
-  const sockets = execFileSync('lsof', ['-nP', '-a', '-p', [...pids].join(','), '-i', '-FpfPnT', '-Ts'], {
+  // lsof -i silently omits processes it cannot inspect. Check visibility of their input pipes first.
+  const tree = [...pids].join(',');
+  const inputs = execFileSync('lsof', ['-nP', '+c', '0', '-a', '-p', tree, '-d', '0', '-Fpcf'], { encoding: 'utf8' });
+  for (const pid of pids) {
+    assert.match(inputs, new RegExp(`^p${pid}\\nc.*\\nf0$`, 'm'), `Cannot inspect descriptors for process ${pid}`);
+  }
+  assert.match(inputs, /^cquirehut-worker$/m, 'Expected a live worker');
+  const sockets = execFileSync('lsof', ['-nP', '-a', '-p', tree, '-i', '-FpfPnT', '-Ts'], {
     encoding: 'utf8',
   });
   const listeners = [];
@@ -128,8 +139,10 @@ function unixListeners(rootPid) {
   return listeners;
 }
 
+const listenersFor = process.platform === 'win32' ? windowsListeners : unixListeners;
+
 function assertNoExternalSockets(rootPid, port) {
-  const listeners = process.platform === 'win32' ? windowsListeners(rootPid) : unixListeners(rootPid);
+  const listeners = listenersFor(rootPid);
   const harness = listeners.findIndex(({ pid, name }) => pid === rootPid && name === `127.0.0.1:${port}`);
   assert.notEqual(harness, -1, 'Expected the harness loopback listener');
   listeners.splice(harness, 1);
@@ -343,6 +356,13 @@ with ZipFile('example.xlsx','a') as book:
     assert.match(String(formatted.output ?? JSON.stringify(formatted)), /offline:\s*true/);
     record('Developer Tools', 'convert JSON to YAML offline');
 
+    // Hold a document open so a viewer worker stays alive even during slow native queries.
+    await post('/shell', [pdfA]);
+    const [pickedPdf] = await post('/call', { do: 'pickFiles', many: false, kinds: [] });
+    const { session } = await post('/call', { do: 'open', handle: pickedPdf.handle });
+    // From the driver's perspective the harness is a child, not an exempt root listener.
+    assert.deepEqual(listenersFor(process.pid), [{ pid: server.pid, name: `127.0.0.1:${port}` }]);
+
     // Email Sandbox: loopback only and stopped until asked
     const mail = await post('/call', { do: 'mailWorkspace' });
     assert.ok(Array.isArray(mail.projects));
@@ -366,8 +386,10 @@ with ZipFile('example.xlsx','a') as book:
     } finally {
       await post('/call', { do: 'mailStopSmtp', project: project.id });
     }
-    record('Test Email', 'capture a sample on loopback only');
     assertNoExternalSockets(server.pid, port);
+    await post('/call', { do: 'close', session });
+    record('Test Email', 'capture a sample on loopback only');
+    record('Listeners', 'checked broker and live worker, detected child and SMTP listeners');
   }
 
   console.log(`\nLocal checks passed (${results.length} checks). External connection attempts were not counted.`);

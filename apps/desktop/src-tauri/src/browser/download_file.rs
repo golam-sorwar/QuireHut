@@ -86,6 +86,7 @@ fn same(a: &Metadata, b: &Metadata) -> bool {
 fn stable(a: &Metadata, b: &Metadata) -> bool {
     same(a, b)
         && b.nlink() == 1
+        && a.mode() == b.mode()
         && a.len() == b.len()
         && a.ctime() == b.ctime()
         && a.ctime_nsec() == b.ctime_nsec()
@@ -114,9 +115,28 @@ fn selection(destination: &Path) -> io::Result<(&Path, &str)> {
     Ok((base, name))
 }
 
+#[derive(Default)]
+pub(super) struct Numbering {
+    original: PathBuf,
+    suggestion: PathBuf,
+}
+
+impl Numbering {
+    pub(super) fn suggest(&mut self, choice: &Path) -> io::Result<String> {
+        // Only continue a sequence for our own suggestion. A number typed
+        // by the person choosing a name is part of the original stem.
+        if choice != self.suggestion {
+            self.original = choice.to_owned();
+        }
+        let name = numbered_copy(&self.original)?;
+        self.suggestion = choice.with_file_name(&name);
+        Ok(name)
+    }
+}
+
 // This is a hint, not a reservation. Recheck the actual choice before staging
 // and let linkat reject a competing creation during the transfer.
-pub(super) fn numbered_copy(destination: &Path) -> io::Result<String> {
+fn numbered_copy(destination: &Path) -> io::Result<String> {
     let (base, name) = selection(destination)?;
     let parent = directory(base)?;
     let root = fd_path(&parent);
@@ -296,6 +316,7 @@ impl Staging {
             stage: self,
             file,
             checked,
+            origin,
         })
     }
 }
@@ -322,7 +343,7 @@ impl Drop for Staging {
             let owned = match self.cleanup {
                 Cleanup::Empty => false,
                 Cleanup::Receiving => entry.is_file() && entry.uid() == ours.uid() && entry.nlink() == 1,
-                Cleanup::Pinned { dev, ino } => name == BODY && entry.dev() == dev && entry.ino() == ino,
+                Cleanup::Pinned { dev, ino } => entry.dev() == dev && entry.ino() == ino,
             };
             if owned {
                 let _ = fs::remove_file(path);
@@ -417,19 +438,21 @@ pub(super) struct Verified {
     stage: Staging,
     file: File,
     checked: Metadata,
+    origin: String,
 }
 
 impl Verified {
     pub(super) fn publish(self) -> io::Result<()> {
         self.stage.check()?;
+        let root = fd_path(&self.stage.directory);
+        absent(&root.join(PARTIAL))?;
         if !stable(&self.checked, &self.file.metadata()?)
-            || !same(
-                &self.checked,
-                &fs::symlink_metadata(fd_path(&self.stage.directory).join(BODY))?,
-            )
+            || !same(&self.checked, &fs::symlink_metadata(root.join(BODY))?)
         {
             return Err(CHANGED.into());
         }
+        // Attribute changes while waiting for the UI can share a ctime tick.
+        check_provenance(&self.file, &self.origin)?;
         // Link the verified inode itself. No fallback to a copying rename or
         // a check-then-replace operation on unsupported filesystems.
         let src = CString::new(format!("/proc/self/fd/{}", self.file.as_raw_fd())).map_err(|_| BAD)?;
@@ -518,14 +541,16 @@ mod tests {
         let second = dir.path().join("ফাইল.v2 (2).pdf");
         symlink("missing", &second).unwrap();
         fs::create_dir(dir.path().join("ফাইল.v2 (3).pdf")).unwrap();
-        let suggested = numbered_copy(&original).unwrap();
+        let mut numbering = Numbering::default();
+        let suggested = numbering.suggest(&original).unwrap();
         assert_eq!(suggested, "ফাইল.v2 (4).pdf");
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 3);
         let choice = dir.path().join(suggested);
         fs::write(&choice, b"concurrent").unwrap();
         assert!(Staging::new(&choice).is_err());
-        let next = numbered_copy(&original).unwrap();
+        let next = numbering.suggest(&choice).unwrap();
         assert_eq!(next, "ফাইল.v2 (5).pdf");
+        assert_eq!(numbering.suggest(&second).unwrap(), "ফাইল.v2 (2) (2).pdf");
         let approved = dir.path().join(next);
         download(&approved).publish().unwrap();
         assert_eq!(fs::read(approved).unwrap(), b"saved");
@@ -560,6 +585,42 @@ mod tests {
             set_attr(&file, c"user.xdg.referrer.url", value);
             assert!(check_provenance(&file, ORIGIN).is_err());
         }
+    }
+
+    #[test]
+    fn publication_requires_the_origin_mark_even_within_one_filesystem_clock_tick() {
+        let dir = workspace();
+        let destination = dir.path().join("report");
+        let mut ready = download(&destination);
+        set_attr(&ready.file, c"user.xdg.origin.url", "https://other.example.org");
+        // Simulate indistinguishable timestamps even on finer-grained storage.
+        ready.checked = ready.file.metadata().unwrap();
+        assert!(ready.publish().is_err());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_late_partial_blocks_publication_without_claiming_the_new_entry() {
+        let dir = workspace();
+        let destination = dir.path().join("report");
+        let ready = download(&destination);
+        let scratch = ready.stage.path.clone();
+        fs::write(scratch.join(PARTIAL), b"unrelated").unwrap();
+        assert!(ready.publish().is_err());
+        assert!(!destination.exists());
+        assert!(!scratch.join(BODY).exists());
+        assert_eq!(fs::read(scratch.join(PARTIAL)).unwrap(), b"unrelated");
+    }
+
+    #[test]
+    fn a_verified_file_moved_back_to_partial_is_discarded() {
+        let dir = workspace();
+        let destination = dir.path().join("report");
+        let ready = download(&destination);
+        let scratch = &ready.stage.path;
+        fs::rename(scratch.join(BODY), scratch.join(PARTIAL)).unwrap();
+        assert!(ready.publish().is_err());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 
     #[test]

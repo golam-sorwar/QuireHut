@@ -106,7 +106,6 @@ pub(super) struct SessionStore {
     restoring: bool,
     /// What this window last wrote, so an unchanged list costs no disk write.
     written: Option<SavedSession>,
-    failed: bool,
     restored: bool,
     notice: Option<String>,
 }
@@ -127,6 +126,13 @@ impl SessionStore {
             return Ok(());
         };
         let raw: SavedSession = serde_json::from_slice(&bytes).map_err(|_| UNREADABLE)?;
+        // Struct decoding also accepts positional arrays. Check the object shapes
+        // separately; decoding only from Value would hide duplicate fields.
+        let shape: Value = serde_json::from_slice(&bytes).map_err(|_| UNREADABLE)?;
+        let tabs = shape["tabs"].as_array().ok_or(UNREADABLE)?;
+        if !tabs.iter().all(Value::is_object) {
+            return Err(UNREADABLE);
+        }
         let saved = validate(&raw).ok_or(UNREADABLE)?;
         let complete = saved == raw;
         self.previous = Some(saved);
@@ -174,7 +180,6 @@ impl SessionStore {
         self.previous = None;
         self.original = None;
         self.written = None;
-        self.failed = false;
     }
 
     fn remove(&self) -> Result<(), ()> {
@@ -249,8 +254,7 @@ impl SessionStore {
         let current = Self::collect(tabs);
         if let Some(previous) = &self.previous {
             if !std::mem::take(&mut self.restoring) {
-                if current.is_some() && !self.failed {
-                    self.failed = true;
+                if current.is_some() && self.notice.is_none() {
                     self.notice = Some("Restore or dismiss the previous session before saving new tabs.".into());
                 }
                 return;
@@ -276,7 +280,6 @@ impl SessionStore {
             }
             let count = previous.tabs.len();
             self.previous = None;
-            self.failed = false;
             self.restored = !self.protected;
             self.notice = Some(if self.protected {
                 PARTIAL.into()
@@ -290,28 +293,17 @@ impl SessionStore {
             return;
         }
         let Some(session) = current else {
-            self.failed = false;
             if self.original.is_some() {
                 self.forget();
             }
             return;
         };
         if self.written.as_ref() == Some(&session) {
-            // Closing the excess tab can restore the saved list without a
-            // write. The next overflow still needs its own warning.
-            self.failed = false;
             return;
         }
         match self.write(&session) {
-            Ok(()) => {
-                self.written = Some(session);
-                self.failed = false;
-            }
-            Err(message) if !self.failed => {
-                self.failed = true;
-                self.notice = Some(message.into());
-            }
-            Err(_) => {}
+            Ok(()) => self.written = Some(session),
+            Err(message) => self.notice = Some(message.into()),
         }
     }
 
@@ -561,8 +553,12 @@ mod tests {
         let (_home, dir) = root();
         fs::create_dir(&dir).unwrap();
         let file = dir.join(FILE);
+        let tabs = SessionStore::collect(&reading("https://example.org/")).unwrap().tabs;
         for text in [
             "{".to_owned(),
+            json!([tabs, 0, null]).to_string(),
+            format!(r#"{{"tabs":{},"active":1,"active":0}}"#, json!(tabs)),
+            json!({"tabs": [["https://example.org/", "example.org", false, true]], "active": 0}).to_string(),
             json!({"tabs": [], "active": 0}).to_string(),
             json!({"tabs": [], "active": 0, "version": 2}).to_string(),
             json!({"tabs": [{"url": "about:blank", "title": "", "pinned": false, "suspended": true}], "active": 0})
@@ -615,6 +611,37 @@ mod tests {
         writer.save(&Tabs::<()>::default());
         assert_eq!(writer.take_notice().as_deref(), Some(NOT_REMOVED));
         assert_eq!(fs::read(&file).unwrap(), b"broken");
+    }
+
+    #[test]
+    fn a_failed_restore_keeps_the_reason_when_current_tabs_are_saved() {
+        let (_home, dir) = root();
+        let mut writer = SessionStore::new(Some(dir.clone()), true);
+        writer.save(&reading("https://example.org/first"));
+        let mut stale = SessionStore::new(Some(dir.clone()), true);
+        writer.save(&reading("https://example.org/new"));
+        let newer = fs::read(dir.join(FILE)).unwrap();
+
+        assert!(stale.take_previous().is_none());
+        stale.save(&reading("https://example.org/current"));
+        assert_eq!(stale.take_notice().as_deref(), Some(CHANGED));
+        assert_eq!(fs::read(dir.join(FILE)).unwrap(), newer);
+    }
+
+    #[test]
+    fn a_failed_retry_explains_why_the_tabs_are_still_unsaved() {
+        let (_home, dir) = root();
+        let mut store = SessionStore::new(Some(dir.clone()), true);
+        let tabs = reading("https://example.org/current");
+        fs::write(&dir, "blocked").unwrap();
+        store.save(&tabs);
+        assert_eq!(store.take_notice().as_deref(), Some(UNSAVED));
+        fs::remove_file(&dir).unwrap();
+        SessionStore::new(Some(dir.clone()), true).save(&reading("https://example.org/new"));
+        let newer = fs::read(dir.join(FILE)).unwrap();
+        store.save(&tabs);
+        assert_eq!(store.take_notice().as_deref(), Some(CHANGED));
+        assert_eq!(fs::read(dir.join(FILE)).unwrap(), newer);
     }
 
     #[test]

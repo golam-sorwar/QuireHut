@@ -146,20 +146,37 @@ impl Viewer {
 
     /// Sends one request. `doc` is reopened first if the current worker does not hold it.
     pub fn ask(&self, doc: Option<&Doc>, ask: Ask) -> Result<(Answer, Vec<u8>)> {
-        self.turn(doc, || true, ask)
+        self.turn(doc, || true, ask, &[])
+    }
+    /// Send up to two Markdown documents without expanding their bytes into JSON.
+    pub fn ask_markdown(&self, id: &str, request: ff_core::MdAsk, data: &[u8]) -> Result<(ff_core::MdTold, Vec<u8>)> {
+        if data.len() > 64 << 20 {
+            return Err(FfError::invalid("too much text to compare"));
+        }
+        let ask = Ask::Markdown { id: id.into(), request };
+        match self.turn(None, || true, ask, data)? {
+            (Answer::Markdown(t), bytes) => Ok((t, bytes)),
+            _ => Err(FfError::WorkerCrashed),
+        }
     }
     /// Sends one request, unless it is no longer wanted when its turn comes.
     pub fn ask_if(&self, wanted: impl FnOnce() -> bool, ask: Ask) -> Result<(Answer, Vec<u8>)> {
-        self.turn(None, wanted, ask)
+        self.turn(None, wanted, ask, &[])
     }
-    fn turn(&self, doc: Option<&Doc>, wanted: impl FnOnce() -> bool, ask: Ask) -> Result<(Answer, Vec<u8>)> {
+    fn turn(
+        &self,
+        doc: Option<&Doc>,
+        wanted: impl FnOnce() -> bool,
+        ask: Ask,
+        data: &[u8],
+    ) -> Result<(Answer, Vec<u8>)> {
         let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
         if !wanted() {
             return Err(FfError::Cancelled);
         }
         let mut last = FfError::WorkerCrashed;
         for _ in 0..2 {
-            match self.attempt(&mut live, doc, &ask) {
+            match self.attempt(&mut live, doc, &ask, data) {
                 Ok((Answer::Failed(e), _)) => return Err(e),
                 Ok(a) => {
                     // Record the edit before dropping the lock used by idle cleanup.
@@ -199,6 +216,7 @@ impl Viewer {
         live: &mut Option<Live>,
         doc: Option<&Doc>,
         ask: &Ask,
+        data: &[u8],
     ) -> std::result::Result<(Answer, Vec<u8>), Option<FfError>> {
         if live.is_none() {
             let mut w = start(&self.exe, "view", &self.scratch).map_err(|_| Some(FfError::WorkerCrashed))?;
@@ -219,7 +237,7 @@ impl Viewer {
         let mut go = |a: &Ask| -> std::result::Result<(Answer, Vec<u8>), Option<FfError>> {
             self.due
                 .store(self.begun.elapsed().as_millis() as u64 + limit(a), SeqCst);
-            let r = send(&mut l.input, a, &[]).and_then(|_| receive::<Answer>(&mut l.output));
+            let r = send(&mut l.input, a, data).and_then(|_| receive::<Answer>(&mut l.output));
             self.due.store(0, SeqCst);
             r.map_err(|_| None)
         };

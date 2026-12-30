@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 // Pin the published lists. An earlier installer will run with installation privileges.
 export const manifests = {
@@ -21,4 +24,83 @@ export function checkProfile(kept, current, previous, history) {
     const matches = history.filter((entry) => entry.id === item.id);
     assert.deepEqual(matches, [item], 'The update changed an existing history entry');
   }
+}
+
+function browserFile(path) {
+  const stat = lstatSync(path, { bigint: true });
+  assert.ok(stat.isFile() && stat.size <= 4096n, `Unexpected Browser fixture: ${path}`);
+  return { bytes: readFileSync(path), modified: stat.mtimeNs, id: stat.ino };
+}
+
+// 1.0.0 had no feature registry. Model an explicitly enabled trial alongside its real visits.
+export function seedBrowserUpgrade(config, version) {
+  const features = join(config, 'features');
+  const browser = join(config, 'browser');
+  const choices = {
+    schema: 1,
+    version: `${version}+browser-opt-in`,
+    browser: 'ready',
+    'writing-assistant': 'ready',
+    'sample-guide': 'removed',
+  };
+  const registry = Buffer.from(JSON.stringify(choices).padEnd(512));
+  assert.equal(registry.length, 512);
+  const url = 'https://example.org/guide';
+  const examples = {
+    'bookmarks-v1.txt': `${url}\n`,
+    'session-v1.json': JSON.stringify({ tabs: [{ url, title: 'example.org', pinned: true, suspended: true }], active: 0 }),
+    'resources-v1.json': JSON.stringify({ policy: 'balanced', budget: 0, favorites: true, recent: false, reopen: true }),
+    'site-prefs.json': JSON.stringify({ alwaysExternal: [], darkened: ['example.org'] }),
+    'draft.json': JSON.stringify({ version: 1, revision: 2, transferId: 'a'.repeat(32), text: 'Unfinished trial draft' }),
+  };
+  mkdirSync(features);
+  mkdirSync(browser);
+  writeFileSync(join(features, 'registry'), registry, { flag: 'wx' });
+  const files = {};
+  for (const [name, text] of Object.entries(examples)) {
+    const path = join(browser, name);
+    writeFileSync(path, text, { flag: 'wx' });
+    files[name] = browserFile(path);
+  }
+  return { registry, files };
+}
+
+// These checks cover the state left on disk, not reads or network activity.
+export function checkBrowserFiles(config, previous) {
+  const browser = join(config, 'browser');
+  const absent = (path) =>
+    assert.equal(lstatSync(path, { throwIfNoEntry: false }), undefined, `Unexpected Browser storage: ${path}`);
+  absent(join(config, 'browser.lock'));
+  if (!previous) return absent(browser);
+  assert.ok(lstatSync(browser).isDirectory(), 'The Browser folder was replaced');
+  assert.deepEqual(readdirSync(browser).sort(), Object.keys(previous.files).sort(), 'The Browser file list changed');
+  for (const [name, original] of Object.entries(previous.files)) {
+    assert.deepEqual(browserFile(join(browser, name)), original, `Browser file changed: ${name}`);
+  }
+  const registry = browserFile(join(config, 'features', 'registry'));
+  assert.ok(registry.bytes.equals(previous.registry), 'Browser or Writing preferences changed');
+}
+
+export function checkBrowserLaunch(executable, config, previous) {
+  checkBrowserFiles(config, previous);
+  const { PATH, SystemRoot, TEMP, TMP, TMPDIR } = process.env;
+  const output = execFileSync(executable, ['--offline-browser'], {
+    env: {
+      PATH,
+      SystemRoot,
+      TEMP,
+      TMP,
+      TMPDIR,
+      APPIMAGE_EXTRACT_AND_RUN: '1',
+      QUIREHUT_BROWSER_HOME: join(realpathSync(config), 'browser'),
+    },
+    input: 'quirehut-browser-v1\n',
+    encoding: 'utf8',
+    windowsHide: true,
+    timeout: 30000,
+    killSignal: 'SIGKILL',
+    maxBuffer: 4096,
+  });
+  assert.equal(output, '', 'The off build replied to the Browser handshake');
+  checkBrowserFiles(config, previous);
 }

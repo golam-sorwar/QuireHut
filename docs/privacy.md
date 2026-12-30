@@ -68,7 +68,13 @@ The Browser connections below require a compatible local trial on Linux or Windo
 
 Public websites must not reach services on your computer or private network. Only you can start a separate local project session by entering and approving its address. A page cannot use QuireHut’s own services or reach the writing model.
 
-Opening an address does not mean Browser can keep or share it. Browser may shorten it to just the site name or leave it out. For a sign-in, Browser may offer the last ordinary site you visited in that tab. It will not pass along the sign-in link. Check the destination before you approve it.
+Browser checks searches on your device. It refuses some computer names, file paths and sign-in details, but cannot recognise every secret. Check the words and search engine before sending.
+
+Opening an address does not mean Browser can keep or share it. Browser may shorten it to just the site name or leave it out. For a sign-in, Browser may offer the last ordinary site you visited in that tab before the sign-in. A later page or a restored address you haven’t opened doesn’t count. It will not pass along the sign-in link. Check the destination before you approve it.
+
+Private tabs share changes to reading width, line spacing, theme and search engine only until you close the last private tab. Browser doesn’t save those changes. Memory settings are shared with normal tabs and can be saved.
+
+With **Keep unfinished work** off, Markdown Studio keeps text received from Browser in memory while you edit. Save it to a file before closing. Turning recovery off does not remove a draft already kept by Browser.
 
 Personal and Work profiles are not available in these trials. If approved, each could keep its own cookies and site data between visits, separately from the other. Clearing browsing history would not sign you out. Private and local sessions must stay temporary.
 

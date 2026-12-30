@@ -46,8 +46,7 @@ pub(super) fn handoff_reason(url: &Url) -> Option<&'static str> {
     let path = url.path().to_ascii_lowercase();
     if path.contains("/oauth2/auth")
         || path.contains("/o/oauth2/")
-        || path.contains("/webauthn")
-        || path.contains("/passkey")
+        || ((path.contains("/webauthn") || path.contains("/passkey")) && super::project::sign_in(url))
     {
         return Some("Sign-in or security keys require your default browser.");
     }
@@ -112,7 +111,9 @@ impl SitePrefs {
     fn load(dir: PathBuf) -> Option<Self> {
         let original = library::read(&dir, FILE, MAX_BYTES).ok()?;
         let mut stored: StoredPrefs = match &original {
-            Some(bytes) => serde_json::from_slice(bytes).ok()?,
+            // A positional array can decode as a struct but is not our file format.
+            Some(bytes) if bytes.trim_ascii_start().starts_with(b"{") => serde_json::from_slice(bytes).ok()?,
+            Some(_) => return None,
             None => StoredPrefs::default(),
         };
         // A filtered or truncated list is not safe to write back, even on reset.
@@ -450,6 +451,7 @@ mod tests {
         let many: Vec<_> = (0..=MAX_HOSTS).map(|i| format!("site{i}.org")).collect();
         for text in [
             "{".to_owned(),
+            json!([["example.org"], []]).to_string(),
             json!({"alwaysExternal": [], "darkened": [], "newSetting": true}).to_string(),
             json!({"alwaysExternal": ["example.org", "bad host"], "darkened": []}).to_string(),
             json!({"alwaysExternal": ["-broken.org"], "darkened": []}).to_string(),
