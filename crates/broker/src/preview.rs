@@ -47,6 +47,7 @@ pub struct Preview {
 }
 impl Broker {
     pub fn preview(&self, handle: &str, range: Option<&str>, head: bool) -> Option<Preview> {
+        let handle = handle.split('?').next().unwrap_or(handle);
         if let Some(rest) = handle.strip_prefix("take/") {
             if let Some(take) = rest.strip_suffix("/preview") {
                 if take.is_empty() || take.contains('/') {

@@ -899,6 +899,18 @@ impl Broker {
         if plan.width != real_w || plan.height != real_h {
             return Err(FfError::invalid("the saved marks do not match this picture size"));
         }
+        // Reuse the already-rendered marked.png for the current marks.json so open file
+        // handles in Inspect keep a stable revision and are not invalidated by Save/Copy.
+        if !permanent && marked_path.is_file() {
+            if let (Ok(marks_mtime), Ok(marked_mtime)) = (
+                fs::metadata(&marks_path).and_then(|m| m.modified()),
+                fs::metadata(&marked_path).and_then(|m| m.modified()),
+            ) {
+                if marked_mtime >= marks_mtime {
+                    return Ok(marked_path);
+                }
+            }
+        }
         let temp = folder.join(format!(".marked-{}.png", ff_jobs::id()));
         let rendered = self.render_ops_with_worker(folder, made, raw_output, &plan.operations, &temp);
         if let Err(err) = rendered {
@@ -1644,6 +1656,11 @@ impl Broker {
                         return Err(e);
                     }
                 };
+                let output = if made == Made::Png {
+                    self.render_marked_output(&folder, made, &output, false)?
+                } else {
+                    output
+                };
                 let mut manifest = read_manifest(&folder);
                 if let Some(ref mut m) = manifest {
                     m.lost_segments = lost.clone();
@@ -1761,8 +1778,8 @@ impl Broker {
                                 let _ = fs::remove_file(&temp);
                                 return Err(err);
                             }
-                            fs::rename(&temp, folder_check.join("marked.png"))?;
                             write_note(&folder, kind, &payload)?;
+                            fs::rename(&temp, folder_check.join("marked.png"))?;
                             let mut version = 1u64;
                             if let Some(mut manifest) = read_manifest(&folder) {
                                 manifest.marks_version = manifest.marks_version.saturating_add(1);
@@ -1870,11 +1887,13 @@ impl Broker {
                 }
                 let (raw_output, _lost) = self.resolve_output(&folder, made)?;
                 let out = self.render_marked_output(&folder, made, &raw_output, true)?;
+                let mut version = 0u64;
                 if let Some(mut manifest) = read_manifest(&folder) {
                     manifest.bytes = fs::metadata(&out).map(|m| m.len()).unwrap_or(manifest.bytes);
+                    version = manifest.marks_version;
                     let _ = write_manifest(&folder, &manifest);
                 }
-                Ok(serde_json::json!({ "flattened": true }))
+                Ok(serde_json::json!({ "flattened": true, "marksVersion": version }))
             }
             Step::Frame { take, operation, copy } => {
                 let (_first, made, folder) = self.taken_file(&take)?;

@@ -35,7 +35,7 @@ export function wordsText(value: unknown): string {
 
 export function useTakeWords(sink: Sink, takes: CaptureTakes) {
   const words = ref<Record<string, string>>({});
-  const attempted = new Set<string>();
+  const attemptedVersion = new Map<string, number>();
   const versions = new Map<string, number>();
   let busy = false;
   let gone = false;
@@ -44,7 +44,6 @@ export function useTakeWords(sink: Sink, takes: CaptureTakes) {
     const next = { ...words.value };
     delete next[take];
     words.value = next;
-    attempted.delete(take);
     versions.set(take, (versions.get(take) ?? 0) + 1);
     takes.markWords(take, false);
   }
@@ -63,11 +62,11 @@ export function useTakeWords(sink: Sink, takes: CaptureTakes) {
   async function recognise(take: string): Promise<void> {
     const item = takes.takeItem(take);
     if (!item || item.kind !== 'screenshot') return;
-    const marksVersion = 'marksVersion' in item && typeof item.marksVersion === 'number' ? item.marksVersion : 0;
+    const marksVersion = item.marksVersion ?? 0;
     const runToken = versions.get(take) ?? 0;
-    let handle = 'file' in item && item.file ? item.file.handle : '';
+    let handle = marksVersion === 0 && 'file' in item && item.file ? item.file.handle : '';
     let temporary = '';
-    if (!handle && sink.picture) {
+    if ((!handle || marksVersion > 0) && sink.picture) {
       try {
         const file = await sink.picture(take);
         handle = file.handle;
@@ -92,8 +91,7 @@ export function useTakeWords(sink: Sink, takes: CaptureTakes) {
         try {
           await sink.note(take, 'words', stamped);
         } catch {
-          // Marks changed while OCR ran; drop the stale words instead of saving secrets.
-          attempted.delete(take);
+          // Marks changed while OCR ran; drop the stale words and do not retry this same version in a loop.
           return;
         }
       }
@@ -118,12 +116,12 @@ export function useTakeWords(sink: Sink, takes: CaptureTakes) {
             (item) =>
               item.kind === 'screenshot' &&
               !('active' in item && item.active) &&
-              !attempted.has(item.take) &&
+              attemptedVersion.get(item.take) !== (item.marksVersion ?? 0) &&
               words.value[item.take] === undefined &&
               item.take !== '',
           );
         if (!next) break;
-        attempted.add(next.take);
+        attemptedVersion.set(next.take, next.marksVersion ?? 0);
         if (next.words) {
           const stored = await readStored(next.take);
           if (stored !== null) {
@@ -142,15 +140,15 @@ export function useTakeWords(sink: Sink, takes: CaptureTakes) {
   async function forgetAll(): Promise<boolean> {
     const ok = await takes.forgetAllWords();
     words.value = {};
-    attempted.clear();
+    attemptedVersion.clear();
     return ok;
   }
 
   watch(
     () => [
       settings.capture.searchText,
-      ...takes.sessionTakes.map((item) => `${item.take}:${item.words ? 1 : 0}`),
-      ...takes.diskTakes.map((item) => `${item.take}:${item.words ? 1 : 0}`),
+      ...takes.sessionTakes.map((item) => `${item.take}:${item.words ? 1 : 0}:${item.marksVersion ?? 0}`),
+      ...takes.diskTakes.map((item) => `${item.take}:${item.words ? 1 : 0}:${item.marksVersion ?? 0}`),
     ],
     () => {
       if (settings.capture.searchText) void run();

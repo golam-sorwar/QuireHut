@@ -392,6 +392,11 @@ defineExpose({
   forgetTake(take: string) {
     if (picture.value?.take === take) forgetPicture(false);
   },
+  async replaceFile(take: string, file: OpenedFile) {
+    if (picture.value?.take === take) {
+      await show(file, take, pictureSaved.value);
+    }
+  },
   markSaved(take: string) {
     if (picture.value?.take === take) pictureSaved.value = true;
   },

@@ -1,5 +1,14 @@
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { defineComponent, h } from 'vue';
+import MarkLayer from '@/capture/marks/MarkLayer.vue';
+import MarkView from '@/capture/marks/MarkView.vue';
+import { useTakeWords } from '@/capture/words';
+import { useTakes } from '@/capture/takes';
+import { useCaptureSession } from '@/capture/session';
+import type { OpenedFile } from '@/bindings/OpenedFile';
+import type { Sink } from '@/lib/capture';
+import { settings } from '@/lib/store';
 import { fresh, marks as studioMarks } from '@/lib/studio';
 import {
   MAX_MARKS,
@@ -24,9 +33,7 @@ import {
   updateShape,
   type MarkState,
 } from '@/capture/marks/marks';
-import MarkLayer from '@/capture/marks/MarkLayer.vue';
 import MarkOptions from '@/capture/marks/MarkOptions.vue';
-import MarkView from '@/capture/marks/MarkView.vue';
 
 const TAKE_ID = '000000000000000000000000000000ab';
 
@@ -548,5 +555,198 @@ describe('MarkView.vue', () => {
     });
     expect(wrapper.find('img').exists()).toBe(false);
     expect(wrapper.text()).toContain('not available');
+  });
+
+  it('shows Undo and Redo only once, reports save errors, and asks before closing unsaved marks', async () => {
+    const saveMarks = vi.fn().mockRejectedValueOnce(new Error('disk full')).mockResolvedValue(undefined);
+    wrapper = mount(MarkView, {
+      attachTo: document.body,
+      props: { take: TAKE_ID, saveMarks },
+    });
+    expect(wrapper.findAll('button[aria-label="Undo"]')).toHaveLength(1);
+    expect(wrapper.findAll('button[aria-label="Redo"]')).toHaveLength(1);
+
+    const img = wrapper.get('img');
+    Object.defineProperty(img.element, 'naturalWidth', { value: 1920, configurable: true });
+    Object.defineProperty(img.element, 'naturalHeight', { value: 1080, configurable: true });
+    await img.trigger('load');
+
+    const layer = wrapper.get('.mark-layer');
+    vi.spyOn(layer.element, 'getBoundingClientRect').mockReturnValue({
+      x: 0,
+      y: 0,
+      left: 0,
+      top: 0,
+      right: 960,
+      bottom: 540,
+      width: 960,
+      height: 540,
+      toJSON: () => ({}),
+    });
+    const E = typeof PointerEvent === 'function' ? PointerEvent : MouseEvent;
+    await wrapper.get('button[role="radio"][aria-label="Hide"]').trigger('click');
+    layer.element.dispatchEvent(new E('pointerdown', { clientX: 100, clientY: 100, button: 0 }));
+    layer.element.dispatchEvent(new E('pointermove', { clientX: 250, clientY: 200, button: 0 }));
+    layer.element.dispatchEvent(new E('pointerup', { clientX: 250, clientY: 200, button: 0 }));
+    await flushPromises();
+
+    // Closing with unsaved changes asks first instead of emitting close.
+    await wrapper.get('button[aria-label="Close"]').trigger('click');
+    expect(wrapper.emitted('close')).toBeUndefined();
+    expect(wrapper.find('.confirm-bar').exists()).toBe(true);
+    await wrapper.find('.confirm-bar').get('button').trigger('click');
+    expect(wrapper.find('.confirm-bar').exists()).toBe(false);
+
+    // Failed save must NOT show Saved and must keep dirty state so close still asks.
+    await wrapper.get('button[aria-label="Save marks"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.text()).not.toContain('Saved');
+    expect(wrapper.text()).toContain('Could not save marks');
+
+    await wrapper.get('button[aria-label="Close"]').trigger('click');
+    expect(wrapper.emitted('close')).toBeUndefined();
+    expect(wrapper.find('.confirm-bar').exists()).toBe(true);
+    await wrapper.find('.confirm-bar .btn.danger').trigger('click');
+    expect(wrapper.emitted('close')).toHaveLength(1);
+  });
+});
+
+describe('capture marks safety guards', () => {
+  const makeFile = (handle: string, name = 'shot.png'): OpenedFile => ({
+    handle,
+    name,
+    revision: '',
+    bytes: 1000,
+    info: null,
+    error: null,
+  });
+
+  it('replaces the cached handle with the marked picture and never falls back to canvas on copy error', async () => {
+    vi.restoreAllMocks();
+    const bridge = await import('@/lib/bridge');
+    const forgetMock = vi.spyOn(bridge, 'call').mockResolvedValue(null as never);
+    const oldFile = makeFile('orig-handle-1');
+    const markedFile = makeFile('marked-handle-2');
+    const sink: Sink = {
+      start: vi.fn(),
+      piece: vi.fn(),
+      keep: vi.fn(),
+      save: vi.fn(),
+      drop: vi.fn(),
+      picture: vi.fn().mockResolvedValue(markedFile),
+      copy: vi.fn().mockRejectedValue(new Error('marks invalid')),
+    };
+    const replacePicture = vi.fn();
+    const forgetPicture = vi.fn();
+    const fakeCanvas = { toBlob: vi.fn() } as unknown as HTMLCanvasElement;
+    const pictureCanvas = vi.fn(() => fakeCanvas);
+
+    let takesApi!: ReturnType<typeof useTakes>;
+    const Host = defineComponent({
+      setup() {
+        const session = useCaptureSession({} as never, sink);
+        takesApi = useTakes(sink, session, {
+          openInspect: vi.fn(),
+          openRecording: vi.fn(),
+          setInspectMode: vi.fn(),
+          closeTray: vi.fn(),
+          forgetPicture,
+          replacePicture,
+          markPictureSaved: vi.fn(),
+          pictureCanvas,
+        });
+        return () => h('div');
+      },
+    });
+    wrapper = mount(Host);
+    takesApi.registerTake({
+      take: TAKE_ID,
+      kind: 'screenshot',
+      file: oldFile,
+      status: 'unsaved',
+      createdAt: 1,
+      label: 'Shot',
+      marksVersion: 0,
+    });
+
+    await takesApi.refreshMarkedPicture(TAKE_ID, 2);
+    expect(takesApi.sessionTakes[0]?.file.handle).toBe('marked-handle-2');
+    expect(takesApi.sessionTakes[0]?.marksVersion).toBe(2);
+    expect(replacePicture).toHaveBeenCalledWith(TAKE_ID, markedFile);
+    expect(forgetMock).toHaveBeenCalledWith('forget', { handles: ['orig-handle-1'] });
+
+    // Copying must NOT touch the page canvas when sink.copy fails.
+    await takesApi.copyTake(TAKE_ID, false);
+    expect(pictureCanvas).not.toHaveBeenCalled();
+
+    // Failing to fetch the marked picture forgets the handle and drops the open picture.
+    (sink.picture as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error('bad size'));
+    await expect(takesApi.refreshMarkedPicture(TAKE_ID, 3)).rejects.toThrow('bad size');
+    expect(forgetPicture).toHaveBeenCalledWith(TAKE_ID);
+    expect(forgetMock).toHaveBeenCalledWith('forget', { handles: ['marked-handle-2'] });
+  });
+
+  it('sends the real marksVersion and tries each version only once when note rejects', async () => {
+    vi.restoreAllMocks();
+    const prevSearch = settings.capture.searchText;
+    settings.capture.searchText = true;
+    const bridge = await import('@/lib/bridge');
+    const recogniseMock = vi.spyOn(bridge, 'call').mockImplementation(async (cmd) => {
+      if (cmd === 'recognise') {
+        return { page: 0, words: [{ text: 'hello', block: 0, line: 0, box: { x: 0, y: 0, w: 10, h: 10 } }] } as never;
+      }
+      return null as never;
+    });
+    const note = vi.fn().mockRejectedValue(new Error('input changed'));
+    const markedFile = makeFile('marked-ocr-handle');
+    const sink: Sink = {
+      start: vi.fn(),
+      piece: vi.fn(),
+      keep: vi.fn(),
+      save: vi.fn(),
+      drop: vi.fn(),
+      picture: vi.fn().mockResolvedValue(markedFile),
+      note,
+    };
+
+    let takesApi!: ReturnType<typeof useTakes>;
+    const Host = defineComponent({
+      setup() {
+        const session = useCaptureSession({} as never, sink);
+        takesApi = useTakes(sink, session, {
+          openInspect: vi.fn(),
+          openRecording: vi.fn(),
+          setInspectMode: vi.fn(),
+          closeTray: vi.fn(),
+          forgetPicture: vi.fn(),
+          markPictureSaved: vi.fn(),
+          pictureCanvas: () => null,
+        });
+        useTakeWords(sink, takesApi);
+        return () => h('div');
+      },
+    });
+    wrapper = mount(Host);
+    takesApi.registerTake({
+      take: TAKE_ID,
+      kind: 'screenshot',
+      file: makeFile('orig-ocr-handle'),
+      status: 'unsaved',
+      createdAt: 1,
+      label: 'Shot',
+      marksVersion: 3,
+    });
+    await flushPromises();
+    await flushPromises();
+    await new Promise((ok) => setTimeout(ok, 20));
+    await flushPromises();
+
+    // Must fetch marked picture, send real marksVersion 3, and run ONLY ONCE even though note rejected.
+    expect(sink.picture).toHaveBeenCalledTimes(1);
+    expect(note).toHaveBeenCalledTimes(1);
+    expect(note.mock.calls[0]?.[2]).toMatchObject({ marksVersion: 3 });
+    expect(recogniseMock.mock.calls.filter(([cmd]) => cmd === 'recognise')).toHaveLength(1);
+    expect(recogniseMock).toHaveBeenCalledWith('forget', { handles: ['marked-ocr-handle'] });
+    settings.capture.searchText = prevSearch;
   });
 });

@@ -2033,7 +2033,7 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
   },
 
   /** A screen picture and a recording, saved, then read back and marked. */
-  async capture({ page, answer, tool, view, out, shot, crash }) {
+  async capture({ page, answer, tool, view, out, shot, crash, request }) {
     // A drawn screen stands in for the system's, so that its pixels are known. Everything after it is real.
     await page.evaluate(() => {
       // Two tones stand in for the computer's sound and the microphone.
@@ -2262,6 +2262,250 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     const recovered = view().locator('video[aria-label="The recording"]');
     await recovered.waitFor();
     await until(async () => recovered.evaluate((v) => v.videoWidth === 640 && v.videoHeight === 360), 'recovered video decodes');
+
+    // Full 1920x1080 privacy test: cover 27,000 magenta secret pixels (plus white "SECRET42" text) in the real Mark window,
+    // then verify ZERO secret pixels leave through every single output button.
+    const countMagentaFile = async (file) => {
+      const mime = file.endsWith('.jpg') || file.endsWith('.jpeg') ? 'image/jpeg' : file.endsWith('.webp') ? 'image/webp' : 'image/png';
+      const bytes = readFileSync(file);
+      assert.ok(bytes.length > 0, `${basename(file)} is empty`);
+      const res = await page.evaluate(
+        async ({ data, mime }) => {
+          const image = await createImageBitmap(new Blob([Uint8Array.from(atob(data), (c) => c.charCodeAt(0))], { type: mime }));
+          const c = new OffscreenCanvas(image.width, image.height).getContext('2d');
+          c.drawImage(image, 0, 0);
+          const all = c.getImageData(0, 0, image.width, image.height).data;
+          let secret = 0;
+          for (let i = 0; i < all.length; i += 4) {
+            if (Math.abs(all[i] - 213) <= 35 && Math.abs(all[i + 1] - 37) <= 35 && Math.abs(all[i + 2] - 149) <= 35) secret++;
+          }
+          return { size: [image.width, image.height], secret };
+        },
+        { data: bytes.toString('base64'), mime },
+      );
+      return res;
+    };
+
+    const countMagentaCopied = async () => {
+      const resp = await request('/copied-picture', null);
+      if (resp.status === 404) return null;
+      assert.equal(resp.status, 200, 'copied-picture request failed');
+      const buf = Buffer.from(await resp.arrayBuffer());
+      const w = buf.readUInt32BE(0);
+      const h = buf.readUInt32BE(4);
+      const px = buf.subarray(8);
+      let secret = 0;
+      for (let i = 0; i < px.length; i += 4) {
+        if (Math.abs(px[i] - 213) <= 35 && Math.abs(px[i + 1] - 37) <= 35 && Math.abs(px[i + 2] - 149) <= 35) secret++;
+      }
+      return { size: [w, h], secret };
+    };
+
+    const countMagentaImgEl = (selector) =>
+      page.locator(selector).evaluate(async (el) => {
+        if (!el.complete) await new Promise((ok) => { el.addEventListener('load', ok, { once: true }); });
+        const c = new OffscreenCanvas(el.naturalWidth, el.naturalHeight).getContext('2d');
+        c.drawImage(el, 0, 0);
+        const all = c.getImageData(0, 0, el.naturalWidth, el.naturalHeight).data;
+        let secret = 0;
+        for (let i = 0; i < all.length; i += 4) {
+          if (Math.abs(all[i] - 213) <= 35 && Math.abs(all[i + 1] - 37) <= 35 && Math.abs(all[i + 2] - 149) <= 35) secret++;
+        }
+        return { size: [el.naturalWidth, el.naturalHeight], secret };
+      });
+
+    await page.evaluate(() => {
+      navigator.mediaDevices.getDisplayMedia = async () => {
+        const c = Object.assign(document.createElement('canvas'), { width: 1920, height: 1080 });
+        const g = c.getContext('2d');
+        g.fillStyle = 'rgb(18, 84, 52)';
+        g.fillRect(0, 0, 1920, 1080);
+        g.fillStyle = 'rgb(213, 37, 149)';
+        g.fillRect(810, 495, 300, 90);
+        g.fillStyle = '#ffffff';
+        g.font = 'bold 48px sans-serif';
+        g.fillText('SECRET42', 845, 558);
+        const pixels = g.getImageData(0, 0, c.width, c.height).data;
+        const track = new MediaStreamTrackGenerator({ kind: 'video' });
+        const writer = track.writable.getWriter();
+        const timer = setInterval(async () => {
+          if (track.readyState === 'ended') return clearInterval(timer);
+          if (writer.desiredSize <= 0) return;
+          const frame = new VideoFrame(pixels, {
+            format: 'RGBA',
+            codedWidth: c.width,
+            codedHeight: c.height,
+            timestamp: Math.round(performance.now() * 1000),
+          });
+          try {
+            await writer.write(frame);
+          } finally {
+            frame.close();
+          }
+        }, 40);
+        return new MediaStream([track]);
+      };
+    });
+
+    await view().getByRole('radio', { name: 'Screenshot', exact: true }).click();
+    await view().getByTestId('take-picture').click();
+    await view().getByText('1920 × 1080 pixels').waitFor();
+
+    // Return to Screenshot mode so the library tray is visible, then select the 1920x1080 tile and open Mark.
+    await view().getByRole('radio', { name: 'Screenshot', exact: true }).click();
+    const trayNow = view().getByTestId('recent-tray');
+    if (!(await trayNow.isVisible())) await view().getByTestId('recent-toggle').click();
+    const hiTile = trayNow.locator('.tray-item').filter({ hasText: '1920 × 1080' }).first();
+    await hiTile.locator('.pick').click();
+    const chosenPanel = view().locator('.side-panel .chosen');
+    await chosenPanel.getByRole('button', { name: 'Mark', exact: true }).click();
+
+    const markDialog = page.getByRole('dialog', { name: 'Mark capture' });
+    await markDialog.waitFor();
+    const markImg = markDialog.locator('.frame img');
+    await until(() => markImg.evaluate((el) => el.complete && el.naturalWidth === 1920 && el.naturalHeight === 1080), 'full 1920x1080 image in Mark');
+
+    // Undo and Redo must appear only once inside Mark.
+    assert.equal(await markDialog.getByRole('button', { name: 'Undo', exact: true }).count(), 1);
+    assert.equal(await markDialog.getByRole('button', { name: 'Redo', exact: true }).count(), 1);
+
+    // Save screenshots of Mark at 1280x800 and 1440x900 in .private/look.
+    const lookDir = join(root, '.private', 'look');
+    mkdirSync(lookDir, { recursive: true });
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.waitForTimeout(150);
+    await page.screenshot({ path: join(lookDir, 'mark-1280x800.png') });
+    const box1280 = await markImg.boundingBox();
+    assert.ok(box1280 && box1280.width >= 600, `Mark image too small at 1280x800: ${JSON.stringify(box1280)}`);
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.waitForTimeout(150);
+    await page.screenshot({ path: join(lookDir, 'mark-1440x900.png') });
+    const box1440 = await markImg.boundingBox();
+    assert.ok(box1440 && box1440.width >= 700, `Mark image too small at 1440x900: ${JSON.stringify(box1440)}`);
+
+    // Drag a solid Hide cover over the magenta secret box (810..1110, 495..585) with safety margin.
+    await markDialog.getByRole('radio', { name: 'Hide', exact: true }).click();
+    const layerBox = await markDialog.locator('.mark-layer').boundingBox();
+    assert.ok(layerBox && layerBox.width > 0 && layerBox.height > 0);
+    await page.mouse.move(layerBox.x + (780 / 1920) * layerBox.width, layerBox.y + (470 / 1080) * layerBox.height);
+    await page.mouse.down();
+    await page.mouse.move(layerBox.x + (1140 / 1920) * layerBox.width, layerBox.y + (610 / 1080) * layerBox.height, { steps: 6 });
+    await page.mouse.up();
+    await markDialog.getByRole('button', { name: 'Save marks' }).click();
+    await markDialog.getByRole('status').filter({ hasText: /^Saved$/ }).waitFor();
+    await markDialog.getByRole('button', { name: 'Close', exact: true }).click();
+    await markDialog.waitFor({ state: 'hidden' });
+
+    // Wait for refreshed library thumbnail and check it shows 0 secret pixels.
+    await until(
+      async () => {
+        const res = await countMagentaImgEl('[data-testid="recent-tray"] .tray-item:has-text("1920 × 1080") img');
+        return res.secret === 0;
+      },
+      'library thumbnail refreshed without secret pixels',
+      60,
+    );
+    const thumbRes = await countMagentaImgEl('[data-testid="recent-tray"] .tray-item:has-text("1920 × 1080") img');
+    const results = {};
+    results['Library thumbnail'] = thumbRes.secret;
+
+    // 1. Copy (from ChosenCapture)
+    await chosenPanel.getByRole('button', { name: 'Copy', exact: true }).click();
+    await until(async () => (await countMagentaCopied())?.size[0] === 1920, 'copied marked picture', 100);
+    results['Copy'] = (await countMagentaCopied()).secret;
+
+    // 2. Frame -> Save framed…
+    await chosenPanel.getByRole('button', { name: 'Frame', exact: true }).click();
+    const frameDialog = page.getByRole('dialog', { name: 'Frame & background' });
+    await frameDialog.waitFor();
+    await answer(join(out, 'mark-frame.png'));
+    await frameDialog.getByRole('button', { name: 'Save framed…' }).click();
+    await until(() => existsSync(join(out, 'mark-frame.png')), 'saved framed capture', 100);
+    results['Frame'] = (await countMagentaFile(join(out, 'mark-frame.png'))).secret;
+    await frameDialog.focus();
+    await page.keyboard.press('Escape');
+    await frameDialog.waitFor({ state: 'hidden' });
+
+    // 3. Save all unsaved (BEFORE clicking Save… on this take!)
+    await answer(join(out, 'mark-save-all.png'));
+    await view().getByTestId('save-all').click();
+    await until(() => existsSync(join(out, 'mark-save-all.png')), 'saved all unsaved', 100);
+    results['Save all'] = (await countMagentaFile(join(out, 'mark-save-all.png'))).secret;
+
+    // 4. Save… (from ChosenCapture)
+    await answer(join(out, 'mark-save.png'));
+    await chosenPanel.getByRole('button', { name: 'Save…', exact: true }).click();
+    await until(() => existsSync(join(out, 'mark-save.png')), 'saved marked capture', 100);
+    results['Save'] = (await countMagentaFile(join(out, 'mark-save.png'))).secret;
+
+    // 5. Inspect -> Save as (switch format to JPEG so it exercises InspectStage's p.file.handle!)
+    await view().getByRole('radio', { name: 'Screenshot', exact: true }).click();
+    await view().getByLabel('Save format').selectOption('jpeg');
+    await chosenPanel.getByRole('button', { name: 'Inspect', exact: true }).click();
+    await view().getByText('1920 × 1080 pixels').waitFor();
+    await answer(join(out, 'mark-inspect-save.jpg'));
+    await view().getByRole('button', { name: 'Save picture…' }).click();
+    await until(() => existsSync(join(out, 'mark-inspect-save.jpg')), 'saved inspect JPEG', 100);
+    results['Inspect Save as'] = (await countMagentaFile(join(out, 'mark-inspect-save.jpg'))).secret;
+
+    // 6. Inspect -> Copy image
+    await view().getByRole('button', { name: 'Copy image', exact: true }).click();
+    await until(async () => (await countMagentaCopied())?.size[0] === 1920, 'inspect copy image', 100);
+    results['Inspect Copy'] = (await countMagentaCopied()).secret;
+
+    // 7. Inspect -> Area -> Save area… and Copy area (covering the entire secret region!)
+    await view().getByRole('radio', { name: 'Area', exact: true }).click();
+    await drag(view().locator('.frame .region'), [750, 450, 420, 180], [1920, 1080]);
+    await view().getByText('420 × 180 pixels at 750, 450').waitFor();
+    await answer(join(out, 'mark-inspect-area.png'));
+    await view().getByRole('button', { name: 'Save area…' }).click();
+    await until(() => existsSync(join(out, 'mark-inspect-area.png')), 'saved inspect area', 100);
+    results['Inspect Save area'] = (await countMagentaFile(join(out, 'mark-inspect-area.png'))).secret;
+
+    await view().getByRole('button', { name: 'Copy area', exact: true }).click();
+    await until(async () => (await countMagentaCopied())?.size[0] === 420, 'copied inspect area', 100);
+    results['Inspect Copy area'] = (await countMagentaCopied()).secret;
+
+    // 8. Inspect -> Read text (must NOT contain SECRET42 or SECRET!)
+    await view().getByTestId('read-text').click();
+    await until(
+      async () =>
+        (await view().getByText('No text was found.').isVisible()) ||
+        (await view().getByRole('textbox', { name: 'The text that was read' }).isVisible()),
+      'read text finished',
+      150,
+    );
+    const readText = (await view().getByRole('textbox', { name: 'The text that was read' }).isVisible())
+      ? await view().getByRole('textbox', { name: 'The text that was read' }).inputValue()
+      : '';
+    assert.ok(!/secret/i.test(readText), `secret text leaked via Read text: ${readText}`);
+    results['Read text'] = readText.toUpperCase().includes('SECRET') ? 1 : 0;
+
+    // 9. Inspect -> Crop -> Save a copy
+    await view().getByRole('button', { name: 'Crop', exact: true }).click();
+    await page.getByRole('tab', { name: 'Export', exact: true }).click();
+    await page.getByRole('radio', { name: 'PNG', exact: true }).click();
+    await answer(join(out, 'mark-inspect-crop.png'));
+    await page.getByRole('button', { name: 'Save a copy' }).click({ timeout: 90000 });
+    await until(() => existsSync(join(out, 'mark-inspect-crop.png')), 'saved inspect crop', 300);
+    results['Inspect Crop'] = (await countMagentaFile(join(out, 'mark-inspect-crop.png'))).secret;
+
+    // 10. Inspect -> Annotate or redact -> Save a copy
+    await tool('Capture and record', 'Capture & Record');
+    await view().getByRole('button', { name: 'Annotate or redact' }).click();
+    await page.getByRole('tab', { name: 'Export', exact: true }).click();
+    await page.getByRole('radio', { name: 'PNG', exact: true }).click();
+    await answer(join(out, 'mark-inspect-annotate.png'));
+    await page.getByRole('button', { name: 'Save a copy' }).click({ timeout: 90000 });
+    await until(() => existsSync(join(out, 'mark-inspect-annotate.png')), 'saved inspect annotate', 300);
+    results['Inspect Annotate'] = (await countMagentaFile(join(out, 'mark-inspect-annotate.png'))).secret;
+
+    console.log('SECRET_PIXELS ' + JSON.stringify(results));
+    for (const [k, v] of Object.entries(results)) {
+      assert.equal(v, 0, `${k} leaked ${v} secret pixels`);
+    }
+    await page.setViewportSize({ width: 1280, height: 800 });
   },
 
   async edit({ page, answer, shot, out }) {

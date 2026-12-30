@@ -22,6 +22,7 @@ const props = withDefaults(
     hasSelection?: boolean;
     hasMarks?: boolean;
     disabled?: boolean;
+    showHistory?: boolean;
   }>(),
   {
     canUndo: false,
@@ -29,6 +30,7 @@ const props = withDefaults(
     hasSelection: false,
     hasMarks: false,
     disabled: false,
+    showHistory: true,
   },
 );
 
@@ -147,11 +149,25 @@ const opacityPercent = computed(() => Math.round(props.opacity * 100));
       />
     </template>
 
-    <div class="actions">
-      <button type="button" class="btn" :disabled="disabled || !canUndo" aria-label="Undo" @click="emit('undo')">
+    <div v-if="showHistory || hasSelection || hasMarks" class="actions">
+      <button
+        v-if="showHistory"
+        type="button"
+        class="btn"
+        :disabled="disabled || !canUndo"
+        aria-label="Undo"
+        @click="emit('undo')"
+      >
         <AppIcon name="undo" :size="16" />Undo
       </button>
-      <button type="button" class="btn" :disabled="disabled || !canRedo" aria-label="Redo" @click="emit('redo')">
+      <button
+        v-if="showHistory"
+        type="button"
+        class="btn"
+        :disabled="disabled || !canRedo"
+        aria-label="Redo"
+        @click="emit('redo')"
+      >
         <AppIcon name="redo" :size="16" />Redo
       </button>
       <button

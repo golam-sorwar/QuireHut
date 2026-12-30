@@ -279,6 +279,7 @@ export interface TakeEntry {
   tags?: string[];
   favourite?: boolean;
   words?: boolean;
+  marksVersion?: number;
 }
 
 export interface CaptureStorageStatus {

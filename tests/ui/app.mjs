@@ -113,6 +113,7 @@ export async function launch({
       out,
       fx,
       post,
+      request: (p, b) => request(p, b),
       home,
       /** Queues the answer to the next native dialog. */
       answer: (...files) =>

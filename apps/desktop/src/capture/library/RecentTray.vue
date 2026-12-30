@@ -44,10 +44,14 @@ interface Tile {
   session?: SessionTake;
   disk?: TakeEntry;
   preview: boolean;
+  marksVersion: number;
 }
 
 const guide = (label: string) => /scroll/i.test(label);
-const previewUrl = (take: string) => mediaUrl(`take/${take}/preview`);
+const previewUrl = (item: Pick<Tile, 'take' | 'marksVersion'>) => {
+  const base = mediaUrl(`take/${item.take}/preview`);
+  return item.marksVersion > 0 ? `${base}?v=${item.marksVersion}` : base;
+};
 
 function matches(item: Tile): boolean {
   const words = props.query.trim().toLowerCase().split(/\s+/).filter(Boolean);
@@ -95,6 +99,7 @@ const session = computed<Tile[]>(() =>
         bytes: item.bytes ?? 0,
         session: item,
         preview: item.preview !== false,
+        marksVersion: item.marksVersion ?? 0,
       };
     })
     .filter(matches),
@@ -122,6 +127,7 @@ const disk = computed<Tile[]>(() =>
         bytes: item.bytes || 0,
         disk: item,
         preview: item.preview === true,
+        marksVersion: item.marksVersion ?? 0,
       };
     })
     .filter(matches),
@@ -410,7 +416,7 @@ function showMore(event: MouseEvent, item: Tile) {
               <span class="thumb">
                 <img
                   v-if="showPreview(item)"
-                  :src="previewUrl(item.take)"
+                  :src="previewUrl(item)"
                   alt=""
                   loading="lazy"
                   decoding="async"

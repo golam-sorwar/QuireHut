@@ -57,6 +57,7 @@ const canUndo = ref(history.canUndo());
 const canRedo = ref(history.canRedo());
 const dirty = ref(false);
 const saving = ref(false);
+const confirmingClose = ref(false);
 const statusText = ref('');
 const errorText = ref('');
 
@@ -83,6 +84,7 @@ watch(
     state.value = fresh;
     selected.value = null;
     dirty.value = false;
+    confirmingClose.value = false;
     statusText.value = '';
     errorText.value = '';
     syncHistoryFlags();
@@ -181,17 +183,35 @@ async function save() {
     if (props.saveMarks) await props.saveMarks(props.take, json);
     emit('save', props.take, json);
     dirty.value = false;
+    confirmingClose.value = false;
     statusText.value = 'Saved';
   } catch {
+    statusText.value = '';
     errorText.value = 'Could not save marks. Try again.';
   } finally {
     saving.value = false;
   }
 }
 
-function close() {
+function requestClose() {
+  if (saving.value) return;
+  if (dirty.value) {
+    confirmingClose.value = true;
+    return;
+  }
   emit('close');
 }
+
+function forceClose() {
+  confirmingClose.value = false;
+  emit('close');
+}
+
+function close() {
+  requestClose();
+}
+
+defineExpose({ requestClose });
 
 function onKeydown(event: KeyboardEvent) {
   const target = event.target as HTMLElement | null;
@@ -241,6 +261,14 @@ function onKeydown(event: KeyboardEvent) {
       </div>
     </header>
 
+    <div v-if="confirmingClose" class="confirm-bar" role="alertdialog" aria-label="Unsaved mark changes">
+      <span>You have unsaved changes. Close without saving?</span>
+      <div class="bar-actions">
+        <button type="button" class="btn" autofocus @click="confirmingClose = false">Keep editing</button>
+        <button type="button" class="btn danger" @click="forceClose">Close without saving</button>
+      </div>
+    </div>
+
     <div class="body">
       <div class="stage">
         <div v-if="previewSrc" class="frame">
@@ -280,6 +308,7 @@ function onKeydown(event: KeyboardEvent) {
           :has-selection="selected !== null"
           :has-marks="anyMarks"
           :disabled="saving"
+          :show-history="false"
           @update:tool="tool = $event"
           @update:colour="colour = $event"
           @update:width="width = $event"
@@ -309,20 +338,39 @@ function onKeydown(event: KeyboardEvent) {
 
 <style scoped>
 .mark-view {
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
+  display: flex;
+  flex: 1;
+  flex-direction: column;
   min-height: 0;
+  min-width: 0;
+  width: 100%;
   height: 100%;
   background: var(--canvas);
   color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: var(--r-m, 8px);
+  overflow: hidden;
 }
 .bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--gap-3, 12px);
   padding: 10px 14px;
   border-bottom: 1px solid var(--line);
   background: var(--panel);
+}
+.confirm-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--warn-tint);
+  color: var(--ink);
+  font-size: var(--text-s, 12px);
 }
 .bar h2 {
   font-size: var(--text-l, 16px);
@@ -345,22 +393,26 @@ function onKeydown(event: KeyboardEvent) {
 }
 .body {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 260px;
+  flex: 1;
+  grid-template-columns: minmax(0, 1fr) 256px;
   min-height: 0;
-  height: 100%;
+  min-width: 0;
+  overflow: hidden;
 }
 .stage {
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   min-width: 0;
   min-height: 0;
-  padding: var(--gap-4, 16px);
+  padding: 12px;
   background: var(--stage);
-  overflow: auto;
+  overflow: hidden;
 }
 .frame {
   position: relative;
   display: inline-block;
+  line-height: 0;
   max-width: 100%;
   max-height: 100%;
   box-shadow: var(--shadow-2);
@@ -369,7 +421,7 @@ function onKeydown(event: KeyboardEvent) {
 .frame img {
   display: block;
   max-width: 100%;
-  max-height: calc(100vh - 140px);
+  max-height: calc(100vh - 210px);
   width: auto;
   height: auto;
   user-select: none;
@@ -379,10 +431,12 @@ function onKeydown(event: KeyboardEvent) {
   display: grid;
   align-content: start;
   gap: var(--gap-3, 12px);
-  padding: var(--gap-3, 12px);
+  min-width: 0;
+  padding: 12px;
   border-left: 1px solid var(--line);
   background: var(--panel);
   overflow-y: auto;
+  overflow-x: hidden;
 }
 .label-edit {
   display: grid;

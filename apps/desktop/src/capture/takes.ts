@@ -25,6 +25,7 @@ export interface SessionTake {
   tags?: string[];
   favourite?: boolean;
   words?: boolean;
+  marksVersion?: number;
 }
 
 export interface TakeHooks {
@@ -38,6 +39,7 @@ export interface TakeHooks {
   setInspectMode(): void;
   closeTray(): void;
   forgetPicture(take: string): void;
+  replacePicture?(take: string, file: OpenedFile): Promise<void> | void;
   markPictureSaved(take: string): void;
   pictureCanvas(take: string): HTMLCanvasElement | null;
 }
@@ -218,11 +220,52 @@ export function useTakes(sink: Sink, session: CaptureSession, hooks: TakeHooks) 
   function registerTake(entry: SessionTake) {
     if (entry.preview === undefined) entry.preview = true;
     if (entry.words === undefined) entry.words = false;
+    if (entry.marksVersion === undefined) entry.marksVersion = 0;
     const idx = sessionTakes.value.findIndex((t) => t.take === entry.take);
     if (idx >= 0) sessionTakes.value[idx] = entry;
     else sessionTakes.value.unshift(entry);
     if (entry.title) void writeDetails(entry.take, { ...detailsOf(entry), title: entry.title });
     void refreshStorage();
+  }
+
+  /** Replaces every cached file handle for a screenshot with the freshly rendered marked picture. */
+  async function refreshMarkedPicture(take: string, nextMarksVersion?: number): Promise<OpenedFile | null> {
+    const session = sessionTakes.value.find((t) => t.take === take);
+    const disk = diskTakes.value.find((t) => t.take === take);
+    const currentVersion = session?.marksVersion ?? disk?.marksVersion ?? 0;
+    const version = typeof nextMarksVersion === 'number' && nextMarksVersion > 0 ? nextMarksVersion : currentVersion + 1;
+    if (session) session.marksVersion = version;
+    if (disk) disk.marksVersion = version;
+    previewFailed.delete(take);
+
+    const oldHandle = session?.file?.handle ?? '';
+    if (!sink.picture) {
+      if (oldHandle) {
+        handed.delete(oldHandle);
+        void call('forget', { handles: [oldHandle] }).catch(() => undefined);
+      }
+      hooks.forgetPicture(take);
+      return null;
+    }
+
+    try {
+      const fresh = await sink.picture(take);
+      if (session) {
+        session.file = fresh;
+        session.preview = true;
+      }
+      if (disk) disk.preview = true;
+      await hooks.replacePicture?.(take, fresh);
+      if (oldHandle && oldHandle !== fresh.handle) {
+        void call('forget', { handles: [oldHandle] }).catch(() => undefined);
+      }
+      return fresh;
+    } catch (err) {
+      // Never retain an old unmarked handle when rendering the marked picture fails.
+      if (oldHandle) void call('forget', { handles: [oldHandle] }).catch(() => undefined);
+      hooks.forgetPicture(take);
+      throw err;
+    }
   }
 
   const savedNotice = (file: OpenedFile) =>
@@ -261,9 +304,16 @@ export function useTakes(sink: Sink, session: CaptureSession, hooks: TakeHooks) 
         if (item) item.copied = true;
         notify('Copied', asFile ? 'File copied to the clipboard.' : 'Picture copied to the clipboard.');
         return;
-      } catch {
-        // Fall through to browser clipboard fallback below for PNGs when available.
+      } catch (err) {
+        // Never fall back to the page canvas: it may show an uncovered original when marks failed.
+        report(err);
+        return;
       }
+    }
+    const item = takeItem(take);
+    if ((item?.marksVersion ?? 0) > 0) {
+      notify('Not copied', 'Could not verify the marked picture for copying. Use Save as… instead.', 'error');
+      return;
     }
     if (!asFile) {
       const canvas = hooks.pictureCanvas(take);
@@ -408,9 +458,20 @@ export function useTakes(sink: Sink, session: CaptureSession, hooks: TakeHooks) 
     for (const take of ready) await saveTake(take);
   }
 
-  function openTake(item: SessionTake) {
+  async function openTake(item: SessionTake) {
     if (item.kind === 'screenshot') {
-      void hooks.openInspect(item.file, item.take, item.status === 'saved');
+      let file = item.file;
+      if ((item.marksVersion ?? 0) > 0 && sink.picture) {
+        try {
+          const refreshed = await refreshMarkedPicture(item.take, item.marksVersion);
+          if (!refreshed) return;
+          file = refreshed;
+        } catch (e) {
+          report(e);
+          return;
+        }
+      }
+      void hooks.openInspect(file, item.take, item.status === 'saved');
       hooks.setInspectMode();
     } else {
       hooks.openRecording(item.take, item.file, item.status === 'saved', item);
@@ -443,6 +504,7 @@ export function useTakes(sink: Sink, session: CaptureSession, hooks: TakeHooks) 
         tags: entry.tags ? [...entry.tags] : undefined,
         favourite: entry.favourite,
         words: entry.words,
+        marksVersion: entry.marksVersion ?? 0,
       });
       if (entry.kind === 'screenshot') {
         await hooks.openInspect(res.file, entry.take, entry.status === 'saved');
@@ -483,6 +545,7 @@ export function useTakes(sink: Sink, session: CaptureSession, hooks: TakeHooks) 
     hasWords,
     forgetAllWords,
     registerTake,
+    refreshMarkedPicture,
     saveTake,
     copyTake,
     askDiscard,

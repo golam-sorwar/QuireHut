@@ -121,6 +121,7 @@ const searchBox = useTemplateRef<HTMLInputElement>('searchBox');
 const shotStage = useTemplateRef<InstanceType<typeof ShotStage>>('shotStage');
 const recordStage = useTemplateRef<InstanceType<typeof RecordStage>>('recordStage');
 const inspectStage = useTemplateRef<InstanceType<typeof InspectStage>>('inspectStage');
+const markViewRef = useTemplateRef<InstanceType<typeof MarkView>>('markView');
 
 const takes = useTakes(sink, session, {
   openInspect: (file, take, alreadySaved) => {
@@ -136,6 +137,7 @@ const takes = useTakes(sink, session, {
     panelOpen.value = true;
   },
   forgetPicture: (take) => inspectStage.value?.forgetTake(take),
+  replacePicture: (take, file) => inspectStage.value?.replaceFile(take, file),
   markPictureSaved: (take) => inspectStage.value?.markSaved(take),
   pictureCanvas: (take) => inspectStage.value?.canvasFor(take) ?? null,
 });
@@ -450,14 +452,23 @@ async function saveOrCopyFramed(copy: boolean) {
     frameBusy.value = false;
   }
 }
+const activeMarksVersion = computed(() => (activeTakeId.value ? (takes.takeItem(activeTakeId.value)?.marksVersion ?? 0) : 0));
+const framePreviewUrl = computed(() => {
+  if (!activeTakeId.value) return '';
+  const base = mediaUrl(`take/${activeTakeId.value}/picture`);
+  return activeMarksVersion.value > 0 ? `${base}?v=${activeMarksVersion.value}` : base;
+});
+
 async function flattenHiddenParts() {
   const take = activeTakeId.value;
   if (!take || redactBusy.value) return;
   redactBusy.value = true;
   try {
     const { take: sendTake } = await import('@/lib/bridge');
-    await sendTake({ step: 'flatten', take });
+    const res = (await sendTake({ step: 'flatten', take })) as { marksVersion?: number } | null;
+    await takes.refreshMarkedPicture(take, res?.marksVersion);
     words.clearWords(take);
+    void takes.refreshStorage();
     redactBoxes.value = [];
     activePanel.value = 'none';
     notify('Hidden parts removed', 'The kept capture, preview and words were replaced without the hidden pixels.', 'info');
@@ -478,11 +489,14 @@ async function saveTakeMarks(take: string, json: string) {
   if (!sink.note) return;
   try {
     const parsed = JSON.parse(json) as { version: number; width: number; height: number; operations: unknown[] };
-    await sink.note(take, 'marks', parsed);
+    const res = (await sink.note(take, 'marks', parsed)) as { marksVersion?: number } | null;
+    await takes.refreshMarkedPicture(take, res?.marksVersion);
     words.clearWords(take);
+    void takes.refreshStorage();
     notify('Marks saved', 'Your marks were saved beside this capture.', 'info');
   } catch (err) {
     report(err);
+    throw err;
   }
 }
 async function tryNativeOverlay(overlayMode: string): Promise<boolean> {
@@ -1024,8 +1038,9 @@ onBeforeUnmount(() => {
       </template>
     </StatusBar>
 
-    <ModalDialog v-if="activePanel === 'mark' && activeTakeId" title="Mark capture" @close="activePanel = 'none'">
+    <ModalDialog v-if="activePanel === 'mark' && activeTakeId" title="Mark capture" wide @close="markViewRef?.requestClose()">
       <MarkView
+        ref="markView"
         :take="activeTakeId"
         :initial-marks="activeInitialMarks"
         :save-marks="saveTakeMarks"
@@ -1043,7 +1058,7 @@ onBeforeUnmount(() => {
           }"
         >
           <img
-            :src="mediaUrl(`take/${activeTakeId}/picture`)"
+            :src="framePreviewUrl"
             alt="Framed capture preview"
             class="frame-live-img"
             :style="{ borderRadius: framePreviewStyle.innerRadius, boxShadow: framePreviewStyle.shadow }"
