@@ -709,6 +709,8 @@ An open Browser in a trial build has its own close review for drafts, temporary 
 
 When **Keep unfinished work** is on, Home offers individual scanned pages from an interrupted session. Open **Recent captures** for recordings. No scan or recording runs again automatically. A recording that was cut off may not play. Turning recovery off clears edit and scan recovery copies.
 
+If QuireHut cannot clear all the copies, it tries to restore your previous setting. It cannot bring back copies already removed. Save open work before trying again.
+
 An unexpected shutdown leaves retained recovery copies for the next start when **Keep unfinished work** is on. Recovery is not a saved file and may not include the latest change. Save important work yourself.
 
 A mirror checks that it can read the source and makes copies before deleting files. Review any skipped files or conflicts. If the folders changed, compare them again. For archives, clearing the selection means **Extract all**.

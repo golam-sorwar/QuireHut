@@ -169,7 +169,11 @@ impl Broker {
             vec![]
         };
         let _draft = self.api_draft.lock().unwrap_or_else(|e| e.into_inner());
-        pictures::keep(self.config(), &new)?;
+        // Recovery may have been disabled while the worker prepared pictures.
+        let keep = keep && self.keeps_unsaved();
+        if keep {
+            pictures::keep(self.config(), &new)?;
+        }
         let rev = blank.unwrap_or_else(|| revision(&file.identity));
         let reply = request(self.config(), &rev, params, keep);
         // Reading leaves everything as it is.

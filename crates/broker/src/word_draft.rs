@@ -124,9 +124,4 @@ impl Broker {
         let _turn = self.word_drafts.lock().unwrap_or_else(|e| e.into_inner());
         request(self.config(), &key, params, self.keeps_unsaved()).map(Reply::Json)
     }
-
-    pub(crate) fn drop_word_drafts(&self) -> Result<()> {
-        let _turn = self.word_drafts.lock().unwrap_or_else(|e| e.into_inner());
-        prune(self.config(), true).map(|_| ())
-    }
 }

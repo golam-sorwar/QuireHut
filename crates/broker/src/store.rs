@@ -3471,27 +3471,49 @@ impl Broker {
                 } else {
                     None
                 };
-                write(&self.config().join("settings.json"), &settings)?;
-                self.queue.set_limit(settings.resource);
-                if previous.keep_unsaved && !settings.keep_unsaved {
-                    self.recovery.clear_inactive(&self.places.cache.join("work"))?;
-                    self.batches.end_all();
-                    self.drop_word_drafts()?;
-                }
-                if previous.keep_unsaved != settings.keep_unsaved {
-                    self.transfers
-                        .keep_notes(settings.keep_unsaved.then(|| self.copies.clone()));
+                // Hold the writers until the new preference is visible. A failed cleanup
+                // must not silently disable recovery the next time the app starts.
+                let drafts = (!settings.keep_unsaved).then(|| {
+                    (
+                        self.word_drafts.lock().unwrap_or_else(|e| e.into_inner()),
+                        self.api_draft.lock().unwrap_or_else(|e| e.into_inner()),
+                    )
+                });
+                let path = self.config().join("settings.json");
+                write(&path, &settings)?;
+                if !settings.keep_unsaved {
+                    let clear = || -> Result<()> {
+                        crate::api_studio::clear_draft(self.config())?;
+                        crate::sheet::draft::prune(self.config(), true)?;
+                        if previous.keep_unsaved {
+                            crate::word_draft::prune(self.config(), true)?;
+                            self.recovery.clear_inactive(&self.places.cache.join("work"))?;
+                        }
+                        Ok(())
+                    };
+                    if clear().is_err() {
+                        write(&path, &previous)?;
+                        return Err(FfError::invalid("recovery cleanup failed"));
+                    }
                 }
                 if previous.keep_recents != settings.keep_recents {
                     let kept = self.reading.keep(settings.keep_recents);
                     if let Err(e) = kept.and_then(|()| self.api_history.keep(settings.keep_recents)) {
-                        write(&self.config().join("settings.json"), &previous)?;
+                        write(&path, &previous)?;
                         return Err(e);
                     }
                     self.history.keep(settings.keep_recents);
                     if !settings.keep_recents {
                         self.clear_note_recents()?;
                     }
+                }
+                self.queue.set_limit(settings.resource);
+                if previous.keep_unsaved && !settings.keep_unsaved {
+                    self.batches.end_all();
+                }
+                if previous.keep_unsaved != settings.keep_unsaved {
+                    self.transfers
+                        .keep_notes(settings.keep_unsaved.then(|| self.copies.clone()));
                 }
                 {
                     // Invalidate capabilities before publishing a narrower choice. No
@@ -3513,15 +3535,11 @@ impl Broker {
                     }
                     state.settings = settings.clone();
                 }
+                drop(drafts);
                 drop(articles);
                 if previous.keep_recents && !settings.keep_recents {
                     self.clear_note_recents()?;
                     crate::sheet::kept::clear(self.config())?;
-                }
-                if !settings.keep_unsaved {
-                    let _guard = self.api_draft.lock().unwrap_or_else(|e| e.into_inner());
-                    crate::api_studio::clear_draft(self.config())?;
-                    crate::sheet::draft::prune(self.config(), true)?;
                 }
                 self.shell.emit(Event::SettingsChanged(Box::new(settings)));
                 done()

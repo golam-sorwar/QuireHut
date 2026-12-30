@@ -98,6 +98,32 @@ fn recovery_copies_that_cannot_be_cleared_do_not_stop_the_start() {
     );
 }
 
+#[test]
+fn a_failed_cleanup_does_not_turn_recovery_off_after_restart() {
+    for blocked in [
+        "config/word-drafts",
+        "config/sheet-drafts",
+        "config/api-draft.json",
+        "cache/unsaved",
+    ] {
+        let a = app();
+        let path = a.path(blocked);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        if blocked.ends_with(".json") {
+            std::fs::create_dir(&path).unwrap();
+        } else {
+            std::fs::write(&path, "in the way").unwrap();
+        }
+        let mut settings = a.call(json!({"do":"settings"})).unwrap();
+        settings["keepUnsaved"] = false.into();
+        assert!(a.call(json!({"do":"setSettings","settings":settings})).is_err());
+        assert!(a.b.keeps_unsaved(), "{blocked}");
+        let a = a.reopen();
+        assert!(a.b.keeps_unsaved(), "{blocked}");
+        assert!(path.exists());
+    }
+}
+
 fn app() -> App {
     app_in(tempfile::tempdir().unwrap())
 }
