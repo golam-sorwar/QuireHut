@@ -2,6 +2,7 @@
 //! What this does not know keeps the bytes of the file, also when the words next to it change.
 use super::{append, bad, format, has, picture, privacy, rels, run, set, tree, x, xml, Node, Parts, Result};
 use super::{rich::Piece, Block, HEAD, REL, RELS, TYPES, W};
+use roxmltree::Document;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -77,6 +78,25 @@ struct Origin {
     range: Range<usize>,
     donor: Option<usize>,
     split: bool,
+    /// The beginning of its field with the code of the file, which can say how a date is written.
+    code: Option<String>,
+    /// The controls of its line that it is in, from the outside.
+    within: Vec<usize>,
+    line: usize,
+}
+/// A content control of Word around words or lines, such as a box to choose a date in. These are the bytes before
+/// and behind what it holds.
+struct Control {
+    open: Range<usize>,
+    close: Range<usize>,
+}
+impl Control {
+    fn read(sdt: Node<'_, '_>, inside: Node<'_, '_>) -> Option<Self> {
+        Some(Self {
+            open: sdt.range().start..inside.first_child()?.range().start,
+            close: inside.last_child()?.range().end..sdt.range().end,
+        })
+    }
 }
 #[derive(Default)]
 struct Source {
@@ -85,6 +105,9 @@ struct Source {
     raw: String,
     lines: Vec<Range<usize>>,
     frames: Vec<Frame>,
+    controls: Vec<Control>,
+    /// The controls that each line is in, from the outside.
+    holds: Vec<Vec<usize>>,
     /// Marks of places behind the last line.
     after: String,
     origins: HashMap<usize, Origin>,
@@ -238,14 +261,30 @@ fn drawn<'a>(n: Node<'a, '_>) -> Option<&'a str> {
         .filter(|t| t.has_tag_name((V, "textpath")))
         .find_map(|t| t.attribute("string"))
 }
+/// The controls around the lines while they are read.
+#[derive(Default)]
+struct Holds {
+    controls: Vec<Control>,
+    lines: Vec<Vec<usize>>,
+    now: Vec<usize>,
+}
 /// Paragraphs, also those in a box that Word puts around a page number. Nothing when there is more.
-fn paragraphs<'a, 'b>(n: Node<'a, 'b>, out: &mut Vec<Node<'a, 'b>>, depth: usize) -> Option<()> {
+fn paragraphs<'a, 'b>(n: Node<'a, 'b>, out: &mut Vec<Node<'a, 'b>>, holds: &mut Holds, depth: usize) -> Option<()> {
     for c in n.children().filter(Node::is_element) {
         match c.tag_name().name() {
             _ if c.tag_name().namespace() != Some(W) => return None,
-            "p" => out.push(c),
+            "p" => {
+                out.push(c);
+                holds.lines.push(holds.now.clone());
+            }
             "bookmarkStart" | "bookmarkEnd" | "proofErr" => {}
-            "sdt" if depth < 4 && !bound(c) => paragraphs(kid(c, "sdtContent")?, out, depth + 1)?,
+            "sdt" if depth < 4 && !bound(c) => {
+                let inside = kid(c, "sdtContent")?;
+                holds.now.push(holds.controls.len());
+                holds.controls.push(Control::read(c, inside)?);
+                paragraphs(inside, out, holds, depth + 1)?;
+                holds.now.pop();
+            }
             _ => return None,
         }
     }
@@ -253,6 +292,10 @@ fn paragraphs<'a, 'b>(n: Node<'a, 'b>, out: &mut Vec<Node<'a, 'b>>, depth: usize
 }
 fn bound(sdt: Node<'_, '_>) -> bool {
     sdt.descendants().any(|n| n.tag_name().name() == "dataBinding")
+}
+/// Whether a field keeps the words it has.
+fn locked(field: Node<'_, '_>) -> bool {
+    matches!(field.attribute((W, "fldLock")), Some("1" | "true" | "on"))
 }
 enum Token {
     Piece(Box<Origin>),
@@ -269,9 +312,15 @@ struct Open {
     donor: Option<usize>,
     result: bool,
     depth: usize,
+    locked: bool,
 }
 struct Reader<'a> {
     src: &'a str,
+    controls: Vec<Control>,
+    within: Vec<usize>,
+    line: usize,
+    /// Controls without words, which stay at the end of the line.
+    empty: String,
     tokens: Vec<Token>,
     open: Option<Open>,
     mark: Option<(&'a str, Range<usize>)>,
@@ -296,7 +345,43 @@ impl<'a> Reader<'a> {
             range,
             donor,
             split: false,
+            code: None,
+            within: self.within.clone(),
+            line: self.line,
         })));
+    }
+    /// Keeps the code of the field that was read last.
+    fn code(&mut self, code: &str, locked: bool) {
+        let lock = if locked { " w:fldLock=\"1\"" } else { "" };
+        if let Some(Token::Piece(o)) = self.tokens.last_mut() {
+            o.code = Some(format!("<w:fldSimple w:instr=\"{}\"{lock}>", x(code)));
+        }
+    }
+    fn control(&mut self, sdt: Node<'a, '_>, depth: usize) -> Option<()> {
+        let inside = kid(sdt, "sdtContent")?;
+        let (tokens, marked) = (self.tokens.len(), self.mark.is_some());
+        if let Some(control) = Control::read(sdt, inside) {
+            self.within.push(self.controls.len());
+            self.controls.push(control);
+            self.inside(inside, depth + 1)?;
+            self.within.pop();
+        }
+        // A field that goes on behind the control can't be written again.
+        if self.open.is_some() {
+            return None;
+        }
+        let alone = inside.children().filter(Node::is_element).count() == 1;
+        if let Some((_, range)) = self.mark.as_mut().filter(|_| !marked && alone) {
+            *range = sdt.range();
+        } else if self.tokens.len() == tokens
+            && self.mark.is_some() == marked
+            && !sdt
+                .descendants()
+                .any(|n| matches!(n.tag_name().name(), "bookmarkStart" | "bookmarkEnd"))
+        {
+            self.empty.push_str(&self.src[sdt.range()]);
+        }
+        Some(())
     }
     fn inside(&mut self, n: Node<'a, '_>, depth: usize) -> Option<()> {
         for c in n.children().filter(Node::is_element) {
@@ -307,20 +392,24 @@ impl<'a> Reader<'a> {
             match name {
                 _ if c.tag_name().namespace() != Some(W) => return None,
                 "pPr" | "bookmarkStart" | "bookmarkEnd" | "proofErr" => {}
-                "sdt" if depth < 4 && !bound(c) => self.inside(kid(c, "sdtContent")?, depth + 1)?,
+                "sdt" if depth < 4 && !bound(c) => self.control(c, depth)?,
                 "fldSimple" => {
                     let first = kid(c, "r");
-                    match c.attribute((W, "instr")).and_then(field) {
-                        Some(name) => self.push(
-                            Piece {
-                                text: words(c),
-                                field: Some(name.into()),
-                                format: first.and_then(format::read),
-                                ..Default::default()
-                            },
-                            c.range(),
-                            first.map(|r| r.range().start),
-                        ),
+                    let code = c.attribute((W, "instr")).unwrap_or_default();
+                    match field(code) {
+                        Some(name) => {
+                            self.push(
+                                Piece {
+                                    text: words(c),
+                                    field: Some(name.into()),
+                                    format: first.and_then(format::read),
+                                    ..Default::default()
+                                },
+                                c.range(),
+                                first.map(|r| r.range().start),
+                            );
+                            self.code(code, locked(c));
+                        }
                         None => self.kept(c),
                     }
                 }
@@ -407,6 +496,7 @@ impl<'a> Reader<'a> {
                         None => {
                             self.open = Some(Open {
                                 start: r.range().start,
+                                locked: locked(n),
                                 ..Default::default()
                             })
                         }
@@ -441,6 +531,7 @@ impl<'a> Reader<'a> {
                             o.start..r.range().end,
                             o.donor,
                         );
+                        self.code(&o.code, o.locked);
                     }
                     _ => return None,
                 },
@@ -462,6 +553,87 @@ impl<'a> Reader<'a> {
         }
         Some(())
     }
+}
+
+/// What the controls of a part hold is written into them again.
+struct Wraps<'a> {
+    old: &'a Source,
+    doc: Option<&'a Document<'a>>,
+    /// Controls that got other words.
+    changed: Vec<bool>,
+    used: HashSet<usize>,
+    open: Vec<usize>,
+}
+impl<'a> Wraps<'a> {
+    fn new(old: &'a Source, doc: Option<&'a Document<'a>>, lines: &[Line]) -> Self {
+        let said = |lines: &[Line]| {
+            let mut all = vec![String::new(); old.controls.len()];
+            for p in lines.iter().flat_map(Line::zones).flatten() {
+                let Some(o) = p.origin.and_then(|at| old.origins.get(&at)) else {
+                    continue;
+                };
+                for c in old.holds.get(o.line).into_iter().flatten().chain(&o.within) {
+                    all[*c].push_str(&p.text);
+                }
+            }
+            all
+        };
+        let (before, now) = (said(&old.edge.lines), said(lines));
+        Self {
+            old,
+            doc,
+            changed: before.iter().zip(&now).map(|(a, b)| a != b).collect(),
+            used: HashSet::new(),
+            open: vec![],
+        }
+    }
+    /// Ends and begins controls, so that what comes next is in these. The first `floor` stay as they are.
+    fn go(&mut self, floor: usize, to: &[usize], out: &mut String) {
+        let floor = floor.min(self.open.len());
+        let same = floor + self.open[floor..].iter().zip(to).take_while(|(a, b)| a == b).count();
+        for control in self.open.drain(same..).rev() {
+            out.push_str(&self.old.raw[self.old.controls[control].close.clone()]);
+        }
+        for control in &to[same - floor..] {
+            // One that has ended does not begin again. Its number stands for one place.
+            if !self.used.insert(*control) {
+                break;
+            }
+            let c = &self.old.controls[*control];
+            match self.doc.filter(|_| self.changed[*control]) {
+                Some(doc) => out.push_str(&other_words(doc, &self.old.raw, c)),
+                None => out.push_str(&self.old.raw[c.open.clone()]),
+            }
+            self.open.push(*control);
+        }
+    }
+}
+/// The beginning of a control whose words are no longer those of the file. They are no hint what to type there, and no
+/// longer the day that was chosen.
+fn other_words(doc: &Document<'_>, raw: &str, control: &Control) -> String {
+    let props = doc
+        .descendants()
+        .find(|n| n.range().start == control.open.start && n.has_tag_name((W, "sdt")))
+        .and_then(|n| kid(n, "sdtPr"));
+    let mut gone: Vec<Range<usize>> = vec![];
+    for n in props.into_iter().flat_map(|p| p.children()) {
+        if n.has_tag_name((W, "showingPlcHdr")) {
+            gone.push(n.range());
+        } else if n.has_tag_name((W, "date")) {
+            let day = n.attributes().find(|a| a.name() == "fullDate");
+            gone.extend(day.map(|a| a.range()));
+        }
+    }
+    let mut out = raw[control.open.clone()].to_owned();
+    for r in gone.into_iter().rev() {
+        out.replace_range(r.start - control.open.start..r.end - control.open.start, "");
+    }
+    out
+}
+/// The controls that both have in common, from the outside.
+fn shared<'a>(a: Option<&'a [usize]>, b: Option<&[usize]>) -> &'a [usize] {
+    let (a, b) = (a.unwrap_or_default(), b.unwrap_or_default());
+    &a[..a.iter().zip(b).take_while(|(a, b)| a == b).count()]
 }
 
 impl Desk {
@@ -585,15 +757,23 @@ impl Desk {
                 ..Default::default()
             }
         };
-        let mut found = vec![];
-        if secret || paragraphs(root, &mut found, 0).is_none() || found.len() > LINES {
+        let (mut found, mut holds) = (vec![], Holds::default());
+        if secret || paragraphs(root, &mut found, &mut holds, 0).is_none() || found.len() > LINES {
             return Some(kept());
         }
-        let mut out = Source::default();
+        let mut out = Source {
+            controls: holds.controls,
+            holds: holds.lines,
+            ..Default::default()
+        };
         let mut letters = 0;
         for (i, p) in found.iter().enumerate() {
             let mut r = Reader {
                 src: raw,
+                controls: std::mem::take(&mut out.controls),
+                within: vec![],
+                line: i,
+                empty: String::new(),
                 tokens: vec![],
                 open: None,
                 mark: None,
@@ -607,6 +787,7 @@ impl Desk {
                 }
                 out.edge.watermark = Some(text.to_owned());
             }
+            out.controls = r.controls;
             let props = kid(*p, "pPr");
             let mut stops = self.stops(props).1.into_iter();
             let mut line = Line::default();
@@ -674,6 +855,7 @@ impl Desk {
                     _ => {}
                 }
             }
+            frame.marks[1].push_str(&r.empty);
             out.edge.lines.push(line);
             out.lines.push(p.range());
             out.frames.push(frame);
@@ -900,12 +1082,20 @@ impl Desk {
         let holder = first
             .and_then(|m| claims.iter().position(|c| *c == m))
             .unwrap_or_else(|| old.mark.as_ref().map_or(0, |m| m.0).min(lines.len() - 1));
+        let mut wraps = Wraps::new(old, doc.as_ref(), lines);
+        let hold = |i: usize| Some(old.holds.get(claims[i]?)?.as_slice());
         let mut body = String::new();
         let mut near = known.len().checked_sub(1);
         for (i, line) in lines.iter().enumerate() {
             let claim = claims[i];
             let own = claim.is_none() || ruled && (i == at || claim == old_at);
             let frame = claim.and_then(|c| old.frames.get(c)).cloned().unwrap_or_default();
+            // A new line is in a control when the lines before and behind it are.
+            let around = hold(i).unwrap_or_else(|| {
+                let next = (i + 1..lines.len()).find_map(hold);
+                shared((0..i).rev().find_map(hold), next)
+            });
+            wraps.go(0, around, &mut body);
             body.push_str(&frame.before);
             let was = claim.and_then(|c| old_lines.get(c));
             let shifts = moved && line.stops();
@@ -935,14 +1125,18 @@ impl Desk {
             if i == holder {
                 body.push_str(&mark);
             }
+            let floor = wraps.open.len();
+            // What stands in the line, with the controls it came from.
+            let mut items: Vec<(Option<&[usize]>, String)> = vec![];
             for (z, pieces) in zones.iter().enumerate() {
-                body.push_str(&gaps[z]);
+                items.push((None, std::mem::take(&mut gaps[z])));
                 for p in *pieces {
                     let was = p.origin.map(|at| old.origins.get(&at).ok_or_else(bad)).transpose()?;
+                    let within = was.map(|o| o.within.as_slice());
                     if let Some(o) = was.filter(|o| {
                         !o.split && (o.piece == *p || p.field.as_deref() == Some("kept") && o.piece.field == p.field)
                     }) {
-                        body.push_str(&old.raw[o.range.clone()]);
+                        items.push((within, old.raw[o.range.clone()].to_owned()));
                         continue;
                     }
                     if p.link.is_some() || p.footnote.is_some() {
@@ -965,7 +1159,7 @@ impl Desk {
                         let id = (1..).find(free).ok_or_else(bad)?;
                         // A number that no picture of the text has.
                         let (run, clean) = picture::drawn(picture, 900_000 + id as u64, &New::name(id), TALL)?;
-                        body.push_str(&run);
+                        items.push((within, run));
                         new.push(New { id, clean });
                         continue;
                     }
@@ -981,18 +1175,30 @@ impl Desk {
                     match &p.field {
                         Some(name) => {
                             let code = code(name).ok_or_else(bad)?;
-                            body.push_str(&format!("<w:fldSimple w:instr=\" {} \">{r}</w:fldSimple>", x(code)));
+                            let own = was.filter(|o| o.piece.field == p.field).and_then(|o| o.code.clone());
+                            let open = own.unwrap_or_else(|| format!("<w:fldSimple w:instr=\" {} \">", x(code)));
+                            items.push((within, format!("{open}{r}</w:fldSimple>")));
                         }
-                        None => body.push_str(&r),
+                        None => items.push((within, r)),
                     }
                 }
             }
+            for (n, (within, xml)) in items.iter().enumerate().filter(|(_, i)| !i.1.is_empty()) {
+                let within = within.unwrap_or_else(|| {
+                    let next = items[n + 1..].iter().find_map(|i| i.0);
+                    shared(items[..n].iter().rev().find_map(|i| i.0), next)
+                });
+                wraps.go(floor, within, &mut body);
+                body.push_str(xml);
+            }
+            wraps.go(floor, &[], &mut body);
             if steady {
                 body.push_str(&frame.tail);
             }
             body.push_str(&frame.marks[1]);
             body.push_str("</w:p>");
         }
+        wraps.go(0, &[], &mut body);
         // Places in the text that began or ended beside a line that is gone.
         for (_, f) in old
             .frames
