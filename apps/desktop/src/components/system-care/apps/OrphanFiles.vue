@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { onMounted, ref, shallowRef } from 'vue';
 import type { CareOrphans } from '@/bindings/CareOrphans';
-import { bytes, plural } from '@/lib/format';
+import { plural } from '@/lib/format';
+import { measured } from '@/lib/system-care/apps/sizes';
 import { call } from '@/lib/bridge';
 const emit = defineEmits<{ close: [] }>();
 const report = shallowRef<CareOrphans>();
@@ -55,7 +56,7 @@ onMounted(check);
       </p>
       <p v-else-if="report.items.length" class="hint">
         No installed app was found for these names. They can hold settings or documents, so nothing is selected. A tool without a
-        window can also use such a folder.
+        window can also use such a folder. An app on a drive that is not connected can’t be seen.
       </p>
       <p v-if="!report.items.length">No such files were found.</p>
       <ul v-else>
@@ -72,7 +73,7 @@ onMounted(check);
               ><bdi>{{ item.name }}</bdi
               ><small>{{ item.category }}{{ item.token ? '' : ' · Not sure' }}</small></span
             >
-            <span class="num">{{ bytes(item.bytes) }}</span>
+            <span class="num">{{ measured(item.bytes, item.partial) }}</span>
           </label>
         </li>
       </ul>

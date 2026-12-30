@@ -4,4 +4,8 @@ export type CareOrphanItem = {
 /**
  * Present only when the item may be moved.
  */
-token?: string, name: string, category: string, bytes: number, };
+token?: string, name: string, category: string, bytes: number, 
+/**
+ * Part of it could not be measured, so it is at least this large.
+ */
+partial: boolean, };

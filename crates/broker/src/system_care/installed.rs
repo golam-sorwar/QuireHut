@@ -2,7 +2,7 @@
 //! for keeping a file. One app that cannot be read means nothing can be called left over.
 use std::{
     collections::{BTreeSet, HashMap},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 /// Validate a reverse-DNS app identifier that may own files, such as `com.example.MyApp`.
@@ -44,10 +44,74 @@ fn maker(id: &str) -> Option<(&str, &str)> {
     parts.next().zip(parts.next())
 }
 
+/// Names that many apps share, because they come from a building block or a common tool.
+const SHARED: &[&str] = &[
+    "com.adjust",
+    "com.amplitude",
+    "com.appsflyer",
+    "com.bugsnag",
+    "com.bugsplat",
+    "com.crashlytics",
+    "com.datadoghq",
+    "com.electron",
+    "com.facebook",
+    "com.firebase",
+    "com.github",
+    "com.google.firebase",
+    "com.google.gms",
+    "com.google.keystone",
+    "com.google.softwareupdate",
+    "com.launchdarkly",
+    "com.microsoft.appcenter",
+    "com.mixpanel",
+    "com.onesignal",
+    "com.oracle.java",
+    "com.parse",
+    "com.plausiblelabs",
+    "com.revenuecat",
+    "com.segment",
+    "com.sun",
+    "com.unity3d",
+    "io.fabric",
+    "io.sentry",
+    "net.hockeyapp",
+    "net.java",
+    "org.alamofire",
+    "org.chromium",
+    "org.cocoapods",
+    "org.cups",
+    "org.gnu",
+    "org.llvm",
+    "org.nodejs",
+    "org.openjdk",
+    "org.python",
+    "org.sparkle-project",
+    "org.swift",
+    "org.webkit",
+];
+
+fn in_trash(path: &Path) -> bool {
+    path.components()
+        .any(|part| [".Trash", ".Trashes"].iter().any(|name| part.as_os_str() == *name))
+}
+
+/// One place can have two paths, so the object itself decides.
+fn object(path: &Path) -> Option<String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(path).ok().map(|m| format!("{}:{}", m.dev(), m.ino()))
+    }
+    #[cfg(not(unix))]
+    path.canonicalize().ok().map(|p| p.to_string_lossy().into_owned())
+}
+
 #[derive(Default)]
 pub(super) struct Installed {
     /// An identifier in lower case, and the apps that contain it.
     ids: HashMap<String, BTreeSet<String>>,
+    /// Where an app or a part of one declares the identifier.
+    places: HashMap<String, BTreeSet<PathBuf>>,
     /// Places or apps that could not be read.
     pub(super) skipped: BTreeSet<String>,
 }
@@ -72,6 +136,34 @@ impl Installed {
             .entry(id.to_ascii_lowercase())
             .or_default()
             .insert(app.to_ascii_lowercase());
+    }
+
+    #[cfg(any(unix, test))]
+    pub(super) fn place(&mut self, id: &str, path: &Path) {
+        self.places
+            .entry(id.to_ascii_lowercase())
+            .or_default()
+            .insert(path.to_owned());
+    }
+
+    /// How many apps on this computer declare the identifier. `more` are places that the system knows.
+    /// What lies in the Trash, is gone or is a part of another counted app doesn't count.
+    pub(super) fn copies(&self, id: &str, more: Vec<PathBuf>) -> usize {
+        let places = self.places.get(&id.to_ascii_lowercase());
+        let mut found: Vec<PathBuf> = Vec::new();
+        let mut seen = BTreeSet::new();
+        for path in places.into_iter().flatten().cloned().chain(more) {
+            let real = path.canonicalize().ok().filter(|p| !in_trash(p) && !in_trash(&path));
+            if let Some((real, object)) = real.and_then(|p| object(&p).map(|o| (p, o))) {
+                if seen.insert(object) {
+                    found.push(real);
+                }
+            }
+        }
+        found
+            .iter()
+            .filter(|path| !found.iter().any(|app| app != *path && path.starts_with(app)))
+            .count()
     }
 
     /// Whether an entry of the library belongs to `app`. `known` asks the system about an
@@ -120,6 +212,9 @@ impl Installed {
                 None => break,
             }
         }
+        if SHARED.iter().any(|name| entry == *name || begins(&entry, name)) {
+            return None;
+        }
         // Helpers and command line tools often use the name of their maker only.
         let shared = self.ids.keys().any(|other| maker(other) == maker(&entry));
         (self.complete() && !shared).then_some(true)
@@ -127,7 +222,12 @@ impl Installed {
 }
 
 #[cfg(target_os = "macos")]
-pub(super) use mac::{collect, known, read_bundle_id, running};
+pub(super) use mac::{collect, places, read_bundle_id, running};
+
+/// Whether the system knows an app with this identifier anywhere, also on another connected drive.
+pub(super) fn known(id: &str) -> bool {
+    cfg!(windows) || places(id).iter().any(|p| p.exists() && !in_trash(p))
+}
 
 #[cfg(target_os = "macos")]
 mod mac {
@@ -136,7 +236,7 @@ mod mac {
     use objc2::rc::autoreleasepool;
     use objc2_app_kit::NSWorkspace;
     use objc2_foundation::NSString;
-    use std::{collections::HashSet, fs, path::PathBuf, sync::Mutex};
+    use std::{collections::HashSet, fs, sync::Mutex};
 
     const MOST_APPS: usize = 4096;
     const DEEPEST: usize = 4;
@@ -238,11 +338,62 @@ mod mac {
         }
     }
 
-    pub(super) fn collect_from(roots: &[PathBuf], services: &[PathBuf]) -> Installed {
+    /// Parts that other apps load. Each can keep files under its own identifier.
+    const PARTS: &[(&str, &[&str])] = &[
+        ("Address Book Plug-Ins", &["bundle"]),
+        ("Audio/Plug-Ins/Components", &["component"]),
+        ("Audio/Plug-Ins/HAL", &["driver", "plugin"]),
+        ("Audio/Plug-Ins/VST", &["vst"]),
+        ("Audio/Plug-Ins/VST3", &["vst3"]),
+        ("Automator", &["action"]),
+        ("ColorPickers", &["colorPicker"]),
+        ("CoreMediaIO/Plug-Ins/DAL", &["plugin"]),
+        ("Extensions", &["kext"]),
+        ("Internet Plug-Ins", &["plugin", "webplugin", "bundle"]),
+        ("PreferencePanes", &["prefPane"]),
+        ("QuickLook", &["qlgenerator"]),
+        ("Screen Savers", &["saver"]),
+        ("Services", &["service", "app"]),
+        ("Spotlight", &["mdimporter"]),
+    ];
+
+    /// Plug-ins directly in their folder, or in a folder of their maker.
+    fn parts_in(library: &Path, found: &mut Vec<PathBuf>, skipped: &mut BTreeSet<String>) {
+        fn read(dir: &Path, ends: &[&str], deeper: bool, found: &mut Vec<PathBuf>, skipped: &mut BTreeSet<String>) {
+            let entries = match fs::read_dir(dir) {
+                Ok(entries) => entries,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+                Err(_) => {
+                    skipped.insert(label(dir.file_name().unwrap_or_default()));
+                    return;
+                }
+            };
+            for path in entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
+                if found.len() >= MOST_APPS {
+                    skipped.insert("More apps than can be checked".into());
+                    return;
+                }
+                let end = path.extension().and_then(|e| e.to_str());
+                if end.is_some_and(|end| ends.iter().any(|e| e.eq_ignore_ascii_case(end))) {
+                    found.push(path);
+                } else if end.is_none() && deeper {
+                    read(&path, ends, false, found, skipped);
+                }
+            }
+        }
+        for (place, ends) in PARTS {
+            read(&library.join(place), ends, true, found, skipped);
+        }
+    }
+
+    pub(super) fn collect_from(roots: &[PathBuf], libraries: &[PathBuf], services: &[PathBuf]) -> Installed {
         let mut found = Vec::new();
         let mut out = Installed::default();
         for root in roots {
             apps_in(root, 0, &mut found, &mut out.skipped);
+        }
+        for library in libraries {
+            parts_in(library, &mut found, &mut out.skipped);
         }
         found.sort();
         found.dedup();
@@ -261,9 +412,13 @@ mod mac {
                         continue;
                     };
                     out.add(&id, &id);
+                    out.place(&id, &app);
                     for (path, helper) in inner {
                         match helper {
-                            Some(helper) => out.add(&helper, &id),
+                            Some(helper) => {
+                                out.add(&helper, &id);
+                                out.place(&helper, &path);
+                            }
                             None => {
                                 out.skipped.insert(label(path.file_name().unwrap_or_default()));
                             }
@@ -301,11 +456,14 @@ mod mac {
                 PathBuf::from("/Library/Input Methods"),
                 home.join("Library/Input Methods"),
             ],
+            &[PathBuf::from("/Library"), home.join("Library")],
             &[
                 home.join("Library/LaunchAgents"),
                 PathBuf::from("/Library/LaunchAgents"),
                 PathBuf::from("/Library/LaunchDaemons"),
                 PathBuf::from("/Library/PrivilegedHelperTools"),
+                PathBuf::from("/System/Library/LaunchAgents"),
+                PathBuf::from("/System/Library/LaunchDaemons"),
             ],
         );
         for id in running_ids() {
@@ -327,12 +485,14 @@ mod mac {
         })
     }
 
-    /// Whether the system knows an app with this identifier anywhere, also on another drive.
-    pub(in crate::system_care) fn known(id: &str) -> bool {
+    /// Every place where the system has seen an app with this identifier, also ones that are gone.
+    pub(in crate::system_care) fn places(id: &str) -> Vec<PathBuf> {
         autoreleasepool(|_| {
             NSWorkspace::sharedWorkspace()
-                .URLForApplicationWithBundleIdentifier(&NSString::from_str(id))
-                .is_some()
+                .URLsForApplicationsWithBundleIdentifier(&NSString::from_str(id))
+                .iter()
+                .filter_map(|url| url.to_file_path())
+                .collect()
         })
     }
 
@@ -366,7 +526,10 @@ fn flatpaks(roots: &[std::path::PathBuf]) -> Installed {
             Ok(entries) => {
                 for entry in entries {
                     match entry.ok().and_then(|e| e.file_name().into_string().ok()) {
-                        Some(id) => out.add(&id, &id),
+                        Some(id) => {
+                            out.add(&id, &id);
+                            out.place(&id, &root.join(&id));
+                        }
                         None => {
                             out.skipped.insert("A Flatpak app".into());
                         }
@@ -387,9 +550,9 @@ fn flatpaks(roots: &[std::path::PathBuf]) -> Installed {
     out
 }
 
-#[cfg(target_os = "linux")]
-pub(super) fn known(_: &str) -> bool {
-    false
+#[cfg(not(target_os = "macos"))]
+pub(super) fn places(_: &str) -> Vec<PathBuf> {
+    Vec::new()
 }
 
 #[cfg(target_os = "linux")]
@@ -403,10 +566,6 @@ pub(super) fn collect(_: &Path) -> Installed {
     let mut out = Installed::default();
     out.skipped.insert("Installed apps".into());
     out
-}
-#[cfg(windows)]
-pub(super) fn known(_: &str) -> bool {
-    true
 }
 #[cfg(windows)]
 pub(super) fn running(_: &str) -> bool {
@@ -470,13 +629,49 @@ mod tests {
     }
 
     #[test]
+    fn a_name_that_many_apps_share_is_never_left_over() {
+        let apps = Installed::default();
+        for name in [
+            "com.crashlytics.data",
+            "org.cups.PrintingPrefs",
+            "org.swift.swiftpm",
+            "com.crashlytics",
+        ] {
+            assert_eq!(apps.orphan(name, &unknown), None, "{name}");
+        }
+        assert_eq!(apps.orphan("org.swiftly.Notes", &unknown), Some(true));
+    }
+
+    #[test]
+    fn copies_are_counted_once_and_not_in_the_trash_or_after_they_are_gone() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().canonicalize().unwrap();
+        let at = |name: &str| {
+            let path = root.join(name);
+            std::fs::create_dir_all(&path).unwrap();
+            path
+        };
+        let mut apps = Installed::default();
+        let first = at("Apps/Studio.app");
+        apps.place("com.example.Studio", &first);
+        apps.place("com.example.Studio", &at("Apps/Studio.app/Contents/Helpers/Studio.app"));
+        let count = |more: Vec<PathBuf>| apps.copies("com.example.studio", more);
+        assert_eq!(count(vec![first.clone(), first.join("../Studio.app")]), 1);
+        assert_eq!(count(vec![at(".Trash/Studio.app"), root.join("Gone.app")]), 1);
+        assert_eq!(count(vec![at("Drive/Studio renamed.app")]), 2);
+        assert_eq!(apps.copies("com.example.Other", Vec::new()), 0);
+    }
+
+    #[test]
     fn personal_and_shared_flatpaks_are_both_installed() {
         let d = tempfile::tempdir().unwrap();
         let (own, shared) = (d.path().join("own"), d.path().join("shared"));
         std::fs::create_dir_all(own.join("org.example.Notes")).unwrap();
         std::fs::create_dir_all(shared.join("net.sample.Player")).unwrap();
+        std::fs::create_dir_all(shared.join("org.example.Notes")).unwrap();
         let apps = flatpaks(&[own, shared, d.path().join("missing")]);
         assert!(apps.complete());
+        assert_eq!(apps.copies("org.example.Notes", Vec::new()), 2);
         assert_eq!(apps.orphan("org.example.Notes", &unknown), Some(false));
         assert_eq!(apps.orphan("net.sample.Player", &unknown), Some(false));
         assert_eq!(apps.orphan("io.absent.Game", &unknown), Some(true));
@@ -505,7 +700,21 @@ mod tests {
         app("Apps/Short.app", "md.short");
         std::fs::create_dir_all(root.join("Agents")).unwrap();
         std::fs::write(root.join("Agents/org.service.sync.plist"), b"").unwrap();
-        let read = || mac::collect_from(&[root.join("Apps"), root.join("Missing")], &[root.join("Agents")]);
+        for (path, id) in [
+            ("Library/PreferencePanes/Tablet.prefPane", "net.pen.Tablet"),
+            ("Library/Screen Savers/Waves.saver", "net.waves.Saver"),
+            ("Library/QuickLook/Notes.qlgenerator", "org.notes.Look"),
+            ("Library/Audio/Plug-Ins/VST3/Maker/Echo.vst3", "net.sound.Echo"),
+        ] {
+            app(path, id);
+        }
+        let read = || {
+            mac::collect_from(
+                &[root.join("Apps"), root.join("Missing")],
+                &[root.join("Library")],
+                &[root.join("Agents")],
+            )
+        };
         let apps = read();
         assert!(apps.complete(), "{:?}", apps.skipped);
         for id in [
@@ -513,6 +722,10 @@ mod tests {
             "net.other.Agent",
             "md.short.Updater",
             "org.service.sync",
+            "net.pen.Tablet",
+            "net.waves.Saver",
+            "org.notes.Look",
+            "net.sound.Echo.cache",
         ] {
             assert_eq!(apps.orphan(id, &unknown), Some(false), "{id}");
         }

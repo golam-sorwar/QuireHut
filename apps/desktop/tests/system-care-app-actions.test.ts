@@ -37,10 +37,11 @@ const files = {
   plan: 'file-plan',
   appName: review.name,
   reset: false,
+  copy: false,
   kept: ['TEAM.com.example.Notes'],
   groups: [
-    { id: 'cache', category: 'Caches', name: 'com.example.Notes', bytes: 2048, selected: true },
-    { id: 'data', category: 'App data', name: 'com.example.Notes', bytes: 1024, selected: false },
+    { id: 'cache', category: 'Caches', name: 'com.example.Notes', bytes: 2048, partial: false, selected: true },
+    { id: 'data', category: 'App data', name: 'com.example.Notes', bytes: 1024, partial: true, selected: false },
   ],
 };
 
@@ -55,11 +56,24 @@ it('moves only the chosen files of an app and never names an app to the engine',
   const boxes = wrapper.findAll('input');
   expect(boxes.map((box) => (box.element as HTMLInputElement).checked)).toEqual([true, false]);
   expect(wrapper.text()).toContain('TEAM.com.example.Notes');
+  expect(wrapper.text()).toMatch(/Caches.*(?<!At least )2\.\d+ KB.*App data.*At least 1\.\d+ KB/);
+  expect(wrapper.get(id('sc-related-move')).text()).not.toContain('At least');
   await boxes[1]!.setValue(true);
+  expect(wrapper.get(id('sc-related-move')).text()).toMatch(/2 items to Trash · At least 3\.\d+ KB/);
   await wrapper.get(id('sc-related-move')).trigger('click');
   await flushPromises();
   expect(call).toHaveBeenLastCalledWith('careAppTrashRelated', { plan: 'file-plan', items: ['cache', 'data'] });
   expect(wrapper.get(id('sc-related-note')).text()).toMatch(/1 item moved to Trash.*1 item changed/);
+});
+
+it('says that another copy of the app still uses the files and offers none', async () => {
+  call.mockResolvedValue({ ...files, plan: '', copy: true, groups: [], kept: [] });
+  for (const reset of [false, true]) {
+    const wrapper = mount(RelatedFiles, { props: { plan: 'app-plan', reset } });
+    await flushPromises();
+    expect(wrapper.get(id('sc-related-copy')).text()).toContain(reset ? 'more than one copy' : 'Another copy');
+    expect(wrapper.find('input').exists() || wrapper.find(id('sc-related-move')).exists()).toBe(false);
+  }
 });
 
 it('offers the other files only after the app is verified as gone', async () => {
@@ -129,13 +143,15 @@ it('asks before a protective login item is turned off and undoes it with one cli
 });
 
 it('selects no file without an app and gives no action when an app was not read', async () => {
-  const old = { token: 't', name: 'org.gone.Old', category: 'Caches', bytes: 5 };
+  const old = { token: 't', name: 'org.gone.Old', category: 'Caches', bytes: 0, partial: true };
   call.mockResolvedValueOnce({ complete: true, limited: false, skipped: [], items: [old, { ...old, token: undefined }] });
   const wrapper = mount(OrphanFiles);
   await flushPromises();
   expect(wrapper.findAll('input')).toHaveLength(1);
   expect((wrapper.get('input').element as HTMLInputElement).checked).toBe(false);
   expect(wrapper.text()).toContain('Not sure');
+  expect(wrapper.text()).toContain('Size unknown');
+  expect(wrapper.text()).toContain('drive that is not connected');
   expect(wrapper.get(id('sc-orphans-move')).attributes('disabled')).toBeDefined();
   call.mockResolvedValueOnce({ complete: false, limited: false, skipped: ['Broken.app'], items: [{ ...old, token: undefined }] });
   const other = mount(OrphanFiles);

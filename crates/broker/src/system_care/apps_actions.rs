@@ -27,6 +27,8 @@ pub(crate) struct CareRelatedGroup {
     pub category: String,
     pub name: String,
     pub bytes: u64,
+    /// Part of it could not be measured, so it is at least this large.
+    pub partial: bool,
     pub selected: bool,
 }
 
@@ -37,6 +39,8 @@ pub(crate) struct CareRelatedReview {
     pub plan: String,
     pub app_name: String,
     pub reset: bool,
+    /// Another copy of the app uses the same files, so nothing is offered.
+    pub copy: bool,
     pub groups: Vec<CareRelatedGroup>,
     /// Shared containers that stay, because the apps that use them cannot be told.
     pub kept: Vec<String>,
@@ -113,7 +117,8 @@ pub(super) struct RelatedPlan {
     /// The app review this belongs to.
     pub(super) review: String,
     pub(super) reset: bool,
-    targets: HashMap<String, Target>,
+    /// Each target, and whether its name shows the owner.
+    targets: HashMap<String, (Target, bool)>,
 }
 
 #[derive(Default)]
@@ -122,23 +127,60 @@ pub(crate) struct AppActions {
     orphans: Mutex<HashMap<String, Target>>,
 }
 
-fn size(path: &Path, left: &mut usize) -> u64 {
-    let Some(next) = left.checked_sub(1) else { return 0 };
+/// Measures several folders, so that one large folder leaves the next ones a share.
+struct Sizes {
+    left: usize,
+    each: usize,
+}
+
+impl Sizes {
+    fn new() -> Self {
+        Self {
+            left: 100_000,
+            each: 10_000,
+        }
+    }
+
+    /// The size, and whether part of it could not be measured.
+    fn of(&mut self, path: &Path) -> (u64, bool) {
+        let share = self.left.clamp(self.each / 50, self.each);
+        let (mut left, mut partial) = (share, false);
+        let bytes = size(path, &mut left, &mut partial);
+        self.left = self.left.saturating_sub(share - left);
+        (bytes, partial)
+    }
+}
+
+fn size(path: &Path, left: &mut usize, partial: &mut bool) -> u64 {
+    let Some(next) = left.checked_sub(1) else {
+        *partial = true;
+        return 0;
+    };
     *left = next;
-    let Ok(meta) = fs::symlink_metadata(path) else { return 0 };
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        *partial = true;
+        return 0;
+    };
     if !ordinary(&meta) {
         return 0;
     }
     if !meta.is_dir() {
         return meta.len();
     }
-    let Ok(entries) = fs::read_dir(path) else { return 0 };
+    let Ok(entries) = fs::read_dir(path) else {
+        *partial = true;
+        return 0;
+    };
     let mut total = 0u64;
-    for entry in entries.flatten() {
-        if *left == 0 {
+    for entry in entries {
+        let Ok(entry) = entry else {
+            *partial = true;
+            continue;
+        };
+        total = total.saturating_add(size(&entry.path(), left, partial));
+        if *left == 0 && *partial {
             break;
         }
-        total = total.saturating_add(size(&entry.path(), left));
     }
     total
 }
@@ -177,19 +219,23 @@ fn find_related(
     let home = home.canonicalize().map_err(|_| unavailable())?;
     let mut groups = Vec::new();
     let mut targets = HashMap::new();
-    let mut budget = 25_000usize;
+    let mut sizes = Sizes::new();
     let mut offer = |path: PathBuf, category: &str, name: Option<String>, sure: bool, rebuilt: bool| {
         let Some(target) = Target::new(path) else { return };
         let id = ff_jobs::id();
+        let (bytes, partial) = sizes.of(&target.path);
+        // Folders of a Flatpak are found through their owner and have plain names.
+        let named = name.is_none();
         groups.push(CareRelatedGroup {
             id: id.clone(),
             category: category.into(),
             name: name.unwrap_or_else(|| target.name.clone()),
-            bytes: size(&target.path, &mut budget),
+            bytes,
+            partial,
             // A reset that is asked for includes the settings. Data and sign-ins are always a choice.
             selected: sure && (rebuilt || reset && category == "Settings"),
         });
-        targets.insert(id, target);
+        targets.insert(id, (target, named));
     };
     for &(place, category, rebuilt) in LIBRARY {
         for entry in fs::read_dir(home.join(place)).into_iter().flatten().flatten() {
@@ -228,6 +274,7 @@ fn find_related(
             plan: ff_jobs::id(),
             app_name: app_name.to_owned(),
             reset,
+            copy: false,
             groups,
             kept,
         },
@@ -241,23 +288,44 @@ fn find_related(
 }
 
 impl RelatedPlan {
-    fn apply(&self, selected: &[String], running: bool, trash: Trash) -> Result<Vec<CareRelatedOutcome>> {
+    fn apply(&self, selected: &[String], now: &Now, trash: Trash) -> Result<Vec<CareRelatedOutcome>> {
         if selected.is_empty() || selected.len() > 256 || selected.iter().any(|id| !self.targets.contains_key(id)) {
             return Err(FfError::invalid("choose related files to move to Trash"));
         }
-        if running {
+        if now.running {
             return Err(FfError::invalid("close the app before moving its files to Trash"));
+        }
+        if now.copies > usize::from(self.reset) {
+            return Err(FfError::invalid("another copy of this app uses these files"));
         }
         Ok(selected
             .iter()
             .filter_map(|id| Some((id, self.targets.get(id)?)))
-            .map(|(id, target)| CareRelatedOutcome {
-                id: id.clone(),
-                name: target.name.clone(),
-                status: target.move_with(trash).into(),
+            .map(|(id, (target, named))| {
+                // An app that was installed since the review can own a file by now.
+                let own = !named
+                    || target
+                        .path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|name| now.apps.belongs(name, &self.owner_id, now.known) != Belongs::Other);
+                CareRelatedOutcome {
+                    id: id.clone(),
+                    name: target.name.clone(),
+                    status: if own { target.move_with(trash) } else { "skipped" }.into(),
+                }
             })
             .collect())
     }
+}
+
+/// What is on the computer right before files move.
+struct Now<'a> {
+    apps: &'a Installed,
+    known: &'a dyn Fn(&str) -> bool,
+    /// Apps with the identifier of the reviewed one.
+    copies: usize,
+    running: bool,
 }
 
 #[derive(Debug, Clone, Serialize, TS)]
@@ -271,6 +339,8 @@ pub(crate) struct CareOrphanItem {
     pub name: String,
     pub category: String,
     pub bytes: u64,
+    /// Part of it could not be measured, so it is at least this large.
+    pub partial: bool,
 }
 
 #[derive(Debug, Clone, Serialize, TS)]
@@ -306,7 +376,7 @@ fn find_orphans(
 ) -> (CareOrphans, HashMap<String, Target>) {
     let mut items = Vec::new();
     let mut targets = HashMap::new();
-    let mut budget = 25_000usize;
+    let mut sizes = Sizes::new();
     let mut limited = false;
     for &(place, category) in places {
         for entry in fs::read_dir(home.join(place)).into_iter().flatten().flatten() {
@@ -329,11 +399,13 @@ fn find_orphans(
                 continue;
             };
             let token = (state == Some(true)).then(ff_jobs::id);
+            let (bytes, partial) = sizes.of(&target.path);
             items.push(CareOrphanItem {
                 token: token.clone(),
                 name: target.name.clone(),
                 category: category.into(),
-                bytes: size(&target.path, &mut budget),
+                bytes,
+                partial,
             });
             if let Some(token) = token {
                 targets.insert(token, target);
@@ -386,6 +458,16 @@ impl AppActions {
     ) -> Result<CareRelatedReview> {
         let home = std::env::home_dir().ok_or_else(unavailable)?;
         let apps = installed::collect(&home);
+        if apps.copies(owner_id, installed::places(owner_id)) > usize::from(reset) {
+            return Ok(CareRelatedReview {
+                plan: String::new(),
+                app_name: app_name.to_owned(),
+                reset,
+                copy: true,
+                groups: Vec::new(),
+                kept: Vec::new(),
+            });
+        }
         let (view, plan) = find_related(&home, app_name, owner_id, &apps, &installed::known, review, reset)?;
         let mut store = self.related.lock().unwrap_or_else(|e| e.into_inner());
         if store.len() >= 16 {
@@ -405,7 +487,15 @@ impl AppActions {
     }
 
     pub(super) fn trash_related(plan: &RelatedPlan, selected: &[String]) -> Result<Vec<CareRelatedOutcome>> {
-        plan.apply(selected, installed::running(&plan.owner_id), &cleanup::trash_now)
+        let home = std::env::home_dir().ok_or_else(unavailable)?;
+        let apps = installed::collect(&home);
+        let now = Now {
+            known: &installed::known,
+            copies: apps.copies(&plan.owner_id, installed::places(&plan.owner_id)),
+            running: installed::running(&plan.owner_id),
+            apps: &apps,
+        };
+        plan.apply(selected, &now, &cleanup::trash_now)
     }
 
     pub(crate) fn scan_orphans(&self) -> Result<CareOrphans> {
@@ -455,6 +545,14 @@ mod tests {
         let path = home.join(path);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, b"12345").unwrap();
+    }
+    fn now(apps: &Installed, copies: usize, running: bool) -> Now<'_> {
+        Now {
+            apps,
+            known: &unknown,
+            copies,
+            running,
+        }
     }
     fn studio(home: &Path, apps: &Installed, reset: bool) -> (CareRelatedReview, RelatedPlan) {
         find_related(home, "Studio", "com.example.Studio", apps, &unknown, "review", reset).unwrap()
@@ -515,7 +613,7 @@ mod tests {
         assert!(plan
             .targets
             .values()
-            .all(|t| !t.path.starts_with(home.join("Library/Group Containers"))));
+            .all(|(t, _)| !t.path.starts_with(home.join("Library/Group Containers"))));
     }
 
     #[test]
@@ -530,8 +628,9 @@ mod tests {
             moved.borrow_mut().push(path.to_owned());
             Ok(())
         };
-        assert!(plan.apply(&ids, true, &trash).is_err());
-        assert!(plan.apply(&["unknown".into()], false, &trash).is_err());
+        let none = Installed::default();
+        assert!(plan.apply(&ids, &now(&none, 1, true), &trash).is_err());
+        assert!(plan.apply(&["unknown".into()], &now(&none, 1, false), &trash).is_err());
         assert!(moved.borrow().is_empty());
         // The same names with other objects behind them.
         fs::rename(home.join("Library/Caches/com.example.Studio"), home.join("old")).unwrap();
@@ -542,17 +641,59 @@ mod tests {
             home.join("Library/Preferences/com.example.Studio.plist"),
         )
         .unwrap();
-        let outcome = plan.apply(&ids, false, &trash).unwrap();
+        let outcome = plan.apply(&ids, &now(&none, 1, false), &trash).unwrap();
         assert!(outcome.iter().all(|o| o.status == "skipped"));
         assert!(moved.borrow().is_empty());
         let (review, plan) = studio(&home, &Installed::default(), true);
         let ids: Vec<_> = review.groups.iter().map(|g| g.id.clone()).collect();
         assert!(plan
-            .apply(&ids, false, &trash)
+            .apply(&ids, &now(&none, 1, false), &trash)
             .unwrap()
             .iter()
             .all(|o| o.status == "trashed"));
         assert_eq!(moved.borrow().len(), 2);
+    }
+
+    #[test]
+    fn files_stay_when_another_copy_or_a_new_app_uses_them() {
+        let (_d, home) = home();
+        put(&home, "Library/Caches/com.example.Studio/a");
+        put(&home, "Library/Caches/com.example.Studio.beta/a");
+        let trash = |_: &Path, _: Option<&Identity>, _: Option<&Root>| Ok(());
+        let mut apps = Installed::default();
+        for (reset, copies) in [(false, 1), (true, 2)] {
+            let (review, plan) = studio(&home, &apps, reset);
+            let ids: Vec<_> = review.groups.iter().map(|g| g.id.clone()).collect();
+            assert_eq!(ids.len(), 2);
+            assert!(plan.apply(&ids, &now(&apps, copies, false), &trash).is_err());
+            assert!(plan.apply(&ids, &now(&apps, copies - 1, false), &trash).is_ok());
+        }
+        let (review, plan) = studio(&home, &apps, false);
+        apps.add("com.example.Studio.beta", "com.example.Studio.beta");
+        for group in review.groups {
+            let outcome = plan.apply(&[group.id], &now(&apps, 0, false), &trash).unwrap();
+            let expected = if group.name.ends_with("beta") {
+                "skipped"
+            } else {
+                "trashed"
+            };
+            assert_eq!(outcome[0].status, expected, "{}", group.name);
+        }
+    }
+
+    #[test]
+    fn a_large_folder_leaves_the_next_ones_a_share_and_says_what_it_missed() {
+        let (_d, home) = home();
+        for n in 0..60 {
+            put(&home, &format!("large/{n}"));
+        }
+        put(&home, "small/a");
+        let mut sizes = Sizes { left: 50, each: 50 };
+        assert_eq!(sizes.of(&home.join("large")), (49 * 5, true));
+        let mut sizes = Sizes { left: 100, each: 50 };
+        assert!(sizes.of(&home.join("large")).1);
+        assert_eq!(sizes.of(&home.join("small")), (5, false));
+        assert_eq!(sizes.of(&home.join("gone")), (0, true));
     }
 
     #[cfg(unix)]

@@ -14,6 +14,9 @@ struct Instance {
     start: u64,
 }
 
+/// Processes with windows of their own, and the program that each runs.
+type Windowed = HashMap<u32, String>;
+
 #[derive(Default)]
 struct State {
     offers: HashMap<String, Vec<Instance>>,
@@ -42,18 +45,22 @@ impl Offers {
 }
 
 impl State {
-    fn offer(&mut self, live: &Snapshot, windows: &HashSet<u32>) -> Offers {
+    fn offer(&mut self, live: &Snapshot, windows: &Windowed) -> Offers {
         let mut apps: HashMap<&str, Vec<Instance>> = HashMap::new();
-        for p in live
-            .items
-            .iter()
-            .filter(|p| windows.contains(&p.pid) && !ours(p.pid, &p.name))
-        {
+        let mut programs: HashMap<&str, &str> = HashMap::new();
+        let mut mixed = HashSet::new();
+        for p in live.items.iter().filter(|p| !ours(p.pid, &p.name)) {
+            let Some(program) = windows.get(&p.pid) else { continue };
+            // Different programs can share a name. Closing one must not close the other.
+            if *programs.entry(&p.name).or_insert(program) != program {
+                mixed.insert(p.name.as_str());
+            }
             apps.entry(&p.name).or_default().push(Instance {
                 pid: p.pid,
                 start: p.start,
             });
         }
+        apps.retain(|name, _| !mixed.contains(name));
         let open: HashSet<_> = apps.values().flatten().copied().collect();
         self.asked.retain(|one| open.contains(one));
         // A longer reading may still be on the screen, so a few earlier lists stay valid.
@@ -73,7 +80,7 @@ impl State {
     }
 
     /// Which processes may be closed now. Nothing is sent here.
-    fn allow(&self, token: &str, force: bool, live: &Snapshot, windows: &HashSet<u32>) -> Result<Vec<Instance>> {
+    fn allow(&self, token: &str, force: bool, live: &Snapshot, windows: &Windowed) -> Result<Vec<Instance>> {
         let offer = self
             .offers
             .get(token)
@@ -81,7 +88,7 @@ impl State {
         let still: Vec<_> = offer
             .iter()
             .filter(|one| {
-                windows.contains(&one.pid)
+                windows.contains_key(&one.pid)
                     && live
                         .items
                         .iter()
@@ -139,13 +146,17 @@ mod system {
             && place.is_some_and(|p| !p.starts_with("/System/Library"))
     }
 
-    pub(super) fn windowed() -> HashSet<u32> {
+    pub(super) fn windowed() -> Windowed {
         autoreleasepool(|_| {
             NSWorkspace::sharedWorkspace()
                 .runningApplications()
                 .iter()
                 .filter(|app| ordinary(app))
-                .filter_map(|app| u32::try_from(app.processIdentifier()).ok().filter(|pid| *pid > 1))
+                .filter_map(|app| {
+                    let pid = u32::try_from(app.processIdentifier()).ok().filter(|pid| *pid > 1)?;
+                    let place = app.bundleURL()?.to_file_path()?;
+                    Some((pid, place.to_string_lossy().into_owned()))
+                })
                 .collect()
         })
     }
@@ -169,8 +180,8 @@ mod system {
 #[cfg(target_os = "linux")]
 mod system {
     use super::*;
-    pub(super) fn windowed() -> HashSet<u32> {
-        HashSet::new()
+    pub(super) fn windowed() -> Windowed {
+        Windowed::new()
     }
     pub(super) fn close(_: Instance, _: bool) -> bool {
         false
@@ -246,19 +257,17 @@ mod system {
         }
     }
 
-    pub(super) fn windowed() -> HashSet<u32> {
+    pub(super) fn windowed() -> Windowed {
         let root = std::env::var("SystemRoot")
             .unwrap_or_else(|_| r"C:\Windows".into())
             .to_ascii_lowercase();
-        let mut pids: HashSet<_> = windows().into_iter().map(|(_, pid)| pid).collect();
+        let pids: HashSet<_> = windows().into_iter().map(|(_, pid)| pid).collect();
         // Parts of Windows, such as Explorer and the hosts of Store apps, live in its own folder.
         // A process that this account may not end is not offered either.
-        pids.retain(|pid| {
-            Process::open(*pid, PROCESS_TERMINATE)
-                .and_then(|p| p.path())
-                .is_some_and(|path| !path.starts_with(&format!("{root}\\")))
-        });
-        pids
+        pids.into_iter()
+            .filter_map(|pid| Some((pid, Process::open(pid, PROCESS_TERMINATE)?.path()?)))
+            .filter(|(_, path)| !path.starts_with(&format!("{root}\\")))
+            .collect()
     }
 
     pub(super) fn close(one: Instance, force: bool) -> bool {
@@ -299,7 +308,10 @@ mod tests {
             ..Default::default()
         }
     }
-    fn token(state: &mut State, now: &Snapshot, windows: &HashSet<u32>, name: &str) -> Option<(String, bool)> {
+    fn windows(pids: &[u32]) -> Windowed {
+        pids.iter().map(|pid| (*pid, "/Apps/Editor".into())).collect()
+    }
+    fn token(state: &mut State, now: &Snapshot, windows: &Windowed, name: &str) -> Option<(String, bool)> {
         state.offer(now, windows).0.remove(name)
     }
 
@@ -314,15 +326,32 @@ mod tests {
             (53, 1, "ff-worker"),
         ]);
         let mut state = State::default();
-        let offers = state.offer(&now, &HashSet::from([own, 50, 52, 53])).0;
+        let offers = state.offer(&now, &windows(&[own, 50, 52, 53])).0;
         assert_eq!(offers.keys().collect::<Vec<_>>(), ["Editor"]);
-        assert!(state.allow("unknown", false, &now, &HashSet::from([50])).is_err());
+        assert!(state.allow("unknown", false, &now, &windows(&[50])).is_err());
+    }
+
+    #[test]
+    fn different_programs_with_one_name_get_no_quit() {
+        let now = live(&[
+            (50, 1, "Electron"),
+            (51, 1, "Electron"),
+            (52, 1, "Editor"),
+            (53, 1, "Editor"),
+        ]);
+        let mut open = windows(&[50, 51, 52, 53]);
+        open.insert(51, "/Apps/Other".into());
+        let offers = State::default().offer(&now, &open).0;
+        assert_eq!(offers.keys().collect::<Vec<_>>(), ["Editor"]);
+        // A second process of the same program is still one app.
+        open.insert(51, "/Apps/Editor".into());
+        assert_eq!(State::default().offer(&now, &open).0.len(), 2);
     }
 
     #[test]
     fn a_reused_process_number_or_a_lost_window_ends_the_offer() {
         let mut state = State::default();
-        let windows = HashSet::from([50]);
+        let windows = windows(&[50]);
         let now = live(&[(50, 7, "Editor")]);
         let (token, _) = token(&mut state, &now, &windows, "Editor").unwrap();
         assert_eq!(
@@ -332,13 +361,13 @@ mod tests {
         assert!(state
             .allow(&token, false, &live(&[(50, 8, "Editor")]), &windows)
             .is_err());
-        assert!(state.allow(&token, false, &now, &HashSet::new()).is_err());
+        assert!(state.allow(&token, false, &now, &Windowed::new()).is_err());
     }
 
     #[test]
     fn force_needs_an_earlier_request_to_the_same_process() {
         let mut state = State::default();
-        let windows = HashSet::from([50]);
+        let windows = windows(&[50]);
         let now = live(&[(50, 7, "Editor")]);
         let (first, asked) = token(&mut state, &now, &windows, "Editor").unwrap();
         assert!(!asked);
