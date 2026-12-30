@@ -124,8 +124,8 @@ onBeforeUnmount(reset);
       </details>
       <template v-if="groups.length">
         <p class="hint">
-          The next build may be slower. Safety Net keeps these files on this drive, so no space is freed. A changed project can
-          block restore.
+          The next build may be slower. Move to Safety Net first, then move to Trash when ready to free space. A changed project
+          can block restore.
         </p>
         <button type="button" class="btn primary" data-testid="sc-project-add" :disabled="!ready || !chosen.length" @click="add">
           <AppIcon name="checklist" :size="17" />Add to review

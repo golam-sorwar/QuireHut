@@ -325,6 +325,7 @@ fn review(scope: &Scope, stop: &AtomicBool, available: impl Fn(&Path, &str) -> b
         }
         scan.sources.push(CareSource {
             waiting: None,
+            returns: None,
             name: name.into(),
             count: scan.picks.len() - before,
             status: status.into(),
@@ -338,7 +339,7 @@ impl Cleanup {
     pub(crate) fn project_caches(&self, broker: &Broker, scope: Option<Scope>, stop: &AtomicBool) -> Result<CarePlan> {
         let scope = scope.ok_or_else(invalid)?;
         let scan = review(&scope, stop, |path, source| {
-            !broker.care_ignored(source) && !broker.care_reference(path) && broker.care_available(path)
+            !broker.care_ignored(source) && !broker.care_kept(path) && broker.care_available(path)
         })?;
         let result = self.remember(scan.picks, scan.skipped, scan.limited, scan.sources)?;
         if stop.load(Relaxed) {

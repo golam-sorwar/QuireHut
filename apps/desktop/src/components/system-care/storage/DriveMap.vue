@@ -6,6 +6,8 @@ import HiddenSpace from './HiddenSpace.vue';
 import { computed, inject, ref, watch } from 'vue';
 import type { CareRow } from '@/bindings/CareRow';
 import type { CareFolder } from '@/bindings/CareFolder';
+import type { CareMapView } from '@/bindings/CareMapView';
+import type { CareSnapshots } from '@/bindings/CareSnapshots';
 import type { SystemCareContext } from '@/lib/system-care/contract';
 import { bytes, exact, plural } from '@/lib/format';
 import { folderControls } from '@/lib/system-care/review';
@@ -21,6 +23,7 @@ import {
   unknownLabel,
   volume,
 } from '@/lib/system-care/storage/drive';
+import ModalDialog from '@/components/ModalDialog.vue';
 import CareIcon from '../CareIcon.vue';
 import NativeAppIcon from '../NativeAppIcon.vue';
 import { appArtwork } from '@/lib/system-care/performance/accuracy';
@@ -65,6 +68,111 @@ const warning = computed(() => {
   return !d ? '' : d.free < 5e9 ? 'Very low space' : d.free < Math.min(d.capacity * 0.1, 15e9) ? 'Low space' : '';
 });
 const trashIssue = ref('');
+const browseView = ref<CareMapView | null>(null);
+const browseBusy = ref(false);
+const browseId = ref('');
+const browseMessage = ref('');
+const snapshots = ref<CareSnapshots | null>(null);
+const snapshotBusy = ref(false);
+const showSaveMapPrompt = computed(
+  () =>
+    settings.careFolderChoice === true && settings.careSaveMap == null && !!drive.value && props.active && props.context.visible,
+);
+async function openBrowse(token?: string) {
+  if (!props.context.visible || browseBusy.value) return;
+  browseBusy.value = true;
+  browseMessage.value = '';
+  asking.value = null;
+  await readFolder(token, 'Could not open this folder. Check folder access and try again.');
+  browseBusy.value = false;
+}
+/** Counting a large folder takes a while, so it can be stopped. The last list stays. */
+async function readFolder(token: string | undefined, problem: string) {
+  const id = crypto.randomUUID();
+  browseId.value = id;
+  try {
+    const view = await call('careMapBrowse', { id, ...(token ? { token } : {}) });
+    if (browseId.value === id) browseView.value = view;
+  } catch {
+    if (browseId.value === id) browseMessage.value = problem;
+  } finally {
+    if (browseId.value === id) browseId.value = '';
+  }
+}
+function stopBrowse() {
+  const id = browseId.value;
+  if (!id) return;
+  browseId.value = '';
+  browseMessage.value = 'Stopped. Nothing changed.';
+  void call('cancelSystemCare', { id }).catch(() => {});
+}
+function closeBrowse() {
+  stopBrowse();
+  browseView.value = null;
+  browseMessage.value = '';
+}
+/** The person decides this, because the places in a damaged list are no longer known. */
+async function renewList() {
+  if (browseBusy.value) return;
+  try {
+    await call('careMapAct', { token: '', action: 'renew' });
+  } catch {
+    browseMessage.value = 'Could not start a new list. Check folder permissions.';
+    return;
+  }
+  await openBrowse(browseView.value?.trail.at(-1)?.token);
+}
+type MapEntry = CareMapView['entries'][number];
+type MapAction = 'show' | 'leave' | 'offer' | 'trash';
+const binName = computed(() => (props.context.snapshot?.platform === 'windows' ? 'Recycle Bin' : 'Trash'));
+/** What waits for a clear yes: one item for the Trash, or older snapshots. */
+const asking = ref<MapEntry | 'snapshots' | null>(null);
+async function actOnMapEntry(entry: MapEntry, action: MapAction) {
+  if (!props.context.visible || browseBusy.value) return;
+  asking.value = null;
+  browseBusy.value = true;
+  browseMessage.value = '';
+  try {
+    await call('careMapAct', { token: entry.token, action });
+    if (action === 'leave') {
+      entry.left = true;
+      entry.canTrash = false;
+    } else if (action !== 'show') {
+      const done =
+        action === 'trash'
+          ? `Moved ${entry.name} to ${binName.value}. Space comes back when you empty ${binName.value}.`
+          : `${entry.name} is offered again.`;
+      browseMessage.value = done;
+      // The change is made. A list that can't be read again does not undo it.
+      await readFolder(browseView.value?.trail.at(-1)?.token, `${done} The list could not be read again.`);
+    }
+  } catch {
+    browseMessage.value = {
+      trash: `${entry.name} stays in place. It may have changed, be open, or hold a photo library or cloud folder.`,
+      show: `Could not show ${entry.name}. It may have moved.`,
+      leave: 'Could not save this choice. Try again.',
+      offer: 'Could not save this choice. Try again.',
+    }[action];
+  } finally {
+    browseBusy.value = false;
+  }
+}
+async function loadSnapshots(thinBytes?: number) {
+  asking.value = null;
+  if (!props.context.visible || snapshotBusy.value) return;
+  snapshotBusy.value = true;
+  try {
+    snapshots.value = await call('careSnapshots', thinBytes ? { thinBytes } : {});
+  } catch {
+    snapshots.value = {
+      supported: props.context.snapshot?.platform === 'macos',
+      snapshots: [],
+      message: 'Could not read local Time Machine snapshots.',
+    };
+  } finally {
+    snapshotBusy.value = false;
+  }
+}
 async function openTrash() {
   if (!props.context.visible || props.context.busy) return;
   try {
@@ -126,9 +234,13 @@ const libraries = ref(false);
 const prior = ref<CareFolder | null>(null);
 const growth = computed(() => grew(prior.value, drive.value));
 const showList = ref(false);
-const last = computed(() =>
-  controls?.mappedAt ? new Date(controls.mappedAt).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }) : '',
-);
+const last = computed(() => {
+  if (!controls?.mappedAt) return '';
+  const when = new Date(controls.mappedAt);
+  return controls.fromSaved
+    ? 'Saved map from ' + when.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+    : when.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+});
 watch(drive, (_, previous) => {
   fileSelection.value = 0;
   if (previous?.space?.continuing && facts.value && !facts.value.continuing) return;
@@ -308,6 +420,11 @@ const icons: Record<string, 'folder' | 'photo' | 'package' | 'speed' | 'space'> 
           </p>
           <p v-else-if="!controls?.mapping">Drive capacity unavailable</p>
           <p v-if="facts?.additional != null">macOS may make {{ bytes(facts.additional) }} more available</p>
+          <div v-if="showSaveMapPrompt" class="save-map-banner" data-testid="sc-save-map-prompt">
+            <span>Save this map privately so Space opens in under a second next time? Deleted if folder access turns off.</span>
+            <button type="button" data-testid="sc-save-map-yes" @click="saveSettings({ careSaveMap: true })">Remember map</button>
+            <button type="button" data-testid="sc-save-map-no" @click="saveSettings({ careSaveMap: false })">Not now</button>
+          </div>
           <div v-if="disk" class="gauge" aria-hidden="true"><i :style="{ width: disk.percent + '%' }"></i></div>
         </div>
         <div class="goal" role="group" aria-label="Space goal">
@@ -516,6 +633,24 @@ const icons: Record<string, 'folder' | 'photo' | 'package' | 'speed' | 'space'> 
               : 'Measured locations only')
         }}</span>
         <button v-if="section === 'Trash'" @click="openTrash">Open Trash</button>
+        <button
+          v-if="settings.careFolderChoice === true"
+          type="button"
+          data-testid="sc-browse-folders"
+          :disabled="browseBusy"
+          @click="browseView ? closeBrowse() : openBrowse()"
+        >
+          {{ browseView ? 'Close folder browser' : 'Browse folders' }}
+        </button>
+        <button
+          v-if="context.snapshot?.platform === 'macos'"
+          type="button"
+          data-testid="sc-mac-snapshots"
+          :disabled="snapshotBusy"
+          @click="loadSnapshots()"
+        >
+          Local snapshots
+        </button>
         <span v-if="trashIssue">{{ trashIssue }}</span>
         <button v-if="controls?.mapping" @click="controls.stopMap()">Stop</button>
         <button v-else-if="controls" @click="controls.mapDrive()">Recheck</button>
@@ -525,6 +660,92 @@ const icons: Record<string, 'folder' | 'photo' | 'package' | 'speed' | 'space'> 
         <button @click="showList = !showList" :aria-expanded="showList">
           {{ showList ? 'Hide details' : outside ? outside + ' more in details' : 'Details' }}
         </button>
+      </div>
+      <p v-if="browseId || browseMessage" class="foot" data-testid="sc-browse-status">
+        <span role="status">{{ browseId ? 'Counting this folder…' : browseMessage }}</span>
+        <button v-if="browseId" type="button" data-testid="sc-browse-stop" @click="stopBrowse">Stop</button>
+      </p>
+      <div v-if="browseView" class="detail" data-testid="sc-map-browser">
+        <div class="foot">
+          <nav aria-label="Folder trail" class="goal">
+            <button
+              v-for="(crumb, idx) in browseView.trail"
+              :key="crumb.token"
+              type="button"
+              :disabled="browseBusy"
+              @click="openBrowse(crumb.token)"
+            >
+              {{ idx > 0 ? '› ' : '' }}{{ crumb.name }}
+            </button>
+          </nav>
+          <span class="hint"
+            >{{ browseView.truncated || browseView.skipped ? 'At least ' : '' }}{{ bytes(browseView.totalBytes) }}</span
+          >
+          <button type="button" @click="closeBrowse">Close</button>
+        </div>
+        <p v-if="browseView.unread" role="alert">
+          The list of places you always leave can’t be read, so nothing can move from here.
+          <button type="button" data-testid="sc-left-renew" :disabled="browseBusy" @click="renewList">Start a new list</button>
+        </p>
+        <p v-if="browseView.truncated" class="hint">This folder is too large to count completely. Open a folder inside it.</p>
+        <p v-else-if="browseView.skipped" class="hint">
+          {{ plural(browseView.skipped, 'item') }} could not be read or stayed out, such as links and cloud files.
+        </p>
+        <div v-for="entry in browseView.entries" :key="entry.token" class="item">
+          <button v-if="entry.directory" type="button" class="link" :disabled="browseBusy" @click="openBrowse(entry.token)">
+            {{ entry.name }} ›
+          </button>
+          <bdi v-else>{{ entry.name }}</bdi>
+          <span>{{ bytes(entry.logical) }}</span>
+          <button
+            type="button"
+            :disabled="browseBusy"
+            :aria-label="'Show ' + entry.name + ' in folder'"
+            @click="actOnMapEntry(entry, 'show')"
+          >
+            Show in folder
+          </button>
+          <button
+            v-if="entry.left || entry.canTrash"
+            type="button"
+            :disabled="browseBusy"
+            :aria-label="(entry.left ? 'Offer ' : 'Always leave ') + entry.name + (entry.left ? ' again' : '')"
+            data-testid="sc-map-leave"
+            @click="actOnMapEntry(entry, entry.left ? 'offer' : 'leave')"
+          >
+            {{ entry.left ? 'Offer again' : 'Always leave' }}
+          </button>
+          <button
+            v-if="entry.canTrash"
+            type="button"
+            :disabled="browseBusy"
+            :aria-label="'Move ' + entry.name + ' to ' + binName"
+            data-testid="sc-map-trash"
+            @click="asking = entry"
+          >
+            Move to {{ binName }}
+          </button>
+        </div>
+        <p v-if="browseView.more" class="hint">{{ plural(browseView.more, 'smaller item') }} not shown.</p>
+      </div>
+      <div v-if="snapshots" class="detail" data-testid="sc-snapshots-panel">
+        <h3>Local Time Machine snapshots</h3>
+        <p>{{ snapshots.message }}</p>
+        <ul v-if="snapshots.snapshots.length">
+          <li v-for="snap in snapshots.snapshots" :key="snap">{{ snap }}</li>
+        </ul>
+        <div class="foot">
+          <button
+            v-if="snapshots.supported && snapshots.snapshots.length"
+            type="button"
+            :disabled="snapshotBusy"
+            @click="asking = 'snapshots'"
+          >
+            Ask macOS to thin snapshots
+          </button>
+          <button type="button" @click="call('careStorageSettings')">Open Storage settings</button>
+          <button type="button" @click="snapshots = null">Close</button>
+        </div>
       </div>
       <div v-if="showList" class="detail">
         <h3>Where did my space go?</h3>
@@ -578,6 +799,37 @@ const icons: Record<string, 'folder' | 'photo' | 'package' | 'speed' | 'space'> 
         </template>
       </div>
     </template>
+    <ModalDialog v-if="asking && asking !== 'snapshots'" :title="'Move to ' + binName + '?'" @close="asking = null">
+      <p>
+        {{ asking.name }} · {{ bytes(asking.logical)
+        }}{{ asking.directory ? ' · ' + plural(asking.files, 'file') + ' with everything inside' : '' }}
+      </p>
+      <p>You can restore it from {{ binName }}. Space comes back only when you empty {{ binName }}. QuireHut never empties it.</p>
+      <div class="care-actions">
+        <button type="button" class="btn" @click="asking = null">Cancel</button>
+        <button type="button" class="btn primary" data-testid="sc-map-trash-confirm" @click="actOnMapEntry(asking, 'trash')">
+          Move to {{ binName }}
+        </button>
+      </div>
+    </ModalDialog>
+    <ModalDialog v-if="asking === 'snapshots'" title="Remove older snapshots?" @close="asking = null">
+      <p>
+        QuireHut asks macOS to free about 10 GB. macOS chooses which local snapshots to delete, and it can be more or less. You
+        can no longer restore files from those. Backups on your Time Machine drive stay.
+      </p>
+      <div class="care-actions">
+        <button type="button" class="btn" @click="asking = null">Cancel</button>
+        <button
+          type="button"
+          class="btn danger"
+          data-testid="sc-snapshots-confirm"
+          :disabled="snapshotBusy"
+          @click="loadSnapshots(10 * 1024 ** 3)"
+        >
+          Remove older snapshots
+        </button>
+      </div>
+    </ModalDialog>
   </div>
 </template>
 <style scoped>

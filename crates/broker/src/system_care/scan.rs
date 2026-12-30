@@ -142,6 +142,15 @@ impl Reviews {
         Ok(protect)
     }
 
+    pub(crate) fn references_inside(&self, place: &Path) -> bool {
+        let state = self.state();
+        state
+            .references
+            .iter()
+            .filter_map(|id| state.scopes.get(id))
+            .any(|scope| scope.path.starts_with(place))
+    }
+
     pub(crate) fn is_reference(&self, path: &Path) -> bool {
         let roots: Vec<_> = {
             let state = self.state();

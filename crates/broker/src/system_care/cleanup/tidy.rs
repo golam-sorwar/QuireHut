@@ -315,6 +315,8 @@ impl Position {
             parent: root.clone(),
             leaf: self.leaf.clone(),
             identity: self.identity.clone(),
+            dir: None,
+            bytes: None,
         };
         let sorted = Target {
             parent: self.destination.clone(),
@@ -582,7 +584,7 @@ fn undo(
 }
 
 fn available(broker: &Broker, path: &Path) -> bool {
-    broker.care_available(path) && !broker.care_reference(path)
+    broker.care_available(path) && !broker.care_kept(path)
 }
 
 impl Cleanup {

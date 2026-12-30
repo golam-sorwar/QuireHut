@@ -314,4 +314,92 @@ describe('A shared review across rooms', () => {
     expect(requestFor('careDiscardCache')).toEqual([{ ...undo[0], confirmation: 'DELETE' }]);
     expect(run.parts.value[0]?.discarded).toEqual([script]);
   });
+
+  it('moves copies, leftovers and project builds to Trash from the results screen and offers Open Trash', async () => {
+    const { plan, view, run, combine, change } = await open();
+    combine();
+    expect(plan.add('project', group('builds', bytecode), ['build'])).toBe(true);
+    run.review();
+    run.confirmed.value = true;
+    await run.apply();
+    change({ busy: false });
+    await nextTick();
+    const trashButtons = view.findAll('[data-testid=sc-check-trash]');
+    expect(trashButtons).toHaveLength(3);
+    call.mockImplementation(async (name, args) => {
+      if (name === 'careTrashItems') return receipt(args, 'trashed');
+      return answer(name, args);
+    });
+    await trashButtons[0]!.trigger('click');
+    await nextTick();
+    const dialog = view.get('[role="dialog"]');
+    expect(dialog.text()).toContain('empty');
+    await dialog.get('[data-testid=sc-trash-confirm]').trigger('click');
+    await flushPromises();
+    expect(requestFor('careTrashItems')).toEqual([{ batch: 'receipt-personal', items: ['copy'] }]);
+    expect(view.text()).toContain('empty');
+    change({ busy: false });
+    await nextTick();
+    await view.get('[data-testid=sc-open-trash]').trigger('click');
+    await flushPromises();
+    expect(call).toHaveBeenCalledWith('careOpenTrash');
+  });
+
+  it('uses one confirm button for compiled scripts and browser caches and keeps typed DELETE for package downloads', async () => {
+    const { plan, view, run, change } = await open();
+    // Select compiled script (already selected), npm package download, and Firefox browser cache.
+    const browser = plan.groups.value.find((g) => g.kind === 'privacy')!;
+    plan.toggle(browser.key);
+    run.review();
+    run.confirmed.value = true;
+    await run.apply();
+    change({ busy: false });
+    await nextTick();
+    // Headline leads with Ready to free, not 0 B freed.
+    expect(view.get('[data-testid=sc-check-finished]').text()).toContain('Ready to free');
+
+    // Browser cache (part 1) and compiled script (part 0) need one confirm button, no typed DELETE.
+    await view.findAll('[data-testid=sc-check-delete]')[0]!.trigger('click');
+    await nextTick();
+    expect(view.find('[data-testid=sc-check-delete-word]').exists()).toBe(false);
+    expect(view.get('[data-testid=sc-check-delete-confirm]').attributes('disabled')).toBeUndefined();
+    await view.get('[data-testid=sc-check-delete-confirm]').trigger('click');
+    await flushPromises();
+    expect(requestFor('careDiscardCache')).toEqual([{ batch: 'receipt-cache', items: ['script'], confirmation: 'CONFIRM' }]);
+
+    change({ busy: false });
+    await nextTick();
+    await view.get('[data-testid=sc-check-delete]').trigger('click');
+    await nextTick();
+    expect(view.find('[data-testid=sc-check-delete-word]').exists()).toBe(false);
+    await view.get('[data-testid=sc-check-delete-confirm]').trigger('click');
+    await flushPromises();
+    expect(requestFor('careDiscardCache')).toEqual([
+      { batch: 'receipt-cache', items: ['script'], confirmation: 'CONFIRM' },
+      { batch: 'receipt-browser', items: ['page'], confirmation: 'CONFIRM' },
+    ]);
+
+    // Package download still requires typing DELETE.
+    const second = await open();
+    const pkgGroup = second.plan.groups.value.find((g) => g.name === 'npm downloads')!;
+    second.plan.toggle(pkgGroup.key);
+    second.run.review();
+    second.run.confirmed.value = true;
+    await second.run.apply();
+    second.change({ busy: false });
+    await nextTick();
+    await second.view.get('[data-testid=sc-check-delete]').trigger('click');
+    await nextTick();
+    expect(second.view.find('[data-testid=sc-check-delete-word]').exists()).toBe(true);
+    expect(second.view.get('[data-testid=sc-check-delete-confirm]').attributes('disabled')).toBeDefined();
+    await second.view.get('[data-testid=sc-check-delete-word]').setValue('DELETE');
+    expect(second.view.get('[data-testid=sc-check-delete-confirm]').attributes('disabled')).toBeUndefined();
+    await second.view.get('[data-testid=sc-check-delete-confirm]').trigger('click');
+    await flushPromises();
+    expect(call).toHaveBeenLastCalledWith('careDiscardCache', {
+      batch: 'receipt-cache',
+      items: ['script', 'archive'],
+      confirmation: 'DELETE',
+    });
+  });
 });

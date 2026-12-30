@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 import type { CareAppReview } from '@/bindings/CareAppReview';
 import ModalDialog from '@/components/ModalDialog.vue';
 import NativeAppIcon from '@/components/system-care/NativeAppIcon.vue';
+import RelatedFiles from './RelatedFiles.vue';
 import AppIcon from '@/components/AppIcon.vue';
 import CacheReview from '@/components/system-care/cleanup/CacheReview.vue';
 import { call } from '@/lib/bridge';
@@ -22,21 +23,25 @@ const canSubmit = computed(
     saved.value &&
     (review.value?.method === 'trash' || confirmation.value === props.name) &&
     review.value?.state === 'ready' &&
-    ['msi', 'flatpak', 'trash'].includes(review.value.method),
+    ['msi', 'flatpak', 'trash', 'uninstaller'].includes(review.value.method),
 );
-const manual = computed(() => review.value?.method === 'manual');
+const manual = computed(() => ['manual', 'finder'].includes(review.value?.method ?? ''));
+const files = ref<'reset' | 'related'>();
 const action = computed(() =>
   review.value?.method === 'trash'
     ? 'Move to Trash'
     : review.value?.method === 'msi'
       ? 'Open Windows Installer'
-      : 'Uninstall Flatpak',
+      : review.value?.method === 'uninstaller'
+        ? 'Start its uninstaller'
+        : 'Uninstall Flatpak',
 );
 const status: Record<string, string> = {
   requested: 'Request sent. Finish any system prompts, then check again.',
   unknown: 'Could not confirm the change. Check with the app manager.',
   present: 'An entry still exists. Finish any pending removal and recheck.',
   absent: 'No matching entry in the checked locations.',
+  settings: 'This app needs your system’s app manager. Remove it there, then check again.',
   guided: 'Use the app manager to finish, then check again.',
 };
 let generation = 0;
@@ -47,6 +52,7 @@ function clear() {
   generation++;
   if (review.value) dismiss(review.value.plan);
   review.value = null;
+  files.value = undefined;
   working.value = false;
   message.value = '';
   saved.value = false;
@@ -55,16 +61,16 @@ function clear() {
 watch(() => [props.context.visible, props.context.revision, props.token, props.name, props.revealToken] as const, clear);
 onBeforeUnmount(clear);
 
-async function execute(task: 'review' | 'verify' | 'remove' | 'guide') {
+async function execute(task: 'review' | 'verify' | 'remove' | 'guide' | 'reset') {
   if (!ready.value || (task === 'remove' && !canSubmit.value)) return;
   const entry = review.value;
-  if (task !== 'review' && !entry) return;
+  if (task !== 'review' && task !== 'reset' && !entry) return;
   working.value = true;
   const id = ++generation;
   message.value = '';
   try {
     let next: CareAppReview;
-    if (task === 'review') next = await call('careAppReview', { token: props.token });
+    if (task === 'review' || task === 'reset') next = await call('careAppReview', { token: props.token });
     else if (task === 'guide' && entry) {
       if (props.revealToken) await call('careAppReveal', { token: props.revealToken });
       else if (props.context.snapshot?.platform !== 'linux') await call('careManage', { startup: false });
@@ -81,6 +87,14 @@ async function execute(task: 'review' | 'verify' | 'remove' | 'guide') {
       if (id === generation) message.value = 'The selection changed. Review local apps again.';
       return;
     }
+    if (task === 'reset') {
+      if (!next.related) {
+        dismiss(next.plan);
+        message.value = 'This app has no identifier that proves which files are its own. Use its own settings to reset it.';
+        return;
+      }
+      files.value = 'reset';
+    }
     review.value = next;
   } catch {
     if (id !== generation) return;
@@ -89,7 +103,7 @@ async function execute(task: 'review' | 'verify' | 'remove' | 'guide') {
     } else {
       clear();
       message.value =
-        task === 'review'
+        task === 'review' || task === 'reset'
           ? 'This entry cannot be identified safely. Check the app manager.'
           : 'The check is unavailable. Review local apps again.';
     }
@@ -114,8 +128,19 @@ async function execute(task: 'review' | 'verify' | 'remove' | 'guide') {
     >
       <AppIcon name="trash" :size="17" />Review uninstall
     </button>
+    <button
+      v-if="!review && context.snapshot?.platform !== 'windows'"
+      type="button"
+      class="btn quiet"
+      :disabled="!ready"
+      data-testid="sc-app-reset"
+      @click="execute('reset')"
+    >
+      <AppIcon name="retry" :size="16" />Reset app
+    </button>
     <p v-if="message" class="hint" role="alert">{{ message }}</p>
-    <ModalDialog v-if="review?.state === 'ready'" title="Review uninstall" @close="!working && clear()">
+    <RelatedFiles v-if="review && files === 'reset'" :key="review.plan" :plan="review.plan" reset @close="clear" />
+    <ModalDialog v-else-if="review?.state === 'ready'" title="Review uninstall" @close="!working && clear()">
       <div class="package">
         <span><NativeAppIcon :token="token" :name="review.name" :size="36" /></span>
         <div>
@@ -135,6 +160,10 @@ async function execute(task: 'review' | 'verify' | 'remove' | 'guide') {
       <template v-else>
         <p v-if="review.method === 'trash'">
           Only this app bundle moves to Trash. To restore it, choose Put Back in Finder before emptying Trash.
+        </p>
+        <p v-else-if="review.method === 'uninstaller'">
+          Starts the app’s own uninstaller. Check the name, publisher and program above. It can remove shared files and settings,
+          and QuireHut cannot undo this. If it needs an administrator, your system’s app manager opens instead.
         </p>
         <p v-else-if="review.method === 'msi'">
           Windows Installer asks before uninstalling. It may affect shared files, other accounts and settings. QuireHut cannot
@@ -208,15 +237,26 @@ async function execute(task: 'review' | 'verify' | 'remove' | 'guide') {
         >
           <AppIcon name="retry" :size="16" />Verify removal
         </button>
+        <button
+          v-if="review.state === 'absent' && review.related && !files"
+          type="button"
+          class="btn"
+          :disabled="!ready"
+          data-testid="sc-app-related"
+          @click="files = 'related'"
+        >
+          Review its other files
+        </button>
         <button type="button" class="btn quiet" :disabled="!ready" @click="clear">Close review</button>
       </div>
+      <RelatedFiles v-if="files === 'related'" :key="review.plan" :plan="review.plan" @close="files = undefined" />
       <CacheReview
         v-if="review.state === 'absent' && review.leftovers"
         :context="context"
         :leftover-plan="review.plan"
         @request="emit('request', $event)"
       />
-      <p v-else-if="review.state === 'absent'" class="hint">No supported leftover check for this entry.</p>
+      <p v-else-if="review.state === 'absent' && !review.related" class="hint">No supported leftover check for this entry.</p>
     </template>
   </div>
 </template>

@@ -33,6 +33,7 @@ import {
   type Scope,
 } from '@/lib/system-care/apps/inventory';
 import CareTasks from '../CareTasks.vue';
+import BatchRemoval from './BatchRemoval.vue';
 import RemovalReview from './RemovalReview.vue';
 import type { SystemCareContext, SystemCareRequest } from '@/lib/system-care/contract';
 
@@ -231,21 +232,28 @@ const versions = computed(() => {
 });
 const detail = ref<HTMLElement>();
 const detailApp = computed(() => active.value?.current && active.value.source.kind === 'app');
-const reviewable = computed(() => {
-  const row = active.value;
+type Row = (typeof findings.value)[number];
+function removable(row: Row) {
   return !!(
-    row &&
-    detailApp.value &&
+    row.current &&
+    row.source.kind === 'app' &&
     row.entry.name &&
     !row.repeated &&
     !row.entry.viewOnly &&
     !builtIn(row.entry, row.source) &&
     row.entry.category !== 'helper' &&
-    versions.value.length === 1 &&
     !/quirehut|foliofern/i.test(row.entry.name) &&
     !['System applications', 'Utilities'].includes(row.source.label)
   );
-});
+}
+const reviewable = computed(() => !!active.value && removable(active.value) && versions.value.length === 1);
+const several = ref(false);
+const together = computed(() =>
+  findings.value
+    .filter(removable)
+    .map((row) => ({ token: row.entry.token, name: row.name }))
+    .sort((a, b) => a.name.localeCompare(b.name)),
+);
 watch([now, () => active.value?.id], () => (areaTab.value = 'overview'), { flush: 'sync' });
 const measuring = ref(false);
 const activityError = ref(false);
@@ -664,8 +672,19 @@ onBeforeUnmount(stop);
       >
         <AppIcon :name="now ? 'compare' : 'search'" :size="16" />{{ now ? 'Check for changes' : 'Review local apps' }}
       </button>
+      <button
+        v-if="now && !loading && ['all', 'app'].includes(task) && together.length > 1 && context.snapshot?.platform !== 'windows'"
+        type="button"
+        class="btn"
+        data-testid="sc-apps-several"
+        :disabled="opening || context.busy || !context.visible"
+        @click="several = true"
+      >
+        <AppIcon name="trash" :size="16" />Remove several
+      </button>
       <button v-if="now" type="button" class="btn quiet" @click="clear()"><AppIcon name="close" :size="16" />Clear review</button>
     </div>
+    <BatchRemoval v-if="several && context.visible" :apps="together" @close="several = false" />
     <p v-if="error" role="alert" class="care-note">{{ error }}</p>
     <p v-if="task === 'watch'" class="care-note" role="status">
       <template v-if="!installation">Take a reading first. Then run the installer yourself and come back here.</template>

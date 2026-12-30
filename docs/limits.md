@@ -79,7 +79,7 @@ Picture previews accept up to 8,388,608 bytes and PDF previews up to 20,971,520 
 | Care Check | After five minutes, check the age of the reading. Confirm personal copies within five minutes. Optional history keeps 24 sets of totals. The ignore list holds 100 sources |
 | Tidy Downloads | Up to 4,096 entries and 256 choices in about three seconds. Confirm within five minutes. Up to 2,048 outstanding records |
 | Projects at rest | Up to 25,000 entries in about five seconds. Confirm within five minutes |
-| Review copies | Up to 32 files including the keepers. Choose one keeper in each group |
+| Review copies | Up to 128 files including the keepers. Choose one keeper in each group |
 | Watch an installation | Checks about every 30 seconds for up to five minutes while open |
 | Changes this session | Up to 64 actions in this window |
 | Space Map | Up to 50,000 entries in about 1.25 seconds on the first pass, then five million in about five minutes. Each area has its own limit of 5,000 then two million entries. The home folder counts as one area on the deeper personal check. Up to 24 large entries per area. Folder view keeps up to 1,024 entries ready to open |
@@ -87,13 +87,13 @@ Picture previews accept up to 8,388,608 bytes and PDF previews up to 20,971,520 
 | Permissions on a Mac | Three personal folders and a separate check covering up to three protected folders. These results cannot verify all app data |
 | Connected drives | Up to 16 local drives when looking for apps. Locations vary by system |
 | Folder sizes | Up to 1,000,000 entries, 24 levels and about three minutes of active checking. Resume a pause within five minutes. The 100 largest top-level entries and five recent readings can be shown. Save up to 12 totals on this device |
-| Matching files in Space | Up to 100,000 entries in the first 30 seconds, 536,870,912 bytes per file and 4,294,967,296 bytes read in about 90 seconds. Up to 40 groups with 12 names each |
-| Similar pictures | Up to 64 previews of JPEG, PNG or WebP files, each up to 16,777,216 bytes |
-| Check copies in Clean up | Choose 2 to 32 files, each up to 134,217,728 bytes. Comparisons can read 536,870,912 bytes in total, including repeated reads |
+| Matching files in Space | Up to 100,000 entries in the first 30 seconds, for all folders together. 16 GB per file and 64 GB read in about 120 seconds. Up to 80 groups with 12 names each |
+| Similar pictures and videos | Up to 256 previews of JPEG, PNG, WebP or HEIC pictures (up to 64 MB each) and up to 48 videos (up to 4 GB each) |
+| Check copies in Clean up | Choose 2 to 128 files, each up to 16 GB. Comparisons can read 64 GB in total, counting both files of each pair |
 | Developer & AI tools | Up to 4,096 entries and 32 model rows per source. About three seconds for all sources |
 | Trash on Mac and Linux | Up to 20,000 entries and 24 levels in about five seconds |
-| Cache review | Up to 100,000 entries in about 15 seconds. Browser files must be at least 7 days old. Other cache files must be at least 30 days old |
-| Moves and Recovery | Up to 8,192 items per batch, 64 batches and 32,768 held items in Recovery. Each record can use up to 8,388,608 bytes. Confirm separate previews within five minutes or check again |
+| Cache review | Up to 100,000 entries in about 15 seconds. Browser files must be at least 7 days old, except a packed cache on Windows that moves as a whole. Other cache files must be at least 30 days old |
+| Moves and Recovery | Up to 32,768 items per batch, 64 batches and 65,536 held items in Recovery. Each record can use up to 8,388,608 bytes. Confirm separate previews within five minutes or check again |
 | Apps | Up to 48,000 entries in about eight seconds for the list. An app change uses a separate check of up to 6,000 entries in about 1.5 seconds. Compare up to eight apps at once |
 | App removal | Up to 16 open reviews. Confirm one app within five minutes. Check its status in the same review within one hour |
 | App leftovers | Eligible cache entries must be at least 30 days old. Eight named app layouts and a separate check for verified Flatpak installations are supported. Each move follows the same preview and Recovery limits. Permanent deletion is unavailable |
@@ -101,7 +101,8 @@ Picture previews accept up to 8,388,608 bytes and PDF previews up to 20,971,520 
 | Running apps | Each reading checks up to 16,384 processes. See ten top groups or search for a particular app |
 | Performance | Up to 32 jobs and 256 files. Sampling takes up to 30 readings about two seconds apart |
 | Maintenance panel | Refresh space estimates after five minutes. Check temporary space every 1, 5 or 15 minutes or weekly. The tab keeps the last 20 checks |
-| Background checks | Choose every 1, 5, 15, 30 or 60 minutes. Choose a low space warning, a CPU threshold of 10–100% or both. The last 20 checks stay in memory |
+| Background checks | Choose every 1, 5, 15, 30 or 60 minutes. Choose a low space warning, a CPU threshold of 10–100% or both. The last 20 checks stay in memory. The weekly check keeps up to 26 readings of free space |
+| Automatic release | Off, 7 or 30 days. It works in the background and waits until your clock has run steadily for 15 minutes. Opening Recovery deletes nothing |
 
 A slow drive can take longer. If a review is partial, choose a smaller folder or fewer files. Leaving Performance or Maintenance stops its panel timer. Optional [background checks](help.md#get-warnings-while-quirehut-is-open) replace the Maintenance timer and run while QuireHut is open.
 

@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue';
 import type { CarePlan } from '@/bindings/CarePlan';
 import { groups, keyFor, total, type eligibleRows, type PlanKind } from '@/lib/system-care/check';
-import { download } from '@/lib/system-care/cleanup/impact';
+import { consequence, download } from '@/lib/system-care/cleanup/impact';
 import { savingSettings, settings } from '@/lib/store';
 import { bytes, exact, plural } from '@/lib/format';
 import AppIcon from '@/components/AppIcon.vue';
@@ -53,8 +53,8 @@ function toggle() {
   </div>
   <template v-else>
     <div v-if="mode === 'privacy'" class="care-note">
-      Page cache at least seven days old · Only this device. Passwords, open tabs, cookies and history stay in place. Quit
-      browsers first.
+      Page cache files at least seven days old. A packed cache on Windows moves as a whole, with newer files. Only this device.
+      Passwords, open tabs, cookies and history stay in place. Quit browsers first.
     </div>
     <details v-if="covered.length || plan.limited || plan.skipped" class="coverage">
       <summary>What could not be checked?</summary>
@@ -141,15 +141,15 @@ function toggle() {
                     ? 'A build tool made this file. Your next build may take longer. Stop builds before moving it.'
                     : mode === 'leftovers'
                       ? 'A removed app used this cache. Keep it if you plan to reinstall.'
-                      : current.safety === 'Rebuilds itself'
-                        ? 'The editor can compile these scripts again.'
-                        : 'The original picture may be missing. Its preview stays protected.'
+                      : consequence(current.item.source, false, false)
           }}
         </p>
         <p v-if="current.allowed">
           Undo in Safety Net.
           {{
-            mode === 'cleanup' || mode === 'privacy' ? 'Deleting the held copy ends undo.' : 'You can only restore these files.'
+            mode === 'cleanup' || mode === 'privacy'
+              ? 'Deleting the held copy ends undo.'
+              : 'After review, you can restore these files or move them to Trash.'
           }}
         </p>
         <button

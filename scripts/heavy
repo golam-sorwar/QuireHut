@@ -3,7 +3,8 @@
 # this computer, and waits for memory before starting a queued job. The lock
 # lives outside the repository so different checkouts share one queue. It
 # releases by itself when the job ends, fails or is killed, because the lock
-# is held by an open file descriptor of this process.
+# is held by an open file descriptor of this process. A system without
+# /proc/meminfo, such as macOS, has the queue but not the wait for memory.
 
 set -u
 
@@ -22,9 +23,10 @@ exec 9>"$lock_file"
 if command -v flock >/dev/null 2>&1; then
   # Wait for the previous heavyweight job instead of failing.
   flock 9
-else
-  # Systems without flock keep only the memory gate below.
-  echo "heavy: flock is unavailable; running without the shared queue" >&2
+elif ! perl -e 'use Fcntl ":flock"; open(my $lock, ">&=", 9) or exit 1; flock($lock, LOCK_EX) or exit 1' 2>/dev/null; then
+  # macOS has no flock command. Perl takes the same lock on the same open
+  # file, so it stays with this process after Perl has ended.
+  echo "heavy: neither flock nor perl can lock; running without the shared queue" >&2
 fi
 
 # Pause new heavy jobs while memory is above the pause line, and resume by

@@ -206,6 +206,7 @@ it('switches between previews without losing linked zoom and explains the larger
     file: { name: 'pic' + width, folder: null },
     dataUrl: 'data:image/png;base64,AAAA',
     difference: 2,
+    shapes: false,
   }));
   const panel = mount(PhotoCompare, { props: { group } });
   expect(panel.text()).toContain('keeping the right photo');
