@@ -302,7 +302,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                 let status = project.status();
                 let redirected = project.take_origin_change() && project.live();
                 let visible = !t.private || (tabs.in_reader() && tabs.readers.active().id == id);
-                if project.changed() && !t.private && !status.failed {
+                if project.changed(&status) && !t.private && !status.failed {
                     if let Some(url) = &status.url {
                         library.visit(url);
                     }

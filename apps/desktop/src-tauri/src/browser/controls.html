@@ -1793,7 +1793,7 @@ function suggest(value, step = 0) {
   complete.removeAttribute('aria-label');
   const query = value.toLowerCase();
   if (query.length < 2 || /\s/.test(query) || !state?.library || state.readers?.some(reader => reader.private && reader.current)) return;
-  const match = ({url}) => url.toLowerCase().startsWith(query) || url.replace(/^https?:\/\//,'').toLowerCase().startsWith(query);
+  const match = ({url}) => url !== value && (url.toLowerCase().startsWith(query) || url.replace(/^https?:\/\//,'').toLowerCase().startsWith(query));
   const library = state.library;
   const history = library.recording ? library.history : [];
   let entry = library.bookmarks.find(match) ?? history.find(match);
@@ -1802,7 +1802,7 @@ function suggest(value, step = 0) {
     const index = choices.indexOf(previous);
     if (choices.length) entry = {url: choices[(index + step + choices.length) % choices.length]};
   }
-  if (!entry || entry.url === value) return;
+  if (!entry) return;
   complete.querySelector('span').textContent = entry.url;
   complete.title = 'Complete with ' + entry.url + ' (Right arrow). Up and Down change the suggestion.';
   complete.setAttribute('aria-label', complete.title);

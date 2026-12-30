@@ -222,12 +222,12 @@ impl Project {
     }
 
     #[cfg(feature = "project-preview")]
-    pub fn changed(&self) -> bool {
-        let loaded = self.session.changed();
-        if loaded && self.live() {
-            remember_site(&mut self.last_site.borrow_mut(), &self.status());
+    pub fn changed(&self, status: &Status) -> bool {
+        // Same-document navigation can leave a sign-in route without another load.
+        if self.live() {
+            remember_site(&mut self.last_site.borrow_mut(), status);
         }
-        loaded
+        self.session.changed()
     }
 
     #[cfg(feature = "project-preview")]
@@ -410,6 +410,16 @@ mod route_tests {
         status.failed = true;
         remember_site(&mut last, &status);
         assert_eq!(last.as_ref(), Some(&first));
+        status.failed = false;
+        for route in [
+            "https://second.example.org/signin",
+            "https://second.example.org/dashboard",
+            "https://accounts.example.org/sign-in",
+        ] {
+            status.url = Some(Url::parse(route).unwrap());
+            remember_site(&mut last, &status);
+        }
+        assert_eq!(last.as_ref().map(Url::as_str), Some("https://second.example.org/"));
         remember_site(&mut last, &Status::default());
         assert!(last.is_none());
     }

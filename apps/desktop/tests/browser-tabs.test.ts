@@ -177,6 +177,10 @@ describe('Reader keyboard navigation', () => {
     expect(el('#complete').textContent).toBe('https://example.net/docs');
     expect(address.value).toBe('exa');
     expect(sent).toEqual([]);
+    render({ library: { ...library, recording: true, history: [{ id: '37', url: 'https://example.net/docs/intro' }] } });
+    address.value = 'https://example.net/docs';
+    address.dispatchEvent(new dom.Event('input'));
+    expect(el('#complete').textContent).toBe('https://example.net/docs/intro');
     const engine = el('#engine') as HTMLSelectElement;
     engine.value = 'bing';
     engine.dispatchEvent(new dom.Event('change'));
