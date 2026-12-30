@@ -647,3 +647,80 @@ fn a_column_with_a_slicer_stays_in_its_table() {
     assert!(refused.to_string().contains("slicer"));
     whole(&sized(&source, [1, 2]).unwrap());
 }
+#[test]
+fn the_query_of_a_linked_table_goes_with_it() {
+    let source = made(&sales(), [1, 1, 4, 3], json!({"name":"Sales"})).unwrap();
+    let office = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let relation = |id: &str, kind: &str, target: &str| {
+        format!(r#"<Relationship Id="{id}" Type="{office}/{kind}" Target="{target}"/>"#)
+    };
+    let kind = "application/vnd.openxmlformats-officedocument.spreadsheetml";
+    let query = |n: usize| {
+        format!(
+            r#"<queryTable xmlns="{NS}" name="ExternalData_{n}" connectionId="1" autoFormatId="16"><queryTableRefresh nextId="4"/></queryTable>"#
+        )
+    };
+    let list = format!(
+        r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{}</Relationships>"#,
+        relation("rId1", "queryTable", "../queryTables/queryTable1.xml")
+    );
+    let source = with(
+        &source,
+        &[
+            (
+                TYPES,
+                "</Types>",
+                &format!(
+                    r#"<Override PartName="/xl/queryTables/queryTable1.xml" ContentType="{kind}.queryTable+xml"/><Override PartName="/xl/queryTables/queryTable2.xml" ContentType="{kind}.queryTable+xml"/><Override PartName="/xl/connections.xml" ContentType="{kind}.connections+xml"/>"#
+                ),
+            ),
+            (
+                "xl/_rels/workbook.xml.rels",
+                "</Relationships>",
+                &relation("rC", "connections", "connections.xml"),
+            ),
+            // Cells that are filled without a table have a query of their own.
+            (
+                "xl/worksheets/_rels/sheet1.xml.rels",
+                "</Relationships>",
+                &relation("rQ", "queryTable", "../queryTables/queryTable2.xml"),
+            ),
+            (
+                INDEX,
+                "<calcPr",
+                r#"<definedNames><definedName name="ExternalData_1" localSheetId="0" hidden="1">Data!$A$1:$C$4</definedName><definedName name="ExternalData_2" localSheetId="0" hidden="1">Data!$A$6:$C$6</definedName></definedNames>"#,
+            ),
+            (
+                "xl/tables/table1.xml",
+                r#"totalsRowShown="0""#,
+                r#"tableType="queryTable" "#,
+            ),
+        ],
+        &[
+            ("xl/tables/_rels/table1.xml.rels", &list),
+            ("xl/queryTables/queryTable1.xml", &query(1)),
+            ("xl/queryTables/queryTable2.xml", &query(2)),
+            (
+                "xl/connections.xml",
+                &format!(
+                    r#"<connections xmlns="{NS}"><connection id="1" name="Orders" type="5" refreshedVersion="8"/></connections>"#
+                ),
+            ),
+        ],
+    );
+    whole(&source);
+    assert_eq!(store(&source).aside_summary(&[])["tables"]["list"][0]["linked"], true);
+    let gone = steps(&source, "Data", json!([{"op":"dropTable","table":"Sales"}])).unwrap();
+    whole(&gone);
+    let files = super::advanced_tests::parts_of(&gone);
+    let queries: Vec<_> = files.keys().filter(|n| n.contains("queryTable")).collect();
+    assert_eq!(queries, ["xl/queryTables/queryTable2.xml"]);
+    assert!(!files.keys().any(|n| n.starts_with("xl/tables/")));
+    // The connection belongs to the workbook, and the other cells still use it.
+    assert_eq!(
+        files["xl/connections.xml"],
+        super::advanced_tests::parts_of(&source)["xl/connections.xml"]
+    );
+    assert!(!files[INDEX].contains("ExternalData_1") && files[INDEX].contains("ExternalData_2"));
+    assert_eq!(store(&gone).value(1, 0), "Ann");
+}

@@ -61,7 +61,7 @@ it('takes a new size only from the heading row down', async () => {
   expect(button([2, 1, 9, 4])!.text()).toBe('Change to A2:D9');
   expect(button([2, 1, 9, 4], { totals: true })).toBeUndefined();
 });
-it('says that the slicers of Excel go with their table', () => {
+it('says that slicers of Excel and a link to a source go with their table', () => {
   const said = (more = {}) =>
     panel([3, 2, 3, 2], [table(more)])
       .findAll('.hint')
@@ -70,5 +70,8 @@ it('says that the slicers of Excel go with their table', () => {
   expect(said()).toBe('Contents and own formats stay. The colours of the table go.');
   expect(said({ slicers: true })).toBe(
     'Contents and own formats stay. The colours of the table go, and so do its slicers from Excel.',
+  );
+  expect(said({ linked: true })).toBe(
+    'Contents and own formats stay. The colours of the table go. The link to its source goes too, so Excel no longer refreshes the cells.',
   );
 });

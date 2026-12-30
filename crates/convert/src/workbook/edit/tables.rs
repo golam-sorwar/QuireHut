@@ -487,7 +487,7 @@ pub(super) fn create(
                 ));
             }
             changed.insert(sheet.to_owned(), patch(&src, vec![(filter.range(), String::new())])?);
-            unfiltered(book, changed, sheet)?;
+            unnamed(book, changed, sheet, "_xlnm._FilterDatabase")?;
         }
     }
     let (names, words) = headings(book, changed, sheet, [a, b, d], shown, &[])?;
@@ -557,8 +557,9 @@ pub(super) fn create(
     changed.insert(sheet.to_owned(), next);
     Ok(())
 }
-/// Takes away the hidden name that Excel keeps for the filter of a sheet.
-fn unfiltered(book: &mut Book, changed: &mut Changed, sheet: &str) -> Result<()> {
+/// Takes away a name that Excel keeps for itself on a sheet, such as the one for its filter. One that a person can see
+/// stays.
+fn unnamed(book: &mut Book, changed: &mut Changed, sheet: &str, name: &str) -> Result<()> {
     let place = book.sheets.iter().position(|(_, p)| p == sheet).ok_or_else(missing)?;
     let index = part(book, changed, metadata::INDEX)?;
     let doc = tree(&index)?;
@@ -566,8 +567,8 @@ fn unfiltered(book: &mut Book, changed: &mut Changed, sheet: &str) -> Result<()>
         return Ok(());
     };
     let own = |n: &El| {
-        n.at("name")
-            .is_some_and(|n| n.eq_ignore_ascii_case("_xlnm._FilterDatabase"))
+        n.at("name").is_some_and(|n| n.eq_ignore_ascii_case(name))
+            && (name.starts_with("_xlnm.") || n.at("hidden").is_some_and(on))
             && n.at("localSheetId").and_then(|i| i.parse().ok()) == Some(place)
     };
     let gone: Vec<_> = list.kids("definedName").filter(own).map(|n| n.range()).collect();
@@ -783,6 +784,33 @@ fn unsliced(book: &mut Book, changed: &Changed, root: El, columns: &[El]) -> Res
     }
     Ok(())
 }
+/// Takes away the query that fills a table. The connection it uses belongs to the workbook and stays.
+fn unlinked(book: &mut Book, changed: &mut Changed, sheet: &str, table: &str) -> Result<Vec<String>> {
+    let (_, rels) = beside_sheet(book, changed, table)?;
+    let mut removed = vec![];
+    for rel in tree(&rels)?.root_element().kids("Relationship") {
+        if !rel.at("Type").is_some_and(|t| t.ends_with("/queryTable")) {
+            continue;
+        }
+        let path = full(rel.at("Target").ok_or_else(unsupported)?)?;
+        // One that is damaged goes all the same.
+        let src = part(book, changed, &path).unwrap_or_default();
+        let name = tree(&src)
+            .ok()
+            .and_then(|d| Some(d.root_element().at("name")?.to_owned()));
+        if let Some(name) = name {
+            let cells = Table {
+                name,
+                ..Default::default()
+            };
+            if !used(book, changed, &cells, &[])? {
+                unnamed(book, changed, sheet, &cells.name)?;
+            }
+        }
+        removed.extend(forget(book, changed, &path)?);
+    }
+    Ok(removed)
+}
 /// Makes ordinary cells of a table. Their contents stay. Gives back the parts that are no longer in the workbook.
 pub(super) fn remove(book: &mut Book, changed: &mut Changed, sheet: &str, name: &str) -> Result<Vec<String>> {
     let own = found(book, changed, sheet, name)?;
@@ -824,6 +852,7 @@ pub(super) fn remove(book: &mut Book, changed: &mut Changed, sheet: &str, name: 
         .at("id")
         .and_then(|i| i.trim().parse().ok());
     let mut removed = slicers::remove(book, changed, number.ok_or_else(unsupported)?)?;
+    removed.extend(unlinked(book, changed, sheet, &own.path)?);
     removed.extend(forget(book, changed, &own.path)?);
     Ok(removed)
 }
