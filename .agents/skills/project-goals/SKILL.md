@@ -23,10 +23,11 @@ Write down one to three criteria that decide success. Each has a starting value,
 
 - **Startup, idle use, first page, memory, cancelling:** "Performance targets" in the [specification notes](../../../docs/specification-notes.md). Earlier values are in [performance](../../../docs/performance.md), and how they were measured is in [benchmarks](../../../docs/benchmarks.md).
 - **Engine speed and memory:** `node scripts/measure.mjs`, with `--sheets` for spreadsheets and `--long` for growth over time. For Browser, `scripts/measure-browser.py`.
-- **Download and module size:** `node scripts/size-guard.mjs` against `packaging/size-baseline.json`. Growth over the limit needs a written reason. Do not run `--update` to make it pass.
+- **Built page size:** `node scripts/size-guard.mjs` after `pnpm build`, against `packaging/size-baseline.json`. Growth over the limit needs a written reason. Do not run `--update` to make it pass.
+- **Installer size:** the same script with `--package <folder> --target <name> --allow-missing-baseline`, on the installers from before and after. No installer baseline is stored, so a pass proves nothing. Compare the two totals yourself.
 - **Large files:** [limits reference](../../../docs/limits-reference.md) and the `workbook-million` workflow.
 - **Recovery and queues:** `crates/broker/tests/queue.rs` and the tests beside the changed code.
 - **Output quality and compatibility:** an independent reader, [formats](../../../docs/formats.md) and the [limitations reference](../../../docs/limitations-reference.md).
-- **Ease of use and accessibility:** steps to finish the task before and after, and the `studio-design` and `workspace-keys` workflows.
+- **Ease of use and accessibility:** steps to finish the task before and after, and the `access`, `studio-design` and `workspace-keys` workflows.
 - **Upkeep and growth:** new dependencies, duplicated parts and places that must change for the next similar feature.
 - **Privacy and connections:** `node scripts/test-offline.mjs`. Only a network trace can rule out short connection attempts.
