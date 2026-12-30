@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{ChildStdin, Command, Stdio};
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     mpsc, Arc, Mutex,
 };
 use std::time::Duration;
@@ -338,6 +338,7 @@ pub struct DesktopFeatures {
     root: std::path::PathBuf,
     session: Mutex<Option<Session>>,
     closing: AtomicBool,
+    recovery_generation: AtomicU64,
 }
 impl DesktopFeatures {
     pub fn new(root: std::path::PathBuf) -> Self {
@@ -346,6 +347,7 @@ impl DesktopFeatures {
             root,
             session: Mutex::default(),
             closing: AtomicBool::new(false),
+            recovery_generation: AtomicU64::new(0),
         }
     }
     pub fn browser_ready(&self) -> bool {
@@ -448,16 +450,21 @@ impl DesktopFeatures {
         lifetime(&self.root)
     }
 
-    pub fn receipt(&self, receipt: &serde_json::Value) {
+    pub fn recovery_generation(&self) -> u64 {
+        self.recovery_generation.load(Ordering::Acquire)
+    }
+
+    pub fn receipt(&self, receipt: &serde_json::Value, generation: u64) {
         let (Some(id), Some(revision)) = (receipt["id"].as_str(), receipt["revision"].as_u64()) else {
             return;
         };
         if id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()) {
             if let Ok(mut slot) = self.session.try_lock() {
                 if let Some(live) = slot.as_mut() {
+                    // A settings change can clear Studio recovery while its reply is in flight.
                     let kind = match receipt["durable"].as_bool() {
-                        Some(true) => "durable",
-                        Some(false) => "opened",
+                        Some(true) if generation == self.recovery_generation() => "durable",
+                        Some(_) => "opened",
                         None => "refused",
                     };
                     let _ = writeln!(live.input, "{kind}:{id}:{revision}");
@@ -478,10 +485,14 @@ impl DesktopFeatures {
         if slot.as_ref().is_some_and(|live| live.exited.try_recv().is_ok()) {
             *slot = None;
         }
-        let Some(live) = slot.as_mut() else {
-            return broker.run(command);
-        };
         let before = broker.keeps_unsaved();
+        let Some(live) = slot.as_mut() else {
+            let result = broker.run(command);
+            if before != broker.keeps_unsaved() {
+                self.recovery_generation.fetch_add(1, Ordering::Release);
+            }
+            return result;
+        };
         let appearance = broker.appearance();
         let disabling =
             before && matches!(&command, ff_broker::Command::SetSettings { settings, .. } if !settings.keep_unsaved);
@@ -491,6 +502,9 @@ impl DesktopFeatures {
                 .map_err(|_| FfError::invalid(STOP_ERROR))?;
         }
         let result = broker.run(command);
+        if disabling || before != broker.keeps_unsaved() {
+            self.recovery_generation.fetch_add(1, Ordering::Release);
+        }
         if broker.keeps_unsaved() && (!before || disabling) {
             live.input
                 .write_all(b"recovery-on\n")

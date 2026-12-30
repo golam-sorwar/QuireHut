@@ -60,7 +60,9 @@ pub(super) struct Pad {
     store: Option<DraftStore>,
     enabled: bool,
     sent: Option<Draft>,
-    durable: bool,
+    // None until sent under the current recovery preference. Keep the transfer
+    // ID for retries even when the old receipt can no longer authorise removal.
+    durable: Option<bool>,
     // Opening a store, even on a save retry, does not grant permission to
     // replace or discard a record the toolbar has not reconciled yet.
     reconciled: Option<(u64, String)>,
@@ -68,6 +70,9 @@ pub(super) struct Pad {
 
 impl Pad {
     pub(super) fn configure(&mut self, root: Option<&Path>, enabled: bool) -> Result<()> {
+        if enabled != self.enabled {
+            self.durable = None;
+        }
         self.enabled = enabled;
         if !enabled || self.store.is_none() {
             self.reconciled = None;
@@ -125,19 +130,22 @@ impl Pad {
                 .and_then(DraftStore::saved)
                 .filter(|_| self.reconciled.is_some());
             self.sent = Some(Draft::for_edit(revision, text, saved)?);
-            self.durable = false;
         }
         let sent = self.sent.as_ref().ok_or(CHANGED)?;
+        self.durable = Some(false);
         crate::browser_process::encode_draft(text, &sent.transfer_id, revision)
     }
 
     pub(super) fn receipt(&mut self, id: &str, revision: u64, durable: bool) -> bool {
+        let Some(confirmed) = &mut self.durable else {
+            return false;
+        };
         if self
             .sent
             .as_ref()
             .is_some_and(|d| d.revision == revision && d.transfer_id == id)
         {
-            self.durable |= durable;
+            *confirmed = durable && self.enabled;
             return true;
         }
         false
@@ -145,7 +153,7 @@ impl Pad {
 
     pub(super) fn acknowledge(&mut self, revision: u64) -> Result<()> {
         if let (Some(store), Some(sent)) = (&mut self.store, &self.sent) {
-            if self.durable && sent.revision == revision && store.saved() == Some(sent) {
+            if self.durable == Some(true) && sent.revision == revision && store.saved() == Some(sent) {
                 return self.discard(revision);
             }
         }
@@ -436,14 +444,20 @@ mod tests {
         let mut pad = Pad::default();
         pad.configure(Some(&dir), true).unwrap();
         pad.save(Some(&dir), 1, "A").unwrap();
-        pad.send(1, "A").unwrap();
+        let frame = pad.send(1, "A").unwrap();
         let id = read(&dir).unwrap().unwrap().transfer_id;
+        assert!(pad.receipt(&id, 1, true));
         pad.configure(Some(&dir), false).unwrap();
         pad.save(Some(&dir), 2, "B").unwrap();
         pad.configure(Some(&dir), true).unwrap();
         pad.discard(0).unwrap();
         pad.discard(1).unwrap();
-        assert!(pad.receipt(&id, 1, true));
+        pad.reconcile(1, id.clone());
+        pad.acknowledge(1).unwrap();
+        assert_eq!(read(&dir).unwrap().unwrap().text, "A");
+        assert!(!pad.receipt(&id, 1, true));
+        assert_eq!(pad.send(1, "A").unwrap(), frame);
+        assert!(pad.receipt(&id, 1, false));
         pad.acknowledge(1).unwrap();
         assert_eq!(read(&dir).unwrap().unwrap().text, "A");
 

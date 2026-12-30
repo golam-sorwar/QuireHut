@@ -58,6 +58,7 @@ async fn call(
         return Err(FfError::invalid("installing update"));
     }
     let broker = app.inner().clone();
+    let generation = features.recovery_generation();
     let result = if command["do"] == "setSettings" {
         let browser = features.inner().clone();
         let settings = serde_json::from_value(command).map_err(|_| FfError::invalid("command"))?;
@@ -70,14 +71,14 @@ async fn call(
             .flatten();
         run(broker, command).await.inspect_err(|_| {
             if let Some(transfer) = transfer {
-                features.receipt(&transfer);
+                features.receipt(&transfer, generation);
             }
         })
     };
     match result? {
         Reply::Json(v) => {
             if let Some(receipt) = v.get("receipt") {
-                features.receipt(receipt);
+                features.receipt(receipt, generation);
             }
             Ok(v)
         }

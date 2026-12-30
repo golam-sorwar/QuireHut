@@ -44,7 +44,7 @@ enum BrowserStatus {
     Ready,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 struct Choices {
     schema: u8,
@@ -54,7 +54,6 @@ struct Choices {
     sample_guide: State,
 }
 
-#[derive(Clone)]
 struct Record {
     choices: Choices,
     payload: Vec<u8>,
@@ -87,6 +86,10 @@ impl Record {
     }
 
     fn read(path: &Path) -> Result<Self, String> {
+        Self::decode(&Self::bytes(path)?)
+    }
+
+    fn bytes(path: &Path) -> Result<Vec<u8>, String> {
         let metadata = fs::symlink_metadata(path).map_err(|_| DAMAGED)?;
         if !metadata.is_file() || linked(&metadata) || metadata.len() > MAX_RECORD as u64 {
             return Err(DAMAGED.into());
@@ -95,10 +98,14 @@ impl Record {
         File::open(path)
             .and_then(|file| file.take(MAX_RECORD as u64 + 1).read_to_end(&mut bytes))
             .map_err(|_| UNAVAILABLE)?;
-        if bytes.len() < HEADER || bytes.len() > MAX_RECORD {
+        if bytes.len() > MAX_RECORD {
             return Err(DAMAGED.into());
         }
-        let mut choices: Choices = serde_json::from_slice(&bytes[..HEADER]).map_err(|_| DAMAGED)?;
+        Ok(bytes)
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self, String> {
+        let mut choices: Choices = serde_json::from_slice(bytes.get(..HEADER).ok_or(DAMAGED)?).map_err(|_| DAMAGED)?;
         if choices.schema != 1
             || choices.version.is_empty()
             || !matches!(choices.browser, State::Ready | State::Disabled)
@@ -113,7 +120,7 @@ impl Record {
         }
         Ok(Self {
             choices,
-            payload: bytes.split_off(HEADER),
+            payload: bytes[HEADER..].to_vec(),
         })
     }
 
@@ -124,10 +131,14 @@ impl Record {
         }
         bytes.resize(HEADER, b' ');
         bytes.extend_from_slice(&self.payload);
+        Self::replace(dir, &bytes)
+    }
+
+    fn replace(dir: &Path, bytes: &[u8]) -> Result<(), String> {
         let mut stage = tempfile::NamedTempFile::new_in(dir).map_err(|_| WRITE_ERROR)?;
         let mut check = Vec::with_capacity(bytes.len());
         stage
-            .write_all(&bytes)
+            .write_all(bytes)
             .and_then(|()| stage.as_file().sync_all())
             .and_then(|()| stage.rewind())
             .and_then(|()| stage.as_file().take(bytes.len() as u64 + 1).read_to_end(&mut check))
@@ -251,18 +262,18 @@ impl Registry {
                 return Err(UNAVAILABLE.into());
             }
         }
-        let before = Record::read(&dir.join(FILE))?;
+        // Reset can repair a damaged record. Preserve its exact bytes for rollback.
+        let before = Record::bytes(&dir.join(FILE))?;
         let next = if reset {
             Record::fresh()
         } else {
-            let mut next = before.clone();
+            let mut next = Record::decode(&before)?;
             next.change("browser", "disable")?;
             next
         };
         next.write(&dir)?;
         if let Err(error) = commit() {
-            before
-                .write(&dir)
+            Record::replace(&dir, &before)
                 .map_err(|_| "Browser did not confirm closing. Check your feature settings before continuing.")?;
             return Err(error.into());
         }
@@ -539,6 +550,20 @@ mod tests {
         fs::rename(dir, &other).unwrap();
         symlink(&other, dir).unwrap();
         assert!(registry.status().is_err());
+    }
+
+    #[test]
+    fn a_running_browser_can_reset_a_damaged_record_and_cancel_without_changing_it() {
+        let (_home, registry, file) = setup();
+        fs::write(&file, b"{").unwrap();
+        assert_eq!(
+            registry.close_browser(true, || Err("cancelled")).err().as_deref(),
+            Some("cancelled")
+        );
+        assert_eq!(fs::read(&file).unwrap(), b"{");
+        registry.close_browser(true, || Ok(())).unwrap();
+        assert_eq!(registry.status().unwrap().guide_text, Some(GUIDE));
+        assert!(!registry.browser_ready());
     }
 
     #[test]
