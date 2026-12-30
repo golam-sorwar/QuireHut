@@ -192,10 +192,12 @@ export function hasMarks(state: MarkState): boolean {
   return markCount(state) > 0;
 }
 
-/** Serialises marks in the broker's `MarkPlan` format for `marks.json`. */
-export function serialiseMarks(state: MarkState): string {
+/** Serialises marks in the broker's `MarkPlan` format for `marks.json`, including real picture size. */
+export function serialiseMarks(state: MarkState, width = 0, height = 0): string {
   const plan: MarkPlan = {
     version: MARKS_VERSION,
+    width: Number.isFinite(width) && width > 0 ? Math.round(width) : 0,
+    height: Number.isFinite(height) && height > 0 ? Math.round(height) : 0,
     operations: buildMarkOperations(state).slice(0, MAX_MARKS),
   };
   return JSON.stringify(plan);

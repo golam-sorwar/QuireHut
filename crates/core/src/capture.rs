@@ -295,21 +295,26 @@ impl PointerEntry {
     }
 }
 
-/// Picture marks made on a still capture.
+/// Picture marks made on a still capture. `width` and `height` record the exact pixel
+/// dimensions of the original picture the marks were placed against.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
 #[ts(export)]
 pub struct MarkPlan {
     pub version: u32,
+    pub width: u32,
+    pub height: u32,
     pub operations: Vec<Operation>,
 }
 impl MarkPlan {
     pub fn check(&self) -> Result<()> {
-        if self.operations.len() <= MAX_MARKS {
-            Ok(())
-        } else {
-            Err(FfError::invalid("too many marks"))
+        if self.operations.len() > MAX_MARKS {
+            return Err(FfError::invalid("too many marks"));
         }
+        if !self.operations.is_empty() && (self.width == 0 || self.height == 0) {
+            return Err(FfError::invalid("marks are missing picture dimensions"));
+        }
+        Ok(())
     }
 }
 
@@ -739,6 +744,8 @@ mod tests {
         });
         round(MarkPlan {
             version: 1,
+            width: 100,
+            height: 80,
             operations: vec![Operation::Crop {
                 x: 0,
                 y: 0,
@@ -787,6 +794,9 @@ mod tests {
         ];
         assert!(mark.check().is_err());
         mark.operations.pop();
+        assert!(mark.check().is_err(), "marks without width/height must be refused");
+        mark.width = 100;
+        mark.height = 80;
         assert!(mark.check().is_ok());
 
         let mut studio = StudioPlan::default();

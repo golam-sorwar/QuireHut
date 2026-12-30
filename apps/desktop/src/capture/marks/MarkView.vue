@@ -48,7 +48,8 @@ function isSafeTake(value: string): boolean {
   return value.length > 0 && value.length <= 200 && !value.includes('/') && !value.includes('\\') && !value.includes('..');
 }
 
-const previewSrc = computed(() => (isSafeTake(props.take) ? mediaUrl(`take/${props.take}/preview`) : ''));
+// Edit against the full-resolution original so saved marks do not obscure what sits beneath them.
+const previewSrc = computed(() => (isSafeTake(props.take) ? mediaUrl(`take/${props.take}/original`) : ''));
 
 const history = createMarkHistory(parseMarks(props.initialMarks));
 const state = ref<MarkState>(history.current());
@@ -66,8 +67,9 @@ const fill = ref(false);
 const opacity = ref(1);
 const selected = ref<MarkSelection>(null);
 
-const imageWidth = ref(1000);
-const imageHeight = ref(1000);
+const imageWidth = ref(0);
+const imageHeight = ref(0);
+const imageLoaded = ref(false);
 
 function syncHistoryFlags() {
   canUndo.value = history.canUndo();
@@ -162,12 +164,17 @@ function onImageLoad(event: Event) {
   if (img.naturalWidth > 0 && img.naturalHeight > 0) {
     imageWidth.value = img.naturalWidth;
     imageHeight.value = img.naturalHeight;
+    imageLoaded.value = true;
   }
 }
 
 async function save() {
   if (saving.value) return;
-  const json = serialiseMarks(state.value);
+  if (!imageLoaded.value || imageWidth.value <= 0 || imageHeight.value <= 0) {
+    errorText.value = 'Wait for the full picture to load before saving marks.';
+    return;
+  }
+  const json = serialiseMarks(state.value, imageWidth.value, imageHeight.value);
   saving.value = true;
   errorText.value = '';
   try {

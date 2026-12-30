@@ -2,6 +2,7 @@
 import type { Operation } from "./Operation";
 
 /**
- * Picture marks made on a still capture.
+ * Picture marks made on a still capture. `width` and `height` record the exact pixel
+ * dimensions of the original picture the marks were placed against.
  */
-export type MarkPlan = { version: number, operations: Array<Operation>, };
+export type MarkPlan = { version: number, width: number, height: number, operations: Array<Operation>, };

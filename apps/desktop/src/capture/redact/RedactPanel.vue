@@ -42,6 +42,9 @@ const selectedCount = computed(() => props.boxes.filter((box) => box.selected).l
 const showNotice = computed(() => shouldShowOriginalNotice(props.noticeDismissed, hasHidden.value));
 
 function safeLabel(box: RedactBox): string {
+  if (box.id.startsWith('saved-') && /^Area at \d+, \d+ \(\d+ × \d+ px\)$/.test(box.label)) {
+    return box.label;
+  }
   return Object.prototype.hasOwnProperty.call(REDACT_LABELS, box.kind) ? REDACT_LABELS[box.kind] : 'Private detail';
 }
 

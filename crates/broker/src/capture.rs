@@ -306,6 +306,8 @@ struct TakeManifest {
     #[serde(default)]
     label: String,
     #[serde(default)]
+    marks_version: u64,
+    #[serde(default)]
     bookmarks: Vec<u64>,
     #[serde(default)]
     lost_segments: Vec<u32>,
@@ -761,6 +763,49 @@ impl Broker {
         let _ = self.make_take_preview(folder, made, output);
     }
 
+    /// The raw full-resolution picture for MarkView editing only (never for sharing/pins/cards).
+    pub(crate) fn take_original_path(&self, take: &str) -> Option<PathBuf> {
+        let (_first, made, folder) = self.taken_file(take).ok()?;
+        if made != Made::Png {
+            return None;
+        }
+        let (raw_output, _lost) = self.resolve_output(&folder, made).ok()?;
+        raw_output.is_file().then_some(raw_output)
+    }
+
+    /// The full-resolution marked picture (sharp for pins and live Frame preview).
+    /// Fails closed (returns None) when marks exist without matching dimensions or marked.png.
+    pub(crate) fn take_picture_path(&self, take: &str) -> Option<PathBuf> {
+        let (_first, made, folder) = self.taken_file(take).ok()?;
+        if made != Made::Png {
+            return None;
+        }
+        let (raw_output, _lost) = self.resolve_output(&folder, made).ok()?;
+        let marks_path = folder.join(NoteKind::Marks.filename());
+        if marks_path.is_file() {
+            let marks_raw = note_bytes(&folder, NoteKind::Marks)?;
+            let plan: MarkPlan = serde_json::from_slice(&marks_raw).ok()?;
+            plan.check().ok()?;
+            if !plan.operations.is_empty() {
+                let (rw, rh) = image::image_dimensions(&raw_output).ok()?;
+                if plan.width != rw || plan.height != rh {
+                    return None;
+                }
+                let marked_path = folder.join("marked.png");
+                if !marked_path.is_file() {
+                    return None;
+                }
+                let marks_mtime = fs::metadata(&marks_path).ok()?.modified().ok()?;
+                let marked_mtime = fs::metadata(&marked_path).ok()?.modified().ok()?;
+                if marked_mtime < marks_mtime {
+                    return None;
+                }
+                return Some(marked_path);
+            }
+        }
+        raw_output.is_file().then_some(raw_output)
+    }
+
     /// The small stored preview of one take, served only when it is a whole picture.
     /// Never serves a stale unmarked preview when marks exist for the take.
     pub(crate) fn take_preview_path(&self, take: &str) -> Option<PathBuf> {
@@ -770,7 +815,14 @@ impl Broker {
         if marks_path.is_file() {
             let marks_raw = note_bytes(&folder, NoteKind::Marks)?;
             let plan: MarkPlan = serde_json::from_slice(&marks_raw).ok()?;
+            plan.check().ok()?;
             if !plan.operations.is_empty() {
+                let (_first, made, _) = self.taken_file(take).ok()?;
+                let (raw_output, _lost) = self.resolve_output(&folder, made).ok()?;
+                let (rw, rh) = image::image_dimensions(&raw_output).ok()?;
+                if plan.width != rw || plan.height != rh {
+                    return None;
+                }
                 if !folder.join("marked.png").is_file() {
                     return None;
                 }
@@ -842,6 +894,11 @@ impl Broker {
             let _ = fs::remove_file(&marked_path);
             return Ok(raw_output.to_path_buf());
         }
+        let (real_w, real_h) = image::image_dimensions(raw_output)
+            .map_err(|_| FfError::damaged("the picture dimensions could not be read"))?;
+        if plan.width != real_w || plan.height != real_h {
+            return Err(FfError::invalid("the saved marks do not match this picture size"));
+        }
         let temp = folder.join(format!(".marked-{}.png", ff_jobs::id()));
         let rendered = self.render_ops_with_worker(folder, made, raw_output, &plan.operations, &temp);
         if let Err(err) = rendered {
@@ -862,6 +919,10 @@ impl Broker {
         if permanent {
             let _ = fs::remove_file(&marks_path);
             let _ = fs::remove_file(&marked_path);
+            if let Some(mut manifest) = read_manifest(folder) {
+                manifest.marks_version = manifest.marks_version.saturating_add(1);
+                let _ = write_manifest(folder, &manifest);
+            }
         }
         let _ = self.make_take_preview(folder, made, &target);
         Ok(target)
@@ -1137,6 +1198,7 @@ impl Broker {
             width,
             height,
             label: label.unwrap_or_default(),
+            marks_version: 0,
             bookmarks: Vec::new(),
             lost_segments: Vec::new(),
             saved_name: None,
@@ -1182,6 +1244,7 @@ impl Broker {
             width: 0,
             height: 0,
             label: label.unwrap_or_default(),
+            marks_version: 0,
             bookmarks: Vec::new(),
             lost_segments: Vec::new(),
             saved_name: None,
@@ -1261,6 +1324,7 @@ impl Broker {
                     width: 0,
                     height: 0,
                     label: label.unwrap_or_default(),
+                    marks_version: 0,
                     bookmarks: Vec::new(),
                     lost_segments: Vec::new(),
                     saved_name: None,
@@ -1293,6 +1357,7 @@ impl Broker {
                     width: 0,
                     height: 0,
                     label: String::new(),
+                    marks_version: 0,
                     bookmarks: Vec::new(),
                     lost_segments: Vec::new(),
                     saved_name: None,
@@ -1552,6 +1617,7 @@ impl Broker {
                                 "width": manifest.width,
                                 "height": manifest.height,
                                 "label": manifest.label,
+                                "marksVersion": manifest.marks_version,
                                 "bookmarks": manifest.bookmarks,
                                 "lostSegments": manifest.lost_segments,
                                 "savedName": manifest.saved_name,
@@ -1662,6 +1728,18 @@ impl Broker {
                         serde_json::to_vec(&value).map_err(|_| FfError::invalid("the take file is not valid"))?
                     }
                 };
+                if kind == NoteKind::Words {
+                    let expected = read_manifest(&folder).map(|m| m.marks_version).unwrap_or(0);
+                    let got = serde_json::from_slice::<serde_json::Value>(&payload)
+                        .ok()
+                        .and_then(|v| v.get("marksVersion").and_then(|n| n.as_u64()));
+                    if expected > 0 && got != Some(expected) {
+                        return Err(FfError::InputChanged);
+                    }
+                    if got.is_some_and(|v| v != expected) {
+                        return Err(FfError::InputChanged);
+                    }
+                }
                 if kind == NoteKind::Marks {
                     check_note(kind, &payload)?;
                     let plan: MarkPlan =
@@ -1671,6 +1749,11 @@ impl Broker {
                     if made == Made::Png {
                         let (raw_output, _lost) = self.resolve_output(&folder_check, made)?;
                         if !plan.operations.is_empty() {
+                            let (real_w, real_h) = image::image_dimensions(&raw_output)
+                                .map_err(|_| FfError::damaged("the picture dimensions could not be read"))?;
+                            if plan.width != real_w || plan.height != real_h {
+                                return Err(FfError::invalid("the marks do not match this picture size"));
+                            }
                             let temp = folder_check.join(format!(".marked-{}.png", ff_jobs::id()));
                             if let Err(err) =
                                 self.render_ops_with_worker(&folder_check, made, &raw_output, &plan.operations, &temp)
@@ -1680,15 +1763,27 @@ impl Broker {
                             }
                             fs::rename(&temp, folder_check.join("marked.png"))?;
                             write_note(&folder, kind, &payload)?;
+                            let mut version = 1u64;
+                            if let Some(mut manifest) = read_manifest(&folder) {
+                                manifest.marks_version = manifest.marks_version.saturating_add(1);
+                                version = manifest.marks_version;
+                                let _ = write_manifest(&folder, &manifest);
+                            }
                             let _ = fs::remove_file(folder.join(NoteKind::Words.filename()));
                             let _ = self.make_take_preview(&folder, made, &folder.join("marked.png"));
-                            return Ok(serde_json::Value::Null);
+                            return Ok(serde_json::json!({ "marksVersion": version }));
                         } else {
                             let _ = fs::remove_file(folder.join("marked.png"));
                             write_note(&folder, kind, &payload)?;
+                            let mut version = 1u64;
+                            if let Some(mut manifest) = read_manifest(&folder) {
+                                manifest.marks_version = manifest.marks_version.saturating_add(1);
+                                version = manifest.marks_version;
+                                let _ = write_manifest(&folder, &manifest);
+                            }
                             let _ = fs::remove_file(folder.join(NoteKind::Words.filename()));
                             let _ = self.make_take_preview(&folder, made, &raw_output);
-                            return Ok(serde_json::Value::Null);
+                            return Ok(serde_json::json!({ "marksVersion": version }));
                         }
                     }
                 }

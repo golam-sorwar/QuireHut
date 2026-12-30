@@ -638,6 +638,7 @@ fn take_json_keeps_the_same_fields_after_extra_files_are_saved() {
             "label",
             "lostSegments",
             "made",
+            "marksVersion",
             "runId",
             "savedName",
             "schema",
@@ -1123,6 +1124,8 @@ fn marks_and_solid_covers_apply_to_save_copy_preview_words_and_flatten() {
     // Save a solid black cover through the real note/marks command.
     let plan = json!({
         "version": 1,
+        "width": 64,
+        "height": 48,
         "operations": [{
             "op": "obscure",
             "areas": [{ "x": 16, "y": 12, "w": 28, "h": 16 }],
@@ -1213,5 +1216,176 @@ fn marks_and_solid_covers_apply_to_save_copy_preview_words_and_flatten() {
             secret_rgb,
             "secret pixel survived permanent flatten at ({x}, {y})"
         );
+    }
+}
+
+#[test]
+fn marks_at_2880x1800_cover_every_exit_reject_wrong_size_and_block_late_words() {
+    let a = App::new();
+    let (full_w, full_h) = (2880u32, 1800u32);
+    let secret_rgb = [213u8, 37, 149];
+    let (sx, sy, sw, sh) = (1440u32, 900u32, 480u32, 300u32);
+
+    let mut img = RgbaImage::from_pixel(full_w, full_h, Rgba([255, 255, 255, 255]));
+    for y in sy..(sy + sh) {
+        for x in sx..(sx + sw) {
+            img.put_pixel(x, y, Rgba([secret_rgb[0], secret_rgb[1], secret_rgb[2], 255]));
+        }
+    }
+    let mut raw_png = Vec::new();
+    img.write_to(&mut std::io::Cursor::new(&mut raw_png), image::ImageFormat::Png)
+        .unwrap();
+
+    let (take, folder) = a.b.begin_native_take("png", Some("HiRes".into())).unwrap();
+    std::fs::write(folder.join("Screen picture.png"), &raw_png).unwrap();
+    a.b.finish_native_take(&take, vec![]).unwrap();
+
+    let count_secret =
+        |buf: &RgbaImage| -> usize { buf.pixels().filter(|px| [px[0], px[1], px[2]] == secret_rgb).count() };
+
+    // Original route serves full 2880x1800 unmarked image for MarkView editing.
+    let orig_reply = a.b.preview(&format!("take/{take}/original"), None, false).unwrap();
+    let orig_img = image::load_from_memory(&orig_reply.data).unwrap().to_rgba8();
+    assert_eq!(orig_img.dimensions(), (full_w, full_h));
+    assert_eq!(count_secret(&orig_img), (sw * sh) as usize);
+
+    // Reject preview-sized (480x300) and dimension-less MarkPlans on note.
+    let preview_sized = json!({
+        "version": 1,
+        "width": 480,
+        "height": 300,
+        "operations": [{
+            "op": "obscure",
+            "areas": [{ "x": 240, "y": 150, "w": 80, "h": 50 }],
+            "mode": "opaque",
+            "colour": "#000000"
+        }]
+    });
+    assert!(a
+        .take(
+            json!({"step":"note","take":take,"kind":"marks","body":preview_sized}),
+            &[]
+        )
+        .is_err());
+
+    let missing_size = json!({
+        "version": 1,
+        "operations": [{
+            "op": "obscure",
+            "areas": [{ "x": sx, "y": sy, "w": sw, "h": sh }],
+            "mode": "opaque",
+            "colour": "#000000"
+        }]
+    });
+    assert!(a
+        .take(
+            json!({"step":"note","take":take,"kind":"marks","body":missing_size}),
+            &[]
+        )
+        .is_err());
+
+    // Save correctly dimensioned marks matching the real 2880x1800 picture.
+    let valid_plan = json!({
+        "version": 1,
+        "width": full_w,
+        "height": full_h,
+        "operations": [{
+            "op": "obscure",
+            "areas": [{ "x": sx, "y": sy, "w": sw, "h": sh }],
+            "mode": "opaque",
+            "colour": "#000000"
+        }]
+    });
+    let note_reply = a
+        .take(json!({"step":"note","take":take,"kind":"marks","body":valid_plan}), &[])
+        .unwrap();
+    let version = note_reply["marksVersion"].as_u64().expect("marksVersion missing");
+    assert!(version >= 1);
+
+    // Late OCR words from before marksVersion change (or missing version) MUST be refused.
+    assert!(a
+        .take(
+            json!({"step":"note","take":take,"kind":"words","body":{"marksVersion":0,"page":0,"words":[{"text":"LATE-SECRET"}]}}),
+            &[],
+        )
+        .is_err());
+    assert!(a
+        .take(
+            json!({"step":"note","take":take,"kind":"words","body":{"page":0,"words":[{"text":"UNVERSIONED-SECRET"}]}}),
+            &[],
+        )
+        .is_err());
+    assert!(!folder.join("words.json").exists());
+
+    // 1. Save result: full 2880x1800, 0 secret pixels, cover at exact location.
+    let saved_path = a.choose("hires-redacted.png");
+    a.take(json!({"step":"save","take":take,"name":"hires-redacted.png"}), &[])
+        .unwrap();
+    let saved = image::open(&saved_path).unwrap().to_rgba8();
+    assert_eq!(saved.dimensions(), (full_w, full_h));
+    assert_eq!(count_secret(&saved), 0);
+    assert_eq!(saved.get_pixel(sx + 10, sy + 10).0, [0, 0, 0, 255]);
+    assert_eq!(saved.get_pixel(100, 100).0, [255, 255, 255, 255]);
+
+    // 2. Copy result: full 2880x1800 RGBA, 0 secret pixels.
+    a.take(json!({"step":"copy","take":take,"file":false}), &[]).unwrap();
+    let copied = a.shell.copied_picture.lock().unwrap().clone().unwrap();
+    assert_eq!((copied.0, copied.1), (full_w, full_h));
+    let copied_img = RgbaImage::from_raw(copied.0, copied.1, copied.2).unwrap();
+    assert_eq!(count_secret(&copied_img), 0);
+
+    // 3. Pin / full picture route: SHARP 2880x1800 (NOT 480 px preview!), 0 secret pixels.
+    let pin_reply = a.b.preview(&format!("take/{take}/picture"), None, false).unwrap();
+    assert_eq!(pin_reply.mime, "image/png");
+    let pin_img = image::load_from_memory(&pin_reply.data).unwrap().to_rgba8();
+    assert_eq!(pin_img.dimensions(), (full_w, full_h));
+    assert_eq!(count_secret(&pin_img), 0);
+
+    // 4. Frame result: framed copy has 0 secret pixels.
+    a.take(
+        json!({
+            "step": "frame",
+            "take": take,
+            "copy": true,
+            "operation": {
+                "op": "frame",
+                "background": "#112233",
+                "padding": 0.02,
+                "corner": 0.0,
+                "shadow": false,
+                "shape": "rectangle"
+            }
+        }),
+        &[],
+    )
+    .unwrap();
+    let framed = a.shell.copied_picture.lock().unwrap().clone().unwrap();
+    assert!(framed.0 > full_w && framed.1 > full_h);
+    let framed_img = RgbaImage::from_raw(framed.0, framed.1, framed.2).unwrap();
+    assert_eq!(count_secret(&framed_img), 0);
+
+    // 5. Preview thumbnail: 0 secret colour pixels.
+    a.take(json!({"step":"preview","take":take}), &[]).unwrap();
+    let preview = image::open(folder.join("preview.webp")).unwrap().to_rgba8();
+    assert_eq!(
+        preview
+            .pixels()
+            .filter(|px| px[0].abs_diff(secret_rgb[0]) <= 25
+                && px[1].abs_diff(secret_rgb[1]) <= 25
+                && px[2].abs_diff(secret_rgb[2]) <= 25)
+            .count(),
+        0
+    );
+
+    // 6. On-disk tampered marks.json with wrong or missing size MUST fail closed everywhere.
+    for bad in [preview_sized, missing_size] {
+        std::fs::write(folder.join("marks.json"), serde_json::to_vec(&bad).unwrap()).unwrap();
+        assert!(a
+            .take(json!({"step":"save","take":take,"name":"bad.png"}), &[])
+            .is_err());
+        assert!(a.take(json!({"step":"copy","take":take,"file":false}), &[]).is_err());
+        assert!(a.take(json!({"step":"picture","take":take}), &[]).is_err());
+        assert!(a.b.preview(&format!("take/{take}/picture"), None, false).is_none());
+        assert!(a.b.preview(&format!("take/{take}/preview"), None, false).is_none());
     }
 }

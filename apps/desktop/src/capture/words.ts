@@ -36,8 +36,18 @@ export function wordsText(value: unknown): string {
 export function useTakeWords(sink: Sink, takes: CaptureTakes) {
   const words = ref<Record<string, string>>({});
   const attempted = new Set<string>();
+  const versions = new Map<string, number>();
   let busy = false;
   let gone = false;
+
+  function clearWords(take: string): void {
+    const next = { ...words.value };
+    delete next[take];
+    words.value = next;
+    attempted.delete(take);
+    versions.set(take, (versions.get(take) ?? 0) + 1);
+    takes.markWords(take, false);
+  }
 
   async function readStored(take: string): Promise<string | null> {
     if (!sink.notes) return null;
@@ -53,6 +63,8 @@ export function useTakeWords(sink: Sink, takes: CaptureTakes) {
   async function recognise(take: string): Promise<void> {
     const item = takes.takeItem(take);
     if (!item || item.kind !== 'screenshot') return;
+    const marksVersion = 'marksVersion' in item && typeof item.marksVersion === 'number' ? item.marksVersion : 0;
+    const runToken = versions.get(take) ?? 0;
     let handle = 'file' in item && item.file ? item.file.handle : '';
     let temporary = '';
     if (!handle && sink.picture) {
@@ -74,13 +86,18 @@ export function useTakeWords(sink: Sink, takes: CaptureTakes) {
         detect: true,
       });
       if (gone || !settings.capture.searchText) return;
+      if ((versions.get(take) ?? 0) !== runToken) return;
+      const stamped = { ...page, marksVersion };
       if (sink.note) {
         try {
-          await sink.note(take, 'words', page);
+          await sink.note(take, 'words', stamped);
         } catch {
+          // Marks changed while OCR ran; drop the stale words instead of saving secrets.
+          attempted.delete(take);
           return;
         }
       }
+      if ((versions.get(take) ?? 0) !== runToken) return;
       words.value = { ...words.value, [take]: wordsText(page) };
       takes.markWords(take, true);
     } catch {
@@ -147,5 +164,5 @@ export function useTakeWords(sink: Sink, takes: CaptureTakes) {
     gone = true;
   });
 
-  return { words, forgetAll };
+  return { words, forgetAll, clearWords };
 }

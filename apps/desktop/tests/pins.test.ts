@@ -107,7 +107,7 @@ describe('PinWindow', () => {
   it('renders the pinned picture preview URL with accessible controls', () => {
     const ui = mountPin();
     const img = ui.get('img.pin-image');
-    expect(img.attributes('src')).toBe('/ffmedia/take/shot-42/preview');
+    expect(img.attributes('src')).toBe('/ffmedia/take/shot-42/picture');
     expect(img.attributes('alt')).toBe('Design mock');
     expect(ui.get('input[type="range"]').attributes('aria-label')).toBe('Opacity');
     expect(ui.find('button[aria-label="Click through"]').exists()).toBe(true);

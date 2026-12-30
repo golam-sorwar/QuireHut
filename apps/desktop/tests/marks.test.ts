@@ -417,7 +417,10 @@ describe('MarkView.vue', () => {
     });
 
     const img = wrapper.get('img');
-    expect(img.attributes('src')).toContain(`take/${TAKE_ID}/preview`);
+    expect(img.attributes('src')).toContain(`take/${TAKE_ID}/original`);
+    Object.defineProperty(img.element, 'naturalWidth', { value: 1920, configurable: true });
+    Object.defineProperty(img.element, 'naturalHeight', { value: 1200, configurable: true });
+    await img.trigger('load');
 
     await wrapper.get('button[role="radio"][aria-label="Hide"]').trigger('click');
     await wrapper.get('button[role="radio"][aria-label="Blur"]').trigger('click');
@@ -434,10 +437,108 @@ describe('MarkView.vue', () => {
     expect(savedTake).toBe(TAKE_ID);
     expect(wrapper.emitted('save')?.[0]).toEqual([TAKE_ID, savedJson]);
     expect(parseMarks(savedJson).hide.mode).toBe('blur');
+    const savedPlan = JSON.parse(savedJson) as { width: number; height: number };
+    expect(savedPlan.width).toBe(1920);
+    expect(savedPlan.height).toBe(1200);
     expect(wrapper.text()).toContain('Saved');
 
     await wrapper.get('button[aria-label="Close"]').trigger('click');
     expect(wrapper.emitted('close')).toHaveLength(1);
+  });
+
+  it('places a cover in full 2880x1800 coordinates, reloads it in the same place, and lets it move', async () => {
+    const saveMarks = vi.fn().mockResolvedValue(undefined);
+    wrapper = mount(MarkView, {
+      attachTo: document.body,
+      props: { take: TAKE_ID, saveMarks },
+    });
+
+    const img = wrapper.get('img');
+    expect(img.attributes('src')).toContain(`take/${TAKE_ID}/original`);
+    Object.defineProperty(img.element, 'naturalWidth', { value: 2880, configurable: true });
+    Object.defineProperty(img.element, 'naturalHeight', { value: 1800, configurable: true });
+    await img.trigger('load');
+
+    const layer = wrapper.get('.mark-layer');
+    vi.spyOn(layer.element, 'getBoundingClientRect').mockReturnValue({
+      x: 0,
+      y: 0,
+      left: 0,
+      top: 0,
+      right: 1440,
+      bottom: 900,
+      width: 1440,
+      height: 900,
+      toJSON: () => ({}),
+    });
+
+    const E = typeof PointerEvent === 'function' ? PointerEvent : MouseEvent;
+    await wrapper.get('button[role="radio"][aria-label="Hide"]').trigger('click');
+    // Drag over the exact middle-right quadrant (50%..75% width, 50%..75% height -> 1440..2160, 900..1350 px).
+    layer.element.dispatchEvent(new E('pointerdown', { clientX: 720, clientY: 450, button: 0 }));
+    layer.element.dispatchEvent(new E('pointermove', { clientX: 1080, clientY: 675, button: 0 }));
+    layer.element.dispatchEvent(new E('pointerup', { clientX: 1080, clientY: 675, button: 0 }));
+    await flushPromises();
+
+    await wrapper.get('button[aria-label="Save marks"]').trigger('click');
+    await flushPromises();
+    const [, savedJson] = saveMarks.mock.calls[0] as [string, string];
+    const savedPlan = JSON.parse(savedJson) as {
+      width: number;
+      height: number;
+      operations: Array<{ op: string; mode?: string; areas?: Array<{ x: number; y: number; w: number; h: number }> }>;
+    };
+    expect(savedPlan.width).toBe(2880);
+    expect(savedPlan.height).toBe(1800);
+    expect(savedPlan.operations[0]).toMatchObject({
+      op: 'obscure',
+      mode: 'opaque',
+      areas: [{ x: 1440, y: 900, w: 720, h: 450 }],
+    });
+
+    // Reopen MarkView with the saved marks and verify exact position + drag move.
+    wrapper.unmount();
+    wrapper = mount(MarkView, {
+      attachTo: document.body,
+      props: { take: TAKE_ID, initialMarks: savedJson, saveMarks },
+    });
+    const img2 = wrapper.get('img');
+    Object.defineProperty(img2.element, 'naturalWidth', { value: 2880, configurable: true });
+    Object.defineProperty(img2.element, 'naturalHeight', { value: 1800, configurable: true });
+    await img2.trigger('load');
+
+    const layer2 = wrapper.get('.mark-layer');
+    vi.spyOn(layer2.element, 'getBoundingClientRect').mockReturnValue({
+      x: 0,
+      y: 0,
+      left: 0,
+      top: 0,
+      right: 1440,
+      bottom: 900,
+      width: 1440,
+      height: 900,
+      toJSON: () => ({}),
+    });
+    const hideGroup = wrapper.get('g[data-mark-kind="hide"][data-mark-index="0"]');
+    const rect = hideGroup.get('rect');
+    expect(rect.attributes('x')).toBe('1440');
+    expect(rect.attributes('y')).toBe('900');
+    expect(rect.attributes('width')).toBe('720');
+    expect(rect.attributes('height')).toBe('450');
+
+    await wrapper.get('button[role="radio"][aria-label="Select"]').trigger('click');
+    hideGroup.element.dispatchEvent(new E('pointerdown', { clientX: 800, clientY: 500, button: 0 }));
+    layer2.element.dispatchEvent(new E('pointermove', { clientX: 900, clientY: 550, button: 0 }));
+    layer2.element.dispatchEvent(new E('pointerup', { clientX: 900, clientY: 550, button: 0 }));
+    await flushPromises();
+
+    await wrapper.get('button[aria-label="Save marks"]').trigger('click');
+    await flushPromises();
+    const [, movedJson] = saveMarks.mock.calls[1] as [string, string];
+    const movedPlan = JSON.parse(movedJson) as {
+      operations: Array<{ areas?: Array<{ x: number; y: number; w: number; h: number }> }>;
+    };
+    expect(movedPlan.operations[0]?.areas?.[0]).toEqual({ x: 1640, y: 1000, w: 720, h: 450 });
   });
 
   it('refuses unsafe take identifiers instead of building a path URL', () => {

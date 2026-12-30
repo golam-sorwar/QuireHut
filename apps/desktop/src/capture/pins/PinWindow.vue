@@ -59,7 +59,8 @@ const clickThrough = ref(props.clickThrough ?? query.get('clickThrough') === '1'
 const label = ref((props.label ?? query.get('label') ?? '').trim() || 'Pinned picture');
 const copied = ref(false);
 
-const previewSrc = computed(() => (pinTake.value ? mediaUrl(`take/${pinTake.value}/preview`) : ''));
+// Pins use the sharp full-resolution marked picture, never the 480 px library thumbnail.
+const previewSrc = computed(() => (pinTake.value ? mediaUrl(`take/${pinTake.value}/picture`) : ''));
 const opacityPercent = computed(() => `${Math.round(opacity.value * 100)}%`);
 const accessibleLabel = computed(() => label.value || 'Pinned picture');
 

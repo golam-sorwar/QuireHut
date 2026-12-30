@@ -168,6 +168,37 @@ function selectMark(kind: 'hide' | 'shape' | 'label', index: number, event: Poin
   if (props.tool !== 'select') return;
   event.stopPropagation();
   emit('update:selected', { kind, index });
+  if (kind !== 'hide') return;
+  const current = props.hide.areas[index];
+  const root = (event.currentTarget as Element).closest('.mark-layer') as HTMLElement | null;
+  if (!current || !root) return;
+  const start = pointFromEvent(event, root);
+  const baseX = current.x;
+  const baseY = current.y;
+  let moved = false;
+
+  const onMove = (m: PointerEvent) => {
+    const pt = pointFromEvent(m, root);
+    const dx = (pt.x - start.x) * W.value;
+    const dy = (pt.y - start.y) * H.value;
+    if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) return;
+    moved = true;
+    const clamped = clampArea({ ...current, x: baseX + dx, y: baseY + dy }, W.value, H.value);
+    const areas = props.hide.areas.map((a, i) => (i === index ? clamped : a));
+    emit('update:hide', { mode: props.hide.mode, areas });
+  };
+  const cleanup = () => {
+    root.removeEventListener('pointermove', onMove);
+    root.removeEventListener('pointerup', onUp);
+    root.removeEventListener('pointercancel', cleanup);
+  };
+  const onUp = () => {
+    cleanup();
+    if (moved) emit('commit');
+  };
+  root.addEventListener('pointermove', onMove);
+  root.addEventListener('pointerup', onUp);
+  root.addEventListener('pointercancel', cleanup);
 }
 
 function onPointerDown(event: PointerEvent) {

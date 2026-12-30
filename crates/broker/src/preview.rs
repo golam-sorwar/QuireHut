@@ -61,6 +61,32 @@ impl Broker {
                     data,
                 });
             }
+            if let Some(take) = rest.strip_suffix("/picture") {
+                if take.is_empty() || take.contains('/') {
+                    return None;
+                }
+                let path = self.take_picture_path(take)?;
+                let (size, range, data) = piece(&path, range, head)?;
+                return Some(Preview {
+                    mime: "image/png",
+                    size,
+                    range,
+                    data,
+                });
+            }
+            if let Some(take) = rest.strip_suffix("/original") {
+                if take.is_empty() || take.contains('/') {
+                    return None;
+                }
+                let path = self.take_original_path(take)?;
+                let (size, range, data) = piece(&path, range, head)?;
+                return Some(Preview {
+                    mime: "image/png",
+                    size,
+                    range,
+                    data,
+                });
+            }
         }
         let (path, name) = self.media_grant(handle)?;
         let mime = match name.rsplit_once('.')?.1.to_ascii_lowercase().as_str() {

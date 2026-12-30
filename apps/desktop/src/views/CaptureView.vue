@@ -25,7 +25,6 @@ import { useCaptureSession } from '@/capture/session';
 import { useTakes } from '@/capture/takes';
 import { useTakeWords } from '@/capture/words';
 import ChosenCapture from '@/capture/ui/ChosenCapture.vue';
-import FirstVisit from '@/capture/ui/FirstVisit.vue';
 import RecordingTime from '@/capture/ui/RecordingTime.vue';
 import FramePanel from '@/capture/frame/FramePanel.vue';
 import { DEFAULT_FRAME_CONFIG, cloneFrameConfig, toFrameOperation, type FrameConfig } from '@/capture/frame/frame';
@@ -405,19 +404,27 @@ async function openRedact(take: string) {
   redactBoxes.value = [];
   if (sink.notes) {
     try {
-      const saved = (await sink.notes(take, 'marks')) as { operations?: { op?: string }[] } | null;
-      redactBoxes.value = (saved?.operations ?? [])
-        .filter((op) => op.op === 'obscure')
-        .map((_, idx) => ({
-          id: `saved-${idx}`,
-          kind: 'key' as const,
-          label: 'Saved hidden area',
-          x: 0,
-          y: 0,
-          w: 1,
-          h: 1,
-          selected: true,
-        }));
+      const saved = (await sink.notes(take, 'marks')) as {
+        operations?: { op?: string; areas?: { x: number; y: number; w: number; h: number }[] }[];
+      } | null;
+      const areas: RedactBox[] = [];
+      let idx = 0;
+      for (const op of saved?.operations ?? []) {
+        if (op.op !== 'obscure' || !Array.isArray(op.areas)) continue;
+        for (const a of op.areas) {
+          areas.push({
+            id: `saved-${idx++}`,
+            kind: 'key',
+            label: `Area at ${Math.round(a.x)}, ${Math.round(a.y)} (${Math.round(a.w)} × ${Math.round(a.h)} px)`,
+            x: a.x,
+            y: a.y,
+            w: a.w,
+            h: a.h,
+            selected: true,
+          });
+        }
+      }
+      redactBoxes.value = areas;
     } catch {
       redactBoxes.value = [];
     }
@@ -450,6 +457,7 @@ async function flattenHiddenParts() {
   try {
     const { take: sendTake } = await import('@/lib/bridge');
     await sendTake({ step: 'flatten', take });
+    words.clearWords(take);
     redactBoxes.value = [];
     activePanel.value = 'none';
     notify('Hidden parts removed', 'The kept capture, preview and words were replaced without the hidden pixels.', 'info');
@@ -469,8 +477,9 @@ async function pinTake(take: string) {
 async function saveTakeMarks(take: string, json: string) {
   if (!sink.note) return;
   try {
-    const parsed = JSON.parse(json) as { version: number; operations: unknown[] };
+    const parsed = JSON.parse(json) as { version: number; width: number; height: number; operations: unknown[] };
     await sink.note(take, 'marks', parsed);
+    words.clearWords(take);
     notify('Marks saved', 'Your marks were saved beside this capture.', 'info');
   } catch (err) {
     report(err);
@@ -487,18 +496,6 @@ async function tryNativeOverlay(overlayMode: string): Promise<boolean> {
 }
 function toggleRedactBox(id: string) {
   redactBoxes.value = redactBoxes.value.map((box) => (box.id === id ? { ...box, selected: !box.selected } : box));
-}
-function onFirstVisitTurnOn() {
-  void saveSettings({
-    shortcuts: {
-      ...settings.shortcuts,
-      'global-capture-area': settings.shortcuts['global-capture-area'] || 'Mod+Shift+Alt+1',
-      'global-capture-window': settings.shortcuts['global-capture-window'] || 'Mod+Shift+Alt+2',
-      'global-capture-screen': settings.shortcuts['global-capture-screen'] || 'Mod+Shift+Alt+3',
-      'global-capture-record': settings.shortcuts['global-capture-record'] || 'Mod+Shift+Alt+4',
-      'global-capture-text': settings.shortcuts['global-capture-text'] || 'Mod+Shift+Alt+5',
-    },
-  });
 }
 
 function captureSource(source: ShotSource, thenRead = false): void {
@@ -1027,7 +1024,6 @@ onBeforeUnmount(() => {
       </template>
     </StatusBar>
 
-    <FirstVisit @turn-on="onFirstVisitTurnOn" />
     <ModalDialog v-if="activePanel === 'mark' && activeTakeId" title="Mark capture" @close="activePanel = 'none'">
       <MarkView
         :take="activeTakeId"
@@ -1047,7 +1043,7 @@ onBeforeUnmount(() => {
           }"
         >
           <img
-            :src="mediaUrl(`take/${activeTakeId}/preview`)"
+            :src="mediaUrl(`take/${activeTakeId}/picture`)"
             alt="Framed capture preview"
             class="frame-live-img"
             :style="{ borderRadius: framePreviewStyle.innerRadius, boxShadow: framePreviewStyle.shadow }"
