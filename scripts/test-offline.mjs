@@ -114,6 +114,16 @@ function readLsof(args, pids) {
   return run.stdout ?? '';
 }
 
+// The same reading as the administrator, for a tree whose descriptors an
+// ordinary observer cannot see. Passwordless sudo only, so the check never
+// stops to ask for a password.
+function readAsAdmin(args, pids) {
+  const run = spawnSync('sudo', ['-n', 'lsof', ...args, '-p', pids.join(',')], { encoding: 'utf8' });
+  if (run.error) throw run.error;
+  assert.ok(run.status === 0 || run.status === 1, `Could not read the process tree as the administrator: ${run.stderr}`);
+  return run.stdout ?? '';
+}
+
 // A short wait between readings, so a leaving process has time to settle.
 function hold(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -143,17 +153,39 @@ function living(pid) {
 // have ended since the listing, so the caller can read the tree again. A
 // process that stays but cannot be read, or any unexpected socket, fails the
 // check at once and is never retried.
+//
+// A sandboxed worker marks itself nondumpable, which hides its descriptors
+// from every observer without the right to inspect them, its owner included.
+// A restricted system (Ubuntu 24.04 and newer does this by default) also
+// denies the private user namespace that would grant that right, so the
+// administrator is the only reader left. Silence about a living worker must
+// never pass for a clean tree: read again with sudo, or fail and say how.
 function inspectTree(pids) {
-  const inputs = readLsof(['-nP', '+c', '0', '-a', '-d', '0', '-Fpcf'], pids);
-  const seen = new Map();
-  for (const group of inputs.split(/^p/m).slice(1)) {
-    const pid = Number(group.slice(0, group.search(/\r|\n|$/)));
-    if (Number.isInteger(pid)) seen.set(pid, group.match(/^c(.+)$/m)?.[1] ?? '');
+  const seenOf = (output) => {
+    const seen = new Map();
+    for (const group of output.split(/^p/m).slice(1)) {
+      const pid = Number(group.slice(0, group.search(/\r|\n|$/)));
+      if (Number.isInteger(pid)) seen.set(pid, group.match(/^c(.+)$/m)?.[1] ?? '');
+    }
+    return seen;
+  };
+  let elevated = false;
+  let seen = seenOf(readLsof(['-nP', '+c', '0', '-a', '-d', '0', '-Fpcf'], pids));
+  let missing = pids.filter((pid) => !seen.has(pid));
+  if (missing.some(living)) {
+    assert.ok(
+      spawnSync('sudo', ['-n', 'true'], { stdio: 'ignore' }).status === 0,
+      `Cannot inspect descriptors for process ${missing.find(living)}; run the check with passwordless sudo or inside a user namespace`,
+    );
+    elevated = true;
+    seen = seenOf(readAsAdmin(['-nP', '+c', '0', '-a', '-d', '0', '-Fpcf'], pids));
+    missing = pids.filter((pid) => !seen.has(pid));
   }
-  const missing = pids.filter((pid) => !seen.has(pid));
   const stuck = missing.filter((pid) => living(pid));
   assert.ok(stuck.length === 0, `Cannot inspect descriptors for process ${stuck[0]}`);
-  const sockets = readLsof(['-nP', '-a', '-i', '-FpfPnT', '-Ts'], pids);
+  const sockets = elevated
+    ? readAsAdmin(['-nP', '-a', '-i', '-FpfPnT', '-Ts'], pids)
+    : readLsof(['-nP', '-a', '-i', '-FpfPnT', '-Ts'], pids);
   const listeners = [];
   for (const group of sockets.split(/^p/m).slice(1)) {
     const [pid, ...files] = group.split(/^f/m);

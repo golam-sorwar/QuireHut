@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { copyFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -82,4 +82,49 @@ test('a real tree with a zombie sibling still inspects its living worker', { ski
   spawnSync('sleep', ['0.5']);
 
   assert.deepEqual(unixListeners(root.pid), []);
+});
+
+// A sandboxed Linux worker marks itself nondumpable, which hides its
+// descriptors from an ordinary observer even of the same user.
+const hiddenSkip = process.platform !== 'linux' || !has('python3');
+function spawnHiddenHelper() {
+  return spawn(
+    'python3',
+    ['-c', 'import ctypes, time; ctypes.CDLL(None).prctl(4, 0); time.sleep(30)'],
+    { stdio: ['pipe', 'ignore', 'ignore'] },
+  );
+}
+
+test('a living helper with hidden descriptors fails the reading without the right to read them', {
+  skip: hiddenSkip,
+}, (t) => {
+  const helper = spawnHiddenHelper();
+  t.after(() => helper.kill('SIGKILL'));
+  spawnSync('sleep', ['0.3']);
+  assert.equal(living(helper.pid), true, 'the helper must still be running');
+
+  // Without the administrator's right to read, and without a user namespace
+  // to gain it, the check must say so plainly instead of passing.
+  const noSudo = mkdtempSync(join(tmpdir(), 'offline-socket-'));
+  t.after(() => rmSync(noSudo, { recursive: true, force: true }));
+  writeFileSync(join(noSudo, 'sudo'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  const path = process.env.PATH;
+  process.env.PATH = `${noSudo}:${path}`;
+  t.after(() => {
+    process.env.PATH = path;
+  });
+  assert.throws(() => inspectTree([helper.pid]), /Cannot inspect descriptors for process \d+; run the check with passwordless sudo or inside a user namespace/);
+});
+
+test('a living helper with hidden descriptors is read again as the administrator', {
+  skip: hiddenSkip || spawnSync('sudo', ['-n', 'true'], { stdio: 'ignore' }).status !== 0,
+}, (t) => {
+  const helper = spawnHiddenHelper();
+  t.after(() => helper.kill('SIGKILL'));
+  spawnSync('sleep', ['0.3']);
+
+  const reading = inspectTree([helper.pid]);
+  assert.equal(reading.seen.get(helper.pid), 'python3');
+  assert.deepEqual(reading.listeners, []);
+  assert.deepEqual(reading.left, []);
 });
