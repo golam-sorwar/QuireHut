@@ -101,6 +101,8 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
     // Return so that the views are dropped before the host and its profile directory.
     events.run_return(|event, _, flow| {
         *flow = tabs.resource_flow();
+        #[cfg(target_os = "linux")]
+        let pane_click = matches!(&event, Event::UserEvent(Action::Pane(_)));
         // The owner must commit the same close request after saving settings.
         let action = match event {
             Event::UserEvent(Action::Prepare(id)) => {
@@ -542,7 +544,15 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
             Action::Reader(cmd) => {
                 let forget = !tabs.private()
                     && matches!(&cmd, readers::Command::Saved(key) if matches!(key.as_str(), "history-off" | "clear-history"));
+                #[cfg(target_os = "linux")]
+                let previous = tabs.readers.active().id;
                 nav.controls(cmd, &mut tabs, &mut library);
+                // Only the active page can forward keys. A pane click already
+                // put focus in the right place, including inside an editor.
+                #[cfg(target_os = "linux")]
+                if !pane_click && tabs.readers.active().id != previous {
+                    let _ = toolbar.focus();
+                }
                 if forget {
                     session_store.forget();
                 }
