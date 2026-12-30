@@ -53,8 +53,8 @@ function toggle() {
   </div>
   <template v-else>
     <div v-if="mode === 'privacy'" class="care-note">
-      Page cache at least seven days old · Only this device. Passwords, open tabs, cookies and history stay in place. Quit
-      browsers first.
+      Page cache files at least seven days old. A packed cache on Windows moves as a whole, with newer files. Only this device.
+      Passwords, open tabs, cookies and history stay in place. Quit browsers first.
     </div>
     <details v-if="covered.length || plan.limited || plan.skipped" class="coverage">
       <summary>What could not be checked?</summary>

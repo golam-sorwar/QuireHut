@@ -36,7 +36,7 @@ function reply(name: string, args: { browser?: boolean; plan?: string } = {}) {
     return { batch: 'batch-b', outcomes: [{ ...web, status: 'moved' }] };
   }
   if (name === 'careRestore') return { batch: 'batch-b', outcomes: [{ ...web, status: 'restored' }] };
-  if (name === 'careRecovery') return { batches: [], unavailable: 0 };
+  if (name === 'careRecovery') return { batches: [], unavailable: 0, released: 0 };
   return null;
 }
 enableAutoUnmount(afterEach);
@@ -101,8 +101,8 @@ describe('Care Check', () => {
     expect(
       cacheTotal({ ...plan(web), items: [], sources: [{ name: 'Firefox', count: 0, status: 'In use or locked' }] }),
     ).toBeNull();
-    expect(recoveryTotal({ batches: [], unavailable: 1 })).toBeNull();
-    expect(recoveryTotal({ batches: [], unavailable: 0 })).toBe(0);
+    expect(recoveryTotal({ batches: [], unavailable: 1, released: 0 })).toBeNull();
+    expect(recoveryTotal({ batches: [], unavailable: 0, released: 0 })).toBe(0);
     expect(findings({ privacy: null }, [], false).find((r) => r.id === 'privacy')!.value).toBe('Not fully checked');
   });
   it('does not offer undo for an unreported or mismatched file identifier', () => {

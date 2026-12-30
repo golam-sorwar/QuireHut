@@ -132,6 +132,7 @@ describe('app leftovers', () => {
     const { panel, click, confirmClosed } = open();
     const records: CareRecovery = {
       unavailable: 0,
+      released: 0,
       batches: [{ batch, cache: false, leftover: true, when: 2000, items: [entry] }],
     };
     call.mockResolvedValueOnce(records);

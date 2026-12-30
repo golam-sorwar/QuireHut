@@ -334,7 +334,9 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
       part.moved = [];
       part.pending = null;
       if (part.failed.length || part.skipped.length)
-        message.value = 'Some changes could not be verified. Open Recovery to check what remains.';
+        message.value = part.report?.outcomes.some((o) => o.status === 'untrashed')
+          ? 'The Trash did not take every item. Those stay in Recovery. Check that Trash is on for this drive, or restore them.'
+          : 'Some changes could not be verified. Open Recovery to check what remains.';
       if (refreshAfter) request({ type: 'refresh' });
     }
   }

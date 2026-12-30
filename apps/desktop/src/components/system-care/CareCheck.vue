@@ -561,7 +561,11 @@ async function undoAll() {
         </button>
       </div>
       <p v-if="part.failed.length || part.skipped.length" class="care-note">
-        A file may have changed, moved or been in use. Check Recovery before trying again.
+        {{
+          part.report?.outcomes.some((o) => o.status === 'untrashed')
+            ? binName + ' did not take every item. Those stay in Recovery. Check that it is on for this drive, or restore them.'
+            : 'A file may have changed, moved or been in use. Check Recovery before trying again.'
+        }}
       </p>
       <p v-if="part.discarded.length && part.report?.availableChange != null" class="care-value">
         {{
