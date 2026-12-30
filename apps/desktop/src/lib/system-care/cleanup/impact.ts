@@ -12,6 +12,32 @@ export function download(source: string) {
   ].includes(source);
 }
 
+/** What to close before the cache of a package or build tool can move. */
+export function toolToClose(source: string) {
+  const tools: Record<string, string> = {
+    'npm downloads': 'npm and other programs that use Node',
+    'Yarn downloads': 'Yarn and other programs that use Node',
+    'pip downloads': 'pip and other Python programs',
+    'Homebrew downloads': 'Homebrew and other Ruby programs',
+    'Cargo downloads': 'Cargo',
+    'Composer downloads': 'Composer and other PHP programs',
+    'Go module downloads': 'Go',
+    'Go build cache': 'Go',
+    'golangci-lint cache': 'golangci-lint',
+    'Gradle build cache': 'Gradle and other Java programs',
+    'NuGet HTTP cache': 'NuGet and .NET',
+    'CocoaPods cache': 'CocoaPods, Xcode and other Ruby programs',
+  };
+  return tools[source] ?? '';
+}
+
+/** Says which tools to close after a move that left their caches alone. */
+export function busyTools(items: readonly CareItem[], outcomes: readonly { id?: string; status: string }[]) {
+  const busy = new Set(outcomes.filter((o) => o.status === 'in-use').map((o) => o.id));
+  const names = [...new Set(items.filter((item) => busy.has(item.id)).map((item) => toolToClose(item.source)))].filter(Boolean);
+  return names.length ? `Left alone because it may be running. Close ${names.join('; ')}, then try again.` : '';
+}
+
 export function rebuildableCache(source: string) {
   return (
     source.endsWith(' · compiled scripts') ||

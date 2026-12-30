@@ -112,6 +112,8 @@ pub(super) struct Installed {
     ids: HashMap<String, BTreeSet<String>>,
     /// Where an app or a part of one declares the identifier.
     places: HashMap<String, BTreeSet<PathBuf>>,
+    /// Names of services in the folders of the system itself.
+    system: BTreeSet<String>,
     /// Places or apps that could not be read.
     pub(super) skipped: BTreeSet<String>,
 }
@@ -212,11 +214,19 @@ impl Installed {
                 None => break,
             }
         }
+        // The system brings these services. No app list can say whether a file of theirs is still needed.
+        if self.system.iter().any(|name| entry == *name || begins(&entry, name)) {
+            return None;
+        }
         if SHARED.iter().any(|name| entry == *name || begins(&entry, name)) {
             return None;
         }
         // Helpers and command line tools often use the name of their maker only.
-        let shared = self.ids.keys().any(|other| maker(other) == maker(&entry));
+        let shared = self
+            .ids
+            .keys()
+            .chain(&self.system)
+            .any(|other| maker(other) == maker(&entry));
         (self.complete() && !shared).then_some(true)
     }
 }
@@ -448,6 +458,21 @@ mod mac {
         out
     }
 
+    pub(super) fn system_in(dir: &Path, out: &mut Installed) {
+        match fs::read_dir(dir) {
+            Ok(entries) => out.system.extend(
+                entries
+                    .flatten()
+                    .filter_map(|e| e.file_name().into_string().ok())
+                    .map(|name| entry_id(&name).to_ascii_lowercase()),
+            ),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => {
+                out.skipped.insert(label(dir.file_name().unwrap_or_default()));
+            }
+        }
+    }
+
     pub(in crate::system_care) fn collect(home: &Path) -> Installed {
         let mut out = collect_from(
             &[
@@ -462,10 +487,11 @@ mod mac {
                 PathBuf::from("/Library/LaunchAgents"),
                 PathBuf::from("/Library/LaunchDaemons"),
                 PathBuf::from("/Library/PrivilegedHelperTools"),
-                PathBuf::from("/System/Library/LaunchAgents"),
-                PathBuf::from("/System/Library/LaunchDaemons"),
             ],
         );
+        for dir in ["/System/Library/LaunchAgents", "/System/Library/LaunchDaemons"] {
+            system_in(Path::new(dir), &mut out);
+        }
         for id in running_ids() {
             if !out.ids.contains_key(&id) {
                 out.add(&id, &id);
@@ -640,6 +666,27 @@ mod tests {
             assert_eq!(apps.orphan(name, &unknown), None, "{name}");
         }
         assert_eq!(apps.orphan("org.swiftly.Notes", &unknown), Some(true));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn files_of_a_service_that_the_system_brings_are_never_sure() {
+        let d = tempfile::tempdir().unwrap();
+        for name in ["org.example.printd.plist", "net.sample.Sync.agent.plist"] {
+            std::fs::write(d.path().join(name), b"made up").unwrap();
+        }
+        let mut apps = Installed::default();
+        assert_eq!(apps.orphan("org.example.printd", &unknown), Some(true));
+        mac::system_in(d.path(), &mut apps);
+        assert!(apps.complete());
+        for name in [
+            "org.example.printd",
+            "org.example.printd.settings",
+            "net.sample.Sync.agent",
+        ] {
+            assert_eq!(apps.orphan(name, &unknown), None, "{name}");
+        }
+        assert_eq!(apps.orphan("org.other.Notes", &unknown), Some(true));
     }
 
     #[test]

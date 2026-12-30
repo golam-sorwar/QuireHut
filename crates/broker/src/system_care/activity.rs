@@ -125,7 +125,41 @@ fn running_in(running: &Snapshot, names: &[&str]) -> bool {
 /// matching process is found or the whole process list failed, not when an
 /// unrelated process exited or had an undisplayable name.
 pub(super) fn may_be_running(names: &[&str]) -> bool {
+    #[cfg(test)]
+    if let Some(open) = TEST_PROGRAMS.with(|list| list.borrow().clone()) {
+        return running_in(&open.into(), names);
+    }
     running_in(&capture(), names)
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_PROGRAMS: std::cell::RefCell<Option<Vec<&'static str>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Pretend that only these programs run, whatever is open on the computer that runs the tests.
+#[cfg(test)]
+pub(super) fn set_test_programs(names: &[&'static str]) {
+    let list = names.iter().copied().chain(["unrelated-program"]).collect();
+    TEST_PROGRAMS.with(|slot| *slot.borrow_mut() = Some(list));
+}
+
+#[cfg(test)]
+impl From<Vec<&'static str>> for Snapshot {
+    fn from(names: Vec<&'static str>) -> Self {
+        let mut all = Self::default();
+        for (at, name) in names.into_iter().enumerate() {
+            all.record(Some(Reading {
+                pid: at as u32 + 1,
+                parent: 1,
+                start: 1,
+                name: name.into(),
+                time: 0,
+                memory: None,
+            }));
+        }
+        all
+    }
 }
 
 fn combine(first: Snapshot, last: Snapshot, elapsed: Duration, capacity: Option<f64>) -> CareActivity {

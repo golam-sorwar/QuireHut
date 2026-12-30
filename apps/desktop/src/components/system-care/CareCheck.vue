@@ -17,7 +17,7 @@ import { browserCheck, waitingCaches, spaceLevel, warningLimit } from '@/lib/sys
 import CacheCoverage from './cleanup/CacheCoverage.vue';
 import { rooms, scene, steps, speed, hero, appCount, appLabel } from '@/lib/system-care/scenes';
 import { useCarePlan, shareCarePlan } from '@/lib/system-care/sharedPlan';
-import { consequence, needsTypedDelete } from '@/lib/system-care/cleanup/impact';
+import { consequence, needsTypedDelete, busyTools } from '@/lib/system-care/cleanup/impact';
 import CheckReview from './CheckReview.vue';
 import CarePreferences from './CarePreferences.vue';
 const props = defineProps<{ context: SystemCareContext; enabled: boolean }>();
@@ -571,6 +571,7 @@ async function undoAll() {
         </button>
       </div>
       <p v-if="part.failed.length || part.skipped.length" class="care-note">
+        {{ busyTools(part.items, part.report?.outcomes ?? []) }}
         {{
           part.report?.outcomes.some((o) => o.status === 'untrashed')
             ? binName + ' did not take every item. Those stay in Recovery. Check that it is on for this drive, or restore them.'

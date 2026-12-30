@@ -21,7 +21,7 @@ import ExtraSources from './ExtraSources.vue';
 import { settings, saveSettings, savingSettings } from '@/lib/store';
 import { keyFor, protectedSource } from '@/lib/system-care/check';
 import ModalDialog from '@/components/ModalDialog.vue';
-import { cacheImpact, consequence, download, needsTypedDelete } from '@/lib/system-care/cleanup/impact';
+import { cacheImpact, consequence, download, needsTypedDelete, busyTools } from '@/lib/system-care/cleanup/impact';
 import { call } from '@/lib/bridge';
 import { bytes, exact, plural } from '@/lib/format';
 import type { SystemCareContext, SystemCareRequest } from '@/lib/system-care/contract';
@@ -256,6 +256,7 @@ const status: Record<string, string> = {
   conflict: 'Name in use · Nothing replaced',
   skipped: 'Skipped · Check Recovery',
   untrashed: 'Trash did not take it · Still in Recovery',
+  'in-use': 'Left alone · Close the tool that uses it first',
   unverified: 'Change unverified · Inspect Recovery',
   discarded: 'Permanently deleted',
 };
@@ -459,7 +460,8 @@ async function restoreGroups(groups: CareBatch[], current: number): Promise<Care
           id: item.id,
           name: item.source + ' · ' + item.name,
           bytes: item.bytes,
-          status: verified && ['restored', 'conflict', 'skipped'].includes(outcome.status) ? outcome.status : 'unverified',
+          status:
+            verified && ['restored', 'conflict', 'skipped', 'in-use'].includes(outcome.status) ? outcome.status : 'unverified',
         });
       }
     } catch {
@@ -504,6 +506,7 @@ async function confirm() {
               });
     if (current !== visit) return;
     result.value = reply;
+    message.value = busyTools(change.items, reply.outcomes);
     if (change.action === 'move') {
       // The broker returns one outcome per selected item in plan order. Names can repeat.
       const items = change.items.filter((_, index) => reply.outcomes[index]?.status === 'moved');
@@ -954,7 +957,11 @@ async function confirm() {
           <span class="num" :title="exact(item.bytes)">{{ bytes(item.bytes) }}</span>
           <span
             class="badge"
-            :class="['conflict', 'skipped', 'untrashed'].includes(item.status) || item.status === 'unverified' ? 'warn' : 'good'"
+            :class="
+              ['conflict', 'skipped', 'untrashed', 'in-use'].includes(item.status) || item.status === 'unverified'
+                ? 'warn'
+                : 'good'
+            "
             >{{ status[item.status] ?? 'Unverified' }}</span
           >
         </li>

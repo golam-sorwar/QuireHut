@@ -1,3 +1,4 @@
+import { toolToClose } from './cleanup/impact';
 import type { CarePlan } from '@/bindings/CarePlan';
 import type { CareVitals } from '@/bindings/CareVitals';
 import { bytes, plural } from '@/lib/format';
@@ -38,8 +39,12 @@ export function waitingCaches(...plans: (CarePlan | null | undefined)[]) {
             ? ['Build folders of projects · Only part of your project folders was checked.']
             : []),
           ...(s.waiting?.locked
-            ? [s.name + ' · ' + prefix + bytes(s.waiting.locked) + ' locked. Close the app and check again.']
-            : []),
+            ? [
+                `${s.name} · ${prefix}${bytes(s.waiting.locked)} locked. Close ${toolToClose(s.name) || 'the app'} and check again.`,
+              ]
+            : toolToClose(s.name) && s.status === 'In use or locked'
+              ? [`${s.name} · Left alone. Close ${toolToClose(s.name)} and check again.`]
+              : []),
           ...(s.waiting?.recent ? [s.name + ' · ' + prefix + bytes(s.waiting.recent) + ' too recent.'] : []),
         ];
       }) ?? [],

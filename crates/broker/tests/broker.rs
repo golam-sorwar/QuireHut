@@ -3442,16 +3442,20 @@ fn system_care_applies_only_the_previewed_cache_and_can_restore_before_discard()
         Some(std::env::temp_dir().canonicalize().unwrap().as_path())
     );
     assert!(std::fs::read_dir(&home).unwrap().next().is_none());
-    let dir = home
-        .join(if cfg!(windows) {
-            "AppData/Local/npm-cache"
-        } else {
-            ".npm"
-        })
-        .join("_cacache/content-v2/sha512/aa/bb");
+    // Go names its own program, while npm stays closed whenever anything on this computer uses Node.
+    let modules = home.join("go/pkg/mod");
+    let dir = modules.join("cache/download/github.com/demo/unit/@v");
     std::fs::create_dir_all(&dir).unwrap();
-    let original = dir.join("a".repeat(124));
-    let recent = dir.join("b".repeat(124));
+    for version in ["v1.2.3", "v1.2.4"] {
+        let source = modules.join(format!("github.com/demo/unit@{version}"));
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::write(source.join("go.mod"), b"module").unwrap();
+        for end in ["info", "mod", "ziphash"] {
+            std::fs::write(dir.join(format!("{version}.{end}")), b"metadata").unwrap();
+        }
+    }
+    let original = dir.join("v1.2.3.zip");
+    let recent = dir.join("v1.2.4.zip");
     std::fs::write(&recent, b"still in use").unwrap();
     let mut f = std::fs::File::create_new(&original).unwrap();
     std::io::Write::write_all(&mut f, b"old cache").unwrap();

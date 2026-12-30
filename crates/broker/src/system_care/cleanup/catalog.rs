@@ -69,11 +69,15 @@ impl Kind {
                 | Self::OldInstaller
         )
     }
-    pub(super) fn needs_typed_delete(self) -> bool {
+    /// Downloads of a tool that installs packages.
+    pub(super) fn package(self) -> bool {
         matches!(
             self,
             Self::Npm | Self::Pip | Self::Brew | Self::Cargo | Self::Composer | Self::Go
         )
+    }
+    pub(super) fn needs_typed_delete(self) -> bool {
+        self.package()
     }
     /// Whether the app simply makes it again. A rule can still say that it comes back at a cost.
     fn rebuilds(self) -> bool {
@@ -288,6 +292,10 @@ impl Source {
                 Some(rule) => rule.app_processes,
                 None => return true,
             },
+            kind if kind.package() => match rules::tool_programs(&self.label) {
+                Some(names) => names,
+                None => return true,
+            },
             _ => return false,
         };
         super::super::activity::may_be_running(names)
@@ -300,7 +308,9 @@ impl Source {
     /// The original browsers mark their open profiles with lock files. Everything else is only
     /// known to be closed when none of its programs run.
     fn needs_closed_app(&self) -> bool {
-        matches!(self.kind, Kind::Script | Kind::SafeCache) || self.kind == Kind::Chromium && self.in_table()
+        matches!(self.kind, Kind::Script | Kind::SafeCache)
+            || self.kind.package()
+            || self.kind == Kind::Chromium && self.in_table()
     }
 
     fn accepts(&self, p: &Path) -> bool {
@@ -576,6 +586,7 @@ pub(super) fn home() -> Result<PathBuf> {
 pub(super) struct Rules {
     sources: Vec<Source>,
     editor_sample: Option<(String, Instant, bool)>,
+    tool_sample: Option<(String, Instant, bool)>,
 }
 impl Rules {
     pub(super) fn for_picks(items: &[Pick]) -> Self {
@@ -587,6 +598,7 @@ impl Rules {
         Self {
             sources,
             editor_sample: None,
+            tool_sample: None,
         }
     }
 
@@ -603,6 +615,21 @@ impl Rules {
                 ),
             ),
         }
+    }
+
+    /// Whether the package or build tool that owns this cache may be running.
+    pub(super) fn tool_runs(&mut self, item: &Pick) -> bool {
+        let Some(names) = rules::tool_programs(&item.source) else {
+            return false;
+        };
+        if let Some((name, at, runs)) = &self.tool_sample {
+            if name == &item.source && at.elapsed() < Duration::from_millis(250) {
+                return *runs;
+            }
+        }
+        let runs = super::super::activity::may_be_running(names);
+        self.tool_sample = Some((item.source.clone(), Instant::now(), runs));
+        runs
     }
 
     /// Whether a held item may go back to its own place.
@@ -719,6 +746,7 @@ pub(super) fn eligible_at(home: &Path, item: &Pick) -> bool {
     Rules {
         sources: Rules::resolve(home, item),
         editor_sample: None,
+        tool_sample: None,
     }
     .eligible(item)
 }

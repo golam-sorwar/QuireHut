@@ -103,6 +103,38 @@ pub(crate) struct Rule {
     pub needs_protected: bool,
 }
 
+/// npm, pnpm and Yarn are scripts. The system lists them under the program that runs them.
+const NODE: &[&str] = &["npm", "npx", "pnpm", "yarn", "node"];
+const PYTHON: &[&str] = &[
+    "pip",
+    "pip3",
+    "python",
+    "python3",
+    "python3.9",
+    "python3.10",
+    "python3.11",
+    "python3.12",
+    "python3.13",
+    "python3.14",
+    "python3.15",
+];
+
+/// The programs of a tool that installs packages or builds projects, if the source is its cache.
+pub(crate) fn tool_programs(source: &str) -> Option<&'static [&'static str]> {
+    let rule = rule_by_name(source)?;
+    (rule.kind.package()
+        || matches!(
+            source,
+            "Go build cache"
+                | "golangci-lint cache"
+                | "Gradle build cache"
+                | "NuGet HTTP cache"
+                | "Yarn downloads"
+                | "CocoaPods cache"
+        ))
+    .then_some(rule.app_processes)
+}
+
 /// Reviewed safe cleanup sources across macOS, Windows and Linux.
 /// Traps intentionally omitted: JetBrains Local History, `.m2/repository`,
 /// Xcode Archives, phone backups, AI models, Docker data and virtual machines.
@@ -1010,7 +1042,7 @@ pub(crate) const RULES: &[Rule] = &[
         kind: Kind::CacheFolder,
         pattern: Pattern::DisposableChildDirs,
         min_days: 30,
-        app_processes: &["pod", "xcode"],
+        app_processes: &["pod", "ruby", "xcode"],
         risk: Risk::AtACost,
         what_comes_back: "CocoaPods downloads pods again on the next install.",
         disposal: Disposal::Trash,
@@ -1024,7 +1056,7 @@ pub(crate) const RULES: &[Rule] = &[
         kind: Kind::Brew,
         pattern: Pattern::PackageDownload,
         min_days: 30,
-        app_processes: &["brew"],
+        app_processes: &["brew", "ruby"],
         risk: Risk::AtACost,
         what_comes_back: "Homebrew downloads archives again if needed; old versions may not exist.",
         disposal: Disposal::TypedDelete,
@@ -1038,7 +1070,7 @@ pub(crate) const RULES: &[Rule] = &[
         kind: Kind::Npm,
         pattern: Pattern::PackageDownload,
         min_days: 30,
-        app_processes: &["npm"],
+        app_processes: NODE,
         risk: Risk::AtACost,
         what_comes_back: "npm downloads packages again if needed.",
         disposal: Disposal::TypedDelete,
@@ -1052,7 +1084,7 @@ pub(crate) const RULES: &[Rule] = &[
         kind: Kind::Npm,
         pattern: Pattern::PackageDownload,
         min_days: 30,
-        app_processes: &["npm"],
+        app_processes: NODE,
         risk: Risk::AtACost,
         what_comes_back: "npm downloads packages again if needed.",
         disposal: Disposal::TypedDelete,
@@ -1066,7 +1098,7 @@ pub(crate) const RULES: &[Rule] = &[
         kind: Kind::Npm,
         pattern: Pattern::PackageDownload,
         min_days: 30,
-        app_processes: &["npm"],
+        app_processes: NODE,
         risk: Risk::AtACost,
         what_comes_back: "npm downloads packages again if needed.",
         disposal: Disposal::TypedDelete,
@@ -1080,7 +1112,7 @@ pub(crate) const RULES: &[Rule] = &[
         kind: Kind::Pip,
         pattern: Pattern::PackageDownload,
         min_days: 30,
-        app_processes: &["pip", "pip3"],
+        app_processes: PYTHON,
         risk: Risk::AtACost,
         what_comes_back: "pip downloads wheels again if needed.",
         disposal: Disposal::TypedDelete,
@@ -1094,7 +1126,7 @@ pub(crate) const RULES: &[Rule] = &[
         kind: Kind::Pip,
         pattern: Pattern::PackageDownload,
         min_days: 30,
-        app_processes: &["pip", "pip3"],
+        app_processes: PYTHON,
         risk: Risk::AtACost,
         what_comes_back: "pip downloads wheels again if needed.",
         disposal: Disposal::TypedDelete,
@@ -1108,7 +1140,7 @@ pub(crate) const RULES: &[Rule] = &[
         kind: Kind::Pip,
         pattern: Pattern::PackageDownload,
         min_days: 30,
-        app_processes: &["pip", "pip3"],
+        app_processes: PYTHON,
         risk: Risk::AtACost,
         what_comes_back: "pip downloads wheels again if needed.",
         disposal: Disposal::TypedDelete,
@@ -1136,7 +1168,7 @@ pub(crate) const RULES: &[Rule] = &[
         kind: Kind::Composer,
         pattern: Pattern::PackageDownload,
         min_days: 30,
-        app_processes: &["composer"],
+        app_processes: &["composer", "composer.phar", "php"],
         risk: Risk::AtACost,
         what_comes_back: "Composer downloads packages again if needed.",
         disposal: Disposal::TypedDelete,
@@ -1150,7 +1182,7 @@ pub(crate) const RULES: &[Rule] = &[
         kind: Kind::Composer,
         pattern: Pattern::PackageDownload,
         min_days: 30,
-        app_processes: &["composer"],
+        app_processes: &["composer", "composer.phar", "php"],
         risk: Risk::AtACost,
         what_comes_back: "Composer downloads packages again if needed.",
         disposal: Disposal::TypedDelete,
@@ -1164,7 +1196,7 @@ pub(crate) const RULES: &[Rule] = &[
         kind: Kind::Composer,
         pattern: Pattern::PackageDownload,
         min_days: 30,
-        app_processes: &["composer"],
+        app_processes: &["composer", "composer.phar", "php"],
         risk: Risk::AtACost,
         what_comes_back: "Composer downloads packages again if needed.",
         disposal: Disposal::TypedDelete,
@@ -1290,7 +1322,7 @@ pub(crate) const RULES: &[Rule] = &[
         kind: Kind::CacheFolder,
         pattern: Pattern::DisposableChildDirs,
         min_days: 30,
-        app_processes: &["yarn", "node"],
+        app_processes: NODE,
         risk: Risk::AtACost,
         what_comes_back: "Yarn downloads packages again if needed.",
         disposal: Disposal::Trash,
@@ -1304,7 +1336,7 @@ pub(crate) const RULES: &[Rule] = &[
         kind: Kind::CacheFolder,
         pattern: Pattern::DisposableChildDirs,
         min_days: 30,
-        app_processes: &["yarn", "node"],
+        app_processes: NODE,
         risk: Risk::AtACost,
         what_comes_back: "Yarn downloads packages again if needed.",
         disposal: Disposal::Trash,
@@ -1318,7 +1350,7 @@ pub(crate) const RULES: &[Rule] = &[
         kind: Kind::CacheFolder,
         pattern: Pattern::DisposableChildDirs,
         min_days: 30,
-        app_processes: &["yarn", "node"],
+        app_processes: NODE,
         risk: Risk::AtACost,
         what_comes_back: "Yarn downloads packages again if needed.",
         disposal: Disposal::Trash,

@@ -818,6 +818,8 @@ impl Cleanup {
             } else if fs::symlink_metadata(p.held(&dir)?.path()).is_ok() {
                 touched_parents.insert(p.target.parent.path.as_path());
                 "unverified"
+            } else if rules.tool_runs(p) {
+                "in-use"
             } else {
                 "skipped"
             };
@@ -1010,6 +1012,10 @@ impl Cleanup {
                 outcomes.push(outcome(p, "skipped"));
                 continue;
             }
+            if rules.tool_runs(p) {
+                outcomes.push(outcome(p, "in-use"));
+                continue;
+            }
             let lease = (p.kind == Kind::Project).then(|| catalog::project_lease(p));
             if p.kind.is_block() {
                 move_file::drop_view_note(&held.path());
@@ -1085,10 +1091,15 @@ impl Cleanup {
         }
         let selected = checked_selection(ids, &receipt.picks)?;
         let mut outcomes = Vec::with_capacity(ids.len());
+        let mut rules = catalog::Rules::for_picks(&receipt.picks);
         for p in receipt.picks.iter().filter(|p| selected.contains(p.id.as_str())) {
             let held = p.held(&dir)?;
             if matches!(held.path().try_exists(), Ok(false)) {
                 outcomes.push(outcome(p, "skipped"));
+                continue;
+            }
+            if rules.tool_runs(p) {
+                outcomes.push(outcome(p, "in-use"));
                 continue;
             }
             let allowed = !self.stopped()
@@ -1162,11 +1173,13 @@ impl Cleanup {
             if receipt.when == 0 || receipt.when > cutoff {
                 continue;
             }
+            let mut rules = catalog::Rules::for_picks(&receipt.picks);
             for p in &receipt.picks {
                 if !catalog::released_later(p)
                     || p.keeper.is_some()
                     || broker.care_ignored(&p.source)
                     || broker.care_reference(&p.target.path())
+                    || rules.tool_runs(p)
                 {
                     continue;
                 }
@@ -1907,6 +1920,11 @@ mod tests {
         // Any batch selecting a package download refuses "CONFIRM" and still requires "DELETE".
         assert!(discard(&mixed_batch, &mixed_ids, "CONFIRM").is_err());
         assert!(discard(&mixed_batch, &[mixed_ids[1].clone()], "CONFIRM").is_err());
+        // A package tool that runs keeps its cache in Recovery. The other item is not held back.
+        super::super::activity::set_test_programs(&["npm"]);
+        let busy = discard(&mixed_batch, &mixed_ids[1..], "DELETE").unwrap();
+        assert_eq!(busy["outcomes"][0]["status"], "in-use");
+        super::super::activity::set_test_programs(&[]);
         let m_res = discard(&mixed_batch, &mixed_ids, "DELETE").unwrap();
         assert_eq!(m_res["outcomes"][0]["status"], "discarded");
         assert_eq!(m_res["outcomes"][1]["status"], "discarded");

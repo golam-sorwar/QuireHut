@@ -157,6 +157,7 @@ mod tests {
 
     #[test]
     fn only_a_download_with_its_companions_qualifies_and_identity_is_rechecked() {
+        crate::system_care::activity::set_test_programs(&[]);
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().canonicalize().unwrap();
         let proof = [
@@ -232,6 +233,50 @@ mod tests {
         .unwrap();
         assert!(found.picks.iter().all(|p| !eligible_at(&home, p)));
         assert!(check().picks.is_empty());
+    }
+
+    #[test]
+    fn a_running_package_tool_keeps_its_downloads_and_a_closed_one_does_not() {
+        use crate::system_care::activity::set_test_programs;
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().canonicalize().unwrap();
+        let npm = sources(&home, false).into_iter().find(|s| s.kind == Kind::Npm).unwrap();
+        let file = npm.dir.join("aa/bb").join("c".repeat(124));
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, b"made up").unwrap();
+        let handle = fs::File::options().write(true).open(&file).unwrap();
+        handle.set_modified(UNIX_EPOCH + Duration::from_secs(100_000)).unwrap();
+        let check = || scan(sources(&home, false), &AtomicBool::new(false)).unwrap();
+
+        // Every tool blocks its own cache, also under the name of the program that runs it.
+        for (source, program) in [
+            ("npm downloads", "node"),
+            ("Yarn downloads", "yarn"),
+            ("pip downloads", "python3.12"),
+            ("Homebrew downloads", "ruby"),
+            ("Cargo downloads", "cargo"),
+            ("Composer downloads", "php"),
+            ("Go module downloads", "go"),
+            ("Go build cache", "go"),
+            ("Gradle build cache", "java"),
+        ] {
+            let names = super::super::rules::tool_programs(source).unwrap();
+            assert!(names.contains(&program), "{source}");
+        }
+
+        set_test_programs(&["cargo"]);
+        let found = check();
+        assert_eq!(found.picks.len(), 1, "another tool is no reason to wait");
+        assert!(eligible_at(&home, &found.picks[0]));
+
+        // It started after the review, so the check just before the move stops it.
+        set_test_programs(&["node"]);
+        assert!(!eligible_at(&home, &found.picks[0]));
+        let busy = check();
+        assert!(busy.picks.is_empty());
+        let source = busy.sources.iter().find(|s| s.name == "npm downloads").unwrap();
+        assert_eq!(source.status, "In use or locked");
+        assert_eq!(source.waiting.as_ref().unwrap().locked, 7);
     }
 
     #[test]

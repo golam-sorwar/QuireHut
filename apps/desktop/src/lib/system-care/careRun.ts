@@ -275,6 +275,7 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
         part.failed = failed;
         part.skipped = skipped;
         part.batch = response.batch;
+        part.report = response;
       } catch {
         part.failed = part.items;
       } finally {

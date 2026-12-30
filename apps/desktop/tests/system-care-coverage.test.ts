@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { spaceLevel, browserCheck, waitingCaches } from '@/lib/system-care/coverage';
+import { busyTools } from '@/lib/system-care/cleanup/impact';
 import { appCount, appLabel, hero } from '@/lib/system-care/scenes';
 import type { CarePlan } from '@/bindings/CarePlan';
 import type { AppLocation } from '@/bindings/AppLocation';
@@ -48,4 +49,26 @@ describe('Computer Care coverage', () => {
     place.entries = [];
     expect(appLabel(data)).toBe('Not fully checked');
   });
+});
+
+it('names the package tool to close', () => {
+  const source = (name: string, locked?: number) => ({
+    name,
+    count: 0,
+    status: 'In use or locked',
+    ...(locked ? { waiting: { locked, recent: 0 } } : {}),
+  });
+  const plan = {
+    plan: '',
+    items: [],
+    skipped: 0,
+    limited: false,
+    sources: [source('npm downloads', 5e6), source('Yarn downloads')],
+  };
+  const lines = waitingCaches(plan as never);
+  expect(lines[0]).toContain('Close npm and other programs that use Node and check again');
+  expect(lines[1]).toContain('Close Yarn');
+  const item = { id: 'a', name: 'x', source: 'Cargo downloads', bytes: 1 } as never;
+  expect(busyTools([item], [{ id: 'a', status: 'in-use' }])).toContain('Close Cargo, then try again');
+  expect(busyTools([item], [{ id: 'a', status: 'moved' }])).toBe('');
 });
