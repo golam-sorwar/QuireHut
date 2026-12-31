@@ -276,6 +276,8 @@ it('ignores the result if the person cancels while the worker is reading text', 
   let finish!: (v: unknown) => void;
   call.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
   await confirmImport();
+  // Vue ignores a key that arrives in the millisecond in which its dialog appeared. A person is never that fast.
+  await new Promise((resolve) => setTimeout(resolve, 5));
   document.querySelector('[role="dialog"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   finish({ text: 'one\n', next: 4, total: 4, lines: 1 });
   await flushPromises();
