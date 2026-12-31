@@ -15,7 +15,7 @@ use ff_convert::workbook::{
     summary,
     views::{word, Filter, FILTERS, SORTS, VALUES},
 };
-use ff_core::{protocol::Input, DataImportOptions, FfError, Result};
+use ff_core::{protocol::Input, DataImportOptions, FfError, Result, SheetKind};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -261,6 +261,24 @@ impl Window {
 /// Shared heading-row count used by both filtering/sorting and live layout sync.
 pub(super) fn heading_rows(order: &[u32], heading: usize) -> usize {
     order.partition_point(|r| *r as usize <= heading)
+}
+/// The day of a cell as 2024-03-15, or with its time as 2024-03-15T10:30:00. A number that isn't a whole second gives
+/// nothing, so that writing it back never changes it.
+fn day_of(s: &Store, row: usize, col: usize) -> String {
+    let cell = s.details(row, col);
+    // The first days of the calendar are counted in two ways.
+    let Some(n) = number(&cell.raw).filter(|n| (61. ..2_958_466.).contains(n)) else {
+        return String::new();
+    };
+    let seconds = (n.fract() * 86_400.).round();
+    if seconds >= 86_400. || (n.fract() * 86_400. - seconds).abs() > 1e-4 {
+        return String::new();
+    }
+    let day = s.format_value(&cell, "date", None, None).unwrap_or_default();
+    match seconds as u32 {
+        0 => day,
+        t => format!("{day}T{:02}:{:02}:{:02}", t / 3600, t / 60 % 60, t % 60),
+    }
 }
 fn used_rows(s: &Store, order: &[u32], cols: &[usize], heading: usize) -> usize {
     let rows = order.len();
@@ -644,7 +662,12 @@ impl Active {
                         if full {
                             let raw = cell.raw;
                             bytes += raw.len() + cell.formula.as_ref().map_or(0, String::len);
-                            cells.push(json!([cell.kind, raw, cell.formula]));
+                            let mut line = json!([cell.kind, raw, cell.formula]);
+                            let styled = book.style(s, r, c).is_some_and(|look| look["format"] == "date");
+                            if cell.kind == SheetKind::Date || raw.is_empty() && (styled || s.shows_dates(r, c)) {
+                                line.as_array_mut().ok_or_else(bad)?.push(json!(day_of(s, r, c)));
+                            }
+                            cells.push(line);
                         }
                         if bytes >= MAX_REPLY {
                             return Err(FfError::invalid("Select a smaller part of the sheet."));
@@ -1240,6 +1263,40 @@ mod tests {
         assert_eq!(jump(4, 3, "up").unwrap()["row"], 1);
         assert!(jump(0, 2, "up").is_err());
         assert!(jump(1, 2, "sideways").is_err());
+    }
+    #[test]
+    fn complete_cells_say_which_day_they_hold() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = Input {
+            path: dir.path().join("days.xlsx"),
+            name: "days.xlsx".into(),
+            password: Default::default(),
+        };
+        std::fs::write(
+            dir.path().join("days.csv"),
+            "Day\n45296\n45296.4375\n0.5\n45296.123456789\n7\n",
+        )
+        .unwrap();
+        let source = Input {
+            path: dir.path().join("days.csv"),
+            name: "days.csv".into(),
+            password: Default::default(),
+        };
+        let edits: Vec<_> = (2..=5)
+            .chain([7])
+            .map(|row| json!({"row":row,"column":1,"style":{"format":"date"}}))
+            .collect();
+        ff_convert::workbook::edit::run(&source.path, &source.name, &json!({"edits":edits}), Some(&file.path)).unwrap();
+        let p = json!({"rows":[1,2,3,4,5,6,7],"columns":[1],"copy":true,"full":true});
+        let found = Window::default().run("table.window", &file, &p, None).unwrap();
+        let cells: Vec<_> = (0..7).map(|i| found["data"][i]["cells"][0].clone()).collect();
+        assert_eq!(cells[1], json!(["date", "45296", null, "2024-01-05"]));
+        assert_eq!(cells[2], json!(["date", "45296.4375", null, "2024-01-05T10:30:00"]));
+        assert_eq!(cells[3], json!(["date", "0.5", null, ""]));
+        assert_eq!(cells[4], json!(["date", "45296.123456789", null, ""]));
+        assert_eq!(cells[5], json!(["number", "7", null]));
+        // An empty cell only says that it shows days.
+        assert_eq!(cells[6], json!(["date", "", null, ""]));
     }
     #[test]
     fn copying_takes_complete_values_or_refuses_the_range() {

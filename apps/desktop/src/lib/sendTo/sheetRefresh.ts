@@ -7,18 +7,46 @@ import { typed, type Edit } from '@/spreadsheet/edit';
 import type { Arrival } from './route';
 import { compareRows } from './snapshots';
 
-/** A cell as the sheet gives it. */
-export type SheetValue = [kind: string, raw: string, formula: string | null];
+/** A cell as the sheet gives it. A date has its day in the form 2024-03-15, or nothing where a number says it better.
+ * An empty cell that shows days has the empty text there. */
+export type SheetValue = [kind: string, raw: string, formula: string | null, day?: string];
 /** One change of a sheet can have this many cells. */
 export const mostCells = 10_000;
 
+const digits = (text: string) => text.replace(/e.*$/i, '').replace(/[-.]/g, '').replace(/^0+/, '').length;
+/** What a value of a refresh stands for. A number can be very large or small, and a day can have a time. */
+export function meant(value: string): Pick<Edit, 'kind' | 'value'> {
+  const day = /^(?:19|[2-9]\d)\d\d-\d\d-\d\d(?:T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d)?$/.test(value);
+  if (/^\d{4}-\d\d-\d\d/.test(value))
+    return { kind: day && typed(value.slice(0, 10), true).kind === 'date' ? 'date' : 'text', value };
+  if (/^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(value) && digits(value) <= 15 && Math.abs(Number(value)) < 1e308)
+    return { kind: 'number', value };
+  return typed(value, true);
+}
+/** A number with the 15 digits that a spreadsheet keeps. */
+function rounded(raw: string) {
+  const n = Number(Number(raw).toPrecision(15)),
+    plain = String(n);
+  return digits(plain) <= 15 ? plain : n.toExponential();
+}
+/** A day as a file or an answer writes it, such as 2024-03-15 10:30. A time of another time zone stays a text. */
+function dayIn(text: string) {
+  const m = /^(\d{4}-\d\d-\d\d)(?:[T ](\d\d:\d\d)(?::(\d\d)(?:\.0+)?)?Z?)?$/.exec(text.trim());
+  if (!m) return;
+  const time = m[2] ? `T${m[2]}:${m[3] ?? '00'}` : '';
+  const day = m[1]! + (time === 'T00:00:00' ? '' : time);
+  return meant(day).kind === 'date' ? day : undefined;
+}
 /** A value as a person would type it, so that a text such as 0042 or 12 stays a text when it is written again. */
-export function entered(kind: string, raw: string): string {
+export function entered(kind: string, raw: string, day?: string): string {
   if (!raw) return '';
-  if (kind === 'number' && typed(raw, true).kind === 'number') return raw;
   if (kind === 'boolean') return /^(1|true)$/i.test(raw) ? 'TRUE' : 'FALSE';
-  if (kind === 'date' && typed(raw, true).kind === 'date') return raw;
-  return raw.startsWith("'") || typed(raw, true).kind !== 'text' ? "'" + raw : raw;
+  const known = kind === 'date' ? day || dayIn(raw) : undefined;
+  if (known) return known;
+  // A date that has no usual day, such as a time alone, is the number that the cell holds.
+  if ((kind === 'number' || kind === 'date') && raw.trim() && Number.isFinite(Number(raw)))
+    return meant(raw).kind === 'number' ? raw : rounded(raw);
+  return raw.startsWith("'") || meant(raw).kind !== 'text' ? "'" + raw : raw;
 }
 export const plainValue = (value: string) => (value.startsWith("'") ? value.slice(1) : value);
 /** Empty rows and columns at the end hold nothing that could be replaced. */
@@ -31,12 +59,14 @@ function trimmed(rows: string[][]) {
 export function valuesOf(cells: SheetValue[][]) {
   if (cells.some((row) => row.some(([, , formula]) => formula != null)))
     throw Error('These cells have formulas. Select only the cells that hold values, with their headings.');
-  return trimmed(cells.map((row) => row.map(([kind, raw]) => entered(kind, raw))));
+  return trimmed(cells.map((row) => row.map(([kind, raw, , day]) => entered(kind, raw, day))));
 }
 const list = (names: string[]) => names.slice(0, 5).join(', ') + (names.length > 5 ? ` and ${names.length - 5} more` : '');
 
+/** An amount as a file with currencies gives it. */
+const amount = (value: string) => /^([A-Z]{3}) (-?\d.*)$/.exec(value);
 /** Puts the columns of the new rows under the headings that are there. Their order in the answer does not matter. */
-export function arrange(before: string[][], arrival: Arrival): { after: string[][]; unused: string[] } {
+export function arrange(before: string[][], arrival: Arrival): { after: string[][]; unused: string[]; money: string[] } {
   const [names = [], ...data] = arrival.rows;
   const incoming = names.map((name) => name.trim());
   if (!incoming.length || incoming.some((name) => !name) || new Set(incoming).size !== incoming.length)
@@ -47,13 +77,25 @@ export function arrange(before: string[][], arrival: Arrival): { after: string[]
   const from = headings.map((name) => incoming.indexOf(name));
   const missing = headings.filter((_, i) => from[i]! < 0);
   if (missing.length) throw Error(`The new rows have no column called ${list(missing)}. Nothing was changed.`);
-  // A column that holds only texts, such as codes, goes on holding texts.
-  const textual = headings.map((_, c) => {
+  // A column that holds only texts, such as codes, goes on holding texts. The same goes for numbers and for days, of
+  // which some can be known only by their number.
+  const holds = headings.map((_, c) => {
     const held = before
       .slice(1)
       .map((row) => row[c]!)
-      .filter(Boolean);
-    return held.length > 0 && held.every((value) => typed(value, true).kind === 'text');
+      .filter(Boolean)
+      .map((value) => meant(value).kind);
+    const first = held.includes('date') ? 'date' : held[0];
+    return held.every((kind) => kind === first || (first === 'date' && kind === 'number')) ? first : undefined;
+  });
+  // The sheet holds the amount alone, and its cells show their own currency.
+  const money: string[] = [];
+  const amounts = headings.map((name, c) => {
+    const found = holds[c] === 'number' ? data.map((row) => amount(row[from[c]!] ?? '')?.[1]).filter(Boolean) : [];
+    if (new Set(found).size > 1)
+      throw Error(`${name} has amounts in more than one currency. Nothing was changed. Use a file with one currency.`);
+    if (found.length) money.push(`${name} (${found[0]})`);
+    return found.length > 0;
   });
   const covered = headings.filter(
     (_, c) =>
@@ -64,15 +106,23 @@ export function arrange(before: string[][], arrival: Arrival): { after: string[]
     throw Error(`Secret values are covered in ${list(covered)}. Select cells without this column, or they would be lost.`);
   const rows = data.map((row, r) =>
     from.map((source, c) => {
-      const value = row[source] ?? '',
+      let value = row[source] ?? '',
         kind = arrival.kinds?.[r]?.[source];
+      if (amounts[c]) [value, kind] = [amount(value)?.[2] ?? value, undefined];
+      const day = holds[c] === 'date' && kind !== 'number' ? dayIn(value) : undefined;
+      if (day) return day;
+      // A long whole number is an ID more often than an amount, so none of its digits is lost.
+      if (/^-?\d{16,}$/.test(value)) kind = 'text';
+      else if (!kind && holds[c] === 'number' && /^-?\d+\.\d+$/.test(value)) kind = 'number';
       if (kind) return entered(kind === 'number' || kind === 'boolean' ? kind : 'text', value);
-      return textual[c] ? entered('text', value) : entered(typed(value, true).kind ?? 'text', value);
+      if (holds[c] === 'text') return entered('text', value);
+      return entered((holds[c] === 'number' ? meant : (text: string) => typed(text, true))(value).kind ?? 'text', value);
     }),
   );
   return {
     after: [before[0] ?? incoming.map((name) => entered('text', name)), ...rows],
     unused: incoming.filter((name) => !headings.includes(name)),
+    money,
   };
 }
 /** The difference as it is shown. Values under a heading that names a secret stay covered. */
@@ -87,13 +137,36 @@ export function shownDifference(before: string[][], after: string[][]): LinkedDi
     ),
   };
 }
-/** Only cells that differ are written, so the look and everything else stays. Rows that are gone become empty. */
-export function editsFor(before: string[][], after: string[][], at: { row: number; column: number }): Edit[] {
-  return compareRows(before, after, Infinity).cells.map((cell) => ({
-    row: at.row + cell.row,
-    column: at.column + cell.column,
-    ...typed(cell.after ?? '', true),
-  }));
+/** Only cells that differ are written, so the look and everything else stays. Rows that are gone become empty.
+ * `shows` says whether a cell shows days already. Any other cell gets that look with its day. */
+export function editsFor(
+  before: string[][],
+  after: string[][],
+  at: { row: number; column: number },
+  shows: (row: number, column: number) => boolean = () => true,
+): Edit[] {
+  return compareRows(before, after, Infinity).cells.map(({ row, column, after }) => {
+    const edit = { row: at.row + row, column: at.column + column, ...meant(after ?? '') };
+    return edit.kind === 'date' && !shows(row, column) ? { ...edit, style: { format: 'date' } } : edit;
+  });
+}
+/** Cells that go below or beside the sheet as a block of texts, and those of them that such a block can't say. */
+export function blockFor(
+  after: string[][],
+  at: { row: number; column: number },
+  shows: (row: number, column: number) => boolean,
+) {
+  const edits: Edit[] = [];
+  const lines = after.map((line, row) =>
+    line.map((value, column) => {
+      const edit = meant(value);
+      const plain = typed(value, true).kind === edit.kind;
+      const style = edit.kind === 'date' && !shows(row, column) ? { style: { format: 'date' as const } } : {};
+      if (!plain || 'style' in style) edits.push({ row: at.row + row, column: at.column + column, ...edit, ...style });
+      return plain ? value : '';
+    }),
+  );
+  return { lines, edits };
 }
 export function cellsOf(at: { row: number; column: number }, rows: number, columns: number) {
   return `${columnName(at.column)}${at.row}:${columnName(at.column + columns - 1)}${at.row + rows - 1}`;
@@ -104,6 +177,24 @@ export interface SheetLink {
   key: string;
   cells: string;
   request?: { id: string; name: string; request: number; title: string };
+  /** The rows of the sheet and a mark of the row below the cells, from the last refresh. */
+  place?: Place;
+}
+export interface Place {
+  rows: number;
+  below: number;
+}
+/** A mark of a row. The result of a formula may change, so only its place counts. */
+export function markOf(cells: SheetValue[] = []) {
+  const text = cells.map(([, raw, formula]) => (formula == null ? raw : '=')).join('\u0000');
+  let n = 0;
+  if (/[^\u0000]/.test(text)) for (const c of text) n = (Math.imul(n, 31) + c.codePointAt(0)! + 1) >>> 0;
+  return n;
+}
+/** Whether the cells still hold the same rows. Rows that came or went would send values into the wrong ones.
+ * Where the cells reached the end of the sheet and still do, there is nothing else they could have moved to. */
+export function sameRows(then: Place, now: Place, last: number) {
+  return then.below === now.below && (then.rows === now.rows || (then.rows <= last && now.rows <= last));
 }
 const text = (value: unknown, most: number): value is string =>
   typeof value === 'string' && !!value && value.length <= most && !/[\p{Cc}\p{Cs}]/u.test(value);
@@ -113,10 +204,12 @@ export function readLinks(kept: unknown): Record<string, SheetLink> {
   return Object.fromEntries(
     Object.entries(kept as Record<string, SheetLink | null>).flatMap(([sheet, link]) => {
       if (!link || !text(link.key, 64) || !text(link.cells, 40)) return [];
-      const { key, cells, request: r } = link;
+      const { key, cells, request: r, place: p } = link;
       const good =
         r && text(r.id, 64) && text(r.name, 1024) && text(r.title, 1024) && Number.isSafeInteger(r.request) && r.request > 0;
-      return [[sheet, { key, cells, ...(good ? { request: r } : {}) }]];
+      const placed = p && [p.rows, p.below].every((n) => Number.isSafeInteger(n) && n >= 0);
+      const place = placed ? { place: { rows: p.rows, below: p.below } } : {};
+      return [[sheet, { key, cells, ...(good ? { request: r } : {}), ...place }]];
     }),
   );
 }
