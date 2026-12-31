@@ -22,7 +22,7 @@ interface Restored {
   remindersFailed: boolean;
 }
 const props = defineProps<{ book: string; save: () => Promise<boolean> }>();
-const emit = defineEmits<{ changed: [] }>();
+const emit = defineEmits<{ started: []; changed: [] }>();
 const step = ref<'choose' | 'preview' | 'result' | 'undo' | ''>('');
 const preview = shallowRef<Preview>();
 const batch = shallowRef<Restored>();
@@ -117,6 +117,7 @@ const apply = () =>
     // The plan is used up, whatever comes of it.
     preview.value = undefined;
     let done: Restored;
+    emit('started');
     try {
       done = await notebook<Restored>({ act: 'restoreBackup', token: plan.token, choices: picked });
     } catch (e) {

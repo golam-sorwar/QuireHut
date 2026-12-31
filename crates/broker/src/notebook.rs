@@ -95,6 +95,8 @@ pub enum NotebookAsk {
         token: String,
     },
     CloseRestore {},
+    /// Lets the notebook stay as it is after a restore that was stopped and can't be taken back.
+    LeaveRestore {},
     Contents {
         handle: String,
     },
@@ -1138,6 +1140,7 @@ impl Broker {
                 book.restore = None;
                 to_json(())
             }
+            NotebookAsk::LeaveRestore {} => to_json(book.leave_restore(self.config())?),
             NotebookAsk::KeepAttachment { handle } => self.keep_attachment(book, &handle),
             NotebookAsk::OpenAttachment { reference } => self.open_attachment(book, &reference),
             NotebookAsk::Backup { token, grant } => {

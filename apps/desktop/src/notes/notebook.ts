@@ -26,7 +26,12 @@ export interface NoteList {
   /** Files that cannot be shown. */
   unread?: number;
   /** A restore that was stopped, and how far it could be ended. */
-  restore?: { state: 'waiting' | 'unreadable' | 'ended' | 'remindersWaiting' | 'finished'; count: number };
+  restore?: {
+    state: 'waiting' | 'unreadable' | 'ended' | 'remindersWaiting' | 'finished' | 'undoStopped';
+    count: number;
+    /** Earlier words of a note are only in the folder that was kept in the settings. */
+    words?: boolean;
+  };
   folderName?: string;
   notes: NoteFile[];
   deleted: NoteFile[];
@@ -34,7 +39,7 @@ export interface NoteList {
 
 const some = (n: number, noun: string) => n + ' ' + noun + (n === 1 ? '' : 's');
 /** What a person has to know about a restore that was stopped. */
-export function stoppedRestore({ state, count }: NonNullable<NoteList['restore']>): string {
+export function stoppedRestore({ state, count, words }: NonNullable<NoteList['restore']>): string {
   switch (state) {
     case 'waiting':
       return (
@@ -47,8 +52,13 @@ export function stoppedRestore({ state, count }: NonNullable<NoteList['restore']
     case 'ended':
       return (
         'A restore was stopped before it was complete. The notebook is as it was before.' +
-        (count ? ' ' + some(count, 'file') + ' changed in the meantime and stayed. Look through your notes.' : '')
+        (count ? ' ' + some(count, 'file') + ' changed in the meantime and stayed. Look through your notes.' : '') +
+        (words
+          ? ' The earlier words of a note are in a folder whose name starts with kept-note-restore, in QuireHut’s settings folder.'
+          : '')
       );
+    case 'undoStopped':
+      return 'An undo of a restore was stopped before it was complete. Some restored notes, files or reminders can still be here. Look for what is missing in Deleted and in the version history of a note.';
     case 'remindersWaiting':
       return 'A restore was stopped. Its notes are here, but its reminders could not be added yet.';
     case 'finished':

@@ -112,4 +112,23 @@ export default async function notesBackup({ page, view, home, answer, drop, cras
   assert.ok(!existsSync(join(config, journal, 'steps.json')));
   await enter('Dismiss');
   await said.first().waitFor({ state: 'detached' });
+
+  // Steps that can't be read are never guessed. A person can go on with the notebook as it is.
+  mkdirSync(join(config, journal), { recursive: true });
+  writeFileSync(join(config, journal, 'steps.json'), 'damaged');
+  const before = readdirSync(folder).sort();
+  await crash();
+  await open();
+  await button('Try again').waitFor();
+  await shot('notes unreadable restore');
+  await enter('Keep the notebook as it is…');
+  const keep = page.getByRole('dialog', { name: 'Keep the notebook as it is?' });
+  await keep.waitFor();
+  await shot('notes keep notebook');
+  await enter('Keep the notebook as it is', keep);
+  await keep.waitFor({ state: 'detached' });
+  await button('Try again').waitFor({ state: 'detached' });
+  assert.deepEqual(readdirSync(folder).sort(), before);
+  const kept = readdirSync(config).find((name) => name.startsWith('kept-note-restore-'));
+  assert.equal(readFileSync(join(config, kept, 'steps.json'), 'utf8'), 'damaged');
 }

@@ -1,5 +1,6 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { stoppedRestore } from '@/notes/notebook';
 import RestoreNotes from '@/notes/share/RestoreNotes.vue';
 import TwoVersions from '@/notes/share/TwoVersions.vue';
 
@@ -98,6 +99,60 @@ it('says what became of a restore that was stopped, and lets a person try again'
   expect(app.text()).toContain('1 file changed in the meantime and stayed');
   await press('Dismiss');
   expect(app.text()).not.toContain('A restore was stopped');
+});
+
+it('lets a person keep the notebook as it is when a restore cannot be taken back', async () => {
+  let refuse = true;
+  let restore: object | undefined = { state: 'unreadable', count: 0 };
+  call.mockImplementation(async (name: string, { ask }: { ask?: Record<string, unknown> } = {}) => {
+    if (name === 'reminders') return [];
+    if (name !== 'notebook') return null;
+    asked.push(ask!);
+    if (ask!.act === 'list') return { notes: [], deleted: [], restore };
+    if (ask!.act === 'leaveRestore') {
+      if (refuse) throw new AppError({ code: 'permissionDenied' });
+      restore = undefined;
+    }
+    return ask!.act === 'preferences' ? { book: 'k', searches: [] } : null;
+  });
+  const app = mount(NotesView, { props: { id: 'notes' }, attachTo: document.body });
+  await flushPromises();
+  await press('Keep the notebook as it is…');
+  expect(page().textContent).toContain('kept-note-restore');
+  await press('Cancel');
+  expect(acts()).not.toContain('leaveRestore');
+  await press('Keep the notebook as it is…');
+  await press('Keep the notebook as it is');
+  expect(page().querySelector('[role="dialog"] [role="alert"]')).not.toBeNull();
+  refuse = false;
+  await press('Keep the notebook as it is');
+  expect(page().querySelector('[role="dialog"]')).toBeNull();
+  expect(app.text()).not.toContain('A restore was stopped');
+});
+
+it('says a stopped restore again after another restore, also when it reads the same as one that was dismissed', async () => {
+  const usual = call.getMockImplementation()!;
+  stale = true;
+  call.mockImplementation(async (name: string, args: { ask?: Record<string, unknown> } = {}) => {
+    if (name !== 'notebook') return usual(name, args);
+    if (args.ask?.act === 'list') return { notes: [], deleted: [], restore: { state: 'ended', count: 1 } };
+    return args.ask?.act === 'preferences' ? { book: 'k', searches: [] } : usual(name, args);
+  });
+  const app = mount(NotesView, { props: { id: 'notes' }, attachTo: document.body });
+  await flushPromises();
+  await press('Dismiss');
+  expect(app.text()).not.toContain('A restore was stopped');
+  app.findComponent(RestoreNotes).vm.open();
+  await flushPromises();
+  await press('Choose a ZIP…');
+  await press('Restore');
+  expect(app.text()).toContain('A restore was stopped');
+});
+
+it('says where to look after an undo was stopped, and where words are that nothing else shows', () => {
+  expect(stoppedRestore({ state: 'undoStopped', count: 0 })).toMatch(/Deleted.*version history/);
+  expect(stoppedRestore({ state: 'ended', count: 1, words: true })).toContain('kept-note-restore');
+  expect(stoppedRestore({ state: 'ended', count: 1 })).not.toContain('kept-note-restore');
 });
 
 it('writes nothing while a draft is unsaved and asks for a new look after the notebook changed', async () => {

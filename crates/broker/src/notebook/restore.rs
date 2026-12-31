@@ -14,7 +14,10 @@ const ASSETS: &str = "assets";
 const DELETED: &str = "Deleted";
 /// The steps of a restore that has not ended. Without this file the folder beside it only serves the undo.
 const STEPS: &str = "steps.json";
-const LIST: u64 = 32 << 20;
+/// Lists are never longer than this. Tests reach the limit with a shorter one.
+const LIST: u64 = if cfg!(test) { 1 << 20 } else { 32 << 20 };
+/// A folder of a restore that was given up. It stays in the settings, because it can hold the only copy of some words.
+const KEPT: &str = "kept-note-restore-";
 /// A folder in the notebook where files wait until each gets its name. The rest of the name is random.
 const STAGE: &str = ".note-restore-";
 const LIMITS: ExtractOptions = ExtractOptions {
@@ -86,6 +89,12 @@ pub(super) struct Unfinished {
     state: Option<State>,
     /// Files that wait or stay, or reminders that stay.
     count: usize,
+    /// Earlier words of a note are only in the folder that was kept in the settings.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    words: bool,
+    /// What is still to be taken back, when that could not be written down.
+    #[serde(skip)]
+    rest: Option<Files>,
 }
 #[derive(Clone, Copy, PartialEq, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -100,6 +109,8 @@ enum State {
     RemindersWaiting,
     /// The reminders were added now.
     Finished,
+    /// An undo was stopped, so some of the restore is still there.
+    UndoStopped,
 }
 impl Unfinished {
     pub(super) fn nothing(&self) -> bool {
@@ -113,10 +124,7 @@ impl Unfinished {
         )
     }
     fn set(&mut self, state: State, count: usize) {
-        *self = Self {
-            state: Some(state),
-            count,
-        };
+        (self.state, self.count, self.words) = (Some(state), count, false);
     }
 }
 
@@ -153,12 +161,59 @@ enum Journal {
     Reminders {
         changes: Merged,
     },
+    /// The restore had ended, and its undo has begun.
+    Undo {},
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Files {
     /// The folder where the new files wait, each under the number of its step.
     stage: String,
     steps: Vec<Step>,
+    /// The numbers of the steps that were taken back, or stay for good. They are never touched again. They are still
+    /// listed, because one step can only be understood with the others at its place.
+    #[serde(default)]
+    done: HashSet<usize>,
+    /// How many files stay because they are not as the restore left them.
+    #[serde(default)]
+    left: usize,
+    /// The words of a note from before are nowhere else that a person could find.
+    #[serde(default)]
+    words: bool,
+}
+impl Files {
+    fn new(stage: String, steps: Vec<Step>) -> Self {
+        Self {
+            stage,
+            steps,
+            done: HashSet::new(),
+            left: 0,
+            words: false,
+        }
+    }
+    /// Whether a later step at the same place has to be taken back before this one.
+    fn held(&self, i: usize) -> bool {
+        let Step::Move { from, to, .. } = &self.steps[i] else {
+            return false;
+        };
+        let mut later = self.steps.iter().enumerate().skip(i + 1);
+        later.any(|(n, s)| {
+            let same = match s {
+                Step::New { at, .. } => at == from,
+                Step::Replace { at, .. } => at == to,
+                Step::Move { .. } => false,
+            };
+            same && !self.done.contains(&n)
+        })
+    }
+    /// Whether a note without an id of its own was replaced here, and has gone since. The history of its words is kept
+    /// under an id that no note has then.
+    fn lost(&self, i: usize, book: &Book) -> bool {
+        let Step::Replace { at, made: Some(_), .. } = &self.steps[i] else {
+            return false;
+        };
+        let moved = |s: &Step| matches!(s, Step::Move { to, .. } if to == at);
+        !self.steps.iter().any(moved) && book.find(at).is_ok_and(|p| p.is_none())
+    }
 }
 
 /// One change of the notebook. Each says enough to take it back and to know that nobody changed the file since. `own`
@@ -193,7 +248,9 @@ enum Step {
 pub(super) struct Undo {
     token: String,
     /// Holds the words from before.
-    _old: Private,
+    old: Private,
+    /// Something may have been undone already.
+    begun: bool,
     left: Vec<Back>,
     reminders: Merged,
 }
@@ -233,6 +290,15 @@ fn same_file(a: &Identity, b: &Identity) -> bool {
 fn is_own(path: &Path, own: Option<&Identity>, sha: &str) -> Result<bool> {
     let Some(own) = own else { return Ok(false) };
     Ok(path.symlink_metadata()?.is_file() && same_file(&Identity::of(path)?, own) && digest(path)? == sha)
+}
+/// Whether two names are the same file. A drive that can't rename without replacing gives a file its new name first and
+/// takes the one from before away after that, and a stop can fall in between.
+fn one_file(a: &Path, b: &Path) -> Result<bool> {
+    if !there(a)? || !a.symlink_metadata()?.is_file() || !b.symlink_metadata()?.is_file() {
+        return Ok(false);
+    }
+    let key = Identity::of(a)?.file_key();
+    Ok(key.is_some() && key == Identity::of(b)?.file_key())
 }
 /// Whether something has this name.
 fn there(path: &Path) -> Result<bool> {
@@ -438,8 +504,29 @@ pub(super) fn stopped(config: &Path) -> bool {
         .any(|e| e.path().join(STEPS).exists())
 }
 fn write_down(old: &Path, journal: &Journal) -> Result<()> {
-    settings::write(&old.join(STEPS), journal)?;
+    put_down(old, journal)?;
     sync(old)
+}
+/// Steps that are too long to be read again are refused here. The numbers of those that are done come on top later.
+fn put_down(old: &Path, journal: &Journal) -> Result<()> {
+    let most = match journal {
+        Journal::Files(files) if !files.done.is_empty() => 2 * LIST,
+        _ => LIST,
+    };
+    let bytes = serde_json::to_vec(journal).map_err(|_| FfError::invalid("settings"))?;
+    if bytes.len() as u64 > most {
+        return Err(FfError::invalid(
+            "This backup changes too much at once. Nothing was restored. Keep more of what is here, or restore a smaller backup.",
+        ));
+    }
+    settings::write_with(&old.join(STEPS), |f| Ok(f.write_all(&bytes)?))
+}
+/// Takes a restore out of the way and deletes nothing of it.
+fn set_aside(old: &Path) -> Result<()> {
+    let config = old.parent().ok_or(FfError::InputChanged)?;
+    fs::rename(old, config.join(format!("{KEPT}{}", ff_jobs::id())))?;
+    let _ = sync(config);
+    Ok(())
 }
 /// From here on nothing is taken back or finished any more.
 fn forget_steps(old: &Path) -> Result<()> {
@@ -496,13 +583,7 @@ impl Book {
     /// After that each step only gives a file its name.
     fn begin(&self, files: &mut Files, sources: &[(Step, PathBuf)], old: &Path) -> Result<()> {
         // The folder is known before it is there, so that a stop in between leaves nothing behind.
-        write_down(
-            old,
-            &Journal::Files(Files {
-                stage: files.stage.clone(),
-                steps: vec![],
-            }),
-        )?;
+        write_down(old, &Journal::Files(Files::new(files.stage.clone(), vec![])))?;
         let dir = self.folder.join(&files.stage);
         fs::create_dir(&dir)?;
         for (i, (step, (_, source))) in files.steps.iter_mut().zip(sources).enumerate() {
@@ -519,11 +600,7 @@ impl Book {
         }
         sync(&dir)?;
         sync(&self.folder)?;
-        let whole = Files {
-            stage: files.stage.clone(),
-            steps: files.steps.clone(),
-        };
-        write_down(old, &Journal::Files(whole))
+        write_down(old, &Journal::Files(files.clone()))
     }
 
     /// Does one step. Nothing is written over a file that is not the one that was reviewed.
@@ -588,12 +665,37 @@ impl Book {
         Ok(there(&path)?.then_some(path))
     }
 
+    /// Whether a file still has both names of its move. The step after it at that place was never reached then, or was
+    /// taken back already.
+    fn half_moved(&self, files: &Files, here: impl Fn(&str, &str) -> bool) -> Result<bool> {
+        let mut moves = files.steps.iter().filter_map(|s| match s {
+            Step::Move { from, to, .. } if here(from, to) => Some((from, to)),
+            _ => None,
+        });
+        let Some((from, to)) = moves.next() else {
+            return Ok(false);
+        };
+        match (self.find(from)?, self.find(to)?) {
+            (Some(from), Some(to)) => one_file(&from, &to),
+            _ => Ok(false),
+        }
+    }
+
     /// Takes one step back, also one that was never reached or was taken back before. Gives whether that is done. A
     /// file that is not as the restore left it stays, and is not.
     fn take_step(&mut self, i: usize, files: &Files, old: &Path) -> Result<bool> {
         match &files.steps[i] {
             Step::New { at, digest: sha, own } => {
                 let Some(path) = self.find(at)? else { return Ok(true) };
+                let stage = self.folder.join(&files.stage);
+                let waiting = stage.join(i.to_string());
+                if check_folder(&stage).is_ok() && one_file(&waiting, &path)? {
+                    fs::remove_file(&waiting)?;
+                    sync(&stage)?;
+                }
+                if self.half_moved(files, |from, _| from == at)? {
+                    return Ok(true);
+                }
                 if !is_own(&path, own.as_ref(), sha)? {
                     // The file whose place it was going to take can still be there, or be back.
                     let first = files.steps.iter().find_map(|s| match s {
@@ -615,6 +717,13 @@ impl Book {
                 own,
             } => {
                 let Some(path) = self.find(to)? else { return Ok(true) };
+                if let Some(first) = self.find(from)? {
+                    if one_file(&first, &path)? {
+                        fs::remove_file(&path)?;
+                        sync(path.parent().unwrap_or(&self.folder))?;
+                        return Ok(true);
+                    }
+                }
                 // Taking back a note that was replaced after it was moved gives it a new file. That step has spoken for
                 // the place already when the words are others.
                 let replaced = files
@@ -641,6 +750,9 @@ impl Book {
                 was,
             } => {
                 let Some(path) = self.find(at)? else { return Ok(true) };
+                if self.half_moved(files, |_, to| to == at)? {
+                    return Ok(true);
+                }
                 if !path.symlink_metadata()?.is_file() {
                     return Ok(false);
                 }
@@ -701,20 +813,66 @@ impl Book {
         Ok(id)
     }
 
-    /// Takes the steps of a restore back, the last one first. One that fails does not keep the others from it. Gives
-    /// how many failed, and how many files stay because they are not as the restore left them.
-    fn take_back(&mut self, files: &Files, old: &Path) -> (usize, usize) {
-        let (mut failed, mut left) = (0, 0);
+    /// Takes the steps of a restore back, the last one first. One that fails does not keep the others from it, except
+    /// those that need it. Marks what is done, and gives how many failed.
+    fn take_back(&mut self, files: &mut Files, old: &Path) -> usize {
+        let mut failed = 0;
         for i in (0..files.steps.len()).rev() {
+            if files.done.contains(&i) || files.held(i) {
+                continue;
+            }
+            let lost = files.lost(i, self);
             match self.take_step(i, files, old) {
-                Ok(done) => left += usize::from(!done),
+                Ok(done) => {
+                    files.left += usize::from(!done);
+                    files.words |= lost || (!done && matches!(files.steps[i], Step::Replace { made: Some(_), .. }));
+                    files.done.insert(i);
+                }
                 Err(_) => failed += 1,
             }
         }
         if failed == 0 && self.clean(&files.stage).is_err() {
             failed = 1;
         }
-        (failed, left)
+        failed
+    }
+
+    /// Takes back what can be taken back now. What is left is written down, so that nothing is done twice: a person
+    /// can have worked on in between. Gives whether all of it has ended.
+    fn go_back(&mut self, mut files: Files, old: &Path) -> bool {
+        let failed = self.take_back(&mut files, old);
+        let ended = failed == 0
+            && if files.words {
+                set_aside(old).is_ok()
+            } else {
+                forget_steps(old).is_ok() || !old.join(STEPS).exists()
+            };
+        if ended {
+            self.unfinished.set(State::Ended, files.left);
+            self.unfinished.words = files.words;
+            return true;
+        }
+        self.unfinished.set(State::Waiting, failed);
+        let rest = Journal::Files(files);
+        if write_down(old, &rest).is_err() {
+            if let Journal::Files(files) = rest {
+                self.unfinished.rest = Some(files);
+            }
+        }
+        false
+    }
+
+    /// Lets the notebook stay as it is when a restore can't be taken back. Everything that was kept for it stays.
+    pub(super) fn leave_restore(&mut self, config: &Path) -> Result<()> {
+        if !matches!(self.unfinished.state, Some(State::Waiting | State::Unreadable)) {
+            return Ok(());
+        }
+        let dir = journal(config, &self.folder);
+        if there(&dir)? {
+            set_aside(&dir)?;
+        }
+        self.unfinished = Default::default();
+        Ok(())
     }
 
     /// Removes the files that never got a name, and their folder when nothing else is in it.
@@ -738,13 +896,12 @@ impl Book {
 
     /// Ends a restore that can't go on. What could not be taken back is tried again with the next list of notes.
     fn abandon(&mut self, files: &Files, old: Private, e: FfError) -> FfError {
-        let (failed, left) = self.take_back(files, &old.0);
-        if failed > 0 || (old.0.join(STEPS).exists() && forget_steps(&old.0).is_err()) {
-            self.unfinished.set(State::Waiting, failed);
+        if !self.go_back(files.clone(), &old.0) {
             // Its folder is needed to take the rest back later.
             std::mem::forget(old);
-        } else if left > 0 {
-            self.unfinished.set(State::Ended, left);
+        } else if self.unfinished.count == 0 && !self.unfinished.words {
+            // The person hears of the failure itself, and nothing is left of it.
+            self.unfinished = Default::default();
         }
         let _ = self.scan();
         e
@@ -768,15 +925,14 @@ impl Book {
                 self.unfinished.set(State::Waiting, 0);
                 return Err(waits());
             }
-            match settings::read_up_to::<Journal>(&dir.join(STEPS), LIST) {
+            let rest = self.unfinished.rest.take().map(Journal::Files);
+            match rest.or_else(|| settings::read_up_to(&dir.join(STEPS), 2 * LIST)) {
                 Some(Journal::Files(files)) => {
-                    let (failed, left) = self.take_back(&files, &dir);
-                    if failed > 0 || forget_steps(&dir).is_err() {
-                        self.unfinished.set(State::Waiting, failed);
+                    if !self.go_back(files, &dir) {
                         return Err(waits());
                     }
-                    self.unfinished.set(State::Ended, left);
                 }
+                Some(Journal::Undo {}) => self.unfinished.set(State::UndoStopped, 0),
                 Some(Journal::Reminders { changes }) => return Ok(Some(changes)),
                 None => {
                     self.unfinished.set(State::Unreadable, 0);
@@ -786,7 +942,9 @@ impl Book {
                 }
             }
         }
-        fs::remove_dir_all(dir)?;
+        if there(&dir)? {
+            fs::remove_dir_all(dir)?;
+        }
         Ok(None)
     }
 
@@ -1124,10 +1282,10 @@ impl Book {
 
     /// Does all steps or none. They can still be taken back until `keep_restore`.
     fn carry_out(&mut self, steps: &[(Step, PathBuf)], old: Private) -> Result<(Private, Files)> {
-        let mut files = Files {
-            stage: format!("{STAGE}{}", ff_jobs::id()),
-            steps: steps.iter().map(|(s, _)| s.clone()).collect(),
-        };
+        let mut files = Files::new(
+            format!("{STAGE}{}", ff_jobs::id()),
+            steps.iter().map(|(s, _)| s.clone()).collect(),
+        );
         let mut result = self.begin(&mut files, steps, &old.0);
         for i in 0..files.steps.len() {
             result = result.and_then(|()| self.step(i, &files, &old.0));
@@ -1140,20 +1298,21 @@ impl Book {
 
     /// The files stay from here on. When reminders are to follow, they are written down in the same moment.
     fn keep_restore(&mut self, (old, files): (Private, Files), changes: &Merged) -> Result<Private> {
+        // Goes first: once the steps are written over, nobody knows the name of this folder any more.
+        let _ = self.clean(&files.stage);
         let result = if changes.count() == 0 {
             forget_steps(&old.0)
         } else {
             let journal = Journal::Reminders {
                 changes: changes.clone(),
             };
-            let written = settings::write(&old.0.join(STEPS), &journal);
+            let written = put_down(&old.0, &journal);
             let _ = sync(&old.0);
             written
         };
         if let Err(e) = result {
             return Err(self.abandon(&files, old, e));
         }
-        let _ = self.clean(&files.stage);
         Ok(old)
     }
 
@@ -1229,6 +1388,20 @@ impl Book {
             }
             Back::Return { at, from, digest } => is(from, digest) && self.find(at).is_ok_and(|p| p.is_none()),
         })
+    }
+}
+
+impl Undo {
+    /// Writes down that the undo begins, so that the next start can say that a stop left it half done.
+    fn begin(&mut self) -> Result<()> {
+        if !self.begun {
+            if let Err(e) = write_down(&self.old.0, &Journal::Undo {}) {
+                let _ = forget_steps(&self.old.0);
+                return Err(e);
+            }
+            self.begun = true;
+        }
+        Ok(())
     }
 }
 
@@ -1319,10 +1492,11 @@ impl Broker {
         } = book.prepare(&plan, choices, &old_dir)?;
         let done = book.carry_out(&steps, old)?;
         let _ = book.scan();
-        self.follow(book);
         let planned = self.restored_reminders(book, &plan, choices, &landed);
         let (mut failed, mut changes) = (planned.is_err(), planned.unwrap_or_default());
         let old = book.keep_restore(done, &changes)?;
+        // Links in other notes change only now. A restore that is taken back would not know those files again.
+        self.follow(book);
         // The notes are safe from here on. The reminders can fail without taking them back.
         match self.change_reminders(&changes, false) {
             Ok(left) => count.reminders = changes.count() - left,
@@ -1351,7 +1525,8 @@ impl Broker {
             token: ff_jobs::id(),
             left: left.collect(),
             reminders: changes,
-            _old: old,
+            begun: false,
+            old,
         };
         let reply = to_json(serde_json::json!({
             "token": undo.token, "count": count, "remindersFailed": failed,
@@ -1391,19 +1566,22 @@ impl Broker {
             .ok_or(FfError::InputChanged)?;
         let result = (|| {
             // Left behind when it could not be removed, it would bring the reminders back at the next start.
-            if undo._old.0.join(STEPS).exists() {
-                forget_steps(&undo._old.0)?;
+            if !undo.begun && undo.old.0.join(STEPS).exists() {
+                forget_steps(&undo.old.0)?;
             }
             book.scan()?;
             if !book.untouched(&undo.left) {
                 return Err(FfError::invalid("A restored file changed since. Nothing was undone."));
             }
+            undo.begin()?;
             // Each part that is done is not done again when a later one fails and the person tries once more.
             while let Some(back) = undo.left.last_mut() {
                 book.undone(back)?;
                 undo.left.pop();
             }
-            self.change_reminders(&undo.reminders, true)
+            let left = self.change_reminders(&undo.reminders, true)?;
+            let _ = forget_steps(&undo.old.0);
+            Ok(left)
         })();
         if result.is_err() {
             book.restored = Some(undo);
@@ -1500,10 +1678,10 @@ mod tests {
 
     /// Everything up to the first step, as a restore does it.
     fn begun(book: &Book, steps: &[(Step, PathBuf)], old: &Path) -> Files {
-        let mut files = Files {
-            stage: format!("{STAGE}{}", ff_jobs::id()),
-            steps: steps.iter().map(|(s, _)| s.clone()).collect(),
-        };
+        let mut files = Files::new(
+            format!("{STAGE}{}", ff_jobs::id()),
+            steps.iter().map(|(s, _)| s.clone()).collect(),
+        );
         book.begin(&mut files, steps, old).unwrap();
         files
     }
@@ -1654,7 +1832,7 @@ mod tests {
                 fs::create_dir(book.folder.join(&stage)).unwrap();
                 fs::write(book.folder.join(&stage).join("0"), "Hal").unwrap();
             }
-            write_down(&old, &Journal::Files(Files { stage, steps: vec![] })).unwrap();
+            write_down(&old, &Journal::Files(Files::new(stage, vec![]))).unwrap();
             assert!(stopped(&config));
             book.end_restore(&config).unwrap();
             assert_eq!(tree(&book.folder), before);
@@ -1931,6 +2109,378 @@ mod tests {
             assert_eq!(tree(&book.folder), now);
             assert!(!old.exists());
         }
+    }
+
+    /// Asks as the page does.
+    fn ask(app: &Broker, ask: serde_json::Value) -> Result<serde_json::Value> {
+        let ask = serde_json::from_value(ask).map_err(|_| FfError::InputChanged)?;
+        app.notebook(ask).map(super::super::moves::tests::json)
+    }
+    fn titles(list: &serde_json::Value, group: &str) -> Vec<String> {
+        let mut all: Vec<_> = list[group]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| n["title"].as_str().unwrap().to_owned())
+            .collect();
+        all.sort();
+        all
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_note_that_a_person_brings_back_while_another_file_waits_is_not_moved_again() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap();
+        let (book, config, old, _) = stopped_at_the_end(&dir);
+        settings::write(&config.join("notebook.json"), &book.folder).unwrap();
+        let locked = book.folder.join(ATTACHMENTS);
+        let mode = |mode| fs::set_permissions(&locked, fs::Permissions::from_mode(mode)).unwrap();
+        mode(0o555);
+        let mut again = super::super::moves::tests::app(&dir);
+        let list = |app: &Broker| ask(app, serde_json::json!({"act":"list"})).unwrap();
+        let first = list(&again);
+        assert_eq!(
+            (&first["restore"]["state"], &first["restore"]["count"]),
+            (&"waiting".into(), &1.into())
+        );
+        assert!(titles(&first, "deleted").contains(&"Three".to_owned()));
+        ask(&again, serde_json::json!({"act":"restore","id":"3".repeat(32)})).unwrap();
+        for restart in [false, true] {
+            if restart {
+                drop(again);
+                again = super::super::moves::tests::app(&dir);
+            }
+            let next = list(&again);
+            assert_eq!(next["restore"]["state"], "waiting");
+            assert!(
+                titles(&next, "notes").contains(&"Three".to_owned()),
+                "restart {restart}"
+            );
+        }
+        mode(0o755);
+        let last = list(&again);
+        assert_eq!(
+            (&last["restore"]["state"], &last["restore"]["count"]),
+            (&"ended".into(), &0.into())
+        );
+        assert!(titles(&last, "notes").contains(&"Three".to_owned()));
+        // The file that had to wait is back, and so is the one whose place it had taken.
+        assert_eq!(fs::read(locked.join("a.txt")).unwrap(), b"New");
+        assert!(!book.folder.join("Deleted/a.txt").exists() && !old.exists());
+    }
+
+    #[test]
+    fn a_person_can_keep_the_notebook_as_it_is_and_restore_again_after_the_steps_were_damaged() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap();
+        let (book, config, old, _) = stopped_at_the_end(&dir);
+        settings::write(&config.join("notebook.json"), &book.folder).unwrap();
+        fs::write(old.join(STEPS), "[").unwrap();
+        let words = |dir: &Path| {
+            let all = fs::read_dir(dir).unwrap().flatten().filter(|e| e.file_name() != STEPS);
+            let mut all: Vec<_> = all.map(|e| (e.file_name(), fs::read(e.path()).unwrap())).collect();
+            all.sort();
+            all
+        };
+        let earlier = words(&old);
+        assert_eq!(earlier.len(), 3);
+        let zip = dir.join("Notes.zip");
+        ff_export::pack::pack(&[(dir.join("files/One.md"), "One.md".into())], &zip).unwrap();
+        let app = super::super::moves::tests::app(&dir);
+        let restore = || {
+            let key = ask(&app, serde_json::json!({"act":"preferences"}))?["book"].clone();
+            let handle = app.add(vec![zip.clone()]).pop().unwrap().handle;
+            let plan = ask(
+                &app,
+                serde_json::json!({"act":"previewRestore","book":key,"handle":handle}),
+            )?;
+            ask(
+                &app,
+                serde_json::json!({"act":"restoreBackup","token":plan["token"],"choices":{}}),
+            )
+        };
+        let list = || ask(&app, serde_json::json!({"act":"list"})).unwrap();
+        assert_eq!(list()["restore"]["state"], "unreadable");
+        assert!(restore().is_err());
+        let now = tree(&book.folder);
+        ask(&app, serde_json::json!({"act":"leaveRestore"})).unwrap();
+        assert_eq!(tree(&book.folder), now);
+        assert!(list().get("restore").is_none() && !stopped(&config));
+        // Everything that the restore had kept is still in the settings folder.
+        let aside: Vec<_> = fs::read_dir(&config).unwrap().flatten().map(|e| e.path()).collect();
+        let aside = aside.iter().find(|p| {
+            p.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("kept-note-restore-")
+        });
+        assert_eq!(words(aside.unwrap()), earlier);
+        assert_eq!(restore().unwrap()["count"]["both"], 1);
+        assert!(list().get("restore").is_none());
+        // Asked once more, it touches nothing of the restore that can still be undone.
+        ask(&app, serde_json::json!({"act":"leaveRestore"})).unwrap();
+        assert!(old.exists());
+    }
+
+    #[test]
+    fn a_stop_between_the_two_names_of_a_file_can_be_taken_back() {
+        for stop in 0..9 {
+            let tmp = tempfile::tempdir().unwrap();
+            let config = tmp.path().join("settings");
+            fs::create_dir(&config).unwrap();
+            let (mut book, plan, choices) = scene(tmp.path());
+            let before = tree(&book.folder);
+            let old = journal(&config, &book.folder);
+            std::mem::forget(Private::new(old.clone()).unwrap());
+            let steps = book.prepare(&plan, &choices, &old).unwrap().steps;
+            let files = begun(&book, &steps, &old);
+            for i in 0..stop {
+                book.step(i, &files, &old).unwrap();
+            }
+            // A drive without an exclusive rename gives the file its second name before the first one goes.
+            let (from, to) = match &files.steps[stop] {
+                Step::New { at, .. } => (format!("{}/{stop}", files.stage), at),
+                Step::Move { from, to, .. } => (from.clone(), to),
+                Step::Replace { .. } => continue,
+            };
+            fs::hard_link(book.folder.join(from), book.folder.join(to)).unwrap();
+            let mut next = Book::new(book.folder.clone());
+            next.end_restore(&config).unwrap();
+            assert_eq!(tree(&next.folder), before, "stopped at {stop}");
+            assert_eq!((next.unfinished.state, next.unfinished.count), (Some(State::Ended), 0));
+            assert_eq!(stages(&next.folder), 0);
+        }
+    }
+
+    /// The folders of restores that were given up.
+    fn kept_folders(config: &Path) -> Vec<PathBuf> {
+        let all = fs::read_dir(config).unwrap().flatten();
+        all.filter(|e| e.file_name().to_string_lossy().starts_with(KEPT))
+            .map(|e| e.path())
+            .collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_step_that_is_done_is_not_done_again_when_that_cannot_be_written_down() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let (book, config, old, _) = stopped_at_the_end(tmp.path());
+        let folder = book.folder.clone();
+        let mode = |dir: &Path, mode| fs::set_permissions(dir, fs::Permissions::from_mode(mode)).unwrap();
+        mode(&folder.join(ATTACHMENTS), 0o555);
+        mode(&old, 0o555);
+        let mut next = Book::new(folder.clone());
+        assert!(next.end_restore(&config).is_err());
+        fs::rename(folder.join("Deleted/Three.md"), folder.join("Three.md")).unwrap();
+        assert!(next.end_restore(&config).is_err());
+        assert!(folder.join("Three.md").exists());
+        mode(&old, 0o755);
+        mode(&folder.join(ATTACHMENTS), 0o755);
+        next.end_restore(&config).unwrap();
+        assert!(folder.join("Three.md").exists() && !old.exists());
+        assert_eq!(fs::read(folder.join("attachments/a.txt")).unwrap(), b"New");
+    }
+
+    #[test]
+    fn a_restore_whose_kept_words_are_damaged_waits_and_can_be_left() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (book, config, old, files) = stopped_at_the_end(tmp.path());
+        let words = files.steps.iter().find_map(|s| match s {
+            Step::Replace { at, old, .. } if at == "Four.md" => Some(old.clone()),
+            _ => None,
+        });
+        fs::write(old.join(words.unwrap()), "Damaged").unwrap();
+        let mut next = Book::new(book.folder.clone());
+        for _ in 0..2 {
+            assert!(next.end_restore(&config).is_err());
+            // Its place among the deleted notes has to wait with it, and is not counted as another file.
+            assert_eq!(
+                (next.unfinished.state, next.unfinished.count),
+                (Some(State::Waiting), 1)
+            );
+            assert_eq!(fs::read(book.folder.join("Loose.md")).unwrap(), b"New");
+            assert_eq!(read_note(&book.folder.join("Four.md")).unwrap().1.text, "Old");
+        }
+        next.leave_restore(&config).unwrap();
+        assert!(next.unfinished.nothing() && !old.exists());
+        assert_eq!(kept_folders(&config).len(), 1);
+        next.end_restore(&config).unwrap();
+        assert!(book.folder.join("Four.md").exists());
+    }
+
+    #[test]
+    fn earlier_words_that_nothing_else_shows_are_kept_when_their_note_was_overwritten() {
+        for (stopped, gone) in [(true, false), (true, true), (false, false)] {
+            let tmp = tempfile::tempdir().unwrap();
+            let (mut book, config, old, files) = stopped_at_the_end(tmp.path());
+            let loose = book.folder.join("Loose.md");
+            if gone {
+                fs::remove_file(&loose).unwrap();
+            } else {
+                fs::write(&loose, "Theirs").unwrap();
+            }
+            if stopped {
+                book = Book::new(book.folder.clone());
+                book.end_restore(&config).unwrap();
+            } else {
+                book.abandon(&files, Private(old.clone()), FfError::InputChanged);
+            }
+            assert_eq!(fs::read(&loose).ok(), (!gone).then(|| b"Theirs".to_vec()));
+            assert_eq!(book.unfinished.state, Some(State::Ended));
+            assert_eq!(
+                (book.unfinished.count, book.unfinished.words),
+                (usize::from(!gone), true)
+            );
+            assert!(!old.exists());
+            let kept = kept_folders(&config);
+            let mut words = fs::read_dir(&kept[0]).unwrap().flatten();
+            assert!(words.any(|e| fs::read(e.path()).unwrap() == b"New"));
+            // Nothing of it is taken up again.
+            let mut next = Book::new(book.folder.clone());
+            next.end_restore(&config).unwrap();
+            assert!(next.unfinished.nothing() && kept[0].exists());
+        }
+    }
+
+    #[test]
+    fn a_stop_between_the_hidden_folder_and_the_reminders_leaves_nothing_behind() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (fresh, _, _) = scene(&tmp.path().join("same"));
+        let before = tree(&fresh.folder);
+        let (book, config, old, files) = stopped_at_the_end(tmp.path());
+        book.clean(&files.stage).unwrap();
+        assert_eq!(stages(&book.folder), 0);
+        let mut next = Book::new(book.folder.clone());
+        next.end_restore(&config).unwrap();
+        assert_eq!(tree(&next.folder), before);
+        assert!(stages(&next.folder) == 0 && !old.exists());
+    }
+
+    #[test]
+    fn steps_that_could_not_be_read_again_are_refused_and_the_ones_from_before_stay() {
+        let tmp = tempfile::tempdir().unwrap();
+        let step = Step::New {
+            at: "a".repeat(200),
+            digest: "b".repeat(64),
+            own: None,
+        };
+        let short = Files::new("stage".into(), vec![step.clone()]);
+        write_down(tmp.path(), &Journal::Files(short)).unwrap();
+        let before = fs::read(tmp.path().join(STEPS)).unwrap();
+        let long = Files::new("stage".into(), vec![step; 5_000]);
+        assert!(write_down(tmp.path(), &Journal::Files(long)).is_err());
+        assert_eq!(fs::read(tmp.path().join(STEPS)).unwrap(), before);
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn an_undo_that_was_stopped_is_said_at_the_next_start() {
+        for stop in 0..=5 {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path().canonicalize().unwrap();
+            let config = dir.join("settings");
+            let (book, _, _) = scene(&dir);
+            fs::create_dir(&config).unwrap();
+            settings::write(&config.join("notebook.json"), &book.folder).unwrap();
+            let zip = dir.join("Notes.zip");
+            let names = ["One.md", "Two.md", "Three.md", "Four.md", "Five.md"];
+            let files: Vec<_> = names.map(|n| (dir.join("files").join(n), n.to_owned())).into();
+            ff_export::pack::pack(&files, &zip).unwrap();
+            let app = super::super::moves::tests::app(&dir);
+            let key = ask(&app, serde_json::json!({"act":"preferences"})).unwrap()["book"].clone();
+            let handle = app.add(vec![zip]).pop().unwrap().handle;
+            let look = serde_json::json!({"act":"previewRestore","book":key,"handle":handle});
+            let token = ask(&app, look).unwrap()["token"].clone();
+            let choices = serde_json::json!({"Two.md":"useBackup","Four.md":"useBackup"});
+            let restore = serde_json::json!({"act":"restoreBackup","token":token,"choices":choices});
+            ask(&app, restore).unwrap();
+            {
+                let mut active = app.notebook.0.lock().unwrap();
+                let book = active.as_mut().unwrap();
+                let mut undo = book.restored.take().unwrap();
+                assert_eq!(undo.left.len(), 5);
+                undo.begin().unwrap();
+                for _ in 0..stop {
+                    book.undone(undo.left.last_mut().unwrap()).unwrap();
+                    undo.left.pop();
+                }
+                // The program is gone here.
+                std::mem::forget(undo);
+            }
+            drop(app);
+            let now = tree(&book.folder);
+            for expected in ["undoStopped", ""] {
+                let next = super::super::moves::tests::app(&dir);
+                let list = ask(&next, serde_json::json!({"act":"list"})).unwrap();
+                assert_eq!(list["restore"]["state"].as_str().unwrap_or(""), expected);
+                assert_eq!(tree(&book.folder), now);
+                assert!(!stopped(&config));
+            }
+        }
+    }
+
+    #[test]
+    fn a_restore_that_is_refused_at_its_end_takes_back_a_note_that_links_to_a_replaced_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap();
+        let config = dir.join("settings");
+        let folder = dir.join("Notes");
+        fs::create_dir(&config).unwrap();
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("Loose.md"), "New").unwrap();
+        settings::write(&config.join("notebook.json"), &folder).unwrap();
+        // So many reminders that what the restore does to them can't be written down.
+        let many = |title: &str| {
+            let mut one = reminder("", &"1".repeat(32));
+            one.title = title.into();
+            one.shown = vec!["2026-01-01".into(); 400];
+            let all = (0..150).map(|i| Reminder {
+                id: i.to_string(),
+                ..one.clone()
+            });
+            all.collect::<Vec<_>>()
+        };
+        fs::write(
+            config.join("reminders.json"),
+            serde_json::to_vec(&many("Here")).unwrap(),
+        )
+        .unwrap();
+        let app = super::super::moves::tests::app(&dir);
+        let list = ask(&app, serde_json::json!({"act":"list"})).unwrap();
+        let link = serde_json::json!({"version":1,"note":list["notes"][0]["id"]}).to_string();
+        let header = serde_json::json!({"id":"5".repeat(32),"title":"Link","tags":[],"pinned":false,"links":[link]});
+        // The names of fields come in the order that a note is written in.
+        let header = format!(
+            "{{\"id\":{},\"title\":\"Link\",\"tags\":[],\"pinned\":false,\"links\":{}}}",
+            header["id"], header["links"]
+        );
+        fs::write(dir.join("Link.md"), format!("---\nnote: {header}\n---\nSee")).unwrap();
+        fs::write(dir.join("Old.md"), "Old").unwrap();
+        let kept = Kept {
+            format: FORMAT,
+            reminders: many("Backup"),
+            files: Default::default(),
+        };
+        fs::write(dir.join("kept.json"), serde_json::to_vec(&kept).unwrap()).unwrap();
+        let zip = dir.join("Notes.zip");
+        let files = [("Link.md", "Link.md"), ("Old.md", "Loose.md"), ("kept.json", REMINDERS)];
+        let files = files.map(|(from, to)| (dir.join(from), to.to_owned()));
+        ff_export::pack::pack(&files, &zip).unwrap();
+        let before = tree(&folder);
+        let key = ask(&app, serde_json::json!({"act":"preferences"})).unwrap()["book"].clone();
+        let handle = app.add(vec![zip]).pop().unwrap().handle;
+        let look = serde_json::json!({"act":"previewRestore","book":key,"handle":handle});
+        let token = ask(&app, look).unwrap()["token"].clone();
+        let choices = serde_json::json!({"Loose.md":"useBackup",REMINDERS:"useBackup"});
+        let restore = serde_json::json!({"act":"restoreBackup","token":token,"choices":choices});
+        let refused = format!("{:?}", ask(&app, restore).unwrap_err());
+        assert!(refused.contains("too much at once"), "{refused}");
+        assert_eq!(tree(&folder), before);
+        assert_eq!(stages(&folder), 0);
+        assert!(!stopped(&config));
     }
 
     #[test]

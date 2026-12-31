@@ -37,7 +37,7 @@ import { byFile, plain, relative } from '@/notes/links/references';
 import { useNotes } from '@/notes/list/notes';
 import { useSeveral } from '@/notes/list/several';
 import { noteMenus, taskMenus, type Studio } from '@/notes/menus';
-import { nameOf, notebook, problem, stoppedRestore, touched, useDraft, type NoteList } from '@/notes/notebook';
+import { nameOf, notebook, problem, touched, useDraft, type NoteList } from '@/notes/notebook';
 import OtherVersion from '@/notes/OtherVersion.vue';
 import OrganizeNote from '@/notes/OrganizeNote.vue';
 import { folderOf } from '@/notes/organize';
@@ -45,6 +45,7 @@ import QuietStart from '@/notes/QuietStart.vue';
 import VersionHistory from '@/notes/VersionHistory.vue';
 import BackupNotes from '@/notes/share/BackupNotes.vue';
 import RestoreNotes from '@/notes/share/RestoreNotes.vue';
+import StoppedRestore from '@/notes/share/StoppedRestore.vue';
 import TwoVersions from '@/notes/share/TwoVersions.vue';
 import ShareNotes from '@/notes/share/ShareNotes.vue';
 import { fresh, nextMeeting, own } from '@/notes/templates';
@@ -718,15 +719,13 @@ onBeforeUnmount(() => window.removeEventListener('focus', lookAgain));
       message="This note was changed in another program. Your words here are not saved yet."
       :action="{ label: 'Compare', run: () => (comparing = true) }"
     />
-    <NoticeLine
+    <StoppedRestore
       v-if="stopped && stoppedKey !== seenRestore"
-      :tone="stopped.state === 'finished' ? 'info' : 'check'"
-      :message="stoppedRestore(stopped)"
-      :action="
-        /waiting|unreadable/i.test(stopped.state)
-          ? { label: 'Try again', run: refreshed, disabled: busy }
-          : { label: 'Dismiss', run: () => (seenRestore = stoppedKey) }
-      "
+      :restore="stopped"
+      :busy="busy"
+      @again="refreshed"
+      @left="refreshed"
+      @seen="seenRestore = stoppedKey"
     />
     <NoticeLine
       v-if="pairs[0] && !pair"
@@ -787,6 +786,7 @@ onBeforeUnmount(() => window.removeEventListener('focus', lookAgain));
         ref="restorer"
         :book="of.notebookKey.value"
         :save="save"
+        @started="seenRestore = undefined"
         @changed="refreshed"
       />
       <Teleport to="body">
