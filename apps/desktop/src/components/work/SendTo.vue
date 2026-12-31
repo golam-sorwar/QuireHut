@@ -1,16 +1,18 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useTemplateRef, watch } from 'vue';
+import type { HandOff } from '@/bindings/HandOff';
 import type { NoteFile } from '@/bindings/NoteFile';
 import AppIcon from '@/components/AppIcon.vue';
 import ModalDialog from '@/components/ModalDialog.vue';
 import AddToNote from '@/notes/links/AddToNote.vue';
 import { decodeLink, excerpt, label } from '@/notes/links/place';
-import { notebook } from '@/notes/notebook';
+import { notebook, type NoteList } from '@/notes/notebook';
 import { call } from '@/lib/bridge';
-import { activeId, openReviewedTable, openTool } from '@/lib/store';
+import { activeId, openReviewedTable, openTool, tabs } from '@/lib/store';
 import type { DataTable } from '@/lib/data';
 import { DEV_TOOLS } from '@/lib/devtools/catalogue';
-import { bounds, readTable } from '@/lib/sendTo/linkedTable';
+import { closeArrival, handOff, listLimit, remember, tableSize, textSize, tooLarge } from '@/lib/sendTo/handOff';
+import { bounds, extent, readTable } from '@/lib/sendTo/linkedTable';
 import {
   checkedTable,
   destinations,
@@ -24,7 +26,8 @@ import {
 } from '@/lib/sendTo';
 import { openAsNewSheet } from '@/spreadsheet/starting';
 import { incomingLines } from '@/words/clean';
-import { apiInput, reminderInput, rememberOrigin, toWord } from '@/lib/sendTo/route';
+import { apiInput, arrivals, arrive, reminderInput, rememberOrigin, toWord, waiting, type RunInput } from '@/lib/sendTo/route';
+import { takeFromNote } from '@/lib/sendTo/undoNote';
 const props = defineProps<Transfer & { noteShortcut?: boolean }>();
 const linkOnly = ref(false);
 const shown = ref(false),
@@ -37,7 +40,7 @@ const linked = computed(() => !!(props.file && props.canLinkTable && bounds(prop
 const found = shallowRef<DataTable>();
 const choosing = ref<'letters' | 'api'>();
 const rowChoices = { selected: 'Selected rows', visible: 'Visible rows', all: 'All saved rows' } as const;
-const limit = computed(() => (choosing.value === 'letters' ? 1000 : 10000));
+const limit = computed(() => listLimit(choosing.value ?? 'api'));
 function choose(target?: 'letters' | 'api') {
   choosing.value = target;
   error.value = '';
@@ -63,6 +66,22 @@ const options = computed(() => {
     mock: !!props.mock,
   });
 });
+/** Said before anything is chosen, when the size of the selected cells already tells it. */
+const misfit = computed(() => {
+  const area = props.rows && props.cells ? extent(props.cells) : undefined;
+  if (!area) return {};
+  const size = { rows: area.height, columns: area.width, bytes: 0 };
+  const why = (target: Destination) => tooLarge({ target, shape: 'table', size });
+  return { note: why('note'), reminder: why('reminder'), document: why('document') } as Partial<
+    Record<Destination, string | undefined>
+  >;
+});
+/** The sheet that asked for new rows, as long as it is open somewhere else. */
+const asking = computed(() => {
+  const sheet = waiting.value;
+  const offers = props.records || props.openSheet || props.rows || props.table;
+  return offers && sheet && sheet.tab !== activeId.value && tabs.some((t) => t.id === sheet.tab) ? sheet : undefined;
+});
 const title = computed(
   () =>
     props.title ||
@@ -78,6 +97,31 @@ watch(activeId, invalidate, { flush: 'sync' });
 onBeforeUnmount(invalidate);
 let remind = false,
   task: string | undefined;
+class Refused extends Error {}
+/** Every transfer is described and measured here before anything is sent. */
+function pack(target: Destination, shape: HandOff['shape'], size: HandOff['size'], scope?: HandOff['scope']) {
+  const { file, page, sheet, cells } = props;
+  const source = { name: file?.name ?? title.value, revision: file?.revision, page, sheet, cells };
+  const record = handOff({ target, shape, source, size, scope });
+  const problem = tooLarge(record);
+  if (problem) throw new Refused(problem);
+  return record;
+}
+const whole = (table: DataTable) => [table.headers, ...table.rows.map((row) => row.cells)];
+/** What goes into a note, as it was when the person chose to send it. */
+interface Packed {
+  record: HandOff;
+  rows?: string[][];
+  png?: string;
+  words: string;
+}
+let packed: (Packed & { links: Promise<string[] | undefined> }) | undefined;
+/** The links that all notes have before anything is added, so that taking it back never removes an older one. */
+const linksNow = () =>
+  notebook<NoteList | null>({ act: 'list' }).then(
+    (book) => book?.notes.flatMap((note) => note.links),
+    () => undefined,
+  );
 function origin() {
   return { id: owner, focus: trigger.value ?? undefined };
 }
@@ -106,42 +150,66 @@ function step(n: number) {
   items[([...items].indexOf(document.activeElement as HTMLButtonElement) + items.length + n) % items.length]?.focus();
 }
 function added(note: NoteFile, key: string | undefined, created: boolean) {
+  const from = origin(),
+    mine = packed;
+  void nextTick(() => {
+    if (!mine) return;
+    const undo = async () => takeFromNote(note, key, created, mine.words, await mine.links);
+    remember(activeId.value, mine.record, undo);
+  });
   if (linkOnly.value) return;
   // A new note is the task itself. An older one has a name, and perhaps a reminder, of its own.
   if (remind) reminderInput.value = { id: note.id, key, task: created ? undefined : task || title.value };
-  const from = origin();
   void nextTick(() => rememberOrigin(from));
 }
-async function selected(refresh = false) {
+async function selected(target: Destination, refresh = false) {
   const rows =
     !refresh && (props.rows || props.table)
       ? await (props.rows ?? props.table)!()
       : linked.value && props.file
         ? await readTable(props.file, props.sheet, props.cells, false, props.reading)
         : undefined;
+  if (!rows) {
+    const area = extent(props.cells);
+    const size = area && { rows: area.height, columns: area.width, bytes: 0 };
+    throw new Refused((size && tooLarge({ target, shape: 'table', size })) || 'Choose fewer cells.');
+  }
+  const record = pack(target, 'table', tableSize(rows));
   const copy = checkedTable(rows);
   if (!copy) throw new RangeError();
-  return copy;
+  return { rows: copy, record };
 }
-async function chart() {
-  const png = picturePayload(await props.picture!());
+async function chart(target: Destination) {
+  const value = await props.picture!();
+  const record = pack(target, 'picture', { rows: 0, columns: 0, bytes: Math.floor((value.length * 3) / 4) });
+  const png = picturePayload(value);
   if (!png) throw new RangeError();
-  return png;
+  return { png, record };
 }
 function noteText() {
   return props.literalText ? literalNote(props.literalText()) : props.text?.();
 }
-async function body() {
-  if (props.picture) {
-    const ref = await notebook<string>({ act: 'asset', data: await chart() });
-    if (!/^assets\/[0-9a-f]{32}\.png$/i.test(ref)) throw Error();
-    return '![Chart](' + ref + ')\n\n' + title.value;
-  }
+async function packNote(target: 'note' | 'reminder', asLink: boolean): Promise<Packed> {
+  if (asLink) return { record: pack(target, 'link', { rows: 0, columns: 0, bytes: 0 }), words: '' };
+  if (props.picture) return { ...(await chart(target)), words: '' };
   if (hasTable.value) {
-    const rows = await selected();
-    return rows.length === 1 && rows[0]!.length === 1 ? plainText(rows[0]![0]!) : tableText(rows);
+    const { rows, record } = await selected(target);
+    const words = rows.length === 1 && rows[0]!.length === 1 ? plainText(rows[0]![0]!) : tableText(rows);
+    return { record, rows, words };
   }
-  return noteText() ?? '';
+  const words = noteText();
+  if (words === undefined && props.literalText)
+    throw new Refused('Select less text. The note can hold up to 2 MB including formatting.');
+  return { record: pack(target, words ? 'text' : 'link', textSize(words ?? '')), words: words ?? '' };
+}
+async function body() {
+  if (!packed) return '';
+  if (packed.png) {
+    const ref = await notebook<string>({ act: 'asset', data: packed.png });
+    if (!/^assets\/[0-9a-f]{32}\.png$/i.test(ref)) throw Error();
+    packed.words = '![Chart](' + ref + ')\n\n' + title.value;
+  }
+  return packed.words;
 }
 /** What a task is called: the chosen words, or those of the one chosen cell. */
 async function taskName() {
@@ -152,6 +220,47 @@ async function taskName() {
   }
   const short = excerpt(words);
   return short && short.length > 80 ? short.slice(0, 80).replace(/\s+\S*$/, '') + '…' : short;
+}
+const listSize = (rows?: number[]) => ({
+  rows: rows?.length ?? props.scope?.all ?? 0,
+  columns: 0,
+  bytes: props.file?.bytes ?? 0,
+});
+/** Hands the rows to the sheet that asked for them. They are compared there before anything changes. */
+async function update() {
+  const sheet = asking.value;
+  if (!sheet || busy.value || owner !== activeId.value) return;
+  const from = origin(),
+    here = revision,
+    source = title.value;
+  const current = () => revision === here && owner === activeId.value && asking.value?.tab === sheet.tab;
+  busy.value = true;
+  error.value = '';
+  try {
+    let rows: string[][] | undefined, kinds: string[][] | undefined;
+    if (props.records) {
+      const table = await props.records();
+      rows = whole(table);
+      kinds = 'kinds' in table ? (table.kinds as string[][] | undefined) : undefined;
+    } else rows = await (props.rows ?? props.table)?.();
+    if (!current()) return;
+    if (!rows) throw new Refused('These rows are too many to compare. Send fewer of them.');
+    const record = pack('spreadsheet', 'table', tableSize(rows));
+    arrive(sheet.tab, { from: source, rows, kinds });
+    const mine = arrivals.get(sheet.tab);
+    remember(sheet.tab, record, async () => {
+      if (arrivals.get(sheet.tab) !== mine)
+        return 'These rows were compared already. Use Undo in the sheet, or its earlier values.';
+      arrivals.delete(sheet.tab);
+      return undefined;
+    });
+    rememberOrigin(from);
+    shown.value = false;
+  } catch (e) {
+    error.value = e instanceof Refused ? e.message : 'Couldn’t read these rows. Check the source and try again.';
+  } finally {
+    busy.value = false;
+  }
 }
 async function run(target: Destination, asLink = false, choice?: keyof typeof rowChoices) {
   if (busy.value || !options.value.includes(target) || owner !== activeId.value) return;
@@ -190,21 +299,34 @@ async function run(target: Destination, asLink = false, choice?: keyof typeof ro
     if (target === 'note' || target === 'reminder') {
       linkOnly.value = asLink;
       remind = target === 'reminder';
-      const text = asLink || props.picture || hasTable.value ? undefined : noteText();
-      if (!asLink && props.literalText && text === undefined) {
-        error.value = 'Select less text. The note can hold up to 2 MiB including formatting.';
-        return;
-      }
+      const ready = await packNote(target, asLink);
+      if (!current()) return;
+      packed = { ...ready, links: linksNow() };
+      const text = asLink || props.picture || hasTable.value ? undefined : ready.words;
       const name = (task = remind ? await taskName() : undefined);
       shown.value = false;
       await nextTick();
       if (current()) add.value?.start(name, { current, text });
       return;
     }
+    let record: HandOff;
+    let undo: (() => Promise<string | undefined>) | undefined;
     if (target === 'api' && props.file) {
+      const { file, sheet, reading } = props;
+      record = pack(target, 'file', listSize(sourceRows), choice);
+      const before = new Set(tabs.map((t) => t.id));
       openTool('developer-tools', [], { utility: 'api', routeSerial: Date.now() });
       if (activeId.value === owner) throw Error();
-      apiInput.value = { file: props.file, sheet: props.sheet, reading: props.reading, sourceRows };
+      const input: RunInput = { file, sheet, reading, sourceRows };
+      apiInput.value = input;
+      // API Studio is one tab. When it was open before, only these rows leave it.
+      if (before.has(activeId.value))
+        undo = async () => {
+          if (apiInput.value === input) apiInput.value = undefined;
+          else if (!input.drop) return 'Choose another list in API Studio to replace these rows.';
+          else if (!input.drop()) return 'API Studio is working with these rows. Stop the run first.';
+          return undefined;
+        };
     } else if (target === 'spreadsheet') {
       if (props.openSheet) {
         const file = await props.openSheet();
@@ -212,21 +334,25 @@ async function run(target: Destination, asLink = false, choice?: keyof typeof ro
           await call('forget', { handles: [file.handle] });
           return;
         }
+        record = pack(target, 'file', { rows: 0, columns: 0, bytes: file.bytes });
         openTool('data-studio', [file]);
-      } else if (found.value) {
-        if (!(await openAsNewSheet(found.value, current))) return;
       } else {
-        const table = await props.records!();
+        const table = found.value ?? (await props.records!());
         if (!current()) return;
-        if ('kinds' in table && table.kinds) {
-          if (!(await openAsNewSheet(table, current, table.kinds))) return;
+        record = pack(target, 'table', tableSize(whole(table)));
+        const kinds = 'kinds' in table ? (table.kinds as string[][] | undefined) : undefined;
+        if (found.value || kinds) {
+          if (!(await openAsNewSheet(table, current, kinds))) return;
         } else openReviewedTable(table, undefined, true);
       }
     } else if (target === 'mock') {
-      props.mock?.();
+      record = pack(target, 'table', props.mockSize ?? { rows: 0, columns: 0, bytes: 0 });
+      const back = props.mock?.();
+      undo = async () => (back ? back() : 'Remove the route in Mock server.');
     } else {
       const name = title.value.slice(0, 240);
-      if (target === 'letters')
+      if (target === 'letters') {
+        record = pack(target, 'file', listSize(sourceRows), choice);
         toWord({
           name,
           lettersFrom: props.file,
@@ -235,42 +361,54 @@ async function run(target: Destination, asLink = false, choice?: keyof typeof ro
             rows: sourceRows,
           },
         });
-      else if (target === 'linked' && props.file) {
+      } else if (target === 'linked' && props.file) {
         const { file, cells, sheet, reading } = props;
-        const rows = await selected(true);
+        const copy = await selected(target, true);
         if (!current()) return;
         const id = await call('linkFile', { handle: file.handle });
         const place = decodeLink(
-          JSON.stringify({ version: 1, key: crypto.randomUUID(), id, name: file.name, cells, sheet, table: rows, reading }),
+          JSON.stringify({ version: 1, key: crypto.randomUUID(), id, name: file.name, cells, sheet, table: copy.rows, reading }),
         );
         if (!current()) return;
         if (!place) throw Error();
-        toWord({ name, rows, place });
+        record = copy.record;
+        toWord({ name, rows: copy.rows, place });
       } else if (props.literalText) {
-        const lines = incomingLines(props.literalText(), 'selection');
+        const words = props.literalText();
+        record = pack(target, 'text', textSize(words));
+        const lines = incomingLines(words, 'selection');
         if (!current()) return;
-        if (!lines.length) {
-          error.value = 'Select a shorter passage for Document Studio.';
-          return;
-        }
+        if (!lines.length) throw new Refused('Select a shorter passage for Document Studio.');
         toWord({ name, blocks: lines.map((text) => ({ text, locked: false })) });
-      } else {
-        const content = props.picture
-          ? { picture: await chart(), markdown: name }
-          : hasTable.value
-            ? { rows: await selected() }
-            : { markdown: props.markdown?.() ?? props.text?.() ?? '' };
+      } else if (props.picture) {
+        const copy = await chart(target);
         if (!current()) return;
-        toWord({ name, ...content });
+        record = copy.record;
+        toWord({ name, picture: copy.png, markdown: name });
+      } else if (hasTable.value) {
+        const copy = await selected(target);
+        if (!current()) return;
+        record = copy.record;
+        toWord({ name, rows: copy.rows });
+      } else {
+        const markdown = props.markdown?.() ?? props.text?.() ?? '';
+        record = pack(target, 'text', textSize(markdown));
+        toWord({ name, markdown });
       }
     }
+    const arrived = activeId.value;
+    remember(arrived, record, undo ?? (() => closeArrival(arrived)));
     rememberOrigin(from);
     shown.value = false;
   } catch (e) {
     error.value =
-      e instanceof RangeError
-        ? 'Choose up to 100 rows, 16 columns and 1,000 cells, or a smaller picture.'
-        : 'Couldn’t send this selection. Check the source and try again.';
+      e instanceof Refused
+        ? e.message
+        : e instanceof RangeError
+          ? 'Choose a table in which every row has the same number of cells, or a PNG picture.'
+          : 'Couldn’t send this selection. Check the source and try again.';
+    // A shortcut has no list of choices. It opens to say what went wrong.
+    if (owner === activeId.value) shown.value = true;
   } finally {
     busy.value = false;
   }
@@ -321,11 +459,16 @@ async function run(target: Destination, asLink = false, choice?: keyof typeof ro
           <button type="button" class="btn" :disabled="busy" @click="choose()">Back</button>
         </template>
         <template v-else>
+          <button v-if="asking" type="button" class="btn quiet destination" :disabled="busy" @click="update">
+            <AppIcon name="table" :size="18" /><span
+              >Update “{{ asking.name }}”<small>Shows what differs first. Nothing changes before you apply it.</small></span
+            >
+          </button>
           <button
             type="button"
             v-for="dest in options"
             :key="dest"
-            :disabled="busy"
+            :disabled="busy || !!misfit[dest]"
             class="btn quiet destination"
             @click="run(dest)"
           >
@@ -348,7 +491,8 @@ async function run(target: Destination, asLink = false, choice?: keyof typeof ro
               }}<small v-if="dest === 'api' || dest === 'letters'">{{
                 scope ? 'Choose rows from the saved file' : 'Use all rows from the saved file'
               }}</small>
-              <small v-if="dest === 'document' && hasTable">Insert a copy of the selected cells</small>
+              <small v-if="misfit[dest]">{{ misfit[dest] }}</small>
+              <small v-else-if="dest === 'document' && hasTable">Insert a copy of the selected cells</small>
               <small v-if="dest === 'spreadsheet' && found" class="clip">{{
                 'The table ' + (found.headers.filter(Boolean).join(', ') || 'of this note')
               }}</small></span
