@@ -1273,11 +1273,14 @@ fn collect_level(pages: &[PageLayout], o: &TableOptions) -> Vec<FoundTable> {
         crate::statements::marked(pages, o)
     };
     let running = crate::layout::running(pages);
+    // Lines printed on every page do not part a table that goes on from one to the next.
+    let printed = |page: usize, block: usize| {
+        let at = (page, block);
+        running.skip.contains(&at) || running.kept.contains(&at)
+    };
     if o.areas.is_empty() {
         for (p, l) in pages.iter().enumerate() {
-            let own: Vec<usize> = (0..l.blocks.len())
-                .filter(|b| !running.skip.contains(&(p, *b)))
-                .collect();
+            let own: Vec<usize> = (0..l.blocks.len()).filter(|b| !printed(p, *b)).collect();
             for (n, b) in own.iter().enumerate() {
                 if let Block::Table { grid, .. } = &l.blocks[*b] {
                     let taken = |t: &TableArea| t.page == p && shared(&t.area, &grid.area) > 0.0;
@@ -1379,11 +1382,8 @@ fn collect_level(pages: &[PageLayout], o: &TableOptions) -> Vec<FoundTable> {
         if next >= pages.len() || grid.cols() < 2 {
             continue;
         }
-        let own = |page: usize| -> Vec<usize> {
-            (0..pages[page].blocks.len())
-                .filter(|k| !running.skip.contains(&(page, *k)))
-                .collect()
-        };
+        let own =
+            |page: usize| -> Vec<usize> { (0..pages[page].blocks.len()).filter(|k| !printed(page, *k)).collect() };
         let open = own(p).last().is_some_and(|k| {
             let b = &pages[p].blocks[*k];
             matches!(b, Block::Table { .. }) && shared(&b.area(), &last.area) > 0.0

@@ -871,13 +871,85 @@ fn a_sentence_under_a_table_without_lines_ends_it() {
 
 #[test]
 fn lines_beside_a_column_that_stands_lower_keep_their_words_apart() {
+    // The column between them makes the two lines on the left look like one.
     let page = set_page(&[
         ("F", 7.0, 60.0, 700.0, "agreed that the office should"),
         ("F", 7.0, 330.0, 696.2, "The other column"),
-        ("F", 7.0, 60.0, 691.5, "remain open for longer hours"),
+        ("F", 7.0, 60.0, 692.4, "remain open for longer hours"),
     ]);
     let said = text::plain(&[page]);
     for t in ["should", "remain", "column", "agreed"] {
         assert!(said.split_whitespace().any(|w| w == t), "{t}: {said}");
+    }
+}
+
+#[test]
+fn a_bold_line_over_every_part_of_a_table_does_not_part_it() {
+    let titles: [&dyn Fn(usize) -> String; 4] = [
+        &|n| format!("Stock list {n} / 3"),
+        &|n| format!("Sheet {n}"),
+        &|n| format!("Blatt {n}"),
+        &|_| "Stock list".into(),
+    ];
+    for title in titles {
+        let mut sum = 0;
+        let pages: Vec<_> = (1..=3)
+            .map(|n| {
+                let mut lines = vec![("B", 12.0, 60.0, 790.0, title(n))];
+                let mut row = |r: usize, cells: [String; 3]| {
+                    for (x, t) in [60.0, 240.0, 360.0].into_iter().zip(cells) {
+                        lines.push(("F", 10.0, x, 772.0 - 14.0 * r as f32, t));
+                    }
+                };
+                row(0, ["Article", "Shelf", "Pieces"].map(str::to_owned));
+                for r in 1..=48 {
+                    let count = 11 + (n * 37 + r * 13) % 80;
+                    sum += count;
+                    let place = ["north", "south", "west"][(n + r) % 3];
+                    row(r, [format!("Part no {n}x{r}"), place.into(), count.to_string()]);
+                }
+                if n == 3 {
+                    row(49, ["Total".into(), "all".into(), sum.to_string()]);
+                }
+                let lines: Vec<_> = lines.iter().map(|l| (l.0, l.1, l.2, l.3, l.4.as_str())).collect();
+                set_page(&lines)
+            })
+            .collect();
+        // It stays in the text.
+        assert_eq!(heads(&pages), (vec![], vec![]), "{}", title(1));
+        assert!(text::plain(&pages).contains(&title(2)));
+        let found = tables::collect(&pages, &TableOptions::default());
+        let parts: Vec<usize> = found.iter().map(|t| t.parts.len()).collect();
+        assert_eq!(parts, [3], "{}", title(1));
+        assert_eq!(tables::rows(&found[0]).len(), 1 + 3 * 48 + 1);
+        let notes = &found[0].notes;
+        assert!(!notes.iter().any(|n| n.contains("add up")), "{notes:?}");
+    }
+}
+
+#[test]
+fn letters_drawn_upside_down_in_the_file_are_not_turned_text() {
+    // Visible or not, they run to the right on the page.
+    for mode in [0, 3] {
+        let mut page = format!("{mode} Tr\n");
+        for (r, row) in [
+            ["Place", "Old", "New"],
+            ["Hall", "12", "13"],
+            ["Roof", "8", "7"],
+            ["Yard", "3", "4"],
+        ]
+        .iter()
+        .enumerate()
+        {
+            for (c, t) in row.iter().enumerate() {
+                let (x, y) = (60 + 120 * c, 700 - 15 * r);
+                page += &format!("BT /F 10 Tf 1 0 0 -1 {x} {y} Tm ({t}) Tj ET\n");
+            }
+        }
+        let p = layout::pages(&drawn_page(&page)).unwrap();
+        assert!(p[0].segs.iter().all(|s| s.turn == 0), "{mode}");
+        let found = tables::collect(&p, &TableOptions::default());
+        assert_eq!(found.len(), 1, "{mode}");
+        assert_eq!(tables::rows(&found[0])[1], ["Hall", "12", "13"]);
     }
 }

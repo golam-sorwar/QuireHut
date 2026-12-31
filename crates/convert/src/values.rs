@@ -768,7 +768,20 @@ fn year_row(cells: &[TableCell], at: &[Vec<Option<(usize, i128)>>], label: &[boo
         .filter(|r| !label[*r] && said[*r] != said[y])
         .collect();
     let nameless = firsts[y].is_empty() && !under.is_empty() && under.iter().all(|r| !firsts[*r].is_empty());
-    let named = names(firsts[y]);
+    // Words right above the figures are the heading already, and this is a line under it. One word over several
+    // columns names the group.
+    let headed = cells.iter().any(|c| {
+        let over = (c.column..c.column + c.across).filter(|x| at[y].get(*x).is_some_and(Option::is_some));
+        c.row < y && c.across < 2 && !c.text.trim().is_empty() && over.count() > 0
+    });
+    let first = firsts[y].to_lowercase();
+    let named = names(&first) && !headed;
+    // A total that is right with these figures shows that they are amounts, unless the first word can only be that
+    // of a heading.
+    let line = matches!(first.as_str(), "product" | "service" | "position");
+    if (!named || line) && counts_with(at, label, y) {
+        return None;
+    }
     let counted = [1, -1]
         .iter()
         .any(|step| years.len() > 1 && years.windows(2).all(|w| w[1] - w[0] == *step));
@@ -777,7 +790,33 @@ fn year_row(cells: &[TableCell], at: &[Vec<Option<(usize, i128)>>], label: &[boo
         let column: Vec<usize> = under.iter().filter_map(|r| at[*r][x].map(|v| v.0)).collect();
         column.len() > 1 && column.iter().all(|i| cells[*i].text.contains(['.', ',']))
     });
+    // One such figure alone is as likely an amount without decimals, unless words stand over other amounts.
+    let titled = row.iter().any(|c| {
+        let below = under.iter().filter(|r| at[**r][c.column].is_some()).count();
+        c.column > 0 && figure(&c.text).is_none() && below > 1
+    });
+    let otherwise = otherwise && (years.len() > 1 || titled);
     (y < apart || nameless || named || y == 0 && (counted || otherwise)).then_some(y)
+}
+/// Whether a total under a row is the sum of a stretch that has the row in it.
+fn counts_with(at: &[Vec<Option<(usize, i128)>>], label: &[bool], y: usize) -> bool {
+    (0..at[y].len()).any(|x| {
+        let Some((_, own)) = at[y][x] else { return false };
+        // All lines so far, and all of them with the totals between them.
+        let (mut lines, mut both) = (own, own);
+        for r in y + 1..at.len() {
+            let Some((_, n)) = at[r][x] else { continue };
+            if label[r] {
+                if n == lines || n == both {
+                    return true;
+                }
+            } else {
+                lines = lines.saturating_add(n);
+            }
+            both = both.saturating_add(n);
+        }
+        false
+    })
 }
 
 /// Compares printed totals with the numbers they should add up. Nothing is corrected. `apart` is how many rows
@@ -1079,6 +1118,66 @@ mod tests {
             ],
             0,
         );
+    }
+    #[test]
+    fn amounts_that_look_like_years_are_added_up() {
+        let bill = |total| {
+            let lines = [
+                ("Service", "2000"),
+                ("Parts", "300"),
+                ("Labour", "150"),
+                ("Total", total),
+            ];
+            let mut v = vec![vec!["Description", "Amount"]];
+            v.extend(lines.map(|l| vec![l.0, l.1]));
+            v
+        };
+        let stock = |a, b| {
+            vec![
+                vec!["Product", "2000", "2100"],
+                vec!["Delivery", "100", "105"],
+                vec!["Packing", "10", "11"],
+                vec!["Total", a, b],
+            ]
+        };
+        let home = |total| {
+            let lines = [
+                ("Rent", "2000"),
+                ("Food", "300.50"),
+                ("Fuel", "100.25"),
+                ("Total", total),
+            ];
+            lines.map(|l| vec![l.0, l.1]).to_vec()
+        };
+        let staff = |a, b| {
+            vec![
+                vec!["Staff", "2000", "2001"],
+                vec!["Travel", "300", "200"],
+                vec!["Rent", "500", "600"],
+                vec!["Total", a, b],
+            ]
+        };
+        let notes = |rows: Vec<Vec<&str>>| {
+            let rows: Vec<&[&str]> = rows.iter().map(Vec::as_slice).collect();
+            sheet(&rows).1
+        };
+        for right in [
+            bill("2450"),
+            stock("2110", "2216"),
+            home("2400.75"),
+            staff("2800", "2801"),
+        ] {
+            assert_eq!(notes(right.clone()), [""; 0], "{right:?}");
+        }
+        for (wrong, sum) in [
+            (bill("450"), "2450"),
+            (stock("2110", "2217"), "2216"),
+            (home("400.75"), "2400.75"),
+            (staff("2800", "2802"), "2801"),
+        ] {
+            let n = notes(wrong.clone());
+            assert!(n.len() == 1 && n[0].ends_with(sum), "{wrong:?}: {n:?}");
+        }
     }
     #[test]
     fn a_wrong_total_is_named_whatever_its_first_figure_looks_like() {

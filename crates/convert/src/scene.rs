@@ -611,10 +611,10 @@ fn lean(s: &walk::Show, g: &PageGeo) -> f64 {
     (along * m[1]).atan2(along * m[0]).to_degrees()
 }
 /// Hidden words from the right are written from their first letter with letters that look the other way, so that
-/// each stands where it is seen.
+/// each stands where it is seen. Letters that run to the right and are only upside down in the file are not.
 fn mirrored(s: &walk::Show) -> bool {
     let m = s.matrix.0;
-    m[0] * m[3] - m[1] * m[2] < 0.0
+    s.mode == 3 && m[0] * m[3] - m[1] * m[2] < 0.0 && m[0] <= m[1].abs()
 }
 
 /// Bold, italic and colour of a piece of text.

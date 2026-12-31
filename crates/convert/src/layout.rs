@@ -1264,6 +1264,8 @@ pub struct Running {
     pub footer: Vec<Block>,
     /// Which blocks they are, as page and block number.
     pub skip: HashSet<(usize, usize)>,
+    /// Lines that are on every page too but may be headings, so they stay in the text.
+    pub kept: HashSet<(usize, usize)>,
     /// The first page has none.
     pub title: bool,
     /// Place of the page number in the text of each block, and how much it differs from the page count.
@@ -1414,6 +1416,7 @@ pub fn running(p: &[PageLayout]) -> Running {
                 };
                 let led = at.iter().filter(leads).count();
                 if led * 2 >= at.len() {
+                    out.kept.extend(at.iter().copied());
                     continue;
                 }
             }

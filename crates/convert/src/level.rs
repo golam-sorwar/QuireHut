@@ -3,6 +3,7 @@
 use crate::scene::{centre, Seg};
 use ff_core::{Area, TableArea};
 use ff_pdf::{layer, render::union};
+use std::collections::{HashMap, HashSet};
 
 /// Degrees. Text at a larger angle is meant to stand so, and at a smaller one it needs no help.
 const MOST: f32 = 5.0;
@@ -62,10 +63,13 @@ struct Unit {
     text: String,
     /// The box fits the ink closely, as recognition gives it, rather than the measures of a font.
     ink: bool,
-    /// Several words share the box.
-    line: bool,
+    /// Words that share the box.
+    words: usize,
 }
 impl Unit {
+    fn line(&self) -> bool {
+        self.words > 1
+    }
     fn letters(&self) -> usize {
         self.text.chars().filter(|c| c.is_alphanumeric()).count()
     }
@@ -168,12 +172,12 @@ fn best(most: f32, clear: f32, mut score: impl FnMut(f32) -> f32) -> f32 {
 /// Adds up what falls on the same place. What lies between two steps counts for both, so that it does not matter
 /// where the steps are.
 #[derive(Default)]
-struct Profile(std::collections::HashMap<i32, f32>);
+struct Profile(HashMap<i32, f32>);
 impl Profile {
     fn add(&mut self, at: f32, weight: f32) {
         let (low, part) = (at.floor(), at - at.floor());
         *self.0.entry(low as i32).or_default() += weight * (1.0 - part);
-        *self.0.entry(low as i32 + 1).or_default() += weight * part;
+        *self.0.entry((low as i32).saturating_add(1)).or_default() += weight * part;
     }
     fn take(&mut self) -> f32 {
         self.0.drain().map(|v| v.1 * v.1).sum()
@@ -184,14 +188,44 @@ impl Profile {
 fn found(units: &[Unit], wide: f32) -> f32 {
     let units: Vec<&Unit> = units.iter().filter(|u| u.letters() > 0).collect();
     let count = |lines: bool| {
-        let of = units.iter().filter(|u| u.line == lines);
+        let of = units.iter().filter(|u| u.line() == lines);
         of.map(|u| u.letters()).sum::<usize>()
     };
-    if count(true) > count(false) {
+    let angle = if count(true) > count(false) {
         by_edges(&units)
     } else {
         by_words(&units, wide)
+    };
+    if stands(&units, angle) {
+        angle
+    } else {
+        0.0
     }
+}
+/// Whether an angle puts most words into lines, and at least five of them. Labels spread over a page seem to line
+/// up at some angle too, but only a few at a time.
+fn stands(units: &[&Unit], angle: f32) -> bool {
+    let (sin, cos) = angle.to_radians().sin_cos();
+    let high = middle(units.iter().map(|u| (u.height(sin / cos), 1)).collect());
+    let mut at: Vec<(f32, usize)> = units
+        .iter()
+        .map(|u| {
+            let (x, y) = centre(&u.area);
+            let y = u.base(sin / cos).map_or(y, |b| b.0);
+            (y * cos - x * sin, u.words)
+        })
+        .collect();
+    at.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut lines: Vec<(f32, usize)> = vec![];
+    for (y, words) in at {
+        match lines.last_mut().filter(|l| y - l.0 < high * 0.35) {
+            Some(l) => l.1 += words,
+            None => lines.push((y, words)),
+        }
+    }
+    let all: usize = lines.iter().map(|l| l.1).sum();
+    lines.retain(|l| l.1 > 3);
+    lines.len() > 4 && lines.iter().map(|l| l.1).sum::<usize>() * 5 > all * 3
 }
 /// The angle at which words stand in the fewest lines.
 fn by_words(units: &[&Unit], wide: f32) -> f32 {
@@ -215,10 +249,10 @@ fn by_words(units: &[&Unit], wide: f32) -> f32 {
         same + lines.take()
     })
 }
-/// The angle at which the most lines begin or end under each other. A line whose words share one box does not say
-/// how it slopes, but its box is higher the more it does, which limits the angle.
+/// The angle at which the most lines begin, end or have their middles under each other. A line whose words share
+/// one box does not say how it slopes, but its box is higher the more it does, which limits the angle.
 fn by_edges(units: &[&Unit]) -> f32 {
-    let lines: Vec<&&Unit> = units.iter().filter(|u| u.line).collect();
+    let lines: Vec<&&Unit> = units.iter().filter(|u| u.line()).collect();
     if lines.len() < 6 {
         return 0.0;
     }
@@ -228,15 +262,17 @@ fn by_edges(units: &[&Unit]) -> f32 {
             .map(|u| ((u.area.h * 0.7 / u.area.w.max(1.0)).atan().to_degrees(), u.letters()))
             .collect(),
     );
-    let (mut left, mut right) = (Profile::default(), Profile::default());
+    let (mut left, mut mid, mut right) = (Profile::default(), Profile::default(), Profile::default());
     best(most.min(MOST) + 0.1, 1.3, |angle| {
         let (sin, cos) = angle.to_radians().sin_cos();
         for u in &lines {
-            let y = centre(&u.area).1 * sin;
+            let (x, y) = centre(&u.area);
+            let y = y * sin;
             left.add(u.area.x * cos + y, 1.0);
+            mid.add(x * cos + y, 1.0);
             right.add(u.area.right() * cos + y, 1.0);
         }
-        left.take().max(right.take())
+        left.take().max(mid.take()).max(right.take())
     })
 }
 
@@ -246,14 +282,14 @@ fn by_edges(units: &[&Unit]) -> f32 {
 /// A line between columns that was read as a letter loses its text.
 pub fn straighten(segs: &mut [Seg], wide: f32, read: bool, ink: &dyn Fn(&Seg) -> Option<Area>) -> Tilt {
     let own = written(segs);
-    let hidden = segs.iter().any(|s| s.hidden);
+    let count = |s: &Seg| s.words.len().max(1);
     let moves = |s: &Seg| {
         if own.abs() >= 0.1 {
             (s.lean - own).abs() < 1.0 || s.hidden && s.lean.abs() < 0.1
         } else {
             // Some programs write a few lines at the angle and the others level.
             let lean = if s.hidden && read { MOST } else { 0.1 };
-            s.lean.abs() < lean && (ink(s).is_some() || read && (s.hidden || !hidden))
+            s.lean.abs() < lean && (ink(s).is_some() || read && s.hidden)
         }
     };
     let mut units: Vec<Unit> = vec![];
@@ -271,7 +307,7 @@ pub fn straighten(segs: &mut [Seg], wide: f32, read: bool, ink: &dyn Fn(&Seg) ->
                 u.to = i + 1;
                 u.area = union(&u.area, &area);
                 u.text += &s.text;
-                u.line = true;
+                u.words += count(s);
             }
             _ => units.push(Unit {
                 from: i,
@@ -280,7 +316,7 @@ pub fn straighten(segs: &mut [Seg], wide: f32, read: bool, ink: &dyn Fn(&Seg) ->
                 start,
                 text: s.text.clone(),
                 ink,
-                line: s.words.len() > 1,
+                words: count(s),
             }),
         }
     }
@@ -288,13 +324,11 @@ pub fn straighten(segs: &mut [Seg], wide: f32, read: bool, ink: &dyn Fn(&Seg) ->
         return Tilt::default();
     };
     let angle = if own.abs() >= 0.1 { own } else { found(&units, wide) };
-    let (x, y) = centre(&units.iter().fold(first.area, |a, u| union(&a, &u.area)));
-    let tilt = Tilt {
-        angle: if angle.abs() < LEAST { 0.0 } else { angle.to_radians() },
-        x,
-        y,
-    };
-    if tilt.angle != 0.0 {
+    let mut tilt = Tilt::default();
+    if angle.abs() >= LEAST {
+        let (x, y) = centre(&units.iter().fold(first.area, |a, u| union(&a, &u.area)));
+        let angle = angle.to_radians();
+        tilt = Tilt { angle, x, y };
         for u in &mut units {
             turn(&tilt, u, &mut segs[u.from..u.to]);
         }
@@ -380,25 +414,11 @@ fn settle(segs: &mut [Seg], units: &[Unit]) {
         .zip(&known)
         .filter_map(|(l, k)| Some((k.as_ref()?.1, letters(l))));
     let body = middle(sizes.collect());
-    // Lines between columns that were read as letters stand under each other.
-    let bars: Vec<(usize, f32)> = lines
-        .iter()
-        .enumerate()
-        .flat_map(|(n, l)| units[l.0..l.1].iter().map(move |u| (n, u)))
-        .flat_map(|(n, u)| (u.from..u.to).map(move |i| (n, i)))
-        .filter(|(_, i)| bar(&segs[*i]))
-        .map(|(n, i)| (n, centre(&segs[i].area).0))
-        .collect();
-    let rule = |s: &Seg| {
-        let x = centre(&s.area).0;
-        let mut rows: Vec<usize> = bars.iter().filter(|b| (b.1 - x).abs() < 4.0).map(|b| b.0).collect();
-        rows.dedup();
-        bar(s) && rows.len() > 2
-    };
+    let rules = rules(segs, units, &lines);
     for (l, k) in lines.iter().zip(known) {
         for i in units[l.0..l.1].iter().flat_map(|u| u.from..u.to) {
             let s = &mut segs[i];
-            if rule(s) {
+            if rules.contains(&i) {
                 s.text.clear();
                 continue;
             }
@@ -423,6 +443,50 @@ fn settle(segs: &mut [Seg], units: &[Unit]) {
         }
     }
 }
+/// Lines between columns that were read as letters. They stand under each other in at least three lines, and no
+/// word follows closely, as it does after an `I` that was read so.
+fn rules(segs: &[Seg], units: &[Unit], lines: &[(usize, usize, f32, f32)]) -> HashSet<usize> {
+    let mut bars: Vec<(f32, usize, usize)> = vec![];
+    for (n, l) in lines.iter().enumerate() {
+        let of = || units[l.0..l.1].iter().flat_map(|u| u.from..u.to);
+        if !of().any(|i| bar(&segs[i])) {
+            continue;
+        }
+        let mut starts: Vec<f32> = of().filter(|i| !bar(&segs[*i])).map(|i| segs[i].area.x).collect();
+        starts.sort_by(f32::total_cmp);
+        for i in of().filter(|i| bar(&segs[*i])) {
+            let a = &segs[i].area;
+            let next = starts.get(starts.partition_point(|x| *x < centre(a).0));
+            if next.is_none_or(|x| x - a.right() > (l.3 - l.2) * 0.6) {
+                bars.push((centre(a).0, n, i));
+            }
+        }
+    }
+    bars.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut found = HashSet::new();
+    // The bars less than four points away on both sides, by their lines.
+    let mut near: HashMap<usize, usize> = HashMap::new();
+    let (mut from, mut to) = (0, 0);
+    for b in &bars {
+        while to < bars.len() && bars[to].0 < b.0 + 4.0 {
+            *near.entry(bars[to].1).or_default() += 1;
+            to += 1;
+        }
+        while bars[from].0 <= b.0 - 4.0 {
+            if let Some(n) = near.get_mut(&bars[from].1) {
+                *n -= 1;
+                if *n == 0 {
+                    near.remove(&bars[from].1);
+                }
+            }
+            from += 1;
+        }
+        if near.len() > 2 {
+            found.insert(b.2);
+        }
+    }
+    found
+}
 fn bar(s: &Seg) -> bool {
     matches!(s.text.trim(), "|" | "¦" | "│" | "||")
 }
@@ -433,4 +497,19 @@ pub fn of_layer(s: &Seg) -> Option<Area> {
         h: s.size,
         ..s.area
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn places_far_away_can_be_added_up() {
+        let mut p = Profile::default();
+        for at in [1e30, -1e30, f32::MAX] {
+            p.add(at, 0.0);
+        }
+        p.add(2.5, 1.0);
+        assert_eq!(p.take(), 0.5);
+    }
 }

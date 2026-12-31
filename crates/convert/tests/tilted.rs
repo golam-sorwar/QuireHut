@@ -465,3 +465,195 @@ fn a_table_found_on_a_tilted_page_can_be_marked_again() {
     let near = |a: &Area, b: &Area| (a.x - b.x).abs() < 0.1 && (a.y - b.y).abs() < 0.1;
     assert!(near(&marked[0].parts[0].area, &area));
 }
+
+/// Numbers that look like chance and are the same every time.
+struct Dice(u64);
+impl Dice {
+    fn next(&mut self, below: usize) -> usize {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        ((self.0 >> 33) as usize) % below
+    }
+}
+/// Level pages with little text: labels all over, words in boxes, or lines around the middle.
+fn sparse(kind: &str, seed: u64) -> Vec<Print> {
+    let mut d = Dice(seed * 7919 + 17);
+    for _ in 0..5 {
+        d.next(2);
+    }
+    let mut out: Vec<Print> = vec![];
+    let mut line = 0;
+    let mut put = |d: &mut Dice, n: usize, x: f32, y: f32, size: f32| {
+        let mut x = x;
+        for _ in 0..n {
+            let p = Print {
+                text: WORDS[d.next(23)].into(),
+                x,
+                y,
+                size,
+                line,
+            };
+            x += p.wide() + size * 0.35;
+            out.push(p);
+        }
+        line += 1;
+        x
+    };
+    match kind {
+        "labels" => {
+            for _ in 0..12 + d.next(30) {
+                let (x, y) = (40 + d.next(440), 60 + d.next(700));
+                let n = 1 + d.next(2);
+                put(&mut d, n, x as f32, y as f32, 10.0);
+            }
+        }
+        "boxes" => {
+            let (across, down) = (2 + d.next(3), 3 + d.next(5));
+            for r in 0..down {
+                for c in 0..across {
+                    let (x, y) = (50 + c * 500 / across + d.next(14), 90 + r * 640 / down + d.next(14));
+                    for k in 0..1 + d.next(2) {
+                        let n = 1 + d.next(2);
+                        put(&mut d, n, x as f32, (y + k * 12) as f32, 10.0);
+                    }
+                }
+            }
+        }
+        _ => {
+            let mut y = 90.0;
+            for _ in 0..6 + d.next(12) {
+                let size = [10.0, 12.0, 16.0][d.next(3)];
+                let n = 1 + d.next(5);
+                put(&mut d, n, 0.0, y, size);
+                y += size * 1.3 + d.next(20) as f32;
+            }
+        }
+    }
+    if kind == "centred" {
+        for l in 0..=out.last().map_or(0, |p| p.line) {
+            let end = out
+                .iter()
+                .filter(|p| p.line == l)
+                .map(|p| p.x + p.wide())
+                .fold(0.0, f32::max);
+            out.iter_mut()
+                .filter(|p| p.line == l)
+                .for_each(|p| p.x += 297.5 - end / 2.0);
+        }
+    }
+    out
+}
+
+#[test]
+fn level_pages_with_little_text_are_not_turned() {
+    use ff_convert::scene::{Book, Want};
+    let mut turned = vec![];
+    for kind in ["labels", "boxes", "centred"] {
+        for seed in 0..60 {
+            let s = sparse(kind, seed);
+            let mut visible = paper();
+            written(&mut visible, &s, 0.0, 0);
+            let mut hidden = paper();
+            written(&mut hidden, &s, 0.0, 3);
+            for (what, mut d) in [("seen", visible), ("hidden", hidden), ("own", layered(&s, 0.0))] {
+                let b = d.save().unwrap();
+                let mut scene = Book::open(&b).unwrap().scene(0, Want::TEXT).unwrap();
+                // A picture covers the page.
+                scene.read = true;
+                if !format!("{:?}", layout::arrange(scene).tilt).contains("angle: 0.0,") {
+                    turned.push((kind, what));
+                }
+            }
+            // Only the places of the words tell it here.
+            let ink = read(&s, 0.0);
+            let p = layout::recognised(&ink);
+            let mut at: Vec<f32> = p
+                .segs
+                .iter()
+                .flat_map(|s| &s.words)
+                .map(|w| w.1.x + w.1.w / 2.0)
+                .collect();
+            let mut was: Vec<f32> = ink.words.iter().map(|w| w.area.x + w.area.w / 2.0).collect();
+            at.sort_by(f32::total_cmp);
+            was.sort_by(f32::total_cmp);
+            if at.len() != was.len() || at.iter().zip(&was).any(|(a, b)| (a - b).abs() > 0.3) {
+                turned.push((kind, "recognised"));
+            }
+        }
+    }
+    let mut count = std::collections::BTreeMap::new();
+    turned.iter().for_each(|t| *count.entry(t).or_insert(0) += 1);
+    assert!(!turned.iter().any(|t| t.1 == "seen"), "of 60 each: {count:?}");
+    // Recognised words tell no angle of their own, so that a few boxes can still stand in lines by chance.
+    assert!(count.values().all(|n| *n < 3), "of 60 each: {count:?}");
+}
+
+#[test]
+fn a_letter_read_as_a_line_stays_and_a_line_between_columns_goes() {
+    let mut s = vec![];
+    let mut put = |text: &str, x: f32, y: f32, line: u32| {
+        let p = Print {
+            text: text.into(),
+            x,
+            y,
+            size: 10.0,
+            line,
+        };
+        let end = x + p.wide();
+        s.push(p);
+        end
+    };
+    for l in 0..8u32 {
+        let y = 100.0 + 13.0 * l as f32;
+        let mut x = put("|", 60.0, y, l) + 3.0;
+        for n in 0..9 {
+            x = put(&format!("{}{l}", WORDS[(l as usize * 5 + n) % 23]), x, y, l) + 3.0;
+        }
+    }
+    for l in 8..13u32 {
+        let y = 160.0 + 13.0 * l as f32;
+        put(&format!("left{l}"), 60.0, y, l);
+        put("|", 160.0, y, l);
+        put(&format!("right{l}"), 180.0, y, l);
+    }
+    let want: Vec<String> = s
+        .iter()
+        .filter(|p| p.text != "|" || p.line < 8)
+        .map(|p| p.text.clone())
+        .collect();
+    let sorted = |mut v: Vec<String>| {
+        v.sort();
+        v
+    };
+    for angle in [0.0, 1.0] {
+        for p in [
+            arranged(&mut layered(&s, angle)),
+            vec![layout::recognised(&read(&s, angle))],
+        ] {
+            assert_eq!(sorted(words(&p)), sorted(want.clone()), "{angle}");
+        }
+    }
+}
+
+#[test]
+fn many_upright_lines_take_no_time() {
+    let word = |text: &str, x: f32, y: f32, line: u32| OcrWord {
+        text: text.into(),
+        area: Area { x, y, w: 1.0, h: 2.0 },
+        confidence: 90.0,
+        line,
+        block: 0,
+        space: true,
+        turn: None,
+    };
+    let mut p = read(&[], 0.0);
+    for l in 0..400u32 {
+        p.words
+            .extend((0..280).map(|n| word("|", 5.0 + 2.05 * n as f32, 2.05 * l as f32, l)));
+    }
+    let start = std::time::Instant::now();
+    layout::recognised(&p);
+    assert!(start.elapsed().as_secs() < 15, "{:?}", start.elapsed());
+}
