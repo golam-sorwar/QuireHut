@@ -684,7 +684,7 @@ To see which formulas refer to a cell, select it and choose **Data → Trace for
 
 **Data → Put cells back from an earlier file…** compares the workbook with an older copy. Choose the cells to bring back. **Undo** takes them away again, and both files stay as they are until you save. After saving, choose **Check the copy** to see what was kept, changed and left out.
 
-**Data → Refresh data…** takes new rows from a file or from an API answer you sent. Review the difference before you apply it. The earlier values are kept, so you can go back.
+**Data → Refresh data…** takes new rows from a file or from an answer you sent from API Studio. Review the difference before you apply it. The earlier values are kept, so you can go back.
 
 Search for **Spreadsheet Studio** (or **Data Studio**) to open the studio. Choose **Compare two files** for a new comparison. Your saved steps and mappings still work.
 
@@ -859,7 +859,7 @@ For ambiguous reconciliation dates, choose the date order for each table. Check 
 
 ## Browser and Writing Assistant
 
-Browser Reader Mode is built into QuireHut on Linux, Mac and Windows. New profiles start with Browser **Off**; open **Settings → Manage Features** and choose **Enable** to add **Browser** to **All tools**. When you update QuireHut, your saved Browser choice (enabled or off) carries over automatically.
+Browser Reader Mode is built into QuireHut on Linux, Mac and Windows. New profiles start with Browser **Off**; open **Settings → Manage Features** and choose **Enable** to add **Browser** to **All tools**. When you update QuireHut, your saved Browser choice (enabled or off) carries over automatically. Versions 1.3.2 and 1.4.0 turned Browser off, so you may need to turn it on again.
 
 If you disable Browser in **Settings → Manage Features**, QuireHut removes **Browser** from **All tools** while keeping your saved bookmarks, tab addresses, site choices and any retained draft on this device. Choose **Enable** anytime to bring it back.
 

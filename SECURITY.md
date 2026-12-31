@@ -128,7 +128,7 @@ Publication requires an explicit owner dispatch on the current main commit. The 
 
 Follow the [automation pause procedure](docs/signing.md#pause-automation) to stop queued or running work. The workflow state checks use existing Actions access. They grant no additional merge, draft or publication authority.
 
-## Browser preview
+## Browser
 
 The [Browser rules](docs/specification-notes.md#a1-isolate-private-services) require isolation before any connection to a private service, including after a redirect or a change of address. Only an explicitly chosen local project may reach its one approved origin. Report unexpected connections even if the page cannot read the response.
 
@@ -166,7 +166,7 @@ Marks are kept beside the original capture. Save, copy, frame, pin, preview and 
 
 Native Quit and main-window close request the same unsaved-work review. Repeated requests do not authorise discard. Broker shutdown clears retained recovery copies only after an approved exit or when recovery is off. An unexpected shutdown with recovery on leaves those copies available; it does not guarantee the latest edit reached a checkpoint. Retained copies may contain private document content.
 
-An open Browser trial also has to approve closing before Quit, disable or feature reset proceeds. Keep open, Send to Studio, failed preparation or a missing acknowledgement cancels the action. Sending keeps Browser open for review. Silence never authorises discard. Explicitly forcing an unresponsive helper to close cancels the original action and can lose work since the last recovery copy.
+An open Browser also has to approve closing before Quit, disable or feature reset proceeds. Keep open, Send to Studio, failed preparation or a missing acknowledgement cancels the action. Sending keeps Browser open for review. Silence never authorises discard. Explicitly forcing an unresponsive helper to close cancels the original action and can lose work since the last recovery copy.
 
 Debug trials cannot install updates. The packaged updater requires the helper to exit and takes its lifetime lock before installation. It rechecks unsaved work before replacement. If a helper or new work blocks installation, the download remains ready for this session.
 

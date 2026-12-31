@@ -57,7 +57,7 @@ The Linux desktop uses `zbus` 5.19.2 to handle unknown D-Bus headers safely (RUS
 
 The private-service and address rules (A1 and A8 in the repository’s specification notes) apply before any new mode can be enabled. Public content must make no connections to private destinations, including through frames, forms, workers, redirects, sockets or changed DNS answers. Blocking access to a reply is insufficient. Keep the mode off if the engine cannot enforce this. Local requires a separately typed and approved project origin, temporary storage and no access to QuireHut services or Ollama. The trusted writing action is separate.
 
-Check opening independently from retention and transfer. Apply the same address rules to bookmarks, recents, restore records, source links, download metadata and external handoffs. Never log raw addresses or page content. For a sign-in, use only the last ordinary public HTTPS site root in that tab and profile, or refuse. No query values are approved for retention in the current trial.
+Check opening independently from retention and transfer. Apply the same address rules to bookmarks, recents, restore records, source links, download metadata and external handoffs. Never log raw addresses or page content. For a sign-in, use only the last ordinary public HTTPS site root in that tab and profile, or refuse. No query values are approved for retention.
 
 Only approved Personal and Work profiles may keep separate engine stores across sessions. Cookies, cache, site storage, permissions and recovery data must not cross profiles. This does not authorise disk history. Current interactive trials have temporary stores only.
 

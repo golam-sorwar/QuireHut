@@ -2,7 +2,7 @@
 
 QuireHut promises to be honest about limits: it tells you what it can’t do and what a result could not keep. This page lists what it can’t do yet. Check it before an important task. Keep your original and look over the saved copy. These notes can be ahead of your version, so compare them with the [release notes](https://github.com/golam-sorwar/QuireHut/releases).
 
-Notebook backups keep saved notes with their pictures, attachments and reminders, and the API projects you add. The ZIP is not encrypted. It leaves out linked files, drafts, deleted notes and older versions.
+Notebook backups keep saved notes with their pictures, attachments and reminders, and the API Studio projects you add. The ZIP is not encrypted. It leaves out linked files, drafts, deleted notes and older versions.
 
 Some computers hide alert buttons or stop reporting clicks when an alert disappears. If an alert does not open the reminder, check **Due** on Home.
 
@@ -10,7 +10,7 @@ Letter previews show just the words. Check a saved letter before sharing. Tables
 
 **Check spelling** looks for common English typing mistakes. It can miss other errors. Comments from Word stay read-only. If they contain replies, use Word to add more comments.
 
-**Going back to an older version.** Close QuireHut and copy its settings folder and your notebook first. In our test on Linux, only opening and closing version 1.3.2 changed none of the saved work we compared. If you work in an older version, it can forget newer settings, recent files and unsaved API work. **Clear history** in an older version can miss what a newer one kept.
+**Going back to an older version.** Close QuireHut and copy its settings folder and your notebook first. In our test on Linux, only opening and closing version 1.3.2 changed none of the saved work we compared. If you work in an older version, it can forget newer settings, recent files and unsaved work in API Studio. **Clear history** in an older version can miss what a newer one kept.
 
 ## Not available
 

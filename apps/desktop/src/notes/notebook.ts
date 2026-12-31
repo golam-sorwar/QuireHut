@@ -60,7 +60,7 @@ export function stoppedRestore({ state, count, words }: NonNullable<NoteList['re
     case 'undoStopped':
       return 'An undo of a restore was stopped before it was complete. Some restored notes, files or reminders can still be here. Look for what is missing in Deleted and in the version history of a note.';
     case 'remindersWaiting':
-      return 'A restore was stopped. Its notes are here, but its reminders could not be added yet.';
+      return 'A restore was stopped. Its notes are here, but QuireHut could not finish adding its reminders.';
     case 'finished':
       return (
         'A restore was stopped before its reminders were added. They were added now.' +

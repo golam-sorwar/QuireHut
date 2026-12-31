@@ -44,8 +44,8 @@ async function leave() {
     <ModalDialog v-if="asking" title="Keep the notebook as it is?" @close="!leaving && (asking = false)">
       <div class="stack">
         <p v-if="onlyReminders">
-          Your notes and files stay as they are now. The reminders of the backup are not added, and you can restore a backup
-          again.
+          Your notes and files stay as they are now. Some reminders of the backup may be missing, so check your reminders. You can
+          restore a backup again.
         </p>
         <p v-else>
           Your notes and files stay as they are now. Some can be from the backup. QuireHut stops trying to take the restore back,
