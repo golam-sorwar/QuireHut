@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import test from 'node:test';
-import { checkBrowserBuild } from '../../scripts/package.mjs';
+import { checkBrowserBuild, detach } from '../../scripts/package.mjs';
 
 const manifest = { linux: 'reader', macos: 'reader', windows: 'reader' };
 const features = { 'browser-reader': true, 'browser-fixtures': false, 'project-preview': false };
@@ -109,4 +109,25 @@ test('a failed or oversized probe is refused even when it prints a passing repor
   status = 0;
   padding = 8192;
   assert.throws(() => checkBrowserBuild(program), { code: 'ENOBUFS' });
+});
+
+test('a disk image that is still in use is ejected a moment later, and other failures stop at once', () => {
+  const tries = (refusals, status) => {
+    const seen = [];
+    const call = (...asked) => {
+      seen.push(asked);
+      if (seen.length <= refusals) throw Object.assign(new Error('refused'), { status });
+    };
+    let failed = false;
+    try {
+      detach('/volume', call, () => {});
+    } catch {
+      failed = true;
+    }
+    assert.deepEqual(seen[0], ['hdiutil', ['detach', '/volume']]);
+    return [seen.length, failed];
+  };
+  assert.deepEqual(tries(2, 16), [3, false]);
+  assert.deepEqual(tries(99, 16), [13, true]);
+  assert.deepEqual(tries(99, 1), [1, true]);
 });

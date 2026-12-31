@@ -2,7 +2,7 @@
 // Installs a finished installer on a throw-away machine and uses it: `node scripts/try-package.mjs windows-x64`.
 // Meant for build servers. It changes the computer it runs on.
 import { duplicateLibraries } from './size-guard.mjs';
-import { checkBrowserBuild } from './package.mjs';
+import { checkBrowserBuild, detach } from './package.mjs';
 import { measureIdle } from '../tests/fixtures/mac-idle.mjs';
 import { downloadInstaller } from './installer-download.mjs';
 import { failAndRetry } from '../tests/fixtures/retry.mjs';
@@ -30,7 +30,7 @@ const image = (f, app) => {
   // An image that shows a licence asks for agreement first.
   run('hdiutil', ['attach', f, '-nobrowse', '-mountpoint', at], { input: 'Y\n', stdio: ['pipe', 'inherit', 'inherit'] });
   run('cp', ['-R', join(at, app), '/Applications/']);
-  run('hdiutil', ['detach', at]);
+  detach(at);
 };
 const base = { linux: join(homedir(), '.config'), darwin: join(homedir(), 'Library/Application Support'), win32: process.env.APPDATA }[platform];
 const config = join(base, 'studio.foliofern.desktop');

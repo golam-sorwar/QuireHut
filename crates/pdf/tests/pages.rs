@@ -55,6 +55,49 @@ fn words(d: &mut Doc, page: usize) -> String {
     tool("pdftotext", &["-layout", "-f", &n, "-l", &n], d)
 }
 
+/// The object numbers of a file, which many programs only accept up to a third of its size.
+fn numbers_fit(b: &[u8]) {
+    let end = String::from_utf8_lossy(b);
+    let size = end.rsplit("/Size ").next().unwrap();
+    let size: usize = size
+        .split(|c: char| !c.is_ascii_digit())
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(size < b.len() / 3, "{size} numbers in {} bytes", b.len());
+}
+#[test]
+fn a_page_of_a_very_long_document_opens_in_other_programs() {
+    let mut d = Doc::blank();
+    let ids: Vec<_> = (0..6000)
+        .map(|_| pages::blank_page(&mut d, 595.0, 842.0, None).unwrap())
+        .collect();
+    d.set_pages(&ids).unwrap();
+    write_on(&mut d, 5999, 60.0, "The last chapter", 24.0);
+    d.d.objects.remove(&ids[0]);
+    d.dict_mut(ids[5999]).unwrap().set("Away", Object::Reference(ids[0]));
+    d.set_pages(&ids[5999..]).unwrap();
+    let kept = d.page_ids();
+    let out = d.save().unwrap();
+    numbers_fit(&out);
+    // Who goes on with the document finds everything under the same number.
+    assert_eq!((d.page_ids(), kept), (vec![ids[5999]], vec![ids[5999]]));
+    assert!(words(&mut d, 0).contains("The last chapter"));
+    let mut back = Doc::open(&out, None).unwrap();
+    assert_eq!(back.page_ids().len(), 1);
+    // What referred to a page that is gone does not come to mean something else.
+    assert!(back
+        .dict(back.page_ids()[0])
+        .unwrap()
+        .get(b"Away")
+        .map_or(true, Object::is_null));
+    let locked = ff_pdf::protect::protect(&mut back, "one", "two", Permissions::default()).unwrap();
+    numbers_fit(&locked);
+    let made = Pdfium::get().unwrap().open(locked, Some("one")).unwrap();
+    assert_eq!(made.pages, 1);
+}
+
 #[test]
 fn print_can_hide_form_values() {
     let mut d = sample(1);
