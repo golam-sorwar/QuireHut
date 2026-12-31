@@ -152,6 +152,7 @@ pub struct Printing {
 }
 
 /// Checks that the copy count is one the printing system accepts.
+#[cfg(any(windows, test))]
 pub fn copies_ok(copies: u32) -> Result<()> {
     if (1..=999).contains(&copies) {
         Ok(())
@@ -161,6 +162,7 @@ pub fn copies_ok(copies: u32) -> Result<()> {
 }
 
 /// The page numbers to print, from one to `total` inclusive when the range is not set.
+#[cfg(any(windows, test))]
 pub fn page_numbers(total: usize, first: Option<u32>, last: Option<u32>) -> Result<Vec<u32>> {
     if total == 0 {
         return Ok(vec![]);
@@ -178,6 +180,7 @@ pub fn page_numbers(total: usize, first: Option<u32>, last: Option<u32>) -> Resu
 /// The page is scaled to fit inside the printable area while keeping its shape.
 /// `offset_x_px` and `offset_y_px` are the printer's unprintable left and top edges.
 /// The result is `(x, y, width, height)`.
+#[cfg(any(windows, test))]
 pub fn page_rect(
     page_w_pt: f32,
     page_h_pt: f32,
@@ -199,6 +202,7 @@ pub fn page_rect(
 }
 
 /// A page with see-through colours is drawn as a picture when the printer can't keep them.
+#[cfg(any(windows, test))]
 pub fn needs_alpha_fallback(page_has_transparency: bool, printer_supports_alpha: bool) -> bool {
     page_has_transparency && !printer_supports_alpha
 }
