@@ -1,4 +1,4 @@
-import { computed, ref, shallowRef } from 'vue';
+import { computed, ref, shallowRef, watch } from 'vue';
 import type { OpenedFile } from '@/bindings/OpenedFile';
 import { call } from '@/lib/bridge';
 import { plural } from '@/lib/format';
@@ -105,6 +105,11 @@ export function earlierWorkbook({ ask, editor, sheet, say }: Options) {
     found.value = page;
     rows.value = more ? [...rows.value, ...page.rows] : page.rows;
   }
+  // Where only the open sheet takes cells back, those that were chosen on another one would be refused.
+  watch(
+    () => !!found.value && !found.value.whole && sheet(),
+    () => (chosen.value = new Set()),
+  );
   const compare = () =>
     work('Comparing…', async (current) => {
       if (!file.value) return;

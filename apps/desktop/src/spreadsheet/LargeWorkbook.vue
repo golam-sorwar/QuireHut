@@ -246,7 +246,7 @@ const tabs = computed(() => sheetTabs(original.value, sheetChanges.value));
 const staying = ['Refresh data', 'Colour rules', 'Checks', 'Names', 'Table', 'Earlier workbook'];
 // Rows that were sent to this sheet are compared here first.
 watch(
-  () => !!props.id && arrivals.has(props.id),
+  () => props.id && arrivals.get(props.id),
   (there) => there && (panel.value = 'Refresh data'),
   { immediate: true },
 );
