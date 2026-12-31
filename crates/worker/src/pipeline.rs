@@ -1676,6 +1676,9 @@ fn convert(c: &mut Context, d: &mut Doc, op: &Operation) -> Result<()> {
         Operation::PdfToDocx { .. } => {
             approx(&mut w);
             let r = word::flowing(&l, &mut |i| png(&book.picture(i)?))?;
+            if !r.running.is_empty() {
+                w.push(Warning::new("lines-on-every-page", r.running.join("; ")));
+            }
             c.emit("", "docx", None, &r.bytes, facts(w))
         }
         Operation::PdfToPptx { background } => {

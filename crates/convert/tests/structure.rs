@@ -685,3 +685,103 @@ fn a_heading_in_two_tiers_on_painted_bands_stays_with_its_table() {
     ];
     assert_eq!(tables::rows(&t[0]), want);
 }
+
+/// Lines of a page, each with its font, size and place.
+fn set_page(lines: &[(&str, f32, f32, f32, &str)]) -> layout::PageLayout {
+    let ink = |(font, size, x, y, t): &(&str, f32, f32, f32, &str)| {
+        format!("BT 0 g /{font} {size} Tf {x} {y} Td ({t}) Tj ET\n")
+    };
+    let page = drawn_page(&lines.iter().map(ink).collect::<String>());
+    layout::pages(&page).unwrap().remove(0)
+}
+const BODY: [&str; 3] = [
+    "The members met in the hall and spoke about the plans for spring.",
+    "Nobody was missing, and the minutes were read out before the vote.",
+    "A new roof is paid for by the sale of the old bus and by donations.",
+];
+fn heads(p: &[layout::PageLayout]) -> (Vec<String>, Vec<String>) {
+    let r = layout::running(p);
+    let said = |v: Vec<layout::Block>| v.iter().map(layout::Block::text).collect();
+    (said(r.header), said(r.footer))
+}
+
+#[test]
+fn a_heading_at_the_top_of_a_page_is_not_a_header() {
+    let pages = |head: &dyn Fn(usize) -> (&'static str, f32, f32, String)| -> Vec<layout::PageLayout> {
+        (1..=3)
+            .map(|n| {
+                let (font, size, y, t) = head(n);
+                let foot = format!("Page {n}");
+                set_page(&[
+                    ("F", 8.0, 60.0, 806.0, "School news"),
+                    (font, size, 60.0, y, &t),
+                    ("F", 10.0, 60.0, 748.0, BODY[n - 1]),
+                    ("F", 10.0, 60.0, 736.0, BODY[n % 3]),
+                    ("F", 10.0, 60.0, 600.0, BODY[0]),
+                    ("F", 8.0, 270.0, 30.0, &foot),
+                ])
+            })
+            .collect()
+    };
+    let real = (vec!["School news".to_owned()], vec!["Page 1".to_owned()]);
+    let part = pages(&|n| ("B", 18.0, 768.0, format!("Part {n}")));
+    assert_eq!(heads(&part), real);
+    // Larger, only bold, only near, without a word, the same on every page, or with much room under it.
+    assert_eq!(heads(&pages(&|n| ("F", 13.0, 768.0, format!("Lesson {n}")))), real);
+    assert_eq!(heads(&pages(&|n| ("B", 10.0, 768.0, format!("Lesson {n}")))), real);
+    assert_eq!(heads(&pages(&|n| ("F", 10.0, 763.0, format!("Lesson {n}")))), real);
+    assert_eq!(heads(&pages(&|n| ("B", 24.0, 774.0, format!("{n}")))), real);
+    assert_eq!(heads(&pages(&|_| ("B", 16.0, 765.0, "Invoice".into()))), real);
+    assert_eq!(heads(&pages(&|n| ("B", 18.0, 790.0, format!("Part {n}")))), real);
+
+    let made = word::flowing(&part, &mut |_| unreachable!()).unwrap();
+    assert_eq!(made.running, ["School news", "Page 1"]);
+    python(
+        r#"
+import sys,zipfile,re
+z=zipfile.ZipFile(sys.argv[1]+'/a.docx')
+said=lambda n:re.sub('<[^>]+>','',z.read(n).decode())
+body=said('word/document.xml')
+for t in ('Part 1','Part 2','Part 3'): assert body.count(t)==1,(t,body)
+assert 'School news' not in body and 'Page' not in body,body
+heads=''.join(said(n) for n in z.namelist() if 'header' in n or 'footer' in n or n.endswith(('hd.xml','ft.xml')))
+assert 'School news' in heads and 'Part' not in heads,heads
+"#,
+        &[("a.docx", &made.bytes)],
+    );
+}
+
+#[test]
+fn lines_printed_on_every_page_still_become_the_header() {
+    let pages = |lines: &dyn Fn(usize) -> Vec<(&'static str, f32, f32, String)>| -> Vec<layout::PageLayout> {
+        (1..=3)
+            .map(|n| {
+                let made = lines(n);
+                let mut all: Vec<_> = made.iter().map(|l| (l.0, l.1, 60.0, l.2, l.3.as_str())).collect();
+                all.extend([740.0, 728.0, 600.0].map(|y| ("F", 10.0, 60.0, y, BODY[n - 1])));
+                set_page(&all)
+            })
+            .collect()
+    };
+    let head = |lines: &dyn Fn(usize) -> Vec<(&'static str, f32, f32, String)>| heads(&pages(lines)).0;
+    // The number of the page, plain, bold and close to the text.
+    assert_eq!(head(&|n| vec![("F", 10.0, 790.0, n.to_string())]), ["1"]);
+    assert_eq!(head(&|n| vec![("B", 10.0, 756.0, format!("Page {n}"))]), ["Page 1"]);
+    assert_eq!(
+        head(&|n| vec![("B", 12.0, 756.0, format!("Year book, page {n} of 3"))]),
+        ["Year book, page 1 of 3"]
+    );
+    assert_eq!(
+        head(&|n| vec![("F", 10.0, 790.0, format!("Year book {n}"))]),
+        ["Year book 1"]
+    );
+    // Two lines in bold, one close under the other and both apart from the text.
+    let two = |_| {
+        vec![
+            ("B", 12.0, 800.0, "River School".into()),
+            ("B", 12.0, 786.0, "Year book".into()),
+        ]
+    };
+    let got = head(&two).join(" ");
+    assert_eq!(got, "River School Year book");
+}

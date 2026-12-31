@@ -385,6 +385,7 @@ const detailed: Record<string, string> = {
   'attachments-renamed': 'Attached files got another name, because theirs was already used or too long',
   'attachments-moved': 'Files pinned to a page are now in the document’s list of attached files',
   'attachments-in-every-part': 'Every part holds a copy of these attached files',
+  'lines-on-every-page': 'These lines became the header and footer',
   'field-overflow': 'Some text doesn’t fit its field',
   'field-text-smaller': 'Text was made smaller to fit its field',
   'not-a-number': 'Counted as zero because it isn’t a number',
