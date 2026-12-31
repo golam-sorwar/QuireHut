@@ -1,4 +1,12 @@
-<h1 align="center"><img src="docs/screenshots/quirehut.svg" alt="QuireHut — One free app for everyday files" width="100%"></h1>
+<h1 align="center"><img src="docs/screenshots/readme/hero.svg" alt="QuireHut — One free app for everyday files" width="100%"></h1>
+
+<p align="center">
+  <a href="https://github.com/golam-sorwar/QuireHut/releases/latest"><img src="https://img.shields.io/github/v/release/golam-sorwar/QuireHut?style=flat-square&amp;label=version&amp;color=0D5C36" alt="Latest version"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/golam-sorwar/QuireHut?style=flat-square&amp;label=licence&amp;color=0B2A36" alt="Apache 2.0 licence"></a>
+  <a href="https://github.com/golam-sorwar/QuireHut/commits/main"><img src="https://img.shields.io/github/last-commit/golam-sorwar/QuireHut?style=flat-square&amp;label=last%20change&amp;color=0D5C36" alt="Date of the last change"></a>
+  <a href="https://github.com/golam-sorwar/QuireHut/issues?q=is%3Aissue+is%3Aclosed"><img src="https://img.shields.io/github/issues-closed/golam-sorwar/QuireHut?style=flat-square&amp;label=issues&amp;color=0B2A36" alt="Closed issues"></a>
+  <a href="https://github.com/golam-sorwar/QuireHut/discussions"><img src="https://img.shields.io/github/discussions/golam-sorwar/QuireHut?style=flat-square&amp;label=discussions&amp;color=0D5C36" alt="Discussions"></a>
+</p>
 
 <p align="center">
   <strong>Edit PDFs, shrink photos, compare spreadsheets and trim videos.</strong><br>
@@ -17,44 +25,31 @@
 
 QuireHut is one free app for everyday files on Windows, Mac and Linux. [See all tools](docs/tools.md) or [what’s new](https://quirehut.golamsorwar.com/whats-new.html) in each version.
 
+<p><img src="docs/screenshots/readme/promises.svg" alt="Works offline by default. Originals stay safe. Honest about limits." width="100%"></p>
+
 1. **Works offline by default.** Tools work without the internet unless connecting is their purpose. Nothing connects until you ask or turn it on.
 2. **Originals stay safe.** Results are saved as a copy unless you choose Replace.
 3. **Honest about limits.** QuireHut tells you what it can’t do and what a result could not keep.
 
 Your files stay on your computer unless you choose to send them. Tools that connect say so before they do. [What connects and when](docs/privacy.md) · [What it can’t do yet](docs/limitations.md)
 
-## Download
+## What it does
 
-**Before upgrading from 1.3.0 or 1.3.1:** Save important [Browser](docs/help.md#browser-and-writing-assistant) drafts and any articles you sent to Markdown Studio as files, then close Browser before installing. Your Browser setting and saved bookmarks carry over across updates.
+<p align="center">
+  <a href="docs/guides/pdfs.md"><img src="docs/screenshots/readme/pdfs.svg" alt="PDFs and forms: edit the text, fit a size limit, fill in and sign, merge and split, redact" width="49%"></a>
+  <a href="docs/guides/spreadsheets.md"><img src="docs/screenshots/readme/spreadsheets.svg" alt="Spreadsheets: formulas, charts, comparing tables and print layout" width="49%"></a>
+  <a href="docs/guides/documents.md"><img src="docs/screenshots/readme/documents.svg" alt="Documents and notes: edit Word files, write Markdown, checklists and reminders" width="49%"></a>
+  <a href="docs/guides/images-scans.md"><img src="docs/screenshots/readme/pictures.svg" alt="Pictures and scans: resize ID photos, read text in scans, cut out subjects, convert formats" width="49%"></a>
+  <a href="docs/guides/media-capture.md"><img src="docs/screenshots/readme/video.svg" alt="Video, audio and capture: trim and join, record the screen, take screenshots, extract the sound" width="49%"></a>
+  <a href="docs/guides/computer-care.md"><img src="docs/screenshots/readme/care.svg" alt="Computer Care: map your storage, find duplicates, review old caches, Safety Net" width="49%"></a>
+  <a href="docs/guides/files-automation.md"><img src="docs/screenshots/readme/files.svg" alt="Files and batch jobs: rename many files, sync two folders, pack and unpack, repeat a recipe" width="49%"></a>
+  <a href="docs/developer-tools.md"><img src="docs/screenshots/readme/developer.svg" alt="Developer tools: JSON Studio, Email Sandbox, API Studio and the command line" width="49%"></a>
+</p>
 
-[**Help me choose an installer →**](https://quirehut.golamsorwar.com/start.html) or pick your computer below to download the [latest release](https://github.com/golam-sorwar/QuireHut/releases/latest).
-
-| System | Download | Approx. size |
-| --- | --- | ---: |
-| **Windows** · PC with WebView2 | [Standard setup (.exe)](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-windows-x64-standard-setup.exe) | 143 MB |
-| **Windows** 10 or 11 · x64 | [Full offline setup (.exe)](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-windows-x64-setup.exe) | 442 MB |
-| **Mac** · macOS 12+ | [Apple silicon](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-macos-apple-silicon.dmg) | 136 MB |
-| **Mac** · macOS 12+ | [Intel](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-macos-intel.dmg) | 146 MB |
-| **Linux** · Ubuntu 24.04+ or Debian 13+ · x64 | [Package (.deb)](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-linux-x64.deb) | 137 MB |
-| **Linux** · Other recent versions · x64 | [AppImage](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-linux-x64.AppImage) | 233 MB |
-| **Linux** · Guided install · x64 | [Setup (.tar.gz)](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-linux-x64-setup.tar.gz) | 233 MB |
-
-**Which Windows installer?** There are two for the same app. **Standard** is smaller and needs Microsoft WebView2, which Windows 11 includes. **Full offline** brings everything along. If you aren’t sure, choose **Full offline**.
-
-<a id="opening-it-on-a-mac"></a>
-
-**Which Mac do I have?** Open the Apple menu → **About This Mac**. For an Apple M‑series chip, choose **Apple silicon**. For an Intel processor, choose **Intel**.
+<p><a href="docs/tools.md"><img src="docs/screenshots/readme/screens.svg" alt="Real screens of clearing space, editing a PDF, working on a spreadsheet and writing a document" width="100%"></a></p>
 
 <details>
-<summary><strong>Which Linux download should I use?</strong></summary>
-
-Choose the Debian package for Ubuntu 24.04 or Debian 13 and later. On other recent distributions, start with the AppImage. The optional graphical setup needs GTK 3 and Python 3 with PyGObject. All three require a 64-bit Intel or AMD processor.
-
-</details>
-
-**Before opening the installer**, [check your download](docs/download-safety.md) against the [published checksums](https://github.com/golam-sorwar/QuireHut/releases/latest/download/SHA256SUMS.txt). The installers aren’t code-signed yet, so Windows or macOS may warn about an unknown publisher. Keep device protections on.
-
-## What it does
+<summary><strong>More about each task, with a screenshot</strong></summary>
 
 <table>
   <tr>
@@ -107,11 +102,52 @@ Choose the Debian package for Ubuntu 24.04 or Debian 13 and later. On other rece
   </tr>
 </table>
 
+</details>
+
 **Working with many files?** Preview them, then [try a batch on one file](docs/tools.md#files-and-automation) before you run the rest.
 
 [Resize photos and scan pages](docs/tools.md#pictures-and-scans) · [Edit video and audio](docs/tools.md#capture-and-media) · [Process a folder](docs/tools.md#files-and-automation) · [Explore hidden space](docs/help.md#understand-hidden-space)
 
-### Browser and Writing Assistant
+## Download
+
+<p align="center">
+  <a href="https://quirehut.golamsorwar.com/start.html#install-on-windows"><img src="docs/screenshots/readme/windows.svg" alt="Install on Windows" width="32%"></a>
+  <a href="https://quirehut.golamsorwar.com/start.html#install-on-macos"><img src="docs/screenshots/readme/mac.svg" alt="Install on Mac" width="32%"></a>
+  <a href="https://quirehut.golamsorwar.com/start.html#install-on-linux"><img src="docs/screenshots/readme/linux.svg" alt="Install on Linux" width="32%"></a>
+</p>
+
+<p><a href="https://github.com/golam-sorwar/QuireHut/releases/latest"><img src="https://raw.githubusercontent.com/golam-sorwar/QuireHut/readme-card/card.svg" alt="The latest version and its date" width="100%"></a></p>
+
+**Before upgrading from 1.3.0 or 1.3.1:** Save important [Browser](docs/help.md#browser-and-writing-assistant) drafts and any articles you sent to Markdown Studio as files, then close Browser before installing. Your Browser setting and saved bookmarks carry over across updates.
+
+[**Help me choose an installer →**](https://quirehut.golamsorwar.com/start.html) or pick your computer below to download the [latest release](https://github.com/golam-sorwar/QuireHut/releases/latest).
+
+| System | Download | Approx. size |
+| --- | --- | ---: |
+| **Windows** · PC with WebView2 | [Standard setup (.exe)](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-windows-x64-standard-setup.exe) | 143 MB |
+| **Windows** 10 or 11 · x64 | [Full offline setup (.exe)](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-windows-x64-setup.exe) | 442 MB |
+| **Mac** · macOS 12+ | [Apple silicon](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-macos-apple-silicon.dmg) | 136 MB |
+| **Mac** · macOS 12+ | [Intel](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-macos-intel.dmg) | 146 MB |
+| **Linux** · Ubuntu 24.04+ or Debian 13+ · x64 | [Package (.deb)](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-linux-x64.deb) | 137 MB |
+| **Linux** · Other recent versions · x64 | [AppImage](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-linux-x64.AppImage) | 233 MB |
+| **Linux** · Guided install · x64 | [Setup (.tar.gz)](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-linux-x64-setup.tar.gz) | 233 MB |
+
+**Which Windows installer?** There are two for the same app. **Standard** is smaller and needs Microsoft WebView2, which Windows 11 includes. **Full offline** brings everything along. If you aren’t sure, choose **Full offline**.
+
+<a id="opening-it-on-a-mac"></a>
+
+**Which Mac do I have?** Open the Apple menu → **About This Mac**. For an Apple M‑series chip, choose **Apple silicon**. For an Intel processor, choose **Intel**.
+
+<details>
+<summary><strong>Which Linux download should I use?</strong></summary>
+
+Choose the Debian package for Ubuntu 24.04 or Debian 13 and later. On other recent distributions, start with the AppImage. The optional graphical setup needs GTK 3 and Python 3 with PyGObject. All three require a 64-bit Intel or AMD processor.
+
+</details>
+
+**Before opening the installer**, [check your download](docs/download-safety.md) against the [published checksums](https://github.com/golam-sorwar/QuireHut/releases/latest/download/SHA256SUMS.txt). The installers aren’t code-signed yet, so Windows or macOS may warn about an unknown publisher. Keep device protections on.
+
+## Browser and Writing Assistant
 
 Browser Reader Mode is available on Linux, Mac and Windows. New profiles start with Browser off; enable it in **Settings → Manage Features** to show it in **All tools**. Your saved enabled or off choice carries over across updates. Versions 1.3.2 and 1.4.0 turned Browser off, so you may need to turn it on again. Disabling removes it from **All tools** while keeping saved data.
 
