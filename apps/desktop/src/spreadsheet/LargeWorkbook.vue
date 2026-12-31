@@ -214,6 +214,10 @@ interface Seen {
   open?: boolean;
   /** Whether it was left open for that. */
   loose?: boolean;
+  /** Why a formula without a saved result could not be calculated. */
+  empty?: string | null;
+  /** Whether the result was calculated on opening, because the file has none. */
+  made?: boolean;
 }
 const detail = shallowRef<Seen>(),
   stats = shallowRef<{ count: number; sum: number | null; average: number | null }>();
@@ -913,6 +917,7 @@ function marked(r: number, c: number): string | undefined {
 const trouble = computed(() => (draft.value ? undefined : explained(detail.value?.cell?.text ?? '')));
 const lines = computed(() => formula.value.split(/\r\n?|\n/, 3).length);
 const earlier = 'This may be an earlier result. Choose Calculate now in the Data menu.';
+const madeBefore = 'This was calculated before the last change, and the file has no result. Check it in Excel.';
 /** Why the way of calculating can't be changed here. */
 const noMode = computed(() => {
   if (!excelFile.value) return 'Only an Excel file keeps how it is calculated. Formulas here are always calculated.';
@@ -2132,9 +2137,11 @@ void open(pending?.sheet);
         in the ODS file.
       </div>
       <div v-if="trouble" class="info" role="status">{{ trouble }}</div>
-      <div v-if="noResult" class="info" role="status">This formula has no saved result.</div>
+      <div v-if="noResult" class="info" role="status">
+        {{ detail?.empty ? 'This formula stays empty. ' + detail.empty : 'This formula has no saved result.' }}
+      </div>
       <div v-else-if="detail?.cell?.formula != null && detail.cell.doubtful" class="info" role="status">
-        {{ state?.waiting ? earlier : 'Showing the saved result. Check this formula in Excel.' }}
+        {{ state?.waiting ? earlier : detail.made ? madeBefore : 'Showing the saved result. Check this formula in Excel.' }}
       </div>
       <div v-if="fileNotices.warning" class="info" role="status">
         <strong v-if="!state?.changes && !draft">{{ fileNotices.found }}</strong>

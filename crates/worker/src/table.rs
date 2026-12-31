@@ -724,7 +724,7 @@ impl Active {
                         "comment":book.attached(s,"note",r,c).or(s.comment(r,c)),
                         "link":book.attached(s,"link",r,c).or(s.link(r,c)),
                         "check":s.check_shown(r,c,&book.moves(s)),"loose":s.unlocked(r,c),
-                        "open":!s.protected()||s.unlocked(r,c),"typed":self.typed(r,c)}),
+                        "open":!s.protected()||s.unlocked(r,c),"empty":s.empty_reason(r,c),"made":s.solved_here(r,c),"typed":self.typed(r,c)}),
                 )
             }
             "table.position" if !p["direction"].is_null() => {

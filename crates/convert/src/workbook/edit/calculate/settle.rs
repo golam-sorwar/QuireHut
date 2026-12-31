@@ -143,13 +143,13 @@ impl Page<'_> {
     }
 }
 /// All sheets of a workbook with their formulas as cells, and what the names stand for on each of them.
-struct Whole {
-    sheets: HashMap<String, Values>,
-    names: HashMap<String, HashMap<String, String>>,
+pub(super) struct Whole {
+    pub sheets: HashMap<String, Values>,
+    pub names: solve::Names,
     tabs: Vec<String>,
 }
 /// Nothing when the workbook is too large for this. `changed` has the parts that are no longer those of the file.
-fn whole(book: &mut Book, index: &str, changed: &HashMap<String, String>) -> Result<Option<Whole>> {
+pub(super) fn whole(book: &mut Book, index: &str, changed: &HashMap<String, String>) -> Result<Option<Whole>> {
     let strings = import_strings(book)?;
     let late = book.late;
     let list = book.sheets.clone();
@@ -271,9 +271,10 @@ fn affordable(mut formulas: Vec<&Formula>) -> Vec<&Formula> {
 /// Which formulas are known here, for a copy with moved rows or columns. They are checked with the cells of the file, and
 /// listed by the place that they have now. Nothing when the workbook is too large for this.
 pub(in super::super) fn origin(book: &mut Book, index: &str, moves: &[(String, Vec<Change>)]) -> Result<Option<Sure>> {
-    let Some(whole) = whole(book, index, &HashMap::new())? else {
+    let Some(mut whole) = whole(book, index, &HashMap::new())? else {
         return Ok(None);
     };
+    solve::supply(book, &HashMap::new(), &mut whole);
     let formulas = whole.formulas();
     let mut sure = whole.check(&affordable(formulas.iter().collect()), book.late);
     for (name, changes) in moves {
@@ -295,9 +296,11 @@ pub(in super::super) fn origin(book: &mut Book, index: &str, moves: &[(String, V
 }
 /// Nothing when the workbook is too large for this.
 pub(in super::super) fn settle(book: &mut Book, index: &str, known: &Known) -> Result<Option<Settled>> {
-    let Some(whole) = whole(book, index, known.before)? else {
+    let Some(mut whole) = whole(book, index, known.before)? else {
         return Ok(None);
     };
+    // What the file has no result for gets one from its cells, and then counts like a saved one.
+    solve::supply(book, known.before, &mut whole);
     let late = book.late;
     let formulas = whole.formulas();
     // Cells with a new value, and those whose value nobody knows.
@@ -442,7 +445,8 @@ pub(in super::super) fn settle(book: &mut Book, index: &str, known: &Known) -> R
         out.pending += formulas.by_ref().filter(|at| !done.contains_key(at)).count();
         // What stands in the file already is not written again.
         let written = known.written.get(&name);
-        done.retain(|at, v| written.and_then(|w| w.get(at)).or(values.cells.get(at)) != Some(v));
+        let saved = |at: &Coord| values.cells.get(at).filter(|_| !values.solved.cells.contains_key(at));
+        done.retain(|at, v| written.and_then(|w| w.get(at)).or(saved(at)) != Some(v));
         if !done.is_empty() {
             out.results.insert(name, done);
         }

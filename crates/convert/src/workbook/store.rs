@@ -821,6 +821,48 @@ impl Store {
     pub fn has_formulas(&self) -> bool {
         self.excel.as_ref().is_some_and(excel::Layout::has_formulas)
     }
+    /// Puts a calculated result where the file has none.
+    pub(super) fn put(&mut self, row: usize, col: usize, text: &str, kind: u8) -> Result<()> {
+        let span = Span::new(self.bytes.len(), text.len(), kind)?;
+        self.bytes.push_str(text);
+        let at = self.rows.get(row).ok_or_else(missing)?.start as usize + col;
+        let end = self.rows.get(row + 1).map_or(self.spans.len(), |r| r.start as usize);
+        if at < end {
+            self.spans[at] = span;
+        } else {
+            self.sparse.insert((row as u32, col as u16), span);
+        }
+        Ok(())
+    }
+    /// The columns of a row, both counted from one, with results that were calculated because the file has none.
+    pub(super) fn solved_on(&self, row: usize) -> Vec<usize> {
+        let Some(excel) = self.excel.as_ref().filter(|e| !e.solved.is_empty()) else {
+            return vec![];
+        };
+        let Some((from, _)) = self.view_to_orig(row, 1) else {
+            return vec![];
+        };
+        let on_row = excel.solved.range((from - 1, 0)..(from, 0));
+        on_row
+            .filter_map(|&(r, c)| self.map_orig_to_view(r + 1, c + 1).map(|at| at.1))
+            .collect()
+    }
+    /// Whether the result of a cell was calculated when the file was opened, because the file has none.
+    pub fn solved_here(&self, row: usize, col: usize) -> bool {
+        let solved = self.excel.as_ref().map(|e| &e.solved).filter(|s| !s.is_empty());
+        solved.is_some_and(|solved| self.in_file(row, col).is_some_and(|at| solved.contains(&at)))
+    }
+    /// All these cells that are still in the sheet.
+    pub fn solved_cells(&self) -> Vec<(usize, usize)> {
+        let solved = self.excel.iter().flat_map(|e| &e.solved);
+        let place = |&(r, c): &(usize, usize)| self.map_orig_to_view(r + 1, c + 1).map(|(r, c)| (r - 1, c - 1));
+        solved.filter_map(place).collect()
+    }
+    /// Why a formula stays empty.
+    pub fn empty_reason(&self, row: usize, col: usize) -> Option<&str> {
+        let at = self.in_file(row, col)?;
+        self.excel.as_ref()?.left.get(&at).map(String::as_str)
+    }
     /// Whether no formula of the sheet has a result. Some programs write workbooks without calculating them.
     pub fn unsolved(&self) -> bool {
         let all = self

@@ -395,6 +395,18 @@ impl Layer {
             let at = index(s, coord(e)?)?;
             next.entry(at).or_insert_with(|| s.details(at.0, at.1)).doubtful = true;
         }
+        for key in calc["stale"].as_array().into_iter().flatten() {
+            let at = index(s, serde_json::from_value(key.clone()).map_err(|_| bad())?)?;
+            next.entry(at).or_insert_with(|| s.details(at.0, at.1)).doubtful = true;
+        }
+        if calc["partly"] == true && self.entries.values().any(|e| e["kind"].is_string()) {
+            for at in s.solved_cells() {
+                next.entry(at).or_insert_with(|| SheetCell {
+                    doubtful: true,
+                    ..s.details(at.0, at.1)
+                });
+            }
+        }
         for (&key, e) in &self.entries {
             let at = index(s, key)?;
             let Some(cell) = next.get_mut(&at) else { continue };
@@ -1916,6 +1928,7 @@ impl Active {
 mod tests {
     use super::*;
     mod documents;
+    mod results;
     #[test]
     fn sorted_edits_remain_on_their_source_rows_and_save_all_data_even_when_filtered() {
         let dir = tempfile::tempdir().unwrap();

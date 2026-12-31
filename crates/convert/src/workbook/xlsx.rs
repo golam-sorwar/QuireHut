@@ -16,7 +16,7 @@ use crate::{
 };
 use ff_core::{FfError, Result};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     io::{Read, Seek},
 };
 use zip::ZipArchive;
@@ -145,10 +145,45 @@ pub(super) struct Layout {
     masters: HashSet<(usize, usize)>,
     /// Cells with an array formula that gives a single result.
     pub(super) arrays: HashSet<(usize, usize)>,
+    /// Formulas without a result in the file, from the top.
+    missing: Vec<(usize, usize)>,
+    /// Those that were calculated when the file was read, and why some of the others stay empty.
+    pub solved: BTreeSet<(usize, usize)>,
+    pub left: BTreeMap<(usize, usize), String>,
+    /// How many formulas have no result.
+    pub empty: usize,
     kept: Kept,
     incomplete_ranges: bool,
 }
 impl Layout {
+    /// What the person is told about formulas that had no result in the file.
+    pub(super) fn results(&self) -> Vec<String> {
+        let mut words = Vec::new();
+        match self.solved.len() {
+            0 => {}
+            1 => words.push("One result was calculated here, because the file has none.".to_owned()),
+            n => words.push(format!("{n} results were calculated here, because the file has none.")),
+        }
+        if self.empty > 0 {
+            let named: Vec<_> = self
+                .left
+                .iter()
+                .take(if self.empty > 3 { 2 } else { 3 })
+                .map(|((r, c), why)| format!("{}{}: {why}", ooxml::column(*c), r + 1))
+                .collect();
+            let more = match self.empty.saturating_sub(named.len()) {
+                0 => String::new(),
+                1 => " One more is empty too.".into(),
+                n => format!(" {n} more are empty too."),
+            };
+            let first = match self.empty {
+                1 => "One formula stays".to_owned(),
+                n => format!("{n} formulas stay"),
+            };
+            words.push(format!("{first} empty. {}{more}", named.join(" ")));
+        }
+        words
+    }
     /// Enumerate compressed formula runs without walking empty cells or unrelated columns.
     pub(super) fn formula_positions(&self, limit: usize) -> Vec<(usize, usize)> {
         self.formulas
@@ -196,6 +231,18 @@ impl Layout {
         !self.masters.contains(&(row, col)) && self.check_writes([(row + 1, col + 1)]).is_ok()
     }
 
+    /// The cells that one formula fills together with its own, or nothing when they are too many or not all known.
+    pub(super) fn filled(&self, most: usize) -> Option<Vec<(usize, usize)>> {
+        let mut out = Vec::new();
+        for &[top, left, bottom, right] in &self.formula_ranges {
+            let size = (bottom + 1 - top).saturating_mul(right + 1 - left);
+            if out.len().saturating_add(size) > most {
+                return None;
+            }
+            out.extend((top..=bottom).flat_map(|r| (left..=right).map(move |c| (r - 1, c - 1))));
+        }
+        (!self.incomplete_ranges).then_some(out)
+    }
     pub fn has_formulas(&self) -> bool {
         !self.formulas.is_empty()
     }
@@ -664,10 +711,15 @@ pub(super) fn read(mut input: impl Read + Seek, name: &str, kind: &str, sheet: &
         (layout.aside.views, layout.aside.manual) = (views, manual);
     }
     s.excel = Some(layout);
+    if !preview {
+        settle(&mut s, zip.into_inner(), !large_input && large_parts.is_empty())?;
+    }
     Ok(s)
 }
 
 const BLOCK: usize = 256 << 10;
+/// Formulas without a result that are calculated in a file too large to be read as a whole.
+const MISSING_MOST: usize = 100_000;
 struct Blocks(std::sync::mpsc::Receiver<Vec<u8>>);
 impl Read for Blocks {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
@@ -1140,6 +1192,9 @@ fn worksheet(input: impl Read, s: &mut Store, layout: &mut Layout, strings: &[Sp
                     layout.save_formula(row - 1, col - 1, &cell.formula);
                     if !cell.has_value || cell.kind != TEXT && cell.value.trim().is_empty() {
                         no_result += 1;
+                        if layout.missing.len() < MISSING_MOST {
+                            layout.missing.push((row - 1, col - 1));
+                        }
                         cell.kind = MISSING;
                         cell.shared_text = false;
                     }
@@ -1187,12 +1242,58 @@ fn worksheet(input: impl Read, s: &mut Store, layout: &mut Layout, strings: &[Sp
     layout.widths.clone_from(&widths);
     widths.truncate(s.columns);
     s.sheet.widths = widths;
-    if no_result > 0 {
+    layout.empty = no_result;
+    if preview && no_result > 0 {
         s.summary.notices.push(format!(
             "{no_result} formula results are missing. Check the original file."
         ));
     }
     Ok(())
+}
+/// Calculates the formulas that the file has no results for, and says how many stay empty and which.
+fn settle(s: &mut Store, input: impl Read + Seek, whole: bool) -> Result<()> {
+    let Some((missing, empty)) = s.excel.as_mut().map(|l| (std::mem::take(&mut l.missing), l.empty)) else {
+        return Ok(());
+    };
+    if empty == 0 {
+        return Ok(());
+    }
+    let bytes = if whole { read_all(input).ok() } else { None };
+    let solved = super::edit::missing_results(bytes.as_deref(), s, &missing);
+    drop(bytes);
+    let mut done = BTreeSet::new();
+    for (&(row, col), value) in &solved.cells {
+        let kind = match value.kind() {
+            "text" => TEXT,
+            "boolean" => BOOLEAN,
+            "error" => ERROR,
+            _ => NUMBER,
+        };
+        if row <= s.rows.len() && col <= s.columns {
+            s.put(row - 1, col - 1, &value.cached(), kind)?;
+            done.insert((row - 1, col - 1));
+        }
+    }
+    let empty = empty.saturating_sub(done.len());
+    let left: BTreeMap<_, _> = solved
+        .left
+        .into_iter()
+        .map(|((r, c), why)| ((r - 1, c - 1), why))
+        .collect();
+    if let Some(layout) = &mut s.excel {
+        (layout.solved, layout.left, layout.empty) = (done, left, empty);
+        s.summary.notices.extend(layout.results());
+    }
+    Ok(())
+}
+fn read_all(mut input: impl Read + Seek) -> Result<Vec<u8>> {
+    input.rewind()?;
+    let mut bytes = Vec::new();
+    input.take((32 << 20) + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > 32 << 20 {
+        return Err(limit());
+    }
+    Ok(bytes)
 }
 fn fill_rows(store: &mut Store, count: usize) {
     while store.rows.len() < count {

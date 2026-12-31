@@ -38,6 +38,7 @@ mod rules;
 pub(crate) mod shared;
 mod slicers;
 mod structure;
+pub(super) use calculate::missing_results;
 use calculate::Data;
 pub(crate) use structure::{
     references, shift_break, shift_cf, shift_condition, shift_formula_changes, shift_rect, shift_validations, shifts,
@@ -51,6 +52,8 @@ mod excel_tests;
 mod foreign_tests;
 #[cfg(test)]
 mod picture_tests;
+#[cfg(test)]
+mod results_tests;
 #[cfg(test)]
 mod rules_tests;
 mod statistics;
@@ -261,9 +264,11 @@ fn cell_xml(src: &str, old: Option<El>, e: &Edit, value: Option<&Data>, looks: &
         }
     } else if let Some(c) = old {
         let inner = inside(src, c)?;
-        if let (Some(v), Some(n)) = (c.kid("v"), value) {
+        let place = c.kid("v").map(|v| v.range());
+        // A formula without a result gets one right behind it.
+        let place = place.or_else(|| c.kid("f").map(|f| f.range().end..f.range().end));
+        if let (Some(span), Some(n)) = (place, value) {
             let at = c.range().start + src[c.range()].find('>').ok_or_else(unsupported)? + 1;
-            let span = v.range();
             attrs.push(("t", n.xlsx_type()));
             patch(
                 inner,
@@ -445,14 +450,28 @@ fn update_sheet(
         ));
         changes.push((dim.range(), format!(r#"<dimension ref="A1:{end}"/>"#)));
     }
-    for (n, r) in &rows {
+    changes.extend(results_of(src, root, edits, results, styles)?);
+    patch(src, changes)
+}
+/// The formulas of a sheet with another result than the file has, as they are written.
+fn results_of(
+    src: &str,
+    root: El,
+    edits: &BTreeMap<Coord, Edit>,
+    results: &HashMap<Coord, Data>,
+    styles: &mut styles::Styles,
+) -> Result<Vec<(std::ops::Range<usize>, String)>> {
+    let mut changes = Vec::new();
+    let mut row = 0;
+    for r in root.kid("sheetData").ok_or_else(unsupported)?.kids("row") {
+        row = row_number(r, row)?;
         let mut col = 0;
         for c in r.kids("c") {
-            col = column_number(c, *n, col)?;
-            if edits.contains_key(&(*n, col)) {
+            col = column_number(c, row, col)?;
+            if edits.contains_key(&(row, col)) {
                 continue;
             }
-            if let Some(value) = results.get(&(*n, col)) {
+            if let Some(value) = results.get(&(row, col)) {
                 let stale = match c.kid("v") {
                     Some(old) => {
                         old.text().unwrap_or("") != value.cache()?
@@ -462,7 +481,7 @@ fn update_sheet(
                 };
                 if stale {
                     let edit = Edit {
-                        row: *n,
+                        row,
                         column: col,
                         ..Default::default()
                     };
@@ -471,7 +490,7 @@ fn update_sheet(
             }
         }
     }
-    patch(src, changes)
+    Ok(changes)
 }
 
 // Reopen the private file and compare every unmodified part, including parts
@@ -698,6 +717,12 @@ fn filled_elsewhere(
     }
     Ok(filled)
 }
+fn lacks_results(book: &mut Book, changed: &HashMap<String, String>) -> bool {
+    book.sheets.clone().iter().any(|(_, path)| match changed.get(path) {
+        Some(text) => calculate::lacks(text),
+        None => read_text(book, path).is_ok_and(|text| calculate::lacks(&text)),
+    })
+}
 fn prepare_with(
     bytes: &[u8],
     name: &str,
@@ -810,7 +835,9 @@ fn prepare_with(
     let index = changed.get(&main).cloned().unwrap_or(index);
     // Only a saved copy needs the results of the other sheets. While somebody works they are read when they are opened.
     let counts = moved || sheets.values().flat_map(|e| e.values()).any(|e| e.kind.is_some());
-    let mut before = out.filter(|_| counts).map(|_| changed.clone());
+    // Formulas that the file has no result for get one in every copy.
+    let lacking = out.is_some() && !counts && lacks_results(&mut book, &changed);
+    let mut before = out.filter(|_| counts || lacking).map(|_| changed.clone());
     let mut typed_results = HashMap::<String, HashMap<Coord, Data>>::new();
     let mut written = HashMap::<String, HashMap<Coord, Data>>::new();
     let style_path = book
@@ -948,7 +975,7 @@ fn prepare_with(
         let mut pending = reply["pending"].as_u64().unwrap_or(0) as usize;
         match calculate::settle(&mut book, &index, &known)? {
             Some(settled) => {
-                pending = settled.pending;
+                pending = if counts { settled.pending } else { 0 };
                 for (name, results) in settled.results {
                     let Some((_, path)) = book.sheets.iter().find(|(s, _)| s.name == name).cloned() else {
                         continue;
@@ -968,7 +995,8 @@ fn prepare_with(
                 }
             }
             // Too large to look at every sheet, so some results may wait for Excel.
-            None => pending = pending.max(1),
+            None if counts => pending = pending.max(1),
+            None => pending = 0,
         }
         reply["pending"] = json!(pending);
     } else if out.is_some() && !reply.is_null() {
@@ -1125,22 +1153,7 @@ pub(crate) fn update_rows(
     styles: &mut styles::Styles,
 ) -> Result<String> {
     let changes = collect_edits(edits)?;
-    let cached = |cell: &ff_core::SheetCell| -> Result<Data> {
-        let value = match cell.kind {
-            SheetKind::Number => Data::Num(
-                cell.raw
-                    .parse::<f64>()
-                    .ok()
-                    .filter(|v| v.is_finite() && v.abs() < 1e308)
-                    .ok_or_else(invalid)?,
-            ),
-            SheetKind::Text => Data::raw("text", &cell.raw, store.late())?,
-            SheetKind::Date => Data::raw("date", &cell.raw, store.late())?,
-            SheetKind::Boolean => Data::raw("boolean", &cell.raw, store.late())?,
-            SheetKind::Error => Data::raw("error", &cell.raw, store.late())?,
-        };
-        Ok(value)
-    };
+    let cached = |cell: &ff_core::SheetCell| result_of(cell, store.late());
     let mut results = HashMap::new();
     for (&(r, c), e) in &changes {
         if e.kind.as_deref() != Some("formula") {
@@ -1164,6 +1177,11 @@ pub(crate) fn update_rows(
     // Read only verified values from the same transactional edit layer.
     for r in changes.keys().map(|pos| pos.0).collect::<HashSet<_>>() {
         let index = store.source_index(r).ok_or_else(invalid)?;
+        for (at, value) in solved_results(store, r)? {
+            if !changes.contains_key(&at) {
+                results.insert(at, value);
+            }
+        }
         for (c, cell) in store.changed_formulas(index) {
             if changes.get(&(r, c)).and_then(|e| e.kind.as_ref()).is_none() {
                 results.insert((r, c), cached(cell)?);
@@ -1171,6 +1189,48 @@ pub(crate) fn update_rows(
         }
     }
     update_sheet(xml, &changes, &results, styles)
+}
+
+fn result_of(cell: &ff_core::SheetCell, late: bool) -> Result<Data> {
+    let number = || {
+        let n = cell.raw.parse::<f64>().ok();
+        n.filter(|v| v.is_finite() && v.abs() < 1e308)
+    };
+    match cell.kind {
+        SheetKind::Number => number().map(Data::Num).ok_or_else(invalid),
+        SheetKind::Text => Data::raw("text", &cell.raw, late),
+        // A result of the file is a number of days, and one that was just calculated is a day in words.
+        SheetKind::Date => number().map_or_else(|| Data::raw("date", &cell.raw, late), |n| Ok(Data::Date(n))),
+        SheetKind::Boolean => Data::raw("boolean", &cell.raw, late),
+        SheetKind::Error => Data::raw("error", &cell.raw, late),
+    }
+}
+/// The results on a row that the file had none for, as they are now.
+fn solved_results(store: &crate::workbook::store::Store, row: usize) -> Result<Vec<(Coord, Data)>> {
+    let columns = store.solved_on(row);
+    if columns.is_empty() {
+        return Ok(vec![]);
+    }
+    let index = store.source_index(row).ok_or_else(invalid)?;
+    // One that nobody could calculate again after a change stays out of the copy.
+    let cells = columns.into_iter().map(|c| (c, store.details(index, c - 1)));
+    let now = cells.filter(|(_, cell)| !cell.doubtful);
+    now.map(|(c, cell)| Ok(((row, c), result_of(&cell, store.late())?)))
+        .collect()
+}
+/// The same for a row that nobody changed but whose formulas had no result in the file.
+pub(crate) fn solved_row(
+    xml: &str,
+    row: usize,
+    store: &crate::workbook::store::Store,
+    styles: &mut styles::Styles,
+) -> Result<String> {
+    let results = solved_results(store, row)?.into_iter().collect();
+    let doc = tree(xml)?;
+    patch(
+        xml,
+        results_of(xml, doc.root_element(), &BTreeMap::new(), &results, styles)?,
+    )
 }
 
 /// Newer Excel functions are identified by their compatibility prefixes in

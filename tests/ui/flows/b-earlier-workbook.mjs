@@ -9,7 +9,7 @@ from openpyxl.chart import BarChart, Reference
 import sys
 def book(path, tea, note):
     b = Workbook(); s = b.active; s.title = 'Costs'
-    for row in [['Item','Price'],['Tea',tea],['Milk',2],['Bread',3],['Total','=SUM(B2:B4)']]: s.append(row)
+    for row in [['Item','Price'],['Tea',tea],['Milk',2],['Bread',3],['Total','=SUM(B2:B4)'],['Half a milk','=B3/2']]: s.append(row)
     chart = BarChart(); chart.title = 'Prices'
     chart.add_data(Reference(s,min_col=2,min_row=1,max_row=4),titles_from_data=True)
     chart.set_categories(Reference(s,min_col=1,min_row=2,max_row=4)); s.add_chart(chart,'D2')
@@ -93,6 +93,8 @@ export default async function earlierWorkbook({ page, home, out, post, view, pre
   await lost.getByText('1 chart', { exact: true }).waitFor();
   await lost.getByText('The sheet “Notes”', { exact: true }).waitFor();
   await dialog.getByText('1 formula. Only the results are in the copy.', { exact: false }).waitFor();
+  // The total has another result than before, because the price of the tea was put back.
+  await dialog.getByText('B5: =SUM(B2:B4) → 9', { exact: true }).waitFor();
   await shot('b-values-copy');
   await dialog.getByRole('button', { name: 'Close', exact: true }).last().click();
 

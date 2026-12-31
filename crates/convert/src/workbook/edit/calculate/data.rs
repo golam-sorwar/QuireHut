@@ -77,6 +77,13 @@ impl Data {
             _ => self.label(),
         })
     }
+    /// The value as a sheet stores it, without the signs of XML.
+    pub(crate) fn cached(&self) -> String {
+        match self {
+            Self::Bool(on) => u8::from(*on).to_string(),
+            _ => self.label(),
+        }
+    }
     pub(super) fn same(&self, other: &Self) -> bool {
         match (self.numeric(), other.numeric()) {
             (Some(x), Some(y)) => (x - y).abs() <= 1e-12 * y.abs().max(1.),

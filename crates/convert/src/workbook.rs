@@ -15,6 +15,7 @@ use ff_core::{
     SheetContent, SheetInfo, SheetKind, SheetLook, SheetRow, WorkbookSummary,
 };
 use std::collections::{HashMap, HashSet};
+use std::io::Cursor;
 use std::rc::Rc;
 
 pub(crate) mod aside;
@@ -97,7 +98,9 @@ pub fn summary(bytes: &[u8], name: &str, options: &DataImportOptions) -> Result<
 pub fn content(bytes: &[u8], name: &str, sheet: &str, options: &DataImportOptions) -> Result<SheetContent> {
     let kind = kind(bytes, name)?;
     let mut result = if kind == "xlsx" {
-        Book::open(bytes)?.sheet(sheet)?
+        let mut result = Book::open(bytes)?.sheet(sheet)?;
+        calculated(&mut result, bytes, name);
+        result
     } else {
         if sheet != name {
             return Err(missing());
@@ -111,6 +114,35 @@ pub fn content(bytes: &[u8], name: &str, sheet: &str, options: &DataImportOption
             .ok_or_else(|| FfError::invalid("Choose a heading row in the sheet."))?;
     }
     Ok(result)
+}
+
+/// Fills in the results that the file has none for, and says which formulas stay empty.
+fn calculated(sheet: &mut SheetContent, bytes: &[u8], name: &str) {
+    let empty = |c: &&mut SheetCell| c.doubtful && c.formula.is_some();
+    let mut cells = sheet
+        .rows
+        .iter_mut()
+        .flat_map(|SheetRow { row, cells, .. }| cells.iter_mut().map(|c| (*row, c)))
+        .filter(|(_, c)| empty(c))
+        .peekable();
+    if cells.peek().is_none() {
+        return;
+    }
+    let store = store::Store::open(Cursor::new(bytes), name, &sheet.name, &Default::default()).ok();
+    let Some((store, layout)) = store.as_ref().and_then(|s| Some((s, s.excel.as_ref()?))) else {
+        sheet
+            .notices
+            .push("Some formulas have no saved result. They are shown empty.".into());
+        return;
+    };
+    for (row, cell) in cells {
+        let Some(row) = store.source_index(row) else { continue };
+        let new = store.details(row, cell.column - 1);
+        if !new.doubtful {
+            (cell.kind, cell.raw, cell.text, cell.doubtful) = (new.kind, new.raw, new.text, false);
+        }
+    }
+    sheet.notices.extend(layout.results());
 }
 
 /// Compact fallback. Exclude hidden values before generating headers, guesses or the reply.
@@ -450,7 +482,6 @@ impl<'a> Book<'a> {
         let mut styles = HashMap::new();
         let mut rows = Vec::new();
         let mut hidden_rows = Vec::new();
-        let mut no_result = 0;
         let mut budget = JSON_LIMIT as usize;
         let mut row = 0;
         for r in root.kid("sheetData").into_iter().flat_map(|d| d.kids("row")) {
@@ -468,7 +499,6 @@ impl<'a> Book<'a> {
                     continue;
                 }
                 let doubtful = xlsx::unworked(c);
-                no_result += usize::from(doubtful);
                 let kind = match c.at("t").unwrap_or("n") {
                     "b" => SheetKind::Boolean,
                     "e" => SheetKind::Error,
@@ -495,13 +525,6 @@ impl<'a> Book<'a> {
             if !cells.is_empty() {
                 rows.push(SheetRow { row, cells });
             }
-        }
-        if no_result > 0 {
-            self.notices.push(if no_result == 1 {
-                "One formula has no saved result. It is shown empty.".into()
-            } else {
-                format!("{no_result} formulas have no saved result. They are shown empty.")
-            });
         }
         let hidden_columns = layout
             .cols

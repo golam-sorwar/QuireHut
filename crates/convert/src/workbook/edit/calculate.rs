@@ -9,6 +9,7 @@ mod parser;
 mod ranges;
 mod reach;
 mod settle;
+mod solve;
 mod text;
 use super::formula::{function, number, Action};
 use super::*;
@@ -16,12 +17,19 @@ use crate::{builtin::xlsx::cell_at, workbook::store::Store};
 pub(super) use data::Data;
 use data::Input;
 pub(super) use settle::{origin, settle, Known, Sure};
+pub(crate) use solve::Solved;
+use std::collections::BTreeSet;
 
 #[derive(Default)]
 struct Values {
     cells: HashMap<Coord, Data>,
     formulas: HashMap<Coord, String>,
     blocked: HashSet<Coord>,
+    /// Formulas without a result in the file.
+    missing: BTreeSet<Coord>,
+    solved: Solved,
+    /// Formulas with a part of a sum, which other parts leave out.
+    subtotals: HashSet<Coord>,
     /// Formulas that fill several cells, with the first and the last of them.
     arrays: Vec<(Coord, Coord, String)>,
     /// Array formulas with a single result. They stand among the other formulas.
@@ -107,6 +115,9 @@ fn read(xml: &str, strings: &[String], late: bool) -> Result<Values> {
             max_col = max_col.max(col);
             let pos = (row, col);
             if let Some(f) = c.kid("f") {
+                if crate::builtin::xlsx::unworked(c) {
+                    v.missing.insert(pos);
+                }
                 if let Some(text) = filled.remove(&pos) {
                     v.formulas.insert(pos, text);
                 } else if matches!(f.at("t"), Some("array" | "dataTable")) {
@@ -147,8 +158,11 @@ fn read(xml: &str, strings: &[String], late: bool) -> Result<Values> {
                     budget = budget.checked_sub(text.len()).ok_or_else(large)?;
                     Some(Data::Text(text.clone()))
                 }
+                "str" if v.missing.contains(&pos) => None,
                 "str" => Some(Data::Text(raw.to_owned())),
+                "e" if raw.is_empty() => None,
                 "e" => Some(Data::fault(raw)),
+                "b" | "d" if v.missing.contains(&pos) => None,
                 "b" => Some(Data::raw("boolean", raw, late)?),
                 "d" => Some(Data::raw("date", raw, late)?),
                 "n" if raw.is_empty() => None,
@@ -163,6 +177,9 @@ fn read(xml: &str, strings: &[String], late: bool) -> Result<Values> {
             }
         }
     }
+    let formulas = v.formulas.iter().chain(v.arrays.iter().map(|(at, _, f)| (at, f)));
+    let parts = formulas.filter(|(_, f)| f.to_ascii_uppercase().contains("SUBTOTAL("));
+    v.subtotals = parts.map(|(at, _)| *at).collect();
     v.filters.extend(filter_rows(d.root_element()));
     v.unsure = d.root_element().kid("tableParts").is_some();
     v.blocked.extend(&v.filled);
@@ -268,7 +285,9 @@ impl<'a> Page<'a> {
         if out && !hidden && !filtered && v.unsure {
             return Err(FfError::invalid("A filter may hide some of its rows."));
         }
-        Ok(out && (hidden || filtered) || f.is_some_and(|s| s.to_ascii_uppercase().contains("SUBTOTAL(")))
+        Ok(out && (hidden || filtered)
+            || v.subtotals.contains(&at)
+            || f.is_some_and(|s| s.to_ascii_uppercase().contains("SUBTOTAL(")))
     }
     fn region(&mut self, sheet: &str, at: Coord, height: usize, width: usize, whole: bool) -> Result<Input> {
         if at.0 == 0
@@ -299,6 +318,9 @@ impl<'a> Page<'a> {
         let Some(s) = self.store else {
             return Ok(self.values.cells.get(&at).cloned().unwrap_or(Data::Empty));
         };
+        if let Some(v) = self.values.solved.cells.get(&at) {
+            return Ok(v.clone());
+        }
         let Some(r) = s.source_index(at.0) else {
             return Ok(Data::Empty);
         };
@@ -307,7 +329,9 @@ impl<'a> Page<'a> {
         }
         let c = s.details(r, at.1 - 1);
         if c.raw.is_empty() {
-            return Ok(Data::Empty);
+            // A formula without a result is unknown, not empty.
+            let unknown = c.doubtful && c.formula.is_some();
+            return if unknown { Err(bad()) } else { Ok(Data::Empty) };
         }
         match c.kind {
             SheetKind::Text => Data::Text(c.raw).check(),
@@ -425,6 +449,12 @@ impl<'a> Page<'a> {
         }
         let first = input.items.into_iter().next().ok_or_else(bad)?;
         let mut value = if first == Data::Empty { Data::Num(0.) } else { first };
+        // An error of values can also mean that a text was not understood, so nobody gets that for an empty formula.
+        if !typed && self.values.missing.contains(&at) && value == Data::Fault("#VALUE!") {
+            return Err(FfError::invalid(
+                "Its result would be #VALUE!. Check the cells it uses.",
+            ));
+        }
         if !typed && !self.saved {
             value = self.values.kept(at, value);
         }
@@ -559,7 +589,7 @@ fn run_page(mut page: Page<'_>) -> Result<Report> {
         .chain(page.values.blocked.difference(&page.values.filled))
         .chain(&open)
         .take(1000)
-        .map(|pos| json!({"row":pos.0,"column":pos.1,"reason":"Kept the saved result. Check this formula in Excel."}))
+        .map(|pos| json!({"row":pos.0,"column":pos.1,"reason":kept_why(page.values, pos)}))
         .collect();
     pending += open.len();
     let mut updated = Vec::new();
@@ -593,7 +623,20 @@ fn run_page(mut page: Page<'_>) -> Result<Report> {
         cell["spill"] = json!(true);
         updated.push(cell);
     }
-    let reply = json!({"results":results,"pending":pending,"marked":marked,"recalculated":total,"updated":updated});
+    // Results that were calculated because the file has none, and that nobody could calculate again. They were right for
+    // the cells as they were.
+    let told: HashSet<_> = updated
+        .iter()
+        .map(|cell| (cell["row"].as_u64(), cell["column"].as_u64()))
+        .collect();
+    let stale = |at: &&Coord| match page.computed.get(at) {
+        Some(v) => page.values.cells.get(at) != Some(v) && !told.contains(&(Some(at.0 as u64), Some(at.1 as u64))),
+        None => page.values.solved.cells.contains_key(at),
+    };
+    // Only a sheet that is too large to be read as a whole keeps them on the screen.
+    let missing = page.store.map(|_| &page.values.missing);
+    let stale: Vec<_> = missing.into_iter().flatten().filter(stale).collect();
+    let reply = json!({"stale":stale,"results":results,"pending":pending,"marked":marked,"recalculated":total,"updated":updated});
     if serde_json::to_vec(&reply).map_err(|_| large())?.len() > 3 << 20 {
         return Err(large());
     }
@@ -609,6 +652,17 @@ fn run_page(mut page: Page<'_>) -> Result<Report> {
     })
 }
 
+/// Why a formula has no new result.
+fn kept_why(values: &Values, at: &Coord) -> String {
+    if values.solved.cells.contains_key(at) {
+        return "This was calculated before the last change, and the file has no result. Check it in Excel.".into();
+    }
+    if values.cells.contains_key(at) {
+        return "Kept the saved result. Check this formula in Excel.".into();
+    }
+    let why = values.solved.left.get(at).map_or("", String::as_str);
+    format!("This formula stays empty. {why}").trim_end().to_owned()
+}
 /// The formulas that give their saved result from the saved results of all other cells, with what they give exactly.
 fn verify(mut page: Page<'_>) -> HashMap<Coord, Data> {
     page.saved = true;
@@ -638,6 +692,12 @@ fn block(values: &mut Values, rejected: HashSet<Coord>) {
         values.blocked.insert(at);
     }
 }
+/// The results that the file lacks for one sheet: with the whole workbook, or from the cells of the sheet alone.
+pub(in crate::workbook) fn missing_results(bytes: Option<&[u8]>, s: &Store, missing: &[(usize, usize)]) -> Solved {
+    let whole = bytes.and_then(|bytes| solve::opened(bytes, s.source_name()).ok().flatten());
+    whole.unwrap_or_else(|| solve::alone(s, missing))
+}
+pub(super) use solve::lacks;
 /// What the names stand for in the whole workbook, or on one sheet.
 fn names(index: &str, sheet: Option<&str>) -> Result<HashMap<String, String>> {
     Ok(super::super::excel::names_on(tree(index)?.root_element(), sheet))
@@ -689,6 +749,16 @@ pub(super) fn evaluate(
         }
     }
     let none = BTreeMap::new();
+    let lacking = std::iter::once(&values)
+        .chain(other.values())
+        .any(|v| !v.missing.is_empty());
+    if known.origin.is_none() && lacking {
+        let found = solve::now(book, index, changed)?;
+        solve::add(&found, name, &mut values);
+        for (sheet, values) in &mut other {
+            solve::add(&found, sheet, values);
+        }
+    }
     let sure = match known.origin {
         Some(sure) => sure.get(&name.to_ascii_lowercase()).cloned().unwrap_or_default(),
         None => verify(Page::new(&values, &none, &other, name, &names, book.late)),
@@ -718,18 +788,21 @@ pub(super) fn evaluate(
     page.rewritten = Some(known.rewritten);
     run_page(page)
 }
-pub(super) fn store(s: &Store, edits: &BTreeMap<Coord, Edit>) -> Result<Value> {
-    // The filter of the sheet can also be only an order.
+/// Whether a filter may hide rows of a sheet that was not read as a whole. It can also be only an order.
+fn unsure(s: &Store) -> bool {
     let views = s.excel.as_ref().map(|l| &l.aside.views);
-    let unsure = views.is_some_and(|v| v.tables || v.filter.as_ref().is_some_and(|f| f.1));
+    views.is_some_and(|v| v.tables || v.filter.as_ref().is_some_and(|f| f.1))
+}
+pub(super) fn store(s: &Store, edits: &BTreeMap<Coord, Edit>) -> Result<Value> {
     let mut values = Values {
-        unsure,
+        unsure: unsure(s),
         ..Values::default()
     };
     let other = HashMap::new();
     let empty_names = HashMap::new();
     let names = s.excel.as_ref().map_or(&empty_names, |l| &l.names);
     let none = BTreeMap::new();
+    let mut partly = false;
     let positions = if let Some(layout) = &s.excel {
         let positions = layout.formula_positions(10001);
         if positions.len() <= 10000 {
@@ -737,6 +810,7 @@ pub(super) fn store(s: &Store, edits: &BTreeMap<Coord, Edit>) -> Result<Value> {
         } else {
             // A million-row fill commonly repeats one same-row formula. Keep
             // this edit local and let Excel recalculate other rows on open.
+            partly = true;
             let mut active = Vec::new();
             let mut budget = 100_000;
             let mut last = None;
@@ -780,13 +854,24 @@ pub(super) fn store(s: &Store, edits: &BTreeMap<Coord, Edit>) -> Result<Value> {
             {
                 values.single.insert(at);
             }
+            if let Some(why) = s.empty_reason(row, col) {
+                values.solved.left.insert(at, why.to_owned());
+            }
+            let solved = s.solved_here(row, col);
+            if solved || c.doubtful && c.raw.is_empty() {
+                values.missing.insert(at);
+            }
             let value = match c.kind {
+                _ if c.doubtful && c.raw.is_empty() => None,
                 SheetKind::Number | SheetKind::Date => c.raw.parse().ok().map(Data::Num),
                 SheetKind::Text => Some(Data::Text(c.raw)),
                 SheetKind::Boolean => Data::raw("boolean", &c.raw, s.late()).ok(),
                 SheetKind::Error => Some(Data::fault(&c.raw)),
             };
             if let Some(v) = value {
+                if solved {
+                    values.solved.cells.insert(at, v.clone());
+                }
                 values.cells.insert(at, v);
             }
         }
@@ -797,7 +882,10 @@ pub(super) fn store(s: &Store, edits: &BTreeMap<Coord, Edit>) -> Result<Value> {
     trust(&mut values, sure);
     let mut page = Page::new(&values, edits, &other, &s.sheet().name, names, s.late());
     page.store = Some(s);
-    Ok(run_page(page)?.reply)
+    let mut reply = run_page(page)?.reply;
+    // Formulas on other rows were left out, so nobody knows whether they count on this change.
+    reply["partly"] = json!(partly);
+    Ok(reply)
 }
 pub(super) fn fill(s: &Store, expression: &str, row: usize) -> Result<Data> {
     let values = Values::default();

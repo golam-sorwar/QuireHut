@@ -209,6 +209,10 @@ impl Parser<'_, '_, '_> {
         if address.len() > 256 || address.contains(['[', ']', '/', '\\', '|', '(', ')']) {
             return Err(bad());
         }
+        // A name can also stand for a number, such as a rate.
+        if address.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'.' | b'-')) {
+            return Ok(Input::one(Data::Num(number(address)?)));
+        }
         let mut parser = Parser {
             src: address,
             page: self.page,
