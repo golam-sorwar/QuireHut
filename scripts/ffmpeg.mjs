@@ -68,7 +68,8 @@ const makes = [
     'filter',
     `acrossfade adelay afade afftdn aformat alimiter alphaextract alphamerge amix anull anullsrc apad aresample aselect asetpts
      asplit atempo atrim chromakey color colorkey concat crop despill format fps gblur hflip loudnorm null overlay pad
-     palettegen paletteuse pan scale select setparams setpts setsar settb silencedetect split transpose trim vflip volume`,
+     palettegen paletteuse pan scale select setparams setpts setsar settb silencedetect split transpose trim vflip volume
+     xfade fade curves colorbalance hue vignette lut3d unsharp sidechaincompress dynaudnorm drawbox deshake`,
   ),
 ];
 /**

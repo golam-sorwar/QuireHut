@@ -95,6 +95,21 @@ pub fn encoders() -> Vec<String> {
         .collect()
 }
 
+pub fn filters() -> Vec<String> {
+    let Ok(data) = engine("ffmpeg").and_then(|mut c| Ok(c.arg("-filters").output()?)) else {
+        return vec![];
+    };
+    String::from_utf8_lossy(&data.stdout)
+        .lines()
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            let flags = words.next()?;
+            let name = words.next()?;
+            (flags.len() == 3 && name != "=").then(|| name.to_owned())
+        })
+        .collect()
+}
+
 /// Whether the engine can decode a codec. One it can't is still copied from file to file.
 fn readable(codec: &str) -> bool {
     static KNOWN: OnceLock<Vec<String>> = OnceLock::new();
