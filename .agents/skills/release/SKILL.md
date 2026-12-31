@@ -13,7 +13,7 @@ Run this before the pull request leaves draft:
 node scripts/check.mjs --all
 ```
 
-It stops after the first group with an error. Its steps are rules, formats and notices, then lints and types, then the lints for other systems, the tests of the scripts, the page build, `scripts/test.sh` with every Rust and page test, and `node tests/ui/run.mjs` with every workflow. After a repair, repeat only the step that failed, and the complete set once at the end. Tests with random edits run fewer rounds here than in **ci**. `FF_ROUNDS=full` gives the same number.
+It stops after the first group with an error. Its steps are rules, formats and notices, then lints and types, then the lints for other systems, the tests of the scripts, the page build, `scripts/test.sh` with every Rust and page test, and `node tests/ui/run.mjs` with every workflow. After a repair, repeat only the step that failed, and the complete set once at the end. The complete run makes as many random edits as **ci**. Only `--tests` makes fewer.
 
 `scripts/platform-clippy.mjs` lints the whole workspace on this system and the five portable crates written only in Rust (`ff-core`, `ff-resize`, `ff-translate`, `ff-export`, `ff-jobs`) for `aarch64-apple-darwin`, `x86_64-apple-darwin` and `x86_64-pc-windows-msvc`. Install the missing targets with `rustup target add aarch64-apple-darwin x86_64-apple-darwin x86_64-pc-windows-msvc`; a missing target fails the check. It keeps its build in `target/platform-clippy` of this checkout, so another checkout cannot supply old results. `check.mjs` and CI pass `--other-systems`, because they have just read the whole workspace for this system. It does not replace the Clippy checks that CI runs natively on each system for crates with C or Objective-C code.
 

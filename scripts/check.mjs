@@ -104,9 +104,11 @@ if (all) {
 } else if (tests) {
   const { light, heavy, notes, flows } = affected(root, changed, { nextest: hasNextest(), heif: hasHeif() });
   const again = /^(cargo fmt|pnpm exec prettier|pnpm exec vue-tsc|node scripts\/rules)/;
-  for (const { run, cwd } of [...light, ...heavy])
-    if (!again.test(run.join(' ')))
-      later.push([`Tests: ${run.join(' ').slice(0, 90)}`, run[0], run.slice(1), join(root, cwd ?? '')]);
+  const named = ({ run, cwd }) => [`Tests: ${run.join(' ').slice(0, 90)}`, run[0], run.slice(1), join(root, cwd ?? '')];
+  const other = ({ run }) => !again.test(run.join(' '));
+  // Tests of scripts wait for no build.
+  slow.push(...light.filter(other).map(named));
+  later.push(...heavy.filter(other).map(named));
   // A workflow drives the programs and the page that were built last.
   if (flows.length)
     later.push(
@@ -126,12 +128,15 @@ if (slow.length + later.length && machine.shared && !process.env.QHEAVY_HELD) {
 }
 
 const logs = mkdtempSync(join(tmpdir(), 'quirehut-check-'));
+const env = { ...process.env, FF_UI_WORKERS: process.env.FF_UI_WORKERS || String(machine.workers) };
+// While someone works, a part of the random edits is enough. The complete run and CI make all 500.
+if (!all) env.P1_SEQS ??= '100';
 let failed = 0;
 function step([name, command, args, cwd], index) {
   const began = Date.now();
   return new Promise((done) => {
     const parts = [];
-    const child = spawn(command, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(command, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
     child.stdout.on('data', (b) => parts.push(b));
     child.stderr.on('data', (b) => parts.push(b));
     child.on('error', (e) => parts.push(Buffer.from(`error: ${e.message}\n`)));
