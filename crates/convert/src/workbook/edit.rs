@@ -65,6 +65,8 @@ mod views;
 mod views_tests;
 type Coord = (usize, usize);
 type Entries = BTreeMap<Coord, Value>;
+/// How often formulas that fill cells on several sheets are calculated for each other.
+const FILLS: usize = 4;
 /// A sheet with its edits and the results expected in the saved copy.
 type SavedSheet = (String, BTreeMap<Coord, Edit>, HashMap<Coord, Data>);
 const NS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
@@ -656,6 +658,46 @@ fn prepare(
 ) -> Result<Value> {
     prepare_with(bytes, name, params, block, Media::default(), out)
 }
+/// The cells that typed formulas fill besides their own, when formulas on several sheets can read them.
+fn filled_elsewhere(
+    book: &mut Book,
+    index: &str,
+    sheets: &BTreeMap<String, BTreeMap<Coord, Edit>>,
+    changed: &HashMap<String, String>,
+    origin: Option<&calculate::Sure>,
+) -> Result<HashMap<String, HashMap<Coord, Data>>> {
+    let formula = |e: &&Edit| e.kind.as_deref() == Some("formula");
+    let typed: Vec<_> = sheets.iter().filter(|(_, e)| e.values().any(|e| formula(&e))).collect();
+    let mut filled = HashMap::new();
+    let mut all = typed.iter().flat_map(|(_, edits)| edits.values()).filter(formula);
+    if typed.len() < 2 || !all.any(|e| e.value.contains('!')) {
+        return Ok(filled);
+    }
+    for _ in 0..FILLS {
+        let mut now = HashMap::new();
+        for (sheet, _) in &typed {
+            let Some((_, path)) = book.sheets.iter().find(|(s, _)| s.name == **sheet).cloned() else {
+                continue;
+            };
+            let xml = metadata::part(book, changed, &path)?;
+            let known = calculate::Outside {
+                origin,
+                filled: &filled,
+                rewritten: &HashSet::new(),
+            };
+            let report = calculate::evaluate(book, sheet, &xml, index, sheets, changed, known);
+            // What can't be calculated is said when the sheet is written.
+            if let Some(report) = report.ok().filter(|r| !r.children.is_empty()) {
+                now.insert((*sheet).clone(), report.children);
+            }
+        }
+        if now == filled {
+            break;
+        }
+        filled = now;
+    }
+    Ok(filled)
+}
 fn prepare_with(
     bytes: &[u8],
     name: &str,
@@ -750,7 +792,14 @@ fn prepare_with(
         .filter_map(|(sheet, ops)| Some((sheet.clone(), metadata::new_name(ops)?.to_owned())))
         .collect();
     let moved = !movements.is_empty();
+    let mut origin = None;
     if moved {
+        let changes = |ops: &Vec<_>| {
+            let changes = ops.iter().filter_map(|op| metadata::movement(op).transpose());
+            changes.collect::<Result<Vec<_>>>()
+        };
+        let moves = movements.iter().map(|(sheet, ops)| Ok((sheet.clone(), changes(ops)?)));
+        origin = calculate::origin(&mut book, &index, &moves.collect::<Result<Vec<_>>>()?)?;
         for (_, path) in book.sheets.clone() {
             if let Some(text) = shared::apart(&read_text(&mut book, &path)?)? {
                 changed.insert(path, text);
@@ -758,12 +807,12 @@ fn prepare_with(
         }
     }
     let (mut removed, shifted) = metadata::apply(&mut book, &mut changed, movements)?;
-    let first_names = calculate::names(&index, None)?;
     let index = changed.get(&main).cloned().unwrap_or(index);
     // Only a saved copy needs the results of the other sheets. While somebody works they are read when they are opened.
     let counts = moved || sheets.values().flat_map(|e| e.values()).any(|e| e.kind.is_some());
     let mut before = out.filter(|_| counts).map(|_| changed.clone());
     let mut typed_results = HashMap::<String, HashMap<Coord, Data>>::new();
+    let mut written = HashMap::<String, HashMap<Coord, Data>>::new();
     let style_path = book
         .rels
         .values()
@@ -814,6 +863,7 @@ fn prepare_with(
             sheets.entry(extra.clone()).or_default();
         }
     }
+    let filled = filled_elsewhere(&mut book, &index, &sheets, &changed, origin.as_ref())?;
     for (sheet, edits) in &sheets {
         let target = book
             .sheets
@@ -834,7 +884,12 @@ fn prepare_with(
             Some(text) => text.clone(),
             None => read_text(&mut book, &target)?,
         };
-        let report = calculate::evaluate(&mut book, sheet, &xml, &index, &sheets, &changed, sheet_rewritten)?;
+        let known = calculate::Outside {
+            origin: origin.as_ref(),
+            filled: &filled,
+            rewritten: sheet_rewritten,
+        };
+        let report = calculate::evaluate(&mut book, sheet, &xml, &index, &sheets, &changed, known)?;
         let mut all = edits.clone();
         for (at, end) in report.spills {
             all.get_mut(&at).ok_or_else(invalid)?.spill = Some(end);
@@ -876,22 +931,19 @@ fn prepare_with(
             expected_saved.push((saved, all.clone(), report.results.clone()));
         }
         changed.insert(target, updated);
+        written.insert(sheet.clone(), report.results);
         reply = report.reply;
         if sheets.len() > 1 {
             replies.push(json!({"sheet":sheet,"result":reply}));
         }
     }
     if let Some(before) = before.take() {
-        let renamed = calculate::names(&index, None)?
-            .into_iter()
-            .filter_map(|(name, now)| (first_names.get(&name) != Some(&now)).then_some(name))
-            .collect();
         let known = calculate::Known {
             edits: &sheets,
             before: &before,
-            rewritten: &shifted,
-            renamed: &renamed,
+            origin: origin.as_ref(),
             typed: &typed_results,
+            written: &written,
         };
         let mut pending = reply["pending"].as_u64().unwrap_or(0) as usize;
         match calculate::settle(&mut book, &index, &known)? {

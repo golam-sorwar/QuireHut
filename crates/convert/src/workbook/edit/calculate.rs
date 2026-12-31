@@ -7,6 +7,7 @@ mod functions;
 mod money;
 mod parser;
 mod ranges;
+mod reach;
 mod settle;
 mod text;
 use super::formula::{function, number, Action};
@@ -14,7 +15,7 @@ use super::*;
 use crate::{builtin::xlsx::cell_at, workbook::store::Store};
 pub(super) use data::Data;
 use data::Input;
-pub(super) use settle::{settle, Known};
+pub(super) use settle::{origin, settle, Known, Sure};
 
 #[derive(Default)]
 struct Values {
@@ -36,6 +37,21 @@ struct Values {
     unsure: bool,
     last_row: usize,
     last_col: usize,
+    /// What the formulas gave exactly, from the cells of the file.
+    sure: HashMap<Coord, Data>,
+}
+impl Values {
+    /// The saved result when a formula gives the same as before, or the same in 15 digits. Another program may have
+    /// rounded it, and the cells that use it go on with what the file says.
+    fn kept(&self, at: Coord, value: Data) -> Data {
+        let Some(saved) = self.cells.get(&at) else { return value };
+        let near = matches!((value.numeric(), saved.numeric()), (Some(x), Some(y)) if x == y || data::near(x, y));
+        if near || self.sure.get(&at) == Some(&value) {
+            saved.clone()
+        } else {
+            value
+        }
+    }
 }
 /// What an operator may do with a whole range.
 #[derive(Clone, Copy, PartialEq)]
@@ -319,11 +335,10 @@ impl<'a> Page<'a> {
         }
         if self.saved && !self.visiting.is_empty() {
             let formula = self.values.blocked.contains(&at) || self.values.formulas.contains_key(&at);
-            let saved = self.values.cells.get(&at).cloned();
             return if formula {
-                saved.ok_or_else(bad)
+                self.values.cells.get(&at).cloned().ok_or_else(bad)
             } else {
-                Ok(saved.unwrap_or(Data::Empty))
+                self.original(at)
             };
         }
         if let Some(v) = self
@@ -409,7 +424,10 @@ impl<'a> Page<'a> {
             self.spills.insert(at, at);
         }
         let first = input.items.into_iter().next().ok_or_else(bad)?;
-        let value = if first == Data::Empty { Data::Num(0.) } else { first };
+        let mut value = if first == Data::Empty { Data::Num(0.) } else { first };
+        if !typed && !self.saved {
+            value = self.values.kept(at, value);
+        }
         if let Data::Text(t) = &value {
             self.text_left = self.text_left.checked_sub(t.len()).ok_or_else(large)?;
         }
@@ -496,12 +514,33 @@ pub(super) struct Report {
     pub children: HashMap<Coord, Data>,
     pub reply: Value,
 }
+impl Page<'_> {
+    /// Calculates the formulas that nobody typed. Gives how many have a result, and the others from the top.
+    fn rest(&mut self) -> (usize, Vec<Coord>) {
+        let typed = |at: &Coord| self.edits.get(at).is_some_and(|e| e.kind.is_some());
+        let mut open: Vec<_> = self.values.formulas.keys().filter(|at| !typed(at)).copied().collect();
+        open.sort_unstable();
+        let all = open.len();
+        // A chain of formulas can be longer than one of them may follow, down the sheet or up.
+        let mut idle = 0;
+        while idle < 2 && !open.is_empty() && self.remaining > 0 {
+            let before = open.len();
+            open.retain(|at| self.typed_cell("", *at).is_err());
+            open.reverse();
+            idle = if open.len() < before { 0 } else { idle + 1 };
+        }
+        open.sort_unstable();
+        (all - open.len(), open)
+    }
+}
 fn run_page(mut page: Page<'_>) -> Result<Report> {
     let mut kept = Vec::new();
-    for (pos, e) in page.edits {
-        if e.kind.is_none() {
-            continue;
-        }
+    let typed = page.edits.iter().filter(|(_, e)| e.kind.is_some());
+    // First what was typed, as an array can fill cells that others read. What needs a long chain of formulas waits for
+    // them.
+    let waiting: Vec<_> = typed.filter(|(at, _)| page.typed_cell("", **at).is_err()).collect();
+    let (total, open) = page.rest();
+    for (pos, e) in waiting {
         if let Err(err) = page.typed_cell("", *pos) {
             let Some((kind, value)) = e.earlier.as_ref().filter(|_| e.kind.as_deref() == Some("formula")) else {
                 return Err(err);
@@ -514,29 +553,15 @@ fn run_page(mut page: Page<'_>) -> Result<Report> {
             kept.push(*pos);
         }
     }
-    let mut total = 0;
     let mut pending = page.values.blocked.difference(&page.values.filled).count() + kept.len();
-    let mut marked: Vec<_> = kept
+    let marked: Vec<_> = kept
         .iter()
         .chain(page.values.blocked.difference(&page.values.filled))
+        .chain(&open)
         .take(1000)
         .map(|pos| json!({"row":pos.0,"column":pos.1,"reason":"Kept the saved result. Check this formula in Excel."}))
         .collect();
-    for pos in page.values.formulas.keys() {
-        if page.edits.get(pos).is_some_and(|e| e.kind.is_some()) {
-            continue;
-        }
-        if page.typed_cell("", *pos).is_ok() {
-            total += 1
-        } else {
-            pending += 1;
-            if marked.len() < 1000 {
-                marked.push(
-                    json!({"row":pos.0,"column":pos.1,"reason":"Kept the saved result. Check this formula in Excel."}),
-                )
-            }
-        }
-    }
+    pending += open.len();
     let mut updated = Vec::new();
     let mut results = Vec::new();
     for (&at, v) in &page.computed {
@@ -572,6 +597,10 @@ fn run_page(mut page: Page<'_>) -> Result<Report> {
     if serde_json::to_vec(&reply).map_err(|_| large())?.len() > 3 << 20 {
         return Err(large());
     }
+    // What stands in the file already is not written again.
+    let typed = |at: &Coord| page.edits.get(at).is_some_and(|e| e.kind.is_some());
+    page.computed
+        .retain(|at, v| typed(at) || page.values.cells.get(at) != Some(v));
     Ok(Report {
         results: page.computed,
         children: page.children,
@@ -580,18 +609,28 @@ fn run_page(mut page: Page<'_>) -> Result<Report> {
     })
 }
 
-fn verify(mut page: Page<'_>) -> HashSet<Coord> {
-    let mut rejected = HashSet::new();
-    for at in page.values.formulas.keys() {
+/// The formulas that give their saved result from the saved results of all other cells, with what they give exactly.
+fn verify(mut page: Page<'_>) -> HashMap<Coord, Data> {
+    page.saved = true;
+    let mut formulas: Vec<_> = page.values.formulas.keys().collect();
+    formulas.sort_unstable();
+    let mut sure = HashMap::new();
+    for at in formulas {
         let Some(saved) = page.values.cells.get(at) else {
-            rejected.insert(*at);
             continue;
         };
-        if !matches!(page.typed_cell("",*at),Ok(v) if v.same(saved)) {
-            rejected.insert(*at);
+        if let Some(value) = page.typed_cell("", *at).ok().filter(|v| v.same(saved)) {
+            sure.insert(*at, value);
         }
     }
-    rejected
+    sure
+}
+/// All other formulas keep the saved result.
+fn trust(values: &mut Values, sure: HashMap<Coord, Data>) {
+    let unknown = values.formulas.keys().filter(|at| !sure.contains_key(at));
+    let unknown = unknown.copied().collect();
+    block(values, unknown);
+    values.sure = sure;
 }
 fn block(values: &mut Values, rejected: HashSet<Coord>) {
     for at in rejected {
@@ -600,8 +639,18 @@ fn block(values: &mut Values, rejected: HashSet<Coord>) {
     }
 }
 /// What the names stand for in the whole workbook, or on one sheet.
-pub(super) fn names(index: &str, sheet: Option<&str>) -> Result<HashMap<String, String>> {
+fn names(index: &str, sheet: Option<&str>) -> Result<HashMap<String, String>> {
     Ok(super::super::excel::names_on(tree(index)?.root_element(), sheet))
+}
+/// What is known about a sheet from outside.
+#[derive(Clone, Copy)]
+pub(super) struct Outside<'a> {
+    /// What `origin` found, when rows or columns moved.
+    pub origin: Option<&'a Sure>,
+    /// The cells that typed formulas fill on each sheet, besides their own.
+    pub filled: &'a HashMap<String, HashMap<Coord, Data>>,
+    /// The formulas that were changed because rows or columns moved.
+    pub rewritten: &'a HashSet<Coord>,
 }
 pub(super) fn evaluate(
     book: &mut Book,
@@ -610,7 +659,7 @@ pub(super) fn evaluate(
     index: &str,
     all: &BTreeMap<String, BTreeMap<Coord, Edit>>,
     changed: &HashMap<String, String>,
-    rewritten: &HashSet<Coord>,
+    known: Outside,
 ) -> Result<Report> {
     let edits = all.get(name).ok_or_else(missing)?;
     let strings = import_strings(book)?;
@@ -640,11 +689,11 @@ pub(super) fn evaluate(
         }
     }
     let none = BTreeMap::new();
-    let mut rejected = verify(Page::new(&values, &none, &other, name, &names, book.late));
-    if !rewritten.is_empty() {
-        rejected.retain(|at| !rewritten.contains(at));
-    }
-    block(&mut values, rejected);
+    let sure = match known.origin {
+        Some(sure) => sure.get(&name.to_ascii_lowercase()).cloned().unwrap_or_default(),
+        None => verify(Page::new(&values, &none, &other, name, &names, book.late)),
+    };
+    trust(&mut values, sure);
     for (sheet, changes) in all {
         if let Some(target) = other.get_mut(&sheet.to_ascii_lowercase()) {
             for (at, e) in changes {
@@ -660,8 +709,13 @@ pub(super) fn evaluate(
             }
         }
     }
+    for (sheet, cells) in known.filled {
+        if let Some(target) = other.get_mut(&sheet.to_ascii_lowercase()) {
+            target.cells.extend(cells.iter().map(|(at, v)| (*at, v.clone())));
+        }
+    }
     let mut page = Page::new(&values, edits, &other, name, &names, book.late);
-    page.rewritten = Some(rewritten);
+    page.rewritten = Some(known.rewritten);
     run_page(page)
 }
 pub(super) fn store(s: &Store, edits: &BTreeMap<Coord, Edit>) -> Result<Value> {
@@ -739,8 +793,8 @@ pub(super) fn store(s: &Store, edits: &BTreeMap<Coord, Edit>) -> Result<Value> {
     }
     let mut check = Page::new(&values, &none, &other, &s.sheet().name, names, s.late());
     check.store = Some(s);
-    let rejected = verify(check);
-    block(&mut values, rejected);
+    let sure = verify(check);
+    trust(&mut values, sure);
     let mut page = Page::new(&values, edits, &other, &s.sheet().name, names, s.late());
     page.store = Some(s);
     Ok(run_page(page)?.reply)

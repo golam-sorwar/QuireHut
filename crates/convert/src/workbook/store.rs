@@ -8,6 +8,7 @@ use super::{
     outline::{Group, Levels},
 };
 use crate::builtin::numbers;
+pub(crate) use dependents::areas;
 pub use dependents::one_cell;
 use ff_core::{
     DataImportOptions, DataRow, FfError, Result, SheetCell, SheetContent, SheetInfo, SheetKind, SheetLook,

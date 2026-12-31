@@ -27,33 +27,33 @@ fn tokens() -> Result<&'static Regex> {
         .map_err(|_| FfError::invalid("Could not check the formula references."))
 }
 
-fn covers(text: &str, (row, col): (usize, usize)) -> Option<bool> {
+/// The first and the last cell of an address, counted from 0. Whole rows and columns go to the end of the sheet.
+fn corners(text: &str) -> Option<[usize; 4]> {
     if let Some((a, b)) = text.split_once(':') {
         let a = a.trim_start_matches('$');
         let b = b.trim_start_matches('$');
         if a.bytes().all(|c| c.is_ascii_alphabetic()) {
             let x = xlsx::cell_at(&format!("{a}1"))?.1;
             let y = xlsx::cell_at(&format!("{b}1"))?.1;
-            return Some((x.min(y)..=x.max(y)).contains(&col));
+            return Some([0, x.min(y), 1_048_575, x.max(y)]);
         }
         if a.bytes().all(|c| c.is_ascii_digit()) {
             let x = xlsx::cell_at(&format!("A{a}"))?.0;
             let y = xlsx::cell_at(&format!("A{b}"))?.0;
-            return Some((x.min(y)..=x.max(y)).contains(&row));
+            return Some([x.min(y), 0, x.max(y), 16_383]);
         }
     }
-    let [top, left, bottom, right] = xlsx::area(text)?;
-    Some((top..=bottom).contains(&row) && (left..=right).contains(&col))
+    xlsx::area(text)
 }
 
-/// A gap in the tokens could change the meaning of an address. Never turn part of a
-/// name, a structured reference or an external workbook address into a local link.
-/// `sheet` is the one of the cell, and `here` says whether the formula stands on it.
-fn uses(tokens: &Regex, text: &str, sheet: &str, target: (usize, usize), here: bool, names: Names) -> Option<bool> {
+/// The areas that a formula uses, each with the sheet it names. A gap in the tokens could change the meaning of an
+/// address. Never turn part of a name, a structured reference or an external workbook address into a local link.
+pub(crate) fn areas<'a>(text: &str, names: Names<'a>) -> Option<Vec<(Option<String>, [usize; 4])>> {
+    let tokens = tokens().ok()?;
     if text.len() > FORMULA || text.trim().is_empty() || text.contains(['[', ']']) {
         return None;
     }
-    let (mut end, mut hit) = (0, false);
+    let (mut end, mut out) = (0, vec![]);
     for token in tokens.captures_iter(text) {
         let part = token.get(0)?;
         if part.start() != end {
@@ -72,6 +72,7 @@ fn uses(tokens: &Regex, text: &str, sheet: &str, target: (usize, usize), here: b
         {
             return None;
         }
+        let sheet = |name: &str| name.trim_matches('\'').replace("''", "'");
         if named.is_some() {
             let place = names(area.as_str())?;
             let whole = tokens.captures(place)?;
@@ -79,26 +80,25 @@ fn uses(tokens: &Regex, text: &str, sheet: &str, target: (usize, usize), here: b
                 return None;
             }
             let (name, area) = (whole.name("sheet")?, whole.name("area")?);
-            let name = name.as_str().trim_matches('\'').replace("''", "'");
-            hit |= name.to_lowercase() == sheet && covers(area.as_str(), target)?;
+            out.push((Some(sheet(name.as_str())), corners(area.as_str())?));
             continue;
         }
-        if let Some(name) = token.name("sheet") {
-            let name = name.as_str().trim_matches('\'');
-            if name.contains(':') {
-                return None;
-            }
-            if name.replace("''", "'").to_lowercase() != sheet {
-                continue;
-            }
-        } else if !here {
-            // It can still be no address at all, which leaves the whole formula unread.
-            covers(area.as_str(), target)?;
-            continue;
+        let name = token.name("sheet").map(|name| sheet(name.as_str()));
+        if name.as_ref().is_some_and(|name| name.contains(':')) {
+            return None;
         }
-        hit |= covers(area.as_str(), target)?;
+        out.push((name, corners(area.as_str())?));
     }
-    (end == text.len()).then_some(hit)
+    (end == text.len()).then_some(out)
+}
+/// `sheet` is the one of the cell, and `here` says whether the formula stands on it.
+fn uses(text: &str, sheet: &str, (row, col): (usize, usize), here: bool, names: Names) -> Option<bool> {
+    let hit = |(name, [top, left, bottom, right]): &(Option<String>, [usize; 4])| {
+        name.as_ref().map_or(here, |name| name.to_lowercase() == sheet)
+            && (top..=bottom).contains(&&row)
+            && (left..=right).contains(&&col)
+    };
+    Some(areas(text, names)?.iter().any(hit))
 }
 
 impl Store {
@@ -179,7 +179,7 @@ impl Store {
             .map(|e| &e.names);
         let names = |name: &str| known?.get(&name.to_ascii_uppercase()).map(String::as_str);
         let here = self.source_name().to_lowercase() == sheet;
-        Ok(uses(tokens()?, &text, sheet, target, here, &names))
+        Ok(uses(&text, sheet, target, here, &names))
     }
 }
 /// An address such as B4, written as Excel writes it.
@@ -255,7 +255,7 @@ mod tests {
 
     #[test]
     fn only_direct_local_references_cover_the_selected_cell() {
-        let check = |text| uses(tokens().unwrap(), text, "sue's list", (3, 1), true, &|_| None);
+        let check = |text| uses(text, "sue's list", (3, 1), true, &|_| None);
         for text in [
             "B4",
             "='Sue''s List'!$b$4",
