@@ -348,6 +348,22 @@ fn a_name_that_a_sheet_has_for_itself_goes_before_the_one_of_the_workbook() {
         assert!(sheet.contains(&format!("Tax+5</f><v>{value}</v>")), "{sheet}");
     }
 }
+#[test]
+fn a_name_without_a_fixed_place_is_never_counted_as_one() {
+    for (place, fixed) in [
+        ("Data!$A$1", true),
+        ("Data!A1", false),
+        ("Data!$A1", false),
+        ("Data!A$1:$A$1", false),
+    ] {
+        let names = format!(r#"<definedNames><definedName name="Tax">{place}</definedName></definedNames>"#);
+        let file = two_sheets(NUMBER, NUMBER, &names, &[]);
+        let edits = json!([{"row":2,"column":2,"kind":"formula","value":"=Tax+5"}]);
+        let reply = prepare(&file, "a.xlsx", &json!({"sheet":"Data","edits":edits}), None, None);
+        let value = reply.ok().and_then(|r| r["results"][0]["value"].as_f64());
+        assert_eq!(value, fixed.then_some(6.), "{place}");
+    }
+}
 /// A workbook with the sheets "Data" and "Other", and any other parts.
 fn two_sheets(data: &str, other: &str, names: &str, extra: &[(&str, &str)]) -> Vec<u8> {
     let mut parts: Vec<_> = save::parts()

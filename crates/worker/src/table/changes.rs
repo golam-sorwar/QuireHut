@@ -304,7 +304,9 @@ impl Layer {
     ) -> Result<HashMap<Key, SheetCell>> {
         let mut next = HashMap::new();
         let has_movement = self.steps.iter().any(edit::is_movement_step);
-        let needs_recalc = has_movement && (s.has_formulas() || !others.is_empty());
+        // A name still has its old place in the open sheet, so a new formula needs the moved workbook too.
+        let formula = self.entries.values().any(|e| e["kind"] == "formula");
+        let needs_recalc = has_movement && (s.has_formulas() || formula || !others.is_empty());
         if self.entries.is_empty() && others.is_empty() && !needs_recalc {
             return Ok(next);
         }

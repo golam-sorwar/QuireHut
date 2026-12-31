@@ -199,6 +199,30 @@ mod tests {
     }
 
     #[test]
+    fn a_new_formula_follows_a_name_after_a_row_moved_its_cell() {
+        use ff_convert::workbook::{edit, save};
+        let dir = tempfile::tempdir().unwrap();
+        let blank = dir.path().join("blank.xlsx");
+        save::blank(std::fs::File::create(&blank).unwrap()).unwrap();
+        let file = Input {
+            path: dir.path().join("tax.xlsx"),
+            name: "tax.xlsx".into(),
+            ..Default::default()
+        };
+        let make = json!({"sheet":"Data","edits":[{"row":1,"column":1,"kind":"number","value":"1"},
+            {"row":2,"column":1,"kind":"number","value":"9"}],"steps":[{"op":"name","name":"Tax","area":[1,1,1,1]}]});
+        edit::run(&blank, "tax.xlsx", &make, Some(&file.path)).unwrap();
+        let mut window = Window::default();
+        let insert = json!({"sheet":"Data","operation":"layout","step":{"op":"insertRow","at":1}});
+        window.run("table.change", &file, &insert, None).unwrap();
+        let typed = json!({"sheet":"Data","edits":[{"row":3,"column":2,"kind":"formula","value":"=Tax+5"}]});
+        window.run("table.change", &file, &typed, None).unwrap();
+        let ask = json!({"sheet":"Data","rows":[3],"columns":[2]});
+        let shown = window.run("table.window", &file, &ask, None).unwrap();
+        assert_eq!(shown["data"][0]["values"][0], "6");
+    }
+
+    #[test]
     fn chunks_keep_every_row_in_source_order() {
         let order: Vec<u32> = (0..200_000).rev().collect();
         let parts = super::pieces(&order, |at, rows| {

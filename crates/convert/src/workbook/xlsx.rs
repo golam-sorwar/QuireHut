@@ -330,6 +330,22 @@ fn usable_name(n: El) -> Option<(String, String)> {
     let label = n.at("name").filter(|l| l.len() <= 256)?;
     let fits = !n.at("hidden").is_some_and(on) && n.text().is_some_and(|s| s.len() <= 256);
     fits.then(|| (label.to_ascii_uppercase(), n.words()))
+        .filter(|(_, words)| !goes_along(words))
+}
+/// Whether a name stands for a place without `$`. That place goes along with the cell that uses it, so it is no fixed one.
+fn goes_along(words: &str) -> bool {
+    let place = words.rsplit('!').next().unwrap_or(words);
+    let loose = |p: &str| {
+        let mut before = ' ';
+        p.chars().any(|c| {
+            let starts = c.is_ascii_alphabetic() && !before.is_ascii_alphabetic()
+                || c.is_ascii_digit() && !before.is_ascii_digit();
+            let found = starts && before != '$';
+            before = c;
+            found
+        })
+    };
+    (words.contains('!') || xlsx::area(place).is_some()) && place.split(':').any(loose)
 }
 fn relations(part: &str) -> String {
     let (dir, file) = part.rsplit_once('/').unwrap_or(("", part));
