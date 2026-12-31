@@ -96,6 +96,7 @@ it('writes long integers so that SQLite and MySQL keep every digit', () => {
   expect(made('PostgreSQL', '{"id":1,"ID":2}').error).toBe('');
   expect(sql('SQLite')).toMatch(/"id" TEXT[\s\S]*VALUES \('1234567890123456789012345', 1\.5\)/);
   expect(sql('MySQL')).toMatch(/\x60id\x60 DECIMAL\(65, 0\),\s+\x60n\x60 DOUBLE/);
+  expect(made('MySQL', '[{"id":9007199254740993},{"id":1.5}]').output).toContain('`id` DECIMAL(65, 30)');
   expect(sql('PostgreSQL')).toMatch(/"id" NUMERIC[\s\S]*VALUES \(1234567890123456789012345, 1\.5\)/);
 });
 

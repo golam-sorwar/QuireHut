@@ -40,7 +40,8 @@ function fieldOf(name: string, values: (JsonNode | undefined)[]): RecordField {
 function sqlNumeric(field: RecordField, dialect: string): string {
   if (dialect === 'SQLite' && field.long) return 'TEXT';
   if (dialect !== 'MySQL') return 'NUMERIC';
-  if (!field.long) return 'DOUBLE';
+  // A DOUBLE rounds whole numbers over 53 bits.
+  if (!field.wide) return 'DOUBLE';
   return field.kinds.has('float') ? 'DECIMAL(65, 30)' : 'DECIMAL(65, 0)';
 }
 
