@@ -1,10 +1,12 @@
 //! Markdown in one user-chosen folder. Only IDs and relative references to pasted pictures leave the broker.
+mod attachments;
 mod backup;
 mod facts;
 mod import;
 mod moves;
 mod preferences;
 mod relink;
+mod restore;
 mod seen;
 mod versions;
 use crate::{settings, store::to_json, Broker, Reply};
@@ -71,11 +73,28 @@ pub enum NotebookAsk {
         /// A folder of notes to export on its own. Nothing means the whole notebook.
         #[ts(optional)]
         folder: Option<String>,
+        /// Saved API Studio projects to put beside the notes.
+        #[ts(optional)]
+        projects: Option<Vec<String>>,
     },
     Backup {
         token: String,
         grant: String,
     },
+    /// Looks into a backup and compares it with the notebook. Nothing in the notebook changes.
+    PreviewRestore {
+        book: String,
+        handle: String,
+    },
+    /// Restores what was previewed. An entry that differs and has no choice is kept twice.
+    RestoreBackup {
+        token: String,
+        choices: HashMap<String, ff_core::BackupChoice>,
+    },
+    UndoRestore {
+        token: String,
+    },
+    CloseRestore {},
     Contents {
         handle: String,
     },
@@ -107,6 +126,13 @@ pub enum NotebookAsk {
     /// Copies a picture that a person chose or dropped into the notebook.
     KeepPicture {
         handle: String,
+    },
+    /// Copies a file into the notebook as an attachment. The original stays as it is.
+    KeepAttachment {
+        handle: String,
+    },
+    OpenAttachment {
+        reference: String,
     },
     /// Lets a Markdown session that was made of notes use the pictures of this notebook.
     Place {
@@ -193,6 +219,8 @@ struct Book {
     preview: Option<import::Preview>,
     backup: Option<backup::Preview>,
     undo: Option<import::Undo>,
+    restore: Option<restore::Plan>,
+    restored: Option<restore::Undo>,
     folder: PathBuf,
     index: Index,
     unread: usize,
@@ -216,6 +244,10 @@ struct Listing {
     /// What else the list shows, by the note's id.
     #[serde(skip_serializing_if = "Option::is_none")]
     facts: Option<HashMap<String, Fact>>,
+    /// Notes that another file holds a second version of, each with the id of the first. A program that keeps a folder
+    /// the same on several computers leaves such a file when both sides changed a note.
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    doubles: HashMap<String, String>,
     /// Files that cannot be shown, for example because they are no text or a copy with the same id.
     #[serde(skip_serializing_if = "none")]
     unread: usize,
@@ -586,6 +618,8 @@ impl Book {
             preview: None,
             backup: None,
             undo: None,
+            restore: None,
+            restored: None,
             index: HashMap::new(),
             unread: 0,
             moved: vec![],
@@ -632,6 +666,11 @@ impl Book {
                 };
                 if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
                     results.file_names.insert(note.id.clone(), name.to_owned());
+                }
+                let shared = self.cache.get(&note.id).and_then(|e| e.shared.as_ref());
+                // The first one can be among the deleted notes. Then there is nothing to choose between.
+                if let Some(home) = shared.filter(|id| self.cache.get(*id).is_some_and(|e| !e.deleted)) {
+                    results.doubles.insert(note.id.clone(), home.clone());
                 }
             }
         } else {
@@ -874,7 +913,7 @@ impl Book {
                 "Use a notebook of at most 20,000 notes and 128 MiB of Markdown.",
             ));
         }
-        let Some((path, identity, mut old)) = previous else {
+        let Some((path, identity, old)) = previous else {
             let path = write_file(&self.folder, &name, &bytes, None)?;
             return self.written(path, &note);
         };
@@ -882,21 +921,38 @@ impl Book {
             .file_name()
             .and_then(|f| f.to_str())
             .ok_or_else(|| FfError::invalid("Use a Unicode file name."))?;
+        let title = old.title.clone();
+        let mut saved = self.commit((&path, &identity), old, &note.id, &bytes)?;
+        if (note.title != title || recovery_id(&path, identity.len).is_some()) && name != prior {
+            saved = place_file(&saved, &self.folder, &name, Conflict::Number)?;
+        }
+        self.written(saved, &note)
+    }
+
+    /// Puts new bytes in the place of a note and keeps the ones from before in its history. The note gets the id `id`
+    /// with that, if it had none of its own. Its file keeps its name.
+    fn commit(&mut self, at: (&Path, &Identity), mut old: NoteFile, id: &str, bytes: &[u8]) -> Result<PathBuf> {
+        let (path, identity) = at;
+        let prior = path
+            .file_name()
+            .and_then(|f| f.to_str())
+            .ok_or_else(|| FfError::invalid("Use a Unicode file name."))?;
+        let first = is_foreign(&old);
+        let before = std::mem::replace(&mut old.id, id.to_owned());
         let taken = if first {
-            self.take_history(&before, &old.title, &note.id)?
+            self.take_history(&before, &old.title, id)?
         } else {
             vec![]
         };
         if first {
-            self.moves.announce(&self.folder, &before, &note.id);
+            self.moves.announce(&self.folder, &before, id);
         }
-        old.id = note.id.clone();
         // Commit the typed text first. If renaming is interrupted the old name still holds every edit.
-        let mut saved = match self.replace_note(&old, prior, &bytes, &identity) {
+        let saved = match self.replace_note(&old, prior, bytes, identity) {
             Ok(saved) => saved,
             Err(e) => {
                 if first {
-                    self.give_back(&note.id);
+                    self.give_back(id);
                 }
                 return Err(e);
             }
@@ -904,14 +960,11 @@ impl Book {
         if first {
             let shared = self.cache.remove(&before).and_then(|e| e.shared);
             self.index.remove(&before);
-            self.known.insert(before.clone(), note.id.clone());
-            self.moved.push((before.clone(), note.id.clone()));
+            self.known.insert(before.clone(), id.to_owned());
+            self.moved.push((before, id.to_owned()));
             self.let_go(shared.as_deref(), &old.title, taken);
         }
-        if (note.title != old.title || recovery_id(&path, identity.len).is_some()) && name != prior {
-            saved = place_file(&saved, &self.folder, &name, Conflict::Number)?;
-        }
-        self.written(saved, &note)
+        Ok(saved)
     }
 
     /// Another program can write right after this one. Its words must not pass for the ones that were saved.
@@ -1040,7 +1093,20 @@ impl Broker {
                 last_note,
             } => self.remember_note(book, key, searches, last_note),
             NotebookAsk::PreviewImport { handles } => self.preview_notes(book, handles),
-            NotebookAsk::PreviewBackup { book: key, folder } => book.preview_backup(&key, folder.as_deref()),
+            NotebookAsk::PreviewBackup {
+                book: key,
+                folder,
+                projects,
+            } => self.preview_backup(book, &key, folder.as_deref(), projects.unwrap_or_default()),
+            NotebookAsk::PreviewRestore { book: key, handle } => self.preview_restore(book, &key, &handle),
+            NotebookAsk::RestoreBackup { token, choices } => self.restore_backup(book, &token, &choices),
+            NotebookAsk::UndoRestore { token } => self.undo_restore(book, &token),
+            NotebookAsk::CloseRestore {} => {
+                book.restore = None;
+                to_json(())
+            }
+            NotebookAsk::KeepAttachment { handle } => self.keep_attachment(book, &handle),
+            NotebookAsk::OpenAttachment { reference } => self.open_attachment(book, &reference),
             NotebookAsk::Backup { token, grant } => {
                 let crate::store::Allowed::File(to) = self.allowed(&grant)? else {
                     return Err(FfError::invalid("Choose a new ZIP file."));

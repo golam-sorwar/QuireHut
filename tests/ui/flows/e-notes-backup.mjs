@@ -1,0 +1,88 @@
+import assert from 'node:assert/strict';
+import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+const note = (id, title, text) =>
+  `---\nnote: {"id":"${id.repeat(32)}","title":"${title}","tags":[],"pinned":false,"links":[]}\n---\n${text}\n`;
+/** A notebook that is backed up, changed and restored, and one that another program left two versions of a note in. */
+export default async function notesBackup({ page, view, home, answer, drop, crash, shot }) {
+  const folder = join(home, 'Notebook'),
+    zip = join(home, 'Notebook-backup.zip');
+  mkdirSync(folder);
+  writeFileSync(join(folder, 'Garden.md'), note('1', 'Garden', 'Beans by the wall'));
+  writeFileSync(join(home, 'Seeds.csv'), 'a,b\n1,2\n');
+  const button = (name, within = view()) => within.getByRole('button', { name, exact: true }).filter({ visible: true }).first();
+  const enter = (name, within) => button(name, within).press('Enter');
+  const read = (name) => readFileSync(join(folder, name), 'utf8');
+  const until = async (test, words) => {
+    for (let i = 0; i < 80 && !test(); i++) await page.waitForTimeout(100);
+    assert.ok(test(), words);
+  };
+  const open = async () => {
+    await page.keyboard.press('ControlOrMeta+k');
+    const box = page.getByRole('combobox', { name: 'Search tools' });
+    await box.fill('Notes & Reminders');
+    await page.getByRole('option', { selected: true }).filter({ hasText: 'Notes & Reminders' }).waitFor();
+    await box.press('Enter');
+  };
+  const field = view().getByRole('textbox', { name: 'Note text' });
+  await open();
+  await answer(folder);
+  await button('Choose a folder').click();
+  await field.getByText('Beans by the wall').click();
+
+  // A copy of a file comes into the notebook and opens without the original.
+  await drop(join(home, 'Seeds.csv'));
+  await page
+    .getByRole('dialog', { name: 'Add Seeds.csv' })
+    .getByRole('button', { name: /^Copy it into the notebook/ })
+    .click();
+  await until(() => read('Garden.md').includes('attachments/Seeds.csv'), 'the note names its copy');
+  assert.deepEqual(readdirSync(join(folder, 'attachments')), ['Seeds.csv']);
+  renameSync(join(home, 'Seeds.csv'), join(home, 'Elsewhere.csv'));
+
+  await enter('File');
+  await enter('Back up notebook…');
+  const backup = page.getByRole('dialog', { name: 'Back up notebook' });
+  await backup.getByText('1 attached file').waitFor();
+  await answer(zip);
+  await enter('Save ZIP…', backup);
+  await backup.getByText('Saved Notebook-backup.zip.').waitFor();
+  await enter('Close', backup);
+
+  // The note changes after the backup. Restoring keeps both, and one undo takes the second one away again.
+  writeFileSync(join(folder, 'Garden.md'), read('Garden.md').replace('Beans', 'Peas'));
+  const changed = read('Garden.md');
+  await enter('File');
+  await enter('Restore a backup…');
+  const restore = page.getByRole('dialog', { name: 'Restore a backup' });
+  await answer(zip);
+  await enter('Choose a ZIP…', restore);
+  await restore.getByText('0 to add · 1 already here · 1 different').waitFor();
+  await shot('notes restore');
+  await enter('Restore', restore);
+  await restore.getByText(/Kept both versions of 1/).waitFor();
+  assert.equal(read('Garden.md'), changed);
+  assert.match(read('Garden (backup).md'), /Beans by the wall/);
+  await enter('Undo restore', restore);
+  const undo = page.getByRole('dialog', { name: 'Undo restore' });
+  await enter('Take back the restore', undo);
+  await undo.getByText(/as it was before/).waitFor();
+  await enter('Close', undo);
+  assert.equal(read('Garden.md'), changed);
+  assert.ok(!readdirSync(folder).includes('Garden (backup).md'));
+
+  // Another program leaves a second version. It is still a question after a restart, until a person chooses.
+  writeFileSync(join(folder, 'Garden (conflicted copy).md'), changed.replace('Peas', 'Roses'));
+  await crash();
+  await open();
+  await enter('Compare versions');
+  const versions = page.getByRole('dialog', { name: 'Two versions of this note' });
+  await versions.getByText('Roses by the wall').waitFor();
+  await shot('notes two versions');
+  await enter('Use the second', versions);
+  await versions.waitFor({ state: 'detached' });
+  await until(() => read('Garden.md').includes('Roses by the wall'), 'the chosen words are in the note');
+  assert.ok(!readdirSync(folder).includes('Garden (conflicted copy).md'));
+  await button('Compare versions').waitFor({ state: 'detached' });
+}

@@ -48,8 +48,10 @@ fn list(path: &Path) -> Result<Vec<Reminder>> {
         Err(e) => Err(e.into()),
     }
 }
-fn save(path: &Path, r: &Reminder, alert: bool) -> Result<bool> {
-    if r.id.is_empty()
+const MOST: usize = 10_000;
+/// Whether the fields of a reminder can be kept. A backup can hold anything.
+fn fits(r: &Reminder) -> bool {
+    !(r.id.is_empty()
         || r.id.len() > 128
         || r.title.trim().is_empty()
         || r.title.chars().count() > 240
@@ -62,8 +64,10 @@ fn save(path: &Path, r: &Reminder, alert: bool) -> Result<bool> {
             r.note.is_none() || s.len() != 36 || !s.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-')
         })
         || r.shown.len() > 400
-        || r.shown.iter().any(|d| d.len() != 10)
-    {
+        || r.shown.iter().any(|d| d.len() != 10))
+}
+fn save(path: &Path, r: &Reminder, alert: bool) -> Result<bool> {
+    if !fits(r) {
         return Err(FfError::invalid("Check the reminder title, date and time."));
     }
     let mut reminders = list(path)?;
@@ -96,7 +100,7 @@ fn save(path: &Path, r: &Reminder, alert: bool) -> Result<bool> {
         *old = r.clone();
     } else if alert {
         return Ok(false);
-    } else if reminders.len() >= 10000 {
+    } else if reminders.len() >= MOST {
         return Err(FfError::invalid("The reminder list is full."));
     } else {
         reminders.push(r.clone())
@@ -108,6 +112,59 @@ fn save(path: &Path, r: &Reminder, alert: bool) -> Result<bool> {
 pub(crate) fn reminded(config: &Path) -> Result<HashSet<String>> {
     let all = list(&config.join("reminders.json"))?;
     Ok(all.into_iter().filter_map(|r| r.note).collect())
+}
+/// Reminders from a backup that can be kept, each id once.
+pub(crate) fn usable(all: Vec<Reminder>) -> Vec<Reminder> {
+    let mut ids = HashSet::new();
+    all.into_iter()
+        .filter(|r| fits(r) && ids.insert(r.id.clone()))
+        .take(MOST)
+        .collect()
+}
+/// What a restore did to the reminders, so that it can be taken back.
+#[derive(Default)]
+pub(crate) struct Merged {
+    added: Vec<String>,
+    before: Vec<Reminder>,
+}
+impl Merged {
+    pub(crate) fn count(&self) -> usize {
+        self.added.len() + self.before.len()
+    }
+}
+fn merge(path: &Path, incoming: Vec<Reminder>, replace: bool) -> Result<Merged> {
+    let mut now = list(path)?;
+    let mut done = Merged::default();
+    for r in incoming {
+        match now.iter_mut().find(|old| old.id == r.id) {
+            Some(old) if replace && *old != r => done.before.push(std::mem::replace(old, r)),
+            Some(_) => {}
+            None => {
+                done.added.push(r.id.clone());
+                now.push(r);
+            }
+        }
+    }
+    if now.len() > MOST {
+        return Err(FfError::invalid("The reminder list is full."));
+    }
+    if done.count() > 0 {
+        settings::write(path, &now)?;
+    }
+    Ok(done)
+}
+fn unmerge(path: &Path, done: &Merged) -> Result<()> {
+    if done.count() == 0 {
+        return Ok(());
+    }
+    let mut now = list(path)?;
+    now.retain(|r| !done.added.contains(&r.id));
+    for r in &mut now {
+        if let Some(before) = done.before.iter().find(|b| b.id == r.id) {
+            *r = before.clone();
+        }
+    }
+    settings::write(path, &now)
 }
 /// Gives a reminder the id that its note has now. The page can still know the first one.
 fn own_id(ids: &HashMap<String, String>, r: &mut Reminder) -> bool {
@@ -136,6 +193,20 @@ impl Broker {
     /// The ids that notes had in this session before they got one of their own, each with that one.
     pub(crate) fn note_ids(&self) -> HashMap<String, String> {
         self.reminder_write.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub(crate) fn all_reminders(&self) -> Result<Vec<Reminder>> {
+        let _turn = self.reminder_write.lock().unwrap_or_else(|e| e.into_inner());
+        list(&self.config().join("reminders.json"))
+    }
+    /// Adds reminders of a backup. One that is here already stays, unless the person chose the one of the backup.
+    pub(crate) fn merge_reminders(&self, incoming: Vec<Reminder>, replace: bool) -> Result<Merged> {
+        let _turn = self.reminder_write.lock().unwrap_or_else(|e| e.into_inner());
+        merge(&self.config().join("reminders.json"), incoming, replace)
+    }
+    pub(crate) fn unmerge_reminders(&self, done: &Merged) -> Result<()> {
+        let _turn = self.reminder_write.lock().unwrap_or_else(|e| e.into_inner());
+        unmerge(&self.config().join("reminders.json"), done)
     }
 
     pub(crate) fn reminders(&self, ask: RemindersAsk) -> Result<Reply> {
@@ -219,6 +290,38 @@ mod tests {
         r.note = Some("note".into());
         save(&file, &r, false).unwrap();
         assert_eq!(list(&file).unwrap(), vec![r]);
+    }
+
+    #[test]
+    fn a_restore_adds_what_is_missing_and_its_undo_keeps_every_other_reminder() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("reminders.json");
+        let make = |id: &str, title: &str| -> Reminder {
+            serde_json::from_value(serde_json::json!({
+                "id":id, "note":null, "title":title, "date":"2026-04-04", "time":null, "laterUntil":null,
+                "zone":"UTC", "repeat":"once", "state":"waiting", "shown":[]
+            }))
+            .unwrap()
+        };
+        save(&path, &make("a", "Mine"), false).unwrap();
+        let incoming = usable(vec![
+            make("a", "Old"),
+            make("b", "Back"),
+            make("b", "Twice"),
+            make("", "No id"),
+        ]);
+        assert_eq!(incoming.len(), 2);
+        let titles = || list(&path).unwrap().into_iter().map(|r| r.title).collect::<Vec<_>>();
+        let done = merge(&path, incoming.clone(), false).unwrap();
+        assert_eq!((done.count(), titles()), (1, vec!["Mine".into(), "Back".into()]));
+        assert_eq!(merge(&path, incoming.clone(), false).unwrap().count(), 0);
+        unmerge(&path, &done).unwrap();
+        assert_eq!(titles(), ["Mine"]);
+        let done = merge(&path, incoming, true).unwrap();
+        assert_eq!(titles(), ["Old", "Back"]);
+        save(&path, &make("c", "Later"), false).unwrap();
+        unmerge(&path, &done).unwrap();
+        assert_eq!(titles(), ["Mine", "Later"]);
     }
 
     #[test]

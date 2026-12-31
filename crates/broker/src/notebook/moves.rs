@@ -130,6 +130,8 @@ impl Broker {
         book.seen = super::seen::Seen::open(self.config(), &book.folder);
         // An id from before means the same note as long as the app runs, also in another folder.
         book.known = self.note_ids();
+        // A restore that was stopped is taken back before anybody sees the notes. One that can't be yet is tried again.
+        let _ = book.end_restore(self.config());
         self.follow(&mut book);
         book
     }

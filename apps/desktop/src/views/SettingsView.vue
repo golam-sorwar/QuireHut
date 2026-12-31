@@ -550,6 +550,7 @@ const parts = computed(() => {
                         { value: 'ask', label: 'Ask' },
                         { value: 'content', label: 'Put the content in' },
                         { value: 'attach', label: 'Attach' },
+                        { value: 'copy', label: 'Copy in' },
                       ]"
                     />
                   </div>

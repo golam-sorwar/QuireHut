@@ -9,7 +9,8 @@ import ContextMenu from '@/components/work/ContextMenu.vue';
 import type { MenuEntry } from '@/components/work/action';
 import TaskCalendar from '../calendar/TaskCalendar.vue';
 import TodayList from '../today/TodayList.vue';
-import { writeCalendar, readCalendar } from '../calendar/ics';
+import { readCalendar } from '../calendar/ics';
+import { saveCalendar } from '../calendar/save';
 import {
   blank,
   columns,
@@ -31,7 +32,7 @@ import { codes, custom, repeatName, taskDates, week } from './repeats';
 import QuickAdd from './QuickAdd.vue';
 import TaskBatch from './TaskBatch.vue';
 import WeeklyReview from './WeeklyReview.vue';
-import { remindTask, snoozeFor, taskZones } from '../reminders/tasks';
+import { remindTask, snoozeFor } from '../reminders/tasks';
 import { report } from '@/lib/store';
 const props = defineProps<{
   view: 'Today' | 'Board' | 'Calendar';
@@ -151,26 +152,46 @@ function taskMenu(event: MouseEvent | KeyboardEvent) {
   if (!task) return;
   event.stopPropagation();
   const done = task.column === 'Done';
+  // The arrow keys move a card only on the board.
+  const onBoard = !!cards.value?.contains(row),
+    at = columns.indexOf(task.column);
+  const step = (to: number) => (onBoard && Math.abs(to - at) === 1 ? { keys: to < at ? '←' : '→' } : {});
   const entries: MenuEntry[] = [
-    { label: 'Edit task…', run: () => edit(task) },
-    { label: 'Open note', run: () => emit('open', task.note) },
-    { label: done ? 'Reopen' : 'Mark done', divide: true, run: () => void move(task, done ? 0 : 2) },
+    { label: 'Edit task…', icon: 'pen', ...(onBoard ? { keys: 'Enter' } : {}), run: () => edit(task) },
+    { label: 'Open note', icon: 'note', run: () => emit('open', task.note) },
+    {
+      label: done ? 'Reopen' : 'Mark done',
+      icon: done ? 'undo' : 'check',
+      divide: true,
+      ...step(done ? 0 : 2),
+      run: () => void move(task, done ? 0 : 2),
+    },
   ];
   if (!done) {
     const snooze = snoozeFor(task);
     entries.push(
       {
         label: 'Move to',
-        items: columns
-          .slice(0, 2)
-          .map((name, index) => ({ label: name, disabled: task.column === name, run: () => void move(task, index) })),
+        icon: 'column-right',
+        items: columns.slice(0, 2).map((name, index) => ({
+          label: name,
+          checked: task.column === name,
+          disabled: task.column === name,
+          ...step(index),
+          run: () => void move(task, index),
+        })),
       },
-      { label: 'Later by one day', run: () => void change(task, { date: shift(task.date > now ? task.date : now, 1) }) },
-      { label: 'Reschedule…', run: () => edit(task) },
+      {
+        label: 'Later by one day',
+        icon: 'week',
+        run: () => void change(task, { date: shift(task.date > now ? task.date : now, 1) }),
+      },
+      { label: 'Reschedule…', icon: 'calendar', run: () => edit(task) },
     );
     if (snooze)
       entries.push({
         label: 'Snooze for one hour',
+        icon: 'bell',
         run: async () => {
           try {
             await snooze();
@@ -182,6 +203,7 @@ function taskMenu(event: MouseEvent | KeyboardEvent) {
       });
     entries.push({
       label: 'Choose several',
+      icon: 'checklist',
       divide: true,
       run: () => {
         issue.value = '';
@@ -189,12 +211,13 @@ function taskMenu(event: MouseEvent | KeyboardEvent) {
       },
     });
   }
-  if (cards.value?.contains(row)) {
+  if (onBoard) {
     for (const move of ['promote', 'demote'] as const) {
       const target = levelTarget(tasks.value, task, move);
       if (!target || !filtered.value.includes(target)) continue;
       entries.push({
         label: move === 'promote' ? 'Promote task' : 'Make subtask of ' + target.title,
+        icon: move === 'promote' ? 'indent-less' : 'indent-more',
         run: async () => {
           if (await level(task, move)) {
             await nextTick();
@@ -358,28 +381,15 @@ const updateNotes = computed(() => new Map(imported.value?.updates.map(({ task }
 async function exportCalendar() {
   if (transfer.value || busy.value) return;
   error.value = status.value = '';
-  const dated = filtered.value.filter((t) => t.date && t.column !== 'Done');
-  if (!dated.length) {
-    error.value = 'Add a date to an open task before exporting.';
-    return;
-  }
-  if (dated.some(custom)) {
-    error.value = 'Calendar files cannot keep custom repeats. Filter out those tasks before exporting.';
-    return;
-  }
+  const chosen = filtered.value;
   transfer.value = true;
   try {
-    const choice = await call('pickSave', { name: 'Tasks.ics' });
-    if (!choice) return;
-    if (!(await refresh()) || dated.some((task) => byId.value.get(task.note)?.revision !== task.revision))
-      throw new Error('The task list changed or could not be checked. Review it before exporting.');
-    await call('runTool', {
-      kind: 'calendar.write',
-      handles: [],
-      params: { text: writeCalendar(dated, taskZones()) },
-      saveGrant: choice.grant,
-    });
-    status.value = 'Saved a calendar with ' + dated.length + (dated.length === 1 ? ' task.' : ' tasks.');
+    status.value =
+      (await saveCalendar(
+        chosen,
+        'Tasks.ics',
+        async () => !!(await refresh()) && chosen.every((t) => byId.value.get(t.note)?.revision === t.revision),
+      )) ?? '';
   } catch (e) {
     error.value = e instanceof Error ? e.message : problem(e);
   } finally {

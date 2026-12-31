@@ -3,12 +3,14 @@ import type { OpenedFile } from '@/bindings/OpenedFile';
 import { remembered } from '@/components/work/panels';
 import { call } from '@/lib/bridge';
 import { dropped, openFiles } from '@/lib/store';
+import { keepCopy, noOriginal } from '../links/copy';
 import { firstPage } from '../links/firstPage';
 import { notebook, problem } from '../notebook';
 import { keepFile, pictureNotice, several, type NamedPicture } from '../pictures';
 
-/** What becomes of a file that holds words: its content in the note, a card that opens it, or a note of its own. */
-export type Way = 'content' | 'attach' | 'notes';
+/** What becomes of a file that holds words: its content in the note, a card that opens the original or a copy
+ * in the notebook, or a note of its own. */
+export type Way = 'content' | 'attach' | 'copy' | 'notes';
 /** The answer that a person gave for all files, or `ask`. */
 export const usualWay = () => remembered<string>('notes.files', 'ask');
 const pictures = /\.(?:png|jpe?g|webp|heic|heif|avif|tiff?|bmp|gif)$/i;
@@ -46,7 +48,7 @@ export function useDropped(visible: Ref<boolean>, to: Target) {
     if (!to.open()) return void openFiles(files);
     const usual = usualWay().value,
       open = files.filter((f) => f.handle && words.test(f.name));
-    if (!open.length || usual === 'attach' || usual === 'content') return add(files, usual === 'content' ? 'content' : 'attach');
+    if (!open.length || usual !== 'ask') return add(files, usual === 'content' || usual === 'copy' ? usual : 'attach');
     dismiss();
     asking.value = open;
     earlier = [];
@@ -97,11 +99,12 @@ export function useDropped(visible: Ref<boolean>, to: Target) {
               to.block(text.trim());
               left.push(...leftOut);
             } else {
-              const id = await call('linkFile', { handle: file.handle });
+              const copy = way === 'copy' ? await keepCopy(file.handle) : undefined;
+              const id = copy ? noOriginal : await call('linkFile', { handle: file.handle });
               const look = /\.pdf$/i.test(file.name) ? await firstPage(file.handle) : {};
-              if (!to.link(JSON.stringify({ version: 1, key: crypto.randomUUID(), id, name: file.name, ...look })))
+              if (!to.link(JSON.stringify({ version: 1, key: crypto.randomUUID(), id, name: file.name, copy, ...look })))
                 throw new Error();
-              if (!asked) linked.push(file.name);
+              if (!asked && !copy) linked.push(file.name);
             }
           } catch (e) {
             // The reason can begin with the name of the file.
@@ -130,7 +133,12 @@ export function useDropped(visible: Ref<boolean>, to: Target) {
             (unclear ? '. Check that the file opens in QuireHut. A note can have up to 100 links.' : '.'),
         );
       if (left.length) report.push('Left out: ' + several(left));
-      if (linked.length) report.push('Linked, not copied: ' + several(linked) + '. Moving the original can break the link.');
+      if (linked.length)
+        report.push(
+          'Linked, not copied: ' +
+            several(linked) +
+            '. Moving the original can break the link. Choose Copy into the notebook under the note to keep a copy.',
+        );
       const notice = pictureNotice(kept);
       if (notice) report.push(notice);
       if (report.length) to.said(report.join(' '));

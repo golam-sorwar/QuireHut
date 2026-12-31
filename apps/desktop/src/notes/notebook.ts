@@ -21,6 +21,8 @@ export interface NoteList {
   facts?: Record<string, Fact>;
   /** Bare Markdown names from the last full listing, keyed by note id. */
   fileNames?: Record<string, string>;
+  /** Second files of a note, by their ids, each with the id of the first one. */
+  doubles?: Record<string, string>;
   /** Files that cannot be shown. */
   unread?: number;
   folderName?: string;
