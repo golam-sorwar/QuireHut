@@ -20,6 +20,7 @@ Letter previews show just the words. Check a saved letter before sharing. Tables
 | Using websites that need a sign-in, or converting a page from its address | Save the page in your usual browser and open the file in QuireHut |
 | 7z archives | Unpack them with another program. ZIP and TAR work |
 | Sending files between a phone and this computer | Use a cable, a memory stick or your usual service |
+| Subtitles made from speech in a video | None yet. You can add, move, burn in or save subtitles that are already in the file |
 | Languages other than English in the menus | None yet. Your documents can be in other languages |
 
 ## PDFs
