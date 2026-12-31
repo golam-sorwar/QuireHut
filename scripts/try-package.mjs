@@ -80,7 +80,8 @@ const expectedVersion = JSON.parse(readFileSync(join(root, 'apps/desktop/package
 const priorBrowser = seedBrowserUpgrade(config, expectedVersion);
 function checkBrowserUpgrade(executable) {
   checkBrowserBuild(executable);
-  checkBrowserLaunch(executable, config, priorBrowser);
+  checkBrowserLaunch(executable, expectedVersion);
+  checkBrowserFiles(config, priorBrowser);
 }
 if (platform === 'linux') {
   installDeb(file('.deb'));
@@ -312,7 +313,6 @@ try {
   mkdirSync(config);
   writeFileSync(join(config, 'settings.json'), JSON.stringify(kept));
   writeFileSync(join(config, 'recents.json'), JSON.stringify([listed]));
-  checkBrowserLaunch(app, config);
   const note = join(work, 'First launch #1.md');
   writeFileSync(note, '# First launch\n');
   close(await open(app, page, note));

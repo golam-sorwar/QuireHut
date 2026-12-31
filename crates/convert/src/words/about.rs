@@ -33,14 +33,12 @@ fn find(parts: &Parts, kind: &str) -> Option<String> {
     let name = rel.attribute("Target")?.trim_start_matches('/').to_owned();
     parts.iter().any(|p| p.0 == name).then_some(name)
 }
-fn child<'a, 'b>(root: Node<'a, 'b>, space: &str, name: &str) -> Option<Node<'a, 'b>> {
-    root.children().find(|n| n.has_tag_name((space, name)))
-}
 fn said(parts: &Parts, part: Option<&String>, space: &str, name: &str) -> String {
     let words = part.and_then(|p| {
         let doc = tree(xml(parts, p).ok()?).ok()?;
-        let n = child(doc.root_element(), space, name)?;
-        Some(n.text().unwrap_or_default().trim().to_owned())
+        // The first one can be empty and the next one not.
+        let mut all = doc.root_element().children().filter(|n| n.has_tag_name((space, name)));
+        all.find_map(|n| Some(n.text()?.trim().to_owned()).filter(|t| !t.is_empty()))
     });
     words.unwrap_or_default()
 }
@@ -72,7 +70,8 @@ pub(super) fn read(parts: &Parts) -> About {
         custom: custom.unwrap_or(0),
     }
 }
-/// Puts words into one element, or takes the element away. Everything beside it keeps its bytes.
+/// Puts words into one element, or takes the element away, also where a file has it more than once. Everything beside
+/// it keeps its bytes.
 fn put(raw: &str, space: &str, name: &str, value: &str) -> Result<String> {
     let doc = tree(raw)?;
     let root = doc.root_element();
@@ -81,8 +80,13 @@ fn put(raw: &str, space: &str, name: &str, value: &str) -> Result<String> {
     } else {
         format!(r#"<{name} xmlns="{space}">{}</{name}>"#, x(value))
     };
-    if let Some(n) = child(root, space, name) {
-        return Ok(format!("{}{new}{}", &raw[..n.range().start], &raw[n.range().end..]));
+    let same: Vec<_> = root.children().filter(|n| n.has_tag_name((space, name))).collect();
+    if !same.is_empty() {
+        let mut out = raw.to_owned();
+        for (i, n) in same.iter().enumerate().rev() {
+            out.replace_range(n.range(), if i == 0 { &new } else { "" });
+        }
+        return Ok(out);
     }
     let range = root.range();
     let own = &raw[range.clone()];

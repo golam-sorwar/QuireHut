@@ -392,6 +392,7 @@ fn keep_earlier(scratch: &Path, file: &Path, known: &ff_export::Identity) -> Res
                 // A save that failed after its copy was made must not make another one.
                 Err(FfError::DestinationExists) => {
                     if place.is_file() && ff_export::sha256_file(&place).is_ok_and(|there| there == sha) {
+                        std::fs::set_permissions(&place, rights)?;
                         return Ok(wanted);
                     }
                 }
@@ -433,9 +434,11 @@ fn get_draft(path: &Path) -> Result<Option<ApiProject>> {
     if !path.try_exists()? {
         return Ok(None);
     }
-    let project = crate::settings::read(path)
+    let mut project: ApiProject = crate::settings::read(path)
         .ok_or_else(|| FfError::invalid("Could not read the API recovery file. Open your saved project."))?;
-    for_storage(project).map(Some)
+    project.check_opening()?;
+    project.upgrade();
+    Ok(Some(project))
 }
 
 #[test]
@@ -531,6 +534,22 @@ mod project_tests {
     }
 
     #[test]
+    fn recovered_work_with_a_token_can_be_read_and_is_not_written_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let draft = dir.path().join("draft.json");
+        let mut project = old();
+        project.requests[0].headers[0] = ff_core::ApiField::Plain {
+            name: "X-Entry".into(),
+            value: ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiIxIn0", "c2ln"].join("."),
+        };
+        fs::write(&draft, serde_json::to_vec(&project).unwrap()).unwrap();
+        let read = get_draft(&draft).unwrap().unwrap();
+        assert_eq!(read.requests[0].headers, project.requests[0].headers);
+        let error = put_draft(&draft, Some(read)).unwrap_err().to_string();
+        assert!(error.contains("from request 1 and"), "{error}");
+    }
+
+    #[test]
     fn projects_and_recovery_only_keep_slots() {
         let dir = tempfile::tempdir().unwrap();
         let mut project = old();
@@ -573,7 +592,12 @@ mod project_tests {
         fs::write(&copy, "mine").unwrap();
         let kept = keep_earlier(scratch.path(), &file, &known).unwrap();
         assert_eq!(kept, "Orders (earlier version) (2).api.json");
-        // Trying again finds the copy that was made.
+        // Trying again finds the copy that was made, and makes it private if that failed before.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(dir.path().join(&kept), fs::Permissions::from_mode(0o644)).unwrap();
+        }
         assert_eq!(keep_earlier(scratch.path(), &file, &known).unwrap(), kept);
         assert_eq!(fs::read(&copy).unwrap(), b"mine");
         assert_eq!(fs::read_to_string(dir.path().join(&kept)).unwrap(), former);

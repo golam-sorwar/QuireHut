@@ -1012,6 +1012,18 @@ fn reconstruct(
     cancelled: &dyn Fn() -> bool,
 ) -> Result<(Vec<u8>, Vec<Warning>)> {
     let view = Pdfium::get()?.open(source.to_vec(), None)?;
+    let files = crate::attachments::alone(Doc::open(source, None)?)?;
+    // Smaller pictures would never help here, so the usual advice would be wrong.
+    let taken = files.iter().flat_map(|f| f.d.objects.values());
+    let taken: u64 = taken
+        .filter_map(|o| o.as_stream().ok())
+        .map(|s| s.content.len() as u64)
+        .sum();
+    if max.is_some_and(|m| taken >= m) {
+        return Err(FfError::invalid(format!(
+            "the attached files alone take up {taken} bytes; remove them with Clean before sharing, or raise the size limit"
+        )));
+    }
     let result = rebuild(max, base, least, |l| {
         let mut out = Doc::blank();
         let mut pages = Vec::with_capacity(view.pages);
@@ -1026,6 +1038,11 @@ fn reconstruct(
             pages.push(page);
         }
         out.set_pages(&pages)?;
+        if let Some(f) = &files {
+            let mut own = f.copy();
+            own.warnings = f.warnings.clone();
+            out.absorb(own)?;
+        }
         out.warn(
             "reconstructed",
             "pages are now pictures. Searchable text, links, forms and bookmarks were removed.",

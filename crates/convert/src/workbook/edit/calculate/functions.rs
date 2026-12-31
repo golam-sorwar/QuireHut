@@ -69,7 +69,7 @@ fn collect_numbers(args: &[Input]) -> std::result::Result<Vec<f64>, Data> {
                 Data::Empty => {}
                 Data::Text(t) => match data::parse_number(t) {
                     Some(n) => values.push(n),
-                    None => return Err(Data::Fault("#VALUE!")),
+                    None => return Err(data::refused(t)),
                 },
             }
         } else {
@@ -93,8 +93,24 @@ fn scalar_num_strict(arg: &Input) -> std::result::Result<f64, Data> {
         Data::Num(n) | Data::Date(n) => Ok(*n),
         Data::Empty => Ok(0.),
         Data::Bool(_) => Err(Data::Fault("#VALUE!")),
-        Data::Text(t) => data::parse_number(t).ok_or(Data::Fault("#VALUE!")),
+        Data::Text(t) => data::parse_number(t).ok_or_else(|| data::refused(t)),
     }
+}
+/// Whether the remainder counts on how a program rounds the binary numbers. 0.1 goes ten times into 1, or nine times with
+/// nearly 0.1 left.
+fn vague_remainder(n: f64, by: f64) -> bool {
+    if by == 0. || n.fract() == 0. && by.fract() == 0. || n % by == 0. {
+        return false;
+    }
+    let times = n / by;
+    let left = n % by;
+    let left = if left.is_sign_negative() == by.is_sign_negative() {
+        left
+    } else {
+        left + by
+    };
+    let other = n - by * times.floor();
+    times == times.round() || data::near(times, times.round()) || left != other && !data::near(left, other)
 }
 fn numeric(name: &str, args: &[Input]) -> Result<Data> {
     if !is_known_scalar(name) {
@@ -160,9 +176,9 @@ fn numeric(name: &str, args: &[Input]) -> Result<Data> {
             };
             match v {
                 Data::Fault(c) => return Ok(Data::Fault(c)),
-                other => match other.number() {
+                other => match other.amount() {
                     Ok(n) => out.push(n),
-                    Err(_) => return Ok(Data::Fault("#VALUE!")),
+                    Err(fault) => return Ok(fault),
                 },
             }
         }
@@ -180,20 +196,14 @@ fn numeric(name: &str, args: &[Input]) -> Result<Data> {
         "TRUNC" => {
             let x = values[0];
             let digits = values.get(1).copied().unwrap_or(0.).trunc();
-            let res = if digits > 15. {
-                x
-            } else if digits < -15. {
-                0.
-            } else if digits >= 0. {
-                let scale = 10f64.powi(digits as i32);
-                let shifted = x * scale;
-                if shifted.abs() >= 1e15 {
-                    x
-                } else {
-                    shifted.trunc() / scale
+            let res = if digits >= 0. {
+                // With decimal places this is the same as rounding down, which knows that 4.35 is a little less in binary.
+                match function("ROUNDDOWN", 2)?.apply(&[x, digits]) {
+                    Ok(n) if digits > 0. => n,
+                    _ => x.trunc(),
                 }
             } else {
-                let scale = 10f64.powi((-digits) as i32);
+                let scale = 10f64.powi((-digits).min(308.) as i32);
                 (x / scale).trunc() * scale
             };
             return Data::Num(if res == 0. { 0. } else { res }).check();
@@ -254,9 +264,17 @@ fn numeric(name: &str, args: &[Input]) -> Result<Data> {
         }
         _ => {
             let op = function(name, if aggregate { 1 } else { values.len() })?;
+            if matches!((op, &values[..]), (Action::Mod, [n, by]) if vague_remainder(*n, *by)) {
+                return Err(FfError::invalid(
+                    "It takes the remainder of decimals, which other programs calculate in another way.",
+                ));
+            }
             match op.apply(&values) {
                 Ok(n) => n,
                 Err(_) if matches!(op, Action::Mod | Action::Divide) && values.get(1) == Some(&0.) => {
+                    return Ok(Data::Fault("#DIV/0!"))
+                }
+                Err(_) if matches!(op, Action::Log) && values[0] > 0. && values.get(1) == Some(&1.) => {
                     return Ok(Data::Fault("#DIV/0!"))
                 }
                 Err(_) => return Ok(Data::Fault("#NUM!")),
@@ -266,6 +284,12 @@ fn numeric(name: &str, args: &[Input]) -> Result<Data> {
     Data::Num(n).check()
 }
 pub(super) fn call(name: &str, args: &[Input], late: bool) -> Result<Input> {
+    // These take only some of their arguments. A text that is not understood in another one doesn't matter.
+    let chooses = matches!(name, "IF" | "IFS" | "IFNA" | "IFERROR" | "SWITCH" | "CHOOSE");
+    let asked = if chooses { args.len().min(1) } else { args.len() };
+    if args[..asked].iter().any(Input::unclear) {
+        return Ok(Input::one(Data::Fault(data::UNCLEAR)));
+    }
     let first = || args.first().ok_or_else(bad)?.single();
     let truth = |i: usize| args.get(i).ok_or_else(bad)?.single()?.logical();
     let default = || Input::one(Data::Fault("#N/A"));
@@ -278,8 +302,9 @@ pub(super) fn call(name: &str, args: &[Input], late: bool) -> Result<Input> {
             if matches!(first()?, Data::Fault(_)) {
                 return Ok(args[0].clone());
             }
-            let Ok(cond) = truth(0) else {
-                return Ok(Input::one(Data::Fault("#VALUE!")));
+            let cond = match first()?.truth() {
+                Ok(cond) => cond,
+                Err(fault) => return Ok(Input::one(fault)),
             };
             return if cond {
                 Ok(args[1].clone())
@@ -293,8 +318,9 @@ pub(super) fn call(name: &str, args: &[Input], late: bool) -> Result<Input> {
                 if matches!(cond, Data::Fault(_)) {
                     return Ok(pair[0].clone());
                 }
-                let Ok(yes) = cond.logical() else {
-                    return Ok(Input::one(Data::Fault("#VALUE!")));
+                let yes = match cond.truth() {
+                    Ok(yes) => yes,
+                    Err(fault) => return Ok(Input::one(fault)),
                 };
                 if yes {
                     return Ok(pair[1].clone());
@@ -328,6 +354,9 @@ pub(super) fn call(name: &str, args: &[Input], late: bool) -> Result<Input> {
         "SWITCH" if args.len() >= 3 => {
             let key = first()?;
             for pair in args[1..].as_chunks::<2>().0 {
+                if pair[0].unclear() {
+                    return Ok(pair[0].clone());
+                }
                 if key.order(pair[0].single()?).is_eq() {
                     return Ok(pair[1].clone());
                 }
@@ -353,6 +382,7 @@ pub(super) fn call(name: &str, args: &[Input], late: bool) -> Result<Input> {
                     match &x.items[0] {
                         Data::Num(_) | Data::Date(_) | Data::Bool(_) => n += 1,
                         Data::Text(t) if data::parse_number(t).is_some() => n += 1,
+                        Data::Text(t) if data::perhaps(t) => return Ok(Input::one(data::refused(t))),
                         _ => {}
                     }
                 } else {
@@ -402,7 +432,7 @@ pub(super) fn call(name: &str, args: &[Input], late: bool) -> Result<Input> {
                                 sum += v;
                                 count += 1;
                             }
-                            None => return Ok(Input::one(Data::Fault("#VALUE!"))),
+                            None => return Ok(Input::one(data::refused(t))),
                         },
                     }
                 } else {
@@ -446,7 +476,7 @@ pub(super) fn call(name: &str, args: &[Input], late: bool) -> Result<Input> {
                         Data::Bool(_) | Data::Text(_) if is_scalar => match v {
                             Data::Text(t) => match data::parse_number(t) {
                                 Some(n) => n,
-                                None => return Ok(Input::one(Data::Fault("#VALUE!"))),
+                                None => return Ok(Input::one(data::refused(t))),
                             },
                             _ => return Ok(Input::one(Data::Fault("#VALUE!"))),
                         },

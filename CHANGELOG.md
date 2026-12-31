@@ -5,7 +5,7 @@
 - Save letters as one file per person in a folder, see the result for each, and go on after a stop. Continue an earlier ZIP without doubles.
 - Save your own templates and reusable text. Change a paragraph style once for the whole document.
 - Place words around a picture, edit the details of a Word file, move whole sections, and check a saved copy.
-- Check a whole workbook, trace a cell across all sheets, print charts, put chosen cells back from an earlier file, and check a saved copy. Saved copies have up-to-date results on every sheet.
+- Check a whole workbook, trace a cell across all sheets, print charts, put chosen cells back from an earlier file, and check a saved copy. A saved copy brings the results that your change affects up to date. In Excel files above 32 MB, that covers only the sheets you changed.
 - Count with the name of the sheet when a sheet and the workbook use the same name for different cells. Before, a new formula could show the result for the wrong cells until Excel counted again.
 - Refresh rows of a sheet from a file or from an API answer you sent. Review the difference first, and go back to earlier values.
 - Send work between the studios with one check of its size, and take it back with **Undo sending**.
@@ -19,9 +19,31 @@
 - Keep the recent files list right after renaming many files at once, also when files swap their names.
 - Duplicate a sheet together with the names, print area and repeated titles that belong to it. Before, a formula of the copy could lose its name or use the wrong cells.
 - Open the tabs of your last day again from Home. Nothing opens by itself.
-- Use Browser Reader Mode again on Linux, Mac and Windows. It starts off for new users. Turn it on or off in **Settings → Manage Features**; your choice and saved data stay when you update.
+- Use Browser Reader Mode again on Linux, Mac and Windows. It starts off for new users. Turn it on or off in **Settings → Manage Features**; your choice and saved data stay when you update. After an update straight from 1.3.0 or 1.3.1, where it was on by default, it stays on.
 - Move tabs, API requests and missed words in a scan without dragging. Menus have icons and show their shortcuts. Studios use less height in a small window or at 200 %.
 - The README, website, privacy page, help and Settings now describe QuireHut the same way: one free app for everyday files, with three promises. Each tool has one connection label: **On this computer**, **Connects when you ask** or **Optional connection**. The privacy page lists in one table what connects, when, where to and how to turn it off.
+- Get unsaved picture edits and the fields of an unfinished form back after a crash. Home lists them under **Changes that weren’t saved**. If the original has changed, nothing is applied.
+- Keep attached files when PDFs are merged, inserted or rebuilt as pictures, including the data file of an electronic invoice. When an attached file can’t stay, the result names it.
+- PDF to Word, Excel and text: years in a table heading are no longer added to the column, chapter headings at the top of pages stay in the text, and text above and below a table stays out of it. Scans that lay slightly tilted are read line by line.
+- Type below and beside the data of a spreadsheet. Before, Enter on the last row went back to the same cell and the next word replaced the one before.
+- Calculate formulas that a workbook has no results for, and say which ones stay empty and why.
+- Formulas compare and round numbers more like Excel. Results that a file already has stay as they are, unless your change affects them. Hiding, showing or folding rows updates subtotals that leave hidden rows out.
+- Keep numbers, dates, currency and TRUE or FALSE as such when an edited ODS file is saved. Before, they became text.
+- Letters from a list: a file that is already in the folder or ZIP counts only when it has the words of that person’s letter. Otherwise it stays as it is, and the row says **Not saved**.
+- **Change styles** no longer writes a second style into Word files that keep their styles under other names. Those styles are greyed out.
+- A Word file with very many or very large photos shows as many as fit, and a line says why another one isn’t shown. The saved copy keeps them all.
+- **Check the saved copy** also compares order, notes, links, comments, headers and picture settings, and says what it doesn’t check.
+- Clearing personal details removes every author of a Word file, and sizes such as 10.5 points stay exact in styles and templates.
+- Keep the dates of files in new ZIP files, and give them back when any ZIP or TAR file is unpacked. Before, every file in a new ZIP was dated 1 January 1980.
+- One download for each system: one Windows installer with everything included, one file for Linux, and one for each kind of Mac. The other files of a release are for updates and older installations.
+- Say that a picture is not a video when one is opened in a video tool, instead of calling it damaged.
+- Command line: refuse `-` as the place for results. Before, a folder with that name was made.
+- Refreshing linked rows and going back keep days as days and numbers as numbers. Going back stops when rows were moved, instead of writing into other rows.
+- Putting cells back from an earlier file marks the cells that can’t come back and brings back the rest.
+- API Studio no longer saves a sign-in token as plain text in a project, draft or kept conversation. An older project that holds one still opens; move the token into a secret before you save it.
+- SQL for MySQL writes numbers as text when they are too long for a number column.
+- Copied files with long names open and are backed up. One unusual file in the notebook no longer stops a restore.
+- Clearing the recent list in Computer Care also clears the tabs of your last day, and **Undo clear** brings back both. A file removed from History disappears from Home at once.
 
 ## 1.4.0 · Screen pictures, studios and Computer Care
 

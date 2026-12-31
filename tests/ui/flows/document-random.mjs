@@ -59,6 +59,7 @@ export default async function documentRandom({ home, out, post }) {
     const { wordKeys } = await vite.ssrLoadModule('/src/words/keys.ts');
     const { paragraph, parts, tableBlock } = await vite.ssrLoadModule('/src/words/layout.ts');
     const { pieces } = await vite.ssrLoadModule('/src/words/runs.ts');
+    const { copyReport } = await vite.ssrLoadModule('/src/words/copied.ts');
 
     const { place, selection } = await vite.ssrLoadModule('/src/words/selection.ts');
     // Set only now: Vue looks for a real window while it loads.
@@ -252,6 +253,9 @@ d.save(sys.argv[1])`,
       const [again] = await dialog(file, { do: 'pickFiles', many: false });
       const saved = await read(again.handle);
       assert.deepEqual(saved.blocks.map(seen), e.blocks.value.map(seen), what);
+      // A copy that is right must not be called incomplete. What the writing took out itself is named too.
+      const left = copyReport(e.blocks.value, saved, original).left.filter((line) => !line.endsWith(' of the original'));
+      assert.deepEqual(left, [], what);
       const same = e.blocks.value.map((b, i) => (b.source !== undefined && b === original.blocks[b.source] ? [b.source, i] : null));
       jobs.push([file, same.filter(Boolean), what]);
     }

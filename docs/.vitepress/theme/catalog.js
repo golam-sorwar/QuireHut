@@ -16,8 +16,6 @@ export const longDate = date => {
   return `${day} ${months[month - 1]} ${year}`
 }
 export const RELEASE_DATE = longDate(PUBLISHED_AT)
-export const HAS_WINDOWS_STANDARD = Boolean(release.assets?.['QuireHut-windows-x64-standard-setup.exe'])
-export const HAS_LINUX_SETUP = Boolean(release.assets?.['QuireHut-linux-x64-setup.tar.gz'])
 
 export function compareSemver(a, b) {
   const pa = String(a || '0.0.0').replace(/^v/, '').split('.').map(n => Number(n) || 0)
@@ -833,9 +831,7 @@ export const platformSupport = [
     anchor: '#download-windows',
     os: 'Windows 10 or 11',
     cpu: '64-bit (x64)',
-    packages: HAS_WINDOWS_STANDARD
-      ? `Standard (.exe, ${release.assets['QuireHut-windows-x64-standard-setup.exe'].size}) or Full offline (.exe, ${release.assets['QuireHut-windows-x64-setup.exe'].size})`
-      : `Full offline (.exe, ${release.assets['QuireHut-windows-x64-setup.exe']?.size || ''})`,
+    packages: `One installer (.exe, ${release.assets['QuireHut-windows-x64-setup.exe']?.size || ''})`,
     extras: 'Nothing else for PDFs, pictures, text recognition and video. LibreOffice is only needed for old .doc, .xls and .ppt files.',
     permissions: 'Windows may say that the publisher is unknown, because the installer is not signed yet. Check the file first.',
     differences: 'Scan with the program of your scanner, then open the file here. Recording computer sound or a part of the screen has not been tried on a real Windows computer yet. HEIC photos open when Windows can read them.'
@@ -857,12 +853,8 @@ export const platformSupport = [
     anchor: '#download-linux',
     os: 'Ubuntu 24.04+, Debian 13+ or recent x64 Linux',
     cpu: '64-bit (x64)',
-    packages: [
-      `.deb (${release.assets['QuireHut-linux-x64.deb']?.size || ''})`,
-      `AppImage (${release.assets['QuireHut-linux-x64.AppImage']?.size || ''})`,
-      HAS_LINUX_SETUP ? `optional setup .tar.gz (${release.assets['QuireHut-linux-x64-setup.tar.gz'].size})` : ''
-    ].filter(Boolean).join(', '),
-    extras: 'Scanning needs SANE. Screen recording needs the GStreamer “bad” and “libav” plug-ins. The optional .tar.gz needs GTK 3 and Python 3 (PyGObject).',
+    packages: `AppImage (${release.assets['QuireHut-linux-x64.AppImage']?.size || ''})`,
+    extras: 'Scanning needs SANE. Screen recording needs the GStreamer “bad” and “libav” plug-ins.',
     permissions: 'Allow the AppImage to run under Properties. The system asks before the screen is recorded.',
     differences: 'Linux has had the most testing by hand. A screen recording needs Repair before you edit it. Recording computer sound or only a part of the screen is not available. HEIC photos open when the system can read them.'
   }

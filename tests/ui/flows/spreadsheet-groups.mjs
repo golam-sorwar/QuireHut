@@ -33,7 +33,13 @@ b.save(sys.argv[1])`,
   const button = (name) => grid.getByRole('button', { name, exact: true, disabled: false });
   const shown = async (rows) => {
     const names = grid.getByRole('rowheader');
-    const now = async () => (await names.allInnerTexts()).map((t) => t.trim()).join(' ');
+    // Empty rows follow the last row of the sheet.
+    const last = Number(rows.split(' ').at(-1));
+    const now = async () =>
+      (await names.allInnerTexts())
+        .map((t) => t.trim())
+        .filter((t) => !(Number(t) > last))
+        .join(' ');
     // The rows of before stay until the change is finished.
     await pane.locator('[role=grid]:not([inert])').waitFor();
     for (let i = 0; i < 100 && (await now()) !== rows; i++) await page.waitForTimeout(50);

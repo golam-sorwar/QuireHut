@@ -2299,6 +2299,14 @@ mod tests {
         fs::write(&empty, b"").unwrap();
         assert!(matches!(Source::read(&empty), Err(FfError::Damaged { .. })));
 
+        // A photo is not damaged, it is in the wrong tool.
+        for name in ["photo.jpg", "photo.png"] {
+            let photo = tmp.path().join(name);
+            image::RgbImage::new(64, 48).save(&photo).unwrap();
+            let e = Source::read(&photo).unwrap_err();
+            assert!(matches!(e, FfError::UnsupportedFormat { .. }), "{name}: {e}");
+        }
+
         // Leading-dash + colon + brackets filename is safely resolved to an absolute path and transcoded.
         let tricky = clip(tmp.path(), "-leading:colon [1].mkv", (123, 77), 1, 1);
         let probed = probe(&tricky).unwrap();

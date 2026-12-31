@@ -1,7 +1,9 @@
 //! Reuse the bounded readers for structured data, extracted PDF tables and OpenDocument.
 use super::{
     look, missing,
-    store::{limit, Row, Span, Store, BOOLEAN, DATE, MAX_COLUMNS, MAX_ROWS, MAX_SPANS, NUMBER, PREVIEW, REVIEW, TEXT},
+    store::{
+        limit, Row, Span, Store, BOOLEAN, DATE, ERROR, MAX_COLUMNS, MAX_ROWS, MAX_SPANS, NUMBER, PREVIEW, REVIEW, TEXT,
+    },
     MAX_BYTES,
 };
 use crate::{
@@ -9,7 +11,7 @@ use crate::{
         ink::Ink,
         ods,
         pack::{tree, Pack, Step},
-        sheet::{Sheet, Value},
+        sheet::{Sheet, Stored, Value},
     },
     data, office,
 };
@@ -20,8 +22,25 @@ use std::{collections::HashMap, io::Read};
 pub(super) struct Imported {
     styles: HashMap<(usize, usize), usize>,
     expressions: HashMap<(usize, usize), String>,
+    /// Stored values that differ from the words of their cells, and the number of their format.
+    values: HashMap<(u32, u16), (Span, u16)>,
+    /// Excel formats of the values. The first one is for cells without a format.
+    pub codes: Vec<String>,
 }
 impl Imported {
+    #[inline]
+    pub fn stored<'a>(&self, row: usize, col: usize, bytes: &'a str) -> Option<&'a str> {
+        if self.values.is_empty() {
+            return None;
+        }
+        let (span, _) = self.values.get(&(row as u32, col as u16))?;
+        Some(span.text(bytes))
+    }
+    pub fn code(&self, row: usize, col: usize) -> usize {
+        self.values
+            .get(&(row as u32, col as u16))
+            .map_or(0, |(_, code)| usize::from(*code))
+    }
     pub fn look(&self, row: usize, col: usize) -> usize {
         *self.styles.get(&(row, col)).unwrap_or(&0)
     }
@@ -205,6 +224,16 @@ fn linked_tables(bytes: &[u8]) -> bool {
     linked
 }
 
+/// A number with all of its digits, which can be read again without a change.
+fn digits(n: f64) -> String {
+    let text = n.to_string();
+    if text.len() > 24 {
+        format!("{n:e}")
+    } else {
+        text
+    }
+}
+
 pub(super) fn ods(input: impl Read, name: &str, sheet: &str, preview: bool) -> Result<Store> {
     let bytes = bytes(input)?;
     let macros = office::check_archive(&bytes)?;
@@ -252,6 +281,9 @@ pub(super) fn ods(input: impl Read, name: &str, sheet: &str, preview: bool) -> R
         .or_else(|| source.cells.keys().next().map(|(r, _)| *r))
         .unwrap_or(0);
     let mut styles = HashMap::new();
+    let mut usual = false;
+    let mut codes = HashMap::from([(String::new(), 0)]);
+    s.imported.codes.push(String::new());
     let mut cells = source.cells.into_iter().peekable();
     for row in 0..count {
         let start = s.spans.len();
@@ -261,10 +293,17 @@ pub(super) fn ods(input: impl Read, name: &str, sheet: &str, preview: bool) -> R
         });
         while let Some(((_, col), cell)) = cells.next_if(|((r, _), _)| *r == row) {
             let text = cell.text.iter().map(|(t, _)| t.as_str()).collect::<String>();
-            let kind = match cell.value {
-                Value::Number(..) => NUMBER,
-                Value::Other => BOOLEAN,
-                _ => TEXT,
+            let kind = match cell.kept.as_deref().map(|k| &k.value) {
+                Some(Stored::Number(_)) => NUMBER,
+                Some(Stored::Date(_)) => DATE,
+                Some(Stored::Boolean(_)) => BOOLEAN,
+                Some(Stored::Error(_)) => ERROR,
+                // An error that Excel has no name for is still none that a formula may use as text.
+                None => match cell.value {
+                    Value::Number(..) => NUMBER,
+                    Value::Other => BOOLEAN,
+                    _ => TEXT,
+                },
             };
             let id = look(&cell, &mut styles, &mut s.sheet.looks)?;
             if id != 0 {
@@ -278,7 +317,34 @@ pub(super) fn ods(input: impl Read, name: &str, sheet: &str, preview: bool) -> R
                 s.spans.resize(start + col, Span::default());
                 push(&mut s, &text, kind)?
             }
+            if let Some(kept) = cell.kept.as_deref() {
+                usual |= kept.usual;
+                let raw = match &kept.value {
+                    Stored::Number(n) | Stored::Date(n) => digits(*n),
+                    Stored::Boolean(on) => u8::from(*on).to_string(),
+                    Stored::Error(name) => name.clone(),
+                };
+                let next = codes.len();
+                let code = *codes.entry(kept.code.clone()).or_insert(next);
+                if code == s.imported.codes.len() {
+                    // More formats than Excel keeps would be a damaged file.
+                    if code > 4_000 {
+                        return Err(limit());
+                    }
+                    s.imported.codes.push(kept.code.clone());
+                }
+                if raw != text || code != 0 {
+                    let span = Span::new(s.bytes.len(), raw.len(), kind)?;
+                    s.bytes.push_str(&raw);
+                    s.imported.values.insert((row as u32, col as u16), (span, code as u16));
+                }
+            }
         }
+    }
+    if usual {
+        s.summary.notices.push(
+            "Some number formats have no equal in Excel. A saved copy shows those values in the usual format.".into(),
+        );
     }
     Ok(s)
 }

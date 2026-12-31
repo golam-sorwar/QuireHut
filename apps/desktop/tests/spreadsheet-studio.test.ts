@@ -295,7 +295,9 @@ describe('Spreadsheet Studio', () => {
     const { w } = screen([{ ...opened, name: 'campus.csv' }]);
     await flushPromises();
     expect(w.get('.status-bar').text()).toContain('2 rows');
-    expect(w.findAll('[role=rowheader]').map((header) => header.text())).toEqual(['1', '2', '4']);
+    // The empty rows after the last one go on with its number, and are no records.
+    const numbers = w.findAll('[role=rowheader]').map((header) => header.text());
+    expect(numbers.slice(0, 5)).toEqual(['1', '2', '4', '5', '6']);
   });
   it('rejects late replies from a previous sheet', async () => {
     let release!: (sheet: unknown) => void;

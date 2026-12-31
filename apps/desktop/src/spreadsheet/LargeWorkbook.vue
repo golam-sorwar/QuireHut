@@ -100,6 +100,7 @@ import FileSettings from './FileSettings.vue';
 import { isUsual, kept as asKept, readNumbers, showCell, sample, showNumber, written, type Numbers } from './numbers';
 import SlicerStrip from './SlicerStrip.vue';
 import { MOST_SLICERS, type Slicer } from './slicers';
+import { columnsAfter, ROOM, rowsAfter } from './room';
 import { said, type Filter, type Sort, type WrittenView } from './views';
 
 interface Meta {
@@ -214,6 +215,10 @@ interface Seen {
   open?: boolean;
   /** Whether it was left open for that. */
   loose?: boolean;
+  /** Why a formula without a saved result could not be calculated. */
+  empty?: string | null;
+  /** Whether the result was calculated on opening, because the file has none. */
+  made?: boolean;
 }
 const detail = shallowRef<Seen>(),
   stats = shallowRef<{ count: number; sum: number | null; average: number | null }>();
@@ -223,6 +228,27 @@ const headings = computed(() => labels.value.map((letter, i) => meta.value?.head
 const totalRows = ref(0);
 const selected = computed(() => range.value.firstColumn);
 const labels = computed(() => meta.value?.sourceColumns.map(columnName) ?? []);
+/** How far the person went past the data. The empty rows and columns reach at least that far. */
+const asked = ref({ rows: 0, columns: 0 });
+const typable = computed(() => (editable.value && !partial.value ? state.value?.after : undefined) ?? undefined);
+const room = computed(() => {
+  const { rows = 0, columns = 0 } = meta.value ?? {},
+    after = typable.value;
+  return {
+    rows: after && !hasFilterOrSort.value ? rowsAfter(after, Math.max(ROOM.rows, asked.value.rows - rows)) : 0,
+    columns: after ? columnsAfter(after, Math.max(ROOM.columns, asked.value.columns - columns)) : [],
+  };
+});
+/** Every column that is shown, also the empty ones after the data. */
+const shownColumns = computed(() => [...(meta.value?.sourceColumns ?? []), ...room.value.columns]);
+const letters = computed(() => shownColumns.value.map(columnName));
+/** The letters of every column that can be reached, for an address that was typed. */
+const reachable = computed(() => [...labels.value, ...(typable.value ? columnsAfter(typable.value).map(columnName) : [])]);
+/** Shows the empty rows and columns until this cell. */
+async function reach(row: number, column: number) {
+  asked.value = { rows: Math.max(asked.value.rows, row), columns: Math.max(asked.value.columns, column) };
+  await nextTick();
+}
 const sortHere = computed(() => sort.value.find((s) => s.col === selected.value));
 watch([selected, sort], () => (numeric.value = sortHere.value?.number ?? false));
 const sortOrder = computed(() =>
@@ -262,6 +288,7 @@ const editor = windowEditor({
   ask,
   sheet: () => opened.value,
   numbers: () => numbers.value,
+  filtered: () => hasFilterOrSort.value,
   allowed: () => !!meta.value && !partial.value && !original.value.some((s) => s.hidden && s.name === opened.value),
   replaced: (file) => emit('replaced', file),
   copied: (file) => (copyMade.value = file),
@@ -285,11 +312,16 @@ const editor = windowEditor({
     ++readId;
     pendingView = pendingSelection = false;
     clearTimeout(timer);
+    // A filter goes with its column.
+    const gone = (rule: { col: number }) => data.columns !== undefined && rule.col > data.columns;
+    if (filters.value.some(gone)) filters.value = filters.value.filter((f) => !gone(f));
+    if (sort.value.some(gone)) sort.value = sort.value.filter((s) => !gone(s));
+    // A column that only came at the end, or went there, leaves the others as they are.
+    const differs = (next?: number[], now: number[] = []) => !!next && next.some((n, i) => i < now.length && n !== now[i]);
     const colsChanged =
-      (data.columns !== undefined &&
-        (data.columns !== meta.value.columns ||
-          (data.sourceColumns !== undefined && data.sourceColumns.join(',') !== meta.value.sourceColumns.join(',')))) ||
-      (data.widths !== undefined && data.widths.join(',') !== meta.value.widths.join(','));
+      differs(data.sourceColumns, meta.value.sourceColumns) ||
+      differs(data.widths, meta.value.widths) ||
+      (!data.sourceColumns && data.columns !== undefined && data.columns !== meta.value.columns);
     meta.value = {
       ...meta.value,
       rows: data.rows,
@@ -358,9 +390,9 @@ function endOf(row: number) {
 const unread = 'The selected rows are still being read. Try again in a moment.';
 function currentLayoutCoords() {
   const r = endOf(range.value.firstRow);
-  const c = meta.value?.sourceColumns[range.value.firstColumn - 1] ?? 0;
+  const c = shownColumns.value[range.value.firstColumn - 1] ?? 0;
   const lastR = endOf(range.value.lastRow);
-  const lastC = meta.value?.sourceColumns[range.value.lastColumn - 1] ?? c;
+  const lastC = shownColumns.value[range.value.lastColumn - 1] ?? c;
   return { r, c, lastR, lastC };
 }
 /** The groups are drawn where the rows are in the order of the file. */
@@ -372,11 +404,11 @@ function rowRail(row: number) {
   if (!g || !at) return;
   // A row above that is not loaded yet can't have hidden rows after it that would need a button here.
   const previous = row > 1 ? Number(rowLabel(row - 1)) || at - 1 : 0;
-  return railOf(g.rows, g.before[0], at, previous, row < meta.value!.rows ? at + 1 : undefined);
+  return railOf(g.rows, g.before[0], at, previous, row < meta.value!.rows + room.value.rows ? at + 1 : undefined);
 }
 function columnRail(column: number) {
   const g = groups.value,
-    all = meta.value?.sourceColumns ?? [];
+    all = shownColumns.value;
   const at = all[column - 1];
   if (g?.columns.length && at) return railOf(g.columns, g.before[1], at, all[column - 2] ?? 0, all[column]);
 }
@@ -487,7 +519,7 @@ async function insertFunction(name: string) {
     error.value = unread;
     return;
   }
-  const at = (r: number, column: number) => labels.value[column - 1]! + endOf(r);
+  const at = (r: number, column: number) => letters.value[column - 1]! + endOf(r);
   const text = '=' + name + '(' + (from <= to ? at(from, c) + ':' + at(to, lastColumn) + ')' : '');
   grid.value?.select(row, c);
   await nextTick();
@@ -656,6 +688,7 @@ function store(data: Data, cols: number[]) {
   if (data.data.length && data.data[0]?.row === 1) {
     const sample = fit(data.data.slice(0, 48).map((r) => r.values));
     for (const [i, c] of cols.entries()) {
+      if (meta.value && c > meta.value.columns) break;
       const width = sample[i] ?? 60;
       if (width > (fitted.value[c - 1] ?? 0)) fitted.value[c - 1] = width;
     }
@@ -669,7 +702,10 @@ async function refreshCells() {
   const id = windowId,
     serial = version;
   try {
-    const { rows, columns } = want;
+    // The rows of a filter can be fewer than those that were on the screen until now.
+    const past = meta.value.rows + room.value.rows,
+      rows = want.rows.filter((r) => !(r > past)),
+      columns = want.columns.filter((c) => c <= shownColumns.value.length);
     if (!rows.length || !columns.length) return;
     // The numbers of the charts change only with the sheet, not while it is scrolled.
     const now = excelFile.value && !partial.value ? [opened.value, state.value?.revision].join() : '';
@@ -726,7 +762,7 @@ function shown(r: number, c: number) {
 }
 function layoutRule(op: string, r: number, c: number) {
   const row = Number(rowLabel(r)),
-    column = meta.value?.sourceColumns[c - 1];
+    column = shownColumns.value[c - 1];
   if (!column || !row) return;
   // The newest one counts.
   return state.value?.steps?.findLast(
@@ -849,7 +885,9 @@ function look(r: number, c: number) {
   // A new workbook keeps the font of the application until one is chosen.
   const pixels = fresh.value && !local?.size ? undefined : design.pixels,
     font = fresh.value ? local?.font : design.font,
-    align = fresh.value ? local?.align : design.align;
+    // An empty cell of a workbook has the look of a text. A number that is typed in it stands on the right like the others.
+    typedNumber = excelFile.value && style?.[0] === 'number' && style[1] === 0,
+    align = fresh.value || typedNumber ? local?.align : design.align;
   return {
     textAlign:
       align === 'left' || align === 'right' || align === 'center'
@@ -877,8 +915,8 @@ const address = computed(() => {
   const a = endOf(r),
     b = endOf(rr);
   if (!a || !b) return '';
-  const start = labels.value[c - 1]! + a;
-  return r === rr && c === cc ? start : start + ':' + labels.value[cc - 1] + b;
+  const start = letters.value[c - 1]! + a;
+  return r === rr && c === cc ? start : start + ':' + letters.value[cc - 1] + b;
 });
 const formula = computed(() =>
   detail.value?.cell?.formula
@@ -899,7 +937,7 @@ const named = computed(() => {
 function marked(r: number, c: number): string | undefined {
   if (!named.value.length) return;
   const row = Number(rowLabel(r)),
-    column = meta.value?.sourceColumns[c - 1];
+    column = shownColumns.value[c - 1];
   if (!row || !column) return;
   const hit = named.value.find(({ area: [a, b, d, e] }) => row >= a && row <= d && column >= b && column <= e);
   if (!hit) return;
@@ -913,6 +951,7 @@ function marked(r: number, c: number): string | undefined {
 const trouble = computed(() => (draft.value ? undefined : explained(detail.value?.cell?.text ?? '')));
 const lines = computed(() => formula.value.split(/\r\n?|\n/, 3).length);
 const earlier = 'This may be an earlier result. Choose Calculate now in the Data menu.';
+const madeBefore = 'This was calculated before the last change, and the file has no result. Check it in Excel.';
 /** Why the way of calculating can't be changed here. */
 const noMode = computed(() => {
   if (!excelFile.value) return 'Only an Excel file keeps how it is calculated. Formulas here are always calculated.';
@@ -935,7 +974,7 @@ async function showSelection() {
   stats.value = undefined;
   lastSource.value = 0;
   const token = ++readId;
-  if (!meta.value?.rows || busy.value) return;
+  if (!meta.value || !(meta.value.rows || room.value.rows) || busy.value) return;
   const a = range.value;
   try {
     const info = await ask<Seen>('cell', {
@@ -957,7 +996,12 @@ async function showSelection() {
     if (token === readId && alive) fail(e);
   }
 }
-watch(range, () => {
+watch(range, ({ lastRow, lastColumn }) => {
+  const { rows, columns } = room.value;
+  // The end of the empty rows moves on when somebody gets there.
+  if (rows && lastRow >= meta.value!.rows + rows) asked.value = { ...asked.value, rows: lastRow + ROOM.rows };
+  if (columns.length && lastColumn >= shownColumns.value.length)
+    asked.value = { ...asked.value, columns: lastColumn + ROOM.columns };
   detail.value = undefined;
   stats.value = undefined;
   lastSource.value = 0;
@@ -1020,6 +1064,7 @@ async function present(name: string) {
   filters.value = [];
   sort.value = [];
   range.value = { firstRow: 1, lastRow: 1, firstColumn: 1, lastColumn: 1 };
+  asked.value = { rows: 0, columns: 0 };
   partial.value = true;
   try {
     const preview = await ask<Meta>('preview');
@@ -1100,10 +1145,12 @@ async function navigate(place: Place & { tool?: string }) {
   if (place.sheet && place.sheet !== opened.value && !/\.[ct]sv$/i.test(props.file.name)) return void open(place.sheet);
   pending = undefined;
   const at = async (address: string) => {
-    const target = gridCell(address, labels.value);
+    const target = gridCell(address, reachable.value);
     if (!target?.column) return;
     const row = await position(target.source);
-    if (row) return [row, target.column] as const;
+    if (!row) return;
+    await reach(row, target.column);
+    return [row, target.column] as const;
   };
   try {
     const [from, to] = place.cells.split(':');
@@ -1171,6 +1218,10 @@ function apply(next: Filter[], ordering: Sort[], done?: () => void) {
   // What is being typed belongs to the row it began in. Another order would give that place to another record.
   if (draft.value) {
     message.value = 'Finish the current cell first.';
+    return;
+  }
+  if ([...next, ...ordering].some((rule) => rule.col > (meta.value?.columns ?? 0))) {
+    message.value = 'This column is empty. Select one with data first.';
     return;
   }
   void action('Applying view…', async () => {
@@ -1394,7 +1445,7 @@ async function remember(a: typeof range.value) {
   if (!data) return;
   copied.value = {
     address: from,
-    columns: columns.map((c) => meta.value!.sourceColumns[c - 1]!),
+    columns: columns.map((c) => shownColumns.value[c - 1]!),
     widths: columns.map((c) => resolvedWidths.value[c - 1] || 120),
     rows: data.data.map((row) => ({
       source: row.source,
@@ -1506,9 +1557,11 @@ async function pasteSpecial(part: Part, turned: boolean) {
       const at = { row: range.value.firstRow, column: range.value.firstColumn };
       const [down, right] = [from.rows.length, from.columns.length];
       const rows = sequence(at.row, turned ? right : down),
-        columns = meta.value?.sourceColumns.slice(at.column - 1, at.column - 1 + (turned ? down : right)) ?? [];
-      if (rows.at(-1)! > (meta.value?.rows ?? 0) || columns.length < (turned ? down : right))
-        throw Error('The cells do not fit here. Add rows or columns first.');
+        wide = turned ? down : right;
+      await reach(rows.at(-1)!, at.column + wide - 1);
+      const columns = shownColumns.value.slice(at.column - 1, at.column - 1 + wide);
+      if (rows.at(-1)! > (meta.value?.rows ?? 0) + room.value.rows || columns.length < wide)
+        throw Error('The cells do not fit here. Clear the filter and the sorting, or choose a cell further up.');
       // Hidden and filtered rows are not in the grid, so the file says which rows these are.
       const there = await ask<Data>('window', { rows, columns: [at.column] });
       if (there?.data.length !== rows.length) throw Error('The cells changed meanwhile. Try again.');
@@ -2050,8 +2103,9 @@ void open(pending?.sheet);
       :grid="grid"
       :selection="range"
       :address="address"
-      :labels="labels"
+      :labels="reachable"
       :position="position"
+      :reach="reach"
       @close="tool = undefined"
     />
     <div class="row info" role="status" v-if="editor.progress.value">
@@ -2132,9 +2186,11 @@ void open(pending?.sheet);
         in the ODS file.
       </div>
       <div v-if="trouble" class="info" role="status">{{ trouble }}</div>
-      <div v-if="noResult" class="info" role="status">This formula has no saved result.</div>
+      <div v-if="noResult" class="info" role="status">
+        {{ detail?.empty ? 'This formula stays empty. ' + detail.empty : 'This formula has no saved result.' }}
+      </div>
       <div v-else-if="detail?.cell?.formula != null && detail.cell.doubtful" class="info" role="status">
-        {{ state?.waiting ? earlier : 'Showing the saved result. Check this formula in Excel.' }}
+        {{ state?.waiting ? earlier : detail.made ? madeBefore : 'Showing the saved result. Check this formula in Excel.' }}
       </div>
       <div v-if="fileNotices.warning" class="info" role="status">
         <strong v-if="!state?.changes && !draft">{{ fileNotices.found }}</strong>
@@ -2167,13 +2223,15 @@ void open(pending?.sheet);
           @apply="(next) => apply(next, sort, () => strip?.focus())"
         />
         <WorkGrid
-          v-if="meta.rows && meta.columns"
+          v-if="(meta.rows && meta.columns) || (room.rows && room.columns.length)"
           :key="opened"
           ref="grid"
           :rows="meta.rows"
           :columns="meta.columns"
+          :room-rows="room.rows"
+          :room-columns="room.columns.length"
           :row-label="rowLabel"
-          :column-label="(c) => labels[c - 1]!"
+          :column-label="(c) => letters[c - 1]!"
           :label="meta.name"
           :cell="shown"
           :next-filled="nextFilled"
@@ -2456,9 +2514,9 @@ void open(pending?.sheet);
           :selection="range"
           :address="address"
           :source="endOf(range.firstRow)"
-          :column="meta.sourceColumns[range.firstColumn - 1] ?? 0"
+          :column="shownColumns[range.firstColumn - 1] ?? 0"
           :source-last="endOf(range.lastRow)"
-          :column-last="meta.sourceColumns[range.lastColumn - 1] ?? 0"
+          :column-last="shownColumns[range.lastColumn - 1] ?? 0"
           :filtered="!!(sort.length || filters.length)"
           :locked="locked || !!draft"
           :streaming="isStreaming"
@@ -2515,7 +2573,7 @@ void open(pending?.sheet);
             </button>
           </form>
           <div v-else class="stack">
-            <strong>Column {{ labels[selected - 1] }}</strong>
+            <strong>Column {{ letters[selected - 1] }}</strong>
             <label
               >Condition<select v-model="op" class="input">
                 <option value="equals">Equals</option>

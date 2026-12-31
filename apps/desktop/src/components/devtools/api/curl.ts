@@ -11,7 +11,7 @@ async function read(text: string, known: readonly string[]) {
   if (text.length > 2 << 20) throw Error();
   const data = (await call('runTool', { kind: 'api.import', handles: [], params: { text } })) as Collection;
   const request = data.project.requests[0];
-  if (!request || projectProblem(data.project, known)) throw Error();
+  if (!request || projectProblem(data.project, known, true)) throw Error();
   return { request, variables: data.project.environments.flatMap((e) => e.variables), notes: data.warnings };
 }
 

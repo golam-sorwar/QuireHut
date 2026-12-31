@@ -38,6 +38,7 @@ mod rules;
 pub(crate) mod shared;
 mod slicers;
 mod structure;
+pub(super) use calculate::missing_results;
 use calculate::Data;
 pub(crate) use structure::{
     references, shift_break, shift_cf, shift_condition, shift_formula_changes, shift_rect, shift_validations, shifts,
@@ -46,9 +47,13 @@ pub(crate) use structure::{
 #[cfg(test)]
 mod advanced_tests;
 #[cfg(test)]
+mod excel_tests;
+#[cfg(test)]
 mod foreign_tests;
 #[cfg(test)]
 mod picture_tests;
+#[cfg(test)]
+mod results_tests;
 #[cfg(test)]
 mod rules_tests;
 mod statistics;
@@ -61,8 +66,11 @@ mod tests;
 mod views;
 #[cfg(test)]
 mod views_tests;
+pub(super) use calculate::has_parts;
 type Coord = (usize, usize);
 type Entries = BTreeMap<Coord, Value>;
+/// How often formulas that fill cells on several sheets are calculated for each other.
+const FILLS: usize = 4;
 /// A sheet with its edits and the results expected in the saved copy.
 type SavedSheet = (String, BTreeMap<Coord, Edit>, HashMap<Coord, Data>);
 const NS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
@@ -257,9 +265,11 @@ fn cell_xml(src: &str, old: Option<El>, e: &Edit, value: Option<&Data>, looks: &
         }
     } else if let Some(c) = old {
         let inner = inside(src, c)?;
-        if let (Some(v), Some(n)) = (c.kid("v"), value) {
+        let place = c.kid("v").map(|v| v.range());
+        // A formula without a result gets one right behind it.
+        let place = place.or_else(|| c.kid("f").map(|f| f.range().end..f.range().end));
+        if let (Some(span), Some(n)) = (place, value) {
             let at = c.range().start + src[c.range()].find('>').ok_or_else(unsupported)? + 1;
-            let span = v.range();
             attrs.push(("t", n.xlsx_type()));
             patch(
                 inner,
@@ -441,14 +451,28 @@ fn update_sheet(
         ));
         changes.push((dim.range(), format!(r#"<dimension ref="A1:{end}"/>"#)));
     }
-    for (n, r) in &rows {
+    changes.extend(results_of(src, root, edits, results, styles)?);
+    patch(src, changes)
+}
+/// The formulas of a sheet with another result than the file has, as they are written.
+fn results_of(
+    src: &str,
+    root: El,
+    edits: &BTreeMap<Coord, Edit>,
+    results: &HashMap<Coord, Data>,
+    styles: &mut styles::Styles,
+) -> Result<Vec<(std::ops::Range<usize>, String)>> {
+    let mut changes = Vec::new();
+    let mut row = 0;
+    for r in root.kid("sheetData").ok_or_else(unsupported)?.kids("row") {
+        row = row_number(r, row)?;
         let mut col = 0;
         for c in r.kids("c") {
-            col = column_number(c, *n, col)?;
-            if edits.contains_key(&(*n, col)) {
+            col = column_number(c, row, col)?;
+            if edits.contains_key(&(row, col)) {
                 continue;
             }
-            if let Some(value) = results.get(&(*n, col)) {
+            if let Some(value) = results.get(&(row, col)) {
                 let stale = match c.kid("v") {
                     Some(old) => {
                         old.text().unwrap_or("") != value.cache()?
@@ -458,7 +482,7 @@ fn update_sheet(
                 };
                 if stale {
                     let edit = Edit {
-                        row: *n,
+                        row,
                         column: col,
                         ..Default::default()
                     };
@@ -467,7 +491,7 @@ fn update_sheet(
             }
         }
     }
-    patch(src, changes)
+    Ok(changes)
 }
 
 // Reopen the private file and compare every unmodified part, including parts
@@ -654,6 +678,51 @@ fn prepare(
 ) -> Result<Value> {
     prepare_with(bytes, name, params, block, Media::default(), out)
 }
+/// The cells that typed formulas fill besides their own, when formulas on several sheets can read them.
+fn filled_elsewhere(
+    book: &mut Book,
+    index: &str,
+    sheets: &BTreeMap<String, BTreeMap<Coord, Edit>>,
+    changed: &HashMap<String, String>,
+    known: calculate::Outside,
+) -> Result<HashMap<String, HashMap<Coord, Data>>> {
+    let formula = |e: &&Edit| e.kind.as_deref() == Some("formula");
+    let typed: Vec<_> = sheets.iter().filter(|(_, e)| e.values().any(|e| formula(&e))).collect();
+    let mut filled = HashMap::new();
+    let mut all = typed.iter().flat_map(|(_, edits)| edits.values()).filter(formula);
+    if typed.len() < 2 || !all.any(|e| e.value.contains('!')) {
+        return Ok(filled);
+    }
+    for _ in 0..FILLS {
+        let mut now = HashMap::new();
+        for (sheet, _) in &typed {
+            let Some((_, path)) = book.sheets.iter().find(|(s, _)| s.name == **sheet).cloned() else {
+                continue;
+            };
+            let xml = metadata::part(book, changed, &path)?;
+            let known = calculate::Outside {
+                filled: &filled,
+                ..known
+            };
+            let report = calculate::evaluate(book, sheet, &xml, index, sheets, changed, known);
+            // What can't be calculated is said when the sheet is written.
+            if let Some(report) = report.ok().filter(|r| !r.children.is_empty()) {
+                now.insert((*sheet).clone(), report.children);
+            }
+        }
+        if now == filled {
+            break;
+        }
+        filled = now;
+    }
+    Ok(filled)
+}
+fn lacks_results(book: &mut Book, changed: &HashMap<String, String>) -> bool {
+    book.sheets.clone().iter().any(|(_, path)| match changed.get(path) {
+        Some(text) => calculate::lacks(text),
+        None => read_text(book, path).is_ok_and(|text| calculate::lacks(&text)),
+    })
+}
 fn prepare_with(
     bytes: &[u8],
     name: &str,
@@ -748,7 +817,14 @@ fn prepare_with(
         .filter_map(|(sheet, ops)| Some((sheet.clone(), metadata::new_name(ops)?.to_owned())))
         .collect();
     let moved = !movements.is_empty();
+    let mut origin = None;
     if moved {
+        let changes = |ops: &Vec<_>| {
+            let changes = ops.iter().filter_map(|op| metadata::movement(op).transpose());
+            changes.collect::<Result<Vec<_>>>()
+        };
+        let moves = movements.iter().map(|(sheet, ops)| Ok((sheet.clone(), changes(ops)?)));
+        origin = calculate::origin(&mut book, &index, &moves.collect::<Result<Vec<_>>>()?)?;
         for (_, path) in book.sheets.clone() {
             if let Some(text) = shared::apart(&read_text(&mut book, &path)?)? {
                 changed.insert(path, text);
@@ -756,12 +832,29 @@ fn prepare_with(
         }
     }
     let (mut removed, shifted) = metadata::apply(&mut book, &mut changed, movements)?;
-    let first_names = calculate::names(&index, None)?;
     let index = changed.get(&main).cloned().unwrap_or(index);
     // Only a saved copy needs the results of the other sheets. While somebody works they are read when they are opened.
-    let counts = moved || sheets.values().flat_map(|e| e.values()).any(|e| e.kind.is_some());
-    let mut before = out.filter(|_| counts).map(|_| changed.clone());
+    let mut counts = moved || sheets.values().flat_map(|e| e.values()).any(|e| e.kind.is_some());
+    // Some formulas leave out the rows that nobody sees.
+    let mut hidden = calculate::Hidden::new();
+    for (sheet, steps) in &overlays {
+        let Some((_, path)) = book.sheets.iter().find(|(s, _)| s.name == *sheet).cloned() else {
+            continue;
+        };
+        if let Some(rows) = metadata::hidden_rows(&metadata::part(&mut book, &changed, &path)?, steps)? {
+            hidden.insert(sheet.clone(), rows);
+        }
+    }
+    if !hidden.is_empty() && !counts {
+        for (_, path) in book.sheets.clone() {
+            counts |= has_parts(&metadata::part(&mut book, &changed, &path)?);
+        }
+    }
+    // Formulas that the file has no result for get one in every copy.
+    let lacking = out.is_some() && !counts && lacks_results(&mut book, &changed);
+    let mut before = out.filter(|_| counts || lacking).map(|_| changed.clone());
     let mut typed_results = HashMap::<String, HashMap<Coord, Data>>::new();
+    let mut written = HashMap::<String, HashMap<Coord, Data>>::new();
     let style_path = book
         .rels
         .values()
@@ -812,6 +905,13 @@ fn prepare_with(
             sheets.entry(extra.clone()).or_default();
         }
     }
+    let outside = calculate::Outside {
+        origin: origin.as_ref(),
+        filled: &HashMap::new(),
+        rewritten: &empty_rewritten,
+        hidden: &hidden,
+    };
+    let filled = filled_elsewhere(&mut book, &index, &sheets, &changed, outside)?;
     for (sheet, edits) in &sheets {
         let target = book
             .sheets
@@ -832,7 +932,12 @@ fn prepare_with(
             Some(text) => text.clone(),
             None => read_text(&mut book, &target)?,
         };
-        let report = calculate::evaluate(&mut book, sheet, &xml, &index, &sheets, &changed, sheet_rewritten)?;
+        let known = calculate::Outside {
+            filled: &filled,
+            rewritten: sheet_rewritten,
+            ..outside
+        };
+        let report = calculate::evaluate(&mut book, sheet, &xml, &index, &sheets, &changed, known)?;
         let mut all = edits.clone();
         for (at, end) in report.spills {
             all.get_mut(&at).ok_or_else(invalid)?.spill = Some(end);
@@ -874,27 +979,25 @@ fn prepare_with(
             expected_saved.push((saved, all.clone(), report.results.clone()));
         }
         changed.insert(target, updated);
+        written.insert(sheet.clone(), report.results);
         reply = report.reply;
         if sheets.len() > 1 {
             replies.push(json!({"sheet":sheet,"result":reply}));
         }
     }
     if let Some(before) = before.take() {
-        let renamed = calculate::names(&index, None)?
-            .into_iter()
-            .filter_map(|(name, now)| (first_names.get(&name) != Some(&now)).then_some(name))
-            .collect();
         let known = calculate::Known {
             edits: &sheets,
             before: &before,
-            rewritten: &shifted,
-            renamed: &renamed,
+            origin: origin.as_ref(),
             typed: &typed_results,
+            written: &written,
+            hidden: &hidden,
         };
         let mut pending = reply["pending"].as_u64().unwrap_or(0) as usize;
         match calculate::settle(&mut book, &index, &known)? {
             Some(settled) => {
-                pending = settled.pending;
+                pending = if counts { settled.pending } else { 0 };
                 for (name, results) in settled.results {
                     let Some((_, path)) = book.sheets.iter().find(|(s, _)| s.name == name).cloned() else {
                         continue;
@@ -914,7 +1017,8 @@ fn prepare_with(
                 }
             }
             // Too large to look at every sheet, so some results may wait for Excel.
-            None => pending = pending.max(1),
+            None if counts => pending = pending.max(1),
+            None => pending = 0,
         }
         reply["pending"] = json!(pending);
     } else if out.is_some() && !reply.is_null() {
@@ -1071,22 +1175,7 @@ pub(crate) fn update_rows(
     styles: &mut styles::Styles,
 ) -> Result<String> {
     let changes = collect_edits(edits)?;
-    let cached = |cell: &ff_core::SheetCell| -> Result<Data> {
-        let value = match cell.kind {
-            SheetKind::Number => Data::Num(
-                cell.raw
-                    .parse::<f64>()
-                    .ok()
-                    .filter(|v| v.is_finite() && v.abs() < 1e308)
-                    .ok_or_else(invalid)?,
-            ),
-            SheetKind::Text => Data::raw("text", &cell.raw, store.late())?,
-            SheetKind::Date => Data::raw("date", &cell.raw, store.late())?,
-            SheetKind::Boolean => Data::raw("boolean", &cell.raw, store.late())?,
-            SheetKind::Error => Data::raw("error", &cell.raw, store.late())?,
-        };
-        Ok(value)
-    };
+    let cached = |cell: &ff_core::SheetCell| result_of(cell, store.late());
     let mut results = HashMap::new();
     for (&(r, c), e) in &changes {
         if e.kind.as_deref() != Some("formula") {
@@ -1110,6 +1199,11 @@ pub(crate) fn update_rows(
     // Read only verified values from the same transactional edit layer.
     for r in changes.keys().map(|pos| pos.0).collect::<HashSet<_>>() {
         let index = store.source_index(r).ok_or_else(invalid)?;
+        for (at, value) in solved_results(store, r)? {
+            if !changes.contains_key(&at) {
+                results.insert(at, value);
+            }
+        }
         for (c, cell) in store.changed_formulas(index) {
             if changes.get(&(r, c)).and_then(|e| e.kind.as_ref()).is_none() {
                 results.insert((r, c), cached(cell)?);
@@ -1117,6 +1211,48 @@ pub(crate) fn update_rows(
         }
     }
     update_sheet(xml, &changes, &results, styles)
+}
+
+fn result_of(cell: &ff_core::SheetCell, late: bool) -> Result<Data> {
+    let number = || {
+        let n = cell.raw.parse::<f64>().ok();
+        n.filter(|v| v.is_finite() && v.abs() < 1e308)
+    };
+    match cell.kind {
+        SheetKind::Number => number().map(Data::Num).ok_or_else(invalid),
+        SheetKind::Text => Data::raw("text", &cell.raw, late),
+        // A result of the file is a number of days, and one that was just calculated is a day in words.
+        SheetKind::Date => number().map_or_else(|| Data::raw("date", &cell.raw, late), |n| Ok(Data::Date(n))),
+        SheetKind::Boolean => Data::raw("boolean", &cell.raw, late),
+        SheetKind::Error => Data::raw("error", &cell.raw, late),
+    }
+}
+/// The results on a row that the file had none for, as they are now.
+fn solved_results(store: &crate::workbook::store::Store, row: usize) -> Result<Vec<(Coord, Data)>> {
+    let columns = store.solved_on(row);
+    if columns.is_empty() {
+        return Ok(vec![]);
+    }
+    let index = store.source_index(row).ok_or_else(invalid)?;
+    // One that nobody could calculate again after a change stays out of the copy.
+    let cells = columns.into_iter().map(|c| (c, store.details(index, c - 1)));
+    let now = cells.filter(|(_, cell)| !cell.doubtful);
+    now.map(|(c, cell)| Ok(((row, c), result_of(&cell, store.late())?)))
+        .collect()
+}
+/// The same for a row that nobody changed but whose formulas had no result in the file.
+pub(crate) fn solved_row(
+    xml: &str,
+    row: usize,
+    store: &crate::workbook::store::Store,
+    styles: &mut styles::Styles,
+) -> Result<String> {
+    let results = solved_results(store, row)?.into_iter().collect();
+    let doc = tree(xml)?;
+    patch(
+        xml,
+        results_of(xml, doc.root_element(), &BTreeMap::new(), &results, styles)?,
+    )
 }
 
 /// Newer Excel functions are identified by their compatibility prefixes in

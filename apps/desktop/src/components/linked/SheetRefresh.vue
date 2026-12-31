@@ -13,11 +13,14 @@ import { extent } from '@/lib/sendTo/linkedTable';
 import { apiLink, arrivals, rememberOrigin, waiting, type Arrival } from '@/lib/sendTo/route';
 import {
   arrange,
+  blockFor,
   cellsOf,
   editsFor,
+  markOf,
   mostCells,
   plainValue,
   readLinks,
+  sameRows,
   shownDifference,
   valuesOf,
   type SheetLink,
@@ -66,6 +69,8 @@ const cells = computed(
     link.value?.cells ||
     (single.value ? cellsOf({ row: 1, column: 1 }, Math.max(1, props.rows), Math.max(1, props.columns.length)) : props.address),
 );
+/** Rows came or went since the last refresh, so a person says again which cells are meant. */
+const moved = ref(false);
 const working = ref(false),
   problem = ref(''),
   done = ref(''),
@@ -77,6 +82,7 @@ interface Review {
   before: string[][];
   after: string[][];
   unused: string[];
+  money: string[];
   back: boolean;
 }
 const review = shallowRef<Review>();
@@ -88,6 +94,11 @@ function clear() {
   problem.value = done.value = '';
   unkept.value = false;
   working.value = false;
+  moved.value = false;
+}
+function choose() {
+  clear();
+  chosen.value = props.address;
 }
 async function remember(patch: Partial<SheetLink>) {
   const next: SheetLink = { key: link.value?.key ?? fresh, cells: cells.value, ...link.value, ...patch };
@@ -98,6 +109,7 @@ async function perform(work: (current: () => boolean) => Promise<void>) {
   const mine = ++serial;
   working.value = true;
   problem.value = done.value = '';
+  moved.value = false;
   try {
     await work(() => mine === serial);
   } catch (e) {
@@ -119,8 +131,22 @@ async function current() {
   const shown = props.columns.slice(area.column - 1, lastColumn).every((column, i) => column === area.column + i);
   if (!shown || (lastRow >= area.row && (await props.position(lastRow)) !== lastRow))
     throw Error('Show the hidden rows and columns of these cells first.');
+  const last = area.row + area.height - 1;
+  if (!chosen.value && link.value?.place) {
+    const now = { rows: props.rows, below: await markBelow(last, area.column, area.width) };
+    if (!sameRows(link.value.place, now, last)) {
+      moved.value = true;
+      throw Error(
+        'The rows of this sheet are not where they were after the last refresh. Select the cells with their headings, then choose Use the selected cells. Nothing was changed.',
+      );
+    }
+  }
   const found = lastRow < area.row ? [] : await props.read(area.row, area.column, lastRow - area.row + 1, area.width);
-  return { at: { row: area.row, column: area.column }, width: area.width, before: valuesOf(found) };
+  return { at: { row: area.row, column: area.column }, width: area.width, before: valuesOf(found, props.excel) };
+}
+/** What stands in the row below the cells tells later whether rows came or went. */
+async function markBelow(last: number, column: number, width: number) {
+  return last < props.rows ? markOf((await props.read(last + 1, column, 1, width))[0]) : 0;
 }
 /** Looks at what is below, so that more rows never cover other cells. */
 async function roomFor(after: string[][], { at, before }: Awaited<ReturnType<typeof current>>) {
@@ -142,14 +168,19 @@ const compare = (arrival: Arrival) =>
   perform(async (still) => {
     review.value = undefined;
     const now = await current();
-    const { after, unused } = arrange(now.before, arrival);
+    const { after, unused, money } = arrange(now.before, arrival);
     await roomFor(after, now);
-    if (still()) review.value = { from: arrival.from, at: now.at, before: now.before, after, unused, back: false };
+    if (still()) review.value = { from: arrival.from, at: now.at, before: now.before, after, unused, money, back: false };
   });
 const goBack = (snapshot: LinkedSnapshot) =>
   perform(async (still) => {
     review.value = undefined;
     const now = await current();
+    const names = (row: string[] = []) => row.map((name) => plainValue(name).trim()).join('\u0000');
+    if (now.before.length && names(now.before[0]) !== names(snapshot.rows[0]))
+      throw Error(
+        'The headings of these cells are not the ones of the earlier values, so they could go into the wrong cells. Select the cells with the same headings first. Nothing was changed.',
+      );
     const width = Math.max(now.before[0]?.length ?? 0, snapshot.rows[0]!.length);
     const wide = (rows: string[][]) => rows.map((row) => [...row, ...Array<string>(width - row.length).fill('')]);
     now.before = wide(now.before);
@@ -157,7 +188,7 @@ const goBack = (snapshot: LinkedSnapshot) =>
     if (width > now.width) throw Error('Select cells as wide as the earlier values first.');
     await roomFor(after, now);
     const from = new Date(snapshot.taken).toLocaleString();
-    if (still()) review.value = { from, at: now.at, before: now.before, after, unused: [], back: true };
+    if (still()) review.value = { from, at: now.at, before: now.before, after, unused: [], money: [], back: true };
   });
 const apply = () =>
   perform(async (still) => {
@@ -180,23 +211,36 @@ const apply = () =>
         return;
       }
     }
+    const { width } = again;
+    const height = Math.min(props.rows, at.row + after.length - 1) - at.row + 1;
+    const looks = height > 0 ? await props.read(at.row, at.column, height, Math.max(width, after[0]!.length)) : [];
+    const shows = (row: number, column: number) => !props.excel || looks[row]?.[column]?.[3] !== undefined;
+    const end = at.row + after.length - 1;
+    // Rows that go away become empty.
+    const below = after.length < before.length ? 0 : await markBelow(end, at.column, after[0]!.length);
     if (!still()) return;
-    const edits = editsFor(before, after, at);
+    const edits = editsFor(before, after, at, shows);
+    const place = { rows: Math.max(props.rows, end), below };
     const grows = at.row + after.length - 1 > props.rows || at.column + after[0]!.length - 1 > props.columns.length;
     const rest = Array.from({ length: Math.max(0, before.length - after.length) }, () => after[0]!.map(() => ''));
     // A sheet may be read again while it gets larger. What has to be remembered is written down before that.
     const rows = after.length;
     review.value = undefined;
-    const written = await (grows
-      ? props.paste(at.row, at.column, block([...after, ...rest]))
+    const larger = grows ? blockFor(after, at, shows) : undefined;
+    const written = await (larger
+      ? props.paste(at.row, at.column, block([...larger.lines, ...rest]))
       : !edits.length || props.change(edits));
     if (!written) throw Error('The cells were not changed. Look at the message above the sheet.');
+    // Days with a time and very large numbers can't be part of a block.
+    const twice = !!larger?.edits.length;
+    if (twice && !(await props.change(larger.edits)))
+      throw Error('The new rows are there, but some days or numbers are missing. Choose Undo and try again.');
     arrivals.delete(props.tab);
     sent.delete(props.tab);
     chosen.value = '';
     unkept.value = false;
-    await remember({ cells: cellsOf(at, rows, after[0]!.length) }).catch(() => {});
-    done.value = `Changed ${plural(edits.length, 'cell')}. Undo brings the values back.`;
+    await remember({ cells: cellsOf(at, rows, after[0]!.length), place }).catch(() => {});
+    done.value = `Changed ${plural(edits.length, 'cell')}. ${twice ? 'Undo twice' : 'Undo'} brings the values back.`;
     notify(plan.back ? 'The earlier values are back' : 'The sheet has the new rows', done.value);
   });
 /** Empty cells at the end say nothing about whether a sheet changed. */
@@ -300,11 +344,11 @@ const again = computed(() => arrivals.get(props.tab));
         Cells <strong>{{ cells }}</strong> · The first row holds the headings.
       </p>
       <button
-        v-if="address && !single && address !== cells"
+        v-if="address && !single && (moved || address !== cells)"
         type="button"
         class="btn quiet"
         :disabled="busy || working"
-        @click="chosen = address"
+        @click="choose"
       >
         Use the selected cells, {{ address }}
       </button>
@@ -316,6 +360,7 @@ const again = computed(() => arrivals.get(props.tab));
         <p v-if="review.unused.length" class="hint">
           Not in this sheet, so left out: {{ review.unused.join(', ').slice(0, 300) }}
         </p>
+        <p v-if="review.money.length" class="hint">Written as numbers, without the currency: {{ review.money.join(', ') }}</p>
         <p v-if="!settings.keepRecents" class="hint">Recent files are off, so the values from before are not kept here.</p>
         <p v-if="unkept" role="alert">The values from before can’t be kept on this computer. Nothing has changed yet.</p>
         <div class="row wrap">

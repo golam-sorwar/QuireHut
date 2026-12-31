@@ -142,8 +142,16 @@ it('says which reply did not arrive, waits only once and stops when the person l
       checks: [{ kind: 'unknown', field: '', value: '' }],
     },
   ];
-  const { w, field, press, wait, asks } = setup(['A'], project);
+  const { w, field, press, wait, asks, spy } = setup(['A'], project);
   await field('Saved conversation').setValue('0');
+  // Stopped before there was a connection, so nothing can be said about the replies.
+  let answer = () => {};
+  spy.mockImplementationOnce(() => new Promise((resolve) => (answer = () => resolve({ connected: true, messages: [] }))));
+  await press('Connect and check');
+  await press('Disconnect');
+  answer();
+  await wait(6500);
+  expect(w.find('[aria-label="Conversation result"]').exists()).toBe(false);
   await press('Connect and check');
   await wait(6500);
   const result = field('Conversation result').text();

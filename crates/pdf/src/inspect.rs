@@ -36,12 +36,7 @@ pub fn info(doc: &Doc) -> Result<PdfInfo> {
             scripts += 1;
         }
         if d.has_type(b"Filespec") && d.has(b"EF") {
-            attachments.push(
-                doc.key(d, "UF")
-                    .or_else(|| doc.key(d, "F"))
-                    .and_then(read_text)
-                    .unwrap_or_else(|| "attachment".into()),
-            );
+            attachments.push(crate::attachments::title(doc, d).unwrap_or_else(|| "attachment".into()));
         }
     }
     let layers = doc

@@ -1,5 +1,8 @@
 //! Files that were opened and saved, as a private list on this computer. It holds places and times, never contents.
-use crate::settings::{read, write};
+use crate::{
+    last_tabs::{self, Day},
+    settings::{read, write},
+};
 use ff_core::OpenedFile;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -73,7 +76,8 @@ pub(crate) struct CareHistoryReview {
 #[derive(Default)]
 struct Pending {
     preview: Option<(String, Vec<Entry>)>,
-    undo: Option<(String, Vec<Entry>)>,
+    /// The tabs of the last days name the same files, so they go and come back together.
+    undo: Option<(String, Vec<Entry>, Vec<Day>)>,
 }
 
 pub struct History {
@@ -233,7 +237,7 @@ impl History {
         };
         match action {
             "preview" => {
-                if let Some((id, old)) = &pending.undo {
+                if let Some((id, old, _)) = &pending.undo {
                     return Ok(CareHistoryReview {
                         count: current.len(),
                         token: id.clone(),
@@ -255,8 +259,9 @@ impl History {
                     return Err(stale());
                 }
                 let id = ff_jobs::id();
-                pending.undo = Some((id.clone(), entries));
+                pending.undo = Some((id.clone(), entries, last_tabs::days(&self.config)));
                 update(&[])?;
+                last_tabs::clear(&self.config)?;
                 Ok(CareHistoryReview {
                     count: 0,
                     token: id,
@@ -264,7 +269,7 @@ impl History {
                 })
             }
             "undo" | "release" => {
-                let (id, entries) = pending.undo.as_ref().ok_or_else(stale)?;
+                let (id, entries, tabs) = pending.undo.as_ref().ok_or_else(stale)?;
                 if Some(id.as_str()) != token {
                     return Err(stale());
                 }
@@ -280,6 +285,7 @@ impl History {
                     }
                     merged.extend(extra);
                     update(&merged)?;
+                    last_tabs::bring_back(&self.config, tabs)?;
                 }
                 *pending = Pending::default();
                 Ok(CareHistoryReview {
@@ -346,6 +352,36 @@ mod tests {
         assert!(h.review("undo", Some("forged")).is_err());
         assert_eq!(h.review("undo", Some(&cleared.token)).unwrap().count, 3);
         assert!(h.load()[0].path.ends_with("three.pdf"));
+        assert!(h.review("undo", Some(&cleared.token)).is_err());
+    }
+    #[test]
+    fn the_tabs_of_the_last_days_go_and_come_back_with_the_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let h = History::new(dir.path(), &dir.path().join("scratch"), true);
+        h.add(&[dir.path().join("one.pdf")], Visit::Opened);
+        let list = dir.path().join(last_tabs::FILE);
+        let day = |day: &str, title: &str| {
+            let tab = serde_json::json!({"id":title,"kind":"document","tool":null,"title":title,"path":title});
+            serde_json::json!({"day":day,"tabs":[tab]})
+        };
+        let now = || fs::read_to_string(&list).unwrap();
+        fs::write(
+            &list,
+            serde_json::json!([day("2027-01-31", "old.pdf"), day("2027-01-30", "one.pdf")]).to_string(),
+        )
+        .unwrap();
+        let p = h.review("preview", None).unwrap();
+        let cleared = h.review("clear", Some(&p.token)).unwrap();
+        assert!(!list.exists());
+        // The list of today was started again in the meantime.
+        fs::write(&list, serde_json::json!([day("2027-01-31", "new.pdf")]).to_string()).unwrap();
+        h.review("undo", Some(&cleared.token)).unwrap();
+        assert!(now().contains("new.pdf") && now().contains("one.pdf") && !now().contains("old.pdf"));
+        // Without an undo they are gone for good.
+        let p = h.review("preview", None).unwrap();
+        let cleared = h.review("clear", Some(&p.token)).unwrap();
+        h.review("release", Some(&cleared.token)).unwrap();
+        assert!(!list.exists());
         assert!(h.review("undo", Some(&cleared.token)).is_err());
     }
     #[test]

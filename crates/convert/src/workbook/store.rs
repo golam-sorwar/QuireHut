@@ -8,6 +8,7 @@ use super::{
     outline::{Group, Levels},
 };
 use crate::builtin::numbers;
+pub(crate) use dependents::areas;
 pub use dependents::one_cell;
 use ff_core::{
     DataImportOptions, DataRow, FfError, Result, SheetCell, SheetContent, SheetInfo, SheetKind, SheetLook,
@@ -17,7 +18,7 @@ pub use fill::{block, BulkStep, Fill};
 use serde_json::Value;
 use std::{
     borrow::Cow,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io::{Read, Seek},
 };
 
@@ -26,6 +27,7 @@ pub(super) const MAX_BYTES: usize = 1 << 30;
 pub(super) const MAX_CELL: usize = 10 << 20;
 pub(super) const MAX_COLUMNS: usize = 16_384;
 pub(super) const MAX_ROWS: usize = 5_000_000;
+const EXCEL_ROWS: usize = 1_048_576;
 pub(super) const MAX_SPANS: usize = MAX_BYTES / 8;
 pub(super) const TEXT: u8 = 0;
 pub(super) const NUMBER: u8 = 1;
@@ -57,7 +59,7 @@ impl Span {
         })
     }
     #[inline]
-    fn text(self, bytes: &str) -> &str {
+    pub(super) fn text(self, bytes: &str) -> &str {
         let start = self.start as usize;
         bytes
             .get(start..start + (self.size & 0x00ff_ffff) as usize)
@@ -178,6 +180,8 @@ pub struct Store {
     /// Array anchors and their last cells, both in one-based file coordinates.
     pub spill_ends: HashMap<(usize, usize), (usize, usize)>,
     changes: HashMap<(usize, usize), SheetCell>,
+    /// How far the sheet goes with the cells that were typed after its last row or column.
+    grown: (usize, usize),
     pub(super) sparse: HashMap<(u32, u16), Span>,
 }
 
@@ -284,6 +288,7 @@ impl Store {
             levels: Default::default(),
             spill_ends: HashMap::new(),
             changes: HashMap::new(),
+            grown: (0, 0),
             sparse: HashMap::new(),
         }
     }
@@ -320,10 +325,62 @@ impl Store {
         });
     }
     pub fn rows(&self) -> usize {
-        self.layout.as_ref().map_or(self.rows.len(), |lv| lv.row_count)
+        self.own().0.max(self.grown.0)
     }
     pub fn columns(&self) -> usize {
-        self.layout.as_ref().map_or(self.columns, |lv| lv.col_count)
+        self.own().1.max(self.grown.1)
+    }
+    /// The rows and columns of the file, without those that only have cells typed since.
+    pub fn own(&self) -> (usize, usize) {
+        self.layout
+            .as_ref()
+            .map_or((self.rows.len(), self.columns), |lv| (lv.row_count, lv.col_count))
+    }
+    /// Lets the sheet go on until this row and column. Nothing is stored for the empty cells in between.
+    pub fn grow(&mut self, rows: usize, columns: usize) {
+        self.grown = (rows, columns);
+    }
+    /// Refuses a new step on cells that are not in the sheet.
+    pub fn check_step(&self, step: &Value) -> Result<()> {
+        let (rows, columns) = (self.rows(), self.columns());
+        let past = |name: &str, end: usize| step[name].as_u64().is_some_and(|at| at > end as u64);
+        let refused = match step["op"].as_str() {
+            Some("hideRow") if past("at", rows) => "Choose a valid row to hide.",
+            Some("hideColumn") if past("at", columns) => "Choose a valid column to hide.",
+            Some("merge") if past("lastRow", rows) || past("lastColumn", columns) => {
+                "Merge cells inside the used part of the sheet, or type something further out first."
+            }
+            Some("freeze") if past("rows", rows.max(1) - 1) || past("columns", columns.max(1) - 1) => {
+                "Choose fewer frozen rows or columns than the sheet size."
+            }
+            _ => return Ok(()),
+        };
+        Err(FfError::invalid(refused))
+    }
+    /// The rows after those of the file that have a typed cell.
+    pub fn typed_rows(&self) -> HashSet<usize> {
+        let end = self.own().0;
+        self.changes.keys().map(|at| at.0).filter(|r| *r >= end).collect()
+    }
+    /// Whether a copy could hold a sheet that goes on until this row and column.
+    pub fn holds(&self, rows: usize, columns: usize) -> bool {
+        let own = self.own();
+        let (rows, columns) = (rows.max(own.0), columns.max(own.1));
+        let last = rows.checked_sub(1).map_or(0, |last| self.source_row(last));
+        last <= EXCEL_ROWS && columns <= MAX_COLUMNS && (self.excel.is_some() || rows * columns <= MAX_SPANS)
+    }
+    /// The place of a row of the file, which can also be one after the last.
+    pub fn reach(&self, source_row: usize) -> Option<usize> {
+        if let Some(at) = self.source_index(source_row) {
+            return Some(at);
+        }
+        let end = self.own().0;
+        let past = match end.checked_sub(1) {
+            Some(last) => source_row.checked_sub(self.source_row(last))?,
+            None => source_row,
+        };
+        let at = end + past.checked_sub(1)?;
+        (source_row <= EXCEL_ROWS).then_some(at)
     }
     pub fn layout_steps(&self) -> &[Value] {
         self.layout.as_deref().map_or(&[], |lv| &lv.steps)
@@ -434,6 +491,9 @@ impl Store {
             steps.to_vec()
         };
         let steps = ordered.as_slice();
+        // Moves are about the rows and columns of the file. What lies on the cells can also be after them, on typed ones
+        // or where typed ones were.
+        let far = (EXCEL_ROWS, MAX_COLUMNS);
         let contiguous = self.rows.iter().enumerate().all(|(i, r)| r.source as usize == i + 1);
         let mut lv = Box::new(LayoutView {
             row_count: snap.rows,
@@ -598,7 +658,7 @@ impl Store {
                     }
                     "hideRow" => {
                         let at = step_usize(step, "at")?;
-                        if at == 0 || at > lv.row_count {
+                        if at == 0 || at > far.0 {
                             return Err(FfError::invalid("Choose a valid row to hide."));
                         }
                         if !self.sheet.hidden_rows.contains(&at) {
@@ -616,7 +676,7 @@ impl Store {
                     }
                     "hideColumn" => {
                         let at = step_usize(step, "at")?;
-                        if at == 0 || at > lv.col_count {
+                        if at == 0 || at > far.1 {
                             return Err(FfError::invalid("Choose a valid column to hide."));
                         }
                         if !self.sheet.hidden_columns.contains(&at) {
@@ -656,14 +716,7 @@ impl Store {
                         let b = step_usize(step, "firstColumn")?;
                         let c = step_usize(step, "lastRow")?;
                         let d = step_usize(step, "lastColumn")?;
-                        if a == 0
-                            || b == 0
-                            || c < a
-                            || d < b
-                            || c > lv.row_count
-                            || d > lv.col_count
-                            || (a == c && b == d)
-                        {
+                        if a == 0 || b == 0 || c < a || d < b || c > far.0 || d > far.1 || (a == c && b == d) {
                             return Err(FfError::invalid("Select at least two cells to merge."));
                         }
                         if self
@@ -688,7 +741,7 @@ impl Store {
                     "freeze" => {
                         let rows = step_usize(step, "rows")?;
                         let cols = step_usize(step, "columns")?;
-                        if rows >= lv.row_count.max(1) && rows > 0 || cols >= lv.col_count.max(1) && cols > 0 {
+                        if rows >= far.0 || cols >= far.1 {
                             return Err(FfError::invalid(
                                 "Choose fewer frozen rows or columns than the sheet size.",
                             ));
@@ -817,8 +870,55 @@ impl Store {
     pub fn manual(&self) -> bool {
         self.excel.as_ref().is_some_and(|l| l.aside.manual)
     }
+    /// Whether some formula counts on the rows that are hidden.
+    pub fn counts_hidden_rows(&self) -> bool {
+        let formulas = self.excel.iter().flat_map(|l| l.formulas());
+        formulas.into_iter().any(super::edit::has_parts)
+    }
     pub fn has_formulas(&self) -> bool {
         self.excel.as_ref().is_some_and(excel::Layout::has_formulas)
+    }
+    /// Puts a calculated result where the file has none.
+    pub(super) fn put(&mut self, row: usize, col: usize, text: &str, kind: u8) -> Result<()> {
+        let span = Span::new(self.bytes.len(), text.len(), kind)?;
+        self.bytes.push_str(text);
+        let at = self.rows.get(row).ok_or_else(missing)?.start as usize + col;
+        let end = self.rows.get(row + 1).map_or(self.spans.len(), |r| r.start as usize);
+        if at < end {
+            self.spans[at] = span;
+        } else {
+            self.sparse.insert((row as u32, col as u16), span);
+        }
+        Ok(())
+    }
+    /// The columns of a row, both counted from one, with results that were calculated because the file has none.
+    pub(super) fn solved_on(&self, row: usize) -> Vec<usize> {
+        let Some(excel) = self.excel.as_ref().filter(|e| !e.solved.is_empty()) else {
+            return vec![];
+        };
+        let Some((from, _)) = self.view_to_orig(row, 1) else {
+            return vec![];
+        };
+        let on_row = excel.solved.range((from - 1, 0)..(from, 0));
+        on_row
+            .filter_map(|&(r, c)| self.map_orig_to_view(r + 1, c + 1).map(|at| at.1))
+            .collect()
+    }
+    /// Whether the result of a cell was calculated when the file was opened, because the file has none.
+    pub fn solved_here(&self, row: usize, col: usize) -> bool {
+        let solved = self.excel.as_ref().map(|e| &e.solved).filter(|s| !s.is_empty());
+        solved.is_some_and(|solved| self.in_file(row, col).is_some_and(|at| solved.contains(&at)))
+    }
+    /// All these cells that are still in the sheet.
+    pub fn solved_cells(&self) -> Vec<(usize, usize)> {
+        let solved = self.excel.iter().flat_map(|e| &e.solved);
+        let place = |&(r, c): &(usize, usize)| self.map_orig_to_view(r + 1, c + 1).map(|(r, c)| (r - 1, c - 1));
+        solved.filter_map(place).collect()
+    }
+    /// Why a formula stays empty.
+    pub fn empty_reason(&self, row: usize, col: usize) -> Option<&str> {
+        let at = self.in_file(row, col)?;
+        self.excel.as_ref()?.left.get(&at).map(String::as_str)
     }
     /// Whether no formula of the sheet has a result. Some programs write workbooks without calculating them.
     pub fn unsolved(&self) -> bool {
@@ -834,6 +934,11 @@ impl Store {
     }
     pub fn summary(&self) -> WorkbookSummary {
         self.summary.clone()
+    }
+    /// The same without the steps that were made since.
+    pub(super) fn hidden_in_file(&self) -> &[usize] {
+        let file = self.layout.as_deref().map(|lv| &lv.snapshot.hidden_rows);
+        file.unwrap_or(&self.sheet.hidden_rows)
     }
     pub fn hidden_rows(&self) -> &[usize] {
         &self.sheet.hidden_rows
@@ -861,10 +966,12 @@ impl Store {
         &self.sheet.merged
     }
     pub fn source_row(&self, row: usize) -> usize {
+        let end = self.own().0;
+        if row >= end {
+            let last = end.checked_sub(1).map_or(0, |last| self.source_row(last));
+            return last + (row - end) + 1;
+        }
         if let Some(lv) = &self.layout {
-            if row >= lv.row_count {
-                return 0;
-            }
             if lv.contiguous_rows {
                 return row + 1;
             }
@@ -877,6 +984,13 @@ impl Store {
     }
     /// Store positions are zero-based. CSV source rows may skip a physical line after quoted text.
     pub fn source_index(&self, source_row: usize) -> Option<usize> {
+        if self.grown.0 > self.own().0 {
+            let end = self.own().0;
+            let last = end.checked_sub(1).map_or(0, |last| self.source_row(last));
+            if source_row > last {
+                return Some(end + source_row - last - 1).filter(|at| *at < self.grown.0);
+            }
+        }
         if let Some(lv) = &self.layout {
             if lv.contiguous_rows {
                 return (1..=lv.row_count).contains(&source_row).then_some(source_row - 1);
@@ -956,7 +1070,7 @@ impl Store {
     fn spilled(&self, row: usize, col: usize) -> bool {
         let at = (self.source_row(row), col + 1);
         let inside = |(from, to): (&(usize, usize), &(usize, usize))| {
-            (from.0..=to.0).contains(&at.0) && (from.1..=to.1).contains(&at.1)
+            from != to && (from.0..=to.0).contains(&at.0) && (from.1..=to.1).contains(&at.1)
         };
         self.spill_ends.iter().any(inside)
     }
@@ -967,10 +1081,7 @@ impl Store {
     }
     /// Where a cell on the screen is in the file, or nothing for one that was added since.
     pub(super) fn in_file(&self, row: usize, col: usize) -> Option<(usize, usize)> {
-        match &self.layout {
-            Some(lv) => lv.orig_cell(row, col),
-            None => Some((row, col)),
-        }
+        Some((self.was(row, true)?, self.was(col, false)?))
     }
     /// The rows and columns that moved since the file was read.
     pub(super) fn shifts(&self) -> &[Change] {
@@ -979,11 +1090,11 @@ impl Store {
     /// Each row that is in the file with its place on the screen.
     pub(super) fn view_rows(&self) -> Vec<(usize, usize)> {
         let at = |r: usize| Some((self.layout.as_ref().map_or(Some(r), |lv| lv.orig_row_index(r))?, r));
-        (0..self.rows()).filter_map(at).collect()
+        (0..self.own().0).filter_map(at).collect()
     }
     pub(super) fn view_columns(&self) -> Vec<(usize, usize)> {
         let at = |c: usize| Some((self.layout.as_ref().map_or(Some(c), |lv| lv.orig_col_index(c))?, c));
-        (0..self.columns()).filter_map(at).collect()
+        (0..self.own().1).filter_map(at).collect()
     }
     /// The charts of the sheet in the file, written as the steps that would make them.
     pub fn charts(&self) -> &[Value] {
@@ -1096,7 +1207,8 @@ impl Store {
             },
             None => (row, col),
         };
-        self.span(r, c).text(&self.bytes)
+        let stored = self.imported.stored(r, c, &self.bytes);
+        stored.unwrap_or_else(|| self.span(r, c).text(&self.bytes))
     }
     pub fn value(&self, row: usize, col: usize) -> Cow<'_, str> {
         if let Some(cell) = self.changed(row, col) {
@@ -1169,6 +1281,15 @@ impl Store {
         }
         self.details(row, col).kind
     }
+    /// The number in a cell when the file says that it is one. Other files have only words, which can be codes.
+    pub fn exact(&self, row: usize, col: usize) -> Option<f64> {
+        let known = matches!(self.summary.kind.as_str(), "xlsx" | "xlsm" | "ods");
+        if !known || self.cell_kind(row, col) != SheetKind::Number {
+            return None;
+        }
+        let n = self.raw(row, col).trim().parse::<f64>().ok()?;
+        super::formula::fits_excel(n).then_some(n)
+    }
     fn delimited_kind(&self, row: usize, col: usize, raw: &str) -> SheetKind {
         if row <= self.heading {
             return SheetKind::Text;
@@ -1205,7 +1326,8 @@ impl Store {
             None => (row, col),
         };
         let span = self.span(r, c);
-        let raw = span.text(&self.bytes);
+        let raw = self.imported.stored(r, c, &self.bytes);
+        let raw = raw.unwrap_or_else(|| span.text(&self.bytes));
         let mut doubtful = span.kind() == MISSING || span.kind() & REVIEW != 0;
         let (kind, look, formula) = if let Some(excel) = &self.excel {
             let style = excel.style(r, c);
@@ -1245,6 +1367,7 @@ impl Store {
                 NUMBER => SheetKind::Number,
                 BOOLEAN => SheetKind::Boolean,
                 DATE => SheetKind::Date,
+                ERROR => SheetKind::Error,
                 _ => self.delimited_kind(r, c, raw),
             };
             let formula = self.imported.formula(r, c).map(|expr| {

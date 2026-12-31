@@ -1,5 +1,7 @@
 //! Changes the looks of the paragraph styles themselves, so that every paragraph with the style follows.
-use super::{append, bad, format, has, rels, set, tree, xml, Block, Node, Parts, Result, HEAD, REL, RELS, TYPES, W};
+use super::{
+    append, bad, format, has, rels, set, tree, xml, Block, FfError, Node, Parts, Result, HEAD, REL, RELS, TYPES, W,
+};
 use std::collections::BTreeMap;
 
 /// By heading level. 0 is the usual text.
@@ -7,19 +9,75 @@ pub type Styling = BTreeMap<u8, format::Appearance>;
 const SHEET: &str = "word/styles.xml";
 
 fn style<'a, 'b>(root: Node<'a, 'b>, level: u8) -> Option<Node<'a, 'b>> {
-    let mut known = root
-        .children()
-        .filter(|n| n.has_tag_name((W, "style")) && n.attribute((W, "type")) == Some("paragraph"));
+    let known = || {
+        let all = root.children();
+        all.filter(|n| n.has_tag_name((W, "style")) && n.attribute((W, "type")) == Some("paragraph"))
+    };
     if level == 0 {
-        return known.find(|n| matches!(n.attribute((W, "default")), Some("1" | "true" | "on")));
+        // LibreOffice doesn't always say which style is the usual one.
+        let usual = known().find(|n| matches!(n.attribute((W, "default")), Some("1" | "true" | "on")));
+        return usual.or_else(|| known().find(|n| n.attribute((W, "styleId")) == Some("Normal")));
     }
     let id = format!("Heading{level}");
-    known.find(|n| n.attribute((W, "styleId")) == Some(&id))
+    known().find(|n| n.attribute((W, "styleId")) == Some(&id))
+}
+/// The levels whose style cannot be changed here. Another part than the usual one can hold the styles, and Word in
+/// another language gives its headings names of their own for the text. A second style with the same name would change
+/// all of them in one program and none in another.
+pub(super) fn fixed(parts: &Parts) -> Result<Vec<u8>> {
+    let mut named = vec![];
+    if has(parts, RELS) {
+        let doc = tree(xml(parts, RELS)?)?;
+        let rels = doc.root_element().children();
+        for r in rels.filter(|r| r.attribute("Type").is_some_and(|t| t.ends_with("/styles"))) {
+            let target = r.attribute("Target").unwrap_or_default().trim_start_matches("/word/");
+            named.push(target == "styles.xml" && r.attribute("TargetMode").is_none());
+        }
+    }
+    let usual = match named[..] {
+        [] => !has(parts, SHEET),
+        [own] => own && xml(parts, SHEET).is_ok(),
+        _ => false,
+    };
+    if !usual {
+        return Ok((0..=9).collect());
+    }
+    if !has(parts, SHEET) {
+        return Ok(vec![]);
+    }
+    let doc = tree(xml(parts, SHEET)?)?;
+    let root = doc.root_element();
+    let names: Vec<_> = root
+        .children()
+        .filter(|n| n.has_tag_name((W, "style")))
+        .filter_map(|n| {
+            n.children()
+                .find(|c| c.has_tag_name((W, "name")))?
+                .attribute((W, "val"))
+        })
+        .map(|name| name.trim().to_lowercase())
+        .collect();
+    let taken = |level: u8| match level {
+        0 => names.iter().any(|n| n == "normal"),
+        _ => names.contains(&format!("heading {level}")),
+    };
+    Ok((0..=9)
+        .filter(|level| style(root, *level).is_none() && taken(*level))
+        .collect())
 }
 /// Says whether anything has changed.
 pub(super) fn write(parts: &mut Parts, wanted: &Styling) -> Result<bool> {
     if wanted.values().all(|look| *look == format::Appearance::default()) {
         return Ok(false);
+    }
+    let fixed = fixed(parts)?;
+    if wanted
+        .iter()
+        .any(|(level, look)| fixed.contains(level) && *look != format::Appearance::default())
+    {
+        return Err(FfError::invalid(
+            "A style of this document cannot be changed here. Undo the change under “Change styles” and save again.",
+        ));
     }
     if !has(parts, SHEET) {
         if !has(parts, RELS) {
@@ -43,6 +101,9 @@ pub(super) fn write(parts: &mut Parts, wanted: &Styling) -> Result<bool> {
         set(parts, SHEET, format!(r#"{HEAD}<w:styles xmlns:w="{W}"></w:styles>"#));
     }
     for (level, look) in wanted {
+        if *look == format::Appearance::default() {
+            continue;
+        }
         if *level > 9 || look.page_break.is_some() || look.highlight.is_some() || look.position.is_some() {
             return Err(bad());
         }

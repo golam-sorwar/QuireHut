@@ -430,7 +430,7 @@ fn a_name_without_a_fixed_place_is_never_counted_as_one() {
     }
 }
 /// A workbook with the sheets "Data" and "Other", and any other parts.
-fn two_sheets(data: &str, other: &str, names: &str, extra: &[(&str, &str)]) -> Vec<u8> {
+pub(super) fn two_sheets(data: &str, other: &str, names: &str, extra: &[(&str, &str)]) -> Vec<u8> {
     let mut parts: Vec<_> = save::parts()
         .into_iter()
         .map(|(k, v)| (k.to_owned(), v.into_bytes()))
@@ -1455,7 +1455,7 @@ fn the_way_of_calculating_changes_only_one_attribute() {
 }
 
 /// Edits a cell and gives the saved parts of both sheets with the number of results that are not certain.
-fn saved_sheets(file: &[u8], params: Value) -> ([String; 2], u64) {
+pub(super) fn saved_sheets(file: &[u8], params: Value) -> ([String; 2], u64) {
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("copy.xlsx");
     let reply = prepare(file, "test.xlsx", &params, None, Some(&out)).unwrap();

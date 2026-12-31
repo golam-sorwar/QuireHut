@@ -55,7 +55,8 @@ The reviewed scan table uses `apps/desktop/src/lib/review.ts` and the shared tra
 | 1,024 bytes per formula and up to 24 nested evaluations | safety measure | `crates/convert/src/workbook/edit/calculate.rs` `self.visiting.len() >= 24` and `expr.len() > 1024` | Shorten the expression or split the calculation |
 | Up to 10 decimals in a cell format | safety measure | `crates/convert/src/workbook/edit/styles.rs` `places > 10` | The cell keeps its full value |
 | Up to 10,000 cells in an array result | safety measure | `crates/convert/src/workbook/edit/calculate.rs` `input.items.len() > 10000` | Choose a smaller result range |
-| Up to 1,000 individual formula warnings | display | `crates/convert/src/workbook/edit/calculate.rs` `marked.len() < 1000` | Recalculate the workbook in Excel |
+| Up to 1,000 individual formula warnings | display | `crates/convert/src/workbook/edit/calculate.rs` `.take(1000)` | Recalculate the workbook in Excel |
+| Up to 12,000,000 cells read together to calculate formulas without results | safety measure | `crates/convert/src/workbook/edit/calculate/solve.rs` `const BUDGET: usize = 12_000_000;` | The other formulas stay empty and are named. Calculate them in Excel |
 | Groups of rows and columns: 7 levels, 50,000 rows in one step, 2,000 groups of rows and as many of columns shown | format, safety measure | `crates/convert/src/workbook/outline.rs` `DEEPEST`, `GROUPS`; `crates/convert/src/workbook/edit/levels.rs` `50_000` | Group in smaller steps. A sheet with more groups shows none, and the file keeps them |
 | Saved views: 100 for each sheet, 32 filters, 1,000 chosen values, 5 sort columns, names of 64 characters | safety measure | `crates/convert/src/workbook/views.rs` `VIEWS: usize = 100`, `FILTERS: usize = 32`, `VALUES: usize = 1_000` and `SORTS: usize = 5` | Delete a view or choose fewer values |
 | Views on this computer for 200 spreadsheets, 256 KB each and 8 MB together | safety measure | `crates/broker/src/sheet/kept.rs` `FILES: usize = 200`, `ONE: usize = 256 << 10` and `ALL: usize = 8 << 20` | The spreadsheet used longest ago goes first |
@@ -96,6 +97,7 @@ The reviewed scan table uses `apps/desktop/src/lib/review.ts` and the shared tra
 | 8,000 letters per picture and 5,000 pictures for the search in notes | safety measure | `crates/broker/src/notebook/seen.rs` `LETTERS`, `PICTURES` | The oldest pictures are forgotten first. Open the note again to have them read |
 | 12 lines and 2,000 letters in a header or footer | safety measure | `crates/convert/src/words/edges.rs` `LINES`, `LETTERS` | Shorten the text. A longer one in a file is kept as it is |
 | 7 cm height for a new picture in a header or footer, and 12 pictures of the file shown while writing | safety measure | `crates/convert/src/words/edges.rs` `TALL`, `SHOWN` | Choose a smaller size. Pictures that are not shown stay in the file |
+| Pictures of a Word file shown while writing: 4 MiB and 50 megapixels each, 500 files and 160 megapixels together, and 6 MiB of small copies | safety measure | `crates/convert/src/words/picture.rs` `LARGEST`, `DENSEST`, `MOST`, `PIXELS`, `ROOM` | Pictures that are not shown stay in the file and in the copy |
 | Eight pictures added per Word copy | safety measure | `crates/convert/src/words.rs` `pictures > 8` | Open the saved copy to add more |
 | 200 undo steps in the Word editor | display | `apps/desktop/src/words/editor.ts` `back.value.slice(-199)` | Save intermediate copies |
 | Pasted text up to 2,000,000 UTF-16 units and 10,000 rows | safety measure | `apps/desktop/src/words/clean.ts` `text.length > 2_000_000` and `rows.length <= 10_000` | Paste in parts |
@@ -269,6 +271,7 @@ The reviewed scan table uses `apps/desktop/src/lib/review.ts` and the shared tra
 | --- | --- | --- | --- |
 | Up to 500 reading places per PDF | safety measure | `crates/broker/src/places.rs` `const MAX_PLACES: usize = 500` | Remove a place before adding another |
 | Up to 300 characters per reading note | safety measure | `crates/broker/src/places.rs` `const MAX_NOTE_CHARS: usize = 300` | Shorten the note |
+| Kept settings of one unsaved picture or form: 2 MB | safety measure | `crates/broker/src/recovery/work.rs` `const MOST: usize = 2 << 20` | Save a copy sooner |
 | Up to 2,000 reading records | safety measure | `crates/broker/src/places.rs` `const MAX_REFS: usize = 2_000` | Drop older positions without notes first |
 | Up to 20 pinned pictures | safety measure | `apps/desktop/src-tauri/src/capture/pins.rs` `pub const MAX_PINS: usize = 20` | Close one before pinning another |
 | Up to 3 capture cards | display | `apps/desktop/src-tauri/src/capture/card.rs` `pub const MAX_CARDS: usize = 3` | The oldest card closes. Its picture stays in the library |
@@ -322,6 +325,7 @@ The reviewed scan table uses `apps/desktop/src/lib/review.ts` and the shared tra
 | New pages in one step: 1,000,000 | safety measure | `crates/pdf/src/pages.rs` `const NEW_PAGES: usize = 1_000_000` | About 1 GB of memory. Repeat the step for more |
 | Page width and height: 3 to 14,400 points | format limit | `crates/pdf/src/pages.rs` `(3.0..=14_400.0).contains(&w)` | Readers refuse larger pages |
 | Pages of a document: 2,000,000 | safety measure | `crates/pdf/src/doc.rs` `seen.len() > 2_000_000` | A page tree that refers to itself never ends |
+| Files attached to one PDF when merging: 10,000 | safety measure | `crates/pdf/src/attachments.rs` `pub const MOST: usize = 10_000` | Above this the pages are joined without the attached files, and the result names them |
 | One stream after unpacking: 512 MB | safety measure | `crates/pdf/src/doc.rs` `STREAM_LIMIT: usize = 512 << 20` | A small file can unpack to a huge one |
 | Steps to read one page: 5,000,000 | safety measure | `crates/pdf/src/walk.rs` `budget: 5_000_000` | Forms can contain each other |
 | Shapes looked at for tables: 1,500 | safety measure | `crates/pdf/src/block.rs` `const MOST_SHAPES: usize = 1500` | Maps have more, and no tables. Their text stays editable |

@@ -85,6 +85,11 @@ export function explain(e: FfError): { title: string; next: string; stays?: bool
           title: 'Camera raw files can’t be opened',
           next: 'Export the photo as TIFF, JPG or PNG from the camera’s software first.',
         };
+      if (e.what?.startsWith('a picture is not'))
+        return {
+          title: 'A picture is not a video',
+          next: 'Choose a video or sound file. To change photos, use the picture tools.',
+        };
       if (e.what?.includes('save the file as'))
         return {
           title: 'This older or rarer format can’t be read',
@@ -185,6 +190,24 @@ export function explain(e: FfError): { title: string; next: string; stays?: bool
         };
       if (e.detail.startsWith('a compared file has changed'))
         return { title: capital(e.detail), next: 'Compare the two files again, or remove this entry on Home.' };
+      {
+        const [, how, name] = /^an original (has changed|is missing): (.+)$/s.exec(e.detail) ?? [];
+        if (how === 'has changed')
+          return {
+            title: `${name} has changed since`,
+            next: 'The unsaved changes belong to the earlier version, so nothing was applied. They stay on Home until you discard them.',
+          };
+        if (how)
+          return {
+            title: `${name} isn’t where it was`,
+            next: 'Put it back in its folder, or connect its drive, and try again. The changes stay on Home until you discard them.',
+          };
+      }
+      if (e.detail === "the kept changes can't be read")
+        return {
+          title: 'The unsaved changes can’t be read',
+          next: 'Nothing was applied, and your file is unchanged. Discard the entry on Home and make the changes again.',
+        };
       return renaming(e.detail) ?? { title: capital(e.detail), next: 'Check what you chose and try again.' };
     case 'workerCrashed':
       return { title: 'Processing stopped unexpectedly', next: 'Your original is unchanged. Try again.' };
@@ -363,6 +386,13 @@ export function pace(x: Pick<JobItem, 'pace' | 'total'>): string {
 }
 /** Notes that name what they are about. */
 const detailed: Record<string, string> = {
+  'attachments-left-out': 'Attached files that are not in this copy',
+  'attachments-renamed': 'Attached files got another name, because theirs was already used or too long',
+  'attachments-moved': 'Files pinned to a page are now in the document’s list of attached files',
+  'attachments-found': 'Attached files that nothing in the damaged document pointed to are in its list again',
+  'attachments-locked': 'Attached files that could not be unlocked, so they can’t be opened in this copy',
+  'attachments-in-every-part': 'Every part holds a copy of these attached files',
+  'lines-on-every-page': 'These lines became the header and footer',
   'field-overflow': 'Some text doesn’t fit its field',
   'field-text-smaller': 'Text was made smaller to fit its field',
   'not-a-number': 'Counted as zero because it isn’t a number',

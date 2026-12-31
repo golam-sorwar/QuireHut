@@ -411,14 +411,12 @@ const expectedAssets = [
   'QuireHut-windows-x64-setup.exe',
   'QuireHut-macos-apple-silicon.dmg',
   'QuireHut-macos-intel.dmg',
-  'QuireHut-linux-x64.deb',
-  'QuireHut-linux-x64.AppImage',
-  'QuireHut-linux-x64-setup.tar.gz'
+  'QuireHut-linux-x64.AppImage'
 ]
-// The latest public release may be older than the second Windows installer. A link to it would lead nowhere until then.
-const standard = 'QuireHut-windows-x64-standard-setup.exe'
-if (releaseAssets.assets?.[standard]) expectedAssets.push(standard)
-else if (pages.get('start.html').includes('/latest/download/' + standard)) throw new Error('A link to an installer that is not public yet')
+// One file for each system is offered. The others of a release are for updates and older installations.
+for (const name of ['QuireHut-linux-x64.deb', 'QuireHut-linux-x64-setup.tar.gz', 'QuireHut-windows-x64-standard-setup.exe']) {
+  if (pages.get('start.html').includes('/latest/download/' + name)) throw new Error('A second choice for one system: ' + name)
+}
 if (Object.keys(releaseAssets.assets ?? {}).length !== expectedAssets.length) throw new Error('Unexpected file in release-assets.json')
 if (!/^v\d+\.\d+\.\d+$/.test(releaseAssets.tag) || releaseAssets.tag !== 'v' + releaseAssets.version ||
     !/^\d{4}-\d{2}-\d{2}$/.test(releaseAssets.publishedAt)) {

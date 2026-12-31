@@ -5,7 +5,7 @@ import AppIcon from '@/components/AppIcon.vue';
 import ModalDialog from '@/components/ModalDialog.vue';
 import { call } from '@/lib/bridge';
 import { plural } from '@/lib/format';
-import { refreshHistory, settings } from '@/lib/store';
+import { leaveTabsOut, listTabsAgain, refreshHistory, settings } from '@/lib/store';
 import type { SystemCareContext } from '@/lib/system-care/contract';
 
 const props = defineProps<{ context: SystemCareContext }>();
@@ -41,6 +41,8 @@ async function act(action: 'preview' | 'clear' | 'undo' | 'release') {
   error.value = message.value = '';
   try {
     const result = await call('careHistory', action === 'preview' ? { action } : { action, token });
+    if (action === 'clear') leaveTabsOut();
+    if (action === 'undo') void listTabsAgain();
     // The History view must reflect a finished change even when this panel has since closed.
     if (action === 'clear' || action === 'undo') await refreshHistory();
     if (id !== revision) return;
@@ -118,15 +120,16 @@ onBeforeUnmount(reset);
       {{ plural(reading.restorable, 'entry', 'entries') }} held in memory for undo. Restore before quitting. Turning history off
       or removing entries in History also ends undo. Newer entries are kept.
     </p>
-    <p v-else-if="clearable" class="hint">Only the recent list changes. Your files stay in place.</p>
+    <p v-else-if="clearable" class="hint">The list of tabs from your last day is cleared too. Your files stay in place.</p>
     <ModalDialog
       v-if="confirmation && reading && enabled"
       :title="confirmation === 'clear' ? 'Clear recent files from the list?' : 'Discard the undo copy?'"
       @close="confirmation = null"
     >
       <p v-if="confirmation === 'clear'">
-        Remove {{ plural(reading.count, 'entry', 'entries') }} from QuireHut history. No files will be deleted. The old list stays
-        in memory until you quit, discard or restore it, turn history off or remove entries in History.
+        Remove {{ plural(reading.count, 'entry', 'entries') }} from QuireHut history, and the list of tabs from your last day. No
+        files will be deleted. Both stay in memory until you quit, discard or restore them, turn history off or remove entries in
+        History.
       </p>
       <p v-else>
         This permanently discards the undo copy of {{ plural(reading.restorable, 'entry', 'entries') }}. The current list and your

@@ -110,7 +110,7 @@ function drawn(next: Block, typed?: { before: string; after: string; place: stri
     </div>
     <div v-else data-lines :style="inner">
       <div v-if="block.locked" tabindex="0" :data-at="index" class="locked" :title="reason" :style="display(block, look)">
-        {{ block.text }}
+        {{ block.text || (blockLook?.unseen ? reason : '') }}
       </div>
       <WordLine
         v-else
@@ -134,7 +134,7 @@ function drawn(next: Block, typed?: { before: string; after: string; place: stri
         {{ j + 1 }} · {{ r.endnote ? 'Endnote' : 'Footnote' }}: {{ note(r) }}
       </small>
     </div>
-    <small v-if="block.locked && !object" class="reason">{{ reason }}</small>
+    <small v-if="block.locked && !object && !blockLook?.unseen" class="reason">{{ reason }}</small>
   </div>
 </template>
 <style scoped>

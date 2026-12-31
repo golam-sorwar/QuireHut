@@ -70,13 +70,14 @@ export default async function spreadsheetViews({ page, home, out, post, press, a
   await rows(15);
   await menu();
   await pick('All rows');
-  await rows(42);
+  // Without a filter 50 empty rows follow the data.
+  await rows(42 + 50);
   await menu();
   await pick('Berlin');
   await rows(15);
   // The order becomes that of the amounts, and the view takes it over.
   await press('Original order');
-  await rows(42);
+  await rows(42 + 50);
   await menu();
   await pick('Berlin');
   await rows(15);
@@ -131,7 +132,7 @@ export default async function spreadsheetViews({ page, home, out, post, press, a
   await page.reload();
   await post('/open', [list]);
   await pane.getByText('Saved', { exact: true }).waitFor();
-  await rows(5);
+  await rows(5 + 50);
   await menu();
   await pick('Only Rome');
   await rows(4);

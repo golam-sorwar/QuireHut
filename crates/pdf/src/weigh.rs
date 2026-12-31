@@ -134,7 +134,7 @@ fn roles(doc: &Doc) -> Roles {
             r.masks.extend(id(d, k));
         }
         if let Some(e) = doc.sub(d, "EF") {
-            let n = doc.key(d, "UF").or_else(|| doc.key(d, "F")).and_then(read_text);
+            let n = crate::attachments::title(doc, d);
             for k in ["F", "UF"] {
                 if let Some(f) = id(e, k) {
                     r.files.insert(f, n.clone().unwrap_or_default());

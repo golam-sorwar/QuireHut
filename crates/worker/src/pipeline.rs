@@ -7,10 +7,10 @@ use ff_core::protocol::{Input, Produced, Work};
 use ff_core::{pages::parse_set, *};
 use ff_imaging::{decode, solve, Picture};
 use ff_pdf::{
-    annot, archive, clean, compare, compress, draw, edit, facts, fields, forms, images, impose, inspect, object,
-    outline, pages, protect, redact, reflow, salvage, sign, split, Doc, Pdfium,
+    annot, archive, attachments, clean, compare, compress, draw, edit, facts, fields, forms, images, impose, inspect,
+    object, outline, pages, protect, redact, reflow, salvage, sign, split, Doc, Pdfium,
 };
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 
 /// Files above this size are refused rather than read into memory.
 const FILE_LIMIT: u64 = 2 << 30;
@@ -82,7 +82,7 @@ impl Context<'_> {
         std::fs::write(&file, bytes)?;
         facts.bytes = bytes.len() as u64;
         for n in &self.notes {
-            if !facts.warnings.contains(n) {
+            if !facts.warnings.iter().any(|w| says(w, n)) {
                 facts.warnings.push(n.clone());
             }
         }
@@ -759,8 +759,27 @@ fn follow(v: Vec<OutlineItem>, to: &dyn Fn(usize) -> Option<usize>) -> Vec<Outli
         .collect()
 }
 
-/// Appends one input, converting pictures to pages. Returns its new page ids.
-fn append(into: &mut Doc, i: &Input, paper: &Paper) -> Result<(Vec<lopdf::ObjectId>, Vec<OutlineItem>)> {
+/// What one input brought into a document.
+struct Added {
+    ids: Vec<lopdf::ObjectId>,
+    marks: Vec<OutlineItem>,
+    /// The chosen pages, counted within the input.
+    pick: Vec<usize>,
+    /// Its attached files, and whether each came along with the chosen pages.
+    files: BTreeMap<lopdf::ObjectId, (String, bool)>,
+}
+/// Appends one input, converting pictures to pages. Pages outside `spec` come along without being placed. The files
+/// of a document that was appended before are not brought in `again`.
+fn append(into: &mut Doc, i: &Input, paper: &Paper, spec: &str, again: bool) -> Result<Added> {
+    let choose = |n: usize| ff_core::pages::parse_sequence(spec, n, &[]);
+    let pictures = |ids: Vec<lopdf::ObjectId>| {
+        Ok(Added {
+            pick: choose(ids.len())?,
+            ids,
+            marks: vec![],
+            files: BTreeMap::new(),
+        })
+    };
     let mut b = read(i)?;
     if !is_pdf(&b) {
         // Each page of a fax or scanner file is read by pointing the header at its directory.
@@ -769,7 +788,7 @@ fn append(into: &mut Doc, i: &Input, paper: &Paper) -> Result<(Vec<lopdf::Object
             _ => vec![],
         };
         if starts.len() < 2 {
-            return Ok((vec![picture_page(into, &b, paper)?], vec![]));
+            return pictures(vec![picture_page(into, &b, paper)?]);
         }
         let mut ids = vec![];
         for at in starts {
@@ -782,12 +801,23 @@ fn append(into: &mut Doc, i: &Input, paper: &Paper) -> Result<(Vec<lopdf::Object
             ids.push(picture_page(into, &b, paper)?);
         }
         into.warnings.retain(|w| w.code != "first-page-only");
-        return Ok((ids, vec![]));
+        return pictures(ids);
     }
     let mut d = Doc::open(&b, i.key())?;
     inspect::strip_signatures(&mut d)?;
-    let o = outline::read(&d);
-    Ok((into.absorb(d)?, o))
+    let marks = outline::read(&d);
+    let pages = d.page_ids();
+    let pick = choose(pages.len())?;
+    let files = attachments::carried(&d, &pick.iter().map(|p| pages[*p]).collect::<Vec<_>>());
+    if again {
+        attachments::unlist(&mut d)?;
+    }
+    Ok(Added {
+        ids: into.absorb(d)?,
+        marks,
+        pick,
+        files,
+    })
 }
 
 fn build(c: &mut Context, op: &Operation) -> Result<Doc> {
@@ -826,11 +856,16 @@ fn build(c: &mut Context, op: &Operation) -> Result<Doc> {
             let mut order: Vec<lopdf::ObjectId> = vec![];
             let mut marks = vec![];
             let mut taken = std::collections::HashSet::new();
+            let mut files: BTreeMap<(usize, lopdf::ObjectId), (String, bool)> = BTreeMap::new();
+            let mut before = std::collections::HashSet::new();
             for (n, it) in items.iter().enumerate() {
                 c.say("merging", n, Some(items.len()));
                 let i = c.input(it.input)?;
-                let (ids, old) = append(&mut d, i, &paper)?;
-                let pick = ff_core::pages::parse_sequence(&it.pages, ids.len(), &[])?;
+                let added = append(&mut d, i, &paper, &it.pages, !before.insert(it.input))?;
+                let (ids, pick) = (added.ids, added.pick);
+                for (id, (name, kept)) in added.files {
+                    files.entry((it.input, id)).or_insert((name, false)).1 |= kept;
+                }
                 let first = order.len();
                 for &p in &pick {
                     let id = if taken.insert(ids[p]) {
@@ -847,7 +882,7 @@ fn build(c: &mut Context, op: &Operation) -> Result<Doc> {
                     }
                     order.push(id);
                 }
-                let kept = follow(old, &|p| pick.iter().position(|q| *q == p).map(|p| p + first));
+                let kept = follow(added.marks, &|p| pick.iter().position(|q| *q == p).map(|p| p + first));
                 if *outline_per_source {
                     let t = ff_convert_stem(&i.name);
                     marks.push(OutlineItem {
@@ -865,6 +900,8 @@ fn build(c: &mut Context, op: &Operation) -> Result<Doc> {
                 }
             }
             d.set_pages(&order)?;
+            // A file pinned to a page that was not chosen stays behind with it.
+            attachments::left_out(&mut d, files.into_values().filter(|f| !f.1).map(|f| f.0));
             forms::drop_orphans(&mut d)?;
             outline::prune_targets(&mut d)?;
             if !marks.is_empty() {
@@ -885,8 +922,10 @@ fn build(c: &mut Context, op: &Operation) -> Result<Doc> {
             let mut queues = vec![];
             let mut marks = vec![];
             for (n, i) in c.inputs.iter().enumerate() {
-                let (mut ids, old) = append(&mut d, i, &Paper::default())?;
-                marks.push((old, ids.clone()));
+                let added = append(&mut d, i, &Paper::default(), "all", false)?;
+                attachments::left_out(&mut d, added.files.into_values().filter(|f| !f.1).map(|f| f.0));
+                let mut ids = added.ids;
+                marks.push((added.marks, ids.clone()));
                 if n > 0 && *reverse_others || n == 0 && *reverse_first {
                     ids.reverse();
                 }
@@ -999,6 +1038,20 @@ fn ff_convert_stem(n: &str) -> String {
     n.rsplit_once('.').map_or(n, |x| x.0).to_owned()
 }
 
+/// Whether an operation is meant to take the attached files away. It says so itself.
+fn takes_files(op: &Operation) -> bool {
+    match op {
+        Operation::Sanitise { parts } => parts.as_ref().is_none_or(|p| p.contains(&CleanPart::Attachments)),
+        Operation::ArchivePdf { .. } => true,
+        _ => false,
+    }
+}
+/// Whether a note says all that an earlier one did. A later step can add names of attached files to it.
+fn says(later: &Warning, earlier: &Warning) -> bool {
+    let more = later.code == earlier.code && later.code.starts_with("attachments-");
+    later == earlier || more && later.detail.starts_with(&format!("{}, ", earlier.detail))
+}
+
 fn unprotect(d: &mut Doc) {
     d.warn(
         "protection-removed",
@@ -1013,6 +1066,9 @@ fn pdf_step(c: &mut Context, mut d: Box<Doc>, op: &Operation) -> Result<Value> {
         unprotect(&mut d);
     }
     c.notes = d.warnings.clone();
+    if takes_files(op) {
+        c.notes.retain(|w| !attachments::stays(w));
+    }
     match op {
         // Save the exact measured candidate. Serialising it again can invalidate the size limit.
         CompressPdf {
@@ -1033,9 +1089,16 @@ fn pdf_step(c: &mut Context, mut d: Box<Doc>, op: &Operation) -> Result<Value> {
                 read(c.input(0)?)?
             };
             let mut warnings = std::mem::take(&mut d.warnings);
+            let files = attachments::held(&d);
             drop(d);
             let (b, w) = compress::compress(&original, *preset, *max_bytes, *dpi, *quality, &|| false)?;
             warnings.extend(w);
+            if !files.is_empty() {
+                let mut made = Doc::open(&b, None)?;
+                made.warnings = warnings;
+                attachments::missed(&mut made, files, true);
+                warnings = made.warnings;
+            }
             c.emit_pdf("", &b, count, None, warnings)?;
         }
         Split { rule } => {
@@ -1465,10 +1528,17 @@ fn convert(c: &mut Context, d: &mut Doc, op: &Operation) -> Result<()> {
         Operation::PdfToPptx { .. } => scene::Want::PICTURES,
         _ => scene::Want::TEXT,
     };
+    // Text that is laid over a picture of the page keeps its place there.
+    let over = exact || matches!(op, Operation::PdfToPptx { background: true });
     let mut l = Vec::with_capacity(n);
     for i in 0..n {
         c.say("reading-text", i, Some(n));
-        l.push(layout::arrange(book.scene(i, want)?));
+        let s = book.scene(i, want)?;
+        l.push(if over {
+            layout::arrange_as_seen(s)
+        } else {
+            layout::arrange(s)
+        });
     }
     layout::rank(&mut l);
     let empty: Vec<String> = l
@@ -1493,14 +1563,13 @@ fn convert(c: &mut Context, d: &mut Doc, op: &Operation) -> Result<()> {
             "Arabic, Hebrew, Indic and South-East Asian text can't always be read back exactly from a PDF",
         ));
     }
-    let pictured = exact || matches!(op, Operation::PdfToPptx { background: true });
     let mut ticked: Vec<String> = ff_pdf::forms::fields(d)
         .into_iter()
         .filter(|f| matches!(f.type_name.as_str(), "checkbox" | "radio") && !matches!(f.value.as_str(), "" | "Off"))
         .map(|f| f.name)
         .collect();
     ticked.dedup();
-    if !pictured && !ticked.is_empty() {
+    if !over && !ticked.is_empty() {
         w.push(Warning::new("ticks-not-written", ticked.join(", ")));
     }
     let facts = |w: Vec<Warning>| OutputFacts {
@@ -1635,6 +1704,9 @@ fn convert(c: &mut Context, d: &mut Doc, op: &Operation) -> Result<()> {
         Operation::PdfToDocx { .. } => {
             approx(&mut w);
             let r = word::flowing(&l, &mut |i| png(&book.picture(i)?))?;
+            if !r.running.is_empty() {
+                w.push(Warning::new("lines-on-every-page", r.running.join("; ")));
+            }
             c.emit("", "docx", None, &r.bytes, facts(w))
         }
         Operation::PdfToPptx { background } => {
@@ -1742,6 +1814,7 @@ pub fn edit_doc(c: &Context, mut d: Doc, op: &Operation) -> Result<Doc> {
         unprotect(&mut d);
     }
     let count = d.page_ids().len();
+    let files = attachments::held(&d);
     let set = |s: &str| parse_set(s, count);
     let every = 0..count;
     match op {
@@ -1779,9 +1852,10 @@ pub fn edit_doc(c: &Context, mut d: Doc, op: &Operation) -> Result<Doc> {
             height,
         } => pages::insert_blank(&mut d, *after, *count, *width, *height)?,
         InsertFrom { input, pages: s, after } => {
-            let (ids, old) = append(&mut d, c.input(*input)?, &Paper::default())?;
-            let pick = ff_core::pages::parse_sequence(s, ids.len(), &[])?;
-            let mut added = follow(old, &|p| pick.iter().position(|q| *q == p).map(|p| p + after));
+            let new = append(&mut d, c.input(*input)?, &Paper::default(), s, false)?;
+            attachments::left_out(&mut d, new.files.into_values().filter(|f| !f.1).map(|f| f.0));
+            let (ids, pick) = (new.ids, new.pick);
+            let mut added = follow(new.marks, &|p| pick.iter().position(|q| *q == p).map(|p| p + after));
             let mut used = std::collections::HashSet::new();
             let new = pick
                 .into_iter()
@@ -2270,6 +2344,9 @@ pub fn edit_doc(c: &Context, mut d: Doc, op: &Operation) -> Result<Doc> {
             )))
         }
     }
+    if !takes_files(op) {
+        attachments::missed(&mut d, files, matches!(op, Redact { .. } | CompressPdf { .. }));
+    }
     Ok(d)
 }
 
@@ -2328,6 +2405,21 @@ pub fn find_replace(d: &mut Doc, op: &Operation) -> Result<edit::Replaced> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_note_replaces_an_earlier_one_only_when_it_says_the_same() {
+        let says = |a: (&str, &str), b: (&str, &str)| says(&Warning::new(a.0, a.1), &Warning::new(b.0, b.1));
+        assert!(!says(("broken-links", "21"), ("broken-links", "2")));
+        assert!(says(("broken-links", "2"), ("broken-links", "2")));
+        assert!(says(
+            ("attachments-left-out", "a.txt, b.txt"),
+            ("attachments-left-out", "a.txt")
+        ));
+        assert!(!says(
+            ("attachments-left-out", "a.txt.old"),
+            ("attachments-left-out", "a.txt")
+        ));
+    }
 
     #[test]
     fn text_left_out_of_a_pdf_table_is_a_visible_warning() {

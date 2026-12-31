@@ -115,7 +115,8 @@ export default async function spreadsheetSlicers({ page, home, out, post, press,
   await value('City', 'Berlin').press('Space');
   await rows(28);
   await card('City').getByRole('button', { name: 'Show all of City' }).click();
-  await rows(42);
+  // Without a filter 50 empty rows follow the data.
+  await rows(42 + 50);
   await total('40');
 
   // Many values come with a search field.
@@ -125,7 +126,7 @@ export default async function spreadsheetSlicers({ page, home, out, post, press,
   await rows(3);
   await shot('slicers-search');
   await card('Order').getByRole('button', { name: 'Close slicer Order' }).click();
-  await rows(42);
+  await rows(42 + 50);
 
   // The file gets the changed cell and no slicer of ours. The one of Excel stays.
   await pane

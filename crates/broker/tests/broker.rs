@@ -2248,6 +2248,144 @@ fn unsaved_changes_survive_a_crash() {
     assert!(!kept.exists());
 }
 
+/// The edits of a picture and the fields of a form are no file yet. They come back for the same file only.
+#[test]
+fn settings_of_a_page_survive_a_crash_for_their_own_file_only() {
+    let mut a = app();
+    let unsaved = |a: &App| a.call(json!({"do":"unsaved"})).unwrap();
+    let open = |a: &App, f: &Value| a.call(json!({"do":"open","handle":f["handle"]})).unwrap()["session"].clone();
+    let keep = |a: &App, s: &Value, kind: &str, data: &str, extras: Value, from: Value| {
+        let work = json!({"kind":kind,"data":data,"extras":extras});
+        a.call(json!({"do":"keepWork","session":s,"work":work,"from":from}))
+    };
+    let kept = a.path("cache/unsaved");
+    let hills = a.file("hills.jpg", &photo(60, 40));
+    let coast = a.file("coast.jpg", &photo(50, 40));
+    let logo = a.file("logo.jpg", &photo(20, 20));
+    let paper = a.file("paper.pdf", &document(1));
+    let (one, two, form) = (open(&a, &hills), open(&a, &coast), open(&a, &paper));
+    let exact = r#"{"x":0.30000000000000004,"text":"Ñandú"}"#;
+    assert_eq!(
+        keep(&a, &one, "picture", exact, json!([logo["handle"]]), Value::Null).unwrap(),
+        "kept"
+    );
+    keep(&a, &two, "picture", "{\"b\":1}", json!([]), Value::Null).unwrap();
+    keep(&a, &form, "form", "{\"c\":1}", json!([]), Value::Null).unwrap();
+    assert_eq!(unsaved(&a), json!([]), "this run is still at work");
+    // Saved or undone to the original: the others stay.
+    a.call(json!({"do":"keepWork","session":two})).unwrap();
+
+    a = a.interrupted();
+    let list = unsaved(&a);
+    let find = |list: &Value, n: &str| list.as_array().unwrap().iter().find(|u| u["name"] == n).cloned();
+    assert_eq!(list.as_array().unwrap().len(), 2, "{list}");
+    let (photo_entry, form_entry) = (find(&list, "hills.jpg").unwrap(), find(&list, "paper.pdf").unwrap());
+    assert_eq!(
+        (&photo_entry["kind"], &form_entry["kind"]),
+        (&json!("picture"), &json!("form"))
+    );
+    let r = a.call(json!({"do":"recover","id":photo_entry["id"]})).unwrap()["work"].clone();
+    assert_eq!(
+        (r["data"].as_str(), r["extras"][0]["name"].as_str()),
+        (Some(exact), Some("logo.jpg"))
+    );
+    assert_eq!(r["session"]["info"]["width"], 60);
+    assert!(!r.to_string().contains(a.dir.path().to_str().unwrap()), "no path: {r}");
+    let f = a.call(json!({"do":"recover","id":form_entry["id"]})).unwrap()["work"].clone();
+    assert!(f["session"].is_null() && f["file"]["name"] == "paper.pdf", "{f}");
+    // The old entry stays until the page has kept what it opened.
+    assert_eq!(unsaved(&a).as_array().unwrap().len(), 2);
+    let again = &r["session"]["session"];
+    let extras = json!([r["extras"][0]["handle"]]);
+    assert_eq!(
+        keep(&a, again, "picture", exact, extras, r["id"].clone()).unwrap(),
+        "kept"
+    );
+    assert_eq!(unsaved(&a).as_array().unwrap().len(), 1);
+
+    // A changed or missing original, or picture laid over it, never takes the settings.
+    a = a.interrupted();
+    let list = unsaved(&a);
+    let (photo_entry, form_entry) = (find(&list, "hills.jpg").unwrap(), find(&list, "paper.pdf").unwrap());
+    std::fs::write(a.path("logo.jpg"), photo(21, 20)).unwrap();
+    std::fs::remove_file(a.path("paper.pdf")).unwrap();
+    for (entry, says) in [
+        (&photo_entry, "an original has changed: logo.jpg"),
+        (&form_entry, "an original is missing: paper.pdf"),
+    ] {
+        assert_eq!(
+            a.call(json!({"do":"recover","id":entry["id"]})),
+            Err(FfError::invalid(says))
+        );
+    }
+    assert_eq!(unsaved(&a).as_array().unwrap().len(), 2);
+    for entry in [&photo_entry, &form_entry] {
+        a.call(json!({"do":"forgetUnsaved","id":entry["id"]})).unwrap();
+    }
+    assert!(!kept.exists());
+
+    // Closing the picture discards its edits.
+    let s = open(&a, &a.pick(&[a.path("hills.jpg")]));
+    keep(&a, &s, "picture", "{}", json!([]), Value::Null).unwrap();
+    assert!(kept.exists());
+    a.call(json!({"do":"close","session":s})).unwrap();
+    assert!(!kept.exists());
+    assert!(keep(&a, &s, "picture", "{}", json!([]), Value::Null).is_err());
+    assert!(a.call(json!({"do":"keepWork","session":"../x"})).is_err());
+}
+
+#[test]
+fn settings_that_cannot_come_back_are_refused_and_opting_out_removes_them() {
+    let a = app();
+    let open = |f: &Value| a.call(json!({"do":"open","handle":f["handle"]})).unwrap()["session"].clone();
+    let keep = |s: &Value, data: &str, extras: Value| {
+        a.call(json!({"do":"keepWork","session":s,"work":{"kind":"picture","data":data,"extras":extras}}))
+            .unwrap()
+    };
+    let kept = a.path("cache/unsaved");
+    let s = open(&a.file("hills.jpg", &photo(60, 40)));
+    let pasted = a.call(json!({"do":"pasteImage"})).unwrap()[0].clone();
+    assert_eq!(keep(&s, "{}", json!([pasted["handle"]])), "no-file");
+    assert_eq!(keep(&open(&pasted), "{}", json!([])), "no-file");
+    // Asking for a password, or only limiting what may be done with it.
+    let plain = a.file("plain.pdf", &document(1));
+    for (name, user) in [("locked.pdf", "open sesame"), ("limited.pdf", "")] {
+        let protect =
+            json!({"op":"protect","user":user,"owner":"owner","allow":{"print":true,"copy":true,"edit":true}});
+        a.job(
+            json!([plain]),
+            json!([protect]),
+            json!({"destination":{"grant":a.folder()},"pattern":name}),
+        );
+        let f = a.pick(&[a.path("out").join(name)]);
+        a.call(json!({"do":"inspect","handle":f["handle"],"password":user}))
+            .unwrap();
+        assert_eq!(keep(&open(&f), "{}", json!([])), "protected", "{name}");
+    }
+    // A tool that began from a document with edits that were not saved.
+    let edited = open(&plain);
+    a.call(json!({"do":"edit","session":edited,"op":{"op":"rotate-pages","pages":"1","degrees":90}}))
+        .unwrap();
+    let tool = open(&json!({"handle":edited}));
+    assert_eq!(keep(&tool, "{}", json!([])), "no-file");
+    a.call(json!({"do":"close","session":edited})).unwrap();
+    assert_eq!(keep(&s, &"x".repeat((2 << 20) + 1), json!([])), "too-large");
+    assert!(!kept.exists(), "nothing was written");
+    assert_eq!(keep(&s, "{}", json!([])), "kept");
+
+    let mut settings = a.call(json!({"do":"settings"})).unwrap();
+    settings["keepUnsaved"] = false.into();
+    a.call(json!({"do":"setSettings","settings":settings})).unwrap();
+    assert!(!kept.exists());
+    assert_eq!(keep(&s, "{}", json!([])), "off");
+    assert!(!kept.exists());
+    settings["keepUnsaved"] = true.into();
+    a.call(json!({"do":"setSettings","settings":settings})).unwrap();
+    assert_eq!(keep(&s, "{}", json!([])), "kept");
+    std::fs::write(a.path("hills.jpg"), photo(61, 40)).unwrap();
+    assert_eq!(keep(&s, "{}", json!([])), "changed");
+}
+
 #[test]
 fn a_scan_can_be_retried_after_inspection_or_opening_fails_and_the_app_quits_cleanly() {
     let mut a = app();

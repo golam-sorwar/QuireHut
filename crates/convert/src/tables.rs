@@ -37,6 +37,8 @@ pub struct Grid {
     pub ys: Vec<f32>,
     pub cells: Vec<GridCell>,
     pub ruled: bool,
+    /// Top and bottom of each row that has upright lines of its own.
+    pub walls: Vec<(f32, f32)>,
 }
 impl Grid {
     pub fn cols(&self) -> usize {
@@ -51,6 +53,37 @@ impl Grid {
             v[c.row][c.col] = c.text();
         }
         v
+    }
+    /// How many rows at the top are bold or stand on a colour as no line with amounts under them does. Totals
+    /// often have the look of the heading.
+    fn banner(&self) -> usize {
+        // Bold, colour, first words and whether there is a figure.
+        let mut looks: Vec<(bool, Option<&String>, String, bool)> =
+            vec![(true, None, String::new(), false); self.rows()];
+        for c in self.cells.iter().filter(|c| !c.spans.is_empty() && c.row < self.rows()) {
+            let (l, text) = (&mut looks[c.row], c.text());
+            l.0 &= c.bold();
+            l.3 |= figure(&text);
+            if l.2.is_empty() {
+                (l.1, l.2) = (c.fill.as_ref(), text);
+            } else if l.1 != c.fill.as_ref() {
+                l.1 = None;
+            }
+        }
+        let same = |a: &(bool, Option<&String>, String, bool), b: &(bool, Option<&String>, String, bool)| {
+            (a.0, a.1) == (b.0, b.1)
+        };
+        let Some(first) = looks.first().filter(|l| !l.2.is_empty() && (l.0 || l.1.is_some())) else {
+            return 0;
+        };
+        let top = looks.iter().take_while(|l| same(l, first)).count();
+        let lines = || looks[top..].iter().filter(|l| l.3 && !crate::values::total(&l.2));
+        // A single line without the look may be the plain one of two stripes.
+        if lines().count() > 1 && !lines().any(|l| same(l, first)) {
+            top
+        } else {
+            0
+        }
     }
     fn part(&self, page: usize) -> TableArea {
         let inner = |v: &[f32]| v.get(1..v.len().saturating_sub(1)).unwrap_or(&[]).to_vec();
@@ -197,6 +230,8 @@ pub fn ruled(level: &[[f32; 3]], upright: &[[f32; 3]], segs: &[Seg]) -> Vec<Grid
                 }));
             }
         }
+        let walled = |y: &usize| (0..=nx).filter(|x| covers(&vs, xs[*x], ys[*y], ys[*y + 1])).count() > 1;
+        let walls = (0..ny).filter(walled).map(|y| (ys[y], ys[y + 1])).collect();
         let mut g = Grid {
             area: Area {
                 x: xs[0],
@@ -208,6 +243,7 @@ pub fn ruled(level: &[[f32; 3]], upright: &[[f32; 3]], segs: &[Seg]) -> Vec<Grid
             ys,
             cells,
             ruled: true,
+            walls,
         };
         g.part_cells(segs);
         g.fill(segs);
@@ -542,11 +578,31 @@ fn column_words(xs: &[f32], segs: &[&Seg]) -> Option<usize> {
     Some(used.len())
 }
 
+/// Whether pieces with a clear gap between them start in at least two columns. A sentence or a heading of the
+/// text runs through the columns without one.
+fn stands_apart(xs: &[f32], segs: &[&Seg]) -> bool {
+    let mut words: Vec<(Area, f32)> = segs
+        .iter()
+        .flat_map(|s| s.words.iter().map(|w| (w.1, s.size)))
+        .collect();
+    words.sort_by(|a, b| a.0.x.total_cmp(&b.0.x));
+    let column = |a: &Area| xs[1..xs.len() - 1].partition_point(|e| *e <= centre(a).0);
+    let mut end = f32::MIN;
+    let mut starts = std::collections::BTreeSet::new();
+    for (a, size) in words {
+        if a.x - end > size * 0.6 {
+            starts.insert(column(&a));
+        }
+        end = end.max(a.right());
+    }
+    starts.len() > 1
+}
+
 /// Columns that hold the middle of a heading word. Larger and bold letters may pass over a column line,
 /// which is marked on the cell instead of leaving the whole heading out.
 fn header_columns(xs: &[f32], segs: &[&Seg]) -> Option<usize> {
     (xs.len() >= 3).then_some(())?;
-    column_words(xs, segs).filter(|n| *n >= 2)
+    column_words(xs, segs).filter(|n| *n >= 2 && stands_apart(xs, segs))
 }
 
 fn row_height(g: &Grid) -> f32 {
@@ -630,6 +686,7 @@ fn grid_area(g: &Grid) -> Area {
     }
 }
 fn join_grid(a: &mut Grid, b: Grid, flat: &[&Seg]) {
+    a.walls.extend(&b.walls);
     let rows = a.rows();
     let bottom = *a.ys.last().unwrap_or(&0.0);
     let top = b.ys.first().copied().unwrap_or(bottom);
@@ -776,20 +833,37 @@ pub fn headed(mut grids: Vec<Grid>, fills: &[(Area, String)], segs: &[Seg]) -> V
     // A heading with lines of its own above rows that have none, and the plain rows around painted
     // stripes that have no lines of their own.
     let all: Vec<Area> = grids.iter().map(|g| g.area).collect();
-    let striped = |g: &Grid| {
-        let on: f32 = painted.iter().map(|f| shared(f, &g.area)).sum();
-        on > g.area.w * g.area.h * 0.15
+    let on = |a: &Area, part: f32| painted.iter().map(|f| shared(f, a)).sum::<f32>() > a.w * a.h * part;
+    let striped = |g: &Grid| on(&g.area, 0.15);
+    // The edges of painted stripes are lines too. Around a row without colour they were drawn on purpose, and
+    // what stands outside them does not belong to the table.
+    let plain = |g: &Grid, y: f32, bottom: f32| {
+        let row = Area {
+            y,
+            h: bottom - y,
+            ..g.area
+        };
+        !on(&row, 0.2)
     };
     for g in grids
         .iter_mut()
         .filter(|g| g.cols() > 1 && (g.rows() <= 4 && mostly_painted(g) || striped(g)))
     {
+        let (n, drawn) = (g.rows(), g.walls.iter().any(|w| plain(g, w.0, w.1)));
+        let (open_above, open_below) = (
+            !drawn && !plain(g, g.ys[0], g.ys[1]),
+            !drawn && !plain(g, g.ys[n - 1], g.ys[n]),
+        );
         let under: Vec<Seg> = flat
             .iter()
             .copied()
             .filter(|s| {
                 let (x, y) = centre(&s.area);
-                y > g.area.bottom() && x > g.area.x && x < g.area.right() && !all.iter().any(|a| inside(a, x, y))
+                open_below
+                    && y > g.area.bottom()
+                    && x > g.area.x
+                    && x < g.area.right()
+                    && !all.iter().any(|a| inside(a, x, y))
             })
             .cloned()
             .collect();
@@ -804,12 +878,12 @@ pub fn headed(mut grids: Vec<Grid>, fills: &[(Area, String)], segs: &[Seg]) -> V
             }
             let parts: Vec<&Seg> = line.iter().collect();
             let used = column_words(&g.xs, &parts);
-            let multi = used.is_some_and(|n| n >= 2);
+            let multi = used.is_some_and(|n| n >= 2) && stands_apart(&g.xs, &parts);
             let next_multi = listed.get(k + 1).is_some_and(|next| {
                 let na = line_box(next);
                 na.y - area.bottom() <= na.h * 2.2 && {
                     let parts: Vec<&Seg> = next.iter().collect();
-                    column_words(&g.xs, &parts).is_some_and(|n| n >= 2)
+                    column_words(&g.xs, &parts).is_some_and(|n| n >= 2) && stands_apart(&g.xs, &parts)
                 }
             });
             let continuation = used.is_some() && parts.len() == 1 && {
@@ -849,7 +923,7 @@ pub fn headed(mut grids: Vec<Grid>, fills: &[(Area, String)], segs: &[Seg]) -> V
             .copied()
             .filter(|s| {
                 let (x, y) = centre(&s.area);
-                y < g.area.y && x > g.area.x && x < g.area.right() && !all.iter().any(|a| inside(a, x, y))
+                open_above && y < g.area.y && x > g.area.x && x < g.area.right() && !all.iter().any(|a| inside(a, x, y))
             })
             .cloned()
             .collect();
@@ -865,7 +939,7 @@ pub fn headed(mut grids: Vec<Grid>, fills: &[(Area, String)], segs: &[Seg]) -> V
             if area.bottom() > limit + 2.0 {
                 continue;
             }
-            if column_words(&g.xs, &parts).is_none_or(|n| n < 2) {
+            if column_words(&g.xs, &parts).is_none_or(|n| n < 2) || !stands_apart(&g.xs, &parts) {
                 break;
             }
             let band = painted
@@ -1049,6 +1123,7 @@ pub fn aligned(lines: &[Line], edges: Option<&[f32]>, area: Option<Area>) -> Opt
         ys,
         cells,
         ruled: false,
+        walls: vec![],
     };
     let all: Vec<Seg> = lines.into_iter().flatten().cloned().collect();
     g.fill(&all);
@@ -1173,11 +1248,36 @@ struct Source {
     /// Nothing but running text above or below it on its page.
     top: bool,
     bottom: bool,
+    /// A line that may be a heading of its own stands above it, though every page has that line.
+    led: bool,
     scanned: bool,
+}
+/// Whether a table that fills its page to the foot has no total yet, so that it may go on under a new heading.
+/// `area` is its part on that page.
+fn unfinished(grid: &Grid, area: &Area, high: f32) -> bool {
+    let last = grid
+        .table()
+        .into_iter()
+        .rfind(|r| r.iter().any(|c| !c.trim().is_empty()));
+    let ends = last.is_some_and(|r| r.iter().take(2.max(r.len() / 2)).any(|c| crate::values::total(c)));
+    area.bottom() > high * 0.8 && !ends
 }
 
 /// The tables of a document as they will be written, each cell with its meaning.
 pub fn collect(pages: &[PageLayout], o: &TableOptions) -> Vec<FoundTable> {
+    // Areas are those of the page as it is seen, which may lie at a slight angle.
+    let tilt = |t: &TableArea| pages.get(t.page).map(|p| p.tilt).unwrap_or_default();
+    let o = &TableOptions {
+        areas: o.areas.iter().map(|t| tilt(t).level(t)).collect(),
+        ..o.clone()
+    };
+    let mut found = collect_level(pages, o);
+    for t in found.iter_mut().flat_map(|t| &mut t.parts) {
+        *t = tilt(t).seen(t);
+    }
+    found
+}
+fn collect_level(pages: &[PageLayout], o: &TableOptions) -> Vec<FoundTable> {
     let mut list: Vec<Source> = vec![];
     let (mut books, taken) = if o.areas.is_empty() {
         (crate::statements::collect(pages, o), vec![])
@@ -1185,23 +1285,28 @@ pub fn collect(pages: &[PageLayout], o: &TableOptions) -> Vec<FoundTable> {
         crate::statements::marked(pages, o)
     };
     let running = crate::layout::running(pages);
+    // Lines printed on every page do not part a table that goes on from one to the next.
+    let printed = |page: usize, block: usize| {
+        let at = (page, block);
+        running.skip.contains(&at) || running.kept.contains(&at)
+    };
     if o.areas.is_empty() {
         for (p, l) in pages.iter().enumerate() {
-            let own: Vec<usize> = (0..l.blocks.len())
-                .filter(|b| !running.skip.contains(&(p, *b)))
-                .collect();
+            let own: Vec<usize> = (0..l.blocks.len()).filter(|b| !printed(p, *b)).collect();
             for (n, b) in own.iter().enumerate() {
                 if let Block::Table { grid, .. } = &l.blocks[*b] {
                     let taken = |t: &TableArea| t.page == p && shared(&t.area, &grid.area) > 0.0;
                     if books.iter().flat_map(|b| &b.parts).any(taken) {
                         continue;
                     }
+                    let led = |k: usize| running.apart.contains(&(p, k)) && l.blocks[k].area().y < grid.area.y;
                     list.push(Source {
                         page: p,
                         grid: grid.clone(),
                         follows: None,
                         top: n == 0,
                         bottom: n + 1 == own.len(),
+                        led: (0..l.blocks.len()).any(led),
                         scanned: l.scanned,
                     });
                 }
@@ -1218,6 +1323,7 @@ pub fn collect(pages: &[PageLayout], o: &TableOptions) -> Vec<FoundTable> {
                     follows: t.follows,
                     top: edge(t.page),
                     bottom: edge(t.page),
+                    led: false,
                     scanned: l.scanned,
                 });
             }
@@ -1225,14 +1331,19 @@ pub fn collect(pages: &[PageLayout], o: &TableOptions) -> Vec<FoundTable> {
     }
     let mut out: Vec<(Vec<TableArea>, Grid, bool, Vec<String>)> = vec![];
     let mut last: Option<(usize, bool, Vec<Vec<String>>)> = None;
+    let mut goes_on = false;
     for s in list {
+        let before = goes_on;
+        goes_on = pages
+            .get(s.page)
+            .is_some_and(|p| unfinished(&s.grid, &s.grid.area, p.height));
         let head: Vec<Vec<String>> = s.grid.table().into_iter().take(3).collect();
         let joins = o.join
             && match s.follows {
                 Some(f) => f && out.last().is_some_and(|t| t.1.cols() == s.grid.cols()),
                 None => {
                     last.as_ref()
-                        .is_some_and(|(p, open, _)| p + 1 == s.page && *open && s.top)
+                        .is_some_and(|(p, open, _)| p + 1 == s.page && *open && s.top && (before || !s.led))
                         && out.last().is_some_and(|t| fits(&t.1, &s.grid))
                 }
             };
@@ -1253,10 +1364,16 @@ pub fn collect(pages: &[PageLayout], o: &TableOptions) -> Vec<FoundTable> {
             let known = last.as_ref().map(|l| l.2.clone()).unwrap_or_default();
             // The heading printed again on the new page.
             let mut again = 0;
+            let banner = s.grid.banner();
+            // Years in a heading are no amounts, where the look or the first word of the row makes it one.
+            let amount = |row: usize, c: &str| {
+                let heads = row < banner || known[row].first().is_some_and(|f| crate::values::names(f));
+                figure(c) && !(heads && crate::values::year(c).is_some())
+            };
             while again < known.len().min(head.len())
                 && known[again] == head[again]
                 && known[again].iter().any(|c| !c.is_empty())
-                && known[..=again].iter().flatten().all(|c| c.is_empty() || !figure(c))
+                && known[again].iter().all(|c| c.is_empty() || !amount(again, c))
             {
                 again += 1;
             }
@@ -1285,11 +1402,8 @@ pub fn collect(pages: &[PageLayout], o: &TableOptions) -> Vec<FoundTable> {
         if next >= pages.len() || grid.cols() < 2 {
             continue;
         }
-        let own = |page: usize| -> Vec<usize> {
-            (0..pages[page].blocks.len())
-                .filter(|k| !running.skip.contains(&(page, *k)))
-                .collect()
-        };
+        let own =
+            |page: usize| -> Vec<usize> { (0..pages[page].blocks.len()).filter(|k| !printed(page, *k)).collect() };
         let open = own(p).last().is_some_and(|k| {
             let b = &pages[p].blocks[*k];
             matches!(b, Block::Table { .. }) && shared(&b.area(), &last.area) > 0.0
@@ -1298,6 +1412,10 @@ pub fn collect(pages: &[PageLayout], o: &TableOptions) -> Vec<FoundTable> {
             continue;
         }
         let Some(&first) = own(next).first() else { continue };
+        let led = |k: usize| running.apart.contains(&(next, k)) && k < first;
+        if (0..first).any(led) && !unfinished(grid, &last.area, pages[p].height) {
+            continue;
+        }
         let block = &pages[next].blocks[first];
         if matches!(block, Block::Table { .. } | Block::Picture { .. }) {
             continue;
@@ -1528,7 +1646,7 @@ pub fn collect(pages: &[PageLayout], o: &TableOptions) -> Vec<FoundTable> {
         .into_iter()
         .map(|(parts, grid, scanned, mut notes)| {
             let mut cells = typed(&grid, &reader, o.values);
-            crate::values::totals(&mut cells, &reader, &mut notes);
+            crate::values::totals(&mut cells, &reader, grid.banner(), &mut notes);
             if scanned {
                 notes.push("This was read from a scan, so compare every number with the page".into());
             }

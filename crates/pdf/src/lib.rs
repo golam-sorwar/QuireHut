@@ -4,6 +4,7 @@
 //! read-back use PDFium. Neither engine is trusted to check its own output.
 pub mod annot;
 pub mod archive;
+pub mod attachments;
 pub mod bidi;
 pub mod bitonal;
 pub mod block;

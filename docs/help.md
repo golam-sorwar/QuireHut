@@ -260,7 +260,7 @@ If the reviewed app is absent from the checked locations, **Check leftovers** ma
 - In **Apps**, choose **What opens at login?** or **Background apps**. These lists show entries that may start automatically. They cannot tell you what is running now. Open the system controls or folders to make changes. On Linux, these shortcuts open the file manager. Choose **Check for changes** to compare the last two readings.
 - In **Privacy → Check before sharing**, drop a photo or PDF or choose **Check a file**. Review the hidden details found in a local PDF or photo. Choose **Prepare a clean copy** and pick the original again. Review what the cleaning tool will remove and save a new copy. Return to **Check before sharing** and use **Compare another copy** to check an export of the same kind. Keep signed originals. Also review what is visible on each page or in the picture.
 - Not every saved copy loses its hidden details. Picture exports ask what happens to the photo details, and they keep out where a photo was taken unless you keep everything. A video or audio conversion has a choice about the original details too. Documents are different: an edited PDF keeps the names and dates stored in it, a PDF turned into Word or Excel keeps the details of the original document, and a file QuireHut writes itself, such as a Word copy of notes, carries no author name. The cleaning tool works on photos and PDFs only. QuireHut does not yet strip details from every export, so read the saved copy before you share it.
-- In **Privacy → Clear the recent list**, choose **Review recent list** when history is on. Check the count before clearing the list. Your files stay in place. Use **Undo clear** before quitting. In **Review local records**, **Keep this reading** lets you compare settings and counts after a refresh.
+- In **Privacy → Clear the recent list**, choose **Review recent list** when history is on. Check the count before clearing the list. The tabs of your last day are cleared with it. Your files stay in place. Use **Undo clear** before quitting. In **Review local records**, **Keep this reading** lets you compare settings and counts after a refresh.
 - The private document check looks for clues in names in a folder you choose. Read the files yourself before sharing.
 - **Review a site reset** compares your choices with the options your browser shows. Save drafts first. If the browser would affect other accounts or devices, leave the data in place.
 
@@ -352,6 +352,8 @@ For a signed PDF, choose **Check signatures** in **Read** to inspect the signatu
 Choose a mode such as **Edit**, **Comment**, **Fill & Sign** or **Pages** on the toolbar. In a narrow window, open the current mode to see the list. Look under **More** for less common actions.
 
 To combine pages from several PDFs, open **Merge PDF**. Show the pages for a file and untick any to leave out. Move pages earlier or later with the arrow buttons or Alt and the left or right arrow. Hiding the pages keeps your choices. **Reset** restores the order and selection for that file.
+
+Files attached to the PDFs come along. If two have the same name, the second gets a number. When you split a PDF, every part keeps the files attached to the whole document. The result lists them, so check them before you send a part to someone.
 
 Open the PDF and select a mode. For an application form, follow [Fill and sign a PDF](guides/pdfs.md#fill-and-sign-a-pdf). To combine files, start with [Merge](guides/pdfs.md#merge-pdfs).
 
@@ -465,6 +467,8 @@ Choose a **Preset**, such as a draft, a booklet or a poster, or save your own se
 
 [Make a scanned PDF searchable](guides/images-scans.md#make-a-scan-searchable) with optical character recognition (OCR). A typed cover page can hide the need for OCR later in a document. Search for **Recognise text** even if it is missing from the suggestions.
 
+Scans that lay up to about 3° askew are read line by line. This also works for files that were recognised earlier or by other programs. After PDF to Word, a note names the lines that became the header and footer.
+
 60 languages are included. To add a rarer one, open **Settings**, **Text recognition**, choose **Add or remove a language**, then **Add files** or **Add a folder**. The application never downloads languages. [Preparing languages for a computer without internet](recognition.md#making-an-offline-bundle) is explained for IT.
 
 To correct uncertain words, use **Check recognised text**. Enter confirms a word, and Shift+Enter goes back. If a word is missing, choose **Add a missed word** and drag over it, or choose **Place a word box**. The arrow keys move the box and **Alt** with the arrow keys changes its size. Press **Enter** to use it or **Escape** to remove it.
@@ -549,6 +553,20 @@ Choose **Insert → Contents list** for a list of the headings. In page view, th
 
 ![A garden report with a table and a numbered list on a page in Document Studio](screenshots/document-studio.webp)
 
+### Styles, pictures and reusable text
+
+**Format → Change styles** changes the usual text or a heading everywhere at once. Pick the style, set its font, size, colour or spacing and choose **Apply to all**. Words with a look of their own keep it. **Take styles from a document** copies the styles of another DOCX file. Some files keep a style under a name of their own, for example files from Word in another language. Those styles are greyed out and stay as they are.
+
+Click a picture and open **Picture options** to change its width or description. **Words around it** places the words beside the picture, above and below it, or lets the picture stand behind or in front of them. Then choose the side. **PDF preview** shows the result. A picture from the file keeps its full quality, and you see a smaller copy. In a file with many large photos some are not shown. A line in their place says so, and the saved copy keeps them.
+
+**File → Save as template** keeps the whole document as a start for new ones. **Insert → Reusable text** keeps selected words for other documents. Before you save, a list says what can’t go along, such as hidden text and comments. Both stay on this computer until you remove them.
+
+### Details and a check of the copy
+
+**File → Document details** shows the title, author, company and other details that are saved in the file. Change them, or choose **Clear personal details**. The Word copy gets the new details, and the original stays as it is. Names beside comments stay.
+
+After saving a Word copy, **File → Check the saved copy** reads it from the disk again. It lists what is missing, what is different from the original and what was kept. It compares the words and their order, headers and footers, comments, footnotes, links and the size and place of pictures. It doesn’t check fonts, colours, the design of tables or where pages end. Open the copy to check how it looks.
+
 ### Writing across pages
 
 Pages appear as you type. The status line follows the page as you scroll. Use **Zoom** to fit the width or see a whole page. **View → Focus on writing** hides the tools. Press **Escape** to bring them back.
@@ -581,9 +599,9 @@ If QuireHut closed unexpectedly, reopen the same file or start a new document fo
 
 Choose **Tools → Letters from a list** in the editor. Open a CSV, TSV or XLSX file with column headings. Put the cursor where a name or number belongs and select the column. Choose **Preview letters**, check the recipients and fill any missing values. Save one document, separate letters in a ZIP file, one letter per person in a folder or a sheet of labels.
 
-**One per person in a folder** lists the result for each person. If it stopped, choose **Retry** to make only the missing letters. A letter that is already in the folder stays as it is, even if you changed the text since. **Continue a ZIP** adds the missing letters to an earlier ZIP file made from the same list.
+**One per person in a folder** lists the result for each person. If it stopped, choose **Retry** to make only the missing letters, or later choose the same list and folder again. A file that is already in the folder is never written over. It counts as the letter of a person only when it has the words that this letter gets now. If you corrected the list, changed the text or edited the letter by hand, the row says **Not saved** and the file stays as it is. Check it, then move it away or choose another folder. **Continue a ZIP** follows the same rule. It saves a new ZIP file with everything from the earlier one and the missing letters.
 
-The preview shows the words. Open a saved letter to check the paper size, text styles, simple headers and footers, page numbers and logos. Keep a logo in line with the text and use an uncropped picture. Tables, hidden paragraphs, protected text, links, notes and review marks are left out. Labels use plain text in two columns.
+The preview shows the words. Open a saved letter to check the paper size, text styles, simple headers and footers, page numbers and logos. Use an uncropped picture for a logo. Keep it in line with the text, or choose its place under **Picture options**. Tables, hidden paragraphs, protected text, links, notes and review marks are left out. Labels use plain text in two columns.
 
 To include a paragraph only for some people, choose the paragraph and **Add paragraph condition**. Choose a column, enter the exact value and select **Set condition**. For example, use a class name to include a trip reminder for one class. Check **Preview row** for someone in the class and someone outside it. The preview lists any paragraphs left out.
 
@@ -597,7 +615,7 @@ Choose **Edit as PDF** to work on a PDF copy. **Export text** saves the text of 
 
 Choose **File → Back up notebook…**. Review the saved notes, pictures, attachments, reminders and omissions. Choose **Add API Studio projects…** to include some. Then choose **Save ZIP…** and a new name outside the notebook. Resolve any conflicting edits first. The ZIP is unencrypted. It leaves out deleted notes, older versions, drafts and files linked from other folders.
 
-To restore a backup, choose **File → Restore a backup…** and open its ZIP. QuireHut shows which files are new, the same or different before it changes anything. It keeps both versions unless you choose otherwise. **File → Undo restore** takes the last restore back. Reminders you changed since then stay as they are. If a restore is stopped, QuireHut takes it back or finishes it at the next start and tells you. If it can’t, choose **Try again**, or **Keep the notebook as it is…** to go on with what is there. Nothing is deleted then.
+To restore a backup, choose **File → Restore a backup…** and open its ZIP. QuireHut shows which files are new, the same or different before it changes anything. It keeps both versions unless you choose otherwise. Restored notes get the date of the restore. **File → Undo restore** takes the last restore back. Reminders you changed since then stay as they are. If a restore is stopped, QuireHut takes it back or finishes it at the next start and tells you. If it can’t, choose **Try again**, or **Keep the notebook as it is…** to go on with what is there. Nothing is deleted then.
 
 If a program that synchronises folders left two versions of a note, both stay until you choose. Your files stay on your computer unless you choose to send them.
 
@@ -682,9 +700,9 @@ To see which formulas refer to a cell, select it and choose **Data → Trace for
 
 **Data → Check workbook** looks at every column of every sheet and suggests what to clean up. Nothing is changed.
 
-**Data → Put cells back from an earlier file…** compares the workbook with an older copy. Choose the cells to bring back. **Undo** takes them away again, and both files stay as they are until you save. After saving, choose **Check the copy** to see what was kept, changed and left out.
+**Data → Put cells back from an earlier file…** compares the workbook with an older copy. Choose the cells to bring back. A cell that can’t come back is marked with the reason. **Undo** takes them away again, and both files stay as they are until you save. After saving, choose **Check the copy** to see what was kept, changed and left out.
 
-**Data → Refresh data…** takes new rows from a file or from an answer you sent from API Studio. Review the difference before you apply it. The earlier values are kept, so you can go back.
+**Data → Refresh data…** takes new rows from a file or from an answer you sent from API Studio. Review the difference before you apply it. The earlier values are kept, so you can go back. New rows are written from the top, so a remark you typed beside them stays in its place and can end up beside another row. If rows were moved since the last refresh, QuireHut asks you to select the cells again.
 
 Search for **Spreadsheet Studio** (or **Data Studio**) to open the studio. Choose **Compare two files** for a new comparison. Your saved steps and mappings still work.
 
@@ -693,6 +711,10 @@ Choose **New spreadsheet** for a blank grid or **Open spreadsheet** for a CSV, T
 ![A garden budget with totals and a chart in Spreadsheet Studio](screenshots/spreadsheet-studio.webp)
 
 Type to replace a value, or press **F2** to change it. Press **Enter** to apply or **Escape** to cancel. Begin a formula with `=`, for example `=SUM(B2:B10)`. Start with a single quote to enter literal text. Normal paste keeps formulas as text. Use **Edit → Paste formulas** only for formulas you trust. Select a range and choose **Edit → Fill down** to repeat the first row.
+
+Empty rows and columns follow the data. Type or paste there, or use **Go to**. Clear filters and sorting first to type below the last row. Empty rows are not counted, printed or saved.
+
+If a workbook has no results for its formulas, QuireHut calculates them and says how many. Formulas that it can’t calculate stay empty and are named with their cell.
 
 Use the toolbar to format the selected cells. It has number formats, fonts, colours, borders, alignment and wrapping. The currency button follows the region of your computer. Choose **Number format** for dollars, euros, pounds or yen. **Borders** has a line for every side, for the outside of the selection or for the lines between its cells, with its colour and thickness. **Turn text** writes at an angle or upright. To copy a look, select a cell, choose **Paint formatting** and select the cells to change. Press **Escape** to stop. In a narrow window, choose **Show all tools** to see the rest.
 
@@ -772,7 +794,7 @@ Every change is shown first, and nothing happens until you agree.
 
 - **Rename:** find and replace, numbers, dates or a pattern for many files. **Undo last rename** takes it back. If a rename is cut off, the old names are put back when QuireHut next starts, or before the next rename in that folder. A newer file with an old name is never written over; the other one is kept beside it with a number. At the next start, a message says what was put back.
 - **Compare and sync:** see what differs between two folders, then update the second one or both. Files are only deleted when you ask for it and confirm it again. Changing a folder or a choice clears the preview, so press **Preview** again before **Sync**. A sync preview lists every deletion and conflict; other long lists show more when you ask.
-- **Pack and open** ZIP, TAR and TAR.GZ. 7z can't be read or written. A password is used once and not kept.
+- **Pack and open** ZIP, TAR and TAR.GZ. Files keep the date they were last changed, so whoever gets the archive can see it. 7z can't be read or written. A password is used once and not kept.
 - **Offline transfer:** make a list of files with their checksums, then copy the files to another folder, each checked against the list. **Open a saved list** to use it later or on another computer. Files in the destination that match the list count as verified. To check a folder you received, choose it as both source and destination and press **Review**. A file counted as verified is read again every time. If the copy was changed or deleted, or you choose another folder, it is copied or reported again. The window shows how many files were in conflict, skipped or could not be copied.
 
 To copy a card or a drive, use [Copy files safely](#copy-a-card-stick-or-folder-safely).
@@ -850,6 +872,8 @@ When **Keep unfinished work** is on, Home offers individual scanned pages from a
 If QuireHut cannot clear all the copies, it tries to restore your previous setting. It cannot bring back copies already removed. Save open work before trying again.
 
 An unexpected shutdown leaves retained recovery copies for the next start when **Keep unfinished work** is on. Recovery is not a saved file and may not include the latest change. Save important work yourself.
+
+With **Keep unfinished work** on, Home also offers unsaved picture edits and the fields of a form you were building. Choose **Open with changes** or **Discard**. The original has to be where it was and unchanged. **Undo** right after opening returns to the original.
 
 A mirror checks that it can read the source and makes copies before deleting files. Review any skipped files or conflicts. If the folders changed, compare them again. For archives, clearing the selection means **Extract all**.
 

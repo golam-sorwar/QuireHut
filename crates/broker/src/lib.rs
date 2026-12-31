@@ -27,7 +27,10 @@ pub use linked_data::LinkedDataAsk;
 pub use markdown::{MarkdownAsk, MarkdownChange, MarkdownFile, MarkdownOpened, MarkdownReply, MarkdownSaved};
 pub use places::{FilePlaces, FileRefStatus, PlaceReview, ReadingPlace};
 pub use publish::{MarkdownFormat, MarkdownStage, MarkdownStaged, Publishing};
-pub use recovery::Unsaved;
+pub use recovery::{
+    work::{PageWork, WorkKept, WorkKind},
+    Unsaved,
+};
 pub use settings::{Motion, SavedRecipe, Settings, Theme, WatchRule};
 pub use store::{Broker, Work};
 #[doc(hidden)]

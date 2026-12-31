@@ -365,13 +365,14 @@ fn formulas_without_any_result_are_named() {
     let main = rels(&rel("m", "officeDocument", "xl/workbook.xml"));
     let book = format!("<workbook xmlns=\"{S}\" xmlns:r=\"{R}\"><sheets><sheet name=\"A\" sheetId=\"1\" r:id=\"a\"/></sheets></workbook>");
     let own = rels(&rel("a", "worksheet", "worksheets/sheet1.xml"));
-    let sheet = |result: &str| {
-        format!("<worksheet xmlns=\"{S}\"><sheetData><row r=\"1\"><c r=\"A1\"><v>-2.5</v></c><c r=\"B1\"><f>A1*2</f>{result}</c></row></sheetData></worksheet>")
+    let sheet = |formula: &str| {
+        format!("<worksheet xmlns=\"{S}\"><sheetData><row r=\"1\"><c r=\"A1\"><v>-2.5</v></c><c r=\"B1\">{formula}</c></row></sheetData></worksheet>")
     };
-    for (result, shown, said) in [
-        ("<v>-5</v>", "-5", ""),
+    for (formula, shown, said) in [
+        ("<f>A1*2</f><v>-5</v>", "-5", ""),
+        ("<f>A1*2</f>", "-5", ""),
         (
-            "",
+            "<f>NOSUCHTHING(A1)</f>",
             "",
             "a.xlsx: Left out results of formulas, which the file does not hold.",
         ),
@@ -380,7 +381,7 @@ fn formulas_without_any_result_are_named() {
             ("_rels/.rels", main.as_bytes()),
             ("xl/workbook.xml", book.as_bytes()),
             ("xl/_rels/workbook.xml.rels", own.as_bytes()),
-            ("xl/worksheets/sheet1.xml", sheet(result).as_bytes()),
+            ("xl/worksheets/sheet1.xml", sheet(formula).as_bytes()),
         ]);
         let (note, why) = read("a.xlsx", &file);
         let first = note.expect(&why).text;

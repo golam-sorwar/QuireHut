@@ -73,7 +73,7 @@ b.save(sys.argv[1])`,
   await settled();
   await checks.getByRole('button', { name: 'Close Check typed values' }).click();
   await grid.press('ControlOrMeta+Home');
-  await cell('20').click();
+  await grid.locator('[aria-rowindex="4"] [aria-colindex="3"]').click();
   await type('5000');
   await pane.getByText('Amounts go from 1 to 1000.').waitFor();
   const line = pane.getByLabel('Value or formula', { exact: true });

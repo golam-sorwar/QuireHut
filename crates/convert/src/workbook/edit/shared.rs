@@ -95,8 +95,13 @@ fn row(digits: &str) -> Option<usize> {
     let plain = !digits.starts_with('0') && digits.bytes().all(|b| b.is_ascii_digit());
     digits.parse().ok().filter(|n| plain && (1..=1_048_576).contains(n))
 }
-/// The formulas of a sheet whose cells share one, by their cells. One that can't be told is left out.
-pub(super) fn listed(root: El) -> Result<HashMap<Coord, String>> {
+/// How long all carried formulas of a sheet may be together.
+const CARRIED: usize = 16 << 20;
+/// The formulas of a sheet whose cells share one, by their cells. One that can't be told is left out, and so is one that
+/// is longer than `most` and not written at its own cell. A small file can name a long one in very many cells.
+/// The last part says whether all were carried.
+pub(super) fn listed(root: El, most: usize) -> Result<(HashMap<Coord, String>, bool)> {
+    let (mut room, mut whole) = (CARRIED, true);
     let mut first = HashMap::<String, (Coord, String)>::new();
     let mut out = HashMap::new();
     let mut at = 0;
@@ -114,13 +119,18 @@ pub(super) fn listed(root: El) -> Result<HashMap<Coord, String>> {
                 first.insert(id.to_owned(), ((at, c), own.clone()));
                 out.insert((at, c), own);
             } else if let Some(((r, q), base)) = first.get(id) {
+                let Some(left) = room.checked_sub(base.len()).filter(|_| base.len() <= most) else {
+                    whole = false;
+                    continue;
+                };
+                room = left;
                 if let Some(text) = carried(base, at as isize - *r as isize, c as isize - *q as isize) {
                     out.insert((at, c), text);
                 }
             }
         }
     }
-    Ok(out)
+    Ok((out, whole))
 }
 /// Gives every cell its own formula, so that rows and columns can come and go between them.
 pub(super) fn apart(src: &str) -> Result<Option<String>> {
@@ -129,7 +139,10 @@ pub(super) fn apart(src: &str) -> Result<Option<String>> {
     }
     let doc = tree(src)?;
     let root = doc.root_element();
-    let formulas = listed(root)?;
+    let (formulas, whole) = listed(root, usize::MAX)?;
+    if !whole {
+        return Err(large());
+    }
     if formulas.is_empty() {
         return Ok(None);
     }
@@ -169,5 +182,22 @@ mod tests {
         }
         assert_eq!(carried("A1", -1, 0), None);
         assert_eq!(carried("XFD1", 0, 1), None);
+    }
+    #[test]
+    fn a_long_formula_that_very_many_cells_share_is_not_written_out_for_each() {
+        let first = format!("A1{}", "+1".repeat(4_000));
+        let cells: String = (2..=4_000)
+            .map(|r| format!(r#"<row r="{r}"><c r="B{r}"><f t="shared" si="0"/></c></row>"#))
+            .collect();
+        let sheet = format!(
+            r#"<worksheet xmlns="{NS}"><sheetData><row r="1"><c r="B1"><f t="shared" si="0" ref="B1:B4000">{first}</f></c></row>{cells}</sheetData></worksheet>"#
+        );
+        let doc = tree(&sheet).unwrap();
+        let (found, whole) = listed(doc.root_element(), 1024).unwrap();
+        assert_eq!((found.len(), whole), (1, false));
+        let (found, whole) = listed(doc.root_element(), usize::MAX).unwrap();
+        assert!(!whole && found.values().map(String::len).sum::<usize>() < 20 << 20);
+        // Rows can't move among cells whose formulas are not all known.
+        assert!(apart(&sheet).is_err());
     }
 }

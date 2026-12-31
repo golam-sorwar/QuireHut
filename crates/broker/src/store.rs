@@ -5,7 +5,11 @@ use crate::{
     markdown::{self, Papers},
     notebook_watch::{self, Watched},
     places::ReadingStore,
-    recovery::{self, Recovery, Review, Side},
+    recovery::{
+        self,
+        work::{KeptWork, Original, PageWork, WorkKept, WorkKind, FILES, MOST},
+        Recovery, Review, Side,
+    },
     settings::{self, read, write, Settings},
     unfinished, watch, Places, Shell,
 };
@@ -52,6 +56,8 @@ struct Sess {
     version: u32,
     /// Being written to disk; changes wait until that is over.
     saving: bool,
+    /// The file asks for a password, or limits what may be done with it.
+    protected: bool,
 }
 #[derive(Clone)]
 pub(crate) enum Allowed {
@@ -357,6 +363,8 @@ impl Broker {
         if !settings.keep_unsaved {
             recovery.clear_inactive(&work)?;
             crate::api_studio::clear_draft(&places.config)?;
+        } else {
+            recovery.prune(&work);
         }
         let b = Arc::new(Self {
             history,
@@ -1074,6 +1082,8 @@ impl Broker {
                 at,
             },
         )?;
+        let protected =
+            !f.password.0.is_empty() || matches!(&a, Answer::Info { info: Inspection::Pdf(i), .. } if i.encrypted);
         self.lock().sessions.insert(
             s.clone(),
             Sess {
@@ -1083,6 +1093,7 @@ impl Broker {
                 saved_at,
                 version: 1,
                 saving: false,
+                protected,
             },
         );
         Ok((s, a))
@@ -1316,6 +1327,107 @@ impl Broker {
         };
         self.recovery.keep_review(review, &mut kept, pending)?;
         Ok(true)
+    }
+    /// Keeps settings that only the page holds. The answer says when they would not come back.
+    fn keep_work(&self, s: &str, work: Option<PageWork>, from: Option<&str>) -> Result<WorkKept> {
+        // Checked before a file is written or removed, because the names below come from the page.
+        let from = from.filter(|id| self.recovery.has_work(id));
+        let _writing = self.recovery.writing();
+        let Some(work) = work else {
+            self.recovery.drop_work(s)?;
+            if let Some(old) = from {
+                self.recovery.forget(old)?;
+            }
+            return Ok(WorkKept::Kept);
+        };
+        if !self.keeps_unsaved() {
+            return Ok(WorkKept::Off);
+        }
+        // A tool that began from an open document works on edits which are in no file either.
+        let (file, protected, edited) = self
+            .lock()
+            .sessions
+            .get(s)
+            .map(|x| (x.file.clone(), x.protected, x.saved_at > 0))
+            .ok_or_else(|| missing("document"))?;
+        if work.extras.len() > FILES {
+            return Err(FfError::invalid("too many pictures"));
+        }
+        if work.data.len() > MOST {
+            return Ok(WorkKept::TooLarge);
+        }
+        let mut files = vec![file];
+        for h in &work.extras {
+            files.push(self.file(h)?);
+        }
+        if protected || files.iter().any(|f| !f.password.0.is_empty()) {
+            return Ok(WorkKept::Protected);
+        }
+        let working = self.scratches();
+        if edited
+            || files
+                .iter()
+                .any(|f| f.copy || working.iter().any(|d| f.path.starts_with(d)))
+        {
+            return Ok(WorkKept::NoFile);
+        }
+        if files.iter().any(|f| f.identity.check(&f.path).is_err()) {
+            return Ok(WorkKept::Changed);
+        }
+        let mut files = files.into_iter().map(|f| Original {
+            path: f.path,
+            identity: f.identity,
+        });
+        let kept = KeptWork {
+            kind: work.kind,
+            original: files.next().ok_or_else(|| missing("document"))?,
+            extras: files.collect(),
+            data: work.data,
+            when: 0,
+        };
+        self.recovery.keep_work(s, kept)?;
+        // Closing the document meanwhile discarded this work.
+        if !self.lock().sessions.contains_key(s) {
+            self.recovery.drop_work(s)?;
+            return Err(missing("document"));
+        }
+        if let Some(old) = from {
+            self.recovery.settle(s)?;
+            self.recovery.forget(old)?;
+        }
+        Ok(WorkKept::Kept)
+    }
+    /// The settings and their files, each still as it was. The entry stays until the page has kept them again.
+    fn recover_work(&self, id: &str) -> Result<Reply> {
+        let kept = self.recovery.work(id)?;
+        let again = |o: &Original| -> Result<OpenedFile> {
+            let gone = || FfError::invalid(format!("an original is missing: {}", o.name()));
+            if !o.path.is_file() {
+                return Err(gone());
+            }
+            let file = self.add(vec![o.path.clone()]).pop().ok_or_else(gone)?;
+            if let Some(e) = file.error {
+                return Err(e);
+            }
+            if !o.is(&self.file(&file.handle)?.identity) {
+                return Err(FfError::invalid(format!("an original has changed: {}", o.name())));
+            }
+            Ok(file)
+        };
+        let file = again(&kept.original)?;
+        let extras = kept.extras.iter().map(again).collect::<Result<Vec<_>>>()?;
+        // The form builder opens its document by itself.
+        let session = match kept.kind {
+            WorkKind::Picture => {
+                let (s, a) = self.open(&file.handle, vec![], 0)?;
+                Some(self.session_info(&s, a)?)
+            }
+            WorkKind::Form => None,
+        };
+        let (kind, data) = (kept.kind, kept.data);
+        to_json(
+            json!({ "work": { "id": id, "kind": kind, "file": file, "session": session, "extras": extras, "data": data } }),
+        )
     }
     /// What was compared and decided. The notes stay until the page has made new ones of its own.
     fn recover_review(&self, id: &str) -> Result<Reply> {
@@ -2229,7 +2341,9 @@ impl Broker {
             Command::Unsaved => to_json(self.recovery.list(&self.places.cache.join("work"))),
             Command::Recover { id } if self.recovery.has_draft(&id) => self.recover_draft(&id),
             Command::Recover { id } if self.recovery.has_review(&id) => self.recover_review(&id),
+            Command::Recover { id } if self.recovery.has_work(&id) => self.recover_work(&id),
             Command::Recover { id } => self.recover(&id),
+            Command::KeepWork { session, work, from } => to_json(self.keep_work(&session, work, from.as_deref())?),
             Command::KeepReview {
                 review,
                 decisions,
@@ -2683,7 +2797,6 @@ impl Broker {
                 done()
             }
             Command::Close { session } => {
-                self.recovery.drop(&session);
                 let (closed, preview) = {
                     let mut state = self.lock();
                     let closed = state.sessions.remove(&session).map(|s| {
@@ -2692,6 +2805,8 @@ impl Broker {
                     });
                     (closed, state.preview_sources.remove(&session))
                 };
+                // Work that is being kept right now looks for its session afterwards, so nothing discarded stays.
+                self.recovery.drop(&session);
                 if let Some((path, last)) = closed {
                     if last {
                         self.reading.forget(&path);

@@ -23,8 +23,9 @@ pub(super) fn compute(name: &str, a: &[Input], late: bool) -> Result<Data> {
     let text = |i: usize| a.get(i).ok_or_else(bad)?.text();
     let int = |i: usize| position(a.get(i).ok_or_else(bad)?.integer()?);
     if name == "CHAR" && a.len() == 1 {
-        let Ok(raw) = a[0].num() else {
-            return Ok(Data::Fault("#VALUE!"));
+        let raw = match a[0].single()?.amount() {
+            Ok(raw) => raw,
+            Err(fault) => return Ok(fault),
         };
         let n = raw.trunc();
         if !(1.0..=255.0).contains(&n) {
@@ -50,8 +51,9 @@ pub(super) fn compute(name: &str, a: &[Input], late: bool) -> Result<Data> {
         return Ok(Data::Num(f64::from(code)));
     }
     if name == "ADDRESS" && (2..=5).contains(&a.len()) {
-        let (Ok(row), Ok(col)) = (a[0].num(), a[1].num()) else {
-            return Ok(Data::Fault("#VALUE!"));
+        let (row, col) = match (a[0].single()?.amount(), a[1].single()?.amount()) {
+            (Ok(row), Ok(col)) => (row, col),
+            (Err(fault), _) | (_, Err(fault)) => return Ok(fault),
         };
         let (r, c) = (row.trunc(), col.trunc());
         if !(1.0..=1_048_576.0).contains(&r) || !(1.0..=16_384.0).contains(&c) {
@@ -119,7 +121,7 @@ pub(super) fn compute(name: &str, a: &[Input], late: bool) -> Result<Data> {
         let mut out = String::new();
         let mut count = 0;
         for v in values.iter().flat_map(|x| &x.items) {
-            let t = v.label();
+            let t = v.words();
             if t.is_empty() && ignore {
                 continue;
             }
@@ -230,36 +232,18 @@ pub(super) fn compute(name: &str, a: &[Input], late: bool) -> Result<Data> {
             if format.len() > 128 {
                 return Err(bad());
             }
-            numbers::show(a[0].num()?, &format, late).text
+            let n = a[0].num()?;
+            if format.eq_ignore_ascii_case("General") {
+                // How many digits a longer number keeps isn't known here.
+                let text = Data::Num(n).words();
+                return if text.len() <= 11 { clean(text) } else { Err(bad()) };
+            }
+            numbers::show(n, &format, late).text
         }
         "VALUE" if a.len() == 1 => {
-            let s = first.trim();
-            let percent = s.ends_with('%');
-            let input = s.strip_suffix('%').unwrap_or(s);
-            let mut ungrouped = String::new();
-            let raw = if input.contains(',') {
-                let (whole, frac) = input.split_once('.').unwrap_or((input, ""));
-                if !whole.split(',').enumerate().all(|(i, g)| {
-                    if i == 0 {
-                        (1..=3).contains(&g.trim_start_matches(['-', '+']).len())
-                    } else {
-                        g.len() == 3 && g.bytes().all(|c| c.is_ascii_digit())
-                    }
-                }) {
-                    return Ok(Data::Fault("#VALUE!"));
-                }
-                ungrouped.push_str(&whole.replace(',', ""));
-                if !frac.is_empty() {
-                    ungrouped.push('.');
-                    ungrouped.push_str(frac)
-                }
-                &ungrouped
-            } else {
-                input
-            };
-            return Ok(match raw.parse::<f64>() {
-                Ok(n) if n.is_finite() && n.abs() < 1e308 => Data::Num(n / if percent { 100. } else { 1. }),
-                _ => Data::Fault("#VALUE!"),
+            return Ok(match a[0].single()? {
+                Data::Bool(_) => Data::Fault("#VALUE!"),
+                v => v.amount().map_or_else(|fault| fault, Data::Num),
             });
         }
         "EXACT" if a.len() == 2 => return Ok(Data::Bool(first == text(1)?)),

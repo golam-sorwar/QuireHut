@@ -5,6 +5,7 @@ use ff_pdf::{
     doc::read_text,
     geom::PageGeo,
     images,
+    layer::FONT,
     render::{union, View},
     walk::{self, Contents},
     Doc, Pdfium,
@@ -37,6 +38,8 @@ pub struct Seg {
     pub words: Vec<(String, Area)>,
     /// Clockwise degrees; 0 for ordinary text.
     pub turn: i32,
+    /// The same angle, exactly.
+    pub lean: f32,
     /// 1 for raised and -1 for lowered characters.
     pub shift: i8,
     /// A table, picture or drawing that takes part in the reading order.
@@ -83,6 +86,8 @@ pub struct Scene {
     /// Plain filled areas with their colour, in painting order.
     pub fills: Vec<(Area, String)>,
     pub scanned: bool,
+    /// Most text was read from a picture, so its words may stand at the angle of the sheet.
+    pub read: bool,
     /// Things that the reading order leaves out.
     pub skipped: usize,
 }
@@ -294,10 +299,14 @@ impl Book {
         });
         once(&mut segs);
         let to = |b: [f64; 4]| g.user_to_area(b);
+        let hidden: usize = segs.iter().filter(|s| s.hidden).map(|s| s.text.len()).sum();
+        let letters: usize = segs.iter().map(|s| s.text.len()).sum();
+        let sheet = |p: &walk::Picture| shared(&to(p.bounds()), &page) > page.w * page.h * 0.7;
         let mut s = Scene {
             width: page.w,
             height: page.h,
             scanned: !c.pictures.is_empty() && c.shows.iter().all(|s| s.mode == 3),
+            read: hidden * 2 > letters || c.pictures.iter().any(sheet),
             ..Default::default()
         };
         for e in &c.edges {
@@ -388,7 +397,7 @@ impl Book {
             // drawing. Check its text against neighbouring rows before rasterising.
             if !pen && words > 0.0 && a.w > a.h * 2.0 {
                 let tables = unlined.get_or_init(|| {
-                    crate::layout::arrange(Scene {
+                    crate::layout::arrange_as_seen(Scene {
                         width: s.width,
                         height: s.height,
                         segs: segs.to_vec(),
@@ -588,13 +597,27 @@ fn hide_text(ops: Vec<Operation>, keep: &HashSet<usize>, without: &HashSet<usize
 
 /// Clockwise degrees of a piece of text on the displayed page.
 fn turn(s: &walk::Show, g: &PageGeo) -> i32 {
-    let m = s.matrix.then(g.to_display()).0;
-    let d = m[1].atan2(m[0]).to_degrees().round() as i32;
+    let d = lean(s, g).round() as i32;
     if d.abs() < 3 {
         0
     } else {
         d.rem_euclid(360)
     }
+}
+
+fn lean(s: &walk::Show, g: &PageGeo) -> f64 {
+    let m = s.matrix.then(g.to_display()).0;
+    let along = if mirrored(s, g) { -1.0 } else { 1.0 };
+    (along * m[1]).atan2(along * m[0]).to_degrees()
+}
+/// Hidden words from the right are written from their first letter with letters that look the other way, so that
+/// each stands where it is seen. Other letters that run to the right on the page and are only upside down in the
+/// file are not. On a sheet that lies upside down only the letters themselves tell the two apart.
+fn mirrored(s: &walk::Show, g: &PageGeo) -> bool {
+    let (m, seen) = (s.matrix.0, s.matrix.then(g.to_display()).0);
+    let said = s.said.iter().flat_map(|w| w.1.chars());
+    let mut letters = said.chain(s.glyphs.iter().flat_map(|g| g.text.chars()));
+    s.mode == 3 && m[0] * m[3] - m[1] * m[2] < 0.0 && (seen[0] <= seen[1].abs() || letters.any(bidi::is_rtl))
 }
 
 /// Bold, italic and colour of a piece of text.
@@ -724,7 +747,7 @@ fn pieces(c: &Contents, g: &PageGeo, links: &[(Area, String)]) -> Vec<Seg> {
         let first = &c.shows[l.shows[0]];
         let m = first.matrix.0;
         let size = (first.size.abs() * m[2].hypot(m[3]) * g.unit) as f32;
-        let turn = turn(first, g);
+        let (turn, lean) = (turn(first, g), lean(first, g) as f32);
         let em = first.size.abs() * first.stretch.abs();
         let owner: Vec<usize> = l
             .shows
@@ -748,13 +771,21 @@ fn pieces(c: &Contents, g: &PageGeo, links: &[(Area, String)]) -> Vec<Seg> {
         let mut order: Vec<Option<usize>> = (0..texts.len()).map(Some).collect();
         let mut turned: HashMap<usize, String> = HashMap::new();
         if rtl {
+            // Where a letter starts and ends, seen from the left.
+            let place = |i: usize| {
+                let (x, end) = (l.glyphs[i].x, l.glyphs[i].x + l.glyphs[i].advance);
+                if mirrored(first, g) {
+                    (-end, -x)
+                } else {
+                    (x, end)
+                }
+            };
             let mut seen: Vec<usize> = (0..texts.len()).collect();
-            seen.sort_by(|a, b| l.glyphs[*a].x.total_cmp(&l.glyphs[*b].x));
+            seen.sort_by(|a, b| place(*a).0.total_cmp(&place(*b).0));
             let mut shown: Vec<(Option<usize>, &str)> = vec![];
             for (k, &i) in seen.iter().enumerate() {
                 if let Some(&p) = k.checked_sub(1).and_then(|k| seen.get(k)) {
-                    let (p, n) = (&l.glyphs[p], &l.glyphs[i]);
-                    if n.x - (p.x + p.advance) > 0.18 * em {
+                    if place(i).0 - place(p).1 > 0.18 * em {
                         shown.push((None, " "));
                     }
                 }
@@ -822,6 +853,15 @@ fn pieces(c: &Contents, g: &PageGeo, links: &[(Area, String)]) -> Vec<Seg> {
                     s.text.push(' ');
                 }
                 if blank {
+                    // Some programs press a recognised word together with the space after it into the width of the
+                    // word alone.
+                    if let Some(s) = cur.as_mut().filter(|s| s.hidden && !s.look.font.ends_with(FONT)) {
+                        let area = g.user_to_area(walk::line_box(c, &l, i..i + 1));
+                        s.area = union(&s.area, &area);
+                        if let Some(w) = s.words.last_mut() {
+                            w.1 = union(&w.1, &area);
+                        }
+                    }
                     continue;
                 }
             }
@@ -839,6 +879,7 @@ fn pieces(c: &Contents, g: &PageGeo, links: &[(Area, String)]) -> Vec<Seg> {
                 look: Rc::new(k),
                 words: vec![],
                 turn,
+                lean,
                 shift: 0,
                 thing: None,
                 hidden: first.mode == 3,
@@ -890,6 +931,7 @@ fn from_words(w: Vec<ff_core::Word>) -> Vec<Seg> {
             area: w.area,
             look: look.clone(),
             turn: 0,
+            lean: 0.0,
             shift: 0,
             thing: None,
             hidden: false,

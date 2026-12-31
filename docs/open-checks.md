@@ -1,7 +1,8 @@
 # Open checks
 
-Every unfinished card of the working implementation plan, with what already
-works, the one check each still needs, and the system that check needs.
+Every unfinished card of the working implementation plan, and what a release
+still has to show on a real computer, with what already works, the one check
+each still needs, and the system that check needs.
 
 “Automatic” means a throw-away machine. It is not a computer that a person uses.
 
@@ -12,6 +13,7 @@ works, the one check each still needs, and the system that check needs.
 | TEST-5 | partial | On Linux, the installed 1.4.0 passed a damaged file, a locked folder, a stopped worker and a stopped app. | The damaged file and its retry with the 1.5.0 installers | A private draft of 1.5.0 |
 | NAT-21 | partial | A missed reminder appears once after a pause, in tests with a moved clock. | A real computer that sleeps and wakes | A person at a computer |
 | NAT-25 | partial | Quiet start is offered once, stays off until chosen and can be turned off. | A real sign-in with only the tray icon showing | A person at a computer |
+| Browser | partial | Reader Mode opens pages on Linux. The programs for Windows and Mac contain it. | Reading a page, a link, the shortcuts and a restart on a real computer | A Windows computer and a Mac |
 | NET-25 | unscheduled | — | Needs a permission that only the owner can give | The owner |
 | NET-26 | unscheduled | — | Needs a permission that only the owner can give | The owner |
 | NET-27 | unscheduled | — | Needs a permission that only the owner can give | The owner |

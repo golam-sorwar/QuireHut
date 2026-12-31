@@ -442,6 +442,45 @@ pub(super) fn split_plan(plan: Plan) -> (Plan, Plan) {
     (first, second)
 }
 type Plan = Vec<(String, Vec<Operation>)>;
+/// The rows of a sheet that are hidden after these steps, or nothing when they hide and show none. The steps run on a
+/// sheet with the same rows and no cells.
+pub(super) fn hidden_rows(src: &str, steps: &[Operation]) -> Result<Option<HashSet<usize>>> {
+    use Operation::*;
+    let of_rows = |op: &&Operation| {
+        matches!(
+            op,
+            HideRow { .. } | UnhideRow { .. } | Fold { rows: true, .. } | Group { rows: true, .. }
+        )
+    };
+    if !steps.iter().any(|op| of_rows(&op)) || steps.iter().any(is_movement) {
+        return Ok(None);
+    }
+    let doc = tree(src)?;
+    let root = doc.root_element();
+    let mut now = opening(src, root, &[])?;
+    for part in root.children().filter(|c| c.is("sheetPr") || c.is("sheetFormatPr")) {
+        now.push_str(&src[part.range()]);
+    }
+    now.push_str("<sheetData>");
+    for row in root.kids("sheetData").flat_map(|d| d.kids("row")) {
+        now.push_str(&opening(src, row, &[])?);
+        now.push_str("</row>");
+    }
+    now.push_str("</sheetData></worksheet>");
+    for step in steps.iter().filter(of_rows) {
+        now = layout(&now, step, "")?.ok_or_else(unsupported)?.0;
+    }
+    let doc = tree(&now)?;
+    let mut rows = HashSet::new();
+    let mut at = 0;
+    for row in doc.root_element().kids("sheetData").flat_map(|d| d.kids("row")) {
+        at = row_number(row, at)?;
+        if row.at("hidden").is_some_and(crate::builtin::pack::on) {
+            rows.insert(at);
+        }
+    }
+    Ok(Some(rows))
+}
 /// The cells of each sheet whose formulas changed with the layout.
 type Rewritten = HashMap<String, HashSet<Coord>>;
 /// The name a sheet ends up with, when these steps give it another one.

@@ -16,6 +16,8 @@ const props = defineProps<{
   address: string;
   labels: string[];
   position: (source: number) => number | Promise<number | null | undefined>;
+  /** Shows the empty rows and columns after the data as far as this cell. */
+  reach?: (row: number, column: number) => Promise<void>;
 }>();
 const emit = defineEmits<{ close: [] }>();
 const destination = ref(''),
@@ -48,6 +50,8 @@ async function go() {
       problem.value = 'That cell is hidden or outside this sheet. Check the address and filters.';
       return;
     }
+    await props.reach?.(Math.max(from, to), Math.max(start.column, end.column));
+    if (closed || grid !== props.grid) return;
     grid.select(from, start.column);
     if (from !== to || start.column !== end.column) grid.select(to, end.column, true);
     close();

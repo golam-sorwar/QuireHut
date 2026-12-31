@@ -12,9 +12,35 @@ pub(super) fn own_name(reference: &str) -> Option<&str> {
 }
 /// A name that means the same file on every system, and nothing but a file.
 pub(super) fn plain_name(name: &str) -> bool {
-    !name.is_empty() && !name.starts_with('.') && name.len() <= 255 && ff_export::sanitise(name) == name
+    !name.is_empty()
+        && !name.starts_with('.')
+        && name.len() <= 255
+        && (ff_export::sanitise(name) == name || unnumbered(name).is_some_and(|n| plain_name(&n)))
+}
+/// The name from before a number was added because it was taken. A long one only fits without its number.
+fn unnumbered(name: &str) -> Option<String> {
+    use ff_export::names::{ext, stem};
+    let (first, n) = stem(name).strip_suffix(')')?.rsplit_once(" (")?;
+    let numbered = !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
+    numbered.then(|| match ext(name) {
+        "" => first.to_owned(),
+        ext => format!("{first}.{ext}"),
+    })
+}
+/// A plain name for new files. A name that was cut after a space is only plain after the second time.
+pub(super) fn made_plain(name: &str) -> String {
+    ff_export::sanitise(&ff_export::sanitise(name))
 }
 
+/// How many links should lead to a copy but hold no usable name of one.
+pub(super) fn unusable(links: &[String]) -> usize {
+    let lost = |raw: &&String| {
+        let place = serde_json::from_str::<serde_json::Value>(raw).ok();
+        let copy = place.as_ref().and_then(|p| p.get("copy")?.as_str());
+        copy.is_some_and(|c| own_name(c).is_none())
+    };
+    links.iter().filter(|l| l.contains("\"copy\"")).filter(lost).count()
+}
 /// The copies that the links of a note lead to.
 pub(super) fn named(links: &[String]) -> Vec<String> {
     let copy = |raw: &String| {
@@ -49,7 +75,7 @@ pub(super) fn keep(folder: &Path, name: &str, bytes: &[u8]) -> Result<String> {
     if bytes.len() > ATTACHMENT {
         return Err(too_large());
     }
-    let name = ff_export::sanitise(name.trim_start_matches(['.', ' ']));
+    let name = made_plain(name.trim_start_matches(['.', ' ']));
     let dir = subfolder(folder, ATTACHMENTS)?;
     let path = write_file(&dir, &name, bytes, None)?;
     let name = path.file_name().and_then(|s| s.to_str()).ok_or(FfError::InputChanged)?;
@@ -116,9 +142,30 @@ mod tests {
         let link = r#"{"version":1,"copy":"attachments/a.txt"}"#.to_owned();
         let mut links = vec!["sheet".into(), link, r#"{"copy":"attachments/../b"}"#.into()];
         assert_eq!(named(&links), ["attachments/a.txt"]);
+        assert_eq!(unusable(&links), 1);
         let names = HashMap::from([("attachments/a.txt".into(), "attachments/a (2).txt".into())]);
         assert!(point(&mut links, &names) && !point(&mut links, &names));
         assert_eq!(named(&links), ["attachments/a (2).txt"]);
+    }
+
+    #[test]
+    fn a_long_name_still_leads_to_its_copy_after_it_got_a_number() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = fs::canonicalize(dir.path()).unwrap();
+        // The second one is cut right after a space.
+        for name in [
+            format!("{}.txt", "é".repeat(130)),
+            format!("{} {}.txt", "a".repeat(199), "b".repeat(9)),
+        ] {
+            for bytes in [b"one", b"two"] {
+                let copy = keep(&folder, &name, bytes).unwrap();
+                assert_eq!(fs::read(find(&folder, &copy).unwrap()).unwrap(), bytes);
+            }
+        }
+        let long = "é".repeat(130);
+        for bad in [format!("{long}.txt"), format!("{long} (2).txt"), "con (2).txt.".into()] {
+            assert!(!plain_name(&bad), "{bad}");
+        }
     }
 
     #[test]

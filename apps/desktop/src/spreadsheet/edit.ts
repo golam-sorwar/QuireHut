@@ -6,7 +6,7 @@ import { columnName } from '@/components/grid/grid';
 import { call } from '@/lib/bridge';
 import { defaultImportOptions } from '@/lib/data';
 import { appearance, contrast, highlights, type Highlight } from './highlight';
-import type { SheetView } from './view';
+import { columnOf, rowOf, type SheetView } from './view';
 
 export type LayoutStep =
   | { op: 'insertRow'; at: number }
@@ -253,6 +253,8 @@ type Step = {
   items: Delta[];
   beforeLayout?: LayoutSnapshot;
   afterLayout?: LayoutSnapshot;
+  /** Rows and columns that the sheet got because something was typed after its last ones. */
+  grown?: { rows: number; columns: number };
   id: number;
   previous: number;
   cost: number;
@@ -441,6 +443,40 @@ export function createEditor(view: SheetView) {
       throw Error('Choose a cell outside a merged range.');
     return { row, column };
   };
+  /** Rows and columns that the next change adds. */
+  let growth = { rows: 0, columns: 0 };
+  /** Makes empty cells after the data a part of the sheet, up to this one. */
+  function reach(r: number, c: number) {
+    const before = { rows: view.extraRows, columns: view.extraColumns };
+    while (r > view.rows.length || c > view.columns.length) {
+      const { rows, columns } = view.room;
+      if ((r > view.rows.length && !rows.length) || (c > view.columns.length && !columns.length)) break;
+      const row = r > view.rows.length ? (rowOf(view, r) ?? rows.at(-1)!) : 0,
+        column = c > view.columns.length ? (columnOf(view, c) ?? columns.at(-1)!) : 0;
+      view.extend(row, column);
+    }
+    growth = { rows: view.extraRows - before.rows, columns: view.extraColumns - before.columns };
+  }
+  /** Runs a change. The empty cells it needed go again when it fails. */
+  function growing(r: number, c: number, run: () => void | Promise<void>) {
+    reach(r, c);
+    const added = growth;
+    const back = (e: unknown): never => {
+      shrink(added);
+      throw e;
+    };
+    try {
+      return run()?.catch(back);
+    } catch (e) {
+      return back(e);
+    } finally {
+      growth = { rows: 0, columns: 0 };
+    }
+  }
+  function shrink({ rows, columns }: { rows: number; columns: number }) {
+    view.extraRows = Math.max(0, view.extraRows - rows);
+    view.extraColumns = Math.max(0, view.extraColumns - columns);
+  }
   function captureLayout(): LayoutSnapshot {
     return {
       steps: [...layoutSteps.value],
@@ -686,8 +722,9 @@ export function createEditor(view: SheetView) {
       nextHiddenCols = step.at === undefined ? [] : nextHiddenCols.filter((c) => c !== step.at);
     } else if (step.op === 'merge') {
       const { firstRow: a, firstColumn: b, lastRow: c, lastColumn: d } = step;
-      if (a < 1 || b < 1 || c < a || d < b || c > nextRowCount || d > nextColCount || (a === c && b === d))
-        throw Error('Select at least two cells to merge.');
+      if (a < 1 || b < 1 || c < a || d < b || (a === c && b === d)) throw Error('Select at least two cells to merge.');
+      if (c > nextRowCount || d > nextColCount)
+        throw Error('Merge cells inside the used part of the sheet, or type something further out first.');
       if (nextMerged.some(([r0, c0, r1, c1]) => r0! <= c && r1! >= a && c0! <= d && c1! >= b))
         throw Error('That selection overlaps an existing merged range.');
       nextMerged.push([a, b, c, d]);
@@ -855,7 +892,8 @@ export function createEditor(view: SheetView) {
   }
   function change(changes: Edit[], restore = false) {
     if (pending.value) throw Error('Wait for the current calculation to finish.');
-    const current = cells.value;
+    const current = cells.value,
+      grown = growth;
     const edits = new Map([...current].map(([k, item]) => [k, item.edit]));
     for (const patch of changes) {
       if (patch.kind && patch.kind !== 'clear') {
@@ -905,7 +943,7 @@ export function createEditor(view: SheetView) {
       }
       const cost = JSON.stringify(items).length + recalculated.size * 128;
       bytes += cost;
-      undo.push({ prior: cached.value, recalculated, items, previous: version.value, id: ++next, cost });
+      undo.push({ prior: cached.value, recalculated, items, grown, previous: version.value, id: ++next, cost });
       while (undo.length > 200 || (bytes > 16_000_000 && undo.length > 1)) bytes -= undo.shift()!.cost;
       redo.length = 0;
       cached.value = recalculated;
@@ -942,17 +980,21 @@ export function createEditor(view: SheetView) {
     cached.value = back ? step.prior : step.recalculated;
     version.value = back ? step.previous : step.id;
     cells.value = updated;
+    const { rows = 0, columns = 0 } = step.grown ?? {};
+    if (rows || columns) shrink(back ? { rows, columns } : { rows: -rows, columns: -columns });
   }
   function block(area: GridRange, fn: (row: number, column: number) => Partial<Edit>) {
-    const changes: Edit[] = [];
-    for (let r = area.firstRow; r <= area.lastRow; r++) {
-      for (let c = area.firstColumn; c <= area.lastColumn; c++) {
-        if (changes.length >= maxCells) throw limit();
-        const edit = fn(r, c);
-        if (!edit.style || edit.kind || Object.keys(edit.style).length) changes.push({ ...position(r, c), ...edit });
+    if ((area.lastRow - area.firstRow + 1) * (area.lastColumn - area.firstColumn + 1) > maxCells) throw limit();
+    return growing(area.lastRow, area.lastColumn, () => {
+      const changes: Edit[] = [];
+      for (let r = area.firstRow; r <= area.lastRow; r++) {
+        for (let c = area.firstColumn; c <= area.lastColumn; c++) {
+          const edit = fn(r, c);
+          if (!edit.style || edit.kind || Object.keys(edit.style).length) changes.push({ ...position(r, c), ...edit });
+        }
       }
-    }
-    return change(changes);
+      return change(changes);
+    });
   }
   const changes = () => [...cells.value.values()].map((item) => item.edit);
   return {
@@ -1038,10 +1080,10 @@ export function createEditor(view: SheetView) {
     undo: () => replay(true),
     redo: () => replay(false),
     set: (r: number, c: number, text: string, allowFormula = true) =>
-      change([{ ...position(r, c), ...typed(text, allowFormula) }]),
+      growing(r, c, () => change([{ ...position(r, c), ...typed(text, allowFormula) }])),
     appearance() {
       const { firstRow, firstColumn } = view.selection;
-      return appearance(view, lookup(view.rows[firstRow - 1]!, view.columns[firstColumn - 1]!)?.style);
+      return appearance(view, lookup(rowOf(view, firstRow)!, columnOf(view, firstColumn)!)?.style);
     },
     highlight(rule: Highlight) {
       const matches = highlights(view, rule);
@@ -1049,12 +1091,21 @@ export function createEditor(view: SheetView) {
       const updates = matches.map(({ r, c, style }) => ({ ...position(r, c), style }));
       return Promise.resolve(change(updates)).then(() => updates.length);
     },
-    clear: () => block(view.selection, () => typed('', false)),
+    clear() {
+      // The empty cells after the data have nothing to clear.
+      const { firstRow, firstColumn, lastRow, lastColumn } = view.selection;
+      if (firstRow > view.rows.length || firstColumn > view.columns.length) return;
+      const area = { firstRow, firstColumn, lastRow: Math.min(lastRow, view.rows.length) };
+      return block({ ...area, lastColumn: Math.min(lastColumn, view.columns.length) }, () => typed('', false));
+    },
     style: (style: StyleOf, range = view.selection) =>
       block(range, (r, c) => ({ style: typeof style === 'function' ? style(r, c, range) : style })),
     paste(text: string, r: number, c: number) {
       const matrix = pasted(text);
-      return change(matrix.flatMap((line, i) => line.map((value, j) => ({ ...position(r + i, c + j), ...typed(value, false) }))));
+      const wide = Math.max(...matrix.map((line) => line.length));
+      return growing(r + matrix.length - 1, c + wide - 1, () =>
+        change(matrix.flatMap((line, i) => line.map((value, j) => ({ ...position(r + i, c + j), ...typed(value, false) })))),
+      );
     },
     fill(series = false, area = view.selection) {
       if (area.firstRow === area.lastRow) throw Error('Select the starting cell and at least one row below it.');

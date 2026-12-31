@@ -10,7 +10,8 @@ pub struct Appearance {
     pub italic: Option<bool>,
     pub underline: Option<bool>,
     pub font: Option<String>,
-    pub size: Option<u16>,
+    /// In points. Word counts halves of them.
+    pub size: Option<f32>,
     pub color: Option<String>,
     pub highlight: Option<String>,
     pub align: Option<String>,
@@ -171,11 +172,12 @@ pub(super) fn read(p: Node<'_, '_>) -> Option<Appearance> {
             "color" => look.color = val.filter(|s| hex(s)).map(str::to_owned),
             "highlight" => look.highlight = val.filter(|s| highlight(s)).map(str::to_owned),
             "rFonts" => look.font = n.attribute((W, "ascii")).filter(|s| font(s)).map(str::to_owned),
+            // The half of 10.5 is only in the visual style. It stays in the file, because only a change is written.
             "sz" => {
                 look.size = val
                     .and_then(|v| v.parse::<u16>().ok())
                     .filter(|v| (12..=192).contains(v))
-                    .map(|v| v / 2)
+                    .map(|v| f32::from(v / 2))
             }
             "spacing" => {
                 let number = |name| n.attribute((W, name)).and_then(|v| v.parse::<u16>().ok());
@@ -303,7 +305,9 @@ pub(super) fn properties(
     let old = original.and_then(read).unwrap_or_default();
     let look = block.format.clone().unwrap_or_default();
     if look.font.as_deref().is_some_and(|s| !font(s))
-        || look.size.is_some_and(|n| !(6..=96).contains(&n))
+        || look
+            .size
+            .is_some_and(|n| !(6.0..=96.0).contains(&n) || (2.0 * n).fract() != 0.0)
         || look.color.as_deref().is_some_and(|s| !hex(s))
         || look.highlight.as_deref().is_some_and(|s| !highlight(s))
         || look.align.as_deref().is_some_and(|s| !alignment(s))
@@ -442,7 +446,7 @@ pub(super) fn properties(
             run.push((
                 key,
                 look.size
-                    .map(|v| format!("<w:{key} w:val=\"{}\"/>", 2 * v))
+                    .map(|v| format!("<w:{key} w:val=\"{}\"/>", 2.0 * v))
                     .unwrap_or_default(),
             ));
         }

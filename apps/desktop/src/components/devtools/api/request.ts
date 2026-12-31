@@ -29,6 +29,7 @@ import { holdsAny } from './spelling';
 import {
   addressCredential,
   filterQuery,
+  holdsToken,
   literal,
   ordinaryFilter,
   params,
@@ -172,18 +173,24 @@ function unsafeSignIn(signIn: ApiSignIn) {
     addressCredential(signIn.authorizeUrl ?? '')
   );
 }
-/** Save and open cover every environment, including ones hidden in the editor. */
-export function projectProblem(project: ApiProject, values: Secrets | readonly string[] = []): string {
-  const { text = '', place = '' } = secretProblem(project, values) ?? {};
+/** Whether any text in a value holds a sign-in token. */
+const tokenIn = (value: unknown): boolean =>
+  typeof value === 'string' ? holdsToken(value) : !!value && typeof value === 'object' && Object.values(value).some(tokenIn);
+/** Save and open cover every environment, including ones hidden in the editor. `opening` is explained below. */
+export function projectProblem(project: ApiProject, values: Secrets | readonly string[] = [], opening = false): string {
+  const { text = '', place = '' } = secretProblem(project, values, opening) ?? {};
   return text && place ? text + ' Look at ' + place + '.' : text;
 }
 /**
  * What keeps a project from being saved or opened, and its place. A name can hold the secret, so a place is a number.
  * `values` are the secrets of this project, or every form of them when they belong to another one.
+ * With `opening` a sign-in token under an ordinary name is let through. An older project can hold one, and only an open
+ * one can be put right. It is never written again.
  */
 export function secretProblem(
   project: ApiProject,
   values: Secrets | readonly string[] = [],
+  opening = false,
 ): { text: string; place: string; unread?: boolean } | undefined {
   const snapshot = serializable(project);
   const known = values instanceof Map ? secretForms(project.environments, values, basicSignIns(project)) : values;
@@ -196,6 +203,18 @@ export function secretProblem(
       nth('environment', snapshot.environments.findIndex(unsafe)) ||
       nth('mock route', snapshot.routes.findIndex(unsafe)) ||
       nth('conversation', snapshot.conversations?.findIndex(unsafe) ?? -1);
+    return { text: move, place };
+  }
+  if (!opening && tokenIn(snapshot)) {
+    const place =
+      nth(
+        'request',
+        snapshot.requests.findIndex((r, i) => tokenIn(r) || tokenIn(snapshot.checks?.[i])),
+      ) ||
+      nth('environment', snapshot.environments.findIndex(tokenIn)) ||
+      nth('folder', snapshot.groups?.findIndex(tokenIn) ?? -1) ||
+      nth('mock route', snapshot.routes.findIndex(tokenIn)) ||
+      nth('conversation', snapshot.conversations?.findIndex(tokenIn) ?? -1);
     return { text: move, place };
   }
   const signs = (list: { signIn?: ApiSignIn }[]) => list.map((item) => item.signIn).filter((s) => s && s.kind !== 'none');

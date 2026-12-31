@@ -4,8 +4,8 @@ use super::{
     formula::{number, Formula},
     store::Store,
 };
-use crate::ooxml::{column, rels, types, HEAD, REL};
-use ff_core::{FfError, Result};
+use crate::ooxml::{column, rels, types, x, HEAD, REL};
+use ff_core::{FfError, Result, SheetKind};
 use std::io::{BufRead, BufReader, Read, Seek, Write};
 use zip::{write::SimpleFileOptions, ZipArchive, ZipWriter};
 
@@ -50,6 +50,58 @@ pub(super) fn parts() -> [(&'static str, String); 5] {
             ),
         ),
     ]
+}
+
+/// The same with the number formats of the cells that a source stores as values. Each format has the number that
+/// `Imported::code` gives.
+fn parts_of(store: &Store) -> [(&'static str, String); 5] {
+    let mut files = parts();
+    let codes = store.imported.codes.get(1..).unwrap_or_default();
+    if codes.is_empty() {
+        return files;
+    }
+    let (mut formats, mut looks) = (String::new(), String::new());
+    for (id, code) in (164..).zip(codes) {
+        formats.push_str(&format!(r#"<numFmt numFmtId="{id}" formatCode="{}"/>"#, x(code)));
+        looks.push_str(&format!(
+            r#"<xf numFmtId="{id}" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>"#
+        ));
+    }
+    let count = codes.len();
+    files[4].1 = files[4]
+        .1
+        .replacen(
+            "<fonts ",
+            &format!(r#"<numFmts count="{count}">{formats}</numFmts><fonts "#),
+            1,
+        )
+        .replacen(
+            r#"<cellXfs count="1">"#,
+            &format!(r#"<cellXfs count="{}">"#, count + 1),
+            1,
+        )
+        .replacen("</cellXfs>", &format!("{looks}</cellXfs>"), 1);
+    files
+}
+/// Whether a file says of each cell if it is a number, a date, a yes or no, or text.
+fn typed(store: &Store) -> bool {
+    store.summary.kind == "ods"
+}
+/// The type of a value for the workbook and the value, or nothing for what is written as text.
+fn value_of(cell: &ff_core::SheetCell) -> Option<(&'static str, String)> {
+    let raw = cell.raw.trim();
+    match cell.kind {
+        SheetKind::Number | SheetKind::Date => {
+            let known = raw.parse::<f64>().is_ok_and(f64::is_finite);
+            known.then(|| ("n", raw.to_owned()))
+        }
+        SheetKind::Boolean => {
+            let on = raw == "1" || raw.eq_ignore_ascii_case("true");
+            (on || raw == "0" || raw.eq_ignore_ascii_case("false")).then(|| ("b", u8::from(on).to_string()))
+        }
+        SheetKind::Error => (!raw.is_empty()).then(|| ("e", raw.to_owned())),
+        SheetKind::Text => None,
+    }
 }
 
 fn limit() -> FfError {
@@ -194,8 +246,15 @@ fn sheet(
         buf.extend_from_slice(b"</cols>");
     }
     buf.extend_from_slice(b"<sheetData>");
+    // Nothing is written for the empty cells between the data and what was typed after it.
+    let own = store.own();
+    let unused =
+        |r: usize, c: usize| (r >= own.0 || c >= own.1) && store.changed(r, c).is_none() && store.raw(r, c).is_empty();
     for (i, &row) in order.iter().enumerate() {
         let source = row as usize;
+        if source >= own.0 && (0..labels.len()).all(|c| unused(source, c)) {
+            continue;
+        }
         let dest = if preserve_rows { store.source_row(source) } else { i + 1 };
         let hide = if store.hides_row(store.source_row(source)) {
             r#" hidden="1""#
@@ -204,6 +263,9 @@ fn sheet(
         };
         write!(buf, r#"<row r="{dest}"{hide}>"#)?;
         for (c, label) in labels.iter().enumerate() {
+            if unused(source, c) {
+                continue;
+            }
             write!(buf, r#"<c r="{label}{dest}""#)?;
             let raw = store.raw(source, c);
             // Referenced values must be actual numbers: Excel SUM ignores strings.
@@ -212,6 +274,17 @@ fn sheet(
                 changes.write(&mut buf, cell, source, c, false)?;
             } else if let Some((changes, cell)) = changes.zip(store.filled(source, c)) {
                 changes.write(&mut buf, &cell, source, c, true)?;
+            } else if let Some((kind, value)) = typed(store).then(|| value_of(&store.details(source, c))).flatten() {
+                let style = store.imported.code(source, c);
+                if style != 0 {
+                    write!(buf, r#" s="{style}""#)?;
+                }
+                if kind != "n" {
+                    write!(buf, r#" t="{kind}""#)?;
+                }
+                buf.extend_from_slice(b"><v>");
+                escape(&mut buf, &value)?;
+                buf.extend_from_slice(b"</v></c>");
             } else if changes.is_some()
                 && i >= heading
                 && store.inferred.get(c) == Some(&ff_core::SheetKind::Number)
@@ -278,7 +351,7 @@ fn export_inner(
         .compression_level(Some(1))
         .last_modified_time(zip::DateTime::default());
     let failed = |_| FfError::invalid("Could not write the Excel copy. Check free space and try again.");
-    for (name, body) in changes.map_or_else(|| parts().to_vec(), Changes::files) {
+    for (name, body) in changes.map_or_else(|| parts_of(store).to_vec(), Changes::files) {
         writer.start_file(name, opt).map_err(failed)?;
         writer.write_all(body.as_bytes())?;
     }
@@ -315,7 +388,7 @@ fn verify_inner(
 ) -> Result<()> {
     let numeric = check(store, order, heading, calculated, changes.is_some())?;
     let mut zip = ZipArchive::new(input).map_err(|_| mismatch())?;
-    let metadata = changes.map_or_else(|| parts().to_vec(), Changes::files);
+    let metadata = changes.map_or_else(|| parts_of(store).to_vec(), Changes::files);
     if zip.len() != metadata.len() + 1 {
         return Err(mismatch());
     }
@@ -396,6 +469,134 @@ mod tests {
         assert_eq!(copy.raw(1, 1), "12");
         assert!(copy.details(1, 1).formula.is_none());
         assert!(copy.looks()[copy.details(1, 1).look].bold);
+    }
+
+    /// An OpenDocument sheet with each kind of value. The words are how another country writes them.
+    fn open_document(rows: &str) -> Store {
+        let xml = format!(
+            r#"<document-content><automatic-styles>
+            <currency-style name="N1P0"><number decimal-places="2" min-integer-digits="1" grouping="true"/><text> </text><currency-symbol>€</currency-symbol></currency-style>
+            <currency-style name="N1"><text>-</text><number decimal-places="2" min-integer-digits="1" grouping="true"/><text> </text><currency-symbol>€</currency-symbol><map condition="value()&gt;=0" apply-style-name="N1P0"/></currency-style>
+            <date-style name="N2"><day style="long"/><text>-</text><month style="long"/><text>-</text><year style="long"/></date-style>
+            <number-style name="N3"><number min-integer-digits="5" decimal-places="0"/></number-style>
+            <number-style name="N4"><text></text></number-style>
+            <style name="money" family="table-cell" data-style-name="N1"/><style name="day" family="table-cell" data-style-name="N2"/>
+            <style name="five" family="table-cell" data-style-name="N3"/></automatic-styles><body><spreadsheet><table name="Orders">
+            <table-row><table-cell value-type="string"><p>Code</p></table-cell><table-cell value-type="string"><p>Value</p></table-cell><table-cell value-type="string"><p>Note</p></table-cell></table-row>
+            {rows}</table></spreadsheet></body></document-content>"#
+        );
+        let bytes = crate::ooxml::package(&[("content.xml".into(), xml.into_bytes())]).unwrap();
+        Store::open(Cursor::new(bytes), "orders.ods", "", &Default::default()).unwrap()
+    }
+    fn typed_rows() -> String {
+        [
+            r#"value-type="float" value="1250.75"><p>1.250,75</p>"#,
+            r#"value-type="percentage" value="0.125"><p>12,50%</p>"#,
+            r#"style-name="money" value-type="currency" currency="EUR" value="-99.5"><p>-99,50 €</p>"#,
+            r#"style-name="day" value-type="date" date-value="2026-03-04"><p>04-03-2026</p>"#,
+            r#"value-type="date" date-value="2026-03-04T06:00:00"><p>04-03-26 06:00</p>"#,
+            r#"value-type="time" time-value="PT30H00M00S"><p>30:00:00</p>"#,
+            r#"value-type="boolean" boolean-value="true"><p>WAAR</p>"#,
+            r#"value-type="string"><p>00118</p>"#,
+            r#"style-name="five" value-type="float" value="118"><p>00118</p>"#,
+            r##"value-type="string" value-type="error"><p>#DIV/0!</p>"##,
+            r#"value-type="float" value="0.30000000000000004"><p>0,3</p>"#,
+            r#"value-type="float" value="0"><p></p>"#,
+            r#"value-type="date" date-value="1650-01-01"><p>01-01-1650</p>"#,
+        ]
+        .map(|cell| {
+            let cell = cell.replace(r#"value-type="string" value-type="error""#, r#"calc:value-type="error" xmlns:calc="c""#);
+            format!(
+                r#"<table-row><table-cell value-type="string"><p>00118</p></table-cell><table-cell {cell}</table-cell></table-row>"#
+            )
+        })
+        .concat()
+    }
+
+    #[test]
+    fn an_edited_open_document_copy_keeps_the_kind_of_every_untouched_value() {
+        use SheetKind::*;
+        let mut store = open_document(&typed_rows());
+        // The grid shows the words of the file, and calculations get the value.
+        assert_eq!((store.value(3, 1).as_ref(), store.raw(3, 1)), ("-99,50 €", "-99.5"));
+        let mut note = store.details(1, 2);
+        (note.kind, note.raw, note.text) = (Text, "Checked".into(), "Checked".into());
+        let mut bold = store.details(4, 1);
+        bold.look = 0;
+        store.changes(std::collections::HashMap::from([((1, 2), note), ((4, 1), bold)]));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("copy.xlsx");
+        let edits = serde_json::json!([
+            {"row":2,"column":3,"kind":"text","value":"Checked"},
+            {"row":5,"column":2,"style":{"bold":true}}
+        ]);
+        edited(&path, &store, &edits).unwrap();
+        let copy = Store::open(std::fs::File::open(path).unwrap(), "copy.xlsx", "", &Default::default()).unwrap();
+        let wanted = [
+            (Number, "1250.75", "1250.75"),
+            (Number, "0.125", "12.50%"),
+            (Number, "-99.5", "-99.50 €"),
+            (Date, "46085", "04-03-2026"),
+            (Date, "46085.25", "2026-03-04 06:00:00"),
+            (Date, "1.25", "30:00:00"),
+            (Boolean, "1", "TRUE"),
+            (Text, "00118", "00118"),
+            (Number, "118", "00118"),
+            (Error, "#DIV/0!", "#DIV/0!"),
+            (Number, "0.30000000000000004", "0.3"),
+            (Number, "0", "0"),
+            (Text, "01-01-1650", "01-01-1650"),
+        ];
+        for (i, (kind, raw, shown)) in wanted.into_iter().enumerate() {
+            let cell = copy.details(i + 1, 1);
+            assert_eq!(
+                (cell.kind, cell.raw.as_str(), cell.text.as_str()),
+                (kind, raw, shown),
+                "row {}",
+                i + 2
+            );
+            assert_eq!(copy.details(i + 1, 0).kind, Text);
+            assert_eq!(copy.raw(i + 1, 0), "00118");
+        }
+        assert_eq!(copy.raw(1, 2), "Checked");
+        assert!(copy.looks()[copy.details(4, 1).look].bold);
+    }
+
+    #[test]
+    fn a_new_amount_keeps_its_currency_and_a_new_number_never_becomes_a_date() {
+        let mut store = open_document(&typed_rows());
+        let mut changes = std::collections::HashMap::new();
+        for row in [2, 3, 4] {
+            let mut cell = store.details(row, 1);
+            (cell.kind, cell.raw, cell.text) = (SheetKind::Number, "7".into(), "7".into());
+            changes.insert((row, 1), cell);
+        }
+        store.changes(changes);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("copy.xlsx");
+        let edits: Vec<_> = [3, 4, 5]
+            .map(|row| serde_json::json!({"row":row,"column":2,"kind":"number","value":"7"}))
+            .into();
+        edited(&path, &store, &serde_json::json!(edits)).unwrap();
+        let copy = Store::open(std::fs::File::open(path).unwrap(), "copy.xlsx", "", &Default::default()).unwrap();
+        assert_eq!([2, 3, 4].map(|r| copy.value(r, 1).into_owned()), ["7", "7.00 €", "7"]);
+    }
+
+    #[test]
+    fn an_export_with_a_calculated_column_keeps_the_values_of_an_open_document_sheet() {
+        let store = open_document(
+            r#"<table-row><table-cell value-type="string"><p>00118</p></table-cell><table-cell style-name="money" value-type="currency" value="0.30000000000000004"><p>0,30 €</p></table-cell><table-cell value-type="boolean" boolean-value="false"><p>ONWAAR</p></table-cell></table-row>"#,
+        );
+        let formula = Formula::compile("B2*2", 2, 3).unwrap();
+        let mut out = Cursor::new(Vec::new());
+        let calculated = Some(("Double", &formula));
+        export(&mut out, &store, &[0, 1], 1, calculated).unwrap();
+        verify(Cursor::new(out.get_ref()), &store, &[0, 1], 1, calculated).unwrap();
+        let copy = Store::open(Cursor::new(out.into_inner()), "copy.xlsx", "", &Default::default()).unwrap();
+        assert_eq!(copy.details(1, 1).kind, SheetKind::Number);
+        assert_eq!(copy.value(1, 1), "0.30 €");
+        assert_eq!(copy.details(1, 2).kind, SheetKind::Boolean);
+        assert_eq!(copy.raw(1, 3), "0.6000000000000001");
     }
 
     #[test]

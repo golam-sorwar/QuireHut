@@ -628,7 +628,7 @@ fn settle(staged: (&Path, &Identity), folder: &Path, name: &str, previous: Optio
 
 fn note_name(title: &str) -> String {
     let title = title.trim().trim_start_matches(|c: char| c == '.' || c.is_whitespace());
-    ff_export::sanitise(&format!("{}.md", if title.is_empty() { "Untitled" } else { title }))
+    attachments::made_plain(&format!("{}.md", if title.is_empty() { "Untitled" } else { title }))
 }
 
 impl Book {

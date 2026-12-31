@@ -6,14 +6,18 @@ import { explain } from '@/lib/format';
 import type { WordEditor } from './editor';
 import { fonts } from './formatting';
 import { directToLook, display, mergeLook, paragraph, type Appearance } from './layout';
-import { levels, restyled, styleNow, stylingOf, toAppearance } from './restyle';
+import { exact, levels, restyled, styleNow, stylingOf, toAppearance } from './restyle';
 import type { Review, Styling } from './review';
 
 const { editor } = defineProps<{ editor: WordEditor }>();
 const emit = defineEmits<{ close: [] }>();
 const { blocks, loaded, selected, looks, ready, change, message } = editor;
 const nameOf = (level: number) => (level ? 'Heading ' + level : 'Normal text');
-const level = ref(paragraph(selected.value) ? Math.min(6, selected.value.heading ?? 0) : 0);
+/** A file can keep a style in a way that is not changed here. Two styles with one name would be worse. */
+const fixed = (l: number) => !!loaded.value?.styles?.fixed?.includes(l);
+const free = levels.filter((l) => !fixed(l));
+const first = paragraph(selected.value) ? Math.min(6, selected.value.heading ?? 0) : 0;
+const level = ref(fixed(first) ? (free[0] ?? 0) : first);
 /** Only what was changed here. The rest of each style stays as it is. */
 const wanted = shallowRef<Styling>({});
 const before = computed(() => styleNow(blocks.value, loaded.value?.styles, level.value));
@@ -43,7 +47,8 @@ function fromParagraph() {
     origin = first ? first.origin : b.origin,
     known = looks.of(b);
   const base = mergeLook(known?.para, origin === undefined ? undefined : known?.runs?.[origin]);
-  put(toAppearance(mergeLook(mergeLook(base, directToLook(b.format)), directToLook(first?.format))));
+  const own = mergeLook(directToLook(exact(b.format, base)), directToLook(exact(first?.format, base)));
+  put(toAppearance(mergeLook(base, own)));
 }
 async function fromDocument() {
   if (busy.value) return;
@@ -53,12 +58,16 @@ async function fromDocument() {
     const [file] = await call('pickFiles', { many: false, kinds: ['document'], only: ['docx'] });
     if (!file) return;
     const doc = (await call('runTool', { kind: 'words.read', handles: [file.handle], params: {} })) as Review;
-    const found = stylingOf(doc.styles),
-      count = Object.keys(found).length;
+    const all = Object.entries(stylingOf(doc.styles)),
+      usable = all.filter(([l]) => !fixed(+l)),
+      found: Styling = Object.fromEntries(usable),
+      count = usable.length;
     if (count) wanted.value = { ...wanted.value, ...found };
     issue.value = count
       ? `Took ${count} ${count === 1 ? 'style' : 'styles'} from ${file.name}. Apply to use them here.`
-      : 'This document has no styles to use.';
+      : all.length
+        ? 'Its styles cannot be used here, because this document keeps its own.'
+        : 'This document has no styles to use.';
   } catch (e) {
     const p = explain(asError(e));
     issue.value = p.title + ' ' + p.next;
@@ -88,11 +97,15 @@ const sample = computed(() => display({ text: '', locked: false, format: look.va
 <template>
   <ModalDialog title="Styles" @close="emit('close')">
     <p>A change reaches every paragraph with the style. Words with a look of their own keep it.</p>
-    <div class="form">
+    <p v-if="free.length < levels.length" role="note">
+      {{ free.length ? 'Some styles' : 'The styles' }} of this document cannot be changed here, because the file names them in its
+      own way. Word does this in some languages.
+    </p>
+    <fieldset class="form" :disabled="!free.length">
       <label
         >Style
         <select v-model="level" class="input" aria-label="Style to change">
-          <option v-for="l of levels" :key="l" :value="l">{{ nameOf(l) }}</option>
+          <option v-for="l of levels" :key="l" :value="l" :disabled="fixed(l)">{{ nameOf(l) }}</option>
         </select></label
       >
       <label
@@ -183,16 +196,18 @@ const sample = computed(() => display({ text: '', locked: false, format: look.va
           :value="look.after === undefined ? '' : look.after / 20"
           @change="number('after', $event)"
       /></label>
-    </div>
-    <div class="row">
+    </fieldset>
+    <fieldset class="row" :disabled="!free.length">
       <label v-for="key of ['bold', 'italic', 'underline'] as const" :key="key"
         ><input type="checkbox" :checked="!!look[key]" @change="put({ [key]: ($event.target as HTMLInputElement).checked })" />
         {{ { bold: 'Bold', italic: 'Italic', underline: 'Underline' }[key] }}</label
       >
-    </div>
+    </fieldset>
     <p class="sample" :style="sample">{{ nameOf(level) }}</p>
     <div class="row">
-      <button type="button" class="btn" :disabled="!chosen" @click="fromParagraph">Use the look at the cursor</button>
+      <button type="button" class="btn" :disabled="!chosen || !free.length" @click="fromParagraph">
+        Use the look at the cursor
+      </button>
       <button type="button" class="btn" :disabled="busy" @click="fromDocument">Take styles from a document</button>
     </div>
     <p v-if="issue" role="status">{{ issue }}</p>
@@ -203,6 +218,11 @@ const sample = computed(() => display({ text: '', locked: false, format: look.va
   </ModalDialog>
 </template>
 <style scoped>
+fieldset {
+  padding: 0;
+  border: none;
+  min-width: 0;
+}
 .form {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

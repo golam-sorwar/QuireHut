@@ -12,6 +12,7 @@ import {
   clearedHistory,
   earlierTabs,
   history,
+  offerEarlierTabs,
   pickAndOpen,
   refreshHistory,
   reopen,
@@ -39,15 +40,17 @@ const time = (h: HistoryItem) =>
   h.at ? new Date(h.at * 1000).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }) : '';
 async function forget(h: HistoryItem) {
   await call('forgetHistory', { id: h.id }).catch(report);
-  await refreshHistory();
+  await Promise.all([refreshHistory(), offerEarlierTabs(true)]);
 }
 async function clear() {
   asking.value = false;
   try {
     await call('clearHistory');
-    clearedHistory.value++;
   } catch (e) {
     report(e);
+  } finally {
+    // One list that can’t be removed doesn’t keep the others, so nothing on the screen may write them again.
+    clearedHistory.value++;
   }
   await refreshHistory();
 }
@@ -146,7 +149,8 @@ onMounted(refreshHistory);
       <p>{{ plural(history.length, 'entry', 'entries') }} will be removed from this list. Your files aren’t touched.</p>
       <p>
         Spreadsheet views saved only on this computer will also be deleted, along with the form of numbers you chose for a file,
-        the request history of API Studio, the position of the note you opened last and the list of tabs from your last day.
+        the request history and the kept replies of API Studio, the earlier values of refreshed rows, the position of the note you
+        opened last and the list of tabs from your last day.
       </p>
       <p>Word tables lose their links to spreadsheets but keep their values. You can’t undo this.</p>
       <div class="actions">

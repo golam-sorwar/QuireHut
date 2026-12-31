@@ -2428,9 +2428,18 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     await frameDialog.waitFor({ state: 'hidden' });
 
     // 3. Save all unsaved (BEFORE clicking Save… on this take!)
+    // Every other unsaved capture asks for a place too. Those questions are cancelled here, and the
+    // next step waits for the last one, which would otherwise take the place meant for that step.
+    let asked = 0;
+    let lastAsked = 0;
+    const saves = (r) => (r.headers()['x-take'] ?? '').includes('"step":"save"');
+    const asks = (r) => saves(r) && ((asked += 1), (lastAsked = Date.now()));
+    const answered = (r) => saves(r) && ((asked -= 1), (lastAsked = Date.now()));
+    page.on('request', asks).on('requestfinished', answered);
     await answer(join(out, 'mark-save-all.png'));
     await view().getByTestId('save-all').click();
-    await until(() => existsSync(join(out, 'mark-save-all.png')), 'saved all unsaved', 100);
+    await until(() => lastAsked && asked === 0 && Date.now() - lastAsked > 1000, 'all unsaved captures asked', 300);
+    page.off('request', asks).off('requestfinished', answered);
     results['Save all'] = (await countMagentaFile(join(out, 'mark-save-all.png'))).secret;
 
     // 4. Save… (from ChosenCapture)
@@ -6264,7 +6273,7 @@ const expected = `
   document-formatting document-real-pages document-letter document-letters document-random document-review document-runs document-search document-writing linked-places linked-table notes-finished notes-import notes-order notes-share old-profile quick-note reminder-restart send-to studio-design studio-starts studios-together weekly-plan workspace-opening
   feature-fixtures api-keyboard answer-sheet api-answers api-first api-project api-run api-full-run api-workflow workspace-keys
   a-documents-kept b-earlier-workbook c-api-kept d-json-stream e-notes-backup f-scan-and-refresh
-  document-sections note-files spreadsheet-ticks spreadsheet-groups spreadsheet-pages spreadsheet-pictures spreadsheet-table spreadsheet-views spreadsheet-slicers spreadsheet-number spreadsheet-settings
+  document-sections note-files spreadsheet-ticks spreadsheet-groups spreadsheet-pages spreadsheet-pictures spreadsheet-table spreadsheet-views spreadsheet-slicers spreadsheet-number spreadsheet-settings page-recovery spreadsheet-below
 `
   .trim()
   .split(/\s+/);

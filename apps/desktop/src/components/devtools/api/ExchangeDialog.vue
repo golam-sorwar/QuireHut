@@ -41,11 +41,11 @@ async function applyChosen() {
   status.value = count
     ? `Updated ${count} ${count === 1 ? 'request' : 'requests'} from the import. Their checks and other settings stayed.`
     : '';
-  problem.value = projectProblem(props.project, props.credentials) ?? '';
+  problem.value = projectProblem(props.project, props.credentials, true);
 }
 
 async function compare(show: boolean) {
-  problem.value = show ? projectProblem(props.project, props.credentials) : '';
+  problem.value = show ? projectProblem(props.project, props.credentials, true) : '';
   if (problem.value) return;
   comparing.value = show;
   await nextTick();
@@ -89,7 +89,7 @@ async function review(fromFile: boolean) {
       handles,
       params: fromFile ? {} : { text: secretText },
     })) as Collection;
-    if (!data.project.requests.length || projectProblem(data.project, props.credentials)) throw Error();
+    if (!data.project.requests.length || projectProblem(data.project, props.credentials, true)) throw Error();
     incoming.value = data;
     await nextTick();
     reviewTitle.value?.focus();

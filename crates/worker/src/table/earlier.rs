@@ -1,7 +1,7 @@
 //! What differs between the open workbook and an earlier one, and putting chosen cells back. Both files are only
 //! read. A cell that is put back is a change like any other: it can be undone, and only Save writes a file.
 use super::*;
-use ff_convert::workbook::{edit, store::one_cell};
+use ff_convert::workbook::{edit, formula, store::one_cell};
 use ff_core::SheetKind;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -14,8 +14,11 @@ const FILE: u64 = 64 << 20;
 /// Rows and columns that came or went between the two. Formulas are not followed over more than these.
 const MOVED: usize = 64;
 const PAGE: usize = 200;
-/// The longest text that a cell can hold.
+/// The longest text that a cell can hold, and its line breaks.
 const LONGEST: usize = 32_767;
+const BREAKS: usize = 253;
+/// How often formulas are tried to find those that can't be calculated in a text file. The rest counts as such.
+const TRIES: usize = 48;
 
 pub(super) fn gone() -> FfError {
     FfError::invalid("The workbook changed. Compare it with the earlier one again.")
@@ -29,6 +32,18 @@ struct Seen {
     formula: Option<String>,
 }
 impl Seen {
+    /// The kind of an edit that writes the value.
+    fn edit(&self) -> &'static str {
+        match self.kind {
+            _ if self.raw.is_empty() => "clear",
+            SheetKind::Date if number(&self.raw).is_some() => "number",
+            SheetKind::Date => "date",
+            SheetKind::Number => "number",
+            SheetKind::Boolean => "boolean",
+            SheetKind::Error => "error",
+            SheetKind::Text => "text",
+        }
+    }
     fn shown(&self) -> Value {
         json!({"text":brief(&self.text),"formula":self.formula.as_deref().map(brief)})
     }
@@ -359,6 +374,40 @@ fn same_value(a: (&SheetKind, &str), b: (&SheetKind, &str), loose: bool) -> bool
         && (a.1 == b.1
             || matches!((number(a.1), number(b.1)), (Some(x), Some(y)) if x == y && a.0 == b.0 && *a.0 != SheetKind::Text))
 }
+/// The number with the 15 digits that a spreadsheet keeps. A file can hold more of them. A long whole number is an ID
+/// more often than an amount, so it is never shortened.
+fn rounded(raw: &str) -> Option<String> {
+    if formula::number(raw).is_ok() {
+        return Some(raw.to_owned());
+    }
+    let whole = raw.trim_start_matches('-').trim_matches('0');
+    if whole.len() > 15 && whole.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let n: f64 = format!("{:.14e}", number(raw)?).parse().ok()?;
+    let (plain, short) = (n.to_string(), format!("{n:e}"));
+    [plain, short].into_iter().find(|t| formula::number(t).is_ok())
+}
+/// A number that a text file writes as 1,234.50 or 1e5. A single comma alone could be a decimal one.
+fn from_text(raw: &str) -> Option<String> {
+    let plain = raw.strip_prefix('-').unwrap_or(raw);
+    let (whole, rest) = plain.split_once('.').unwrap_or((plain, ""));
+    let groups: Vec<&str> = whole.split(',').collect();
+    let whole = |g: &&str| !g.is_empty() && g.bytes().all(|b| b.is_ascii_digit());
+    let grouped = groups.len() > 1
+        && groups[0].len() <= 3
+        && groups[1..].iter().all(|g| g.len() == 3)
+        && groups.iter().all(whole)
+        && (groups.len() > 2 || plain.contains('.'));
+    if grouped && rest.bytes().all(|b| b.is_ascii_digit()) {
+        return rounded(&raw.replace(',', ""));
+    }
+    formula::number(raw).ok()?;
+    let digits = plain
+        .bytes()
+        .all(|b| matches!(b, b'0'..=b'9' | b'.' | b'e' | b'E' | b'+' | b'-'));
+    (digits && plain.starts_with(|c: char| c.is_ascii_digit())).then(|| raw.to_owned())
+}
 fn seen(s: &Store, r: Option<usize>, c: usize) -> Seen {
     match r.filter(|r| *r < s.rows() && c < s.columns()) {
         Some(r) => {
@@ -518,6 +567,11 @@ fn sheet(
                 continue;
             }
             let (mut was, is) = (seen(then, Some(r), from), seen(now, q, c));
+            if then.sheet().delimiter.is_some() && was.kind == SheetKind::Text && is.kind == SheetKind::Number {
+                if let Some(raw) = from_text(&was.raw) {
+                    (was.kind, was.raw) = (SheetKind::Number, raw);
+                }
+            }
             let equal = same_value((&was.kind, &was.raw), (&is.kind, &is.raw), loose);
             let mut lost = false;
             match (&was.formula, &is.formula) {
@@ -545,6 +599,10 @@ fn sheet(
                 continue;
             }
             *bytes += size;
+            let numeric = matches!(was.kind, SheetKind::Number | SheetKind::Date);
+            if let Some(raw) = numeric.then(|| rounded(&was.raw)).flatten() {
+                was.raw = raw;
+            }
             let number = was.kind == SheetKind::Date && self::number(&was.raw).is_some();
             let at = match q {
                 Some(q) => now.source_row(q),
@@ -560,11 +618,24 @@ fn sheet(
                 pair: own,
                 at: (at, c + 1),
                 from: (then.source_row(r), from + 1),
-                dated: number && !q.is_some_and(|q| now.shows_dates(q, c)),
+                // A protected sheet lets no cell change its look.
+                dated: number && !now.protected() && !q.is_some_and(|q| now.shows_dates(q, c)),
                 now: is,
                 was,
                 stop,
             });
+        }
+    }
+    if !out.whole {
+        let formula = |(_, d): &(usize, &Difference)| d.pair == own && d.stop.is_none() && d.was.formula.is_some();
+        let tried: Vec<_> = (out.list.iter().enumerate())
+            .filter(formula)
+            .map(|(i, d)| (i, d.edit(false)))
+            .collect();
+        let mut stopped = vec![];
+        unread(now, &tried, &mut TRIES.clone(), &mut stopped);
+        for i in stopped {
+            out.list[i].stop = Some("unread");
         }
     }
     Ok(pair)
@@ -588,7 +659,11 @@ fn stopped(
     if now.protected() && !q.is_some_and(|q| now.unlocked(q, c)) {
         return Some("protected");
     }
-    if was.raw.chars().count() > LONGEST || was.formula.as_ref().is_some_and(|f| f.len() > 1024) {
+    let breaks = || was.raw.bytes().filter(|b| *b == b'\n').count();
+    if was.raw.encode_utf16().count() > LONGEST
+        || breaks() > BREAKS
+        || was.formula.as_ref().is_some_and(|f| f.len() > 1024)
+    {
         return Some("long");
     }
     if was.kind == SheetKind::Date && then.late() != now.late() {
@@ -602,11 +677,58 @@ fn stopped(
     if now.merged().iter().copied().any(inside) {
         return Some("merged");
     }
+    if !fits(was) {
+        return Some("value");
+    }
+    // A working copy takes the cell as it was. Elsewhere it is an edit like one that a person types.
+    if let Some(q) = q.filter(|_| !whole && was.formula.is_none()) {
+        if now.check_typed(q, c, was.edit(), &was.raw).is_err() {
+            return Some("refused");
+        }
+    }
     // The first cell of a formula for several cells can't be told from the values it fills.
     if is.formula.is_some() && !(whole && q.is_some_and(|q| now.stands_alone(q, c))) {
         return Some("formula");
     }
     (whole && q.is_some_and(|q| !now.stands_alone(q, c))).then_some("formula")
+}
+
+/// Whether the earlier value, or the result of the earlier formula, can be written into a cell at all.
+fn fits(was: &Seen) -> bool {
+    let odd = |c: char| c < ' ' && !matches!(c, '\t' | '\n' | '\r') || matches!(c, '\u{fffe}' | '\u{ffff}');
+    match was.edit() {
+        "clear" => true,
+        "number" => formula::number(&was.raw).is_ok(),
+        "text" => !was.raw.contains(odd),
+        kind => {
+            // An empty sheet reads the value the same way as the one it is for.
+            let sheet = Store::open(std::io::Cursor::new(b"a"), "a.csv", "", &Default::default());
+            let edits = json!([{"row":1,"column":1,"kind":kind,"value":was.raw}]);
+            sheet.is_ok_and(|s| edit::calculate_store(&s, &edits).is_ok())
+        }
+    }
+}
+/// The formulas that can't be calculated in a file without a working copy, where no earlier result can stand in.
+fn unread(now: &Store, formulas: &[(usize, Value)], tries: &mut usize, out: &mut Vec<usize>) {
+    if formulas.is_empty() {
+        return;
+    }
+    if *tries == 0 {
+        out.extend(formulas.iter().map(|(i, _)| i));
+        return;
+    }
+    *tries -= 1;
+    let edits: Vec<_> = formulas.iter().map(|(_, e)| e).collect();
+    if edit::calculate_store(now, &json!(edits)).is_ok() {
+        return;
+    }
+    if let [(i, _)] = formulas {
+        out.push(*i);
+        return;
+    }
+    let (a, b) = formulas.split_at(formulas.len() / 2);
+    unread(now, a, tries, out);
+    unread(now, b, tries, out);
 }
 
 impl Compared {
@@ -698,16 +820,7 @@ fn named((row, column): (usize, usize)) -> String {
 impl Difference {
     fn edit(&self, whole: bool) -> Value {
         let (row, column) = self.at;
-        let number = self.was.kind == SheetKind::Date && number(&self.was.raw).is_some();
-        let kind = match self.was.kind {
-            _ if self.was.raw.is_empty() => "clear",
-            SheetKind::Date if number => "number",
-            SheetKind::Date => "date",
-            SheetKind::Number => "number",
-            SheetKind::Boolean => "boolean",
-            SheetKind::Error => "error",
-            SheetKind::Text => "text",
-        };
+        let kind = self.was.edit();
         let mut edit = json!({"row":row,"column":column,"kind":kind,"value":self.was.raw});
         if whole {
             edit["earlier"] = json!([kind, self.was.raw]);
@@ -1015,6 +1128,83 @@ mod tests {
         let p = json!({"operation":"earlier"});
         assert!(t.window.run_with("table.change", &t.now, then, &p, None).is_err());
         assert_eq!(t.cell("", 2, 2).0, "Ann");
+    }
+
+    #[test]
+    fn one_cell_that_cannot_come_back_does_not_stop_the_others() {
+        let date = r#"<c r="A2" t="d"><v>2024-01-05T10:30:00</v></c>"#;
+        let then = format!(
+            r#"<row r="1"><c r="A1"><v>4.5999999999999997</v></c><c r="B1" t="e"><v>#SPILL!</v></c>
+                <c r="C1"><f>CUBEVALUE(A1)</f><v>0.30000000000000004</v></c><c r="D1"><v>4111111111111111</v></c></row>
+                <row r="2">{date}<c r="B2"><v>45296.520833333336</v></c><c r="C2" t="str"><v>Word</v></c></row>"#
+        );
+        let now = cells(&[&["5", "x", "6", "5"], &["7", "8", "Text"]]);
+        let mut t = Trial::new(
+            ("a.xlsx", book(&[("Data", &now)])),
+            ("b.xlsx", book(&[("Data", &then)])),
+        );
+        let found = t.compare();
+        let stops: Vec<_> = listed(&found).into_iter().filter(|(_, stop)| stop.is_some()).collect();
+        let value = |cell: &str| (cell.to_owned(), Some("value"));
+        assert_eq!(stops, [value("Data!B1"), value("Data!D1")]);
+        t.ask("table.change", json!({"operation":"putBack","all":true}))
+            .unwrap();
+        assert_eq!(t.cell("Data", 1, 1).0, "4.6");
+        assert_eq!(t.cell("Data", 1, 2).0, "x");
+        assert_eq!(t.cell("Data", 1, 4).0, "5");
+        assert_eq!(t.cell("Data", 1, 3), ("0.3".into(), Some("CUBEVALUE(A1)".into())));
+        assert_eq!(t.cell("Data", 2, 1).0, "2024-01-05T10:30:00");
+        assert_eq!(t.cell("Data", 2, 2).0, "45296.5208333333");
+        assert_eq!(t.cell("Data", 2, 3).0, "Word");
+        t.untouched();
+    }
+
+    #[test]
+    fn a_text_file_marks_formulas_it_cannot_calculate_and_reads_numbers_as_numbers() {
+        let then = cells(&[
+            &["2", "CUBEVALUE(A1)|44"],
+            &["3", "A2*2|6"],
+            &["4", "GETPIVOTDATA(A1)|1"],
+        ]);
+        let mut t = Trial::new(
+            ("a.csv", b"9,1\n3,1\n4,1\n".to_vec()),
+            ("b.xlsx", book(&[("Data", &then)])),
+        );
+        let found = t.compare();
+        let stops: Vec<_> = listed(&found).into_iter().map(|(_, stop)| stop).collect();
+        assert_eq!(stops, [None, Some("unread"), None, Some("unread")]);
+        t.ask("table.change", json!({"operation":"putBack","all":true}))
+            .unwrap();
+        assert_eq!(t.cell("", 1, 1).0, "2");
+        assert_eq!(t.cell("", 2, 2).0, "6");
+
+        let now = cells(&[
+            &["Cost", "Code"],
+            &["5", "x"],
+            &["6", "y"],
+            &["1234.5", "z"],
+            &["7", "z"],
+        ]);
+        let then = "Cost,Code\n\"1,234.50\",1e5\n1e5,y\n\"1,234.50\",z\n\"1,234\",z\n";
+        let mut t = Trial::new(
+            ("a.xlsx", book(&[("Data", &now)])),
+            ("Data.csv", then.as_bytes().to_vec()),
+        );
+        assert_eq!(listed(&t.compare()).len(), 4);
+        t.ask("table.change", json!({"operation":"putBack","all":true}))
+            .unwrap();
+        let out = t.dir.path().join("copy.xlsx");
+        t.window
+            .run("table.save", &t.now, &json!({"sheet":"Data"}), Some(&out))
+            .unwrap();
+        let saved = Store::open(File::open(&out).unwrap(), "copy.xlsx", "Data", &Default::default()).unwrap();
+        let kind = |r, c| (saved.details(r, c).kind, saved.raw(r, c).to_owned());
+        assert_eq!(kind(1, 0), (SheetKind::Number, "1234.5".into()));
+        assert_eq!(kind(1, 1), (SheetKind::Text, "1e5".into()));
+        assert_eq!(kind(2, 0), (SheetKind::Number, "100000".into()));
+        // It could be 1.234 as well.
+        assert_eq!(kind(4, 0), (SheetKind::Text, "1,234".into()));
+        t.untouched();
     }
 
     #[test]

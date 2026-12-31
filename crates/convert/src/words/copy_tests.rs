@@ -311,3 +311,167 @@ fn even_and_odd_headers_of_a_file_stay_apart_when_its_text_or_one_header_changes
         }
     }
 }
+
+#[test]
+fn a_style_with_another_name_inside_the_file_is_refused_and_never_written_twice() {
+    let sheet = format!(
+        r#"{HEAD}<w:styles xmlns:w="{W}"><w:style w:type="paragraph" w:default="1" w:styleId="Standard"><w:name w:val="Normal"/></w:style><w:style w:type="paragraph" w:styleId="berschrift1"><w:name w:val="Heading 1"/><w:rPr><w:color w:val="112233"/></w:rPr></w:style></w:styles>"#
+    );
+    let text = r#"<w:p><w:pPr><w:pStyle w:val="berschrift1"/></w:pPr><w:r><w:t>Titel</w:t></w:r></w:p>"#;
+    let german = file(text, &[("word/styles.xml", &sheet)]);
+    let mut parts = unpack(&german).unwrap();
+    parts.iter_mut().find(|p| p.0 == "word/styles.xml").unwrap().0 = "word/styles2.xml".into();
+    for name in [RELS, TYPES] {
+        let text = xml(&parts, name).unwrap().replace("styles.xml", "styles2.xml");
+        set(&mut parts, name, text);
+    }
+    let elsewhere = package(&parts).unwrap();
+    let change = |source: &[u8], level: u8| {
+        let mut review = read(Some(source)).unwrap();
+        let look = format::Appearance {
+            size: Some(30.0),
+            ..Default::default()
+        };
+        review.blocks[0].styling = [(level, look)].into();
+        write(Some(source), &review, true)
+    };
+    let fixed = |source: &[u8]| read(Some(source)).unwrap().styles.unwrap().fixed;
+    assert_eq!(fixed(&german), [1]);
+    assert!(change(&german, 1).is_err());
+    for level in [0, 2] {
+        let raw = part(&change(&german, level).unwrap(), "word/styles.xml").to_lowercase();
+        assert_eq!(raw.matches("\"heading 1\"").count(), 1);
+        assert_eq!(raw.matches("\"normal\"").count(), 1);
+    }
+    // LibreOffice writes no word about the usual style.
+    let office = file(
+        text,
+        &[(
+            "word/styles.xml",
+            &sheet.replace(r#" w:default="1" w:styleId="Standard""#, r#" w:styleId="Normal""#),
+        )],
+    );
+    assert_eq!(fixed(&office), [1]);
+    let raw = part(&change(&office, 0).unwrap(), "word/styles.xml").to_lowercase();
+    assert!(raw.matches("\"normal\"").count() == 2 && raw.contains("w:sz w:val=\"60\""));
+    assert_eq!(fixed(&elsewhere).len(), 10);
+    assert!(change(&elsewhere, 0).is_err() && change(&elsewhere, 1).is_err());
+    assert!(fixed(&with_picture(None)).is_empty());
+}
+
+#[test]
+fn a_moving_picture_is_refused_before_its_pictures_are_drawn() {
+    let still = png(20, 10);
+    assert!(picture::small(&still, None, "").is_some() && picture::prepare(&still).is_ok());
+    // The part that says how many pictures follow stands before the first of them. No other one is there at all, so
+    // that drawing would fail with another message.
+    let at = still.windows(4).position(|w| w == b"IDAT").unwrap() - 4;
+    let more = [&370u32.to_be_bytes()[..], &[0; 4]].concat();
+    let mut chunk = 8u32.to_be_bytes().to_vec();
+    chunk.extend(b"acTL");
+    chunk.extend(&more);
+    chunk.extend(crc32(&chunk[4..]).to_be_bytes());
+    let moving = [&still[..at], &chunk, &still[at..]].concat();
+    assert!(picture::small(&moving, None, "").is_none());
+    let e = picture::prepare(&moving).unwrap_err().to_string();
+    assert!(e.contains("still picture"), "{e}");
+}
+fn crc32(b: &[u8]) -> u32 {
+    !b.iter().fold(!0, |c, b| {
+        (0..8).fold(c ^ u32::from(*b), |c, _| {
+            if c & 1 == 1 {
+                c >> 1 ^ 0xedb8_8320
+            } else {
+                c >> 1
+            }
+        })
+    })
+}
+
+#[test]
+fn a_style_keeps_a_size_with_half_a_point() {
+    let mut review = read(None).unwrap();
+    let look = |size: f32| format::Appearance {
+        size: Some(size),
+        ..Default::default()
+    };
+    review.blocks[0].styling = [(0, look(10.5))].into();
+    let copy = write(None, &review, true).unwrap();
+    assert_eq!(
+        read(Some(&copy)).unwrap().styles.unwrap().normal.unwrap().size_pt,
+        Some(10.5)
+    );
+    review.blocks[0].styling = [(0, look(10.3))].into();
+    assert!(write(None, &review, true).is_err());
+}
+
+#[test]
+fn every_author_goes_when_a_file_names_several() {
+    let core = r#"<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:creator/><dc:creator>First</dc:creator><dc:title>Plan</dc:title><dc:creator>Second</dc:creator></cp:coreProperties>"#;
+    let names = xml(&blank(), "_rels/.rels").unwrap().replace(
+        "</Relationships>",
+        r#"<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/></Relationships>"#,
+    );
+    let source = file(&p("Text"), &[("_rels/.rels", &names), ("docProps/core.xml", core)]);
+    let mut review = read(Some(&source)).unwrap();
+    let mut about = review.about.clone();
+    assert_eq!(about.author, "First");
+    for author in ["", "Third"] {
+        about.author = author.into();
+        review.blocks[0].about = Some(about.clone());
+        let copy = write(Some(&source), &review, true).unwrap();
+        let raw = part(&copy, "docProps/core.xml");
+        assert!(!raw.contains("First") && !raw.contains("Second") && raw.contains("Plan"));
+        assert_eq!(read(Some(&copy)).unwrap().about, about);
+    }
+}
+
+/// A file can use one picture in thousands of places, and hold many that take long to draw.
+#[test]
+fn a_picture_in_many_places_is_drawn_once_and_the_work_for_all_has_an_end() {
+    let mut parts = unpack(&with_picture(None)).unwrap();
+    let main = xml(&parts, MAIN).unwrap().to_owned();
+    let (from, to) = (main.find("<w:p>").unwrap(), main.rfind("<w:sectPr").unwrap());
+    let body = &main[from..to];
+    let draw = body.find("<w:drawing>").unwrap();
+    let start = body[..draw].rfind("<w:p>").unwrap();
+    let one = &body[start..draw + body[draw..].find("</w:p>").unwrap() + 6];
+    let id = "rPicture";
+    let id = &one[one.find(id).unwrap()..].split('"').next().unwrap().to_owned();
+    let (mut text, mut names) = (String::new(), String::new());
+    let mut kinds = String::new();
+    for n in 0..6 {
+        names.push_str(&format!(
+            r#"<Relationship Id="rBig{n}" Type="{REL}/image" Target="media/big{n}.png"/>"#
+        ));
+        kinds.push_str(&format!(
+            r#"<Override PartName="/word/media/big{n}.png" ContentType="image/png"/>"#
+        ));
+        for _ in 0..40 {
+            text.push_str(&one.replace(id.as_str(), &format!("rBig{n}")));
+        }
+    }
+    set(&mut parts, MAIN, format!("{}{text}{}", &main[..from], &main[to..]));
+    append(&mut parts, RELS, "Relationships", &names).unwrap();
+    append(&mut parts, TYPES, "Types", &kinds).unwrap();
+    let big = png(7000, 5000);
+    for n in 0..5 {
+        parts.push((format!("word/media/big{n}.png"), big.clone()));
+    }
+    parts.push(("word/media/big5.png".into(), b"another kind".to_vec()));
+    let source = package(&parts).unwrap();
+    let review = read(Some(&source)).unwrap();
+    let looks = review.styles.as_ref().unwrap();
+    let state = |i: usize| (review.blocks[i].locked, looks.blocks[i].as_ref().and_then(|l| l.unseen));
+    assert_eq!(review.blocks.len(), 240);
+    for i in 0..160 {
+        assert_eq!(state(i), (false, None), "{i}");
+    }
+    for i in 160..200 {
+        assert_eq!(state(i), (true, Some(picture::Unseen::Room)), "{i}");
+    }
+    for i in 200..240 {
+        assert_eq!(state(i), (true, Some(picture::Unseen::Kind)), "{i}");
+    }
+    assert_eq!(write(Some(&source), &review, true).unwrap(), source);
+}

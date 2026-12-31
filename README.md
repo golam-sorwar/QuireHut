@@ -124,26 +124,16 @@ Your files stay on your computer unless you choose to send them. Tools that conn
 
 | System | Download | Approx. size |
 | --- | --- | ---: |
-| **Windows** · PC with WebView2 | [Standard setup (.exe)](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-windows-x64-standard-setup.exe) | 143 MB |
-| **Windows** 10 or 11 · x64 | [Full offline setup (.exe)](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-windows-x64-setup.exe) | 442 MB |
-| **Mac** · macOS 12+ | [Apple silicon](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-macos-apple-silicon.dmg) | 136 MB |
-| **Mac** · macOS 12+ | [Intel](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-macos-intel.dmg) | 146 MB |
-| **Linux** · Ubuntu 24.04+ or Debian 13+ · x64 | [Package (.deb)](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-linux-x64.deb) | 137 MB |
-| **Linux** · Other recent versions · x64 | [AppImage](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-linux-x64.AppImage) | 233 MB |
-| **Linux** · Guided install · x64 | [Setup (.tar.gz)](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-linux-x64-setup.tar.gz) | 233 MB |
+| **Windows** 10 or 11 · x64 | [Windows (.exe)](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-windows-x64-setup.exe) | 443 MB |
+| **Mac** · macOS 12+ | [Apple silicon](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-macos-apple-silicon.dmg) | 137 MB |
+| **Mac** · macOS 12+ | [Intel](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-macos-intel.dmg) | 147 MB |
+| **Linux** · recent versions · x64 | [Linux (.AppImage)](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-linux-x64.AppImage) | 235 MB |
 
-**Which Windows installer?** There are two for the same app. **Standard** is smaller and needs Microsoft WebView2, which Windows 11 includes. **Full offline** brings everything along. If you aren’t sure, choose **Full offline**.
+The Windows file has everything included and needs no internet for set-up.
 
 <a id="opening-it-on-a-mac"></a>
 
 **Which Mac do I have?** Open the Apple menu → **About This Mac**. For an Apple M‑series chip, choose **Apple silicon**. For an Intel processor, choose **Intel**.
-
-<details>
-<summary><strong>Which Linux download should I use?</strong></summary>
-
-Choose the Debian package for Ubuntu 24.04 or Debian 13 and later. On other recent distributions, start with the AppImage. The optional graphical setup needs GTK 3 and Python 3 with PyGObject. All three require a 64-bit Intel or AMD processor.
-
-</details>
 
 **Before opening the installer**, [check your download](docs/download-safety.md) against the [published checksums](https://github.com/golam-sorwar/QuireHut/releases/latest/download/SHA256SUMS.txt). The installers aren’t code-signed yet, so Windows or macOS may warn about an unknown publisher. Keep device protections on.
 

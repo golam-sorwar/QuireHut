@@ -246,6 +246,7 @@ function finish(list: Result[], warnings: Warning[]) {
   message.value = [
     `Saved ${letters(saved)}.`,
     kept ? `${kept} ${kept === 1 ? 'was' : 'were'} there already and ${kept === 1 ? 'stays' : 'stay'} as before.` : '',
+    count('conflict') ? `${count('conflict')} not saved, because another file has the name. Check the results.` : '',
     count('failed') ? `${count('failed')} failed.` : '',
     count('waiting') ? `${count('waiting')} not started.` : '',
     ...warnings.map((w) => note(w)),
@@ -320,8 +321,8 @@ async function toFolder(grant?: string) {
           kind: 'words.draft',
           handles,
           params: { act: 'letter', grant: to, name: one.name, letter: params },
-        })) as { state: 'saved' | 'kept'; warnings?: Warning[] };
-        now.set(row, { ...one, state: made.state });
+        })) as { state: 'saved' | 'kept' | 'conflict'; problem?: string | null; warnings?: Warning[] };
+        now.set(row, { ...one, state: made.state, problem: made.problem ?? null });
         for (const w of made.warnings ?? [])
           if (warnings.length < 32 && !warnings.some((x) => note(x) === note(w))) warnings.push(w);
       } catch (e) {
@@ -469,7 +470,7 @@ onBeforeUnmount(() => {
               </select></label
             >
             <p v-if="layout === 'folder'">
-              A letter that is in the folder already stays as it is. After a stop, choose the same folder to go on.
+              A file that is in the folder already stays as it is. After a stop, choose the same folder to go on.
             </p>
             <p v-else-if="layout === 'separate'">
               “Continue a ZIP” makes only the letters that an earlier ZIP does not have, and saves a new file.
@@ -490,8 +491,8 @@ onBeforeUnmount(() => {
         <h3>Letter preview</h3>
         <p v-if="layout === 'labels'">Labels use plain text in two columns, without the document’s design.</p>
         <p v-else>
-          This preview shows the words only. Letters keep your paper, text styles, simple headers and footers, and inline logos.
-          Pictures may be reduced.
+          This preview shows the words only. Letters keep your paper, text styles, simple headers and footers, and logos. Pictures
+          may be reduced.
         </p>
         <p>Tables, protected text, hidden paragraphs, links, footnotes and review marks are left out.</p>
         <p v-if="hiddenFields.length"><strong>Hidden columns used:</strong> {{ hiddenFields.join(', ') }}</p>

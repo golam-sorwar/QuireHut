@@ -232,10 +232,11 @@ onMounted(refreshHistory);
       <p class="muted">QuireHut closed before this work was saved. Open and save anything you want to keep.</p>
       <ul>
         <li v-for="u in leftovers" :key="u.id" class="row wrap">
-          <AppIcon name="page" :size="20" />
+          <AppIcon :name="u.kind === 'picture' ? 'image' : u.kind === 'form' ? 'form' : 'page'" :size="20" />
           <span class="grow clip"
             >{{ u.name }}
             <span class="muted"
+              ><template v-if="u.kind">{{ u.kind === 'picture' ? 'Picture edits' : 'Form fields' }}, </template
               ><template v-if="u.changes">{{ u.changes === 1 ? 'One change' : `${u.changes} changes` }}, </template>
               {{ new Date(u.when).toLocaleString(settings.language, { dateStyle: 'medium', timeStyle: 'short' }) }}</span
             ></span

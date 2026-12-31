@@ -21,6 +21,7 @@ import type { NotebookAsk } from "./NotebookAsk";
 import type { OcrProfile } from "./OcrProfile";
 import type { OfficePreviewAsk } from "./OfficePreviewAsk";
 import type { Operation } from "./Operation";
+import type { PageWork } from "./PageWork";
 import type { PlaceReview } from "./PlaceReview";
 import type { PrintOptions } from "./PrintOptions";
 import type { ReadingPlace } from "./ReadingPlace";
@@ -54,7 +55,7 @@ only?: Array<string>, } | { "do": "pickInputFolder", recursive: boolean,
 /**
  * The only endings to take, as for `PickFiles`.
  */
-only?: Array<string>, } | { "do": "pickFolder" } | { "do": "pickSave", name: string, } | { "do": "pasteImage" } | { "do": "inspect", handle: string, password?: Secret, } | { "do": "forget", handles: Array<string>, } | { "do": "thumb", handle: string, max: number, } | { "do": "open", handle: string, } | { "do": "close", session: string, } | { "do": "unsaved" } | { "do": "recover", id: string, } | { "do": "forgetUnsaved", id: string, } | { "do": "keepReview", review: string, decisions: Array<ManualDecision>, from?: Record<string, unknown>, } | { "do": "edit", session: string, op: Operation, extras: Array<string>, } | { "do": "undo", session: string, } | { "do": "redo", session: string, } | { "do": "page", session: string, page: number, } | { "do": "tile", session: string, page: number, scale: number, x: number, y: number, w: number, h: number, 
+only?: Array<string>, } | { "do": "pickFolder" } | { "do": "pickSave", name: string, } | { "do": "pasteImage" } | { "do": "inspect", handle: string, password?: Secret, } | { "do": "forget", handles: Array<string>, } | { "do": "thumb", handle: string, max: number, } | { "do": "open", handle: string, } | { "do": "close", session: string, } | { "do": "unsaved" } | { "do": "recover", id: string, } | { "do": "forgetUnsaved", id: string, } | { "do": "keepReview", review: string, decisions: Array<ManualDecision>, from?: Record<string, unknown>, } | { "do": "keepWork", session: string, work?: PageWork, from?: string, } | { "do": "edit", session: string, op: Operation, extras: Array<string>, } | { "do": "undo", session: string, } | { "do": "redo", session: string, } | { "do": "page", session: string, page: number, } | { "do": "tile", session: string, page: number, scale: number, x: number, y: number, w: number, h: number, 
 /**
  * Shows the page with the paragraph being typed.
  */

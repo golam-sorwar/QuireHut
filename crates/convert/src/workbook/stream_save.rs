@@ -656,6 +656,7 @@ impl Rows<'_> {
                     || self.edits.contains_key(&new_r)
                     || self.layout.hidden_changes.contains_key(&new_r)
                     || self.layout.all_shown && raw.contains(" hidden=")
+                    || !self.store.solved_on(new_r).is_empty()
                     || has_row_shifts;
                 if needs_patch {
                     target_orig = number;
@@ -722,8 +723,13 @@ impl Rows<'_> {
                         inner.to_owned()
                     };
                     out.write_all(hidden.as_bytes())?;
-                } else {
+                } else if self.store.solved_on(target_new).is_empty() {
                     out.write_all(shifted_inner.as_bytes())?;
+                } else {
+                    let xml = format!("{header}{shifted_inner}{footer}");
+                    let filled = edit::solved_row(&xml, target_new, self.store, styles)?;
+                    let inner = filled.strip_prefix(&header).and_then(|v| v.strip_suffix(footer));
+                    out.write_all(inner.ok_or_else(unsupported)?.as_bytes())?;
                 }
                 last_emitted = target_new;
                 row_xml.clear();
@@ -778,7 +784,7 @@ fn rows_for<'a>(store: &'a Store, changes: &Value, steps: &[Value]) -> Result<Ro
 }
 
 #[cfg(test)]
-fn export(source: &Path, path: &Path, store: &Store, changes: &Value) -> Result<Value> {
+pub(super) fn export(source: &Path, path: &Path, store: &Store, changes: &Value) -> Result<Value> {
     export_sheets(
         source,
         path,

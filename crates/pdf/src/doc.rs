@@ -179,6 +179,7 @@ impl Doc {
         if doc.d.catalog().is_err() {
             return Err(FfError::damaged("the document catalogue is missing"));
         }
+        crate::attachments::unlock(&mut doc, bytes);
         doc.repack();
         doc.normalise()?;
         Ok(doc)
@@ -573,7 +574,7 @@ impl Doc {
         Ok(out)
     }
 
-    /// Copies all objects of `other` into this file, returning its page ids here.
+    /// Copies all objects of `other` into this file together with its attached files, returning its page ids here.
     pub fn absorb(&mut self, mut other: Doc) -> Result<Vec<ObjectId>> {
         let old = other.page_ids();
         let places: Vec<_> = crate::outline::places(&other)
@@ -585,20 +586,23 @@ impl Doc {
             .collect();
         crate::outline::inline_destinations(&mut other)?;
         crate::forms::prepare_merge(self, &mut other)?;
+        crate::attachments::prepare_merge(self, &mut other)?;
         other.d.renumber_objects_with(self.d.max_id + 1);
         let ids = other.page_ids();
         let form = other.catalog().ok().and_then(|c| c.get(b"AcroForm").ok().cloned());
+        let files = crate::attachments::files(&other)?;
         self.d.max_id = other.d.max_id;
         self.d.objects.extend(std::mem::take(&mut other.d.objects));
         if self.d.version < other.d.version {
             self.d.version = other.d.version.clone();
         }
         for w in other.warnings {
-            self.warn(&w.code, w.detail);
+            crate::attachments::pass_on(self, w);
         }
         if let Some(f) = form {
             crate::forms::merge_form(self, f)?;
         }
+        crate::attachments::add(self, files)?;
         for id in &ids {
             self.dict_mut(*id)?.remove(b"StructParents");
         }

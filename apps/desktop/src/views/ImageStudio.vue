@@ -40,8 +40,21 @@ import {
   type HistoryState,
   type HistoryStepView,
 } from '@/lib/imageHistory';
+import { packPicture } from '@/lib/imageDraft';
+import { unkeptSays, useRecovery } from '@/lib/recovery';
 import { hint, useShortcuts, useVisible } from '@/lib/shortcuts';
-import { handoff, identify, imageEdits, notify, report, saveSettings, settings, showBatch, type Tab } from '@/lib/store';
+import {
+  handoff,
+  identify,
+  imageEdits,
+  notify,
+  recoveredPictures,
+  report,
+  saveSettings,
+  settings,
+  showBatch,
+  type Tab,
+} from '@/lib/store';
 import * as studio from '@/lib/studio';
 import type { Panel, SizeUnit, Studio } from '@/lib/studio';
 const props = defineProps<{ tab: Extract<Tab, { kind: 'document' }> }>();
@@ -103,6 +116,19 @@ imageEdits.set(props.tab.id, {
     comparing.value = false;
     panel.value = 'export';
   },
+});
+// The settings are kept until they are saved or undone, so a crash loses nothing.
+const {
+  unkept,
+  touch: keepSoon,
+  cameFrom,
+} = useRecovery(() => {
+  if (!changed.value || snapshot.value === savedCopy?.settings) return { session, work: null };
+  const work = () => {
+    const kept = packPicture(toRaw(s));
+    return kept && { kind: 'picture' as const, ...kept };
+  };
+  return { session, work };
 });
 function commit() {
   clearTimeout(settle);
@@ -185,6 +211,17 @@ watch(historyOpen, (open) => {
   if (open) window.addEventListener('pointerdown', outsideHistory, true);
   else window.removeEventListener('pointerdown', outsideHistory, true);
 });
+
+const back = recoveredPictures.get(props.tab.id);
+if (back) {
+  recoveredPictures.delete(props.tab.id);
+  Object.assign(s, back.settings);
+  commit();
+  const now = history.value;
+  history.value = { ...now, current: { ...now.current, label: 'Recovered changes' } };
+  props.tab.session.dirty = true;
+  cameFrom(back.id);
+}
 
 /** Pages of one file can differ in size. */
 const whole = computed(() => info.pageSizes[s.page] ?? [info.width, info.height]);
@@ -290,6 +327,7 @@ watch(
     props.tab.session.dirty = needsCopy ? snapshot.value !== savedCopy?.settings : changed.value;
     later();
     touch();
+    keepSoon();
   },
   { deep: true },
 );
@@ -892,6 +930,7 @@ async function keep() {
   if (result && snapshot.value === savingState) {
     savedCopy = { settings: savingState, handle: result.handle };
     props.tab.session.dirty = false;
+    keepSoon();
   }
 }
 const reviewBatch = ref(false);
@@ -1768,6 +1807,7 @@ useShortcuts({
         </div>
         <div v-if="error && !working" class="bad" role="alert">{{ explain(error).title }}. {{ explain(error).next }}</div>
         <div v-for="w in working ? [] : (output?.facts.warnings ?? [])" :key="w.code" class="hint">{{ note(w) }}.</div>
+        <div v-if="unkept" class="hint warned" role="status">{{ unkeptSays(unkept) }}</div>
         <button type="button" class="btn primary big wide" :disabled="!ready" :title="hint('save')" @click="keep">
           <AppIcon name="save" />{{ saving ? 'Saving…' : 'Save a copy' }}
         </button>

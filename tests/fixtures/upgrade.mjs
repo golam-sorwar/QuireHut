@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 // Pin the published lists. An earlier installer will run with installation privileges.
@@ -35,13 +36,13 @@ function browserFile(path) {
 }
 
 // 1.0.0 had no feature registry. Model an explicitly enabled trial alongside its real visits.
-export function seedBrowserUpgrade(config, version) {
+export function seedBrowserUpgrade(config, version, state = 'ready') {
   const features = join(config, 'features');
   const browser = join(config, 'browser');
   const choices = {
     schema: 1,
-    version: `${version}+browser-opt-in`,
-    browser: 'ready',
+    version: state === 'ready' ? `${version}+browser-opt-in` : version,
+    browser: state,
     'writing-assistant': 'ready',
     'sample-guide': 'removed',
   };
@@ -83,26 +84,35 @@ export function checkBrowserFiles(config, previous) {
   assert.ok(registry.bytes.equals(previous.registry), 'Browser or Writing preferences changed');
 }
 
-export function checkBrowserLaunch(executable, config, previous) {
-  checkBrowserFiles(config, previous);
-  const { PATH, SystemRoot, TEMP, TMP, TMPDIR } = process.env;
-  const output = execFileSync(executable, ['--offline-browser'], {
-    env: {
-      PATH,
-      SystemRoot,
-      TEMP,
-      TMP,
-      TMPDIR,
-      APPIMAGE_EXTRACT_AND_RUN: '1',
-      QUIREHUT_BROWSER_HOME: join(realpathSync(config), 'browser'),
-    },
-    input: 'quirehut-browser-v1\n',
-    encoding: 'utf8',
-    windowsHide: true,
-    timeout: 30000,
-    killSignal: 'SIGKILL',
-    maxBuffer: 4096,
-  });
-  assert.equal(output, '', 'The off build replied to the Browser handshake');
-  checkBrowserFiles(config, previous);
+// Browser that is off must refuse to start, in a new profile and in one with saved pages. Each has a folder
+// of its own: in the upgraded profile Browser is on, so the same call would open a real window there.
+export function checkBrowserLaunch(executable, version) {
+  for (const seeded of [false, true]) {
+    const config = realpathSync(mkdtempSync(join(tmpdir(), 'quirehut-browser-off-')));
+    try {
+      const previous = seeded ? seedBrowserUpgrade(config, version, 'disabled') : undefined;
+      const { PATH, SystemRoot, TEMP, TMP, TMPDIR } = process.env;
+      const output = execFileSync(executable, ['--offline-browser'], {
+        env: {
+          PATH,
+          SystemRoot,
+          TEMP,
+          TMP,
+          TMPDIR,
+          APPIMAGE_EXTRACT_AND_RUN: '1',
+          QUIREHUT_BROWSER_HOME: join(config, 'browser'),
+        },
+        input: 'quirehut-browser-v1\n',
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: 30000,
+        killSignal: 'SIGKILL',
+        maxBuffer: 4096,
+      });
+      assert.equal(output, '', 'Browser answered although it is off');
+      checkBrowserFiles(config, previous);
+    } finally {
+      rmSync(config, { recursive: true, force: true });
+    }
+  }
 }

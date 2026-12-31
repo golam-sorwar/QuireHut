@@ -5,7 +5,7 @@ import { copyReport } from '@/words/copied';
 import { beside } from '@/words/fields';
 import { LOOKS, refill } from '@/words/older';
 import { emptyEdge, emptyLine, plainPaper } from '@/words/paper';
-import { restyled, styleNow } from '@/words/restyle';
+import { restyled, styleNow, toAppearance } from '@/words/restyle';
 import { portable } from '@/words/shelf';
 import WordReview from '@/words/WordReview.vue';
 import type { Block, Edge, Review } from '@/words/review';
@@ -114,6 +114,98 @@ it('finds nothing missing when the copy is the same', () => {
   const doc = { blocks, revision: '', comments: true };
   expect(copyReport(blocks, doc, doc)).toMatchObject({ left: [], changed: [] });
   expect(copyReport(blocks, { ...doc, blocks: blocks.slice(1) }).left).toHaveLength(2);
+});
+
+it('names a lost note, link, header, comment, order or picture setting, also when other things of its kind are there', () => {
+  const picture = { data: 'AA', description: 'Roof', width: 200, align: 'left' };
+  const paper = plainPaper();
+  paper.headers = { usual: { ...emptyEdge(), lines: [{ ...emptyLine(), left: [{ text: 'Club' }] }] } };
+  // The logo of the header comes back in another form.
+  const logo = (field: string) => ({ text: 'Picture', field, ...(field === 'picture' ? { picture: { ...picture } } : {}) });
+  const footer = (field: string) => {
+    const pages = plainPaper();
+    pages.headers = paper.headers;
+    pages.footers = { usual: { ...emptyEdge(), lines: [{ ...emptyLine(), left: [logo(field)] }] } };
+    return pages;
+  };
+  paper.footers = footer('picture').footers;
+  const sent = [
+    line('One', { paper, runs: [{ text: 'One', footnote: 'Source' }] }),
+    line('Two', { runs: [{ text: 'Two', link: 'https://example.com/' }] }),
+    line('Three', { comment: 'New note' }),
+    line('', { picture }),
+  ];
+  const read = (change: Partial<Review> = {}, blocks: Block[] = sent) => {
+    const setup = blocks[0]!.paper ?? paper;
+    const notes = [
+      { author: '', index: 0, text: 'Old note' },
+      { author: '', index: 2, text: 'New note' },
+    ];
+    return copyReport(sent, { revision: '', comments: true, setup, notes, blocks, ...change });
+  };
+  const without = (i: number, more: Partial<Block>) => sent.map((b, j) => (i === j ? { ...b, ...more } : b));
+  expect(read().left).toEqual([]);
+  expect(read({}, without(0, { paper: footer('kept') })).left).toEqual([]);
+  expect(read({}, without(0, { runs: [{ text: 'One' }] })).left).toEqual(['Not found in the copy: the footnote “Source”']);
+  expect(read({}, without(1, { runs: [{ text: 'Two' }] })).left).toEqual([
+    'Not found in the copy: the link to “https://example.com/”',
+  ]);
+  expect(read({}, without(0, { paper: plainPaper() })).left).toEqual([
+    'Not found in the copy: the header or footer “Club”',
+    'Not found in the copy: the header or footer “{picture}”',
+  ]);
+  expect(read({ notes: [{ author: '', index: 0, text: 'Old note' }] }).left).toEqual([
+    'Not found in the copy: the comment “New note”',
+  ]);
+  expect(read({}, [sent[0]!, sent[2]!, sent[1]!, sent[3]!]).left).toEqual([expect.stringContaining('order')]);
+  expect(read({}, without(3, { picture: { ...picture, description: '' } })).left).toEqual([
+    '1 picture has another size, place or description than on the screen',
+  ]);
+  // A picture that is too large to be shown is not a lost one.
+  const large = { styles: { blocks: [null, null, null, { unseen: 'room' as const }] } };
+  expect(read(large, without(3, { picture: undefined as never, locked: true })).left).toEqual([]);
+});
+
+it('never says that nothing differs after a move, a new look or another place of a picture', () => {
+  const picture = { data: 'AA', description: 'Roof', width: 200, align: 'left', original: true };
+  const blocks = [line('One', { source: 0 }), line('Two', { source: 1 }), line('', { source: 2, picture })];
+  const doc = { blocks, revision: '', comments: true };
+  const changed = (next: Block[]) =>
+    copyReport(next, { ...doc, blocks: next.map((b, source) => ({ ...b, source })) }, doc).changed;
+  expect(changed(blocks)).toEqual([]);
+  expect(changed([blocks[1]!, blocks[0]!, blocks[2]!])).toEqual(['The order of the paragraphs']);
+  expect(changed([{ ...blocks[0]!, format: { bold: true } }, blocks[1]!, blocks[2]!])).toEqual([
+    '1 paragraph has the same words with other formatting, links or notes',
+  ]);
+  expect(changed([blocks[0]!, blocks[1]!, { ...blocks[2]!, picture: { ...picture, align: 'right' } }])).toEqual([
+    '1 picture has another size, place or description',
+  ]);
+  expect(copyReport(blocks, doc).changed).toEqual([expect.stringContaining('new document')]);
+});
+
+it('keeps a size with half a point in a template and in a style', () => {
+  expect(toAppearance({ sizePt: 10.5 })).toEqual({ size: 10.5 });
+  const blocks = [line('Body', { source: 0, runs: [{ text: 'Body', origin: 5, format: { size: 10 } }] })];
+  const looks = { of: (b: Block) => ({ para: { sizePt: 11 }, ...(b.source === 0 ? { runs: { 5: { sizePt: 10.5 } } } : {}) }) };
+  const saved = portable(blocks, 'text', undefined, looks, false);
+  expect(saved.blocks[0]!.runs![0]!.format).toEqual({ size: 10.5 });
+});
+
+it('says why a style cannot be changed and why a picture is not shown', async () => {
+  const styles = {
+    normal: { sizePt: 11 },
+    fixed: [1],
+    blocks: [null, { unseen: 'room' as const }, { unseen: 'kind' as const }],
+  };
+  const blocks = [line('Text', { source: 0 }), line('', { source: 1, locked: true }), line('', { source: 2, locked: true })];
+  const { ui, menu } = await open({ blocks, styles });
+  expect(ui.text()).toContain('all pictures together are too large');
+  expect(ui.text()).toContain('of a kind that cannot be shown here');
+  const dialog = await menu('Format', 'Change styles');
+  const options = dialog.get('[aria-label="Style to change"]').findAll('option');
+  expect(options.map((o) => (o.element as HTMLOptionElement).disabled)).toEqual([false, true, ...Array(5).fill(false)]);
+  expect(dialog.text()).toContain('Some styles of this document cannot be changed here');
+  ui.unmount();
 });
 
 it('saves a template without anything of its file and says what could not go along', async () => {

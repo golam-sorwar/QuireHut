@@ -235,6 +235,13 @@ fn index(s: &Store, (r, c): Key) -> Result<Key> {
     }
     Ok((s.source_index(r).ok_or_else(bad)?, c - 1))
 }
+/// The same for a cell that can be after the last row or column.
+fn beyond(s: &Store, (r, c): Key) -> Result<Key> {
+    if c == 0 || c > 16_384 {
+        return Err(bad());
+    }
+    Ok((s.reach(r).ok_or_else(bad)?, c - 1))
+}
 fn set_value(cell: &mut SheetCell, kind: &str, value: &Value) -> Result<()> {
     cell.kind = match kind {
         "text" | "clear" | "empty" => SheetKind::Text,
@@ -301,12 +308,19 @@ impl Layer {
         input: &Input,
         others: &[Value],
         spill_ends: &mut HashMap<Key, Key>,
+        reach: &mut Key,
     ) -> Result<HashMap<Key, SheetCell>> {
         let mut next = HashMap::new();
         let has_movement = self.steps.iter().any(edit::is_movement_step);
         // A name still has its old place in the open sheet, so a new formula needs the moved workbook too.
         let formula = self.entries.values().any(|e| e["kind"] == "formula");
-        let needs_recalc = has_movement && (s.has_formulas() || formula || !others.is_empty());
+        let hides = |step: &Value| match step["op"].as_str() {
+            Some("hideRow" | "unhideRow") => true,
+            Some("fold" | "group") => step["rows"] == true,
+            _ => false,
+        };
+        let needs_recalc = has_movement && (s.has_formulas() || formula || !others.is_empty())
+            || self.steps.iter().any(hides) && s.counts_hidden_rows();
         if self.entries.is_empty() && others.is_empty() && !needs_recalc {
             return Ok(next);
         }
@@ -372,6 +386,15 @@ impl Layer {
             }
             next.insert(at, cell);
         }
+        // The cells of an array can go further than the formula itself. A streamed copy has no row for them.
+        let mut index = |s: &Store, key: Key| match s.needs_stream_save() {
+            true => index(s, key),
+            false => {
+                let at = beyond(s, key)?;
+                *reach = (reach.0.max(at.0 + 1), reach.1.max(at.1 + 1));
+                Ok(at)
+            }
+        };
         for field in ["results", "updated"] {
             for e in calc[field].as_array().into_iter().flatten() {
                 let root = coord(e)?;
@@ -395,6 +418,18 @@ impl Layer {
             let at = index(s, coord(e)?)?;
             next.entry(at).or_insert_with(|| s.details(at.0, at.1)).doubtful = true;
         }
+        for key in calc["stale"].as_array().into_iter().flatten() {
+            let at = index(s, serde_json::from_value(key.clone()).map_err(|_| bad())?)?;
+            next.entry(at).or_insert_with(|| s.details(at.0, at.1)).doubtful = true;
+        }
+        if calc["partly"] == true && self.entries.values().any(|e| e["kind"].is_string()) {
+            for at in s.solved_cells() {
+                next.entry(at).or_insert_with(|| SheetCell {
+                    doubtful: true,
+                    ..s.details(at.0, at.1)
+                });
+            }
+        }
         for (&key, e) in &self.entries {
             let at = index(s, key)?;
             let Some(cell) = next.get_mut(&at) else { continue };
@@ -412,9 +447,13 @@ impl Layer {
     fn rebuild(&self, s: &mut Store, candidate: Option<Fill>, input: &Input, others: &[Value]) -> Result<()> {
         let old = s.changes(HashMap::new());
         let prior = s.fill.take();
+        let before = (s.rows(), s.columns());
         let result = (|| -> Result<()> {
             let mut spill_ends = HashMap::new();
-            s.changes(self.build(s, input, others, &mut spill_ends)?);
+            let mut reach = self.grow(s)?;
+            let next = self.build(s, input, others, &mut spill_ends, &mut reach)?;
+            s.changes(next);
+            s.grow(reach.0, reach.1);
             if let Some(step) = self.steps.iter().find(|p| p["op"] == "fill") {
                 s.fill = Some(
                     if let Some(fill) = candidate.filter(|f| f.matches(s) && f.step() == *step) {
@@ -432,8 +471,24 @@ impl Layer {
         if result.is_err() {
             s.changes(old);
             s.fill = prior;
+            s.grow(before.0, before.1);
         }
         result
+    }
+    /// Lets the sheet go on until its last typed cell, and says where that is.
+    fn grow(&self, s: &mut Store) -> Result<Key> {
+        let mut end = (0, 0);
+        for &key in self.entries.keys() {
+            let at = beyond(s, key)?;
+            end = (end.0.max(at.0 + 1), end.1.max(at.1 + 1));
+        }
+        if !s.holds(end.0, end.1) {
+            return Err(FfError::invalid(
+                "This cell is too far from the data of the sheet. Choose one closer to it.",
+            ));
+        }
+        s.grow(end.0, end.1);
+        Ok(end)
     }
     fn with_steps(&self, steps: Vec<Value>, version: u64) -> Result<Delta> {
         if steps.iter().filter(|s| s["op"] == "fill").count() > 1 {
@@ -464,14 +519,17 @@ impl Layer {
         for change in edits {
             let (r, c) = coord(change)?;
             let key = if view {
-                (
-                    a.store.source_row(*a.order.get(r - 1).ok_or_else(bad)? as usize),
-                    a.cols.get(c - 1).ok_or_else(bad)? + 1,
-                )
+                let row = a.row_at(r - 1).ok_or_else(|| match a.open_ended() {
+                    true => bad(),
+                    false => FfError::invalid(
+                        "Clear filters and restore the original order before typing below the last row.",
+                    ),
+                })?;
+                (a.store.source_row(row), a.col_at(c - 1).ok_or_else(bad)? + 1)
             } else {
                 (r, c)
             };
-            let at = index(&a.store, key)?;
+            let at = beyond(&a.store, key)?;
             if a.store.protected() && (change["style"].is_object() || !a.store.unlocked(at.0, at.1)) {
                 return Err(edit::protected());
             }
@@ -532,6 +590,16 @@ impl Layer {
                     entry["style"][prop] = v.clone();
                 }
             }
+            let own = a.store.own();
+            let past = at.0 >= own.0 || at.1 >= own.1;
+            let bare = entry["style"].as_object().is_none_or(serde_json::Map::is_empty);
+            if past && bare && matches!(entry["kind"].as_str(), None | Some("clear")) {
+                // An empty cell after the data is not kept, so the sheet ends where it did.
+                if self.entries.contains_key(&key) {
+                    replacements.push((key, None));
+                }
+                continue;
+            }
             replacements.push((key, Some(entry)));
         }
         let headings: Vec<_> = typed.iter().map(|&(at, kind, value, _)| (at, kind, value)).collect();
@@ -558,13 +626,7 @@ fn sync_active_layout(a: &mut Active, steps: &[Value]) -> Result<()> {
     } else {
         a.store.apply_live_layout(steps)?;
     }
-    // A folded group can hide very many rows.
-    let columns: HashSet<_> = a.store.hidden_columns().iter().copied().collect();
-    a.cols = (0..a.store.columns()).filter(|c| !columns.contains(&(c + 1))).collect();
-    a.order = (0..a.store.rows() as u32)
-        .filter(|&r| !a.store.hides_row(r as usize + 1))
-        .collect();
-    a.heading = heading_rows(&a.order, a.store.heading());
+    a.measure();
     Ok(())
 }
 pub(super) fn excel(a: &Active) -> bool {
@@ -1067,6 +1129,7 @@ impl Book {
         let open = |name: &str| {
             let mut store = Store::open(File::open(&input.path)?, &input.name, name, &a.options)?;
             if let Some(layer) = self.sheets.get(name) {
+                layer.grow(&mut store)?;
                 if layer.steps.iter().any(|s| s["op"] != "fill") {
                     store.apply_live_layout(&layer.steps)?;
                 }
@@ -1136,10 +1199,12 @@ impl Book {
         if !a.preview {
             let others = self.others(&a.store);
             if let Some(layer) = self.sheets.get(a.store.source_name()) {
+                layer.grow(&mut a.store)?;
                 if layer.steps.iter().any(|s| s["op"] != "fill") {
                     sync_active_layout(a, &layer.steps)?;
                 }
                 layer.rebuild(&mut a.store, None, input, &others)?;
+                a.measure();
             } else if !others.is_empty()
                 && a.store
                     .summary()
@@ -1174,6 +1239,7 @@ impl Book {
         let mut store = Store::open(File::open(&input.path)?, &input.name, name, options)?;
         let others = self.others(&store);
         if let Some(layer) = self.sheets.get(name) {
+            layer.grow(&mut store)?;
             if layer.steps.iter().any(|s| s["op"] != "fill") {
                 store.apply_live_layout(&layer.steps)?;
             }
@@ -1292,14 +1358,7 @@ impl Book {
         let s = &a.store;
         let layer = self.sheets.get(s.source_name());
         let rows = a.order.len();
-        let used_rows = if rows <= 5000 {
-            a.order[a.heading.min(rows)..]
-                .iter()
-                .filter(|&&r| a.cols.iter().any(|&c| !s.raw(r as usize, c).is_empty()))
-                .count()
-        } else {
-            rows.saturating_sub(a.heading)
-        };
+        let used_rows = used_rows(s, &a.order, &a.cols, a.heading);
         let mut remaining = 64 * 1024usize;
         let headings = a
             .cols
@@ -1317,7 +1376,7 @@ impl Book {
         "large":s.needs_stream_save(),
         "changes":self.stages.len()+self.sheets.values().map(|s|s.entries.len()+s.steps.len()).sum::<usize>(),"stages":self.stages.len(),
         "changedSheets":self.sheets.iter().filter(|(_,l)|!l.entries.is_empty()||!l.steps.is_empty()).map(|(n,_)|n).collect::<Vec<_>>(),
-        "rows":rows,"usedRows":used_rows,"heading":a.heading,"columns":a.cols.len(),
+        "rows":rows,"usedRows":used_rows,"heading":a.heading,"columns":a.cols.len(),"after":a.after(),
         "sourceColumns":a.cols.iter().map(|&c|c+1).collect::<Vec<_>>(),
         "widths":a.cols.iter().map(|&c|s.widths().get(c).copied().unwrap_or_default()).collect::<Vec<_>>(),
         "headings":headings,"frozen":s.frozen_columns(),"frozenRows":s.frozen_rows(),
@@ -1517,8 +1576,8 @@ impl Book {
             let row = index_of(&p["row"])?;
             let column = index_of(&p["column"])?;
             // The place in the file, also where rows or columns are hidden.
-            let row = a.order.get(row).map_or(row, |r| *r as usize);
-            let column = a.cols.get(column).copied().unwrap_or(column);
+            let row = a.row_at(row).unwrap_or(row);
+            let column = a.col_at(column).unwrap_or(column);
             Delta {
                 version,
                 replacements: vec![],
@@ -1579,7 +1638,23 @@ impl Book {
                     "Clear filters and restore the original order before changing the layout.",
                 ));
             }
+            a.store.check_step(step)?;
             let is_move = edit::is_movement_step(step);
+            // What was typed after the data is only a change until a file has it.
+            let own = a.store.own();
+            let (end, most) = if step["op"].as_str().is_some_and(|op| op.ends_with("Row")) {
+                (own.0, a.store.rows())
+            } else {
+                (own.1, a.store.columns())
+            };
+            let last = end + usize::from(step["op"].as_str().is_some_and(|op| op.starts_with("insert")));
+            let past = |k: &str| step[k].as_u64().is_some_and(|at| at > last as u64);
+            let typed = is_move && most > end && (past("at") || past("to"));
+            if typed && !excel(a) || typed && a.store.needs_stream_save() {
+                return Err(FfError::invalid(
+                    "Save a copy first. Rows and columns that were typed after the data can be moved in that copy.",
+                ));
+            }
             if is_move && a.store.needs_stream_save() {
                 ff_convert::workbook::stream_save::movable(&input.path, &a.store)?;
             }
@@ -1595,7 +1670,7 @@ impl Book {
             }
             // Neither a large paste nor a link on another sheet can be moved while it is only a change. A table gets
             // a new heading with a new column.
-            let staged = is_move && (leads || !a.store.bulk().is_empty() || a.store.has_tables());
+            let staged = is_move && (typed || leads || !a.store.bulk().is_empty() || a.store.has_tables());
             let mut steps = Vec::with_capacity(layer.steps.len() + 1);
             if is_move && !staged {
                 for existing in &layer.steps {
@@ -1703,7 +1778,12 @@ impl Book {
             }
             step
         } else if kind == "table.change" {
-            layer.merge(a, p, version, false)?
+            let step = layer.merge(a, p, version, false)?;
+            if step.replacements.is_empty() {
+                // Only empty cells after the data were cleared.
+                return Ok(self.status(a));
+            }
+            step
         } else {
             return Err(bad());
         };
@@ -1767,10 +1847,15 @@ impl Book {
                     )?;
                 }
             }
+            let before = (a.store.rows(), a.store.columns());
             if layout_touched {
+                layer.grow(&mut a.store)?;
                 sync_active_layout(a, &layer.steps)?;
             }
             layer.rebuild(&mut a.store, candidate, input, &others)?;
+            if before != (a.store.rows(), a.store.columns()) {
+                a.measure();
+            }
             Ok(vec![])
         })();
         let stages = match apply {
@@ -1781,6 +1866,7 @@ impl Book {
                 self.sheets.extend(followed);
                 let layer = self.sheets.entry(a.store.source_name().to_owned()).or_default();
                 if layout_touched {
+                    let _ = layer.grow(&mut a.store);
                     let _ = sync_active_layout(a, &layer.steps);
                 }
                 if undo {
@@ -1829,6 +1915,8 @@ impl Book {
     fn settle(&mut self, a: &mut Active) -> Result<Value> {
         self.revision += 1;
         if let Some(q) = a.query.take() {
+            // A filter goes with its column.
+            let q = a.still(q);
             if q.sort.is_empty() && q.filters.is_empty() {
                 a.query = Some(q)
             } else {
@@ -1915,6 +2003,9 @@ impl Active {
 #[cfg(test)]
 mod tests {
     use super::*;
+    mod documents;
+    mod growth;
+    mod results;
     #[test]
     fn sorted_edits_remain_on_their_source_rows_and_save_all_data_even_when_filtered() {
         let dir = tempfile::tempdir().unwrap();
@@ -4524,7 +4615,7 @@ mod tests {
             // A recovery copy still can't write over a formula or a place that is not there.
             let mut bad = Window::default();
             bad.run("table.open", &file, &json!({"sheet":"Data"}), None).unwrap();
-            for (sheet, row, column) in [("Other", 1, 4), ("Data", 5000, 1)] {
+            for (sheet, row, column) in [("Other", 1, 4), ("Data", 1_048_577, 1)] {
                 let edits = json!([{"row":row,"column":column,"kind":"number","value":"1"}]);
                 let steps = json!([{"op":"hideRow","at":3}]);
                 let p = json!({"sheet":sheet,"act":"restore","edits":edits,"steps":steps});

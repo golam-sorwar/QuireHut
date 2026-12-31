@@ -11,6 +11,7 @@
 - **Notes & Reminders:** Restore a backup after seeing what would change. Copy files into the notebook and make follow-up tasks from a table. [Open the guide](guides/notes.md)
 - **JSON Studio and API Studio:** Check large JSON files, keep chosen replies, listen to GraphQL subscriptions and test signed webhooks.
 - **Send and refresh:** Take back what you sent to another studio. See the difference before new rows replace old ones, and go back if you need to.
+- **Results you can rely on:** Attached files stay when PDFs are joined. Formulas without saved results are calculated. Picture edits and unfinished forms come back after a crash.
 - **Your last day:** Home can offer the tabs you had open. Nothing opens by itself.
 - **Browser:** Reader Mode is back on Linux, Mac and Windows. It starts off for new users. Turn it on in **Settings → Manage Features**. [Read about Browser](help.md#browser-and-writing-assistant)
 
@@ -78,7 +79,6 @@ Keep notes as Markdown files in a folder you choose. Tick off tasks, plan them o
 - **Browser:** Read public web pages in a separate window without their scripts. [Read about the Browser](help.md#browser-and-writing-assistant)
 - **Writing Assistant:** Check selected text offline, or use an Ollama service of your own. It starts off.
 - **Send to:** Move work between tools, such as a table from a PDF into a spreadsheet or a selection into a note.
-- **A smaller Windows installer:** **Standard** uses the Microsoft WebView2 that Windows 11 already has. [Choose an installer](start.md)
 
 ## New in 1.1.0 {#new-in-1-1-0}
 

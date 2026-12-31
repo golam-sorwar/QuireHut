@@ -44,7 +44,10 @@ fn the_workbook_keeps_its_cells_hidden_places_and_original_bytes() {
         assert_eq!(row.cells[2].text, row.cells[2].raw);
         assert_eq!(row.cells[3].kind, SheetKind::Date);
         assert_eq!(row.cells[5].formula, Some(format!("E{}*2", i + 4)));
-        assert!(row.cells[5].text.is_empty() && row.cells[5].doubtful);
+        // The file has no results for these.
+        let price: f64 = row.cells[4].raw.parse().unwrap();
+        assert_eq!(row.cells[5].raw.parse(), Ok(price * 2.));
+        assert!(!row.cells[5].doubtful);
     }
     let hidden = workbook::content(&bytes, "orders.xlsx", "Archive", &options).unwrap();
     assert_eq!(hidden.hidden_columns, [2]);
@@ -81,7 +84,7 @@ fn example(late: bool) -> Vec<u8> {
 }
 
 #[test]
-fn both_calendars_show_saved_values_and_only_the_printer_can_supply_a_missing_total() {
+fn both_calendars_show_saved_values_and_the_total_that_the_file_has_no_result_for() {
     for (late, date) in [(false, "1900-01-01"), (true, "1904-01-02")] {
         let bytes = example(late);
         let s = workbook::content(&bytes, "dates.xlsx", "Sample", &Default::default()).unwrap();
@@ -91,7 +94,8 @@ fn both_calendars_show_saved_values_and_only_the_printer_can_supply_a_missing_to
         assert_eq!(c.text, date);
         assert_eq!(c.raw, "1");
         assert_eq!(c.kind, SheetKind::Date);
-        assert_eq!(s.rows[1].cells[0].text, "");
+        // Only the missing result is calculated. The saved 9 stays, although 1+1 is something else.
+        assert_eq!(s.rows[1].cells[0].text, "4");
         assert_eq!(s.rows[1].cells[0].formula.as_deref(), Some("SUM(B7:C7)"));
         assert_eq!(s.rows[1].cells[1].text, "9");
         assert_eq!(s.rows[2].cells[0].kind, SheetKind::Error);
