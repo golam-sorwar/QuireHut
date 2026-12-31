@@ -173,6 +173,13 @@ fn a_file_taken_out_of_the_history_leaves_the_list_and_one_stuck_file_keeps_no_o
     a.call(json!({"do":"forgetHistory","id":entry["id"]})).unwrap();
     assert!(!std::fs::read_to_string(a.stored()).unwrap().contains("private.md"));
     assert_eq!(titles(&a.list("2027-01-31")), ["report.pdf"]);
+    // It is still open in a tab, and stays out until it is opened again.
+    a.keep("2027-01-30", json!([doc(&gone), doc(&stays)])).unwrap();
+    assert_eq!(titles(&a.list("2027-01-31")), ["report.pdf"]);
+    a.call(json!({"do":"markdown","ask":{"act":"open","handle":gone}}))
+        .unwrap();
+    a.keep("2027-01-30", json!([doc(&gone), doc(&stays)])).unwrap();
+    assert_eq!(titles(&a.list("2027-01-31")), ["private.md", "report.pdf"]);
 
     // A folder cannot be removed like a file. The error is told, and the rest goes all the same.
     let stuck = a.dir.path().join("config/linked-data.json");

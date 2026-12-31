@@ -354,12 +354,10 @@ impl ApiHistory {
     fn remove(&self, state: &mut ApiHistoryList) -> Result<()> {
         state.entries.clear();
         state.saved = false;
-        for path in [&self.answers, &self.legacy, &self.previous, &self.path] {
-            match fs::remove_file(path) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
-                _ => {}
-            }
-        }
+        // One that cannot be removed does not keep the others.
+        let all =
+            [&self.answers, &self.legacy, &self.previous, &self.path].map(|path| crate::sheet::kept::remove(path));
+        all.into_iter().collect::<Result<()>>()?;
         state.saved = true;
         Ok(())
     }

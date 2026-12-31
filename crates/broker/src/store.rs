@@ -3784,9 +3784,6 @@ impl Broker {
                         return Err(e);
                     }
                     self.history.keep(settings.keep_recents);
-                    if !settings.keep_recents {
-                        self.clear_note_recents()?;
-                    }
                 }
                 self.queue.set_limit(settings.resource);
                 if previous.keep_unsaved && !settings.keep_unsaved {

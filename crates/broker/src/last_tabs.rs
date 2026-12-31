@@ -182,6 +182,7 @@ impl Broker {
                     || own(self.cache_dir())
                     || self.scratches().iter().any(|d| own(d))
                     || !worth_keeping(&file.path)
+                    || self.history.forgotten(&file.path)
                 {
                     return None;
                 }
