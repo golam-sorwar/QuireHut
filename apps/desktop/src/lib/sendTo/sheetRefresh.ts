@@ -23,6 +23,8 @@ export function meant(value: string): Pick<Edit, 'kind' | 'value'> {
     return { kind: 'number', value };
   return typed(value, true);
 }
+/** A whole number with more digits than a spreadsheet keeps. It is an ID more often than an amount. */
+const isLong = (raw: string) => /^-?\d+$/.test(raw) && digits(raw.replace(/0+$/, '')) > 15;
 /** A number with the 15 digits that a spreadsheet keeps. */
 function rounded(raw: string) {
   const n = Number(Number(raw).toPrecision(15)),
@@ -43,6 +45,7 @@ export function entered(kind: string, raw: string, day?: string): string {
   if (kind === 'boolean') return /^(1|true)$/i.test(raw) ? 'TRUE' : 'FALSE';
   const known = kind === 'date' ? day || dayIn(raw) : undefined;
   if (known) return known;
+  if (isLong(raw)) return "'" + raw;
   // A date that has no usual day, such as a time alone, is the number that the cell holds.
   if ((kind === 'number' || kind === 'date') && raw.trim() && Number.isFinite(Number(raw)))
     return meant(raw).kind === 'number' ? raw : rounded(raw);
@@ -55,16 +58,23 @@ function trimmed(rows: string[][]) {
   const width = Math.max(0, ...rows.map((row) => row.findLastIndex(Boolean) + 1));
   return rows.slice(0, last + 1).map((row) => row.slice(0, width));
 }
-/** The values of the chosen cells. Formulas are never replaced. */
-export function valuesOf(cells: SheetValue[][]) {
+/** The values of the chosen cells. Formulas are never replaced. A text file keeps a day in the form it is written in. */
+export function valuesOf(cells: SheetValue[][], excel = true) {
   if (cells.some((row) => row.some(([, , formula]) => formula != null)))
     throw Error('These cells have formulas. Select only the cells that hold values, with their headings.');
-  return trimmed(cells.map((row) => row.map(([kind, raw, , day]) => entered(kind, raw, day))));
+  return trimmed(
+    cells.map((row) =>
+      row.map(([kind, raw, , day]) => entered(!excel && kind === 'date' && dayIn(raw) !== raw ? 'text' : kind, raw, day)),
+    ),
+  );
 }
 const list = (names: string[]) => names.slice(0, 5).join(', ') + (names.length > 5 ? ` and ${names.length - 5} more` : '');
 
 /** An amount as a file with currencies gives it. */
-const amount = (value: string) => /^([A-Z]{3}) (-?\d.*)$/.exec(value);
+const amount = (value: string) => {
+  const found = /^([A-Z]{3}) (-?\d.*)$/.exec(value);
+  return found && (/^-?\d+(\.\d+)?$/.test(found[2]!) || meant(found[2]!).kind === 'number') ? found : null;
+};
 /** Puts the columns of the new rows under the headings that are there. Their order in the answer does not matter. */
 export function arrange(before: string[][], arrival: Arrival): { after: string[][]; unused: string[]; money: string[] } {
   const [names = [], ...data] = arrival.rows;
@@ -184,9 +194,13 @@ export interface Place {
   rows: number;
   below: number;
 }
-/** A mark of a row. The result of a formula may change, so only its place counts. */
+/** A mark of a row. The result of a formula may change, so only its place counts. Saving writes TRUE as 1 and 5.10 as 5.1. */
 export function markOf(cells: SheetValue[] = []) {
-  const text = cells.map(([, raw, formula]) => (formula == null ? raw : '=')).join('\u0000');
+  const same = ([kind, raw, , day]: SheetValue) => {
+    if (kind === 'boolean') return entered(kind, raw);
+    return day || (kind === 'text' || !raw || !Number.isFinite(Number(raw)) ? raw : rounded(raw));
+  };
+  const text = cells.map((cell) => (cell[2] == null ? same(cell) : '=')).join('\u0000');
   let n = 0;
   if (/[^\u0000]/.test(text)) for (const c of text) n = (Math.imul(n, 31) + c.codePointAt(0)! + 1) >>> 0;
   return n;

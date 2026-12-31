@@ -374,10 +374,15 @@ fn same_value(a: (&SheetKind, &str), b: (&SheetKind, &str), loose: bool) -> bool
         && (a.1 == b.1
             || matches!((number(a.1), number(b.1)), (Some(x), Some(y)) if x == y && a.0 == b.0 && *a.0 != SheetKind::Text))
 }
-/// The number with the 15 digits that a spreadsheet keeps. A file can hold more of them.
+/// The number with the 15 digits that a spreadsheet keeps. A file can hold more of them. A long whole number is an ID
+/// more often than an amount, so it is never shortened.
 fn rounded(raw: &str) -> Option<String> {
     if formula::number(raw).is_ok() {
         return Some(raw.to_owned());
+    }
+    let whole = raw.trim_start_matches('-').trim_matches('0');
+    if whole.len() > 15 && whole.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
     }
     let n: f64 = format!("{:.14e}", number(raw)?).parse().ok()?;
     let (plain, short) = (n.to_string(), format!("{n:e}"));
@@ -1130,21 +1135,23 @@ mod tests {
         let date = r#"<c r="A2" t="d"><v>2024-01-05T10:30:00</v></c>"#;
         let then = format!(
             r#"<row r="1"><c r="A1"><v>4.5999999999999997</v></c><c r="B1" t="e"><v>#SPILL!</v></c>
-                <c r="C1"><f>CUBEVALUE(A1)</f><v>0.30000000000000004</v></c></row>
+                <c r="C1"><f>CUBEVALUE(A1)</f><v>0.30000000000000004</v></c><c r="D1"><v>4111111111111111</v></c></row>
                 <row r="2">{date}<c r="B2"><v>45296.520833333336</v></c><c r="C2" t="str"><v>Word</v></c></row>"#
         );
-        let now = cells(&[&["5", "x", "6"], &["7", "8", "Text"]]);
+        let now = cells(&[&["5", "x", "6", "5"], &["7", "8", "Text"]]);
         let mut t = Trial::new(
             ("a.xlsx", book(&[("Data", &now)])),
             ("b.xlsx", book(&[("Data", &then)])),
         );
         let found = t.compare();
         let stops: Vec<_> = listed(&found).into_iter().filter(|(_, stop)| stop.is_some()).collect();
-        assert_eq!(stops, [("Data!B1".to_owned(), Some("value"))]);
+        let value = |cell: &str| (cell.to_owned(), Some("value"));
+        assert_eq!(stops, [value("Data!B1"), value("Data!D1")]);
         t.ask("table.change", json!({"operation":"putBack","all":true}))
             .unwrap();
         assert_eq!(t.cell("Data", 1, 1).0, "4.6");
         assert_eq!(t.cell("Data", 1, 2).0, "x");
+        assert_eq!(t.cell("Data", 1, 4).0, "5");
         assert_eq!(t.cell("Data", 1, 3), ("0.3".into(), Some("CUBEVALUE(A1)".into())));
         assert_eq!(t.cell("Data", 2, 1).0, "2024-01-05T10:30:00");
         assert_eq!(t.cell("Data", 2, 2).0, "45296.5208333333");

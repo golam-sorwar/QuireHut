@@ -1098,13 +1098,12 @@ impl Work<'_> {
             });
             return Ok(());
         }
-        let at = if conflict && entry.kind == BackupKind::Picture {
+        let mut at = self.book.free(&mut self.taken, &entry.name)?;
+        if entry.kind == BackupKind::Picture && (conflict || at != entry.name) {
             // Notes only show pictures that have an id for a name.
             let ext = entry.name.rsplit('.').next().unwrap_or("png");
-            format!("{ASSETS}/{}.{ext}", ff_jobs::id())
-        } else {
-            self.book.free(&mut self.taken, &entry.name)?
-        };
+            at = format!("{ASSETS}/{}.{ext}", ff_jobs::id());
+        }
         self.count.both += usize::from(conflict);
         self.create(&at, &entry.digest, item.file.clone());
         if entry.kind == BackupKind::ApiProject {
@@ -1785,6 +1784,14 @@ mod tests {
             fs::remove_file(at(name)).unwrap();
         }
         fs::create_dir(at("attachments/a.txt")).unwrap();
+        let picture = format!("{ASSETS}/{}.png", "7".repeat(32));
+        let files = tmp.path().join("files");
+        fs::create_dir(files.join(ASSETS)).unwrap();
+        let bytes = b"\x89PNG\r\n\x1a\n made up";
+        fs::write(files.join(&picture), bytes).unwrap();
+        fs::write(files.join("Five.md"), note('5', "Five", &format!("![x]({picture})"))).unwrap();
+        plan.items = look(&files).unwrap().items;
+        fs::create_dir_all(at(&picture)).unwrap();
         fs::write(at("Loose.md"), [0xff]).unwrap();
         #[cfg(unix)]
         std::os::unix::fs::symlink(at("One.md"), at("Two.md")).unwrap();
@@ -1815,6 +1822,13 @@ mod tests {
         assert_eq!(fs::read(folder.join("Loose (2).md")).unwrap(), b"Old");
         assert!(folder.join("attachments/a.txt").is_dir());
         assert_eq!(fs::read(folder.join("attachments/a (2).txt")).unwrap(), b"Old");
+        // A note shows a picture only under a name of the usual form.
+        let five = fs::read_to_string(folder.join("Five.md")).unwrap();
+        let shown = five.split("![x](").nth(1).unwrap().split(')').next().unwrap();
+        assert_ne!(shown, picture);
+        let id = shown.strip_prefix("assets/").unwrap().strip_suffix(".png").unwrap();
+        assert!(super::super::is_id(id), "{shown}");
+        assert_eq!(fs::read(folder.join(shown)).unwrap(), bytes);
         assert!(!folder.join("Two.md").symlink_metadata().unwrap().is_file());
         let two = fs::read_to_string(folder.join("Two (2).md")).unwrap();
         assert_eq!(two, note('2', "Two", "Old"));

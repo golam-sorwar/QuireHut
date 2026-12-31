@@ -142,7 +142,7 @@ async function current() {
     }
   }
   const found = lastRow < area.row ? [] : await props.read(area.row, area.column, lastRow - area.row + 1, area.width);
-  return { at: { row: area.row, column: area.column }, width: area.width, before: valuesOf(found) };
+  return { at: { row: area.row, column: area.column }, width: area.width, before: valuesOf(found, props.excel) };
 }
 /** What stands in the row below the cells tells later whether rows came or went. */
 async function markBelow(last: number, column: number, width: number) {

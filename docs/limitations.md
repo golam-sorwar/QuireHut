@@ -80,7 +80,7 @@ When you compare or clean tables:
 - **Quitting with a quick note open.** On a Mac, **Quit** in the Dock menu ends QuireHut at once, without a question and without saving the small window. Use **⌘Q** or **Quit QuireHut** in a menu instead. Signing out or shutting down the computer can end QuireHut in the same way.
 - **The note list.** Notes can't be sorted by the day they were made. Files that can't be read are counted and left alone, and so is a second copy of the same note.
 - **Tasks in plain words** work in English. Tasks repeat every day, weekday, week or month. There is no end date for a repeat and no early alert. If you delete a task from its note, its reminder stays until you finish it.
-- [API Studio](developer-tools.md#api-studio) needs your permission to contact another server. The test server and webhook inbox only accept requests on this computer. A GraphQL subscription only listens. The inbox knows one kind of signature, HMAC with SHA-256. Imported scripts never run. Check skipped steps and fill in secret fields again.
+- [API Studio](developer-tools.md#api-studio) needs your permission to contact another server. The test server and webhook inbox only accept requests on this computer. A GraphQL subscription only listens. The inbox knows one kind of signature, HMAC with SHA-256. Imported scripts never run. Check skipped steps and fill in secret fields again. It knows a sign-in token by its form, so an unusual one can still be saved as plain text, and a made-up token in an example can be refused. Keep tokens in a secret.
 
 ## Office files and Markdown
 

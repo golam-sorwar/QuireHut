@@ -9,6 +9,7 @@ import {
   blockFor,
   editsFor,
   entered,
+  markOf,
   meant,
   readLinks,
   valuesOf,
@@ -242,6 +243,30 @@ it('reads days and amounts of a file by what the column holds', () => {
       { row: 4, column: 1, kind: 'number', value: '1e30' },
     ],
   });
+});
+
+it('loses no digit of a long number, no word beside one and no form of a day in a text file', () => {
+  const number = (raw: string) => valuesOf([[cell(raw, 'number')]])[0]![0]!;
+  expect(meant(number('4111111111111111'))).toEqual({ kind: 'text', value: '4111111111111111' });
+  expect(meant(number('1000000000000000000')).kind).toBe('number');
+  const before = valuesOf(
+    [
+      [cell('Day'), cell('Cost')],
+      [cell('2024-03-15 10:30', 'date'), cell('5', 'number')],
+    ],
+    false,
+  );
+  expect(before[1]).toEqual(['2024-03-15 10:30', '5']);
+  const rows = [
+    ['Day', 'Cost'],
+    ['2024-03-16 09:00', 'TBC 3 items'],
+  ];
+  const { after, money } = arrange(before, { from: 'x', rows });
+  expect(after[1]).toEqual(['2024-03-16 09:00', 'TBC 3 items']);
+  expect(money).toEqual([]);
+  // Saving writes the same row in another way.
+  const typedRow = [cell('TRUE', 'boolean'), cell('5.10', 'number')];
+  expect(markOf(typedRow)).toBe(markOf([cell('1', 'boolean'), cell('5.1', 'number')]));
 });
 
 it('never goes back into other rows after rows came or went', async () => {
