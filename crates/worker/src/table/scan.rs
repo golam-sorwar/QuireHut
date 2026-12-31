@@ -170,6 +170,18 @@ mod tests {
         // A place in a column that nobody began, and a sheet that is not there, are refused.
         assert!(ask(0, 3).is_err());
         assert!(ask(2, 0).is_err());
+
+        // A formula whose value cannot be trusted is named, and its value counts as no number.
+        let store = &mut window.0.as_mut().unwrap().store;
+        let mut old = store.details(3, 1);
+        old.formula = Some("UNSUPPORTED(9)".to_owned());
+        old.doubtful = true;
+        store.changes(std::collections::HashMap::from([((3, 1), old)]));
+        let p = json!({"sheet":"Data","query":query,"audit":{"sheet":0,"column":0,"row":0}});
+        let page = window.run("table.view", &file, &p, None).unwrap();
+        let total = &page["done"][1];
+        assert_eq!(total["found"]["doubtful"], json!({"row":4,"count":1}));
+        assert_eq!((&total["formulas"], &total["numbers"]), (&json!(3), &json!(1)));
     }
 
     #[test]
