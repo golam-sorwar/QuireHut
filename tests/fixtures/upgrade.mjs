@@ -8,6 +8,8 @@ import { join } from 'node:path';
 export const manifests = {
   '0.4.0': '026a10084d5b17004cca921168cb23a7680ecd667d296c0f9999b6009f355e33',
   '1.0.0': '5f7beab8072f1a0ee931194859a3639071b377355b61c11526f75a2bdabb9aee',
+  '1.3.2': 'e61229aa7e00999fc1ea1098a12c1fdc4fc9817f92a5c79826461c1a78f32177',
+  '1.4.0': 'a551d251f6feeca41f887f48e12977776c5e449e3d85e29d4bdb15e248b7b97b',
 };
 
 export async function verifyInstaller(name, data, sums, expected) {
