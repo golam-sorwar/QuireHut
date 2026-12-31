@@ -81,6 +81,77 @@ describe('tabs', () => {
     store.openTool('sheets-to-pdf', [files[2]!]);
     expect(store.tabs.at(-1)).toMatchObject({ kind: 'tool', tool: 'sheets-to-pdf', files: [files[2]] });
   });
+  it('suggests the next action when several files of one kind are opened in order', async () => {
+    store.notices.splice(0);
+    store.settings.suggestOpenActions = true;
+
+    let n = 0;
+    bridge.reply.open = ({ handle }: { handle: string }) => ({
+      session: `s${++n}`,
+      warnings: [],
+      info: { type: ['i1', 'i2', 'i3', 'm2'].includes(String(handle)) ? 'image' : 'pdf' },
+    });
+
+    const pdfs = [
+      { handle: 'p1', name: 'a.pdf', info: { type: 'pdf' } },
+      { handle: 'p2', name: 'b.pdf', info: { type: 'pdf' } },
+    ] as OpenedFile[];
+    await store.openFiles(pdfs);
+    const note = store.notices.at(-1)!;
+    expect(note.title).toBe('2 PDFs opened.');
+    expect(note.action?.label).toBe('Merge them');
+    note.action?.run();
+    const merge = store.tabs.find((t) => t.kind === 'tool' && t.tool === 'merge');
+    expect(merge && merge.kind === 'tool' ? merge.files.map((f) => f.name) : []).toEqual(['a.pdf', 'b.pdf']);
+
+    store.notices.splice(0);
+    await store.openFiles([
+      { handle: 'i1', name: 'one.png', info: { type: 'image' } },
+      { handle: 'i2', name: 'two.jpg', info: { type: 'image' } },
+      { handle: 'i3', name: 'three.png', info: { type: 'image' } },
+    ] as OpenedFile[]);
+    expect(store.notices.at(-1)).toMatchObject({ title: '3 photos opened.', action: { label: 'Same change for all' } });
+
+    store.notices.splice(0);
+    await store.openFiles([
+      { handle: 'v1', name: 'a.mp4', info: { type: 'media', details: { videoTracks: 1 } } },
+      { handle: 'v2', name: 'b.mp4', info: { type: 'media', details: { videoTracks: 1 } } },
+    ] as OpenedFile[]);
+    const videoNote = store.notices.at(-1)!;
+    expect(videoNote).toMatchObject({ title: '2 videos opened.', action: { label: 'Join them' } });
+    videoNote.action?.run();
+    const join = store.tabs.find((t) => t.kind === 'tool' && t.tool === 'merge-video');
+    expect(join && join.kind === 'tool' ? join.files.map((f) => f.name) : []).toEqual(['a.mp4', 'b.mp4']);
+
+    store.notices.splice(0);
+    await store.openFiles([
+      { handle: 'm1', name: 'a.pdf', info: { type: 'pdf' } },
+      { handle: 'm2', name: 'b.png', info: { type: 'image' } },
+    ] as OpenedFile[]);
+    expect(store.notices.some((x) => x.title.includes('opened.'))).toBe(false);
+
+    store.notices.splice(0);
+    bridge.reply.inspect = ({ handle }: { handle: string }) => ({ handle, name: handle, error: { code: 'passwordRequired' } });
+    const opening = store.openFiles([
+      { handle: 'p3', name: 'c.pdf', info: { type: 'pdf' } },
+      { handle: 'locked', name: 'secret.pdf' } as OpenedFile,
+    ] as OpenedFile[]);
+    await tick();
+    store.locked.value?.done(null);
+    await opening;
+    expect(store.notices.some((x) => /opened\./.test(x.title))).toBe(false);
+  });
+  it('does not suggest open actions when the setting is off', async () => {
+    store.notices.splice(0);
+    store.settings.suggestOpenActions = false;
+    bridge.reply.open = () => ({ session: 'off1', warnings: [] });
+    await store.openFiles([
+      { handle: 'o1', name: 'a.pdf', info: { type: 'pdf' } },
+      { handle: 'o2', name: 'b.pdf', info: { type: 'pdf' } },
+    ] as OpenedFile[]);
+    expect(store.notices.some((x) => x.title.includes('opened.'))).toBe(false);
+    store.settings.suggestOpenActions = true;
+  });
   it('keeps a document sent while a close question is waiting', async () => {
     await store.start();
     store.closing.value = doc('pending', true);

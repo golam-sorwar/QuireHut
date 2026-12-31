@@ -76,6 +76,7 @@ const theme = set('theme'),
   resource = set('resource'),
   conflict = set('conflict'),
   unsavedKept = set('keepUnsaved'),
+  openSuggestions = set('suggestOpenActions'),
   ocrLanguages = set('ocrLanguages');
 
 // Earlier notes are grouped by name. A name cannot identify a file in the current list.
@@ -532,6 +533,11 @@ const parts = computed(() => {
                     v-model="unsavedKept"
                     label="Keep unfinished work if the app closes"
                     hint="Recover edits, scans and captures after a crash. Protected documents are excluded. Turning this off clears edit and scan recovery copies. Existing captures stay in Recent captures until discarded."
+                  />
+                  <ToggleSwitch
+                    v-model="openSuggestions"
+                    label="Suggest what to do with several files"
+                    hint="When you open several files of the same kind, show a short suggestion."
                   />
                   <div class="item">
                     <div>

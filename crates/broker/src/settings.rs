@@ -212,6 +212,9 @@ pub struct Settings {
     pub home_set: String,
     #[serde(default)]
     pub spreadsheet_name_seen: bool,
+    /// Shows a short suggestion after several files of one kind are opened.
+    #[serde(default = "default_true")]
+    pub suggest_open_actions: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub care_warning_choice: Option<bool>,
@@ -285,12 +288,16 @@ impl Default for Settings {
             pins: Vec::new(),
             home_set: "fresh".into(),
             spreadsheet_name_seen: true,
+            suggest_open_actions: true,
         }
     }
 }
 
 fn kept_home() -> String {
     "kept".into()
+}
+fn default_true() -> bool {
+    true
 }
 /// How Markdown documents are shown, as last chosen.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
