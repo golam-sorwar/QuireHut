@@ -217,7 +217,7 @@ The catalogue is `apps/desktop/src/lib/tools.ts` for the app and `docs/.vitepres
 
 ## Versions
 
-1. Set the same version in `Cargo.toml` and `apps/desktop/package.json`. Update `CHANGELOG.md` and the links in `docs/release-notes.md`.
+1. Set the same version in `Cargo.toml` and `apps/desktop/package.json`. Update `CHANGELOG.md` and the links in `docs/release-notes.md`. The README names no version: it describes the newest one, and advice for an older one goes in `docs/help.md`.
 2. Use a trial run of **release** (`draft` and `publish` off) for pre-freeze or branch packaging checks. On a frozen release commit on `main`, a single run with **draft** turned on already builds, installs, signs and tests every installer (including Intel Mac) and leaves the release private only if every platform passes — no duplicate Intel trial on the identical frozen commit is needed.
 3. **Only the owner decides to publish**, by asking for a run on `main` with only **publish** turned on for that version and the five values from the summary of the accepted draft run. That run builds nothing. The script `publish` makes the accepted draft public only when all tests passed on the same commit, `main` still stands there and every file is the one that was accepted. Never turn it on without being asked for that version. Never push a version tag: a version whose tag exists already is refused.
    Push nothing to `main` until the version is public. If `main` moved, the draft can't be published this way. Make a new one for the new commit.
