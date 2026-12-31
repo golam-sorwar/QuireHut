@@ -155,7 +155,8 @@ export async function checkProfiles(app) {
   await reopen('Only Rome');
   const expectedHistory = { enabled: true, saved: true, answers: false, entries: [{ ...reply, outcome: 'answered' }] };
   assert.deepEqual(await history(), expectedHistory);
-  assert.deepEqual(await post('/call', { do: 'apiStudio', ask: { act: 'recover' } }), project);
+  // Work of an earlier version gets the new format when it is read. Everything in it stays.
+  assert.deepEqual(await post('/call', { do: 'apiStudio', ask: { act: 'recover' } }), { ...project, format: 3 });
   const { notes } = await post('/call', { do: 'notebook', ask: { act: 'list' } });
   assert.deepEqual(
     notes.map((n) => n.id),
