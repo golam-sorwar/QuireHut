@@ -311,7 +311,9 @@ pub(super) fn patch(p: Node<'_, '_>, src: &str, old: &Picture, new: &Picture) ->
     if new.wrap.as_deref() == Some(KEPT) {
         wanted.wrap = Some("square".into());
     }
-    if !new.data.is_empty() || !new.original || new.description.len() > 1024 || !wanted.placed() {
+    // A longer description of the file can stay as it is.
+    let long = new.description.len() > 1024 && new.description != old.description;
+    if !new.data.is_empty() || !new.original || long || !wanted.placed() {
         return Err(bad());
     }
     let size = child(draw, "extent").ok_or_else(bad)?;
