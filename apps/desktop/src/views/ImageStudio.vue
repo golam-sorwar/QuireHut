@@ -51,13 +51,13 @@ const panels: { id: Panel; label: string; icon: IconName }[] = [
   { id: 'adjust', label: 'Adjust', icon: 'sliders' },
   { id: 'crop', label: 'Crop', icon: 'crop' },
   { id: 'rotate', label: 'Rotate', icon: 'rotate' },
-  { id: 'resize', label: 'Resize', icon: 'resize' },
   { id: 'cutout', label: 'Background', icon: 'cutout' },
   { id: 'mark', label: 'Annotate', icon: 'stamp' },
+  { id: 'resize', label: 'Resize', icon: 'resize' },
   { id: 'export', label: 'Export', icon: 'convert' },
   { id: 'page', label: 'Scan', icon: 'scan' },
 ];
-const panel = ref<Panel>(panels.find((p) => p.id === props.tab.mode)?.id ?? 'resize');
+const panel = ref<Panel>(panels.find((p) => p.id === props.tab.mode)?.id ?? 'adjust');
 watch(
   () => props.tab.mode,
   (mode) => {
@@ -202,6 +202,62 @@ const placing = ref(!s.sheet),
   aiming = computed(() => panel.value === 'page' && !!s.sheet && placing.value);
 /** The finished file is shown beside the picture before it was packed. */
 const comparing = ref(false);
+const peeking = ref(false);
+let peekTimer = 0;
+let suppressCompareClick = false;
+function startPeek() {
+  if (comparing.value) return;
+  suppressCompareClick = false;
+  clearTimeout(peekTimer);
+  peekTimer = window.setTimeout(() => {
+    peekTimer = 0;
+    suppressCompareClick = true;
+    peeking.value = true;
+    void preview();
+  }, 180);
+}
+function endPeek() {
+  clearTimeout(peekTimer);
+  peekTimer = 0;
+  if (peeking.value) {
+    peeking.value = false;
+    void preview();
+  }
+}
+function onCompareClick() {
+  if (suppressCompareClick) {
+    suppressCompareClick = false;
+    return;
+  }
+  if (peeking.value) peeking.value = false;
+  comparing.value = !comparing.value;
+}
+function peekOn(e: KeyboardEvent) {
+  if (e.key !== '\\' || e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
+  const t = e.target as HTMLElement | null;
+  const tag = t?.tagName;
+  if (t && (t.isContentEditable || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT')) return;
+  e.preventDefault();
+  if (!peeking.value && !comparing.value) {
+    peeking.value = true;
+    void preview();
+  }
+}
+function peekOff(e: KeyboardEvent) {
+  if (e.key !== '\\') return;
+  if (peeking.value) {
+    peeking.value = false;
+    void preview();
+  }
+}
+function peekCancel() {
+  if (!peeking.value) return;
+  peeking.value = false;
+  void preview();
+}
+window.addEventListener('keydown', peekOn);
+window.addEventListener('keyup', peekOff);
+window.addEventListener('blur', peekCancel);
 const visible = useVisible(),
   picked = ref(-1),
   marking = ref<'hide' | 'shape' | 'text' | 'picture'>('hide');
@@ -256,24 +312,27 @@ async function preview() {
   drawing = true;
   do {
     again = false;
+    const peek = peeking.value;
     const size = wantedSize();
     try {
       const p = await draw('preview', {
           session,
-          steps: JSON.parse(JSON.stringify(wantedSteps())),
+          steps: peek ? [] : JSON.parse(JSON.stringify(wantedSteps())),
           max: detail.value,
-          extras: studio.extras(s).map((f) => f.handle),
+          extras: peek ? [] : studio.extras(s).map((f) => f.handle),
         }),
         c = canvas.value;
-      if (c && alive) {
+      if (c && alive && peeking.value === peek) {
         c.width = p.width;
         c.height = p.height;
         c.getContext('2d')?.putImageData(new ImageData(p.data, p.width, p.height), 0, 0);
-        shown.value = size;
+        shown.value = peek ? [p.width, p.height] : size;
         previewFault.value = '';
       }
     } catch (e) {
-      previewFault.value = explain((e as { info?: Parameters<typeof explain>[0] }).info ?? { code: 'workerCrashed' }).title;
+      if (peeking.value === peek) {
+        previewFault.value = explain((e as { info?: Parameters<typeof explain>[0] }).info ?? { code: 'workerCrashed' }).title;
+      }
     }
   } while (again && alive);
   drawing = false;
@@ -325,7 +384,11 @@ onUnmounted(() => {
   clearTimeout(soon);
   clearTimeout(fullSoon);
   clearTimeout(settle);
+  clearTimeout(peekTimer);
   window.removeEventListener('pointerdown', outsideHistory, true);
+  window.removeEventListener('keydown', peekOn);
+  window.removeEventListener('keyup', peekOff);
+  window.removeEventListener('blur', peekCancel);
 });
 
 // Resize
@@ -1062,7 +1125,7 @@ useShortcuts({
         <div class="sheet" :class="{ clipped: panel === 'crop' }">
           <canvas ref="canvas" class="checks" :class="{ exact: zoom >= 4 }" role="img" :aria-label="`${tab.title}, preview`" />
           <AreaBox
-            v-if="panel === 'crop'"
+            v-if="panel === 'crop' && !peeking"
             :area="box"
             :zoom="zoom"
             :max-w="shown[0]"
@@ -1073,9 +1136,9 @@ useShortcuts({
             @change="setCrop"
             @done="commit"
           />
-          <CornerBox v-if="aiming && s.sheet" :corners="s.sheet" @change="corner" @done="commit" />
+          <CornerBox v-if="aiming && s.sheet && !peeking" :corners="s.sheet" @change="corner" @done="commit" />
           <div v-if="zoom >= 8" class="pixels" aria-hidden="true" :style="{ backgroundSize: `${zoom}px ${zoom}px` }" />
-          <div v-if="head !== 'none' && (panel === 'crop' || panel === 'resize')" class="head" aria-hidden="true">
+          <div v-if="head !== 'none' && (panel === 'crop' || panel === 'resize') && !peeking" class="head" aria-hidden="true">
             <i
               v-for="(n, i) in [0, 2]"
               :key="n"
@@ -1088,7 +1151,7 @@ useShortcuts({
               >{{ i ? 'Chin' : 'Top of the head' }}</i
             >
           </div>
-          <div v-if="panel === 'cutout' && s.cutout" class="marks cross" @pointerdown="stroke">
+          <div v-if="panel === 'cutout' && s.cutout && !peeking" class="marks cross" @pointerdown="stroke">
             <svg v-if="trace.length" class="trace round" aria-hidden="true">
               <path
                 :d="tracePath + (trace.length === 1 ? 'h0.1' : '')"
@@ -1098,8 +1161,8 @@ useShortcuts({
               />
             </svg>
           </div>
-          <div v-if="picking" class="marks cross top" @pointermove="look" @pointerdown.stop="look" @click="take" />
-          <div v-if="panel === 'mark'" class="marks" :class="{ cross: marking !== 'text' }" @pointerdown="mark">
+          <div v-if="picking && !peeking" class="marks cross top" @pointermove="look" @pointerdown.stop="look" @click="take" />
+          <div v-if="panel === 'mark' && !peeking" class="marks" :class="{ cross: marking !== 'text' }" @pointerdown="mark">
             <template v-if="marking === 'hide'"
               ><AreaBox
                 v-for="(a, i) in s.hide.areas"
@@ -1794,8 +1857,12 @@ useShortcuts({
             type="button"
             class="btn grow"
             :aria-pressed="comparing"
-            title="Compare the finished file with the picture before saving"
-            @click="comparing = !comparing"
+            title="Hold to see the original, or click to compare"
+            @pointerdown="startPeek"
+            @pointerup="endPeek"
+            @pointerleave="endPeek"
+            @pointercancel="endPeek"
+            @click="onCompareClick"
           >
             <AppIcon :name="comparing ? 'pen' : 'compare'" :size="16" />{{ comparing ? 'Edit' : 'Compare' }}
           </button>
