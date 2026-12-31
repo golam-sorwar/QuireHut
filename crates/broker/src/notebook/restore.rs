@@ -297,8 +297,15 @@ fn one_file(a: &Path, b: &Path) -> Result<bool> {
     if !there(a)? || !a.symlink_metadata()?.is_file() || !b.symlink_metadata()?.is_file() {
         return Ok(false);
     }
-    let key = Identity::of(a)?.file_key();
-    Ok(key.is_some() && key == Identity::of(b)?.file_key())
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if b.symlink_metadata()?.nlink() < 2 {
+            return Ok(false);
+        }
+    }
+    let (a, b) = (Identity::of(a)?, Identity::of(b)?);
+    Ok(a.file_key().is_some() && a.file_key() == b.file_key() && a.looks_like(&b))
 }
 /// Whether something has this name.
 fn there(path: &Path) -> Result<bool> {
@@ -864,12 +871,16 @@ impl Book {
 
     /// Lets the notebook stay as it is when a restore can't be taken back. Everything that was kept for it stays.
     pub(super) fn leave_restore(&mut self, config: &Path) -> Result<()> {
-        if !matches!(self.unfinished.state, Some(State::Waiting | State::Unreadable)) {
+        if !self.unfinished.waits() {
             return Ok(());
         }
         let dir = journal(config, &self.folder);
         if there(&dir)? {
+            let steps = settings::read_up_to(&dir.join(STEPS), 2 * LIST);
             set_aside(&dir)?;
+            if let Some(Journal::Files(files)) = steps {
+                let _ = self.clean(&files.stage);
+            }
         }
         self.unfinished = Default::default();
         Ok(())
@@ -2095,6 +2106,18 @@ mod tests {
             let path = config.join("reminders.json");
             let good = fs::read(&path).ok();
             fs::write(&path, "{").unwrap();
+            // A person can go on without them, and nothing asks for them again.
+            let copy = tempfile::tempdir().unwrap();
+            fs::copy(old.join(STEPS), copy.path().join(STEPS)).unwrap();
+            let other = app(&dir);
+            let seen = || json(other.notebook(NotebookAsk::List {}).unwrap())["restore"].clone();
+            assert_eq!(seen()["state"], "remindersWaiting");
+            other.notebook(NotebookAsk::LeaveRestore {}).unwrap();
+            assert!(seen().is_null() && !old.exists());
+            assert_eq!(tree(&book.folder), now);
+            drop(other);
+            fs::create_dir(&old).unwrap();
+            fs::copy(copy.path().join(STEPS), old.join(STEPS)).unwrap();
             let again = app(&dir);
             let list = || json(again.notebook(NotebookAsk::List {}).unwrap());
             assert_eq!(list()["restore"]["state"], "remindersWaiting");

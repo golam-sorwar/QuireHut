@@ -119,7 +119,7 @@ export default async function notesBackup({ page, view, home, answer, drop, cras
   const before = readdirSync(folder).sort();
   await crash();
   await open();
-  await button('Try again').waitFor();
+  await button('Try again').click({ trial: true });
   await shot('notes unreadable restore');
   await enter('Keep the notebook as it is…');
   const keep = page.getByRole('dialog', { name: 'Keep the notebook as it is?' });

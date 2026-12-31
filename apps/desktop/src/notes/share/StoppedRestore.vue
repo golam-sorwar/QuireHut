@@ -8,7 +8,7 @@ import { notebook, problem, stoppedRestore, type NoteList } from '../notebook';
 const props = defineProps<{ restore: NonNullable<NoteList['restore']>; busy: boolean }>();
 const emit = defineEmits<{ again: []; seen: []; left: [] }>();
 const waits = computed(() => /waiting|unreadable/i.test(props.restore.state));
-const stuck = computed(() => props.restore.state === 'waiting' || props.restore.state === 'unreadable');
+const onlyReminders = computed(() => props.restore.state === 'remindersWaiting');
 const asking = ref(false),
   leaving = ref(false),
   error = ref('');
@@ -31,23 +31,27 @@ async function leave() {
 }
 </script>
 <template>
-  <div class="row">
+  <div>
     <NoticeLine
-      class="grow"
       :tone="restore.state === 'finished' ? 'info' : 'check'"
       :message="stoppedRestore(restore)"
       :action="
         waits ? { label: 'Try again', run: () => emit('again'), disabled: busy } : { label: 'Dismiss', run: () => emit('seen') }
       "
-    />
-    <button v-if="stuck" type="button" class="btn" :disabled="busy" @click="ask">Keep the notebook as it is…</button>
+    >
+      <button v-if="waits" type="button" class="btn" :disabled="busy" @click="ask">Keep the notebook as it is…</button>
+    </NoticeLine>
     <ModalDialog v-if="asking" title="Keep the notebook as it is?" @close="!leaving && (asking = false)">
       <div class="stack">
-        <p>
+        <p v-if="onlyReminders">
+          Your notes and files stay as they are now. The reminders of the backup are not added, and you can restore a backup
+          again.
+        </p>
+        <p v-else>
           Your notes and files stay as they are now. Some can be from the backup. QuireHut stops trying to take the restore back,
           and you can restore a backup again.
         </p>
-        <p>
+        <p v-if="!onlyReminders">
           Nothing is deleted. Look for earlier words in the version history of a note and in Deleted. The rest is in a folder
           whose name starts with <strong>kept-note-restore</strong>, in QuireHut’s settings folder.
         </p>
@@ -61,8 +65,8 @@ async function leave() {
   </div>
 </template>
 <style scoped>
-.row {
-  flex-wrap: wrap;
+.btn:not(.primary) {
+  color: var(--ink);
 }
 .stack {
   max-width: 440px;
