@@ -25,7 +25,7 @@ QuireHut is one free app for everyday files. Three promises decide every design 
 
 5. Review the change as the `review-change` skill says, and use the changed part of the app once.
 
-In a new worktree, link `vendor` to the one of the first checkout instead of fetching the engines again. Set up only what the change needs. `node scripts/setup.mjs` fetches the engines and turns on the checks before a commit and a push. A change to the page needs only `pnpm install` in `apps/desktop`, and a change to documents needs neither.
+In a new worktree, run `node scripts/setup.mjs --from <first checkout>`. It takes over the engines and compiled libraries instead of fetching and building them again. Set up only what the change needs. `node scripts/setup.mjs` fetches the engines and turns on the checks before a commit and a push. A change to the page needs only `pnpm install` in `apps/desktop`, and a change to documents needs neither.
 
 Never reset, clean, push, open a pull request, publish or tag without being asked.
 

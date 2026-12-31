@@ -50,7 +50,7 @@ Use [AGENTS.md](AGENTS.md) as the shared guide for human and AI-assisted changes
 
 `node scripts/check.mjs` reads what you changed since your branch left `main`: formats, rules, lints and types. Add `--tests` to run the nearest tests too, or `--all` once at the end for everything that your system can check. It needs no private files and works in a fresh copy.
 
-A second worktree needs no second download. Link the engines of the first one: `ln -s /path/to/first/vendor vendor`.
+A second worktree needs no second download: `node scripts/setup.mjs --from /path/to/first` links the engines of the first one. On a disk that can share blocks between files, such as APFS or Btrfs, it also takes over the libraries that were compiled there.
 
 After setup run `node scripts/test-cli.mjs` on any platform. Add `--heif` when testing a libheif-enabled worker. The script runs both binaries with matching Cargo settings. Tests use synthetic inputs and check exit codes 0 (success), 1 (item failure) and 2 (invalid request). Password prompts require an interactive terminal. Never pass passwords as arguments.
 
