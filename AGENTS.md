@@ -60,10 +60,13 @@ Test by risk, not by habit.
 - **Ordinary feature or fix:** first make the mistake impossible with a stricter type, a refused input, or a result that is read back before it is saved. Add at most one or two tests, for what would hurt most. A fixed defect keeps one test that fails without the fix.
 - **High risk:** success, failure and edges. That is changing or deleting a person's files, PDF editing and redaction, hostile files, recovery, passwords and certificates, privacy, the network and updates.
 - Extend a test that is there before you write another. Never test the same thing twice.
+- Name a test as a sentence about the behaviour: `a_deleted_picture_leaves_the_file`.
+- Check a high-risk result with a second, independent reader where possible, such as PDFium, qpdf or pdftotext.
 - Never weaken, skip or delete a test to make it pass. When a change is meant to alter what one expects, correct that line and say why.
 - Wait for the thing itself, with an end, and never for a fixed time. Share an expensive fixture inside a file.
 - Put long tests of a Rust file in a file of their own beside it: `#[cfg(test)] mod tests;`.
 - Look for a defect with one test: `cargo test --locked -p <crate> --test <suite> <filter>`. For `ff-worker` add `--features ff-worker/heif`, or Cargo builds it twice.
+- A workflow (`node tests/ui/run.mjs <name>`) drives the programs and the page that were built last. Run `cargo all` and `pnpm build` first, or you test old code. `check.mjs` does that itself.
 - Made-up files only. **Never use a real person's document.**
 
 ## Private things
@@ -127,12 +130,12 @@ This is the most delicate part. An edit may change only what the person chose.
 
 - Keep the embedded font. The order is: own font, same font in the document, same font on the computer, then a similar one with a warning.
 - Unchanged lines keep their bytes. `checked()` in `crates/pdf/src/reflow.rs` reads the page again and refuses an edit that touched anything else. **Never loosen it to make an edit succeed.**
-- After a change, try random edits: `cargo run -p ff-pdf --example stress crates/pdf/tests/made/writer.pdf 1 100`, for each file in that folder. "bad" must be 0.
+- After a change, run `cargo test -p ff-pdf` and try random edits: `cargo run -p ff-pdf --example stress crates/pdf/tests/made/writer.pdf 1 100`, for each file in that folder. "bad" must be 0.
 
 ### Heavy work
 
 - Collect changes to `ff-core` before building, because everything depends on it.
-- One build at a time for each target folder, with the features of `.cargo/config.toml`. Never remove locks, delete caches or run `cargo clean` to get past waiting.
+- One build at a time for each target folder, with the features of `.cargo/config.toml`. Never hard-link target folders, remove locks, delete caches or run `cargo clean` to get past waiting.
 - `scripts/check.mjs`, `scripts/affected.mjs` and `scripts/test.sh` share one queue for all agents and worktrees on a computer with less than 32 GB of memory, and use one compiler below 16 GB. Start other heavy commands there with `bash scripts/heavy …`. Reading, writing and reviewing stay parallel.
 - To try an installer here, run `node scripts/package.mjs --trial`. It is quicker to build, larger, and never for other people.
 - [ci.yml](.github/workflows/ci.yml) (`.github/workflows/ci.yml`) and the installers belong to a release. Do not start them for a branch, a pull request or a merge. `node scripts/test-cli.mjs` tests the command line.
