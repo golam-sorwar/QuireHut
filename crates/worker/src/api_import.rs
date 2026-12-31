@@ -78,6 +78,7 @@ impl Import {
             fields: None,
             variables: None,
             timeout: None,
+            checks: None,
             description: None,
             sign_in: None,
         };
@@ -317,6 +318,7 @@ impl Import {
             format: Some(2),
             folders: Some(self.folders),
             checks: Some(self.checks),
+            conversations: None,
             groups: None,
             environments: vec![ApiEnvironment {
                 name: "Imported".into(),

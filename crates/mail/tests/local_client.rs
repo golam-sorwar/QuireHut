@@ -12,6 +12,7 @@ fn request(address: &str) -> ApiRequest {
         fields: None,
         variables: None,
         timeout: None,
+        checks: None,
         name: "List".into(),
         method: "GET".into(),
         address: address.into(),

@@ -2083,6 +2083,8 @@ impl Broker {
         match c {
             Command::Notebook { ask } => self.notebook(*ask),
             Command::Reminders { ask } => self.reminders(*ask),
+            Command::LinkedData { ask } => self.linked_data(*ask),
+            Command::LastTabs { ask } => self.last_tabs(ask),
             Command::OfficePreview { ask } => self.office_preview(*ask),
             Command::ApiStudio { ask } => self.api_studio(*ask),
             Command::Capabilities => {
@@ -3787,6 +3789,8 @@ impl Broker {
                 drop(articles);
                 if previous.keep_recents && !settings.keep_recents {
                     self.clear_note_recents()?;
+                    crate::linked_data::clear(self.config())?;
+                    crate::last_tabs::clear(self.config())?;
                     crate::sheet::kept::clear(self.config())?;
                 }
                 self.shell.emit(Event::SettingsChanged(settings));
@@ -3854,6 +3858,8 @@ impl Broker {
                 self.clear_note_recents()?;
                 self.api_history.clear()?;
                 self.reading.clear_tables()?;
+                crate::linked_data::clear(self.config())?;
+                crate::last_tabs::clear(self.config())?;
                 crate::sheet::kept::clear(self.config())?;
                 self.history.clear();
                 done()

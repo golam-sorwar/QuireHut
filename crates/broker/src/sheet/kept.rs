@@ -73,7 +73,7 @@ fn write(config: &Path, kept: &[Kept]) -> Result<()> {
     }
     settings::write_with(&at(config), |f| Ok(f.write_all(&bytes)?))
 }
-fn remove(path: &Path) -> Result<()> {
+pub(crate) fn remove(path: &Path) -> Result<()> {
     match fs::remove_file(path) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
         _ => Ok(()),

@@ -439,7 +439,7 @@ mod project_tests {
         put_draft(&draft, None).unwrap();
         assert_eq!(get_draft(&draft).unwrap(), None);
         let mut future = old();
-        future.format = Some(3);
+        future.format = Some(4);
         assert!(for_storage(future).is_err());
     }
 }

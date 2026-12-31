@@ -3,6 +3,8 @@
 mod capture;
 mod command;
 mod history;
+mod last_tabs;
+mod linked_data;
 mod local;
 mod markdown;
 mod places;
@@ -19,6 +21,8 @@ mod watch;
 pub use command::{Command, Compared, ComparedSide, Event, Reply, Saved, ScratchPlace};
 pub use ff_export::files::natural;
 pub use history::{HistoryItem, Visit};
+pub use last_tabs::{EarlierTab, LastTabsAsk, OpenTab};
+pub use linked_data::LinkedDataAsk;
 pub use markdown::{MarkdownAsk, MarkdownChange, MarkdownFile, MarkdownOpened, MarkdownReply, MarkdownSaved};
 pub use places::{FilePlaces, FileRefStatus, PlaceReview, ReadingPlace};
 pub use publish::{MarkdownFormat, MarkdownStage, MarkdownStaged, Publishing};
