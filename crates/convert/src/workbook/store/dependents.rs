@@ -165,8 +165,9 @@ impl Store {
         (out, !more)
     }
 
-    /// Whether the formula of a cell uses `address` on `sheet`. Nothing says that it can't be read.
-    pub fn uses(&self, (row, col): (u32, u32), sheet: &str, address: &str) -> Result<Option<bool>> {
+    /// Whether the formula of a cell uses `address` on `sheet`. Nothing says that it can't be read. After rows or
+    /// columns of any sheet `moved`, the names still have their places in the file and are not followed.
+    pub fn uses(&self, (row, col): (u32, u32), sheet: &str, address: &str, moved: bool) -> Result<Option<bool>> {
         let target = one_cell(address)?;
         let Some(text) = self.trace_formula(row as usize, col as usize) else {
             return Ok(Some(false));
@@ -174,7 +175,7 @@ impl Store {
         let known = self
             .excel
             .as_ref()
-            .filter(|_| self.shifts().is_empty())
+            .filter(|_| !moved && self.shifts().is_empty())
             .map(|e| &e.names);
         let names = |name: &str| known?.get(&name.to_ascii_uppercase()).map(String::as_str);
         let here = self.source_name().to_lowercase() == sheet;
@@ -196,7 +197,8 @@ mod tests {
         use crate::ooxml;
         let book = format!(
             r#"<workbook xmlns:r="{}"><sheets><sheet name="{name}" r:id="a"/></sheets><definedNames>
-            <definedName name="Rate">List!$A$1</definedName><definedName name="Half">0.5</definedName></definedNames></workbook>"#,
+            <definedName name="Rate">List!$A$1</definedName><definedName name="Half">0.5</definedName>
+            <definedName name="Tax">List!$A$1</definedName><definedName name="TAX" localSheetId="0">List!$A$9</definedName></definedNames></workbook>"#,
             ooxml::REL
         );
         let rels = ooxml::rels(&[("a", "worksheet", "worksheets/one.xml")]);
@@ -214,7 +216,7 @@ mod tests {
     fn found(store: &Store) -> Vec<(u32, u32, Option<bool>)> {
         let cells = store.formula_cells(100).0.into_iter();
         cells
-            .map(|at| (at.0, at.1, store.uses(at, "list", "A1").unwrap()))
+            .map(|at| (at.0, at.1, store.uses(at, "list", "A1", false).unwrap()))
             .collect()
     }
 
@@ -233,7 +235,7 @@ mod tests {
         let all = [(1, 0, Some(false)), (0, 1, Some(true)), (89_999, 999, Some(true))];
         assert_eq!(found(&store), all);
         assert_eq!(store.formula_cells(2).1, false);
-        assert!(store.uses((0, 1), "list", "A1:A2").is_err());
+        assert!(store.uses((0, 1), "list", "A1:A2", false).is_err());
     }
 
     #[test]
@@ -242,10 +244,13 @@ mod tests {
             "Other",
             r#"<sheetData><row r="1"><c r="A1"><f>A1+1</f><v>4</v></c><c r="B1"><f>List!A1*2</f><v>6</v></c>
             <c r="C1"><f>B1*Rate</f><v>6</v></c><c r="D1"><f>B1*Half</f><v>6</v></c><c r="E1"><f>B1*Unknown</f><v>6</v></c>
-            </row></sheetData>"#,
+            <c r="F1"><f>B1*Tax</f><v>6</v></c></row></sheetData>"#,
         );
         let said: Vec<_> = found(&store).into_iter().map(|f| f.2).collect();
-        assert_eq!(said, [Some(false), Some(true), Some(true), None, None]);
+        assert_eq!(said, [Some(false), Some(true), Some(true), None, None, None]);
+        // A row moved on another sheet, and the name still has its old place. An address is followed as before.
+        assert_eq!(store.uses((0, 2), "list", "A1", true).unwrap(), None);
+        assert_eq!(store.uses((0, 1), "list", "A1", true).unwrap(), Some(true));
     }
 
     #[test]

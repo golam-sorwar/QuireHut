@@ -858,6 +858,15 @@ impl Book {
     pub(super) fn revision(&self) -> u64 {
         self.revision
     }
+    /// Whether rows or columns of any sheet have other places than in the file.
+    pub(super) fn moved(&self) -> bool {
+        let moves = |op: &str| {
+            ["insert", "delete", "move"].iter().any(|s| op.starts_with(s))
+                && (op.ends_with("Row") || op.ends_with("Column"))
+        };
+        let steps = self.sheets.values().flat_map(|l| &l.steps);
+        steps.filter_map(|s| s["op"].as_str()).any(moves)
+    }
     /// The file to read: the original, or the working copy with the newest sheet.
     pub(super) fn input(&self, original: &Input) -> Input {
         let mut input = original.clone();

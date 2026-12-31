@@ -427,6 +427,12 @@ pub(super) fn read(mut input: impl Read + Seek, name: &str, kind: &str, sheet: &
                     }
                 }
             }
+            // A sheet can give a name another meaning. Which one a formula reads is not known here, so neither is used.
+            for own in names.kids("definedName").filter(|n| n.at("localSheetId").is_some()) {
+                if let Some(label) = own.at("name") {
+                    layout.names.remove(&label.to_ascii_uppercase());
+                }
+            }
         }
     }
     let rels = relations(path);

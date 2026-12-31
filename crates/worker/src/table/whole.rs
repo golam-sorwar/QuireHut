@@ -197,12 +197,13 @@ impl Whole {
                 }
             },
         };
+        let moved = book.moved();
         let store = self.sheet(a, book, input, &tab.source)?;
         let (start, mut skipped, mut hits) = (Instant::now(), 0, vec![]);
         while after < cells.len() && hits.len() < 500 {
             let cell = cells[after];
             after += 1;
-            match store.uses(cell, &target, address)? {
+            match store.uses(cell, &target, address, moved)? {
                 Some(true) => {
                     let letters = ff_convert::ooxml::column(cell.1 as usize);
                     hits.push(format!("{letters}{}", store.source_row(cell.0 as usize)));

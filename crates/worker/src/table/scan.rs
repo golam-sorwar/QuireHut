@@ -89,10 +89,12 @@ mod tests {
         };
         let cell = |row: u32, column: u32, kind: &str, value: &str| json!({"row":row,"column":column,"kind":kind,"value":value});
         let make = json!({"sheet":"Data","edits":[cell(1,1,"text","Price"),cell(2,1,"number","4"),cell(3,1,"number","1"),
-            cell(2,2,"formula","=A2*2"),cell(3,2,"formula","=SUM($A$1:A3)")],"steps":[{"op":"copySheet","name":"Other"}]});
+            cell(2,2,"formula","=A2*2"),cell(3,2,"formula","=SUM($A$1:A3)")],
+            "steps":[{"op":"name","name":"Cost","area":[2,1,2,1]},{"op":"copySheet","name":"Other"}]});
         edit::run(&blank, "orders.xlsx", &make, Some(&file.path)).unwrap();
         let mut window = Window::default();
-        let on_other = json!({"sheet":"Other","edits":[cell(5,3,"formula","=Data!A2+1")]});
+        let on_other =
+            json!({"sheet":"Other","edits":[cell(5,3,"formula","=Data!A2+1"),cell(6,3,"formula","=Cost*2")]});
         window.run("table.change", &file, &on_other, None).unwrap();
         // The filter hides row 3, and its formula is found all the same.
         let query = json!({"filters":[{"col":1,"op":"greater","value":"2"}]});
@@ -103,14 +105,26 @@ mod tests {
         let first = ask("A2", 0, 0).unwrap();
         assert_eq!(first["hits"], json!(["B2", "B3"]));
         assert_eq!(first["next"], json!({"sheet":1,"after":0}));
-        // The copy of the sheet uses its own A2, and only the new formula reads this one.
+        // The copy of the sheet uses its own A2, and only the new formulas read this one.
         let second = ask("A2", 1, 0).unwrap();
-        assert_eq!((&second["hits"], &second["sheet"]), (&json!(["C5"]), &json!("Other")));
-        assert_eq!((&second["total"], &second["next"]), (&json!(3), &json!(null)));
+        assert_eq!(
+            (&second["hits"], &second["sheet"]),
+            (&json!(["C5", "C6"]), &json!("Other"))
+        );
+        assert_eq!((&second["total"], &second["next"]), (&json!(4), &json!(null)));
         // A place in a search that has ended, more than one cell and a sheet that is not there are refused.
         assert!(ask("A2", 0, 1).is_err());
         assert!(ask("A2:A3", 0, 0).is_err());
         assert!(ask("A2", 2, 0).is_err());
+
+        // A row moves the cell. The name still says A2, so its formula counts as one that could not be read.
+        let insert = json!({"sheet":"Data","operation":"layout","step":{"op":"insertRow","at":1}});
+        window.run("table.change", &file, &insert, None).unwrap();
+        for (address, hits) in [("A3", json!(["C5"])), ("A2", json!([]))] {
+            let p = json!({"sheet":"Data","uses":{"address":address,"sheet":1,"after":0}});
+            let found = window.run("table.find", &file, &p, None).unwrap();
+            assert_eq!((&found["hits"], &found["skipped"]), (&hits, &json!(1)), "{address}");
+        }
     }
 
     #[test]
