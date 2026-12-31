@@ -6264,7 +6264,7 @@ const expected = `
   document-formatting document-real-pages document-letter document-letters document-random document-review document-runs document-search document-writing linked-places linked-table notes-finished notes-import notes-order notes-share old-profile quick-note reminder-restart send-to studio-design studio-starts studios-together weekly-plan workspace-opening
   feature-fixtures api-keyboard answer-sheet api-answers api-first api-project api-run api-full-run api-workflow workspace-keys
   a-documents-kept b-earlier-workbook c-api-kept d-json-stream e-notes-backup f-scan-and-refresh
-  document-sections note-files spreadsheet-ticks spreadsheet-groups spreadsheet-pages spreadsheet-pictures spreadsheet-table spreadsheet-views spreadsheet-slicers spreadsheet-number spreadsheet-settings page-recovery
+  document-sections note-files spreadsheet-ticks spreadsheet-groups spreadsheet-pages spreadsheet-pictures spreadsheet-table spreadsheet-views spreadsheet-slicers spreadsheet-number spreadsheet-settings page-recovery spreadsheet-below
 `
   .trim()
   .split(/\s+/);

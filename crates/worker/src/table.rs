@@ -280,18 +280,91 @@ fn day_of(s: &Store, row: usize, col: usize) -> String {
         t => format!("{day}T{:02}:{:02}:{:02}", t / 3600, t / 60 % 60, t % 60),
     }
 }
+/// Rows after those of the file count only when something was typed in them.
 fn used_rows(s: &Store, order: &[u32], cols: &[usize], heading: usize) -> usize {
-    let rows = order.len();
-    if rows <= 5000 {
-        order[heading.min(rows)..]
-            .iter()
-            .filter(|&&r| cols.iter().any(|&c| !s.raw(r as usize, c).is_empty()))
-            .count()
-    } else {
-        rows.saturating_sub(heading)
+    let filled = |r: &&u32| cols.iter().any(|&c| !s.raw(**r as usize, c).is_empty());
+    let below = &order[heading.min(order.len())..];
+    if order.len() <= 5000 {
+        return below.iter().filter(filled).count();
     }
+    let (end, typed) = (s.own().0, s.typed_rows());
+    let counts = |r: &&u32| (**r as usize) < end || typed.contains(&(**r as usize)) && filled(r);
+    below.iter().filter(counts).count()
 }
 impl Active {
+    /// Whether cells after the last row and column can be typed in. The rows that a filter or an order shows have no
+    /// place after them.
+    fn open_ended(&self) -> bool {
+        let plain = |q: &Query| q.filters.is_empty() && q.sort.is_empty();
+        !self.preview && self.query.as_ref().is_none_or(plain)
+    }
+    /// The row of the store at a place on the screen, both counted from their first. It can also be after the last one.
+    fn row_at(&self, place: usize) -> Option<usize> {
+        if let Some(&row) = self.order.get(place) {
+            return Some(row as usize);
+        }
+        let s = &self.store;
+        let mut at = s.rows() + (place - self.order.len());
+        if !self.open_ended() || at >= 1_048_576 {
+            return None;
+        }
+        let hidden = s.hidden_rows();
+        let past = hidden.partition_point(|&r| r < s.source_row(s.rows()));
+        for &row in &hidden[past..] {
+            if row > s.source_row(at) {
+                break;
+            }
+            at += 1;
+        }
+        (s.source_row(at) <= 1_048_576).then_some(at)
+    }
+    fn col_at(&self, place: usize) -> Option<usize> {
+        if let Some(&col) = self.cols.get(place) {
+            return Some(col);
+        }
+        if self.preview {
+            return None;
+        }
+        let mut at = self.store.columns() + (place - self.cols.len());
+        for &col in self.store.hidden_columns() {
+            if col > self.store.columns() && col <= at + 1 {
+                at += 1;
+            }
+        }
+        (at < 16_384).then_some(at)
+    }
+    /// What the page needs to show empty rows and columns after the last ones: the first row, and the columns that are
+    /// hidden there. A filter or sorting shows no such rows, but its end shows them again.
+    fn after(&self) -> Value {
+        if self.preview || self.store.changeable().is_err() {
+            return Value::Null;
+        }
+        let end = self.store.columns();
+        let mut hidden: Vec<[usize; 2]> = vec![];
+        for &col in self.store.hidden_columns().iter().filter(|c| **c > end) {
+            match hidden.last_mut() {
+                Some(last) if last[1] + 1 == col => last[1] = col,
+                _ => hidden.push([col, col]),
+            }
+        }
+        json!({"row":self.store.source_row(self.store.rows()),"column":end + 1,"hidden":hidden})
+    }
+    /// Reads again which rows and columns are shown. A filter is asked for its rows later.
+    fn measure(&mut self) {
+        // A folded group can hide very many rows.
+        let columns: HashSet<_> = self.store.hidden_columns().iter().copied().collect();
+        self.cols = (0..self.store.columns())
+            .filter(|c| !columns.contains(&(c + 1)))
+            .collect();
+        self.order = self.unhidden();
+        self.heading = heading_rows(&self.order, self.store.heading());
+    }
+    /// The query without the filters and sorting of columns that are gone, as after an undo.
+    fn still(&self, mut q: Query) -> Query {
+        q.filters.retain(|f| f.col <= self.cols.len());
+        q.sort.retain(|s| s.col <= self.cols.len());
+        q
+    }
     fn update(&mut self, q: Query) -> Result<()> {
         let text = |f: &Filter| f.values.iter().chain(&f.days).map(String::len).sum::<usize>() + f.value.len();
         if q.filters.len() > FILTERS
@@ -357,7 +430,7 @@ impl Active {
         }
         // Delimited stores already contain one entry per record. For Excel, use the same
         // importer as both destinations: a formatted blank is not a record, but a formula is.
-        let mut all = s.rows().saturating_sub(1);
+        let mut all = s.own().0.saturating_sub(1);
         let mut ids = None;
         if s.sheet().delimiter.is_none() {
             let book = s.summary();
@@ -382,7 +455,8 @@ impl Active {
         // Neither destination accepts a saved list above this size, even for a selection.
         let mut visible = vec![];
         if all <= 10_000 {
-            for (i, &row) in self.order.iter().enumerate().skip(self.heading) {
+            let own = |(_, r): &(usize, &u32)| (**r as usize) < s.own().0;
+            for (i, &row) in self.order.iter().enumerate().skip(self.heading).filter(own) {
                 let source = s.source_row(row as usize);
                 if ids.as_ref().is_none_or(|set| set.contains(&source)) {
                     visible.push([i + 1, source]);
@@ -474,14 +548,11 @@ impl Active {
         let rows = self.order.len();
         let heading = self.heading;
         let columns = self.cols.len();
-        let row = |i: usize| {
-            self.order
-                .get(i.wrapping_sub(1))
-                .copied()
-                .map(|n| n as usize)
-                .ok_or_else(bad)
-        };
+        let row = |i: usize| self.order.get(i.wrapping_sub(1)).map(|r| *r as usize).ok_or_else(bad);
         let col = |i: usize| self.cols.get(i.wrapping_sub(1)).copied().ok_or_else(bad);
+        // What is only looked at can also be an empty cell after the data.
+        let any_row = |i: usize| i.checked_sub(1).and_then(|i| self.row_at(i)).ok_or_else(bad);
+        let any_col = |i: usize| i.checked_sub(1).and_then(|i| self.col_at(i)).ok_or_else(bad);
         let index = |k: &str| p[k].as_u64().and_then(|v| usize::try_from(v).ok()).ok_or_else(bad);
         match kind {
             "table.open" | "table.preview" => {
@@ -510,14 +581,23 @@ impl Active {
             }
             "table.chart" => ff_convert::workbook::edit::chart(&p["chart"], out.ok_or_else(bad)?),
             "table.export" if self.preview => Err(bad()),
-            "table.export" => ff_convert::workbook::give_back::export(
-                s,
-                p,
-                out.ok_or(FfError::PermissionDenied)?,
-                &self.order,
-                &self.cols,
-                heading,
-            ),
+            "table.export" => {
+                let mut p = p.clone();
+                // Empty cells after the data can be selected too.
+                for (key, end) in [("lastRow", rows), ("lastColumn", columns)] {
+                    if let Some(last) = p["selection"].get_mut(key) {
+                        let place = last.as_u64().and_then(|v| usize::try_from(v).ok()).ok_or_else(bad)?;
+                        if key == "lastRow" {
+                            any_row(place)?
+                        } else {
+                            any_col(place)?
+                        };
+                        *last = json!(place.min(end));
+                    }
+                }
+                let out = out.ok_or(FfError::PermissionDenied)?;
+                ff_convert::workbook::give_back::export(s, &p, out, &self.order, &self.cols, heading)
+            }
             "table.xlsx" => self.save_column(p, out),
             "table.summary" => {
                 let config = &p["config"];
@@ -615,6 +695,9 @@ impl Active {
                 // A reference uses source coordinates, never the positions in
                 // a filtered view. Refuse holes and hidden data.
                 let start = (0..s.rows()).find(|&r| s.source_row(r) == top).ok_or_else(bad)?;
+                if start + height > s.rows() {
+                    return Err(bad());
+                }
                 let mut data = Vec::new();
                 let mut bytes = 0;
                 for i in 0..height {
@@ -651,7 +734,7 @@ impl Active {
                     slot => slot.insert((book.revision(), s.tones())),
                 };
                 for i in rr {
-                    let r = row(i)?;
+                    let r = any_row(i)?;
                     let mut toned = BTreeMap::new();
                     let mut under = BTreeMap::new();
                     let mut cells = vec![];
@@ -661,7 +744,7 @@ impl Active {
                     let mut notes = Vec::new();
                     let mut remarks = BTreeMap::new();
                     for &j in &cc {
-                        let c = col(j)?;
+                        let c = any_col(j)?;
                         let cell = s.details(r, c);
                         let mut text = cell.text;
                         if !copy && text.len() > 4096 {
@@ -717,8 +800,8 @@ impl Active {
             }
             "table.picture" => book.thumb(self, p),
             "table.cell" => {
-                let r = row(index("row")?)?;
-                let c = col(index("column")?)?;
+                let r = any_row(index("row")?)?;
+                let c = any_col(index("column")?)?;
                 Ok(
                     json!({"source":s.source_row(r),"cell":s.details(r,c),"style":book.style(s,r,c),
                         "comment":book.attached(s,"note",r,c).or(s.comment(r,c)),
@@ -730,9 +813,7 @@ impl Active {
             "table.position" if !p["direction"].is_null() => {
                 let direction = p["direction"].as_str().ok_or_else(bad)?;
                 let (mut r, mut c) = (index("row")?, index("column")?);
-                row(r)?;
-                col(c)?;
-                let filled = |r: usize, c: usize| Ok::<_, FfError>(!s.value(row(r)?, col(c)?).is_empty());
+                let filled = |r: usize, c: usize| Ok::<_, FfError>(!s.value(any_row(r)?, any_col(c)?).is_empty());
                 let (from, mut before) = (filled(r, c)?, (r, c));
                 // From inside a filled block to its end, and otherwise to the next filled cell.
                 let mut inside = None;
@@ -772,7 +853,14 @@ impl Active {
             "table.position" => {
                 let source = index("source")?;
                 let pos = self.order.iter().position(|&i| s.source_row(i as usize) == source);
-                Ok(json!({"row":pos.map(|n|n+1)}))
+                let after = || {
+                    let at = s.reach(source).filter(|at| *at >= s.rows())?;
+                    let hidden = s.hidden_rows().iter().filter(|r| **r < source);
+                    let hidden = hidden.filter(|r| s.reach(**r).is_some_and(|r| r >= s.rows())).count();
+                    let place = self.order.len() + at - s.rows() - hidden;
+                    (self.row_at(place) == Some(at)).then_some(place)
+                };
+                Ok(json!({"row":pos.or_else(after).map(|n|n+1)}))
             }
             "table.find" => {
                 let key = p["needle"]
@@ -787,11 +875,19 @@ impl Active {
                 let a: Range = serde_json::from_value(p["range"].clone()).map_err(|_| bad())?;
                 if a.first_row > a.last_row
                     || a.first_column > a.last_column
-                    || a.last_row > rows
-                    || a.last_column > columns
+                    || a.first_row == 0
+                    || a.first_column == 0
+                    || any_row(a.last_row).is_err()
+                    || any_col(a.last_column).is_err()
                 {
                     return Err(bad());
                 }
+                // Nothing is after the last row and column.
+                let a = Range {
+                    last_row: a.last_row.min(rows),
+                    last_column: a.last_column.min(columns),
+                    ..a
+                };
                 let (mut sum, mut correction, mut count, mut numbers, mut min, mut max) =
                     (0.0, 0.0, 0u64, 0u64, f64::INFINITY, f64::NEG_INFINITY);
                 for i in a.first_row..=a.last_row {

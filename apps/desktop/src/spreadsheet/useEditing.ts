@@ -7,6 +7,7 @@ import { modals, useShortcuts, useVisible } from '@/lib/shortcuts';
 import type { Highlight } from './highlight';
 import { readFailure } from './read';
 import { address, type SheetView } from './view';
+import { lastCell } from './room';
 import { useWorkbookDraft } from './draft';
 import { createEditor, type LayoutStep } from './edit';
 
@@ -106,7 +107,6 @@ export function useEditing(getView: () => SheetView, replaced: (file: OpenedFile
   function start() {
     if (!enabled.value || busy.value || recovered.value) return false;
     const v = getView();
-    if (!v.rows.length || !v.columns.length) v.extend(v.rows.length ? 0 : 1, v.columns.length ? 0 : 1);
     if (v.panel !== 'highlight') v.panel = null;
     active.value = true;
     notice.value = warning.value = '';
@@ -115,13 +115,18 @@ export function useEditing(getView: () => SheetView, replaced: (file: OpenedFile
   function enter() {
     if (start()) void nextTick(() => getView().grid?.focus());
   }
-  function begin(text?: string) {
+  const end = lastCell();
+  watch(() => getView().selection, end.left);
+  function begin(text?: string, goingOn = text !== undefined) {
     if (draft.value || !start()) return;
     const v = getView();
     const { firstRow: row, firstColumn: column } = v.selection;
+    const stopped = goingOn && end.refuses(row, column);
+    if (stopped) return void (warning.value = stopped);
     try {
-      const p = editor.value.position(row, column);
-      const cell = v.cell(p.row, p.column);
+      const inside = row <= v.rows.length && column <= v.columns.length;
+      const p = inside ? editor.value.position(row, column) : undefined;
+      const cell = p && v.cell(p.row, p.column);
       const raw = cell?.raw ?? '';
       // F2 on imported literal text must not turn it into executable input.
       const initial = cell?.formula ? '=' + cell.formula : cell?.kind === 'text' && /^[=']/.test(raw) ? "'" + raw : raw;
@@ -152,7 +157,11 @@ export function useEditing(getView: () => SheetView, replaced: (file: OpenedFile
       draft.value = undefined;
       await nextTick();
       const n = back ? -1 : 1;
-      if (move) v.grid?.select(d.row + (move === 'Enter' ? n : 0), d.column + (move === 'Tab' ? n : 0));
+      if (move) {
+        v.grid?.select(d.row + (move === 'Enter' ? n : 0), d.column + (move === 'Tab' ? n : 0));
+        const stopped = end.stay(d, v.selection, move, back, !!v.order);
+        if (stopped) notice.value = stopped;
+      }
       v.grid?.focus();
       return true;
     } catch (e) {
@@ -233,7 +242,7 @@ export function useEditing(getView: () => SheetView, replaced: (file: OpenedFile
     else if (cmd && k === 'd') void fill();
     else if (cmd && k === 's') void save();
     else if (!cmd && !e.altKey) {
-      if (e.key === 'F2' || e.key === 'Enter') begin();
+      if (e.key === 'F2' || e.key === 'Enter') begin(undefined, e.key === 'Enter');
       else if (e.key === 'Delete' || e.key === 'Backspace') void clear();
       else if (e.key.length === 1 && !(e.key === ' ' && e.shiftKey)) begin(e.key);
       else return;

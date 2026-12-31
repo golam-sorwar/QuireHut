@@ -246,8 +246,15 @@ fn sheet(
         buf.extend_from_slice(b"</cols>");
     }
     buf.extend_from_slice(b"<sheetData>");
+    // Nothing is written for the empty cells between the data and what was typed after it.
+    let own = store.own();
+    let unused =
+        |r: usize, c: usize| (r >= own.0 || c >= own.1) && store.changed(r, c).is_none() && store.raw(r, c).is_empty();
     for (i, &row) in order.iter().enumerate() {
         let source = row as usize;
+        if source >= own.0 && (0..labels.len()).all(|c| unused(source, c)) {
+            continue;
+        }
         let dest = if preserve_rows { store.source_row(source) } else { i + 1 };
         let hide = if store.hides_row(store.source_row(source)) {
             r#" hidden="1""#
@@ -256,6 +263,9 @@ fn sheet(
         };
         write!(buf, r#"<row r="{dest}"{hide}>"#)?;
         for (c, label) in labels.iter().enumerate() {
+            if unused(source, c) {
+                continue;
+            }
             write!(buf, r#"<c r="{label}{dest}""#)?;
             let raw = store.raw(source, c);
             // Referenced values must be actual numbers: Excel SUM ignores strings.

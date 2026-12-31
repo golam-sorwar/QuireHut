@@ -49,6 +49,7 @@ function start() {
           busy: ref(''),
           error: ref(''),
           message: ref(''),
+          filtered: () => false,
           allowed: () => true,
           numbers: () => usual,
           refresh: async () => {},

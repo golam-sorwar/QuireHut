@@ -10,6 +10,7 @@ import type WorkGrid from '@/components/grid/WorkGrid.vue';
 import { columnName, type GridRange } from '@/components/grid/grid';
 import { readAmount, formatAmount } from '@/lib/amounts';
 import { FIT_ROW_LIMIT, MIN_COLUMN_WIDTH, fit } from './presentation';
+import { columnsAfter, ROOM, rowsAfter, type After } from './room';
 
 export interface Position {
   selection: GridRange;
@@ -45,6 +46,11 @@ export interface SheetView extends Position {
   extraRows: number;
   extraColumns: number;
   extend: (row: number, column: number) => void;
+  /** The empty rows and columns after the last ones, by their numbers in the file. A filtered or sorted view has none. */
+  readonly room: { rows: number[]; columns: number[] };
+  readonly after: After | undefined;
+  /** How far the person went past the data. The empty rows and columns reach at least that far. */
+  asked: { rows: number; columns: number };
   changedCells?: () => Iterable<{ edit: { row: number; column: number }; cell: SheetCell }>;
   protectedEdits?: () => boolean;
   customReading?: boolean;
@@ -128,11 +134,12 @@ export function sheetView(
   // Cleaning packs only visible columns into the table. Preserve the physical
   // numbers used by filters, sorting and selections, then append new columns.
   const sourceColumns = computed(() => visible(info.columns, view.sheet.hiddenColumns));
+  const added = (count: number) => {
+    const list = Array.from({ length: count }, (_, i) => info.columns + i + 1);
+    return list.filter((c) => !view.sheet.hiddenColumns.includes(c));
+  };
   const columns = computed(() => {
-    if (!view.table)
-      return view.extraColumns
-        ? [...sourceColumns.value, ...Array.from({ length: view.extraColumns }, (_, i) => info.columns + i + 1)]
-        : sourceColumns.value;
+    if (!view.table) return view.extraColumns ? [...sourceColumns.value, ...added(view.extraColumns)] : sourceColumns.value;
     const count = view.table.headers.length;
     const result = sourceColumns.value.slice(0, count);
     for (let column = info.columns + 1; result.length < count; column++) result.push(column);
@@ -154,6 +161,20 @@ export function sheetView(
     }
     return;
   };
+  const after = computed((): After | undefined => {
+    if (view.order || view.table) return;
+    const hidden = view.sheet.hiddenColumns.map((c): [number, number] => [c, c]);
+    return { row: lastRow + view.extraRows + 1, column: info.columns + view.extraColumns + 1, hidden };
+  });
+  const room = computed(() => {
+    const next = after.value;
+    if (!next) return { rows: [], columns: [] };
+    const count = rowsAfter(next, Math.max(ROOM.rows, view.asked.rows - allRows.value.length));
+    return {
+      rows: Array.from({ length: count }, (_, i) => next.row + i),
+      columns: columnsAfter(next, Math.max(ROOM.columns, view.asked.columns - columns.value.length)),
+    };
+  });
   const columnIndex = computed(() => new Map(columns.value.map((column, i) => [column, i])));
   const widths = computed(() => {
     const cols = columns.value;
@@ -186,6 +207,7 @@ export function sheetView(
     grid: null,
     extraRows: 0,
     extraColumns: 0,
+    asked: { rows: 0, columns: 0 },
     extend(row, column) {
       const rows = Math.max(view.extraRows, row - lastRow),
         columns = Math.max(view.extraColumns, column - info.columns);
@@ -221,6 +243,12 @@ export function sheetView(
     get widths() {
       return widths.value;
     },
+    get room() {
+      return room.value;
+    },
+    get after() {
+      return after.value;
+    },
     cell(row, column) {
       return baseCell(row, column);
     },
@@ -232,7 +260,17 @@ export function sheetView(
 }
 
 export function address(view: SheetView, row: number, column: number) {
-  return columnName(view.columns[column - 1] ?? 1) + (view.rows[row - 1] ?? 1);
+  return columnName(columnOf(view, column) ?? 1) + (rowOf(view, row) ?? 1);
+}
+/** The row and column of the file at a place in the grid, also after the last ones. */
+export const rowOf = (view: SheetView, row: number) => view.rows[row - 1] ?? view.room.rows[row - 1 - view.rows.length];
+export const columnOf = (view: SheetView, column: number) =>
+  view.columns[column - 1] ?? view.room.columns[column - 1 - view.columns.length];
+
+/** The place in the grid of a row of the file, or 0 for one that is not shown. */
+export function placeOf(view: SheetView, source: number) {
+  const at = view.rows.indexOf(source) + 1;
+  return at || !view.after || source < view.after.row ? at : view.rows.length + source - view.after.row + 1;
 }
 
 /** Count data rows below the heading that hold at least one non-empty value. */

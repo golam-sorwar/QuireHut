@@ -10,6 +10,7 @@ import { unsaved, savers, settings } from '@/lib/store';
 import { modals, useShortcuts, useVisible } from '@/lib/shortcuts';
 import { reason } from './read';
 import type { Aside } from './aside';
+import { lastCell, type After } from './room';
 import { isUsual, plainBlock, readTyped, showCell, type Numbers } from './numbers';
 import { typed, pasted, nextValue, shifted, type Edit, type Style } from './edit';
 
@@ -44,6 +45,8 @@ export interface State {
   usedRows?: number;
   columns?: number;
   sourceColumns?: number[];
+  /** Where cells after the data can be typed in. */
+  after?: After | null;
   widths?: number[];
   headings?: string[];
   frozen?: number;
@@ -80,6 +83,8 @@ interface Options {
   error: Ref<string>;
   message: Ref<string>;
   allowed: () => boolean;
+  /** Whether the rows are filtered or sorted, so that none can follow the last one. */
+  filtered: () => boolean;
   /** How numbers and dates are typed and shown in this file. */
   numbers: () => Numbers;
   refresh: (state: State) => Promise<void>;
@@ -292,9 +297,11 @@ export function windowEditor(o: Options) {
       line.value?.setSelectionRange(draft.value.text.length, draft.value.text.length);
     });
   }
-  async function begin(text?: string) {
+  async function begin(text?: string, goingOn = text !== undefined) {
     if (!editable.value || locked.value || draft.value) return;
     o.error.value = o.message.value = '';
+    const stopped = goingOn && end.refuses(o.range.value.firstRow, o.range.value.firstColumn);
+    if (stopped) return void (o.error.value = stopped);
     const refuse = () => void (o.error.value = 'This cell is protected. Turn off protection in the Data menu to change it.');
     if (o.detail.value?.open === false) return refuse();
     const { firstRow: row, firstColumn: column } = o.range.value;
@@ -342,6 +349,8 @@ export function windowEditor(o: Options) {
     o.error.value = '';
     void nextTick(() => o.grid.value?.focus());
   }
+  const end = lastCell();
+  watch(o.range, end.left);
   /** The cell that is being written. It ends after its text is put away, a moment later than the change itself. */
   let writing: Promise<boolean> | undefined;
   async function commit(move?: 'Tab' | 'Enter', back = false) {
@@ -367,7 +376,11 @@ export function windowEditor(o: Options) {
     draft.value = undefined;
     await nextTick();
     const n = back ? -1 : 1;
-    if (move) o.grid.value?.select(d.row + (move === 'Enter' ? n : 0), d.column + (move === 'Tab' ? n : 0));
+    if (move) {
+      o.grid.value?.select(d.row + (move === 'Enter' ? n : 0), d.column + (move === 'Tab' ? n : 0));
+      const stopped = end.stay(d, o.range.value, move, back, o.filtered());
+      if (stopped) o.message.value = stopped;
+    }
     o.grid.value?.focus();
     return true;
   }
@@ -414,7 +427,7 @@ export function windowEditor(o: Options) {
     const lines = large ? [] : pasted(text);
     // A block that goes on below or beside the used part of an Excel file makes the sheet larger.
     const beyond =
-      /\.xls[xm]$/i.test(o.file.name) &&
+      growing() &&
       !!state.value &&
       (firstRow + lines.length - 1 > (state.value.rows ?? Infinity) ||
         firstColumn + Math.max(...lines.map((l) => l.length)) - 1 > (state.value.columns ?? Infinity));
@@ -432,6 +445,8 @@ export function windowEditor(o: Options) {
       ),
     );
   }
+  /** Whether a pasted block can become a working copy of its own. Larger files and others take it as typed cells. */
+  const growing = () => /\.xls[xm]$/i.test(o.file.name) && !state.value?.large;
   /** Writes the parts of split texts from the first selected cell on, also past the last column. */
   const putParts = (
     parts: string[][],
@@ -442,7 +457,7 @@ export function windowEditor(o: Options) {
       const from = parts.findIndex((p) => p.length),
         lines = parts.slice(from);
       const wide = Math.max(...lines.map((l) => l.length));
-      if (firstColumn + wide - 1 > (state.value?.columns ?? Infinity) && /\.xls[xm]$/i.test(o.file.name)) {
+      if (firstColumn + wide - 1 > (state.value?.columns ?? Infinity) && growing()) {
         const text = plainBlock(lines, false, o.numbers());
         return update('change', { operation: 'paste', row: firstRow + from, column: firstColumn, text, formulas: false });
       }
@@ -585,7 +600,7 @@ export function windowEditor(o: Options) {
     else if (cmd && k === 's') void save();
     else if (cmd && k === 'd') void fill();
     else if (!cmd && !e.altKey) {
-      if (e.key === 'F2' || e.key === 'Enter') void begin();
+      if (e.key === 'F2' || e.key === 'Enter') void begin(undefined, e.key === 'Enter');
       else if (e.key === 'Delete' || e.key === 'Backspace') void clear();
       else if (e.key.length === 1 && !(e.shiftKey && e.key === ' ')) void begin(e.key);
       else return;

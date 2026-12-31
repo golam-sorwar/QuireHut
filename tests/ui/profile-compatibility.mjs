@@ -135,7 +135,8 @@ export async function checkProfiles(app) {
     await crash();
     await visit();
     await past.getByRole('button', { name: /^Visits\.csv/ }).click();
-    await pane.locator('[role="grid"][aria-rowcount="5"]').waitFor();
+    // Without a filter 50 empty rows follow the data.
+    await pane.locator('[role="grid"][aria-rowcount="55"]').waitFor();
     await menu(name);
     await pane.locator('[role="grid"][aria-rowcount="4"]').waitFor();
     const cells = pane.getByRole('gridcell');
@@ -143,7 +144,8 @@ export async function checkProfiles(app) {
       .filter({ hasText: /^Rome$/ })
       .nth(1)
       .waitFor();
-    assert.deepEqual(await cells.allTextContents(), ['City', 'Guests', 'Rome', '4', 'Rome', '1']);
+    // The empty columns after the data say nothing.
+    assert.deepEqual((await cells.allTextContents()).filter(Boolean), ['City', 'Guests', 'Rome', '4', 'Rome', '1']);
     await pane.getByText('1.234,56 · 15.03.2024', { exact: true }).waitFor();
   };
   const rename = async (name) => {

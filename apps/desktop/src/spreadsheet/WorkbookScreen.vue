@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, shallowRef, watchEffect, watch, type Component } from 'vue';
+import { computed, nextTick, ref, shallowRef, watchEffect, watch, type Component } from 'vue';
 import SendTo from '@/components/work/SendTo.vue';
 import ModalDialog from '@/components/ModalDialog.vue';
 import type { OpenedFile } from '@/bindings/OpenedFile';
@@ -20,10 +20,11 @@ import SummaryPanel from './SummaryPanel.vue';
 import { project, type Config, type Detail } from './summary';
 import { headings, workbookNotices } from './save';
 import { readFailure } from './read';
+import { columnsAfter } from './room';
 import { savedRows, savedScope } from './savedScope';
 import NoticeLine from '@/components/work/NoticeLine.vue';
 import ReadingOptions from './ReadingOptions.vue';
-import { address, totals, usedRows, type SheetView, type Panel } from './view';
+import { address, columnOf, placeOf, rowOf, totals, usedRows, type SheetView, type Panel } from './view';
 import { defaultImportOptions, type DataImportOptions } from '@/lib/data';
 
 const props = defineProps<{ view: SheetView }>();
@@ -131,13 +132,23 @@ function currentCoords() {
   const v = props.view;
   const { firstRow, firstColumn, lastRow, lastColumn } = v.selection;
   return {
-    r: v.rows[firstRow - 1] ?? 1,
-    c: v.columns[firstColumn - 1] ?? 1,
-    lastR: v.rows[lastRow - 1] ?? v.rows[firstRow - 1] ?? 1,
-    lastC: v.columns[lastColumn - 1] ?? v.columns[firstColumn - 1] ?? 1,
+    r: rowOf(v, firstRow) ?? 1,
+    c: columnOf(v, firstColumn) ?? 1,
+    lastR: rowOf(v, lastRow) ?? rowOf(v, firstRow) ?? 1,
+    lastC: columnOf(v, lastColumn) ?? columnOf(v, firstColumn) ?? 1,
     viewRow: firstRow,
     viewCol: firstColumn,
   };
+}
+/** Empty rows and columns after the data, for a sheet that can be typed in. */
+const room = computed(() => {
+  const { rows, columns } = props.view.room;
+  return enabled.value ? { rows: rows.length, columns: columns.length } : { rows: 0, columns: 0 };
+});
+async function reach(row: number, column: number) {
+  const { asked } = props.view;
+  props.view.asked = { rows: Math.max(asked.rows, row), columns: Math.max(asked.columns, column) };
+  await nextTick();
 }
 const canLayout = computed(() => enabled.value && !props.view.order && !busy.value && !draft.value);
 const dropdown = computed(() => {
@@ -313,8 +324,8 @@ const count = computed(() => {
 const selected = computed(() => {
   const view = props.view;
   const { firstRow, firstColumn, lastRow, lastColumn } = view.selection;
-  const r = view.rows[firstRow - 1] ?? 1,
-    c = view.columns[firstColumn - 1] ?? 1;
+  const r = rowOf(view, firstRow) ?? 1,
+    c = columnOf(view, firstColumn) ?? 1;
   const cell = view.cell(r, c);
   const value = cell?.formula ? '=' + cell.formula.replace(/^=/, '') : (cell?.text ?? '');
   const begin = address(view, firstRow, firstColumn),
@@ -331,7 +342,7 @@ const selected = computed(() => {
 });
 function cell(r: number, c: number) {
   const view = props.view;
-  return view.text(view.rows[r - 1]!, view.columns[c - 1]!);
+  return view.text(rowOf(view, r)!, columnOf(view, c)!);
 }
 const records = computed(() => savedRows(props.view));
 const scope = computed(() => {
@@ -362,13 +373,13 @@ const sample = computed(() => {
 /** A yes or no that the file shows as a tick box. */
 function boxed(r: number, c: number) {
   const view = props.view;
-  const data = view.cell(view.rows[r - 1]!, view.columns[c - 1]!);
+  const data = view.cell(rowOf(view, r)!, columnOf(view, c)!);
   return data?.kind === 'boolean' && !!view.sheet.looks[data.look]?.tick;
 }
 function style(r: number, c: number) {
   const view = props.view;
-  const row = view.rows[r - 1]!,
-    col = view.columns[c - 1]!;
+  const row = rowOf(view, r)!,
+    col = columnOf(view, c)!;
   const data = view.cell(row, col);
   const look = {
     ...drawn(view.sheet.looks[data?.look ?? -1], editor.value.lookup(row, col)?.style),
@@ -429,8 +440,9 @@ function sheetKey(e: KeyboardEvent, index: number) {
     :grid="grid"
     :selection="view.selection"
     :address="selected.address"
-    :labels="view.columns.map(columnName)"
-    :position="(source) => view.rows.indexOf(source) + 1"
+    :labels="[...view.columns, ...(room.columns && view.after ? columnsAfter(view.after) : [])].map(columnName)"
+    :position="(source) => (room.rows ? placeOf(view, source) : view.rows.indexOf(source) + 1)"
+    :reach="reach"
     @close="tool = undefined"
   />
   <div class="line">
@@ -557,14 +569,16 @@ function sheetKey(e: KeyboardEvent, index: number) {
   <div class="work">
     <div class="surface">
       <WorkGrid
-        v-if="view.rows.length && view.columns.length"
+        v-if="(view.rows.length && view.columns.length) || (room.rows && room.columns)"
         ref="grid"
         :key="view.sheet.name"
         :label="view.sheet.name"
         :rows="view.rows.length"
         :columns="view.columns.length"
-        :row-label="(r) => String(view.rows[r - 1])"
-        :column-label="(c) => columnName(view.columns[c - 1]!)"
+        :room-rows="room.rows"
+        :room-columns="room.columns"
+        :row-label="(r) => String(rowOf(view, r))"
+        :column-label="(c) => columnName(columnOf(view, c)!)"
         :cell="cell"
         :widths="view.widths"
         :zoom="view.zoom"
