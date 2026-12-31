@@ -29,6 +29,8 @@ pub struct Settings {
     pub crop: String,
     /// What happens to a picture of another shape: "crop", "blur" or "bars".
     pub fit: String,
+    /// Where the visible part sits when cropping: "center", "top", "bottom", "left" or "right".
+    pub crop_position: String,
     /// "keep" stores HDR as 10-bit AV1, "standard" converts it for ordinary screens.
     pub hdr: String,
     pub speed: Option<f64>,
@@ -194,7 +196,11 @@ pub fn parse(settings: &Value) -> Result<Settings> {
         serde_json::from_value(raw.clone()).map_err(|_| FfError::invalid("check media settings and numeric values"))?;
     let one = |v: &str, all: &[&str]| v.is_empty() || all.contains(&v);
     if !one(&s.rotation, &["none", "right", "left", "half"])
-        || !one(&s.crop, &["none", "portrait", "square", "landscape"])
+        || !one(&s.crop, &["none", "portrait", "square", "landscape", "portrait45"])
+        || !one(
+            &s.crop_position,
+            &["center", "top", "bottom", "left", "right", "top-left", "top-right", "bottom-left", "bottom-right"],
+        )
         || s.speed.is_some_and(|x| !(0.25..=4.).contains(&x))
         || [&s.title, &s.artist, &s.album].iter().any(|tag| tag.contains('\0'))
     {

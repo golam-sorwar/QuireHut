@@ -1423,9 +1423,10 @@ function onKey(event: KeyboardEvent) {
               @change="patch({ crop: ($event.target as HTMLSelectElement).value as Clip['crop'] })"
             >
               <option value="none">Keep the shape</option>
-              <option value="portrait">Portrait</option>
-              <option value="square">Square</option>
-              <option value="landscape">Landscape</option>
+              <option value="landscape">Wide · 16:9</option>
+              <option value="portrait">Tall · 9:16</option>
+              <option value="square">Square · 1:1</option>
+              <option value="portrait45">Portrait · 4:5</option>
             </select>
           </label>
           <label class="field">
@@ -1438,6 +1439,20 @@ function onKey(event: KeyboardEvent) {
               <option value="crop">Cut off the sides</option>
               <option value="blur">Whole picture on a blurred background</option>
               <option value="bars">Whole picture with black bars</option>
+            </select>
+          </label>
+          <label v-if="(selected.crop ?? 'none') !== 'none' && (selected.fit ?? 'crop') === 'crop'" class="field">
+            <span class="label">Place of the cut</span>
+            <select
+              class="select"
+              :value="selected.cropPosition ?? 'center'"
+              @change="patch({ cropPosition: ($event.target as HTMLSelectElement).value as Clip['cropPosition'] })"
+            >
+              <option value="center">Centre</option>
+              <option value="top">Top</option>
+              <option value="bottom">Bottom</option>
+              <option value="left">Left</option>
+              <option value="right">Right</option>
             </select>
           </label>
           <div class="two">

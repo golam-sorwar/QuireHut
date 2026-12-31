@@ -6,8 +6,9 @@ export type Tint = 'none' | 'warm' | 'cool' | 'mono' | 'sepia';
 export type ClipKind = 'video' | 'audio' | 'picture' | 'title';
 export type TitleStyle = 'plain' | 'bold' | 'card';
 export type TitlePlace = 'center' | 'bottom' | 'top';
-export type CropShape = 'none' | 'portrait' | 'square' | 'landscape';
+export type CropShape = 'none' | 'portrait' | 'square' | 'landscape' | 'portrait45';
 export type FitMode = 'crop' | 'blur' | 'bars';
+export type CropPosition = 'center' | 'top' | 'bottom' | 'left' | 'right';
 
 export type Clip = {
   id: string;
@@ -32,6 +33,7 @@ export type Clip = {
   contrast?: number;
   crop?: CropShape;
   fit?: FitMode;
+  cropPosition?: CropPosition;
   titleStyle?: TitleStyle;
   titlePlace?: TitlePlace;
   titleX?: number;
@@ -92,6 +94,7 @@ export function clipFromFile(file: OpenedFile): Clip {
     contrast: 0,
     crop: 'none',
     fit: 'crop',
+    cropPosition: 'center',
     titleStyle: 'plain',
     titlePlace: 'bottom',
     titleX: 50,
@@ -155,6 +158,7 @@ export function addTitle(project: FilmProject): FilmProject {
     contrast: 0,
     crop: 'none',
     fit: 'crop',
+    cropPosition: 'center',
     titleStyle: 'plain',
     titlePlace: 'center',
     titleX: 50,

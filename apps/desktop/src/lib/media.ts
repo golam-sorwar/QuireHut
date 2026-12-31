@@ -118,9 +118,10 @@ const videoEdits: Field[] = [
     when: encoding,
     options: [
       ['none', 'Keep the shape'],
-      ['portrait', 'Portrait · 9∶16'],
+      ['landscape', 'Wide · 16∶9'],
+      ['portrait', 'Tall · 9∶16'],
       ['square', 'Square · 1∶1'],
-      ['landscape', 'Landscape · 16∶9'],
+      ['portrait45', 'Portrait · 4∶5'],
     ],
     hint: 'Applied after rotation and before resizing.',
   },
@@ -133,6 +134,22 @@ const videoEdits: Field[] = [
       ['bars', 'Whole picture with black bars'],
     ],
     { advanced: true, when: (v) => encoding(v) && v.crop !== 'none' },
+  ),
+  pick(
+    'cropPosition',
+    'Place of the cut',
+    [
+      ['center', 'Centre'],
+      ['top', 'Top'],
+      ['bottom', 'Bottom'],
+      ['left', 'Left'],
+      ['right', 'Right'],
+    ],
+    {
+      advanced: true,
+      when: (v) => encoding(v) && v.crop !== 'none' && v.fit === 'crop',
+      hint: 'Move the visible part when the sides are cut off.',
+    },
   ),
   pick(
     'hdr',
@@ -288,7 +305,7 @@ const video: Field[] = [
 export function mediaTool(isVideo: boolean): Tool {
   const noun = isVideo ? 'video' : 'audio';
   const formats = isVideo
-    ? ['mp4', 'mov', 'mkv', 'avi', 'webm', 'm4v', 'mpeg', 'ts', 'flv', 'gif']
+    ? ['mp4', 'webm', 'mov', 'gif', 'mkv', 'avi', 'm4v', 'mpeg', 'ts', 'flv']
     : ['mp3', 'wav', 'flac', 'aiff', 'aac', 'm4a', 'ogg', 'opus'];
   const fields: Field[] = [
     { key: 'format', label: 'Save as', type: 'select', value: formats[0]!, options: choices(formats) },

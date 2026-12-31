@@ -377,7 +377,31 @@ fn shape(s: &Settings) -> Option<(f64, f64)> {
         "portrait" => Some((9., 16.)),
         "landscape" => Some((16., 9.)),
         "square" => Some((1., 1.)),
+        "portrait45" => Some((4., 5.)),
         _ => None,
+    }
+}
+
+/// Where the visible part sits. `whole` is the larger side, `inner` the kept side.
+fn place_offset(pos: &str, whole: &str, inner: &str, axis: char) -> String {
+    match (pos, axis) {
+        ("top" | "left", _) => "0".into(),
+        ("bottom" | "right", _) => format!("{whole}-{inner}"),
+        _ => format!("({whole}-{inner})/2"),
+    }
+}
+
+fn crop_place(s: &Settings) -> (&str, &str) {
+    match s.crop_position.as_str() {
+        "top" => ("center", "top"),
+        "bottom" => ("center", "bottom"),
+        "left" => ("left", "center"),
+        "right" => ("right", "center"),
+        "top-left" => ("left", "top"),
+        "top-right" => ("right", "top"),
+        "bottom-left" => ("left", "bottom"),
+        "bottom-right" => ("right", "bottom"),
+        _ => ("center", "center"),
     }
 }
 
@@ -632,18 +656,21 @@ impl Plan<'_> {
             let (w, h) = canvas((a, b), if turned { h } else { w }, if turned { w } else { h });
             let (w, h) = (even(w), even(h));
             let inside = format!("scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1");
+            let (px, py) = crop_place(s);
+            let x = place_offset(px, "iw", "ow", 'x');
+            let y = place_offset(py, "ih", "oh", 'y');
             match s.fit.as_str() {
                 // The blur is made small and enlarged, which looks the same and takes a fraction of the time.
                 "blur" => steps.push(format!(
-                    "scale=trunc(iw*sar/2)*2:ih,setsar=1,split[f0][f1];[f0]scale={}:{}:force_original_aspect_ratio=increase,crop={}:{},gblur=sigma=8,scale={w}:{h},setsar=1[f2];[f1]{inside}[f3];[f2][f3]overlay=(W-w)/2:(H-h)/2",
+                    "scale=trunc(iw*sar/2)*2:ih,setsar=1,split[f0][f1];[f0]scale={}:{}:force_original_aspect_ratio=increase,crop={}:{}:{x}:{y},gblur=sigma=8,scale={w}:{h},setsar=1[f2];[f1]{inside}[f3];[f2][f3]overlay=(W-w)/2:(H-h)/2",
                     even(w as f64 / 8.), even(h as f64 / 8.), even(w as f64 / 8.), even(h as f64 / 8.)
                 )),
                 "bars" => steps.push(format!(
                     "scale=trunc(iw*sar/2)*2:ih,setsar=1,{inside},pad={w}:{h}:(ow-iw)/2:(oh-ih)/2"
                 )),
-                // Centre crop in display space, accounting for non-square sample pixels.
+                // Crop in display space, accounting for non-square sample pixels.
                 _ => steps.push(format!(
-                    r"crop=trunc(min(iw\,ih*({a}/{b})/sar)/2)*2:trunc(min(ih\,iw*sar/({a}/{b}))/2)*2"
+                    r"crop=trunc(min(iw\,ih*({a}/{b})/sar)/2)*2:trunc(min(ih\,iw*sar/({a}/{b}))/2)*2:{x}:{y}"
                 )),
             }
         }
@@ -2381,6 +2408,18 @@ mod tests {
         let s = parse(&json!({"rotation":"right","crop":"square","height":540})).unwrap();
         assert_eq!(frame(&s, 1920., 1080.), (540., 540.));
         assert_eq!([0, 23, 51].map(to_63), [4, 32, 63]);
+    }
+
+    #[test]
+    fn shape_and_crop_position_are_read() {
+        let s = parse(&json!({"crop":"portrait45","fit":"crop","cropPosition":"top","height":800})).unwrap();
+        assert_eq!(frame(&s, 1920., 1080.), (640., 800.));
+        assert_eq!(shape(&s), Some((4., 5.)));
+        assert_eq!(crop_place(&s), ("center", "top"));
+        let s = parse(&json!({"crop":"landscape","cropPosition":"left"})).unwrap();
+        assert_eq!(crop_place(&s), ("left", "center"));
+        let s = parse(&json!({"crop":"square"})).unwrap();
+        assert_eq!(crop_place(&s), ("center", "center"));
     }
 
     /// The build servers set FF_NEEDS_MEDIA, so a missing engine can't pass unnoticed there.
