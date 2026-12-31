@@ -19,7 +19,7 @@
 - Keep the recent files list right after renaming many files at once, also when files swap their names.
 - Duplicate a sheet together with the names, print area and repeated titles that belong to it. Before, a formula of the copy could lose its name or use the wrong cells.
 - Open the tabs of your last day again from Home. Nothing opens by itself.
-- Use Browser Reader Mode again on Linux, Mac and Windows. It starts off for new users. Turn it on or off in **Settings → Manage Features**; your choice and saved data stay when you update.
+- Use Browser Reader Mode again on Linux, Mac and Windows. It starts off for new users. Turn it on or off in **Settings → Manage Features**; your choice and saved data stay when you update. After an update straight from 1.3.0 or 1.3.1, where it was on by default, it stays on.
 - Move tabs, API requests and missed words in a scan without dragging. Menus have icons and show their shortcuts. Studios use less height in a small window or at 200 %.
 - The README, website, privacy page, help and Settings now describe QuireHut the same way: one free app for everyday files, with three promises. Each tool has one connection label: **On this computer**, **Connects when you ask** or **Optional connection**. The privacy page lists in one table what connects, when, where to and how to turn it off.
 - Get unsaved picture edits and the fields of an unfinished form back after a crash. Home lists them under **Changes that weren’t saved**. If the original has changed, nothing is applied.

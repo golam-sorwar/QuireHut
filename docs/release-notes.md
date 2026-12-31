@@ -20,7 +20,7 @@ Move work between the studios, check it before it changes and take it back after
 **Everywhere**
 
 - Home can offer the tabs of your last day. Nothing opens by itself.
-- Browser Reader Mode is back on Linux, Mac and Windows. It starts off for new users.
+- Browser Reader Mode is back on Linux, Mac and Windows. It starts off for new users. After an update straight from 1.3.0 or 1.3.1, where it was on by default, it stays on. Reading pages on Windows and Mac still needs a check on a real computer.
 - Menus show their shortcuts, and more can be done without dragging.
 
 **Before upgrading from 1.3.0 or 1.3.1:** Save important Browser drafts and any articles you sent to Markdown Studio as files, then close Browser before installing the update. Your Browser setting and saved bookmarks carry over across updates, and you can disable or re-enable Browser anytime in **Settings → Manage Features**.
