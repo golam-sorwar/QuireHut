@@ -74,6 +74,12 @@ export async function launch({
       refused = [],
       remote = [],
       waiting = new Set();
+    // To look for a step that relies on the order of answers: each question waits for up to this many milliseconds.
+    if (Number(process.env.FF_DELAY) > 0)
+      await ctx.route('**/call', async (route) => {
+        await new Promise((ok) => setTimeout(ok, Math.random() * Number(process.env.FF_DELAY)));
+        await route.continue().catch(() => {});
+      });
     page.on('request', (r) => waiting.add(r));
     for (const end of ['requestfinished', 'requestfailed']) page.on(end, (r) => waiting.delete(r));
     page.on('pageerror', (e) => errors.push(String(e)));

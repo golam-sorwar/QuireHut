@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Send cells to a note right after opening a spreadsheet. Before, this could stop with “Processing stopped unexpectedly” while QuireHut was still looking for unsaved work.
+
 ## 1.5.0 · Safer hand-offs between the studios
 
 - Save letters as one file per person in a folder, see the result for each, and go on after a stop. Continue an earlier ZIP without doubles.

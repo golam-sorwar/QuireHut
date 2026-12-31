@@ -192,7 +192,10 @@ async function submit() {
     }
     const file = props.file;
     const current = () => source === (props.file?.handle ?? '') && (!copy || copy.current());
-    if (!current()) throw new Error('The active selection changed.');
+    if (!current()) {
+      error.value = 'The selection changed. Close this and choose Send to again.';
+      return;
+    }
     const reading = includeTable.value ? props.reading : undefined;
     const table = includeTable.value && file ? await readTable(file, where.sheet, where.cells, false, reading) : undefined;
     const chosenTasks = follow.value ? tasks.value.filter((t) => !left.value.has(t.id)) : [];

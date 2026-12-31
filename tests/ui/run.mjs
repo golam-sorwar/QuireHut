@@ -1,6 +1,7 @@
 /**
  * Complete workflows through the real page, broker and workers, driven in Chromium.
  * `node tests/ui/run.mjs [name…]`. Set FF_SHOTS to a folder to keep screenshots.
+ * FF_DELAY=700 holds back every answer for a random time up to 700 ms, to find steps that rely on their order.
  * Every flow also fails on a script error, a blocked style, or a request that leaves this computer.
  */
 import assert from 'node:assert/strict';
@@ -6246,6 +6247,11 @@ const one = async ([name, flow], port) => {
       app.refused,
       'said:',
       app.notices.slice(-6),
+      'on the screen:',
+      await app.page
+        .locator('[role="dialog"]:visible, [role="alert"]:visible, [role="status"]:visible')
+        .allInnerTexts()
+        .catch(() => []),
     );
     if (shots) await app.page.screenshot({ path: join(shots, `failed-${name}.png`) });
   } finally {

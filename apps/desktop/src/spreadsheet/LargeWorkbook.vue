@@ -1363,19 +1363,22 @@ const scope = computed(() => {
   if (!view) return;
   const selection = range.value;
   const blocked = view.savedHeading !== 1 || view.heading !== 1;
+  const unsaved = !!(
+    state.value?.dirty ||
+    state.value?.changes ||
+    state.value?.changedSheets?.length ||
+    state.value?.stages ||
+    draft.value
+  );
   // Check records only when Send to opens. A new view or selection gets its own scope,
   // so a late answer cannot populate a different selection or invalidate a pending copy.
   const result = shallowReactive({
     ...savedScope({ all: 0, visible: [] }, selection),
     hiddenColumns: view.hiddenColumns,
-    dirty: !!(
-      state.value?.dirty ||
-      state.value?.changes ||
-      state.value?.changedSheets?.length ||
-      state.value?.stages ||
-      draft.value ||
-      locked.value
-    ),
+    // A sheet that is only busy for a moment still has the same rows, so that must not make this another selection.
+    get dirty() {
+      return unsaved || locked.value;
+    },
     blocked: blocked ? 'Use a saved list with headings in the first visible row of the file.' : 'Checking saved rows…',
     async prepare() {
       if (blocked || result.dirty || !result.blocked || !/\.(?:csv|tsv|xlsx)$/i.test(props.file.name)) return;

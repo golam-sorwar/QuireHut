@@ -758,3 +758,27 @@ it('keeps the edits when one of them overtakes a slow read', async () => {
     vi.useRealTimers();
   }
 });
+it('keeps a selection for Send to while it looks for a recovery copy, and drops it after an edit', async () => {
+  let found: ((draft: null) => void) | undefined;
+  const w = await openCell('Cork');
+  const usual = call.getMockImplementation()!;
+  w.unmount();
+  call.mockImplementation((name, ask) =>
+    ask.kind === 'sheet.draft' && ask.params.act === 'read' && !found ? new Promise((done) => (found = done)) : usual(name, ask),
+  );
+  const file = { name: 'List.xlsx', bytes: 9, handle: 'two', revision: 'x', info: null, error: null };
+  const open = mount(LargeWorkbook, { props: { file } });
+  await flushPromises();
+  const offered = () => open.getComponent({ name: 'SendTo' }).props('scope');
+  const before = offered();
+  expect(before.dirty).toBe(true);
+  found!(null);
+  await flushPromises();
+  expect(before.dirty).toBe(false);
+  expect(offered()).toBe(before);
+  await open.get('[role=grid]').trigger('keydown', { key: 'Delete' });
+  await flushPromises();
+  expect(offered()).not.toBe(before);
+  expect(offered().dirty).toBe(true);
+  open.unmount();
+});
