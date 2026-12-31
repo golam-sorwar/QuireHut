@@ -4,6 +4,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import type { OpenedFile } from '@/bindings/OpenedFile';
 import type { Operation } from '@/bindings/Operation';
 import AppIcon from '@/components/AppIcon.vue';
+import ContextMenu from '@/components/work/ContextMenu.vue';
 import StudioHeader from '@/components/work/StudioHeader.vue';
 import SidePanel from '@/components/work/SidePanel.vue';
 import ToolRow from '@/components/work/ToolRow.vue';
@@ -18,22 +19,29 @@ import {
   clipEnd,
   clipLength,
   commit,
+  duplicateClip,
   emptyProject,
   historyOf,
   loadProject,
   markMissing,
+  moveClip,
   moveClipBy,
   redo,
   removeClip,
   saveDraft,
   selectClip,
+  splitClip,
+  trimClipEnd,
+  trimClipStart,
   undo,
   updateClip,
   type Clip,
+  type ClipKind,
   type FilmHistory,
   type Tint,
   type Transition,
 } from '@/film/project';
+import { clipStarts, keyAction, pxFromTime, snapTargets, snapTime, timeFromPx, totalLength } from '@/film/timeline';
 
 const props = defineProps<{ id: string; files: OpenedFile[] }>();
 
@@ -57,6 +65,31 @@ let job = '';
 let gen = 0;
 let saveTimer: number | undefined;
 
+const zoom = ref(80);
+const playhead = ref(0);
+const timelineRef = ref<HTMLElement | null>(null);
+const laneRef = ref<HTMLElement | null>(null);
+const scrollLeft = ref(0);
+const laneWidth = ref(800);
+const dragging = ref<{
+  id: string;
+  mode: 'move' | 'trim-start' | 'trim-end';
+  startX: number;
+  origin: number;
+  endOrigin: number;
+  moved: boolean;
+} | null>(null);
+let dragStart: typeof project.value | null = null;
+const contextMenu = ref<InstanceType<typeof ContextMenu> | null>(null);
+const scrub = ref(false);
+
+const rows: { kind: ClipKind; label: string }[] = [
+  { kind: 'video', label: 'Clips' },
+  { kind: 'picture', label: 'Pictures' },
+  { kind: 'title', label: 'Titles' },
+  { kind: 'audio', label: 'Sound' },
+];
+
 function apply(next: typeof project.value) {
   history.value = commit(history.value, next);
 }
@@ -78,7 +111,7 @@ function addClipFiles(files: OpenedFile[]) {
 
 async function addClips() {
   try {
-    const picked = await call('pickFiles', { many: true, kinds: ['media'] });
+    const picked = await call('pickFiles', { many: true, kinds: ['media', 'image'] });
     const files: OpenedFile[] = [];
     for (const raw of picked) {
       const f = await identify(raw);
@@ -87,8 +120,8 @@ async function addClips() {
         notify(`${f.name}: ${x.title}`, x.next, 'error');
         continue;
       }
-      if (f.info?.type !== 'media') {
-        notify(`${f.name}: not a video or audio file`);
+      if (f.info?.type !== 'media' && f.info?.type !== 'image') {
+        notify(`${f.name}: not a file that can go on the timeline`);
         continue;
       }
       files.push(f);
@@ -100,8 +133,17 @@ async function addClips() {
 }
 
 function removeSelected() {
-  if (!selected.value) return;
-  const id = selected.value.id;
+  const c = selected.value;
+  if (!c) return;
+  apply(removeClip(project.value, c.id));
+  if (currentId.value === c.id) {
+    currentId.value = project.value.selected;
+    failed.value = false;
+    releaseLight();
+  }
+}
+
+function removeById(id: string) {
   apply(removeClip(project.value, id));
   if (currentId.value === id) {
     currentId.value = project.value.selected;
@@ -180,6 +222,7 @@ function onTime() {
   if (end > 0 && now >= end - 0.05) {
     void nextClip();
   }
+  syncPlayhead();
 }
 
 async function nextClip() {
@@ -381,7 +424,6 @@ function onDrop(event: DragEvent) {
   event.preventDefault();
   void (async () => {
     try {
-      // dropped OS files are not in our handle system; offer picker guidance
       notify('Use Add clips to choose videos', 'Dropped files from outside can be added with the Add clips button.');
     } catch (e) {
       report(e);
@@ -420,6 +462,11 @@ onMounted(() => {
     addClipFiles(props.files);
   }
   if (!currentId.value) currentId.value = clips.value[0]?.id ?? null;
+  window.addEventListener('keydown', onKey);
+  window.addEventListener('pointermove', onPointerMove);
+  window.addEventListener('pointerup', onPointerUp);
+  resizeLane();
+  window.addEventListener('resize', resizeLane);
 });
 
 onUnmounted(() => {
@@ -428,6 +475,10 @@ onUnmounted(() => {
   stop();
   releaseLight();
   releaseSample();
+  window.removeEventListener('keydown', onKey);
+  window.removeEventListener('pointermove', onPointerMove);
+  window.removeEventListener('pointerup', onPointerUp);
+  window.removeEventListener('resize', resizeLane);
 });
 
 const canUndo = computed(() => history.value.past.length > 0);
@@ -468,6 +519,315 @@ function selectAndLoad(id: string) {
   const c = clips.value.find((x) => x.id === id);
   if (c) void playFromClip(c, 0).catch(() => undefined);
 }
+
+const pxPerSecond = computed(() => zoom.value);
+const total = computed(() => totalLength(clips.value));
+const starts = computed(() => clipStarts(clips.value));
+
+const rowItems = computed(() => {
+  const out = new Map<ClipKind, { clip: Clip; index: number; at: number; len: number }[]>();
+  for (const r of rows) out.set(r.kind, []);
+  clips.value.forEach((clip, index) => {
+    const at = starts.value[index] ?? 0;
+    const len = clipLength(clip);
+    const list = out.get(clip.kind) ?? out.get('video')!;
+    list.push({ clip, index, at, len });
+  });
+  return out;
+});
+
+const laneTotalPx = computed(() =>
+  Math.max(laneWidth.value - 120, pxFromTime(Math.max(total.value, 10), pxPerSecond.value) + 80),
+);
+
+function resizeLane() {
+  const el = timelineRef.value;
+  if (el) laneWidth.value = el.clientWidth;
+}
+
+function onLaneScroll(event: Event) {
+  scrollLeft.value = (event.target as HTMLElement).scrollLeft;
+}
+
+const visibleWindow = computed(() => {
+  const left = scrollLeft.value - 96;
+  const right = scrollLeft.value + laneWidth.value - 96;
+  return { left: left - 300, right: right + 300 };
+});
+
+function isVisible(at: number, len: number) {
+  const left = pxFromTime(at, pxPerSecond.value);
+  const right = pxFromTime(at + len, pxPerSecond.value);
+  return right >= visibleWindow.value.left && left <= visibleWindow.value.right;
+}
+
+function syncPlayhead() {
+  const c = current.value;
+  const el = player.value;
+  if (!c || !el) return;
+  const index = clips.value.findIndex((x) => x.id === c.id);
+  const base = index >= 0 ? (starts.value[index] ?? 0) : 0;
+  const inside = Math.max(0, el.currentTime + playerOffset.value - c.start);
+  playhead.value = base + Math.min(inside, clipLength(c));
+}
+
+function seekPlayhead(time: number) {
+  const t = Math.max(0, Math.min(time, total.value));
+  playhead.value = t;
+  // find clip at time
+  let at = 0;
+  for (let i = 0; i < clips.value.length; i++) {
+    const c = clips.value[i]!;
+    const len = clipLength(c);
+    const next = at + len;
+    if (t < next || i === clips.value.length - 1) {
+      pick(c.id);
+      const offset = Math.max(0, Math.min(len, t - at));
+      const el = player.value;
+      if (el) {
+        try {
+          el.currentTime = Math.max(0, c.start + offset - playerOffset.value);
+        } catch {
+          /* ignore */
+        }
+      }
+      return;
+    }
+    at = next;
+  }
+}
+
+function onRulerDown(event: PointerEvent) {
+  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+  const x = event.clientX - rect.left + (timelineRef.value?.scrollLeft ?? 0) - 96;
+  seekPlayhead(timeFromPx(x, pxPerSecond.value));
+  scrub.value = true;
+}
+
+function splitSelected() {
+  const c = selected.value;
+  if (!c) return;
+  // split at playhead position inside this clip
+  const index = clips.value.findIndex((x) => x.id === c.id);
+  const base = index >= 0 ? (starts.value[index] ?? 0) : 0;
+  const at = playhead.value - base;
+  const len = clipLength(c);
+  if (at <= 0.05 || at >= len - 0.05) {
+    notify('Move the playhead inside the clip to split it');
+    return;
+  }
+  apply(splitClip(project.value, c.id, at));
+}
+
+function duplicateSelected() {
+  const c = selected.value;
+  if (!c) return;
+  apply(duplicateClip(project.value, c.id));
+}
+
+function zoomBy(factor: number) {
+  zoom.value = Math.max(20, Math.min(300, Math.round(zoom.value * factor)));
+}
+
+function clipX(at: number) {
+  return pxFromTime(at, pxPerSecond.value);
+}
+
+function onBlockDown(event: PointerEvent, id: string, mode: 'move' | 'trim-start' | 'trim-end') {
+  if (event.button !== 0) return;
+  const c = clips.value.find((x) => x.id === id);
+  if (!c) return;
+  event.preventDefault();
+  (event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId);
+  pick(id);
+  dragStart = project.value;
+  dragging.value = {
+    id,
+    mode,
+    startX: event.clientX,
+    origin: c.start,
+    endOrigin: clipEnd(c),
+    moved: false,
+  };
+}
+
+function onPointerMove(event: PointerEvent) {
+  if (scrub.value) {
+    const el = timelineRef.value;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const x = event.clientX - rect.left + el.scrollLeft - 96;
+    seekPlayhead(timeFromPx(x, pxPerSecond.value));
+    return;
+  }
+  const d = dragging.value;
+  if (!d) return;
+  const dx = event.clientX - d.startX;
+  if (Math.abs(dx) > 2) d.moved = true;
+  const dt = timeFromPx(dx, pxPerSecond.value);
+  const clip = clips.value.find((c) => c.id === d.id);
+  if (!clip) return;
+  const index = clips.value.indexOf(clip);
+  const baseAt = starts.value[index] ?? 0;
+  const targets = snapTargets(clips.value, playhead.value, d.id);
+  const radius = timeFromPx(8, pxPerSecond.value);
+  if (d.mode === 'trim-start') {
+    let next = Math.max(0, Math.min(d.origin + dt, d.endOrigin - 0.05));
+    const abs = baseAt;
+    const snapped = snapTime(abs + (next - d.origin), targets, radius);
+    if (snapped.snapped !== null) next = Math.max(0, Math.min(d.origin + (snapped.value - abs), d.endOrigin - 0.05));
+    set(updateClip(project.value, d.id, { start: next }));
+  } else if (d.mode === 'trim-end') {
+    const limit = clip.duration > 0 ? clip.duration : d.endOrigin + Math.max(0, dt);
+    let next = Math.max(d.origin + 0.05, Math.min(d.endOrigin + dt, limit));
+    const rightEdge = baseAt + (next - clip.start);
+    const snapped = snapTime(rightEdge, targets, radius);
+    if (snapped.snapped !== null) {
+      const snappedNext = clip.start + (snapped.value - baseAt);
+      next = Math.max(d.origin + 0.05, Math.min(snappedNext, limit));
+    }
+    set(updateClip(project.value, d.id, { end: Math.abs(next - clip.duration) < 0.01 && clip.duration > 0 ? null : next }));
+  } else if (d.mode === 'move') {
+    const lane = laneRef.value;
+    if (!lane) return;
+    const rect = lane.getBoundingClientRect();
+    const x = event.clientX - rect.left + lane.scrollLeft - 96;
+    const raw = Math.max(0, timeFromPx(x, pxPerSecond.value));
+    const time = snapTime(raw, targets, radius).value;
+    const ids = clips.value.map((c) => c.id);
+    const from = ids.indexOf(d.id);
+    if (from < 0) return;
+    let to = 0;
+    for (let i = 0; i < clips.value.length; i++) {
+      const at = starts.value[i] ?? 0;
+      const len = clipLength(clips.value[i]!);
+      if (time > at + len / 2) to = i + 1;
+    }
+    if (to > from) to = to - 1;
+    to = Math.max(0, Math.min(to, clips.value.length - 1));
+    if (to !== from) {
+      set(moveClip(project.value, d.id, to));
+    }
+  }
+}
+
+function onPointerUp() {
+  if (scrub.value) scrub.value = false;
+  const d = dragging.value;
+  if (!d) return;
+  dragging.value = null;
+  const before = dragStart;
+  dragStart = null;
+  if (before) {
+    const after = project.value;
+    if (JSON.stringify(before) !== JSON.stringify(after)) {
+      history.value = commit({ ...history.value, present: before }, after);
+    }
+  }
+}
+
+function menuItemsFor(id: string) {
+  const c = clips.value.find((x) => x.id === id);
+  if (!c) return [];
+  const idx = clips.value.indexOf(c);
+  return [
+    { label: 'Split at playhead', icon: 'split' as const, run: () => splitSelected() },
+    { label: 'Duplicate', icon: 'copy' as const, run: () => duplicateSelected() },
+    { label: 'Delete', icon: 'trash' as const, danger: true, run: () => removeById(c.id) },
+    { label: 'Move left', icon: 'left' as const, disabled: idx <= 0, divide: true, run: () => move(-1) },
+    { label: 'Move right', icon: 'chevron' as const, disabled: idx >= clips.value.length - 1, run: () => move(1) },
+  ];
+}
+
+function onContext(event: MouseEvent, id: string) {
+  pick(id);
+  void contextMenu.value?.show(event, menuItemsFor(id));
+}
+
+function edgeTargets(): number[] {
+  const out: number[] = [];
+  let at = 0;
+  for (const c of clips.value) {
+    out.push(at);
+    at += clipLength(c);
+  }
+  out.push(at);
+  return out;
+}
+
+function jumpEdge(dir: 1 | -1) {
+  const targets = edgeTargets();
+  const cur = playhead.value;
+  if (dir > 0) {
+    const next = targets.find((t) => t > cur + 0.02);
+    if (next !== undefined) seekPlayhead(next);
+  } else {
+    const prev = [...targets].reverse().find((t) => t < cur - 0.02);
+    if (prev !== undefined) seekPlayhead(prev);
+  }
+}
+
+function frameStep(dir: 1 | -1) {
+  seekPlayhead(playhead.value + dir * (1 / 30));
+}
+
+function jog(dir: 1 | -1) {
+  const el = player.value;
+  if (!el) {
+    seekPlayhead(playhead.value + dir * 1);
+    return;
+  }
+  if (playing.value) {
+    // J/L while playing: nudge speed-like by seeking
+    seekPlayhead(playhead.value + dir * 2);
+  } else {
+    seekPlayhead(playhead.value + dir * 1);
+  }
+}
+
+function onKey(event: KeyboardEvent) {
+  const el = event.target as HTMLElement;
+  const tag = el?.tagName?.toLowerCase();
+  if (tag === 'input' || tag === 'textarea' || tag === 'select' || tag === 'button' || el?.isContentEditable) return;
+  const action = keyAction(event.key, event.ctrlKey, event.metaKey, event.shiftKey);
+  if (!action) return;
+  event.preventDefault();
+  switch (action) {
+    case 'play':
+      void togglePlay();
+      break;
+    case 'split':
+      splitSelected();
+      break;
+    case 'delete':
+      removeSelected();
+      break;
+    case 'undo':
+      doUndo();
+      break;
+    case 'redo':
+      doRedo();
+      break;
+    case 'frame-back':
+      frameStep(-1);
+      break;
+    case 'frame-forward':
+      frameStep(1);
+      break;
+    case 'jog-back':
+      jog(-1);
+      break;
+    case 'jog-forward':
+      jog(1);
+      break;
+    case 'prev-edge':
+      jumpEdge(-1);
+      break;
+    case 'next-edge':
+      jumpEdge(1);
+      break;
+  }
+}
 </script>
 
 <template>
@@ -482,9 +842,9 @@ function selectAndLoad(id: string) {
     <div class="row-tools" role="toolbar" aria-label="Video editor tools">
       <ToolRow>
         <ToolButton name="Add clips" icon="open" @click="void addClips()" />
+        <ToolButton name="Split" icon="split" :disabled="!selected" @click="splitSelected" />
+        <ToolButton name="Duplicate" icon="copy" :disabled="!selected" @click="duplicateSelected" />
         <ToolButton name="Remove" icon="trash" :disabled="!selected" @click="removeSelected" />
-        <button type="button" class="btn quiet" :disabled="!selected" @click="move(-1)">Move left</button>
-        <button type="button" class="btn quiet" :disabled="!selected" @click="move(1)">Move right</button>
         <ToolButton
           :name="playing ? 'Pause' : 'Play'"
           :icon="playing ? 'pause' : 'play'"
@@ -566,33 +926,115 @@ function selectAndLoad(id: string) {
 
         <section class="timeline" aria-label="Timeline">
           <div class="timeline-head">
-            <strong>Timeline</strong>
-            <span class="muted">{{ totalLabel }}</span>
+            <div class="timeline-title">
+              <strong>Timeline</strong>
+              <span class="muted">{{ totalLabel }}</span>
+            </div>
+            <div class="zoom" aria-label="Zoom">
+              <button type="button" class="btn quiet small" aria-label="Zoom out" @click="zoomBy(0.8)">−</button>
+              <span class="muted zoom-label">{{ zoom }} px/s</span>
+              <button type="button" class="btn quiet small" aria-label="Zoom in" @click="zoomBy(1.25)">+</button>
+            </div>
           </div>
+
           <div v-if="!clips.length" class="timeline-empty muted">No clips yet. Add clips or drop them here.</div>
-          <ol v-else class="clips" aria-label="Clips">
-            <li
-              v-for="(clip, i) in clips"
-              :key="clip.id"
-              :class="['clip', { selected: clip.id === selected?.id, current: clip.id === current?.id, missing: clip.missing }]"
-            >
-              <button type="button" class="clip-main" @click="pick(clip.id)" @dblclick="selectAndLoad(clip.id)">
-                <span class="clip-index num">{{ i + 1 }}</span>
-                <span class="clip-name">
-                  <span class="name">{{ clip.name }}</span>
-                  <span class="meta muted">
-                    <span v-if="clip.missing">Missing</span>
-                    <span v-else>{{ writeTime(clipLength(clip) || clip.duration) }}</span>
-                    <span v-if="clip.title"> · {{ clip.title }}</span>
+
+          <div v-else ref="timelineRef" class="timeline-scroll" @scroll="onLaneScroll">
+            <div class="timeline-inner" :style="{ width: laneTotalPx + 96 + 'px' }">
+              <div class="ruler" @pointerdown="onRulerDown">
+                <div class="track-label">Time</div>
+                <div class="ruler-lane">
+                  <span
+                    v-for="t in Math.max(1, Math.ceil(Math.max(total, 10)))"
+                    :key="t"
+                    class="tick"
+                    :style="{ left: clipX(t - 1) + 'px' }"
+                  >
+                    {{ t - 1 }}s
                   </span>
-                </span>
-              </button>
-              <span class="clip-badges">
-                <span v-if="clip.transition !== 'none'" class="badge">{{ clip.transition }}</span>
-                <span v-if="clip.tint !== 'none'" class="badge">{{ clip.tint }}</span>
-              </span>
-            </li>
-          </ol>
+                  <div class="playhead-mark" :style="{ left: clipX(playhead) + 'px' }" aria-hidden="true">
+                    <span class="playhead-head"></span>
+                  </div>
+                </div>
+              </div>
+
+              <div ref="laneRef" class="tracks" role="list" aria-label="Timeline rows">
+                <div v-for="row in rows" :key="row.kind" class="track-row" role="listitem">
+                  <div class="track-label">
+                    <span>{{ row.label }}</span>
+                  </div>
+                  <div class="track-lane" :data-kind="row.kind">
+                    <div class="playhead-line" :style="{ left: clipX(playhead) + 'px' }" aria-hidden="true"></div>
+                    <template v-for="item in rowItems.get(row.kind) ?? []" :key="item.clip.id">
+                      <div
+                        v-if="isVisible(item.at, item.len)"
+                        class="clip-block"
+                        :class="{
+                          selected: item.clip.id === selected?.id,
+                          missing: item.clip.missing,
+                          dragging: dragging?.id === item.clip.id,
+                        }"
+                        :style="{ left: clipX(item.at) + 'px', width: Math.max(24, clipX(item.len)) + 'px' }"
+                        role="button"
+                        tabindex="0"
+                        :aria-label="`${item.clip.name}, ${row.label.toLowerCase()}, starts at ${writeTime(item.at)}, length ${writeTime(item.len)}`"
+                        :aria-pressed="item.clip.id === selected?.id"
+                        @click="pick(item.clip.id)"
+                        @dblclick="selectAndLoad(item.clip.id)"
+                        @keydown.enter.prevent="selectAndLoad(item.clip.id)"
+                        @pointerdown="onBlockDown($event, item.clip.id, 'move')"
+                        @contextmenu="onContext($event, item.clip.id)"
+                      >
+                        <span
+                          class="trim-handle left"
+                          aria-label="Trim start"
+                          role="slider"
+                          tabindex="0"
+                          :aria-valuenow="Math.round(item.clip.start * 10) / 10"
+                          aria-valuemin="0"
+                          :aria-valuemax="Math.round(clipEnd(item.clip) * 10) / 10"
+                          @pointerdown.stop="onBlockDown($event, item.clip.id, 'trim-start')"
+                          @keydown.left.prevent.stop="apply(trimClipStart(project, item.clip.id, item.clip.start - 0.1))"
+                          @keydown.right.prevent.stop="apply(trimClipStart(project, item.clip.id, item.clip.start + 0.1))"
+                        ></span>
+                        <div class="clip-body">
+                          <div class="clip-thumb" aria-hidden="true">
+                            <div v-if="row.kind === 'video' || row.kind === 'picture'" class="thumb-frame">
+                              <span class="thumb-icon">{{ row.kind === 'picture' ? '▣' : '▶' }}</span>
+                            </div>
+                            <div v-if="row.kind === 'audio' || row.kind === 'video'" class="wave" aria-hidden="true">
+                              <span
+                                v-for="n in 24"
+                                :key="n"
+                                class="bar"
+                                :style="{ height: 20 + ((n * 37 + item.clip.name.length * 13) % 60) + '%' }"
+                              ></span>
+                            </div>
+                          </div>
+                          <div class="clip-meta">
+                            <span class="clip-name">{{ item.clip.name }}</span>
+                            <span class="clip-time">{{ writeTime(item.len) }}</span>
+                          </div>
+                        </div>
+                        <span
+                          class="trim-handle right"
+                          aria-label="Trim end"
+                          role="slider"
+                          tabindex="0"
+                          :aria-valuenow="Math.round(clipEnd(item.clip) * 10) / 10"
+                          :aria-valuemin="Math.round(item.clip.start * 10) / 10"
+                          :aria-valuemax="Math.round((item.clip.duration || clipEnd(item.clip)) * 10) / 10"
+                          @pointerdown.stop="onBlockDown($event, item.clip.id, 'trim-end')"
+                          @keydown.left.prevent.stop="apply(trimClipEnd(project, item.clip.id, clipEnd(item.clip) - 0.1))"
+                          @keydown.right.prevent.stop="apply(trimClipEnd(project, item.clip.id, clipEnd(item.clip) + 0.1))"
+                        ></span>
+                      </div>
+                    </template>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
         </section>
       </div>
 
@@ -686,6 +1128,8 @@ function selectAndLoad(id: string) {
         <p v-else class="muted">Select a clip to change it.</p>
       </SidePanel>
     </div>
+
+    <ContextMenu ref="contextMenu" label="Clip" />
   </section>
 </template>
 
@@ -699,93 +1143,85 @@ function selectAndLoad(id: string) {
 .row-tools {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   padding: 0 16px 10px;
-  border-bottom: 1px solid var(--line);
-}
-.note-info,
-.note-warn {
-  margin: 10px 16px 0;
-  padding: 8px 10px;
-  border-radius: var(--r-s);
-  font-size: 13px;
-}
-.note-info {
-  background: var(--sunken);
-  color: var(--muted);
-}
-.note-warn {
-  background: color-mix(in srgb, var(--warn) 10%, transparent);
-  color: var(--ink);
-  display: flex;
-  align-items: center;
-  gap: 8px;
+  flex-wrap: wrap;
 }
 .work {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 0;
+  grid-template-columns: minmax(0, 1fr) 300px;
+  gap: 12px;
+  padding: 0 16px 16px;
   min-height: 0;
   flex: 1;
 }
 .stage {
   min-width: 0;
   min-height: 0;
-  overflow: auto;
-  padding: 16px;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 12px;
 }
 .player-wrap {
-  background: var(--panel);
+  min-height: 260px;
   border: 1px solid var(--line);
-  border-radius: var(--r-l);
-  min-height: 280px;
+  border-radius: var(--radius);
+  background: var(--paper);
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 12px;
-}
-.empty {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 10px;
-  max-width: 420px;
+  overflow: hidden;
 }
 .player-frame {
   position: relative;
   width: 100%;
+  height: 100%;
+  min-height: 260px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #111;
 }
 .player {
-  display: block;
   width: 100%;
-  max-height: min(46vh, 460px);
-  background: #101613;
-  border-radius: 8px;
+  max-height: 420px;
+  background: #111;
 }
 .title-overlay {
   position: absolute;
-  left: 16px;
-  right: 16px;
-  bottom: 56px;
+  left: 0;
+  right: 0;
+  bottom: 14%;
   display: flex;
   justify-content: center;
   pointer-events: none;
 }
 .title-overlay span {
-  background: rgba(0, 0, 0, 0.58);
+  background: rgba(0, 0, 0, 0.55);
   color: #fff;
   padding: 8px 14px;
   border-radius: 6px;
-  font-size: 18px;
+  font-size: 20px;
+}
+.empty {
+  padding: 24px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  align-items: center;
+}
+.row-gap {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
 }
 .sample {
-  background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: var(--r-m);
-  padding: 12px;
+  border-radius: var(--radius);
+  padding: 10px;
+  background: var(--paper);
 }
 .sample-head {
   display: flex;
@@ -795,100 +1231,239 @@ function selectAndLoad(id: string) {
 }
 .sample-video {
   width: 100%;
-  max-height: 260px;
-  background: #101613;
-  border-radius: 8px;
+  max-height: 220px;
+  background: #111;
 }
 .timeline {
-  background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: var(--r-m);
-  padding: 12px;
+  border-radius: var(--radius);
+  background: var(--paper);
+  min-width: 0;
 }
 .timeline-head {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-bottom: 10px;
+  gap: 12px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
 }
-.timeline-empty {
-  padding: 18px 8px;
-}
-.clips {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  gap: 8px;
-  overflow-x: auto;
-  padding-bottom: 4px;
-}
-.clip {
-  min-width: 180px;
-  max-width: 240px;
-  border: 1px solid var(--line);
-  border-radius: var(--r-s);
-  background: var(--sunken);
-  padding: 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.clip.selected {
-  border-color: var(--focus);
-  box-shadow: 0 0 0 1px var(--focus);
-}
-.clip.current .clip-index {
-  color: var(--accent);
-}
-.clip.missing {
-  opacity: 0.72;
-}
-.clip-main {
+.timeline-title {
   display: flex;
   gap: 10px;
-  align-items: flex-start;
-  text-align: left;
-  background: none;
-  border: 0;
-  padding: 0;
-  color: inherit;
-  font: inherit;
-  cursor: pointer;
-  min-width: 0;
+  align-items: baseline;
 }
-.clip-index {
-  color: var(--muted);
+.zoom {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.zoom-label {
+  min-width: 56px;
+  text-align: center;
   font-size: 12px;
-  min-width: 16px;
 }
-.clip-name {
+.btn.small {
+  min-width: 28px;
+  padding: 4px 8px;
+}
+.timeline-empty {
+  padding: 18px 12px;
+}
+.timeline-scroll {
+  overflow: auto;
+  max-height: 320px;
+}
+.timeline-inner {
+  min-width: 100%;
+  position: relative;
+}
+.ruler {
+  display: flex;
+  min-height: 28px;
+  border-bottom: 1px solid var(--line);
+  position: sticky;
+  top: 0;
+  background: var(--paper);
+  z-index: 2;
+  cursor: pointer;
+}
+.ruler-lane {
+  position: relative;
+  flex: 1;
   min-width: 0;
+}
+.tick {
+  position: absolute;
+  top: 6px;
+  font-size: 11px;
+  color: var(--ink-muted);
+  padding-left: 4px;
+  border-left: 1px solid var(--line);
+  height: 16px;
+  white-space: nowrap;
+}
+.playhead-mark {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 0;
+  border-left: 2px solid var(--accent);
+  z-index: 3;
+}
+.playhead-head {
+  position: absolute;
+  top: 0;
+  left: -5px;
+  width: 10px;
+  height: 10px;
+  background: var(--accent);
+  border-radius: 0 0 2px 2px;
+}
+.tracks {
   display: flex;
   flex-direction: column;
-  gap: 2px;
 }
-.clip-name .name {
+.track-row {
+  display: flex;
+  min-height: 64px;
+  border-bottom: 1px solid var(--line);
+}
+.track-row:last-child {
+  border-bottom: 0;
+}
+.track-label {
+  width: 96px;
+  flex: none;
+  padding: 10px 10px;
+  font-size: 12px;
+  color: var(--ink-muted);
+  border-right: 1px solid var(--line);
+  background: var(--paper);
+  display: flex;
+  align-items: flex-start;
+}
+.track-lane {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 64px;
+  background: var(--paper-2, var(--paper));
+}
+.playhead-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 0;
+  border-left: 2px solid var(--accent);
+  z-index: 2;
+  pointer-events: none;
+}
+.clip-block {
+  position: absolute;
+  top: 8px;
+  bottom: 8px;
+  border: 1px solid var(--line-strong, var(--line));
+  border-radius: 6px;
+  background: var(--surface, var(--paper));
+  display: flex;
+  align-items: stretch;
+  overflow: hidden;
+  cursor: grab;
+  min-width: 24px;
+  user-select: none;
+}
+.clip-block.selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+  z-index: 1;
+}
+.clip-block.missing {
+  opacity: 0.65;
+}
+.clip-block:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.clip-block.dragging {
+  cursor: grabbing;
+}
+.trim-handle {
+  width: 10px;
+  flex: none;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  cursor: ew-resize;
+  position: relative;
+}
+.trim-handle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.trim-handle.left {
+  border-right: 1px solid var(--line);
+}
+.trim-handle.right {
+  border-left: 1px solid var(--line);
+}
+.clip-body {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.clip-thumb {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 18px;
+}
+.thumb-frame {
+  width: 26px;
+  height: 18px;
+  border-radius: 3px;
+  background: var(--paper-3, #ddd);
+  color: var(--ink-muted);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  flex: none;
+}
+.wave {
+  display: flex;
+  align-items: flex-end;
+  gap: 1px;
+  height: 18px;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+}
+.bar {
+  width: 3px;
+  min-height: 2px;
+  background: color-mix(in srgb, var(--accent) 45%, var(--line));
+  border-radius: 1px;
+  flex: none;
+}
+.clip-meta {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+  align-items: baseline;
+}
+.clip-name {
+  font-size: 12px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  font-size: 13px;
+  min-width: 0;
 }
-.meta {
-  font-size: 12px;
-}
-.clip-badges {
-  display: flex;
-  gap: 4px;
-  flex-wrap: wrap;
-}
-.badge {
+.clip-time {
   font-size: 11px;
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: var(--panel);
-  border: 1px solid var(--line);
-  color: var(--muted);
+  color: var(--ink-muted);
+  flex: none;
 }
 .panel-body {
   display: flex;
@@ -896,25 +1471,48 @@ function selectAndLoad(id: string) {
   gap: 12px;
 }
 .clip-file {
-  font-size: 13px;
   word-break: break-word;
+}
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.label {
+  font-size: 12px;
+  color: var(--ink-muted);
 }
 .two {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 8px;
 }
-.row-gap {
+.note-info,
+.note-warn {
+  margin: 0 16px 10px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  font-size: 13px;
+}
+.note-info {
+  background: var(--paper-2, #f5f5f5);
+  color: var(--ink-muted);
+}
+.note-warn {
+  background: #fff7e6;
+  color: #7a4a00;
   display: flex;
   gap: 8px;
-  flex-wrap: wrap;
-}
-.danger-lite {
-  color: var(--danger, #a33);
+  align-items: flex-start;
 }
 @media (max-width: 1100px) {
   .work {
     grid-template-columns: 1fr;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .clip-block {
+    transition: none;
   }
 }
 </style>

@@ -3,11 +3,13 @@ import type { OpenedFile } from '@/bindings/OpenedFile';
 
 export type Transition = 'none' | 'fade' | 'slide';
 export type Tint = 'none' | 'warm' | 'cool' | 'mono' | 'sepia';
+export type ClipKind = 'video' | 'audio' | 'picture' | 'title';
 
 export type Clip = {
   id: string;
   handle: string;
   name: string;
+  kind: ClipKind;
   start: number;
   end: number | null;
   duration: number;
@@ -38,12 +40,23 @@ export function emptyProject(name = 'Video project'): FilmProject {
   return { version: 1, id: makeId(), name, clips: [], selected: null };
 }
 
+function kindOf(file: OpenedFile): ClipKind {
+  const t = file.info?.type;
+  if (t === 'image') return 'picture';
+  if (t === 'media') {
+    const d = file.info?.type === 'media' ? file.info.details : null;
+    if (d && !d.videoTracks && d.audioTracks > 0) return 'audio';
+  }
+  return 'video';
+}
+
 export function clipFromFile(file: OpenedFile): Clip {
   const info = file.info?.type === 'media' ? file.info.details : null;
   return {
     id: makeId(),
     handle: file.handle,
     name: file.name,
+    kind: kindOf(file),
     start: 0,
     end: null,
     duration: info?.duration ?? 0,
@@ -140,6 +153,53 @@ export function clipLength(clip: Clip): number {
   return Math.max(0, clipEnd(clip) - clip.start);
 }
 
+export function splitClip(project: FilmProject, id: string, at: number): FilmProject {
+  const i = project.clips.findIndex((c) => c.id === id);
+  if (i < 0) return project;
+  const clip = project.clips[i]!;
+  const len = clipLength(clip);
+  if (at <= 0.05 || at >= len - 0.05) return project;
+  const cut = clip.start + at;
+  const left: Clip = { ...clip, end: cut };
+  const right: Clip = {
+    ...clip,
+    id: makeId(),
+    start: cut,
+    end: clip.end ?? (clip.duration > 0 ? clip.duration : null),
+  };
+  const clips = [...project.clips];
+  clips.splice(i, 1, left, right);
+  return { ...project, clips, selected: right.id };
+}
+
+export function duplicateClip(project: FilmProject, id: string): FilmProject {
+  const i = project.clips.findIndex((c) => c.id === id);
+  if (i < 0) return project;
+  const copy: Clip = { ...project.clips[i]!, id: makeId() };
+  const clips = [...project.clips];
+  clips.splice(i + 1, 0, copy);
+  return { ...project, clips, selected: copy.id };
+}
+
+export function trimClipStart(project: FilmProject, id: string, start: number): FilmProject {
+  const clip = project.clips.find((c) => c.id === id);
+  if (!clip) return project;
+  const end = clipEnd(clip);
+  const next = Math.max(0, Math.min(start, end - 0.05));
+  if (next === clip.start) return project;
+  return updateClip(project, id, { start: next });
+}
+
+export function trimClipEnd(project: FilmProject, id: string, end: number): FilmProject {
+  const clip = project.clips.find((c) => c.id === id);
+  if (!clip) return project;
+  const limit = clip.duration > 0 ? clip.duration : end;
+  const next = Math.max(clip.start + 0.05, Math.min(end, limit));
+  const value = clip.duration > 0 && Math.abs(next - clip.duration) < 0.01 ? null : next;
+  if (value === clip.end) return project;
+  return updateClip(project, id, { end: value });
+}
+
 const KEY = 'quirehut.film.project';
 const DRAFT = 'quirehut.film.draft';
 
@@ -160,12 +220,17 @@ export function saveDraft(project: FilmProject): void {
   }
 }
 
+function readKind(v: unknown): ClipKind {
+  return v === 'audio' || v === 'picture' || v === 'title' || v === 'video' ? v : 'video';
+}
+
 export function loadProject(): FilmProject | null {
   try {
     const raw = localStorage.getItem(DRAFT) ?? localStorage.getItem(KEY);
     if (!raw) return null;
     const v = JSON.parse(raw) as FilmProject;
     if (!v || v.version !== 1 || !Array.isArray(v.clips)) return null;
+    v.clips = v.clips.map((c) => ({ ...c, kind: readKind((c as { kind?: unknown }).kind) }));
     return v;
   } catch {
     return null;
