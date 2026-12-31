@@ -216,6 +216,21 @@ impl Broker {
     }
 }
 
+/// A file that a person takes out of the history leaves this list too.
+pub(crate) fn forget(config: &Path, path: &Path) -> Result<()> {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let mut days = load(config);
+    let count = |days: &[Day]| days.iter().map(|d| d.tabs.len()).sum::<usize>();
+    let before = count(&days);
+    for d in &mut days {
+        d.tabs.retain(|t| t.path.as_deref() != Some(path));
+    }
+    if count(&days) == before {
+        return Ok(());
+    }
+    write(&config.join(FILE), &days)
+}
+
 pub(crate) fn clear(config: &Path) -> Result<()> {
     let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
     crate::sheet::kept::remove(&config.join(FILE))

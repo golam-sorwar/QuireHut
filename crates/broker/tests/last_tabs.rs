@@ -39,7 +39,9 @@ struct App {
     dir: tempfile::TempDir,
 }
 fn app() -> App {
-    let dir = tempfile::tempdir().unwrap();
+    app_in(tempfile::tempdir().unwrap())
+}
+fn app_in(dir: tempfile::TempDir) -> App {
     let files = Arc::new(Files::default());
     let places = Places {
         worker: Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -152,6 +154,41 @@ fn private_and_unsaved_work_unknown_handles_and_too_many_tabs_stay_out() {
     let many = a.list("2027-01-31");
     assert_eq!((many.len(), many[0]["title"].as_str().unwrap().len()), (50, 255));
     assert!(a.keep("tomorrow", json!([])).is_err());
+}
+
+#[test]
+fn a_file_taken_out_of_the_history_leaves_the_list_and_one_stuck_file_keeps_no_other() {
+    let a = app();
+    let (gone, stays) = (a.file("private.md"), a.file("report.pdf"));
+    a.call(json!({"do":"markdown","ask":{"act":"open","handle":gone}}))
+        .unwrap();
+    a.keep("2027-01-30", json!([doc(&gone), doc(&stays)])).unwrap();
+    let history = a.call(json!({"do":"history"})).unwrap();
+    let entry = history
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["name"] == "private.md")
+        .unwrap();
+    a.call(json!({"do":"forgetHistory","id":entry["id"]})).unwrap();
+    assert!(!std::fs::read_to_string(a.stored()).unwrap().contains("private.md"));
+    assert_eq!(titles(&a.list("2027-01-31")), ["report.pdf"]);
+
+    // A folder cannot be removed like a file. The error is told, and the rest goes all the same.
+    let stuck = a.dir.path().join("config/linked-data.json");
+    std::fs::create_dir(&stuck).unwrap();
+    assert!(a.call(json!({"do":"clearHistory"})).is_err());
+    assert!(!a.stored().exists());
+    std::fs::remove_dir(&stuck).unwrap();
+
+    // What stayed behind when the history was turned off goes at the next start.
+    a.set(false);
+    std::fs::write(a.stored(), "[]").unwrap();
+    let App { b, dir, .. } = a;
+    b.close();
+    drop(b);
+    let a = app_in(dir);
+    assert!(!a.stored().exists());
 }
 
 #[test]

@@ -416,6 +416,10 @@ impl Broker {
         let _ = ff_jobs::process::ADDED_FONTS.set(b.fonts());
         // Another program may hold the mailbox. Only the Email Sandbox needs it, so everything else starts without it.
         let _ = b.mail();
+        // What could not be removed when the history was turned off goes now.
+        if !b.keep_note_recents() {
+            let _ = b.clear_remembered();
+        }
         let w = Arc::downgrade(&b);
         std::thread::spawn(move || watch::run(w));
         let w = Arc::downgrade(&b);
@@ -539,6 +543,16 @@ impl Broker {
     }
     pub(crate) fn keep_note_recents(&self) -> bool {
         self.lock().settings.keep_recents
+    }
+    /// Removes the private lists that go with the history. One that cannot be removed does not keep the others.
+    fn clear_remembered(&self) -> Result<()> {
+        let all = [
+            self.clear_note_recents(),
+            crate::linked_data::clear(self.config()),
+            crate::last_tabs::clear(self.config()),
+            crate::sheet::kept::clear(self.config()),
+        ];
+        all.into_iter().collect()
     }
     pub fn keeps_unsaved(&self) -> bool {
         self.lock().settings.keep_unsaved
@@ -3814,10 +3828,7 @@ impl Broker {
                 drop(drafts);
                 drop(articles);
                 if previous.keep_recents && !settings.keep_recents {
-                    self.clear_note_recents()?;
-                    crate::linked_data::clear(self.config())?;
-                    crate::last_tabs::clear(self.config())?;
-                    crate::sheet::kept::clear(self.config())?;
+                    self.clear_remembered()?;
                 }
                 self.shell.emit(Event::SettingsChanged(settings));
                 done()
@@ -3877,17 +3888,19 @@ impl Broker {
             }
             Command::History => to_json(self.history.list(|p| self.add(vec![p]).pop())),
             Command::ForgetHistory { id } => {
-                self.history.forget(&id);
+                if let Some(path) = self.history.forget(&id) {
+                    crate::last_tabs::forget(self.config(), &path)?;
+                }
                 done()
             }
             Command::ClearHistory => {
-                self.clear_note_recents()?;
-                self.api_history.clear()?;
-                self.reading.clear_tables()?;
-                crate::linked_data::clear(self.config())?;
-                crate::last_tabs::clear(self.config())?;
-                crate::sheet::kept::clear(self.config())?;
                 self.history.clear();
+                let others = [
+                    self.api_history.clear(),
+                    self.reading.clear_tables(),
+                    self.clear_remembered(),
+                ];
+                others.into_iter().collect::<Result<()>>()?;
                 done()
             }
             Command::EarlierPlaces { handle } => {

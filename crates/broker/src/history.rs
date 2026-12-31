@@ -274,12 +274,15 @@ impl History {
         }
     }
 
-    pub fn forget(&self, id: &str) {
+    /// Takes out one file and says which it was.
+    pub fn forget(&self, id: &str) -> Option<PathBuf> {
         let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
         *self.pending.lock().unwrap_or_else(|e| e.into_inner()) = Pending::default();
         let mut v = self.load();
+        let gone = v.iter().find(|e| e.id == id).map(|e| e.path.clone());
         v.retain(|e| e.id != id);
         self.store(&v);
+        gone
     }
     pub fn clear(&self) {
         let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
