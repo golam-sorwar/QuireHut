@@ -46,6 +46,8 @@ pub(crate) use structure::{
 #[cfg(test)]
 mod advanced_tests;
 #[cfg(test)]
+mod excel_tests;
+#[cfg(test)]
 mod foreign_tests;
 #[cfg(test)]
 mod picture_tests;

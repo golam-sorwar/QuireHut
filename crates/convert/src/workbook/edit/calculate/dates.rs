@@ -227,7 +227,7 @@ pub(super) fn compute(name: &str, a: &[Input], late: bool) -> Result<Data> {
             };
             match parse_date_text(t, late) {
                 Ok(d) => num(d),
-                Err(_) => Ok(Data::Fault("#VALUE!")),
+                Err(_) => Ok(super::data::refused(t)),
             }
         }
         "ISOWEEKNUM" if a.len() == 1 => {

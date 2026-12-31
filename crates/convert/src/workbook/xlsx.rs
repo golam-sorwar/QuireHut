@@ -143,6 +143,8 @@ pub(super) struct Layout {
     formula_ranges: Vec<[usize; 4]>,
     /// Cells whose formula is also that of others, which only point to it.
     masters: HashSet<(usize, usize)>,
+    /// Cells with an array formula that gives a single result.
+    pub(super) arrays: HashSet<(usize, usize)>,
     kept: Kept,
     incomplete_ranges: bool,
 }
@@ -1091,7 +1093,11 @@ fn worksheet(input: impl Read, s: &mut Store, layout: &mut Layout, strings: &[Sp
                 match at("t") {
                     Some("shared") => cell.shared_index = integer("si")?,
                     Some("array" | "dataTable") => match at("ref").and_then(xlsx::area) {
-                        Some([a, b, c, d]) if a == c && b == d && a + 1 == row && b + 1 == col => {}
+                        Some([a, b, c, d]) if a == c && b == d && a + 1 == row && b + 1 == col => {
+                            if layout.arrays.len() < 100_000 && at("t") == Some("array") {
+                                layout.arrays.insert((a, b));
+                            }
+                        }
                         Some(area) if layout.formula_ranges.len() < 100_000 => {
                             layout.formula_ranges.push(area.map(|n| n + 1));
                         }

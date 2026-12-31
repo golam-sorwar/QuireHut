@@ -956,7 +956,7 @@ impl Store {
     fn spilled(&self, row: usize, col: usize) -> bool {
         let at = (self.source_row(row), col + 1);
         let inside = |(from, to): (&(usize, usize), &(usize, usize))| {
-            (from.0..=to.0).contains(&at.0) && (from.1..=to.1).contains(&at.1)
+            from != to && (from.0..=to.0).contains(&at.0) && (from.1..=to.1).contains(&at.1)
         };
         self.spill_ends.iter().any(inside)
     }

@@ -128,6 +128,11 @@ pub(super) fn compute(name: &str, args: &[Input]) -> Result<Input> {
             for i in 0..list.items.len() {
                 let j = if direction < 0 { list.items.len() - 1 - i } else { i };
                 let item = &list.items[j];
+                if let (Some(x), Some(y)) = (item.numeric(), key.numeric()) {
+                    if data::near(x, y) {
+                        return Err(ranges::unsure());
+                    }
+                }
                 match item.order(key) {
                     Ordering::Equal => {
                         best = Some(j);

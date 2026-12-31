@@ -98,9 +98,10 @@ impl Page<'_> {
             return None;
         }
         self.visiting.insert(*at);
-        let old = std::mem::replace(&mut self.at, *at);
+        let old = (self.at, self.ranges);
+        (self.at, self.ranges) = (*at, Ranges::Whole);
         let found = self.parse(formula);
-        self.at = old;
+        (self.at, self.ranges) = old;
         self.visiting.remove(at);
         let input = found.ok().filter(|i| i.blanks == 0)?;
         let width = end.1 + 1 - at.1;

@@ -36,7 +36,7 @@ fn binary(lhs: Input, op: &str, rhs: Input) -> Result<Input> {
                     })
                 }
                 "&" => {
-                    let t = a.label() + &b.label();
+                    let t = a.words() + &b.words();
                     cost += t.len();
                     if cost > SIZE {
                         return Err(large());
@@ -52,13 +52,13 @@ fn binary(lhs: Input, op: &str, rhs: Input) -> Result<Input> {
                         "^" => Action::Power,
                         _ => return Err(bad()),
                     };
-                    match (a.number(), b.number()) {
+                    match (a.amount(), b.amount()) {
                         (Ok(x), Ok(y)) => match action.apply(&[x, y]) {
                             Ok(n) => Data::Num(n),
                             Err(_) if op == "/" && y == 0. => Data::Fault("#DIV/0!"),
                             Err(_) => Data::Fault("#NUM!"),
                         },
-                        _ => Data::Fault("#VALUE!"),
+                        (Err(fault), _) | (_, Err(fault)) => fault,
                     }
                 }
             }
@@ -77,7 +77,7 @@ impl Parser<'_, '_, '_> {
         loop {
             self.trim();
             if self.accept('%') {
-                value = binary(value, "/", Input::one(Data::Num(100.)))?;
+                value = self.combine(value, "/", Input::one(Data::Num(100.)))?;
                 continue;
             }
             let Some((op, level)) = [
@@ -103,7 +103,18 @@ impl Parser<'_, '_, '_> {
             }
             self.src = &self.src[op.len()..];
             let right = self.typed(level + 1, depth + 1)?;
-            value = binary(value, op, right)?;
+            let last = depth == 0 && matches!(op, "+" | "-") && self.src.trim().is_empty();
+            let large = last.then(|| {
+                let of = |v: &Input| v.items.first().and_then(Data::numeric).map_or(0., f64::abs);
+                of(&value).max(of(&right))
+            });
+            value = self.combine(value, op, right)?;
+            // Excel gives zero when the last step of a formula leaves only the error of binary numbers.
+            if let (Some(large), [Data::Num(n)]) = (large, value.items.as_mut_slice()) {
+                if n.abs() <= large * 4. * f64::EPSILON {
+                    *n = 0.;
+                }
+            }
         }
         Ok(value)
     }
@@ -117,10 +128,12 @@ impl Parser<'_, '_, '_> {
             return Ok(v);
         }
         if self.accept('-') {
-            return binary(Input::one(Data::Num(0.)), "-", self.typed(6, depth + 1)?);
+            let value = self.typed(6, depth + 1)?;
+            return self.combine(Input::one(Data::Num(0.)), "-", value);
         }
         if self.accept('+') {
-            return binary(Input::one(Data::Num(0.)), "+", self.typed(6, depth + 1)?);
+            let value = self.typed(6, depth + 1)?;
+            return self.combine(Input::one(Data::Num(0.)), "+", value);
         }
         if self.accept('"') {
             let mut s = String::new();
@@ -297,7 +310,45 @@ impl Parser<'_, '_, '_> {
         }
         self.page.region(sheet, at, h, w, false)
     }
+    /// An operator between two values. With a range an ordinary formula takes only the cell on its own row, which is not
+    /// done here.
+    fn combine(&mut self, a: Input, op: &str, b: Input) -> Result<Input> {
+        if a.items.len() > 1 || b.items.len() > 1 {
+            match self.page.ranges {
+                Ranges::Whole => {}
+                Ranges::Typed => self.page.ranged = true,
+                Ranges::No => {
+                    return Err(FfError::invalid(
+                        "It calculates with whole ranges outside an array formula.",
+                    ))
+                }
+            }
+        }
+        if a.blanks > 0 || b.blanks > 0 {
+            // The empty cells below the data have to give nothing too, as they are not looked at one by one.
+            let below = |v: &Input| match v.blanks {
+                0 if v.items.len() == 1 => Some(v.clone()),
+                0 => None,
+                _ => Some(Input::one(Data::Empty)),
+            };
+            let rest = binary(below(&a).ok_or_else(bad)?, op, below(&b).ok_or_else(bad)?)?;
+            if !matches!(rest.items[..], [Data::Num(0.) | Data::Bool(false)]) {
+                return Err(large());
+            }
+        }
+        binary(a, op, b)
+    }
+    /// These functions work with whole ranges also in an ordinary formula.
     fn call(&mut self, name: &str, depth: usize) -> Result<Input> {
+        let before = self.page.ranges;
+        if matches!(name, "SUMPRODUCT" | "LOOKUP" | "FILTER" | "SORT" | "UNIQUE") {
+            self.page.ranges = Ranges::Whole;
+        }
+        let result = self.called(name, depth);
+        self.page.ranges = before;
+        result
+    }
+    fn called(&mut self, name: &str, depth: usize) -> Result<Input> {
         if depth >= 24 {
             return Err(large());
         }

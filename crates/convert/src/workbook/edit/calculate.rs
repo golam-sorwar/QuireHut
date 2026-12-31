@@ -23,16 +23,33 @@ struct Values {
     blocked: HashSet<Coord>,
     /// Formulas that fill several cells, with the first and the last of them.
     arrays: Vec<(Coord, Coord, String)>,
+    /// Array formulas with a single result. They stand among the other formulas.
+    single: HashSet<Coord>,
     /// The cells that such a formula fills besides its own. They have a value and no formula.
     filled: HashSet<Coord>,
     /// There are too many of these cells to know them all.
     wide: bool,
     hidden: HashSet<usize>,
+    /// The first and the last row of each filter that hides some of them.
+    filters: Vec<(usize, usize)>,
+    /// A table may have such a filter, but nobody looked.
+    unsure: bool,
     last_row: usize,
     last_col: usize,
 }
+/// What an operator may do with a whole range.
+#[derive(Clone, Copy, PartialEq)]
+enum Ranges {
+    No,
+    Whole,
+    /// Somebody types the formula, and it is written as an array formula when it needs one.
+    Typed,
+}
 fn bad() -> FfError {
     FfError::invalid("Check the formula, its arguments and its cell references.")
+}
+fn unclear() -> FfError {
+    FfError::invalid("It uses a text that can be a date, a time or an amount, depending on the country.")
 }
 pub(super) fn import_strings(book: &mut Book) -> Result<Vec<String>> {
     let Some(path) = book
@@ -84,6 +101,7 @@ fn read(xml: &str, strings: &[String], late: bool) -> Result<Values> {
                         && !text.is_empty()
                     {
                         v.formulas.insert(pos, text);
+                        v.single.insert(pos);
                     } else {
                         v.blocked.insert(pos);
                         match room.checked_sub((c - a + 1).saturating_mul(d - b + 1)) {
@@ -129,10 +147,18 @@ fn read(xml: &str, strings: &[String], late: bool) -> Result<Values> {
             }
         }
     }
+    v.filters.extend(filter_rows(d.root_element()));
+    v.unsure = d.root_element().kid("tableParts").is_some();
     v.blocked.extend(&v.filled);
     v.last_row = row;
     v.last_col = max_col;
     Ok(v)
+}
+/// The rows of a filter that leaves some of them out.
+fn filter_rows(root: El) -> Option<(usize, usize)> {
+    let filter = root.kid("autoFilter").filter(|f| f.kid("filterColumn").is_some())?;
+    let [top, _, bottom, _] = filter.at("ref").and_then(crate::builtin::xlsx::area)?;
+    Some((top + 1, bottom + 1))
 }
 struct Page<'a> {
     values: &'a Values,
@@ -150,6 +176,9 @@ struct Page<'a> {
     spills: BTreeMap<Coord, Coord>,
     children: HashMap<Coord, Data>,
     rewritten: Option<&'a HashSet<Coord>>,
+    ranges: Ranges,
+    /// The formula that was typed needed whole ranges.
+    ranged: bool,
     /// Every formula is checked alone, against the saved results of all other cells.
     saved: bool,
     /// Results of all sheets that are certain already.
@@ -180,6 +209,8 @@ impl<'a> Page<'a> {
             spills: BTreeMap::new(),
             children: HashMap::new(),
             rewritten: None,
+            ranges: Ranges::No,
+            ranged: false,
             saved: false,
             settled: None,
         }
@@ -215,10 +246,13 @@ impl<'a> Page<'a> {
             .filter(|e| self.local(sheet) && e.kind.as_deref() == Some("formula"))
             .map(|e| &e.value)
             .or_else(|| v.formulas.get(&at));
-        Ok(
-            hidden && (v.hidden.contains(&at.0) || self.store.is_some_and(|s| s.hides_row(at.0)))
-                || f.is_some_and(|s| s.to_ascii_uppercase().contains("SUBTOTAL(")),
-        )
+        let out = v.hidden.contains(&at.0) || self.store.is_some_and(|s| s.hides_row(at.0));
+        // A row that a filter hides never counts, and one that a person hid only for some codes.
+        let filtered = v.filters.iter().any(|(top, bottom)| (top..=bottom).contains(&&at.0));
+        if out && !hidden && !filtered && v.unsure {
+            return Err(FfError::invalid("A filter may hide some of its rows."));
+        }
+        Ok(out && (hidden || filtered) || f.is_some_and(|s| s.to_ascii_uppercase().contains("SUBTOTAL(")))
     }
     fn region(&mut self, sheet: &str, at: Coord, height: usize, width: usize, whole: bool) -> Result<Input> {
         if at.0 == 0
@@ -324,9 +358,19 @@ impl<'a> Page<'a> {
                 address(at)
             )));
         }
-        let old = std::mem::replace(&mut self.at, at);
+        let typed = e.is_some_and(|e| e.kind.is_some());
+        let ranges = if typed {
+            Ranges::Typed
+        } else if self.values.single.contains(&at) {
+            Ranges::Whole
+        } else {
+            Ranges::No
+        };
+        let old = (self.at, self.ranges, self.ranged);
+        (self.at, self.ranges, self.ranged) = (at, ranges, false);
         let result = self.parse(expr);
-        self.at = old;
+        let ranged = self.ranged;
+        (self.at, self.ranges, self.ranged) = old;
         self.visiting.remove(&at);
         let input = result?;
         if input.items.len() > 1 || input.blanks > 0 {
@@ -360,6 +404,9 @@ impl<'a> Page<'a> {
             }
             self.children.extend(cells);
             self.spills.insert(at, end);
+        } else if ranged {
+            // A single result, but only an array formula gives it.
+            self.spills.insert(at, at);
         }
         let first = input.items.into_iter().next().ok_or_else(bad)?;
         let value = if first == Data::Empty { Data::Num(0.) } else { first };
@@ -374,6 +421,9 @@ impl<'a> Page<'a> {
         let v = p.typed(0, 0)?;
         if !p.src.trim().is_empty() {
             return Err(bad());
+        }
+        if v.unclear() {
+            return Err(unclear());
         }
         Ok(v)
     }
@@ -615,7 +665,13 @@ pub(super) fn evaluate(
     run_page(page)
 }
 pub(super) fn store(s: &Store, edits: &BTreeMap<Coord, Edit>) -> Result<Value> {
-    let mut values = Values::default();
+    // The filter of the sheet can also be only an order.
+    let views = s.excel.as_ref().map(|l| &l.aside.views);
+    let unsure = views.is_some_and(|v| v.tables || v.filter.as_ref().is_some_and(|f| f.1));
+    let mut values = Values {
+        unsure,
+        ..Values::default()
+    };
     let other = HashMap::new();
     let empty_names = HashMap::new();
     let names = s.excel.as_ref().map_or(&empty_names, |l| &l.names);
@@ -664,6 +720,12 @@ pub(super) fn store(s: &Store, edits: &BTreeMap<Coord, Edit>) -> Result<Value> {
         if let Some(expr) = c.formula {
             let at = (s.source_row(row), col + 1);
             values.formulas.insert(at, expr.trim_start_matches('=').to_string());
+            if s.excel
+                .as_ref()
+                .is_some_and(|l| l.arrays.contains(&(orig_row, orig_col)))
+            {
+                values.single.insert(at);
+            }
             let value = match c.kind {
                 SheetKind::Number | SheetKind::Date => c.raw.parse().ok().map(Data::Num),
                 SheetKind::Text => Some(Data::Text(c.raw)),
