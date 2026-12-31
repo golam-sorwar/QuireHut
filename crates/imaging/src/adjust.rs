@@ -269,6 +269,38 @@ pub fn denoise_only(pic: &mut Picture, amount: f32) -> Result<()> {
     pic.map(|img| Ok(denoise(img, amount / 100.0)))
 }
 
+/// A 3D colour table of the global tone and colour part of an adjustment, in CUBE format.
+/// Position effects (vignette) and local effects (highlights, shadows, clarity, grain) are not in it.
+pub fn cube(a: &Adjust, size: u8) -> Result<String> {
+    let size = size.clamp(2, 64) as usize;
+    let f = [channel(a, 0)?, channel(a, 1)?, channel(a, 2)?];
+    let (sat, vib) = (1.0 + a.saturation / 100.0, a.vibrance / 100.0);
+    let fade = (a.fade / 100.0).clamp(0.0, 1.0) * 0.35;
+    let mix = |p: [f32; 3]| {
+        let l = 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2];
+        if a.grayscale {
+            return [l; 3];
+        }
+        let spread = p[0].max(p[1]).max(p[2]) - p[0].min(p[1]).min(p[2]);
+        let s = sat * (1.0 + vib * (1.0 - spread));
+        p.map(|v| (l + (v - l) * s).clamp(0.0, 1.0))
+    };
+    let mut out = format!("TITLE \"QuireHut\"\nLUT_3D_SIZE {size}\nDOMAIN_MIN 0.0 0.0 0.0\nDOMAIN_MAX 1.0 1.0 1.0\n");
+    let denom = (size - 1) as f32;
+    for b in 0..size {
+        for g in 0..size {
+            for r in 0..size {
+                let mut p = mix([f[0](r as f32 / denom), f[1](g as f32 / denom), f[2](b as f32 / denom)]);
+                if fade > 0.0 {
+                    p = p.map(|v| fade + v * (1.0 - fade));
+                }
+                out.push_str(&format!("{:.6} {:.6} {:.6}\n", p[0], p[1], p[2]));
+            }
+        }
+    }
+    Ok(out)
+}
+
 fn adjust_impl(pic: &mut Picture, a: &Adjust, run_denoise: bool) -> Result<()> {
     let ranges = [
         (a.exposure, 3.0),

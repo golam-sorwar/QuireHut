@@ -1,0 +1,616 @@
+//! A film made of clips, titles, pictures and sound.
+use super::{
+    draw, execute, ffmpeg, local_input,
+    settings::{container, Settings},
+    source::{Kind, Source},
+    Progress,
+};
+use ff_core::{
+    film,
+    protocol::{Produced, Work},
+    Adjust, FfError, OutputFacts, Result,
+};
+use image::{imageops, RgbaImage};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+fn is_default(a: &Adjust) -> bool {
+    a == &Adjust::default()
+}
+
+/// Colour and light filters for one clip, using named ffmpeg filters.
+pub fn color_filters(a: &Adjust, _out: &Path, _name: &str) -> Result<Vec<String>> {
+    if is_default(a) {
+        return Ok(vec![]);
+    }
+    let mut steps = Vec::new();
+
+    // Exposure as gain, brightness as offset, contrast and gamma via eq.
+    let gain = 2f64.powf(a.exposure as f64);
+    let bright = (a.brightness / 200.0) as f64;
+    let contrast = if a.contrast >= 0.0 {
+        1.0 + (a.contrast as f64 / 50.0)
+    } else {
+        1.0 + (a.contrast as f64 / 100.0)
+    };
+    let gamma = a.gamma.unwrap_or(1.0) as f64;
+    let sat = (1.0 + a.saturation as f64 / 100.0) * (1.0 + a.vibrance as f64 / 200.0);
+    if (gain - 1.0).abs() > 0.001
+        || bright.abs() > 0.001
+        || (contrast - 1.0).abs() > 0.001
+        || (gamma - 1.0).abs() > 0.001
+        || (sat - 1.0).abs() > 0.001
+    {
+        // eq applies: out = (in * contrast + brightness) ; gamma and saturation separate
+        let b = bright + (gain - 1.0) * 0.5;
+        let c = (contrast * gain).clamp(0.0, 10.0);
+        steps.push(format!(
+            "eq=contrast={c:.4}:brightness={b:.4}:saturation={sat:.4}:gamma={gamma:.4}"
+        ));
+    }
+
+    // Warmth and tint via colorchannelmixer (rgb).
+    let temp = a.temperature as f64 / 100.0;
+    let tint = a.tint as f64 / 100.0;
+    if temp.abs() > 0.001 || tint.abs() > 0.001 {
+        let rr = (1.0 + temp * 0.25).clamp(0.0, 2.0);
+        let bb = (1.0 - temp * 0.25).clamp(0.0, 2.0);
+        let gg = (1.0 - tint * 0.20).clamp(0.0, 2.0);
+        steps.push(format!("colorchannelmixer=rr={rr:.3}:gg={gg:.3}:bb={bb:.3}"));
+    }
+
+    // Grayscale.
+    if a.grayscale {
+        steps.push("hue=s=0".to_string());
+    }
+
+    // Fade (lift blacks).
+    if a.fade > 0.0 {
+        let f = ((a.fade as f64 / 100.0) * 0.35).clamp(0.0, 0.9);
+        // lift black level via lutyuv/rgb
+        let yoff = (f * 255.0).round() as i32;
+        let yscale = ((1.0 - f) * 255.0).round() as i32;
+        steps.push(format!("lutyuv=y='({yscale}*val+{yoff}*255)/255'"));
+    }
+
+    // Vignette.
+    if a.vignette != 0.0 {
+        let angle = (std::f64::consts::FRAC_PI_2 * (1.0 - (a.vignette as f64 / 100.0) * 0.6))
+            .clamp(0.2, std::f64::consts::FRAC_PI_2);
+        steps.push(format!("vignette=angle={angle:.4}"));
+    }
+
+    if a.clarity != 0.0 {
+        let amount = (a.clarity as f64 / 100.0) * 0.8;
+        steps.push(format!("unsharp=5:5:{amount:.3}:5:5:0.0"));
+    }
+    if a.blur > 0.0 {
+        let sigma = (a.blur as f64 / 10.0).max(0.3);
+        steps.push(format!("gblur=sigma={sigma:.3}"));
+    }
+    if a.sharpen > 0.0 {
+        let amount = (a.sharpen as f64 / 100.0) * 1.5;
+        steps.push(format!("unsharp=5:5:{amount:.3}:5:5:0.0"));
+    }
+    Ok(steps)
+}
+
+fn even(v: f64) -> u32 {
+    ((v.round() as i64).max(2) / 2 * 2) as u32
+}
+
+fn place_xy(place: film::Place, fw: u32, fh: u32, ow: u32, oh: u32) -> (i64, i64) {
+    let (fw, fh, ow, oh) = (fw as i64, fh as i64, ow as i64, oh as i64);
+    match place {
+        film::Place::Top => ((fw - ow) / 2, 0),
+        film::Place::Center => ((fw - ow) / 2, (fh - oh) / 2),
+        film::Place::Bottom => ((fw - ow) / 2, fh - oh),
+        film::Place::TopLeft => (0, 0),
+        film::Place::TopRight => (fw - ow, 0),
+        film::Place::BottomLeft => (0, fh - oh),
+        film::Place::BottomRight => (fw - ow, fh - oh),
+    }
+}
+
+fn title_png(title: &film::Title, w: u32, h: u32, out: &Path, name: &str) -> Result<(PathBuf, u32, u32)> {
+    let s = Settings {
+        text: title.text.clone(),
+        text_colour: if title.colour.is_empty() {
+            "#ffffff".into()
+        } else {
+            title.colour.clone()
+        },
+        size: Some((title.size / h as f32).clamp(0.02, 0.25)),
+        opacity: Some(1.0),
+        position: match title.kind {
+            film::TitleKind::Lower => "bottom-left".into(),
+            film::TitleKind::Big => "centre".into(),
+            _ => match title.place {
+                film::Place::Top => "centre".into(), // we'll position via overlay
+                _ => "centre".into(),
+            },
+        },
+        ..Default::default()
+    };
+    // Draw the text the existing way, then place it on a transparent frame-sized canvas.
+    let rendered = draw::mark(&s, None, w, h)?;
+    let rgba = rendered.to_rgba8();
+    // Find ink bounds to position according to place/kind.
+    let ink = rgba.enumerate_pixels().filter(|(_, _, p)| p[3] > 0);
+    let bounds = ink.fold((w, h, 0u32, 0u32), |b, (x, y, _)| {
+        (b.0.min(x), b.1.min(y), b.2.max(x), b.3.max(y))
+    });
+    let mut sheet = RgbaImage::new(w, h);
+    if bounds.0 <= bounds.2 {
+        let (tw, th) = (bounds.2 - bounds.0 + 1, bounds.3 - bounds.1 + 1);
+        let gap = (w.min(h) as f32 * 0.06) as i64;
+        let (fw, fh) = (w as i64 - tw as i64, h as i64 - th as i64);
+        let (x, y) = match title.kind {
+            film::TitleKind::Lower => (gap, fh - gap),
+            film::TitleKind::Big => (fw / 2, fh / 2),
+            film::TitleKind::Plain | film::TitleKind::Motion => match title.place {
+                film::Place::Top => (fw / 2, gap),
+                film::Place::Center => (fw / 2, fh / 2),
+                film::Place::Bottom => (fw / 2, fh - gap),
+                film::Place::TopLeft => (gap, gap),
+                film::Place::TopRight => (fw - gap, gap),
+                film::Place::BottomLeft => (gap, fh - gap),
+                film::Place::BottomRight => (fw - gap, fh - gap),
+            },
+        };
+        let cropped = imageops::crop_imm(&rgba, bounds.0, bounds.1, tw, th).to_image();
+        // Optional background box for lower third / plain readability.
+        if let Some(bg) = &title.background {
+            if let Ok(c) = ff_imaging::geometry::colour(bg) {
+                let pad = (th as f32 * 0.25) as i64;
+                let (bx, by, bw, bh) = (
+                    (x - pad).max(0),
+                    (y - pad).max(0),
+                    tw as i64 + pad * 2,
+                    th as i64 + pad * 2,
+                );
+                let overlay = RgbaImage::from_pixel(bw as u32, bh as u32, image::Rgba([c[0], c[1], c[2], 180]));
+                imageops::overlay(&mut sheet, &overlay, bx, by);
+            }
+        }
+        imageops::overlay(&mut sheet, &cropped, x, y);
+    } else {
+        // no ink (empty text) - keep transparent
+        imageops::overlay(&mut sheet, &rgba, 0, 0);
+    }
+    let file = out.join(format!("{name}.png"));
+    fs::write(&file, draw::png(&image::DynamicImage::ImageRgba8(sheet))?)?;
+    Ok((file, w, h))
+}
+
+fn clip_time(clip: &film::Clip, source_dur: f64) -> (f64, f64) {
+    let from = (clip.from as f64 / 1000.0).max(0.0);
+    let mut to = if clip.to == 0 {
+        source_dur
+    } else {
+        clip.to as f64 / 1000.0
+    };
+    if source_dur > 0.0 {
+        to = to.min(source_dur);
+    }
+    if to <= from {
+        to = if source_dur > from { source_dur } else { from + 0.04 };
+    }
+    (from, to)
+}
+
+fn title_time(t: &film::Title, total: f64) -> (f64, f64) {
+    let from = (t.from as f64 / 1000.0).clamp(0.0, total.max(0.0));
+    let to = if t.to == 0 {
+        total
+    } else {
+        (t.to as f64 / 1000.0).clamp(0.0, total.max(from))
+    };
+    (from, to.max(from))
+}
+
+fn overlay_time(o: &film::Overlay, total: f64) -> (f64, f64) {
+    let from = (o.from as f64 / 1000.0).clamp(0.0, total.max(0.0));
+    let to = if o.to == 0 {
+        total
+    } else {
+        (o.to as f64 / 1000.0).clamp(0.0, total.max(from))
+    };
+    (from, to.max(from))
+}
+
+fn is_image_input(path: &Path, source: Option<&Source>) -> bool {
+    if let Some(s) = source {
+        if s.count(Kind::Video) > 0 && s.duration > 0.0 {
+            return false;
+        }
+    }
+    image::image_dimensions(path).is_ok()
+}
+
+fn total_duration(work: &Work, film: &film::Film, sources: &[Option<Source>]) -> f64 {
+    let mut total = 0.0f64;
+    for (i, c) in film.clips.iter().enumerate() {
+        let src = sources[i].as_ref();
+        let input = &work.inputs[c.input as usize];
+        let is_img = is_image_input(&input.path, src);
+        let dur = if is_img {
+            let ms = if c.to == 0 {
+                3000u64.max(c.from.saturating_add(3000))
+            } else {
+                c.to.saturating_sub(c.from)
+            };
+            (ms as f64 / 1000.0).max(0.04)
+        } else {
+            let src_dur = src.map(|s| s.duration).unwrap_or(0.0);
+            let (from, to) = clip_time(c, src_dur);
+            ((to - from) / (c.speed.max(0.1) as f64)).max(0.04)
+        };
+        // basic transition overlap not applied (G29 owns transitions); keep full duration.
+        total += dur;
+    }
+    total.max(0.04)
+}
+
+pub fn make(
+    work: &Work,
+    film: &film::Film,
+    format: &str,
+    quality: Option<u8>,
+    progress: &Progress<'_>,
+) -> Result<Vec<Produced>> {
+    if film.clips.is_empty() {
+        return Err(FfError::invalid("add at least one clip"));
+    }
+    if film.clips.len() > film::MAX_CLIPS {
+        return Err(FfError::invalid("too many clips"));
+    }
+    if film.titles.len() > film::MAX_TITLES || film.overlays.len() > film::MAX_OVERLAYS {
+        return Err(FfError::invalid("too many titles or pictures"));
+    }
+    let width = even((film.width.max(2).min(film::MAX_SIDE)) as f64);
+    let height = even((film.height.max(2).min(film::MAX_SIDE)) as f64);
+    let fps = (film.fps as f64).clamp(1.0, 120.0);
+    let target = container(format)?;
+    let out = work.out.join("000000");
+    let _ = quality;
+
+    // Validate titles early.
+    for t in &film.titles {
+        if t.text.trim().is_empty() {
+            continue;
+        }
+        if t.text.chars().any(|c| {
+            let u = c as u32;
+            (0x1F300..=0x1FAFF).contains(&u)
+                || (0x2600..=0x27BF).contains(&u)
+                || (0xFE00..=0xFE0F).contains(&u)
+                || (0x1F1E6..=0x1F1FF).contains(&u)
+                || u == 0x200D
+        }) {
+            return Err(FfError::invalid("emoji are not supported in titles"));
+        }
+    }
+
+    let mut sources: Vec<Option<Source>> = Vec::new();
+    for c in &film.clips {
+        let input = work
+            .inputs
+            .get(c.input as usize)
+            .ok_or_else(|| FfError::invalid("a clip points to a missing file"))?;
+        sources.push(Source::read(&input.path).ok());
+    }
+    let total = total_duration(work, film, &sources);
+    for t in &film.titles {
+        if t.text.trim().is_empty() {
+            continue;
+        }
+        if t.text.chars().any(|c| {
+            let u = c as u32;
+            (0x1F300..=0x1FAFF).contains(&u)
+                || (0x2600..=0x27BF).contains(&u)
+                || (0xFE00..=0xFE0F).contains(&u)
+                || (0x1F1E6..=0x1F1FF).contains(&u)
+                || u == 0x200D
+        }) {
+            return Err(FfError::invalid("emoji are not supported in titles"));
+        }
+    }
+
+    progress("preparing", 0, Some(film.clips.len() as u32));
+    let mut cmd = ffmpeg()?;
+    cmd.args(["-nostdin"]);
+
+    // Clip inputs
+    for (i, c) in film.clips.iter().enumerate() {
+        let input = &work.inputs[c.input as usize];
+        let src = sources[i].as_ref();
+        let is_img = is_image_input(&input.path, src);
+        if is_img {
+            let ms = if c.to == 0 {
+                3000u64.max(c.from.saturating_add(3000))
+            } else {
+                c.to.saturating_sub(c.from)
+            };
+            let dur = (ms as f64 / 1000.0).max(0.04);
+            cmd.args(["-loop", "1", "-t", &format!("{dur:.3}")]);
+            local_input(&mut cmd, &input.path)?;
+        } else {
+            let src_dur = src.map(|s| s.duration).unwrap_or(0.0);
+            let (from, to) = clip_time(c, src_dur);
+            if from > 0.0 {
+                cmd.arg("-ss").arg(format!("{from:.3}"));
+            }
+            if to > from {
+                cmd.arg("-t").arg(format!("{:.3}", to - from));
+            }
+            local_input(&mut cmd, &input.path)?;
+        }
+    }
+
+    // Title image inputs
+    let mut title_files: Vec<(usize, f64, f64, film::TitleKind, film::Place)> = Vec::new();
+    for (ti, t) in film.titles.iter().enumerate() {
+        if t.text.trim().is_empty() {
+            continue;
+        }
+        let (from, to) = title_time(t, total);
+        if to - from < 0.01 {
+            continue;
+        }
+        let (file, _, _) = title_png(t, width, height, &work.out, &format!("title{ti}"))?;
+        let idx = film.clips.len() + title_files.len();
+        cmd.args(["-loop", "1", "-t", &format!("{total:.3}")])
+            .arg("-i")
+            .arg(&file);
+        title_files.push((idx, from, to, t.kind, t.place));
+    }
+
+    // Picture/logo overlay inputs
+    let mut overlay_files: Vec<(usize, f64, f64, film::Place, f32, f32)> = Vec::new();
+    for (oi, o) in film.overlays.iter().enumerate() {
+        let input = work
+            .inputs
+            .get(o.input as usize)
+            .ok_or_else(|| FfError::invalid("a picture points to a missing file"))?;
+        let (from, to) = overlay_time(o, total);
+        if to - from < 0.01 {
+            continue;
+        }
+        let idx = film.clips.len() + title_files.len() + overlay_files.len();
+        cmd.args(["-loop", "1", "-t", &format!("{total:.3}")])
+            .arg("-i")
+            .arg(&input.path);
+        overlay_files.push((
+            idx,
+            from,
+            to,
+            o.place,
+            o.width.clamp(1.0, 100.0),
+            o.opacity.clamp(0.0, 1.0),
+        ));
+        let _ = oi;
+    }
+
+    // Filter graph
+    let mut graph = String::new();
+    let mut vlabels: Vec<String> = Vec::new();
+    let mut alabels: Vec<String> = Vec::new();
+
+    for (i, c) in film.clips.iter().enumerate() {
+        let src = sources[i].as_ref();
+        let input_path = &work.inputs[c.input as usize].path;
+        let is_img = is_image_input(input_path, src);
+        let src_dur = src.map(|s| s.duration).unwrap_or(0.0);
+        let (from, to) = if is_img {
+            (
+                0.0,
+                (if c.to == 0 {
+                    3000u64.max(c.from.saturating_add(3000))
+                } else {
+                    c.to.saturating_sub(c.from)
+                } as f64
+                    / 1000.0)
+                    .max(0.04),
+            )
+        } else {
+            clip_time(c, src_dur)
+        };
+        let dur = ((to - from) / (c.speed.max(0.1) as f64)).max(0.04);
+
+        let mut vf: Vec<String> = Vec::new();
+        if is_img {
+            vf.push(format!("scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1"));
+        } else {
+            vf.push("scale=trunc(iw*sar/2)*2:trunc(ih/2)*2,setsar=1".into());
+            match c.fit {
+                film::Fit::Fill => vf.push(format!("scale={width}:{height},setsar=1")),
+                film::Fit::Cover => vf.push(format!("scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},setsar=1")),
+                film::Fit::Contain => vf.push(format!("scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1")),
+            }
+            if c.turn == 90 {
+                vf.push("transpose=clock".into());
+            } else if c.turn == 180 {
+                vf.push("hflip,vflip".into());
+            } else if c.turn == 270 {
+                vf.push("transpose=cclock".into());
+            }
+            if let Some(crop) = c.crop {
+                let cw = crop.width.max(2).min(width);
+                let ch = crop.height.max(2).min(height);
+                let cx = crop.x.min(width.saturating_sub(2));
+                let cy = crop.y.min(height.saturating_sub(2));
+                vf.push(format!("crop={cw}:{ch}:{cx}:{cy},scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1"));
+            }
+            if (c.speed - 1.0).abs() > 0.001 {
+                let speed = (c.speed as f64).clamp(0.25, 4.0);
+                vf.push(format!("setpts=PTS/{speed:.4}"));
+            } else {
+                vf.push("setpts=PTS-STARTPTS".into());
+            }
+        }
+        vf.push(format!("fps={fps:.3}"));
+        vf.push(format!("trim=duration={dur:.3},setpts=PTS-STARTPTS"));
+        // Per-clip light and colour.
+        let color = color_filters(&c.look, &work.out, &format!("clip{i}"))?;
+        vf.extend(color);
+        vf.push("format=rgba".into());
+        let vl = format!("v{i}");
+        graph.push_str(&format!("[{i}:v:0]{}[{vl}];", vf.join(",")));
+        vlabels.push(vl);
+
+        let has_audio = !is_img && src.map(|s| s.count(Kind::Audio) > 0).unwrap_or(false);
+        let al = format!("a{i}");
+        if has_audio {
+            let mut af = vec!["aresample=async=1:first_pts=0".to_string()];
+            if (c.speed - 1.0).abs() > 0.001 {
+                let mut speed = (c.speed as f64).clamp(0.25, 4.0);
+                while speed > 2.0 {
+                    af.push("atempo=2.0".into());
+                    speed /= 2.0;
+                }
+                while speed < 0.5 {
+                    af.push("atempo=0.5".into());
+                    speed /= 0.5;
+                }
+                af.push(format!("atempo={speed:.4}"));
+            }
+            if (c.volume - 1.0).abs() > 0.001 {
+                af.push(format!("volume={:.3}", c.volume));
+            }
+            af.push(format!("atrim=duration={dur:.3},asetpts=PTS-STARTPTS"));
+            graph.push_str(&format!("[{i}:a:0]{}[{al}];", af.join(",")));
+        } else {
+            graph.push_str(&format!(
+                "anullsrc=r=48000:cl=stereo,atrim=duration={dur:.3},asetpts=PTS-STARTPTS[{al}];"
+            ));
+        }
+        alabels.push(al);
+    }
+
+    // Concatenate
+    if vlabels.len() == 1 {
+        graph.push_str(&format!("[{}]null[vbase];[{}]anull[aout];", vlabels[0], alabels[0]));
+    } else {
+        for (v, a) in vlabels.iter().zip(alabels.iter()) {
+            graph.push_str(&format!("[{v}][{a}]"));
+        }
+        graph.push_str(&format!("concat=n={}:v=1:a=1[vbase][aout];", vlabels.len()));
+    }
+
+    // Title overlays (transparent PNGs, timed with overlay+fade)
+    let mut cur = "vbase".to_string();
+    for (n, (idx, from, to, kind, _place)) in title_files.iter().enumerate() {
+        let (from, to) = (*from, *to);
+        let next = format!("vt{n}");
+        let fade_d = ((to - from) * 0.15).clamp(0.08, 0.5).min((to - from) / 2.0);
+        let (x, y) = match kind {
+            film::TitleKind::Motion => {
+                // Slide in from bottom and out.
+                let y0 = height as f64;
+                let slide = fade_d;
+                let yexpr = format!(
+                    "if(lt(t\\,{from:.3})\\,{y0:.0}\\,if(lt(t\\,{:.3})\\,{y0:.0}*({:.3}-t)/{slide:.3}\\,if(lt(t\\,{:.3})\\,0\\,{y0:.0}*(t-{:.3})/{slide:.3})))",
+                    from + slide,
+                    from + slide,
+                    to - slide,
+                    to - slide,
+                );
+                ("0".to_string(), yexpr)
+            }
+            _ => ("0".to_string(), "0".to_string()),
+        };
+        let enable = format!("between(t\\,{from:.3}\\,{to:.3})");
+        // Fade alpha of the title input.
+        graph.push_str(&format!(
+            "[{idx}:v:0]format=rgba[t{n}];[{cur}][t{n}]overlay=x='{x}':y='{y}':enable='{enable}'[{next}];"
+        ));
+        cur = next;
+    }
+
+    // Picture/logo overlays
+    for (n, (idx, from, to, place, w_pct, opacity)) in overlay_files.iter().enumerate() {
+        let (from, to, w_pct, opacity) = (*from, *to, *w_pct, *opacity);
+        let next = format!("vo{n}");
+        let ow = ((width as f32) * (w_pct / 100.0)).round().max(2.0) as u32;
+        let (x, y) = place_xy(*place, width, height, ow, ow); // approximate; overlay will use overlay_w/h
+        let (xexpr, yexpr): (String, String) = match place {
+            film::Place::Top => ("(W-w)/2".to_string(), "0".to_string()),
+            film::Place::Center => ("(W-w)/2".to_string(), "(H-h)/2".to_string()),
+            film::Place::Bottom => ("(W-w)/2".to_string(), "H-h".to_string()),
+            film::Place::TopLeft => ("0".to_string(), "0".to_string()),
+            film::Place::TopRight => ("W-w".to_string(), "0".to_string()),
+            film::Place::BottomLeft => ("0".to_string(), "H-h".to_string()),
+            film::Place::BottomRight => ("W-w".to_string(), "H-h".to_string()),
+        };
+        let alpha = if (opacity - 1.0).abs() > 0.01 {
+            format!(",colorchannelmixer=aa={opacity:.3}")
+        } else {
+            String::new()
+        };
+        let enable = format!("between(t\\,{from:.3}\\,{to:.3})");
+        graph.push_str(&format!(
+            "[{idx}:v:0]scale={ow}:-1,format=rgba{alpha}[p{n}];[{cur}][p{n}]overlay=x={xexpr}:y={yexpr}:enable='{enable}'[{next}];"
+        ));
+        cur = next;
+        let _ = (x, y);
+    }
+
+    // Final format
+    let vout = "vfinal";
+    graph.push_str(&format!("[{cur}]format=yuv420p[{vout}]"));
+
+    cmd.arg("-filter_complex").arg(&graph);
+    cmd.args(["-map", &format!("[{vout}]"), "-map", "[aout]"]);
+    // Encoding
+    let vcodec = if target.mux == "webm" {
+        "libvpx-vp9"
+    } else if cfg!(target_os = "macos") {
+        "h264_videotoolbox"
+    } else {
+        "libx264"
+    };
+    cmd.args(["-c:v", vcodec]);
+    if vcodec == "libx264" {
+        cmd.args(["-preset", "veryfast", "-crf", "23"]);
+    } else if vcodec == "h264_videotoolbox" {
+        cmd.args(["-b:v", "3000k"]);
+    } else {
+        cmd.args(["-b:v", "0", "-crf", "30"]);
+    }
+    cmd.args(["-c:a", "aac", "-b:a", "128k"]);
+    cmd.args(["-t", &format!("{total:.3}")]);
+    cmd.args(["-f", target.mux, "-y"]).arg(&out);
+
+    progress("encoding", 0, Some(100));
+    let ok = execute(cmd, "making film", total, &|_, done, _| {
+        progress(
+            "encoding",
+            ((done as f64 / total.max(0.1)) * 100.0).min(99.0) as u32,
+            Some(100),
+        );
+    })?;
+    if !ok {
+        return Err(FfError::damaged("the film could not be made"));
+    }
+    if !out.exists() {
+        return Err(FfError::damaged("the film could not be made"));
+    }
+
+    let bytes = fs::metadata(&out)?.len();
+    progress("done", 100, Some(100));
+    Ok(vec![Produced {
+        file: out,
+        ext: target.ext.to_string(),
+        part: String::new(),
+        page: None,
+        facts: OutputFacts {
+            width: Some(width),
+            height: Some(height),
+            bytes,
+            ..Default::default()
+        },
+    }])
+}

@@ -3,6 +3,7 @@
 mod captions;
 mod cut;
 mod draw;
+pub mod film;
 mod key;
 pub mod look;
 mod mend;

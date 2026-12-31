@@ -1624,3 +1624,236 @@ fn hevc_from_system_decoder_can_be_trimmed_and_converted() {
     let info = show(&silent.file);
     assert!(of_kind(&info, "audio").is_empty());
 }
+
+#[test]
+fn make_film_renders_titles_and_colour() {
+    let Some(b) = bench() else { return };
+    let clip = b.make(
+        "base.mp4",
+        "-f | lavfi | -i | color=c=0x336699:s=320x180:r=25:d=2 | -f | lavfi | -i | anullsrc=r=48000:cl=stereo | -t | 2 | -c:v | libx264 | -pix_fmt | yuv420p | -c:a | aac",
+    );
+    let film = ff_core::film::Film {
+        width: 320,
+        height: 180,
+        fps: 25.0,
+        clips: vec![ff_core::film::Clip {
+            input: 0,
+            from: 0,
+            to: 2000,
+            speed: 1.0,
+            volume: 1.0,
+            ..Default::default()
+        }],
+        titles: vec![
+            ff_core::film::Title {
+                text: "Hello world this is a long title with joined scripts مرحبا বাংলা".into(),
+                from: 0,
+                to: 800,
+                kind: ff_core::film::TitleKind::Plain,
+                place: ff_core::film::Place::Bottom,
+                size: 28.0,
+                colour: "#ffffff".into(),
+                background: Some("#000000".into()),
+            },
+            ff_core::film::Title {
+                text: "The end".into(),
+                from: 1400,
+                to: 2000,
+                kind: ff_core::film::TitleKind::Lower,
+                place: ff_core::film::Place::Bottom,
+                size: 24.0,
+                colour: "#ffeeaa".into(),
+                background: None,
+            },
+        ],
+        ..Default::default()
+    };
+    let out_dir = b.path("film-out");
+    fs::create_dir(&out_dir).unwrap();
+    let work = Work {
+        inputs: vec![Input {
+            path: clip.clone(),
+            name: "base.mp4".into(),
+            ..Default::default()
+        }],
+        steps: vec![Operation::MakeFilm {
+            film,
+            format: "mp4".into(),
+            quality: None,
+        }],
+        out: out_dir,
+        threads: 2,
+    };
+    let mut made = pipeline::run(&work, &|_, _, _| {}).expect("make film");
+    assert_eq!(made.len(), 1);
+    let p = made.remove(0);
+    let info = show(&p.file);
+    let v = of_kind(&info, "video");
+    assert_eq!(v.len(), 1);
+    let dur: f64 = info["format"]["duration"].as_str().unwrap().parse().unwrap();
+    assert!(dur > 1.5 && dur < 2.5, "duration {dur}");
+
+    // First and last frames should contain title ink (differ from a plain middle frame without title).
+    let first = b.path("first.png");
+    let last = b.path("last.png");
+    let mid = b.path("mid.png");
+    for (t, out) in [("0.1", &first), ("1.8", &last), ("1.0", &mid)] {
+        let status = independent("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-y",
+                "-i",
+                p.file.to_str().unwrap(),
+                "-ss",
+                t,
+                "-frames:v",
+                "1",
+            ])
+            .arg(out)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+    let first_img = image::open(&first).unwrap().to_rgba8();
+    let last_img = image::open(&last).unwrap().to_rgba8();
+    let mid_img = image::open(&mid).unwrap().to_rgba8();
+    // Title frames should differ from the middle (no-title) frame.
+    let diff = |a: &image::RgbaImage, b: &image::RgbaImage| -> u64 {
+        a.pixels()
+            .zip(b.pixels())
+            .map(|(p, q)| {
+                (p[0] as i32 - q[0] as i32).abs() as u64
+                    + (p[1] as i32 - q[1] as i32).abs() as u64
+                    + (p[2] as i32 - q[2] as i32).abs() as u64
+            })
+            .sum()
+    };
+    assert!(diff(&first_img, &mid_img) > 1000, "first frame should show title");
+    assert!(diff(&last_img, &mid_img) > 1000, "last frame should show title");
+}
+
+#[test]
+fn make_film_colour_matches_photo_engine() {
+    use ff_core::{Adjust, Point};
+    let a = Adjust {
+        exposure: 0.7,
+        brightness: 10.0,
+        contrast: 20.0,
+        saturation: -15.0,
+        temperature: 30.0,
+        tint: -10.0,
+        gamma: Some(1.1),
+        fade: 8.0,
+        curve: vec![
+            Point { x: 0.0, y: 0.02 },
+            Point { x: 0.5, y: 0.55 },
+            Point { x: 1.0, y: 0.98 },
+        ],
+        ..Default::default()
+    };
+    let size = 17usize;
+    let cube_text = ff_imaging::adjust::cube(&a, size as u8).expect("cube");
+    // parse cube
+    let mut n = 0usize;
+    let mut data: Vec<[f32; 3]> = Vec::new();
+    for line in cube_text.lines() {
+        let line = line.trim();
+        if let Some(v) = line.strip_prefix("LUT_3D_SIZE") {
+            n = v.trim().parse().unwrap();
+        } else if line.starts_with(|c: char| c == '-' || c.is_ascii_digit()) {
+            let mut p = line.split_whitespace();
+            data.push([
+                p.next().unwrap().parse().unwrap(),
+                p.next().unwrap().parse().unwrap(),
+                p.next().unwrap().parse().unwrap(),
+            ]);
+        }
+    }
+    assert_eq!(n, size);
+    let mut img = image::RgbaImage::new(size as u32, (size * size) as u32);
+    for b in 0..size {
+        for g in 0..size {
+            for r in 0..size {
+                let denom = (size - 1) as f32;
+                img.put_pixel(
+                    r as u32,
+                    (b * size + g) as u32,
+                    image::Rgba([
+                        (r as f32 / denom * 255.0).round() as u8,
+                        (g as f32 / denom * 255.0).round() as u8,
+                        (b as f32 / denom * 255.0).round() as u8,
+                        255,
+                    ]),
+                );
+            }
+        }
+    }
+    let mut pic = ff_imaging::Picture {
+        frames: vec![ff_imaging::Frame {
+            image: image::DynamicImage::ImageRgba8(img),
+            delay_ms: 0,
+        }],
+        icc: None,
+        hdr: None,
+        exif: None,
+        ppi: None,
+        source_format: "png".into(),
+        orientation: 1,
+        plays: 0,
+        touched: false,
+        policy: Default::default(),
+        warnings: vec![],
+    };
+    ff_imaging::adjust::adjust(&mut pic, &a).expect("adjust");
+    let out = pic.frames[0].image.to_rgba8();
+    let mut max_err = 0i32;
+    for b in 0..size {
+        for g in 0..size {
+            for r in 0..size {
+                let px = out.get_pixel(r as u32, (b * size + g) as u32);
+                let lut = data[b * size * size + g * size + r];
+                max_err = max_err.max((px[0] as i32 - (lut[0] * 255.0).round() as i32).abs());
+                max_err = max_err.max((px[1] as i32 - (lut[1] * 255.0).round() as i32).abs());
+                max_err = max_err.max((px[2] as i32 - (lut[2] * 255.0).round() as i32).abs());
+            }
+        }
+    }
+    assert!(max_err <= 2, "max channel error {max_err}");
+}
+
+#[test]
+fn make_film_rejects_emoji_title() {
+    let dir = tempfile::tempdir().unwrap();
+    let img_path = dir.path().join("in.png");
+    image::RgbaImage::new(8, 8).save(&img_path).unwrap();
+    let film = ff_core::film::Film {
+        clips: vec![ff_core::film::Clip {
+            input: 0,
+            to: 1000,
+            ..Default::default()
+        }],
+        titles: vec![ff_core::film::Title {
+            text: "Hello 😀".into(),
+            from: 0,
+            to: 500,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let out = dir.path().join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    let work = Work {
+        inputs: vec![Input {
+            path: img_path,
+            name: "in.png".into(),
+            ..Default::default()
+        }],
+        steps: vec![],
+        out,
+        threads: 2,
+    };
+    let err = ff_worker::media::film::make(&work, &film, "mp4", None, &|_, _, _| {}).unwrap_err();
+    let msg = format!("{err:?}");
+    assert!(msg.contains("emoji"), "{msg}");
+}

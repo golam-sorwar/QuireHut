@@ -139,13 +139,13 @@ impl Context<'_> {
 }
 
 fn make_film(
-    _work: &Work,
-    _film: &ff_core::film::Film,
-    _format: &str,
-    _quality: Option<u8>,
-    _progress: &(dyn Fn(&str, u32, Option<u32>) + Sync),
+    work: &Work,
+    film: &ff_core::film::Film,
+    format: &str,
+    quality: Option<u8>,
+    progress: &(dyn Fn(&str, u32, Option<u32>) + Sync),
 ) -> Result<Vec<Produced>> {
-    Err(ff_core::FfError::unsupported("Make film is not supported yet"))
+    crate::media::film::make(work, film, format, quality, progress)
 }
 
 pub fn run(work: &Work, progress: &(dyn Fn(&str, u32, Option<u32>) + Sync)) -> Result<Vec<Produced>> {
