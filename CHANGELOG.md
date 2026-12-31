@@ -5,7 +5,7 @@
 - Save letters as one file per person in a folder, see the result for each, and go on after a stop. Continue an earlier ZIP without doubles.
 - Save your own templates and reusable text. Change a paragraph style once for the whole document.
 - Place words around a picture, edit the details of a Word file, move whole sections, and check a saved copy.
-- Check a whole workbook, trace a cell across all sheets, print charts, put chosen cells back from an earlier file, and check a saved copy. Saved copies have up-to-date results on every sheet.
+- Check a whole workbook, trace a cell across all sheets, print charts, put chosen cells back from an earlier file, and check a saved copy. A saved copy brings the results that your change affects up to date. In Excel files above 32 MB, that covers only the sheets you changed.
 - Count with the name of the sheet when a sheet and the workbook use the same name for different cells. Before, a new formula could show the result for the wrong cells until Excel counted again.
 - Refresh rows of a sheet from a file or from an API answer you sent. Review the difference first, and go back to earlier values.
 - Send work between the studios with one check of its size, and take it back with **Undo sending**.
@@ -25,6 +25,15 @@
 - Get unsaved picture edits and the fields of an unfinished form back after a crash. Home lists them under **Changes that weren’t saved**. If the original has changed, nothing is applied.
 - Keep attached files when PDFs are merged, inserted or rebuilt as pictures, including the data file of an electronic invoice. When an attached file can’t stay, the result names it.
 - PDF to Word, Excel and text: years in a table heading are no longer added to the column, chapter headings at the top of pages stay in the text, and text above and below a table stays out of it. Scans that lay slightly tilted are read line by line.
+- Type below and beside the data of a spreadsheet. Before, Enter on the last row went back to the same cell and the next word replaced the one before.
+- Calculate formulas that a workbook has no results for, and say which ones stay empty and why.
+- Formulas compare and round numbers more like Excel. Results that a file already has stay as they are, unless your change affects them.
+- Keep numbers, dates, currency and TRUE or FALSE as such when an edited ODS file is saved. Before, they became text.
+- Letters from a list: a file that is already in the folder or ZIP counts only when it has the words of that person’s letter. Otherwise it stays as it is, and the row says **Not saved**.
+- **Change styles** no longer writes a second style into Word files that keep their styles under other names. Those styles are greyed out.
+- A Word file with very many or very large photos shows as many as fit, and a line says why another one isn’t shown. The saved copy keeps them all.
+- **Check the saved copy** also compares order, notes, links, comments, headers and picture settings, and says what it doesn’t check.
+- Clearing personal details removes every author of a Word file, and sizes such as 10.5 points stay exact in styles and templates.
 - Keep the dates of files in new ZIP files, and give them back when any ZIP or TAR file is unpacked. Before, every file in a new ZIP was dated 1 January 1980.
 - Say that a picture is not a video when one is opened in a video tool, instead of calling it damaged.
 - Command line: refuse `-` as the place for results. Before, a folder with that name was made.

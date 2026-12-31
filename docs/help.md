@@ -712,6 +712,10 @@ Choose **New spreadsheet** for a blank grid or **Open spreadsheet** for a CSV, T
 
 Type to replace a value, or press **F2** to change it. Press **Enter** to apply or **Escape** to cancel. Begin a formula with `=`, for example `=SUM(B2:B10)`. Start with a single quote to enter literal text. Normal paste keeps formulas as text. Use **Edit → Paste formulas** only for formulas you trust. Select a range and choose **Edit → Fill down** to repeat the first row.
 
+Empty rows and columns follow the data. Type or paste there, or use **Go to**. Clear filters and sorting first to type below the last row. Empty rows are not counted, printed or saved.
+
+If a workbook has no results for its formulas, QuireHut calculates them and says how many. Formulas that it can’t calculate stay empty and are named with their cell.
+
 Use the toolbar to format the selected cells. It has number formats, fonts, colours, borders, alignment and wrapping. The currency button follows the region of your computer. Choose **Number format** for dollars, euros, pounds or yen. **Borders** has a line for every side, for the outside of the selection or for the lines between its cells, with its colour and thickness. **Turn text** writes at an angle or upright. To copy a look, select a cell, choose **Paint formatting** and select the cells to change. Press **Escape** to stop. In a narrow window, choose **Show all tools** to see the rest.
 
 Most commands are also in the menus. Fonts and colours are in the toolbar. Choose **Find a function**, the magnifier beside them, and type a word such as “freeze”. **Format → Highlight cells** colours the cells that match now. Those colours stay when the values change. In an Excel file, use **Format → Colour rules** for shades, bars, stripes on every second row and colours that follow the values. Stripes stay in turn when rows are added or sorted, and every other colour rule shows above them. While you write a formula, its parts are explained under it and the cells it uses get a colour. When a cell shows an error such as `#DIV/0!`, the line below the formula says what helps.
