@@ -18,7 +18,7 @@ function run(t, options = [], { host = 'x86_64-unknown-linux-gnu', installed = o
   const calls = join(dir, 'calls');
   writeFileSync(calls, '');
   const tool = (name, body) => writeFileSync(join(dir, name), `#!/bin/sh\n${body}\n`, { mode: 0o700 });
-  tool('rustc', `echo "rustc 1.100.1"; echo "host: ${host}"`);
+  tool('rustc', `echo "rustc 1.101.0"; echo "host: ${host}"`);
   tool('rustup', `printf '%s\\n' ${[host, ...installed].join(' ')}`);
   tool('cargo', `echo "$*" >> "${calls}"\ncase "$*" in *"--target ${failing || 'nothing'} "*) exit 101;; esac`);
   const result = spawnSync(process.execPath, ['scripts/platform-clippy.mjs', ...options], {

@@ -217,7 +217,7 @@ test('one Mac runs the complete lints before it builds and tests', () => {
   match(tests, /cache-directories: \|\n +target\/debug\/build\/\*\n/);
   match(
     tests,
-    /rustup toolchain install 1\.100\.1 --profile minimal \$\{\{ runner\.os == 'macOS' && '--component clippy' \|\| '' \}\}/,
+    /rustup toolchain install 1\.101\.0 --profile minimal \$\{\{ runner\.os == 'macOS' && '--component clippy' \|\| '' \}\}/,
   );
 });
 
@@ -340,7 +340,7 @@ test('scope checks use the default compiler and keep the pinned compiler for bui
   const result = spawnSync('bash', ['--noprofile', '--norc', '-e', '-o', 'pipefail', '-c', script], {
     cwd: dir,
     encoding: 'utf8',
-    env: { ...process.env, PATH: dir + delimiter + process.env.PATH, RUSTUP_TOOLCHAIN: '1.100.1', SCOPE_LOG: log },
+    env: { ...process.env, PATH: dir + delimiter + process.env.PATH, RUSTUP_TOOLCHAIN: '1.101.0', SCOPE_LOG: log },
   });
   strictEqual(result.status, 0, result.stderr);
   deepStrictEqual(readFileSync(log, 'utf8').trim().split('\n'), [
@@ -348,7 +348,7 @@ test('scope checks use the default compiler and keep the pinned compiler for bui
     '|scripts/check-agent-docs.mjs',
     '|--test .github/*.test.mjs tests/fixtures/*.test.mjs',
   ]);
-  match(workflow.split('\njobs:\n')[0], /^env:\n(?:(?: .*)?\n)*?  RUSTUP_TOOLCHAIN: 1\.100\.1\n/m);
+  match(workflow.split('\njobs:\n')[0], /^env:\n(?:(?: .*)?\n)*?  RUSTUP_TOOLCHAIN: 1\.101\.0\n/m);
   ok(!/RUSTUP_TOOLCHAIN/.test(workflow.replace(step, '').split('\njobs:\n')[1]));
 });
 
@@ -1592,7 +1592,7 @@ test('Linux lint restores the libraries of main, reads Linux once and then only 
   match(valueOf(steps[cache], 'shared-key'), /^ci-test-ubuntu-24\.04-/);
   const format = at(/cargo fmt --all --check/);
   const clippy = at(/run Clippy -- cargo clippy --config \.github\/ci-profile\.toml --locked --workspace --all-targets --features ff-worker\/heif -- -D warnings/);
-  const targets = at(/rustup target add --toolchain 1\.100\.1 aarch64-apple-darwin x86_64-apple-darwin x86_64-pc-windows-msvc/);
+  const targets = at(/rustup target add --toolchain 1\.101\.0 aarch64-apple-darwin x86_64-apple-darwin x86_64-pc-windows-msvc/);
   const platform = at(/run: node scripts\/platform-clippy\.mjs --other-systems\n/);
   ok(cache < clippy);
   ok(format < clippy && clippy < targets && targets < platform);
@@ -1859,7 +1859,7 @@ test('each system keeps its complete lints, and the portable crates are read for
   // The crates written in Rust alone are also read for both Macs and for Windows, on the Linux machine.
   const steps = stepsOf(jobs['lint-linux']);
   const targets = ['aarch64-apple-darwin', 'x86_64-apple-darwin', 'x86_64-pc-windows-msvc'];
-  ok(steps.some((step) => step.includes(`run: rustup target add --toolchain 1.100.1 ${targets.join(' ')}\n`)));
+  ok(steps.some((step) => step.includes(`run: rustup target add --toolchain 1.101.0 ${targets.join(' ')}\n`)));
   const script = readFileSync('scripts/platform-clippy.mjs', 'utf8');
   deepStrictEqual(
     [...script.split('const systems = [')[1].split('];')[0].matchAll(/target: '([\w-]+)'/g)].map((m) => m[1]),

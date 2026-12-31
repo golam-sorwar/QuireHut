@@ -44,8 +44,8 @@ jobs:
         run: bash scripts/test-publish.sh
       - name: Check formatting and regression test names
         run: |
-          rustup toolchain install 1.100.1 --profile minimal --component rustfmt
-          cargo +1.100.1 fmt --check
+          rustup toolchain install 1.101.0 --profile minimal --component rustfmt
+          cargo +1.101.0 fmt --check
           sh scripts/test.sh --names
       - name: Check frontend build, tests and formatting
         working-directory: apps/desktop
