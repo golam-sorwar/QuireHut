@@ -24,12 +24,19 @@ impl Input {
     }
 }
 
+fn default_threads() -> u16 {
+    2
+}
+
 /// One unit of heavy work, run by a process of its own.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Work {
     pub inputs: Vec<Input>,
     pub steps: Vec<Operation>,
     pub out: PathBuf,
+    /// CPU threads a media job may use. The broker sets this from the profile and load.
+    #[serde(default = "default_threads")]
+    pub threads: u16,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

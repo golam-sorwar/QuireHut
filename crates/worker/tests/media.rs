@@ -144,6 +144,7 @@ impl Bench {
                 settings,
             }],
             out,
+            threads: 2,
         };
         let made = pipeline::run(&work, &|_, _, _| {});
         for (f, b) in files.iter().zip(before) {

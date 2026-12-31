@@ -63,6 +63,24 @@ pub fn uses_card(steps: &[Operation]) -> bool {
         .any(|s| matches!(s, Operation::Media { settings, .. } if settings["hardware"] == true))
 }
 
+pub fn is_video(steps: &[Operation]) -> bool {
+    steps.iter().any(|s| matches!(s, Operation::Media { .. }))
+}
+
+/// Thread budget for one video task. Eco gives 2, Balanced half the cores, Fast all but one;
+/// Auto on battery gives 2, otherwise half the cores. The result is divided by running video
+/// tasks and clamped between 2 and 12.
+pub fn video_threads(resource: Resource, cores: usize, on_battery: Option<bool>, video_tasks: usize) -> u16 {
+    let base = match resource {
+        Resource::Eco => 2,
+        Resource::Balanced => cores / 2,
+        Resource::Fast => cores.saturating_sub(1),
+        Resource::Auto if on_battery == Some(true) => 2,
+        Resource::Auto => cores / 2,
+    };
+    (base / video_tasks.max(1)).clamp(2, 12) as u16
+}
+
 #[cfg(target_os = "linux")]
 fn battery() -> Option<bool> {
     let read = |p: &std::path::Path, n: &str| std::fs::read_to_string(p.join(n)).unwrap_or_default();
@@ -132,5 +150,37 @@ mod tests {
         assert_eq!(of(Resource::Auto, &short).memory, 400);
         assert!(idle(Resource::Eco) < idle(Resource::Fast));
         assert!(Computer::now().cores > 0);
+    }
+
+    #[test]
+    fn video_threads_follow_resource_cores_and_running_tasks() {
+        let vt = |r, cores, tasks| video_threads(r, cores, None, tasks);
+        // Eco is always 2.
+        for cores in [2, 4, 8, 16] {
+            for tasks in 1..=4 {
+                assert_eq!(vt(Resource::Eco, cores, tasks), 2, "eco {cores} cores {tasks} tasks");
+            }
+        }
+        // Balanced: half cores, divided by tasks, clamped 2..12.
+        assert_eq!(vt(Resource::Balanced, 2, 1), 2);
+        assert_eq!(vt(Resource::Balanced, 4, 1), 2);
+        assert_eq!(vt(Resource::Balanced, 8, 1), 4);
+        assert_eq!(vt(Resource::Balanced, 16, 1), 8);
+        assert_eq!(vt(Resource::Balanced, 8, 2), 2);
+        assert_eq!(vt(Resource::Balanced, 8, 4), 2);
+        assert_eq!(vt(Resource::Balanced, 16, 2), 4);
+        assert_eq!(vt(Resource::Balanced, 16, 4), 2);
+        // Fast: all but one, divided by tasks, clamped 2..12.
+        assert_eq!(vt(Resource::Fast, 2, 1), 2);
+        assert_eq!(vt(Resource::Fast, 4, 1), 3);
+        assert_eq!(vt(Resource::Fast, 8, 1), 7);
+        assert_eq!(vt(Resource::Fast, 16, 1), 12);
+        assert_eq!(vt(Resource::Fast, 16, 2), 7);
+        assert_eq!(vt(Resource::Fast, 16, 4), 3);
+        assert_eq!(vt(Resource::Fast, 8, 4), 2);
+        // Auto follows battery like bounds: on battery -> 2, otherwise like Balanced.
+        assert_eq!(video_threads(Resource::Auto, 16, Some(true), 1), 2);
+        assert_eq!(video_threads(Resource::Auto, 16, Some(false), 1), 8);
+        assert_eq!(video_threads(Resource::Auto, 16, None, 1), 8);
     }
 }

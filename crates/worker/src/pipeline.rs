@@ -188,6 +188,7 @@ pub fn run(work: &Work, progress: &(dyn Fn(&str, u32, Option<u32>) + Sync)) -> R
             inputs: work.inputs.clone(),
             steps: steps.clone(),
             out: work.out.clone(),
+            threads: work.threads,
         };
         let (made, now) = once(&tighter, progress).map_err(|e| match e {
             FfError::SizeUnreachable {
@@ -2348,6 +2349,7 @@ mod tests {
                 tables: TableOptions::default(),
             }],
             out,
+            threads: 2,
         };
         let made = run(&work, &|_, _, _| {}).unwrap();
         assert_eq!(made.len(), 1);

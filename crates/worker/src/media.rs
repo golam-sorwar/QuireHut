@@ -23,11 +23,19 @@ use std::{
     io::{BufRead, BufReader, Read},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::OnceLock,
+    sync::{
+        atomic::{AtomicU16, Ordering},
+        OnceLock,
+    },
 };
 use streams::{Choice, Deal, Kind};
 
 type Progress<'a> = dyn Fn(&str, u32, Option<u32>) + Sync + 'a;
+
+static THREADS: AtomicU16 = AtomicU16::new(2);
+pub(super) fn thread_budget() -> u16 {
+    THREADS.load(Ordering::Relaxed).clamp(2, 12)
+}
 
 /// The two programs, always from the same build. Installers put them beside the application, see
 /// scripts/ffmpeg.mjs. A copy the computer already has only stands in when they are missing, and
@@ -69,7 +77,8 @@ fn engine(name: &str) -> Result<Command> {
         .stderr(Stdio::null())
         .args(["-hide_banner", "-v", "error"]);
     if name == "ffmpeg" {
-        c.args(["-filter_threads", "2", "-filter_complex_threads", "2"]);
+        let t = thread_budget().to_string();
+        c.args(["-filter_threads", &t, "-filter_complex_threads", &t]);
     }
     #[cfg(windows)]
     {
@@ -136,13 +145,14 @@ fn local_input(cmd: &mut Command, path: &Path) -> Result<()> {
         return Err(FfError::invalid("select a regular media file"));
     }
     // Decoder options apply only to the next input. Repeat for every clip in a join.
+    let t = thread_budget().to_string();
     cmd.args([
         "-protocol_whitelist",
         "file",
         "-format_whitelist",
         FORMATS,
         "-threads",
-        "2",
+        &t,
         "-i",
     ])
     .arg(std::path::absolute(path)?);
@@ -157,7 +167,8 @@ fn own_input(cmd: &mut Command, path: &Path, format: &str) {
     if format == "concat" {
         cmd.args(["-safe", "0", "-auto_convert", "0"]);
     }
-    cmd.args(["-threads", "2", "-i"]).arg(path);
+    let t = thread_budget().to_string();
+    cmd.args(["-threads", &t, "-i"]).arg(path);
 }
 
 /// Turns HDR into the colours of ordinary screens, with what an engine offers: its help for `scale`
@@ -859,7 +870,8 @@ impl Plan<'_> {
             // Every picture keeps its own moment instead of moving to the nearest even step.
             cmd.args(["-fps_mode:v", "vfr", "-enc_time_base:v", "1:60000"]);
         }
-        cmd.args(["-c:v", encoder, "-threads:v", "2"]);
+        let t = thread_budget().to_string();
+        cmd.args(["-c:v", encoder, "-threads:v", &t]);
         if encoder == "gif" {
             return;
         }
@@ -879,10 +891,12 @@ impl Plan<'_> {
                 cmd.args(["-preset", "medium"]);
             }
             "libx265" => {
-                cmd.args(["-preset", "medium", "-x265-params", "pools=2:frame-threads=2"]);
+                let x265 = format!("pools={t}:frame-threads={t}");
+                cmd.args(["-preset", "medium", "-x265-params", &x265]);
             }
             "libsvtav1" => {
-                cmd.args(["-preset", "8", "-svtav1-params", "lp=2", "-g", "240"]);
+                let svt = format!("lp={t}");
+                cmd.args(["-preset", "8", "-svtav1-params", &svt, "-g", "240"]);
             }
             "prores_ks" => {
                 cmd.args(["-profile:v", "4444", "-alpha_bits", "16"]);
@@ -1265,6 +1279,7 @@ struct Order<'a> {
 /// Never materialise the input or output in the worker's address space. The
 /// queue supplies a private staging directory, including for two-pass logs.
 pub fn run(work: &Work, format: &str, settings: &Value, progress: &Progress<'_>) -> Result<Vec<Produced>> {
+    THREADS.store(work.threads.clamp(2, 12), Ordering::Relaxed);
     let value = settings;
     let s = parse(value)?;
     let Some(input) = work.inputs.first() else {
@@ -2149,6 +2164,8 @@ mod tests {
 
     #[test]
     fn decoder_threads_are_limited_for_each_input() {
+        // The budget comes from the broker (G11); decoder and filter args follow it.
+        THREADS.store(6, Ordering::Relaxed);
         let file = tempfile::NamedTempFile::new().unwrap();
         let mut cmd = Command::new("ffmpeg");
         local_input(&mut cmd, file.path()).unwrap();
@@ -2157,10 +2174,18 @@ mod tests {
         let args: Vec<_> = cmd.get_args().collect();
         assert_eq!(
             args.windows(3)
-                .filter(|a| a[0] == "-threads" && a[1] == "2" && a[2] == "-i")
+                .filter(|a| a[0] == "-threads" && a[1] == "6" && a[2] == "-i")
                 .count(),
             3
         );
+        if programs().is_some() {
+            let cmd = ffmpeg().unwrap();
+            let args: Vec<String> = cmd.get_args().map(|a| a.to_string_lossy().into()).collect();
+            let at = |name: &str| args.iter().position(|a| a == name).unwrap();
+            assert_eq!(args[at("-filter_threads") + 1], "6");
+            assert_eq!(args[at("-filter_complex_threads") + 1], "6");
+        }
+        THREADS.store(2, Ordering::Relaxed);
     }
 
     #[test]
@@ -2404,6 +2429,7 @@ mod tests {
                 ..Default::default()
             }],
             steps: vec![],
+            threads: 2,
         }
     }
 
