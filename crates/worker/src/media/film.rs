@@ -254,6 +254,150 @@ fn total_duration(work: &Work, film: &film::Film, sources: &[Option<Source>]) ->
     total.max(0.04)
 }
 
+fn has_sidechaincompress() -> bool {
+    // The bundled quirehut-ffmpeg does not include sidechaincompress.
+    // Prefer the real filter when available.
+    let Ok(mut cmd) = super::engine("ffmpeg") else {
+        return false;
+    };
+    let out = cmd
+        .args(["-hide_banner", "-filters"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .output();
+    match out {
+        Ok(o) => String::from_utf8_lossy(&o.stdout).contains("sidechaincompress"),
+        Err(_) => false,
+    }
+}
+
+fn loud_windows_in_file(path: &Path, from: f64, dur: f64, speed: f64) -> Result<Vec<(f64, f64)>> {
+    let mut cmd = super::engine("ffmpeg")?;
+    if from > 0.0 {
+        cmd.arg("-ss").arg(format!("{from:.3}"));
+    }
+    cmd.arg("-t").arg(format!("{dur:.3}"));
+    super::local_input(&mut cmd, path)?;
+    let mut af = String::new();
+    if (speed - 1.0).abs() > 0.001 {
+        let mut sp = speed.clamp(0.25, 4.0);
+        while sp > 2.0 {
+            af.push_str("atempo=2.0,");
+            sp /= 2.0;
+        }
+        while sp < 0.5 {
+            af.push_str("atempo=0.5,");
+            sp /= 0.5;
+        }
+        af.push_str(&format!("atempo={sp:.4},"));
+    }
+    af.push_str("aresample=8000,aformat=sample_fmts=s16:channel_layouts=mono");
+    cmd.args(["-vn", "-af", &af, "-f", "s16le", "-"]);
+    let out = cmd
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .output()?;
+    if !out.status.success() && out.stdout.is_empty() {
+        return Err(FfError::damaged("could not read audio"));
+    }
+    let samples: Vec<i16> = out
+        .stdout
+        .chunks_exact(2)
+        .map(|b| i16::from_le_bytes([b[0], b[1]]))
+        .collect();
+    if samples.is_empty() {
+        return Ok(vec![]);
+    }
+    let rate = 8000usize;
+    let win = (rate / 10).max(1); // 100ms
+    let mut rms: Vec<f64> = Vec::new();
+    for chunk in samples.chunks(win) {
+        let sum: f64 = chunk
+            .iter()
+            .map(|v| {
+                let f = *v as f64;
+                f * f
+            })
+            .sum();
+        rms.push((sum / chunk.len() as f64).sqrt());
+    }
+    let max = rms.iter().cloned().fold(0.0f64, f64::max);
+    if max <= 0.0 {
+        return Ok(vec![]);
+    }
+    let threshold = max * 0.2;
+    let mut ranges: Vec<(f64, f64)> = Vec::new();
+    let mut start: Option<usize> = None;
+    for (i, v) in rms.iter().enumerate() {
+        let loud = *v >= threshold;
+        match (start, loud) {
+            (None, true) => start = Some(i),
+            (Some(s), false) => {
+                ranges.push((s as f64 * 0.1, i as f64 * 0.1));
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    if let Some(s) = start {
+        ranges.push((s as f64 * 0.1, rms.len() as f64 * 0.1));
+    }
+    Ok(ranges)
+}
+
+fn speech_ranges(work: &Work, film: &film::Film, sources: &[Option<Source>], total: f64) -> Vec<(f64, f64)> {
+    let mut ranges: Vec<(f64, f64)> = Vec::new();
+    let mut timeline = 0.0f64;
+    for (i, c) in film.clips.iter().enumerate() {
+        let src = sources[i].as_ref();
+        let input_path = &work.inputs[c.input as usize].path;
+        let is_img = is_image_input(input_path, src);
+        let src_dur = src.map(|s| s.duration).unwrap_or(0.0);
+        let (from, to) = if is_img {
+            (
+                0.0,
+                (if c.to == 0 {
+                    3000u64.max(c.from.saturating_add(3000))
+                } else {
+                    c.to.saturating_sub(c.from)
+                } as f64
+                    / 1000.0)
+                    .max(0.04),
+            )
+        } else {
+            clip_time(c, src_dur)
+        };
+        let dur = ((to - from) / (c.speed.max(0.1) as f64)).max(0.04);
+        let has_audio = !is_img && src.map(|s| s.count(Kind::Audio) > 0).unwrap_or(false) && !c.muted && c.volume > 0.0;
+        if has_audio {
+            if let Ok(windows) = loud_windows_in_file(input_path, from, to - from, c.speed as f64) {
+                for (s, e) in windows {
+                    let a = (timeline + s).clamp(0.0, total);
+                    let b = (timeline + e).clamp(0.0, total);
+                    if b > a + 0.05 {
+                        ranges.push((a, b));
+                    }
+                }
+            } else {
+                ranges.push((timeline, (timeline + dur).min(total)));
+            }
+        }
+        timeline += dur;
+    }
+    ranges.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    let mut merged: Vec<(f64, f64)> = Vec::new();
+    for (a, b) in ranges {
+        if let Some(last) = merged.last_mut() {
+            if a <= last.1 + 0.05 {
+                last.1 = last.1.max(b);
+                continue;
+            }
+        }
+        merged.push((a, b));
+    }
+    merged
+}
+
 pub fn make(
     work: &Work,
     film: &film::Film,
@@ -394,6 +538,25 @@ pub fn make(
         let _ = oi;
     }
 
+    // Sound inputs
+    let mut sound_inputs: Vec<(usize, u32, u64, u64, u64, f32, u64, u64, bool, bool, bool, f64, bool)> = Vec::new();
+    // (input_idx, _input, from, to, at, volume, fade_in, fade_out, duck, repeat, loud, src_dur, has_audio)
+    for s in &film.sounds {
+        let input = work
+            .inputs
+            .get(s.input as usize)
+            .ok_or_else(|| FfError::invalid("a sound points to a missing file"))?;
+        let src = Source::read(&input.path).ok();
+        let src_dur = src.as_ref().map(|x| x.duration).unwrap_or(0.0);
+        let has_audio = src.as_ref().map(|x| x.count(Kind::Audio) > 0).unwrap_or(false);
+        let idx = film.clips.len() + title_files.len() + overlay_files.len() + sound_inputs.len();
+        local_input(&mut cmd, &input.path)?;
+        sound_inputs.push((
+            idx, s.input, s.from, s.to, s.at, s.volume, s.fade_in, s.fade_out, s.duck, s.repeat, s.loud, src_dur,
+            has_audio,
+        ));
+    }
+
     // Filter graph
     let mut graph = String::new();
     let mut vlabels: Vec<String> = Vec::new();
@@ -461,10 +624,11 @@ pub fn make(
         graph.push_str(&format!("[{i}:v:0]{}[{vl}];", vf.join(",")));
         vlabels.push(vl);
 
-        let has_audio = !is_img && src.map(|s| s.count(Kind::Audio) > 0).unwrap_or(false);
+        let has_audio = !is_img && src.map(|s| s.count(Kind::Audio) > 0).unwrap_or(false) && !c.muted;
         let al = format!("a{i}");
         if has_audio {
-            let mut af = vec!["aresample=async=1:first_pts=0".to_string()];
+            let mut af =
+                vec!["aresample=48000:async=1:first_pts=0,aformat=sample_fmts=fltp:channel_layouts=stereo".to_string()];
             if (c.speed - 1.0).abs() > 0.001 {
                 let mut speed = (c.speed as f64).clamp(0.25, 4.0);
                 while speed > 2.0 {
@@ -492,12 +656,157 @@ pub fn make(
 
     // Concatenate
     if vlabels.len() == 1 {
-        graph.push_str(&format!("[{}]null[vbase];[{}]anull[aout];", vlabels[0], alabels[0]));
+        graph.push_str(&format!("[{}]null[vbase];[{}]anull[voice];", vlabels[0], alabels[0]));
     } else {
         for (v, a) in vlabels.iter().zip(alabels.iter()) {
             graph.push_str(&format!("[{v}][{a}]"));
         }
-        graph.push_str(&format!("concat=n={}:v=1:a=1[vbase][aout];", vlabels.len()));
+        graph.push_str(&format!("concat=n={}:v=1:a=1[vbase][voice];", vlabels.len()));
+    }
+
+    // Sounds: place on the timeline, mix, duck under voice, loudnorm, limiter.
+    let mut duck_labels: Vec<String> = Vec::new();
+    let mut plain_labels: Vec<String> = Vec::new();
+    let mut any_loud = film.loud;
+    for (si, (idx, _input, s_from, s_to, s_at, volume, fade_in, fade_out, duck, repeat, loud, src_dur, has_audio)) in
+        sound_inputs.iter().enumerate()
+    {
+        let src_dur = *src_dur;
+        let from = (*s_from as f64 / 1000.0).max(0.0);
+        let mut to = if *s_to == 0 {
+            if src_dur > 0.0 {
+                src_dur
+            } else {
+                total
+            }
+        } else {
+            *s_to as f64 / 1000.0
+        };
+        if src_dur > 0.0 {
+            to = to.min(src_dur);
+        }
+        if to <= from {
+            continue;
+        }
+        let _seg = (to - from).max(0.04);
+        let at = (*s_at as f64 / 1000.0).max(0.0);
+        if at >= total {
+            continue;
+        }
+        let need = (total - at).max(0.04);
+        if !has_audio {
+            continue;
+        }
+        let sl = format!("s{si}");
+        let mut af: Vec<String> = Vec::new();
+        af.push("aresample=48000:async=1:first_pts=0,aformat=sample_fmts=fltp:channel_layouts=stereo".to_string());
+        af.push(format!("atrim=start={from:.3}:end={to:.3},asetpts=PTS-STARTPTS"));
+        if *repeat {
+            // Loop enough to cover the film.
+            af.push("aloop=loop=-1:size=2147483647".to_string());
+        }
+        af.push(format!("atrim=duration={need:.3},asetpts=PTS-STARTPTS"));
+        let vol = (*volume as f64).clamp(0.0, 10.0);
+        if (vol - 1.0).abs() > 0.001 {
+            af.push(format!("volume={vol:.3}"));
+        }
+        let fin = (*fade_in as f64 / 1000.0).max(0.0);
+        if fin > 0.0 {
+            af.push(format!("afade=t=in:st=0:d={fin:.3}"));
+        }
+        let fout = (*fade_out as f64 / 1000.0).max(0.0);
+        if fout > 0.0 {
+            let st = (need - fout).max(0.0);
+            af.push(format!("afade=t=out:st={st:.3}:d={fout:.3}"));
+        }
+        if *loud {
+            any_loud = true;
+            af.push("loudnorm=I=-16:TP=-1.5:LRA=11".to_string());
+        }
+        let delay_ms = (at * 1000.0).round() as u64;
+        if delay_ms > 0 {
+            af.push(format!("adelay=delays={delay_ms}:all=1"));
+        }
+        // pad/trim to full film length so amix is predictable
+        af.push(format!("apad,atrim=duration={total:.3},asetpts=PTS-STARTPTS"));
+        graph.push_str(&format!("[{idx}:a:0]{}[{sl}];", af.join(",")));
+        if *duck {
+            duck_labels.push(sl);
+        } else {
+            plain_labels.push(sl);
+        }
+    }
+
+    // Mix plain sounds with voice.
+    let mut mix_base = "voice".to_string();
+    if !plain_labels.is_empty() {
+        let mut inputs = vec!["[voice]".to_string()];
+        for l in &plain_labels {
+            inputs.push(format!("[{l}]"));
+        }
+        let n = inputs.len();
+        let out = "amixplain".to_string();
+        graph.push_str(&format!(
+            "{}amix=inputs={n}:duration=first:dropout_transition=0:normalize=0[{out}];",
+            inputs.join("")
+        ));
+        mix_base = out;
+    }
+
+    // Duck selected sounds under the voice (sidechaincompress when available).
+    let mut mixed = mix_base.clone();
+    if !duck_labels.is_empty() {
+        let duck_mix = if duck_labels.len() == 1 {
+            duck_labels[0].clone()
+        } else {
+            let mut inputs = String::new();
+            for l in &duck_labels {
+                inputs.push_str(&format!("[{l}]"));
+            }
+            let out = "duckmix".to_string();
+            graph.push_str(&format!(
+                "{inputs}amix=inputs={}:duration=longest:dropout_transition=0:normalize=0[{out}];",
+                duck_labels.len()
+            ));
+            out
+        };
+        let ducked = "ducked".to_string();
+        if has_sidechaincompress() {
+            graph.push_str(&format!(
+                "[{duck_mix}][voice]sidechaincompress=threshold=0.02:ratio=8:attack=20:release=250:makeup=1[{ducked}];"
+            ));
+        } else {
+            let ranges = speech_ranges(work, film, &sources, total);
+            if ranges.is_empty() {
+                graph.push_str(&format!("[{duck_mix}]anull[{ducked}];"));
+            } else {
+                let cond = ranges
+                    .iter()
+                    .map(|(a, b)| format!("between(t\\,{a:.3}\\,{b:.3})"))
+                    .collect::<Vec<_>>()
+                    .join("+");
+                graph.push_str(&format!("[{duck_mix}]volume=volume=0.25:enable='{cond}'[{ducked}];"));
+            }
+        }
+        let out = "amixduck".to_string();
+        graph.push_str(&format!(
+            "[{mix_base}][{ducked}]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[{out}];"
+        ));
+        mixed = out;
+    }
+
+    // Same loudness (when requested) and a limiter to avoid clipping.
+    let mut final_audio = mixed;
+    if any_loud {
+        let out = "aloud".to_string();
+        graph.push_str(&format!("[{final_audio}]loudnorm=I=-16:TP=-1.5:LRA=11[{out}];"));
+        final_audio = out;
+    }
+    {
+        let out = "aout".to_string();
+        graph.push_str(&format!("[{final_audio}]alimiter=limit=0.95:level=0[{out}];"));
+        final_audio = out;
+        let _ = final_audio;
     }
 
     // Title overlays (transparent PNGs, timed with overlay+fade)

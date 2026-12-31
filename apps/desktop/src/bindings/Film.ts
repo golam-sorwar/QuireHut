@@ -5,4 +5,4 @@ import type { Sound } from "./Sound";
 import type { Subtitle } from "./Subtitle";
 import type { Title } from "./Title";
 
-export type Film = { version: number, width: number, height: number, fps: number, clips: Array<Clip>, titles: Array<Title>, overlays: Array<Overlay>, sounds: Array<Sound>, subtitles: Array<Subtitle>, };
+export type Film = { version: number, width: number, height: number, fps: number, clips: Array<Clip>, titles: Array<Title>, overlays: Array<Overlay>, sounds: Array<Sound>, subtitles: Array<Subtitle>, loud: boolean, };

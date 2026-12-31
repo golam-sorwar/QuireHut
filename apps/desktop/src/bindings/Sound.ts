@@ -8,4 +8,4 @@ input: number, from: number, to: number,
 /**
  * Where on the film this sound starts.
  */
-at: number, volume?: number, fadeIn?: number, fadeOut?: number, duck: boolean, };
+at: number, volume?: number, fadeIn?: number, fadeOut?: number, duck: boolean, repeat: boolean, loud: boolean, };

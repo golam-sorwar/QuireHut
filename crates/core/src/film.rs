@@ -29,6 +29,8 @@ pub struct Film {
     pub sounds: Vec<Sound>,
     #[serde(default)]
     pub subtitles: Vec<Subtitle>,
+    #[serde(default)]
+    pub loud: bool,
 }
 
 impl Default for Film {
@@ -43,6 +45,7 @@ impl Default for Film {
             overlays: vec![],
             sounds: vec![],
             subtitles: vec![],
+            loud: false,
         }
     }
 }
@@ -61,6 +64,8 @@ pub struct Clip {
     #[serde(default = "one")]
     #[ts(as = "Option<_>")]
     pub volume: f32,
+    #[serde(default)]
+    pub muted: bool,
     #[serde(default)]
     pub look: Adjust,
     #[serde(default)]
@@ -81,6 +86,7 @@ impl Default for Clip {
             to: 0,
             speed: 1.0,
             volume: 1.0,
+            muted: false,
             look: Adjust::default(),
             crop: None,
             fit: Fit::Contain,
@@ -253,6 +259,10 @@ pub struct Sound {
     pub fade_out: u64,
     #[serde(default)]
     pub duck: bool,
+    #[serde(default)]
+    pub repeat: bool,
+    #[serde(default)]
+    pub loud: bool,
 }
 
 impl Default for Sound {
@@ -266,6 +276,8 @@ impl Default for Sound {
             fade_in: 0,
             fade_out: 0,
             duck: false,
+            repeat: false,
+            loud: false,
         }
     }
 }

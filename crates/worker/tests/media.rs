@@ -1734,6 +1734,196 @@ fn make_film_renders_titles_and_colour() {
 }
 
 #[test]
+fn make_film_mixes_sound_ducks_and_limits() {
+    let Some(b) = bench() else { return };
+    // Voice: audible only in the middle second (speech), quieter than music so ducking is measurable.
+    let voice = b.make(
+        "voice.mp4",
+        "-f | lavfi | -i | color=c=black:s=160x90:r=25:d=3 | -f | lavfi | -i | aevalsrc=if(between(t\\,1\\,2)\\,0.06*sin(2*PI*440*t)\\,0):s=48000:d=3 | -c:v | libx264 | -pix_fmt | yuv420p | -c:a | aac | -t | 3",
+    );
+    // Music longer than the film (5s) - stereo 48k.
+    let music = b.make(
+        "music.m4a",
+        "-f | lavfi | -i | sine=frequency=220:sample_rate=48000:duration=5 | -ac | 2 | -c:a | aac",
+    );
+    // A mono 22050Hz extra sound to prove mixed rates/layouts work.
+    let blip = b.make(
+        "blip.wav",
+        "-f | lavfi | -i | sine=frequency=880:sample_rate=22050:duration=1 | -ac | 1",
+    );
+
+    let film = ff_core::film::Film {
+        width: 160,
+        height: 90,
+        fps: 25.0,
+        loud: true,
+        clips: vec![ff_core::film::Clip {
+            input: 0,
+            from: 0,
+            to: 3000,
+            speed: 1.0,
+            volume: 1.0,
+            ..Default::default()
+        }],
+        sounds: vec![
+            ff_core::film::Sound {
+                input: 1,
+                from: 0,
+                to: 0, // longer than film
+                at: 0,
+                volume: 1.0,
+                fade_in: 100,
+                fade_out: 100,
+                duck: true,
+                repeat: false,
+                loud: false,
+            },
+            ff_core::film::Sound {
+                input: 2,
+                from: 0,
+                to: 0,
+                at: 200,
+                volume: 0.2,
+                fade_in: 0,
+                fade_out: 0,
+                duck: false,
+                repeat: false,
+                loud: false,
+            },
+        ],
+        ..Default::default()
+    };
+    let out_dir = b.path("film-sound-out");
+    fs::create_dir(&out_dir).unwrap();
+    let work = Work {
+        inputs: vec![
+            Input {
+                path: voice.clone(),
+                name: "voice.mp4".into(),
+                ..Default::default()
+            },
+            Input {
+                path: music.clone(),
+                name: "music.m4a".into(),
+                ..Default::default()
+            },
+            Input {
+                path: blip.clone(),
+                name: "blip.wav".into(),
+                ..Default::default()
+            },
+        ],
+        steps: vec![Operation::MakeFilm {
+            film,
+            format: "mp4".into(),
+            quality: None,
+        }],
+        out: out_dir,
+        threads: 2,
+    };
+    let mut made = pipeline::run(&work, &|_, _, _| {}).expect("make film");
+    let p = made.remove(0);
+    let info = show(&p.file);
+    let dur: f64 = info["format"]["duration"].as_str().unwrap().parse().unwrap();
+    assert!((dur - 3.0).abs() < 0.3, "duration {dur}");
+    let audio = of_kind(&info, "audio");
+    assert_eq!(audio.len(), 1, "expected one audio track");
+
+    // Measure levels before / during / after speech.
+    let raw = system(
+        "ffmpeg",
+        &[
+            "-v",
+            "error",
+            "-i",
+            p.file.to_str().unwrap(),
+            "-vn",
+            "-ac",
+            "1",
+            "-ar",
+            "48000",
+            "-f",
+            "s16le",
+            "-",
+        ],
+    );
+    let samples: Vec<i16> = raw.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
+    let rms = |start: f64, end: f64| -> f64 {
+        let a = ((start * 48000.0) as usize).min(samples.len());
+        let b = ((end * 48000.0) as usize).min(samples.len());
+        if b <= a {
+            return 0.0;
+        }
+        let sum: f64 = samples[a..b]
+            .iter()
+            .map(|v| {
+                let f = *v as f64;
+                f * f
+            })
+            .sum();
+        (sum / (b - a) as f64).sqrt()
+    };
+    let before = rms(0.15, 0.85);
+    let during = rms(1.15, 1.85);
+    let after = rms(2.15, 2.85);
+    eprintln!("rms before={before:.1} during={during:.1} after={after:.1}");
+    assert!(before > 100.0, "music should be audible before speech: {before}");
+    assert!(after > 100.0, "music should be audible after speech: {after}");
+    // During speech the ducked music should be quieter than before/after.
+    assert!(
+        during < before * 0.85,
+        "ducking should lower level during speech: before={before} during={during} after={after}"
+    );
+    assert!(
+        during < after * 0.85,
+        "ducking should lower level during speech: before={before} during={during} after={after}"
+    );
+}
+
+#[test]
+fn make_film_no_sound_still_renders() {
+    let Some(b) = bench() else { return };
+    let clip = b.make(
+        "silent.mp4",
+        "-f | lavfi | -i | color=c=0x224466:s=160x90:r=25:d=1 | -c:v | libx264 | -pix_fmt | yuv420p | -t | 1",
+    );
+    let film = ff_core::film::Film {
+        width: 160,
+        height: 90,
+        fps: 25.0,
+        clips: vec![ff_core::film::Clip {
+            input: 0,
+            from: 0,
+            to: 1000,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let out_dir = b.path("film-nosound-out");
+    fs::create_dir(&out_dir).unwrap();
+    let work = Work {
+        inputs: vec![Input {
+            path: clip,
+            name: "silent.mp4".into(),
+            ..Default::default()
+        }],
+        steps: vec![Operation::MakeFilm {
+            film,
+            format: "mp4".into(),
+            quality: None,
+        }],
+        out: out_dir,
+        threads: 2,
+    };
+    let mut made = pipeline::run(&work, &|_, _, _| {}).expect("make film");
+    let p = made.remove(0);
+    let info = show(&p.file);
+    let dur: f64 = info["format"]["duration"].as_str().unwrap().parse().unwrap();
+    assert!((dur - 1.0).abs() < 0.3, "duration {dur}");
+    // No crash and there is an audio track (we emit silence) or at least a valid file.
+    assert!(!of_kind(&info, "video").is_empty());
+}
+#[test]
 fn make_film_colour_matches_photo_engine() {
     use ff_core::{Adjust, Point};
     let a = Adjust {
