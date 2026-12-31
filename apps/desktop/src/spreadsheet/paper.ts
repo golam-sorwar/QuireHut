@@ -54,13 +54,16 @@ export class EmptySheet extends Error {}
 export async function readPaper(ask: Ask, m: Source, scope: Scope, selected?: Range, most = MOST): Promise<PrintData> {
   const a = scope === 'area' ? m.aside?.page?.area : undefined;
   const end = scope === 'selection' ? undefined : await ask<{ row: number; column: number }>('position', { end: true });
-  const drawn = /\.xls[xm]$/i.test(m.file)
+  const excel = /\.xls[xm]$/i.test(m.file);
+  const drawn = excel
     ? await ask<{ charts?: SheetChart[]; pictures?: unknown[]; morePictures?: number }>('window', {
         rows: [],
         columns: [],
         charts: true,
       })
     : undefined;
+  // Another request came first. No answer is not the same as no charts.
+  if (excel && !drawn) throw Error('The cells changed meanwhile. Try again.');
   const charts = (drawn?.charts ?? []).map((chart) => ({ chart, ...reach(chart, m) }));
   if (end && !end.row && !charts.length) throw new EmptySheet('This sheet is empty.');
   // A chart often stands beside or below the cells. The sheet is printed as far as it goes.

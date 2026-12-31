@@ -95,9 +95,12 @@ const parts = computed<Part[]>(() => {
 });
 const pages = computed(() => pagesOf(parts.value));
 const cutCharts = computed(() => parts.value.flatMap(dividedIn).map((c) => `“${c.name}”`));
-const missing = computed(() =>
-  leftOut(together(sheets.value.map((s) => s.data.left ?? nothing())), 'this preview and the printed pages'),
-);
+const missing = computed(() => {
+  const from = 'this preview and the printed pages';
+  // What lies on the sheets of such a file is not counted.
+  if (sheets.value.some((s) => /\.ods$/i.test(s.data.file))) return `Pictures and charts are left out of ${from}.`;
+  return leftOut(together(sheets.value.map((s) => s.data.left ?? nothing())), from);
+});
 const size = computed({
   get: () => {
     if (page.value.fit) return { '1,0': 'width', '0,1': 'height', '1,1': 'page' }[page.value.fit.join()] ?? 'pages';

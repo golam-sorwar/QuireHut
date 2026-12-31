@@ -201,6 +201,12 @@ describe('print preview', () => {
     expect(document.getElementById('sheets')).toBeNull();
     w.unmount();
   });
+  it('says that an OpenDocument file prints without its pictures and charts', async () => {
+    const w = open({ read: async () => [{ data: { ...data(2), file: 'Plan.ods' }, page: null }] });
+    await flushPromises();
+    expect(w.text()).toContain('Pictures and charts are left out of this preview and the printed pages.');
+    w.unmount();
+  });
   it('shows a header while it is typed', async () => {
     const w = open();
     await flushPromises();
