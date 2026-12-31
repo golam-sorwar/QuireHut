@@ -3,18 +3,18 @@
 export interface Result {
   sourceRow: number;
   name: string;
-  /** `kept` was there before and was not written again. */
-  state: 'saved' | 'kept' | 'failed' | 'waiting';
+  /** `kept` was there before and was not written again. With `conflict` another file has the name, and it stays. */
+  state: 'saved' | 'kept' | 'conflict' | 'failed' | 'waiting';
   problem?: string | null;
 }
-const words = { saved: 'Saved', kept: 'Already there', failed: 'Failed', waiting: 'Not started' };
+const words = { saved: 'Saved', kept: 'Already there', conflict: 'Not saved', failed: 'Failed', waiting: 'Not started' };
 /** More rows than this are counted and not shown. */
 const SHOWN = 200;
 </script>
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 const props = defineProps<{ results: Result[]; folder: boolean }>();
-const open = computed(() => props.results.filter((r) => r.state === 'failed' || r.state === 'waiting'));
+const open = computed(() => props.results.filter((r) => r.state !== 'saved' && r.state !== 'kept'));
 const only = ref(false);
 const rows = computed(() => (only.value && open.value.length ? open.value : props.results));
 </script>

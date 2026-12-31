@@ -507,6 +507,22 @@ it('makes only the letters that failed again, in the same folder, and offers nob
   ui.unmount();
 });
 
+it('does not count a file of somebody else as the letter of a person', async () => {
+  const problem = 'Another letter already has this name.';
+  const { ui, action } = await each('folder', ({ kind, params }) =>
+    kind !== 'words.draft' ? undefined : params.name === '0002-S.docx' ? { state: 'conflict', problem } : { state: 'saved' },
+  );
+  await action('Create 3 letters');
+  const results = ui.get('[aria-label="Results"]').text();
+  expect(results).toContain('2 of 3 letters are in the folder');
+  expect(results).toContain('Not saved · ' + problem);
+  expect(ui.text()).toContain('Saved 2 letters. 1 not saved, because another file has the name.');
+  // The person has no letter, and trying again would not change that.
+  expect(ui.text()).toContain('Review reminder');
+  expect(ui.text()).not.toContain('Retry');
+  ui.unmount();
+});
+
 it('stops between two letters and says which ones were not started', async () => {
   let stop = async () => {};
   const { ui, action } = await each('folder', async ({ kind }) => {

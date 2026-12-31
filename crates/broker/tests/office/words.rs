@@ -222,6 +222,48 @@ fn letters_in_a_folder_go_on_after_a_restart_without_a_second_copy() {
     assert_eq!(all_files(&a.path("out")).len(), 2);
 }
 
+/// The page counts what is `saved` or `kept` as a letter that this person has.
+#[test]
+fn a_file_in_the_folder_counts_only_as_the_letter_of_the_person_it_is_for() {
+    for format in ["docx", "pdf"] {
+        let a = app();
+        let to = a.call(json!({"do":"pickFolder"})).unwrap()["grant"].clone();
+        let run = |rows: &str| {
+            std::fs::write(a.path("List.csv"), format!("Title,Name\n{rows}")).unwrap();
+            let list = json!([a.pick(&[a.path("List.csv")])["handle"]]);
+            let found = tool(&a, "words.list", list.clone(), json!({"sheet":null}), Value::Null).unwrap();
+            let one = |at: usize| {
+                let letter = json!({"sheet":null,"sourceRows":[at + 2],"listRevision":found["listRevision"],
+                    "revision":"","blocks":[{"text":"Dear {{Title}} {{Name}}"}],"comments":false,
+                    "layout":"separate","format":format,"field":"Title","omit":true});
+                let title = rows.lines().nth(at).unwrap().split(',').next().unwrap();
+                let name = format!("{:04}-{title}.{format}", at + 1);
+                let made = draft(
+                    &a,
+                    list.clone(),
+                    json!({"act":"letter","grant":to,"name":name,"letter":letter}),
+                );
+                made.unwrap()["state"].as_str().unwrap().to_owned()
+            };
+            (0..3).map(one).collect::<Vec<_>>()
+        };
+        let first = "Mr,Adam\nMs,Berta\nMs,Carla\n";
+        assert_eq!(run(first), ["saved"; 3]);
+        assert_eq!(run(first), ["kept"; 3]);
+        let berta = a.path("out").join(format!("0002-Ms.{format}"));
+        let before = std::fs::read(&berta).unwrap();
+        for other in [format!("0001-Mr.{format}"), format!("0003-Ms.{format}")] {
+            std::fs::remove_file(a.path("out").join(other)).unwrap();
+        }
+        // The first person was taken out of the list, so the second letter now belongs to Carla.
+        assert_eq!(run("Ms,Berta\nMs,Carla\nMr,Dan\n"), ["saved", "conflict", "saved"]);
+        assert_eq!(std::fs::read(&berta).unwrap(), before);
+        std::fs::write(&berta, b"notes of somebody").unwrap();
+        assert_eq!(run("Ms,Berta\nMs,Carla\nMr,Dan\n"), ["kept", "conflict", "kept"]);
+        assert_eq!(std::fs::read(&berta).unwrap(), b"notes of somebody");
+    }
+}
+
 #[test]
 fn a_zip_of_letters_is_continued_after_a_restart_and_the_earlier_one_stays() {
     let a = app();

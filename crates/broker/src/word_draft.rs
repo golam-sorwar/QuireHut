@@ -216,8 +216,9 @@ fn doubled(folder: &Path, name: &str) -> Result<Option<String>> {
 }
 
 impl Broker {
-    /// One letter for one person as a file in the chosen folder. A letter that is there already stays as it is, so the
-    /// same request can be made again after a failure or a restart.
+    /// One letter for one person as a file in the chosen folder. A file that is there already stays as it is, so the
+    /// same request can be made again after a failure or a restart. It counts only when it is the letter of this row,
+    /// because another list can give the same name to somebody else.
     fn letter(&self, handles: &[String], params: &Value) -> Result<Value> {
         let folder = self.folder(params["grant"].as_str().unwrap_or_default())?;
         let mut ask = params["letter"].clone();
@@ -237,10 +238,17 @@ impl Broker {
             )));
         }
         let target = folder.join(&name);
-        let exists = |path: &Path| path.symlink_metadata().is_ok();
-        if exists(&target) {
-            return Ok(json!({"state": "kept"}));
-        }
+        let there = match target.symlink_metadata() {
+            Ok(meta) if meta.is_file() => Some(Identity::of(&target)?),
+            Ok(_) => {
+                return Ok(
+                    json!({"state": "conflict", "problem": "Something else in the folder already has this name."}),
+                )
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e.into()),
+        };
+        ask["there"] = json!(there.is_some());
         let mut files: Vec<FileRef> = vec![];
         for handle in handles {
             files.push(self.source(&JobInput {
@@ -252,11 +260,20 @@ impl Broker {
         let check = || guards.iter().try_for_each(|(path, file)| file.check(path));
         check()?;
         let staged = self.scratch.join(ff_jobs::id());
+        let mut inputs: Vec<Input> = files.iter().map(Self::input).collect();
+        if there.is_some() {
+            let letter = Input {
+                path: target.clone(),
+                name: name.clone(),
+                password: Default::default(),
+            };
+            inputs.insert(inputs.len() - 1, letter);
+        }
         let made = self.compares.ask(
             None,
             Ask::RunTool {
                 kind: "words.letters".into(),
-                inputs: files.iter().map(Self::input).collect::<Vec<Input>>(),
+                inputs,
                 params: ask,
                 out: Some(staged.clone()),
             },
@@ -270,12 +287,17 @@ impl Broker {
             if answer["results"][0]["name"] != name.as_str() {
                 return Err(FfError::InputChanged);
             }
+            let raced = || FfError::invalid("A file with this name came or changed just now. Try this letter again.");
+            if let Some(letter) = &there {
+                letter.check(&target).map_err(|_| raced())?;
+                let found = &answer["results"][0];
+                return Ok(json!({"state": found["state"], "problem": found["problem"]}));
+            }
             keep_original(&target, &guards)?;
-            let state = match ff_export::publish(&staged, &folder, &name, Conflict::Skip, &guards)? {
-                Outcome::Saved(_) => "saved",
-                Outcome::Skipped => "kept",
-            };
-            Ok(json!({"state": state, "warnings": answer["warnings"]}))
+            match ff_export::publish(&staged, &folder, &name, Conflict::Skip, &guards)? {
+                Outcome::Saved(_) => Ok(json!({"state": "saved", "warnings": answer["warnings"]})),
+                Outcome::Skipped => Err(raced()),
+            }
         })();
         let _ = fs::remove_file(&staged);
         for f in files.iter().filter(|f| f.copy) {

@@ -527,3 +527,84 @@ fn a_letter_that_fails_does_not_take_the_others_with_it() {
     assert_eq!(failed, [plan[1].source_row]);
     assert!(results[1].problem.as_ref().unwrap().contains("empty"));
 }
+
+fn entries(zip: &[u8]) -> Vec<(String, Vec<u8>)> {
+    let mut zip = zip::ZipArchive::new(Cursor::new(zip)).unwrap();
+    (0..zip.len())
+        .map(|i| {
+            let mut file = zip.by_index(i).unwrap();
+            let mut data = vec![];
+            let name = file.name().unwrap().into_owned();
+            file.read_to_end(&mut data).unwrap();
+            (name, data)
+        })
+        .collect()
+}
+/// The name of a letter is its place in the list and one column, so a corrected list gives it to somebody else.
+#[test]
+fn a_letter_of_somebody_else_or_an_unreadable_file_in_a_zip_never_counts_as_kept() {
+    let old = b"Title,Name\nMr,Adam\nMs,Berta\nMs,Carla\n";
+    let new = b"Title,Name\nMs,Berta\nMs,Carla\nMr,Dan\n";
+    let mut doc = read(None).unwrap();
+    doc.blocks[0].text = "Dear {{Title}} {{Name}}".into();
+    for format in ["docx", "pdf"] {
+        let make = |data: &[u8], before: Option<&[u8]>| {
+            let mut opts = choices(data);
+            (opts.layout, opts.format) = ("separate".into(), format.into());
+            opts.field = Some("Title".into());
+            let plan = letters::prepare(data, "list.csv", &opts, &doc).unwrap();
+            letters::produce(&opts, &plan, &doc, None, before)
+        };
+        let states = |all: &[letters::Outcome]| all.iter().map(|r| r.state).collect::<Vec<_>>();
+        let (all, _, _) = make(old, None).unwrap();
+        let berta = entries(&all).remove(1);
+        assert_eq!(berta.0, format!("0002-Ms.{format}"));
+        let (next, _, results) = make(new, Some(&package(std::slice::from_ref(&berta)).unwrap())).unwrap();
+        assert_eq!(states(&results), ["saved", "conflict", "saved"]);
+        assert!(results[1].problem.as_ref().unwrap().contains("Another letter"));
+        assert_eq!(entries(&next)[1], berta, "the other letter stays as it is");
+        // The rest of the same list is still kept.
+        let (_, _, results) = make(old, Some(&package(&[berta]).unwrap())).unwrap();
+        assert_eq!(states(&results), ["saved", "kept", "saved"]);
+        let junk = [("0001-Mr", vec![]), ("0002-Ms", b"not a letter".to_vec())]
+            .map(|(name, data)| (format!("{name}.{format}"), data));
+        let (_, _, results) = make(old, Some(&package(&junk).unwrap())).unwrap();
+        assert_eq!(states(&results), ["conflict", "conflict", "saved"]);
+        // With nothing left to make, nothing is saved, and the reason is not that all of them are there.
+        let (all, _, _) = make(new, None).unwrap();
+        let others = package(&entries(&all)).unwrap();
+        let said = make(old, Some(&others)).unwrap_err().to_string();
+        assert!(!said.contains("already"), "{said}");
+    }
+}
+
+#[test]
+fn a_letter_that_another_program_saved_again_is_kept_until_its_words_change() {
+    let data = b"Name,Code,Extra\nKai,0008,\nRen,0007,\n";
+    let mut opts = choices(data);
+    opts.layout = "separate".into();
+    let doc = letterhead();
+    let plan = letters::prepare(data, "list.csv", &opts, &doc).unwrap();
+    let (zip, _, _) = letters::produce(&opts, &plan, &doc, None, None).unwrap();
+    let (name, letter) = entries(&zip).remove(0);
+    let state = |from: &str, to: &str| {
+        let mut parts = unpack(&letter).unwrap();
+        let mut hits = 0;
+        for (name, bytes) in &mut parts {
+            if name.ends_with(".xml") {
+                let text = String::from_utf8(std::mem::take(bytes)).unwrap();
+                hits += text.matches(from).count();
+                *bytes = text.replace(from, to).into_bytes();
+            }
+        }
+        assert!(hits > 0, "{from}");
+        let zip = package(&[(name.clone(), package(&parts).unwrap())]).unwrap();
+        letters::produce(&opts, &plan, &doc, None, Some(&zip)).unwrap().2[0].state
+    };
+    let text = "<w:t xml:space=\"preserve\">Dear </w:t>";
+    let split = "<w:t>De</w:t><w:lastRenderedPageBreak/></w:r><w:proofErr w:type=\"spellStart\"/><w:r><w:t xml:space=\"preserve\">ar </w:t>";
+    assert_eq!(state(text, split), "kept");
+    assert_eq!(state(text, &text.replace("Dear", "Hello")), "conflict");
+    // The number of the page belongs to the program that drew it, and the field itself to the letter.
+    assert_eq!(state("PAGE", "NUMPAGES"), "conflict");
+}

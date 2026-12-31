@@ -9,6 +9,7 @@ use std::io::{Cursor, Read};
 use std::ops::Range;
 
 mod design;
+mod same;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -371,7 +372,7 @@ fn labels(drafts: &[Draft]) -> Result<Vec<u8>> {
 pub struct Outcome {
     pub source_row: usize,
     pub name: String,
-    /// `saved` now, `kept` from the earlier ZIP, or `failed`.
+    /// `saved` now, `kept` from the earlier ZIP, `failed`, or `conflict` when another file there has the name.
     pub state: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
@@ -429,8 +430,14 @@ fn earlier(bytes: &[u8], drafts: &[Draft]) -> Result<Vec<(String, Vec<u8>)>> {
     Ok(files)
 }
 
+/// Why a file that is there already does not count as the letter that was made for its row just now.
+pub fn differs(opts: &Options, made: &[u8], there: &[u8]) -> Option<&'static str> {
+    same::problem(&opts.format, made, there)
+}
+
 /// One file for all letters, or one for each in a ZIP. A letter that fails does not take the others with it.
-/// `before` is an earlier ZIP. Its letters stay as they are, and only the missing ones are made.
+/// `before` is an earlier ZIP. All of its files stay as they are. One counts as the letter of a row only when it says
+/// what the row gives now, because another list can give the same name to somebody else.
 pub fn produce(
     opts: &Options,
     drafts: &[Draft],
@@ -486,23 +493,33 @@ pub fn produce(
             .iter()
             .try_fold(ROOM, |n, f| n.checked_sub(f.1.len()))
             .ok_or_else(large)?;
-        let mut first = None;
+        let (mut first, mut other) = (None, None);
         let mut added = 0;
         for draft in drafts {
-            if files.iter().any(|(name, _)| *name == draft.name) {
-                note(draft, "kept", None);
-                continue;
-            }
+            let there = files.iter().find(|(name, _)| *name == draft.name);
             let made = if empty(draft) {
                 Err(nothing())
             } else {
                 render(std::slice::from_ref(draft)).and_then(|data| {
+                    if there.is_some() {
+                        return Ok(data);
+                    }
                     remaining = remaining.checked_sub(data.len()).ok_or_else(large)?;
                     Ok(data)
                 })
             };
             match made {
                 Ok(data) => {
+                    if let Some((name, old)) = there {
+                        match same::problem(&opts.format, &data, old) {
+                            None => note(draft, "kept", None),
+                            Some(problem) => {
+                                other.get_or_insert_with(|| (draft.source_row, name.clone()));
+                                note(draft, "conflict", Some(problem.to_owned()));
+                            }
+                        }
+                        continue;
+                    }
                     files.push((draft.name.clone(), data));
                     added += 1;
                     note(draft, "saved", None);
@@ -516,6 +533,11 @@ pub fn produce(
                     first.get_or_insert(e);
                 }
             }
+        }
+        if let Some((row, name)) = other.filter(|_| added == 0) {
+            return Err(FfError::invalid(format!(
+                "Nothing was saved. The file “{name}” in this ZIP is not the letter of row {row}. Use the ZIP that was saved from the same list and text, or create a new one."
+            )));
         }
         if added == 0 {
             return Err(first.unwrap_or_else(|| {
