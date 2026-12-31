@@ -27,7 +27,7 @@
 - PDF to Word, Excel and text: years in a table heading are no longer added to the column, chapter headings at the top of pages stay in the text, and text above and below a table stays out of it. Scans that lay slightly tilted are read line by line.
 - Type below and beside the data of a spreadsheet. Before, Enter on the last row went back to the same cell and the next word replaced the one before.
 - Calculate formulas that a workbook has no results for, and say which ones stay empty and why.
-- Formulas compare and round numbers more like Excel. Results that a file already has stay as they are, unless your change affects them.
+- Formulas compare and round numbers more like Excel. Results that a file already has stay as they are, unless your change affects them. Hiding, showing or folding rows updates subtotals that leave hidden rows out.
 - Keep numbers, dates, currency and TRUE or FALSE as such when an edited ODS file is saved. Before, they became text.
 - Letters from a list: a file that is already in the folder or ZIP counts only when it has the words of that person’s letter. Otherwise it stays as it is, and the row says **Not saved**.
 - **Change styles** no longer writes a second style into Word files that keep their styles under other names. Those styles are greyed out.
