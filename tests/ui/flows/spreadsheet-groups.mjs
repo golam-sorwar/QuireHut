@@ -42,8 +42,13 @@ b.save(sys.argv[1])`,
         .join(' ');
     // The rows of before stay until the change is finished.
     await pane.locator('[role=grid]:not([inert])').waitFor();
-    for (let i = 0; i < 100 && (await now()) !== rows; i++) await page.waitForTimeout(50);
-    assert.equal(await now(), rows);
+    // One look decides. The empty rows of a file that was just opened have no numbers for a moment.
+    let seen = await now();
+    for (let i = 0; i < 100 && seen !== rows; i++) {
+      await page.waitForTimeout(50);
+      seen = await now();
+    }
+    assert.equal(seen, rows);
     await pane.locator('[role=grid]:not([inert])').waitFor();
   };
   await shown('1 2 3 4 5 9 10');
