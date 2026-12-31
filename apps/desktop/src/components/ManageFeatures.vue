@@ -22,7 +22,7 @@ const cards = [
     name: 'Browser',
     summary: 'Read public articles in Reader Mode without page scripts or cookies. Review each address before connecting.',
     runtime:
-      'Enabling Browser opens no pages. Disabling it keeps your saved data. Interactive sites and local projects need a compatible preview build.',
+      'Enabling Browser opens no pages. Disabling removes it from Tools while keeping your saved data, and you can re-enable it anytime. Your choice carries over across updates. Interactive sites and local projects need a compatible preview build.',
   },
   {
     id: 'writing-assistant',

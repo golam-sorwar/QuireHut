@@ -84,15 +84,11 @@ The [table at the top](#at-a-glance-what-connects-and-when) lists what connects.
 - The release checks run the tools labelled **On this computer** without a connection. They cannot rule out every connection attempt on every system.
 - This documentation site uses GitHub Pages. Search runs in your browser. The [download page](start.md) uses local browser information to highlight a likely operating system. You choose the installer. The site includes no third-party analytics. GitHub serves the pages and receives normal web requests. [GitHub privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
 
-### Browser in versions 1.3.0 and 1.3.1, and in trial builds
+### Browser Reader Mode and trial builds
 
-Browser is not part of the public download. This part is for people who still use version 1.3.0 or 1.3.1, or a trial build.
+Browser Reader Mode is available on Linux, Mac and Windows. New profiles start with Browser off; enable it in **Settings → Manage Features**. Your saved choice carries over across updates, and disabling removes Browser from **All tools** while keeping saved data. Writing Assistant remains available for edits in Markdown Studio on this computer.
 
-**[Before upgrading from 1.3.0 or 1.3.1](help.md#browser-and-writing-assistant)**, copy the addresses you need, save important drafts and articles sent to Markdown Studio as files, then close Browser. In both versions, Reader Mode was on by default and Browser drafts were temporary. Trial recovery can’t bring those drafts back.
-
-Public releases after 1.3.1 disable Browser, including Reader Mode, on every system. Your bookmarks, saved tab addresses and preferences stay on this device. You can’t manage them in the disabled Browser, and QuireHut doesn’t automatically transfer them to another browser.
-
-The Browser connections below require a compatible local trial on Linux or Windows. There is no Mac trial. You must enable Browser in **Settings → Manage Features**. An earlier automatic setting does not count as consent.
+**[Before upgrading from 1.3.0 or 1.3.1](help.md#browser-and-writing-assistant)**, save important drafts and articles sent to Markdown Studio as files, then close Browser. In both versions, Reader Mode was on by default and Browser drafts were temporary. Trial recovery can’t bring those drafts back.
 
 Public websites must not reach services on your computer or private network. Only you can start a separate local project session by entering and approving its address. A page cannot use QuireHut’s own services or reach the writing model.
 

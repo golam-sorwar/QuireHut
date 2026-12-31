@@ -140,7 +140,7 @@ def check_feature(registry, stage):
             or not isinstance(choices.get("version"), str) or not choices["version"]
             or choices.get("browser") not in ("ready", "disabled")):
         raise RuntimeError(f"Expected Browser to be {expected} for {stage}: invalid feature settings")
-    state = choices["browser"] if choices["version"].endswith("+browser-opt-in") else "disabled"
+    state = choices["browser"]
     if state != expected:
         raise RuntimeError(f"Expected Browser to be {expected} for {stage}")
 

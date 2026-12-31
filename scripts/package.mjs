@@ -25,11 +25,18 @@ function checkRecord(text, expected, message) {
 export function checkBrowserBuild(executable) {
   const os = { linux: 'linux', darwin: 'macos', win32: 'windows' }[process.platform];
   assert.ok(os, 'No Browser release policy for this system');
-  const manifest = checkRecord(
-    readFileSync(join(root, 'packaging/browser.json'), 'utf8'),
-    { linux: 'off', macos: 'off', windows: 'off' },
-    'Browser has no approved release mode except off',
+  const raw = readFileSync(join(root, 'packaging/browser.json'), 'utf8');
+  const manifest = JSON.parse(raw);
+  assert.deepEqual(
+    Object.keys(manifest),
+    ['linux', 'macos', 'windows'],
+    'Browser has no approved release mode except off or reader',
   );
+  assert.equal(raw.replace(/[ \t\r\n]/g, ''), JSON.stringify(manifest), 'Browser has no approved release mode except off or reader');
+  for (const mode of Object.values(manifest)) {
+    assert.ok(mode === 'off' || mode === 'reader', 'Browser has no approved release mode except off or reader');
+  }
+  const mode = manifest[os];
   // Pass no signing credentials. The portable Linux runtime needs to work without FUSE.
   const { PATH, SystemRoot, TEMP, TMP, TMPDIR } = process.env;
   const report = execFileSync(executable, ['--browser-build-info'], {
@@ -43,7 +50,7 @@ export function checkBrowserBuild(executable) {
   });
   checkRecord(
     report,
-    { os, mode: manifest[os], features: { 'browser-reader': false, 'browser-fixtures': false, 'project-preview': false } },
+    { os, mode, features: { 'browser-reader': mode === 'reader', 'browser-fixtures': false, 'project-preview': false } },
     `Unexpected Browser build in ${executable}`,
   );
 }

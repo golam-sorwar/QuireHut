@@ -31,7 +31,7 @@ Take and mark pictures of your screen, do more in the studios and free more spac
 - **Recovered scans:** a scan that cannot open stays available, so you can try again.
 - **Recovery copies:** if QuireHut cannot clear them, it warns you and tries to restore the previous setting. Some copies may already be gone.
 
-**Before upgrading from 1.3.0 or 1.3.1:** Copy the addresses you need from Browser. Save important drafts and any articles you sent to Markdown Studio as files. Then close Browser before installing the update. Public releases after 1.3.1 disable Browser, including Reader Mode, on every system.
+**Before upgrading from 1.3.0 or 1.3.1:** Save important Browser drafts and any articles you sent to Markdown Studio as files, then close Browser before installing the update. Your Browser setting and saved bookmarks carry over across updates, and you can disable or re-enable Browser anytime in **Settings → Manage Features**.
 
 ## Download
 
