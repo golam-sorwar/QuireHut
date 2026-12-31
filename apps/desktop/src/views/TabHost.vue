@@ -146,7 +146,7 @@ const form = computed(() => {
 .pane {
   position: relative;
   min-width: 0;
-  padding-top: 32px;
+  padding-top: var(--bar);
   background: var(--canvas);
 }
 .pane-title {
@@ -155,11 +155,11 @@ const form = computed(() => {
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 32px;
-  padding-inline: 12px;
+  height: var(--bar);
+  padding-inline: var(--gap-3);
   color: var(--muted);
   background: var(--sunken);
-  font-size: 13px;
+  font-size: var(--text);
 }
 .pane-active .pane-title {
   color: var(--tint-ink);

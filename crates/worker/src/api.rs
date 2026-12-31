@@ -30,6 +30,7 @@ pub(crate) fn run(kind: &str, inputs: &[Input], params: &Value, out: Option<&Pat
         ("api.checks", [], None) => api_checks::Answer::deserialize(params)
             .map(|answer| answer.evaluate())
             .map_err(|_| FfError::invalid("Check the local request and its response checks.")),
+        ("api.shape", [input], None) if params["description"] == true => crate::api_import::samples::describe(input),
         ("api.shape", [input], None) => {
             let extension = Path::new(&input.name)
                 .extension()

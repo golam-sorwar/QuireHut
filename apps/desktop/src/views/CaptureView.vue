@@ -1301,5 +1301,21 @@ onBeforeUnmount(() => {
   .regions > .side-panel {
     display: none;
   }
+  /* The tab says the name, and the bar below says how many there are. */
+  .capture-workspace :deep(.studio-head .name) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .capture-workspace :deep(.studio-head .main-actions) {
+    flex: 1;
+  }
+  .filter {
+    flex: 1;
+    width: 96px;
+    max-width: none;
+  }
 }
 </style>

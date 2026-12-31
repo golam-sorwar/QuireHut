@@ -44,6 +44,9 @@
   --gap-4: 16px;
   --gap-5: 24px;
   --gap-6: 32px;
+  /* Heights of the shell: status bars and pane titles, and the headers of the studios. */
+  --bar: 32px;
+  --head: 62px;
   --text-s: 12px;
   --text: 13px;
   --text-m: 14px;
@@ -374,6 +377,11 @@ img {
   text-decoration-color: transparent;
   text-underline-offset: 3px;
 }
+/* Easy to hit without moving the text around it. */
+button.link {
+  padding-block: 3px;
+  margin-block: -3px;
+}
 .link:hover {
   text-decoration-color: currentColor;
 }
@@ -467,7 +475,7 @@ input::-webkit-inner-spin-button {
 .range {
   appearance: none;
   width: 100%;
-  height: 22px;
+  height: 24px;
   background: none;
 }
 .range::-webkit-slider-runnable-track {

@@ -202,6 +202,9 @@ const moreRecordSettings = ref(false);
   color: var(--muted);
   font-size: 12px;
 }
+.side.inline > * {
+  flex: none;
+}
 .side.inline label.stack {
   display: flex;
   align-items: center;
