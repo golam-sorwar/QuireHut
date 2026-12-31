@@ -2,10 +2,10 @@ import { test } from 'node:test';
 import { deepEqual, equal, ok, rejects, throws } from 'node:assert/strict';
 import subprocess from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import {
   checkBrowserFiles,
   checkBrowserLaunch,
@@ -78,33 +78,44 @@ test('the Browser upgrade keeps explicit consent, active Writing and every prior
   throws(check, /file list changed/);
 });
 
-test('the off build must exit silently on a valid Browser handshake without creating storage', (t) => {
-  const config = profile(t);
-  const browser = join(config, 'browser');
-  const program = join(config, 'QuireHut');
-  const probe = t.mock.method(subprocess, 'execFileSync', () => '');
+test('Browser that is off must exit silently on a valid handshake without creating storage', (t) => {
+  const program = join(tmpdir(), 'QuireHut');
+  const seen = [];
+  let act = () => '';
+  t.mock.method(subprocess, 'execFileSync', (file, args, options) => {
+    const browser = options.env.QUIREHUT_BROWSER_HOME;
+    const config = dirname(browser);
+    const registry = join(config, 'features', 'registry');
+    seen.push({ file, args, options, config, choices: existsSync(registry) && JSON.parse(readFileSync(registry, 'utf8')) });
+    return act(browser, config, registry);
+  });
   syncBuiltinESMExports();
   t.after(() => {
     t.mock.restoreAll();
     syncBuiltinESMExports();
   });
-  const run = () => checkBrowserLaunch(program, config);
+  const run = () => checkBrowserLaunch(program, '1.5.0');
   run();
-  const [file, args, options] = probe.mock.calls[0].arguments;
-  equal(file, program);
-  deepEqual(args, ['--offline-browser']);
-  equal(options.input, 'quirehut-browser-v1\n');
-  equal(options.env.QUIREHUT_BROWSER_HOME, join(realpathSync(config), 'browser'));
-  equal(options.env.APPIMAGE_EXTRACT_AND_RUN, '1');
-  ok(!options.shell && options.timeout > 0 && options.maxBuffer > 0);
-  probe.mock.mockImplementation(() => 'ready\n');
-  throws(run, /replied/);
-  probe.mock.mockImplementation(() => {
-    mkdirSync(browser);
-    return '';
-  });
+  equal(seen.length, 2, 'a new profile and one with saved pages');
+  equal(seen[0].choices, false);
+  // The program corrects a record of another version, so this one has to be exact.
+  equal(seen[1].choices.version, '1.5.0');
+  equal(seen[1].choices.browser, 'disabled');
+  for (const { file, args, options, config } of seen) {
+    equal(file, program);
+    deepEqual(args, ['--offline-browser']);
+    equal(options.input, 'quirehut-browser-v1\n');
+    equal(options.env.APPIMAGE_EXTRACT_AND_RUN, '1');
+    ok(!options.shell && options.timeout > 0 && options.maxBuffer > 0);
+    ok(!existsSync(config), 'the trial profile was left behind');
+  }
+  act = () => 'ready\n';
+  throws(run, /although it is off/);
+  act = (browser) => (mkdirSync(browser, { recursive: true }), '');
   throws(run, /Unexpected Browser storage/);
-  rmSync(browser, { recursive: true });
-  writeFileSync(join(config, 'browser.lock'), '');
+  act = (_, config) => (writeFileSync(join(config, 'browser.lock'), ''), '');
   throws(run, /Unexpected Browser storage/);
+  act = (_, _config, registry) => (existsSync(registry) && writeFileSync(registry, 'changed'), '');
+  throws(run, /preferences changed/);
+  for (const { config } of seen) ok(!existsSync(config), 'a failed check left its profile behind');
 });
