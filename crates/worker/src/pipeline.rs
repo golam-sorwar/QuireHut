@@ -138,9 +138,22 @@ impl Context<'_> {
     }
 }
 
+fn make_film(
+    _work: &Work,
+    _film: &ff_core::film::Film,
+    _format: &str,
+    _quality: Option<u8>,
+    _progress: &(dyn Fn(&str, u32, Option<u32>) + Sync),
+) -> Result<Vec<Produced>> {
+    Err(ff_core::FfError::unsupported("Make film is not supported yet"))
+}
+
 pub fn run(work: &Work, progress: &(dyn Fn(&str, u32, Option<u32>) + Sync)) -> Result<Vec<Produced>> {
     if let [Operation::Media { format, settings }] = work.steps.as_slice() {
         return crate::media::run(work, format, settings, progress);
+    }
+    if let [Operation::MakeFilm { film, format, quality }] = work.steps.as_slice() {
+        return make_film(work, film, format, *quality, progress);
     }
     let (made, mut packed) = once(work, progress)?;
     // A password adds bytes after a size limit was met, so the finished file is measured again.

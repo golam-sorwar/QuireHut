@@ -2,6 +2,7 @@
 //! The interface sends `Command`s holding opaque handles and never sees a path.
 mod capture;
 mod command;
+mod film;
 mod history;
 mod local;
 mod markdown;
@@ -18,6 +19,7 @@ mod watch;
 
 pub use command::{Command, Compared, ComparedSide, Event, Reply, Saved, ScratchPlace};
 pub use ff_export::files::natural;
+pub use film::OpenedFilmProject;
 pub use history::{HistoryItem, Visit};
 pub use markdown::{MarkdownAsk, MarkdownChange, MarkdownFile, MarkdownOpened, MarkdownReply, MarkdownSaved};
 pub use places::{FilePlaces, FileRefStatus, PlaceReview, ReadingPlace};

@@ -1809,6 +1809,7 @@ dependencies = [
  "objc2-foundation",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "ts-rs",
  "windows",

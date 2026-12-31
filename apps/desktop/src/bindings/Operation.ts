@@ -16,6 +16,7 @@ import type { Crop } from "./Crop";
 import type { FieldKind } from "./FieldKind";
 import type { FieldRule } from "./FieldRule";
 import type { FieldValue } from "./FieldValue";
+import type { Film } from "./Film";
 import type { Filter } from "./Filter";
 import type { FormDataFormat } from "./FormDataFormat";
 import type { ImageFormat } from "./ImageFormat";
@@ -298,4 +299,4 @@ files?: Array<number>,
 /**
  * For Markdown files alone.
  */
-markdown?: MarkdownOptions, } | { "op": "publish-markdown", format: MdFormat, width: number, height: number, margin: number, files?: Array<number>, markdown?: MarkdownOptions, };
+markdown?: MarkdownOptions, } | { "op": "publish-markdown", format: MdFormat, width: number, height: number, margin: number, files?: Array<number>, markdown?: MarkdownOptions, } | { "op": "make-film", film: Film, format: string, quality?: number | null, };

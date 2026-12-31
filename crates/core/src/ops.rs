@@ -1595,6 +1595,13 @@ pub enum Operation {
         #[ts(as = "Option<_>")]
         markdown: crate::MarkdownOptions,
     },
+    MakeFilm {
+        film: crate::film::Film,
+        format: String,
+        #[serde(default)]
+        #[ts(as = "Option<_>")]
+        quality: Option<u8>,
+    },
 }
 
 /// What the page asks about a video or sound file before anything is made.
@@ -1733,7 +1740,7 @@ impl Operation {
             | AccessReport {}
             | FindPassages { .. }
             | KeySentences { .. } => (Kind::Pdf, Kind::File),
-            Media { .. } => (Kind::Media, Kind::File),
+            Media { .. } | MakeFilm { .. } => (Kind::Media, Kind::File),
             OcrData { .. } | Translate { .. } => (Kind::File, Kind::File),
             OfficeToPdf { .. } | MarkupToPdf { .. } => (Kind::Document, Kind::Pdf),
             PublishMarkdown { .. } => (Kind::Document, Kind::File),
