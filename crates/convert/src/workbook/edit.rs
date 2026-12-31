@@ -66,6 +66,7 @@ mod tests;
 mod views;
 #[cfg(test)]
 mod views_tests;
+pub(super) use calculate::has_parts;
 type Coord = (usize, usize);
 type Entries = BTreeMap<Coord, Value>;
 /// How often formulas that fill cells on several sheets are calculated for each other.
@@ -683,7 +684,7 @@ fn filled_elsewhere(
     index: &str,
     sheets: &BTreeMap<String, BTreeMap<Coord, Edit>>,
     changed: &HashMap<String, String>,
-    origin: Option<&calculate::Sure>,
+    known: calculate::Outside,
 ) -> Result<HashMap<String, HashMap<Coord, Data>>> {
     let formula = |e: &&Edit| e.kind.as_deref() == Some("formula");
     let typed: Vec<_> = sheets.iter().filter(|(_, e)| e.values().any(|e| formula(&e))).collect();
@@ -700,9 +701,8 @@ fn filled_elsewhere(
             };
             let xml = metadata::part(book, changed, &path)?;
             let known = calculate::Outside {
-                origin,
                 filled: &filled,
-                rewritten: &HashSet::new(),
+                ..known
             };
             let report = calculate::evaluate(book, sheet, &xml, index, sheets, changed, known);
             // What can't be calculated is said when the sheet is written.
@@ -834,7 +834,22 @@ fn prepare_with(
     let (mut removed, shifted) = metadata::apply(&mut book, &mut changed, movements)?;
     let index = changed.get(&main).cloned().unwrap_or(index);
     // Only a saved copy needs the results of the other sheets. While somebody works they are read when they are opened.
-    let counts = moved || sheets.values().flat_map(|e| e.values()).any(|e| e.kind.is_some());
+    let mut counts = moved || sheets.values().flat_map(|e| e.values()).any(|e| e.kind.is_some());
+    // Some formulas leave out the rows that nobody sees.
+    let mut hidden = calculate::Hidden::new();
+    for (sheet, steps) in &overlays {
+        let Some((_, path)) = book.sheets.iter().find(|(s, _)| s.name == *sheet).cloned() else {
+            continue;
+        };
+        if let Some(rows) = metadata::hidden_rows(&metadata::part(&mut book, &changed, &path)?, steps)? {
+            hidden.insert(sheet.clone(), rows);
+        }
+    }
+    if !hidden.is_empty() && !counts {
+        for (_, path) in book.sheets.clone() {
+            counts |= has_parts(&metadata::part(&mut book, &changed, &path)?);
+        }
+    }
     // Formulas that the file has no result for get one in every copy.
     let lacking = out.is_some() && !counts && lacks_results(&mut book, &changed);
     let mut before = out.filter(|_| counts || lacking).map(|_| changed.clone());
@@ -890,7 +905,13 @@ fn prepare_with(
             sheets.entry(extra.clone()).or_default();
         }
     }
-    let filled = filled_elsewhere(&mut book, &index, &sheets, &changed, origin.as_ref())?;
+    let outside = calculate::Outside {
+        origin: origin.as_ref(),
+        filled: &HashMap::new(),
+        rewritten: &empty_rewritten,
+        hidden: &hidden,
+    };
+    let filled = filled_elsewhere(&mut book, &index, &sheets, &changed, outside)?;
     for (sheet, edits) in &sheets {
         let target = book
             .sheets
@@ -912,9 +933,9 @@ fn prepare_with(
             None => read_text(&mut book, &target)?,
         };
         let known = calculate::Outside {
-            origin: origin.as_ref(),
             filled: &filled,
             rewritten: sheet_rewritten,
+            ..outside
         };
         let report = calculate::evaluate(&mut book, sheet, &xml, &index, &sheets, &changed, known)?;
         let mut all = edits.clone();
@@ -971,6 +992,7 @@ fn prepare_with(
             origin: origin.as_ref(),
             typed: &typed_results,
             written: &written,
+            hidden: &hidden,
         };
         let mut pending = reply["pending"].as_u64().unwrap_or(0) as usize;
         match calculate::settle(&mut book, &index, &known)? {

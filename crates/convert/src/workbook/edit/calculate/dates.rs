@@ -86,7 +86,7 @@ pub(super) fn show(n: f64, late: bool) -> Result<String> {
     Ok(label)
 }
 /// Parse common offline date text formats into a date serial (dropping any time part).
-/// Ambiguous numeric slash dates `a/b/yyyy` use Excel's default US `M/D/YYYY` order.
+/// `a/b/yyyy` is only a date when it is the same day in every country, or when it can only be read as `M/D/YYYY`.
 pub(super) fn parse_date_text(raw: &str, late: bool) -> Result<i64> {
     let text = raw.trim();
     if let Ok(v) = iso(text, late) {
@@ -130,9 +130,12 @@ pub(super) fn parse_date_text(raw: &str, late: bool) -> Result<i64> {
             } else if let Some(m) = month_name(b) {
                 (y, m, a.parse().map_err(|_| bad())?)
             } else {
-                // Default US M/D/YYYY ordering matching Excel without locale settings.
                 let m = a.parse::<u8>().map_err(|_| bad())?;
                 let d = b.parse::<u8>().map_err(|_| bad())?;
+                // Many countries write the day first.
+                if m <= 12 && d <= 12 && m != d {
+                    return Err(super::unclear());
+                }
                 (y, m, d)
             }
         }

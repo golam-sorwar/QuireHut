@@ -96,6 +96,22 @@ fn scalar_num_strict(arg: &Input) -> std::result::Result<f64, Data> {
         Data::Text(t) => data::parse_number(t).ok_or_else(|| data::refused(t)),
     }
 }
+/// Whether the remainder counts on how a program rounds the binary numbers. 0.1 goes ten times into 1, or nine times with
+/// nearly 0.1 left.
+fn vague_remainder(n: f64, by: f64) -> bool {
+    if by == 0. || n.fract() == 0. && by.fract() == 0. || n % by == 0. {
+        return false;
+    }
+    let times = n / by;
+    let left = n % by;
+    let left = if left.is_sign_negative() == by.is_sign_negative() {
+        left
+    } else {
+        left + by
+    };
+    let other = n - by * times.floor();
+    times == times.round() || data::near(times, times.round()) || left != other && !data::near(left, other)
+}
 fn numeric(name: &str, args: &[Input]) -> Result<Data> {
     if !is_known_scalar(name) {
         return Err(FfError::invalid(format!("Function {name} is not supported.")));
@@ -180,18 +196,14 @@ fn numeric(name: &str, args: &[Input]) -> Result<Data> {
         "TRUNC" => {
             let x = values[0];
             let digits = values.get(1).copied().unwrap_or(0.).trunc();
-            let res = if digits > 15. {
-                x
-            } else if digits < -15. {
-                0.
-            } else if digits >= 0. {
+            let res = if digits >= 0. {
                 // With decimal places this is the same as rounding down, which knows that 4.35 is a little less in binary.
                 match function("ROUNDDOWN", 2)?.apply(&[x, digits]) {
                     Ok(n) if digits > 0. => n,
                     _ => x.trunc(),
                 }
             } else {
-                let scale = 10f64.powi((-digits) as i32);
+                let scale = 10f64.powi((-digits).min(308.) as i32);
                 (x / scale).trunc() * scale
             };
             return Data::Num(if res == 0. { 0. } else { res }).check();
@@ -252,6 +264,11 @@ fn numeric(name: &str, args: &[Input]) -> Result<Data> {
         }
         _ => {
             let op = function(name, if aggregate { 1 } else { values.len() })?;
+            if matches!((op, &values[..]), (Action::Mod, [n, by]) if vague_remainder(*n, *by)) {
+                return Err(FfError::invalid(
+                    "It takes the remainder of decimals, which other programs calculate in another way.",
+                ));
+            }
             match op.apply(&values) {
                 Ok(n) => n,
                 Err(_) if matches!(op, Action::Mod | Action::Divide) && values.get(1) == Some(&0.) => {

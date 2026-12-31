@@ -150,6 +150,30 @@ impl Data {
             _ => rank(self).cmp(&rank(other)),
         }
     }
+    /// The same where one of them comes first. Excel sorts texts by the rules of a language, so this is only told for
+    /// texts whose first difference has the same order in all of them.
+    pub(super) fn sorted(&self, other: &Self) -> Result<std::cmp::Ordering> {
+        let (Self::Text(x), Self::Text(y)) = (self, other) else {
+            return Ok(self.order(other));
+        };
+        let order = self.order(other);
+        if order.is_eq() {
+            return Ok(order);
+        }
+        let differs = x.bytes().zip(y.bytes()).position(|(a, b)| !a.eq_ignore_ascii_case(&b));
+        let at = differs.unwrap_or(x.len().min(y.len()));
+        let plain = |text: &str| {
+            let next = text.as_bytes().get(at);
+            text.is_ascii() && next.is_none_or(|b| b.is_ascii_alphanumeric() || *b == b' ')
+        };
+        if plain(x) && plain(y) {
+            Ok(order)
+        } else {
+            Err(FfError::invalid(
+                "It puts texts in an order that depends on the language.",
+            ))
+        }
+    }
     pub(super) fn check(self) -> Result<Self> {
         if self
             .numeric()

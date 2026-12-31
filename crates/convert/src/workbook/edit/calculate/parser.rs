@@ -17,7 +17,9 @@ fn binary(lhs: Input, op: &str, rhs: Input) -> Result<Input> {
         } else {
             match op {
                 "=" | "<>" | "<" | ">" | "<=" | ">=" => {
+                    let texts = matches!((a, b), (Data::Text(_), Data::Text(_)));
                     let cmp = match (a, b) {
+                        _ if texts && !matches!(op, "=" | "<>") => a.sorted(b)?,
                         (Data::Empty, Data::Text(t)) => String::new().cmp(t),
                         (Data::Text(t), Data::Empty) => t.cmp(&String::new()),
                         (Data::Empty, v) if v.numeric().is_some() => Data::Num(0.).order(v),

@@ -145,7 +145,7 @@ fn calculations_use_only_the_requested_ranges_and_test_their_shape() {
     }
     for f in [
         "=LARGE(A2:A4,0)",
-        "=SUMIF(A2:A4,1,C2:C3)",
+        "=SUMIFS(C2:C3,A2:A4,1)",
         "=MATCH(1,A2:C4,0)",
         "=IF(1,2,WEBSERVICE(A1))",
         "=SUMPRODUCT(A2:A4,B2:B3)",

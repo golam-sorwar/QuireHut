@@ -29,6 +29,8 @@ pub(in super::super) struct Known<'a> {
     pub typed: &'a HashMap<String, HashMap<Coord, Data>>,
     /// The results that a sheet has by now, where they are others than in the file.
     pub written: &'a HashMap<String, HashMap<Coord, Data>>,
+    /// The rows that are hidden once all steps are done, on each sheet where that changes.
+    pub hidden: &'a Hidden,
 }
 /// A table with the sheet it is on.
 type Tables = HashMap<String, (String, Table)>;
@@ -119,9 +121,10 @@ fn cells_of(name: &str, inner: &str, at: Coord, sheet: &str, tables: &Tables) ->
 impl Page<'_> {
     /// What a formula gives that fills several cells, or nothing when it can't be told or has another size.
     fn array(&mut self, (at, end, formula): &(Coord, Coord, String)) -> Option<Vec<(Coord, Data)>> {
-        if formula.len() > 1024 {
+        if formula.len() > LONGEST {
             return None;
         }
+        self.remaining = self.remaining.checked_sub(reach::effort(formula))?;
         self.visiting.insert(*at);
         let old = (self.at, self.ranges);
         (self.at, self.ranges) = (*at, Ranges::Whole);
@@ -208,8 +211,13 @@ impl Whole {
         let values = &self.sheets[&key];
         (key, values)
     }
-    /// All formulas with the cells they use, from the top of each sheet.
-    fn formulas(&self) -> Vec<Formula> {
+    /// All formulas with the cells they use, from the top of each sheet. `hidden` has the rows that steps leave hidden.
+    fn formulas(&self, hidden: &Hidden) -> Vec<Formula> {
+        let folded = self.tabs.iter().enumerate().filter_map(|(tab, name)| {
+            let rows = self.sheet(tab).1.hidden.symmetric_difference(hidden.get(name)?);
+            Some((tab, rows.copied().collect()))
+        });
+        let folded = folded.collect();
         let place = |tab| {
             let (key, values) = self.sheet(tab);
             (key, (tab, values.last_row, values.last_col))
@@ -223,7 +231,11 @@ impl Whole {
             let mut list: Vec<_> = single.chain(filling).collect();
             list.sort_unstable();
             let names = &self.names[&key];
-            out.extend(list.into_iter().map(|f| Formula::new(f, tab, names, &places)));
+            out.extend(list.into_iter().map(|f| {
+                let mut formula = Formula::new(f, tab, names, &places);
+                formula.reopen(f.2, &folded);
+                formula
+            }));
         }
         out
     }
@@ -275,7 +287,7 @@ pub(in super::super) fn origin(book: &mut Book, index: &str, moves: &[(String, V
         return Ok(None);
     };
     solve::supply(book, &HashMap::new(), &mut whole);
-    let formulas = whole.formulas();
+    let formulas = whole.formulas(&Hidden::new());
     let mut sure = whole.check(&affordable(formulas.iter().collect()), book.late);
     for (name, changes) in moves {
         let Some(own) = sure.get_mut(&name.to_ascii_lowercase()) else {
@@ -302,7 +314,7 @@ pub(in super::super) fn settle(book: &mut Book, index: &str, known: &Known) -> R
     // What the file has no result for gets one from its cells, and then counts like a saved one.
     solve::supply(book, known.before, &mut whole);
     let late = book.late;
-    let formulas = whole.formulas();
+    let formulas = whole.formulas(known.hidden);
     // Cells with a new value, and those whose value nobody knows.
     let mut changed: Vec<Spot> = vec![];
     for (tab, name) in whole.tabs.iter().enumerate() {
@@ -368,11 +380,18 @@ pub(in super::super) fn settle(book: &mut Book, index: &str, known: &Known) -> R
         block(values, unknown);
         values.arrays.retain(|(at, ..)| known_here(at));
         values.sure = sure.cloned().unwrap_or_default();
+        if let Some(rows) = known.hidden.get(name) {
+            values.hidden.clone_from(rows);
+        }
         for (at, e) in known.edits.get(name).into_iter().flatten() {
             let Some(kind) = e.kind.as_deref() else { continue };
             values.formulas.remove(at);
             values.blocked.remove(at);
             values.single.remove(at);
+            values.subtotals.remove(at);
+            if part_sum(e) {
+                values.subtotals.insert(*at);
+            }
             done.remove(at);
             values.last_row = values.last_row.max(at.0);
             values.last_col = values.last_col.max(at.1);

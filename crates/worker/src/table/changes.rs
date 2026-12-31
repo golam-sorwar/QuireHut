@@ -314,7 +314,13 @@ impl Layer {
         let has_movement = self.steps.iter().any(edit::is_movement_step);
         // A name still has its old place in the open sheet, so a new formula needs the moved workbook too.
         let formula = self.entries.values().any(|e| e["kind"] == "formula");
-        let needs_recalc = has_movement && (s.has_formulas() || formula || !others.is_empty());
+        let hides = |step: &Value| match step["op"].as_str() {
+            Some("hideRow" | "unhideRow") => true,
+            Some("fold" | "group") => step["rows"] == true,
+            _ => false,
+        };
+        let needs_recalc = has_movement && (s.has_formulas() || formula || !others.is_empty())
+            || self.steps.iter().any(hides) && s.counts_hidden_rows();
         if self.entries.is_empty() && others.is_empty() && !needs_recalc {
             return Ok(next);
         }

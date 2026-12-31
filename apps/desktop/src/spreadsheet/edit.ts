@@ -722,8 +722,9 @@ export function createEditor(view: SheetView) {
       nextHiddenCols = step.at === undefined ? [] : nextHiddenCols.filter((c) => c !== step.at);
     } else if (step.op === 'merge') {
       const { firstRow: a, firstColumn: b, lastRow: c, lastColumn: d } = step;
-      if (a < 1 || b < 1 || c < a || d < b || c > nextRowCount || d > nextColCount || (a === c && b === d))
-        throw Error('Select at least two cells to merge.');
+      if (a < 1 || b < 1 || c < a || d < b || (a === c && b === d)) throw Error('Select at least two cells to merge.');
+      if (c > nextRowCount || d > nextColCount)
+        throw Error('Merge cells inside the used part of the sheet, or type something further out first.');
       if (nextMerged.some(([r0, c0, r1, c1]) => r0! <= c && r1! >= a && c0! <= d && c1! >= b))
         throw Error('That selection overlaps an existing merged range.');
       nextMerged.push([a, b, c, d]);

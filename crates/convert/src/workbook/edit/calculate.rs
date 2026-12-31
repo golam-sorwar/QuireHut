@@ -16,6 +16,7 @@ use super::*;
 use crate::{builtin::xlsx::cell_at, workbook::store::Store};
 pub(super) use data::Data;
 use data::Input;
+pub(in crate::workbook) use reach::has_parts;
 pub(super) use settle::{origin, settle, Known, Sure};
 pub(crate) use solve::Solved;
 use std::collections::BTreeSet;
@@ -28,6 +29,8 @@ struct Values {
     /// Formulas without a result in the file.
     missing: BTreeSet<Coord>,
     solved: Solved,
+    /// Formulas that were not carried to their cell, because they are too long to be calculated or too many.
+    long: HashSet<Coord>,
     /// Formulas with a part of a sum, which other parts leave out.
     subtotals: HashSet<Coord>,
     /// Formulas that fill several cells, with the first and the last of them.
@@ -69,6 +72,8 @@ enum Ranges {
     /// Somebody types the formula, and it is written as an array formula when it needs one.
     Typed,
 }
+/// A longer formula is not calculated.
+const LONGEST: usize = 1024;
 fn bad() -> FfError {
     FfError::invalid("Check the formula, its arguments and its cell references.")
 }
@@ -99,7 +104,7 @@ pub(super) fn inline_text(n: El) -> String {
 fn read(xml: &str, strings: &[String], late: bool) -> Result<Values> {
     let d = tree(xml)?;
     let mut v = Values::default();
-    let mut filled = shared::listed(d.root_element())?;
+    let (mut filled, _) = shared::listed(d.root_element(), LONGEST)?;
     let mut room = 200_000usize;
     let mut row = 0;
     let mut budget = SIZE;
@@ -146,6 +151,9 @@ fn read(xml: &str, strings: &[String], late: bool) -> Result<Values> {
                     }
                 } else if f.at("t").is_some_and(|t| t != "normal") || f.text().is_none() {
                     v.blocked.insert(pos);
+                    if f.at("t") == Some("shared") {
+                        v.long.insert(pos);
+                    }
                 } else {
                     v.formulas.insert(pos, f.words());
                 }
@@ -193,10 +201,17 @@ fn filter_rows(root: El) -> Option<(usize, usize)> {
     let [top, _, bottom, _] = filter.at("ref").and_then(crate::builtin::xlsx::area)?;
     Some((top + 1, bottom + 1))
 }
+fn part_sum(e: &Edit) -> bool {
+    e.kind.as_deref() == Some("formula") && e.value.to_ascii_uppercase().contains("SUBTOTAL(")
+}
 struct Page<'a> {
     values: &'a Values,
     edits: &'a BTreeMap<Coord, Edit>,
     store: Option<&'a Store>,
+    /// The rows that are hidden in the open sheet, in their order.
+    away: &'a [usize],
+    /// The same as `subtotals` among what was typed.
+    parts: HashSet<Coord>,
     visiting: HashSet<Coord>,
     computed: HashMap<Coord, Data>,
     other: &'a HashMap<String, Values>,
@@ -230,6 +245,8 @@ impl<'a> Page<'a> {
             values,
             edits,
             store: None,
+            away: &[],
+            parts: edits.iter().filter(|(_, e)| part_sum(e)).map(|(at, _)| *at).collect(),
             visiting: HashSet::new(),
             computed: HashMap::new(),
             other,
@@ -273,21 +290,15 @@ impl<'a> Page<'a> {
         } else {
             self.other.get(&sheet.to_ascii_lowercase()).ok_or_else(bad)?
         };
-        let f = self
-            .edits
-            .get(&at)
-            .filter(|e| self.local(sheet) && e.kind.as_deref() == Some("formula"))
-            .map(|e| &e.value)
-            .or_else(|| v.formulas.get(&at));
-        let out = v.hidden.contains(&at.0) || self.store.is_some_and(|s| s.hides_row(at.0));
+        let out = v.hidden.contains(&at.0) || self.away.binary_search(&at.0).is_ok();
         // A row that a filter hides never counts, and one that a person hid only for some codes.
         let filtered = v.filters.iter().any(|(top, bottom)| (top..=bottom).contains(&&at.0));
         if out && !hidden && !filtered && v.unsure {
             return Err(FfError::invalid("A filter may hide some of its rows."));
         }
-        Ok(out && (hidden || filtered)
-            || v.subtotals.contains(&at)
-            || f.is_some_and(|s| s.to_ascii_uppercase().contains("SUBTOTAL(")))
+        let typed = self.local(sheet) && self.edits.get(&at).is_some_and(|e| e.kind.is_some());
+        let parts = if typed { &self.parts } else { &v.subtotals };
+        Ok(out && (hidden || filtered) || parts.contains(&at))
     }
     fn region(&mut self, sheet: &str, at: Coord, height: usize, width: usize, whole: bool) -> Result<Input> {
         if at.0 == 0
@@ -388,9 +399,10 @@ impl<'a> Page<'a> {
             };
             f.as_str()
         };
-        if self.visiting.len() >= 24 || expr.len() > 1024 {
+        if self.visiting.len() >= 24 || expr.len() > LONGEST {
             return Err(large());
         }
+        self.remaining = self.remaining.checked_sub(reach::effort(expr)).ok_or_else(large)?;
         if !self.visiting.insert(at) {
             return Err(FfError::invalid(format!(
                 "{} is part of a circular reference.",
@@ -711,7 +723,11 @@ pub(super) struct Outside<'a> {
     pub filled: &'a HashMap<String, HashMap<Coord, Data>>,
     /// The formulas that were changed because rows or columns moved.
     pub rewritten: &'a HashSet<Coord>,
+    /// The rows that are hidden once all steps are done, on each sheet where that changes.
+    pub hidden: &'a Hidden,
 }
+/// Rows that are hidden, by the name of the sheet.
+pub(super) type Hidden = HashMap<String, HashSet<usize>>;
 pub(super) fn evaluate(
     book: &mut Book,
     name: &str,
@@ -764,10 +780,18 @@ pub(super) fn evaluate(
         None => verify(Page::new(&values, &none, &other, name, &names, book.late)),
     };
     trust(&mut values, sure);
+    for (sheet, rows) in known.hidden {
+        if sheet == name {
+            values.hidden.clone_from(rows);
+        } else if let Some(target) = other.get_mut(&sheet.to_ascii_lowercase()) {
+            target.hidden.clone_from(rows);
+        }
+    }
     for (sheet, changes) in all {
         if let Some(target) = other.get_mut(&sheet.to_ascii_lowercase()) {
             for (at, e) in changes {
                 if let Some(kind) = e.kind.as_deref() {
+                    target.subtotals.remove(at);
                     if kind == "formula" {
                         target.blocked.insert(*at);
                     } else {
@@ -847,6 +871,9 @@ pub(super) fn store(s: &Store, edits: &BTreeMap<Coord, Edit>) -> Result<Value> {
         let c = s.details(row, col);
         if let Some(expr) = c.formula {
             let at = (s.source_row(row), col + 1);
+            if expr.to_ascii_uppercase().contains("SUBTOTAL(") {
+                values.subtotals.insert(at);
+            }
             values.formulas.insert(at, expr.trim_start_matches('=').to_string());
             if s.excel
                 .as_ref()
@@ -877,11 +904,12 @@ pub(super) fn store(s: &Store, edits: &BTreeMap<Coord, Edit>) -> Result<Value> {
         }
     }
     let mut check = Page::new(&values, &none, &other, &s.sheet().name, names, s.late());
-    check.store = Some(s);
+    // The saved results are from the file, where a person may not have hidden these rows yet.
+    (check.store, check.away) = (Some(s), s.hidden_in_file());
     let sure = verify(check);
     trust(&mut values, sure);
     let mut page = Page::new(&values, edits, &other, &s.sheet().name, names, s.late());
-    page.store = Some(s);
+    (page.store, page.away) = (Some(s), s.hidden_rows());
     let mut reply = run_page(page)?.reply;
     // Formulas on other rows were left out, so nobody knows whether they count on this change.
     reply["partly"] = json!(partly);
@@ -894,7 +922,7 @@ pub(super) fn fill(s: &Store, expression: &str, row: usize) -> Result<Data> {
     let empty_names = HashMap::new();
     let names = s.excel.as_ref().map_or(&empty_names, |l| &l.names);
     let mut page = Page::new(&values, &edits, &other, &s.sheet().name, names, s.late());
-    page.store = Some(s);
+    (page.store, page.away) = (Some(s), s.hidden_rows());
     page.at = (row, 1);
     let input = page.parse(expression.trim().strip_prefix('=').ok_or_else(bad)?)?;
     Ok(input.single()?.clone())

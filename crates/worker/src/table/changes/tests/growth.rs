@@ -246,6 +246,12 @@ fn steps_on_typed_rows_are_restored_after_a_crash_and_saved_when_the_rows_are_em
     // A new step still needs a row of the sheet.
     let said = s.run("table.change", &file, &step_of(json!({"op":"hideRow","at":900})), None);
     assert!(said.unwrap_err().to_string().contains("valid row"));
+    let far = json!({"op":"merge","firstRow":900,"firstColumn":1,"lastRow":901,"lastColumn":2});
+    let said = s
+        .run("table.change", &file, &step_of(far), None)
+        .unwrap_err()
+        .to_string();
+    assert!(said.contains("inside the used part"), "{said}");
 }
 #[test]
 fn a_filter_and_a_sort_go_with_their_column_when_typing_is_undone() {

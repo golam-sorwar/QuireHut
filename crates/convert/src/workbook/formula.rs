@@ -111,15 +111,17 @@ pub fn number(text: &str) -> Result<f64> {
     Ok(value)
 }
 
-fn rounded(action: Action, n: f64, digits: f64) -> std::result::Result<f64, &'static str> {
-    if digits.fract() != 0. || digits.abs() > 15. {
-        return Err("Use a whole number from −15 to 15 for decimal places.");
+fn rounded(action: Action, n: f64, digits: f64) -> f64 {
+    if n == 0. {
+        return 0.;
     }
+    // Excel leaves out the decimals of this number too. No number has more places than this.
+    let digits = digits.trunc().clamp(-308., 308.);
     let scale = 10f64.powi((digits as i32).abs());
     let mut shifted = if digits >= 0. { n * scale } else { n / scale };
     // At this magnitude the original number has no fractional digit to remove.
     if shifted.abs() >= 1e15 {
-        return Ok(n);
+        return n;
     }
     // Compensate for a binary product landing just below a decimal tie (1.005 * 100).
     let exact = match action {
@@ -134,7 +136,11 @@ fn rounded(action: Action, n: f64, digits: f64) -> std::result::Result<f64, &'st
         Action::RoundDown => shifted.trunc(),
         _ => shifted.round(),
     };
-    Ok(if digits >= 0. { whole / scale } else { whole * scale })
+    if digits >= 0. {
+        whole / scale
+    } else {
+        whole * scale
+    }
 }
 
 impl Action {
@@ -159,7 +165,7 @@ impl Action {
             }
             Power if a == 0. && b == 0. => return Err("Zero to the power of zero is undefined."),
             Power => a.powf(b),
-            Round | RoundUp | RoundDown => rounded(self, a, b)?,
+            Round | RoundUp | RoundDown => rounded(self, a, b),
             Int => a.floor(),
             Abs => a.abs(),
             Sqrt if a < 0. => return Err("The square root needs a nonnegative number."),
@@ -545,15 +551,7 @@ mod tests {
         assert!(formula.value(&store, 4).unwrap_err().to_string().contains("F5"));
         assert!(formula.value(&store, 0).is_err());
         assert!(formula.value(&store, usize::MAX).is_err());
-        for expression in [
-            "3/B2",
-            "SQRT(-1)",
-            "MOD(3,0)",
-            "EXP(1000)",
-            "1e300*1e40",
-            "ROUND(10,1.9)",
-            "LN(0)",
-        ] {
+        for expression in ["3/B2", "SQRT(-1)", "MOD(3,0)", "EXP(1000)", "1e300*1e40", "LN(0)"] {
             let err = compile(expression, 2, 7)
                 .unwrap()
                 .value(&store, 1)
@@ -561,6 +559,8 @@ mod tests {
                 .to_string();
             assert!(err.contains("row 2"), "{expression}: {err}");
         }
+        let decimals = compile("ROUND(10.26,1.9)", 2, 7).unwrap();
+        assert_eq!(decimals.value(&store, 1).unwrap(), 10.3);
     }
 
     #[test]

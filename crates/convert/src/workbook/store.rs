@@ -348,7 +348,7 @@ impl Store {
             Some("hideRow") if past("at", rows) => "Choose a valid row to hide.",
             Some("hideColumn") if past("at", columns) => "Choose a valid column to hide.",
             Some("merge") if past("lastRow", rows) || past("lastColumn", columns) => {
-                "Select at least two cells to merge."
+                "Merge cells inside the used part of the sheet, or type something further out first."
             }
             Some("freeze") if past("rows", rows.max(1) - 1) || past("columns", columns.max(1) - 1) => {
                 "Choose fewer frozen rows or columns than the sheet size."
@@ -870,6 +870,11 @@ impl Store {
     pub fn manual(&self) -> bool {
         self.excel.as_ref().is_some_and(|l| l.aside.manual)
     }
+    /// Whether some formula counts on the rows that are hidden.
+    pub fn counts_hidden_rows(&self) -> bool {
+        let formulas = self.excel.iter().flat_map(|l| l.formulas());
+        formulas.into_iter().any(super::edit::has_parts)
+    }
     pub fn has_formulas(&self) -> bool {
         self.excel.as_ref().is_some_and(excel::Layout::has_formulas)
     }
@@ -929,6 +934,11 @@ impl Store {
     }
     pub fn summary(&self) -> WorkbookSummary {
         self.summary.clone()
+    }
+    /// The same without the steps that were made since.
+    pub(super) fn hidden_in_file(&self) -> &[usize] {
+        let file = self.layout.as_deref().map(|lv| &lv.snapshot.hidden_rows);
+        file.unwrap_or(&self.sheet.hidden_rows)
     }
     pub fn hidden_rows(&self) -> &[usize] {
         &self.sheet.hidden_rows

@@ -65,6 +65,7 @@ pub(super) fn all(sheets: &mut HashMap<String, Values>, names: &Names, late: boo
             }
             let mut page = Page::new(&values, &none, sheets, key, names.get(key).unwrap_or(&no_names), late);
             (page.store, page.remaining) = (store, budget);
+            page.away = store.map_or(&[], |s| s.hidden_rows());
             let mut left = BTreeMap::new();
             for at in todo {
                 if let Err(why) = page.typed_cell("", at) {
@@ -88,7 +89,11 @@ pub(super) fn all(sheets: &mut HashMap<String, Values>, names: &Names, late: boo
         for at in &values.missing {
             if !values.solved.cells.contains_key(at) {
                 values.solved.empty += 1;
-                values.solved.left.entry(*at).or_insert_with(|| ARRAY.to_owned());
+                let why = || match values.long.contains(at) {
+                    true => reason(large()),
+                    false => ARRAY.to_owned(),
+                };
+                values.solved.left.entry(*at).or_insert_with(why);
             }
         }
         while values.solved.left.len() > NAMED {

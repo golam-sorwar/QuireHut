@@ -205,3 +205,209 @@ fn running_sums_beyond_the_limit_are_not_all_tried() {
     let edits = json!([{"row":1,"column":5,"kind":"number","value":"2"}]);
     assert_eq!(saved_sheets(&file, json!({"sheet":"Data","edits":edits})).1, 0);
 }
+
+/// A row with these cells. One that starts with = is a formula, with its saved result after a bar.
+fn row(n: usize, more: &str, cells: &[&str]) -> String {
+    let cell = |(i, cell): (usize, &&str)| {
+        let at = format!("{}{n}", crate::ooxml::column(i));
+        match cell.strip_prefix('=').and_then(|f| f.split_once('|')) {
+            _ if cell.is_empty() => String::new(),
+            Some((f, v)) => format!(
+                r#"<c r="{at}"{}><f>{}</f><v>{v}</v></c>"#,
+                if v.parse::<f64>().is_ok() { "" } else { r#" t="str""# },
+                x(f)
+            ),
+            None if cell.parse::<f64>().is_ok() => format!(r#"<c r="{at}"><v>{cell}</v></c>"#),
+            None => format!(r#"<c r="{at}" t="str"><v>{cell}</v></c>"#),
+        }
+    };
+    let cells: String = cells.iter().enumerate().map(cell).collect();
+    format!(r#"<row r="{n}"{more}>{cells}</row>"#)
+}
+#[test]
+fn a_part_sum_follows_the_rows_that_steps_hide_fold_or_show() {
+    let part = "=SUBTOTAL(109,B2:B7)|27";
+    let grouped = r#" outlineLevel="1""#;
+    let rows: String = [
+        row(1, "", &["Item", "Count"]),
+        row(2, "", &["a", "2", "", part]),
+        row(3, "", &["b", "3", "", "=SUM(B2:B7)|27"]),
+        row(
+            4,
+            "",
+            &["c", "4", "", "=SUBTOTAL(9,B2:B7)|27", "=AGGREGATE(9,5,B2:B7)|27"],
+        ),
+        row(5, grouped, &["d", "5"]),
+        row(6, grouped, &["e", "6"]),
+        row(7, "", &["f", "7", "", "=NOTHERE(A1)|5"]),
+    ]
+    .concat();
+    let other = format!(
+        "<sheetData>{}</sheetData>",
+        row(1, "", &["=SUBTOTAL(103,Data!B2:B7)|6", "=D9|0"])
+    );
+    let file = two_sheets(&format!("<sheetData>{rows}</sheetData>"), &other, "", &[]);
+    let saved = |file: &[u8], edits: Value, steps: Value| {
+        let params = json!({"sheet":"Data","edits":edits,"steps":steps,"editsAfterLayout":true});
+        saved_sheets(file, params)
+    };
+    let hide = json!([{"op":"hideRow","at":3}]);
+    let ([first, second], pending) = saved(&file, json!([]), hide.clone());
+    assert!(
+        first.contains("<f>SUBTOTAL(109,B2:B7)</f><v>24</v>") && first.contains("<f>SUBTOTAL(9,B2:B7)</f><v>27</v>"),
+        "{first}"
+    );
+    assert!(second.contains("<f>SUBTOTAL(103,Data!B2:B7)</f><v>5</v>"), "{second}");
+    // Nobody calculates this one here, so it is counted. The unknown function has nothing to do with the row.
+    assert!(first.contains("<f>AGGREGATE(9,5,B2:B7)</f><v>27</v>"), "{first}");
+    assert_eq!(pending, 1);
+    // With a new value, also in the place that the row gets.
+    let new = |row: usize| json!([{"row":row,"column":2,"kind":"number","value":"100"}]);
+    let ([first, _], _) = saved(&file, new(2), hide.clone());
+    assert!(first.contains("<f>SUBTOTAL(109,B2:B7)</f><v>122</v>"), "{first}");
+    let moved = json!([{"op":"insertRow","at":2},{"op":"hideRow","at":4}]);
+    let ([first, _], _) = saved(&file, json!([]), moved);
+    assert!(first.contains("<f>SUBTOTAL(109,B3:B8)</f><v>24</v>"), "{first}");
+    let fold = json!([{"op":"fold","rows":true,"first":5,"last":6,"closed":true}]);
+    let ([first, _], _) = saved(&file, json!([]), fold);
+    assert!(first.contains("<f>SUBTOTAL(109,B2:B7)</f><v>16</v>"), "{first}");
+    // A row that the file hides comes back.
+    let shut = rows.replace(r#"<row r="3">"#, r#"<row r="3" hidden="1">"#).replace(
+        "<f>SUBTOTAL(109,B2:B7)</f><v>27</v>",
+        "<f>SUBTOTAL(109,B2:B7)</f><v>24</v>",
+    );
+    let file = two_sheets(&format!("<sheetData>{shut}</sheetData>"), "<sheetData/>", "", &[]);
+    let ([first, _], _) = saved(&file, json!([]), json!([{"op":"unhideRow"}]));
+    assert!(first.contains("<f>SUBTOTAL(109,B2:B7)</f><v>27</v>"), "{first}");
+}
+#[test]
+fn a_part_sum_leaves_out_a_part_that_was_just_typed() {
+    let rows = [
+        row(1, "", &["1", "=SUBTOTAL(9,A1:A6)|14"]),
+        row(2, "", &["2"]),
+        row(3, "", &["=SUBTOTAL(9,A1:A2)|3"]),
+        row(4, "", &["4"]),
+        row(5, "", &["7"]),
+    ];
+    let file = two_sheets(
+        &format!("<sheetData>{}</sheetData>", rows.concat()),
+        "<sheetData/>",
+        "",
+        &[],
+    );
+    let edits = json!([
+        {"row":2,"column":1,"kind":"number","value":"102"},
+        {"row":6,"column":1,"kind":"formula","value":"=SUBTOTAL(9,A4:A5)"}
+    ]);
+    let ([data, _], pending) = saved_sheets(&file, json!({"sheet":"Data","edits":edits}));
+    assert!(data.contains("<f>SUBTOTAL(9,A1:A6)</f><v>114</v>"), "{data}");
+    assert!(data.contains("<f>SUBTOTAL(9,A4:A5)</f><v>11</v>"), "{data}");
+    assert_eq!(pending, 0);
+}
+#[test]
+fn a_criterion_finds_a_text_with_the_same_words_or_is_uncertain() {
+    let rows = [
+        row(1, "", &["x", "=COUNTIF(A$1:A$3,A1)|2", "TRUE"]),
+        row(2, "", &["y", "", "z"]),
+        row(3, "", &["x", "", "TRUE"]),
+    ];
+    let file = two_sheets(
+        &format!("<sheetData>{}</sheetData>", rows.concat()),
+        "<sheetData/>",
+        "",
+        &[],
+    );
+    let saved = |first: &str, third: &str| {
+        let edits = json!([
+            {"row":1,"column":1,"kind":"text","value":first},
+            {"row":3,"column":1,"kind":"text","value":third}
+        ]);
+        let ([data, _], pending) = saved_sheets(&file, json!({"sheet":"Data","edits":edits}));
+        (data.contains("</f><v>2</v>"), data.contains("</f><v>1</v>"), pending)
+    };
+    assert_eq!(saved("2024-01-05", "2024-01-05"), (true, false, 0));
+    assert_eq!(saved("2024-01-05", "2024-01-06"), (false, true, 0));
+    // The third of April or the fourth of March, and words that may be a date.
+    assert_eq!(saved("3/4/2024", "3/4/2024").2, 1);
+    assert_eq!(saved("7", "1/2").2, 1);
+    assert_eq!(typed(&file, "COUNTIF(C1:C3,C1)"), None);
+}
+#[test]
+fn a_sum_with_a_criterion_goes_as_far_as_the_cells_with_the_criterion() {
+    let values = |n: usize, more: &[&str]| {
+        let own = ["1", ["10", "20", "30", "40", "50"][n - 1]];
+        row(n, "", &[&own[..], more].concat())
+    };
+    let sums = [
+        "=SUMIF(A1:A5,\">0\",B1)|150",
+        "=AVERAGEIF(A1:A5,\">0\",B1:B2)|30",
+        "=SUM(B1)|10",
+    ];
+    let rows: String = (1..=5).map(|n| values(n, if n == 1 { &sums } else { &[] })).collect();
+    let file = two_sheets(&format!("<sheetData>{rows}</sheetData>"), "<sheetData/>", "", &[]);
+    let edits = json!([{"row":4,"column":2,"kind":"number","value":"1000"}]);
+    let ([data, _], pending) = saved_sheets(&file, json!({"sheet":"Data","edits":edits}));
+    assert!(data.contains("<v>1110</v>") && data.contains("<v>222</v>"), "{data}");
+    assert_eq!(pending, 0);
+}
+#[test]
+fn what_programs_order_round_or_read_in_their_own_way_is_uncertain() {
+    let rows = [
+        row(1, "", &["\u{e9}", "1", "03/04/2024"]),
+        row(2, "", &["f", "0.1", "04/04/2024"]),
+        row(3, "", &["a_b", "0.3"]),
+    ];
+    let file = two_sheets(
+        &format!("<sheetData>{}</sheetData>", rows.concat()),
+        "<sheetData/>",
+        "",
+        &[],
+    );
+    for formula in [
+        "IF(MOD(B1,B2)=0,\"fits\",\"rest\")",
+        "MOD(B3,B2)",
+        "A1<A2",
+        "IF(A2>=A1,1,2)",
+        "\"a_b\"<\"ab\"",
+        "COUNTIF(A1:A2,\"<f\")",
+        "MATCH(\"f\",A1:A3)",
+        "LOOKUP(\"f\",A1:A2,B1:B2)",
+        "XMATCH(\"g\",A1:A2,-1)",
+        "SORT(A1:A2)",
+        "MONTH(C1)",
+        "DATEVALUE(C1)",
+        "YEAR(C1)",
+        "COUNTIF(B1:B3,\">=01/02/2024\")",
+    ] {
+        assert_eq!(typed(&file, formula), None, "{formula}");
+    }
+    for (formula, wanted) in [
+        ("MOD(7,3)", 1.),
+        ("MOD(-1,3)", 2.),
+        ("MOD(5.5,2)", 1.5),
+        ("MOD(B1,0.25)", 0.),
+        ("IF(A1=\"\u{c9}\",1,2)", 1.),
+        ("MATCH(A1,A1:A3,0)", 1.),
+        ("XMATCH(A2,A1:A3)", 2.),
+        ("IF(\"a1\"<\"ab\",1,2)", 1.),
+        ("IF(\"item 9\">\"Item 10\",1,2)", 1.),
+        ("MONTH(C2)", 4.),
+        ("MONTH(\"2024-03-04\")", 3.),
+        ("MONTH(\"12/24/2024\")", 12.),
+        // The decimals of a number of digits don't count, and no number has more than some.
+        ("ROUND(2.345,1.5)", 2.3),
+        ("ROUND(25.5,-1.5)", 30.),
+        ("ROUND(2.345,16)", 2.345),
+        ("ROUND(2.345,-16)", 0.),
+        ("ROUND(1.23456E-17,18)", 1.2E-17),
+        ("ROUNDUP(2.341,2.9)", 2.35),
+        ("ROUNDDOWN(2.345,400)", 2.345),
+        ("ROUNDDOWN(2.345,-400)", 0.),
+        ("TRUNC(2.345,1.9)", 2.3),
+        ("TRUNC(12345,-400)", 0.),
+        ("TRUNC(1E+20,-16)", 1E+20),
+    ] {
+        let found = typed(&file, formula).and_then(|v| v.parse::<f64>().ok());
+        assert_eq!(found, Some(wanted), "{formula}");
+    }
+}

@@ -74,14 +74,20 @@ pub(super) fn compute(name: &str, args: &[Input]) -> Result<Input> {
                     return Err(bad());
                 }
                 let c = index as usize - 1;
+                // An order that isn't certain is still a complete one, as sorting needs it.
+                let mut certain = Ok(());
                 rows.sort_by(|x, y| {
                     let v = x[c].order(&y[c]);
+                    if let Err(why) = x[c].sorted(&y[c]) {
+                        certain = Err(why);
+                    }
                     if order > 0 {
                         v
                     } else {
                         v.reverse()
                     }
                 });
+                certain?;
             } else {
                 let once = flag(2)?;
                 let mut count = HashMap::new();
@@ -125,6 +131,11 @@ pub(super) fn compute(name: &str, args: &[Input]) -> Result<Input> {
                 return Err(bad());
             }
             let mut best: Option<usize> = None;
+            let mut certain = Ok(());
+            let nearer = |best: Option<usize>, item: &Data, side: Ordering| match best {
+                Some(b) => Ok::<_, FfError>(item.sorted(&list.items[b])? == side),
+                None => Ok(true),
+            };
             for i in 0..list.items.len() {
                 let j = if direction < 0 { list.items.len() - 1 - i } else { i };
                 let item = &list.items[j];
@@ -133,20 +144,23 @@ pub(super) fn compute(name: &str, args: &[Input]) -> Result<Input> {
                         return Err(ranges::unsure());
                     }
                 }
+                let texts = matches!((item, key), (Data::Text(_), Data::Text(_)));
+                if let Some(why) = (mode != 0 && texts).then(|| item.sorted(key).err()).flatten() {
+                    certain = Err(why);
+                    continue;
+                }
                 match item.order(key) {
                     Ordering::Equal => {
                         best = Some(j);
+                        certain = Ok(());
                         break;
                     }
-                    Ordering::Less if mode == -1 && best.is_none_or(|b| item.order(&list.items[b]).is_gt()) => {
-                        best = Some(j)
-                    }
-                    Ordering::Greater if mode == 1 && best.is_none_or(|b| item.order(&list.items[b]).is_lt()) => {
-                        best = Some(j)
-                    }
+                    Ordering::Less if mode == -1 && nearer(best, item, Ordering::Greater)? => best = Some(j),
+                    Ordering::Greater if mode == 1 && nearer(best, item, Ordering::Less)? => best = Some(j),
                     _ => {}
                 }
             }
+            certain?;
             let Some(found) = best else {
                 return Ok(
                     if lookup { args.get(3).cloned() } else { None }.unwrap_or_else(|| Input::one(Data::Fault("#N/A")))

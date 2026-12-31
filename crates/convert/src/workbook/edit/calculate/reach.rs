@@ -17,6 +17,19 @@ const OPEN: [&str; 8] = [
     "CELL(",
     "INFO(",
 ];
+/// The cells that these add up go as far as the ones with the criterion, however few of them are named.
+const LIKE: [&str; 2] = ["SUMIF(", "AVERAGEIF("];
+/// What formulas with parts of a sum are written with. They also change when a row is hidden or shown.
+const PARTS: [&str; 2] = ["SUBTOTAL(", "AGGREGATE("];
+pub(in crate::workbook) fn has_parts(text: &str) -> bool {
+    let text = text.to_ascii_uppercase();
+    PARTS.iter().any(|name| text.contains(name))
+}
+/// Reading so many bytes of a formula takes as long as reading a cell.
+const LETTERS: usize = 4;
+pub(super) fn effort(text: &str) -> usize {
+    text.len() / LETTERS
+}
 
 /// The first and the last cell of an area, on the sheet with this number.
 pub(super) type Spot = (usize, [usize; 4]);
@@ -39,7 +52,7 @@ impl Formula {
     ) -> Self {
         let named = |name: &str| names.get(&name.to_ascii_uppercase()).map(String::as_str);
         let upper = text.to_ascii_uppercase();
-        let mut cost = 1usize;
+        let mut cost = 1 + effort(text);
         let mut spot = |(sheet, area): (Option<String>, [usize; 4])| {
             let known = |name: String| sheets.get(&name.to_ascii_lowercase()).copied();
             let (tab, rows, columns) = match sheet {
@@ -53,12 +66,30 @@ impl Formula {
             Some((tab, [a, b, c, d]))
         };
         let reads = areas(text, &named).filter(|_| !OPEN.iter().any(|name| upper.contains(name)));
+        let reads = reads.map(|mut list| {
+            if LIKE.iter().any(|name| upper.contains(name)) {
+                let most = |from: usize| list.iter().map(|(_, a)| a[from + 2].saturating_sub(a[from])).max();
+                let (tall, wide) = (most(0).unwrap_or(0), most(1).unwrap_or(0));
+                for (_, area) in &mut list {
+                    area[2] = area[0] + tall;
+                    area[3] = area[1] + wide;
+                }
+            }
+            list
+        });
         let reads = reads.and_then(|list| list.into_iter().map(&mut spot).collect());
         Self {
             at,
             fills: (own, [at.0, at.1, end.0, end.1]),
             cost,
             reads,
+        }
+    }
+    /// Marks a formula whose parts of a sum can be others now. `rows` says which rows of a sheet were hidden or shown.
+    pub fn reopen(&mut self, text: &str, rows: &HashMap<usize, BTreeSet<usize>>) {
+        let touched = |&(tab, [a, _, c, _]): &Spot| rows.get(&tab).is_some_and(|r| r.range(a..=c).next().is_some());
+        if self.reads.as_ref().is_some_and(|r| r.iter().any(touched)) && has_parts(text) {
+            self.reads = None;
         }
     }
 }
@@ -120,4 +151,27 @@ pub(super) fn reached(formulas: &[Formula], mut changed: Vec<Spot>) -> Vec<bool>
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_long_formula_costs_more_than_a_short_one() {
+        let sheets = HashMap::from([("data".to_owned(), (0, 1, 1))]);
+        let cost = |text: &str| Formula::new(((1, 1), (1, 1), text), 0, &HashMap::new(), &sheets).cost;
+        let long = format!("A1{}", "+1".repeat(500));
+        assert_eq!(cost("A1"), 2);
+        assert!(cost(&long) > 60);
+        let mut values = Values::default();
+        values.formulas.insert((1, 2), long);
+        let (none, other, names) = (BTreeMap::new(), HashMap::new(), HashMap::new());
+        let mut page = Page::new(&values, &none, &other, "Data", &names, false);
+        let before = page.remaining;
+        assert_eq!(page.typed_cell("", (1, 2)).unwrap(), Data::Num(500.));
+        assert!(before - page.remaining > 60);
+        page.remaining = 10;
+        page.computed.clear();
+        assert!(page.typed_cell("", (1, 2)).is_err());
+    }
 }

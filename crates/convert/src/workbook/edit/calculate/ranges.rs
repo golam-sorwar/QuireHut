@@ -29,6 +29,9 @@ fn compare(left: f64, op: &str, right: f64) -> Result<bool> {
 pub(super) fn unsure() -> FfError {
     FfError::invalid("It looks for a number that differs only after its 15th digit.")
 }
+fn vague() -> FfError {
+    FfError::invalid("It looks for a text that can also stand for a value.")
+}
 fn operator(s: &str) -> &'static str {
     ["<=", ">=", "<>", "<", ">", "="]
         .into_iter()
@@ -137,18 +140,33 @@ enum Crit {
     /// Only a cell without anything, also without an empty text.
     Nothing,
     NotBlank,
-    Num(&'static str, f64),
+    /// The last part says whether the number was written as a date.
+    Num(&'static str, f64, bool),
     Text(&'static str, String),
     Bool(&'static str, bool),
     Fault(&'static str, &'static str),
 }
 
+/// The number behind a text, and whether it is written as a date. The words of a criterion and those of the cells are read
+/// in the same way.
+fn reading(text: &str, late: bool) -> Result<Option<(f64, bool)>> {
+    if let Some(n) = data::parse_number(text) {
+        return Ok(Some((n, false)));
+    }
+    if let Ok(day) = dates::parse_date_text(text, late) {
+        return Ok(Some((day as f64, true)));
+    }
+    if data::perhaps(text) {
+        return Err(unclear());
+    }
+    Ok(None)
+}
 fn parse_crit(d: &Data, late: bool) -> Result<Crit> {
     Ok(match d {
-        Data::Num(n) | Data::Date(n) => Crit::Num("=", *n),
+        Data::Num(n) | Data::Date(n) => Crit::Num("=", *n, false),
         Data::Bool(b) => Crit::Bool("=", *b),
         // An empty cell asks for zeros.
-        Data::Empty => Crit::Num("=", 0.),
+        Data::Empty => Crit::Num("=", 0., false),
         Data::Fault(c) => Crit::Fault("=", c),
         Data::Text(s) => {
             if s.is_empty() {
@@ -166,11 +184,8 @@ fn parse_crit(d: &Data, late: bool) -> Result<Crit> {
             if rest.is_empty() {
                 return Ok(Crit::Text(eff_op, String::new()));
             }
-            if let Some(n) = data::parse_number(rest) {
-                return Ok(Crit::Num(eff_op, n));
-            }
-            if let Ok(serial) = dates::parse_date_text(rest, late) {
-                return Ok(Crit::Num(eff_op, serial as f64));
+            if let Some((n, dated)) = reading(rest, late)? {
+                return Ok(Crit::Num(eff_op, n, dated));
             }
             if matches!(eff_op, "=" | "<>") && rest.eq_ignore_ascii_case("TRUE") {
                 return Ok(Crit::Bool(eff_op, true));
@@ -187,23 +202,25 @@ fn parse_crit(d: &Data, late: bool) -> Result<Crit> {
                     }
                 }
             }
-            if data::perhaps(rest) {
-                return Err(bad());
-            }
             Crit::Text(eff_op, rest.to_owned())
         }
     })
 }
 
-fn matches_crit(cell: &Data, crit: &Crit) -> Result<bool> {
+fn matches_crit(cell: &Data, crit: &Crit, late: bool) -> Result<bool> {
     Ok(match crit {
         Crit::Nothing => matches!(cell, Data::Empty),
         Crit::Blank => matches!(cell, Data::Empty) || matches!(cell, Data::Text(t) if t.is_empty()),
         Crit::NotBlank => !matches!(cell, Data::Empty),
-        Crit::Num(op, target) => match cell {
+        Crit::Num(op, target, dated) => match cell {
             Data::Num(n) | Data::Date(n) => compare(*n, op, *target)?,
             Data::Text(t) if matches!(*op, "=" | "<>") => {
-                let eq = data::parse_number(t).is_some_and(|n| n == *target);
+                let read = reading(t, late)?.filter(|(n, _)| n == target);
+                // Whether a text with a date is the number of that day too isn't the same in every program.
+                if read.is_some_and(|(_, day)| day != *dated) {
+                    return Err(unclear());
+                }
+                let eq = read.is_some();
                 if *op == "=" {
                     eq
                 } else {
@@ -216,8 +233,8 @@ fn matches_crit(cell: &Data, crit: &Crit) -> Result<bool> {
             "=" => matches!(cell, Data::Text(t) if wildcard_match(pat, t)),
             "<>" => !matches!(cell, Data::Text(t) if wildcard_match(pat, t)),
             _ => match cell {
-                Data::Text(t) => {
-                    let cmp = t.to_lowercase().cmp(&unescape_wildcard(pat).to_lowercase());
+                Data::Text(_) => {
+                    let cmp = cell.sorted(&Data::Text(unescape_wildcard(pat)))?;
                     match *op {
                         "<" => cmp.is_lt(),
                         "<=" => cmp.is_le(),
@@ -229,6 +246,12 @@ fn matches_crit(cell: &Data, crit: &Crit) -> Result<bool> {
                 _ => false,
             },
         },
+        // Words that look like TRUE or an error stand for either, by the program.
+        Crit::Bool(..) if matches!(cell, Data::Text(t) if ["TRUE", "FALSE"].iter().any(|w| t.eq_ignore_ascii_case(w))) =>
+        {
+            return Err(vague());
+        }
+        Crit::Fault(_, code) if matches!(cell, Data::Text(t) if t.eq_ignore_ascii_case(code)) => return Err(vague()),
         Crit::Bool(op, target) => match cell {
             Data::Bool(b) => match *op {
                 "=" => b == target,
@@ -253,13 +276,13 @@ fn matches_crit(cell: &Data, crit: &Crit) -> Result<bool> {
     })
 }
 
-fn same_type_cmp(a: &Data, b: &Data) -> Option<Ordering> {
-    match (a, b) {
+fn same_type_cmp(a: &Data, b: &Data) -> Result<Option<Ordering>> {
+    Ok(match (a, b) {
         (Data::Num(x) | Data::Date(x), Data::Num(y) | Data::Date(y)) => x.partial_cmp(y),
-        (Data::Text(x), Data::Text(y)) => Some(x.to_lowercase().cmp(&y.to_lowercase())),
+        (Data::Text(_), Data::Text(_)) => Some(a.sorted(b)?),
         (Data::Bool(x), Data::Bool(y)) => Some(x.cmp(y)),
         _ => None,
-    }
+    })
 }
 
 /// Shared lookup matcher for `MATCH`, `VLOOKUP`, `HLOOKUP`, and `LOOKUP`.
@@ -285,13 +308,13 @@ fn lookup_index<'a>(target: &Data, items: impl Iterator<Item = &'a Data>, mode: 
                 return Ok(Some(i));
             }
         } else if mode > 0 {
-            match same_type_cmp(item, target) {
+            match same_type_cmp(item, target)? {
                 Some(Ordering::Less | Ordering::Equal) => best = Some(i),
                 Some(Ordering::Greater) => break,
                 None => {}
             }
         } else {
-            match same_type_cmp(item, target) {
+            match same_type_cmp(item, target)? {
                 Some(Ordering::Greater | Ordering::Equal) => best = Some(i),
                 Some(Ordering::Less) => break,
                 None => {}
@@ -346,6 +369,21 @@ impl<'s> Parser<'s, '_, '_> {
         }
         Ok(Rect { start, height, width })
     }
+    /// The cells that are added up. Only their first cell counts, and they go as far as those with the criterion.
+    fn beside(&mut self, name: &str, base: &Input, cells: Input) -> Result<Input> {
+        let same = same_shape(name, base, &cells);
+        let Some((sheet, at)) = cells.reference.as_ref().filter(|_| same.is_err()) else {
+            return same.map(|()| cells);
+        };
+        if base.blanks > 0 || cells.blanks > 0 {
+            return same.map(|()| cells);
+        }
+        let cells = self.page.region(sheet, *at, base.height(), base.width, false)?;
+        if cells.unclear() {
+            return Err(unclear());
+        }
+        Ok(cells)
+    }
     fn conditional(&mut self, name: &str, depth: usize) -> Result<Input> {
         let many = name.ends_with("IFS");
         let count = name.starts_with("COUNT");
@@ -376,9 +414,9 @@ impl<'s> Parser<'s, '_, '_> {
             self.require(',')?;
             let crit_val = self.known(depth)?.single()?.clone();
             let crit = parse_crit(&crit_val, self.page.late)?;
-            all_match_empty &= matches_crit(&Data::Empty, &crit)?;
+            all_match_empty &= matches_crit(&Data::Empty, &crit, self.page.late)?;
             for (i, m) in matched.iter_mut().enumerate() {
-                *m = *m && matches_crit(&cells.items[i], &crit)?;
+                *m = *m && matches_crit(&cells.items[i], &crit, self.page.late)?;
             }
             first_loop = false;
             self.trim();
@@ -388,8 +426,7 @@ impl<'s> Parser<'s, '_, '_> {
         }
         let source = if !many && !count && self.accept(',') {
             let s = self.known(depth)?;
-            same_shape(name, &base, &s)?;
-            s
+            self.beside(name, &base, s)?
         } else {
             base
         };

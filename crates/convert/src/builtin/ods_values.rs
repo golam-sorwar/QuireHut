@@ -95,26 +95,43 @@ pub fn kept(cell: El, format: Option<&str>, codes: &HashMap<String, Code>, words
     };
     let own = format.and_then(|name| joined(name, codes));
     let lost = own.is_none() && format.is_some_and(|name| codes.contains_key(name));
+    // The sign that a person saw is then only in the words of the cell.
+    let nameless = sign.is_empty() && own.as_ref().is_some_and(|code| code.contains(SIGN));
     let code = own.map_or(usual, |code| code.replace(SIGN, &sign));
     let code = if code == "General" { String::new() } else { code };
-    let usual = lost;
+    let usual = lost || nameless;
     Some(Kept { value, code, usual })
 }
-/// A time such as `PT08H30M00S` as a part of a day.
+/// A time such as `PT08H30M00S` as a part of a day. It can have days, as in `P2DT3H`, and be below zero.
 fn duration(text: &str) -> Option<f64> {
-    let mut rest = text.trim().strip_prefix("PT")?;
+    let text = text.trim();
+    let (sign, text) = text.strip_prefix('-').map_or((1., text), |rest| (-1., rest));
+    let text = text.strip_prefix('P')?;
+    let (days, times) = text.split_once('T').unwrap_or((text, ""));
+    // A letter that says times has some after it.
+    if text.is_empty() || text.ends_with('T') {
+        return None;
+    }
     let mut seconds = 0.;
-    for (unit, size) in [('H', 3600.), ('M', 60.), ('S', 1.)] {
-        let Some((n, after)) = rest.split_once(unit) else {
-            continue;
-        };
-        if n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'.' | b',')) {
+    for (mut rest, units) in [
+        (days, &[('D', 86_400.)][..]),
+        (times, &[('H', 3600.), ('M', 60.), ('S', 1.)]),
+    ] {
+        for (unit, size) in units {
+            let Some((n, after)) = rest.split_once(*unit) else {
+                continue;
+            };
+            if n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'.' | b',')) {
+                return None;
+            }
+            seconds += n.replace(',', ".").parse::<f64>().ok()? * size;
+            rest = after;
+        }
+        if !rest.is_empty() {
             return None;
         }
-        seconds += n.replace(',', ".").parse::<f64>().ok()? * size;
-        rest = after;
     }
-    (rest.is_empty() && seconds < 1e12).then_some(seconds / 86_400.)
+    (seconds < 1e12).then_some(if seconds == 0. { 0. } else { sign * seconds / 86_400. })
 }
 /// Words that stand in a format as they are.
 fn plain(text: &str, percent: bool) -> String {
@@ -301,6 +318,10 @@ mod tests {
         assert_eq!(code("all"), (";;".into(), false));
         assert_eq!(code("money"), ("[$USD]0.00".into(), false));
         assert_eq!(code("quarter"), ("[$USD] #,##0.00".into(), true));
+        // Nobody says which sign it is, so the look of this cell is lost.
+        let cell = tree(r#"<table-cell value-type="currency" value="42"/>"#).unwrap();
+        let bare = kept(cell.root_element(), Some("money"), &codes, "\u{20ac} 42.00", false).unwrap();
+        assert_eq!((bare.code.as_str(), bare.usual), ("0.00", true));
     }
 
     #[test]
@@ -337,7 +358,22 @@ mod tests {
     fn times_are_parts_of_a_day_and_damaged_ones_are_none() {
         assert_eq!(duration("PT06H00M00S"), Some(0.25));
         assert_eq!(duration("PT36H"), Some(1.5));
-        for wrong in ["", "-PT1H", "PTxH", "PT1H2", "P1D", "PT99999999999999H"] {
+        assert_eq!(duration("-PT06H00M00S"), Some(-0.25));
+        assert_eq!(duration("P2DT3H"), Some(2.125));
+        assert_eq!(duration("P1D"), Some(1.));
+        for wrong in [
+            "",
+            "-",
+            "P",
+            "PT",
+            "P1DT",
+            "PTxH",
+            "PT1H2",
+            "P1M",
+            "P1H",
+            "PT1D",
+            "PT99999999999999H",
+        ] {
             assert_eq!(duration(wrong), None, "{wrong}");
         }
     }
