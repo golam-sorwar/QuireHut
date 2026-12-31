@@ -549,25 +549,9 @@ fn block(values: &mut Values, rejected: HashSet<Coord>) {
         values.blocked.insert(at);
     }
 }
-/// What the names of the workbook stand for.
-pub(super) fn names(index: &str) -> Result<HashMap<String, String>> {
-    let mut names = HashMap::new();
-    let d = tree(index)?;
-    for n in d
-        .root_element()
-        .kids("definedNames")
-        .flat_map(|list| list.kids("definedName"))
-    {
-        let Some(label) = n.at("name") else { continue };
-        if n.at("localSheetId").is_none()
-            && !matches!(n.at("hidden"), Some("1" | "true"))
-            && label.len() <= 256
-            && n.text().is_some_and(|s| s.len() <= 256)
-        {
-            names.insert(label.to_ascii_uppercase(), n.words());
-        }
-    }
-    Ok(names)
+/// What the names stand for in the whole workbook, or on one sheet.
+pub(super) fn names(index: &str, sheet: Option<&str>) -> Result<HashMap<String, String>> {
+    Ok(super::super::excel::names_on(tree(index)?.root_element(), sheet))
 }
 pub(super) fn evaluate(
     book: &mut Book,
@@ -582,7 +566,7 @@ pub(super) fn evaluate(
     let strings = import_strings(book)?;
     let mut values = read(src, &strings, book.late)?;
     let mut other = HashMap::new();
-    let names = names(index)?;
+    let names = names(index, Some(name))?;
     if !names.is_empty()
         || values.formulas.values().any(|f| f.contains('!'))
         || edits

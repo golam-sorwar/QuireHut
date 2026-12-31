@@ -125,7 +125,6 @@ fn uses(formula: &str, names: &HashSet<String>) -> bool {
 /// Nothing when the workbook is too large for this.
 pub(in super::super) fn settle(book: &mut Book, index: &str, known: &Known) -> Result<Option<Settled>> {
     let strings = import_strings(book)?;
-    let names = names(index)?;
     let late = book.late;
     let list = book.sheets.clone();
     if list.len() > SHEETS {
@@ -158,6 +157,8 @@ pub(in super::super) fn settle(book: &mut Book, index: &str, known: &Known) -> R
             tabs.push(info.name);
         }
     }
+    let own = tabs.iter().map(|name| Ok((name.as_str(), names(index, Some(name))?)));
+    let names = own.collect::<Result<HashMap<_, _>>>()?;
     for name in &tabs {
         let values = all.get_mut(&name.to_ascii_lowercase()).ok_or_else(missing)?;
         for (at, formula) in &mut values.formulas {
@@ -180,7 +181,7 @@ pub(in super::super) fn settle(book: &mut Book, index: &str, known: &Known) -> R
             if anew.is_some_and(|a| a.contains(at)) || uses(formula, known.renamed) {
                 continue;
             }
-            let mut page = Page::new(values, &none, &all, name, &names, late);
+            let mut page = Page::new(values, &none, &all, name, &names[name.as_str()], late);
             page.saved = true;
             page.remaining = reads.min(page.remaining);
             let start = page.remaining;
@@ -194,7 +195,7 @@ pub(in super::super) fn settle(book: &mut Book, index: &str, known: &Known) -> R
         }
         rejected.push(out);
         let sure = values.arrays.iter().filter(|array| {
-            let mut page = Page::new(values, &none, &all, name, &names, late);
+            let mut page = Page::new(values, &none, &all, name, &names[name.as_str()], late);
             page.saved = true;
             page.remaining = reads.min(page.remaining);
             let start = page.remaining;
@@ -253,7 +254,7 @@ pub(in super::super) fn settle(book: &mut Book, index: &str, known: &Known) -> R
                 continue;
             }
             open.sort_unstable();
-            let mut page = Page::new(values, &none, &all, name, &names, late);
+            let mut page = Page::new(values, &none, &all, name, &names[name.as_str()], late);
             page.settled = Some(&settled);
             page.remaining = reads;
             for at in open {

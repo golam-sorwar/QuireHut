@@ -331,6 +331,23 @@ fn unsafe_sheet_changes_do_not_hide_drop_or_merge_populated_cells() {
         assert!(steps(&source, "Data", json!([step])).is_err(), "{step}");
     }
 }
+#[test]
+fn a_name_that_a_sheet_has_for_itself_goes_before_the_one_of_the_workbook() {
+    let names = r#"<definedNames><definedName name="Tax">Data!$A$1</definedName>
+        <definedName name="TAX" localSheetId="1">Other!$A$1</definedName></definedNames>"#;
+    let file = two_sheets(NUMBER, &NUMBER.replace("<v>1</v>", "<v>2</v>"), names, &[]);
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("updated.xlsx");
+    let edits = json!([{"row":2,"column":1,"kind":"formula","value":"=Tax+5"}]);
+    let both = json!({"sheets":[{"sheet":"Other","edits":edits},{"sheet":"Data","edits":edits}]});
+    prepare(&file, "a.xlsx", &both, None, Some(&dest)).unwrap();
+    let output = std::fs::read(dest).unwrap();
+    for (i, value) in [(1, 6), (2, 7)] {
+        let part = format!("xl/worksheets/sheet{i}.xml");
+        let sheet = read_text(&mut Book::open(&output).unwrap(), &part).unwrap();
+        assert!(sheet.contains(&format!("Tax+5</f><v>{value}</v>")), "{sheet}");
+    }
+}
 /// A workbook with the sheets "Data" and "Other", and any other parts.
 fn two_sheets(data: &str, other: &str, names: &str, extra: &[(&str, &str)]) -> Vec<u8> {
     let mut parts: Vec<_> = save::parts()

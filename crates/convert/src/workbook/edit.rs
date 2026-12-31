@@ -756,7 +756,7 @@ fn prepare_with(
         }
     }
     let (mut removed, shifted) = metadata::apply(&mut book, &mut changed, movements)?;
-    let first_names = calculate::names(&index)?;
+    let first_names = calculate::names(&index, None)?;
     let index = changed.get(&main).cloned().unwrap_or(index);
     // Only a saved copy needs the results of the other sheets. While somebody works they are read when they are opened.
     let counts = moved || sheets.values().flat_map(|e| e.values()).any(|e| e.kind.is_some());
@@ -880,7 +880,7 @@ fn prepare_with(
         }
     }
     if let Some(before) = before.take() {
-        let renamed = calculate::names(&index)?
+        let renamed = calculate::names(&index, None)?
             .into_iter()
             .filter_map(|(name, now)| (first_names.get(&name) != Some(&now)).then_some(name))
             .collect();

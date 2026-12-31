@@ -234,7 +234,7 @@ mod tests {
         );
         let all = [(1, 0, Some(false)), (0, 1, Some(true)), (89_999, 999, Some(true))];
         assert_eq!(found(&store), all);
-        assert_eq!(store.formula_cells(2).1, false);
+        assert!(!store.formula_cells(2).1);
         assert!(store.uses((0, 1), "list", "A1:A2", false).is_err());
     }
 
@@ -247,7 +247,7 @@ mod tests {
             <c r="F1"><f>B1*Tax</f><v>6</v></c></row></sheetData>"#,
         );
         let said: Vec<_> = found(&store).into_iter().map(|f| f.2).collect();
-        assert_eq!(said, [Some(false), Some(true), Some(true), None, None, None]);
+        assert_eq!(said, [Some(false), Some(true), Some(true), None, None, Some(false)]);
         // A row moved on another sheet, and the name still has its old place. An address is followed as before.
         assert_eq!(store.uses((0, 2), "list", "A1", true).unwrap(), None);
         assert_eq!(store.uses((0, 1), "list", "A1", true).unwrap(), Some(true));

@@ -6,6 +6,7 @@
 - Save your own templates and reusable text. Change a paragraph style once for the whole document.
 - Place words around a picture, edit the details of a Word file, move whole sections, and check a saved copy.
 - Check a whole workbook, trace a cell across all sheets, print charts, put chosen cells back from an earlier file, and check a saved copy. Saved copies have up-to-date results on every sheet.
+- Count with the name of the sheet when a sheet and the workbook use the same name for different cells. Before, a new formula could show the result for the wrong cells until Excel counted again.
 - Refresh rows of a sheet from a file or from an API answer you sent. Review the difference first, and go back to earlier values.
 - Send work between the studios with one check of its size, and take it back with **Undo sending**.
 - Turn a scan into rows and cells, correct them beside the page, and send them as text, a table or a typed sheet.
