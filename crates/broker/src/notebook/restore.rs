@@ -564,18 +564,17 @@ impl Book {
                 continue;
             }
             let at = &item.entry.name;
-            let beside = match place_in(&self.folder, at) {
-                Ok(path) if path.symlink_metadata().is_ok() => Some(Here {
-                    at: at.clone(),
-                    digest: digest(&path)?,
-                }),
-                _ => None,
-            };
+            // A folder, a link or a note that nobody can read may have the name. It stays, and the file of the backup
+            // gets another name, because there is nothing to compare or to replace.
+            let beside = place_in(&self.folder, at)
+                .and_then(|path| digest(&path))
+                .ok()
+                .map(|digest| Here { at: at.clone(), digest });
             let own = item.note.as_ref().filter(|n| !is_foreign(n));
             item.double = own.is_some_and(|n| !ids.insert(n.id.clone()));
             item.here = match own {
                 _ if beside.as_ref().is_some_and(|h| h.digest == item.entry.digest) => beside,
-                None => beside,
+                None => beside.filter(|h| item.note.is_none() || id_at(self, &h.at).is_some()),
                 Some(_) if item.double => None,
                 Some(note) => match self.index.get(&note.id) {
                     None => None,
@@ -1775,6 +1774,54 @@ mod tests {
             assert_eq!((next.unfinished.state, next.unfinished.count), (Some(State::Ended), 0));
             next.end_restore(&config).unwrap();
         }
+    }
+
+    #[test]
+    fn what_cannot_be_compared_stays_and_does_not_stop_the_others() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut book, mut plan, _) = scene(tmp.path());
+        let at = |name: &str| book.folder.join(name);
+        for name in ["Two.md", "Loose.md", "attachments/a.txt"] {
+            fs::remove_file(at(name)).unwrap();
+        }
+        fs::create_dir(at("attachments/a.txt")).unwrap();
+        fs::write(at("Loose.md"), [0xff]).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(at("One.md"), at("Two.md")).unwrap();
+        #[cfg(windows)]
+        fs::create_dir(at("Two.md")).unwrap();
+        book.scan().unwrap();
+        book.compare(&mut plan.items, None, &[]).unwrap();
+        for item in &plan.items {
+            let odd = ["Two.md", "Loose.md", "attachments/a.txt"].contains(&&*item.entry.name);
+            assert!(
+                !odd || item.entry.state == Some(BackupState::New),
+                "{}",
+                item.entry.name
+            );
+        }
+        // Also when a person asked for the backup everywhere.
+        let choices = plan
+            .items
+            .iter()
+            .map(|i| (i.entry.name.clone(), BackupChoice::UseBackup));
+        let choices: Choices = choices.collect();
+        let old = tmp.path().join("old");
+        let kept = Private::new(old.clone()).unwrap();
+        let steps = book.prepare(&plan, &choices, &old).unwrap().steps;
+        book.carry_out(&steps, kept).unwrap();
+        let folder = &book.folder;
+        assert_eq!(fs::read(folder.join("Loose.md")).unwrap(), [0xff]);
+        assert_eq!(fs::read(folder.join("Loose (2).md")).unwrap(), b"Old");
+        assert!(folder.join("attachments/a.txt").is_dir());
+        assert_eq!(fs::read(folder.join("attachments/a (2).txt")).unwrap(), b"Old");
+        assert!(!folder.join("Two.md").symlink_metadata().unwrap().is_file());
+        let two = fs::read_to_string(folder.join("Two (2).md")).unwrap();
+        assert_eq!(two, note('2', "Two", "Old"));
+        assert_eq!(
+            fs::read_to_string(folder.join("One.md")).unwrap(),
+            note('1', "One", "Old")
+        );
     }
 
     #[test]

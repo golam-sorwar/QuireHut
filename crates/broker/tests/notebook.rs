@@ -1498,7 +1498,14 @@ fn a_backup_comes_back_in_another_notebook_with_all_that_belongs_to_it_and_can_b
         .unwrap();
     let mut note = draft("Plans");
     note["text"] = json!(format!("![one]({})", picture.as_str().unwrap()));
-    note["links"] = json!([place(&copy)]);
+    // The second copy of a long name gets a number that no longer fits in the length of a new name.
+    let long = dir.path().join(format!("{}.txt", "é".repeat(100)));
+    fs::write(&long, "Long").unwrap();
+    let again = || {
+        app.ask(json!({"act":"keepAttachment","handle":app.open(&long)}))
+            .unwrap()
+    };
+    note["links"] = json!([place(&copy), place(&again()), place(&again())]);
     let saved = app.save(&note).unwrap();
     fs::write(app.folder.join("Loose.md"), "Loose words").unwrap();
     let listed = app.list();
@@ -1518,20 +1525,21 @@ fn a_backup_comes_back_in_another_notebook_with_all_that_belongs_to_it_and_can_b
             &preview["attachments"],
             &preview["reminders"]
         ],
-        [2, 1, 1, 2]
+        [2, 1, 3, 2]
     );
+    assert_eq!(preview["missing"], 0);
     app.backup(&preview, "Notes.zip").unwrap();
     let zip = dir.path().join("one/Notes.zip");
 
     let fresh = Book::new(&dir.path().join("two"));
     fresh.choose();
     let review = fresh.review(&zip).unwrap();
-    assert_eq!(review["entries"].as_array().unwrap().len(), 5);
+    assert_eq!(review["entries"].as_array().unwrap().len(), 7);
     assert!(states(&review).iter().all(|(_, s)| s == "new"));
     assert!(!review.to_string().contains(dir.path().to_str().unwrap()));
     assert!(tree(&fresh.folder).is_empty(), "a preview writes nothing");
     let done = fresh.restore(&review, json!({})).unwrap();
-    assert_eq!(done["count"], json!({"notes":2,"files":2,"both":0,"reminders":2}));
+    assert_eq!(done["count"], json!({"notes":2,"files":4,"both":0,"reminders":2}));
     assert_eq!(tree(&fresh.folder), tree(&app.folder));
     assert_eq!(fresh.read(&saved).unwrap()["links"], saved["links"]);
     assert_eq!(

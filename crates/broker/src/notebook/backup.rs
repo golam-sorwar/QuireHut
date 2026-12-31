@@ -159,7 +159,7 @@ fn snapshot(folder: &Path, chosen: Option<&str>) -> Result<Snapshot> {
         let Some(name) = path
             .file_name()
             .and_then(|n| n.to_str())
-            .filter(|n| ff_export::sanitise(n) == *n)
+            .filter(|n| attachments::plain_name(n))
         else {
             copy.unread += 1;
             continue;
@@ -196,6 +196,7 @@ fn snapshot(folder: &Path, chosen: Option<&str>) -> Result<Snapshot> {
             }
         }
         attached.extend(attachments::named(&note.links));
+        copy.missing += attachments::unusable(&note.links);
         copy.notes += 1;
         copy.add(name.into(), BackupKind::Note, Some(note.title), (identity, digest));
     }
