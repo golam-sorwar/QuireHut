@@ -165,11 +165,11 @@ Developers and IT can read the [technical details of these gaps](limitations-ref
 
 ## Browser preview
 
-Versions 1.3.0 and 1.3.1 enabled Reader Mode by default. Public releases after 1.3.1 disable Browser, including Reader Mode, on every system. Use your usual browser instead.
+Browser Reader Mode is available on Linux, Mac and Windows. New profiles start with Browser disabled; turn it on in **Settings → Manage Features**. When you update QuireHut, your saved Browser choice (enabled or disabled) carries over automatically. Disabling it or resetting feature settings keeps saved Browser data, and you can turn it back on anytime. Reset leaves Browser off.
 
-**[Before upgrading from 1.3.0 or 1.3.1](help.md#browser-and-writing-assistant)**, copy the addresses you need, save important drafts and articles sent to Markdown Studio as files, then close Browser. Drafts in both versions are temporary. Bookmarks, saved tab addresses and preferences stay on this device, but you can’t manage them in Browser after the update. They won’t transfer to another browser automatically.
+Interactive **Browse** (live websites and local projects) is not in the installers on any system; it runs only in the Linux preview build. Use your usual browser for sites that need scripts, sign-ins or file downloads.
 
-The following Browser limits apply only to compatible local trials on Linux and Windows. There is no Mac trial. Browser starts disabled. Turn it on in **Settings → Manage Features**. Disabling it or resetting feature settings keeps saved Browser data. Reset leaves Browser off. Writing Assistant remains available independently. Its edits in Markdown Studio use rules on this computer.
+**[Before upgrading from 1.3.0 or 1.3.1](help.md#browser-and-writing-assistant)**, save important drafts and articles sent to Markdown Studio as files, then close Browser. Drafts in both versions are temporary. Writing Assistant remains available independently. Its edits in Markdown Studio use rules on this computer.
 
 If Library hides older bookmarks for privacy, the list is read-only. The original bookmarks stay on this device. Turn off **Offer open tabs next time** to stop saving open tabs after clearing history. Browser leaves damaged lists of tabs and site choices untouched.
 

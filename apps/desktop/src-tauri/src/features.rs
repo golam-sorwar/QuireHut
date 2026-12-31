@@ -10,8 +10,7 @@ use std::{
 };
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-// Old builds wrote ready without asking. Keep schema 1 readable on downgrade:
-// only a version with this build metadata records an explicit Browser choice.
+// Keep schema 1 readable on downgrade: builds with this suffix record an explicit Browser choice.
 const OPT_IN: &str = "+browser-opt-in";
 const GUIDE: &str = include_str!("browser-guide.txt");
 const FILE: &str = "registry";
@@ -102,7 +101,7 @@ impl Record {
     }
 
     fn decode(bytes: &[u8]) -> Result<Self, String> {
-        let mut choices: Choices = serde_json::from_slice(bytes.get(..HEADER).ok_or(DAMAGED)?).map_err(|_| DAMAGED)?;
+        let choices: Choices = serde_json::from_slice(bytes.get(..HEADER).ok_or(DAMAGED)?).map_err(|_| DAMAGED)?;
         if choices.schema != 1
             || choices.version.is_empty()
             || !matches!(choices.browser, State::Ready | State::Disabled)
@@ -111,9 +110,6 @@ impl Record {
             || (choices.sample_guide == State::Removed && bytes.len() != HEADER)
         {
             return Err(DAMAGED.into());
-        }
-        if !choices.version.ends_with(OPT_IN) {
-            choices.browser = State::Disabled;
         }
         Ok(Self {
             choices,
@@ -394,15 +390,23 @@ impl Registry {
                 .collect::<String>()
                 == hash
         });
+        let expected_version = if record.choices.browser == State::Ready {
+            format!("{VERSION}{OPT_IN}")
+        } else {
+            VERSION.to_owned()
+        };
+        let sync = upgrade || record.choices.version != expected_version;
         // Repair validates the copy still on disk after a failed upgrade.
         if upgrade && change != Some(("sample-guide", "repair")) {
             record.payload = GUIDE.as_bytes().to_vec();
+        }
+        if sync && change != Some(("sample-guide", "repair")) {
             record.stamp();
         }
         if let Some((id, action)) = change {
             record.change(id, action)?;
             record.write(&dir)?;
-        } else if upgrade && record.write(&dir).is_err() {
+        } else if sync && record.write(&dir).is_err() {
             // Keep the installed choices usable on read-only storage. Show
             // Repair instead of claiming the new guide was committed.
             record = Record::read(&dir.join(FILE))?;
@@ -464,19 +468,34 @@ mod tests {
     }
 
     #[test]
-    fn automatic_ready_is_not_consent_even_on_the_same_version() {
+    fn saved_browser_choice_syncs_across_version_updates() {
+        #[cfg(target_os = "macos")]
+        assert!(crate::browser::reader_available());
         let (_home, registry, file) = setup();
         let mut old = Record::fresh();
+        old.choices.version = "1.3.0".into();
         old.choices.browser = State::Ready;
         old.choices.writing_assistant = State::Ready;
         old.write(file.parent().unwrap()).unwrap();
-        assert!(!registry.browser_ready());
-        assert!(registry.writing_ready());
-        registry.change("sample-guide", "remove").unwrap();
-        assert!(Record::read(&file).unwrap().choices.browser == State::Disabled);
-        old.stamp();
-        old.write(file.parent().unwrap()).unwrap();
         assert_eq!(registry.browser_ready(), crate::browser::reader_available());
+        assert!(registry.writing_ready());
+        let synced = Record::read(&file).unwrap();
+        assert_eq!(synced.choices.version, format!("{VERSION}{OPT_IN}"));
+        assert!(synced.choices.browser == State::Ready);
+
+        registry.change("sample-guide", "remove").unwrap();
+        assert!(Record::read(&file).unwrap().choices.browser == State::Ready);
+        if crate::browser::reader_available() {
+            registry.change("browser", "disable").unwrap();
+            assert!(!registry.browser_ready());
+            let mut disabled_old = Record::read(&file).unwrap();
+            disabled_old.choices.version = "1.3.1".into();
+            disabled_old.write(file.parent().unwrap()).unwrap();
+            assert!(!registry.browser_ready());
+            assert_eq!(Record::read(&file).unwrap().choices.version, VERSION);
+            registry.change("browser", "enable").unwrap();
+            assert!(registry.browser_ready());
+        }
         registry.reset_feature_settings().unwrap();
         assert!(!registry.browser_ready());
     }
@@ -525,7 +544,7 @@ mod tests {
         let mut previous = Record::read(&file).unwrap();
         previous.payload = guide.to_vec();
         previous.choices.version = "1.3.0".into();
-        previous.choices.browser = State::Ready;
+        previous.choices.browser = State::Disabled;
         previous.choices.sample_guide = State::Disabled;
         previous.write(dir).unwrap();
         let updated = registry.status().unwrap();
@@ -540,9 +559,11 @@ mod tests {
         assert_eq!(Record::read(&file).unwrap().payload, GUIDE.as_bytes());
         assert!(!registry.browser_ready() && !registry.writing_ready());
 
+        previous.choices.browser = State::Ready;
         previous.choices.sample_guide = State::Ready;
         previous.write(dir).unwrap();
         assert_eq!(registry.status().unwrap().guide_text, Some(GUIDE));
+        assert_eq!(registry.browser_ready(), crate::browser::reader_available());
         previous.payload[0] ^= 1;
         previous.write(dir).unwrap();
         let damaged = registry.status().unwrap();

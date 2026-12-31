@@ -22,7 +22,7 @@ Move work between the studios, check it before it changes and take it back after
 - Home can offer the tabs of your last day. Nothing opens by itself.
 - Menus show their shortcuts, and more can be done without dragging.
 
-**Before upgrading from 1.3.0 or 1.3.1:** Copy the addresses you need from Browser. Save important drafts and any articles you sent to Markdown Studio as files. Then close Browser before installing the update. Public releases after 1.3.1 disable Browser, including Reader Mode, on every system.
+**Before upgrading from 1.3.0 or 1.3.1:** Save important Browser drafts and any articles you sent to Markdown Studio as files, then close Browser before installing the update. Your Browser setting and saved bookmarks carry over across updates, and you can disable or re-enable Browser anytime in **Settings → Manage Features**.
 
 ## Download
 

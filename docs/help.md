@@ -750,7 +750,7 @@ To change how a file is read after cleaning, undo the cleaning steps first. Choo
 
 ## Updates
 
-**Before upgrading from 1.3.0 or 1.3.1**, [copy your Browser addresses and save important drafts and sent articles as files](#browser-and-writing-assistant). Then close Browser. Public releases after 1.3.1 disable Browser and Reader Mode on every system.
+**Before upgrading from 1.3.0 or 1.3.1**, [save important Browser drafts and sent articles as files](#browser-and-writing-assistant) and close Browser. Your Browser setting and saved bookmarks carry over across updates.
 
 Open **Settings → Updates** to check for a newer version by hand. QuireHut contacts GitHub Releases only when you ask, or once a day if **Check automatically** is on. Both network options are off by default. **Download in the background** downloads an offered update while you keep working; you still choose when to install it.
 
@@ -859,25 +859,22 @@ For ambiguous reconciliation dates, choose the date order for each table. Check 
 
 ## Browser and Writing Assistant
 
-Versions 1.3.0 and 1.3.1 enabled Reader Mode by default. Public releases after 1.3.1 disable Browser, including Reader Mode, on Linux, Mac and Windows. **Settings → Manage Features** shows **Unavailable in this version**.
+Browser Reader Mode is built into QuireHut on Linux, Mac and Windows. New profiles start with Browser **Off**; open **Settings → Manage Features** and choose **Enable** to add **Browser** to **All tools**. When you update QuireHut, your saved Browser choice (enabled or off) carries over automatically.
+
+If you disable Browser in **Settings → Manage Features**, QuireHut removes **Browser** from **All tools** while keeping your saved bookmarks, tab addresses, site choices and any retained draft on this device. Choose **Enable** anytime to bring it back.
 
 **Before upgrading from 1.3.0 or 1.3.1:**
 
-1. Open **Browser** from **All tools**. Copy the addresses you need from your tabs and **Bookmarks and history** to a file or your usual browser.
-2. In both versions, Browser drafts last only while the window is open. Choose **Copy draft** and paste the text into a document, or choose **Send to Markdown Studio**. Save important drafts and any articles you sent to Markdown Studio as files. Sending alone doesn’t save a file.
-3. Close Browser before installing the update.
-
-Your bookmarks, saved tab addresses and preferences stay on this device. You can’t manage them in the disabled Browser. QuireHut doesn’t transfer them to another browser automatically.
+1. In both versions, Browser drafts last only while the window is open. Choose **Copy draft** and paste the text into a document, or choose **Send to Markdown Studio**. Save important drafts and any articles you sent to Markdown Studio as files. Sending alone doesn’t save a file.
+2. Close Browser before installing the update.
 
 Writing Assistant remains available independently. Enable **Writing Assistant** in **Settings → Manage Features**, select plain text in Markdown Studio’s source view and choose **Rewrite**. The edits use rules on this computer.
 
-### Browser in trial builds on Linux or Windows {#try-browser-on-linux-or-windows}
-
-The Browser instructions below apply only to compatible local trials. These trials are unavailable on Mac. Browser starts **Off**. Choose **Enable** in **Settings → Manage Features**. When the card says **Enabled**, choose **Open** to start Browser. An earlier automatic enablement does not count as your choice.
+### Use Browser Reader Mode {#try-browser-on-linux-or-windows}
 
 Disabling Browser or choosing **Reset feature settings…** asks an open Browser to close first. **Keep open** cancels the change. Saved bookmarks, tab addresses, site choices and any retained draft stay on this device unless you separately discard them. Downloaded files stay where you saved them. Reset leaves Browser off, returns Writing Assistant to **Setup needed** and restores the built-in guide. Temporary sign-ins and website edits cannot be restored.
 
-In an enabled trial build, search for **Browser** on Home or open it from **All tools**. The separate window starts on a local new tab. Choose **More → Return to QuireHut** to bring the main window forward.
+Once Browser is enabled, search for **Browser** on Home or open it from **All tools**. The separate window starts on a local new tab. Choose **More → Return to QuireHut** to bring the main window forward.
 
 Enter an address or search in the middle of the page or the address bar. Typing sends nothing. Use the up and down arrows to move through local bookmarks, session history and open tabs. Click a suggestion or press the right arrow at the end of your text to accept it. Escape restores the address. Select the information icon beside the site name to check the connection.
 
@@ -963,7 +960,7 @@ In Markdown Studio, select words in the source and choose **Send to** on the bot
 
 ### Keyboard shortcuts in Browser
 
-Use Control on Windows and Linux. On Windows, click the toolbar first. If you still use **1.3.0 or 1.3.1 on Mac**, use Command instead or choose the action from the menu bar. Current trials don’t run on Mac.
+Use Control on Windows and Linux. On Windows, click the toolbar first. On Mac, use Command instead or choose the action from the menu bar.
 
 | Shortcut with Command or Control | Action |
 | --- | --- |

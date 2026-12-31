@@ -2,7 +2,7 @@
 
 Choose your computer. After installation, tools work without the internet unless connecting is their purpose.
 
-**[Before upgrading from 1.3.0 or 1.3.1](help.md#browser-and-writing-assistant)**, copy the addresses you need, save drafts and articles as files, then close Browser. Public releases after 1.3.1 disable Browser and Reader Mode on every system.
+**[Before upgrading from 1.3.0 or 1.3.1](help.md#browser-and-writing-assistant)**, save important Browser drafts and articles as files, then close Browser. Your Browser setting and saved bookmarks carry over across updates.
 
 <Downloads />
 

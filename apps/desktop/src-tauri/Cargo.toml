@@ -13,7 +13,8 @@ name = "QuireHut"
 path = "src/main.rs"
 
 [features]
-# Developer validation only until the native sandbox and packaging gates pass.
+default = ["browser-reader"]
+# Reader Mode ships enabled; preview and fixtures remain developer-only.
 browser-reader = []
 browser-fixtures = ["browser-reader"]
 project-preview = ["browser-reader", "dep:javascriptcore-rs", "tokio/io-util", "dep:hyper", "dep:hyper-util", "dep:http-body-util"]

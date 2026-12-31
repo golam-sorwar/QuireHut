@@ -764,10 +764,10 @@ export const capabilities = [
     icon: 'globe',
     path: 'Settings → Manage Features → Writing Assistant',
     appTools: ['Browser'],
-    summary: 'Rewrite selected text in Markdown Studio with rules on this computer. Public releases after 1.3.1 disable Browser and Reader Mode on every system.',
+    summary: 'Rewrite selected text in Markdown Studio with rules on this computer, or use Browser Reader Mode on Linux, Mac and Windows.',
     inputsOutputs: 'Selected text → suggested edits',
-    offlineNote: 'On this computer. Only compatible local trials on Linux and Windows offer Browser and local Ollama after 1.3.1.',
-    limitation: 'Before upgrading from 1.3.0 or 1.3.1, copy important addresses, save drafts and articles as files, then close Browser.',
+    offlineNote: 'Writing Assistant works on this computer. New profiles start with Browser off; enable or disable it in Settings → Manage Features and your choice carries over across updates.',
+    limitation: 'Interactive browsing requires the Linux preview build. Before upgrading from 1.3.0 or 1.3.1, save drafts and articles as files, then close Browser.',
     keywords: ['browser', 'reader mode', 'writing assistant', 'ollama', 'rephrase', 'web browser'],
     link: '/help#browser-and-writing-assistant'
   }
