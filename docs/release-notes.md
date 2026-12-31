@@ -34,36 +34,28 @@ Move work between the studios, check it before it changes and take it back after
 
 ## Download
 
-Sizes below are approximate (those of 1.3.2). Verify the actual file size and checksum on the release page before installing.
+One file for each system. Check it against the checksum on this page before you open it.
 
-| Your computer | Download | Approx. size | Then |
+| Your computer | Download | Size | Then |
 | --- | --- | --- | --- |
-| **Windows 10 or 11** (not sure, or no internet) | [**Download Full offline** (.exe)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.5.0/QuireHut-windows-x64-setup.exe) | ~442 MB | Open the file |
-| **Windows 11**, or 10 with WebView2 | [**Download Standard** (.exe)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.5.0/QuireHut-windows-x64-standard-setup.exe) | ~143 MB | Open the file |
-| **Mac with Apple silicon** (M1 or later) | [**Download for Apple silicon** (.dmg)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.5.0/QuireHut-macos-apple-silicon.dmg) | ~136 MB | Drag the application to *Applications* |
-| **Mac with Intel** | [**Download for Intel Mac** (.dmg)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.5.0/QuireHut-macos-intel.dmg) | ~146 MB | Drag the application to *Applications* |
-| **Ubuntu 24.04, Debian 13** or later | [**Download for Ubuntu and Debian** (.deb)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.5.0/QuireHut-linux-x64.deb) | ~137 MB | `sudo apt install ./QuireHut-linux-x64.deb` |
-| **Other recent Linux** | [**Download the AppImage**](https://github.com/golam-sorwar/QuireHut/releases/download/v1.5.0/QuireHut-linux-x64.AppImage) | ~233 MB | `chmod +x` the file and open it |
-| Linux x64 with GTK 3 and Python 3 (PyGObject) | [Graphical setup (.tar.gz)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.5.0/QuireHut-linux-x64-setup.tar.gz) | ~233 MB | Extract the archive, then run `python3 QuireHut-Setup/install.py` |
-
-Both Windows files install the same app. Standard uses the Microsoft WebView2 already on the PC. If it is missing, Standard says so and changes nothing.
+| **Windows 10 or 11** | [**Download for Windows** (.exe)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.5.0/QuireHut-windows-x64-setup.exe) | about 443 MB | Open the file. Everything is included, and set-up needs no internet |
+| **Mac with Apple silicon** (M1 or later) | [**Download for Apple silicon** (.dmg)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.5.0/QuireHut-macos-apple-silicon.dmg) | about 137 MB | Drag the application to *Applications* |
+| **Mac with Intel** | [**Download for Intel Mac** (.dmg)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.5.0/QuireHut-macos-intel.dmg) | about 147 MB | Drag the application to *Applications* |
+| **Linux** (recent, 64-bit) | [**Download for Linux** (.AppImage)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.5.0/QuireHut-linux-x64.AppImage) | about 235 MB | Allow the file to run under *Properties*, then open it |
 
 Not sure which Mac you have? Open **Apple menu → About This Mac**. "Chip: Apple" means Apple silicon.
 
 ## Supporting files
 
-The release has 18 files. Everyday users only need one installer above plus [SHA256SUMS.txt](https://github.com/golam-sorwar/QuireHut/releases/download/v1.5.0/SHA256SUMS.txt) to verify it. The release also includes:
-
-- **Update packages and signatures** (`QuireHut-macos-apple-silicon.app.tar.gz`, `QuireHut-macos-intel.app.tar.gz`, `latest.json` and the six `.sig` files) used by **Settings → Updates**.
-- **Source archive** (`QuireHut-media-source.tar`) containing the corresponding source for bundled media engines.
+You need only one of the files above. The list of files at the end of this page also has `SHA256SUMS.txt` to check your file, the files that **Settings → Updates** and older installations use, and the source of the bundled media engines. You don't need to download those yourself.
 
 ## The first start
 
 Windows and macOS may display an unknown publisher warning. Keep your system's protections turned on and check the file's SHA-256 checksum against [SHA256SUMS.txt](https://github.com/golam-sorwar/QuireHut/releases/download/v1.5.0/SHA256SUMS.txt) from the same release before opening it.
 
-- **Windows (PowerShell):** `Get-FileHash .\QuireHut-windows-x64-setup.exe -Algorithm SHA256` (or `QuireHut-windows-x64-standard-setup.exe`)
+- **Windows (PowerShell):** `Get-FileHash .\QuireHut-windows-x64-setup.exe -Algorithm SHA256`
 - **macOS (Terminal):** `shasum -a 256 QuireHut-macos-apple-silicon.dmg` (or `QuireHut-macos-intel.dmg`)
-- **Linux (Terminal):** `sha256sum QuireHut-linux-x64.deb` (or the `.AppImage` / `.tar.gz` you downloaded)
+- **Linux (Terminal):** `sha256sum QuireHut-linux-x64.AppImage`
 
 Continue only if the checksum matches, you trust the source and your device policy allows it. Stop if your system detects malware or a damaged file.
 
@@ -127,7 +119,6 @@ Write documents, work in spreadsheets and keep notes in the same offline app as 
 
 - Unfinished documents and spreadsheet edits can be recovered. Saving waits for an edit that is still finishing.
 - Previews of mail and designs can no longer lead away from the app.
-- On Windows, choose the smaller Standard installer if the PC already has WebView2.
 
 To update, open **Settings → Updates** or install over your existing version.
 

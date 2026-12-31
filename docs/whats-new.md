@@ -79,7 +79,6 @@ Keep notes as Markdown files in a folder you choose. Tick off tasks, plan them o
 - **Browser:** Read public web pages in a separate window without their scripts. [Read about the Browser](help.md#browser-and-writing-assistant)
 - **Writing Assistant:** Check selected text offline, or use an Ollama service of your own. It starts off.
 - **Send to:** Move work between tools, such as a table from a PDF into a spreadsheet or a selection into a note.
-- **A smaller Windows installer:** **Standard** uses the Microsoft WebView2 that Windows 11 already has. [Choose an installer](start.md)
 
 ## New in 1.1.0 {#new-in-1-1-0}
 

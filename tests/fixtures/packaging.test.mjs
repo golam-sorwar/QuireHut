@@ -90,7 +90,10 @@ test('updater manifest uses the standard Windows installer and verifies signed v
     for (const name of ['macos-intel.dmg', 'macos-apple-silicon.dmg', 'linux-x64-setup.tar.gz'])
       writeFileSync(join(dir, 'QuireHut-' + name), 'fixture');
     execFileSync('node', [join(root, 'scripts/release-meta.mjs'), '--dir', dir, '--version', version, '--out', meta]);
-    assert.equal(JSON.parse(readFileSync(meta)).assets['QuireHut-windows-x64-standard-setup.exe'].bytes, 7);
+    const offered = JSON.parse(readFileSync(meta)).assets;
+    assert.equal(offered['QuireHut-windows-x64-setup.exe'].bytes, 7);
+    // The smaller installer is only for updates.
+    assert.equal(offered['QuireHut-windows-x64-standard-setup.exe'], undefined);
     // Reject mismatched version comment.
     const wrong = Buffer.from('untrusted comment\nAAAA\ntrusted comment: version:0.0.0\nBBBB\n').toString('base64');
     writeFileSync(join(dir, 'QuireHut-windows-x64-standard-setup.exe.sig'), wrong);

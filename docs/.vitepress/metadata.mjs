@@ -7,7 +7,7 @@ const releaseAssets = JSON.parse(readFileSync(new URL('./release-assets.json', i
 
 const descriptions = {
   index: 'Edit PDFs, shrink photos, compare spreadsheets and trim videos in one free app for Windows, Mac and Linux.',
-  start: 'Download the latest QuireHut installer for Windows, Apple silicon or Intel Macs, Ubuntu, Debian or AppImage. Verify the checksum, install and update.',
+  start: 'Download the latest QuireHut installer for Windows, Apple silicon or Intel Macs, or Linux. Verify the checksum, install and update.',
   'download-safety': 'Understand Windows SmartScreen and macOS Gatekeeper warnings, check the official source and SHA256 checksum, and know when to stop.',
   tools: 'Find any QuireHut tool by task, file type or operating system, and open guides for PDFs, spreadsheets, documents, notes, media and developer tools.',
   'whats-new': 'See what each version of QuireHut brought, from Spreadsheet Studio, Document Studio, Notes and Reminders and API Studio to the latest fixes.',

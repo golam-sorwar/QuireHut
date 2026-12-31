@@ -35,7 +35,7 @@ Proceed only for an unrecognised publisher warning after checking the source and
 If Windows displays **Windows protected your PC**:
 
 1. Click **More info**.
-2. Confirm the file name matches the installer you chose (for example `QuireHut-windows-x64-setup.exe` for Full offline or `QuireHut-windows-x64-standard-setup.exe` for Standard) and that you downloaded it from the official GitHub release.
+2. Confirm the file name is `QuireHut-windows-x64-setup.exe` and that you downloaded it from the official GitHub release.
 3. Choose **Run anyway** to start the installer.
 
 Leave Windows SmartScreen turned on. You do not need to disable any Windows protection to install or use QuireHut.
@@ -54,7 +54,7 @@ Leave Gatekeeper turned on. You do not need to disable macOS security protection
 
 ## Opening on Linux
 
-On a 64-bit Intel or AMD computer (x64), download the Debian package for Ubuntu 24.04 or Debian 13 and later, or the AppImage for other recent Linux distributions. QuireHut also publishes an optional graphical setup archive on the [download page](start.md). Check the file against `SHA256SUMS.txt` if you want to confirm it arrived unchanged.
+On a 64-bit Intel or AMD computer (x64), download the AppImage from the [download page](start.md). Check the file against `SHA256SUMS.txt` if you want to confirm it arrived unchanged.
 
 ## Get help or report trouble
 

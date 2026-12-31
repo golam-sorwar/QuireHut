@@ -35,6 +35,7 @@
 - **Check the saved copy** also compares order, notes, links, comments, headers and picture settings, and says what it doesn’t check.
 - Clearing personal details removes every author of a Word file, and sizes such as 10.5 points stay exact in styles and templates.
 - Keep the dates of files in new ZIP files, and give them back when any ZIP or TAR file is unpacked. Before, every file in a new ZIP was dated 1 January 1980.
+- One download for each system: one Windows installer with everything included, one file for Linux, and one for each kind of Mac. The other files of a release are for updates and older installations.
 - Say that a picture is not a video when one is opened in a video tool, instead of calling it damaged.
 - Command line: refuse `-` as the place for results. Before, a folder with that name was made.
 - Refreshing linked rows and going back keep days as days and numbers as numbers. Going back stops when rows were moved, instead of writing into other rows.
