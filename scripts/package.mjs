@@ -13,6 +13,19 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 // Without a shell, which would read the spaces and signs in the name of a folder as its own.
 const run = (file, args, cwd = root) => execFileSync(file, args, { cwd, stdio: 'inherit' });
 
+/** Ejects a disk image. macOS can look into a new one for a moment and refuses until it is done. */
+export function detach(mount, call = run, pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)) {
+  for (let left = 12; ; left--) {
+    try {
+      return call('hdiutil', ['detach', mount]);
+    } catch (error) {
+      // Another reason stays the same, however often it is tried. Never forced, because changes could be lost.
+      if (error.status !== 16 || !left) throw error;
+      pause(5000);
+    }
+  }
+}
+
 // These records contain only simple names and flags. A repeated key must not hide a trial feature.
 function checkRecord(text, expected, message) {
   const record = JSON.parse(text);
@@ -232,7 +245,7 @@ function updateImage(appBundle, identity) {
     run('codesign', ['--verify', '--deep', '--strict', installed]);
     run('diff', ['-qr', appBundle, installed]);
   } finally {
-    run('hdiutil', ['detach', mount]);
+    detach(mount);
   }
   // ULMO (LZMA) is native since macOS 10.15 (supported on macOS 12+) and shrinks the image noticeably.
   run('hdiutil', ['convert', '-shadow', shadow, '-format', 'ULMO', '-o', result, image]);
@@ -245,7 +258,7 @@ function updateImage(appBundle, identity) {
   try {
     run('diff', ['-qr', appBundle, join(verifyMount, 'QuireHut.app')]);
   } finally {
-    run('hdiutil', ['detach', verifyMount]);
+    detach(verifyMount);
   }
   if (identity !== '-') run('codesign', ['--force', '--sign', identity, result]);
   renameSync(result, image);
