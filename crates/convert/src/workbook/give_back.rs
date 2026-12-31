@@ -44,6 +44,21 @@ pub fn contents(path: &Path) -> Result<std::collections::BTreeMap<&'static str, 
     }
     Ok(out)
 }
+/// The sheet keeps its name in the copy, ready for XML. A text file has none, and Excel refuses some names of others.
+fn sheet_name(s: &Store) -> String {
+    let name = s.source_name();
+    let fits = s.sheet().delimiter.is_none()
+        && (1..=31).contains(&name.encode_utf16().count())
+        && !name.contains(['[', ']', ':', '*', '?', '/', '\\'])
+        && !name.contains(char::is_control)
+        && !name.starts_with('\'')
+        && !name.ends_with('\'');
+    let name = if fits { name } else { "Data" };
+    name.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
 pub fn export(s: &Store, p: &Value, path: &Path, order: &[u32], cols: &[usize], heading: usize) -> Result<Value> {
     let (whole_rows, whole_cols);
     let (rows, cols, head) = match p["scope"].as_str() {
@@ -238,7 +253,13 @@ impl Slice<'_> {
         let opts = SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Deflated)
             .compression_level(Some(1));
+        let sheet = sheet_name(self.store);
         for (name, data) in super::save::parts() {
+            let data = if name == "xl/workbook.xml" {
+                data.replace("name=\"Data\"", &format!("name=\"{sheet}\""))
+            } else {
+                data
+            };
             zip.start_file(name, opts).map_err(|_| bad())?;
             zip.write_all(data.as_bytes())?
         }
@@ -278,6 +299,23 @@ impl Slice<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_copy_of_the_values_keeps_the_name_of_its_sheet() {
+        let dir = tempfile::tempdir().unwrap();
+        let blank = dir.path().join("blank.xlsx");
+        super::super::save::blank(File::create(&blank).unwrap()).unwrap();
+        for (given, expected) in [("Costs & \"more\" <1>", "Costs & \"more\" <1>"), ("Kosten", "Kosten")] {
+            let named = dir.path().join("named.xlsx");
+            let make = json!({"sheet":"Data","edits":[{"row":1,"column":1,"kind":"text","value":"Item"}],
+                "steps":[{"op":"renameSheet","name":given}]});
+            super::super::edit::run(&blank, "named.xlsx", &make, Some(&named)).unwrap();
+            let store = Store::open(File::open(&named).unwrap(), "named.xlsx", "", &Default::default()).unwrap();
+            let out = dir.path().join("values.xlsx");
+            export(&store, &json!({"format":"xlsx","scope":"all"}), &out, &[], &[], 0).unwrap();
+            let copy = Store::open(File::open(&out).unwrap(), "values.xlsx", "", &Default::default()).unwrap();
+            assert_eq!(copy.source_name(), expected);
+        }
+    }
     #[test]
     fn a_filtered_excel_copy_keeps_amounts_numeric_and_identifiers_literal() {
         let bytes = b"ID,Amount,Version\n0001,450.00,1.01\n0002,125.01,1.10\n0003,-5.50,2.22\n";
