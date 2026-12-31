@@ -112,6 +112,7 @@ fn the_word_editor_cleans_new_pictures_and_leaves_existing_parts_alone() {
             data: STANDARD.encode(photo("png", 6)),
             width: 120,
             description: "Card".into(),
+            ..Default::default()
         }),
         ..Default::default()
     });
