@@ -260,7 +260,7 @@ If the reviewed app is absent from the checked locations, **Check leftovers** ma
 - In **Apps**, choose **What opens at login?** or **Background apps**. These lists show entries that may start automatically. They cannot tell you what is running now. Open the system controls or folders to make changes. On Linux, these shortcuts open the file manager. Choose **Check for changes** to compare the last two readings.
 - In **Privacy → Check before sharing**, drop a photo or PDF or choose **Check a file**. Review the hidden details found in a local PDF or photo. Choose **Prepare a clean copy** and pick the original again. Review what the cleaning tool will remove and save a new copy. Return to **Check before sharing** and use **Compare another copy** to check an export of the same kind. Keep signed originals. Also review what is visible on each page or in the picture.
 - Not every saved copy loses its hidden details. Picture exports ask what happens to the photo details, and they keep out where a photo was taken unless you keep everything. A video or audio conversion has a choice about the original details too. Documents are different: an edited PDF keeps the names and dates stored in it, a PDF turned into Word or Excel keeps the details of the original document, and a file QuireHut writes itself, such as a Word copy of notes, carries no author name. The cleaning tool works on photos and PDFs only. QuireHut does not yet strip details from every export, so read the saved copy before you share it.
-- In **Privacy → Clear the recent list**, choose **Review recent list** when history is on. Check the count before clearing the list. Your files stay in place. Use **Undo clear** before quitting. In **Review local records**, **Keep this reading** lets you compare settings and counts after a refresh.
+- In **Privacy → Clear the recent list**, choose **Review recent list** when history is on. Check the count before clearing the list. The tabs of your last day are cleared with it. Your files stay in place. Use **Undo clear** before quitting. In **Review local records**, **Keep this reading** lets you compare settings and counts after a refresh.
 - The private document check looks for clues in names in a folder you choose. Read the files yourself before sharing.
 - **Review a site reset** compares your choices with the options your browser shows. Save drafts first. If the browser would affect other accounts or devices, leave the data in place.
 
@@ -615,7 +615,7 @@ Choose **Edit as PDF** to work on a PDF copy. **Export text** saves the text of 
 
 Choose **File → Back up notebook…**. Review the saved notes, pictures, attachments, reminders and omissions. Choose **Add API Studio projects…** to include some. Then choose **Save ZIP…** and a new name outside the notebook. Resolve any conflicting edits first. The ZIP is unencrypted. It leaves out deleted notes, older versions, drafts and files linked from other folders.
 
-To restore a backup, choose **File → Restore a backup…** and open its ZIP. QuireHut shows which files are new, the same or different before it changes anything. It keeps both versions unless you choose otherwise. **File → Undo restore** takes the last restore back. Reminders you changed since then stay as they are. If a restore is stopped, QuireHut takes it back or finishes it at the next start and tells you. If it can’t, choose **Try again**, or **Keep the notebook as it is…** to go on with what is there. Nothing is deleted then.
+To restore a backup, choose **File → Restore a backup…** and open its ZIP. QuireHut shows which files are new, the same or different before it changes anything. It keeps both versions unless you choose otherwise. Restored notes get the date of the restore. **File → Undo restore** takes the last restore back. Reminders you changed since then stay as they are. If a restore is stopped, QuireHut takes it back or finishes it at the next start and tells you. If it can’t, choose **Try again**, or **Keep the notebook as it is…** to go on with what is there. Nothing is deleted then.
 
 If a program that synchronises folders left two versions of a note, both stay until you choose. Your files stay on your computer unless you choose to send them.
 
@@ -700,9 +700,9 @@ To see which formulas refer to a cell, select it and choose **Data → Trace for
 
 **Data → Check workbook** looks at every column of every sheet and suggests what to clean up. Nothing is changed.
 
-**Data → Put cells back from an earlier file…** compares the workbook with an older copy. Choose the cells to bring back. **Undo** takes them away again, and both files stay as they are until you save. After saving, choose **Check the copy** to see what was kept, changed and left out.
+**Data → Put cells back from an earlier file…** compares the workbook with an older copy. Choose the cells to bring back. A cell that can’t come back is marked with the reason. **Undo** takes them away again, and both files stay as they are until you save. After saving, choose **Check the copy** to see what was kept, changed and left out.
 
-**Data → Refresh data…** takes new rows from a file or from an answer you sent from API Studio. Review the difference before you apply it. The earlier values are kept, so you can go back.
+**Data → Refresh data…** takes new rows from a file or from an answer you sent from API Studio. Review the difference before you apply it. The earlier values are kept, so you can go back. New rows are written from the top, so a remark you typed beside them stays in its place and can end up beside another row. If rows were moved since the last refresh, QuireHut asks you to select the cells again.
 
 Search for **Spreadsheet Studio** (or **Data Studio**) to open the studio. Choose **Compare two files** for a new comparison. Your saved steps and mappings still work.
 

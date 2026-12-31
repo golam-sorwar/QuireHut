@@ -323,7 +323,7 @@ The mock server and Email Sandbox REST API require a matching loopback Host and 
 
 ### Live connections
 
-Choose **Live** in the desktop app to connect to a WebSocket, receive server events or listen to a GraphQL subscription. **Keep conversation** stores the address, header names and up to 100 messages in the project. **Connect and check** repeats it and compares the replies. Filter or save messages. Binary messages show their size.
+Choose **Live** in the desktop app to connect to a WebSocket, receive server events or listen to a GraphQL subscription. **Keep conversation** stores the address, the headers, the subscription with its variables, the checks and up to 100 messages in the project. Of a secret header only the name is stored. A sign-in token under an ordinary header name is refused, so mark that header as secret. **Connect and check** repeats it and compares the replies. Filter or save messages. Binary messages show their size.
 
 For an incoming request, choose **Webhook inbox**, choose a response and start the listener. Copy its address, then choose **Copy token**. Set `X-QuireHut-Token` to that token in your local test client's request headers. Do not put it in the address or body. Every start creates a new token, so copy it again and update your client after restarting the listener. Old tokens no longer work.
 
