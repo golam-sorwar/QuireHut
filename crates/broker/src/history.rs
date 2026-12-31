@@ -131,6 +131,11 @@ impl History {
         if !self.on.load(Ordering::Relaxed) || from == to {
             return;
         }
+        let mut gone = self.gone();
+        if gone.remove(from) {
+            gone.insert(to.into());
+        }
+        drop(gone);
         let mut entries = self.load();
         if entries.iter().any(|e| e.path == from) {
             entries.retain(|e| e.path != to);
