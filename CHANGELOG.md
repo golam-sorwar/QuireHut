@@ -17,6 +17,7 @@
 - Copy a dropped file into the notebook, make one follow-up task per table row, and save the dated tasks of a note as a calendar file.
 - Restore a notebook backup after seeing what is new, the same or different, with one **Undo**. Backups can now include attachments, API projects and reminders. Choose between two versions left by a sync program.
 - Open the tabs of your last day again from Home. Nothing opens by itself.
+- Use Browser Reader Mode again on Linux, Mac and Windows. It starts off for new users. Turn it on or off in **Settings → Manage Features**; your choice and saved data stay when you update.
 - Move tabs, API requests and missed words in a scan without dragging. Menus have icons and show their shortcuts. Studios use less height in a small window or at 200 %.
 - The README, website, privacy page, help and Settings now describe QuireHut the same way: one free app for everyday files, with three promises. Each tool has one connection label: **On this computer**, **Connects when you ask** or **Optional connection**. The privacy page lists in one table what connects, when, where to and how to turn it off.
 
@@ -47,7 +48,6 @@ Everything since 1.3.2. Version 1.3.3 was never published, so its changes are he
 - Choose which requests appear in a Markdown, HTML or PDF guide. Test, copy and move values in a pasted JSON patch.
 - Include a paragraph only for recipients who match a condition. Keep the selected recipient in view beside the letter preview.
 - Open a plain text file as a Word copy, check common English typos offline and add comments beside existing ordinary Word comments.
-- Keep Browser Reader Mode available on Linux, Mac and Windows in **Settings → Manage Features**, sync your saved enabled or off choice automatically across updates, and let you disable or re-enable it anytime while keeping saved data.
 - See which mock route replied. Check selected live messages and save a report without message text or check values.
 - Back up saved notes and their pictures in a ZIP. Review missing files first. The copy is not encrypted.
 - Keep a whole row when two lists disagree about consent. Send just the filtered differences to a note.

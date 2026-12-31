@@ -173,7 +173,7 @@ Interactive **Browse** (live websites and local projects) is not in the installe
 
 If Library hides older bookmarks for privacy, the list is read-only. The original bookmarks stay on this device. Turn off **Offer open tabs next time** to stop saving open tabs after clearing history. Browser leaves damaged lists of tabs and site choices untouched.
 
-In a trial build, Reader Mode shows text and links. Switching tabs can cancel a pending Reader request. QuireHut does not copy your login to your usual browser.
+Reader Mode shows text and links. Switching tabs can cancel a pending Reader request. QuireHut does not copy your login to your usual browser.
 
 Reader may refuse a page with overlapping or unusually large merged cells. Markdown Studio leaves blanks instead of merging cells. Tables with a few unusually wide rows may appear as lists.
 

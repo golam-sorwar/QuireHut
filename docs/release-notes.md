@@ -20,6 +20,7 @@ Move work between the studios, check it before it changes and take it back after
 **Everywhere**
 
 - Home can offer the tabs of your last day. Nothing opens by itself.
+- Browser Reader Mode is back on Linux, Mac and Windows. It starts off for new users.
 - Menus show their shortcuts, and more can be done without dragging.
 
 **Before upgrading from 1.3.0 or 1.3.1:** Save important Browser drafts and any articles you sent to Markdown Studio as files, then close Browser before installing the update. Your Browser setting and saved bookmarks carry over across updates, and you can disable or re-enable Browser anytime in **Settings → Manage Features**.

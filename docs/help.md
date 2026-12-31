@@ -839,7 +839,7 @@ Closing the main window or choosing **Quit** checks for unsaved work and running
 
 If the main window stops answering when you try to quit, choose **Wait** to give it more time or **Cancel** to stay open. **Force quit** stops running work and can lose unsaved changes. Only existing recovery copies can be restored. If the window starts responding again, quit normally.
 
-An open Browser in a trial build has its own close review for drafts, temporary sessions and downloads. **Keep open** cancels quitting. **Send to Studio** sends only the Browser draft and keeps Browser open; review and save the new document before asking to quit again. Website edits and sign-ins are not transferred.
+An open Browser has its own close review for drafts, temporary sessions and downloads. **Keep open** cancels quitting. **Send to Studio** sends only the Browser draft and keeps Browser open; review and save the new document before asking to quit again. Website edits and sign-ins are not transferred.
 
 If Browser hasn’t answered after three seconds, choose **Wait** to give it more time or **Cancel** to stop the request. **Force close Browser** stops downloads and can lose unsaved work. QuireHut stays open. Reopen Browser to check the last saved draft, if any, before trying to quit, disable Browser or reset features again.
 
@@ -900,7 +900,7 @@ Use **Open in default browser** if no dialog appears. Redirects, generated links
 
 ### Tabs and bookmarks
 
-In trial builds, tabs sit in a flat row. An underline marks the selected tab.
+Tabs sit in a flat row. An underline marks the selected tab.
 
 Choose **+** for a new tab or **More → New private tab** for a private one. Private tabs skip bookmarks, history, recently closed addresses and Writing Assistant. The site and your network can still see your requests.
 
@@ -980,7 +980,7 @@ In **Find in page**, press Enter to search and again to move to the next match. 
 
 Use the down arrow at the end of the tab strip to search open tabs by label or site name. A check mark shows the current tab. Typing filters normal and private tabs separately. Press Enter for the first match or Escape to cancel.
 
-In a local trial, Ctrl+Tab moves to the next tab and Ctrl+Shift+Tab moves back. On Windows, focus the toolbar first. Drag a tab to move it or right-click it for more actions. With the tab focused, Shift+F10 opens the same menu. Middle-click closes a tab.
+Ctrl+Tab moves to the next tab and Ctrl+Shift+Tab moves back. On Windows, focus the toolbar first. Drag a tab to move it or right-click it for more actions. With the tab focused, Shift+F10 opens the same menu. Middle-click closes a tab.
 
 Open **More → Tabs and resources** to manage tabs and memory. Pinning keeps a tab at the front. **Keep active** protects a reader page from unloading. To release an eligible background page immediately, choose **Unload**. Review its address when you return. The content may have changed.
 
@@ -1001,7 +1001,7 @@ Use fictional accounts. The project header cannot prove the identity of a local 
 
 ### Rephrase a selection
 
-To rewrite text without Browser, enable **Writing Assistant** in **Settings → Manage Features**, select plain text in Markdown Studio’s source view and choose **Rewrite**. The following steps need an enabled Browser trial build.
+To rewrite text without Browser, enable **Writing Assistant** in **Settings → Manage Features**, select plain text in Markdown Studio’s source view and choose **Rewrite**. The following steps need Browser to be enabled.
 
 1. Enable **Writing Assistant** in **Settings → Manage Features**. Open a normal new tab in Browser and choose **More → Writing Assistant** for a draft. You can pin the pen to the toolbar in **Browser settings** on wider windows.
 2. Select the words you want to change. Right-click and choose **Rephrase**, or choose **Rewrite** in the draft. Check **Original selection**.
@@ -1011,6 +1011,6 @@ To rewrite text without Browser, enable **Writing Assistant** in **Settings → 
 
 The Linux preview, which is not in the installers, adds experimental right-click rewriting in supported plain website inputs and text areas, including local projects. Native replacement and Undo still need verification. Private tabs and sensitive fields are excluded. If the selection has changed or the editor is unsupported, use **Copy** or work in the Browser draft. In Markdown Studio, select plain text in the source view and choose **Rewrite** for offline edits.
 
-In a trial build only, **Keep unfinished work** lets Browser keep one local draft as you type and after a pause. It can’t recover a temporary draft from 1.3.0 or 1.3.1. Check the recovery message. If a different draft is already saved, recovery pauses to protect both copies. Copy the text you need before choosing **Replace saved copy with this draft**. **Retry saving** tries again after an error. Turning recovery off stops new Browser draft copies but leaves an earlier copy unchanged. **Discard and close** can remove the matching recovery copy, even if you restored it from a previous session. Save important text yourself; website fields and temporary sign-ins are not recovered.
+**Keep unfinished work** lets Browser keep one local draft as you type and after a pause. It can’t recover a temporary draft from 1.3.0 or 1.3.1. Check the recovery message. If a different draft is already saved, recovery pauses to protect both copies. Copy the text you need before choosing **Replace saved copy with this draft**. **Retry saving** tries again after an error. Turning recovery off stops new Browser draft copies but leaves an earlier copy unchanged. **Discard and close** can remove the matching recovery copy, even if you restored it from a previous session. Save important text yourself; website fields and temporary sign-ins are not recovered.
 
 **Manage Features** can disable either tool independently. Only the local copy of the **Browser guide** can be removed and reinstalled offline. Its original stays in the application.
