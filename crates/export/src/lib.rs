@@ -1,5 +1,6 @@
 //! Output naming and transactional publishing. Nothing here ever writes to an input in place.
 pub mod archive;
+mod clock;
 pub mod disk;
 pub mod files;
 mod fold;
