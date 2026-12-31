@@ -153,7 +153,7 @@ export async function checkProfiles(app) {
   };
   restore();
   await reopen('Only Rome');
-  const expectedHistory = { enabled: true, saved: true, entries: [{ ...reply, outcome: 'answered' }] };
+  const expectedHistory = { enabled: true, saved: true, answers: false, entries: [{ ...reply, outcome: 'answered' }] };
   assert.deepEqual(await history(), expectedHistory);
   assert.deepEqual(await post('/call', { do: 'apiStudio', ask: { act: 'recover' } }), project);
   const { notes } = await post('/call', { do: 'notebook', ask: { act: 'list' } });
@@ -188,7 +188,7 @@ export async function checkProfiles(app) {
   const unknown = JSON.stringify([{ ...reply, extension: ['unrecognised'] }]);
   writeFileSync(legacy, unknown);
   await crash();
-  assert.deepEqual(await history(), { enabled: true, saved: false, entries: [] });
+  assert.deepEqual(await history(), { enabled: true, saved: false, answers: false, entries: [] });
   assert.equal(readFileSync(legacy, 'utf8'), unknown);
   assert.equal(readFileSync(kept, 'utf8'), ambiguous);
 
@@ -213,7 +213,7 @@ export async function checkProfiles(app) {
   await past.getByText('Nothing here yet').waitFor();
   await crash();
   assert.deepEqual(await post('/call', { do: 'history' }), []);
-  assert.deepEqual(await history(), { enabled: true, saved: true, entries: [] });
+  assert.deepEqual(await history(), { enabled: true, saved: true, answers: false, entries: [] });
   assert.ok(!existsSync(kept) && !existsSync(legacy));
   unchanged();
 }
