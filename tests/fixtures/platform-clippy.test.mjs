@@ -35,7 +35,7 @@ test('without an option this system gets its whole workspace and the others thei
   deepStrictEqual(targets, ['x86_64-unknown-linux-gnu', ...others]);
   match(
     passes[0],
-    /^clippy --locked --target-dir \S+platform-clippy --workspace --features ff-worker\/heif --all-targets --target /,
+    /^clippy --locked --target-dir .+platform-clippy --workspace --features ff-worker\/heif --all-targets --target /,
   );
   for (const line of passes.slice(1)) {
     ok(line.includes(portable.map((crate) => `-p ${crate}`).join(' ')), line);
@@ -86,7 +86,7 @@ test('the options can be combined, and anything else is refused before Cargo sta
     const { status, passes, targets } = run(t, options);
     strictEqual(status, 0, options.join(' '));
     deepStrictEqual(targets, others);
-    for (const line of passes) match(line, / --target-dir \S+\/elsewhere /);
+    for (const line of passes) match(line, / --target-dir .+\/elsewhere /);
   }
   const whole = run(t, ['--target-dir', 'elsewhere']);
   strictEqual(whole.status, 0);

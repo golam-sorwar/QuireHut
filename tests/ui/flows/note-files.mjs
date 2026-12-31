@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { textEnd } from '../keys.mjs';
 
 /** Word files, tables, a PDF and large pictures dropped into a note, and what can be done with a picture there. */
 export default async function noteFiles({ page, view, home, fx, answer, drop, shot }) {
@@ -63,12 +64,12 @@ export default async function noteFiles({ page, view, home, fx, answer, drop, sh
   await until(() => read().length > before + 200, 'the text of the PDF is in the note');
 
   // Pictures: a large one as a smaller copy, and two side by side with a width and a caption.
-  await page.keyboard.press('ControlOrMeta+End');
+  await page.keyboard.press(textEnd);
   await drop(join(home, 'Large.png'));
   await view().getByText('Added as a smaller copy: Large.png').waitFor({ timeout: 60000 });
   assert.deepEqual(readFileSync(join(home, 'Large.png')), large, 'the picture itself stays as it was');
   for (const f of readdirSync(join(folder, 'assets'))) assert.ok(statSync(join(folder, 'assets', f)).size <= 8 * 1024 * 1024);
-  await page.keyboard.press('ControlOrMeta+End');
+  await page.keyboard.press(textEnd);
   await page.keyboard.press('Enter');
   await page.keyboard.press('Enter');
   await drop(join(home, 'Boat.png'));
@@ -94,9 +95,9 @@ export default async function noteFiles({ page, view, home, fx, answer, drop, sh
 
   // The same tools without the mouse: up to the picture, into its tools, and back to the words.
   await field.focus();
-  await page.keyboard.press('ControlOrMeta+End');
+  await page.keyboard.press(textEnd);
   await page.keyboard.press('ArrowLeft');
-  await view().getByText('Press Shift+F10 for the tools of this picture.').waitFor();
+  await view().getByText(/Press (Shift\+|⇧)F10 for the tools of this picture\./).waitFor();
   await page.keyboard.press('Shift+F10');
   const holds = (what) => until(() => what.evaluate((el) => el === document.activeElement), 'the keyboard is there');
   await holds(tools.getByLabel('Picture width'));
