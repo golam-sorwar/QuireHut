@@ -1502,7 +1502,8 @@ fn settings_recipes_folders_and_paste() {
     let rule = |s: &str, t: &str| json!({"do":"saveWatch","rule":{"id":"","name":"r","recipe":"Tiny","enabled":true,"source":s,"target":t}});
     assert!(a.call(rule(&i, &i)).is_err(), "results may not feed the same rule");
     a.call(rule(&i, &o)).unwrap();
-    std::thread::sleep(Duration::from_secs(5));
+    // The first look only remembers what is there already. The application takes the later ones by itself.
+    a.b.poll_watches_once();
     std::fs::write(a.path("in/new.jpg"), photo(200, 100)).unwrap();
     let t = Instant::now();
     while a.out().is_empty() && t.elapsed() < Duration::from_secs(25) {
