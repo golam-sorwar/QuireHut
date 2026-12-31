@@ -33,6 +33,18 @@ struct Cli {
     command: Cmd,
 }
 
+/// Where results go. Many programs write to standard output when they are given `-`; this one makes files, and
+/// a folder with that name is nobody's wish.
+fn place() -> impl clap::builder::TypedValueParser<Value = PathBuf> {
+    clap::builder::TypedValueParser::try_map(clap::builder::PathBufValueParser::new(), |p| {
+        if p.as_os_str() == "-" {
+            Err("results can't be written to standard output; name a folder or a file")
+        } else {
+            Ok(p)
+        }
+    })
+}
+
 #[derive(Args)]
 struct Common {
     /// Input files or folders
@@ -45,7 +57,7 @@ struct Common {
     #[arg(long)]
     zip: Option<String>,
     /// Folder for the results
-    #[arg(short, long)]
+    #[arg(short, long, value_parser = place())]
     out: PathBuf,
     /// Output name, such as "{stem}-small.{ext}". Parts: stem, ext, n, page, width, height, part
     #[arg(long)]
@@ -479,7 +491,7 @@ enum ArchiveCmd {
     /// Extract into a folder
     Extract {
         archive: PathBuf,
-        #[arg(short, long)]
+        #[arg(short, long, value_parser = place())]
         out: PathBuf,
         /// Entry names to extract. Omit to extract every safe entry
         selected: Vec<String>,
@@ -492,7 +504,7 @@ enum ArchiveCmd {
     Create {
         #[arg(required = true)]
         files: Vec<PathBuf>,
-        #[arg(short, long)]
+        #[arg(short, long, value_parser = place())]
         out: PathBuf,
         /// zip, tar or tar-gz
         #[arg(long, default_value = "zip")]
@@ -512,7 +524,7 @@ enum ManifestCmd {
     /// Write a manifest of files and their checksums
     Build {
         folder: PathBuf,
-        #[arg(short, long)]
+        #[arg(short, long, value_parser = place())]
         out: Option<PathBuf>,
         #[arg(long)]
         json: bool,
