@@ -444,7 +444,25 @@ fn hostile_lists_are_bounded_and_nothing_disappears_unsaid() {
     let b = input(t.path(), "b.pdf", &sample().save().unwrap());
     let step = json!([{"op": "insert-from", "input": 1, "pages": "all", "after": 1}]);
     let made = job(t.path(), vec![a.clone(), b], step).unwrap().remove(0);
-    assert_eq!(pins(&made), 1);
+    // The list of this document repeats one name and stays as it came. Newer versions of qpdf warn about its order, in the
+    // original too. Nothing else may be wrong.
+    let objects = |file: &Path| {
+        let o = Command::new("qpdf")
+            .args(["--warning-exit-0", "--json"])
+            .arg(file)
+            .output()
+            .expect("qpdf");
+        let said = String::from_utf8_lossy(&o.stderr).into_owned();
+        let order = |l: &str| l.contains("keys are not sorted") || l.contains("operation succeeded with warnings");
+        assert!(o.status.success() && said.lines().all(order), "{said}");
+        (String::from_utf8(o.stdout).unwrap(), !said.is_empty())
+    };
+    let ((before, warned), (after, warns)) = (objects(&a.path), objects(&made.file));
+    assert_eq!(warns, warned);
+    assert_eq!(
+        [before, after].map(|s| s.matches("\"/FileAttachment\"").count()),
+        [0, 1]
+    );
     assert_eq!(told(&made, "attachments-left-out"), Some("list.csv"));
     let d = Doc::open(&std::fs::read(&made.file).unwrap(), None).unwrap();
     let all = d

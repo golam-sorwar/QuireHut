@@ -47,6 +47,7 @@ pub fn protect(doc: &mut Doc, user: &str, owner: &str, allow: Permissions) -> Re
     };
     let key: [u8; 32] = rand::random();
     doc.d.prune_objects();
+    crate::doc::close_gaps(&mut doc.d);
     doc.d.trailer.remove(b"Prev");
     if !doc.d.trailer.has(b"ID") {
         let id = lopdf::Object::String(rand::random::<[u8; 16]>().to_vec(), lopdf::StringFormat::Hexadecimal);
