@@ -72,6 +72,8 @@ fn channel(a: &Adjust, c: usize) -> Result<impl Fn(f32) -> f32> {
     };
     let (lo, hi) = (a.black / 255.0, a.white.unwrap_or(255.0) / 255.0);
     let (bright, contrast, gamma) = (a.brightness / 200.0, a.contrast, a.gamma.unwrap_or(1.0));
+    let bp = -a.blacks / 400.0;
+    let wp = 1.0 - a.whites / 400.0;
     let k = if contrast >= 0.0 {
         1.0 + contrast / 50.0
     } else {
@@ -79,6 +81,7 @@ fn channel(a: &Adjust, c: usize) -> Result<impl Fn(f32) -> f32> {
     };
     Ok(move |v: f32| {
         let v = ((v - lo) / (hi - lo).max(1e-3)).clamp(0.0, 1.0).powf(1.0 / gamma);
+        let v = ((v - bp) / (wp - bp).max(1e-3)).clamp(0.0, 1.0);
         own(whole(((v * gain * warm + bright - 0.5) * k + 0.5).clamp(0.0, 1.0)))
     })
 }
@@ -116,6 +119,14 @@ fn adjust_impl(pic: &mut Picture, a: &Adjust, run_denoise: bool) -> Result<()> {
         (a.blur, 100.0),
         (a.sharpen, 100.0),
         (a.denoise, 100.0),
+        (a.highlights, 100.0),
+        (a.shadows, 100.0),
+        (a.whites, 100.0),
+        (a.blacks, 100.0),
+        (a.clarity, 100.0),
+        (a.vignette, 100.0),
+        (a.fade, 100.0),
+        (a.grain, 100.0),
     ];
     if ranges.iter().any(|(v, m)| !v.is_finite() || v.abs() > *m)
         || !(0.1..=10.0).contains(&a.gamma.unwrap_or(1.0))
@@ -124,6 +135,8 @@ fn adjust_impl(pic: &mut Picture, a: &Adjust, run_denoise: bool) -> Result<()> {
         || a.blur < 0.0
         || a.sharpen < 0.0
         || a.denoise < 0.0
+        || a.fade < 0.0
+        || a.grain < 0.0
     {
         return Err(FfError::invalid("an adjustment is outside its range"));
     }
@@ -150,6 +163,12 @@ fn adjust_impl(pic: &mut Picture, a: &Adjust, run_denoise: bool) -> Result<()> {
         p.map(|v| (l + (v - l) * s).clamp(0.0, 1.0))
     };
     let run_denoise = run_denoise && a.denoise > 0.0;
+    let has_local = a.highlights != 0.0
+        || a.shadows != 0.0
+        || a.clarity != 0.0
+        || a.vignette != 0.0
+        || a.fade != 0.0
+        || a.grain != 0.0;
     pic.map(|img| {
         let mut img = img.clone();
         if run_denoise {
@@ -192,6 +211,9 @@ fn adjust_impl(pic: &mut Picture, a: &Adjust, run_denoise: bool) -> Result<()> {
             _ => {}
         }
         let unit = img.width().max(img.height()) as f32 / 1000.0;
+        if has_local {
+            img = local_effects(&img, a, unit);
+        }
         if a.blur > 0.0 {
             img = img.fast_blur((a.blur / 10.0 * unit).max(0.3));
         }
@@ -200,6 +222,178 @@ fn adjust_impl(pic: &mut Picture, a: &Adjust, run_denoise: bool) -> Result<()> {
         }
         Ok(img)
     })
+}
+
+fn luma_map(img: &DynamicImage) -> (u32, u32, Vec<f32>) {
+    let (w, h) = img.dimensions();
+    let mut out = Vec::with_capacity((w as usize) * (h as usize));
+    match img {
+        DynamicImage::ImageRgba8(i) => {
+            for p in i.pixels() {
+                out.push((0.2126 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[2] as f32) / 255.0);
+            }
+        }
+        DynamicImage::ImageRgba16(i) => {
+            for p in i.pixels() {
+                out.push((0.2126 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[2] as f32) / 65535.0);
+            }
+        }
+        _ => {
+            let rgba = img.to_rgba8();
+            for p in rgba.pixels() {
+                out.push((0.2126 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[2] as f32) / 255.0);
+            }
+        }
+    }
+    (w, h, out)
+}
+
+fn blur_luma(w: u32, h: u32, lum: &[f32], sigma: f32) -> Vec<f32> {
+    if sigma <= 0.0 || w == 0 || h == 0 {
+        return lum.to_vec();
+    }
+    let mut img = image::GrayImage::new(w, h);
+    for (i, p) in img.pixels_mut().enumerate() {
+        let v = (lum[i].clamp(0.0, 1.0) * 255.0).round() as u8;
+        *p = image::Luma([v]);
+    }
+    let blurred = DynamicImage::ImageLuma8(img).fast_blur(sigma);
+    let g = blurred.to_luma8();
+    g.pixels().map(|p| p[0] as f32 / 255.0).collect()
+}
+
+fn grain_noise(x: u32, y: u32, size: f32) -> f32 {
+    let gx = (x as f32 / size).floor() as u32;
+    let gy = (y as f32 / size).floor() as u32;
+    let mut n = gx
+        .wrapping_mul(374761393)
+        .wrapping_add(gy.wrapping_mul(668265263))
+        .wrapping_add(2246822519u32);
+    n ^= n >> 13;
+    n = n.wrapping_mul(1274126177);
+    n ^= n >> 16;
+    (n as f32 / u32::MAX as f32) * 2.0 - 1.0
+}
+
+fn local_effects(img: &DynamicImage, a: &Adjust, unit: f32) -> DynamicImage {
+    let (w, h) = img.dimensions();
+    let (lw, lh, lum) = luma_map(img);
+    debug_assert_eq!((lw, lh), (w, h));
+    let mask_blur = (50.0 * unit).max(1.0);
+    let clarity_blur = (20.0 * unit).max(1.0);
+    let hs_mask = if a.highlights != 0.0 || a.shadows != 0.0 {
+        Some(blur_luma(w, h, &lum, mask_blur))
+    } else {
+        None
+    };
+    let clarity_base = if a.clarity != 0.0 {
+        Some(blur_luma(w, h, &lum, clarity_blur))
+    } else {
+        None
+    };
+    let (cx, cy) = ((w as f32 - 1.0) / 2.0, (h as f32 - 1.0) / 2.0);
+    let grain_size = (2.0 * unit).max(1.0);
+    let fade = (a.fade / 100.0).clamp(0.0, 1.0) * 0.35;
+    let grain_amt = (a.grain / 100.0).clamp(0.0, 1.0) * 0.18;
+    let vig = a.vignette / 100.0;
+    let hi_amt = a.highlights / 100.0;
+    let sh_amt = a.shadows / 100.0;
+    let cl_amt = a.clarity / 100.0;
+
+    let mut out = img.clone();
+    macro_rules! apply {
+        ($i:expr, $t:ty, $max:expr) => {{
+            let buf: &mut [$t] = $i.as_mut();
+            let wusize = w as usize;
+            for y in 0..h {
+                for x in 0..w {
+                    let idx = (y as usize * wusize + x as usize) * 4;
+                    let mut r = buf[idx] as f32 / $max;
+                    let mut g = buf[idx + 1] as f32 / $max;
+                    let mut b = buf[idx + 2] as f32 / $max;
+                    let l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+
+                    if let Some(mask) = &hs_mask {
+                        let ml = mask[y as usize * wusize + x as usize];
+                        let hw = ml * ml;
+                        let sw = (1.0 - ml) * (1.0 - ml);
+                        let delta = hi_amt * 0.6 * hw + sh_amt * 0.6 * sw;
+                        if delta != 0.0 {
+                            let nl = (l + delta).clamp(0.0, 1.0);
+                            let scale = if l > 1e-6 {
+                                nl / l
+                            } else if delta > 0.0 {
+                                1.0
+                            } else {
+                                1.0
+                            };
+                            if l > 1e-6 {
+                                r = (r * scale).clamp(0.0, 1.0);
+                                g = (g * scale).clamp(0.0, 1.0);
+                                b = (b * scale).clamp(0.0, 1.0);
+                            } else {
+                                // near-black: lift all channels equally
+                                let add = delta.max(0.0);
+                                r = (r + add).clamp(0.0, 1.0);
+                                g = (g + add).clamp(0.0, 1.0);
+                                b = (b + add).clamp(0.0, 1.0);
+                            }
+                        }
+                    }
+
+                    if let Some(base) = &clarity_base {
+                        let bl = base[y as usize * wusize + x as usize];
+                        let l2 = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                        let detail = l2 - bl;
+                        let nl = (l2 + detail * cl_amt * 1.5).clamp(0.0, 1.0);
+                        let scale = if l2 > 1e-6 { nl / l2 } else { 1.0 };
+                        if l2 > 1e-6 {
+                            r = (r * scale).clamp(0.0, 1.0);
+                            g = (g * scale).clamp(0.0, 1.0);
+                            b = (b * scale).clamp(0.0, 1.0);
+                        }
+                    }
+
+                    if vig != 0.0 {
+                        let nx = if cx > 0.0 { (x as f32 - cx) / cx } else { 0.0 };
+                        let ny = if cy > 0.0 { (y as f32 - cy) / cy } else { 0.0 };
+                        let d = (nx * nx + ny * ny).min(2.0);
+                        let f = (1.0 - vig * d * 0.5).clamp(0.0, 2.0);
+                        r = (r * f).clamp(0.0, 1.0);
+                        g = (g * f).clamp(0.0, 1.0);
+                        b = (b * f).clamp(0.0, 1.0);
+                    }
+
+                    if fade > 0.0 {
+                        r = fade + r * (1.0 - fade);
+                        g = fade + g * (1.0 - fade);
+                        b = fade + b * (1.0 - fade);
+                    }
+
+                    if grain_amt > 0.0 {
+                        let n = grain_noise(x, y, grain_size) * grain_amt;
+                        // weight grain toward midtones
+                        let l3 = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                        let wgt = 1.0 - (2.0 * l3 - 1.0).abs();
+                        let gn = n * (0.5 + 0.5 * wgt);
+                        r = (r + gn).clamp(0.0, 1.0);
+                        g = (g + gn).clamp(0.0, 1.0);
+                        b = (b + gn).clamp(0.0, 1.0);
+                    }
+
+                    buf[idx] = (r * $max).round().clamp(0.0, $max) as $t;
+                    buf[idx + 1] = (g * $max).round().clamp(0.0, $max) as $t;
+                    buf[idx + 2] = (b * $max).round().clamp(0.0, $max) as $t;
+                }
+            }
+        }};
+    }
+    match &mut out {
+        DynamicImage::ImageRgba8(i) => apply!(i, u8, 255.0),
+        DynamicImage::ImageRgba16(i) => apply!(i, u16, 65535.0),
+        _ => {}
+    }
+    out
 }
 
 fn zip(img: &DynamicImage, other: &DynamicImage, f: impl Fn(f32, f32) -> f32 + Sync + Send) -> DynamicImage {

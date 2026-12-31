@@ -251,6 +251,200 @@ fn adjust_matches_byte_for_byte_across_sizes_depths_and_transparency() {
     assert_eq!((one.frames[0].image.width(), one.frames[0].image.height()), (1, 1));
 }
 
+#[test]
+fn new_adjust_controls_cover_ranges_depths_and_grey() {
+    fn pic(img: DynamicImage) -> Picture {
+        Picture {
+            frames: vec![ff_imaging::Frame {
+                image: img,
+                delay_ms: 0,
+            }],
+            icc: None,
+            hdr: None,
+            exif: None,
+            ppi: None,
+            source_format: "png".into(),
+            orientation: 1,
+            plays: 0,
+            touched: false,
+            policy: MetadataPolicy::default(),
+            warnings: vec![],
+        }
+    }
+    fn rgba(px: Rgba<u8>) -> Picture {
+        pic(DynamicImage::ImageRgba8(RgbaImage::from_pixel(64, 64, px)))
+    }
+    fn grey16(v: u16, a: u16) -> Picture {
+        pic(DynamicImage::ImageRgba16(image::ImageBuffer::from_pixel(
+            64,
+            64,
+            image::Rgba([v, v, v, a]),
+        )))
+    }
+    let base = Rgba([120, 120, 120, 200]);
+    let fields: &[(&str, f32, f32)] = &[
+        ("highlights", -100.0, 100.0),
+        ("shadows", -100.0, 100.0),
+        ("whites", -100.0, 100.0),
+        ("blacks", -100.0, 100.0),
+        ("clarity", -100.0, 100.0),
+        ("vignette", -100.0, 100.0),
+        ("fade", 0.0, 100.0),
+        ("grain", 0.0, 100.0),
+    ];
+
+    // zero is byte-for-byte the old result
+    let mut z = rgba(base);
+    let zero = Adjust {
+        highlights: 0.0,
+        shadows: 0.0,
+        whites: 0.0,
+        blacks: 0.0,
+        clarity: 0.0,
+        vignette: 0.0,
+        fade: 0.0,
+        grain: 0.0,
+        ..Adjust::default()
+    };
+    ff_imaging::adjust::adjust(&mut z, &zero).unwrap();
+    let mut d = rgba(base);
+    ff_imaging::adjust::adjust(&mut d, &Adjust::default()).unwrap();
+    assert_eq!(
+        z.frames[0].image.to_rgba8().as_raw(),
+        d.frames[0].image.to_rgba8().as_raw()
+    );
+
+    for &(name, lo, hi) in fields {
+        for &val in &[lo, hi] {
+            let mut p8 = rgba(base);
+            let mut a = Adjust::default();
+            match name {
+                "highlights" => a.highlights = val,
+                "shadows" => a.shadows = val,
+                "whites" => a.whites = val,
+                "blacks" => a.blacks = val,
+                "clarity" => a.clarity = val,
+                "vignette" => a.vignette = val,
+                "fade" => a.fade = val,
+                "grain" => a.grain = val,
+                _ => unreachable!(),
+            }
+            ff_imaging::adjust::adjust(&mut p8, &a).unwrap();
+            let out = p8.frames[0].image.to_rgba8();
+            for px in out.pixels() {
+                // grey stays grey and alpha preserved
+                assert!(
+                    px[0].abs_diff(px[1]) <= 2 && px[1].abs_diff(px[2]) <= 2,
+                    "{name} {val} not grey: {:?}",
+                    px.0
+                );
+                assert_eq!(px[3], 200, "{name} {val} alpha changed");
+            }
+
+            // 16-bit + transparency
+            let mut p16 = grey16(30000, 1000);
+            ff_imaging::adjust::adjust(&mut p16, &a).unwrap();
+            let out16 = p16.frames[0].image.to_rgba16();
+            let px = out16.get_pixel(32, 32);
+            assert!(
+                px[0].abs_diff(px[1]) <= 256 && px[1].abs_diff(px[2]) <= 256,
+                "{name} {val} 16-bit not grey: {:?}",
+                px.0
+            );
+            assert_eq!(px[3], 1000, "{name} {val} 16-bit alpha changed");
+        }
+    }
+
+    // grain is deterministic for the same picture
+    let mut g1 = rgba(Rgba([100, 140, 180, 255]));
+    let mut g2 = rgba(Rgba([100, 140, 180, 255]));
+    let gs = Adjust {
+        grain: 50.0,
+        ..Adjust::default()
+    };
+    ff_imaging::adjust::adjust(&mut g1, &gs).unwrap();
+    ff_imaging::adjust::adjust(&mut g2, &gs).unwrap();
+    assert_eq!(
+        g1.frames[0].image.to_rgba8().as_raw(),
+        g2.frames[0].image.to_rgba8().as_raw()
+    );
+}
+
+#[test]
+fn new_adjust_controls_reject_wrong_numbers() {
+    fn pic() -> Picture {
+        Picture {
+            frames: vec![ff_imaging::Frame {
+                image: DynamicImage::ImageRgba8(RgbaImage::from_pixel(4, 4, Rgba([0, 0, 0, 255]))),
+                delay_ms: 0,
+            }],
+            icc: None,
+            hdr: None,
+            exif: None,
+            ppi: None,
+            source_format: "png".into(),
+            orientation: 1,
+            plays: 0,
+            touched: false,
+            policy: MetadataPolicy::default(),
+            warnings: vec![],
+        }
+    }
+    let bad = [
+        Adjust {
+            highlights: 101.0,
+            ..Adjust::default()
+        },
+        Adjust {
+            shadows: -101.0,
+            ..Adjust::default()
+        },
+        Adjust {
+            whites: 101.0,
+            ..Adjust::default()
+        },
+        Adjust {
+            blacks: -101.0,
+            ..Adjust::default()
+        },
+        Adjust {
+            clarity: 101.0,
+            ..Adjust::default()
+        },
+        Adjust {
+            vignette: 101.0,
+            ..Adjust::default()
+        },
+        Adjust {
+            fade: -1.0,
+            ..Adjust::default()
+        },
+        Adjust {
+            grain: -1.0,
+            ..Adjust::default()
+        },
+        Adjust {
+            fade: 101.0,
+            ..Adjust::default()
+        },
+        Adjust {
+            grain: 101.0,
+            ..Adjust::default()
+        },
+        Adjust {
+            highlights: f32::NAN,
+            ..Adjust::default()
+        },
+        Adjust {
+            clarity: f32::INFINITY,
+            ..Adjust::default()
+        },
+    ];
+    for a in &bad {
+        assert!(ff_imaging::adjust::adjust(&mut pic(), a).is_err(), "accepted bad value");
+    }
+}
+
 fn scene() -> (Picture, GrayImage) {
     // A disc on a plain wall, and a guess that is blurred and slightly too large.
     let inside = |x: u32, y: u32, r: f32| ((x as f32 - 200.0).powi(2) + (y as f32 - 150.0).powi(2)).sqrt() < r;

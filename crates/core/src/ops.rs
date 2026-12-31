@@ -412,6 +412,25 @@ pub struct Adjust {
     pub curve_green: Vec<Point>,
     #[ts(as = "Option<_>")]
     pub curve_blue: Vec<Point>,
+    /// Local tone and effect controls, -100..100 unless noted.
+    #[ts(as = "Option<_>")]
+    pub highlights: f32,
+    #[ts(as = "Option<_>")]
+    pub shadows: f32,
+    #[ts(as = "Option<_>")]
+    pub whites: f32,
+    #[ts(as = "Option<_>")]
+    pub blacks: f32,
+    #[ts(as = "Option<_>")]
+    pub clarity: f32,
+    #[ts(as = "Option<_>")]
+    pub vignette: f32,
+    /// 0..100
+    #[ts(as = "Option<_>")]
+    pub fade: f32,
+    /// 0..100
+    #[ts(as = "Option<_>")]
+    pub grain: f32,
 }
 
 /// One stroke of the brush that corrects what belongs to the subject.

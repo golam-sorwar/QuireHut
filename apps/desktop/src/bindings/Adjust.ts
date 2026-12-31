@@ -17,4 +17,16 @@ black?: number, white?: number, gamma?: number, grayscale?: boolean, blur?: numb
 /**
  * Tone curves through points from 0 to 1, darkest first. Empty leaves the tones alone.
  */
-curve?: Array<Point>, curveRed?: Array<Point>, curveGreen?: Array<Point>, curveBlue?: Array<Point>, };
+curve?: Array<Point>, curveRed?: Array<Point>, curveGreen?: Array<Point>, curveBlue?: Array<Point>, 
+/**
+ * Local tone and effect controls, -100..100 unless noted.
+ */
+highlights?: number, shadows?: number, whites?: number, blacks?: number, clarity?: number, vignette?: number, 
+/**
+ * 0..100
+ */
+fade?: number, 
+/**
+ * 0..100
+ */
+grain?: number, };
