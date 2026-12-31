@@ -23,8 +23,8 @@ pub(super) fn tied(body: Node<'_, '_>) -> Vec<bool> {
     let place = |n: Node<'_, '_>| ends.partition_point(|end| *end <= n.range().start);
     let mut out = vec![false; ends.len()];
     let mut join = |from: usize, to: usize| {
-        for at in from + 1..=to.min(ends.len().saturating_sub(1)) {
-            out[at] = true;
+        for tie in out.iter_mut().take(to + 1).skip(from + 1) {
+            *tie = true;
         }
     };
     let mut open: HashMap<(usize, &str), usize> = HashMap::new();
