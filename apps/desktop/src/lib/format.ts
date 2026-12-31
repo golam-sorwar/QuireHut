@@ -186,6 +186,11 @@ export function explain(e: FfError): { title: string; next: string; stays?: bool
       if (e.detail.startsWith('a compared file has changed'))
         return { title: capital(e.detail), next: 'Compare the two files again, or remove this entry on Home.' };
       return renaming(e.detail) ?? { title: capital(e.detail), next: 'Check what you chose and try again.' };
+    case 'systemDecoderMissing':
+      return {
+        title: 'This video can’t be opened on this computer',
+        next: 'Windows needs its HEVC extension to open this video. You can get it from the Microsoft Store.',
+      };
     case 'workerCrashed':
       return { title: 'Processing stopped unexpectedly', next: 'Your original is unchanged. Try again.' };
     case 'io':

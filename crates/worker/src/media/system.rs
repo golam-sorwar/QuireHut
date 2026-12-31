@@ -16,6 +16,27 @@ use std::{
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
 
+fn is_hevc_codec(codec: &str) -> bool {
+    matches!(codec, "hevc" | "h265")
+}
+
+fn space_needed_bytes(source_bytes: u64, hdr: bool, deep: bool) -> u64 {
+    if hdr || deep {
+        source_bytes.saturating_mul(12).max(256 * 1024 * 1024)
+    } else {
+        source_bytes.saturating_mul(4).max(128 * 1024 * 1024)
+    }
+}
+
+fn progress_permille(out_time_us: u64, duration_seconds: f64) -> Option<u32> {
+    if duration_seconds > 0. {
+        let fraction = (out_time_us as f64 / (duration_seconds * 1_000_000.)).clamp(0., 1.);
+        Some((fraction * 1000.) as u32)
+    } else {
+        None
+    }
+}
+
 fn system_ffmpeg() -> Option<PathBuf> {
     let end = std::env::consts::EXE_SUFFIX;
     [
@@ -125,6 +146,10 @@ pub fn can_read(codec: &str) -> bool {
     if macos::can_read(codec) {
         return true;
     }
+    #[cfg(windows)]
+    if windows_mf::can_read(codec) {
+        return true;
+    }
     ffmpeg_can_read(codec)
 }
 
@@ -154,11 +179,7 @@ fn available_bytes(dir: &Path) -> Option<u64> {
 
 fn check_space(source: &Source, to: &Path) -> Result<()> {
     // ProRes 422 is much larger than H.264; ask for a generous margin.
-    let need = if source.hdr || source.deep {
-        source.bytes.saturating_mul(12).max(256 * 1024 * 1024)
-    } else {
-        source.bytes.saturating_mul(4).max(128 * 1024 * 1024)
-    };
+    let need = space_needed_bytes(source.bytes, source.hdr, source.deep);
     if let Some(free) = available_bytes(to) {
         if free < need {
             return Err(FfError::invalid(
@@ -188,9 +209,8 @@ fn run_prepare(mut cmd: Command, seconds: f64, progress: &Progress<'_>) -> Resul
             return Err(FfError::WorkerCrashed);
         };
         if let Some(us) = line.strip_prefix("out_time_us=").and_then(|v| v.parse::<u64>().ok()) {
-            if seconds > 0. {
-                let fraction = (us as f64 / (seconds * 1_000_000.)).clamp(0., 1.);
-                progress("preparing", (fraction * 1000.) as u32, Some(1000));
+            if let Some(p) = progress_permille(us, seconds) {
+                progress("preparing", p, Some(1000));
             } else {
                 progress("preparing", (us / 1_000_000) as u32, None);
             }
@@ -300,6 +320,16 @@ pub fn prepare(source: &Source, to: &Path, progress: &Progress<'_>) -> Result<Pa
             }
         }
     }
+    #[cfg(windows)]
+    if windows_mf::can_read(source.codec()) {
+        match windows_mf::prepare(source, to, progress) {
+            Ok(out) => return Ok(out),
+            Err(FfError::SystemDecoderMissing) => return Err(FfError::SystemDecoderMissing),
+            Err(_) => {
+                // Fall back to a system FFmpeg copy when Media Foundation can't make one.
+            }
+        }
+    }
     prepare_with_ffmpeg(source, to, progress)
 }
 
@@ -316,7 +346,7 @@ mod macos {
     use objc2_foundation::{NSDictionary, NSNumber, NSString, NSURL};
 
     pub fn can_read(codec: &str) -> bool {
-        matches!(codec, "hevc" | "h265")
+        super::is_hevc_codec(codec)
     }
 
     fn err() -> FfError {
@@ -535,6 +565,329 @@ mod macos {
             }
             let _ = reader.status();
         }
+        Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_hevc_codec, progress_permille, space_needed_bytes};
+
+    #[test]
+    fn hevc_codec_choice() {
+        assert!(is_hevc_codec("hevc"));
+        assert!(is_hevc_codec("h265"));
+        assert!(!is_hevc_codec("h264"));
+        assert!(!is_hevc_codec("av1"));
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn decoder_choice_accepts_hevc() {
+        assert!(super::can_read("hevc"));
+        assert!(super::can_read("h265"));
+    }
+
+    #[test]
+    fn space_needed_uses_margin_for_deep_video() {
+        assert_eq!(space_needed_bytes(10, false, false), 128 * 1024 * 1024);
+        assert_eq!(space_needed_bytes(100 * 1024 * 1024, false, false), 400 * 1024 * 1024);
+        assert_eq!(space_needed_bytes(100 * 1024 * 1024, true, false), 1200 * 1024 * 1024);
+        assert_eq!(space_needed_bytes(100 * 1024 * 1024, false, true), 1200 * 1024 * 1024);
+    }
+
+    #[test]
+    fn progress_permille_from_times() {
+        assert_eq!(progress_permille(0, 10.0), Some(0));
+        assert_eq!(progress_permille(5_000_000, 10.0), Some(500));
+        assert_eq!(progress_permille(20_000_000, 10.0), Some(1000));
+        assert_eq!(progress_permille(1_000_000, 0.0), None);
+    }
+}
+
+#[cfg(windows)]
+mod windows_mf {
+    use super::*;
+    use windows::core::{GUID, PCWSTR};
+    use windows::Win32::Media::MediaFoundation::*;
+    use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+
+    pub fn can_read(codec: &str) -> bool {
+        is_hevc_codec(codec)
+    }
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    fn to_wide(path: &Path) -> Result<Vec<u16>> {
+        let s = path
+            .to_str()
+            .ok_or_else(|| FfError::invalid("this file name could not be read"))?;
+        Ok(wide(s))
+    }
+
+    fn is_missing_hevc_decoder(e: &windows::core::Error, codec: &str) -> bool {
+        if !is_hevc_codec(codec) {
+            return false;
+        }
+        let h = e.code();
+        h == MF_E_UNSUPPORTED_BYTESTREAM
+            || h == MF_E_TOPO_CODEC_NOT_FOUND
+            || h == MF_E_INVALIDMEDIATYPE
+            || h == windows::Win32::Foundation::E_NOTIMPL
+    }
+
+    fn map_err(e: windows::core::Error, codec: &str) -> FfError {
+        if is_missing_hevc_decoder(&e, codec) {
+            FfError::SystemDecoderMissing
+        } else {
+            FfError::invalid("this video could not be prepared for editing on this computer")
+        }
+    }
+
+    fn pack_u64(hi: u32, lo: u32) -> u64 {
+        ((hi as u64) << 32) | lo as u64
+    }
+
+    unsafe fn set_attr_size(attrs: &IMFAttributes, key: *const GUID, w: u32, h: u32) -> windows::core::Result<()> {
+        attrs.SetUINT64(key, pack_u64(w, h))
+    }
+
+    unsafe fn set_attr_ratio(attrs: &IMFAttributes, key: *const GUID, num: u32, den: u32) -> windows::core::Result<()> {
+        attrs.SetUINT64(key, pack_u64(num, den))
+    }
+
+    unsafe fn make_video_output_type(
+        width: u32,
+        height: u32,
+        fps_num: u32,
+        fps_den: u32,
+    ) -> windows::core::Result<IMFMediaType> {
+        let ty: IMFMediaType = MFCreateMediaType()?;
+        ty.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+        ty.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)?;
+        ty.SetUINT32(&MF_MT_AVG_BITRATE, 8_000_000)?;
+        ty.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
+        set_attr_size(&ty, &MF_MT_FRAME_SIZE, width.max(2), height.max(2))?;
+        set_attr_ratio(&ty, &MF_MT_FRAME_RATE, fps_num.max(1), fps_den.max(1))?;
+        set_attr_ratio(&ty, &MF_MT_PIXEL_ASPECT_RATIO, 1, 1)?;
+        Ok(ty)
+    }
+
+    unsafe fn make_audio_output_type() -> windows::core::Result<IMFMediaType> {
+        let ty: IMFMediaType = MFCreateMediaType()?;
+        ty.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
+        ty.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_AAC)?;
+        ty.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2)?;
+        ty.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, 48_000)?;
+        ty.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 24_000)?;
+        ty.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
+        Ok(ty)
+    }
+
+    unsafe fn make_video_input_type(
+        width: u32,
+        height: u32,
+        fps_num: u32,
+        fps_den: u32,
+    ) -> windows::core::Result<IMFMediaType> {
+        let ty: IMFMediaType = MFCreateMediaType()?;
+        ty.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+        ty.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)?;
+        ty.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
+        set_attr_size(&ty, &MF_MT_FRAME_SIZE, width.max(2), height.max(2))?;
+        set_attr_ratio(&ty, &MF_MT_FRAME_RATE, fps_num.max(1), fps_den.max(1))?;
+        set_attr_ratio(&ty, &MF_MT_PIXEL_ASPECT_RATIO, 1, 1)?;
+        Ok(ty)
+    }
+
+    unsafe fn make_audio_input_type() -> windows::core::Result<IMFMediaType> {
+        let ty: IMFMediaType = MFCreateMediaType()?;
+        ty.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
+        ty.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_PCM)?;
+        ty.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2)?;
+        ty.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, 48_000)?;
+        ty.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
+        ty.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, 4)?;
+        ty.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 192_000)?;
+        Ok(ty)
+    }
+
+    unsafe fn frame_rate(source: &Source) -> (u32, u32) {
+        let fps = source.fps.unwrap_or(30.0);
+        if fps > 0.0 && fps.is_finite() {
+            let den = 1001u32;
+            let num = (fps * den as f64).round().max(1.0) as u32;
+            (num, den)
+        } else {
+            (30, 1)
+        }
+    }
+
+    pub fn prepare(source: &Source, to: &Path, progress: &Progress<'_>) -> Result<PathBuf> {
+        check_space(source, to)?;
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let out = to.join(format!("prepared-{n}.mp4"));
+        let _ = fs::remove_file(&out);
+        progress("preparing", 0, None);
+        let codec = source.codec().to_owned();
+
+        let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        if hr.is_err() {
+            return Err(FfError::invalid(
+                "this video could not be prepared for editing on this computer",
+            ));
+        }
+        struct ComGuard;
+        impl Drop for ComGuard {
+            fn drop(&mut self) {
+                unsafe { CoUninitialize() }
+            }
+        }
+        let _com = ComGuard;
+
+        unsafe {
+            MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET).map_err(|e| map_err(e, &codec))?;
+            struct MfGuard;
+            impl Drop for MfGuard {
+                fn drop(&mut self) {
+                    unsafe {
+                        let _ = MFShutdown();
+                    }
+                }
+            }
+            let _mf = MfGuard;
+
+            let in_path = to_wide(&source.path)?;
+            let out_path = to_wide(&out)?;
+
+            let reader_attrs: IMFAttributes = MFCreateAttributes().map_err(|e| map_err(e, &codec))?;
+            reader_attrs
+                .SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1)
+                .map_err(|e| map_err(e, &codec))?;
+            let reader: IMFSourceReader = MFCreateSourceReaderFromURL(PCWSTR(in_path.as_ptr()), Some(&reader_attrs))
+                .map_err(|e| map_err(e, &codec))?;
+
+            let (fps_num, fps_den) = frame_rate(source);
+            let v_in = make_video_input_type(source.width as u32, source.height as u32, fps_num, fps_den)
+                .map_err(|e| map_err(e, &codec))?;
+            reader
+                .SetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32, None, &v_in)
+                .map_err(|e| map_err(e, &codec))?;
+
+            let has_audio = reader
+                .GetCurrentMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32)
+                .is_ok();
+            if has_audio {
+                let a_in = make_audio_input_type().map_err(|e| map_err(e, &codec))?;
+                let _ = reader.SetCurrentMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32, None, &a_in);
+            }
+
+            let writer: IMFSinkWriter =
+                MFCreateSinkWriterFromURL(PCWSTR(out_path.as_ptr()), None, None).map_err(|e| {
+                    let _ = fs::remove_file(&out);
+                    map_err(e, &codec)
+                })?;
+
+            let v_out =
+                make_video_output_type(source.width as u32, source.height as u32, fps_num, fps_den).map_err(|e| {
+                    let _ = fs::remove_file(&out);
+                    map_err(e, &codec)
+                })?;
+            let v_stream = writer.AddStream(&v_out).map_err(|e| {
+                let _ = fs::remove_file(&out);
+                map_err(e, &codec)
+            })?;
+            writer.SetInputMediaType(v_stream, &v_in, None).map_err(|e| {
+                let _ = fs::remove_file(&out);
+                map_err(e, &codec)
+            })?;
+
+            let mut a_stream_idx: Option<u32> = None;
+            if has_audio {
+                if let Ok(a_out) = make_audio_output_type() {
+                    if let Ok(a_idx) = writer.AddStream(&a_out) {
+                        if let Ok(a_in) = make_audio_input_type() {
+                            if writer.SetInputMediaType(a_idx, &a_in, None).is_ok() {
+                                a_stream_idx = Some(a_idx);
+                            }
+                        }
+                    }
+                }
+            }
+
+            writer.BeginWriting().map_err(|e| {
+                let _ = fs::remove_file(&out);
+                map_err(e, &codec)
+            })?;
+
+            loop {
+                let mut flags: u32 = 0;
+                let mut timestamp: i64 = 0;
+                let mut sample: Option<IMFSample> = None;
+                reader
+                    .ReadSample(
+                        MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32,
+                        0,
+                        None,
+                        Some(&mut flags),
+                        Some(&mut timestamp),
+                        Some(&mut sample),
+                    )
+                    .map_err(|e| {
+                        let _ = writer.Finalize();
+                        let _ = fs::remove_file(&out);
+                        map_err(e, &codec)
+                    })?;
+
+                if (flags as i32 & MF_SOURCE_READERF_ENDOFSTREAM.0) != 0 {
+                    break;
+                }
+                if let Some(s) = sample {
+                    if let Some(p) = progress_permille(timestamp.max(0) as u64, source.duration) {
+                        progress("preparing", p, Some(1000));
+                    }
+                    writer.WriteSample(v_stream, &s).map_err(|e| {
+                        let _ = writer.Finalize();
+                        let _ = fs::remove_file(&out);
+                        map_err(e, &codec)
+                    })?;
+                }
+            }
+
+            if let Some(a_idx) = a_stream_idx {
+                loop {
+                    let mut flags: u32 = 0;
+                    let mut sample: Option<IMFSample> = None;
+                    let r = reader.ReadSample(
+                        MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32,
+                        0,
+                        None,
+                        Some(&mut flags),
+                        None,
+                        Some(&mut sample),
+                    );
+                    if r.is_err() {
+                        break;
+                    }
+                    if (flags as i32 & MF_SOURCE_READERF_ENDOFSTREAM.0) != 0 {
+                        break;
+                    }
+                    if let Some(s) = sample {
+                        if writer.WriteSample(a_idx, &s).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+
+            writer.Finalize().map_err(|e| {
+                let _ = fs::remove_file(&out);
+                map_err(e, &codec)
+            })?;
+        }
+
         Ok(out)
     }
 }
