@@ -9,12 +9,13 @@ import type { ImageFormat } from '@/bindings/ImageFormat';
 import type { MetadataPolicy } from '@/bindings/MetadataPolicy';
 import type { ObscureMode } from '@/bindings/ObscureMode';
 import type { Operation } from '@/bindings/Operation';
+import type { PartMask } from '@/bindings/PartMask';
 import type { Point } from '@/bindings/Point';
 import type { ResizeMode } from '@/bindings/ResizeMode';
 import type { ScanLook } from '@/bindings/ScanLook';
 import type { ShapeKind } from '@/bindings/ShapeKind';
 
-export type Panel = 'page' | 'resize' | 'crop' | 'cutout' | 'rotate' | 'adjust' | 'looks' | 'mark' | 'export';
+export type Panel = 'page' | 'resize' | 'crop' | 'cutout' | 'rotate' | 'adjust' | 'looks' | 'mark' | 'export' | 'parts';
 export type SizeUnit = 'px' | '%' | 'mm' | 'cm' | 'in';
 export interface Label {
   text: string;
@@ -60,6 +61,14 @@ export interface Cutout {
   blur: number;
   picture: OpenedFile | null;
 }
+/** One local adjustment, limited by a mask. */
+export interface Part {
+  id: string;
+  name: string;
+  hidden: boolean;
+  adjust: Required<Adjust>;
+  mask: PartMask;
+}
 export interface Studio {
   /** Which page of a file with several, from 0. */
   page: number;
@@ -77,6 +86,7 @@ export interface Studio {
   hide: { areas: Area[]; mode: ObscureMode };
   labels: Label[];
   shapes: Shape[];
+  parts: Part[];
   /** Pixels; null keeps the size after cropping. */
   size: { w: number; h: number } | null;
   locked: boolean;
@@ -155,6 +165,7 @@ export function fresh(source: string, alpha: boolean): Studio {
     hide: { areas: [], mode: 'opaque' },
     labels: [],
     shapes: [],
+    parts: [],
     size: null,
     locked: true,
     mode: 'fit',
@@ -308,6 +319,9 @@ export const adjusted = (s: Studio): Operation[] => [
   ...(JSON.stringify(s.adjust) === JSON.stringify(neutral)
     ? []
     : [{ op: 'adjust', settings: { ...s.adjust } } satisfies Operation]),
+  ...s.parts
+    .filter((p) => !p.hidden)
+    .map((p) => ({ op: 'adjust-part', adjust: { ...p.adjust }, mask: { ...p.mask } }) satisfies Operation),
 ];
 export function marks(s: Studio): Operation[] {
   const out: Operation[] = backdrop(s);

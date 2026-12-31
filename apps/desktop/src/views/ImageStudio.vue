@@ -52,6 +52,7 @@ const info = props.tab.session.info as ImageInfo & { type: 'image' },
 const panels: { id: Panel; label: string; icon: IconName }[] = [
   { id: 'adjust', label: 'Adjust', icon: 'sliders' },
   { id: 'looks', label: 'Looks', icon: 'contrast' },
+  { id: 'parts', label: 'Parts', icon: 'brush' },
   { id: 'crop', label: 'Crop', icon: 'crop' },
   { id: 'rotate', label: 'Rotate', icon: 'rotate' },
   { id: 'cutout', label: 'Background', icon: 'cutout' },
@@ -115,7 +116,9 @@ function commit() {
 function restore(text: string) {
   clearTimeout(settle);
   quiet = true;
-  Object.assign(s, JSON.parse(text) as Studio);
+  const next = JSON.parse(text) as Studio;
+  if (!Array.isArray(next.parts)) next.parts = [];
+  Object.assign(s, next);
   picked.value = -1;
 }
 function applyStep(result: ReturnType<typeof jumpHistory>) {
@@ -606,6 +609,89 @@ const fills: [studio.Cutout['fill'], string][] = [
   ['picture', 'Picture'],
 ];
 const brush = reactive({ keep: false, width: 0.06 });
+const partId = ref<string | null>(null);
+const part = computed(() => s.parts.find((p) => p.id === partId.value) ?? null);
+const partKinds: [import('@/bindings/PartKind').PartKind, string][] = [
+  ['subject', 'Subject'],
+  ['background', 'Background'],
+  ['brush', 'Brush'],
+  ['linear', 'Straight'],
+  ['radial', 'Round'],
+  ['luminance', 'Brightness'],
+];
+function newPart(
+  name: string,
+  kind: import('@/bindings/PartKind').PartKind,
+  adjust: Partial<typeof s.adjust>,
+  mask: Partial<import('@/bindings/PartMask').PartMask> = {},
+) {
+  const id = globalThis.crypto?.randomUUID?.() ?? Math.random().toString(36).slice(2);
+  const p: studio.Part = {
+    id,
+    name,
+    hidden: false,
+    adjust: { ...studio.neutral, ...adjust },
+    mask: {
+      kind,
+      invert: false,
+      soft: 20,
+      strokes: [],
+      from: { x: 0.3, y: 0.2 },
+      to: { x: 0.7, y: 0.8 },
+      centre: { x: 0.5, y: 0.5 },
+      radius: 0.35,
+      low: 0.2,
+      high: 0.8,
+      ...mask,
+    },
+  };
+  s.parts.push(p);
+  partId.value = id;
+  return p;
+}
+function addPart(kind: import('@/bindings/PartKind').PartKind) {
+  const name = partKinds.find((x) => x[0] === kind)?.[1] ?? 'Part';
+  newPart(
+    name,
+    kind,
+    {},
+    kind === 'linear'
+      ? { from: { x: 0.5, y: 0 }, to: { x: 0.5, y: 1 } }
+      : kind === 'radial'
+        ? { centre: { x: 0.5, y: 0.5 }, radius: 0.35 }
+        : {},
+  );
+}
+function dragPartRadius(e: PointerEvent) {
+  if (!part.value || e.button !== 0) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const el = (e.currentTarget as HTMLElement).parentElement as HTMLElement;
+  const r = el.getBoundingClientRect();
+  const move = (m: PointerEvent) => {
+    const p = partPoint('centre');
+    const dx = (m.clientX - r.left) / r.width - p.x;
+    const dy = (m.clientY - r.top) / r.height - p.y;
+    if (part.value) part.value.mask = { ...part.value.mask, radius: Math.min(1.5, Math.max(0.02, Math.hypot(dx, dy))) };
+  };
+  const up = () => {
+    window.removeEventListener('pointermove', move);
+    window.removeEventListener('pointerup', up);
+  };
+  window.addEventListener('pointermove', move);
+  window.addEventListener('pointerup', up);
+}
+function nudgePartRadius(e: KeyboardEvent) {
+  if (!part.value) return;
+  const step = e.shiftKey ? 0.05 : 0.01;
+  if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    part.value.mask = { ...part.value.mask, radius: Math.min(1.5, (part.value.mask.radius ?? 0.35) + step) };
+  } else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
+    e.preventDefault();
+    part.value.mask = { ...part.value.mask, radius: Math.max(0.02, (part.value.mask.radius ?? 0.35) - step) };
+  }
+}
 async function choosePicture() {
   const f = (await call('pickFiles', { many: false, kinds: ['image'] }))[0];
   if (!f) return null;
@@ -626,7 +712,9 @@ async function chooseLogo() {
   if (f) s.logo = { ...(s.logo ?? { x: 0.85, y: 0.88, width: 0.2, opacity: 1, angle: 0, tile: false }), file: f };
 }
 function stroke(e: PointerEvent) {
-  if (!s.cutout || e.button !== 0) return;
+  const target = panel.value === 'parts' ? part.value : panel.value === 'cutout' ? s.cutout : null;
+  if (!target || e.button !== 0) return;
+  if (panel.value === 'parts' && !part.value) return;
   const el = e.currentTarget as HTMLElement,
     r = el.getBoundingClientRect(),
     at = (m: PointerEvent): Point => ({ x: (m.clientX - r.left) / r.width, y: (m.clientY - r.top) / r.height });
@@ -639,12 +727,53 @@ function stroke(e: PointerEvent) {
     el.removeEventListener('pointermove', move);
     el.removeEventListener('pointerup', up);
     el.removeEventListener('pointercancel', up);
-    s.cutout?.strokes.push({ ...brush, points: trace.value });
+    if (panel.value === 'parts' && part.value) {
+      part.value.mask.strokes = [...(part.value.mask.strokes ?? []), { ...brush, points: trace.value }];
+    } else {
+      s.cutout?.strokes.push({ ...brush, points: trace.value });
+    }
     trace.value = [];
   };
   el.addEventListener('pointermove', move);
   el.addEventListener('pointerup', up);
   el.addEventListener('pointercancel', up);
+}
+
+function partPoint(which: 'from' | 'to' | 'centre') {
+  const m = part.value?.mask;
+  if (!m) return { x: 0.5, y: 0.5 };
+  return (
+    (m[which] as Point | undefined) ??
+    (which === 'from' ? { x: 0.5, y: 0 } : which === 'to' ? { x: 0.5, y: 1 } : { x: 0.5, y: 0.5 })
+  );
+}
+function setPartPoint(which: 'from' | 'to' | 'centre', p: Point) {
+  if (!part.value) return;
+  part.value.mask = { ...part.value.mask, [which]: { x: Math.min(1, Math.max(0, p.x)), y: Math.min(1, Math.max(0, p.y)) } };
+}
+function dragPartPoint(which: 'from' | 'to' | 'centre', e: PointerEvent) {
+  if (!part.value || e.button !== 0) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const el = (e.currentTarget as HTMLElement).parentElement as HTMLElement,
+    r = el.getBoundingClientRect(),
+    at = (m: PointerEvent): Point => ({ x: (m.clientX - r.left) / r.width, y: (m.clientY - r.top) / r.height });
+  const move = (m: PointerEvent) => setPartPoint(which, at(m));
+  const up = () => {
+    window.removeEventListener('pointermove', move);
+    window.removeEventListener('pointerup', up);
+  };
+  window.addEventListener('pointermove', move);
+  window.addEventListener('pointerup', up);
+}
+function nudgePartPoint(which: 'from' | 'to' | 'centre', e: KeyboardEvent) {
+  const step = e.shiftKey ? 0.05 : 0.01;
+  const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
+  const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
+  if (!dx && !dy) return;
+  e.preventDefault();
+  const p = partPoint(which);
+  setPartPoint(which, { x: p.x + dx, y: p.y + dy });
 }
 
 // Colour picker and pixel grid
@@ -1336,7 +1465,14 @@ useShortcuts({
       v-model:zoom="zoom"
       :width="shown[0]"
       :height="shown[1]"
-      :pan="panel !== 'mark' && panel !== 'crop' && panel !== 'page' && !picking && !(panel === 'cutout' && !!s.cutout)"
+      :pan="
+        panel !== 'mark' &&
+        panel !== 'crop' &&
+        panel !== 'page' &&
+        !picking &&
+        !(panel === 'cutout' && !!s.cutout) &&
+        !(panel === 'parts' && !!part)
+      "
     >
       <template #default>
         <div class="sheet" :class="{ clipped: panel === 'crop' }">
@@ -1377,6 +1513,118 @@ useShortcuts({
                 :stroke-width="brush.width * Math.min(...shown) * zoom"
               />
             </svg>
+          </div>
+          <div
+            v-if="panel === 'parts' && part && !peeking"
+            class="marks part-marks"
+            :class="{
+              cross:
+                part.mask.kind === 'brush' ||
+                part.mask.kind === 'subject' ||
+                part.mask.kind === 'background' ||
+                part.mask.kind === 'luminance',
+            }"
+            @pointerdown="
+              part.mask.kind === 'brush' ||
+              part.mask.kind === 'subject' ||
+              part.mask.kind === 'background' ||
+              part.mask.kind === 'luminance'
+                ? stroke($event)
+                : undefined
+            "
+          >
+            <div class="part-tint" aria-hidden="true"></div>
+            <svg class="trace round" aria-hidden="true">
+              <path
+                v-for="(st, i) in part.mask.strokes ?? []"
+                :key="i"
+                :d="
+                  st.points.map((p, j) => `${j ? 'L' : 'M'}${p.x * shown[0] * zoom} ${p.y * shown[1] * zoom}`).join('') +
+                  (st.points.length === 1 ? 'h0.1' : '')
+                "
+                :stroke="st.keep ? '#1a8f4b' : '#d92d20'"
+                fill="none"
+                stroke-opacity="0.6"
+                :stroke-width="st.width * Math.min(...shown) * zoom"
+                stroke-linecap="round"
+              />
+              <path
+                v-if="trace.length && part.mask.kind === 'brush'"
+                :d="tracePath + (trace.length === 1 ? 'h0.1' : '')"
+                :stroke="brush.keep ? '#1a8f4b' : '#d92d20'"
+                stroke-opacity="0.5"
+                :stroke-width="brush.width * Math.min(...shown) * zoom"
+              />
+              <g v-if="part.mask.kind === 'linear'">
+                <line
+                  :x1="partPoint('from').x * shown[0] * zoom"
+                  :y1="partPoint('from').y * shown[1] * zoom"
+                  :x2="partPoint('to').x * shown[0] * zoom"
+                  :y2="partPoint('to').y * shown[1] * zoom"
+                  stroke="#fff"
+                  stroke-width="2"
+                  stroke-dasharray="6 4"
+                />
+              </g>
+              <g v-if="part.mask.kind === 'radial'">
+                <circle
+                  :cx="partPoint('centre').x * shown[0] * zoom"
+                  :cy="partPoint('centre').y * shown[1] * zoom"
+                  :r="(part.mask.radius ?? 0.35) * Math.min(...shown) * zoom"
+                  fill="none"
+                  stroke="#fff"
+                  stroke-width="2"
+                  stroke-dasharray="6 4"
+                />
+                <line
+                  :x1="partPoint('centre').x * shown[0] * zoom"
+                  :y1="partPoint('centre').y * shown[1] * zoom"
+                  :x2="(partPoint('centre').x + (part.mask.radius ?? 0.35)) * shown[0] * zoom"
+                  :y2="partPoint('centre').y * shown[1] * zoom"
+                  stroke="#fff"
+                  stroke-width="1.5"
+                />
+              </g>
+            </svg>
+            <button
+              v-if="part.mask.kind === 'linear'"
+              type="button"
+              class="part-handle"
+              :style="{ left: partPoint('from').x * 100 + '%', top: partPoint('from').y * 100 + '%' }"
+              aria-label="Start of gradient"
+              @pointerdown="dragPartPoint('from', $event)"
+              @keydown="nudgePartPoint('from', $event)"
+            ></button>
+            <button
+              v-if="part.mask.kind === 'linear'"
+              type="button"
+              class="part-handle"
+              :style="{ left: partPoint('to').x * 100 + '%', top: partPoint('to').y * 100 + '%' }"
+              aria-label="End of gradient"
+              @pointerdown="dragPartPoint('to', $event)"
+              @keydown="nudgePartPoint('to', $event)"
+            ></button>
+            <button
+              v-if="part.mask.kind === 'radial'"
+              type="button"
+              class="part-handle"
+              :style="{ left: partPoint('centre').x * 100 + '%', top: partPoint('centre').y * 100 + '%' }"
+              aria-label="Centre of round mask"
+              @pointerdown="dragPartPoint('centre', $event)"
+              @keydown="nudgePartPoint('centre', $event)"
+            ></button>
+            <button
+              v-if="part.mask.kind === 'radial'"
+              type="button"
+              class="part-handle"
+              :style="{
+                left: (partPoint('centre').x + (part.mask.radius ?? 0.35)) * 100 + '%',
+                top: partPoint('centre').y * 100 + '%',
+              }"
+              aria-label="Edge of round mask"
+              @pointerdown="dragPartRadius($event)"
+              @keydown="nudgePartRadius($event)"
+            ></button>
           </div>
           <div v-if="picking && !peeking" class="marks cross top" @pointermove="look" @pointerdown.stop="look" @click="take" />
           <div v-if="panel === 'mark' && !peeking" class="marks" :class="{ cross: marking !== 'text' }" @pointerdown="mark">
@@ -1788,6 +2036,250 @@ useShortcuts({
             <span class="label">White paper</span><SegmentedControl v-model="s.look" label="White paper" :options="looks" />
             <span class="hint">Evens out light and shadow. Best for text, not for photos.</span>
           </div>
+        </template>
+        <template v-else-if="panel === 'parts'">
+          <div class="row">
+            <h2 class="grow">Parts</h2>
+            <button v-if="part" type="button" class="link" @click="partId = null">Done</button>
+          </div>
+          <p class="muted">Change only one part of the picture. Pick a part, then adjust it.</p>
+          <div class="field">
+            <span class="label">Add a part</span>
+            <div class="chips">
+              <button v-for="[k, n] in partKinds" :key="k" type="button" @click="addPart(k)">{{ n }}</button>
+            </div>
+          </div>
+          <div class="field">
+            <span class="label">Ready parts</span>
+            <div class="chips">
+              <button
+                type="button"
+                @click="newPart('Brighten the person', 'subject', { exposure: 0.35, shadows: 20 }, { soft: 30 })"
+              >
+                Brighten the person
+              </button>
+              <button
+                type="button"
+                @click="
+                  newPart(
+                    'Darken the sky side',
+                    'linear',
+                    { exposure: -0.35, highlights: -20 },
+                    { from: { x: 0.5, y: 0 }, to: { x: 0.5, y: 1 }, soft: 35 },
+                  )
+                "
+              >
+                Darken the sky side
+              </button>
+            </div>
+          </div>
+          <div v-if="s.parts.length" class="field">
+            <span class="label">Parts in this picture</span>
+            <div class="part-list">
+              <div v-for="(p, i) in s.parts" :key="p.id" class="part-row" :class="{ on: p.id === partId }">
+                <button type="button" class="part-pick" :aria-pressed="p.id === partId" @click="partId = p.id">
+                  <span class="part-dot" aria-hidden="true"></span>
+                  <span class="clip">{{ p.name }}</span>
+                </button>
+                <button
+                  type="button"
+                  class="link"
+                  :aria-label="p.hidden ? `Show ${p.name}` : `Hide ${p.name}`"
+                  @click="p.hidden = !p.hidden"
+                >
+                  {{ p.hidden ? 'Show' : 'Hide' }}
+                </button>
+                <button
+                  type="button"
+                  class="link"
+                  :aria-label="`Move ${p.name} up`"
+                  :disabled="i === 0"
+                  @click="s.parts.splice(i - 1, 0, s.parts.splice(i, 1)[0]!)"
+                >
+                  Up
+                </button>
+                <button
+                  type="button"
+                  class="link"
+                  :aria-label="`Move ${p.name} down`"
+                  :disabled="i === s.parts.length - 1"
+                  @click="s.parts.splice(i + 1, 0, s.parts.splice(i, 1)[0]!)"
+                >
+                  Down
+                </button>
+                <button
+                  type="button"
+                  class="icon-btn"
+                  :aria-label="`Delete ${p.name}`"
+                  title="Delete"
+                  @click="
+                    s.parts.splice(i, 1);
+                    if (partId === p.id) partId = s.parts[0]?.id ?? null;
+                  "
+                >
+                  <AppIcon name="trash" :size="16" />
+                </button>
+              </div>
+            </div>
+          </div>
+          <template v-if="part">
+            <hr class="rule" />
+            <label class="field"
+              ><span class="label">Name</span><input v-model="part.name" class="input" aria-label="Part name" maxlength="60"
+            /></label>
+            <div class="field">
+              <span class="label">Area</span>
+              <div class="chips" role="radiogroup" aria-label="Area">
+                <button
+                  v-for="[k, n] in partKinds"
+                  :key="k"
+                  type="button"
+                  role="radio"
+                  :aria-checked="part.mask.kind === k"
+                  @click="part.mask = { ...part.mask, kind: k }"
+                >
+                  {{ n }}
+                </button>
+              </div>
+            </div>
+            <SliderField
+              :model-value="part.mask.soft ?? 20"
+              label="Soft edge"
+              :min="0"
+              :max="100"
+              :rest="20"
+              @update:model-value="part.mask.soft = $event"
+            />
+            <ToggleSwitch
+              :model-value="!!part.mask.invert"
+              label="Use the other side"
+              @update:model-value="part.mask.invert = $event"
+            />
+            <template v-if="part.mask.kind === 'luminance'">
+              <SliderField
+                :model-value="Math.round((part.mask.low ?? 0.2) * 100)"
+                label="Dark from"
+                :min="0"
+                :max="100"
+                :rest="20"
+                @update:model-value="part.mask.low = $event / 100"
+              />
+              <SliderField
+                :model-value="Math.round((part.mask.high ?? 0.8) * 100)"
+                label="Light to"
+                :min="0"
+                :max="100"
+                :rest="80"
+                @update:model-value="part.mask.high = $event / 100"
+              />
+            </template>
+            <template v-if="part.mask.kind === 'brush'">
+              <SegmentedControl
+                :model-value="brush.keep ? 'keep' : 'remove'"
+                label="Brush"
+                :options="[
+                  { value: 'remove', label: 'Take away' },
+                  { value: 'keep', label: 'Bring back' },
+                ]"
+                @update:model-value="brush.keep = $event === 'keep'"
+              />
+              <p class="muted">Paint on the picture to choose this part.</p>
+              <SliderField
+                :model-value="Math.round(brush.width * 1000) / 10"
+                label="Brush size"
+                :min="0.5"
+                :max="30"
+                :step="0.5"
+                unit="%"
+                @update:model-value="brush.width = $event / 100"
+              />
+              <button
+                v-if="(part.mask.strokes?.length ?? 0) > 0"
+                type="button"
+                class="link start"
+                @click="part.mask.strokes = []"
+              >
+                Remove all brush strokes
+              </button>
+            </template>
+            <template v-if="part.mask.kind === 'linear' || part.mask.kind === 'radial'">
+              <p class="muted">
+                Drag the handles on the picture. Arrow keys move a selected handle, or ten times as far with Shift.
+              </p>
+            </template>
+            <template v-if="part.mask.kind !== 'brush'">
+              <details class="fold">
+                <summary class="fold-head">Extra brush</summary>
+                <div class="fold-body">
+                  <SegmentedControl
+                    :model-value="brush.keep ? 'keep' : 'remove'"
+                    label="Brush"
+                    :options="[
+                      { value: 'remove', label: 'Take away' },
+                      { value: 'keep', label: 'Add' },
+                    ]"
+                    @update:model-value="brush.keep = $event === 'keep'"
+                  />
+                  <SliderField
+                    :model-value="Math.round(brush.width * 1000) / 10"
+                    label="Brush size"
+                    :min="0.5"
+                    :max="30"
+                    :step="0.5"
+                    unit="%"
+                    @update:model-value="brush.width = $event / 100"
+                  />
+                  <button
+                    v-if="(part.mask.strokes?.length ?? 0) > 0"
+                    type="button"
+                    class="link start"
+                    @click="part.mask.strokes = []"
+                  >
+                    Remove all brush strokes
+                  </button>
+                </div>
+              </details>
+            </template>
+
+            <details class="fold" open>
+              <summary class="fold-head">Light</summary>
+              <div class="fold-body">
+                <SliderField v-model="part.adjust.exposure" label="Exposure" :min="-3" :max="3" :step="0.05" :rest="0" />
+                <SliderField v-model="part.adjust.contrast" label="Contrast" :min="-100" :rest="0" />
+                <SliderField v-model="part.adjust.highlights" label="Highlights" :min="-100" :rest="0" />
+                <SliderField v-model="part.adjust.shadows" label="Shadows" :min="-100" :rest="0" />
+                <SliderField v-model="part.adjust.whites" label="Whites" :min="-100" :rest="0" />
+                <SliderField v-model="part.adjust.blacks" label="Blacks" :min="-100" :rest="0" />
+              </div>
+            </details>
+            <details class="fold" open>
+              <summary class="fold-head">Colour</summary>
+              <div class="fold-body">
+                <SliderField v-model="part.adjust.temperature" label="Warmth" :min="-100" :rest="0" />
+                <SliderField v-model="part.adjust.tint" label="Tint" :min="-100" :rest="0" />
+                <SliderField v-model="part.adjust.vibrance" label="Vibrance" :min="-100" :rest="0" />
+                <SliderField v-model="part.adjust.saturation" label="Saturation" :min="-100" :rest="0" />
+                <ToggleSwitch v-model="part.adjust.grayscale" label="Black and white" />
+              </div>
+            </details>
+            <details class="fold">
+              <summary class="fold-head">Detail</summary>
+              <div class="fold-body">
+                <SliderField v-model="part.adjust.clarity" label="Clarity" :min="-100" :rest="0" />
+                <SliderField v-model="part.adjust.sharpen" label="Sharpen" :rest="0" />
+                <SliderField v-model="part.adjust.denoise" label="Reduce noise" :rest="0" />
+              </div>
+            </details>
+            <details class="fold">
+              <summary class="fold-head">Effects</summary>
+              <div class="fold-body">
+                <SliderField v-model="part.adjust.vignette" label="Vignette" :rest="0" />
+                <SliderField v-model="part.adjust.fade" label="Fade" :rest="0" />
+                <SliderField v-model="part.adjust.grain" label="Grain" :rest="0" />
+                <SliderField v-model="part.adjust.blur" label="Blur" :rest="0" />
+              </div>
+            </details>
+          </template>
         </template>
         <template v-else-if="panel === 'rotate'">
           <h2>Rotate and flip</h2>
@@ -2562,6 +3054,67 @@ footer {
   pointer-events: none;
   fill: none;
   stroke-width: 2;
+}
+.part-marks {
+  cursor: default;
+}
+.part-tint {
+  position: absolute;
+  inset: 0;
+  background: rgb(74 144 226 / 0.16);
+  outline: 2px solid rgb(74 144 226 / 0.55);
+  pointer-events: none;
+}
+.part-handle {
+  position: absolute;
+  width: 18px;
+  height: 18px;
+  margin: -9px 0 0 -9px;
+  border-radius: 999px;
+  border: 2px solid #fff;
+  background: var(--action);
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.25);
+  padding: 0;
+  cursor: grab;
+}
+.part-handle:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.part-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.part-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.part-row.on .part-pick {
+  border-color: var(--action);
+  background: var(--tint);
+  color: var(--tint-ink);
+}
+.part-pick {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-2);
+  background: var(--field);
+  color: var(--ink);
+  text-align: left;
+}
+.part-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+  background: #4a90e2;
+  flex: none;
 }
 .faint:not(:hover, :focus-visible) {
   outline-color: transparent;
