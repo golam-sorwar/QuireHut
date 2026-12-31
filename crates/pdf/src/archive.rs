@@ -152,12 +152,10 @@ pub fn convert(doc: &mut Doc, substitute: bool) -> Result<()> {
     let mut removed: Vec<&str> = vec![];
     catalogue(doc, &mut removed)?;
     annotations(doc, &mut removed)?;
-    if !attachments::held(doc).is_empty() {
-        attachments::remove(doc)?;
-        if !removed.contains(&"attachments") {
-            removed.push("attachments");
-        }
+    if !attachments::held(doc).is_empty() && !removed.contains(&"attachments") {
+        removed.push("attachments");
     }
+    attachments::remove(doc)?;
     let ids: Vec<ObjectId> = doc.d.objects.keys().copied().collect();
     for id in ids {
         object(doc, id, &mut removed)?;
@@ -454,6 +452,7 @@ pub fn faults(bytes: &[u8]) -> Result<Vec<String>> {
     must(!uses_cmyk(&doc), "print colour without a profile");
     must(missing_fonts(&doc).is_empty(), "fonts");
     must(!c.has(b"AA"), "actions");
+    must(attachments::names(&doc).is_empty(), "attachments");
     if let Some(n) = doc.sub(c, "Names") {
         must(!n.has(b"JavaScript"), "scripts");
         must(!n.has(b"EmbeddedFiles"), "attachments");

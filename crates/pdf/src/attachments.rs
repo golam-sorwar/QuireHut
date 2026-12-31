@@ -4,7 +4,7 @@
 //! pinned to a page. Their content is never unpacked here, so a small file can't grow into a large one.
 use crate::doc::{read_text, text, Doc};
 use ff_core::{FfError, Result, Warning};
-use lopdf::{Dictionary, Object, ObjectId};
+use lopdf::{xref::XrefEntry, Dictionary, Object, ObjectId, Stream};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// More than the largest collections other programs make.
@@ -13,23 +13,123 @@ pub const MOST: usize = 10_000;
 const PARTS: usize = 2 * MOST;
 /// Letters in a name. Longer ones can't be saved in a folder on most systems.
 const LETTERS: usize = 255;
+/// Bytes of a name or key that are looked at. Thousands of files can share one name of many megabytes.
+const RAW: usize = 4096;
 /// Where a description keeps the name of a file and its content, the newest way first.
 const KEYS: [&str; 5] = ["UF", "F", "Unix", "Mac", "DOS"];
 
 /// The packed content of each file with the name people see.
 pub type Held = BTreeMap<ObjectId, String>;
 
-/// The content a file description leads to, when it is there.
-fn packed(doc: &Doc, spec: &Dictionary) -> Option<ObjectId> {
-    let ef = doc.sub(spec, "EF")?;
-    KEYS.iter().find_map(|k| {
-        let id = ef.get(k.as_bytes()).ok()?.as_reference().ok()?;
-        matches!(doc.d.get_object(id), Ok(Object::Stream(_))).then_some(id)
+/// What was found behind the lists of contents. Many descriptions can share one list, which is read once.
+#[derive(Default)]
+struct Look {
+    first: HashMap<(ObjectId, u8), Option<ObjectId>>,
+}
+impl Look {
+    /// The first packed content behind an entry. Related files stand in an array of names and contents.
+    fn first(&mut self, doc: &Doc, o: &Object, level: u8) -> Option<ObjectId> {
+        let r = o.as_reference().ok();
+        if let Some(r) = r {
+            if let Some(known) = self.first.get(&(r, level)) {
+                return *known;
+            }
+            self.first.insert((r, level), None);
+        }
+        let (id, target) = doc.d.dereference(o).ok()?;
+        let found = match target {
+            Object::Stream(_) => id,
+            Object::Dictionary(d) if level == 0 => d.iter().find_map(|e| self.first(doc, e.1, 1)),
+            Object::Array(a) if level < 3 => a.iter().find_map(|o| self.first(doc, o, level + 1)),
+            _ => None,
+        };
+        if let Some(r) = r {
+            self.first.insert((r, level), found);
+        }
+        found
+    }
+    /// The content a file description leads to, when it is there. This one rule says what an attached file is, for
+    /// keeping it as well as for removing it. Fonts and pictures can have any name inside a page, also `EF`, but
+    /// what stands behind that name has no contents under the keys of a description.
+    fn packed(&mut self, doc: &Doc, spec: &Dictionary) -> Option<ObjectId> {
+        for part in PARTS_OF {
+            let Ok(list) = spec.get(part) else { continue };
+            let known = dict_of(doc.get(list)).and_then(|l| {
+                let mut of = KEYS.iter().filter_map(|k| l.get(k.as_bytes()).ok());
+                of.find_map(|o| self.first(doc, o, 1))
+            });
+            let found = known.or_else(|| named(doc, spec).then(|| self.first(doc, list, 0)).flatten());
+            if found.is_some() {
+                return found;
+            }
+        }
+        None
+    }
+    fn describes(&mut self, doc: &Doc, d: &Dictionary) -> bool {
+        PARTS_OF.iter().any(|k| d.has(k)) && (is_spec(d) || self.packed(doc, d).is_some())
+    }
+}
+/// Where a description keeps its content and the files that belong to it.
+const PARTS_OF: [&[u8]; 2] = [b"EF", b"RF"];
+
+fn is_spec(d: &Dictionary) -> bool {
+    d.has_type(b"Filespec") || d.has_type(b"F")
+}
+fn named(doc: &Doc, d: &Dictionary) -> bool {
+    is_spec(d) || KEYS.iter().any(|k| matches!(doc.key(d, k), Some(Object::String(..))))
+}
+/// Every packed content behind a description, not only the first.
+fn contents(doc: &Doc, spec: &Dictionary, seen: &mut HashSet<(ObjectId, u8)>) -> Vec<ObjectId> {
+    let all = named(doc, spec);
+    let mut out = vec![];
+    let mut todo: Vec<(&Object, u8)> = vec![];
+    for list in PARTS_OF.iter().filter_map(|p| spec.get(p).ok()) {
+        if all {
+            todo.push((list, 0));
+        } else if let Some(l) = dict_of(doc.get(list)) {
+            todo.extend(KEYS.iter().filter_map(|k| Some((l.get(k.as_bytes()).ok()?, 1))));
+        }
+    }
+    while let Some((o, level)) = todo.pop() {
+        if o.as_reference().is_ok_and(|r| !seen.insert((r, level))) {
+            continue;
+        }
+        match doc.d.dereference(o) {
+            Ok((Some(id), Object::Stream(s))) => {
+                out.push(id);
+                if level == 0 {
+                    todo.extend(KEYS.iter().filter_map(|k| Some((s.dict.get(k.as_bytes()).ok()?, 1))));
+                }
+            }
+            Ok((_, Object::Dictionary(d))) if level == 0 => todo.extend(d.iter().map(|e| (e.1, 1))),
+            Ok((_, Object::Array(a))) if level < 3 => todo.extend(a.iter().map(|o| (o, level + 1))),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// A name as people see it, never longer than a few hundred letters. Its start and its ending are kept.
+fn brief(o: &Object) -> Option<String> {
+    let s = match o {
+        Object::String(b, k) if b.len() > RAW => read_text(&Object::String(b[..RAW].to_vec(), *k)),
+        Object::Name(b) if b.len() > RAW => read_text(&Object::Name(b[..RAW].to_vec())),
+        o => read_text(o),
+    }?;
+    let n = s.chars().count();
+    Some(if n > LETTERS + 45 {
+        s.chars().take(LETTERS + 25).chain(s.chars().skip(n - 20)).collect()
+    } else {
+        s
     })
 }
-fn title(doc: &Doc, spec: &Dictionary) -> Option<String> {
+/// The name of an attached file.
+pub(crate) fn title(doc: &Doc, spec: &Dictionary) -> Option<String> {
     KEYS.iter()
-        .find_map(|k| doc.key(spec, k).and_then(read_text).filter(|t| !t.is_empty()))
+        .find_map(|k| doc.key(spec, k).and_then(brief).filter(|t| !t.is_empty()))
+}
+fn title_or(doc: &Doc, spec: &Dictionary) -> String {
+    title(doc, spec).unwrap_or_else(|| "attachment".into())
 }
 fn dict_of(o: &Object) -> Option<&Dictionary> {
     match o {
@@ -38,25 +138,45 @@ fn dict_of(o: &Object) -> Option<&Dictionary> {
         _ => None,
     }
 }
-/// Every dictionary in the file with a list of packed contents, also those inside other objects.
-fn described(doc: &Doc) -> Vec<&Dictionary> {
-    let mut todo: Vec<&Object> = doc.d.objects.values().collect();
-    let mut out = vec![];
+/// The descriptions of attached files in one object, also those inside other values.
+fn within<'a>(doc: &Doc, o: &'a Object, look: &mut Look, out: &mut Vec<&'a Dictionary>) {
+    let mut todo = vec![o];
     while let Some(o) = todo.pop() {
         if let Object::Array(a) = o {
             todo.extend(a);
         } else if let Some(d) = dict_of(o) {
-            if doc.sub(d, "EF").is_some() {
+            if look.describes(doc, d) {
                 out.push(d);
             }
             todo.extend(d.iter().map(|e| e.1));
         }
     }
+}
+/// Every description in the file, whether anything leads to it or not.
+fn described(doc: &Doc) -> Vec<&Dictionary> {
+    let (mut look, mut out) = (Look::default(), vec![]);
+    for o in doc.d.objects.values() {
+        within(doc, o, &mut look, &mut out);
+    }
     out
+}
+/// Contents that say themselves that they are an attached file.
+fn marked(s: &Stream) -> bool {
+    s.dict.has_type(b"EmbeddedFile") && !s.content.is_empty()
+}
+/// The names of all attached files, also of those that no list leads to.
+pub(crate) fn names(doc: &Doc) -> Vec<String> {
+    let all: Vec<String> = described(doc).into_iter().map(|d| title_or(doc, d)).collect();
+    let loose = |o: &Object| o.as_stream().is_ok_and(marked);
+    if all.is_empty() && doc.d.objects.values().any(loose) {
+        return vec!["attachment".into()];
+    }
+    all
 }
 
 fn reach(doc: &Doc, from: Vec<&Object>, pages: &[ObjectId]) -> Held {
     let mut found = Held::new();
+    let mut look = Look::default();
     let mut seen: HashSet<ObjectId> = pages.iter().copied().collect();
     let mut todo = from;
     todo.extend(pages.iter().filter_map(|p| doc.d.objects.get(p)));
@@ -70,10 +190,8 @@ fn reach(doc: &Doc, from: Vec<&Object>, pages: &[ObjectId]) -> Held {
         } else if let Object::Array(a) = o {
             todo.extend(a);
         } else if let Some(d) = dict_of(o) {
-            if let Some(id) = d.has(b"EF").then(|| packed(doc, d)).flatten() {
-                found
-                    .entry(id)
-                    .or_insert_with(|| title(doc, d).unwrap_or_else(|| "attachment".into()));
+            if let Some(id) = look.packed(doc, d) {
+                found.entry(id).or_insert_with(|| title_or(doc, d));
             }
             todo.extend(d.iter().filter(|e| e.0 != b"Parent").map(|e| e.1));
         }
@@ -85,7 +203,14 @@ pub fn held(doc: &Doc) -> Held {
     let Some(c) = doc.catalog().ok().filter(|_| !described(doc).is_empty()) else {
         return Held::new();
     };
-    reach(doc, c.iter().map(|e| e.1).collect(), &doc.page_ids())
+    let more = doc.d.trailer.iter().filter(|e| e.0 != b"Root").map(|e| e.1);
+    reach(doc, c.iter().map(|e| e.1).chain(more).collect(), &doc.page_ids())
+}
+/// Where the files of the whole document start.
+fn roots(doc: &Doc) -> Vec<&Object> {
+    let Ok(c) = doc.catalog() else { return vec![] };
+    let list = doc.sub(c, "Names").and_then(|n| n.get(b"EmbeddedFiles").ok());
+    list.into_iter().chain(c.get(b"AF").ok()).collect()
 }
 /// Every file, and whether it moves into another document together with these pages.
 pub fn carried(doc: &Doc, pages: &[ObjectId]) -> BTreeMap<ObjectId, (String, bool)> {
@@ -93,12 +218,7 @@ pub fn carried(doc: &Doc, pages: &[ObjectId]) -> BTreeMap<ObjectId, (String, boo
     if all.is_empty() {
         return BTreeMap::new();
     }
-    let mut from = vec![];
-    if let Ok(c) = doc.catalog() {
-        from.extend(doc.sub(c, "Names").and_then(|n| n.get(b"EmbeddedFiles").ok()));
-        from.extend(c.get(b"AF").ok());
-    }
-    let kept = reach(doc, from, pages);
+    let kept = reach(doc, roots(doc), pages);
     all.into_iter()
         .map(|(id, n)| (id, (n, kept.contains_key(&id))))
         .collect()
@@ -115,6 +235,10 @@ fn shown(name: &str) -> String {
     }
     s
 }
+/// Whether a warning says these names already.
+fn told(detail: &str, names: &str) -> bool {
+    format!(", {detail}, ").contains(&format!(", {names}, "))
+}
 /// Adds names to a warning, which may already stand there because of an earlier file.
 fn tell(doc: &mut Doc, code: &str, names: impl IntoIterator<Item = String>) {
     let mut names = names.into_iter().peekable();
@@ -129,16 +253,25 @@ fn tell(doc: &mut Doc, code: &str, names: impl IntoIterator<Item = String>) {
         if w.detail.ends_with(", …") {
             return;
         }
+        let n = shown(&n);
+        if told(&w.detail, &n) {
+            continue;
+        }
         if !w.detail.is_empty() {
             w.detail += ", ";
         }
-        w.detail += &if w.detail.len() > 1000 { "…".into() } else { shown(&n) };
+        w.detail += &if w.detail.len() > 1000 { "…".into() } else { n };
     }
 }
 /// Hands a warning on to the document that takes over the files. One about files adds its names.
 pub(crate) fn pass_on(doc: &mut Doc, w: Warning) {
     if w.code.starts_with("attachments-") {
-        tell(doc, &w.code, w.detail.split(", ").map(String::from));
+        match doc.warnings.iter_mut().find(|o| o.code == w.code) {
+            Some(o) if o.detail.ends_with(", …") || told(&o.detail, &w.detail) => {}
+            Some(o) if o.detail.len() > 1000 => o.detail += ", …",
+            Some(o) => o.detail += &format!(", {}", w.detail),
+            None => doc.warnings.push(w),
+        }
     } else {
         doc.warn(&w.code, w.detail);
     }
@@ -154,35 +287,69 @@ pub fn missed(doc: &mut Doc, before: Held, anew: bool) {
         return;
     }
     let now = held(doc);
-    let names: HashSet<&String> = now.values().collect();
-    let gone: Vec<String> = before
-        .into_iter()
-        .filter(|(id, n)| {
-            if anew {
-                !names.contains(n)
-            } else {
-                !now.contains_key(id)
-            }
-        })
-        .map(|b| b.1)
-        .collect();
+    let gone = if anew {
+        unmatched(before.into_values(), now.into_values())
+    } else {
+        let gone = before.into_iter().filter(|(id, _)| !now.contains_key(id));
+        gone.map(|b| b.1).collect()
+    };
     left_out(doc, gone);
+}
+/// The names that have no counterpart. A file can have been shortened or numbered on its way.
+fn unmatched(before: impl Iterator<Item = String>, now: impl Iterator<Item = String>) -> Vec<String> {
+    let mut there: HashMap<String, usize> = HashMap::new();
+    now.for_each(|n| *there.entry(n).or_default() += 1);
+    let take = |there: &mut HashMap<String, usize>, n: &str| {
+        let Some(c) = there.get_mut(n).filter(|c| **c > 0) else {
+            return false;
+        };
+        *c -= 1;
+        true
+    };
+    let short = |n: &str| {
+        let (stem, ext) = parts(n);
+        stem + &ext
+    };
+    let rest: Vec<String> = before
+        .filter(|n| !take(&mut there, n) && !take(&mut there, &short(n)))
+        .collect();
+    let mut plain: HashMap<String, usize> = HashMap::new();
+    for (n, c) in there {
+        let (stem, ext) = parts(&n);
+        let numbered = stem.strip_suffix(')').and_then(|s| s.rsplit_once(" ("));
+        if let Some((s, _)) = numbered.filter(|s| s.1.parse::<usize>().is_ok()) {
+            *plain.entry(format!("{s}{ext}")).or_default() += c;
+        }
+    }
+    rest.into_iter().filter(|n| !take(&mut plain, &short(n))).collect()
 }
 /// Says that every part of a divided document holds the same files.
 pub(crate) fn in_every_part(doc: &mut Doc, names: impl IntoIterator<Item = String>) {
     tell(doc, "attachments-in-every-part", names);
 }
 
-fn many() -> FfError {
-    FfError::invalid(
-        "a document holds more than 10,000 attached files, which is too many to carry over; remove them with Clean before sharing first",
-    )
+/// An entry of the list: its key and the description of the file.
+struct Entry {
+    key: Vec<u8>,
+    /// A key that is too long to look at stays as it is, unless the file moves.
+    whole: Option<Object>,
+    spec: Object,
 }
-/// The files of a whole document: its list with the key of each entry, and those linked to it.
+/// The files of a whole document: its list, and those linked to it.
 #[derive(Default)]
 pub(crate) struct Files {
-    listed: Vec<(Vec<u8>, Object)>,
+    listed: Vec<Entry>,
     linked: Vec<Object>,
+    /// There are more than can be carried over, and they were not read to the end.
+    over: bool,
+}
+impl Files {
+    fn is_empty(&self) -> bool {
+        self.listed.is_empty() && self.linked.is_empty() && !self.over
+    }
+    fn room(&self, listed: usize, linked: usize) -> bool {
+        !self.over && self.listed.len() + listed <= MOST && self.linked.len() + linked <= MOST
+    }
 }
 pub(crate) fn files(doc: &Doc) -> Result<Files> {
     let mut out = Files::default();
@@ -192,57 +359,59 @@ pub(crate) fn files(doc: &Doc) -> Result<Files> {
         .and_then(|n| n.get(b"EmbeddedFiles").ok())
         .into_iter()
         .collect();
+    // A list that leads back to itself, or a part that is used twice, is read once.
     let mut seen = HashSet::new();
-    let (mut parts, mut entries) = (0, 0);
+    let mut new = |o: &Object| o.as_reference().map_or(true, |r| seen.insert(r));
+    let mut parts = 0;
     while let Some(o) = todo.pop() {
-        // A list that leads back to itself is read once.
-        if o.as_reference().is_ok_and(|r| !seen.insert(r)) {
+        if !new(o) {
             continue;
         }
         parts += 1;
         let Ok(d) = doc.get(o).as_dict() else { continue };
-        if let Some(Object::Array(a)) = doc.key(d, "Names") {
-            entries += a.len() / 2;
-            if entries > MOST {
-                return Err(many());
-            }
-            for p in a.as_chunks::<2>().0 {
-                let key = doc.get(&p[0]).as_str().unwrap_or_default().to_vec();
-                if doc.get(&p[1]).as_dict().is_ok() {
-                    out.listed.push((key, p[1].clone()));
+        if let Some(a) = d.get(b"Names").ok().filter(|a| new(a)) {
+            for p in doc.get(a).as_array().into_iter().flat_map(|a| a.as_chunks::<2>().0) {
+                if out.listed.len() == MOST {
+                    out.over = true;
+                    return Ok(out);
                 }
+                let key = doc.get(&p[0]).as_str().unwrap_or_default();
+                out.listed.push(Entry {
+                    key: key[..key.len().min(RAW)].to_vec(),
+                    whole: (key.len() > RAW).then(|| p[0].clone()),
+                    spec: p[1].clone(),
+                });
             }
         }
-        if let Some(Object::Array(k)) = doc.key(d, "Kids") {
+        if let Some(k) = d.get(b"Kids").ok().filter(|k| new(k)) {
+            let Ok(k) = doc.get(k).as_array() else { continue };
             if parts + todo.len() + k.len() > PARTS {
-                return Err(many());
+                out.over = true;
+                return Ok(out);
             }
             todo.extend(k.iter().rev());
         }
     }
     let linked = c.get(b"AF").ok();
     match linked.map(|l| doc.get(l)) {
-        Some(Object::Array(a)) if a.len() > MOST => return Err(many()),
-        Some(Object::Array(a)) => out.linked = a.iter().filter(|o| doc.get(o).as_dict().is_ok()).cloned().collect(),
-        Some(Object::Dictionary(_)) => out.linked.extend(linked.cloned()),
+        Some(Object::Array(a)) if a.len() > MOST => out.over = true,
+        Some(Object::Array(a)) => out.linked = a.iter().filter(|o| dict_of(doc.get(o)).is_some()).cloned().collect(),
+        Some(o) if dict_of(o).is_some() => out.linked.extend(linked.cloned()),
         _ => {}
     }
     Ok(out)
 }
 fn write(doc: &mut Doc, mut f: Files) -> Result<()> {
-    if f.listed.len() > MOST || f.linked.len() > MOST {
-        return Err(many());
-    }
     let root = doc.root_id()?;
     let mut names = doc.sub(doc.catalog()?, "Names").cloned().unwrap_or_default();
     names.remove(b"EmbeddedFiles");
     if !f.listed.is_empty() {
-        f.listed.sort_by(|a, b| a.0.cmp(&b.0));
-        let list = f
-            .listed
-            .into_iter()
-            .flat_map(|(k, o)| [Object::String(k, lopdf::StringFormat::Literal), o])
-            .collect();
+        f.listed.sort_by(|a, b| a.key.cmp(&b.key));
+        let pair = |e: Entry| {
+            let key = Object::String(e.key, lopdf::StringFormat::Literal);
+            [e.whole.unwrap_or(key), e.spec]
+        };
+        let list = f.listed.into_iter().flat_map(pair).collect();
         let list = doc
             .d
             .add_object(Dictionary::from_iter([("Names", Object::Array(list))]));
@@ -261,12 +430,26 @@ fn write(doc: &mut Doc, mut f: Files) -> Result<()> {
     }
     Ok(())
 }
+/// Takes away the files of the whole document because there are too many, and says which are gone with that.
+fn give_up(doc: &mut Doc) -> Result<()> {
+    let pinned = reach(doc, vec![], &doc.page_ids());
+    let gone = reach(doc, roots(doc), &[]);
+    unlist(doc)?;
+    left_out(
+        doc,
+        gone.into_iter().filter(|g| !pinned.contains_key(&g.0)).map(|g| g.1),
+    );
+    Ok(())
+}
 /// Adds the files of another document, whose objects are here already.
 pub(crate) fn add(doc: &mut Doc, new: Files) -> Result<()> {
-    if new.listed.is_empty() && new.linked.is_empty() {
+    if new.is_empty() {
         return Ok(());
     }
     let mut all = files(doc)?;
+    if !all.room(new.listed.len(), new.linked.len()) {
+        return Err(FfError::invalid("the document holds too many attached files"));
+    }
     all.listed.extend(new.listed);
     all.linked.extend(new.linked);
     write(doc, all)
@@ -274,6 +457,19 @@ pub(crate) fn add(doc: &mut Doc, new: Files) -> Result<()> {
 /// Takes away the list and the links of the whole document. Files pinned to pages stay.
 pub fn unlist(doc: &mut Doc) -> Result<()> {
     write(doc, Files::default())
+}
+
+/// The stem of a name and its ending, short enough to be saved with a number between them.
+fn parts(name: &str) -> (String, String) {
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() && e.chars().count() <= 16 => (s, format!(".{e}")),
+        _ => (name, String::new()),
+    };
+    if name.chars().count() > LETTERS {
+        (stem.chars().take(LETTERS - 30).collect(), ext)
+    } else {
+        (stem.into(), ext)
+    }
 }
 
 /// Names and keys that are in use.
@@ -287,34 +483,26 @@ struct Taken {
 impl Taken {
     fn of(doc: &Doc, f: &Files) -> Self {
         let mut t = Self::default();
-        t.keys.extend(f.listed.iter().map(|l| l.0.clone()));
-        let all = f.listed.iter().map(|l| &l.1).chain(&f.linked);
-        t.names
-            .extend(all.filter_map(|o| title(doc, doc.get(o).as_dict().ok()?)));
+        t.keys.extend(f.listed.iter().map(|l| l.key.clone()));
+        let all = f.listed.iter().map(|l| &l.spec).chain(&f.linked);
+        t.names.extend(all.filter_map(|o| title(doc, dict_of(doc.get(o))?)));
         t
     }
     /// The name itself, or with a number like any other result: `list (2).csv`.
     fn name(&mut self, wanted: &str) -> String {
-        let (stem, ext) = match wanted.rsplit_once('.') {
-            Some((s, e)) if !s.is_empty() && e.chars().count() <= 16 => (s, format!(".{e}")),
-            _ => (wanted, String::new()),
-        };
-        let long = wanted.chars().count() > LETTERS;
-        let stem: String = if long {
-            stem.chars().take(LETTERS - 30).collect()
-        } else {
-            stem.into()
-        };
-        let mut n = self.next.get(wanted).copied().unwrap_or(1);
+        let (stem, ext) = parts(wanted);
+        // Long names that begin alike become the same short one, so they count on together.
+        let short = format!("{stem}{ext}");
+        let mut n = self.next.get(&short).copied().unwrap_or(1);
         loop {
             let s = if n == 1 {
-                format!("{stem}{ext}")
+                short.clone()
             } else {
                 format!("{stem} ({n}){ext}")
             };
             n += 1;
             if self.names.insert(s.clone()) {
-                self.next.insert(wanted.into(), n);
+                self.next.insert(short, n);
                 return s;
             }
         }
@@ -340,6 +528,7 @@ impl Taken {
 /// Gives files names that are free, each with an object of its own.
 struct Naming {
     taken: Taken,
+    look: Look,
     /// One file can be described in several places and keeps one name in all of them.
     given: HashMap<(ObjectId, String), (String, ObjectId)>,
     renamed: Vec<String>,
@@ -349,6 +538,7 @@ impl Naming {
     fn new(taken: Taken) -> Self {
         Self {
             taken,
+            look: Look::default(),
             given: HashMap::new(),
             renamed: vec![],
             empty: vec![],
@@ -356,16 +546,22 @@ impl Naming {
     }
     /// The object and name of one file, or nothing when its content is missing.
     fn place(&mut self, doc: &mut Doc, key: &[u8], o: &Object) -> Result<Option<(ObjectId, String)>> {
-        let Ok(mut spec) = doc.get(o).as_dict().cloned() else {
-            return Ok(None);
-        };
+        let target = doc.get(o);
+        // Other programs read a description only as a plain dictionary.
+        let odd = target.as_stream().is_ok();
+        let mut spec = dict_of(target).cloned().unwrap_or_default();
+        if odd {
+            for k in ["Length", "Filter", "DecodeParms"] {
+                spec.remove(k.as_bytes());
+            }
+        }
         let own = title(doc, &spec);
         let wanted = own
             .clone()
-            .or_else(|| read_text(&Object::String(key.to_vec(), lopdf::StringFormat::Literal)))
+            .or_else(|| brief(&Object::String(key.to_vec(), lopdf::StringFormat::Literal)))
             .filter(|n| !n.is_empty())
             .unwrap_or_else(|| "attachment".into());
-        let Some(content) = packed(doc, &spec) else {
+        let Some(content) = self.look.packed(doc, &spec) else {
             if !self.empty.contains(&wanted) {
                 self.empty.push(wanted);
             }
@@ -377,7 +573,7 @@ impl Naming {
             None => self.taken.name(&wanted),
         };
         let id = match (o, &known) {
-            (Object::Reference(r), _) => *r,
+            (Object::Reference(r), _) if !odd => *r,
             (_, Some(k)) => return Ok(Some((k.1, name))),
             _ => doc.d.add_object(spec.clone()),
         };
@@ -400,23 +596,33 @@ impl Naming {
     }
 }
 
+fn entry(key: Vec<u8>, id: ObjectId) -> Entry {
+    Entry {
+        key,
+        whole: None,
+        spec: id.into(),
+    }
+}
 /// Renames files with a name the other document uses already, before the two are combined.
 pub(crate) fn prepare_merge(into: &Doc, other: &mut Doc) -> Result<()> {
-    let theirs = files(other)?;
-    if theirs.listed.is_empty() && theirs.linked.is_empty() {
+    let (ours, theirs) = (files(into)?, files(other)?);
+    if theirs.is_empty() {
         return unlist(other);
     }
-    let mut n = Naming::new(Taken::of(into, &files(into)?));
+    if theirs.over || !ours.room(theirs.listed.len(), theirs.linked.len()) {
+        return give_up(other);
+    }
+    let mut n = Naming::new(Taken::of(into, &ours));
     let mut new = Files::default();
     let (mut moved, mut met) = (HashMap::new(), HashSet::new());
-    for (key, o) in theirs.listed {
-        if let Some((id, name)) = n.place(other, &key, &o)? {
+    for Entry { key, spec, .. } in theirs.listed {
+        if let Some((id, name)) = n.place(other, &key, &spec)? {
             let k = n.taken.key(&key, &name);
             // A link means the first file with its key.
             if met.insert(key.clone()) && k != key {
                 moved.insert(key, k.clone());
             }
-            new.listed.push((k, id.into()));
+            new.listed.push(entry(k, id));
         }
     }
     let mut seen = HashSet::new();
@@ -447,7 +653,7 @@ fn follow(doc: &mut Doc, moved: &HashMap<Vec<u8>, Vec<u8>>) {
                     .and_then(|t| t.as_dict_mut().ok())
                     .and_then(|t| t.get_mut(b"N").ok())
                 {
-                    if let Some(k) = moved.get(n) {
+                    if let Some(k) = moved.get(&n[..n.len().min(RAW)]) {
                         *n = k.clone();
                     }
                 }
@@ -464,23 +670,28 @@ fn list(doc: &mut Doc, specs: Vec<Object>) -> Result<Vec<String>> {
         return Ok(vec![]);
     }
     let all = files(doc)?;
-    let content = |doc: &Doc, o: &Object| packed(doc, doc.get(o).as_dict().ok()?);
-    let mut have: HashSet<ObjectId> = all
-        .listed
-        .iter()
-        .map(|l| &l.1)
-        .chain(&all.linked)
-        .filter_map(|o| content(doc, o))
+    let mut look = Look::default();
+    let mut have: HashSet<ObjectId> = reach(doc, roots(doc), &[]).into_keys().collect();
+    let specs: Vec<Object> = (specs.into_iter())
+        .filter(|o| {
+            let c = dict_of(doc.get(o)).and_then(|d| look.packed(doc, d));
+            c.is_some_and(|c| have.insert(c))
+        })
         .collect();
+    if !all.room(specs.len(), 0) {
+        let gone: Vec<String> = specs
+            .iter()
+            .filter_map(|o| Some(title_or(doc, dict_of(doc.get(o))?)))
+            .collect();
+        left_out(doc, gone);
+        return Ok(vec![]);
+    }
     let mut n = Naming::new(Taken::of(doc, &all));
     let mut new = Files::default();
     let mut names = vec![];
     for o in specs {
-        if !content(doc, &o).is_some_and(|c| have.insert(c)) {
-            continue;
-        }
         if let Some((id, name)) = n.place(doc, b"", &o)? {
-            new.listed.push((n.taken.key(b"", &name), id.into()));
+            new.listed.push(entry(n.taken.key(b"", &name), id));
             names.push(name);
         }
     }
@@ -508,7 +719,7 @@ pub(crate) fn unpin(doc: &mut Doc, linked: bool) -> Result<()> {
     for p in doc.page_ids() {
         let page = doc.dict(p)?;
         let list = |k: &str| doc.key(page, k).and_then(|a| a.as_array().ok()).into_iter().flatten();
-        specs.extend(list("Annots").filter_map(|a| pinned(doc.get(a).as_dict().ok()?)));
+        specs.extend(list("Annots").filter_map(|a| pinned(dict_of(doc.get(a))?)));
         if linked {
             specs.extend(list("AF").cloned());
         }
@@ -522,6 +733,9 @@ pub(crate) fn alone(mut doc: Doc) -> Result<Option<Doc>> {
     }
     doc.warnings.clear();
     unpin(&mut doc, true)?;
+    if files(&doc)?.over {
+        give_up(&mut doc)?;
+    }
     let all = files(&doc)?;
     let root = doc.root_id()?;
     let pages = doc.catalog()?.get(b"Pages").cloned();
@@ -537,115 +751,209 @@ pub(crate) fn alone(mut doc: Doc) -> Result<Option<Doc>> {
     Ok(Some(doc))
 }
 
-/// Empties every description of an attached file, wherever it stands, and the list of the document.
+/// Keys that only a description of a file has. `F` and the like can mean something else in other places.
+const OWN: [&str; 4] = ["EF", "RF", "Desc", "AFRelationship"];
+
+/// Takes away every description of an attached file with its content, wherever it stands, and the list of the
+/// document. Nothing is given out when one is left.
 pub fn remove(doc: &mut Doc) -> Result<()> {
+    let (mut look, mut holders) = (Look::default(), vec![]);
+    let (mut seen, mut emptied) = (HashSet::new(), HashSet::new());
+    for (id, o) in &doc.d.objects {
+        let mut found = vec![];
+        within(doc, o, &mut look, &mut found);
+        if !found.is_empty() {
+            holders.push(*id);
+        }
+        emptied.extend(found.into_iter().flat_map(|d| contents(doc, d, &mut seen)));
+    }
     unlist(doc)?;
-    // Fonts and pictures can have any name inside a page, so only what looks like a list of contents counts.
-    let contents = |d: &Dictionary| !d.is_empty() && d.iter().all(|e| KEYS.iter().any(|k| k.as_bytes() == e.0));
-    let apart: HashSet<ObjectId> = (doc.d.objects.iter())
-        .filter(|(_, o)| o.as_dict().is_ok_and(contents))
-        .map(|(id, _)| *id)
-        .collect();
-    let mut todo: Vec<&mut Object> = doc.d.objects.values_mut().collect();
-    while let Some(o) = todo.pop() {
-        match o {
-            Object::Array(a) => todo.extend(a),
-            Object::Stream(s) => todo.extend(s.dict.iter_mut().map(|e| e.1)),
-            Object::Dictionary(d) => {
-                let named = d.has(b"UF") || d.has(b"F") || d.has_type(b"Filespec");
-                let file = d.get(b"EF").is_ok_and(|e| match e {
-                    Object::Dictionary(e) => contents(e),
-                    Object::Reference(r) => apart.contains(r),
-                    _ => false,
-                });
-                if named && file {
-                    *d = Dictionary::new();
+    let mut new = vec![];
+    for id in holders {
+        let Some(mut o) = doc.d.objects.get(&id).cloned() else {
+            continue;
+        };
+        let mut todo = vec![&mut o];
+        while let Some(o) = todo.pop() {
+            let d = match o {
+                Object::Array(a) => {
+                    todo.extend(a);
+                    continue;
                 }
-                todo.extend(d.iter_mut().map(|e| e.1));
+                Object::Dictionary(d) => d,
+                Object::Stream(s) => &mut s.dict,
+                _ => continue,
+            };
+            if look.describes(doc, d) {
+                if is_spec(d) {
+                    *d = Dictionary::new();
+                    continue;
+                }
+                let text = |k: &&str| matches!(doc.key(d, k), Some(Object::String(..)));
+                let named: Vec<&str> = KEYS.iter().copied().filter(text).collect();
+                for k in OWN.into_iter().chain(named) {
+                    d.remove(k.as_bytes());
+                }
             }
-            _ => {}
+            todo.extend(d.iter_mut().map(|e| e.1));
+        }
+        new.push((id, o));
+    }
+    doc.d.objects.extend(new);
+    // Something else can lead to the content as well. A picture on a page stays, even if it is attached too.
+    for (id, o) in &mut doc.d.objects {
+        let Object::Stream(s) = o else { continue };
+        let shown = ["Image", "Form"].iter().any(|k| {
+            s.dict
+                .get(b"Subtype")
+                .and_then(Object::as_name)
+                .is_ok_and(|n| n == k.as_bytes())
+        });
+        let other = s.dict.has(b"Type") && !s.dict.has_type(b"EmbeddedFile");
+        if marked(s) || emptied.contains(id) && !shown && !other {
+            *s = Stream::new(Dictionary::new(), vec![]);
         }
     }
-    Ok(())
+    if names(doc).is_empty() && held(doc).is_empty() {
+        Ok(())
+    } else {
+        Err(FfError::verify("an attached file could not be removed"))
+    }
 }
 
 /// Puts files into the list that are still in a damaged document, but that nothing leads to any more.
 pub(crate) fn gather(doc: &mut Doc) -> Result<()> {
     let there = held(doc);
-    let (mut specs, mut lost) = (vec![], vec![]);
+    let (mut look, mut specs, mut lost) = (Look::default(), vec![], vec![]);
     for d in described(doc) {
-        match packed(doc, d) {
+        match look.packed(doc, d) {
             Some(id) if there.contains_key(&id) => {}
             Some(_) if specs.len() < MOST => specs.push(Object::Dictionary(d.clone())),
             _ => lost.extend(title(doc, d)),
         }
     }
-    list(doc, specs)?;
+    let found = list(doc, specs)?;
+    tell(doc, "attachments-found", found);
     left_out(doc, lost);
     Ok(())
 }
 
+/// How the attached files are locked, as the document's own settings say. The reader removes those settings, so
+/// they are read again from the place where they stand.
+fn lock_of_files(doc: &Doc, source: &[u8]) -> Option<Vec<u8>> {
+    let id = doc.d.encryption_state.as_ref()?.encrypt_object_id()?;
+    let Some(XrefEntry::Normal { offset, .. }) = doc.d.reference_table.get(id.0) else {
+        return None;
+    };
+    let start = source.windows(5).position(|w| w == b"%PDF-")? + *offset as usize;
+    let rest = source.get(start..source.len().min(start.saturating_add(1 << 16)))?;
+    let rest = &rest[..rest.windows(6).position(|w| w == b"endobj")? + 6];
+    // The settings alone make a document that the reader understands.
+    let mut b = b"%PDF-1.7\n".to_vec();
+    let at = b.len();
+    b.extend(rest);
+    let table = b.len() + 1;
+    b.extend(
+        format!(
+            "\nxref\n{} 1\n{at:010} {:05} n \ntrailer\n<</Size {}/Root {} {} R>>\nstartxref\n{table}\n%%EOF",
+            id.0,
+            id.1,
+            u64::from(id.0) + 1,
+            id.0,
+            id.1
+        )
+        .bytes(),
+    );
+    let own = lopdf::Document::load_mem(&b).ok()?;
+    let way = own.get_dictionary(id).ok()?.get(b"EFF").ok()?;
+    Some(doc.get(way).as_name().ok()?.to_vec())
+}
+/// Whether content can be what its packing says. Content that is still locked looks like noise.
+fn sound(packing: Option<&Vec<u8>>, b: &[u8]) -> Option<bool> {
+    match packing.map(Vec::as_slice) {
+        Some(b"FlateDecode" | b"Fl") => Some(match b {
+            [a, c, ..] => a & 15 == 8 && (u16::from(*a) << 8 | u16::from(*c)) % 31 == 0,
+            _ => b.is_empty(),
+        }),
+        _ => None,
+    }
+}
 /// Some documents lock only their attached files, or lock those in another way than the pages. The reader leaves
 /// such files locked, and a result is saved without the key, so nobody could open them any more.
 pub(crate) fn unlock(doc: &mut Doc, source: &[u8]) {
+    const NONE: &[u8] = b"Identity";
     let Some(state) = doc.d.encryption_state.clone() else {
         return;
     };
     // The usual way for everything was applied already.
-    let usual = state.default_stream_filter();
-    let open = usual.is_empty() || usual == b"Identity";
-    let way = source.windows(4).position(|w| w == b"/EFF").map(|at| {
-        let rest = source[at + 4..].trim_ascii_start();
-        let rest = rest.strip_prefix(b"/").unwrap_or_default();
-        let end = rest
-            .iter()
-            .position(|b| !b.is_ascii_alphanumeric())
-            .unwrap_or(rest.len());
-        rest[..end].to_vec()
-    });
-    let ids: HashSet<ObjectId> = described(doc).into_iter().filter_map(|d| packed(doc, d)).collect();
-    for id in ids {
+    let usual = match state.default_stream_filter() {
+        b"" => NONE,
+        u => u,
+    };
+    let (mut seen, mut all) = (HashSet::new(), BTreeMap::new());
+    for d in described(doc) {
+        for id in contents(doc, d, &mut seen) {
+            all.entry(id).or_insert_with(|| title_or(doc, d));
+        }
+    }
+    if all.is_empty() {
+        return;
+    }
+    let general = lock_of_files(doc, source);
+    let mut locked = vec![];
+    for (id, name) in all {
         let Ok(Object::Stream(s)) = doc.d.get_object_mut(id) else {
             continue;
         };
-        let filters: Vec<Vec<u8>> = s
+        let mut filters: Vec<Vec<u8>> = s
             .filters()
             .map(|f| f.into_iter().map(<[u8]>::to_vec).collect())
             .unwrap_or_default();
         let own = filters.iter().position(|f| f == b"Crypt");
-        let named = match (own, s.dict.get(b"DecodeParms")) {
+        let way = match (own, s.dict.get(b"DecodeParms")) {
             (Some(i), Ok(Object::Array(a))) => a
                 .get(i)
                 .and_then(|p| p.as_dict().ok()?.get(b"Name").ok()?.as_name().ok())
                 .map(<[u8]>::to_vec),
             (Some(_), _) => None,
-            (None, _) => way.clone(),
+            (None, _) => general.clone(),
         };
-        let filter = named.filter(|_| open).and_then(|n| state.crypt_filters().get(&n));
-        if let Some(f) = filter {
-            let key = f.compute_key(state.file_encryption_key(), id);
-            if let Ok(plain) = key.and_then(|k| f.decrypt(&k, &s.content)) {
-                s.set_content(plain);
+        if let Some(i) = own {
+            filters.remove(i);
+        }
+        let way = way.unwrap_or_else(|| usual.to_vec());
+        if way != usual {
+            let is = |b: &[u8]| sound(filters.first(), b);
+            // What went through the wrong lock can't be brought back, unless that did nothing.
+            let plain = (usual == NONE)
+                .then(|| state.crypt_filters().get(&way))
+                .flatten()
+                .and_then(|f| {
+                    let key = f.compute_key(state.file_encryption_key(), id).ok()?;
+                    f.decrypt(&key, &s.content).ok().filter(|p| is(p) != Some(false))
+                });
+            if let Some(p) = plain {
+                s.set_content(p);
+            } else if is(&s.content) != Some(true) {
+                locked.push(name);
+                continue;
             }
         }
-        if let Some(i) = own {
-            let rest: Vec<Object> = (filters.into_iter().enumerate())
-                .filter(|f| f.0 != i)
-                .map(|f| Object::Name(f.1))
-                .collect();
-            if let Ok(Object::Array(a)) = s.dict.get_mut(b"DecodeParms") {
-                if i < a.len() {
-                    a.remove(i);
-                }
+        let Some(i) = own else { continue };
+        if let Ok(Object::Array(a)) = s.dict.get_mut(b"DecodeParms") {
+            if i < a.len() {
+                a.remove(i);
             }
-            if rest.is_empty() || !matches!(s.dict.get(b"DecodeParms"), Ok(Object::Array(_))) {
-                s.dict.remove(b"DecodeParms");
-            }
-            if rest.is_empty() {
-                s.dict.remove(b"Filter");
-            } else {
-                s.dict.set("Filter", Object::Array(rest));
-            }
+        }
+        if filters.is_empty() || !matches!(s.dict.get(b"DecodeParms"), Ok(Object::Array(_))) {
+            s.dict.remove(b"DecodeParms");
+        }
+        if filters.is_empty() {
+            s.dict.remove(b"Filter");
+        } else {
+            let rest = filters.into_iter().map(Object::Name).collect();
+            s.dict.set("Filter", Object::Array(rest));
         }
     }
+    tell(doc, "attachments-locked", locked);
 }

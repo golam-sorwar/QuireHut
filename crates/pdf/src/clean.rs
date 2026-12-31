@@ -1199,9 +1199,9 @@ pub fn clean(doc: &mut Doc, parts: &[CleanPart]) -> Result<()> {
         }
     }
     // Files can also belong to a page, a picture or a part of the text.
-    if has(Attachments) && !crate::attachments::held(doc).is_empty() {
+    if has(Attachments) {
+        note(!crate::attachments::held(doc).is_empty(), "attachments");
         crate::attachments::remove(doc)?;
-        note(true, "attachments");
     }
     // Fields whose widgets were just removed would keep their hidden values.
     let before = crate::forms::fields(doc).len();
@@ -1374,13 +1374,8 @@ pub fn find(source: &[u8], password: Option<&str>) -> Result<Vec<HiddenItem>> {
     put(PictureDetails, false, opaque);
 
     let mut files = Tally::default();
-    for o in doc.d.objects.values() {
-        each(o, &mut |d| {
-            if d.has(b"EF") {
-                let n = doc.key(d, "UF").or_else(|| doc.key(d, "F")).and_then(read_text);
-                files.add(n.unwrap_or_else(|| "attachment".into()), None);
-            }
-        });
+    for n in crate::attachments::names(&doc) {
+        files.add(n, None);
     }
     put(Attachments, true, files);
 

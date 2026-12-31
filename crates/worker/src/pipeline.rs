@@ -82,9 +82,7 @@ impl Context<'_> {
         std::fs::write(&file, bytes)?;
         facts.bytes = bytes.len() as u64;
         for n in &self.notes {
-            // A later step can add names to a note, which then says all that the earlier one did.
-            let said = |w: &Warning| w.code == n.code && w.detail.starts_with(&n.detail);
-            if !facts.warnings.iter().any(said) {
+            if !facts.warnings.iter().any(|w| says(w, n)) {
                 facts.warnings.push(n.clone());
             }
         }
@@ -1040,6 +1038,12 @@ fn ff_convert_stem(n: &str) -> String {
     n.rsplit_once('.').map_or(n, |x| x.0).to_owned()
 }
 
+/// Whether a note says all that an earlier one did. A later step can add names of attached files to it.
+fn says(later: &Warning, earlier: &Warning) -> bool {
+    let more = later.code == earlier.code && later.code.starts_with("attachments-");
+    later == earlier || more && later.detail.starts_with(&format!("{}, ", earlier.detail))
+}
+
 fn unprotect(d: &mut Doc) {
     d.warn(
         "protection-removed",
@@ -1074,9 +1078,16 @@ fn pdf_step(c: &mut Context, mut d: Box<Doc>, op: &Operation) -> Result<Value> {
                 read(c.input(0)?)?
             };
             let mut warnings = std::mem::take(&mut d.warnings);
+            let files = attachments::held(&d);
             drop(d);
             let (b, w) = compress::compress(&original, *preset, *max_bytes, *dpi, *quality, &|| false)?;
             warnings.extend(w);
+            if !files.is_empty() {
+                let mut made = Doc::open(&b, None)?;
+                made.warnings = warnings;
+                attachments::missed(&mut made, files, true);
+                warnings = made.warnings;
+            }
             c.emit_pdf("", &b, count, None, warnings)?;
         }
         Split { rule } => {
@@ -2385,6 +2396,21 @@ pub fn find_replace(d: &mut Doc, op: &Operation) -> Result<edit::Replaced> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_note_replaces_an_earlier_one_only_when_it_says_the_same() {
+        let says = |a: (&str, &str), b: (&str, &str)| says(&Warning::new(a.0, a.1), &Warning::new(b.0, b.1));
+        assert!(!says(("broken-links", "21"), ("broken-links", "2")));
+        assert!(says(("broken-links", "2"), ("broken-links", "2")));
+        assert!(says(
+            ("attachments-left-out", "a.txt, b.txt"),
+            ("attachments-left-out", "a.txt")
+        ));
+        assert!(!says(
+            ("attachments-left-out", "a.txt.old"),
+            ("attachments-left-out", "a.txt")
+        ));
+    }
 
     #[test]
     fn text_left_out_of_a_pdf_table_is_a_visible_warning() {

@@ -435,8 +435,25 @@ fn hostile_lists_are_bounded_and_nothing_disappears_unsaid() {
     let names = listed(&made);
     assert_eq!(names.len(), MOST);
     assert!(names.contains(&"x (5)".to_owned()));
-    let e = run(crowd(MOST + 1)).unwrap_err();
-    assert!(format!("{e:?}").contains("10,000"), "{e:?}");
+    // One more is too many. The pages are joined all the same, and the files are said to be missing.
+    let made = run(crowd(MOST + 1)).unwrap();
+    assert_eq!((made.facts.pages, listed(&made).len()), (Some(2), 0));
+    assert_eq!(told(&made, "attachments-left-out"), Some("x"));
+    // A document that holds too many already keeps them, and nothing is added to them.
+    let a = input(t.path(), "a.pdf", &crowd(MOST + 1).save().unwrap());
+    let b = input(t.path(), "b.pdf", &sample().save().unwrap());
+    let step = json!([{"op": "insert-from", "input": 1, "pages": "all", "after": 1}]);
+    let made = job(t.path(), vec![a.clone(), b], step).unwrap().remove(0);
+    assert_eq!(pins(&made), 1);
+    assert_eq!(told(&made, "attachments-left-out"), Some("list.csv"));
+    let d = Doc::open(&std::fs::read(&made.file).unwrap(), None).unwrap();
+    let all = d
+        .sub(d.sub(d.catalog().unwrap(), "Names").unwrap(), "EmbeddedFiles")
+        .unwrap();
+    assert_eq!(d.key(all, "Names").unwrap().as_array().unwrap().len(), 2 * (MOST + 1));
+    let step = json!([{"op": "compress-pdf", "preset": "reconstruct"}]);
+    let made = job(t.path(), vec![a], step).unwrap().remove(0);
+    assert_eq!(told(&made, "attachments-left-out"), Some("x"));
 
     // A list that leads back to itself, one that is very deep, and one that says the same part again and again.
     let mut d = blank(1);
@@ -464,7 +481,8 @@ fn hostile_lists_are_bounded_and_nothing_disappears_unsaid() {
         "Names",
         dict([("EmbeddedFiles", Object::Dictionary(dict([("Kids", many.into())])))]),
     );
-    assert!(run(d).is_err());
+    let made = run(d).unwrap();
+    assert_eq!((listed(&made), told(&made, "attachments-left-out")), (vec![], None));
 
     // Names that are too long, empty or lead elsewhere, and a file whose content is gone.
     let mut d = blank(1);
@@ -509,4 +527,258 @@ fn a_document_that_was_cut_off_gives_back_its_files() {
     assert_eq!(listed(&made[0]), ["list.csv"]);
     assert_eq!(content(&made[0], "list.csv"), b"name;age\nAda;36\n");
     assert_eq!(pins(&made[0]), 1);
+    // Nothing led to the file any more, so it could also be one that was removed on purpose.
+    assert_eq!(told(&made[0], "attachments-found"), Some("list.csv"));
+}
+
+/// A file can be described in many ways. What another program can still open must be gone from the bytes.
+#[test]
+fn no_way_to_describe_a_file_survives_cleaning() {
+    let t = tempfile::tempdir().unwrap();
+    let secret = b"a secret that must not stay";
+    type Way = fn(&mut Doc, ObjectId) -> Object;
+    let ways: [(&str, Way); 10] = [
+        ("another key beside the content", |_, f| {
+            let ef = dict([("F", f.into()), ("X", 1.into())]);
+            dict([
+                ("Type", doc::name("Filespec")),
+                ("F", doc::text("a.txt")),
+                ("EF", ef.into()),
+            ])
+            .into()
+        }),
+        ("the same in an object of its own", |d, f| {
+            let ef = d.d.add_object(dict([("F", f.into()), ("X", 1.into())]));
+            dict([("F", doc::text("a.txt")), ("EF", ef.into())]).into()
+        }),
+        ("only the oldest name", |_, f| {
+            let ef = dict([("Unix", f.into())]);
+            dict([("Unix", doc::text("a.txt")), ("EF", ef.into())]).into()
+        }),
+        ("no name at all", |_, f| {
+            dict([("EF", dict([("F", f.into())]).into())]).into()
+        }),
+        ("only an unknown key", |_, f| {
+            dict([("F", doc::text("a.txt")), ("EF", dict([("X", f.into())]).into())]).into()
+        }),
+        ("a description with a content of its own", |d, f| {
+            let own = dict([("F", doc::text("a.txt")), ("EF", dict([("F", f.into())]).into())]);
+            d.d.add_object(lopdf::Stream::new(own, b"own".to_vec())).into()
+        }),
+        ("only related files", |_, f| {
+            let rf = dict([("F", Object::Array(vec![doc::text("a.txt"), f.into()]))]);
+            dict([
+                ("Type", doc::name("Filespec")),
+                ("F", doc::text("a.txt")),
+                ("RF", rf.into()),
+            ])
+            .into()
+        }),
+        ("a second way to the content", |_, f| {
+            let ef = dict([("F", f.into())]);
+            dict([("F", doc::text("a.txt")), ("EF", ef.into()), ("X", f.into())]).into()
+        }),
+        ("a description inside another object", |_, f| {
+            let own = dict([("F", doc::text("a.txt")), ("EF", dict([("F", f.into())]).into())]);
+            dict([("Type", doc::name("Group")), ("X", Object::Array(vec![own.into()]))]).into()
+        }),
+        ("the content without a description", |_, f| f.into()),
+    ];
+    for (what, way) in ways {
+        for typed in [true, false] {
+            let mut d = blank(1);
+            let mut own = Dictionary::new();
+            if typed {
+                own.set("Type", doc::name("EmbeddedFile"));
+            } else if what.ends_with("without a description") {
+                continue;
+            }
+            let f = d.d.add_object(lopdf::Stream::new(own, secret.to_vec()));
+            let file = way(&mut d, f);
+            let p = d.page(0).unwrap();
+            d.dict_mut(p).unwrap().set("AF", Object::Array(vec![file]));
+            let a = input(t.path(), "a.pdf", &d.save().unwrap());
+            for steps in [
+                json!([{"op": "sanitise"}, {"op": "grayscale-pdf"}]),
+                json!([{"op": "sanitise", "parts": ["attachments"]}, {"op": "grayscale-pdf"}]),
+                json!([{"op": "sanitise", "parts": ["attachments"]}]),
+                json!([{"op": "archive-pdf"}]),
+            ] {
+                let made = job(t.path(), vec![a.clone()], steps.clone()).unwrap().remove(0);
+                let plain = made.file.with_extension("plain");
+                let o = Command::new("qpdf").arg("--qdf").arg(&made.file).arg(&plain).status();
+                assert!(o.unwrap().success(), "{what}: {steps}");
+                let plain = std::fs::read(plain).unwrap();
+                let there = plain.windows(secret.len()).any(|w| w == secret);
+                assert!(!there, "{what}, typed {typed}: {steps}");
+            }
+        }
+    }
+}
+
+/// Fonts and pictures can have the name that descriptions use for their content.
+#[test]
+fn cleaning_leaves_fonts_and_pictures_with_odd_names_alone() {
+    let t = tempfile::tempdir().unwrap();
+    let mut d = blank(1);
+    let letters = d.add_stream(Dictionary::new(), b"/CIDInit /ProcSet findresource".to_vec());
+    let font = d.d.add_object(dict([
+        ("Type", doc::name("Font")),
+        ("Subtype", doc::name("Type1")),
+        ("BaseFont", doc::name("Helvetica")),
+        ("ToUnicode", letters.into()),
+    ]));
+    let look = d.add_stream(
+        dict([
+            ("Subtype", doc::name("Form")),
+            ("BBox", doc::rect([0.0, 0.0, 20.0, 20.0])),
+        ]),
+        b"1 0 0 rg 0 0 20 20 re f".to_vec(),
+    );
+    let p = d.page(0).unwrap();
+    let parts = dict([
+        (
+            "Font",
+            Object::Dictionary(dict([("EF", font.into()), ("F", font.into())])),
+        ),
+        (
+            "XObject",
+            Object::Dictionary(dict([("EF", look.into()), ("RF", look.into())])),
+        ),
+    ]);
+    d.dict_mut(p).unwrap().set("Resources", parts);
+    d.set_page_content(p, b"BT /EF 12 Tf 20 200 Td (Hello) Tj ET /EF Do".to_vec())
+        .unwrap();
+    let a = input(t.path(), "a.pdf", &d.save().unwrap());
+    let step = json!([{"op": "sanitise", "parts": ["attachments"]}]);
+    let made = job(t.path(), vec![a], step).unwrap().remove(0);
+    let d = Doc::open(&std::fs::read(&made.file).unwrap(), None).unwrap();
+    let parts = d.resources(d.page(0).unwrap());
+    let font = d.sub(d.sub(&parts, "Font").unwrap(), "EF").unwrap();
+    assert!(d.key(font, "ToUnicode").unwrap().as_stream().is_ok());
+    let look = d.key(d.sub(&parts, "XObject").unwrap(), "EF").unwrap();
+    assert!(!look.as_stream().unwrap().content.is_empty());
+}
+
+/// Rebuilding the pages as the only step has a way of its own, which said nothing about files in other places.
+#[test]
+fn files_in_other_places_are_named_when_pages_become_pictures() {
+    let t = tempfile::tempdir().unwrap();
+    let mut d = sample();
+    // The second one has the same name as a file that stays.
+    let mut assets = vec![];
+    for n in ["clip.txt", "list.csv"] {
+        let f = spec(&mut d, n, n.as_bytes());
+        assets.extend([doc::text(n), f.into()]);
+    }
+    let assets = dict([("Assets", dict([("Names", Object::Array(assets))]).into())]);
+    let clip = d.d.add_object(dict([
+        ("Type", doc::name("Annot")),
+        ("Subtype", doc::name("RichMedia")),
+        ("Rect", doc::rect([50.0, 50.0, 90.0, 90.0])),
+        ("RichMediaContent", assets.into()),
+    ]));
+    let p = d.page(0).unwrap();
+    annot::attach(&mut d, p, clip).unwrap();
+    let a = input(t.path(), "a.pdf", &d.save().unwrap());
+    let step = json!({"op": "compress-pdf", "preset": "reconstruct"});
+    for steps in [
+        json!([step]),
+        json!([{"op": "rotate-pages", "pages": "1", "degrees": 90}, step]),
+    ] {
+        let made = job(t.path(), vec![a.clone()], steps.clone()).unwrap().remove(0);
+        let mut names = listed(&made);
+        names.sort();
+        assert_eq!(names, ["list.csv", "pinned.txt"], "{steps}");
+        let gone: Vec<_> = told(&made, "attachments-left-out")
+            .unwrap_or_default()
+            .split(", ")
+            .collect();
+        assert!(
+            gone.contains(&"clip.txt") && gone.contains(&"list.csv"),
+            "{steps} {gone:?}"
+        );
+    }
+}
+
+#[test]
+fn a_description_with_a_content_of_its_own_moves_along() {
+    let t = tempfile::tempdir().unwrap();
+    let mut d = blank(1);
+    let a = spec(&mut d, "odd.txt", b"odd");
+    let own = d.d.objects.remove(&a).unwrap();
+    let own = lopdf::Stream::new(own.as_dict().unwrap().clone(), b"own".to_vec());
+    d.d.objects.insert(a, Object::Stream(own));
+    list(&mut d, vec![("odd.txt", a)]);
+    let a = input(t.path(), "a.pdf", &d.save().unwrap());
+    let made = job(t.path(), vec![a], everything(1)).unwrap().remove(0);
+    let made = (listed(&made), content(&made, "odd.txt"));
+    assert_eq!(made, (vec!["odd.txt".into()], b"odd".to_vec()));
+}
+
+/// Every name had to be tried from the first number on, which took longer with each file.
+#[test]
+fn many_long_names_that_begin_alike_take_little_time() {
+    let t = tempfile::tempdir().unwrap();
+    let mut d = blank(1);
+    let mut names = vec![];
+    for i in 0..MOST - 1 {
+        let n = format!("{}{i:05}.txt", "n".repeat(300));
+        let f = spec(&mut d, &n, b"x");
+        names.extend([doc::text(&n), f.into()]);
+    }
+    let all = d.d.add_object(dict([("Names", Object::Array(names))]));
+    let c = d.catalog_mut().unwrap();
+    c.set("Names", dict([("EmbeddedFiles", all.into())]));
+    let a = input(t.path(), "a.pdf", &d.save().unwrap());
+    let start = std::time::Instant::now();
+    let made = job(t.path(), vec![a], everything(1)).unwrap().remove(0);
+    let took = start.elapsed();
+    assert_eq!(listed(&made).len(), MOST - 1);
+    assert!(took.as_secs() < 15, "{took:?}");
+}
+
+/// Thousands of files can share one name of many megabytes, which was copied for each of them.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_name_shared_by_thousands_of_files_takes_little_memory() {
+    const ASK: &str = "FF_TEST_SHARED_NAME";
+    let Some(dir) = std::env::var_os(ASK) else {
+        // In a program of its own with a limit, so that a mistake can't take all the memory of the computer.
+        let t = tempfile::tempdir().unwrap();
+        let o = Command::new("sh")
+            .args([
+                "-c",
+                "ulimit -v 4000000; exec \"$0\" --exact a_name_shared_by_thousands_of_files_takes_little_memory",
+            ])
+            .arg(std::env::current_exe().unwrap())
+            .env(ASK, t.path())
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr);
+        assert!(o.status.success() && said.contains("1 passed"), "{said}");
+        return;
+    };
+    let dir = Path::new(&dir);
+    let mut d = blank(2);
+    let long = d.d.add_object(doc::text(&"n".repeat(8 << 20)));
+    let mut names = vec![];
+    for i in 0..MOST {
+        if i < 3000 {
+            let f = spec(&mut d, "x", b"x");
+            let s = d.dict_mut(f).unwrap();
+            s.set("F", long);
+            s.set("UF", long);
+        }
+        names.extend([long.into(), Object::Reference((long.0 + 2 * (i as u32 % 3000) + 2, 0))]);
+    }
+    let all = d.d.add_object(dict([("Names", Object::Array(names))]));
+    let c = d.catalog_mut().unwrap();
+    c.set("Names", dict([("EmbeddedFiles", all.into())]));
+    let a = input(dir, "a.pdf", &d.save().unwrap());
+    let run = |steps| job(dir, vec![a.clone()], steps).unwrap().remove(0);
+    run(json!([{"op": "rotate-pages", "pages": "1", "degrees": 90}]));
+    run(json!([{"op": "repair-pdf"}]));
+    let made = run(everything(1));
+    assert!(told(&made, "attachments-renamed").unwrap().starts_with("nnn"));
 }
