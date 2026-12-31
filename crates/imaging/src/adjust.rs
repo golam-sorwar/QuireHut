@@ -63,6 +63,26 @@ fn channel(a: &Adjust, c: usize) -> Result<impl Fn(f32) -> f32> {
 }
 
 pub fn adjust(pic: &mut Picture, a: &Adjust) -> Result<()> {
+    adjust_impl(pic, a, true)
+}
+
+/// Tone, colour, blur and sharpen, without the reduce-noise step.
+pub fn adjust_without_denoise(pic: &mut Picture, a: &Adjust) -> Result<()> {
+    adjust_impl(pic, a, false)
+}
+
+/// Reduce noise only.
+pub fn denoise_only(pic: &mut Picture, amount: f32) -> Result<()> {
+    if !amount.is_finite() || !(0.0..=100.0).contains(&amount) {
+        return Err(FfError::invalid("an adjustment is outside its range"));
+    }
+    if amount <= 0.0 {
+        return Ok(());
+    }
+    pic.map(|img| Ok(denoise(img, amount / 100.0)))
+}
+
+fn adjust_impl(pic: &mut Picture, a: &Adjust, run_denoise: bool) -> Result<()> {
     let ranges = [
         (a.exposure, 3.0),
         (a.brightness, 100.0),
@@ -86,7 +106,15 @@ pub fn adjust(pic: &mut Picture, a: &Adjust) -> Result<()> {
     {
         return Err(FfError::invalid("an adjustment is outside its range"));
     }
-    if *a == Adjust::default() {
+    let effective = if run_denoise {
+        a.clone()
+    } else {
+        Adjust {
+            denoise: 0.0,
+            ..a.clone()
+        }
+    };
+    if effective == Adjust::default() {
         return Ok(());
     }
     let f = [channel(a, 0)?, channel(a, 1)?, channel(a, 2)?];
@@ -100,9 +128,10 @@ pub fn adjust(pic: &mut Picture, a: &Adjust) -> Result<()> {
         let s = sat * (1.0 + vib * (1.0 - spread));
         p.map(|v| (l + (v - l) * s).clamp(0.0, 1.0))
     };
+    let run_denoise = run_denoise && a.denoise > 0.0;
     pic.map(|img| {
         let mut img = img.clone();
-        if a.denoise > 0.0 {
+        if run_denoise {
             img = denoise(&img, a.denoise / 100.0);
         }
         macro_rules! run {

@@ -236,9 +236,13 @@ const wantedSize = (): [number, number] => {
   if (panel.value === 'crop' || panel.value === 'page') return d.g;
   return panel.value === 'resize' || panel.value === 'export' ? d.o : d.c;
 };
+const coarse = ref(false);
+let fullSoon = 0,
+  bumpFull = false;
 const detail = computed(() => {
   const need = Math.max(...shown.value) * zoom.value * Math.min(2, devicePixelRatio);
-  return [1024, 1600, 2560, 4096].find((n) => n >= need) ?? 4096;
+  const full = [1024, 1600, 2560, 4096].find((n) => n >= need) ?? 4096;
+  return coarse.value ? Math.min(1024, full) : full;
 });
 let drawing = false,
   again = false,
@@ -275,9 +279,9 @@ async function preview() {
   drawing = false;
 }
 let soon = 0;
-const later = () => {
+const later = (ms = 110) => {
   clearTimeout(soon);
-  soon = window.setTimeout(() => void preview(), 110);
+  soon = window.setTimeout(() => void preview(), ms);
 };
 watch(
   s,
@@ -288,13 +292,26 @@ watch(
       settle = window.setTimeout(commit, 450);
     }
     props.tab.session.dirty = needsCopy ? snapshot.value !== savedCopy?.settings : changed.value;
+    coarse.value = true;
+    clearTimeout(fullSoon);
+    fullSoon = window.setTimeout(() => {
+      const was = detail.value;
+      coarse.value = false;
+      if (detail.value !== was) bumpFull = true;
+    }, 200);
     later();
     touch();
   },
   { deep: true },
 );
 watch([panel, detail, visible, aiming], () => {
-  if (visible.value) later();
+  if (!visible.value) return;
+  if (bumpFull) {
+    bumpFull = false;
+    later(0);
+    return;
+  }
+  later();
 });
 watch(panel, () => {
   picked.value = -1;
@@ -306,6 +323,7 @@ onUnmounted(() => {
   imageEdits.delete(props.tab.id);
   alive = false;
   clearTimeout(soon);
+  clearTimeout(fullSoon);
   clearTimeout(settle);
   window.removeEventListener('pointerdown', outsideHistory, true);
 });
