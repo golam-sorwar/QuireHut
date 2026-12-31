@@ -514,7 +514,7 @@ pub fn produce(
                         match same::problem(&opts.format, &data, old) {
                             None => note(draft, "kept", None),
                             Some(problem) => {
-                                other.get_or_insert_with(|| (draft.source_row, name.clone()));
+                                other.get_or_insert_with(|| (draft.source_row, name.clone(), problem));
                                 note(draft, "conflict", Some(problem.to_owned()));
                             }
                         }
@@ -534,9 +534,14 @@ pub fn produce(
                 }
             }
         }
-        if let Some((row, name)) = other.filter(|_| added == 0) {
+        if let Some((row, name, problem)) = other.filter(|_| added == 0) {
+            let what = if problem == same::UNSURE {
+                "could not be checked as"
+            } else {
+                "is not"
+            };
             return Err(FfError::invalid(format!(
-                "Nothing was saved. The file “{name}” in this ZIP is not the letter of row {row}. Use the ZIP that was saved from the same list and text, or create a new one."
+                "Nothing was saved. The file “{name}” in this ZIP {what} the letter of row {row}. Use the ZIP that was saved from the same list and text, or create a new one."
             )));
         }
         if added == 0 {

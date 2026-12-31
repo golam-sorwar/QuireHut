@@ -9,14 +9,17 @@ pub type Styling = BTreeMap<u8, format::Appearance>;
 const SHEET: &str = "word/styles.xml";
 
 fn style<'a, 'b>(root: Node<'a, 'b>, level: u8) -> Option<Node<'a, 'b>> {
-    let mut known = root
-        .children()
-        .filter(|n| n.has_tag_name((W, "style")) && n.attribute((W, "type")) == Some("paragraph"));
+    let known = || {
+        let all = root.children();
+        all.filter(|n| n.has_tag_name((W, "style")) && n.attribute((W, "type")) == Some("paragraph"))
+    };
     if level == 0 {
-        return known.find(|n| matches!(n.attribute((W, "default")), Some("1" | "true" | "on")));
+        // LibreOffice doesn't always say which style is the usual one.
+        let usual = known().find(|n| matches!(n.attribute((W, "default")), Some("1" | "true" | "on")));
+        return usual.or_else(|| known().find(|n| n.attribute((W, "styleId")) == Some("Normal")));
     }
     let id = format!("Heading{level}");
-    known.find(|n| n.attribute((W, "styleId")) == Some(&id))
+    known().find(|n| n.attribute((W, "styleId")) == Some(&id))
 }
 /// The levels whose style cannot be changed here. Another part than the usual one can hold the styles, and Word in
 /// another language gives its headings names of their own for the text. A second style with the same name would change

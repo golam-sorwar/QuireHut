@@ -37,8 +37,13 @@ const notes = (blocks: readonly Block[], kind: 'footnote' | 'endnote') =>
 /** Where each link goes. The words of one link can be in several pieces. */
 const links = (blocks: readonly Block[]) =>
   blocks.flatMap((b) => (b.runs ?? []).flatMap((p, i, all) => (p.link && p.link !== all[i - 1]?.link ? [p.link] : [])));
+/** A picture that was added here comes back as a part that is kept as it is. */
+function said(p: Piece) {
+  if (p.picture || (p.field === 'kept' && p.text === 'Picture')) return '{picture}';
+  return p.field && p.field !== 'kept' ? '{' + p.field + '}' : p.text;
+}
 function edgeWords(e: Edge) {
-  const words = (pieces: Piece[]) => pieces.map((p) => (p.field && p.field !== 'kept' ? '{' + p.field + '}' : p.text)).join('');
+  const words = (pieces: Piece[]) => pieces.map(said).join('');
   const own = e.kept ? (e.shown ?? '') : e.lines.map((l) => [l.left, l.middle, l.right].map(words).join(' ')).join(' ');
   return flat(own + ' ' + (e.watermark ?? ''));
 }

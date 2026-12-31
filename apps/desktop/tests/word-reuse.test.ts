@@ -120,6 +120,15 @@ it('names a lost note, link, header, comment, order or picture setting, also whe
   const picture = { data: 'AA', description: 'Roof', width: 200, align: 'left' };
   const paper = plainPaper();
   paper.headers = { usual: { ...emptyEdge(), lines: [{ ...emptyLine(), left: [{ text: 'Club' }] }] } };
+  // The logo of the header comes back in another form.
+  const logo = (field: string) => ({ text: 'Picture', field, ...(field === 'picture' ? { picture: { ...picture } } : {}) });
+  const footer = (field: string) => {
+    const pages = plainPaper();
+    pages.headers = paper.headers;
+    pages.footers = { usual: { ...emptyEdge(), lines: [{ ...emptyLine(), left: [logo(field)] }] } };
+    return pages;
+  };
+  paper.footers = footer('picture').footers;
   const sent = [
     line('One', { paper, runs: [{ text: 'One', footnote: 'Source' }] }),
     line('Two', { runs: [{ text: 'Two', link: 'https://example.com/' }] }),
@@ -136,11 +145,15 @@ it('names a lost note, link, header, comment, order or picture setting, also whe
   };
   const without = (i: number, more: Partial<Block>) => sent.map((b, j) => (i === j ? { ...b, ...more } : b));
   expect(read().left).toEqual([]);
+  expect(read({}, without(0, { paper: footer('kept') })).left).toEqual([]);
   expect(read({}, without(0, { runs: [{ text: 'One' }] })).left).toEqual(['Not found in the copy: the footnote “Source”']);
   expect(read({}, without(1, { runs: [{ text: 'Two' }] })).left).toEqual([
     'Not found in the copy: the link to “https://example.com/”',
   ]);
-  expect(read({}, without(0, { paper: plainPaper() })).left).toEqual(['Not found in the copy: the header or footer “Club”']);
+  expect(read({}, without(0, { paper: plainPaper() })).left).toEqual([
+    'Not found in the copy: the header or footer “Club”',
+    'Not found in the copy: the header or footer “{picture}”',
+  ]);
   expect(read({ notes: [{ author: '', index: 0, text: 'Old note' }] }).left).toEqual([
     'Not found in the copy: the comment “New note”',
   ]);

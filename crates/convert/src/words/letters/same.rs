@@ -97,6 +97,8 @@ fn pages(bytes: &[u8]) -> Result<Vec<String>> {
     Ok(out)
 }
 
+/// Nobody can say whether it is the letter.
+pub(super) const UNSURE: &str = "The file with this name could not be checked as this letter. It stays as it is.";
 /// Why the file that is there does not count as the letter that was made just now. Nothing when it is that letter.
 pub(super) fn problem(format: &str, made: &[u8], there: &[u8]) -> Option<&'static str> {
     let read = if format == "pdf" { pages } else { document };
@@ -105,6 +107,6 @@ pub(super) fn problem(format: &str, made: &[u8], there: &[u8]) -> Option<&'stati
         (Ok(_), Ok(_)) => {
             Some("Another letter already has this name, or this one was changed since. The file stays as it is.")
         }
-        _ => Some("The file with this name could not be checked as this letter. It stays as it is."),
+        _ => Some(UNSURE),
     }
 }

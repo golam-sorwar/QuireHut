@@ -566,8 +566,12 @@ fn pixels(data: &[u8]) -> Option<u64> {
     let (w, h) = reader.into_dimensions().ok()?;
     Some(u64::from(w) * u64::from(h)).filter(|n| *n > 0)
 }
+/// Whether there are several pictures in one. All of them would be drawn before that is known in another way.
+fn moving(data: &[u8]) -> bool {
+    image::guess_format(data).is_ok_and(|kind| ff_imaging::metadata::frame_count(data, kind) > 1)
+}
 fn reduced(data: &[u8], side: u32) -> Option<Picture> {
-    if data.len() > LARGEST || pixels(data)? > DENSEST {
+    if data.len() > LARGEST || pixels(data)? > DENSEST || moving(data) {
         return None;
     }
     let mut decoded = ff_imaging::decode::decode(data, None).ok()?;
@@ -595,6 +599,9 @@ fn usual(w: u32, h: u32) -> u32 {
 }
 
 fn still(data: &[u8]) -> Result<ff_imaging::Picture> {
+    if moving(data) {
+        return Err(super::FfError::invalid("Choose a still picture."));
+    }
     let mut decoded = ff_imaging::decode::decode(data, None)?;
     if decoded.frames.len() != 1 {
         return Err(super::FfError::invalid("Choose a still picture."));

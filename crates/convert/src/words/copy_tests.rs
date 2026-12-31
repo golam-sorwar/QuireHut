@@ -343,9 +343,49 @@ fn a_style_with_another_name_inside_the_file_is_refused_and_never_written_twice(
         assert_eq!(raw.matches("\"heading 1\"").count(), 1);
         assert_eq!(raw.matches("\"normal\"").count(), 1);
     }
+    // LibreOffice writes no word about the usual style.
+    let office = file(
+        text,
+        &[(
+            "word/styles.xml",
+            &sheet.replace(r#" w:default="1" w:styleId="Standard""#, r#" w:styleId="Normal""#),
+        )],
+    );
+    assert_eq!(fixed(&office), [1]);
+    let raw = part(&change(&office, 0).unwrap(), "word/styles.xml").to_lowercase();
+    assert!(raw.matches("\"normal\"").count() == 2 && raw.contains("w:sz w:val=\"60\""));
     assert_eq!(fixed(&elsewhere).len(), 10);
     assert!(change(&elsewhere, 0).is_err() && change(&elsewhere, 1).is_err());
     assert!(fixed(&with_picture(None)).is_empty());
+}
+
+#[test]
+fn a_moving_picture_is_refused_before_its_pictures_are_drawn() {
+    let still = png(20, 10);
+    assert!(picture::small(&still, None, "").is_some() && picture::prepare(&still).is_ok());
+    // The part that says how many pictures follow stands before the first of them. No other one is there at all, so
+    // that drawing would fail with another message.
+    let at = still.windows(4).position(|w| w == b"IDAT").unwrap() - 4;
+    let more = [&370u32.to_be_bytes()[..], &[0; 4]].concat();
+    let mut chunk = 8u32.to_be_bytes().to_vec();
+    chunk.extend(b"acTL");
+    chunk.extend(&more);
+    chunk.extend(crc32(&chunk[4..]).to_be_bytes());
+    let moving = [&still[..at], &chunk, &still[at..]].concat();
+    assert!(picture::small(&moving, None, "").is_none());
+    let e = picture::prepare(&moving).unwrap_err().to_string();
+    assert!(e.contains("still picture"), "{e}");
+}
+fn crc32(b: &[u8]) -> u32 {
+    !b.iter().fold(!0, |c, b| {
+        (0..8).fold(c ^ u32::from(*b), |c, _| {
+            if c & 1 == 1 {
+                c >> 1 ^ 0xedb8_8320
+            } else {
+                c >> 1
+            }
+        })
+    })
 }
 
 #[test]
@@ -367,7 +407,7 @@ fn a_style_keeps_a_size_with_half_a_point() {
 
 #[test]
 fn every_author_goes_when_a_file_names_several() {
-    let core = r#"<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:creator>First</dc:creator><dc:title>Plan</dc:title><dc:creator>Second</dc:creator></cp:coreProperties>"#;
+    let core = r#"<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:creator/><dc:creator>First</dc:creator><dc:title>Plan</dc:title><dc:creator>Second</dc:creator></cp:coreProperties>"#;
     let names = xml(&blank(), "_rels/.rels").unwrap().replace(
         "</Relationships>",
         r#"<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/></Relationships>"#,
@@ -375,6 +415,7 @@ fn every_author_goes_when_a_file_names_several() {
     let source = file(&p("Text"), &[("_rels/.rels", &names), ("docProps/core.xml", core)]);
     let mut review = read(Some(&source)).unwrap();
     let mut about = review.about.clone();
+    assert_eq!(about.author, "First");
     for author in ["", "Third"] {
         about.author = author.into();
         review.blocks[0].about = Some(about.clone());

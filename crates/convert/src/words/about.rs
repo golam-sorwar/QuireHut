@@ -33,14 +33,12 @@ fn find(parts: &Parts, kind: &str) -> Option<String> {
     let name = rel.attribute("Target")?.trim_start_matches('/').to_owned();
     parts.iter().any(|p| p.0 == name).then_some(name)
 }
-fn child<'a, 'b>(root: Node<'a, 'b>, space: &str, name: &str) -> Option<Node<'a, 'b>> {
-    root.children().find(|n| n.has_tag_name((space, name)))
-}
 fn said(parts: &Parts, part: Option<&String>, space: &str, name: &str) -> String {
     let words = part.and_then(|p| {
         let doc = tree(xml(parts, p).ok()?).ok()?;
-        let n = child(doc.root_element(), space, name)?;
-        Some(n.text().unwrap_or_default().trim().to_owned())
+        // The first one can be empty and the next one not.
+        let mut all = doc.root_element().children().filter(|n| n.has_tag_name((space, name)));
+        all.find_map(|n| Some(n.text()?.trim().to_owned()).filter(|t| !t.is_empty()))
     });
     words.unwrap_or_default()
 }
