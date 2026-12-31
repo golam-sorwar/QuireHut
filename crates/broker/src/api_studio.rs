@@ -349,15 +349,17 @@ fn replace_project(
     result?.1.ok_or(FfError::DestinationExists)
 }
 
-/// The name of the copy of an older file: `Orders (earlier version).api.json`.
-fn earlier_name(name: &str) -> String {
+/// The name of the copy of an older file: `Orders (earlier version).api.json`. A number stands before the whole
+/// ending, because only a name with that ending is a project.
+fn earlier_name(name: &str, n: usize) -> String {
     let at = name
         .len()
         .checked_sub(".api.json".len())
         .filter(|&at| name.is_char_boundary(at) && name[at..].eq_ignore_ascii_case(".api.json"))
         .or_else(|| name.rfind('.').filter(|&at| at > 0))
         .unwrap_or(name.len());
-    format!("{} (earlier version){}", &name[..at], &name[at..])
+    let number = if n > 1 { format!(" ({n})") } else { String::new() };
+    format!("{} (earlier version){number}{}", &name[..at], &name[at..])
 }
 
 /// Puts the bytes of an older project beside it, before the file itself takes the new format.
@@ -376,24 +378,27 @@ fn keep_earlier(scratch: &Path, file: &Path, known: &ff_export::Identity) -> Res
         }
         let rights = source.metadata()?.permissions();
         std::io::copy(&mut source.take(4 << 20), &mut File::create(&staged)?)?;
-        let wanted = earlier_name(name);
-        // A save that failed after its copy was made must not make another one.
         let sha = ff_export::sha256_file(&staged)?;
-        let saved = match ff_export::find_saved(dir, &wanted, &sha) {
-            Some(path) => path,
-            None => {
-                let sources = [(file.to_owned(), known.clone())];
-                match ff_export::publish(&staged, dir, &wanted, Conflict::Number, &sources)? {
-                    ff_export::Outcome::Saved(path) => {
-                        // A private project stays as private in its copy.
-                        std::fs::set_permissions(&path, rights)?;
-                        path
-                    }
-                    ff_export::Outcome::Skipped => return Err(FfError::DestinationExists),
+        let sources = [(file.to_owned(), known.clone())];
+        for n in 1..100_000 {
+            let wanted = earlier_name(name, n);
+            let place = dir.join(&wanted);
+            match ff_export::publish(&staged, dir, &wanted, Conflict::Ask, &sources) {
+                Ok(_) => {
+                    // A private project stays as private in its copy.
+                    std::fs::set_permissions(&place, rights)?;
+                    return Ok(wanted);
                 }
+                // A save that failed after its copy was made must not make another one.
+                Err(FfError::DestinationExists) => {
+                    if place.is_file() && ff_export::sha256_file(&place).is_ok_and(|there| there == sha) {
+                        return Ok(wanted);
+                    }
+                }
+                Err(e) => return Err(e),
             }
-        };
-        Ok(saved.file_name().unwrap_or_default().to_string_lossy().into_owned())
+        }
+        Err(FfError::DestinationExists)
     })();
     let _ = std::fs::remove_file(staged);
     result
@@ -567,7 +572,7 @@ mod project_tests {
         // Another file with that name is never touched.
         fs::write(&copy, "mine").unwrap();
         let kept = keep_earlier(scratch.path(), &file, &known).unwrap();
-        assert_eq!(kept, "Orders (earlier version).api (2).json");
+        assert_eq!(kept, "Orders (earlier version) (2).api.json");
         // Trying again finds the copy that was made.
         assert_eq!(keep_earlier(scratch.path(), &file, &known).unwrap(), kept);
         assert_eq!(fs::read(&copy).unwrap(), b"mine");
@@ -590,7 +595,7 @@ mod project_tests {
         ));
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 3);
         assert_eq!(fs::read_dir(scratch.path()).unwrap().count(), 0);
-        assert_eq!(earlier_name("Orders.json"), "Orders (earlier version).json");
-        assert_eq!(earlier_name("Orders"), "Orders (earlier version)");
+        assert_eq!(earlier_name("Orders.json", 1), "Orders (earlier version).json");
+        assert_eq!(earlier_name("Orders", 1), "Orders (earlier version)");
     }
 }
