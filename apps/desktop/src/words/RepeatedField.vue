@@ -3,14 +3,15 @@ import { computed, ref, useId, watch } from 'vue';
 import ModalDialog from '@/components/ModalDialog.vue';
 import { settings } from '@/lib/store';
 import type { WordEditor } from './editor';
-import { documentFields, placeholder } from './fields';
+import { beside, documentFields, placeholder } from './fields';
 import { contexts, findText, pageSize } from './find';
 import { replaceMatches } from './review';
 
 const props = defineProps<{ editor: WordEditor; disabled: boolean }>();
 const emit = defineEmits<{ close: []; insert: [text: string] }>();
-const { blocks, current, canFormat, selected, mode, message, change, span } = props.editor;
-const names = computed(() => documentFields(blocks.value).names);
+const { blocks, current, canFormat, selected, mode, message, change, span, loaded } = props.editor;
+const setup = computed(() => loaded.value?.setup);
+const names = computed(() => documentFields(blocks.value, setup.value).names);
 const list = useId(),
   name = ref(''),
   value = ref(''),
@@ -29,18 +30,41 @@ const canInsert = computed(() => {
   );
 });
 const plan = computed(() => findText(blocks.value, field.value, value.value));
+/** The same field in tables, notes, headers and footers. */
+const more = computed(() => beside(blocks.value, setup.value, field.value, value.value, mode.value === 'suggest'));
+const inTables = computed(() =>
+  blocks.value.reduce((n, b) => n + (b.table && !b.hidden && field.value ? b.text.split(field.value).length - 1 : 0), 0),
+);
+// The search of the text also sees the words of tables, but cannot change them.
+const total = computed(() => plan.value.changes + more.value.changes),
+  readOnly = computed(() => plan.value.readOnly - inTables.value + more.value.readOnly),
+  problem = computed(() => plan.value.problem || more.value.problem);
+const places = computed(() =>
+  (
+    [
+      [plan.value.changes, 'in the text'],
+      [more.value.tables, 'in tables'],
+      [more.value.notes, 'in notes'],
+      [more.value.edges, 'in headers and footers'],
+    ] as const
+  )
+    .filter(([n]) => n)
+    .map(([n, where]) => `${n} ${where}`)
+    .join(' · '),
+);
 watch(plan, () => (page.value = 0));
 const examples = computed(() => contexts(plan.value, 'edits', page.value));
-const canFill = computed(() => !props.disabled && !!value.value.trim() && !!plan.value.changes && !plan.value.problem);
+const canFill = computed(() => !props.disabled && !!value.value.trim() && !!total.value && !problem.value);
 function fill() {
   if (!canFill.value) return;
-  const { rows, query, replacement, changes } = plan.value;
+  const { rows, query, replacement } = plan.value,
+    changes = total.value;
   const next = blocks.value.slice(),
     suggest = mode.value === 'suggest';
   for (const { block, i, edits } of rows) {
     if (edits.length) next[i] = replaceMatches(block, query, replacement, suggest, settings.author, edits);
   }
-  change(next);
+  change(more.value.fill(next));
   span.value = undefined;
   message.value = `${suggest ? 'Suggested' : 'Made'} ${changes} ${changes === 1 ? 'change' : 'changes'}. Undo to restore the fields.`;
   emit('close');
@@ -63,13 +87,17 @@ function fill() {
     <small v-if="!canInsert">Place the cursor in editable body text to insert a field.</small>
     <label>Field value <input v-model="value" class="input" aria-label="Field value" maxlength="4096" /></label>
     <p role="status">
-      {{ plan.problem || `${plan.count} found · ${plan.readOnly} read-only · ${mode === 'suggest' ? 'Suggesting' : 'Editing'}` }}
+      {{
+        problem ||
+        `${total + readOnly} found · ${readOnly} read-only · ${mode === 'suggest' ? 'Suggesting' : 'Editing'}` +
+          (canFill && more.changes ? ` · ${places}` : '')
+      }}
     </p>
     <small
-      >Exact names in body text only. Hidden text, headers and footers are not searched. Read-only matches stay as they
-      are.</small
+      >Exact names in the text, tables, notes, headers and footers. Hidden text is not searched. Read-only matches stay as they
+      are.<template v-if="mode === 'suggest'"> Only text in paragraphs can be suggested.</template></small
     >
-    <div v-if="value && canFill" class="examples scroll">
+    <div v-if="value && canFill && plan.changes" class="examples scroll">
       <p v-for="hit of examples" :key="hit.i + ':' + hit.at" dir="auto">
         {{ hit.before }}<del>{{ hit.text }}</del
         ><ins>{{ value }}</ins
@@ -83,7 +111,7 @@ function fill() {
     </div>
     <div class="actions">
       <button class="btn" @click="emit('close')">Cancel</button>
-      <button class="btn primary" :disabled="!canFill" @click="fill">Fill all ({{ canFill ? plan.changes : 0 }})</button>
+      <button class="btn primary" :disabled="!canFill" @click="fill">Fill all ({{ canFill ? total : 0 }})</button>
     </div>
   </ModalDialog>
 </template>

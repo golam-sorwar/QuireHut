@@ -13,9 +13,12 @@ use std::{
     io::{Cursor, Read},
 };
 
+pub mod about;
 pub mod book;
 mod comments;
 pub mod contents;
+#[cfg(test)]
+mod copy_tests;
 pub mod edges;
 pub(crate) mod flow;
 pub mod format;
@@ -25,6 +28,7 @@ mod letter_tests;
 pub mod letters;
 pub mod lists;
 mod notes;
+mod order;
 pub mod page;
 #[cfg(test)]
 mod page_tests;
@@ -32,6 +36,7 @@ pub mod picture;
 mod privacy;
 mod review;
 pub mod rich;
+pub mod styling;
 pub mod table;
 #[cfg(test)]
 mod tests;
@@ -83,6 +88,11 @@ pub struct Block {
     /// What holds for all pages. The first block holds it too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub book: Option<book::Book>,
+    /// New details about the file and new looks of its styles. The first block holds them as well.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<about::About>,
+    #[serde(default, skip_serializing_if = "styling::Styling::is_empty")]
+    pub styling: styling::Styling,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub before: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -98,6 +108,8 @@ pub struct Review {
     pub setup: Option<page::Paper>,
     #[serde(skip_deserializing)]
     pub book: book::Book,
+    #[serde(skip_deserializing)]
+    pub about: about::About,
     pub revision: String,
     pub blocks: Vec<Block>,
     pub comments: bool,
@@ -260,6 +272,10 @@ fn scan(n: Node<'_, '_>, src: &str, hidden: &privacy::Hidden, extras: &rich::Ext
             b.locked = false;
         } else {
             b.locked = !extras.paragraph(n, &mut b);
+            if b.locked && b.text.is_empty() {
+                b.picture = picture::recognise(n, src);
+                b.locked = b.picture.is_none();
+            }
         }
         review::recognize(n, src, &mut b);
     }
@@ -297,7 +313,7 @@ pub fn read(source: Option<&[u8]>) -> Result<Review> {
         _ => page::unsaid(),
     };
     extras.sections = papers.into_iter().collect();
-    let blocks: Vec<_> = body(&doc)?
+    let mut blocks: Vec<_> = body(&doc)?
         .children()
         .filter(paragraph)
         .take(10001)
@@ -311,6 +327,22 @@ pub fn read(source: Option<&[u8]>) -> Result<Review> {
         return Err(large());
     }
     let root_body = body(&doc)?;
+    // A picture that cannot be shown stays a protected part, which the saved copy keeps as it is.
+    let mut room = 6usize << 20;
+    for (b, n) in blocks.iter_mut().zip(root_body.children().filter(paragraph)) {
+        let Some(picture) = &mut b.picture else { continue };
+        let copy = (room > 0).then(|| picture::copy(&parts, n)).flatten();
+        match copy.filter(|data| data.len() <= room) {
+            Some(data) => {
+                room -= data.len();
+                picture.data = data;
+            }
+            None => {
+                b.picture = None;
+                b.locked = true;
+            }
+        }
+    }
     let mut visuals = visuals::read(&parts, root_body, doc.root_element(), &hidden);
     if source.is_none() {
         // The page of a new document comes from its own settings.
@@ -322,6 +354,7 @@ pub fn read(source: Option<&[u8]>) -> Result<Review> {
     Ok(Review {
         setup: Some(setup),
         book: book::read(&parts, doc.root_element())?,
+        about: about::read(&parts),
         revision: identify(source),
         blocks,
         notes: review::notes(root, root_body, &styles)?,
@@ -440,6 +473,11 @@ fn append(parts: &mut Parts, name: &str, tag: &str, content: &str) -> Result<()>
 }
 
 pub fn write(source: Option<&[u8]>, review: &Review, track: bool) -> Result<Vec<u8>> {
+    if let Some(file) = source.filter(|_| identify(source) == review.revision) {
+        if let Some((file, review)) = order::arrange(file, review)? {
+            return write(Some(&file), &review, track);
+        }
+    }
     let copy = compose(source, review, track, None)?;
     // The page numbers of a list in the copy, in the order of its lines, once the pages are known.
     let numbers = |places: &HashMap<String, usize>| -> Result<Vec<usize>> {
@@ -594,7 +632,7 @@ fn compose(source: Option<&[u8]>, review: &Review, track: bool, pages: Option<&[
             .blocks
             .iter()
             .skip(1)
-            .any(|b| b.paper.is_some() || b.book.is_some())
+            .any(|b| b.paper.is_some() || b.book.is_some() || b.about.is_some() || !b.styling.is_empty())
         || review.blocks.iter().map(|b| b.text.len()).sum::<usize>() > 2 << 20
         || review.blocks.iter().map(|b| b.runs.len()).sum::<usize>() > 100000
     {
@@ -631,6 +669,9 @@ fn compose(source: Option<&[u8]>, review: &Review, track: bool, pages: Option<&[
             output.push_str(&mark);
             at = insert;
             if let Some(pic) = &b.picture {
+                if pic.original {
+                    return Err(bad());
+                }
                 pictures += 1;
                 writer.extras.lists.pass(None);
                 if pictures > 8 || !b.text.is_empty() || b.table.is_some() || b.comment.is_some() || b.before.is_some()
@@ -648,7 +689,7 @@ fn compose(source: Option<&[u8]>, review: &Review, track: bool, pages: Option<&[
         };
         let (n, current) = original.get(i).ok_or_else(bad)?;
         for (omitted, block) in original.get(next..i).ok_or_else(bad)? {
-            if (block.locked || block.table.is_some()) && !visuals::only_turns(*omitted) {
+            if (block.locked || block.table.is_some() || block.picture.is_some()) && !visuals::only_turns(*omitted) {
                 return Err(bad());
             }
             output.push_str(&between(at, omitted.range().start)?);
@@ -661,7 +702,20 @@ fn compose(source: Option<&[u8]>, review: &Review, track: bool, pages: Option<&[
         let mut requested = b.clone();
         requested.paper = None;
         requested.book = None;
+        requested.about = None;
+        requested.styling.clear();
         requested.ends.clone_from(&current.ends);
+        if let Some(own) = &current.picture {
+            match &mut requested.picture {
+                // Only a small copy was shown. The bytes of the file stay whatever comes back.
+                Some(p) if p.original => p.data.clear(),
+                None if requested.locked => {
+                    requested.picture = Some(own.clone());
+                    requested.locked = false;
+                }
+                _ => return Err(bad()),
+            }
+        }
         if current.locked && current.before.is_some() && (!track || *current != requested) {
             if (track && requested.before.is_some())
                 || !requested.locked
@@ -682,6 +736,16 @@ fn compose(source: Option<&[u8]>, review: &Review, track: bool, pages: Option<&[
         } else if *current == requested || writer.extras.notes_only(*n, current, &requested)? {
             writer.extras.lists.pass(b.list.as_ref());
             output.push_str(&seat(src[n.range()].to_owned(), b, Some(current))?);
+        } else if let Some((old, new)) = current.picture.as_ref().zip(requested.picture.as_ref()) {
+            let rest = Block {
+                picture: current.picture.clone(),
+                ..requested.clone()
+            };
+            if rest != *current {
+                return Err(bad());
+            }
+            writer.extras.lists.pass(b.list.as_ref());
+            output.push_str(&seat(picture::patch(*n, src, old, new)?, b, Some(current))?);
         } else {
             if current.locked
                 || requested.locked
@@ -697,7 +761,7 @@ fn compose(source: Option<&[u8]>, review: &Review, track: bool, pages: Option<&[
         }
     }
     for (n, block) in &original[next..] {
-        if (block.locked || block.table.is_some()) && !visuals::only_turns(*n) {
+        if (block.locked || block.table.is_some() || block.picture.is_some()) && !visuals::only_turns(*n) {
             return Err(bad());
         }
         output.push_str(&between(at, n.range().start)?);
@@ -736,8 +800,15 @@ fn compose(source: Option<&[u8]>, review: &Review, track: bool, pages: Option<&[
     if output.len() > 12 << 20 {
         return Err(large());
     }
+    let mut more = false;
+    if let Some(first) = review.blocks.first() {
+        more |= styling::write(&mut parts, &first.styling)?;
+        if let Some(about) = &first.about {
+            more |= about::write(&mut parts, about)?;
+        }
+    }
     let notes_changed = writer.extras.finish(&mut parts, tree(&output)?.root_element())?;
-    let changed = desk.finish(&mut parts, &output)? || book.is_some_and(Option::is_some) || notes_changed;
+    let changed = desk.finish(&mut parts, &output)? || book.is_some_and(Option::is_some) || notes_changed || more;
     if let Some(original) = source.filter(|_| track && output == src && !changed) {
         return Ok(original.to_vec());
     }
@@ -933,10 +1004,19 @@ pub fn left_out(review: &Review, format: &str) -> Vec<ff_core::Warning> {
             "Pictures and other protected parts are not in this copy. Only their words are.",
         ));
     }
-    if format != "html" && review.blocks.iter().any(|b| b.picture.is_some()) {
+    let pictures = |original| {
+        let mut all = review.blocks.iter().filter_map(|b| b.picture.as_ref());
+        all.any(|p| p.original || !original)
+    };
+    if format != "html" && pictures(false) {
         out.push(ff_core::Warning::new(
             "words.pictures",
-            "New pictures are not in this copy. Only their descriptions are.",
+            "Pictures are not in this copy. Only their descriptions are.",
+        ));
+    } else if pictures(true) {
+        out.push(ff_core::Warning::new(
+            "words.reduced",
+            "Pictures of the file are smaller copies in this web page. The Word copy keeps them as they are.",
         ));
     }
     out

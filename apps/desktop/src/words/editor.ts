@@ -7,7 +7,7 @@ import { joined } from './paper';
 import { styleLooks } from './looks';
 import { cut, pasteAt, pasteBlocks, pasteLines, pieceAt, rangeStyle, split, valid, type Mark, type Span } from './runs';
 import { place, selection } from './selection';
-import { edit, track, type Block, type Review } from './review';
+import { edit, track, wholeDocument, type Block, type Review } from './review';
 import { recount, recounted } from './numbering';
 
 interface HistoryEntry {
@@ -45,7 +45,7 @@ export function wordEditor(o: Options) {
   const selected = computed(() => blocks.value[index.value]);
   const ready = computed(() => !!loaded.value && !busy.value);
   const canFormat = computed(() => ready.value && paragraph(selected.value));
-  const looks = styleLooks(loaded);
+  const looks = styleLooks(loaded, blocks);
   const rtl = (b: Block) => fromRight(b, looks.of(b)?.para);
   /** What the tools show. "Left" is the left side of the paper here, whichever way the paragraph runs. */
   const activeFormat = computed(() => {
@@ -67,8 +67,8 @@ export function wordEditor(o: Options) {
     }
     if (next[0] !== blocks.value[0] && next[0]) {
       const first = blocks.value[0];
-      if (first?.paper && !next[0].paper) next[0] = { ...next[0], paper: first.paper };
-      if (first?.book && !next[0].book) next[0] = { ...next[0], book: first.book };
+      for (const key of wholeDocument)
+        if (first?.[key] !== undefined && next[0][key] === undefined) next[0] = { ...next[0], [key]: first[key] };
     }
     if (!join) back.value = [...back.value.slice(-199), historyEntry()];
     typing = undefined;

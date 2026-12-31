@@ -1,12 +1,45 @@
 <script setup lang="ts">
-import { ref, shallowRef, useTemplateRef } from 'vue';
+import { computed, ref, shallowRef, useTemplateRef } from 'vue';
 import PictureEdit from '@/components/PictureEdit.vue';
 import { pictureSide, wordBytes, wordPixels, type PictureCopy } from '@/lib/pictureEdit';
 import type { Picture } from './layout';
 const props = defineProps<{ picture: Picture; disabled: boolean }>();
-const emit = defineEmits<{ change: [picture: Picture, typed?: { place: string; before: string; after: string }] }>();
+const emit = defineEmits<{
+  change: [picture: Picture, typed?: { place: string; before: string; after: string }];
+  caption: [];
+}>();
 const least = 48,
-  most = 600;
+  // A picture of the file can be wider than a new one.
+  most = Math.max(600, props.picture.width);
+const wraps = [
+  ['', 'In line with the text'],
+  ['square', 'Words on both sides'],
+  ['topBottom', 'Words above and below'],
+  ['behind', 'Behind the words'],
+  ['front', 'In front of the words'],
+] as const;
+const sides = [
+  ['left', 'Left'],
+  ['center', 'Centre'],
+  ['right', 'Right'],
+] as const;
+/** Settings that this has no name for stay in the file until another one is chosen. */
+const kept = (value?: string) => value === 'kept';
+function put(key: 'wrap' | 'align' | 'vertical', event: Event) {
+  const value = (event.target as HTMLSelectElement).value,
+    next: Picture = { ...props.picture };
+  if (value) next[key] = value;
+  else delete next[key];
+  // Only a picture beside the words has a height on the page.
+  if (!next.wrap) {
+    delete next.vertical;
+    if (kept(next.align)) delete next.align;
+  }
+  emit('change', next);
+}
+const shift = computed(() => ({
+  marginInline: props.picture.align === 'center' ? 'auto' : props.picture.align === 'right' ? 'auto 0' : undefined,
+}));
 const pulled = ref<number>();
 const image = useTemplateRef<HTMLImageElement>('image'),
   editing = shallowRef<Picture>();
@@ -52,14 +85,21 @@ function drop() {
 function describe(after: string) {
   emit('change', { ...props.picture, description: after }, { place: 'description', before: props.picture.description, after });
 }
+/** The options lie over the words, so they close when the person goes on elsewhere. */
+function left(e: FocusEvent) {
+  const figure = e.currentTarget as HTMLElement,
+    to = e.relatedTarget as HTMLElement | null;
+  // A dialog gives the keyboard back to the button that opened it.
+  if (to && !figure.contains(to) && !to.closest('[role=dialog]')) figure.querySelector('details')!.open = false;
+}
 function cancel() {
   start = undefined;
   pulled.value = undefined;
 }
 </script>
 <template>
-  <figure tabindex="0">
-    <span class="frame">
+  <figure tabindex="0" @focusout="left">
+    <span class="frame" :style="shift">
       <img
         ref="image"
         :alt="picture.description"
@@ -83,7 +123,7 @@ function cancel() {
         >Width in pixels<input
           type="range"
           min="48"
-          max="600"
+          :max="most"
           step="8"
           :disabled="disabled"
           :value="picture.width"
@@ -99,7 +139,50 @@ function cancel() {
           :value="picture.description"
           @input="describe(($event.target as HTMLInputElement).value)"
       /></label>
-      <button type="button" class="btn" :disabled="disabled" @click="editing = picture">Crop and compress</button>
+      <label
+        >Words around it<select
+          class="select"
+          aria-label="Words around the picture"
+          :disabled="disabled"
+          :value="picture.wrap ?? ''"
+          @change="put('wrap', $event)"
+        >
+          <option v-for="[id, name] of wraps" :key="id" :value="id">{{ name }}</option>
+          <option v-if="kept(picture.wrap)" value="kept">As in the file</option>
+        </select></label
+      >
+      <label
+        >Side<select
+          class="select"
+          aria-label="Side of the picture"
+          :disabled="disabled"
+          :value="picture.align ?? 'left'"
+          @change="put('align', $event)"
+        >
+          <option v-for="[id, name] of sides" :key="id" :value="id">{{ name }}</option>
+          <option v-if="kept(picture.align)" value="kept">As in the file</option>
+        </select></label
+      >
+      <label v-if="picture.wrap"
+        >Height on the page<select
+          class="select"
+          aria-label="Height on the page"
+          :disabled="disabled"
+          :value="picture.vertical ?? ''"
+          @change="put('vertical', $event)"
+        >
+          <option value="">Beside its paragraph</option>
+          <option value="top">Top of the text</option>
+          <option value="bottom">Bottom of the text</option>
+          <option v-if="kept(picture.vertical)" value="kept">As in the file</option>
+        </select></label
+      >
+      <p v-if="picture.wrap">The words go around it in the Word and PDF copy. Open PDF preview to see it.</p>
+      <button type="button" class="btn" :disabled="disabled" @click="emit('caption')">Add caption</button>
+      <button v-if="!picture.original" type="button" class="btn" :disabled="disabled" @click="editing = picture">
+        Crop and compress
+      </button>
+      <p v-else>This picture is from the file and keeps its full quality. A smaller copy is shown here.</p>
     </details>
     <Teleport to="body">
       <PictureEdit v-if="editing" :load="load" :apply="apply" @close="editing = undefined" />
@@ -144,9 +227,10 @@ details {
   visibility: hidden;
   padding: 4px 8px;
   font: 12px var(--font);
-  color: #1a1d24;
-  background: #ffffff;
-  border: 1px solid #d5dce3;
+  /* The paper is always light, but these are tools of the window. */
+  color: var(--ink);
+  background: var(--panel);
+  border: 1px solid var(--line);
   border-radius: 8px;
   box-shadow: 0 4px 16px rgb(21 40 33 / 14%);
 }
@@ -157,6 +241,10 @@ details[open] {
 figure:hover .grip,
 figure:focus-within .grip {
   opacity: 1;
+}
+details p {
+  max-width: 300px;
+  margin: 8px 0;
 }
 summary {
   cursor: pointer;

@@ -48,6 +48,21 @@ export interface Edge {
   kept: boolean;
   shown?: string;
 }
+/** What a file says about itself beside its text. `custom` counts details of other programs. */
+export interface About {
+  title: string;
+  subject: string;
+  author: string;
+  keywords: string;
+  category: string;
+  remarks: string;
+  changedBy: string;
+  company: string;
+  manager: string;
+  custom: number;
+}
+/** New looks of the paragraph styles, by heading level. 0 is the usual text. */
+export type Styling = Record<number, Appearance>;
 /** What holds for all pages. */
 export interface Book {
   color?: string | undefined;
@@ -68,6 +83,8 @@ export interface Block {
   /** The pages of the last section and of the whole document live on block zero, to share undo and previews. */
   paper?: Paper;
   book?: Book;
+  about?: About;
+  styling?: Styling;
   text: string;
   locked: boolean;
   hidden?: boolean;
@@ -82,6 +99,8 @@ export interface Block {
   comment?: string;
   author?: string;
 }
+/** The first block holds these for the whole document. */
+export const wholeDocument = ['paper', 'book', 'about', 'styling'] as const;
 export interface BorderLook {
   widthPt: number;
   color: string;
@@ -154,6 +173,8 @@ export interface BlockLook {
   alone?: boolean;
   /** It is no paragraph but a table, or a box such as a cover page. A section can only end behind it. */
   apart?: boolean;
+  /** Something of the block before it, such as a bookmark, goes on here. */
+  tied?: boolean;
 }
 export interface PageLook {
   widthPt: number;
@@ -173,6 +194,7 @@ export interface Visuals {
 export interface Review {
   setup?: Paper;
   book?: Book;
+  about?: About;
   blocks: Block[];
   revision: string;
   comments: boolean;

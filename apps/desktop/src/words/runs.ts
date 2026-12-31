@@ -155,8 +155,7 @@ export function split(b: Block, at: number): [Block, Block] {
   const other = beside(b);
   if (!at && b.text) {
     const kept = { ...b, format: { ...b.format, pageBreak: undefined } };
-    delete kept.paper;
-    delete kept.book;
+    for (const key of ['paper', 'book', 'about', 'styling'] as const) delete kept[key];
     return [b.runs?.length ? assemble(other, []) : other, kept];
   }
   const right: Block = { ...other, text: b.text.slice(at), format: { ...b.format, pageBreak: undefined } };
