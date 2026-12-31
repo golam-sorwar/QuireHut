@@ -71,7 +71,7 @@ pub(super) fn is_project(name: &str, bytes: &[u8]) -> bool {
     attachments::plain_name(name)
         && name.to_ascii_lowercase().ends_with(".api.json")
         && bytes.len() <= PROJECT
-        && serde_json::from_slice::<ApiProject>(bytes).is_ok_and(|p| p.check_storage().is_ok())
+        && serde_json::from_slice::<ApiProject>(bytes).is_ok_and(|p| p.check_opening().is_ok())
 }
 
 /// The same limits and revision checks apply to the preview and the bytes that enter the ZIP.

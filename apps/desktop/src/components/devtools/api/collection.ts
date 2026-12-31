@@ -37,7 +37,7 @@ export function appendRequests(
     ],
   };
   const combined = { ...project, ...additions, format: projectFormat };
-  const problem = projectProblem(combined, secrets);
+  const problem = projectProblem(combined, secrets, true);
   if (problem) return problem;
   if (new TextEncoder().encode(JSON.stringify(serializable(combined), null, 2)).length > 4 << 20)
     return 'The combined project is too large. Keep it under 4 MiB or import separately.';

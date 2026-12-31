@@ -8,6 +8,7 @@ import {
   snippets,
   type Secrets,
 } from '@/components/devtools/api/request';
+import { conversationProblem, savedConversation } from '@/components/devtools/api/conversation';
 import type { ApiField } from '@/bindings/ApiField';
 
 const marker = 'synthetic-key-for-session';
@@ -110,4 +111,36 @@ it('encodes GraphQL as JSON without retaining interpolated credentials', () => {
   expect(JSON.parse(get().preview.body)).toEqual({ query: 'query { person(id: 42) { name } }', variables: { count: 3 } });
   expect(get().request.headers.find((h) => h.name === 'Content-Type')?.value).toBe('application/json');
   expect(serializable(p).requests[0]?.body).toContain('{{id}}');
+});
+
+it('never saves a sign-in token under an ordinary name, and still opens an older project that holds one', () => {
+  const token = ['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiIxIn0', 'c2lnbmF0dXJl'].join('.');
+  const { p, request } = setup();
+  const withHeader = (value: string) => {
+    request.headers = [{ kind: 'plain', name: 'Sec-WebSocket-Protocol', value }];
+    return p;
+  };
+  for (const value of [token, `bearer, ${token}`, `Bearer,${token}`, `graphql-ws, ${token}`, 'bearer, s3cr3tSyntheticOnly99']) {
+    expect(projectProblem(withHeader(value)), value).toContain('Look at request 1.');
+    expect(projectProblem(p, [], true), value).toBe('');
+    const { conversation } = savedConversation(
+      'Live',
+      'ws',
+      { address: 'ws://localhost/', headers: request.headers, query: '', variables: '' },
+      [],
+      [],
+    );
+    expect(conversationProblem(blankProject(), conversation, []), value).toContain('Remove secret values');
+  }
+  for (const value of [
+    'bearer, graphql-transport-ws',
+    'graphql-ws, v12.stomp',
+    'bearer, {{token}}',
+    'eyJpZCI6MTIzNDU2fQ==',
+    '1.24.3',
+    '2026-01-05T10:30:00.000Z',
+    '3f2504e0-4f89-41d3-9a0c-0305e82c3301',
+    'https://example.com/a.b.c?page=2',
+  ])
+    expect(projectProblem(withHeader(value)), value).toBe('');
 });

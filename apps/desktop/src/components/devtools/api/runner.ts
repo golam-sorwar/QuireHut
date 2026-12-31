@@ -199,7 +199,7 @@ export function reviewRun(
   fresh = false,
 ) {
   limits(rows, indices, 1);
-  const issue = projectProblem(project, secrets);
+  const issue = projectProblem(project, secrets, true);
   if (issue) throw Error(issue);
   const env = project.environments[environment]!;
   const conflict = 'Choose a different name for existing variables, columns or captures, or turn off fresh values.';

@@ -78,7 +78,7 @@ export function projectFile(
       const source = await readDraft();
       if (closed) return;
       if (source) {
-        if (projectProblem(source)) throw new Error();
+        if (projectProblem(source, [], true)) throw new Error();
         recovery.value = serializable(source);
       }
       ready = true;

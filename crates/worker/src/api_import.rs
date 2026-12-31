@@ -337,7 +337,8 @@ impl Import {
                 tables: vec![],
             },
         };
-        project.check_storage()?;
+        // A token that is still there keeps the project from being saved, not from being looked at.
+        project.check_opening()?;
         if serde_json::to_vec(&project).map_err(|_| invalid())?.len() > 4 << 20 {
             return Err(invalid());
         }

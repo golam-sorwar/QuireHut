@@ -221,7 +221,7 @@ async function apply(action: Change, recent?: OpenedFile) {
         failure.value = 'This request is not in the saved project.';
         return;
       }
-      const secret = secretProblem(source);
+      const secret = secretProblem(source, [], true);
       if (secret) {
         await call('apiStudio', { ask: { act: 'closeProject', handle: picked.handle } });
         failure.value =
