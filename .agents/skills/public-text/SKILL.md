@@ -29,7 +29,7 @@ Every page tells one story. Use these texts exactly, so that adding a tool never
 
 - **Headline:** One free app for everyday files
 - **Description:** Edit PDFs, shrink photos, compare spreadsheets and trim videos in one free app for Windows, Mac and Linux.
-- **The three promises:** the full form stands at the top of this file. It goes in the README, the home page, the privacy page and Settings. The short form is for lists, badges and footers: Works offline by default · Originals stay safe · Honest about limits. Keep the order.
+- **The three promises:** the full form stands at the top of [AGENTS.md](../../../AGENTS.md). It goes in the README, the home page, the privacy page and Settings. The short form is for lists, badges and footers: Works offline by default · Originals stay safe · Honest about limits. Keep the order.
 - **Connection labels:** every tool has exactly one, taken from what its code does. Never invent a fourth.
   1. **On this computer:** needs no connection.
   2. **Connects when you ask:** connecting is part of its job. It says where before it connects.

@@ -1,110 +1,174 @@
 #!/usr/bin/env node
 // The check while you work: `node scripts/check.mjs`. It compiles and lints what you changed and runs no tests.
 //
-//   node scripts/check.mjs [--push]
+//   node scripts/check.mjs [--push | --tests | --all] [--base HEAD]
 //
-// --push also reads the code of the tests, so that a changed function cannot break them unnoticed.
+// --push   also reads the code of the tests, so that a changed function cannot break them unnoticed.
+// --tests  the same, and then runs the tests that are nearest to the change, as scripts/affected.mjs names them.
+// --all    everything for the end of a job, for the whole repository. Browser workflows run last.
+// --base   compares with another commit than the one where this branch left main. HEAD is what is not committed.
+//
 // It prints one line for each step and only the first error of a step. The complete output stays in a file.
-import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { stripVTControlCharacters } from 'node:util';
+import { parseArgs, stripVTControlCharacters } from 'node:util';
+import { affected, changedFiles, hasHeif, hasNextest, machine } from './affected.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const page = join(root, 'apps/desktop');
-const options = process.argv.slice(2);
-if (options.some((o) => o !== '--push')) {
-  console.error('Usage: node scripts/check.mjs [--push]');
+const flag = { type: 'boolean', default: false };
+let values;
+try {
+  ({ values } = parseArgs({ options: { push: flag, tests: flag, all: flag, base: { type: 'string' } } }));
+  if ([values.push, values.tests, values.all].filter(Boolean).length > 1) throw new Error('Choose one of them.');
+} catch (e) {
+  console.error(`${e.message}\nUsage: node scripts/check.mjs [--push | --tests | --all] [--base HEAD]`);
   process.exit(1);
 }
-const push = options.includes('--push');
-
-const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
-const list = (text) => text.split('\0').filter(Boolean);
-let base = 'HEAD';
-try {
-  base = git('merge-base', 'HEAD', 'origin/main').trim();
-} catch {
-  // A copy without the main branch compares with its last commit.
-}
-const changed = [
-  ...new Set([
-    ...list(git('diff', '--name-only', '--diff-filter=d', '-z', base)),
-    ...list(git('ls-files', '--others', '--exclude-standard', '-z')),
-  ]),
-];
+const { all, tests } = values;
+const { files: changed, note } = changedFiles(root, values.base);
+if (note) console.log(`note  ${note}`);
 
 const has = (library) => spawnSync('pkg-config', ['--exists', library]).status === 0;
-const steps = [['Rules', 'node', ['scripts/rules.mjs'], root]];
+const touched = (pattern) => all || changed.some((f) => pattern.test(f));
+const tool = (name) => join(page, 'node_modules', name);
+/** Quick steps start together. The slow ones of a group do too, where there is memory for it. */
+const quick = [['Rules', 'node', ['scripts/rules.mjs'], root]];
+const slow = [];
+const later = [];
 
-if (changed.some((f) => /\.rs$|(^|\/)Cargo\.(toml|lock)$|^\.cargo\/|^apps\/desktop\/src-tauri\/.*\.json$/.test(f))) {
+if (touched(/^(AGENTS|CLAUDE|GEMINI|CONTRIBUTING)\.md$|^\.(agents|claude)\/|^\.github\/copilot/))
+  quick.push(['Agent guide', 'node', ['scripts/check-agent-docs.mjs'], root]);
+
+if (touched(/\.rs$|(^|\/)Cargo\.(toml|lock)$|^\.cargo\/|^apps\/desktop\/src-tauri\/.*\.json$/)) {
   // Lints differ between versions of Rust. Use the one that GitHub uses. Another version only reports what does not compile.
   const pinned = /rustup toolchain install (\d+\.\d+\.\d+)/.exec(
     readFileSync(join(root, '.github/workflows/ci.yml'), 'utf8'),
   )?.[1];
-  const ready = pinned && spawnSync('rustup', ['which', '--toolchain', pinned, 'cargo-clippy']).status === 0;
-  const rust = ready ? [`+${pinned}`] : [];
+  const said = (command, args) => spawnSync(command, args, { cwd: root, encoding: 'utf8' }).stdout ?? '';
+  const same = pinned && said('rustc', ['--version']).startsWith(`rustc ${pinned} `);
+  const ready = same || (pinned && spawnSync('rustup', ['which', '--toolchain', pinned, 'cargo-clippy']).status === 0);
+  const rust = ready && !same ? [`+${pinned}`] : [];
   if (pinned && !ready)
     console.log(
       `note  GitHub uses Rust ${pinned}. To get the same lints: rustup toolchain install ${pinned} --component clippy,rustfmt`,
     );
-  steps.push(['Rust format', 'cargo', [...rust, 'fmt', '--check'], root]);
+  quick.push(['Rust format', 'cargo', [...rust, 'fmt', '--check'], root]);
   // One set of features for the whole workspace, as in .cargo/config.toml. Checking a package alone compiles its libraries again.
   const lint = ['clippy', '--locked', '--workspace', '--message-format=short'];
-  if (push) lint.push('--all-targets');
-  if (has('libheif')) lint.push('--features', 'ff-worker/heif');
+  if (values.push || tests || all) lint.push('--all-targets');
+  if (hasHeif()) lint.push('--features', 'ff-worker/heif');
   if (process.platform === 'linux' && !has('webkit2gtk-4.1')) {
     lint.push('--exclude', 'quirehut-desktop');
     console.log('note  The window is left out, because WebKitGTK is not installed here.');
   }
   // The window is compiled with the built page. An empty folder is enough to read its code.
   mkdirSync(join(page, 'dist'), { recursive: true });
-  steps.push(['Rust', 'cargo', [...rust, ...lint, ...(ready ? ['--', '-D', 'warnings'] : [])], root]);
+  slow.push(['Rust', 'cargo', [...rust, ...lint, ...(ready ? ['--', '-D', 'warnings'] : [])], root]);
 }
 
 const own = changed
-  .filter((f) => /^apps\/desktop\/(src|tests)\/.*\.(ts|vue|css|html)$/.test(f))
+  .filter((f) => /^apps\/desktop\/(src|tests)\/.*\.(ts|vue|css|html)$/.test(f) && existsSync(join(root, f)))
   .map((f) => f.slice('apps/desktop/'.length));
 if (
-  own.length ||
-  changed.some((f) => /^apps\/desktop\/(package\.json|pnpm-lock\.yaml|tsconfig\.json|vite\.config\.ts)$/.test(f))
+  touched(
+    /^apps\/desktop\/((src|tests)\/.*\.(ts|vue|css|html|json)|package\.json|pnpm-lock\.yaml|tsconfig\.json|vite\.config\.ts)$/,
+  )
 ) {
-  if (existsSync(join(page, 'node_modules'))) {
-    const tool = (name) => join(page, 'node_modules', name);
-    if (own.length) steps.push(['Page format', 'node', [tool('prettier/bin/prettier.cjs'), '--check', ...own], page]);
-    steps.push(['Page types', 'node', ['--max-old-space-size=4096', tool('vue-tsc/bin/vue-tsc.js'), '--noEmit'], page]);
-  } else {
+  if (!existsSync(join(page, 'node_modules'))) {
     console.error('The page needs its packages first: cd apps/desktop && pnpm install --frozen-lockfile');
     process.exit(1);
   }
+  const styled = all ? ['src', 'tests'] : own;
+  if (styled.length) quick.push(['Page format', 'node', [tool('prettier/bin/prettier.cjs'), '--check', ...styled], page]);
+  // What was read before is kept beside the packages, so an unchanged file is not read again.
+  const kept = ['--incremental', '--tsBuildInfoFile', 'node_modules/.cache/types.tsbuildinfo'];
+  const types = ['--max-old-space-size=4096', tool('vue-tsc/bin/vue-tsc.js'), '--noEmit', ...(all ? [] : kept)];
+  slow.push(['Page types', 'node', types, page]);
 }
 
-for (const [name, command, args, cwd] of steps) {
-  const began = Date.now();
-  const run = spawnSync(command, args, { cwd, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
-  const seconds = ((Date.now() - began) / 1000).toFixed(1);
-  if (run.status === 0) {
-    console.log(`ok    ${name}  ${seconds} s`);
-    continue;
-  }
-  const all = stripVTControlCharacters(run.error ? run.error.message : `${run.stdout}${run.stderr}`);
-  const log = join(mkdtempSync(join(tmpdir(), 'quirehut-check-')), 'output.txt');
-  writeFileSync(log, all);
-  const lines = all.split(/\r?\n/).filter((l) => l.trim());
-  const first = Math.max(
-    0,
-    lines.findIndex((l) => /\berror(?:\[\w+\])?:|error TS\d|^Diff in |^\[warn\]|^- /.test(l)),
+if (all) {
+  quick.push(['Notices', 'node', ['scripts/notices.mjs', '--check'], root]);
+  later.push(
+    ['Lints for other systems', 'node', ['scripts/platform-clippy.mjs', '--other-systems'], root],
+    ['Scripts', 'node', ['--test', '.github/*.test.mjs', 'tests/fixtures/*.test.mjs'], root],
+    ['Page build', 'node', [tool('vite/bin/vite.js'), 'build'], page],
+    process.platform === 'win32'
+      ? ['Build and tests', 'cmd', ['/c', 'scripts\\test.cmd'], root]
+      : ['Build and tests', 'sh', ['scripts/test.sh'], root],
+    ['Browser workflows', 'node', ['tests/ui/run.mjs'], root],
   );
-  console.error(`FAIL  ${name}  ${seconds} s`);
-  console.error(
-    lines
-      .slice(first, first + 12)
-      .map((l) => l.slice(0, 300))
-      .join('\n'),
-  );
-  console.error(`Everything: ${log}`);
-  process.exit(1);
+} else if (tests) {
+  const { light, heavy, notes, flows } = affected(root, changed, { nextest: hasNextest(), heif: hasHeif() });
+  const again = /^(cargo fmt|pnpm exec prettier|pnpm exec vue-tsc|node scripts\/rules)/;
+  for (const { run, cwd } of [...light, ...heavy])
+    if (!again.test(run.join(' ')))
+      later.push([`Tests: ${run.join(' ').slice(0, 90)}`, run[0], run.slice(1), join(root, cwd ?? '')]);
+  // A workflow drives the programs and the page that were built last.
+  if (flows.length)
+    later.push(
+      ['Programs', 'cargo', ['build', '--locked', '--workspace', ...(hasHeif() ? ['--features', 'ff-worker/heif'] : [])], root],
+      ['Page build', 'node', [tool('vite/bin/vite.js'), 'build'], page],
+      ['Workflows', 'node', ['tests/ui/run.mjs', ...flows], root],
+    );
+  for (const n of notes.filter((n) => !n.startsWith('After cargo all'))) console.log(`note  ${n}`);
 }
-console.log(`Checked ${changed.length} changed file(s). No tests ran.`);
+
+// One heavy job at a time for every checkout and agent, where memory is short. The queue starts this program again.
+if (slow.length + later.length && machine.shared && !process.env.QHEAVY_HELD) {
+  const { status } = spawnSync('bash', [join(root, 'scripts/heavy'), process.execPath, ...process.argv.slice(1)], {
+    stdio: 'inherit',
+  });
+  process.exit(status ?? 1);
+}
+
+const logs = mkdtempSync(join(tmpdir(), 'quirehut-check-'));
+let failed = 0;
+function step([name, command, args, cwd], index) {
+  const began = Date.now();
+  return new Promise((done) => {
+    const parts = [];
+    const child = spawn(command, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+    child.stdout.on('data', (b) => parts.push(b));
+    child.stderr.on('data', (b) => parts.push(b));
+    child.on('error', (e) => parts.push(Buffer.from(`error: ${e.message}\n`)));
+    child.on('close', (code) => {
+      const seconds = ((Date.now() - began) / 1000).toFixed(1);
+      if (code === 0) {
+        console.log(`ok    ${name}  ${seconds} s`);
+        return done();
+      }
+      failed++;
+      const text = stripVTControlCharacters(Buffer.concat(parts).toString());
+      const log = join(logs, `${index}-${name.replace(/\W+/g, '-').slice(0, 40)}.txt`);
+      writeFileSync(log, text);
+      const lines = text.split(/\r?\n/).filter((l) => l.trim());
+      const at = lines.findIndex((l) =>
+        /\berror(?:\[\w+\])?:|error TS\d|^Diff in |^\[warn\]|^- |panicked at|^\s*(FAIL|✖|not ok)\b/.test(l),
+      );
+      // Without a line that looks like an error, the end says most.
+      const shown = at < 0 ? lines.slice(-12) : lines.slice(at, at + 12);
+      console.error(`FAIL  ${name}  ${seconds} s\n${shown.map((l) => l.slice(0, 300)).join('\n')}\nEverything: ${log}`);
+      done();
+    });
+  });
+}
+async function run(steps, together) {
+  if (failed) return;
+  if (together) await Promise.all(steps.map(step));
+  else for (const s of steps) if (!failed) await step(s, steps.indexOf(s));
+}
+
+await run(quick, true);
+await run(slow, !machine.small);
+await run(later, false);
+if (failed) process.exit(1);
+rmSync(logs, { recursive: true, force: true });
+console.log(
+  all
+    ? 'The complete local checks passed. They say nothing about other systems.'
+    : `Checked ${changed.length} changed file(s). ${tests ? 'The nearest tests ran, not the complete set.' : 'No tests ran.'}`,
+);

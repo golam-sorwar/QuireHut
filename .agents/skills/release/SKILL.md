@@ -10,17 +10,12 @@ description: The complete checks, the way from a finished change to a merged pul
 Run this before the pull request leaves draft:
 
 ```sh
-cargo fmt --check
-cargo check-all                                      # lints, warnings are errors
-node scripts/platform-clippy.mjs                     # lints for this and other systems, before the tests
-scripts/test.sh                                      # builds, then every Rust and page test
-(cd apps/desktop && pnpm format:check && pnpm build)
-node tests/ui/run.mjs                                # after a change to the page or an operation
-node scripts/notices.mjs --check                     # after a change to dependencies
-node scripts/rules.mjs                               # the rules that a program can check
+node scripts/check.mjs --all
 ```
 
-`scripts/platform-clippy.mjs` lints the whole workspace on this system and the five portable crates written only in Rust (`ff-core`, `ff-resize`, `ff-translate`, `ff-export`, `ff-jobs`) for `aarch64-apple-darwin`, `x86_64-apple-darwin` and `x86_64-pc-windows-msvc`. Install the missing targets with `rustup target add aarch64-apple-darwin x86_64-apple-darwin x86_64-pc-windows-msvc`; a missing target fails the check. It keeps its build in `target/platform-clippy` of this checkout, so another checkout cannot supply old results. CI passes `--other-systems`, because its Linux lint job has read the whole workspace for Linux in the step before. Run it without that option. It does not replace the Clippy checks that CI runs natively on each system for crates with C or Objective-C code.
+It stops after the first group with an error. Its steps are rules, formats and notices, then lints and types, then the lints for other systems, the tests of the scripts, the page build, `scripts/test.sh` with every Rust and page test, and `node tests/ui/run.mjs` with every workflow. After a repair, repeat only the step that failed, and the complete set once at the end. Tests with random edits run fewer rounds here than in **ci**. `FF_ROUNDS=full` gives the same number.
+
+`scripts/platform-clippy.mjs` lints the whole workspace on this system and the five portable crates written only in Rust (`ff-core`, `ff-resize`, `ff-translate`, `ff-export`, `ff-jobs`) for `aarch64-apple-darwin`, `x86_64-apple-darwin` and `x86_64-pc-windows-msvc`. Install the missing targets with `rustup target add aarch64-apple-darwin x86_64-apple-darwin x86_64-pc-windows-msvc`; a missing target fails the check. It keeps its build in `target/platform-clippy` of this checkout, so another checkout cannot supply old results. `check.mjs` and CI pass `--other-systems`, because they have just read the whole workspace for this system. It does not replace the Clippy checks that CI runs natively on each system for crates with C or Objective-C code.
 
 Report what you ran and what happened. If something failed or was not run, say so. Passing on Linux says nothing about macOS or Windows; only the **ci** and **release** workflows do.
 

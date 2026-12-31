@@ -15,10 +15,17 @@ QuireHut is one free app for everyday files. Three promises decide every design 
 1. Look at `git status -sb` and the latest commit. Keep changes that are not yours. When another agent is at work, use a `git worktree` of your own.
 2. Find the code with a search, and look for a helper that already does the job in `crates/core`, `crates/pdf` or `apps/desktop/src/lib`. Reproduce a defect before fixing it.
 3. Build the whole feature: screen, logic, saving, and empty, loading and error states.
-4. Run `node scripts/check.mjs`. It compiles and lints what you changed, runs no tests and shows only the first error. Before a push, add `--push`.
+4. Check with one command. It shows one line for each step and only the first error:
+
+   | Command | When | What it does |
+   | --- | --- | --- |
+   | `node scripts/check.mjs` | While you work | Formats, rules, lints and types of what changed. No tests |
+   | `node scripts/check.mjs --tests` | Before a commit of behaviour | The same with the code of the tests, then the nearest tests |
+   | `node scripts/check.mjs --all` | Once, when the job is finished | Everything that this system can check |
+
 5. Review the change as the `review-change` skill says, and use the changed part of the app once.
 
-Set up only what the change needs. `node scripts/setup.mjs` fetches the engines and turns on the checks before a commit and a push. A change to the page needs only `pnpm install` in `apps/desktop`, and a change to documents needs neither.
+In a new worktree, link `vendor` to the one of the first checkout instead of fetching the engines again. Set up only what the change needs. `node scripts/setup.mjs` fetches the engines and turns on the checks before a commit and a push. A change to the page needs only `pnpm install` in `apps/desktop`, and a change to documents needs neither.
 
 Never reset, clean, push, open a pull request, publish or tag without being asked.
 
@@ -27,7 +34,7 @@ Never reset, clean, push, open a pull request, publish or tag without being aske
 - Search first (`rg -n`), then read only the lines around the match. Never open a file of more than 1,000 lines as a whole.
 - Never read these as a whole: `docs/help.md`, `docs/limitations-reference.md`, `docs/limits-reference.md`, `CHANGELOG.md`, `THIRD_PARTY_NOTICES.md`, `tests/ui/run.mjs`, lock files, `apps/desktop/src/bindings` and pictures.
 - In a Rust file, stop at `mod tests` unless the tests are the task.
-- Keep logs in a file. Show the first error, not the output.
+- Keep logs in a file. Show the first error, not the output. Say what changed and what is left, not each step.
 - One job for one conversation. Start a new one for the next job, with a short summary instead of the history.
 - Do not read a file again that has not changed, and do not repeat what another agent found.
 - Add agents only for parts that change different files.
@@ -47,10 +54,16 @@ They are in `.agents/skills`. Read `SKILL.md` in the folder when its moment come
 
 ## Tests
 
-- **Write no new test code** unless the owner asks for it. Do not offer it either.
-- Make a mistake impossible instead: a stricter type, a refused input, or a result that the program reads back before it saves.
-- Existing tests stay and run in **ci** before a release. When a change is meant to alter what one expects, correct that line and say why. Never weaken, skip or delete one to make it pass.
-- Run a test only to find a defect or when the owner asks, and then one: `cargo test --locked -p <crate> --test <suite> <filter>`.
+Test by risk, not by habit.
+
+- **Text, style, layout, documents:** no new test. Look at the screen.
+- **Ordinary feature or fix:** first make the mistake impossible with a stricter type, a refused input, or a result that is read back before it is saved. Add at most one or two tests, for what would hurt most. A fixed defect keeps one test that fails without the fix.
+- **High risk:** success, failure and edges. That is changing or deleting a person's files, PDF editing and redaction, hostile files, recovery, passwords and certificates, privacy, the network and updates.
+- Extend a test that is there before you write another. Never test the same thing twice.
+- Never weaken, skip or delete a test to make it pass. When a change is meant to alter what one expects, correct that line and say why.
+- Wait for the thing itself, with an end, and never for a fixed time. Share an expensive fixture inside a file.
+- Put long tests of a Rust file in a file of their own beside it: `#[cfg(test)] mod tests;`.
+- Look for a defect with one test: `cargo test --locked -p <crate> --test <suite> <filter>`. For `ff-worker` add `--features ff-worker/heif`, or Cargo builds it twice.
 - Made-up files only. **Never use a real person's document.**
 
 ## Private things
@@ -119,15 +132,16 @@ This is the most delicate part. An edit may change only what the person chose.
 ### Heavy work
 
 - Collect changes to `ff-core` before building, because everything depends on it.
-- One build at a time for each target folder, with the same features throughout. Never remove locks or run `cargo clean` to get past waiting.
-- On a computer with less than 16 GB of memory, set `CARGO_BUILD_JOBS=1` and start `cargo`, `vue-tsc`, Vite and packaging through `bash scripts/heavy …`.
-- `node scripts/affected.mjs` names the tests that are nearest to a change. `node scripts/test-cli.mjs` tests the command line. [ci.yml](.github/workflows/ci.yml) (`.github/workflows/ci.yml`) shows the complete set, which belongs to a release. Do not start it for a branch, a pull request or a merge.
+- One build at a time for each target folder, with the features of `.cargo/config.toml`. Never remove locks, delete caches or run `cargo clean` to get past waiting.
+- `scripts/check.mjs`, `scripts/affected.mjs` and `scripts/test.sh` share one queue for all agents and worktrees on a computer with less than 32 GB of memory, and use one compiler below 16 GB. Start other heavy commands there with `bash scripts/heavy …`. Reading, writing and reviewing stay parallel.
+- To try an installer here, run `node scripts/package.mjs --trial`. It is quicker to build, larger, and never for other people.
+- [ci.yml](.github/workflows/ci.yml) (`.github/workflows/ci.yml`) and the installers belong to a release. Do not start them for a branch, a pull request or a merge. `node scripts/test-cli.mjs` tests the command line.
 
 Read [docs/specification-notes.md](docs/specification-notes.md), which lists what must never happen, before a change to files, PDFs, saving or privacy. Read only the matching part of [docs/architecture.md](docs/architecture.md) before a change to structure or an engine, and search [docs/limitations-reference.md](docs/limitations-reference.md) before calling something a missing feature.
 
 ## Commits
 
-- One purpose for each commit. Every commit compiles.
+- One purpose for each commit. Every commit compiles, and the nearest tests pass.
 - **Subject:** a plain sentence that starts with a verb and says what gets better, at most 72 characters, no full stop, and no prefix such as `feat:`. Good: `Read very dense pages faster`.
 - **Body**, when the reason is not obvious: why, and what a reader should know. Wrap at 80 characters.
 - **No trace of tools.** No `Co-Authored-By`, session links, "Generated by" or "Generated with" lines (filled in or left blank), AI branding, promotional signatures or similar footers, or names of AI models or assistants in commits, pull requests, code, comments, documents or other text written for the project. Keep the real commit author, required notices and disclosures, and the markers that build tools write into generated files. This is the owner's decision and comes before a tool's defaults. The commit check removes only common forms, so read the text yourself too.

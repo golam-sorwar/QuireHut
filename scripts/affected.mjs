@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 // Names the narrowest local checks for the files you changed: `node scripts/affected.mjs`. With --run it also runs them.
 // It is a help while you work, never evidence for a release, and it does not decide what CI runs.
+// scripts/check.mjs --tests runs the same tests after it has read the code.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { totalmem } from 'node:os';
+import { availableParallelism, totalmem } from 'node:os';
 import { dirname, join, posix, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -69,6 +70,7 @@ function rustPackages(root, read) {
       name,
       sources,
       targets: targets.map(([flag, first]) => ({ flag, files: modules(first, read, known) })),
+      bottom: !/^ff-\w+\s*=\s*\{\s*path/m.test(manifest),
       suites: suites.map((first) => ({ name: posix.basename(first, '.rs'), files: [...modules(first, read, known).keys()] })),
     };
   });
@@ -83,22 +85,66 @@ class Chosen {
     if (!this.units.has(flag)) this.units.set(flag, new Set());
     this.units.get(flag).add(filter);
   }
-  commands(name, threads) {
-    const cargo = ['cargo', 'test', '--locked', '-p', name];
-    if (this.all) return [[...cargo, ...(threads ? ['--', threads] : [])]];
-    const list = [];
-    for (const [flag, filters] of this.units) {
-      // A filter that is part of another one adds nothing.
-      const kept = filters.has('')
-        ? []
-        : [...filters].filter((f) => ![...filters].some((g) => g !== f && f.startsWith(g))).sort();
-      const rest = [...kept, ...(threads ? [threads] : [])];
-      list.push([...cargo, ...flag.split(' '), ...(rest.length ? ['--', ...rest] : [])]);
-    }
-    if (this.suites.size)
-      list.push([...cargo, ...[...this.suites].sort().flatMap((s) => ['--test', s]), ...(threads ? ['--', threads] : [])]);
+  /** For Cargo alone: one command for each target that needs other filters. */
+  commands(name, { small, heif }) {
+    const threads = small ? ['--test-threads=1'] : [];
+    // Only the worker has the feature that .cargo/config.toml turns on. Cargo refuses it for other packages.
+    const cargo = ['cargo', 'test', '--locked', '-p', name, ...(heif && name === 'ff-worker' ? HEIF : [])];
+    const command = (flags, filters = []) => {
+      const words = [...filters, ...threads];
+      return [...cargo, ...flags, ...(words.length ? ['--', ...words] : [])];
+    };
+    if (this.all) return [command([])];
+    const list = [...this.units].map(([flag, filters]) => command(flag.split(' '), widest(filters)));
+    if (this.suites.size) list.push(command([...this.suites].sort().flatMap((s) => ['--test', s])));
     return list;
   }
+  /** For nextest: the targets to build, and which of their tests to run. */
+  wanted(p) {
+    const units = this.all ? new Map(p.targets.map(({ flag }) => [flag, new Set([''])])) : this.units;
+    const suites = this.all ? p.suites.map((s) => s.name) : [...this.suites];
+    const own = `package(=${p.name})`;
+    return {
+      flags: [...[...units.keys()].map((f) => f.split(' ')), ...suites.sort().map((s) => ['--test', s])],
+      tests: [
+        ...[...units].map(([flag, filters]) => {
+          const names = widest(filters).map((f) => `test(/^${f}/)`);
+          return `(${own} & kind(${flag === '--lib' ? 'lib' : 'bin'})${names.length ? ` & (${names.join(' | ')})` : ''})`;
+        }),
+        ...(suites.length ? [`(${own} & (${suites.map((s) => `binary(=${s})`).join(' | ')}))`] : []),
+      ],
+    };
+  }
+}
+const HEIF = ['--features', 'ff-worker/heif'];
+/** A filter that is part of another one adds nothing, and none at all means every test. */
+const widest = (filters) =>
+  filters.has('') ? [] : [...filters].filter((f) => ![...filters].some((g) => g !== f && f.startsWith(g))).sort();
+
+/**
+ * One nextest run for all chosen packages. Cargo gives a library other features when it builds one package alone, and then
+ * compiles over a hundred of them again. The programs at the top use every library, so naming them too keeps what a build
+ * of the whole workspace left behind. The targets decide what is built, so the programs themselves are not.
+ */
+function together(chosen, packages, { small, heif }) {
+  const top = packages.filter((p) => p.name === 'ff-worker' || !p.targets.some((t) => t.flag === '--lib'));
+  // A package with none of ours below it has few libraries. Alone it is ready before the worker would be.
+  const alone = [...chosen.keys()].every((p) => p.bottom);
+  const names = new Set([...chosen.keys(), ...(alone ? [] : top)].map((p) => p.name));
+  const wanted = [...chosen].map(([p, c]) => c.wanted(p));
+  const flags = new Map(wanted.flatMap((w) => w.flags).map((f) => [f.join(' '), f]));
+  const which = [...[...names].flatMap((n) => ['-p', n]), ...(heif && names.has('ff-worker') ? HEIF : [])];
+  const run = [
+    'cargo',
+    'nextest',
+    'run',
+    '--config-file',
+    '.github/nextest.toml',
+    '--locked',
+    ...which,
+    ...[...flags.values()].flat(),
+  ];
+  return [...run, '--no-tests=pass', ...(small ? ['--test-threads=1'] : []), '-E', wanted.flatMap((w) => w.tests).join(' | ')];
 }
 
 function chooseRust(file, p, read, chosen) {
@@ -183,7 +229,18 @@ export function nearestTests(file, links) {
   return { tests, further };
 }
 
-export function affected(root, files, { small = totalmem() < 16 * 2 ** 30 } = {}) {
+/** Below 16 GB, one test and one compiler at a time. Below 32 GB, one heavy job at a time for all checkouts. */
+const SMALL = 15 * 2 ** 30;
+export const machine = {
+  small: totalmem() < SMALL,
+  shared: totalmem() < 2 * SMALL && process.platform !== 'win32' && !process.env.CI,
+  workers: totalmem() < SMALL ? 1 : Math.max(1, Math.min(4, Math.floor(availableParallelism() / 3))),
+};
+/** HEIC pictures need libheif here. A computer without it, such as one in the cloud, leaves them out as the Mac in CI does. */
+export const hasHeif = () => spawnSync('pkg-config', ['--exists', 'libheif']).status === 0;
+export const hasNextest = () => spawnSync('cargo', ['nextest', '--version'], { stdio: 'ignore' }).status === 0;
+
+export function affected(root, files, { small = machine.small, nextest = false, heif = true } = {}) {
   const cache = new Map();
   const read = (file) => {
     if (!cache.has(file)) cache.set(file, existsSync(join(root, file)) ? readFileSync(join(root, file), 'utf8') : '');
@@ -236,15 +293,21 @@ export function affected(root, files, { small = totalmem() < 16 * 2 ** 30 } = {}
   }
 
   const heavy = [];
-  const threads = small ? '--test-threads=1' : '';
-  for (const p of packages)
-    if (rust.has(p))
-      heavy.push(
-        ...rust
-          .get(p)
-          .commands(p.name, threads)
-          .map((run) => ({ run })),
-      );
+  if (nextest && rust.size) heavy.push({ run: together(rust, packages, { small, heif }) });
+  else
+    for (const p of packages)
+      if (rust.has(p))
+        heavy.push(
+          ...rust
+            .get(p)
+            .commands(p.name, { small, heif })
+            .map((run) => ({ run })),
+        );
+  // Nextest leaves examples in comments out.
+  if (nextest)
+    for (const p of rust.keys())
+      if (p.sources.some((f) => /^\s*\/\/[/!] ```(?!text|ignore)/m.test(read(f))))
+        heavy.push({ run: ['cargo', 'test', '--locked', '-p', p.name, '--doc'] });
   if (bindings)
     notes.push(
       'Types in src/bindings come from Rust. Never edit them: cargo test --locked -p ff-core -p ff-broker --lib writes them.',
@@ -280,21 +343,45 @@ export function affected(root, files, { small = totalmem() < 16 * 2 ** 30 } = {}
   for (const flow of [...flows].sort()) notes.push(`After cargo all and pnpm build: node tests/ui/run.mjs ${flow}`);
   if ([...rust.values()].some((c) => c.all || c.units.size))
     notes.push('Packages that use this code are tested at the end of the job: scripts/test.sh.');
-  return { light, heavy, notes: [...new Set(notes)] };
+  return { light, heavy, notes: [...new Set(notes)], flows: [...flows].sort() };
 }
 
+/**
+ * Every file that differs from where this branch left `base`: committed, staged, unstaged and new ones. A renamed file
+ * counts with both names, and a deleted one stays in the list. With `base` HEAD only what is not committed counts.
+ */
 export function changedFiles(root, base) {
   const git = (...args) =>
-    execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 64 << 20 })
-      .split('\0')
-      .filter(Boolean);
-  const from = base ? execFileSync('git', ['merge-base', base, 'HEAD'], { cwd: root, encoding: 'utf8' }).trim() : 'HEAD';
-  return [
+    execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 64 << 20, stdio: ['ignore', 'pipe', 'ignore'] });
+  const tried = (...args) => {
+    try {
+      return git(...args).trim();
+    } catch {
+      return '';
+    }
+  };
+  if (base && !tried('rev-parse', '--verify', '-q', `${base}^{commit}`)) throw new Error(`Git does not know ${base}.`);
+  const from = base ?? ['origin/main', 'main'].find((name) => tried('rev-parse', '--verify', '-q', `${name}^{commit}`));
+  let note = '';
+  let start = from && tried('merge-base', from, 'HEAD');
+  if (from && !start) {
+    // A shallow copy ends before the two meet. Comparing with the other side itself can only add files.
+    start = from;
+    note = `The history here does not reach where this branch left ${from}. Newer files of ${from} count as changed too.`;
+  } else if (!from) {
+    start = 'HEAD';
+    note = 'There is no main branch here to compare with. Only what is not committed was looked at.';
+  }
+  const list = (text) => text.split('\0').filter(Boolean);
+  const files = [
     ...new Set([
-      ...git('diff', '--name-only', '--no-renames', '-z', from),
-      ...git('ls-files', '--others', '--exclude-standard', '-z'),
+      ...list(git('diff', '--name-only', '--no-renames', '--ignore-submodules', '-z', start)),
+      // A file that was staged and then taken away again is in neither the working folder nor the last commit.
+      ...list(git('diff', '--cached', '--name-only', '--no-renames', '--ignore-submodules', '-z', start)),
+      ...list(git('ls-files', '--others', '--exclude-standard', '-z')),
     ]),
   ].sort();
+  return { files, note };
 }
 
 const shown = ({ run, cwd }, heavy) => {
@@ -309,20 +396,23 @@ function main() {
     options: { run: { type: 'boolean' }, base: { type: 'string' }, help: { type: 'boolean' } },
   });
   if (values.help) {
-    console.log('node scripts/affected.mjs [--run] [--base main] [file …]\nWithout files it takes what Git says you changed.');
+    console.log(
+      'node scripts/affected.mjs [--run] [--base HEAD] [file …]\nWithout files it takes what changed since this branch left main. --base HEAD takes only what is not committed.',
+    );
     return 0;
   }
   const root = resolve(dirname(process.argv[1]), '..');
-  const files = positionals.length
-    ? positionals.map((f) => relative(root, resolve(f)).split(sep).join('/'))
+  const { files, note } = positionals.length
+    ? { files: positionals.map((f) => relative(root, resolve(f)).split(sep).join('/')) }
     : changedFiles(root, values.base);
+  if (note) console.log(note);
   if (!files.length) {
     console.log('Nothing changed.');
     return 0;
   }
-  const { light, heavy, notes } = affected(root, files);
+  const { light, heavy, notes } = affected(root, files, { nextest: hasNextest(), heif: hasHeif() });
   // Quick checks go first, so a slip in the layout does not wait for a build.
-  const steps = [...light.map((s) => [s, false]), ...heavy.map((s) => [s, process.platform !== 'win32'])];
+  const steps = [...light.map((s) => [s, false]), ...heavy.map((s) => [s, machine.shared])];
   console.log(`${files.length} changed ${files.length === 1 ? 'file' : 'files'}. Checks for them:\n`);
   for (const step of steps) console.log(`  ${shown(...step)}`);
   if (notes.length) console.log(`\n${notes.map((n) => `- ${n}`).join('\n')}`);
@@ -331,12 +421,10 @@ function main() {
     console.error('\nOn Windows this only names the checks. Run them from the list above.');
     return 1;
   }
-  const env = { ...process.env };
-  if (totalmem() < 16 * 2 ** 30) env.CARGO_BUILD_JOBS ??= '1';
   for (const [step, queued] of steps) {
     console.log(`\n> ${shown(step, queued)}`);
     const [program, ...args] = queued ? ['bash', join(root, 'scripts/heavy'), ...step.run] : step.run;
-    const { status, error } = spawnSync(program, args, { cwd: join(root, step.cwd ?? ''), env, stdio: 'inherit' });
+    const { status, error } = spawnSync(program, args, { cwd: join(root, step.cwd ?? ''), stdio: 'inherit' });
     if (error || status) {
       console.error(`\nStopped at: ${shown(step, queued)}${error ? ` (${error.message})` : ''}`);
       return 1;

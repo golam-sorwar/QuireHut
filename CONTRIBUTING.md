@@ -28,7 +28,14 @@ You need Rust (stable), Node 26, pnpm 12 and NASM.
 | macOS 12 or later | Xcode command line tools, `brew install libheif nasm cmake meson pkgconf`; for tests `qpdf poppler openssl@3 tesseract tesseract-lang` and LibreOffice |
 | Windows 10 or later | Visual Studio Build Tools with the C++ workload, WebView2; for tests `qpdf poppler openssl tesseract` and LibreOffice |
 
-The tests also need Python 3 with `pip install python-docx python-pptx openpyxl pillow numpy`.
+The tests also need Python 3 with a few packages. `scripts/test.sh` finds them in `vendor/test-python`, or in an activated environment, and says so before it builds when they are missing:
+
+```sh
+python3 -m venv vendor/test-python
+vendor/test-python/bin/python3 -m pip install python-docx python-pptx openpyxl pillow numpy
+```
+
+`cargo install cargo-nextest --locked` is optional. With it the Rust tests run side by side.
 
 ```sh
 node scripts/setup.mjs                 # pinned PDF engine and background model
@@ -41,6 +48,10 @@ The video and sound engine is only needed to work on those tools and to build in
 
 Use [AGENTS.md](AGENTS.md) as the shared guide for human and AI-assisted changes. Claude Code and Gemini CLI import it. For tools without automatic discovery, include it explicitly.
 
+`node scripts/check.mjs` reads what you changed since your branch left `main`: formats, rules, lints and types. Add `--tests` to run the nearest tests too, or `--all` once at the end for everything that your system can check. It needs no private files and works in a fresh copy.
+
+A second worktree needs no second download. Link the engines of the first one: `ln -s /path/to/first/vendor vendor`.
+
 After setup run `node scripts/test-cli.mjs` on any platform. Add `--heif` when testing a libheif-enabled worker. The script runs both binaries with matching Cargo settings. Tests use synthetic inputs and check exit codes 0 (success), 1 (item failure) and 2 (invalid request). Password prompts require an interactive terminal. Never pass passwords as arguments.
 
 Run the local checks first, and keep the pull request a draft while you still change it. Once it is ready for review, GitHub runs only **Pull request checks**: the title, the repository rules, the scripts, formatting, the page tests and the website, on one Linux machine. The engine, the other systems and the installers are tested in full on the frozen commit of a release. Say in the pull request what you ran yourself and on which system.
@@ -52,9 +63,11 @@ The Office test uses Python isolated mode. Install packages in an activated virt
 | Task | macOS and Linux | Windows |
 | --- | --- | --- |
 | Run the application | `scripts/dev.sh` | `scripts\dev.cmd` |
+| Check what you changed | `node scripts/check.mjs` | `node scripts/check.mjs` |
 | Run every test | `scripts/test.sh` | `scripts\test.cmd` |
 | Try many random edits on a PDF | `cargo run -p ff-pdf --example stress file.pdf 1 100` | the same |
 | Build an installer | `node scripts/package.mjs` | `node scripts/package.mjs` |
+| Build an installer sooner, only to try it here | `node scripts/package.mjs --trial` | the same |
 
 `node tests/ui/run.mjs` drives complete workflows in Chromium against the real engine. It needs `apps/desktop/dist`, so run `pnpm build` first.
 

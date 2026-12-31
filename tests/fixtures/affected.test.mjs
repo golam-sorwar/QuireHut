@@ -1,9 +1,10 @@
 import { test } from 'node:test';
-import { deepEqual, ok } from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { deepEqual, match, ok } from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { affected } from '../../scripts/affected.mjs';
+import { affected, changedFiles } from '../../scripts/affected.mjs';
 
 function repository(t) {
   const root = mkdtempSync(join(tmpdir(), 'affected-'));
@@ -61,4 +62,73 @@ test('a page file runs its nearest tests, and a script the tests that name its p
   deepEqual(tests('apps/desktop/src/View.vue'), ['pnpm exec vitest run tests/view.test.ts']);
   deepEqual(tests('scripts/tool'), ['node --test tests/fixtures/tool.test.mjs']);
   ok(!tests('tests/fixtures/plain.test.mjs').join().includes('tool.test'));
+});
+
+test('one nextest run names the programs at the top, so that libraries keep their features', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'affected-next-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const files = {
+    'Cargo.toml': '[workspace]\nmembers = ["crates/low", "crates/pdf", "crates/worker", "crates/cli"]\n',
+    'crates/low/Cargo.toml': '[package]\nname = "ff-low"\n',
+    'crates/low/src/lib.rs': '#[test]\nfn a() {}\n',
+    'crates/pdf/Cargo.toml': '[package]\nname = "ff-pdf"\n[dependencies]\nff-low = { path = "../low" }\n',
+    'crates/pdf/src/lib.rs': '#[test]\nfn b() {}\n',
+    'crates/pdf/tests/pages.rs': '#[test]\nfn c() {}\n',
+    'crates/worker/Cargo.toml': '[package]\nname = "ff-worker"\n[dependencies]\nff-pdf = { path = "../pdf" }\n',
+    'crates/worker/src/lib.rs': '#[test]\nfn d() {}\n',
+    'crates/cli/Cargo.toml': '[package]\nname = "ff-cli"\n[dependencies]\nff-low = { path = "../low" }\n',
+    'crates/cli/src/main.rs': 'fn main() {}\n',
+  };
+  for (const [file, text] of Object.entries(files)) {
+    mkdirSync(join(root, dirname(file)), { recursive: true });
+    writeFileSync(join(root, file), text);
+  }
+  const run = (changed, more) => {
+    const { heavy } = affected(root, changed, { small: false, nextest: true, ...more });
+    return heavy.map((s) => s.run.slice(s.run.indexOf('--locked') + 1).join(' '));
+  };
+  const top = '-p ff-worker -p ff-cli --features ff-worker/heif';
+  deepEqual(run(['crates/pdf/tests/pages.rs']), [`-p ff-pdf ${top} --test pages --no-tests=pass -E (package(=ff-pdf) & (binary(=pages)))`]);
+  deepEqual(run(['crates/low/src/lib.rs']), ['-p ff-low --lib --no-tests=pass -E (package(=ff-low) & kind(lib))']);
+  // What cannot be narrowed still runs every target of the package.
+  match(run(['crates/pdf/build.rs'])[0], /--lib --test pages .*kind\(lib\)\) \| .*binary\(=pages\)/);
+  ok(!run(['crates/pdf/src/lib.rs'], { heif: false })[0].includes('heif'));
+});
+
+test('every kind of change counts, also where the history ends early', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'affected-git-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const git = (...args) =>
+    execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.test', '-c', 'commit.gpgsign=false', ...args], {
+      cwd: root,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+  const put = (name, text = name) => writeFileSync(join(root, name), text);
+  git('init', '-q', '-b', 'main');
+  for (const name of ['same', 'edited', 'staged', 'gone', 'old name']) put(name, `${name}\n`.repeat(20));
+  git('add', '.');
+  git('commit', '-qm', 'one');
+  git('checkout', '-qb', 'work/x');
+  put('committed');
+  git('add', '.');
+  git('commit', '-qm', 'two');
+  put('edited');
+  put('staged');
+  git('add', 'staged');
+  rmSync(join(root, 'gone'));
+  git('mv', 'old name', 'new näme');
+  put('untracked');
+  const now = ['edited', 'gone', 'new näme', 'old name', 'staged', 'untracked'];
+  deepEqual(changedFiles(root), { files: ['committed', ...now], note: '' });
+  deepEqual(changedFiles(root, 'HEAD').files, now);
+  // Without a common commit the other side itself is compared, and the person is told.
+  git('checkout', '-q', '--orphan', 'apart');
+  git('commit', '-qm', 'three');
+  const apart = changedFiles(root);
+  ok(['committed', 'edited', 'gone', 'untracked'].every((f) => apart.files.includes(f)), apart.files.join());
+  match(apart.note, /history here does not reach/);
+  git('branch', '-D', 'main');
+  deepEqual(changedFiles(root).files, ['edited', 'gone', 'untracked']);
+  match(changedFiles(root).note, /no main branch/);
 });

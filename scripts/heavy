@@ -3,8 +3,8 @@
 # this computer, and waits for memory before starting a queued job. The lock
 # lives outside the repository so different checkouts share one queue. It
 # releases by itself when the job ends, fails or is killed, because the lock
-# is held by an open file descriptor of this process. A system without
-# /proc/meminfo, such as macOS, has the queue but not the wait for memory.
+# is held by an open file descriptor of this process. A job that starts this
+# program again already has its turn, so it goes on at once.
 
 set -u
 
@@ -13,53 +13,86 @@ if [ "$#" -eq 0 ]; then
   exit 2
 fi
 
+if [ -n "${QHEAVY_HELD:-}" ]; then
+  exec "$@"
+fi
+
 lock_file="$HOME/.cache/quirehut-heavy.lock"
 mkdir -p "$HOME/.cache"
 
-# Incremental compilation wrote 30 GB here in one session; skip it.
-export CARGO_INCREMENTAL=0
+free_disk=$(df -Pm "$PWD" 2>/dev/null | awk 'NR==2{print $4}')
+if [ -n "$free_disk" ] && [ "$free_disk" -lt 1024 ]; then
+  echo "heavy: only ${free_disk} MB disk free; clear old results before building" >&2
+fi
+# Incremental compilation makes the next build of a changed crate much
+# shorter, but once wrote 30 GB in one session. Without room for that, skip it.
+if [ -z "${CARGO_INCREMENTAL:-}" ] && [ "${free_disk:-0}" -lt "${QHEAVY_INCREMENTAL_MB:-61440}" ]; then
+  export CARGO_INCREMENTAL=0
+fi
 
 exec 9>"$lock_file"
-if command -v flock >/dev/null 2>&1; then
-  # Wait for the previous heavyweight job instead of failing.
-  flock 9
-elif ! perl -e 'use Fcntl ":flock"; open(my $lock, ">&=", 9) or exit 1; flock($lock, LOCK_EX) or exit 1' 2>/dev/null; then
-  # macOS has no flock command. Perl takes the same lock on the same open
-  # file, so it stays with this process after Perl has ended.
-  echo "heavy: neither flock nor perl can lock; running without the shared queue" >&2
-fi
+# take WAIT: 0 tries once, 1 waits for its turn. Fails when the lock is taken,
+# and with 3 when nothing here can lock.
+take() {
+  if command -v flock >/dev/null 2>&1; then
+    if [ "$1" -eq 1 ]; then flock 9; else flock -n 9; fi
+  else
+    # macOS has no flock command. Perl takes the same lock on the same open
+    # file, so it stays with this process after Perl has ended.
+    perl -e 'use Fcntl ":flock"; open(my $lock, ">&=", 9) or exit 3; flock($lock, $ARGV[0] ? LOCK_EX : LOCK_EX | LOCK_NB) or exit 1' "$1" 2>/dev/null || {
+      code=$?
+      [ "$code" -eq 1 ] || code=3
+      return "$code"
+    }
+  fi
+}
+take 0
+case $? in
+  0) ;;
+  3) echo "heavy: neither flock nor perl can lock; running without the shared queue" >&2 ;;
+  *)
+    echo "heavy: another job is running; waiting for its turn" >&2
+    take 1
+    ;;
+esac
+export QHEAVY_HELD=1
 
 # Pause new heavy jobs while memory is above the pause line, and resume by
 # ourselves when it recovers. Default: pause while free memory is under 15%
 # of the total (about 85% used). Tests can force the line with
 # QHEAVY_MIN_FREE_MB and cap the wait with QHEAVY_MAX_WAIT_S.
-total=$(awk '/^MemTotal:/{print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 0)
+total=$(awk '/^MemTotal:/{print int($2/1024)}' /proc/meminfo 2>/dev/null ||
+  echo $(($(sysctl -n hw.memsize 2>/dev/null || echo 0) / 1048576)))
+# A little less than 16 GB, because Linux leaves out what the kernel keeps.
+if [ "$total" -gt 0 ] && [ "$total" -lt 15360 ]; then
+  export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-1}" RUST_TEST_THREADS="${RUST_TEST_THREADS:-1}"
+  export NEXTEST_TEST_THREADS="${NEXTEST_TEST_THREADS:-1}" VITEST_MAX_WORKERS="${VITEST_MAX_WORKERS:-1}"
+fi
 min_free=${QHEAVY_MIN_FREE_MB:-$((total * 15 / 100))}
 if [ "$min_free" -lt 200 ]; then
   min_free=200
 fi
 max_wait=${QHEAVY_MAX_WAIT_S:-1800}
 
-if [ -r /proc/meminfo ]; then
-  waited=0
-  while :; do
+# Says what is short, or nothing. macOS keeps memory full on purpose, so its
+# own judgement counts there: 4 is critical, 2 is ordinary while compiling.
+short_of_memory() {
+  if [ -r /proc/meminfo ]; then
     avail=$(awk '/^MemAvailable:/{print int($2/1024)}' /proc/meminfo)
-    if [ "${avail:-0}" -ge "$min_free" ]; then
-      break
-    fi
-    if [ "$waited" -ge "$max_wait" ]; then
-      echo "heavy: waited $((max_wait / 60)) minutes for memory; starting anyway" >&2
-      break
-    fi
-    echo "heavy: memory low (${avail:-?} MB free, need ${min_free} MB); waiting" >&2
-    sleep 20
-    waited=$((waited + 20))
-  done
-fi
-
-free_disk=$(df -Pm "$PWD" 2>/dev/null | awk 'NR==2{print $4}')
-if [ -n "$free_disk" ] && [ "$free_disk" -lt 1024 ]; then
-  echo "heavy: only ${free_disk} MB disk free; clear old results before building" >&2
-fi
+    [ "${avail:-0}" -ge "$min_free" ] || echo "${avail:-?} MB free, need ${min_free} MB"
+  elif [ "$(sysctl -n kern.memorystatus_vm_pressure_level 2>/dev/null)" = 4 ]; then
+    echo "the system calls it critical"
+  fi
+}
+waited=0
+while reason=$(short_of_memory) && [ -n "$reason" ]; do
+  if [ "$waited" -ge "$max_wait" ]; then
+    echo "heavy: waited $((max_wait / 60)) minutes for memory; starting anyway" >&2
+    break
+  fi
+  echo "heavy: memory low (${reason}); waiting" >&2
+  sleep 20
+  waited=$((waited + 20))
+done
 
 exec "$@"

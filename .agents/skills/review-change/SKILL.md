@@ -1,6 +1,6 @@
 ---
 name: review-change
-description: Reviews a finished change by reading it, in place of new test code. Use before a commit that touches files people open or save, results of a calculation, PDF editing, recovery, privacy or the network, and before any pull request. Not for text, style or documents.
+description: Reviews a finished change by reading it, before anything runs. Use before a commit that touches files people open or save, results of a calculation, PDF editing, recovery, privacy or the network, and before any pull request. Not for text, style or documents.
 ---
 
 # Review a change
@@ -20,4 +20,4 @@ For a path that saves or changes a person's file, the program itself should read
 
 Report at most ten findings, the most harmful first: file and line, what a person does, what goes wrong. Leave out style and guesses. Say "nothing found" when that is so.
 
-Fix the code. Do not answer a finding with a test. Then use the changed part of the app once by hand, with a made-up file.
+Fix the code first. Add a test only where the guide asks for one by its risk. Then use the changed part of the app once by hand, with a made-up file.
