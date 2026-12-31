@@ -80,6 +80,21 @@ export default async function earlierWorkbook({ page, home, out, post, view, pre
   assert.match(text, /Bread/);
   await page.evaluate(() => window.dispatchEvent(new Event('afterprint')));
 
+  // A copy of the values can be checked as well, and it says what it does not have.
+  const values = join(out, 'costs-values.xlsx');
+  await menu('File', 'Export…');
+  const giving = page.getByRole('dialog', { name: 'Export spreadsheet', exact: true });
+  await giving.getByRole('combobox').nth(1).selectOption('xlsx');
+  await answer(values);
+  await giving.getByRole('button', { name: 'Save export', exact: true }).click();
+  await giving.waitFor({ state: 'detached' });
+  await menu('File', 'Check the saved copy…');
+  await dialog.getByText('1 chart', { exact: true }).waitFor();
+  await dialog.getByText('The sheet “Notes”', { exact: true }).waitFor();
+  await dialog.getByText('1 formula. Only the results are in the copy.', { exact: false }).waitFor();
+  await shot('b-values-copy');
+  await dialog.getByRole('button', { name: 'Close', exact: true }).last().click();
+
   assert.deepEqual(
     [now, then].map((path) => readFileSync(path)),
     before,
