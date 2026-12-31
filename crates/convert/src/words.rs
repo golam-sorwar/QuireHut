@@ -1004,7 +1004,7 @@ pub fn left_out(review: &Review, format: &str) -> Vec<ff_core::Warning> {
             "Pictures and other protected parts are not in this copy. Only their words are.",
         ));
     }
-    let pictures = |original| {
+    let pictures = |original: bool| {
         let mut all = review.blocks.iter().filter_map(|b| b.picture.as_ref());
         all.any(|p| p.original || !original)
     };
