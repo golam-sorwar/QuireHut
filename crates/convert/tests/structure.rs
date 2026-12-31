@@ -953,3 +953,49 @@ fn letters_drawn_upside_down_in_the_file_are_not_turned_text() {
         assert_eq!(tables::rows(&found[0])[1], ["Hall", "12", "13"]);
     }
 }
+
+#[test]
+fn tables_of_their_own_under_numbered_lines_stay_apart() {
+    // Short tables, and long ones that end with their own total.
+    for (name, rows, total) in [
+        ("Class", 9, true),
+        ("Invoice", 5, true),
+        ("Quarter", 6, false),
+        ("Class", 47, true),
+        ("Quarter", 30, false),
+    ] {
+        let pages: Vec<_> = (1..=4)
+            .map(|n| {
+                let mut lines = vec![("B", 12.0, 60.0, 790.0, format!("{name} {n}"))];
+                let mut row = |r: usize, cells: [String; 3]| {
+                    for (x, t) in [60.0, 240.0, 360.0].into_iter().zip(cells) {
+                        lines.push(("F", 10.0, x, 772.0 - 14.0 * r as f32, t));
+                    }
+                };
+                row(0, ["Name", "Place", "Points"].map(str::to_owned));
+                let mut sum = 0;
+                for r in 1..=rows {
+                    let count = 11 + (n * 37 + r * 13) % 80;
+                    sum += count;
+                    let place = ["north", "south", "west"][(n + r) % 3];
+                    row(r, [format!("Line {n}x{r}"), place.into(), count.to_string()]);
+                }
+                if total {
+                    row(rows + 1, ["Total".into(), "".into(), sum.to_string()]);
+                }
+                let lines: Vec<_> = lines
+                    .iter()
+                    .filter(|l| !l.4.is_empty())
+                    .map(|l| (l.0, l.1, l.2, l.3, l.4.as_str()))
+                    .collect();
+                set_page(&lines)
+            })
+            .collect();
+        let found = tables::collect(&pages, &TableOptions::default());
+        assert_eq!(found.len(), 4, "{name} {rows}");
+        for t in &found {
+            assert_eq!(tables::rows(t).len(), 1 + rows + usize::from(total), "{name} {rows}");
+            assert!(!t.notes.iter().any(|n| n.contains("add up")), "{name}: {:?}", t.notes);
+        }
+    }
+}

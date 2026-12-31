@@ -657,3 +657,219 @@ fn many_upright_lines_take_no_time() {
     layout::recognised(&p);
     assert!(start.elapsed().as_secs() < 15, "{:?}", start.elapsed());
 }
+
+/// Pages with few words in a line: rows of a list, a form in two columns, a short letter.
+fn short(kind: &str) -> Vec<Print> {
+    let mut out = vec![];
+    let mut put = |text: &str, x: f32, y: f32, line: usize| {
+        let p = Print {
+            text: text.into(),
+            x,
+            y,
+            size: 10.0,
+            line: line as u32,
+        };
+        let end = x + p.wide();
+        out.push(p);
+        end
+    };
+    match kind {
+        "list" => {
+            for r in 0..20 {
+                let y = 120.0 + 18.0 * r as f32;
+                let (a, b, c) = (
+                    format!("Item{r}"),
+                    format!("{}", r * 7 % 90 + 1),
+                    format!("{}.5", r + 2),
+                );
+                put(if r == 0 { "Article" } else { &a }, 60.0, y, r);
+                put(if r == 0 { "Pieces" } else { &b }, 260.0, y, r);
+                put(if r == 0 { "Price" } else { &c }, 460.0, y, r);
+            }
+        }
+        "few" => {
+            for r in 0..6 {
+                let y = 150.0 + 21.0 * r as f32;
+                put(&format!("Part{r}"), 70.0, y, r);
+                put(&format!("{}", r * 9 + 4), 240.0, y, r);
+                put(&format!("{}", r * 5 + 11), 480.0, y, r);
+            }
+        }
+        "form" => {
+            for r in 0..14 {
+                let y = 120.0 + 20.0 * r as f32;
+                put(&format!("Label{r}"), 60.0, y, r);
+                put(&format!("value{r}"), 400.0, y, r);
+            }
+        }
+        _ => {
+            for r in 0..4 {
+                let mut x = 60.0;
+                for n in 0..13 {
+                    x = put(
+                        &format!("{}{r}", WORDS[(r * 5 + n) % 23]),
+                        x,
+                        120.0 + 13.0 * r as f32,
+                        r,
+                    ) + 3.5;
+                }
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn tilted_pages_with_short_lines_are_read_line_by_line() {
+    for kind in ["list", "few", "form", "letter"] {
+        let s = short(kind);
+        for angle in [0.0, 0.6, 1.0, 1.5, 2.0, 3.0, -1.5, -2.0, -3.0] {
+            // Other programs write level words where they stand on the page.
+            let level: Vec<Print> = s
+                .iter()
+                .map(|w| {
+                    let (x, y) = w.at(0.0, 0.0, angle);
+                    Print { x, y, ..w.clone() }
+                })
+                .collect();
+            let mut d = paper();
+            written(&mut d, &level, 0.0, 3);
+            let mut scene = ff_convert::scene::Book::open(&d.save().unwrap())
+                .unwrap()
+                .scene(0, ff_convert::scene::Want::TEXT)
+                .unwrap();
+            scene.read = true;
+            for (what, p) in [
+                ("own", arranged(&mut layered(&s, angle))),
+                ("recognised", vec![layout::recognised(&read(&s, angle))]),
+                ("other", vec![layout::arrange(scene)]),
+            ] {
+                let said = text::plain(&p);
+                let lines: Vec<Vec<&str>> = said
+                    .lines()
+                    .map(|l| l.split_whitespace().collect::<Vec<_>>())
+                    .filter(|l| !l.is_empty())
+                    .collect();
+                if kind == "letter" {
+                    assert_eq!(lines.concat(), straight(&s), "{what} {angle}");
+                } else {
+                    let want: Vec<Vec<&str>> = s
+                        .chunk_by(|a, b| a.line == b.line)
+                        .map(|l| l.iter().map(|w| w.text.as_str()).collect())
+                        .collect();
+                    assert_eq!(lines, want, "{kind} {what} {angle}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn hidden_words_from_the_right_keep_their_letters_in_order_on_turned_pages() {
+    let said = ["שלום", "חברים", "ירושלים", "مدرسة", "كتاب", "مرحبا"];
+    for turned in [0, 90, 180, 270] {
+        for turn in [0, 90, 180, 270] {
+            let mut d = paper();
+            let id = d.page_ids()[0];
+            d.d.get_dictionary_mut(id).unwrap().set("Rotate", turned as i64);
+            let runs: Vec<Run> = said
+                .iter()
+                .enumerate()
+                .map(|(n, w)| {
+                    let (x, y) = (100.0 + 60.0 * n as f32, 150.0 + 50.0 * n as f32);
+                    let (long, high) = (w.chars().count() as f32 * 6.0, 12.0);
+                    let (w_, h) = if turn % 180 == 0 { (long, high) } else { (high, long) };
+                    Run {
+                        text: w.to_string(),
+                        area: Area { x, y, w: w_, h },
+                        rtl: true,
+                        turn,
+                        space: true,
+                    }
+                })
+                .collect();
+            let mut l = Layer::default();
+            assert!(l.add(&mut d, id, &runs).unwrap().iter().all(|ok| *ok));
+            l.finish(&mut d).unwrap();
+            let p = arranged(&mut d);
+            let mut got: Vec<String> = p[0].segs.iter().map(|s| s.text.trim().to_owned()).collect();
+            let mut want = said.map(str::to_owned);
+            got.sort();
+            want.sort();
+            assert_eq!(got, want, "page {turned}, words {turn}");
+            assert!(
+                p[0].segs.iter().all(|s| s.turn == turn as i32),
+                "page {turned}, words {turn}"
+            );
+        }
+    }
+}
+
+#[test]
+fn lines_between_columns_go_however_close_they_are_to_a_word() {
+    for gap in [1.0, 2.5, 4.0, 6.0, 8.0] {
+        let mut s = vec![];
+        for r in 0..7u32 {
+            let y = 120.0 + 18.0 * r as f32;
+            // The edge, a line after a short word, and one that a long word touches in one row.
+            let name = if r == 3 {
+                "Adjustablewrenches".into()
+            } else {
+                format!("tool{r}")
+            };
+            let long = 5.0 * name.len() as f32;
+            let right = if r == 3 { 60.0 + long + 1.0 } else { 151.0 };
+            for (text, x) in [
+                ("|".to_owned(), 60.0 - gap - 5.0),
+                (name, 60.0),
+                ("|".to_owned(), right),
+                (format!("{}", r + 3), 156.0 + gap),
+                ("|".to_owned(), 250.0),
+                (format!("{}.5", r + 1), 255.0 + gap),
+            ] {
+                s.push(Print {
+                    text,
+                    x,
+                    y,
+                    size: 10.0,
+                    line: r,
+                });
+            }
+        }
+        for p in [
+            arranged(&mut layered(&s, 0.0)),
+            vec![layout::recognised(&read(&s, 0.0))],
+        ] {
+            let said = text::plain(&p);
+            assert!(!said.contains('|'), "{gap}: {said}");
+        }
+    }
+}
+
+#[test]
+fn a_page_of_any_width_is_read() {
+    for wide in [4e6, 4e8, 1e12] {
+        let mut p = read(&[], 0.0);
+        p.width = wide;
+        for l in 0..5u32 {
+            for n in 0..6 {
+                p.words.push(OcrWord {
+                    text: if n % 2 == 1 { "|".into() } else { format!("word{l}{n}") },
+                    area: Area {
+                        x: wide * 0.15 * (n + 1) as f32,
+                        y: 100.0 + 20.0 * l as f32,
+                        w: 20.0,
+                        h: 7.0,
+                    },
+                    confidence: 90.0,
+                    line: l,
+                    block: 0,
+                    space: true,
+                    turn: None,
+                });
+            }
+        }
+        let said = text::plain(&[layout::recognised(&p)]);
+        assert!(said.contains("word44"), "{wide}: {said}");
+    }
+}

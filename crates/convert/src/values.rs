@@ -768,20 +768,24 @@ fn year_row(cells: &[TableCell], at: &[Vec<Option<(usize, i128)>>], label: &[boo
         .filter(|r| !label[*r] && said[*r] != said[y])
         .collect();
     let nameless = firsts[y].is_empty() && !under.is_empty() && under.iter().all(|r| !firsts[*r].is_empty());
-    // Words right above the figures are the heading already, and this is a line under it. One word over several
-    // columns names the group.
+    let first = firsts[y].to_lowercase();
+    // These can be the name of a line too.
+    let line = matches!(first.as_str(), "product" | "service" | "position");
+    // More totals that are right with these figures than without them show that they are amounts, unless the first
+    // word can only be that of a heading.
+    let (with, without) = (agree(at, label, y, true), agree(at, label, y, false));
+    if (!names(&first) || line) && with > without {
+        return None;
+    }
+    // Words right above the figures and above the names are the heading already. One word over several columns
+    // names a group, and years in the second line of a heading have totals that are right without them.
     let headed = cells.iter().any(|c| {
         let over = (c.column..c.column + c.across).filter(|x| at[y].get(*x).is_some_and(Option::is_some));
         c.row < y && c.across < 2 && !c.text.trim().is_empty() && over.count() > 0
     });
-    let first = firsts[y].to_lowercase();
-    let named = names(&first) && !headed;
-    // A total that is right with these figures shows that they are amounts, unless the first word can only be that
-    // of a heading.
-    let line = matches!(first.as_str(), "product" | "service" | "position");
-    if (!named || line) && counts_with(at, label, y) {
-        return None;
-    }
+    let proved = y > 0 && with == 0 && without > 1;
+    let headed = headed && firsts[..y].iter().any(|f| !f.is_empty());
+    let named = names(&first) && !(line && headed);
     let counted = [1, -1]
         .iter()
         .any(|step| years.len() > 1 && years.windows(2).all(|w| w[1] - w[0] == *step));
@@ -790,33 +794,36 @@ fn year_row(cells: &[TableCell], at: &[Vec<Option<(usize, i128)>>], label: &[boo
         let column: Vec<usize> = under.iter().filter_map(|r| at[*r][x].map(|v| v.0)).collect();
         column.len() > 1 && column.iter().all(|i| cells[*i].text.contains(['.', ',']))
     });
-    // One such figure alone is as likely an amount without decimals, unless words stand over other amounts.
+    // One such figure alone can be an amount without decimals, above all a round one, unless words stand over other
+    // amounts.
     let titled = row.iter().any(|c| {
         let below = under.iter().filter(|r| at[**r][c.column].is_some()).count();
         c.column > 0 && figure(&c.text).is_none() && below > 1
     });
-    let otherwise = otherwise && (years.len() > 1 || titled);
-    (y < apart || nameless || named || y == 0 && (counted || otherwise)).then_some(y)
+    let otherwise = otherwise && (years.len() > 1 || titled || years[0] % 100 != 0);
+    (y < apart || nameless || named || proved || y == 0 && (counted || otherwise)).then_some(y)
 }
-/// Whether a total under a row is the sum of a stretch that has the row in it.
-fn counts_with(at: &[Vec<Option<(usize, i128)>>], label: &[bool], y: usize) -> bool {
-    (0..at[y].len()).any(|x| {
-        let Some((_, own)) = at[y][x] else { return false };
+/// In how many columns with a figure in row `y` a total under it is the sum of the lines from there on, with that
+/// figure or without it.
+fn agree(at: &[Vec<Option<(usize, i128)>>], label: &[bool], y: usize, with: bool) -> usize {
+    let right = |x: &usize| {
+        let Some((_, own)) = at[y][*x] else { return false };
         // All lines so far, and all of them with the totals between them.
-        let (mut lines, mut both) = (own, own);
+        let (mut lines, mut both) = if with { (own, own) } else { (0, 0) };
+        let mut any = with;
         for r in y + 1..at.len() {
-            let Some((_, n)) = at[r][x] else { continue };
-            if label[r] {
-                if n == lines || n == both {
-                    return true;
-                }
-            } else {
+            let Some((_, n)) = at[r][*x] else { continue };
+            if !label[r] {
                 lines = lines.saturating_add(n);
+                any = true;
+            } else if any && (n == lines || n == both) {
+                return true;
             }
             both = both.saturating_add(n);
         }
         false
-    })
+    };
+    (0..at[y].len()).filter(right).count()
 }
 
 /// Compares printed totals with the numbers they should add up. Nothing is corrected. `apart` is how many rows
@@ -1177,6 +1184,45 @@ mod tests {
         ] {
             let n = notes(wrong.clone());
             assert!(n.len() == 1 && n[0].ends_with(sum), "{wrong:?}: {n:?}");
+        }
+    }
+    #[test]
+    fn years_in_the_second_line_of_a_heading_are_not_added_up() {
+        for first in ["Department", "Product", "Region", "Costs"] {
+            let rows: [&[&str]; 5] = [
+                &["", "Actual", "Plan"],
+                &[first, "2024", "2025"],
+                &["North", "4210", "4100"],
+                &["South", "5300", "5409"],
+                &["Total", "9510", "9509"],
+            ];
+            for apart in [0, 1, 2] {
+                assert_eq!(set(&rows, apart).1, [""; 0], "{first} {apart}");
+            }
+        }
+        // One year over amounts with decimals.
+        let rows: [&[&str]; 4] = [
+            &["Costs", "2024"],
+            &["A", "10.50"],
+            &["B", "20.25"],
+            &["Total", "30.75"],
+        ];
+        assert_eq!(set(&rows, 0).1, [""; 0]);
+    }
+    #[test]
+    fn a_total_that_has_the_year_in_it_is_named_beside_a_right_one() {
+        for first in ["Product", "Costs"] {
+            let rows: [&[&str]; 4] = [
+                &[first, "2024", "2025"],
+                &["Hammer", "10", "12"],
+                &["Pliers", "20", "21"],
+                &["Total", "2054", "33"],
+            ];
+            let n = set(&rows, 0).1;
+            assert!(
+                n.len() == 1 && n[0].contains("in B4") && n[0].ends_with("add up to 30"),
+                "{first}: {n:?}"
+            );
         }
     }
     #[test]

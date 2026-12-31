@@ -607,14 +607,17 @@ fn turn(s: &walk::Show, g: &PageGeo) -> i32 {
 
 fn lean(s: &walk::Show, g: &PageGeo) -> f64 {
     let m = s.matrix.then(g.to_display()).0;
-    let along = if mirrored(s) { -1.0 } else { 1.0 };
+    let along = if mirrored(s, g) { -1.0 } else { 1.0 };
     (along * m[1]).atan2(along * m[0]).to_degrees()
 }
 /// Hidden words from the right are written from their first letter with letters that look the other way, so that
-/// each stands where it is seen. Letters that run to the right and are only upside down in the file are not.
-fn mirrored(s: &walk::Show) -> bool {
-    let m = s.matrix.0;
-    s.mode == 3 && m[0] * m[3] - m[1] * m[2] < 0.0 && m[0] <= m[1].abs()
+/// each stands where it is seen. Other letters that run to the right on the page and are only upside down in the
+/// file are not. On a sheet that lies upside down only the letters themselves tell the two apart.
+fn mirrored(s: &walk::Show, g: &PageGeo) -> bool {
+    let (m, seen) = (s.matrix.0, s.matrix.then(g.to_display()).0);
+    let said = s.said.iter().flat_map(|w| w.1.chars());
+    let mut letters = said.chain(s.glyphs.iter().flat_map(|g| g.text.chars()));
+    s.mode == 3 && m[0] * m[3] - m[1] * m[2] < 0.0 && (seen[0] <= seen[1].abs() || letters.any(bidi::is_rtl))
 }
 
 /// Bold, italic and colour of a piece of text.
@@ -771,7 +774,7 @@ fn pieces(c: &Contents, g: &PageGeo, links: &[(Area, String)]) -> Vec<Seg> {
             // Where a letter starts and ends, seen from the left.
             let place = |i: usize| {
                 let (x, end) = (l.glyphs[i].x, l.glyphs[i].x + l.glyphs[i].advance);
-                if mirrored(first) {
+                if mirrored(first, g) {
                     (-end, -x)
                 } else {
                     (x, end)

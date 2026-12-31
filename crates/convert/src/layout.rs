@@ -657,6 +657,8 @@ fn gutter(segs: &[Seg]) -> Option<f32> {
         return None;
     }
     let b = bounds(segs);
+    // A file can name a page of any width.
+    let step = (b.w / 3600.0).max(4.0);
     let mut x = b.x + b.w * 0.2;
     while x < b.x + b.w * 0.8 {
         let (mut l, mut r, mut cross) = (vec![], vec![], false);
@@ -697,7 +699,7 @@ fn gutter(segs: &[Seg]) -> Option<f32> {
                 return Some(x);
             }
         }
-        x += 4.0;
+        x += step;
     }
     None
 }

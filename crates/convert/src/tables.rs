@@ -1248,7 +1248,19 @@ struct Source {
     /// Nothing but running text above or below it on its page.
     top: bool,
     bottom: bool,
+    /// A line that may be a heading stands above it, though every page has that line.
+    led: bool,
     scanned: bool,
+}
+/// Whether a table that fills its page to the foot has no total yet, so that it may go on under a new heading.
+/// `area` is its part on that page.
+fn unfinished(grid: &Grid, area: &Area, high: f32) -> bool {
+    let last = grid
+        .table()
+        .into_iter()
+        .rfind(|r| r.iter().any(|c| !c.trim().is_empty()));
+    let ends = last.is_some_and(|r| r.iter().take(2.max(r.len() / 2)).any(|c| crate::values::total(c)));
+    area.bottom() > high * 0.8 && !ends
 }
 
 /// The tables of a document as they will be written, each cell with its meaning.
@@ -1287,12 +1299,14 @@ fn collect_level(pages: &[PageLayout], o: &TableOptions) -> Vec<FoundTable> {
                     if books.iter().flat_map(|b| &b.parts).any(taken) {
                         continue;
                     }
+                    let led = |k: usize| running.kept.contains(&(p, k)) && l.blocks[k].area().y < grid.area.y;
                     list.push(Source {
                         page: p,
                         grid: grid.clone(),
                         follows: None,
                         top: n == 0,
                         bottom: n + 1 == own.len(),
+                        led: (0..l.blocks.len()).any(led),
                         scanned: l.scanned,
                     });
                 }
@@ -1309,6 +1323,7 @@ fn collect_level(pages: &[PageLayout], o: &TableOptions) -> Vec<FoundTable> {
                     follows: t.follows,
                     top: edge(t.page),
                     bottom: edge(t.page),
+                    led: false,
                     scanned: l.scanned,
                 });
             }
@@ -1316,14 +1331,19 @@ fn collect_level(pages: &[PageLayout], o: &TableOptions) -> Vec<FoundTable> {
     }
     let mut out: Vec<(Vec<TableArea>, Grid, bool, Vec<String>)> = vec![];
     let mut last: Option<(usize, bool, Vec<Vec<String>>)> = None;
+    let mut goes_on = false;
     for s in list {
+        let before = goes_on;
+        goes_on = pages
+            .get(s.page)
+            .is_some_and(|p| unfinished(&s.grid, &s.grid.area, p.height));
         let head: Vec<Vec<String>> = s.grid.table().into_iter().take(3).collect();
         let joins = o.join
             && match s.follows {
                 Some(f) => f && out.last().is_some_and(|t| t.1.cols() == s.grid.cols()),
                 None => {
                     last.as_ref()
-                        .is_some_and(|(p, open, _)| p + 1 == s.page && *open && s.top)
+                        .is_some_and(|(p, open, _)| p + 1 == s.page && *open && s.top && (before || !s.led))
                         && out.last().is_some_and(|t| fits(&t.1, &s.grid))
                 }
             };
@@ -1392,6 +1412,10 @@ fn collect_level(pages: &[PageLayout], o: &TableOptions) -> Vec<FoundTable> {
             continue;
         }
         let Some(&first) = own(next).first() else { continue };
+        let led = |k: usize| running.kept.contains(&(next, k)) && k < first;
+        if (0..first).any(led) && !unfinished(grid, &last.area, pages[p].height) {
+            continue;
+        }
         let block = &pages[next].blocks[first];
         if matches!(block, Block::Table { .. } | Block::Picture { .. }) {
             continue;

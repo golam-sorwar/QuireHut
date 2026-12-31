@@ -196,36 +196,68 @@ fn found(units: &[Unit], wide: f32) -> f32 {
     } else {
         by_words(&units, wide)
     };
-    if stands(&units, angle) {
+    if angle != 0.0 && stands(&units, angle) {
         angle
     } else {
         0.0
     }
 }
-/// Whether an angle puts most words into lines, and at least five of them. Labels spread over a page seem to line
-/// up at some angle too, but only a few at a time.
+/// Whether the lines of a page stand at an angle. Labels spread over a page seem to line up at some angle too, but
+/// words that follow each other closely tell how their line slopes. Where there are too few of those, the angle has
+/// to put most words into lines, and into more of them than chance would.
 fn stands(units: &[&Unit], angle: f32) -> bool {
     let (sin, cos) = angle.to_radians().sin_cos();
-    let high = middle(units.iter().map(|u| (u.height(sin / cos), 1)).collect());
+    let tan = sin / cos;
+    let high = middle(units.iter().map(|u| (u.height(tan), 1)).collect());
+    let place = |u: &Unit| {
+        let (x, y) = centre(&u.area);
+        (x, u.base(tan).map_or(y, |b| b.0))
+    };
+    let (mut pairs, mut rise, mut run) = (0, 0.0, 0.0);
+    for w in units.windows(2) {
+        let gap = w[1].area.x - w[0].area.right();
+        let back = w[0].area.x - w[1].area.right();
+        let ((ax, ay), (bx, by)) = (place(w[0]), place(w[1]));
+        let beside = |gap: f32| gap > -0.3 * high && gap < high;
+        if (beside(gap) || beside(back)) && (by - ay).abs() < high * 0.5 {
+            pairs += 1;
+            rise += (by - ay) * (bx - ax);
+            run += (bx - ax) * (bx - ax);
+        }
+    }
+    let slope = if run > 0.0 { rise / run / tan } else { 0.0 };
+    if pairs > 2 && slope < 0.5 {
+        return false;
+    }
+    if pairs > 11 && slope < 1.5 {
+        return true;
+    }
     let mut at: Vec<(f32, usize)> = units
         .iter()
         .map(|u| {
-            let (x, y) = centre(&u.area);
-            let y = u.base(sin / cos).map_or(y, |b| b.0);
+            let (x, y) = place(u);
             (y * cos - x * sin, u.words)
         })
         .collect();
     at.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut lines: Vec<(f32, usize)> = vec![];
-    for (y, words) in at {
-        match lines.last_mut().filter(|l| y - l.0 < high * 0.35) {
-            Some(l) => l.1 += words,
-            None => lines.push((y, words)),
+    // Lines as height, words and boxes.
+    let lines = |room: f32| {
+        let mut lines: Vec<(f32, usize, usize)> = vec![];
+        for (y, words) in &at {
+            match lines.last_mut().filter(|l| y - l.0 < high * room) {
+                Some(l) => (l.1, l.2) = (l.1 + words, l.2 + 1),
+                None => lines.push((*y, *words, 1)),
+            }
         }
-    }
-    let all: usize = lines.iter().map(|l| l.1).sum();
-    lines.retain(|l| l.1 > 3);
-    lines.len() > 4 && lines.iter().map(|l| l.1).sum::<usize>() * 5 > all * 3
+        lines
+    };
+    let all: usize = at.iter().map(|l| l.1).sum();
+    let most = |room: f32, least: usize, part: usize, good: &dyn Fn(&(f32, usize, usize)) -> bool| {
+        let v: Vec<usize> = lines(room).iter().filter(|l| good(l)).map(|l| l.1).collect();
+        v.len() >= least && v.iter().sum::<usize>() * 10 >= all * part
+    };
+    // The fewer the lines, the closer and the more of the words they have to hold.
+    most(0.35, 5, 6, &|l| l.1 > 3) || most(0.35, 8, 6, &|l| l.2 > 1) || most(0.2, 5, 9, &|l| l.2 > 1)
 }
 /// The angle at which words stand in the fewest lines.
 fn by_words(units: &[&Unit], wide: f32) -> f32 {
@@ -239,7 +271,7 @@ fn by_words(units: &[&Unit], wide: f32) -> f32 {
     let known = units.iter().filter(|u| u.base(0.0).is_some()).count() * 2 > units.len();
     let step = (high * if known { 0.1 } else { 0.16 }).max(0.2);
     let mut lines = Profile::default();
-    best(MOST, 1.15, |angle| {
+    let mut score = |angle: f32| {
         let (sin, cos) = angle.to_radians().sin_cos();
         for u in &units {
             let (x, y) = centre(&u.area);
@@ -247,7 +279,44 @@ fn by_words(units: &[&Unit], wide: f32) -> f32 {
             lines.add((y * cos - x * sin) / step, u.area.w);
         }
         same + lines.take()
-    })
+    };
+    let angle = best(MOST, 1.15, &mut score);
+    if angle == 0.0 {
+        return 0.0;
+    }
+    // Where all rows are as far apart, the words of one row can also stand in line with those of the next. Then the
+    // columns tell which angle it is.
+    let (mut left, mut right) = (Profile::default(), Profile::default());
+    let mut edges = |angle: f32| {
+        let (sin, cos) = angle.to_radians().sin_cos();
+        for u in &units {
+            let y = centre(&u.area).1 * sin;
+            left.add(u.area.x * cos + y, 1.0);
+            right.add(u.area.right() * cos + y, 1.0);
+        }
+        left.take().max(right.take())
+    };
+    let enough = score(angle) * 0.9;
+    let mut pick = (edges(angle), angle);
+    let n = (MOST / 0.1) as i32;
+    let coarse: Vec<f32> = (-n..=n).map(|k| score(k as f32 * 0.1)).collect();
+    for (k, s) in (-n..=n).zip(&coarse) {
+        let mid = k as f32 * 0.1;
+        let i = (k + n) as usize;
+        let peak = i > 0 && coarse[i - 1] <= *s && coarse.get(i + 1).is_some_and(|x| x < s);
+        if !peak || *s < enough * 0.7 || (mid - angle).abs() < 0.5 || mid.abs() < LEAST {
+            continue;
+        }
+        let fine = (-5..=5).map(|k| mid + k as f32 * 0.02).map(|a| (score(a), a));
+        let top = fine.fold((0.0, mid), |a: (f32, f32), b| if b.0 > a.0 { b } else { a });
+        if top.0 >= enough {
+            let e = edges(top.1);
+            if e > pick.0 * 1.2 {
+                pick = (e, top.1);
+            }
+        }
+    }
+    pick.1
 }
 /// The angle at which the most lines begin, end or have their middles under each other. A line whose words share
 /// one box does not say how it slopes, but its box is higher the more it does, which limits the angle.
@@ -292,6 +361,10 @@ pub fn straighten(segs: &mut [Seg], wide: f32, read: bool, ink: &dyn Fn(&Seg) ->
             s.lean.abs() < lean && (ink(s).is_some() || read && s.hidden)
         }
     };
+    // At some angle the first word of a line stands exactly as high as the last one of the line before.
+    let back = |line: &Area, s: &Seg, area: &Area| {
+        area.right() < line.x - 3.0 * area.h && !s.text.chars().any(ff_pdf::bidi::is_rtl)
+    };
     let mut units: Vec<Unit> = vec![];
     for (i, s) in segs.iter().enumerate().filter(|(_, s)| moves(s)) {
         let (ink, area) = (ink(s).is_some(), ink(s).unwrap_or(s.area));
@@ -299,6 +372,7 @@ pub fn straighten(segs: &mut [Seg], wide: f32, read: bool, ink: &dyn Fn(&Seg) ->
         match units.last_mut() {
             Some(u)
                 if u.to == i
+                    && !back(&u.area, s, &area)
                     && u.ink == ink
                     && (s.lean - segs[u.from].lean).abs() < 0.05
                     && (u.start - start).abs() < if ink { 0.02 } else { 0.1 }
@@ -443,46 +517,84 @@ fn settle(segs: &mut [Seg], units: &[Unit]) {
         }
     }
 }
-/// Lines between columns that were read as letters. They stand under each other in at least three lines, and no
-/// word follows closely, as it does after an `I` that was read so.
+/// Lines between columns that were read as letters. They stand under each other in at least three lines. An `I`
+/// that was read so starts its line or follows a word, and the next word is as close.
 fn rules(segs: &[Seg], units: &[Unit], lines: &[(usize, usize, f32, f32)]) -> HashSet<usize> {
-    let mut bars: Vec<(f32, usize, usize)> = vec![];
+    let mut bars: Vec<Bar> = vec![];
     for (n, l) in lines.iter().enumerate() {
         let of = || units[l.0..l.1].iter().flat_map(|u| u.from..u.to);
         if !of().any(|i| bar(&segs[i])) {
             continue;
         }
-        let mut starts: Vec<f32> = of().filter(|i| !bar(&segs[*i])).map(|i| segs[i].area.x).collect();
-        starts.sort_by(f32::total_cmp);
+        let mut words: Vec<(f32, f32)> = of()
+            .filter(|i| !bar(&segs[*i]))
+            .map(|i| (segs[i].area.x, segs[i].area.right()))
+            .collect();
+        words.sort_by(|a, b| a.0.total_cmp(&b.0));
         for i in of().filter(|i| bar(&segs[*i])) {
             let a = &segs[i].area;
-            let next = starts.get(starts.partition_point(|x| *x < centre(a).0));
-            if next.is_none_or(|x| x - a.right() > (l.3 - l.2) * 0.6) {
-                bars.push((centre(a).0, n, i));
-            }
+            let x = centre(a).0;
+            let k = words.partition_point(|w| w.0 < x);
+            let close = |gap: f32| gap < (l.3 - l.2) * 0.6;
+            let next = words.get(k).is_some_and(|w| close(w.0 - a.right()));
+            let first = k == 0;
+            let word = next && (first || close(a.x - words[k - 1].1));
+            bars.push(Bar {
+                x,
+                line: n,
+                seg: i,
+                word,
+                first,
+            });
         }
     }
-    bars.sort_by(|a, b| a.0.total_cmp(&b.0));
+    bars.sort_by(|a, b| a.x.total_cmp(&b.x));
+    let found = stacked(&bars);
+    // At the start of a line that has such lines further on it is the edge of the table.
+    let ruled: HashSet<usize> = bars.iter().filter(|b| found.contains(&b.seg)).map(|b| b.line).collect();
+    let mut edge = false;
+    for b in bars.iter_mut().filter(|b| b.word && b.first && ruled.contains(&b.line)) {
+        (b.word, edge) = (false, true);
+    }
+    if edge {
+        stacked(&bars)
+    } else {
+        found
+    }
+}
+struct Bar {
+    x: f32,
+    line: usize,
+    seg: usize,
+    /// Stands where a word would stand.
+    word: bool,
+    /// No word before it in its line.
+    first: bool,
+}
+/// The bars that have bars of three lines less than four points away, not counting those that may be words.
+fn stacked(bars: &[Bar]) -> HashSet<usize> {
     let mut found = HashSet::new();
-    // The bars less than four points away on both sides, by their lines.
     let mut near: HashMap<usize, usize> = HashMap::new();
     let (mut from, mut to) = (0, 0);
-    for b in &bars {
-        while to < bars.len() && bars[to].0 < b.0 + 4.0 {
-            *near.entry(bars[to].1).or_default() += 1;
+    for b in bars {
+        while to < bars.len() && bars[to].x < b.x + 4.0 {
+            if !bars[to].word {
+                *near.entry(bars[to].line).or_default() += 1;
+            }
             to += 1;
         }
-        while bars[from].0 <= b.0 - 4.0 {
-            if let Some(n) = near.get_mut(&bars[from].1) {
+        // On a page of any width, where four points may be too little to count.
+        while from < to && bars[from].x <= b.x - 4.0 {
+            if let Some(n) = near.get_mut(&bars[from].line).filter(|_| !bars[from].word) {
                 *n -= 1;
                 if *n == 0 {
-                    near.remove(&bars[from].1);
+                    near.remove(&bars[from].line);
                 }
             }
             from += 1;
         }
         if near.len() > 2 {
-            found.insert(b.2);
+            found.insert(b.seg);
         }
     }
     found
