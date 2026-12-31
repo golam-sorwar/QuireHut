@@ -381,6 +381,10 @@ export function pace(x: Pick<JobItem, 'pace' | 'total'>): string {
 }
 /** Notes that name what they are about. */
 const detailed: Record<string, string> = {
+  'attachments-left-out': 'Attached files that are not in this copy',
+  'attachments-renamed': 'Attached files got another name, because theirs was already used or too long',
+  'attachments-moved': 'Files pinned to a page are now in the document’s list of attached files',
+  'attachments-in-every-part': 'Every part holds a copy of these attached files',
   'field-overflow': 'Some text doesn’t fit its field',
   'field-text-smaller': 'Text was made smaller to fit its field',
   'not-a-number': 'Counted as zero because it isn’t a number',

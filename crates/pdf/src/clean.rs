@@ -1156,6 +1156,9 @@ pub fn clean(doc: &mut Doc, parts: &[CleanPart]) -> Result<()> {
         f.remove(b"XFA");
         doc.dict_mut(root)?.set("AcroForm", f);
     }
+    if has(Comments) && !has(Attachments) {
+        crate::attachments::unpin(doc, false)?;
+    }
     for p in doc.page_ids() {
         let a = annotations(doc, p);
         let n = a.len();
@@ -1194,6 +1197,11 @@ pub fn clean(doc: &mut Doc, parts: &[CleanPart]) -> Result<()> {
         ] {
             note(parts.contains(&p) && d.remove(k.as_bytes()).is_some(), w);
         }
+    }
+    // Files can also belong to a page, a picture or a part of the text.
+    if has(Attachments) && !crate::attachments::held(doc).is_empty() {
+        crate::attachments::remove(doc)?;
+        note(true, "attachments");
     }
     // Fields whose widgets were just removed would keep their hidden values.
     let before = crate::forms::fields(doc).len();

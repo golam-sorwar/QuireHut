@@ -4,6 +4,7 @@
 //! honestly. The finished copy is looked at again before it is given out, and an independent validator
 //! has the final word where one is installed.
 use crate::{
+    attachments,
     doc::{name, num, read_text, text, Doc},
     font, forms, inspect, walk,
 };
@@ -151,6 +152,12 @@ pub fn convert(doc: &mut Doc, substitute: bool) -> Result<()> {
     let mut removed: Vec<&str> = vec![];
     catalogue(doc, &mut removed)?;
     annotations(doc, &mut removed)?;
+    if !attachments::held(doc).is_empty() {
+        attachments::remove(doc)?;
+        if !removed.contains(&"attachments") {
+            removed.push("attachments");
+        }
+    }
     let ids: Vec<ObjectId> = doc.d.objects.keys().copied().collect();
     for id in ids {
         object(doc, id, &mut removed)?;

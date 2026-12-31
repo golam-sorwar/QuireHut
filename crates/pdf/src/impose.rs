@@ -1,6 +1,6 @@
 //! N-up, booklet and poster sheets. Pages are reused as vector forms.
 use crate::{
-    annot,
+    annot, attachments,
     doc::{name, rect, Doc},
     geom::Matrix,
     pages,
@@ -53,6 +53,7 @@ fn forms(doc: &mut Doc) -> Result<Vec<(ObjectId, f64, f64)>> {
     // Comments and field values are painted into the sheets.
     annot::draw_missing(doc)?;
     annot::flatten(doc, true, true)?;
+    attachments::unpin(doc, true)?;
     doc.page_ids().into_iter().map(|p| as_form(doc, p)).collect()
 }
 pub(crate) fn finish(doc: &mut Doc, sheets: &[ObjectId]) -> Result<()> {
@@ -209,6 +210,8 @@ pub fn print(doc: &mut Doc, s: &PrintSetup) -> Result<()> {
     {
         return Err(FfError::invalid("the paper size is out of range"));
     }
+    // The sheets stand for the document, so its files stay whichever pages are chosen.
+    attachments::unpin(doc, true)?;
     crate::pages::arrange(doc, &pick)?;
     if s.grey {
         crate::compress::grayscale(doc)?;
@@ -378,8 +381,12 @@ pub fn print(doc: &mut Doc, s: &PrintSetup) -> Result<()> {
     }
     finish(doc, &sheets)?;
     // Printing changes nothing about the document, so notes about lost structure would only puzzle.
-    doc.warnings
-        .retain(|w| !matches!(w.code.as_str(), "labels-removed" | "tags-removed" | "bookmarks-removed"));
+    doc.warnings.retain(|w| {
+        !matches!(
+            w.code.as_str(),
+            "labels-removed" | "tags-removed" | "bookmarks-removed" | "attachments-moved"
+        )
+    });
     Ok(())
 }
 

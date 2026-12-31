@@ -1012,6 +1012,7 @@ fn reconstruct(
     cancelled: &dyn Fn() -> bool,
 ) -> Result<(Vec<u8>, Vec<Warning>)> {
     let view = Pdfium::get()?.open(source.to_vec(), None)?;
+    let files = crate::attachments::alone(Doc::open(source, None)?)?;
     let result = rebuild(max, base, least, |l| {
         let mut out = Doc::blank();
         let mut pages = Vec::with_capacity(view.pages);
@@ -1026,6 +1027,11 @@ fn reconstruct(
             pages.push(page);
         }
         out.set_pages(&pages)?;
+        if let Some(f) = &files {
+            let mut own = f.copy();
+            own.warnings = f.warnings.clone();
+            out.absorb(own)?;
+        }
         out.warn(
             "reconstructed",
             "pages are now pictures. Searchable text, links, forms and bookmarks were removed.",

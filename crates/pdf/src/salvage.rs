@@ -259,8 +259,10 @@ pub fn salvage(bytes: &[u8]) -> Result<Salvaged> {
     d.trailer = Dictionary::from_iter([("Root", Object::Reference(catalog))]);
     let mut out = vec![];
     d.save_to(&mut out).map_err(|_| nothing())?;
+    let mut doc = Doc::open(&out, None)?;
+    crate::attachments::gather(&mut doc)?;
     Ok(Salvaged {
-        doc: Doc::open(&out, None)?,
+        doc,
         lost,
         incomplete,
         unsized_pages,

@@ -993,6 +993,7 @@ pub fn flatten(doc: &mut Doc, annotations: bool, forms: bool) -> Result<()> {
     if forms {
         crate::forms::refresh(doc)?;
     }
+    let mut files = vec![];
     for page in doc.page_ids() {
         let all = ids(doc, page);
         if all.is_empty() {
@@ -1009,6 +1010,7 @@ pub fn flatten(doc: &mut Doc, annotations: bool, forms: bool) -> Result<()> {
             }
             let flags = doc.key(d, "F").and_then(crate::doc::num).unwrap_or(0.0) as i64;
             if k == "Popup" || flags & (2 | 32) != 0 {
+                files.extend(crate::attachments::pinned(d));
                 continue;
             }
             let n = doc.sub(d, "AP").and_then(|a| a.get(b"N").ok()).cloned();
@@ -1032,6 +1034,7 @@ pub fn flatten(doc: &mut Doc, annotations: bool, forms: bool) -> Result<()> {
                 }
                 continue;
             };
+            files.extend(crate::attachments::pinned(d));
             let Ok(Object::Stream(s)) = doc.d.get_object(ap) else {
                 continue;
             };
@@ -1077,5 +1080,6 @@ pub fn flatten(doc: &mut Doc, annotations: bool, forms: bool) -> Result<()> {
         let r = doc.root_id()?;
         doc.dict_mut(r)?.remove(b"AcroForm");
     }
-    Ok(())
+    // A painted pin can't be opened any more.
+    crate::attachments::keep(doc, files)
 }

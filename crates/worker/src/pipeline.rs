@@ -7,10 +7,10 @@ use ff_core::protocol::{Input, Produced, Work};
 use ff_core::{pages::parse_set, *};
 use ff_imaging::{decode, solve, Picture};
 use ff_pdf::{
-    annot, archive, clean, compare, compress, draw, edit, facts, fields, forms, images, impose, inspect, object,
-    outline, pages, protect, redact, reflow, salvage, sign, split, Doc, Pdfium,
+    annot, archive, attachments, clean, compare, compress, draw, edit, facts, fields, forms, images, impose, inspect,
+    object, outline, pages, protect, redact, reflow, salvage, sign, split, Doc, Pdfium,
 };
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 
 /// Files above this size are refused rather than read into memory.
 const FILE_LIMIT: u64 = 2 << 30;
@@ -82,7 +82,9 @@ impl Context<'_> {
         std::fs::write(&file, bytes)?;
         facts.bytes = bytes.len() as u64;
         for n in &self.notes {
-            if !facts.warnings.contains(n) {
+            // A later step can add names to a note, which then says all that the earlier one did.
+            let said = |w: &Warning| w.code == n.code && w.detail.starts_with(&n.detail);
+            if !facts.warnings.iter().any(said) {
                 facts.warnings.push(n.clone());
             }
         }
@@ -759,8 +761,27 @@ fn follow(v: Vec<OutlineItem>, to: &dyn Fn(usize) -> Option<usize>) -> Vec<Outli
         .collect()
 }
 
-/// Appends one input, converting pictures to pages. Returns its new page ids.
-fn append(into: &mut Doc, i: &Input, paper: &Paper) -> Result<(Vec<lopdf::ObjectId>, Vec<OutlineItem>)> {
+/// What one input brought into a document.
+struct Added {
+    ids: Vec<lopdf::ObjectId>,
+    marks: Vec<OutlineItem>,
+    /// The chosen pages, counted within the input.
+    pick: Vec<usize>,
+    /// Its attached files, and whether each came along with the chosen pages.
+    files: BTreeMap<lopdf::ObjectId, (String, bool)>,
+}
+/// Appends one input, converting pictures to pages. Pages outside `spec` come along without being placed. The files
+/// of a document that was appended before are not brought in `again`.
+fn append(into: &mut Doc, i: &Input, paper: &Paper, spec: &str, again: bool) -> Result<Added> {
+    let choose = |n: usize| ff_core::pages::parse_sequence(spec, n, &[]);
+    let pictures = |ids: Vec<lopdf::ObjectId>| {
+        Ok(Added {
+            pick: choose(ids.len())?,
+            ids,
+            marks: vec![],
+            files: BTreeMap::new(),
+        })
+    };
     let mut b = read(i)?;
     if !is_pdf(&b) {
         // Each page of a fax or scanner file is read by pointing the header at its directory.
@@ -769,7 +790,7 @@ fn append(into: &mut Doc, i: &Input, paper: &Paper) -> Result<(Vec<lopdf::Object
             _ => vec![],
         };
         if starts.len() < 2 {
-            return Ok((vec![picture_page(into, &b, paper)?], vec![]));
+            return pictures(vec![picture_page(into, &b, paper)?]);
         }
         let mut ids = vec![];
         for at in starts {
@@ -782,12 +803,23 @@ fn append(into: &mut Doc, i: &Input, paper: &Paper) -> Result<(Vec<lopdf::Object
             ids.push(picture_page(into, &b, paper)?);
         }
         into.warnings.retain(|w| w.code != "first-page-only");
-        return Ok((ids, vec![]));
+        return pictures(ids);
     }
     let mut d = Doc::open(&b, i.key())?;
     inspect::strip_signatures(&mut d)?;
-    let o = outline::read(&d);
-    Ok((into.absorb(d)?, o))
+    let marks = outline::read(&d);
+    let pages = d.page_ids();
+    let pick = choose(pages.len())?;
+    let files = attachments::carried(&d, &pick.iter().map(|p| pages[*p]).collect::<Vec<_>>());
+    if again {
+        attachments::unlist(&mut d)?;
+    }
+    Ok(Added {
+        ids: into.absorb(d)?,
+        marks,
+        pick,
+        files,
+    })
 }
 
 fn build(c: &mut Context, op: &Operation) -> Result<Doc> {
@@ -826,11 +858,16 @@ fn build(c: &mut Context, op: &Operation) -> Result<Doc> {
             let mut order: Vec<lopdf::ObjectId> = vec![];
             let mut marks = vec![];
             let mut taken = std::collections::HashSet::new();
+            let mut files: BTreeMap<(usize, lopdf::ObjectId), (String, bool)> = BTreeMap::new();
+            let mut before = std::collections::HashSet::new();
             for (n, it) in items.iter().enumerate() {
                 c.say("merging", n, Some(items.len()));
                 let i = c.input(it.input)?;
-                let (ids, old) = append(&mut d, i, &paper)?;
-                let pick = ff_core::pages::parse_sequence(&it.pages, ids.len(), &[])?;
+                let added = append(&mut d, i, &paper, &it.pages, !before.insert(it.input))?;
+                let (ids, pick) = (added.ids, added.pick);
+                for (id, (name, kept)) in added.files {
+                    files.entry((it.input, id)).or_insert((name, false)).1 |= kept;
+                }
                 let first = order.len();
                 for &p in &pick {
                     let id = if taken.insert(ids[p]) {
@@ -847,7 +884,7 @@ fn build(c: &mut Context, op: &Operation) -> Result<Doc> {
                     }
                     order.push(id);
                 }
-                let kept = follow(old, &|p| pick.iter().position(|q| *q == p).map(|p| p + first));
+                let kept = follow(added.marks, &|p| pick.iter().position(|q| *q == p).map(|p| p + first));
                 if *outline_per_source {
                     let t = ff_convert_stem(&i.name);
                     marks.push(OutlineItem {
@@ -865,6 +902,8 @@ fn build(c: &mut Context, op: &Operation) -> Result<Doc> {
                 }
             }
             d.set_pages(&order)?;
+            // A file pinned to a page that was not chosen stays behind with it.
+            attachments::left_out(&mut d, files.into_values().filter(|f| !f.1).map(|f| f.0));
             forms::drop_orphans(&mut d)?;
             outline::prune_targets(&mut d)?;
             if !marks.is_empty() {
@@ -885,8 +924,10 @@ fn build(c: &mut Context, op: &Operation) -> Result<Doc> {
             let mut queues = vec![];
             let mut marks = vec![];
             for (n, i) in c.inputs.iter().enumerate() {
-                let (mut ids, old) = append(&mut d, i, &Paper::default())?;
-                marks.push((old, ids.clone()));
+                let added = append(&mut d, i, &Paper::default(), "all", false)?;
+                attachments::left_out(&mut d, added.files.into_values().filter(|f| !f.1).map(|f| f.0));
+                let mut ids = added.ids;
+                marks.push((added.marks, ids.clone()));
                 if n > 0 && *reverse_others || n == 0 && *reverse_first {
                     ids.reverse();
                 }
@@ -1742,6 +1783,7 @@ pub fn edit_doc(c: &Context, mut d: Doc, op: &Operation) -> Result<Doc> {
         unprotect(&mut d);
     }
     let count = d.page_ids().len();
+    let files = attachments::held(&d);
     let set = |s: &str| parse_set(s, count);
     let every = 0..count;
     match op {
@@ -1779,9 +1821,10 @@ pub fn edit_doc(c: &Context, mut d: Doc, op: &Operation) -> Result<Doc> {
             height,
         } => pages::insert_blank(&mut d, *after, *count, *width, *height)?,
         InsertFrom { input, pages: s, after } => {
-            let (ids, old) = append(&mut d, c.input(*input)?, &Paper::default())?;
-            let pick = ff_core::pages::parse_sequence(s, ids.len(), &[])?;
-            let mut added = follow(old, &|p| pick.iter().position(|q| *q == p).map(|p| p + after));
+            let new = append(&mut d, c.input(*input)?, &Paper::default(), s, false)?;
+            attachments::left_out(&mut d, new.files.into_values().filter(|f| !f.1).map(|f| f.0));
+            let (ids, pick) = (new.ids, new.pick);
+            let mut added = follow(new.marks, &|p| pick.iter().position(|q| *q == p).map(|p| p + after));
             let mut used = std::collections::HashSet::new();
             let new = pick
                 .into_iter()
@@ -2269,6 +2312,11 @@ pub fn edit_doc(c: &Context, mut d: Doc, op: &Operation) -> Result<Doc> {
                 op.name()
             )))
         }
+    }
+    // Cleaning that takes files away says so itself.
+    let meant = matches!(op, Sanitise { parts } if parts.as_ref().is_none_or(|p| p.contains(&CleanPart::Attachments)));
+    if !meant {
+        attachments::missed(&mut d, files, matches!(op, Redact { .. } | CompressPdf { .. }));
     }
     Ok(d)
 }

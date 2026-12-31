@@ -1181,3 +1181,85 @@ fn right_to_left_description_survives_editing() {
     let seen = Pdfium::get().unwrap().open(out, None).unwrap().text(0).unwrap().plain();
     assert_eq!(seen.split_whitespace().collect::<Vec<_>>().join(" "), new);
 }
+
+/// Some programs lock only the attached files. The reader left those locked, so a copy without a password held files
+/// that nobody could open.
+#[test]
+fn files_with_a_lock_of_their_own_are_opened_with_the_document() {
+    use lopdf::encryption::crypt_filters::{Aes256CryptFilter, CryptFilter};
+    use lopdf::{EncryptionState, EncryptionVersion, Permissions};
+    use std::{collections::BTreeMap, process::Command, sync::Arc};
+    let mut d = blank(1);
+    let mut names = vec![];
+    let mut files = vec![];
+    for (n, own) in [("a.txt", false), ("b.txt", true)] {
+        let f = d.add_stream(dict([("Type", name("EmbeddedFile"))]), n.repeat(200).into_bytes());
+        if own {
+            let way = dict([("Type", name("CryptFilterDecodeParms")), ("Name", name("StdCF"))]);
+            let Object::Stream(s) = d.d.get_object_mut(f).unwrap() else {
+                panic!()
+            };
+            s.dict
+                .set("Filter", Object::Array(vec![name("Crypt"), name("FlateDecode")]));
+            s.dict.set("DecodeParms", Object::Array(vec![way.into(), Object::Null]));
+        }
+        files.push(f);
+        let spec = dict([
+            ("Type", name("Filespec")),
+            ("F", text(n)),
+            ("EF", dict([("F", f.into())]).into()),
+        ]);
+        names.extend([text(n), d.d.add_object(spec).into()]);
+    }
+    let list = dict([("Names", Object::Array(names))]);
+    d.catalog_mut()
+        .unwrap()
+        .set("Names", dict([("EmbeddedFiles", list.into())]));
+    let id = Object::String(vec![7; 16], lopdf::StringFormat::Hexadecimal);
+    d.d.trailer.set("ID", Object::Array(vec![id.clone(), id]));
+    d.d.version = "2.0".into();
+    let (key, way) = ([9; 32], Arc::new(Aes256CryptFilter) as Arc<dyn CryptFilter>);
+    let state = EncryptionState::try_from(EncryptionVersion::V5 {
+        encrypt_metadata: true,
+        crypt_filters: BTreeMap::from([(b"StdCF".to_vec(), way.clone())]),
+        file_encryption_key: &key,
+        stream_filter: b"Identity".to_vec(),
+        string_filter: b"Identity".to_vec(),
+        owner_password: "boss",
+        user_password: "open",
+        permissions: Permissions::all(),
+    })
+    .unwrap();
+    d.d.encrypt(&state).unwrap();
+    for f in files {
+        let Object::Stream(s) = d.d.get_object_mut(f).unwrap() else {
+            panic!()
+        };
+        s.set_content(way.encrypt(&key, &s.content).unwrap());
+    }
+    let lock = d.d.trailer.get(b"Encrypt").unwrap().as_reference().unwrap();
+    d.dict_mut(lock).unwrap().set("EFF", name("StdCF"));
+    let mut b = vec![];
+    d.d.save_to(&mut b).unwrap();
+
+    let t = tempfile::tempdir().unwrap();
+    let shows = |b: &[u8], n: &str| {
+        let f = t.path().join("a.pdf");
+        std::fs::write(&f, b).unwrap();
+        let o = Command::new("qpdf")
+            .args(["--password=open", &format!("--show-attachment={n}")])
+            .arg(f)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        o.stdout
+    };
+    let out = Doc::open(&b, Some("open")).unwrap().save().unwrap();
+    for n in ["a.txt", "b.txt"] {
+        // qpdf follows only a lock that the file itself names.
+        if n == "b.txt" {
+            assert_eq!(shows(&b, n), n.repeat(200).as_bytes(), "the made file itself");
+        }
+        assert_eq!(shows(&out, n), n.repeat(200).as_bytes());
+    }
+}
