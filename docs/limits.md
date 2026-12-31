@@ -15,6 +15,7 @@ QuireHut has no quotas. Nothing is counted, sold or unlocked. The limits below p
 | Saved reading records | Up to 2,000 files and 4,194,304 bytes in total | Older positions without notes may be dropped first |
 | Pinned pictures | 20 at once | Close one before pinning another |
 | Files kept in History | The last 200 | Your saved files stay where they are |
+| Tabs offered from your last day | 50 | Open other files from History |
 
 Large batches wait their turn. **Settings → General → Speed** decides how many files are worked on at once.
 
@@ -24,7 +25,11 @@ Large batches wait their turn. **Settings → General → Speed** decides how ma
 - A summary can show up to 400 row groups and 24 column groups. Filter the rows first if there are more.
 - A sheet can have up to 100 saved views. Views that are not in a workbook are remembered for the last 200 spreadsheets.
 - A sheet can have up to 8 slicers. A column needs 1,000 or fewer different values for one.
-- **What uses this cell** lists up to 100 direct uses in the visible part of the current sheet. Check the message for skipped formulas or a partial search.
+- **What uses this cell** looks at every sheet, counts all uses and lists the first 500. Check the message for skipped formulas.
+- **Check workbook** reads up to 100 million cells per sheet and says how many columns it checked.
+- **Put cells back from an earlier file** lists up to 10,000 differences and accepts files up to 64 MB.
+- When you refresh rows, QuireHut keeps the last 10 earlier versions of up to 100 links, each with up to 10,000 cells.
+- A notebook backup takes attachments up to 64 MB each and 512 MB together. **Restore** accepts a ZIP with up to 1 GB of files.
 - QuireHut can remember up to 50 spreadsheet links per Word file. If the links cannot be saved, the Word copy still contains the displayed values.
 - A linked table in a note can contain up to 200 cells, 50 rows, 16 columns and 16 KB of values.
 - The answer to a request of up to 100,000 characters can go to a note. Open a longer one as a sheet, or save it as a file.
@@ -36,7 +41,7 @@ Large batches wait their turn. **Settings → General → Speed** decides how ma
 
 ## JSON Studio
 
-Use a text file up to 2,097,152 bytes with at most 100,000 values. For a larger file, work on a smaller part. The table and a CSV file fit up to 250,000 cells. A saved result can be up to 8,388,608 bytes.
+Use a text file up to 2,097,152 bytes with at most 100,000 values. A larger file is checked but not opened for editing. Work on a smaller part of it. The table and a CSV file fit up to 250,000 cells. A saved result can be up to 8,388,608 bytes.
 
 For an editable spreadsheet, filter to at most 999 records, 52 columns and 10,000 cells including the headings. For **Paste a patch**, keep both the input and patch to 65,536 bytes each and use at most 256 operations. Values copied by the patch can total up to 65,536 bytes, even if a later step removes them.
 
@@ -61,7 +66,7 @@ In **Live**, select up to 100 messages. Check up to 2,097,152 bytes of text at a
 
 One request can protect up to 128 secret values totalling 65,536 bytes. A password and the longer text that contains it can count separately. If the request exceeds the limit, remove unnecessary credentials before trying again.
 
-Use up to 100,000 sample rows and five million cells across all tables. A project can use up to 4,194,304 bytes and an imported collection up to 2,097,152 bytes. Keep typed bodies within 1,048,576 bytes. Each file and answer can use up to 104,857,600 bytes. You can run up to 10,000 requests with up to 50 rows at once. Set the wait between 1 and 300 seconds. Live keeps up to 10,000 messages or 33,554,432 bytes, whichever fills first. The console shows the last 200 requests. The mock server accepts up to 200 routes and shows the latest 200 requests.
+Use up to 100,000 sample rows and five million cells across all tables. A project can use up to 4,194,304 bytes and an imported collection up to 2,097,152 bytes. Keep typed bodies within 1,048,576 bytes. Each file and answer can use up to 104,857,600 bytes. You can run up to 10,000 requests with up to 50 rows at once. Set the wait between 1 and 300 seconds. Live keeps up to 10,000 messages or 33,554,432 bytes, whichever fills first. You can keep up to 50 replies on this computer and 50 conversations of up to 100 messages in a project. The webhook inbox can give up to 20 different answers in order. The console shows the last 200 requests. The mock server accepts up to 200 routes and shows the latest 200 requests.
 
 For local tests run from the command line, choose a CSV, TSV or XLSX file up to 8,388,608 bytes with up to 256 columns. Give each column a different heading. Multiply the number of data rows by the number of requests in the project. Keep the total at or below 10,000. Split larger lists into separate runs.
 

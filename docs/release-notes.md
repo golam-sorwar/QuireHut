@@ -1,35 +1,26 @@
 Free PDF, picture and video tools that work on your computer. Your files stay local, no account or usage tracking is required, optional update checks start off, and the local Email Sandbox never delivers mail.
 
-## New in 1.4.0
+## New in 1.5.0
 
-Take and mark pictures of your screen, do more in the studios and free more space with Computer Care. Version 1.3.3 was never published, so its repairs are here too.
-
-**Screen pictures**
-
-- **Take:** on a Mac, draw an area on a still picture of the screen, adjust its edges or take the whole screen. On Windows and Linux, you choose what to share in the picker of the system.
-- **Mark:** add arrows, shapes, text and numbers, and change them later. Put a frame and background around a picture.
-- **Cover:** hide private details by hand. Every copy you save or share leaves out what is covered. The original stays in your library until you choose **Remove hidden parts for good**.
-- **Pin:** keep up to 20 pictures above other windows.
-- **Library:** give pictures a title, tags and a star, and find them again. Bring back a discarded one for ten seconds.
+Move work between the studios, check it before it changes and take it back afterwards.
 
 **Studios**
 
-- **Document Studio:** add footnotes, captions and cross-references to a Word copy. Letters can include a paragraph only for the people it concerns.
-- **Spreadsheet Studio:** go to a range and check its cells before you fill or clear them. Find the formulas that use a cell.
-- **Notes & Reminders:** see your week, filter tasks by tags and move a task with its subtasks. Back up notes and their pictures in a ZIP, which is not encrypted.
-- **JSON Studio and API Studio:** check data against a saved schema, collect the pages of an answer in one table and replay mock answers in order.
+- **Document Studio:** save one letter per person in a folder and go on after a stop. Keep your own templates and reusable text, place words around a picture and check a saved copy.
+- **Spreadsheet Studio:** check every sheet of a workbook, find the formulas that use a cell on any sheet, print charts and put cells back from an earlier file.
+- **Notes & Reminders:** restore a backup after seeing what would change, copy files into the notebook and make follow-up tasks from a table.
+- **JSON Studio and API Studio:** check large JSON files, keep chosen replies and conversations, listen to GraphQL subscriptions and test signed webhooks.
 
-**Computer Care**
+**Between the studios**
 
-- Open any folder from **Space** and move things from your own folders to Trash after you confirm.
-- Find copies, similar photos and videos, old caches and project builds. On a Mac and for personal Flatpaks, also find files left by removed apps. You check everything first.
-- Turn your own login items off and on. A **weekly check** of your drives is there if you turn it on, and it deletes nothing.
+- **Send to:** what you send is checked for its size first, and **Undo sending** takes it back.
+- **Refresh:** bring new rows into a sheet, a document or a note. You see the difference first and can go back to earlier values.
+- **Scans:** turn a scanned table into cells and correct them beside the page.
 
-**Repairs**
+**Everywhere**
 
-- **Interrupted batches:** when you resume a batch from Home or the command line, earlier files and results stay as they are. If a name is taken, **Replace** saves a numbered copy instead. Finished and cancelled items are not repeated.
-- **Recovered scans:** a scan that cannot open stays available, so you can try again.
-- **Recovery copies:** if QuireHut cannot clear them, it warns you and tries to restore the previous setting. Some copies may already be gone.
+- Home can offer the tabs of your last day. Nothing opens by itself.
+- Menus show their shortcuts, and more can be done without dragging.
 
 **Before upgrading from 1.3.0 or 1.3.1:** Copy the addresses you need from Browser. Save important drafts and any articles you sent to Markdown Studio as files. Then close Browser before installing the update. Public releases after 1.3.1 disable Browser, including Reader Mode, on every system.
 
@@ -39,13 +30,13 @@ Sizes below are approximate (those of 1.3.2). Verify the actual file size and ch
 
 | Your computer | Download | Approx. size | Then |
 | --- | --- | --- | --- |
-| **Windows 10 or 11** (not sure, or no internet) | [**Download Full offline** (.exe)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.4.0/QuireHut-windows-x64-setup.exe) | ~442 MB | Open the file |
-| **Windows 11**, or 10 with WebView2 | [**Download Standard** (.exe)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.4.0/QuireHut-windows-x64-standard-setup.exe) | ~143 MB | Open the file |
-| **Mac with Apple silicon** (M1 or later) | [**Download for Apple silicon** (.dmg)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.4.0/QuireHut-macos-apple-silicon.dmg) | ~136 MB | Drag the application to *Applications* |
-| **Mac with Intel** | [**Download for Intel Mac** (.dmg)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.4.0/QuireHut-macos-intel.dmg) | ~146 MB | Drag the application to *Applications* |
-| **Ubuntu 24.04, Debian 13** or later | [**Download for Ubuntu and Debian** (.deb)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.4.0/QuireHut-linux-x64.deb) | ~137 MB | `sudo apt install ./QuireHut-linux-x64.deb` |
-| **Other recent Linux** | [**Download the AppImage**](https://github.com/golam-sorwar/QuireHut/releases/download/v1.4.0/QuireHut-linux-x64.AppImage) | ~233 MB | `chmod +x` the file and open it |
-| Linux x64 with GTK 3 and Python 3 (PyGObject) | [Graphical setup (.tar.gz)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.4.0/QuireHut-linux-x64-setup.tar.gz) | ~233 MB | Extract the archive, then run `python3 QuireHut-Setup/install.py` |
+| **Windows 10 or 11** (not sure, or no internet) | [**Download Full offline** (.exe)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.5.0/QuireHut-windows-x64-setup.exe) | ~442 MB | Open the file |
+| **Windows 11**, or 10 with WebView2 | [**Download Standard** (.exe)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.5.0/QuireHut-windows-x64-standard-setup.exe) | ~143 MB | Open the file |
+| **Mac with Apple silicon** (M1 or later) | [**Download for Apple silicon** (.dmg)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.5.0/QuireHut-macos-apple-silicon.dmg) | ~136 MB | Drag the application to *Applications* |
+| **Mac with Intel** | [**Download for Intel Mac** (.dmg)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.5.0/QuireHut-macos-intel.dmg) | ~146 MB | Drag the application to *Applications* |
+| **Ubuntu 24.04, Debian 13** or later | [**Download for Ubuntu and Debian** (.deb)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.5.0/QuireHut-linux-x64.deb) | ~137 MB | `sudo apt install ./QuireHut-linux-x64.deb` |
+| **Other recent Linux** | [**Download the AppImage**](https://github.com/golam-sorwar/QuireHut/releases/download/v1.5.0/QuireHut-linux-x64.AppImage) | ~233 MB | `chmod +x` the file and open it |
+| Linux x64 with GTK 3 and Python 3 (PyGObject) | [Graphical setup (.tar.gz)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.5.0/QuireHut-linux-x64-setup.tar.gz) | ~233 MB | Extract the archive, then run `python3 QuireHut-Setup/install.py` |
 
 Both Windows files install the same app. Standard uses the Microsoft WebView2 already on the PC. If it is missing, Standard says so and changes nothing.
 
@@ -53,14 +44,14 @@ Not sure which Mac you have? Open **Apple menu → About This Mac**. "Chip: Appl
 
 ## Supporting files
 
-The release has 18 files. Everyday users only need one installer above plus [SHA256SUMS.txt](https://github.com/golam-sorwar/QuireHut/releases/download/v1.4.0/SHA256SUMS.txt) to verify it. The release also includes:
+The release has 18 files. Everyday users only need one installer above plus [SHA256SUMS.txt](https://github.com/golam-sorwar/QuireHut/releases/download/v1.5.0/SHA256SUMS.txt) to verify it. The release also includes:
 
 - **Update packages and signatures** (`QuireHut-macos-apple-silicon.app.tar.gz`, `QuireHut-macos-intel.app.tar.gz`, `latest.json` and the six `.sig` files) used by **Settings → Updates**.
 - **Source archive** (`QuireHut-media-source.tar`) containing the corresponding source for bundled media engines.
 
 ## The first start
 
-Windows and macOS may display an unknown publisher warning. Keep your system's protections turned on and check the file's SHA-256 checksum against [SHA256SUMS.txt](https://github.com/golam-sorwar/QuireHut/releases/download/v1.4.0/SHA256SUMS.txt) from the same release before opening it.
+Windows and macOS may display an unknown publisher warning. Keep your system's protections turned on and check the file's SHA-256 checksum against [SHA256SUMS.txt](https://github.com/golam-sorwar/QuireHut/releases/download/v1.5.0/SHA256SUMS.txt) from the same release before opening it.
 
 - **Windows (PowerShell):** `Get-FileHash .\QuireHut-windows-x64-setup.exe -Algorithm SHA256` (or `QuireHut-windows-x64-standard-setup.exe`)
 - **macOS (Terminal):** `shasum -a 256 QuireHut-macos-apple-silicon.dmg` (or `QuireHut-macos-intel.dmg`)

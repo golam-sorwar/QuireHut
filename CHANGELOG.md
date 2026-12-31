@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.5.0 · Safer hand-offs between the studios
+
+- Save letters as one file per person in a folder, see the result for each, and go on after a stop. Continue an earlier ZIP without doubles.
+- Save your own templates and reusable text. Change a paragraph style once for the whole document.
+- Place words around a picture, edit the details of a Word file, move whole sections, and check a saved copy.
+- Check a whole workbook, trace a cell across all sheets, print charts, put chosen cells back from an earlier file, and check a saved copy. Saved copies have up-to-date results on every sheet.
+- Refresh rows of a sheet from a file or from an API answer you sent. Review the difference first, and go back to earlier values.
+- Send work between the studios with one check of its size, and take it back with **Undo sending**.
+- Turn a scan into rows and cells, correct them beside the page, and send them as text, a table or a typed sheet.
+- Keep checks with their request, keep chosen API replies, save and repeat live conversations, listen to GraphQL subscriptions, test signed webhooks and make linked samples from an API description.
+- Keep exact 64-bit integers and unusual names in code made from JSON, in every language offered. Untyped long integers get a type that loses nothing, or a message where the language can't hold them.
+- Check JSON files above 2 MB in sections, with progress and **Cancel**. Cancel also ends a running conversion.
+- See tasks change within about two seconds after another program edits a note.
+- Copy a dropped file into the notebook, make one follow-up task per table row, and save the dated tasks of a note as a calendar file.
+- Restore a notebook backup after seeing what is new, the same or different, with one **Undo**. Backups can now include attachments, API projects and reminders. Choose between two versions left by a sync program.
+- Open the tabs of your last day again from Home. Nothing opens by itself.
+- Move tabs, API requests and missed words in a scan without dragging. Menus have icons and show their shortcuts. Studios use less height in a small window or at 200 %.
+
 ## 1.4.0 · Screen pictures, studios and Computer Care
 
 Everything since 1.3.2. Version 1.3.3 was never published, so its changes are here too.

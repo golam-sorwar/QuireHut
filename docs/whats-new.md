@@ -2,7 +2,18 @@
 
 <ReleaseSummary />
 
-## New in 1.4.0 {#new-in-1-4-0}
+## New in 1.5.0 {#new-in-1-5-0}
+
+<AvailabilityNotice min="1.5.0" />
+
+- **Document Studio:** Save one letter per person in a folder and go on after a stop. Keep your own templates, place words around a picture and check a saved copy. [Open the guide](guides/documents.md)
+- **Spreadsheet Studio:** Check every sheet, find where a cell is used, print charts and put cells back from an earlier file. [Open the guide](guides/spreadsheets.md)
+- **Notes & Reminders:** Restore a backup after seeing what would change. Copy files into the notebook and make follow-up tasks from a table. [Open the guide](guides/notes.md)
+- **JSON Studio and API Studio:** Check large JSON files, keep chosen replies, listen to GraphQL subscriptions and test signed webhooks.
+- **Send and refresh:** Take back what you sent to another studio. See the difference before new rows replace old ones, and go back if you need to.
+- **Your last day:** Home can offer the tabs you had open. Nothing opens by itself.
+
+## Changes in 1.4.0 {#new-in-1-4-0}
 
 <AvailabilityNotice min="1.4.0" />
 
