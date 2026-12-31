@@ -86,6 +86,169 @@ fn channel(a: &Adjust, c: usize) -> Result<impl Fn(f32) -> f32> {
     })
 }
 
+/// Suggests gentle adjustments from the picture's histogram.
+/// Only exposure, whites, blacks, shadows, highlights and a little vibrance are set.
+pub fn auto_adjust(img: &DynamicImage) -> Adjust {
+    let (w, h) = (img.width() as usize, img.height() as usize);
+    if w == 0 || h == 0 {
+        return Adjust::default();
+    }
+    // Sample pixels (every nth) to stay quick on large images.
+    let total = w * h;
+    let step = (total / 250_000).max(1);
+    let mut hist = [0u32; 256];
+    let mut sat_sum: f32 = 0.0;
+    let mut n: u32 = 0;
+    let mut sample = |r: f32, g: f32, b: f32, max: f32| {
+        let (r, g, b) = (r / max, g / max, b / max);
+        let l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        let bin = (l.clamp(0.0, 1.0) * 255.0).round() as usize;
+        hist[bin] += 1;
+        let mx = r.max(g).max(b);
+        let mn = r.min(g).min(b);
+        let s = if mx > 1e-6 { (mx - mn) / mx } else { 0.0 };
+        sat_sum += s;
+        n += 1;
+    };
+    match img {
+        image::DynamicImage::ImageRgba8(i) => {
+            let buf = i.as_raw();
+            let mut idx = 0usize;
+            let mut count = 0usize;
+            while idx + 3 < buf.len() {
+                if count % step == 0 {
+                    sample(buf[idx] as f32, buf[idx + 1] as f32, buf[idx + 2] as f32, 255.0);
+                }
+                idx += 4;
+                count += 1;
+            }
+        }
+        image::DynamicImage::ImageRgba16(i) => {
+            let buf = i.as_raw();
+            let mut idx = 0usize;
+            let mut count = 0usize;
+            while idx + 3 < buf.len() {
+                if count % step == 0 {
+                    sample(buf[idx] as f32, buf[idx + 1] as f32, buf[idx + 2] as f32, 65535.0);
+                }
+                idx += 4;
+                count += 1;
+            }
+        }
+        _ => {
+            let rgba = img.to_rgba8();
+            let buf = rgba.as_raw();
+            let mut idx = 0usize;
+            let mut count = 0usize;
+            while idx + 3 < buf.len() {
+                if count % step == 0 {
+                    sample(buf[idx] as f32, buf[idx + 1] as f32, buf[idx + 2] as f32, 255.0);
+                }
+                idx += 4;
+                count += 1;
+            }
+        }
+    }
+    if n == 0 {
+        return Adjust::default();
+    }
+    let pct = |p: f32| -> f32 {
+        let target = ((n as f32) * p).clamp(0.0, (n - 1) as f32) as u32;
+        let mut acc: u32 = 0;
+        for (i, &c) in hist.iter().enumerate() {
+            acc += c;
+            if acc > target {
+                return i as f32 / 255.0;
+            }
+        }
+        1.0
+    };
+    let p1 = pct(0.005);
+    let p5 = pct(0.05);
+    let p50 = pct(0.50);
+    let p95 = pct(0.95);
+    let p99 = pct(0.995);
+    let avg_sat = sat_sum / n as f32;
+
+    // Already good: wide range and midtones near middle.
+    let range = (p99 - p1).max(0.0);
+    let mid_ok = (0.35..=0.62).contains(&p50);
+    let range_ok = range > 0.72 && p1 < 0.06 && p99 > 0.90;
+    if mid_ok && range_ok {
+        // Tiny vibrance nudge only when very dull, otherwise nothing.
+        let vibrance = if avg_sat < 0.12 { 6.0 } else { 0.0 };
+        return Adjust {
+            vibrance,
+            ..Adjust::default()
+        };
+    }
+
+    // Exposure: move median toward 0.46.
+    let mut exposure = ((0.46_f32 / p50.max(0.02)).log2()).clamp(-1.5, 1.5);
+    if exposure.abs() < 0.08 {
+        exposure = 0.0;
+    }
+    if p50 > 0.55 && exposure > 0.0 {
+        exposure *= 0.35;
+    }
+    if p50 < 0.35 && exposure < 0.0 {
+        exposure *= 0.35;
+    }
+
+    // Blacks: deepen washed-out blacks, lift crushed blacks.
+    let mut blacks = 0.0_f32;
+    if p1 > 0.06 {
+        blacks = (-(p1 - 0.03) * 220.0).clamp(-35.0, 0.0);
+    } else if p5 < 0.015 && p50 < 0.40 {
+        blacks = ((0.03 - p5) * 500.0).clamp(0.0, 25.0);
+    }
+
+    // Whites: recover missing bright end or ease a little off a very hot image.
+    let mut whites = 0.0_f32;
+    if p99 < 0.82 {
+        whites = ((0.94 - p99) * 180.0).clamp(0.0, 35.0);
+    } else if p99 > 0.995 && p95 > 0.96 {
+        whites = -10.0;
+    }
+
+    // Shadows/highlights: local tone. Positive brightens in our model.
+    let mut shadows = 0.0_f32;
+    let mut highlights = 0.0_f32;
+    let dark_mid = pct(0.25);
+    if dark_mid < 0.18 && p50 < 0.45 {
+        shadows = ((0.22 - dark_mid) * 220.0).clamp(0.0, 35.0);
+    } else if dark_mid > 0.38 && p50 > 0.60 {
+        shadows = -((dark_mid - 0.34) * 120.0).clamp(0.0, 20.0);
+    }
+    let bright_mid = pct(0.75);
+    if bright_mid > 0.88 && p50 > 0.55 {
+        highlights = -((bright_mid - 0.82) * 220.0).clamp(0.0, 30.0);
+    } else if bright_mid < 0.55 && p50 < 0.45 {
+        highlights = ((0.62 - bright_mid) * 120.0).clamp(0.0, 20.0);
+    }
+
+    // A little vibrance when colour is muted.
+    let vibrance = if avg_sat < 0.18 {
+        ((0.28 - avg_sat) * 80.0).clamp(8.0, 18.0)
+    } else if avg_sat < 0.30 {
+        6.0
+    } else {
+        0.0
+    };
+
+    let r1 = |v: f32| (v * 10.0).round() / 10.0;
+    let r0 = |v: f32| v.round();
+    Adjust {
+        exposure: r1(exposure),
+        whites: r0(whites),
+        blacks: r0(blacks),
+        shadows: r0(shadows),
+        highlights: r0(highlights),
+        vibrance: r0(vibrance),
+        ..Adjust::default()
+    }
+}
+
 pub fn adjust(pic: &mut Picture, a: &Adjust) -> Result<()> {
     adjust_impl(pic, a, true)
 }
@@ -493,4 +656,89 @@ pub fn obscure(pic: &mut Picture, areas: &[Area], mode: ObscureMode, colour: Opt
         }
         Ok(out)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::auto_adjust;
+    use image::{DynamicImage, Rgba, RgbaImage};
+
+    fn pic_from(v: u8) -> DynamicImage {
+        DynamicImage::ImageRgba8(RgbaImage::from_pixel(64, 64, Rgba([v, v, v, 255])))
+    }
+
+    fn pic_gradient() -> DynamicImage {
+        let mut img = RgbaImage::new(64, 64);
+        for y in 0..64 {
+            for x in 0..64 {
+                let v = ((x as f32 / 63.0) * 255.0).round() as u8;
+                // slight green tint so it's not perfectly grey
+                let g = ((v as u16 + 10).min(255)) as u8;
+                img.put_pixel(x, y, Rgba([v, g, v, 255]));
+            }
+        }
+        DynamicImage::ImageRgba8(img)
+    }
+
+    #[test]
+    fn auto_adjust_changes_dark_and_pale_but_not_a_good_image() {
+        let dark = auto_adjust(&pic_from(35));
+        assert!(dark.exposure > 0.1, "dark image should brighten exposure: {dark:?}");
+        assert!(dark.shadows >= 0.0, "dark image should not darken shadows: {dark:?}");
+
+        let pale = auto_adjust(&pic_from(220));
+        assert!(
+            pale.exposure < -0.1 || pale.whites <= 0.0 || pale.highlights <= 0.0,
+            "pale image should pull back: {pale:?}"
+        );
+
+        let good = auto_adjust(&pic_gradient());
+        assert!(
+            good.exposure.abs() <= 0.3,
+            "good image exposure should hardly change: {good:?}"
+        );
+        assert!(
+            good.whites.abs() <= 15.0,
+            "good image whites should hardly change: {good:?}"
+        );
+        assert!(
+            good.blacks.abs() <= 15.0,
+            "good image blacks should hardly change: {good:?}"
+        );
+        assert!(
+            good.shadows.abs() <= 15.0,
+            "good image shadows should hardly change: {good:?}"
+        );
+        assert!(
+            good.highlights.abs() <= 15.0,
+            "good image highlights should hardly change: {good:?}"
+        );
+        assert!(
+            good.vibrance.abs() <= 10.0,
+            "good image vibrance should hardly change: {good:?}"
+        );
+    }
+
+    #[test]
+    fn auto_adjust_only_touches_the_named_sliders() {
+        let a = auto_adjust(&pic_from(40));
+        // Fields not set by auto must stay at default.
+        assert_eq!(a.brightness, 0.0);
+        assert_eq!(a.contrast, 0.0);
+        assert_eq!(a.saturation, 0.0);
+        assert_eq!(a.temperature, 0.0);
+        assert_eq!(a.tint, 0.0);
+        assert_eq!(a.black, 0.0);
+        assert_eq!(a.white, None);
+        assert_eq!(a.gamma, None);
+        assert!(!a.grayscale);
+        assert_eq!(a.blur, 0.0);
+        assert_eq!(a.sharpen, 0.0);
+        assert_eq!(a.denoise, 0.0);
+        assert_eq!(a.clarity, 0.0);
+        assert_eq!(a.vignette, 0.0);
+        assert_eq!(a.fade, 0.0);
+        assert_eq!(a.grain, 0.0);
+        assert!(a.curve.is_empty());
+    }
 }

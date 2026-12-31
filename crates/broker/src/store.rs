@@ -2836,6 +2836,13 @@ impl Broker {
                     _ => Err(FfError::WorkerCrashed),
                 }
             }
+            Command::AutoAdjust { session } => {
+                let d = self.doc(&session)?;
+                match self.viewer.ask(Some(&d), Ask::AutoAdjust { id: session })?.0 {
+                    Answer::AutoAdjust(a) => to_json(a),
+                    _ => Err(FfError::WorkerCrashed),
+                }
+            }
             Command::FindThings { handle } => {
                 match self
                     .briefly(handle, |input| self.thumbs.ask(None, Ask::FindThings { input }))?

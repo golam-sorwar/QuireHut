@@ -1066,6 +1066,10 @@ impl Viewer {
                 Some(Open::Image(d)) => just(Answer::Corners(ff_imaging::scan::find(d.full()?).map(|c| c.to_vec()))),
                 _ => Err(FfError::invalid("this is not an image")),
             },
+            Ask::AutoAdjust { id } => match self.docs.get_mut(&id) {
+                Some(Open::Image(d)) => just(Answer::AutoAdjust(ff_imaging::adjust::auto_adjust(d.full()?))),
+                _ => Err(FfError::invalid("this is not an image")),
+            },
             Ask::FindThings { input } => {
                 let mut p = decode::decode(&pipeline::read(&input)?, None)?;
                 geometry::orient(&mut p)?;

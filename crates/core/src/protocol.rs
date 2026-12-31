@@ -161,6 +161,10 @@ pub enum Ask {
     FindPage {
         id: String,
     },
+    /// Suggested adjustments from the picture's histogram.
+    AutoAdjust {
+        id: String,
+    },
     /// Outlines of the separate things on a scan, such as photos on the glass.
     FindThings {
         input: Input,
@@ -328,6 +332,7 @@ pub enum Answer {
     Media(serde_json::Value),
     Hits(Vec<SearchHit>),
     Corners(Option<Vec<crate::Point>>),
+    AutoAdjust(crate::Adjust),
     Outlines(Vec<Vec<crate::Point>>),
     Names(Vec<String>),
     Differences(Vec<PageDifference>),

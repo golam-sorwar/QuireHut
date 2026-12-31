@@ -158,6 +158,9 @@ pub enum Command {
     FindPage {
         session: String,
     },
+    AutoAdjust {
+        session: String,
+    },
     Fonts,
     /// Asks for a font file and keeps a copy for this application only. Gives the names in it, or nothing.
     AddFont,

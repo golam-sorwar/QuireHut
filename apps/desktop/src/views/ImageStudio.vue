@@ -680,6 +680,36 @@ function take() {
   notify(`Colour ${c}`, 'It is now the colour of this panel, and was copied.');
 }
 
+// Auto light and colour
+const autoBefore = ref<typeof s.adjust | null>(null);
+const autoBusy = ref(false);
+const moreLight = ref(false);
+async function toggleAuto() {
+  if (autoBefore.value) {
+    s.adjust = { ...autoBefore.value };
+    autoBefore.value = null;
+    return;
+  }
+  autoBusy.value = true;
+  try {
+    const a = await call('autoAdjust', { session });
+    autoBefore.value = { ...s.adjust };
+    s.adjust = {
+      ...s.adjust,
+      exposure: a.exposure ?? 0,
+      whites: a.whites ?? 0,
+      blacks: a.blacks ?? 0,
+      shadows: a.shadows ?? 0,
+      highlights: a.highlights ?? 0,
+      vibrance: a.vibrance ?? 0,
+    };
+  } catch (e) {
+    report(e);
+  } finally {
+    autoBusy.value = false;
+  }
+}
+
 // Tone curves
 const tones = {
   curve: ['All', 'var(--ink)'],
@@ -1589,47 +1619,86 @@ useShortcuts({
         <template v-else-if="panel === 'adjust'">
           <div class="row">
             <h2 class="grow">Light and colour</h2>
-            <button type="button" class="link" @click="s.adjust = { ...studio.neutral }">Reset</button>
+            <div class="row gap">
+              <button type="button" class="btn" :disabled="autoBusy" @click="toggleAuto">
+                {{ autoBefore ? 'Undo Auto' : autoBusy ? 'Working…' : 'Auto' }}
+              </button>
+              <button
+                type="button"
+                class="link"
+                @click="
+                  s.adjust = { ...studio.neutral };
+                  autoBefore = null;
+                "
+              >
+                Reset
+              </button>
+            </div>
           </div>
-          <SliderField v-model="s.adjust.exposure" label="Exposure" :min="-3" :max="3" :step="0.05" :rest="0" /><SliderField
-            v-model="s.adjust.brightness"
-            label="Brightness"
-            :min="-100"
-            :rest="0"
-          /><SliderField v-model="s.adjust.contrast" label="Contrast" :min="-100" :rest="0" /><SliderField
-            v-model="s.adjust.gamma"
-            label="Midtones"
-            :min="0.3"
-            :max="3"
-            :step="0.01"
-            :rest="1"
-          />
-          <div class="field">
-            <span class="label">Tone curve</span
-            ><SegmentedControl
-              v-model="tone"
-              label="Curve"
-              :options="Object.entries(tones).map(([value, [label]]) => ({ value: value as keyof typeof tones, label }))"
-            /><CurveEditor :key="tone" v-model="s.adjust[tone]" :label="`${tones[tone][0]} tones`" :colour="tones[tone][1]" />
-          </div>
-          <hr class="rule" />
-          <SliderField v-model="s.adjust.temperature" label="Warmth" :min="-100" :rest="0" /><SliderField
-            v-model="s.adjust.tint"
-            label="Tint"
-            :min="-100"
-            :rest="0"
-          /><SliderField v-model="s.adjust.saturation" label="Saturation" :min="-100" :rest="0" /><SliderField
-            v-model="s.adjust.vibrance"
-            label="Vibrance"
-            :min="-100"
-            :rest="0"
-          /><ToggleSwitch v-model="s.adjust.grayscale" label="Black and white" />
-          <hr class="rule" />
-          <SliderField v-model="s.adjust.sharpen" label="Sharpen" :rest="0" /><SliderField
-            v-model="s.adjust.denoise"
-            label="Reduce noise"
-            :rest="0"
-          /><SliderField v-model="s.adjust.blur" label="Blur" :rest="0" />
+
+          <details class="fold" open>
+            <summary class="fold-head">Light</summary>
+            <div class="fold-body">
+              <SliderField v-model="s.adjust.exposure" label="Exposure" :min="-3" :max="3" :step="0.05" :rest="0" />
+              <SliderField v-model="s.adjust.contrast" label="Contrast" :min="-100" :rest="0" />
+              <SliderField v-model="s.adjust.highlights" label="Highlights" :min="-100" :rest="0" />
+              <SliderField v-model="s.adjust.shadows" label="Shadows" :min="-100" :rest="0" />
+              <SliderField v-model="s.adjust.whites" label="Whites" :min="-100" :rest="0" />
+              <SliderField v-model="s.adjust.blacks" label="Blacks" :min="-100" :rest="0" />
+              <button type="button" class="link start more" @click="moreLight = !moreLight">
+                {{ moreLight ? 'Less' : 'More' }}
+              </button>
+              <template v-if="moreLight">
+                <SliderField v-model="s.adjust.brightness" label="Brightness" :min="-100" :rest="0" />
+                <SliderField v-model="s.adjust.gamma" label="Midtones" :min="0.3" :max="3" :step="0.01" :rest="1" />
+              </template>
+            </div>
+          </details>
+
+          <details class="fold" open>
+            <summary class="fold-head">Colour</summary>
+            <div class="fold-body">
+              <SliderField v-model="s.adjust.temperature" label="Warmth" :min="-100" :rest="0" />
+              <SliderField v-model="s.adjust.tint" label="Tint" :min="-100" :rest="0" />
+              <SliderField v-model="s.adjust.vibrance" label="Vibrance" :min="-100" :rest="0" />
+              <SliderField v-model="s.adjust.saturation" label="Saturation" :min="-100" :rest="0" />
+              <ToggleSwitch v-model="s.adjust.grayscale" label="Black and white" />
+            </div>
+          </details>
+
+          <details class="fold">
+            <summary class="fold-head">Detail</summary>
+            <div class="fold-body">
+              <SliderField v-model="s.adjust.clarity" label="Clarity" :min="-100" :rest="0" />
+              <SliderField v-model="s.adjust.sharpen" label="Sharpen" :rest="0" />
+              <SliderField v-model="s.adjust.denoise" label="Reduce noise" :rest="0" />
+            </div>
+          </details>
+
+          <details class="fold">
+            <summary class="fold-head">Effects</summary>
+            <div class="fold-body">
+              <SliderField v-model="s.adjust.vignette" label="Vignette" :min="-100" :rest="0" />
+              <SliderField v-model="s.adjust.fade" label="Fade" :rest="0" />
+              <SliderField v-model="s.adjust.grain" label="Grain" :rest="0" />
+              <SliderField v-model="s.adjust.blur" label="Blur" :rest="0" />
+            </div>
+          </details>
+
+          <details class="fold">
+            <summary class="fold-head">Curves</summary>
+            <div class="fold-body">
+              <div class="field">
+                <span class="label">Tone curve</span>
+                <SegmentedControl
+                  v-model="tone"
+                  label="Curve"
+                  :options="Object.entries(tones).map(([value, [label]]) => ({ value: value as keyof typeof tones, label }))"
+                />
+                <CurveEditor :key="tone" v-model="s.adjust[tone]" :label="`${tones[tone][0]} tones`" :colour="tones[tone][1]" />
+              </div>
+            </div>
+          </details>
         </template>
         <template v-else-if="panel === 'mark'">
           <h2>Mark up</h2>
@@ -2297,6 +2366,47 @@ footer {
   }
 }
 /* A very short window, such as at 200% zoom: the panel scrolls as one, or the choices are squeezed away. */
+.fold {
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+.fold + .fold {
+  margin-top: 2px;
+}
+.fold-head {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  list-style: none;
+  user-select: none;
+}
+.fold-head::-webkit-details-marker {
+  display: none;
+}
+.fold-head::before {
+  content: '▸';
+  display: inline-block;
+  width: 14px;
+  color: var(--ink-muted);
+  font-size: 11px;
+}
+.fold[open] > .fold-head::before {
+  content: '▾';
+}
+.fold-body {
+  display: grid;
+  gap: 10px;
+  margin-top: 10px;
+}
+.more {
+  margin-top: -2px;
+  font-size: 12px;
+}
+.gap {
+  gap: 8px;
+}
+
 @media (max-height: 480px) {
   .panel {
     overflow-y: auto;

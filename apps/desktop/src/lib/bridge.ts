@@ -2,6 +2,7 @@
 import { recordChange } from './system-care/timeline';
 import type { RecoveredReview } from './data';
 import type { AddedModel } from '@/bindings/AddedModel';
+import type { Adjust } from '@/bindings/Adjust';
 import type { Capabilities } from '@/bindings/Capabilities';
 import type { Components } from '@/bindings/Components';
 import type { Command } from '@/bindings/Command';
@@ -114,6 +115,7 @@ interface Results {
   draft: TextDraft | null;
   search: SearchHit[];
   findPage: Point[] | null;
+  autoAdjust: Adjust;
   findThings: Point[][];
   fonts: string[];
   addFont: string[] | null;
