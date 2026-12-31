@@ -226,7 +226,7 @@ defineExpose({ stop, playing: () => state.value !== 'idle' });
   <section class="aloud stack" aria-label="Read aloud">
     <div class="row">
       <h3 class="grow">Read aloud</h3>
-      <span class="hint">Offline</span>
+      <span class="hint">On this computer</span>
     </div>
     <div v-if="!supported" class="note warn" role="status">
       <AppIcon name="info" :size="18" />

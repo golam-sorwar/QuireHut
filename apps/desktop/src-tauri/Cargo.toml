@@ -1,7 +1,7 @@
 [package]
 name = "quirehut-desktop"
 default-run = "QuireHut"
-description = "Free PDF and image tools that work offline"
+description = "One free app for everyday files"
 authors = ["Golam Sorwar"]
 version.workspace = true
 edition.workspace = true

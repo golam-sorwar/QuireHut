@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="288" viewBox="0 0 1200 288" role="img" aria-labelledby="name">
-  <title id="name">QuireHut — Offline tools for everyday files</title>
+  <title id="name">QuireHut — One free app for everyday files</title>
   <defs>
     <linearGradient id="back" x2="1" y2=".25">
       <stop stop-color="#132236"/>
@@ -40,7 +40,7 @@
     </g>
     <g font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif">
       <text x="185" y="142" fill="white" font-size="90" font-weight="700" letter-spacing="-3.6">QuireHut</text>
-      <text x="66" y="218" fill="#BAF4D6" font-size="38" letter-spacing="-.8">Offline tools for everyday files</text>
+      <text x="66" y="218" fill="#BAF4D6" font-size="38" letter-spacing="-.8">One free app for everyday files</text>
     </g>
     <g transform="translate(727 65) rotate(-12)">
       <rect y="11" width="174" height="194" rx="17" fill="#082B29" opacity=".45"/>

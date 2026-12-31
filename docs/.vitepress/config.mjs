@@ -46,7 +46,7 @@ const technicalPages = [
 
 export default defineConfig({
   title: 'QuireHut',
-  description: 'Learn to edit PDFs, work with images and data, capture a screen and publish Markdown on your computer.',
+  description: 'Guides for QuireHut, one free app for everyday files: each tool, its steps and its limits.',
   base: '/',
   router: { prefetchLinks: false },
   lang: 'en',

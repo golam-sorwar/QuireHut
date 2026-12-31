@@ -1,8 +1,8 @@
 # Notes & Reminders
 
-[Features](../tools.md) / **Notes & Reminders** · Windows, macOS & Linux · 100% offline
+[Features](../tools.md) / **Notes & Reminders** · Windows, macOS & Linux · On this computer
 
-Keep private Markdown notes in a folder you choose, manage checklists and repeating reminders across Today, Board and Calendar views, link notes directly to PDF pages or spreadsheet cells and import existing notes offline.
+Keep Markdown notes in a folder you choose, manage checklists and repeating reminders across Today, Board and Calendar views, link notes directly to PDF pages or spreadsheet cells and import existing notes.
 
 ![A garden plan with ticked tasks and a table beside the list of notes](../screenshots/notes.webp)
 
@@ -13,7 +13,7 @@ Keep private Markdown notes in a folder you choose, manage checklists and repeat
 
 1. Choose a notebook folder on your computer the first time you open **Notes & Reminders**.
 2. Start typing in the finished view; type `/` at the start of a line to insert headings, tables, checklists or files, and `[[` to link another note.
-3. Drop pictures or documents onto a note to embed or link them; click a picture and choose **Read the text in this picture** for offline text recognition.
+3. Drop pictures or documents onto a note to embed or link them; click a picture and choose **Read the text in this picture** to recognise its text on this computer.
 4. For a reminder, choose **Remind me**, then **Pick a date** and **Save reminder**. The reminder opens your note.
 5. Deleted notes stay recoverable under **Deleted**, and earlier edits remain accessible from version history.
 

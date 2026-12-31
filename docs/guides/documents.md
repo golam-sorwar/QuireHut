@@ -1,8 +1,8 @@
 # Document Studio (Word copies & letters)
 
-[Features](../tools.md) / **Document Studio** · Windows, macOS & Linux · 100% offline
+[Features](../tools.md) / **Document Studio** · Windows, macOS & Linux · On this computer
 
-Write and edit Word (`.docx`) copies in a clean page view with a margin ruler, headers and footers, live updating contents lists, tracked suggestions, mail-merge letters and PDF preview — without uploading documents.
+Write and edit Word (`.docx`) copies in a clean page view with a margin ruler, headers and footers, live updating contents lists, tracked suggestions, mail-merge letters and PDF preview.
 
 ![A garden report with a table and a numbered list on a page in Document Studio](../screenshots/document-studio.webp)
 

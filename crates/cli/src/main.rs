@@ -26,7 +26,7 @@ use std::{
 #[command(
     name = "quirehut-cli",
     version,
-    about = "Work offline with documents, pictures, media, tables, files and developer tools."
+    about = "One free app for everyday files, from the command line: documents, pictures, media, tables, files and developer tools."
 )]
 struct Cli {
     #[command(subcommand)]

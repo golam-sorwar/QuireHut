@@ -814,7 +814,7 @@ defineExpose({ mode, loadExample, clear, copyOutput, saveOutput });
 
     <footer class="dt-bar dt-status" role="status" aria-live="polite" data-testid="devtools-status">
       <span v-if="status">{{ status }}</span>
-      <span v-else class="dt-chip valid">Local only</span>
+      <span v-else class="dt-chip valid">On this computer</span>
     </footer>
   </section>
 </template>

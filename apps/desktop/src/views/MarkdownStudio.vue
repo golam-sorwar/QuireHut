@@ -91,7 +91,7 @@ onUnmounted(() => {
           </div>
           <ul class="promises">
             <li><AppIcon name="code" :size="15" />Plain text</li>
-            <li><AppIcon name="shield" :size="15" />Works offline</li>
+            <li><AppIcon name="shield" :size="15" />On this computer</li>
             <li><AppIcon name="book" :size="15" />Live preview</li>
           </ul>
         </div>

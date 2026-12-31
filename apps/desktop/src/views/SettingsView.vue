@@ -60,8 +60,7 @@ const info: Record<(typeof sections)[number], { icon: IconName; summary: string 
   Extras: { icon: 'layers', summary: 'Optional translation and picture models, and fonts you have added.' },
   'Manage Features': {
     icon: 'apps',
-    summary:
-      'Enable or disable built-in optional features (Browser and Writing Assistant), or remove, reinstall, and repair the offline Browser guide.',
+    summary: 'Enable or disable built-in optional features, or remove, reinstall and repair the built-in Browser guide.',
   },
   Updates: { icon: 'updates', summary: 'Check for new versions and choose when to download them.' },
   About: { icon: 'info', summary: 'Version, licence and what this app stands for.' },
@@ -455,7 +454,7 @@ const parts = computed(() => {
           </div>
           <div class="nav-foot">
             <AppIcon name="shield" :size="18" />
-            <p>File tools work offline. Review connections in Privacy.</p>
+            <p>Tools that connect say so before they do. Review connections in Privacy.</p>
           </div>
         </aside>
         <section class="body" role="tabpanel" :aria-label="section">
@@ -618,10 +617,10 @@ const parts = computed(() => {
               <div v-if="features?.browser === 'ready'" class="callout">
                 <span class="callout-ic"><AppIcon name="shield" :size="20" /></span>
                 <p>
-                  File tools work offline. In Browser, typing stays local. Opening a destination shares your request with the site
-                  or search engine, which may keep it. Interactive sites can also contact other services and set cookies. Markdown
-                  rewrites use offline rules. If you choose Local Ollama in Browser, Generate and Regenerate send the selection
-                  and writing instructions to that local service. Use a trusted service that keeps requests on this device.
+                  In Browser, typing sends nothing. Opening a destination shares your request with the site or search engine,
+                  which may keep it. Interactive sites can also contact other services and set cookies. Markdown rewrites use
+                  rules on this computer. If you choose Local Ollama in Browser, Generate and Regenerate send the selection and
+                  writing instructions to that local service. Use a trusted service that keeps requests on this device.
                 </p>
               </div>
               <div class="group">
@@ -822,15 +821,23 @@ const parts = computed(() => {
                   <div class="about-mark"><BrandMark :size="64" /></div>
                   <div>
                     <h2>QuireHut</h2>
-                    <p class="muted">Free PDF and image tools that work offline.</p>
+                    <p class="muted">One free app for everyday files</p>
                     <span class="version num">Version {{ capabilities?.version }}</span>
                   </div>
                 </div>
                 <ul class="pledges">
-                  <li><AppIcon name="shield" :size="15" />Works offline</li>
-                  <li><AppIcon name="lock" :size="15" />No account</li>
-                  <li><AppIcon name="save" :size="15" />Originals stay unless you choose Replace</li>
+                  <li><AppIcon name="shield" :size="15" />Works offline by default</li>
+                  <li><AppIcon name="save" :size="15" />Originals stay safe</li>
+                  <li><AppIcon name="info" :size="15" />Honest about limits</li>
                 </ul>
+              </div>
+              <div class="group block legal">
+                <p>
+                  <strong>Works offline by default.</strong> Tools work without the internet unless connecting is their purpose.
+                  Nothing connects until you ask or turn it on.
+                </p>
+                <p><strong>Originals stay safe.</strong> Results are saved as a copy unless you choose Replace.</p>
+                <p><strong>Honest about limits.</strong> QuireHut tells you what it can’t do and what a result could not keep.</p>
               </div>
               <div class="group block legal">
                 <p>© 2026 QuireHut. Licensed under the Apache License 2.0.</p>

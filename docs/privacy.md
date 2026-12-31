@@ -1,18 +1,32 @@
 # Privacy and local storage
 
-QuireHut processes documents on your device. It requires no account and includes no advertising or usage analytics. You decide which files to open, where to save results and whether to check for updates.
+QuireHut is one free app for everyday files. It needs no account and has no advertising or usage analytics. You decide which files to open, where to save results and what may connect.
 
-File tools work offline after installation. QuireHut is free to use under the [Apache 2.0 licence](https://github.com/golam-sorwar/QuireHut/blob/main/LICENSE). You can [inspect the source](https://github.com/golam-sorwar/QuireHut) and read the [security policy](https://github.com/golam-sorwar/QuireHut/blob/main/SECURITY.md).
+1. **Works offline by default.** Tools work without the internet unless connecting is their purpose. Nothing connects until you ask or turn it on.
+2. **Originals stay safe.** Results are saved as a copy unless you choose Replace.
+3. **Honest about limits.** QuireHut tells you what it can’t do and what a result could not keep.
+
+Your files stay on your computer unless you choose to send them. Tools that connect say so before they do.
 
 ## At a glance: what connects and when
 
-| Area | Network behaviour |
-| --- | --- |
-| PDF, picture, scan, Markdown, spreadsheet, video, audio, Computer Care and file tools | **Offline.** Files stay on your computer. |
-| Checking for updates and downloading updates | **Off by default.** QuireHut contacts GitHub Releases when you ask it to check or download. You can turn on automatic checks and background downloads in **Settings → Updates**. |
-| Local test mail capture | **This computer only.** Never delivers mail or opens outside links. |
-| Browser and Writing Assistant | **Offline in Markdown Studio.** Public releases after 1.3.1 disable Browser on every system. In 1.3.0, 1.3.1 and compatible local trials, typing in Browser sends nothing. Reader Mode connects only after you confirm a destination. Browser contacts your chosen local Ollama service only when you choose **Generate** or **Regenerate**. |
-| Requests to other servers in API Studio | **Off by default.** Starts restricted to this computer; contacts another server only if you turn on **Allow requests to other servers** and review the destination. |
+Every tool has one of three labels. The [list of all tools](tools.md) shows the label of each tool.
+
+- **On this computer:** needs no connection.
+- **Connects when you ask:** connecting is part of its job. It says where before it connects.
+- **Optional connection:** works without one. The extra stays off until you turn it on.
+
+This table lists every part of the download that connects or listens. A tool that is not in the table is **On this computer**.
+
+| What connects | Label | When | Where to | What is sent | How to turn it off |
+| --- | --- | --- | --- | --- | --- |
+| Checking for updates and downloading an update | Optional connection | When you choose **Check for updates** or download an update. Automatically only after you turn on **Check automatically** or **Download in the background**. | GitHub Releases | A normal web request. GitHub sees your IP address. Your documents are never sent. | Both switches start off. Turn them off again in **Settings → Updates**. |
+| [API Studio](developer-tools.md#api-studio) | Connects when you ask | When you choose **Send**, **Run**, **Connect** or **Sign in**. QuireHut shows the destination and asks first. | A test server on this computer. Another server only after you turn on **Allow requests to other servers**. | The address, headers, sign-in details, request data and the files you selected. | **Allow requests to other servers** starts off and lasts until the project closes. Untick it in API Studio, or choose **Cancel** when asked. |
+| [Email Sandbox](developer-tools.md#email-sandbox), and the mock server and webhook inbox of API Studio | On this computer | After you start them. Email Sandbox can also start with QuireHut if you turn that on for a project. | Nowhere. They listen on this computer only, and other programs on this computer can reach them while they run. | Nothing. Email Sandbox never delivers a message. | Stop them when you finish. Leave **Start automatically with QuireHut** off. |
+| A link to a website, such as the author’s name in the sidebar or a sign-in page in API Studio | Not a tool | When you choose the link. | Your usual browser opens the address. QuireHut itself does not connect. | What your browser normally sends. | Don’t choose the link. |
+| Removing an app in Computer Care | Not a tool | When you confirm the removal. | The uninstaller is the app maker’s program. It can do more than QuireHut asks, including using the network. | That program decides. | Cancel the removal, or remove the app another way. |
+
+QuireHut is free to use under the [Apache 2.0 licence](https://github.com/golam-sorwar/QuireHut/blob/main/LICENSE). You can [inspect the source](https://github.com/golam-sorwar/QuireHut) and read the [security policy](https://github.com/golam-sorwar/QuireHut/blob/main/SECURITY.md).
 
 ## Before opening sensitive material
 
@@ -59,13 +73,26 @@ Clearing history or deleting a file does not securely erase a disk or its backup
 
 ## Network access
 
-File tools keep working offline. You control these optional connections.
+The [table at the top](#at-a-glance-what-connects-and-when) lists what connects. These are the details.
+
+- **Checking for updates** and **downloading an update** contact GitHub Releases. GitHub receives normal request information such as your IP address. Both **Check automatically** and **Download in the background** start off under **Settings → Updates**. Your documents are never sent with these requests. [How updates work](help.md#updates).
+- **API Studio** starts with access to other servers off. If you turn on **Allow requests to other servers**, **Send**, **Run**, **Connect** and **Sign in** can send the address, headers, credentials, request data and selected files to the destinations you approve. A server or proxy may keep records. Browser sign-in opens your usual browser. Opening a project, importing requests and typing an address send nothing.
+- **Mock server and Email Sandbox:** use local test programs, not websites or public forwarding services. Their web services reject browser and forwarding information, but have no separate client token. Other local programs can access them while running. Use made-up data and stop them when finished.
+- **Webhook inbox:** local test programs must send the token from **Copy token** in the required request header described in the [connection instructions](developer-tools.md#live-connections). A new token is needed every time you start the inbox. It stays in memory, is masked in captured messages and is not included in saved message lists. Copying it can leave it in clipboard history. The inbox rejects browser-origin information; the token is not protection from a local program that obtains it. Stop the listener when finished.
+- [Email Sandbox](developer-tools.md#email-sandbox) works only on this computer. Start it yourself or turn on **Start automatically with QuireHut** for a project. It answers this computer only, never delivers a message and never checks online blacklists. Choosing an outside link copies the address without opening it.
+- **Writing Assistant** starts off. Its edits in Markdown Studio use rules on this computer and send nothing.
+- The release checks run the tools labelled **On this computer** without a connection. They cannot rule out every connection attempt on every system.
+- This documentation site uses GitHub Pages. Search runs in your browser. The [download page](start.md) uses local browser information to highlight a likely operating system. You choose the installer. The site includes no third-party analytics. GitHub serves the pages and receives normal web requests. [GitHub privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
+
+### Browser in versions 1.3.0 and 1.3.1, and in trial builds
+
+Browser is not part of the public download. This part is for people who still use version 1.3.0 or 1.3.1, or a trial build.
 
 **[Before upgrading from 1.3.0 or 1.3.1](help.md#browser-and-writing-assistant)**, copy the addresses you need, save important drafts and articles sent to Markdown Studio as files, then close Browser. In both versions, Reader Mode was on by default and Browser drafts were temporary. Trial recovery can’t bring those drafts back.
 
 Public releases after 1.3.1 disable Browser, including Reader Mode, on every system. Your bookmarks, saved tab addresses and preferences stay on this device. You can’t manage them in the disabled Browser, and QuireHut doesn’t automatically transfer them to another browser.
 
-The Browser connections below require a compatible local trial on Linux or Windows. There is no Mac trial. You must enable Browser in **Settings → Manage Features**. An earlier automatic setting does not count as consent. Writing Assistant remains available for offline edits in Markdown Studio.
+The Browser connections below require a compatible local trial on Linux or Windows. There is no Mac trial. You must enable Browser in **Settings → Manage Features**. An earlier automatic setting does not count as consent.
 
 Public websites must not reach services on your computer or private network. Only you can start a separate local project session by entering and approving its address. A page cannot use QuireHut’s own services or reach the writing model.
 
@@ -87,14 +114,7 @@ Disabling Browser or resetting feature settings asks an open Browser to close fi
 - **Local projects** in the Linux preview receive a request when you choose **Open isolated session**, before Browser can check whether the server opted in. Scripts, forms and approved same-origin WebSocket connections can send information to that project. Its server may keep or forward it. Local sessions use temporary storage and skip bookmarks and history.
 - **Browser storage** keeps eligible bookmarks and appearance and memory preferences locally. Session history starts off. Open tabs have their own navigation lists. Up to 20 eligible closed addresses can be reopened this session. Clearing history clears these closed addresses too. Saved addresses omit queries and fragments. A path can still contain private information. Older bookmarks hidden for privacy remain on disk. Sites you darken or always open in your default browser are remembered by name until you remove them in **Library**. Private tabs skip Library, reopening, saved tabs, site choices and Writing Assistant. They do not hide requests from the site or network.
 - **Offer open tabs next time** starts off. When you turn it on, eligible addresses of open Reader Mode tabs stay on this device after Browser closes. Clearing history removes the list, but open tabs can be saved again. Turn the choice off to remove the list and stop saving tabs. Browser leaves a list it cannot recognise or safely change untouched.
-- **Writing Assistant** starts off. Basic edits and Markdown rewrites run on this device. In Browser, **Local Ollama** sends your reviewed selection, writing instruction and model settings to the service on this computer when you choose **Generate** or **Regenerate**. The service could store or forward them. Avoid sensitive information. QuireHut does not save a prompt history. Browser draft text can remain in local recovery as described above. A website may read changes you make in its fields. Other applications may be able to read text you copy.
-- **Checking for updates** and **downloading an update** contact GitHub Releases. GitHub receives normal request information such as your IP address. Both **Check automatically** and **Download in the background** start off under **Settings → Updates**. Your documents are never sent with these requests. [How updates work](help.md#updates).
-- **API Studio** starts with access to other servers off. If you turn on **Allow requests to other servers**, **Send**, **Run**, **Connect** and **Sign in** can send the address, headers, credentials, request data and selected files to the destinations you approve. A server or proxy may keep records. Browser sign-in opens your usual browser. Opening a project, importing requests and typing an address send nothing.
-- **Mock server and Email Sandbox:** use local test programs, not websites or public forwarding services. Their web services reject browser and forwarding information, but have no separate client token. Other local programs can access them while running. Use made-up data and stop them when finished.
-- **Webhook inbox:** local test programs must send the token from **Copy token** in the required request header described in the [connection instructions](developer-tools.md#live-connections). A new token is needed every time you start the inbox. It stays in memory, is masked in captured messages and is not included in saved message lists. Copying it can leave it in clipboard history. The inbox rejects browser-origin information; the token is not protection from a local program that obtains it. Stop the listener when finished.
-- File tools work locally. The release checks exercise local tasks. They cannot rule out every connection attempt on every system.
-- [Email Sandbox](developer-tools.md#email-sandbox) works only on this computer. Start it yourself or turn on **Start automatically with QuireHut** for a project. It answers this computer only, never delivers a message and never checks online blacklists. Choosing an outside link copies the address without opening it.
-- This documentation site uses GitHub Pages. Search runs in your browser. The [download page](start.md) uses local browser information to highlight a likely operating system. You choose the installer. The site includes no third-party analytics. GitHub serves the pages and receives normal web requests. [GitHub privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
+- **Writing Assistant in Browser:** basic edits run on this device. **Local Ollama** sends your reviewed selection, writing instruction and model settings to the service on this computer when you choose **Generate** or **Regenerate**. The service could store or forward them. Avoid sensitive information. QuireHut does not save a prompt history. Browser draft text can remain in local recovery as described above. A website may read changes you make in its fields. Other applications may be able to read text you copy.
 
 ## Share a file safely
 

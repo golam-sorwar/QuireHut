@@ -1,6 +1,6 @@
 # QuireHut Computer Care
 
-[Features](../tools.md) / **Computer Care** · Windows, macOS & Linux · 100% offline
+[Features](../tools.md) / **Computer Care** · Windows, macOS & Linux · On this computer
 
 See where storage went, uncover hidden space, find exact duplicate files or similar photos, tidy Downloads, review installed apps and undo eligible moves safely through Recovery.
 

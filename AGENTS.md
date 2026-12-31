@@ -2,7 +2,13 @@
 
 Rules for any AI agent that changes this repository. People follow the same ones; [CONTRIBUTING.md](CONTRIBUTING.md) explains the set-up. What the owner says in a conversation comes before this file, except that a safety rule is never dropped without saying so first.
 
-QuireHut is a desktop application for PDFs and pictures. Three promises decide every design question: **it works offline, it never damages a person's file, and it says honestly what it could not do.**
+QuireHut is one free app for everyday files. Three promises decide every design question, in this order:
+
+1. **Works offline by default.** Tools work without the internet unless connecting is their purpose. Nothing connects until you ask or turn it on.
+2. **Originals stay safe.** Results are saved as a copy unless you choose Replace.
+3. **Honest about limits.** QuireHut tells you what it can’t do and what a result could not keep.
+
+“Offline” is a promise about behaviour. It is not the name, headline or category of the app.
 
 ## Before you change anything
 
@@ -176,6 +182,38 @@ This is the owner's standing way of working. It needs no new question for each s
 Keep two kinds of readers apart. Everyday pages explain what a person sees and does, without code, file paths or developer terms. Technical details go to the technical pages. `docs/.vitepress/audience.mjs` lists both, and the site build checks the words.
 
 Write short sentences in plain English. Mark partial things as partial. Never write a number, a test result or a supported system that you have not seen.
+
+### Words to use
+
+Every page tells one story. Use these texts exactly, so that adding a tool never makes another page false.
+
+- **Headline:** One free app for everyday files
+- **Description:** Edit PDFs, shrink photos, compare spreadsheets and trim videos in one free app for Windows, Mac and Linux.
+- **The three promises:** the full form stands at the top of this file. It goes in the README, the home page, the privacy page and Settings. The short form is for lists, badges and footers: Works offline by default · Originals stay safe · Honest about limits. Keep the order.
+- **Connection labels:** every tool has exactly one, taken from what its code does. Never invent a fourth.
+  1. **On this computer:** needs no connection.
+  2. **Connects when you ask:** connecting is part of its job. It says where before it connects.
+  3. **Optional connection:** works without one. The extra stays off until you turn it on.
+
+| Instead of | Write |
+| --- | --- |
+| “offline app”, “offline tools”, “local-only app” | “one free app for everyday files” |
+| “100% offline”, an “Offline” badge on a tool | One of the three connection labels |
+| “never uploads”, “no file uploads”, “nothing leaves your computer” | “Your files stay on your computer unless you choose to send them.” |
+| A fixed count or a full list of tools in a headline | A few example tasks and a link to all tools |
+| “except Browser”, “apart from API Studio” in general text | “Tools that connect say so before they do.” |
+| “secure”, “private” or “safe” as praise | The fact behind it |
+
+Keep “offline” where it is an exact fact a person needs: the **Full offline** Windows installer, set-up without internet, language packs, printer status and warnings about cached files. Describe only what the public download contains. While `packaging/browser.json` says `off`, do not offer Browser as a feature, and keep the upgrade notes about it. Do not promise a tool that is not released.
+
+### When you add a tool
+
+1. Give the new tool one connection label.
+2. Add it to the catalogue and, if it connects, one row to the privacy table.
+3. State its limits in `docs/limitations.md`.
+4. Leave the headline and the promises as they are.
+
+The catalogue is `apps/desktop/src/lib/tools.ts` for the app and `docs/.vitepress/theme/catalog.js` for the website. The privacy table is the first table of `docs/privacy.md`.
 
 ## Versions
 

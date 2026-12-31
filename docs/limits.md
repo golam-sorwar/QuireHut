@@ -116,7 +116,7 @@ The reader keeps a small set of nearby pages ready. A large page can still be re
 | Blank pages added in one step | 1 million | Repeat the step |
 | Page width or height | About 5 metres | PDF readers refuse larger pages |
 | Password length | 127 characters, fewer with accents or symbols | Choose a shorter password |
-| Sharpness of redacted pages | 72 to 600 DPI | 300 DPI is enough for most printing |
+| Sharpness of a redacted copy | 72 to 600 DPI | 300 DPI is enough for most printing |
 | Search results shown | 100,000 | Search for a longer word or phrase |
 | Letters in a form field | Set by whoever made the form | Ask them for a larger field |
 

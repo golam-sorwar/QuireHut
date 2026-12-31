@@ -89,7 +89,7 @@ function openFound(id: string) {
     <header>
       <div class="title">
         <h1>All tools</h1>
-        <p class="muted">Work offline. Review changes before replacing or moving files.</p>
+        <p class="muted">One free app for everyday files. Review changes before replacing or moving files.</p>
       </div>
       <label class="search"
         ><AppIcon name="search" :size="19" /><input

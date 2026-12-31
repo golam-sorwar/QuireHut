@@ -80,12 +80,12 @@ Function CheckQuireHutRuntime
     ${EndIf}
     Quit
   ${EndIf}
-  ; This is a Browser-only floor, not an installation requirement for offline tools.
+  ; This is a Browser-only floor, not an installation requirement for the other tools.
   ${VersionCompare} $R0 "${BROWSER_WEBVIEW2_MIN}" $R1
   ${If} $R1 == "2"
-    DetailPrint "Microsoft WebView2 $R0 is older than the minimum for local Browser trials (${BROWSER_WEBVIEW2_MIN}). Offline tools can still be installed. Ask your administrator to update WebView2. Updating WebView2 will not enable Browser in this version. Setup will not download or update WebView2. ${BROWSER_UPGRADE}"
+    DetailPrint "Microsoft WebView2 $R0 is older than the minimum for local Browser trials (${BROWSER_WEBVIEW2_MIN}). The other tools can still be installed. Ask your administrator to update WebView2. Updating WebView2 will not enable Browser in this version. Setup will not download or update WebView2. ${BROWSER_UPGRADE}"
     ${IfNot} ${Silent}
-      MessageBox MB_OK|MB_ICONEXCLAMATION "Microsoft WebView2 $R0 is older than the minimum for local Browser trials (${BROWSER_WEBVIEW2_MIN}).$\r$\n$\r$\nOffline tools can still be installed. Ask your administrator to update WebView2. Updating WebView2 will not enable Browser in this version. Setup will not download or update WebView2.$\r$\n$\r$\n${BROWSER_UPGRADE}"
+      MessageBox MB_OK|MB_ICONEXCLAMATION "Microsoft WebView2 $R0 is older than the minimum for local Browser trials (${BROWSER_WEBVIEW2_MIN}).$\r$\n$\r$\nThe other tools can still be installed. Ask your administrator to update WebView2. Updating WebView2 will not enable Browser in this version. Setup will not download or update WebView2.$\r$\n$\r$\n${BROWSER_UPGRADE}"
     ${EndIf}
   ${EndIf}
   Pop $R1

@@ -395,7 +395,7 @@ export const tools: Tool[] = [
     id: 'developer-tools',
     view: 'page',
     name: 'Developer Tools',
-    summary: 'Work offline with JSON, text, logs, web previews, test emails and codes',
+    summary: 'Work with JSON, text, logs, web previews, test emails and codes',
     icon: 'code',
     group: 'Automate',
     aliases:

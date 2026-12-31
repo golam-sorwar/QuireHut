@@ -4,7 +4,9 @@ outline: 2
 
 # Developer Tools {#developer-tools-and-email-sandbox}
 
-Open **All tools → Developer Tools**. Choose a tool from the list or type a task such as **Base64** or **cron** in **Search tools**. The nine shortcuts below follow the app’s order. The two text shortcuts share one set of tabs. Logs, settings, browser recordings and tokens share another. Switch tabs to return to a draft.
+Open **All tools → Developer Tools**. Choose a tool from the list or type a task such as **Base64** or **cron** in **Search tools**. The shortcuts below follow the app’s order. The two text shortcuts share one set of tabs. Logs, settings, browser recordings and tokens share another. Switch tabs to return to a draft.
+
+Most tools here have the label **On this computer**: they need no connection. Tools that connect say so before they do. [What connects and when](privacy.md#at-a-glance-what-connects-and-when)
 
 If your copy has **Structured Data** and **Code from JSON** as separate tools, those tasks now share [JSON Studio](#json-studio). Check the [release notes](https://github.com/golam-sorwar/QuireHut/releases) for your version.
 
@@ -22,7 +24,7 @@ In **Table**, select **Open in Spreadsheet Studio** to pass the filtered rows an
 
 For a list inside a reply, choose **Records**, then the list you need. Open **Sheet types** to keep a column as text. Ordinary numbers can be used in sums. In an editable sheet a missing field leaves a blank cell. A row with no fields shows `Missing` so it survives saving. Empty text shows as `""` and a null value as `null`. Text that could be mistaken for one of these values appears in quotes, such as `"null"`. Keep the original JSON. Large tables open for review only.
 
-![JSON Studio with the nine tools in the sidebar and an order formatted beside its source](screenshots/json-studio.png)
+![JSON Studio with the tools in the sidebar and an order formatted beside its source](screenshots/json-studio.png)
 
 ### Format and check JSON
 
@@ -109,7 +111,7 @@ Decoding does **not** check the signature. Dates do not prove a claim is genuine
 
 ## Email Sandbox {#email-sandbox}
 
-Capture messages from a development app on this computer. The sandbox accepts mail for any recipient and never forwards it. Use made-up addresses and content. Messages and attachments stay on disk after you stop capture.
+**On this computer.** Capture messages from a development app on this computer. The sandbox listens on this computer only. It accepts mail for any recipient and never forwards it. Use made-up addresses and content. Messages and attachments stay on disk after you stop capture.
 
 The four buttons at the top open **Inbox**, **Connection setup**, **Failure simulation** and **Activity and storage**. Hover over each icon to see its name.
 
@@ -252,6 +254,8 @@ Use the tabs above the input to move between these utilities and [Text & Encodin
 [All Developer Tools](#other-tools)
 
 ## API Studio {#api-studio}
+
+**Connects when you ask.** Connecting is part of the job of API Studio. It says where before it connects.
 
 Choose **Try an example** for a first answer: it opens three requests and a test server on this computer, ready for **Send**. Or choose **New project**, **Open project** or **Import**. The [command line](cli.md#run-a-local-api-project) can run a saved project against a local server with a row of data per run.
 

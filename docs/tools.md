@@ -21,10 +21,10 @@ Also in this guide: [Edit text and pages](guides/pdfs.md#edit-a-pdf) · [Redact 
 
 ### Spreadsheet Studio {#data-studio}
 
-#### [Edit workbooks & compare spreadsheets offline](guides/spreadsheets.md#compare-spreadsheets-offline) {#compare-spreadsheets-offline}
+#### [Edit workbooks & compare spreadsheets](guides/spreadsheets.md#compare-spreadsheets-offline) {#compare-spreadsheets-offline}
 #### [Find an order and save one campus](guides/spreadsheets.md#edit-workbooks) {#find-an-order-and-save-one-campus}
 
-Edit multi-sheet Excel workbooks with formulas, charts, slicers and saved views, or compare two spreadsheets offline.
+Edit multi-sheet Excel workbooks with formulas, charts, slicers and saved views, or compare two spreadsheets.
 
 ### Document Studio & Notes {#upcoming-in-1-3-0}
 
