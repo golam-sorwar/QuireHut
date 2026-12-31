@@ -6,6 +6,10 @@
 //
 // --from is for a new worktree. It links the engines of the other checkout instead of fetching them again, and takes
 // over the libraries of others that were compiled there. Both work on the same disk and take almost no room.
+//
+//   node scripts/setup.mjs --pdfium mac-x64 <folder>
+//
+// Only fetches the PDF engine of another system, for the tests that scripts/platforms.mjs runs.
 import { curl } from './download.mjs';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
@@ -43,21 +47,19 @@ function download(url, to, digest) {
   renameSync(part, to);
 }
 
-function pdfium() {
-  const system = { darwin: 'mac', win32: 'win', linux: 'linux' }[process.platform];
-  const name = `${system}-${process.env.FF_ARCH ?? process.arch}`;
+const here = `${{ darwin: 'mac', win32: 'win', linux: 'linux' }[process.platform]}-${process.env.FF_ARCH ?? process.arch}`;
+function pdfium(name = here, out = join(root, 'vendor/pdfium')) {
   const digest = pins.pdfium.sha256[name];
   if (!digest) throw new Error(`No PDFium build is recorded for ${name}.`);
-  const out = join(root, 'vendor/pdfium');
   const mark = join(out, '.digest');
   if (existsSync(mark) && readFileSync(mark, 'utf8') === digest) return;
-  const archive = join(root, 'vendor', `pdfium-${name}.tgz`);
+  const archive = join(dirname(out), `pdfium-${name}.tgz`);
   const release = `chromium%2F${pins.pdfium.build}`;
   download(`https://github.com/bblanchon/pdfium-binaries/releases/download/${release}/pdfium-${name}.tgz`, archive, digest);
   rmSync(out, { recursive: true, force: true });
   mkdirSync(out, { recursive: true });
   // Relative names, since some versions of tar read D:\\ as the name of another computer.
-  execFileSync('tar', ['-xzf', basename(archive), '-C', 'pdfium'], { cwd: join(root, 'vendor'), stdio: 'inherit' });
+  execFileSync('tar', ['-xzf', basename(archive), '-C', basename(out)], { cwd: dirname(out), stdio: 'inherit' });
   rmSync(archive);
   writeFileSync(mark, digest);
 }
@@ -66,6 +68,12 @@ function background() {
   const { file, url, sha256 } = pins.background;
   const out = join(root, 'vendor/models', file);
   if (!existsSync(out) || digestOf(out) !== sha256) download(url, out, sha256);
+}
+
+/** Whether the engines in this folder were chosen by the same list. A folder without a checkout around it has no other list. */
+function sameEngines(vendor) {
+  const list = join(realpathSync(vendor), '../packaging/engines.json');
+  return !existsSync(list) || readFileSync(list, 'utf8') === readFileSync(join(root, 'packaging/engines.json'), 'utf8');
 }
 
 /** The state of every finished library. Cargo empties its fingerprint when it starts one and fills it at the end. */
@@ -86,7 +94,7 @@ function finished(from, names) {
 function takeOver(other) {
   if (!existsSync(join(other, 'packaging/engines.json')) || realpathSync(other) === realpathSync(root))
     throw new Error(`${other} is not another checkout of QuireHut.`);
-  if (!existsSync(join(root, 'vendor')) && existsSync(join(other, 'vendor'))) {
+  if (!existsSync(join(root, 'vendor')) && existsSync(join(other, 'vendor')) && sameEngines(join(other, 'vendor'))) {
     symlinkSync(realpathSync(join(other, 'vendor')), join(root, 'vendor'), 'junction');
     console.log(`The engines are those of ${other}.`);
   }
@@ -123,11 +131,22 @@ function takeOver(other) {
 }
 
 const [option, other, ...more] = process.argv.slice(2);
+if (option === '--pdfium' && other && more.length === 1) {
+  pdfium(other, resolve(more[0]));
+  process.exit();
+}
 if (option !== undefined && (option !== '--from' || !other || more.length)) {
-  console.error('Usage: node scripts/setup.mjs [--from <another checkout>]');
+  console.error('Usage: node scripts/setup.mjs [--from <another checkout> | --pdfium <system> <folder>]');
   process.exit(1);
 }
 if (other) takeOver(resolve(other));
+// Fetching another version through a link would replace the engines under the feet of the checkout that has them.
+if (existsSync(join(root, 'vendor')) && !sameEngines(join(root, 'vendor'))) {
+  console.error(
+    'The engines here are a link to another checkout, which uses other versions. Remove the link "vendor" and try again.',
+  );
+  process.exit(1);
+}
 pdfium();
 background();
 console.log('The PDF engine and background model are ready.');

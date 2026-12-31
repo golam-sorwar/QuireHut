@@ -5,7 +5,8 @@
 //
 // --push   also reads the code of the tests, so that a changed function cannot break them unnoticed.
 // --tests  the same, and then runs the tests that are nearest to the change, as scripts/affected.mjs names them.
-// --all    everything for the end of a job, for the whole repository. Browser workflows run last.
+// --all    everything for the end of a job, for the whole repository, with the lints for the other systems that this
+//          computer can compile for. Browser workflows run last.
 // --base   compares with another commit than the one where this branch left main. HEAD is what is not committed.
 //
 // It prints one line for each step and only the first error of a step. The complete output stays in a file.
@@ -16,6 +17,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs, stripVTControlCharacters } from 'node:util';
 import { affected, changedFiles, hasHeif, hasNextest, machine } from './affected.mjs';
+import { systems, systemsOf } from './platforms.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const page = join(root, 'apps/desktop');
@@ -29,8 +31,10 @@ try {
   process.exit(1);
 }
 const { all, tests } = values;
+// The queue starts this program again, and a note is said once.
+const say = (text) => process.env.QHEAVY_SAID || console.log(`note  ${text}`);
 const { files: changed, note } = changedFiles(root, values.base);
-if (note) console.log(`note  ${note}`);
+if (note) say(note);
 
 const has = (library) => spawnSync('pkg-config', ['--exists', library]).status === 0;
 const touched = (pattern) => all || changed.some((f) => pattern.test(f));
@@ -53,17 +57,16 @@ if (touched(/\.rs$|(^|\/)Cargo\.(toml|lock)$|^\.cargo\/|^apps\/desktop\/src-taur
   const ready = same || (pinned && spawnSync('rustup', ['which', '--toolchain', pinned, 'cargo-clippy']).status === 0);
   const rust = ready && !same ? [`+${pinned}`] : [];
   if (pinned && !ready)
-    console.log(
-      `note  GitHub uses Rust ${pinned}. To get the same lints: rustup toolchain install ${pinned} --component clippy,rustfmt`,
-    );
+    say(`GitHub uses Rust ${pinned}. To get the same lints: rustup toolchain install ${pinned} --component clippy,rustfmt`);
   quick.push(['Rust format', 'cargo', [...rust, 'fmt', '--check'], root]);
   // One set of features for the whole workspace, as in .cargo/config.toml. Checking a package alone compiles its libraries again.
   const lint = ['clippy', '--locked', '--workspace', '--message-format=short'];
   if (values.push || tests || all) lint.push('--all-targets');
   if (hasHeif()) lint.push('--features', 'ff-worker/heif');
+  else say('The code for HEIC pictures is left out, because libheif is not installed here.');
   if (process.platform === 'linux' && !has('webkit2gtk-4.1')) {
     lint.push('--exclude', 'quirehut-desktop');
-    console.log('note  The window is left out, because WebKitGTK is not installed here.');
+    say('The window is left out, because WebKitGTK is not installed here.');
   }
   // The window is compiled with the built page. An empty folder is enough to read its code.
   mkdirSync(join(page, 'dist'), { recursive: true });
@@ -90,10 +93,28 @@ if (
   slow.push(['Page types', 'node', types, page]);
 }
 
+// Reading the code of another system takes minutes the first time, so it waits for the end of the job.
+const others = [];
+if (all) {
+  for (const [id, { name, slow, ready, lint }] of Object.entries(systems)) {
+    if (!lint) continue;
+    const missing = slow ? 'too slow here' : ready();
+    if (missing) say(`${name} is not read as a whole: ${missing}`);
+    else others.push(id);
+  }
+} else if (systemsOf(changed).length)
+  say('This code differs between systems. Before the job ends: node scripts/platforms.mjs lint --changed');
+
 if (all) {
   quick.push(['Notices', 'node', ['scripts/notices.mjs', '--check'], root]);
   later.push(
     ['Lints for other systems', 'node', ['scripts/platform-clippy.mjs', '--other-systems'], root],
+    ...others.map((id) => [
+      `Lints for ${systems[id].name}, whole workspace`,
+      'node',
+      ['scripts/platforms.mjs', 'lint', id],
+      root,
+    ]),
     ['Scripts', 'node', ['--test', '.github/*.test.mjs', 'tests/fixtures/*.test.mjs'], root],
     ['Page build', 'node', [tool('vite/bin/vite.js'), 'build'], page],
     process.platform === 'win32'
@@ -116,13 +137,14 @@ if (all) {
       ['Page build', 'node', [tool('vite/bin/vite.js'), 'build'], page],
       ['Workflows', 'node', ['tests/ui/run.mjs', ...flows], root],
     );
-  for (const n of notes.filter((n) => !n.startsWith('After cargo all'))) console.log(`note  ${n}`);
+  for (const n of notes.filter((n) => !n.startsWith('After cargo all'))) say(n);
 }
 
 // One heavy job at a time for every checkout and agent, where memory is short. The queue starts this program again.
 if (slow.length + later.length && machine.shared && !process.env.QHEAVY_HELD) {
   const { status } = spawnSync('bash', [join(root, 'scripts/heavy'), process.execPath, ...process.argv.slice(1)], {
     stdio: 'inherit',
+    env: { ...process.env, QHEAVY_SAID: '1' },
   });
   process.exit(status ?? 1);
 }
@@ -174,6 +196,6 @@ if (failed) process.exit(1);
 rmSync(logs, { recursive: true, force: true });
 console.log(
   all
-    ? 'The complete local checks passed. They say nothing about other systems.'
-    : `Checked ${changed.length} changed file(s). ${tests ? 'The nearest tests ran, not the complete set.' : 'No tests ran.'}`,
+    ? 'The complete local checks passed. Code for other systems was only read. scripts/platforms.mjs test runs what it can.'
+    : `Checked ${changed.length} changed file(s). ${tests ? 'The nearest tests ran, not the complete set, with 100 instead of 500 random edits.' : 'No tests ran.'}`,
 );

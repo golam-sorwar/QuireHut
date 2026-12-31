@@ -25,6 +25,8 @@ QuireHut is one free app for everyday files. Three promises decide every design 
 
 5. Review the change as the `review-change` skill says, and use the changed part of the app once.
 
+Read [docs/specification-notes.md](docs/specification-notes.md), which lists what must never happen, before a change to files, PDFs, saving or privacy. Read only the matching part of [docs/architecture.md](docs/architecture.md) before a change to structure or an engine, and search [docs/limitations-reference.md](docs/limitations-reference.md) before calling something a missing feature.
+
 In a new worktree, run `node scripts/setup.mjs --from <first checkout>`. It takes over the engines and compiled libraries instead of fetching and building them again. Set up only what the change needs. `node scripts/setup.mjs` fetches the engines and turns on the checks before a commit and a push. A change to the page needs only `pnpm install` in `apps/desktop`, and a change to documents needs neither.
 
 Never reset, clean, push, open a pull request, publish or tag without being asked.
@@ -41,7 +43,7 @@ Never reset, clean, push, open a pull request, publish or tag without being aske
 
 ## Skills
 
-They are in `.agents/skills`. Read `SKILL.md` in the folder when its moment comes, even if your tool does not offer it. Load no other, and none for questions, small edits and plain fixes.
+They are in `.agents/skills`. Read `SKILL.md` in the folder when its moment comes, even if your tool does not offer it. Load one that the person names too. No skill replaces the rules here. Load none for questions, small edits and plain fixes.
 
 | Read | When |
 | --- | --- |
@@ -57,9 +59,9 @@ They are in `.agents/skills`. Read `SKILL.md` in the folder when its moment come
 Test by risk, not by habit.
 
 - **Text, style, layout, documents:** no new test. Look at the screen.
-- **Ordinary feature or fix:** first make the mistake impossible with a stricter type, a refused input, or a result that is read back before it is saved. Add at most one or two tests, for what would hurt most. A fixed defect keeps one test that fails without the fix.
+- **Ordinary feature or fix:** first make the mistake impossible with a stricter type, a refused input, or a result that is read back before it is saved. Then add one to three tests, for the main use and the most harmful failure. A fixed defect keeps one test that fails without the fix.
 - **High risk:** success, failure and edges. That is changing or deleting a person's files, PDF editing and redaction, hostile files, recovery, passwords and certificates, privacy, the network and updates.
-- Extend a test that is there before you write another. Never test the same thing twice.
+- Extend a test that is there before you write another. A fixed defect goes beside related tests, or in `crates/pdf/tests/regressions.rs`. Never test the same thing twice.
 - Name a test as a sentence about the behaviour: `a_deleted_picture_leaves_the_file`.
 - Check a high-risk result with a second, independent reader where possible, such as PDFium, qpdf or pdftotext.
 - Never weaken, skip or delete a test to make it pass. When a change is meant to alter what one expects, correct that line and say why.
@@ -67,7 +69,7 @@ Test by risk, not by habit.
 - Put long tests of a Rust file in a file of their own beside it: `#[cfg(test)] mod tests;`.
 - Look for a defect with one test: `cargo test --locked -p <crate> --test <suite> <filter>`. For `ff-worker` add `--features ff-worker/heif`, or Cargo builds it twice.
 - A workflow (`node tests/ui/run.mjs <name>`) drives the programs and the page that were built last. Run `cargo all` and `pnpm build` first, or you test old code. `check.mjs` does that itself.
-- Made-up files only. **Never use a real person's document.**
+- Made-up files only: from the test itself, `tests/fixtures/make.py` or `crates/pdf/tests/made`. **Never use a real person's document.**
 
 ## Private things
 
@@ -96,7 +98,7 @@ Test by risk, not by habit.
 | `apps/desktop/src/bindings` | Types generated from Rust | Be edited by hand |
 | `apps/desktop/src-tauri` | The window, menus, packaging the separately launched Browser with reviewed destinations and the API Studio connection gate in `src/api_send.rs` | Have document logic or give the page direct network access |
 | `tests/ui` | Complete workflows in a browser | |
-| `scripts` | `setup`, `dev`, `test`, `package`, `notices`, `languages`, `models`, `mail-support`, `spam-rules`, `measure`, `measure-browser`, `browser-fixture`, `growth`, `rules`, `size-guard`, `tesseract`, `ffmpeg`, `ffmpeg-recipe`, `build-log`, `installer-art`, `collect`, `release-meta`, `updates`, `download`, `installer-download`, `try-package`, `affected`, `check`, `mac-build-tools`, `heavy`, `readme-card`, `publish`; checks: `platform-clippy`, `test-cli`, `test-linux-setup`, `test-offline`, `test-publish`, `check-agent-docs` | |
+| `scripts` | `setup`, `dev`, `test`, `package`, `notices`, `languages`, `models`, `mail-support`, `spam-rules`, `measure`, `measure-browser`, `browser-fixture`, `growth`, `rules`, `size-guard`, `tesseract`, `ffmpeg`, `ffmpeg-recipe`, `build-log`, `installer-art`, `collect`, `release-meta`, `updates`, `download`, `installer-download`, `try-package`, `affected`, `check`, `platforms`, `mac-build-tools`, `heavy`, `readme-card`, `publish`; checks: `platform-clippy`, `test-cli`, `test-linux-setup`, `test-offline`, `test-publish`, `check-agent-docs` | |
 
 API Studio is the exception for user-directed requests to other servers. Keep it off by default. Allow only explicit Send, Run, Connect or Sign in actions through the desktop gate. Review destinations, verify certificates and strip credentials across origins. Test with loopback peers only. Keep the command line, mail client, mock server and webhook inbox local. Never run imported scripts or persist secret values.
 
@@ -107,7 +109,7 @@ Do not add a crate, a top-level folder or a dependency when an existing one will
 Always in this order, so the editor, batches, recipes and the command line all get it:
 
 1. Describe it as data in `crates/core/src/ops.rs`.
-2. Write the work in `crates/pdf`, `crates/imaging` or `crates/convert`. Let it refuse what it cannot do.
+2. Write the work in `crates/pdf`, `crates/imaging` or `crates/convert`. Let it refuse what it cannot do, and test it.
 3. Connect it in `crates/worker/src/pipeline.rs`.
 4. Run `cargo test -p ff-core -p ff-broker --lib` to generate the TypeScript types.
 5. Add it to the page, starting in `apps/desktop/src/lib`.
@@ -137,10 +139,9 @@ This is the most delicate part. An edit may change only what the person chose.
 - Collect changes to `ff-core` before building, because everything depends on it.
 - One build at a time for each target folder, with the features of `.cargo/config.toml`. Never hard-link target folders, remove locks, delete caches or run `cargo clean` to get past waiting.
 - `scripts/check.mjs`, `scripts/affected.mjs` and `scripts/test.sh` share one queue for all agents and worktrees on a computer with less than 32 GB of memory, and use one compiler below 16 GB. Start other heavy commands there with `bash scripts/heavy …`. Reading, writing and reviewing stay parallel.
+- Code for Windows, Linux or Intel Macs: `node scripts/platforms.mjs` says what this computer can check, `lint --changed` reads what your change touches, and `test` runs it where that is possible. Windows code is only compiled, never run.
 - To try an installer here, run `node scripts/package.mjs --trial`. It is quicker to build, larger, and never for other people.
 - [ci.yml](.github/workflows/ci.yml) (`.github/workflows/ci.yml`) and the installers belong to a release. Do not start them for a branch, a pull request or a merge. `node scripts/test-cli.mjs` tests the command line.
-
-Read [docs/specification-notes.md](docs/specification-notes.md), which lists what must never happen, before a change to files, PDFs, saving or privacy. Read only the matching part of [docs/architecture.md](docs/architecture.md) before a change to structure or an engine, and search [docs/limitations-reference.md](docs/limitations-reference.md) before calling something a missing feature.
 
 ## Commits
 

@@ -65,6 +65,7 @@ The Office test uses Python isolated mode. Install packages in an activated virt
 | Run the application | `scripts/dev.sh` | `scripts\dev.cmd` |
 | Check what you changed | `node scripts/check.mjs` | `node scripts/check.mjs` |
 | Run every test | `scripts/test.sh` | `scripts\test.cmd` |
+| Check the code for other systems, as far as this computer can | `node scripts/platforms.mjs` lists what it can do | Only Linux, with Docker |
 | Try many random edits on a PDF | `cargo run -p ff-pdf --example stress file.pdf 1 100` | the same |
 | Build an installer | `node scripts/package.mjs` | `node scripts/package.mjs` |
 | Build an installer sooner, only to try it here | `node scripts/package.mjs --trial` | the same |

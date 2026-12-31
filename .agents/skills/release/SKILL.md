@@ -17,13 +17,24 @@ It stops after the first group with an error. Its steps are rules, formats and n
 
 `scripts/platform-clippy.mjs` lints the whole workspace on this system and the five portable crates written only in Rust (`ff-core`, `ff-resize`, `ff-translate`, `ff-export`, `ff-jobs`) for `aarch64-apple-darwin`, `x86_64-apple-darwin` and `x86_64-pc-windows-msvc`. Install the missing targets with `rustup target add aarch64-apple-darwin x86_64-apple-darwin x86_64-pc-windows-msvc`; a missing target fails the check. It keeps its build in `target/platform-clippy` of this checkout, so another checkout cannot supply old results. `check.mjs` and CI pass `--other-systems`, because they have just read the whole workspace for this system. It does not replace the Clippy checks that CI runs natively on each system for crates with C or Objective-C code.
 
-Report what you ran and what happened. If something failed or was not run, say so. Passing on Linux says nothing about macOS or Windows; only the **ci** and **release** workflows do.
+`node scripts/platforms.mjs` goes further where the tools are installed, and lists what this computer can do. `check.mjs --all` uses its `lint` for each system that is ready.
+
+| System | `lint` | `test` | Needs |
+| --- | --- | --- | --- |
+| `windows` | Whole workspace | Compiled and linked, **not run** | cargo-xwin, LLVM, lld, nasm and the Windows SDK, whose licence a person accepts |
+| `mac-intel` | Whole workspace | Runs through Rosetta | A Mac with Apple silicon |
+| `linux` | Whole workspace | Runs in Docker on this processor, with the packages of **ci** | Docker |
+| `linux-amd64` | The same, much slower on another processor | The same | Docker |
+
+For a change to code of one system, a library or the build, also run `node scripts/platforms.mjs test --changed`. `installer linux` builds a trial package. A result is kept in `target` and counts only for exactly the same files and compiler; `--again` repeats it.
+
+Report what you ran and what happened. If something failed or was not run, say so. A filtered run is no evidence for a release. Say what was only compiled and what really ran. Only the **ci** and **release** workflows prove Windows, an Intel processor and the real installers.
 
 ## From a change to a release
 
 This is the owner's standing way of working. It needs no new question for each step, except those under "Ask the owner first" in [AGENTS.md](../../../AGENTS.md).
 
-1. **Divide.** A job gets one `work/` branch. Several agents share it only when their parts change different files. One person or agent joins the parts, solves conflicts, and alone pushes, merges and tidies up.
+1. **Divide.** A job gets one `work/` branch. Several agents share it only when their parts change different files. One person or agent joins the parts, the generated bindings and the documents, compares every claim with the change itself, solves conflicts, and alone pushes, merges and tidies up.
 2. **Check locally.** Run the complete checks once, when the whole job is finished, on the systems it touches where they are available. Say what was not run.
 3. **Review.** Someone who did not write the change reviews the finished pull request once. High-risk parts get their own review. After a repair, review only what changed.
 4. **Merge in batches.** A pull request needs **Pull request checks** on its exact commit and current `main`. It covers the title, rules, scripts, formatting, page tests and website on one Linux machine. It is not proof that the engine works. Merge with **Merge a designated owner PR**. Never go around a rule of `main`, even when an account could.
