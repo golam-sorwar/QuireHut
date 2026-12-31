@@ -34,7 +34,7 @@ import ProjectBar from './ProjectBar.vue';
 import RequestList from './RequestList.vue';
 import SaveButton from './SaveButton.vue';
 import SplitLine from './SplitLine.vue';
-import { checksFor } from './checks';
+import { checksOf, strayWords } from './checks';
 import { appendRequests, type Collection } from './collection';
 import { rememberMethods } from './covers';
 import { away, configure, displayTarget, enabled, reach } from './dispatch';
@@ -94,6 +94,7 @@ const {
   section,
   livePage,
   replay,
+  addWebhookTests,
 } = session;
 watch(
   () => project.value.name,
@@ -149,7 +150,7 @@ function sendNow() {
   void send();
 }
 function addCheck(check: ApiCheck) {
-  const list = checksFor(project.value, selected.value);
+  const list = checksOf(session.request.value);
   if (list.some((item) => item.kind === check.kind && item.field === check.field && item.value === check.value)) {
     status.value = 'This request already checks that value.';
     return;
@@ -207,11 +208,14 @@ async function apply(action: Change, recent?: OpenedFile) {
   failure.value = '';
   try {
     let next = blankProject(),
-      nextHandle = '';
+      nextHandle = '',
+      notes: string[] = [];
     if (action === 'open' || target) {
       const picked = recent ?? target?.file ?? (await call('pickFiles', { many: false, kinds: ['file'], any: true }))[0];
       if (!picked) return;
-      const source = (await call('apiStudio', { ask: { act: 'open', handle: picked.handle } })) as ApiProject;
+      const source = (await call('apiStudio', { ask: { act: 'open', handle: picked.handle } })) as ApiProject & {
+        upgraded?: boolean;
+      };
       if (target && !source.requests[target.request - 1]) {
         await call('apiStudio', { ask: { act: 'closeProject', handle: picked.handle } });
         failure.value = 'This request is not in the saved project.';
@@ -226,6 +230,11 @@ async function apply(action: Change, recent?: OpenedFile) {
         return;
       }
       next = serializable(source);
+      const stray = strayWords(next);
+      notes = [
+        source.upgraded ? 'It is from an earlier version. The first save keeps a copy of the old file beside it.' : '',
+        stray ? stray + '. They are kept. See Checks.' : '',
+      ].filter(Boolean);
       nextHandle = picked.handle;
       if (props.recoverable && settings.keepRecents) {
         rememberMethods(picked.name, next.requests);
@@ -254,7 +263,7 @@ async function apply(action: Change, recent?: OpenedFile) {
     generation.value++;
     status.value =
       action === 'open' || target
-        ? 'Project opened.'
+        ? ['Project opened.', ...notes].join(' ')
         : action === 'import'
           ? 'Imported ' +
             next.requests.length +
@@ -289,6 +298,12 @@ watch(
   [apiInput, running],
   ([input, working]) => {
     if (!input || working) return;
+    // What was sent here can be taken back until it runs.
+    input.drop = () => {
+      if (running.value) return false;
+      if (runInput.value === input) runInput.value = undefined;
+      return true;
+    };
     runInput.value = input;
     apiInput.value = undefined;
     area.value = 'run';
@@ -611,12 +626,14 @@ onBeforeUnmount(() => {
           v-if="native && area === 'live'"
           :key="String(inbox)"
           :initial-inbox="inbox"
+          :project="project"
           :environment="active"
           :environment-id="environmentId"
           :credentials="credentials"
           :known="known"
           @target="liveDestination = $event"
           @replay="replay"
+          @tests="addWebhookTests"
         />
       </div>
     </div>

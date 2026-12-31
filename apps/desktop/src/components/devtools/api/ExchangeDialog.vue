@@ -185,10 +185,7 @@ async function copy() {
             <ol>
               <li v-for="(r, i) in incoming.project.requests" :key="i">
                 <b>{{ r.method }}</b> {{ [...(incoming.project.folders?.[i] ?? []), r.name].join(' / ') }}
-                <span class="hint"
-                  >{{ incoming.project.checks?.[i]?.length || 0 }}
-                  {{ incoming.project.checks?.[i]?.length === 1 ? 'check' : 'checks' }}</span
-                >
+                <span class="hint">{{ r.checks?.length || 0 }} {{ r.checks?.length === 1 ? 'check' : 'checks' }}</span>
               </li>
             </ol>
           </div>

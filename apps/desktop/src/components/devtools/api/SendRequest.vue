@@ -583,6 +583,7 @@ async function copy(text: string) {
           :request="session.request.value"
           :environment="session.active.value"
           :status="response.status"
+          :reply="response"
           :doc="doc"
           :secrets="secrets ?? []"
         />

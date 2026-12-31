@@ -1,8 +1,15 @@
 <script lang="ts">
+import type { ApiAnswer } from '@/bindings/ApiAnswer';
 import type { ApiEnvironment } from '@/bindings/ApiEnvironment';
 import type { ApiRequest } from '@/bindings/ApiRequest';
 
-type Expected = { status: number; body: string; ignored: Set<string> };
+type Expected = {
+  status: number;
+  body: string;
+  ignored: Set<string>;
+  /** Set for a kept reply. It must go when the kept replies are deleted. */
+  kept?: number;
+};
 // Switching requests remounts the answer. Neither the file nor a request's position identifies this session.
 const answers = new WeakMap<ApiEnvironment, WeakMap<ApiRequest, Expected>>();
 </script>
@@ -11,14 +18,18 @@ import { computed, ref, shallowReactive, watch } from 'vue';
 import { compactJson, type JsonDiffEntry } from '@/lib/exact_json';
 import { defaults, parse } from '@/lib/studio/document';
 import { compare } from '@/lib/studio/transform';
-import { publicCheck, type readReply } from './checks';
+import { publicCheck, readReply, type Reply } from './checks';
 import { coverNode } from './cover';
+import KeptAnswers from './KeptAnswers.vue';
+import { deletions } from './kept';
 import { fieldPath } from './path';
 
 const props = defineProps<{
   environment: ApiEnvironment;
   request: ApiRequest;
   status: number;
+  /** The answer as it came, for a person who wants to keep it. */
+  reply?: Reply;
   doc: ReturnType<typeof readReply>;
   secrets: readonly string[];
 }>();
@@ -27,22 +38,34 @@ const store = computed(() => {
   if (!map) answers.set(props.environment, (map = shallowReactive(new WeakMap<ApiRequest, Expected>())));
   return map;
 });
-const saved = computed(() => store.value.get(props.request));
+const saved = computed(() => {
+  const found = store.value.get(props.request);
+  return found?.kept === undefined || found.kept === deletions.value ? found : undefined;
+});
 const reviewing = ref(false);
 watch(
   () => [props.environment, props.request, props.status, props.doc, props.secrets],
   () => (reviewing.value = false),
 );
-const current = computed(() => {
-  if (!props.doc || props.doc.repeated.length) return;
+function comparable(doc: ReturnType<typeof readReply>) {
+  if (!doc || doc.repeated.length) return;
   try {
-    const body = compactJson(coverNode(props.doc.root, props.secrets));
+    const body = compactJson(coverNode(doc.root, props.secrets));
     // Covering names can make distinct fields identical, and a mask can be longer than the original.
     if (!parse(body).repeated.length) return body;
   } catch {
     return;
   }
-});
+}
+const current = computed(() => comparable(props.doc));
+const refused = ref(false);
+function use({ status, body, ignored }: ApiAnswer) {
+  const text = comparable(readReply({ status, body, bytes: body.length, elapsed: 0, headers: [] }));
+  refused.value = text === undefined;
+  if (text === undefined) return;
+  store.value.set(props.request, { status, body: text, ignored: shallowReactive(new Set(ignored)), kept: deletions.value });
+  reviewing.value = false;
+}
 function save() {
   if (!reviewing.value || !current.value) return;
   store.value.set(props.request, { status: props.status, body: current.value, ignored: shallowReactive(new Set<string>()) });
@@ -91,8 +114,8 @@ const brief = (value = 'Missing') => (value.length > 600 ? value.slice(0, 600) +
 <template>
   <section aria-label="Expected answer">
     <p class="hint">
-      Keep the status and covered JSON for this request and environment until you close the project. Nothing is sent or written to
-      a file.
+      Keep the status and covered JSON for this request and environment until you close the project. Nothing is sent, and only a
+      reply that you keep below is written to a file.
     </p>
     <p v-if="!current" class="problem" role="status">
       Use a complete JSON answer up to 2 MiB with unique field names before and after covering secrets.
@@ -174,6 +197,8 @@ const brief = (value = 'Missing') => (value.length > 600 ? value.slice(0, 600) +
         </template>
       </template>
     </template>
+    <p v-if="refused" role="alert" class="problem">Only a kept JSON reply with unique field names can be compared.</p>
+    <KeptAnswers v-if="reply" :reply="reply" :ignored="saved?.ignored" :secrets="secrets" @use="use" />
   </section>
 </template>
 <style scoped>

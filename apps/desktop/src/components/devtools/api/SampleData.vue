@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import SendTo from '@/components/work/SendTo.vue';
-import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 import type { ApiProject } from '@/bindings/ApiProject';
 import type { SampleDefinition } from '@/bindings/SampleDefinition';
 import type { SampleTable } from '@/bindings/SampleTable';
@@ -94,6 +94,27 @@ function linked() {
   };
   tables.value.push(customers, orders);
 }
+/** Adds tables together. A table that gets another name here keeps the links that lead to it. */
+function addLinked(items: SampleTable[]) {
+  const taken = new Set(tables.value.map((t) => t.name)),
+    names = new Map<string, string>();
+  for (const { name } of items) {
+    let next = name;
+    for (let n = 2; taken.has(next); n++) next = name + n;
+    taken.add(next);
+    names.set(name, next);
+  }
+  for (const item of items) {
+    for (const f of item.fields) {
+      const at = f.kind === 'link' ? (f.reference?.indexOf('.') ?? -1) : -1;
+      if (at > 0) f.reference = (names.get(f.reference!.slice(0, at)) ?? '') + f.reference!.slice(at);
+    }
+    item.name = names.get(item.name)!;
+  }
+  selected.value = tables.value.length;
+  tables.value.push(...items);
+  query.value = '';
+}
 function addTable(
   item: SampleTable = { name: 'items', rows: 10, fields: [field('id', 'sequence'), field('name', 'firstName')] },
 ) {
@@ -149,6 +170,41 @@ function bound(f: SampleField, key: 'min' | 'max', event: Event) {
   f[key] = !Number.isFinite(amount) ? null : f.kind === 'date' ? amount / 86400000 : amount;
 }
 const csvHeadings = ref(false);
+const several = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
+async function describe() {
+  if (busy.value) return;
+  loading.value = true;
+  notice.value = '';
+  warning.value = '';
+  try {
+    const [picked] = await call('pickFiles', { many: false, kinds: ['file'], any: true });
+    if (!picked) return;
+    reading.value = true;
+    const {
+      definition: found,
+      links: joins,
+      leftOut,
+    } = (await call('runTool', {
+      kind: 'api.shape',
+      handles: [picked.handle],
+      params: { description: true },
+    })) as { definition: SampleDefinition; links: number; leftOut: number };
+    if (tables.value.length + found.tables.length > 64) {
+      warning.value = 'A project can have 64 sample tables. Remove some first.';
+      return;
+    }
+    addLinked(found.tables);
+    // The change of the tables clears the old notice first.
+    await nextTick();
+    notice.value =
+      `Added ${several(found.tables.length, 'table')} with ${several(joins, 'link')}. Press Generate rows to fill them.` +
+      (leftOut ? ` ${several(leftOut, 'part')} left out: lists, nested, private or circular fields.` : '');
+  } catch (e) {
+    warning.value = explain(asError(e)).title;
+  } finally {
+    loading.value = reading.value = false;
+  }
+}
 async function shape() {
   if (busy.value) return;
   loading.value = true;
@@ -228,11 +284,20 @@ function toServer() {
   const tableName = table.value.name;
   const path = '/' + encodeURIComponent(tableName);
   const routes = props.project.routes;
+  let made = false;
   if (!routes.some((r) => r.path === path && r.method === 'GET' && r.table === tableName)) {
     if (routes.length >= 200 || routes.some((r) => r.path === path && r.method === 'GET')) throw Error();
     routes.push({ method: 'GET', path, table: tableName, status: 200, delay: 0, body: '', headers: [] });
+    made = true;
   }
   chooseServer.value = true;
+  return () => {
+    if (!made) return 'This route was there before. Remove it in Mock server if you no longer need it.';
+    if (mock.port || mock.busy) return 'Stop the server first.';
+    const at = routes.findIndex((r) => r.path === path && r.method === 'GET' && r.table === tableName);
+    if (at >= 0) routes.splice(at, 1);
+    return undefined;
+  };
 }
 async function cancel() {
   const id = job.value;
@@ -284,6 +349,15 @@ onBeforeUnmount(() => void cancel());
       <div class="line">
         <button type="button" class="btn" title="Take the fields from a JSON or CSV file" :disabled="busy" @click="shape">
           Use file structure
+        </button>
+        <button
+          type="button"
+          class="btn"
+          title="Make linked tables from the schemas of an OpenAPI 3 file"
+          :disabled="busy"
+          @click="describe"
+        >
+          Use API description
         </button>
         <label class="inline">
           <input type="checkbox" v-model="csvHeadings" aria-label="Use first row as CSV headings" :disabled="busy" />
@@ -425,6 +499,7 @@ onBeforeUnmount(() => void cancel());
         <SendTo
           :title="table.name"
           :records="table.rows * table.fields.length <= 1000000 ? sheet : undefined"
+          :mock-size="{ rows: Number(table.rows), columns: table.fields.length, bytes: 0 }"
           :mock="!mock.port && !mock.busy ? toServer : undefined"
         />
         <strong>{{ table.name }} · {{ result.count.toLocaleString() }} {{ result.count === 1 ? 'row' : 'rows' }}</strong>

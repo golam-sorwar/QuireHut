@@ -7,10 +7,11 @@ afterEach(() => vi.restoreAllMocks());
 
 it('round trips the folders, steps, protected environments and request options', () => {
   const project = blankProject();
-  Object.assign(project, { format: 2, folders: [['Visits']], checks: [[{ kind: 'capture', field: 'id', value: 'student' }]] });
+  Object.assign(project, { format: 3, folders: [['Visits']], checks: [[{ kind: 'status', field: '', value: '404' }]] });
   Object.assign(project.environments[0]!, { protected: true });
   Object.assign(project.requests[0]!, {
     description: 'Create',
+    checks: [{ kind: 'capture', field: 'id', value: 'student' }],
     format: 'graphql',
     variables: '{}',
     timeout: 23,
@@ -53,7 +54,7 @@ it('uses the first destination again and offers a copy if an outside edit interv
     await save();
     await w.get('[aria-label="Project name"]').setValue('Second');
     await save();
-    expect(actions).toEqual(['pickSave', 'save 2', 'update chosen']);
+    expect(actions).toEqual(['pickSave', 'save 3', 'update chosen']);
     expect(document.body.textContent).toContain('Save a copy');
     expect(w.emitted('dirty')?.at(-1)).toEqual([true]);
   } finally {

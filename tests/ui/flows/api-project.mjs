@@ -39,7 +39,7 @@ export default async function projectFile({ page, view, tool, answer, press, cra
   await title.fill('First change');
   await press('Save project');
   await until(() => JSON.parse(read(project)).name === 'First change');
-  assert.equal(JSON.parse(read(project)).format, 2);
+  assert.equal(JSON.parse(read(project)).format, 3);
   assert.ok(!read(project).includes('synthetic-api-credential'));
   await title.fill('Second change');
   await press('Save project');

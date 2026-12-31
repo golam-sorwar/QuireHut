@@ -3,6 +3,7 @@ import { bytes } from '@/lib/studio/document';
 import type { MockRoute } from '@/bindings/MockRoute';
 import type { ApiSignIn } from '@/bindings/ApiSignIn';
 import type { ApiCheck } from '@/bindings/ApiCheck';
+import type { ApiConversation } from '@/bindings/ApiConversation';
 import type { ApiProject } from '@/bindings/ApiProject';
 import type { ApiEnvironment } from '@/bindings/ApiEnvironment';
 import type { ApiRequest } from '@/bindings/ApiRequest';
@@ -41,6 +42,8 @@ import {
 export type { Secrets };
 export { addressCredential, pastedField, sensitive };
 
+/** Since this format a request holds its own checks. */
+export const projectFormat = 3;
 export const methods = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'];
 export const languages = ['cURL', 'JavaScript', 'PHP', 'Laravel', 'Python', 'Dart'] as const;
 export type Language = (typeof languages)[number];
@@ -82,6 +85,7 @@ export function storedRequest({ [omitCookies]: _, ...request }: SessionRequest):
   const filters = filterQuery(request);
   return {
     ...request,
+    checks: request.checks?.length ? request.checks : undefined,
     fields: request.fields?.map(persisted),
     headers: request.headers.map(persisted),
     query: request.query.map((field) =>
@@ -97,6 +101,7 @@ export function serializable(project: ApiProject): ApiProject {
     format: project.format,
     folders: project.folders,
     checks: project.checks,
+    conversations: project.conversations?.map((c) => ({ ...c, headers: c.headers.map(persisted) })),
     groups: project.groups,
     environments: project.environments.map((e) => ({
       name: e.name,
@@ -120,6 +125,15 @@ export function unsafeRoute(route: MockRoute) {
     route.headers.some((field) => field.kind === 'secret' || sensitive(field.name) || pastedField(field))
   );
 }
+
+/** What opens a live conversation, in the form of a request, so that both follow the same rules. */
+export function conversationRequest(c: Pick<ApiConversation, 'address' | 'headers' | 'query' | 'variables'>): ApiRequest {
+  const { address, headers, query, variables } = c;
+  return { ...blankRequest(), address, headers, ...(query ? { method: 'POST', format: 'graphql', body: query, variables } : {}) };
+}
+/** The storage check refuses these names with any value in a message, so such a message can't be kept. */
+export const namesSecret = (text: string) =>
+  /(?:password|passwd|token|api[-_ ]?key|authorization|cookie|secret|session[-_ ]?id|private[-_ ]?key)["'\s]*[:=]/i.test(text);
 
 /** The part of a request that holds a credential itself, or nothing. */
 function credentialPart(request: ApiRequest): string {
@@ -180,7 +194,8 @@ export function secretProblem(
     const place =
       nth('request', snapshot.requests.findIndex(unsafe)) ||
       nth('environment', snapshot.environments.findIndex(unsafe)) ||
-      nth('mock route', snapshot.routes.findIndex(unsafe));
+      nth('mock route', snapshot.routes.findIndex(unsafe)) ||
+      nth('conversation', snapshot.conversations?.findIndex(unsafe) ?? -1);
     return { text: move, place };
   }
   const signs = (list: { signIn?: ApiSignIn }[]) => list.map((item) => item.signIn).filter((s) => s && s.kind !== 'none');
@@ -204,10 +219,9 @@ export function secretProblem(
     (pasted(project.name) && 'the project name') ||
     nth(
       'request',
-      project.requests.findIndex(
-        (r, i) => pasted(r.name) || project.folders?.[i]?.some(pasted) || project.checks?.[i]?.some(unsafeCheck),
-      ),
+      project.requests.findIndex((r, i) => pasted(r.name) || project.folders?.[i]?.some(pasted) || r.checks?.some(unsafeCheck)),
     ) ||
+    (project.checks?.some((list) => list.some(unsafeCheck)) && 'the checks that belong to no request') ||
     nth(
       'environment',
       project.environments.findIndex((e) => pasted(e.name)),
@@ -218,9 +232,18 @@ export function secretProblem(
   if (route >= 0) return { text: 'Remove secrets from mock paths, headers and responses.', place: nth('mock route', route) };
   const environment = project.environments.findIndex((env) => env.variables.some(pastedField));
   if (environment >= 0) return { text: move, place: nth('environment', environment) };
+  const conversations = project.conversations ?? [];
+  const spoken = conversations.findIndex(
+    (c) => pasted(c.name) || c.messages.some((m) => namesSecret(m.text) || pasted(m.text)) || c.checks.some(unsafeCheck),
+  );
+  if (spoken >= 0) return { text: 'Remove secret values from saved conversations.', place: nth('conversation', spoken) };
   // A harmless looking variable can hold a password.
   const found = findCredential(project);
-  if (!found) return;
+  if (!found) {
+    if (!conversations.length) return;
+    const talk = findCredential({ ...project, requests: conversations.map(conversationRequest) });
+    return talk && { text: move, place: nth('conversation', talk.request), unread: talk.unread };
+  }
   const place = nth('request', found.request) + (found.part ? ', ' + found.part : '');
   // What was not read could hold a password, so it is not saved as if it were checked.
   if (found.unread)
@@ -339,6 +362,8 @@ function complete(
   }
   return {
     ...input,
+    // Checks read the answer. They are no part of what is sent.
+    checks: undefined,
     address: expand(input.address.trim()),
     headers,
     query: fields(input.query),

@@ -23,7 +23,7 @@ const { busy, sending, running, rename, renamed, renameFolder } = useSession();
       class="input"
       aria-label="Folder name"
       :placeholder="rename.path ? 'Folder name' : 'Users / New'"
-      @keydown.enter.stop="renameFolder"
+      @keydown.enter.stop.prevent="renameFolder"
       autofocus
     />
     <p class="hint">Use a different name from existing folders.</p>

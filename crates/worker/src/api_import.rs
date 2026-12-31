@@ -3,6 +3,7 @@
 mod checks;
 mod curl;
 mod fields;
+pub(crate) mod samples;
 #[cfg(test)]
 mod tests;
 
@@ -30,13 +31,30 @@ fn array(x: &Value) -> &[Value] {
     x.as_array().map(Vec::as_slice).unwrap_or_default()
 }
 
+/// JSON or YAML with distinct names and a bounded size and depth.
+fn document(source: &str) -> Result<Value> {
+    let yaml;
+    let json = if source.starts_with('{') {
+        if !detect_duplicate_json_keys(source).map_err(|_| invalid())?.is_empty() {
+            return Err(invalid());
+        }
+        source
+    } else {
+        yaml = convert_structured(source, StructuredFormat::Yaml, StructuredFormat::Json).map_err(|_| invalid())?;
+        if yaml.warnings.iter().any(|w| w.code == "duplicate-key") || yaml.output.len() > 4 << 20 {
+            return Err(invalid());
+        }
+        &yaml.output
+    };
+    serde_json::from_str(json).map_err(|_| invalid())
+}
+
 #[derive(Default)]
 struct Import {
     name: String,
     variables: Vec<ApiField>,
     requests: Vec<ApiRequest>,
     folders: Vec<Vec<String>>,
-    checks: Vec<Vec<ApiCheck>>,
     skipped: usize,
     locations: Vec<String>,
     omitted: usize,
@@ -127,13 +145,13 @@ impl Import {
             &mut self.skipped,
             &mut self.locations,
         );
-        self.bytes += serde_json::to_vec(&(&r, folder, &checks)).map_err(|_| invalid())?.len();
+        r.checks = (!checks.is_empty()).then_some(checks);
+        self.bytes += serde_json::to_vec(&(&r, folder)).map_err(|_| invalid())?.len();
         if self.bytes > 4 << 20 {
             return Err(invalid());
         }
         self.requests.push(r);
         self.folders.push(folder.to_vec());
-        self.checks.push(checks);
         Ok(())
     }
 
@@ -263,20 +281,7 @@ impl Import {
             }
             return self.add(&request, &[], "", &Value::Null);
         }
-        let yaml;
-        let json = if source.starts_with('{') {
-            if !detect_duplicate_json_keys(source).map_err(|_| invalid())?.is_empty() {
-                return Err(invalid());
-            }
-            source
-        } else {
-            yaml = convert_structured(source, StructuredFormat::Yaml, StructuredFormat::Json).map_err(|_| invalid())?;
-            if yaml.warnings.iter().any(|w| w.code == "duplicate-key") || yaml.output.len() > 4 << 20 {
-                return Err(invalid());
-            }
-            &yaml.output
-        };
-        let root: Value = serde_json::from_str(json).map_err(|_| invalid())?;
+        let root = document(source)?;
         let title = text(root["info"].get("title").unwrap_or(&root["info"]["name"]));
         if !title.is_empty() && fields::clean(title) {
             self.name = title.into()
@@ -285,7 +290,7 @@ impl Import {
             self.variables = self.fields(&root["variable"])?;
             self.postman(&root, &mut vec![])?;
         } else if text(&root["openapi"]).starts_with("3.") {
-            if json.contains("\"$ref\"") {
+            if root.to_string().contains("\"$ref\"") {
                 self.warn("References were not followed. Check the fields against the API description.")
             }
             self.openapi(&root)?;
@@ -315,9 +320,9 @@ impl Import {
             } else {
                 self.name
             },
-            format: Some(2),
+            format: Some(3),
             folders: Some(self.folders),
-            checks: Some(self.checks),
+            checks: None,
             conversations: None,
             groups: None,
             environments: vec![ApiEnvironment {
