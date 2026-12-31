@@ -174,7 +174,7 @@ If a file still doesn't open, see [troubleshooting](troubleshooting.md) or [what
 
 ## Browser preview
 
-These limits apply to [local Browser trials on Linux and Windows](help.md#browser-and-writing-assistant). Public releases after 1.3.1 disable Browser, including Reader Mode, on every system.
+These limits apply to [Browser Reader Mode on Linux, Mac and Windows](help.md#browser-and-writing-assistant). Interactive browsing remains limited to the Linux preview build.
 
 Reader Mode reads up to 1,048,576 bytes per web page and rejects unusually complex pages. Open larger pages in your usual browser. For writing, select up to 16,384 text units at a time. Some characters use two units. Suggestions can contain twice as many units. Choose a smaller passage if the limit is reached. These checks protect memory and keep editing responsive.
 

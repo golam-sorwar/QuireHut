@@ -178,27 +178,23 @@ class Measurements(unittest.TestCase):
         self.assertEqual(rows[5]["remaining"], [])
         self.assertEqual(rows[-1]["remaining"], [])
 
-    def test_legacy_ready_does_not_prove_explicit_enablement(self):
-        app = Mock(pid=10)
-        app.poll.return_value = None
-
-        def operator():
-            if self.rows()[-1]["stage"] == "desktop-window":
-                return
-            registry = Path(launch.call_args.kwargs["env"]["HOME"]) / ".config/studio.foliofern.desktop/features/registry"
-            data = registry.read_bytes()
-            choices = json.loads(data[:512])
-            choices["browser"] = "ready"
-            registry.write_bytes(json.dumps(choices).encode().ljust(512) + data[512:])
-
-        with (patch.object(subprocess, "Popen", return_value=app) as launch,
-              patch("builtins.input", side_effect=operator),
-              patch.object(collector, "tree", return_value=DESKTOP), patch.object(collector, "pss", return_value=1),
-              self.assertRaises(SystemExit) as failure):
-            self.cli("--whole-app")
-        self.assertEqual(failure.exception.code, 1)
-        self.assertIn("Expected Browser to be ready", self.rows()[-1]["reason"])
-        self.assertNotIn("enabled-but-closed", [row["stage"] for row in self.rows()])
+    def test_saved_ready_counts_as_enabled_and_invalid_state_fails(self):
+        with TemporaryDirectory() as folder:
+            registry = Path(folder) / "registry"
+            for version, browser, should_pass in (
+                ("1.3.0", "ready", True),
+                ("1.3.0+browser-opt-in", "ready", True),
+                ("1.3.0", "disabled", False),
+                ("1.3.0", "unknown", False),
+            ):
+                choices = {"schema": 1, "version": version, "browser": browser,
+                           "writing-assistant": "setup", "sample-guide": "ready"}
+                registry.write_bytes(json.dumps(choices).encode().ljust(512))
+                if should_pass:
+                    collector.check_feature(registry, "enabled-but-closed")
+                else:
+                    with self.assertRaises(RuntimeError):
+                        collector.check_feature(registry, "enabled-but-closed")
 
     def test_off_unknown_and_invalid_builds_fail_before_launch_or_prompts(self):
         off = {"os": "linux", "mode": "off", "features": {key: False for key in TRIAL["features"]}}

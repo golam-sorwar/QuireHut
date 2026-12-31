@@ -152,7 +152,7 @@ test('packaging works in a folder with spaces and signs that a shell would read'
     copyFileSync(join(root, 'scripts/package.mjs'), join(work, 'scripts/package.mjs'));
     copyFileSync(join(root, 'scripts/size-guard.mjs'), join(work, 'scripts/size-guard.mjs'));
     put('packaging/engines.json', JSON.stringify({ languages: 'eng' }));
-    put('packaging/browser.json', JSON.stringify({ linux: 'off', macos: 'off', windows: 'off' }));
+    put('packaging/browser.json', JSON.stringify({ linux: 'reader', macos: 'reader', windows: 'reader' }));
     // Stand-ins record how they were started.
     const note = (name) => `require('node:fs').appendFileSync(${JSON.stringify(join(work, 'calls.txt'))}, JSON.stringify({ name: '${name}', args: process.argv.slice(2), cwd: process.cwd(), flags: process.env.CARGO_ENCODED_RUSTFLAGS, plain: process.env.RUSTFLAGS }) + '\\n');\n`;
     for (const name of ['setup', 'tesseract', 'models', 'ffmpeg', 'notices'])
@@ -164,8 +164,8 @@ test('packaging works in a folder with spaces and signs that a shell would read'
     for (const name of ['worker', 'cli']) put(`target/release/quirehut-${name}${exe}`);
     const report = {
       os: { linux: 'linux', darwin: 'macos', win32: 'windows' }[process.platform],
-      mode: 'off',
-      features: { 'browser-reader': false, 'browser-fixtures': false, 'project-preview': false },
+      mode: 'reader',
+      features: { 'browser-reader': true, 'browser-fixtures': false, 'project-preview': false },
     };
     put(`target/release/QuireHut${exe}.cjs`, `${note('desktop')}console.log(JSON.stringify(${JSON.stringify(report)}));`);
     // Windows cannot run a script as an .exe. Use Node for just the desktop stand-in on every system.

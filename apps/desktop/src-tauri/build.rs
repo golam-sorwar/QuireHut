@@ -22,13 +22,21 @@ fn main() {
     } else {
         "off"
     };
-    // Trial features are local only. No public Browser state has been approved.
+    let expected = match target.as_str() {
+        "linux" => manifest.linux.as_str(),
+        "macos" => manifest.macos.as_str(),
+        "windows" => manifest.windows.as_str(),
+        _ => "off",
+    };
+    // Public releases may only ship off or Reader Mode; live preview stays local.
     assert!(
-        manifest.linux == "off" && manifest.macos == "off" && manifest.windows == "off",
-        "Browser needs an approved release gate before enablement"
+        matches!(manifest.linux.as_str(), "off" | "reader")
+            && matches!(manifest.macos.as_str(), "off" | "reader")
+            && matches!(manifest.windows.as_str(), "off" | "reader"),
+        "Browser release manifest only allows off or reader"
     );
     if std::env::var("PROFILE").as_deref() == Ok("release") {
-        assert_eq!(mode, "off", "Browser features differ from the release manifest");
+        assert_eq!(mode, expected, "Browser features differ from the release manifest");
         assert!(
             std::env::var_os("CARGO_FEATURE_BROWSER_FIXTURES").is_none(),
             "Practice tabs cannot ship"

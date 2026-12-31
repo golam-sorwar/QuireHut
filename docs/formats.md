@@ -165,7 +165,7 @@ In **Files**, press Space on a file selected for renaming or packing. You can pr
 
 ## Browser preview
 
-Public releases after 1.3.1 disable Browser, including Reader Mode, on every system. [Save your work before upgrading from 1.3.0 or 1.3.1](help.md#browser-and-writing-assistant). The formats below apply only to compatible local trials on Linux and Windows after you enable Browser in **Settings → Manage Features**.
+Browser Reader Mode is available on Linux, Mac and Windows after you enable it in **Settings → Manage Features**. Your saved choice and bookmarks carry over across updates. [Save important drafts before upgrading from 1.3.0 or 1.3.1](help.md#browser-and-writing-assistant).
 
 Browser can read eligible bookmarks from an older list. If it hides any for privacy, the list stays read-only. An unreadable list stays untouched.
 

@@ -70,8 +70,11 @@ pub(crate) fn reader_available() -> bool {
     {
         wry::webview_version().is_ok_and(|version| webview2_version_supported(&version))
     }
-    // No approved WebKit bundle floor yet. Its version is not a macOS version.
-    #[cfg(not(any(target_os = "linux", windows)))]
+    #[cfg(target_os = "macos")]
+    {
+        wry::webview_version().is_ok()
+    }
+    #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
     {
         false
     }

@@ -25,7 +25,7 @@ Your files stay on your computer unless you choose to send them. Tools that conn
 
 ## Download
 
-**Before upgrading from 1.3.0 or 1.3.1:** Copy the addresses you need from [Browser](docs/help.md#browser-and-writing-assistant). Save important drafts and any articles you sent to Markdown Studio as files, then close Browser before installing. Public releases after 1.3.1 disable Browser, including Reader Mode, on every system.
+**Before upgrading from 1.3.0 or 1.3.1:** Save important [Browser](docs/help.md#browser-and-writing-assistant) drafts and any articles you sent to Markdown Studio as files, then close Browser before installing. Your Browser setting and saved bookmarks carry over across updates.
 
 [**Help me choose an installer →**](https://quirehut.golamsorwar.com/start.html) or pick your computer below to download the [latest release](https://github.com/golam-sorwar/QuireHut/releases/latest).
 
@@ -113,9 +113,9 @@ Choose the Debian package for Ubuntu 24.04 or Debian 13 and later. On other rece
 
 ### Browser and Writing Assistant
 
-Versions 1.3.0 and 1.3.1 enabled Reader Mode by default. In both versions, Browser drafts last only until you close the window. After upgrading past 1.3.1, bookmarks, saved tab addresses and preferences stay on this device. You can’t manage them in Browser, and QuireHut won’t transfer them to your usual browser automatically.
+Browser Reader Mode is available on Linux, Mac and Windows. New profiles start with Browser off; enable it in **Settings → Manage Features** to show it in **All tools**. Your saved enabled or off choice carries over across updates, and disabling removes it from **All tools** while keeping saved data.
 
-Enable **Writing Assistant** in **Settings → Manage Features** to rewrite text in Markdown Studio on this computer. Browser drafts and the optional local Ollama action also require **Browser** to be enabled in a compatible local trial on Linux or Windows. These trials are unavailable on Mac.
+Enable **Writing Assistant** in **Settings → Manage Features** to rewrite text in Markdown Studio on this computer. Browser drafts and the optional local Ollama action also require **Browser** to be enabled. Interactive sites and local projects still require the Linux preview build.
 
 In a trial build, **Keep unfinished work** can retain one Browser draft. Check its recovery message or send it to Markdown Studio and save it. Website edits and temporary sign-ins are not recovered. Browser close review also applies before quitting, disabling Browser or resetting features; **Keep open** and **Send to Studio** cancel that action.
 
