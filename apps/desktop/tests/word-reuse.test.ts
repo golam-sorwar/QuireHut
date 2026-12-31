@@ -116,6 +116,60 @@ it('finds nothing missing when the copy is the same', () => {
   expect(copyReport(blocks, { ...doc, blocks: blocks.slice(1) }).left).toHaveLength(2);
 });
 
+it('names a lost note, link, header, comment, order or picture setting, also when other things of its kind are there', () => {
+  const picture = { data: 'AA', description: 'Roof', width: 200, align: 'left' };
+  const paper = plainPaper();
+  paper.headers = { usual: { ...emptyEdge(), lines: [{ ...emptyLine(), left: [{ text: 'Club' }] }] } };
+  const sent = [
+    line('One', { paper, runs: [{ text: 'One', footnote: 'Source' }] }),
+    line('Two', { runs: [{ text: 'Two', link: 'https://example.com/' }] }),
+    line('Three', { comment: 'New note' }),
+    line('', { picture }),
+  ];
+  const read = (change: Partial<Review> = {}, blocks: Block[] = sent) => {
+    const setup = blocks[0]!.paper ?? paper;
+    const notes = [
+      { author: '', index: 0, text: 'Old note' },
+      { author: '', index: 2, text: 'New note' },
+    ];
+    return copyReport(sent, { revision: '', comments: true, setup, notes, blocks, ...change });
+  };
+  const without = (i: number, more: Partial<Block>) => sent.map((b, j) => (i === j ? { ...b, ...more } : b));
+  expect(read().left).toEqual([]);
+  expect(read({}, without(0, { runs: [{ text: 'One' }] })).left).toEqual(['Not found in the copy: the footnote “Source”']);
+  expect(read({}, without(1, { runs: [{ text: 'Two' }] })).left).toEqual([
+    'Not found in the copy: the link to “https://example.com/”',
+  ]);
+  expect(read({}, without(0, { paper: plainPaper() })).left).toEqual(['Not found in the copy: the header or footer “Club”']);
+  expect(read({ notes: [{ author: '', index: 0, text: 'Old note' }] }).left).toEqual([
+    'Not found in the copy: the comment “New note”',
+  ]);
+  expect(read({}, [sent[0]!, sent[2]!, sent[1]!, sent[3]!]).left).toEqual([expect.stringContaining('order')]);
+  expect(read({}, without(3, { picture: { ...picture, description: '' } })).left).toEqual([
+    '1 picture has another size, place or description than on the screen',
+  ]);
+  // A picture that is too large to be shown is not a lost one.
+  const large = { styles: { blocks: [null, null, null, { unseen: 'room' as const }] } };
+  expect(read(large, without(3, { picture: undefined as never, locked: true })).left).toEqual([]);
+});
+
+it('never says that nothing differs after a move, a new look or another place of a picture', () => {
+  const picture = { data: 'AA', description: 'Roof', width: 200, align: 'left', original: true };
+  const blocks = [line('One', { source: 0 }), line('Two', { source: 1 }), line('', { source: 2, picture })];
+  const doc = { blocks, revision: '', comments: true };
+  const changed = (next: Block[]) =>
+    copyReport(next, { ...doc, blocks: next.map((b, source) => ({ ...b, source })) }, doc).changed;
+  expect(changed(blocks)).toEqual([]);
+  expect(changed([blocks[1]!, blocks[0]!, blocks[2]!])).toEqual(['The order of the paragraphs']);
+  expect(changed([{ ...blocks[0]!, format: { bold: true } }, blocks[1]!, blocks[2]!])).toEqual([
+    '1 paragraph has the same words with other formatting, links or notes',
+  ]);
+  expect(changed([blocks[0]!, blocks[1]!, { ...blocks[2]!, picture: { ...picture, align: 'right' } }])).toEqual([
+    '1 picture has another size, place or description',
+  ]);
+  expect(copyReport(blocks, doc).changed).toEqual([expect.stringContaining('new document')]);
+});
+
 it('keeps a size with half a point in a template and in a style', () => {
   expect(toAppearance({ sizePt: 10.5 })).toEqual({ size: 10.5 });
   const blocks = [line('Body', { source: 0, runs: [{ text: 'Body', origin: 5, format: { size: 10 } }] })];
