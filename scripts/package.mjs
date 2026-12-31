@@ -2,6 +2,7 @@
 // Builds installers for this computer: `node scripts/package.mjs [--trial] [bundle,…]`.
 // --trial builds sooner, to look at the installed application here. It has a name, a place for its data and a build
 // folder of its own, does not look for updates and opens no files by default. Its programs are larger and slower.
+// On Linux both packages own the same commands in /usr/bin, so a trial cannot be installed beside the real one.
 // On a Mac, Tauri signs and notarises when the owner's keys are in the environment. See docs/signing.md.
 import { duplicateLibraries } from './size-guard.mjs';
 import assert from 'node:assert/strict';
@@ -87,6 +88,9 @@ if (import.meta.main) {
       CARGO_PROFILE_RELEASE_INCREMENTAL: 'true',
     });
   }
+  // The script that Tauri uses for a disk image with a licence breaks at a space. Say so before minutes of compiling.
+  if (process.platform === 'darwin' && !trial && root.includes(' ') && (options[0] ?? 'dmg').includes('dmg'))
+    throw new Error('A disk image needs a checkout without spaces in its path. "node scripts/package.mjs app" makes the application here.');
   const pins = JSON.parse(readFileSync(join(root, 'packaging/engines.json'), 'utf8'));
   const app = join(root, 'apps/desktop');
   const shell = join(app, 'src-tauri');
@@ -193,7 +197,9 @@ if (import.meta.main) {
   // A separate dmg-only Tauri call rebuilds the app, signs every helper again and then deletes the app.
   const localMac = platform === 'darwin' && !process.env.APPLE_CERTIFICATE;
   if (localMac && requested.includes('dmg') && !requested.includes('app')) requested.unshift('app');
-  bundleApp('bundle.json', bundle, requested.join(','));
+  // A trial needs no licence window and no layout in the Finder.
+  const quickImage = trial && localMac && requested.includes('dmg');
+  bundleApp('bundle.json', bundle, requested.filter((format) => format !== 'dmg' || !quickImage).join(','));
   if (platform === 'win32' && requested.includes('nsis') && !trial) {
     // Build the smaller Standard installer without the embedded WebView2 runtime alongside the full offline one.
     const nsisDir = join(built, 'bundle/nsis');
@@ -236,7 +242,8 @@ if (import.meta.main) {
     }
     run('codesign', signArgs(['--entitlements', appEntitlements], appBundle));
     run('codesign', ['--verify', '--deep', '--strict', appBundle]);
-    if (requested.includes('dmg')) updateImage(appBundle, identity);
+    if (quickImage) trialImage(appBundle);
+    else if (requested.includes('dmg')) updateImage(appBundle, identity);
   }
   // Leave any image that Tauri already signed and notarised intact.
   if (platform === 'linux' && !trial) {
@@ -244,6 +251,15 @@ if (import.meta.main) {
     if (requested.includes('appimage')) await repackAppImage();
   }
   if (trial) console.log(`A trial, only for this computer: ${join(built, 'bundle')}`);
+}
+
+function trialImage(appBundle) {
+  const dir = join(built, 'bundle/dmg');
+  mkdirSync(dir, { recursive: true });
+  const work = mkdtempSync(join(dir, '.trial-'));
+  run('cp', ['-cR', appBundle, work]);
+  run('hdiutil', ['create', '-quiet', '-ov', '-volname', product, '-srcfolder', work, '-format', 'ULFO', join(dir, `${product}.dmg`)]);
+  rmSync(work, { recursive: true });
 }
 
 // Keep the Finder layout and licence from Tauri. Write to a shadow so the original image stays
