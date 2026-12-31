@@ -2609,15 +2609,25 @@ impl Broker {
                     .map(|h| self.file(h).map(|f| f.path))
                     .collect::<Result<_>>()?;
                 let manifest = self.noting_rename(&paths, || ff_export::rename::apply(&paths, &rules))?;
-                self.reading
-                    .apply_renames(manifest.entries.iter().map(|e| (Path::new(&e.from), Path::new(&e.to))));
+                let pairs: Vec<_> = manifest
+                    .entries
+                    .iter()
+                    .map(|e| (Path::new(&e.from), Path::new(&e.to)))
+                    .collect();
+                self.history.renamed(&pairs);
+                self.reading.apply_renames(pairs);
                 to_json(manifest)
             }
             Command::UndoRename { manifest } => {
                 let paths: Vec<PathBuf> = manifest.entries.iter().map(|e| PathBuf::from(&e.to)).collect();
                 let count = self.noting_rename(&paths, || ff_export::rename::undo(&manifest))?;
-                self.reading
-                    .apply_renames(manifest.entries.iter().map(|e| (Path::new(&e.to), Path::new(&e.from))));
+                let pairs: Vec<_> = manifest
+                    .entries
+                    .iter()
+                    .map(|e| (Path::new(&e.to), Path::new(&e.from)))
+                    .collect();
+                self.history.renamed(&pairs);
+                self.reading.apply_renames(pairs);
                 to_json(count)
             }
             Command::RestoredNames => {

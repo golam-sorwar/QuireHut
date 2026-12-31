@@ -3,7 +3,7 @@ use crate::settings::{read, write};
 use ff_core::OpenedFile;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
     sync::{
@@ -126,24 +126,32 @@ impl History {
             let _ = fs::remove_file(self.former());
         }
     }
-    pub(crate) fn renamed(&self, from: &Path, to: &Path) {
+    /// All pairs count at the same moment, as files can take over each other's names.
+    pub(crate) fn renamed(&self, pairs: &[(&Path, &Path)]) {
         let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
-        if !self.on.load(Ordering::Relaxed) || from == to {
+        if !self.on.load(Ordering::Relaxed) {
             return;
         }
+        let moved: HashMap<&Path, &Path> = pairs.iter().copied().filter(|(from, to)| from != to).collect();
         let mut gone = self.gone();
-        if gone.remove(from) {
-            gone.insert(to.into());
-        }
+        let taken: Vec<&Path> = moved.keys().copied().filter(|from| gone.remove(*from)).collect();
+        gone.extend(taken.iter().map(|from| moved[from].to_path_buf()));
         drop(gone);
         let mut entries = self.load();
-        if entries.iter().any(|e| e.path == from) {
-            entries.retain(|e| e.path != to);
-            for item in entries.iter_mut().filter(|e| e.path == from) {
-                item.path = to.into();
-            }
-            self.store(&entries);
+        let onto: HashSet<&Path> = entries
+            .iter()
+            .filter_map(|e| moved.get(e.path.as_path()).copied())
+            .collect();
+        if onto.is_empty() {
+            return;
         }
+        entries.retain(|e| moved.contains_key(e.path.as_path()) || !onto.contains(e.path.as_path()));
+        for item in &mut entries {
+            if let Some(to) = moved.get(item.path.as_path()) {
+                item.path = to.to_path_buf();
+            }
+        }
+        self.store(&entries);
     }
     pub fn add(&self, paths: &[PathBuf], what: Visit) {
         let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
@@ -339,5 +347,18 @@ mod tests {
         assert_eq!(h.review("undo", Some(&cleared.token)).unwrap().count, 3);
         assert!(h.load()[0].path.ends_with("three.pdf"));
         assert!(h.review("undo", Some(&cleared.token)).is_err());
+    }
+    #[test]
+    fn files_that_swap_their_names_keep_their_own_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let h = History::new(dir.path(), &dir.path().join("scratch"), true);
+        let [a, b, c, d] = ["a", "b", "c", "d"].map(|n| dir.path().join(n));
+        h.add(std::slice::from_ref(&a), Visit::Opened);
+        let id = |path: &Path| h.load().iter().find(|e| e.path == path).map(|e| e.id.clone());
+        h.add(&[b.clone(), c.clone()], Visit::Opened);
+        let (first, second, third) = (id(&a), id(&b), id(&c));
+        h.renamed(&[(&a, &b), (&b, &a), (&c, &d)]);
+        assert_eq!((id(&b), id(&a), id(&d)), (first, second, third));
+        assert_eq!(h.load().len(), 3);
     }
 }

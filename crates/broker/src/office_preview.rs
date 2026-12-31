@@ -147,7 +147,7 @@ impl Broker {
                 update(other);
             }
         }
-        self.history.renamed(&file.path, &path);
+        self.history.renamed(&[(&file.path, &path)]);
         self.reading.apply_renames([(file.path.as_path(), path.as_path())]);
         to_json(serde_json::json!({"handles":handles,"name":name}))
     }
