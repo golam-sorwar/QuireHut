@@ -157,36 +157,38 @@ test('packaging works in a folder with spaces and signs that a shell would read'
     put('packaging/engines.json', JSON.stringify({ languages: 'eng' }));
     put('packaging/browser.json', JSON.stringify({ linux: 'reader', macos: 'reader', windows: 'reader' }));
     // Stand-ins record how they were started.
-    const note = (name) => `require('node:fs').appendFileSync(${JSON.stringify(join(work, 'calls.txt'))}, JSON.stringify({ name: '${name}', args: process.argv.slice(2), cwd: process.cwd(), flags: process.env.CARGO_ENCODED_RUSTFLAGS, plain: process.env.RUSTFLAGS }) + '\\n');\n`;
+    const note = (name) => `require('node:fs').appendFileSync(${JSON.stringify(join(work, 'calls.txt'))}, JSON.stringify({ name: '${name}', args: process.argv.slice(2), cwd: process.cwd(), flags: process.env.CARGO_ENCODED_RUSTFLAGS, plain: process.env.RUSTFLAGS, target: process.env.CARGO_TARGET_DIR, lto: process.env.CARGO_PROFILE_RELEASE_LTO }) + '\\n');\n`;
     for (const name of ['setup', 'tesseract', 'models', 'ffmpeg', 'notices'])
       put(`scripts/${name}.mjs`, `import { createRequire } from 'node:module';\nconst require = createRequire(import.meta.url);\n${note(name)}`);
     put('apps/desktop/node_modules/@tauri-apps/cli/tauri.js', note('tauri'));
     put('apps/desktop/src-tauri/tauri.conf.json', '{}');
     put(`vendor/tesseract/quirehut-tesseract${exe}`);
     for (const name of ['ffmpeg', 'ffprobe']) put(`vendor/ffmpeg/quirehut-${name}${exe}`);
-    for (const name of ['worker', 'cli']) put(`target/release/quirehut-${name}${exe}`);
+    for (const at of ['release', 'trial/release']) for (const name of ['worker', 'cli']) put(`target/${at}/quirehut-${name}${exe}`);
     const report = {
       os: { linux: 'linux', darwin: 'macos', win32: 'windows' }[process.platform],
       mode: 'reader',
       features: { 'browser-reader': true, 'browser-fixtures': false, 'project-preview': false },
     };
-    put(`target/release/QuireHut${exe}.cjs`, `${note('desktop')}console.log(JSON.stringify(${JSON.stringify(report)}));`);
+    for (const at of ['release', 'trial/release']) put(`target/${at}/QuireHut${exe}.cjs`, `${note('desktop')}console.log(JSON.stringify(${JSON.stringify(report)}));`);
     // Windows cannot run a script as an .exe. Use Node for just the desktop stand-in on every system.
     put('desktop.cjs', `
       const child = require('node:child_process');
       const run = child.execFileSync;
-      const desktop = require('node:path').join(__dirname, 'target/release/QuireHut${exe}');
-      child.execFileSync = (file, args, options) => file === desktop
+      const desktops = ['release', 'trial/release'].map((at) => require('node:path').join(__dirname, 'target', at, 'QuireHut${exe}'));
+      child.execFileSync = (file, args, options) => desktops.includes(file)
         ? run(process.execPath, [file + '.cjs', ...args], options)
         : run(file, args, options);
       require('node:module').syncBuiltinESMExports();
     `);
 
     // A package format that needs no work of its own afterwards, on every system.
-    execFileSync(process.execPath, ['--require', join(work, 'desktop.cjs'), join(work, 'scripts/package.mjs'), 'none & such'], {
-      env: { ...process.env, CARGO_ENCODED_RUSTFLAGS: undefined, RUSTFLAGS: '--cfg extra' },
-      stdio: 'pipe',
-    });
+    const pack = (args, env) =>
+      execFileSync(process.execPath, ['--require', join(work, 'desktop.cjs'), join(work, 'scripts/package.mjs'), ...args], {
+        env: { ...process.env, CARGO_ENCODED_RUSTFLAGS: undefined, RUSTFLAGS: '--cfg extra', CARGO_TARGET_DIR: undefined, ...env },
+        stdio: 'pipe',
+      });
+    pack(['none & such']);
     const calls = readFileSync(join(work, 'calls.txt'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
     assert.deepEqual(calls.map((c) => c.name), ['setup', 'tesseract', 'models', 'ffmpeg', 'notices', 'tauri', 'desktop', 'tauri']);
     assert.deepEqual(calls.find((c) => c.name === 'desktop').args, ['--browser-build-info']);
@@ -204,6 +206,21 @@ test('packaging works in a folder with spaces and signs that a shell would read'
       assert.ok(config.includes(' & (test) %PATH% '), config);
       assert.ok(JSON.parse(readFileSync(config, 'utf8')).bundle.resources);
       assert.ok(existsSync(join(call.cwd, 'src-tauri/tauri.conf.json')), call.cwd);
+      const { identifier, productName } = JSON.parse(readFileSync(config, 'utf8'));
+      assert.deepEqual([identifier, productName, call.target, call.lto], [undefined, undefined, undefined, undefined]);
+    }
+
+    // A trial shares neither its folder nor its name, data and updates with a real installer, and CI makes none.
+    assert.throws(() => pack(['--trial'], { CI: 'true' }), /only for the computer that built it/);
+    writeFileSync(join(work, 'calls.txt'), '');
+    pack(['--trial', 'none'], { CI: undefined });
+    const trial = readFileSync(join(work, 'calls.txt'), 'utf8').trim().split('\n').map((line) => JSON.parse(line)).filter((c) => c.name === 'tauri');
+    assert.equal(trial.length, 2);
+    for (const call of trial) {
+      const config = JSON.parse(readFileSync(call.args[call.args.indexOf('--config') + 1], 'utf8'));
+      assert.deepEqual([config.productName, config.identifier], ['QuireHut Trial', 'studio.foliofern.desktop.trial']);
+      assert.deepEqual([config.plugins.updater.endpoints, config.bundle.fileAssociations], [[], null]);
+      assert.ok(call.target.endsWith(join('target', 'trial')) && call.lto === 'off', call.target);
     }
   } finally {
     rmSync(work, { recursive: true, force: true });

@@ -1,5 +1,7 @@
 #!/usr/bin/env node
-// Builds installers for this computer: `node scripts/package.mjs [bundle,…]`.
+// Builds installers for this computer: `node scripts/package.mjs [--trial] [bundle,…]`.
+// --trial builds sooner, to look at the installed application here. It has a name, a place for its data and a build
+// folder of its own, does not look for updates and opens no files by default. Its programs are larger and slower.
 // On a Mac, Tauri signs and notarises when the owner's keys are in the environment. See docs/signing.md.
 import { duplicateLibraries } from './size-guard.mjs';
 import assert from 'node:assert/strict';
@@ -10,6 +12,11 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const options = import.meta.main ? process.argv.slice(2) : [];
+const trial = options[0] === '--trial' && !!options.shift();
+// Nothing that signs, collects or publishes looks in the folder of a trial.
+const built = join(root, trial ? 'target/trial/release' : 'target/release');
+const product = trial ? 'QuireHut Trial' : 'QuireHut';
 // Without a shell, which would read the spaces and signs in the name of a folder as its own.
 const run = (file, args, cwd = root) => execFileSync(file, args, { cwd, stdio: 'inherit' });
 
@@ -69,6 +76,17 @@ export function checkBrowserBuild(executable) {
 }
 
 if (import.meta.main) {
+  if (trial) {
+    if (process.env.CI) throw new Error('A trial installer is only for the computer that built it.');
+    // Cargo reads these in place of the release profile in Cargo.toml, which stays as it is for real installers.
+    Object.assign(process.env, {
+      CARGO_TARGET_DIR: join(root, 'target/trial'),
+      CARGO_PROFILE_RELEASE_LTO: 'off',
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16',
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: '1',
+      CARGO_PROFILE_RELEASE_INCREMENTAL: 'true',
+    });
+  }
   const pins = JSON.parse(readFileSync(join(root, 'packaging/engines.json'), 'utf8'));
   const app = join(root, 'apps/desktop');
   const shell = join(app, 'src-tauri');
@@ -138,7 +156,12 @@ if (import.meta.main) {
   if (platform === 'linux' && heif) bundle.linux = { deb: { depends: ['libheif1 (>= 1.17)'] } };
   const config = (name, bundle) => {
     const at = join(shell, 'binaries', name);
-    writeFileSync(at, JSON.stringify({ bundle }));
+    const own = {
+      productName: product,
+      identifier: 'studio.foliofern.desktop.trial',
+      plugins: { updater: { endpoints: [] } },
+    };
+    writeFileSync(at, JSON.stringify(trial ? { ...own, bundle: { ...bundle, fileAssociations: null } } : { bundle }));
     return at;
   };
 
@@ -151,15 +174,18 @@ if (import.meta.main) {
   const features = heif ? ['--features', 'ff-worker/heif'] : [];
   tauri('build', '--no-bundle', '--config', config('build.json', early), '--', '--locked', ...packages, ...features);
   for (const name of ['quirehut-worker', 'quirehut-cli']) {
-    copyFileSync(join(root, 'target/release', name + exe), join(shell, 'binaries', `${name}-${triple}${exe}`));
+    copyFileSync(join(built, name + exe), join(shell, 'binaries', `${name}-${triple}${exe}`));
   }
 
   function bundleApp(name, options, formats) {
-    checkBrowserBuild(join(root, 'target/release', `QuireHut${exe}`));
+    checkBrowserBuild(join(built, `QuireHut${exe}`));
     tauri('bundle', '--config', config(name, options), '--bundles', formats);
   }
 
-  const wanted = process.argv[2] ?? { linux: 'deb,appimage', darwin: 'app,dmg', win32: 'nsis' }[platform];
+  const usual = trial
+    ? { linux: 'deb', darwin: 'app', win32: 'nsis' }
+    : { linux: 'deb,appimage', darwin: 'app,dmg', win32: 'nsis' };
+  const wanted = options[0] ?? usual[platform];
   const requested = wanted
     .split(',')
     .map((s) => s.trim())
@@ -168,11 +194,11 @@ if (import.meta.main) {
   const localMac = platform === 'darwin' && !process.env.APPLE_CERTIFICATE;
   if (localMac && requested.includes('dmg') && !requested.includes('app')) requested.unshift('app');
   bundleApp('bundle.json', bundle, requested.join(','));
-  if (platform === 'win32' && requested.includes('nsis')) {
+  if (platform === 'win32' && requested.includes('nsis') && !trial) {
     // Build the smaller Standard installer without the embedded WebView2 runtime alongside the full offline one.
-    const nsisDir = join(root, 'target/release/bundle/nsis');
-    const fullStage = mkdtempSync(join(root, 'target/release/bundle/.nsis-full-'));
-    const standardDir = join(root, 'target/release/bundle/nsis-standard');
+    const nsisDir = join(built, 'bundle/nsis');
+    const fullStage = mkdtempSync(join(built, 'bundle/.nsis-full-'));
+    const standardDir = join(built, 'bundle/nsis-standard');
     const fullFiles = readdirSync(nsisDir).filter((f) => f.endsWith('.exe'));
     if (fullFiles.length !== 1) throw new Error(`Expected one full offline Windows installer, found: ${fullFiles.join(', ')}`);
     copyFileSync(join(nsisDir, fullFiles[0]), join(fullStage, fullFiles[0]));
@@ -198,7 +224,7 @@ if (import.meta.main) {
   }
   if (localMac && requested.includes('app')) {
     const identity = process.env.APPLE_SIGNING_IDENTITY || '-';
-    const appBundle = join(root, 'target/release/bundle/macos/QuireHut.app');
+    const appBundle = join(built, `bundle/macos/${product}.app`);
     const macosBin = join(appBundle, 'Contents/MacOS');
     const workerEntitlements = join(shell, 'entitlements-worker.plist');
     const appEntitlements = join(shell, 'entitlements.plist');
@@ -213,16 +239,17 @@ if (import.meta.main) {
     if (requested.includes('dmg')) updateImage(appBundle, identity);
   }
   // Leave any image that Tauri already signed and notarised intact.
-  if (platform === 'linux') {
+  if (platform === 'linux' && !trial) {
     if (requested.includes('deb')) repackDeb();
     if (requested.includes('appimage')) await repackAppImage();
   }
+  if (trial) console.log(`A trial, only for this computer: ${join(built, 'bundle')}`);
 }
 
 // Keep the Finder layout and licence from Tauri. Write to a shadow so the original image stays
 // intact until the complete signed app is in place and the compressed replacement is ready.
 function updateImage(appBundle, identity) {
-  const dir = join(root, 'target/release/bundle/dmg');
+  const dir = join(built, 'bundle/dmg');
   const files = readdirSync(dir).filter((file) => file.endsWith('.dmg'));
   if (files.length !== 1) throw new Error('Expected exactly one Mac disk image.');
   const image = join(dir, files[0]);
@@ -238,7 +265,7 @@ function updateImage(appBundle, identity) {
     stdio: ['pipe', 'inherit', 'inherit'],
   });
   try {
-    const installed = join(mount, 'QuireHut.app');
+    const installed = join(mount, `${product}.app`);
     // There is no room in the image for two copies of the larger binaries. Only the shadow changes.
     rmSync(installed, { recursive: true });
     run('ditto', [appBundle, installed]);
@@ -256,7 +283,7 @@ function updateImage(appBundle, identity) {
     stdio: ['pipe', 'inherit', 'inherit'],
   });
   try {
-    run('diff', ['-qr', appBundle, join(verifyMount, 'QuireHut.app')]);
+    run('diff', ['-qr', appBundle, join(verifyMount, `${product}.app`)]);
   } finally {
     detach(verifyMount);
   }
@@ -267,7 +294,7 @@ function updateImage(appBundle, identity) {
 
 // Re-packs Linux .deb with standard xz compression (Ubuntu 24.04 & Debian 13) and checks byte-for-byte equality.
 function repackDeb() {
-  const dir = join(root, 'target/release/bundle/deb');
+  const dir = join(built, 'bundle/deb');
   const files = readdirSync(dir).filter((file) => file.endsWith('.deb'));
   if (files.length !== 1) return;
   const deb = join(dir, files[0]);
@@ -291,7 +318,7 @@ function repackDeb() {
 // Re-packs the Linux AppImage with stronger zstd compression and checks byte-for-byte equality.
 // Its own runtime reads only zlib and zstd. With xz the application would not start.
 async function repackAppImage() {
-  const dir = join(root, 'target/release/bundle/appimage');
+  const dir = join(built, 'bundle/appimage');
   const files = readdirSync(dir).filter((file) => file.endsWith('.AppImage'));
   if (files.length !== 1) return;
   const appImage = join(dir, files[0]);
