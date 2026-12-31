@@ -1,6 +1,6 @@
 import { ref } from 'vue';
 import type { IconName } from '@/lib/icons';
-import type { MenuEntry } from '@/components/work/action';
+import type { MenuEntry, WorkAction } from '@/components/work/action';
 import { label as keys, pressed } from '@/lib/shortcuts';
 import { borderKinds, borderStyle, turns, type StyleOf } from './borders';
 import type { Style } from './edit';
@@ -86,6 +86,9 @@ const names = {
   back: ['Back to summary', 'left'],
   clean: ['Clean', 'broom'],
   compare: ['Compare two files', 'compare'],
+  refreshData: ['Refresh data…', 'history'],
+  earlier: ['Put cells back from an earlier file…', 'history'],
+  checkCopy: ['Check the saved copy…', 'checklist'],
   audit: ['Check workbook', 'checklist'],
   trace: ['Trace formula', 'sigma'],
   summary: ['Summary', 'table'],
@@ -115,6 +118,19 @@ export const hintOf = (id: CommandId): string => {
   const key = shortcutOf(id);
   return key ? `${names[id][0]} (${key})` : names[id][0];
 };
+
+/** The commands that can be used now, for the right-click menu of the cells. A line stands between the groups. */
+export const gridMenu = (h: Handlers, groups: readonly (readonly CommandId[])[]): WorkAction[] =>
+  groups.flatMap((ids) =>
+    ids
+      .flatMap((id): WorkAction[] => {
+        const command = h[id];
+        if (!command || command.disabled) return [];
+        const key = shortcutOf(id);
+        return [{ label: nameOf(id), icon: iconOf(id), run: command.run, ...(key ? { keys: key } : {}) }];
+      })
+      .map((entry, i) => ({ ...entry, divide: !i })),
+  );
 
 export type GridTool = 'goTo' | 'bulk' | 'keyboard';
 /** CSV source lines can exceed Excel's last row. Only the sheet knows which ones are visible. */
@@ -283,6 +299,7 @@ export function sheetMenus(h: Handlers, f?: Formatting, zoom?: { at: number; set
       '-',
       'save',
       'replace',
+      'checkCopy',
       'export',
       'csv',
       '-',
@@ -409,6 +426,8 @@ export function sheetMenus(h: Handlers, f?: Formatting, zoom?: { at: number; set
       'checks',
       'names',
       'compare',
+      'refreshData',
+      'earlier',
       '-',
       'summary',
       'chart',

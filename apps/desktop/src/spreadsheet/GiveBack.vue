@@ -12,7 +12,7 @@ const props = defineProps<{
   selection: GridRange;
   omitted: string;
   disabled: boolean;
-  ask: (name: string, params: Record<string, unknown>, grant: string) => Promise<unknown>;
+  ask: (name: string, params: Record<string, unknown>, grant: string) => Promise<{ copy?: OpenedFile } | undefined>;
 }>();
 const opened = ref(false),
   format = ref('xlsx'),
@@ -34,6 +34,7 @@ function start() {
   opened.value = true;
   error.value = '';
 }
+const emit = defineEmits<{ copied: [file: OpenedFile] }>();
 defineExpose({ start });
 async function write() {
   if (busy.value || props.disabled) return;
@@ -56,7 +57,14 @@ async function write() {
     );
     if (result) {
       opened.value = false;
-      notify('Export complete', 'Your original file is unchanged.');
+      // Only a spreadsheet can be read back and compared.
+      if (result.copy && ['xlsx', 'csv'].includes(format.value)) {
+        emit('copied', result.copy);
+        notify(
+          'Export complete',
+          'Your original file is unchanged. To compare the copy with it, choose File → Check the saved copy.',
+        );
+      } else notify('Export complete', 'Your original file is unchanged.');
     }
   } catch (e) {
     error.value = readFailure(e);
@@ -101,6 +109,9 @@ async function write() {
         >
         <p class="muted">Exports the displayed values on this sheet, without formulas or workbook formatting.</p>
         <p v-if="omitted">{{ omitted }}</p>
+        <p v-if="format === 'pdf'" class="muted">
+          For pages with formatting and charts, choose File → Print and save them as a PDF there.
+        </p>
         <p role="alert" v-if="error">{{ error }}</p>
         <div class="row">
           <button class="btn" type="button" :disabled="busy" @click="opened = false">Cancel</button

@@ -1,6 +1,8 @@
 import { windowDo } from '@/lib/bridge';
 import { columnName } from '@/components/grid/grid';
 import { homePaper, papers, plainPage, type Page } from './aside';
+import type { LeftOut } from './leftOut';
+import { along, chartLayer, divided, type PrintChart } from './printCharts';
 
 /** One millimetre in the pixels of a page. */
 const MM = 96 / 25.4;
@@ -22,6 +24,9 @@ export interface PrintData {
   sheet: string;
   /** The comments of these cells. */
   remarks?: { at: string; text: string }[];
+  charts?: PrintChart[];
+  /** What lies on these cells and is not printed. */
+  left?: LeftOut;
 }
 export interface Plan {
   /** Positions in the data for every page, the repeated ones first. */
@@ -35,8 +40,27 @@ export function paperOf(page: Page): [width: number, height: number] {
   const [, w, h] = papers[page.paper ?? homePaper()];
   return page.landscape ? [h, w] : [w, h];
 }
+/** The lines under each chart, from the first to the last. Such lines stay on one page when they fit. */
+function covered(charts: readonly PrintChart[] | undefined, sizes: number[], rows: boolean): Map<number, number> {
+  const out = new Map<number, number>();
+  for (const chart of charts ?? []) {
+    const first = rows ? chart.row : chart.column;
+    let left = rows ? chart.y + chart.height : chart.x + chart.width,
+      last = first;
+    while ((left -= sizes[last] ?? Infinity) > 0.5) last++;
+    out.set(first, Math.max(out.get(first) ?? 0, last));
+  }
+  return out;
+}
 /** Fills one page after the other. A break ends the page after its row. */
-export function split(sizes: number[], room: number, titles: number[], ends: ReadonlySet<number>, most = 0): number[][] {
+export function split(
+  sizes: number[],
+  room: number,
+  titles: number[],
+  ends: ReadonlySet<number>,
+  most = 0,
+  whole: ReadonlyMap<number, number> = new Map(),
+): number[][] {
   const out: number[][] = [];
   const fixed = new Set(titles);
   const head = titles.reduce((sum, i) => sum + sizes[i]!, 0);
@@ -52,7 +76,11 @@ export function split(sizes: number[], room: number, titles: number[], ends: Rea
   for (const [i, size] of sizes.entries()) {
     const start = began > last && titles.length ? head : 0;
     const body = now.filter((n) => !fixed.has(n)).length;
-    if (now.length && (start + used + size > room + 0.01 || (most && !fixed.has(i) && body >= most))) close();
+    // A chart that would be cut in two starts a new page, if it fits there.
+    const until = whole.get(i);
+    const block = until === undefined ? 0 : sizes.slice(i, until + 1).reduce((sum, n) => sum + n, 0);
+    const moves = body > 0 && start + used + block > room + 0.01 && (i > last ? head : 0) + block <= room;
+    if (now.length && (start + used + size > room + 0.01 || (most && !fixed.has(i) && body >= most) || moves)) close();
     if (!now.length) began = i;
     now.push(i);
     used += size;
@@ -94,10 +122,11 @@ export function plan(data: PrintData, page: Page, heights: number[]): Plan {
   const { rows: rowEnds, columns: columnEnds } = endsOf(data, page);
   // A page that is fitted has no breaks of its own in that direction. Otherwise the text would only get smaller.
   const none = new Set<number>();
+  const [wholeColumns, wholeRows] = [covered(data.charts, widths, false), covered(data.charts, heights, true)];
   const [fitAcross, fitDown] = page.fit ?? [0, 0];
   const at = (scale: number) => ({
-    across: split(widths, wide / scale - edge[0]!, data.titleColumns, fitAcross ? none : columnEnds),
-    down: split(heights, high / scale - edge[1]!, data.titleRows, fitDown ? none : rowEnds, data.most),
+    across: split(widths, wide / scale - edge[0]!, data.titleColumns, fitAcross ? none : columnEnds, 0, wholeColumns),
+    down: split(heights, high / scale - edge[1]!, data.titleRows, fitDown ? none : rowEnds, data.most, wholeRows),
   });
   let scale = Math.min(4, Math.max(0.1, page.scale / 100));
   let cells = at(page.fit ? 1 : scale);
@@ -213,6 +242,7 @@ export function remarkPart(data: PrintData, from: Page): Part | undefined {
   const list: PrintData = {
     ...data,
     remarks: [],
+    charts: [],
     most: 0,
     titleRows: [],
     titleColumns: [],
@@ -227,6 +257,40 @@ export function remarkPart(data: PrintData, from: Page): Part | undefined {
   };
   return { data: list, page, plan: plan(list, page, measure(list, page)), goesOn: true };
 }
+/** A chart on a page of its own, as large as the page allows. */
+export function chartPart(data: PrintData, from: Page, chart: PrintChart): Part {
+  const [w, h] = paperOf(from),
+    [top, right, bottom, left] = from.margins;
+  const room = Math.min(((w - left - right) * MM) / chart.width, ((h - top - bottom) * MM) / chart.height);
+  const page: Page = {
+    ...from,
+    grid: false,
+    headings: false,
+    breaks: [],
+    columnBreaks: [],
+    fit: null,
+    scale: Math.max(10, Math.min(400, Math.floor(room * 100))),
+  };
+  const only: PrintData = {
+    ...data,
+    remarks: [],
+    most: 0,
+    titleRows: [],
+    titleColumns: [],
+    columns: [{ source: 1, width: chart.width }],
+    rows: [{ source: 1, cells: [{ text: '' }] }],
+    charts: [{ ...chart, row: 0, column: 0, x: 0, y: 0 }],
+  };
+  return { data: only, page, plan: plan(only, page, [chart.height]), goesOn: true };
+}
+/** The charts of these pages that are cut in parts. */
+export const dividedIn = ({ data, plan }: Part) =>
+  divided(
+    data.charts ?? [],
+    plan.pages,
+    plan.heights,
+    data.columns.map((c) => c.width),
+  );
 /** The page to start with. Columns go on one page when the file asks for nothing else and the text stays readable. */
 export function startingPage(data: PrintData, saved: Page | null | undefined, heights: number[]): Page {
   if (saved) return saved;
@@ -265,8 +329,24 @@ export function sheetPage({ data, page, plan }: Part, index: number, spot: Spot)
   const sum = (list: number[], size: (i: number) => number) => list.reduce((n, i) => n + size(i), 0);
   box.style.width = (sum(columns, (c) => data.columns[c]!.width) + edge[0]!) * plan.scale + 'px';
   box.style.height = (sum(rows, (r) => plan.heights[r]!) + edge[1]!) * plan.scale + 'px';
-  const grid = box.appendChild(table(data, page, columns, rows, plan.heights));
-  if (plan.scale !== 1) Object.assign(grid.style, { transform: `scale(${plan.scale})`, transformOrigin: '0 0' });
+  box.appendChild(table(data, page, columns, rows, plan.heights));
+  const charts = chartLayer(
+    data.charts ?? [],
+    along(rows, plan.heights),
+    along(
+      columns,
+      data.columns.map((c) => c.width),
+    ),
+    [edge[0]!, edge[1]!],
+  );
+  if (charts) {
+    const over = box.appendChild(document.createElement('div'));
+    over.className = 'over';
+    over.append(charts);
+  }
+  if (plan.scale !== 1)
+    for (const part of box.children)
+      Object.assign((part as HTMLElement).style, { transform: `scale(${plan.scale})`, transformOrigin: '0 0' });
   const at = {
     page: spot.number,
     pages: spot.total,

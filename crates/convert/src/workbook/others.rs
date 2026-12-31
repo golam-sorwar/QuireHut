@@ -28,6 +28,9 @@ impl Imported {
     pub fn formula(&self, row: usize, col: usize) -> Option<String> {
         self.expressions.get(&(row, col)).cloned()
     }
+    pub fn formula_positions(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        self.expressions.keys().copied()
+    }
 }
 
 fn bytes(input: impl Read) -> Result<Vec<u8>> {

@@ -141,6 +141,8 @@ pub(super) struct Layout {
     // Single-row patches do not see anchors on other rows. Keep only the
     // rectangles, never expand a reference to every cell it covers.
     formula_ranges: Vec<[usize; 4]>,
+    /// Cells whose formula is also that of others, which only point to it.
+    masters: HashSet<(usize, usize)>,
     kept: Kept,
     incomplete_ranges: bool,
 }
@@ -185,6 +187,11 @@ impl Layout {
             }
         }
         Ok(())
+    }
+
+    /// Whether the formula of a cell can be replaced without taking one away from another cell.
+    pub(super) fn stands_alone(&self, row: usize, col: usize) -> bool {
+        !self.masters.contains(&(row, col)) && self.check_writes([(row + 1, col + 1)]).is_ok()
     }
 
     pub fn has_formulas(&self) -> bool {
@@ -1060,8 +1067,17 @@ fn worksheet(input: impl Read, s: &mut Store, layout: &mut Layout, strings: &[Sp
                                 return Err(limit());
                             }
                             shared.insert(id, (row, col, cell.formula.clone()));
-                        } else if let Some((r, _, base)) = shared.get(&id).filter(|(r, c, _)| *c == col && *r < row) {
-                            cell.formula = shift(base, row - *r);
+                            layout.masters.insert((row - 1, col - 1));
+                        } else if let Some((r, c, base)) = shared.get(&id) {
+                            if *c == col && *r < row {
+                                cell.formula = shift(base, row - *r);
+                            } else if let Some(text) = super::edit::shared::carried(
+                                base,
+                                row as isize - *r as isize,
+                                col as isize - *c as isize,
+                            ) {
+                                cell.formula = text;
+                            }
                         }
                     }
                     layout.save_formula(row - 1, col - 1, &cell.formula);

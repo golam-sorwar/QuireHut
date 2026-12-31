@@ -20,6 +20,30 @@ fn point(o: &Value, k: &str) -> Result<usize> {
         .filter(|v| *v > 0)
         .ok_or_else(bad)
 }
+/// What an Excel file holds besides its cells, by the names of its parts. Nothing inside a part is read.
+pub fn contents(path: &Path) -> Result<std::collections::BTreeMap<&'static str, usize>> {
+    let zip = zip::ZipArchive::new(File::open(path)?).map_err(|_| bad())?;
+    let mut out = std::collections::BTreeMap::new();
+    for name in zip.file_names().take(100_000) {
+        let name = name.map_err(|_| bad())?;
+        let Some(name) = name.strip_prefix("xl/") else { continue };
+        let (folder, file) = name.rsplit_once('/').unwrap_or(("", name));
+        let what = match (folder, file) {
+            (_, "vbaProject.bin") => "macros",
+            ("", "connections.xml") => "connections",
+            ("charts", f) if f.starts_with("chart") => "charts",
+            ("media", _) => "pictures",
+            ("pivotTables", _) => "pivots",
+            ("tables", _) => "tables",
+            ("externalLinks", _) => "links",
+            ("embeddings", _) => "objects",
+            ("" | "comments", f) if f.starts_with("comment") => "comments",
+            _ => continue,
+        };
+        *out.entry(what).or_default() += 1;
+    }
+    Ok(out)
+}
 pub fn export(s: &Store, p: &Value, path: &Path, order: &[u32], cols: &[usize], heading: usize) -> Result<Value> {
     let (whole_rows, whole_cols);
     let (rows, cols, head) = match p["scope"].as_str() {

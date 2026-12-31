@@ -21,7 +21,7 @@ afterEach(() => {
   clear.splice(0).forEach((f) => f());
   call.mockReset();
   try {
-    localStorage.removeItem('quirehut.summaryPanelWidth');
+    localStorage.removeItem('quirehut-studio-layout');
   } catch {
     /* ignore */
   }
@@ -317,14 +317,12 @@ it('links and refreshes the same source cells with the original separator', asyn
   );
 });
 
-it('resizes the summary panel horizontally with keyboard and drag, clamped for 900x600 and 1024x640, and keeps table values intact', async () => {
-  const { SUMMARY_DEFAULT_WIDTH, SUMMARY_MAX_WIDTH, SUMMARY_MIN_WIDTH, clampSummaryWidth } =
-    await import('@/spreadsheet/summary');
-  expect(clampSummaryWidth(100, 900)).toBe(SUMMARY_MIN_WIDTH);
-  expect(clampSummaryWidth(900, 900)).toBe(620);
-  expect(clampSummaryWidth(1000, 1024)).toBe(SUMMARY_MAX_WIDTH);
-  expect(clampSummaryWidth(Number.NaN, 1024)).toBe(SUMMARY_DEFAULT_WIDTH);
-
+it('shares the width of the side panels, with room for a wide summary, and keeps table values intact', async () => {
+  vi.stubGlobal(
+    'matchMedia',
+    vi.fn(() => Object.assign(new EventTarget(), { matches: false })),
+  );
+  clear.push(() => vi.unstubAllGlobals());
   const w = mount(SummaryPanel, {
     attachTo: document.body,
     props: {
@@ -345,30 +343,19 @@ it('resizes the summary panel horizontally with keyboard and drag, clamped for 9
   const handle = w.get('[role=separator]');
   expect(handle.attributes()).toMatchObject({
     'aria-orientation': 'vertical',
-    'aria-label': 'Resize summary panel',
-    title: 'Drag or use left and right arrows to resize',
+    'aria-label': 'Width of Summary',
     tabindex: '0',
-    'aria-valuemin': String(SUMMARY_MIN_WIDTH),
+    'aria-valuemin': '240',
+    'aria-valuemax': '720',
   });
-
-  const before = Number(handle.attributes('aria-valuenow'));
+  const now = () => Number(handle.attributes('aria-valuenow'));
+  const before = now();
   await handle.trigger('keydown', { key: 'ArrowLeft' });
-  expect(Number(handle.attributes('aria-valuenow'))).toBe(before + 24);
-  await handle.trigger('keydown', { key: 'ArrowRight', shiftKey: true });
-  expect(Number(handle.attributes('aria-valuenow'))).toBe(Math.max(SUMMARY_MIN_WIDTH, before + 24 - 64));
-  await handle.trigger('keydown', { key: 'Home' });
-  expect(Number(handle.attributes('aria-valuenow'))).toBe(SUMMARY_MIN_WIDTH);
+  expect(now()).toBe(before + 16);
+  await handle.trigger('keydown', { key: 'ArrowRight' });
+  expect(now()).toBe(before);
   await handle.trigger('keydown', { key: 'End' });
-  const max = Number(handle.attributes('aria-valuemax'));
-  expect(Number(handle.attributes('aria-valuenow'))).toBe(max);
-
-  // Pointer drag moves the left border left to widen the panel.
-  await handle.trigger('keydown', { key: 'Home' });
-  await handle.trigger('pointerdown', { button: 0, clientX: 600 });
-  window.dispatchEvent(new MouseEvent('pointermove', { clientX: 480 }));
-  window.dispatchEvent(new MouseEvent('pointerup'));
-  await flushPromises();
-  expect(Number(handle.attributes('aria-valuenow'))).toBe(SUMMARY_MIN_WIDTH + 120);
+  expect(now()).toBe(720);
 
   // Table headers carry full titles and footer drill-down buttons expose accessible names.
   expect(w.get('thead th:first-child').attributes('title')).toBe('campus');

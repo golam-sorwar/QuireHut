@@ -100,20 +100,6 @@ export function together(measures: { name: string; calc: Calc; answer: Aggregate
   };
 }
 
-export const SUMMARY_MIN_WIDTH = 260;
-export const SUMMARY_DEFAULT_WIDTH = 360;
-export const SUMMARY_MAX_WIDTH = 720;
-export const SUMMARY_MIN_GRID_WIDTH = 280;
-
-export function clampSummaryWidth(width: number, containerWidth?: number) {
-  const max =
-    containerWidth && Number.isFinite(containerWidth) && containerWidth > 0
-      ? Math.max(SUMMARY_MIN_WIDTH, Math.min(SUMMARY_MAX_WIDTH, Math.floor(containerWidth - SUMMARY_MIN_GRID_WIDTH)))
-      : SUMMARY_MAX_WIDTH;
-  const safe = Number.isFinite(width) ? width : SUMMARY_DEFAULT_WIDTH;
-  return Math.max(SUMMARY_MIN_WIDTH, Math.min(max, Math.round(safe)));
-}
-
 export function suggest(labels: string[]): Config {
   const match = (test: RegExp) => labels.findIndex((l) => test.test(l)) + 1;
   const values = match(/total|amount|revenue|^sum$|balance/i) || match(/price|qty|quantity|cost/i);

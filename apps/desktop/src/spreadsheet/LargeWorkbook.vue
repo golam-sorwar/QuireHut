@@ -4,7 +4,8 @@ import { turnStyle, type StyleOf } from './borders';
 import { contrast, drawn, fromFile, highlightRange, points, type Highlight } from './highlight';
 import {
   gridCell,
-  nameOf,
+  gridMenu,
+  iconOf,
   numberItems,
   sheetMenus,
   styleOf,
@@ -24,7 +25,8 @@ import { boxes, isBox, toggled } from './ticks';
 import TickBox from './TickBox.vue';
 import SheetLayout from './SheetLayout.vue';
 import WindowActions from './WindowActions.vue';
-import { useShortcuts } from '@/lib/shortcuts';
+import type { WorkAction } from '@/components/work/action';
+import { combo, label as keyLabel, useShortcuts } from '@/lib/shortcuts';
 import GiveBack from './GiveBack.vue';
 import { fit, numeric as looksNumeric, rememberSample } from './presentation';
 import { openTool, pickAndOpen, settings } from '@/lib/store';
@@ -41,7 +43,7 @@ import TidyPanel from './TidyPanel.vue';
 import PrintSheet from './PrintSheet.vue';
 import PasteSpecial from './PasteSpecial.vue';
 import { beneath, tint, type Area, type Aside, type Check, type Choice, type Page, type SheetTable, type Tone } from './aside';
-import { MOST, readPaper, type PaperSheet, type Scope, type Source } from './paper';
+import { EmptySheet, MOST, readPaper, type PaperSheet, type Scope, type Source } from './paper';
 import { bare, formatOf, special, type Copied, type Part } from './special';
 import { valueOf } from './tidy';
 import HighlightCells from './HighlightCells.vue';
@@ -56,6 +58,8 @@ import type { Area as Cells, Found, asCells } from './bigNumber';
 import type { ChartPlace, Look, SheetChart } from './figure';
 import ModalDialog from '@/components/ModalDialog.vue';
 import SendTo from '@/components/work/SendTo.vue';
+import SheetRefresh from '@/components/linked/SheetRefresh.vue';
+import { arrivals } from '@/lib/sendTo/route';
 import { plural } from '@/lib/format';
 import { starting } from './starting';
 import { computed, nextTick, onBeforeUnmount, ref, shallowReactive, shallowRef, watch } from 'vue';
@@ -76,13 +80,19 @@ import type { Place } from '@/notes/links/place';
 import { columnName, gridText, type Spot } from '@/components/grid/grid';
 import { copyText } from '@/lib/clipboard';
 import { asError, call } from '@/lib/bridge';
-import { readFailure } from './read';
+import { readFailure, reason } from './read';
 import { savedScope, type SavedRows } from './savedScope';
 import { workbookNotices } from './save';
 import SummaryPanel from './SummaryPanel.vue';
 import AuditPanel from './AuditPanel.vue';
 import TracePanel from './TracePanel.vue';
-import { type DependentPage, precedents } from './trace';
+import { precedents, type ReadInputs, type UsesPage } from './trace';
+import type { AskAudit, AuditPage } from './audit';
+import EarlierPanel from './EarlierPanel.vue';
+import { earlierWorkbook } from './earlier';
+import { checkCopy } from './copyCheck';
+import { leftOut } from './leftOut';
+import SavedCopy, { type CopyReport } from '@/components/SavedCopy.vue';
 import type { Config, Detail, Aggregate } from './summary';
 import SavedViews from './SavedViews.vue';
 import { useKept } from './kept';
@@ -233,7 +243,13 @@ const original = shallowRef<WorkbookSummary['sheets']>([]);
 const sheetChanges = shallowRef<ReadonlyMap<string, readonly SheetStep[]>>(new Map());
 const tabs = computed(() => sheetTabs(original.value, sheetChanges.value));
 /** Panels in which one change often follows another. */
-const staying = ['Colour rules', 'Checks', 'Names', 'Table'];
+const staying = ['Refresh data', 'Colour rules', 'Checks', 'Names', 'Table', 'Earlier workbook'];
+// Rows that were sent to this sheet are compared here first.
+watch(
+  () => !!props.id && arrivals.has(props.id),
+  (there) => there && (panel.value = 'Refresh data'),
+  { immediate: true },
+);
 const editor = windowEditor({
   id: props.id,
   file: props.file,
@@ -248,6 +264,7 @@ const editor = windowEditor({
   numbers: () => numbers.value,
   allowed: () => !!meta.value && !partial.value && !original.value.some((s) => s.hidden && s.name === opened.value),
   replaced: (file) => emit('replaced', file),
+  copied: (file) => (copyMade.value = file),
   reopen: async (name) => {
     // The names in the working copy are the new ones, and it has no changes of its own yet.
     const here = name === opened.value ? snapshot() : undefined,
@@ -593,7 +610,7 @@ function editChart(id: number) {
   chosen.value = id;
   panel.value = 'Chart settings';
 }
-let pending: Place | undefined;
+let pending: (Place & { tool?: string }) | undefined;
 let timer: ReturnType<typeof setTimeout>;
 function fail(e: unknown) {
   error.value = readFailure(e);
@@ -618,7 +635,7 @@ async function ask<T>(name: string, params: Record<string, unknown> = {}, saveGr
     if (alive && 'detail' in failure && failure.detail.startsWith('The workbook session changed')) {
       // An edit that overtook a question makes its answer useless, nothing more. The edits are still there.
       // Pictures are read one after another while the sheet is in use, so an edit can overtake them too.
-      const reads = ['window', 'cell', 'position', 'selection', 'draft', 'picture', 'find'].includes(name);
+      const reads = ['window', 'cell', 'position', 'selection', 'draft', 'picture', 'find'].includes(name) || !!params.audit;
       if (reads && (changing.value || known !== state.value?.revision)) return void readAgain();
       void editor.lost();
     }
@@ -1075,7 +1092,8 @@ async function present(name: string) {
   }
 }
 const position = async (source: number) => (await ask<{ row: number | null }>('position', { source }))?.row;
-async function navigate(place: Place) {
+/** Goes to a place, and then opens the panel of a tool when one is named. */
+async function navigate(place: Place & { tool?: string }) {
   if (!place.cells) return;
   pending = place;
   if (!meta.value || busy.value) return;
@@ -1097,6 +1115,7 @@ async function navigate(place: Place) {
     }
     grid.value?.select(...a);
     if (to) grid.value?.select(...b, true);
+    if (place.tool) panel.value = place.tool;
     grid.value?.focus();
   } catch (e) {
     fail(e);
@@ -1178,14 +1197,44 @@ const calculate: import('./summary').Compute = (config, calculated, grant) =>
 function summarize(fields: Config) {
   return ask<Aggregate>('summary', { config: fields });
 }
-async function inspectCells(rows: number[], columns: number[]) {
-  return (await ask<Data>('window', { rows, columns, copy: true, full: true }))?.data;
-}
-function visitFinding(row: number, column: number, tool?: string) {
+const readInputs: ReadInputs = (inputs) => ask('find', { inputs });
+const askAudit: AskAudit = (at) => ask<AuditPage>('view', { audit: at });
+function visitFinding(target: string, tool?: string) {
   if (locked.value || draft.value) return;
-  grid.value?.select(row, column);
-  if (tool) panel.value = tool;
-  else closeTools();
+  closeTools();
+  goTo(target, tool);
+}
+const earlierFile = earlierWorkbook({
+  ask,
+  editor,
+  sheet: () => activeTab.value?.name ?? '',
+  say: (text) => (message.value = text),
+});
+/** The copy that was saved last, and what was found when it was read back. */
+const copyMade = shallowRef<OpenedFile>(),
+  checkingCopy = ref(false),
+  copyFound = shallowRef<CopyReport>(),
+  copyProblem = ref('');
+watch(copyMade, () => {
+  copyFound.value = undefined;
+  copyProblem.value = '';
+});
+async function inspectCopy() {
+  const copy = copyMade.value;
+  if (!copy) return;
+  checkingCopy.value = true;
+  if (copyFound.value) return;
+  copyProblem.value = '';
+  try {
+    const report = await checkCopy(copy, props.file);
+    if (copy === copyMade.value) copyFound.value = report;
+  } catch (e) {
+    if (copy === copyMade.value) copyProblem.value = reason(e);
+  }
+}
+function openCopy() {
+  if (copyMade.value) openTool('data-studio', [copyMade.value]);
+  checkingCopy.value = false;
 }
 function detailRows({ config: c, row, column }: Detail) {
   const previous = filters.value;
@@ -1357,8 +1406,13 @@ async function remember(a: typeof range.value) {
     })),
   };
 }
+/** What a copy with values only leaves out, from the workbook and from this sheet. */
+const omitted = computed(() => {
+  const lost = { charts: charts.value.length, outside: 0, pictures: pictures.count.value };
+  return [fileNotices.value.omitted, leftOut(lost, 'this copy')].filter(Boolean).join(' ');
+});
 function save() {
-  const loss = fileNotices.value.omitted ? ' ' + fileNotices.value.omitted : '';
+  const loss = omitted.value ? ' ' + omitted.value : '';
   void action('Saving visible rows…' + loss, async () => {
     const choice = await call('pickSave', { name: props.file.name.replace(/\.[^.]+$/, '') + '-visible.csv' });
     if (!choice) return;
@@ -1426,9 +1480,11 @@ async function readPages(scope: Scope): Promise<PaperSheet[]> {
       );
     }
     const { area } = there.aside?.page ?? {};
-    const end = await get<{ row: number }>('position', { end: true });
-    if (!end?.row) continue;
-    const data = await readPaper(get, source, area ? 'area' : 'sheet', undefined, left);
+    const data = await readPaper(get, source, area ? 'area' : 'sheet', undefined, left).catch((e: unknown) => {
+      if (e instanceof EmptySheet) return;
+      throw e;
+    });
+    if (!data) continue;
     left -= data.rows.length * data.columns.length;
     out.push({ data, page: there.aside?.page });
   }
@@ -1540,7 +1596,7 @@ function columnTypes(table: SheetTable, index: number): MenuEntry[] {
   });
 }
 /** Goes to the cells a name stands for. */
-function goTo(target: string) {
+function goTo(target: string, tool?: string) {
   const [, quoted, bare, cells] = /^(?:'((?:[^']|'')+)'|([^'!]+))!(\$?[A-Z]+\$?\d+(?::\$?[A-Z]+\$?\d+)?)$/i.exec(target) ?? [];
   const name = (quoted?.replaceAll("''", "'") ?? bare ?? '').toLowerCase();
   const tab = tabs.value.find((t) => t.name.toLowerCase() === name);
@@ -1548,7 +1604,8 @@ function goTo(target: string) {
     error.value = 'This name does not stand for cells of a sheet here.';
     return;
   }
-  void navigate({ key: '', id: '', name: '', cells: cells.replaceAll('$', '').toUpperCase(), sheet: tab.source });
+  const place = { key: '', id: '', name: '', cells: cells.replaceAll('$', '').toUpperCase(), sheet: tab.source };
+  void navigate({ ...place, ...(tool ? { tool } : {}) });
 }
 useShortcuts({ find: openFind, print: openPrint });
 const giveBack = shallowRef<InstanceType<typeof GiveBack>>();
@@ -1697,6 +1754,9 @@ const commands = computed<Handlers>(() => {
     split: open('Split text', fixed),
     dedupe: open('Remove duplicates', fixed || hasFilterOrSort.value),
     compare: open('Compare', locked.value || !ready),
+    ...(props.id ? { refreshData: open('Refresh data', fixed || !meta.value?.columns) } : {}),
+    earlier: open('Earlier workbook', still || !ready),
+    ...(copyMade.value ? { checkCopy: { run: () => void inspectCopy() } } : {}),
     audit: open('Check workbook', analysis || still),
     trace: open('Trace formula', analysis || still || !meta.value?.rows),
     summary: open('Summary', analysis),
@@ -1773,29 +1833,15 @@ const commands = computed<Handlers>(() => {
   };
 });
 const menus = computed(() => sheetMenus(commands.value, formatting.value, { at: zoom.value, set: (n) => (zoom.value = n) }));
-const contextMenu = computed(() => {
-  const ids: CommandId[] = [
-    'rowAbove',
-    'rowBelow',
-    'deleteRow',
-    'hideRow',
-    'unhideRows',
-    'columnLeft',
-    'columnRight',
-    'deleteColumn',
-    'hideColumn',
-    'unhideColumns',
-    'freezeHere',
-    'unfreeze',
-    'merge',
-  ];
+const contextMenu = computed((): WorkAction[] => {
   return [
-    ...ids.flatMap((id) => {
-      const command = commands.value[id];
-      return command && !command.disabled ? [{ label: nameOf(id), run: command.run }] : [];
-    }),
-    { label: 'Print…', run: openPrint },
-    { label: 'Filter this column', run: () => show('Filter') },
+    ...gridMenu(commands.value, [
+      ['rowAbove', 'rowBelow', 'deleteRow', 'hideRow', 'unhideRows'],
+      ['columnLeft', 'columnRight', 'deleteColumn', 'hideColumn', 'unhideColumns'],
+      ['freezeHere', 'unfreeze', 'merge'],
+    ]),
+    { label: 'Filter this column', icon: iconOf('filter'), divide: true, run: () => show('Filter') },
+    { label: 'Print…', icon: iconOf('print'), keys: keyLabel(combo('print')), run: openPrint },
   ];
 });
 
@@ -1990,8 +2036,9 @@ void open(pending?.sheet);
             :file="file"
             :ask="ask"
             :selection="range"
-            :omitted="fileNotices.omitted"
+            :omitted="omitted"
             :disabled="partial || locked || !!draft"
+            @copied="copyMade = $event"
           />
         </SheetToolbar>
       </template>
@@ -2016,7 +2063,10 @@ void open(pending?.sheet);
       {{ busy }}<button v-if="!state?.changes" class="btn quiet" @click="stop">Cancel</button>
     </div>
     <div v-if="error || message" class="row info" :role="error ? 'alert' : 'status'">
-      {{ error || message }}<button v-if="!busy && partial" class="btn" @click="open(sheet)">Try again</button>
+      {{ error || message }}<button v-if="!busy && partial" class="btn" @click="open(sheet)">Try again</button
+      ><button v-else-if="!error && copyMade && message.startsWith('Saved a checked')" class="btn" @click="inspectCopy">
+        Check the copy
+      </button>
     </div>
     <template v-if="meta">
       <div class="formula row">
@@ -2256,9 +2306,8 @@ void open(pending?.sheet);
           v-else-if="panel === 'Check workbook'"
           :scope="meta"
           :tabs="tabs"
-          :headings="headings"
-          :selected="selected"
-          :read="inspectCells"
+          :sheet="opened"
+          :ask="askAudit"
           :busy="locked || !!draft"
           :editable="editable"
           @visit="visitFinding"
@@ -2270,12 +2319,20 @@ void open(pending?.sheet);
           :cell="detail?.cell"
           :scope="meta"
           :sheet="activeTab?.name ?? meta.name"
+          :tabs="tabs"
           :trace="trace"
-          :read="inspectCells"
-          :scan="(params) => ask<DependentPage>('find', params)"
-          :position="position"
+          :inputs="readInputs"
+          :scan="(params) => ask<UsesPage>('find', params)"
           :busy="locked || !!draft"
           :waiting="state?.waiting"
+          @visit="goTo"
+          @close="closeTools"
+        />
+        <EarlierPanel
+          v-else-if="panel === 'Earlier workbook'"
+          :work="earlierFile"
+          :busy="locked || !!draft"
+          :editable="editable"
           @visit="goTo"
           @close="closeTools"
         />
@@ -2347,6 +2404,29 @@ void open(pending?.sheet);
           @go="goTo"
           @close="closeTools"
         />
+        <SheetRefresh
+          v-else-if="panel === 'Refresh data' && id"
+          :key="opened"
+          :tab="id"
+          :file="file"
+          :sheet="opened"
+          :address="address"
+          :rows="meta.rows"
+          :columns="meta.sourceColumns"
+          :filtered="hasFilterOrSort"
+          :excel="excelFile"
+          :revision="state?.revision ?? 0"
+          :busy="locked || !!draft || !editable"
+          :kept="kept"
+          :position="position"
+          :read="readCells"
+          :change="(edits) => editor.run(() => editor.change(edits))"
+          :paste="
+            (row, column, text) =>
+              editor.run(() => editor.update('change', { operation: 'paste', row, column, text, formulas: true }))
+          "
+          @close="closeTools"
+        />
         <TablePanel
           v-else-if="panel === 'Table'"
           :address="address"
@@ -2388,7 +2468,7 @@ void open(pending?.sheet);
           v-else-if="['Compare', 'Save a copy', 'Clean'].includes(panel)"
           :panel="panel"
           :file="file"
-          :omitted="fileNotices.omitted"
+          :omitted="omitted"
           :sheet="meta.name"
           :range="range"
           :address="address"
@@ -2402,6 +2482,8 @@ void open(pending?.sheet);
           :ask="ask"
           @close="closeTools"
           @compare="toCompare"
+          @copied="copyMade = $event"
+          @check="inspectCopy"
         />
         <SidePanel v-else-if="panel" size="sheet" :title="panel" @close="closeTools">
           <form v-if="panel === 'Paste formulas'" class="stack" @submit.prevent="pasteFormulas">
@@ -2526,6 +2608,14 @@ void open(pending?.sheet);
       </StatusBar>
     </template>
     <ContextMenu ref="values" label="Values" />
+    <SavedCopy
+      v-if="checkingCopy && copyMade"
+      :name="copyMade.name"
+      :report="copyFound"
+      :problem="copyProblem"
+      @open="openCopy"
+      @close="checkingCopy = false"
+    />
     <PrintSheet
       v-if="printing"
       v-bind="printing"
@@ -2665,16 +2755,19 @@ void open(pending?.sheet);
 }
 .filter-heading {
   position: absolute;
-  inset: 0 4px 0 auto;
+  inset: 0 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 24px;
   color: inherit;
 }
 .choose {
   position: absolute;
-  inset: 50% 2px auto auto;
+  inset: 50% 0 auto auto;
   display: grid;
   place-items: center;
-  width: 18px;
-  height: 18px;
+  width: 24px;
+  height: min(24px, 100%);
   padding: 0;
   color: var(--ink);
   background: var(--panel);
@@ -2748,6 +2841,7 @@ footer .removed {
 }
 .formula textarea {
   min-width: 0;
+  min-height: 24px;
   resize: vertical;
   font: inherit;
   line-height: 1.35;
@@ -2755,6 +2849,27 @@ footer .removed {
   color: inherit;
   border: none;
   flex: 1;
+}
+/* A low window, such as at 200% zoom, keeps its height for the cells. */
+@media (max-height: 420px) {
+  .formula {
+    min-height: 28px;
+  }
+  .info {
+    min-height: 0;
+    padding-block: 1px;
+    font-size: 12px;
+    line-height: 1.35;
+  }
+  .info .btn {
+    min-height: 24px;
+    height: 24px;
+    padding-inline: 8px;
+    font-size: 12px;
+  }
+  .notices {
+    max-height: 34px;
+  }
 }
 /* The menu of the open sheet stands beside its tab, but a list of tabs can hold only tabs. */
 .tabs {

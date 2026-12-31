@@ -35,6 +35,7 @@ pub use picture::{units, Frame, How, Media, MOST as PICTURES, WORDS};
 mod rename;
 pub use rename::rename_sheets;
 mod rules;
+pub(crate) mod shared;
 mod slicers;
 mod structure;
 use calculate::Data;
@@ -77,6 +78,10 @@ struct Edit {
     value: String,
     #[serde(default)]
     style: Option<styles::Style>,
+    /// The kind and the value that a cell had in an earlier workbook. Only a cell that is put back may take the place
+    /// of a formula, and a formula that can't be calculated here keeps this result until Excel does it.
+    #[serde(default)]
+    earlier: Option<(String, String)>,
     #[serde(skip)]
     spill: Option<Coord>,
 }
@@ -207,8 +212,13 @@ fn cell_xml(src: &str, old: Option<El>, e: &Edit, value: Option<&Data>, looks: &
         attrs.push(("s", Some(looks.add(base, style)?.to_string())));
     }
     let body = if let Some(kind) = e.kind.as_deref() {
+        // The formula of an array or of a shared group belongs to other cells too.
+        let alone = |f: El| f.at("ref").is_none() && matches!(f.at("t"), None | Some("normal" | "shared"));
         if old.is_some_and(|c| {
-            c.kid("f").is_some() || c.kid("extLst").is_some() || c.at("cm").is_some() || c.at("vm").is_some()
+            c.kid("f").is_some_and(|f| e.earlier.is_none() || !alone(f))
+                || c.kid("extLst").is_some()
+                || c.at("cm").is_some()
+                || c.at("vm").is_some()
         }) {
             return Err(FfError::invalid(
                 "An existing formula or linked cell is protected. Choose another cell.",
@@ -247,7 +257,7 @@ fn cell_xml(src: &str, old: Option<El>, e: &Edit, value: Option<&Data>, looks: &
         }
     } else if let Some(c) = old {
         let inner = inside(src, c)?;
-        if let (Some(_), Some(v), Some(n)) = (c.kid("f"), c.kid("v"), value) {
+        if let (Some(v), Some(n)) = (c.kid("v"), value) {
             let at = c.range().start + src[c.range()].find('>').ok_or_else(unsupported)? + 1;
             let span = v.range();
             attrs.push(("t", n.xlsx_type()));
@@ -435,7 +445,7 @@ fn update_sheet(
         let mut col = 0;
         for c in r.kids("c") {
             col = column_number(c, *n, col)?;
-            if c.kid("f").is_none() || edits.contains_key(&(*n, col)) {
+            if edits.contains_key(&(*n, col)) {
                 continue;
             }
             if let Some(value) = results.get(&(*n, col)) {
@@ -737,8 +747,21 @@ fn prepare_with(
         .iter()
         .filter_map(|(sheet, ops)| Some((sheet.clone(), metadata::new_name(ops)?.to_owned())))
         .collect();
+    let moved = !movements.is_empty();
+    if moved {
+        for (_, path) in book.sheets.clone() {
+            if let Some(text) = shared::apart(&read_text(&mut book, &path)?)? {
+                changed.insert(path, text);
+            }
+        }
+    }
     let (mut removed, shifted) = metadata::apply(&mut book, &mut changed, movements)?;
+    let first_names = calculate::names(&index)?;
     let index = changed.get(&main).cloned().unwrap_or(index);
+    // Only a saved copy needs the results of the other sheets. While somebody works they are read when they are opened.
+    let counts = moved || sheets.values().flat_map(|e| e.values()).any(|e| e.kind.is_some());
+    let mut before = out.filter(|_| counts).map(|_| changed.clone());
+    let mut typed_results = HashMap::<String, HashMap<Coord, Data>>::new();
     let style_path = book
         .rels
         .values()
@@ -825,6 +848,14 @@ fn prepare_with(
                 }
             }
         }
+        let mut given = report.children.clone();
+        for (at, e) in edits {
+            // A formula with an earlier result may have only that one.
+            if e.kind.as_deref() == Some("formula") && e.earlier.is_none() {
+                given.extend(report.results.get(at).map(|v| (*at, v.clone())));
+            }
+        }
+        typed_results.insert(sheet.clone(), given);
         for ((row, column), data) in report.children {
             all.insert(
                 (row, column),
@@ -847,6 +878,48 @@ fn prepare_with(
         if sheets.len() > 1 {
             replies.push(json!({"sheet":sheet,"result":reply}));
         }
+    }
+    if let Some(before) = before.take() {
+        let renamed = calculate::names(&index)?
+            .into_iter()
+            .filter_map(|(name, now)| (first_names.get(&name) != Some(&now)).then_some(name))
+            .collect();
+        let known = calculate::Known {
+            edits: &sheets,
+            before: &before,
+            rewritten: &shifted,
+            renamed: &renamed,
+            typed: &typed_results,
+        };
+        let mut pending = reply["pending"].as_u64().unwrap_or(0) as usize;
+        match calculate::settle(&mut book, &index, &known)? {
+            Some(settled) => {
+                pending = settled.pending;
+                for (name, results) in settled.results {
+                    let Some((_, path)) = book.sheets.iter().find(|(s, _)| s.name == name).cloned() else {
+                        continue;
+                    };
+                    let xml = match changed.get(&path) {
+                        Some(text) => text.clone(),
+                        None => read_text(&mut book, &path)?,
+                    };
+                    match update_sheet(&xml, &BTreeMap::new(), &results, &mut styles) {
+                        Ok(new) if new != xml => {
+                            changed.insert(path, new);
+                        }
+                        Ok(_) => {}
+                        // The sheet stays as it was, and so do its results.
+                        Err(_) => pending += results.len(),
+                    }
+                }
+            }
+            // Too large to look at every sheet, so some results may wait for Excel.
+            None => pending = pending.max(1),
+        }
+        reply["pending"] = json!(pending);
+    } else if out.is_some() && !reply.is_null() {
+        // A look alone changes no result.
+        reply["pending"] = json!(0);
     }
     if let Some(text) = styles.additions() {
         let names = [bag.path.clone(), "[Content_Types].xml".into(), attach::beside(&main)?];

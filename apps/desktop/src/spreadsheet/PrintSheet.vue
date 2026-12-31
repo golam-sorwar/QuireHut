@@ -5,6 +5,8 @@ import ModalDialog from '@/components/ModalDialog.vue';
 import PageBreaks from './PageBreaks.vue';
 import { papers, plainPage, type Page } from './aside';
 import {
+  chartPart,
+  dividedIn,
   measure,
   pagesOf,
   paperOf,
@@ -17,6 +19,7 @@ import {
   type PrintData,
 } from './pages';
 import type { PaperSheet, Scope } from './paper';
+import { leftOut, nothing, together } from './leftOut';
 /** Shows the pages as they will be printed. The settings can be kept with an Excel workbook. */
 const props = defineProps<{
   /** What the workbook says about its page. */
@@ -54,6 +57,11 @@ const repeated = (data: PrintData, rows: boolean, columns: boolean, atMost = 0):
   titleColumns: columns ? data.titleColumns : [],
   most: atMost,
 });
+/** The sheet in small shows only the charts that are printed there. */
+const onSheet = computed(() => ({
+  ...used.value!,
+  charts: (used.value!.charts ?? []).filter((c) => places.value[c.key] === 'cells'),
+}));
 const used = computed(() => own.value && repeated(own.value.data, repeat.value, repeatColumns.value, limit.value));
 const limit = computed(() => (Number.isInteger(most.value) && most.value >= 0 && most.value <= 10000 ? most.value : undefined));
 const wrong = computed(() => {
@@ -69,6 +77,9 @@ const wrong = computed(() => {
     return 'Choose up to 1,000 pages across and down.';
   return limit.value === undefined ? 'Choose a whole number of rows between 0 and 10,000.' : '';
 });
+/** Where a chart is printed, when it is not where it stands on the sheet. */
+const places = ref<Record<string, 'cells' | 'page' | 'none'>>({});
+const charts = computed(() => sheets.value.flatMap((s) => s.data.charts ?? []));
 const parts = computed<Part[]>(() => {
   if (wrong.value) return [];
   return sheets.value.flatMap((s) => {
@@ -76,10 +87,17 @@ const parts = computed<Part[]>(() => {
     if (!data.rows.length) return [];
     const now = s.page ?? page.value,
       remarks = remarkPart(data, now);
-    return [{ data, page: now, plan: plan(data, now, s.heights) }, ...(remarks ? [remarks] : [])];
+    const all = data.charts ?? [],
+      cells = { ...data, charts: all.filter((c) => places.value[c.key] === 'cells') };
+    const alone = all.filter((c) => places.value[c.key] === 'page').map((c) => chartPart(data, now, c));
+    return [{ data: cells, page: now, plan: plan(cells, now, s.heights) }, ...alone, ...(remarks ? [remarks] : [])];
   });
 });
 const pages = computed(() => pagesOf(parts.value));
+const cutCharts = computed(() => parts.value.flatMap(dividedIn).map((c) => `“${c.name}”`));
+const missing = computed(() =>
+  leftOut(together(sheets.value.map((s) => s.data.left ?? nothing())), 'this preview and the printed pages'),
+);
 const size = computed({
   get: () => {
     if (page.value.fit) return { '1,0': 'width', '0,1': 'height', '1,1': 'page' }[page.value.fit.join()] ?? 'pages';
@@ -113,6 +131,7 @@ async function load() {
   try {
     const next = await props.read(scope.value);
     if (id !== ticket) return;
+    for (const chart of next.flatMap((s) => s.data.charts ?? [])) places.value[chart.key] ??= 'cells';
     sheets.value = next.map((s) => {
       const heights = measure(s.data, page.value);
       const other = next.length > 1 && s.data.sheet !== props.sheet;
@@ -303,6 +322,19 @@ const firstNumber = computed({
           />
           Comments at the end</label
         >
+        <details v-if="charts.length" open>
+          <summary>Charts</summary>
+          <div class="stack">
+            <label v-for="chart in charts" :key="chart.key" class="stack"
+              >{{ scope === 'file' ? chart.key.slice(0, chart.key.lastIndexOf('/')) + ' · ' : '' }}{{ chart.name }}
+              <select class="select" v-model="places[chart.key]">
+                <option value="cells">Where it stands on the sheet</option>
+                <option value="page">On its own page</option>
+                <option value="none">Not printed</option>
+              </select>
+            </label>
+          </div>
+        </details>
         <details>
           <summary>Header and footer</summary>
           <div class="stack">
@@ -355,7 +387,7 @@ const firstNumber = computed({
           v-if="breaking && used && own && !wrong && scope !== 'file'"
           v-model:page="page"
           class="view"
-          :data="used"
+          :data="onSheet"
           :heights="own.heights"
         />
         <div
@@ -365,7 +397,11 @@ const firstNumber = computed({
           role="img"
           :aria-label="pages.length ? `Page ${shown + 1} of ${pages.length}` : 'No page'"
         />
-        <p class="hint" :id="omissions">Pictures and charts are left out of this preview and the printed pages.</p>
+        <p v-if="cutCharts.length" role="status">
+          {{ cutCharts.join(', ') }} {{ cutCharts.length === 1 ? 'goes' : 'go' }} over more than one page. Under Charts, choose
+          its own page to keep a chart whole.
+        </p>
+        <p v-if="missing" class="hint" :id="omissions">{{ missing }}</p>
         <p v-if="wrong || error" role="alert">{{ wrong || error }}</p>
         <p v-else-if="working" role="status">Preparing the pages…</p>
         <p v-else-if="parts.some((p) => p.plan.cut)" role="status">
@@ -411,7 +447,13 @@ const firstNumber = computed({
         </button>
         <span class="grow" />
         <button class="btn" type="button" @click="emit('close')">Cancel</button>
-        <button class="btn primary" type="submit" autofocus :aria-describedby="omissions" :disabled="!pages.length && !working">
+        <button
+          class="btn primary"
+          type="submit"
+          autofocus
+          :aria-describedby="missing ? omissions : undefined"
+          :disabled="!pages.length && !working"
+        >
           <AppIcon name="print" :size="16" />Print
         </button>
       </div>
@@ -513,7 +555,23 @@ summary {
   overflow: hidden;
 }
 .sheet-page .body > div {
+  position: relative;
   flex: none;
+}
+.sheet-page .over {
+  position: absolute;
+  inset: 0 auto auto 0;
+}
+.sheet-page .floats,
+.sheet-page .floats > div {
+  position: absolute;
+  overflow: hidden;
+}
+.sheet-page .floats > div {
+  box-sizing: border-box;
+  background: #fff;
+  outline: 1px solid #bbb;
+  outline-offset: -1px;
 }
 .sheet-page table {
   table-layout: fixed;

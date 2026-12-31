@@ -914,7 +914,7 @@ impl Book {
         last: Value,
         media: &edit::Media,
     ) -> Result<Vec<Stage>> {
-        let paste = last["op"] == "paste";
+        let paste = matches!(last["op"].as_str(), Some("paste" | "putBack"));
         for own in applied.iter_mut().filter(|s| !paste && s["sheet"] == sheet) {
             own["steps"].as_array_mut().and_then(Vec::pop);
         }
@@ -922,11 +922,11 @@ impl Book {
             let some = |key: &str| s[key].as_array().is_some_and(|l| !l.is_empty());
             some("steps") || some("edits")
         });
-        let last = vec![if paste {
-            json!({"sheet":named,"paste":last})
-        } else {
-            json!({"sheet":named,"edits":[],"steps":[last]})
-        }];
+        let last = match last["op"].as_str() {
+            Some("putBack") => last["sheets"].as_array().cloned().ok_or_else(bad)?,
+            Some("paste") => vec![json!({"sheet":named,"paste":last})],
+            _ => vec![json!({"sheet":named,"edits":[],"steps":[last]})],
+        };
         if applied.is_empty() {
             return Ok(vec![Self::stage(input, last, media)?]);
         }
@@ -1141,6 +1141,36 @@ impl Book {
             self.held.keep(&mut a.store, false);
         }
         Ok(())
+    }
+    /// Every sheet of the workbook, in the order of the tabs.
+    pub(super) fn tabs(&self, a: &Active) -> Vec<whole::Tab> {
+        let names = self.names();
+        let tab = |info: ff_core::SheetInfo| {
+            // The open sheet can list itself with its new name already.
+            let own = names
+                .iter()
+                .find(|(source, new)| *new == info.name || *source == info.name);
+            whole::Tab {
+                source: own.map_or_else(|| info.name.clone(), |n| n.0.clone()),
+                name: own.map_or(info.name, |n| n.1.clone()),
+                hidden: info.hidden,
+            }
+        };
+        a.store.summary().sheets.into_iter().map(tab).collect()
+    }
+    /// Another sheet with its changes, without leaving the open one.
+    pub(super) fn other(&self, input: &Input, name: &str, options: &DataImportOptions) -> Result<Store> {
+        let mut store = Store::open(File::open(&input.path)?, &input.name, name, options)?;
+        let others = self.others(&store);
+        if let Some(layer) = self.sheets.get(name) {
+            if layer.steps.iter().any(|s| s["op"] != "fill") {
+                store.apply_live_layout(&layer.steps)?;
+            }
+            layer.rebuild(&mut store, None, input, &others)?;
+        } else if !others.is_empty() && !store.summary().sheets.iter().any(|i| i.name == name && i.hidden) {
+            Layer::default().rebuild(&mut store, None, input, &others)?;
+        }
+        Ok(store)
     }
     /// The comment or link that was given to a cell and is not saved yet. An empty one takes away what the file has.
     pub(super) fn attached(&self, s: &Store, op: &str, row: usize, col: usize) -> Option<&str> {
@@ -1486,6 +1516,17 @@ impl Book {
                 movement: None,
                 staged: Some(json!({"op":"paste","row":row + 1,"column":column + 1,
                     "text":p["text"],"formulas":p["formulas"]})),
+                after: None,
+            }
+        } else if kind == "table.change" && op == "putBack" {
+            // The cells of all sheets go into one working copy, so one Undo takes all of them away again.
+            Delta {
+                version,
+                replacements: vec![],
+                entries_swap: None,
+                steps: None,
+                movement: None,
+                staged: Some(json!({"op":"putBack","sheets":p["sheets"]})),
                 after: None,
             }
         } else if kind == "table.change" && op == "layout" {

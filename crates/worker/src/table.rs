@@ -2,12 +2,14 @@
 //! sheet and view description so that a cold viewer can rebuild the same order.
 mod calculated;
 mod changes;
+mod earlier;
 mod figures;
 mod held;
 mod scan;
 mod shape;
 mod slices;
 mod views;
+mod whole;
 use ff_convert::workbook::{
     store::Store,
     summary,
@@ -35,7 +37,13 @@ fn bounded(v: Value) -> Result<Value> {
     Ok(v)
 }
 #[derive(Default)]
-pub(crate) struct Window(Option<Active>, changes::Book, PathBuf);
+pub(crate) struct Window(
+    Option<Active>,
+    changes::Book,
+    PathBuf,
+    whole::Whole,
+    Option<earlier::Compared>,
+);
 struct Active {
     source: PathBuf,
     preview: bool,
@@ -118,6 +126,8 @@ impl Window {
         if self.2 != input.path {
             self.0 = None;
             self.1 = changes::Book::default();
+            self.3 = Default::default();
+            self.4 = None;
             self.2.clone_from(&input.path);
         }
         if let (true, Some(out)) = (kind == "table.picture", out) {
@@ -171,6 +181,49 @@ impl Window {
         if a.query.as_ref() != Some(&query) {
             a.update(query)?;
         }
+        let asked = match kind {
+            "table.find" | "table.view" if preview => None,
+            "table.find" if p["uses"].is_object() => Some(self.3.uses(a, &self.1, input, &p["uses"])?),
+            "table.find" if p["inputs"].is_array() => Some(self.3.inputs(a, &self.1, input, &p["inputs"])?),
+            "table.view" if p["audit"].is_object() => Some(self.3.audit(a, &self.1, input, &p["audit"])?),
+            _ => None,
+        };
+        if let Some(mut reply) = asked {
+            self.1.show_names(&mut reply);
+            reply["version"] = json!(p["version"].as_u64().unwrap_or(0));
+            return bounded(reply);
+        }
+        let mut back;
+        let p = if kind == "table.change" && p["operation"] == "earlier" {
+            // Reading the earlier workbook changes nothing. What was found stays here until some of it is put back.
+            let ([earlier], false) = (pictures, preview) else {
+                return Err(FfError::invalid("Choose one earlier workbook."));
+            };
+            self.3 = Default::default();
+            self.4 = None;
+            let found = self.4.insert(earlier::compare(a, &self.1, input, earlier)?);
+            let mut reply = found.page(p)?;
+            reply["version"] = json!(p["version"].as_u64().unwrap_or(0));
+            return bounded(reply);
+        } else if kind == "table.change" && matches!(p["operation"].as_str(), Some("earlierPage" | "putBack")) {
+            let now = self.1.revision();
+            let found = self
+                .4
+                .as_ref()
+                .filter(|c| c.revision == now)
+                .ok_or_else(earlier::gone)?;
+            if p["operation"] == "earlierPage" {
+                let mut reply = found.page(p)?;
+                reply["version"] = json!(p["version"].as_u64().unwrap_or(0));
+                return bounded(reply);
+            }
+            back = found.chosen(a, p)?;
+            // The page takes an answer only for the view it asked from.
+            back["version"] = p["version"].clone();
+            &back
+        } else {
+            p
+        };
         let (wished, photo);
         let p = if kind == "table.change" && p["step"]["op"] == "picture" {
             (wished, photo) = self.1.wished(a, p, pictures)?;
@@ -687,13 +740,6 @@ impl Active {
                 let source = index("source")?;
                 let pos = self.order.iter().position(|&i| s.source_row(i as usize) == source);
                 Ok(json!({"row":pos.map(|n|n+1)}))
-            }
-            "table.find" if p.get("dependentOf").is_some() => {
-                if self.preview {
-                    return Err(bad());
-                }
-                let address = p["dependentOf"].as_str().ok_or_else(bad)?;
-                s.dependents(&self.order, &self.cols, address, index("after")?)
             }
             "table.find" => {
                 let key = p["needle"]

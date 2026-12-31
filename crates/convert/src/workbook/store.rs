@@ -8,6 +8,7 @@ use super::{
     outline::{Group, Levels},
 };
 use crate::builtin::numbers;
+pub use dependents::one_cell;
 use ff_core::{
     DataImportOptions, DataRow, FfError, Result, SheetCell, SheetContent, SheetInfo, SheetKind, SheetLook,
     WorkbookSummary,
@@ -945,6 +946,24 @@ impl Store {
             .iter()
             .find(|([a, b, d, e], _)| (*a..=*d).contains(&r) && (*b..=*e).contains(&c))
             .map(|(_, to)| to.as_str())
+    }
+    /// Whether a new value for a cell can take the place of its formula.
+    pub fn stands_alone(&self, row: usize, col: usize) -> bool {
+        let file = |excel: &excel::Layout| self.in_file(row, col).is_none_or(|(r, c)| excel.stands_alone(r, c));
+        !self.spilled(row, col) && self.excel.as_ref().is_some_and(file)
+    }
+    /// Whether the result of a formula in another cell reaches over this one.
+    fn spilled(&self, row: usize, col: usize) -> bool {
+        let at = (self.source_row(row), col + 1);
+        let inside = |(from, to): (&(usize, usize), &(usize, usize))| {
+            (from.0..=to.0).contains(&at.0) && (from.1..=to.1).contains(&at.1)
+        };
+        self.spill_ends.iter().any(inside)
+    }
+    /// Whether the file shows the numbers of a cell as dates.
+    pub fn shows_dates(&self, row: usize, col: usize) -> bool {
+        let style = |(r, c)| self.excel.as_ref().is_some_and(|e| e.style(r, c).date);
+        self.in_file(row, col).is_some_and(style)
     }
     /// Where a cell on the screen is in the file, or nothing for one that was added since.
     pub(super) fn in_file(&self, row: usize, col: usize) -> Option<(usize, usize)> {

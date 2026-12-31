@@ -1355,3 +1355,95 @@ fn the_way_of_calculating_changes_only_one_attribute() {
     assert_eq!(before.len(), after.len());
     assert!(before.iter().all(|(name, text)| name == main || after[name] == *text));
 }
+
+/// Edits a cell and gives the saved parts of both sheets with the number of results that are not certain.
+fn saved_sheets(file: &[u8], params: Value) -> ([String; 2], u64) {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("copy.xlsx");
+    let reply = prepare(file, "test.xlsx", &params, None, Some(&out)).unwrap();
+    let bytes = std::fs::read(out).unwrap();
+    let mut book = Book::open(&bytes).unwrap();
+    let mut part = |n: u32| read_text(&mut book, &format!("xl/worksheets/sheet{n}.xml")).unwrap();
+    ([part(1), part(2)], reply["pending"].as_u64().unwrap())
+}
+#[test]
+fn a_saved_copy_has_the_new_results_of_other_sheets_and_counts_those_it_cannot_tell() {
+    let data = r#"<sheetData><row r="1"><c r="A1"><v>4</v></c><c r="B1"><f>A1*2</f><v>8</v></c><c r="C1"><f>Other!A2+1</f><v>18</v></c></row></sheetData>"#;
+    let other = r#"<sheetData><row r="1"><c r="A1"><f>Data!A1+1</f><v>5</v></c><c r="B1"><f>SUM(Costs)</f><v>4</v></c><c r="C1"><f>Data!A1+3</f><v>99</v></c></row><row r="2"><c r="A2"><f>Data!B1*2+1</f><v>17</v></c><c r="B2"><f>NOTHERE(Data!A1)</f><v>7</v></c></row></sheetData>"#;
+    let names = r#"<definedNames><definedName name="Costs">Data!$A$1:$A$3</definedName></definedNames>"#;
+    let file = two_sheets(data, other, names, &[]);
+    let edits = json!([{"row":1,"column":1,"kind":"number","value":"10"}]);
+    let ([first, second], pending) = saved_sheets(&file, json!({"sheet":"Data","edits":edits}));
+    // From the cell to a formula, to the other sheet, and back again.
+    assert!(
+        first.contains("<f>A1*2</f><v>20</v>") && first.contains("<f>Other!A2+1</f><v>42</v>"),
+        "{first}"
+    );
+    assert!(
+        second.contains("<v>11</v>") && second.contains("<f>SUM(Costs)</f><v>10</v>"),
+        "{second}"
+    );
+    assert!(second.contains("<f>Data!B1*2+1</f><v>41</v>"), "{second}");
+    // A result that this formula did not give before, and an unknown function, stay as they are and are counted.
+    assert!(second.contains("<v>99</v>") && second.contains("<v>7</v>"), "{second}");
+    assert_eq!(pending, 2);
+    // A look alone changes no result and says nothing about them.
+    let look = json!([{"row":1,"column":1,"style":{"bold":true}}]);
+    assert_eq!(saved_sheets(&file, json!({"sheet":"Data","edits":look})).1, 0);
+}
+#[test]
+fn a_saved_copy_has_the_new_results_of_tables_and_of_formulas_that_fill_several_cells() {
+    let data = r#"<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Qty</t></is></c><c r="B1" t="inlineStr"><is><t>Twice</t></is></c><c r="D1"><f t="array" ref="D1:D2">A2:A3*10</f><v>20</v></c><c r="E1"><f>D2+1</f><v>31</v></c><c r="F1"><f t="array" ref="F1">SUM(A2:A3*2)</f><v>10</v></c><c r="G1"><f t="array" ref="G1:G2">A2:A3+1</f><v>3</v></c></row><row r="2"><c r="A2"><v>2</v></c><c r="B2"><f>Sales[[#This Row],[Qty]]*2</f><v>4</v></c><c r="D2"><v>30</v></c><c r="G2"><v>9</v></c><c r="H2"><f>G2</f><v>9</v></c></row><row r="3"><c r="A3"><v>3</v></c><c r="B3"><f>Sales[[#This Row],[Qty]]*2</f><v>6</v></c></row></sheetData>"#;
+    let other = r#"<sheetData><row r="1"><c r="A1"><f>SUM(Sales[Qty])</f><v>5</v></c><c r="B1"><f>SUM(Sales[Twice])&amp;"Sales[Qty]"</f><v>10Sales[Qty]</v></c><c r="C1"><f>ROWS(Sales[#All])</f><v>3</v></c></row></sheetData>"#;
+    let other = other.replace(r#"<c r="B1">"#, r#"<c r="B1" t="str">"#);
+    let table = r#"<table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" id="1" name="Sales" displayName="Sales" ref="A1:B3"><tableColumns count="2"><tableColumn id="1" name="Qty"/><tableColumn id="2" name="Twice"/></tableColumns></table>"#;
+    let rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="t" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/table" Target="../tables/table1.xml"/></Relationships>"#;
+    let more = [
+        ("xl/tables/table1.xml", table),
+        ("xl/worksheets/_rels/sheet1.xml.rels", rels),
+    ];
+    let file = two_sheets(data, &other, "", &more);
+    let edits = json!([{"row":3,"column":1,"kind":"number","value":"7"}]);
+    let ([first, second], pending) = saved_sheets(&file, json!({"sheet":"Data","edits":edits}));
+    // The whole filled range, the formula that reads its last cell, and the one that fills only its own.
+    for wanted in [
+        r#"<c r="D2"><v>70</v></c>"#,
+        "<f>D2+1</f><v>71</v>",
+        "SUM(A2:A3*2)</f><v>18</v>",
+        "<v>14</v>",
+    ] {
+        assert!(first.contains(wanted), "{wanted} {first}");
+    }
+    assert!(second.contains("<f>SUM(Sales[Qty])</f><v>9</v>"), "{second}");
+    assert!(second.contains("<v>18Sales[Qty]</v>"), "{second}");
+    // This one did not give what the file has, so its cells stay, and so does what reads them.
+    assert!(
+        first.contains(r#"<c r="G2"><v>9</v></c>"#) && first.contains("<f>G2</f><v>9</v>"),
+        "{first}"
+    );
+    assert_eq!(pending, 3);
+}
+#[test]
+fn a_formula_that_cells_share_is_calculated_and_rows_can_come_between_them() {
+    let data = r#"<sheetData><row r="1"><c r="A1"><v>1</v></c><c r="B1"><f t="shared" ref="B1:C2" si="0">A1*3+$A$1</f><v>4</v></c><c r="C1"><f t="shared" si="0"/><v>13</v></c></row><row r="2"><c r="A2"><v>2</v></c><c r="B2"><f t="shared" si="0"/><v>7</v></c><c r="C2"><f t="shared" si="0"/><v>22</v></c></row></sheetData>"#;
+    let file = two_sheets(data, "<sheetData/>", "", &[]);
+    let edits = json!([{"row":1,"column":1,"kind":"number","value":"8"}]);
+    let ([typed, _], pending) = saved_sheets(&file, json!({"sheet":"Data","edits":edits}));
+    let values = |xml: &str| -> Vec<String> {
+        xml.split("<v>")
+            .skip(1)
+            .map(|s| s.split_once('<').unwrap().0.to_owned())
+            .collect()
+    };
+    assert_eq!(
+        (values(&typed), pending),
+        (["8", "32", "104", "2", "14", "50"].map(str::to_owned).to_vec(), 0)
+    );
+    assert!(
+        typed.contains(r#"<f t="shared" ref="B1:C2" si="0">A1*3+$A$1</f>"#),
+        "{typed}"
+    );
+    let step = json!({"sheet":"Data","edits":[],"steps":[{"op":"insertRow","at":2}],"editsAfterLayout":true});
+    let ([moved, _], _) = saved_sheets(&file, step);
+    assert!(moved.contains(r#"<c r="C3"><f>B3*3+$A$1</f><v>22</v></c>"#), "{moved}");
+}

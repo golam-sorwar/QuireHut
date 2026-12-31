@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { plainPage, tint, type Page } from '@/spreadsheet/aside';
 import {
+  chartPart,
+  dividedIn,
   endsOf,
   pagesOf,
   plan,
@@ -17,6 +19,9 @@ import { formatOf, special, type Copied } from '@/spreadsheet/special';
 import { areasOf, explained, helpFor } from '@/spreadsheet/functions';
 import { splitTexts, withoutRepeats } from '@/spreadsheet/tidy';
 import { drawn } from '@/spreadsheet/highlight';
+import type { Look } from '@/spreadsheet/figure';
+import { leftOut } from '@/spreadsheet/leftOut';
+import { readPaper } from '@/spreadsheet/paper';
 
 const windowDo = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
 vi.mock('@/lib/bridge', async (real) => ({ ...(await real<typeof import('@/lib/bridge')>()), windowDo }));
@@ -36,6 +41,86 @@ const data = (rows: number, columns: number, more: Partial<PrintData> = {}): Pri
 });
 const heights = (n: number) => Array.from({ length: n }, () => 20);
 afterEach(() => (document.body.innerHTML = ''));
+
+const look: Look = {
+  kind: 'Column',
+  title: 'Sales',
+  ...{ firstRow: 1, lastRow: 3, firstColumn: 1, lastColumn: 2, across: false, names: true, labels: true },
+  ...{ colours: [], values: false, legend: true, trend: false, xTitle: '', yTitle: '', min: null, max: null },
+};
+const shown = { labels: ['Mon', 'Tue'], places: [null, null], series: [{ name: 'Tea', values: [3, 5] }] };
+
+describe('charts on paper', () => {
+  const chart = (row: number, height: number) => ({
+    key: 'Data/1',
+    name: 'Sales',
+    row,
+    column: 1,
+    x: 10,
+    y: 5,
+    width: 180,
+    height,
+    look,
+    data: shown,
+  });
+  const pagesFor = (row: number, height: number) => {
+    const sheet = data(100, 4, { titleRows: [0], charts: [chart(row, height)] });
+    const page = plainPage(),
+      sizes = heights(100);
+    const made = plan(sheet, page, sizes);
+    const paper = made.pages.map((_, i) =>
+      sheetPage({ data: sheet, page, plan: made }, i, { number: i + 1, total: made.pages.length, start: !i }),
+    );
+    return { sheet, page, made, boxes: paper.map((p) => p.querySelector<HTMLElement>('.floats > div')), paper };
+  };
+  it('keeps a chart whole on one page at its cells, below a repeated heading', () => {
+    const plainEnd = plan(data(100, 4, { titleRows: [0] }), plainPage(), heights(100)).pages[0]!.rows.at(-1)!;
+    const { made, boxes, paper } = pagesFor(plainEnd - 3, 200);
+    // The page ends before the chart instead of going through it.
+    expect(made.pages[0]!.rows.at(-1)).toBe(plainEnd - 4);
+    expect(boxes.map((b) => !!b)).toEqual(made.pages.map((_, i) => i === 1));
+    expect([boxes[1]!.style.left, boxes[1]!.style.top]).toEqual(['110px', '5px']);
+    expect(paper[1]!.querySelector<HTMLElement>('.floats')!.style.top).toBe('20px');
+    const svg = boxes[1]!.querySelector('svg')!;
+    expect(svg.querySelector('desc')?.textContent).toContain('Tea: 2 values, lowest 3, highest 5');
+    expect(svg.querySelector('path[fill^="url(#"]')?.getAttribute('fill')).toBe(`url(#${svg.querySelector('pattern')!.id})`);
+  });
+  it('goes on with a chart that is larger than a page', () => {
+    const { made, boxes, sheet, page } = pagesFor(2, 1500);
+    // It is said, and the chart can have a page of its own instead.
+    expect(dividedIn({ data: sheet, page, plan: made }).map((c) => c.name)).toEqual(['Sales']);
+    const alone = chartPart(sheet, page, chart(2, 1500));
+    expect(alone.plan.pages).toHaveLength(1);
+    expect(alone.plan.cut || dividedIn(alone).length).toBeFalsy();
+    expect(sheetPage(alone, 0, { number: 1, total: 1, start: false }).querySelectorAll('svg')).toHaveLength(1);
+    expect(boxes.filter(Boolean)).toHaveLength(2);
+    // Without the repeated heading, the second part starts where the first one ended.
+    expect(parseFloat(boxes[1]!.style.top)).toBe(5 - (made.pages[0]!.rows.length - 2) * 20);
+  });
+  it('prints as far as the charts go, and counts what it leaves out', async () => {
+    const place = { row: 2, column: 4, x: 0, y: 0, width: 200, height: 100 };
+    const own = { id: 1, row: 2, column: 4, place, look, own: true, data: shown };
+    const ask = async (name: string, params: Record<string, unknown> = {}) => {
+      if (name === 'position') return { row: 2, column: 2 };
+      if (params.charts) return { data: [], charts: [own, { ...own, id: 2, look: null }], pictures: [{}], morePictures: 1 };
+      const [rows, columns] = [params.rows as number[], params.columns as number[]];
+      expect(Math.max(...rows) <= 2 && Math.max(...columns) <= 2).toBe(true);
+      return { data: rows.map((row) => ({ row, source: row, values: columns.map(String), styles: [] })) };
+    };
+    const source = { file: 'Plan.xlsx', name: 'Data', rows: 2, columns: 2, heading: 1, frozen: { rows: 0, columns: 0 } };
+    const more = { widths: [], sourceColumns: [1, 2], looks: [], fresh: false };
+    const paper = await readPaper(ask as Parameters<typeof readPaper>[0], { ...source, ...more }, 'sheet');
+    expect(paper.columns.map((c) => c.source)).toEqual([1, 2, 3, 4, 5]);
+    expect(paper.rows.map((r) => r.source)).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(paper.charts).toMatchObject([{ row: 1, column: 3, width: 200 }]);
+    expect(leftOut(paper.left!, 'this copy')).toBe('1 chart and 2 pictures are left out of this copy.');
+    // The chart stands beside the chosen cells, so nothing of it is missing from them.
+    const part = { firstRow: 1, firstColumn: 1, lastRow: 2, lastColumn: 2 };
+    const some = await readPaper(ask as Parameters<typeof readPaper>[0], { ...source, ...more }, 'selection', part);
+    expect(some.columns).toHaveLength(2);
+    expect(some.left).toEqual({ charts: 0, outside: 0, pictures: 2 });
+  });
+});
 
 describe('pages of a sheet', () => {
   it('puts every row on one page exactly once, and repeats the heading', () => {

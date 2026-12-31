@@ -3,9 +3,11 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useTem
 import SidePanel from '@/components/work/SidePanel.vue';
 import ModalDialog from '@/components/ModalDialog.vue';
 import AppIcon from '@/components/AppIcon.vue';
-import { useShortcuts, useVisible, mac, modals, combo } from '@/lib/shortcuts';
+import { useShortcuts, useVisible, label, mac, modals, combo } from '@/lib/shortcuts';
 import type { SheetView } from './view';
 import { findCells } from './find';
+import { iconOf } from './commands';
+import type { WorkAction } from '@/components/work/action';
 import { scope, printSelection } from './find/selection';
 
 const props = defineProps<{ view: SheetView }>();
@@ -77,14 +79,15 @@ async function confirm() {
 watch(
   () => props.view,
   (view, _, clean) => {
-    const menu = [
+    const menu: WorkAction[] = [
       {
         label: 'Filter this column',
+        icon: iconOf('filter'),
         run: () => {
           view.panel = 'filter';
         },
       },
-      { label: 'Print selection', run: () => ask('Print') },
+      { label: 'Print selection', icon: iconOf('print'), keys: label(combo('print')), run: () => ask('Print') },
     ];
     view.menu = [...menu, ...view.menu];
     const copy = () => ask('Copy');

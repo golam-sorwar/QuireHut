@@ -5,6 +5,7 @@ import type { SheetContent } from '@/bindings/SheetContent';
 import type { SheetInfo } from '@/bindings/SheetInfo';
 import type { SheetCell } from '@/bindings/SheetCell';
 import type { DataTable } from '@/bindings/DataTable';
+import type { WorkAction } from '@/components/work/action';
 import type WorkGrid from '@/components/grid/WorkGrid.vue';
 import { columnName, type GridRange } from '@/components/grid/grid';
 import { readAmount, formatAmount } from '@/lib/amounts';
@@ -39,7 +40,7 @@ export interface SheetView extends Position {
   partner: { file: OpenedFile; table: DataTable } | null;
   mark: ((row: number, column: number) => boolean) | null;
   preview: ((row: number, column: number) => string | undefined) | null;
-  menu: { label: string; run: () => void }[];
+  menu: WorkAction[];
   copy: (() => void) | null;
   extraRows: number;
   extraColumns: number;

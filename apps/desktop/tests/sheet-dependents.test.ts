@@ -2,13 +2,13 @@ import { flushPromises, mount } from '@vue/test-utils';
 import { expect, it, vi } from 'vitest';
 import LargeWorkbook from '@/spreadsheet/LargeWorkbook.vue';
 import TracePanel from '@/spreadsheet/TracePanel.vue';
-import { dependents, type DependentPage, type Scan } from '@/spreadsheet/trace';
+import { dependents, type Scan, type UsesPage } from '@/spreadsheet/trace';
 
 const call = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/bridge', async (real) => ({ ...(await real<typeof import('@/lib/bridge')>()), call }));
 
 const cell = { column: 1, text: '4', raw: '4', kind: 'number' as const, formula: null, doubtful: false, look: 0 };
-const page = { checked: 4, total: 6, skipped: 0, limited: false, hits: ['C8'] };
+const page: UsesPage = { checked: 4, total: 6, skipped: 0, limited: false, hits: ['C8'], sheet: 'List', sheets: 1, next: null };
 
 it('scans only on request from an ordinary cell and goes to a source address through the current view', async () => {
   const rows = [1, 8, 3];
@@ -22,7 +22,7 @@ it('scans only on request from an ordinary cell and goes to a source address thr
         name: "Sue's list",
         heading: 1,
         sourceColumns: [1, 3],
-        book: { sheets: [{ name: "Sue's list" }], notices: [] },
+        book: { sheets: [{ name: "Sue's list" }, { name: 'Old', hidden: true }], notices: [] },
         widths: [],
         notices: [],
         looks: [],
@@ -34,8 +34,13 @@ it('scans only on request from an ordinary cell and goes to a source address thr
         version,
         data: params.rows.map((row: number) => ({ row, source: rows[row - 1], values: ['4', '8'], styles: [] })),
       };
-    if (kind === 'table.find')
-      return params.after ? { version, ...page, checked: 6, hits: [], skipped: 1 } : { version, ...page };
+    if (kind === 'table.find') {
+      const { sheet, after } = params.uses;
+      const own = { version, ...page, sheets: 2, sheet: "Sue's list" };
+      if (sheet) return { ...own, sheet: 'Old', hits: ['D2'], checked: 3, total: 3 };
+      if (after) return { ...own, checked: 6, hits: [], skipped: 1, next: { sheet: 1, after: 0 } };
+      return { ...own, next: { sheet: 0, after: 4 } };
+    }
     return { version };
   });
   const w = mount(LargeWorkbook, {
@@ -55,12 +60,15 @@ it('scans only on request from an ordinary cell and goes to a source address thr
     expect(requests()).toEqual([]);
     await click('Find formulas that use A1');
     expect(requests()).toMatchObject([
-      { dependentOf: 'A1', after: 0 },
-      { dependentOf: 'A1', after: 4 },
+      { uses: { address: 'A1', sheet: 0, after: 0 } },
+      { uses: { address: 'A1', sheet: 0, after: 4 } },
+      { uses: { address: 'A1', sheet: 1, after: 0 } },
     ]);
-    expect(w.get('aside').text()).toContain('visible cells on this sheet only');
+    expect(w.get('aside').text()).toContain('Checked 9 formulas in the whole workbook');
+    expect(w.get('aside').text()).toContain('Old · Hidden · 1');
+    expect(w.get('aside').text()).toContain('Go to Old · D2');
     expect(w.get('aside').text()).toContain('Partial results');
-    expect(w.get('aside').text()).toContain('Skipped 1');
+    expect(w.get('aside').text()).toContain('1 long or unsupported formula could not be checked');
     await click('Go to C8');
     expect(w.get('[role=grid] [role=status]').text()).toContain('C8, 1 cell selected');
     expect(w.get('[role=row][aria-rowindex="3"] [aria-colindex="3"]').attributes('aria-selected')).toBe('true');
@@ -76,10 +84,10 @@ function panel(scan: Scan) {
       address: 'A1',
       cell,
       sheet: 'List',
+      tabs: [{ name: 'List', source: 'List', hidden: false }],
       trace: undefined,
-      scope: { sourceColumns: [1, 3] },
-      read: vi.fn(),
-      position: vi.fn(),
+      scope: {},
+      inputs: vi.fn(),
       busy: false,
       scan,
     },
@@ -88,10 +96,10 @@ function panel(scan: Scan) {
 
 it('discards a late page on stop, selection change or panel close without asking for another page', async () => {
   for (const how of ['stop', 'select', 'close']) {
-    let resolve!: (data: DependentPage) => void;
+    let resolve!: (data: UsesPage) => void;
     const scan = vi.fn(
       () =>
-        new Promise<DependentPage>((done) => {
+        new Promise<UsesPage>((done) => {
           resolve = done;
         }),
     );
@@ -102,7 +110,7 @@ it('discards a late page on stop, selection change or panel close without asking
       if (how === 'stop') await w.get('.btn').trigger('click');
       if (how === 'select') await w.setProps({ address: 'C3' });
       if (how === 'close') w.unmount();
-      resolve(page);
+      resolve({ ...page, next: { sheet: 0, after: 4 } });
       await flushPromises();
       expect(scan).toHaveBeenCalledOnce();
       if (how !== 'close') {
@@ -125,11 +133,11 @@ it('distinguishes a limited scan without matches from a stale or failed request'
     await w.get('.btn').trigger('click');
     await flushPromises();
     expect(w.text()).toContain('Partial results');
-    expect(w.text()).toContain('Checked 4 of 6 cells');
+    expect(w.text()).toContain('Only the first 5,000,000 formulas of a sheet are checked. “List” has more.');
     expect(w.text()).toContain('No matches in the formulas checked');
     await w.get('.btn').trigger('click');
     await flushPromises();
-    expect(w.text()).toContain('view changed');
+    expect(w.text()).toContain('workbook changed');
     expect(w.text()).not.toContain('No matches');
     await w.setProps({ address: 'A1:A3' });
     expect(w.find('.btn').exists()).toBe(false);
@@ -138,28 +146,33 @@ it('distinguishes a limited scan without matches from a stale or failed request'
   }
 });
 
-it('caps retained links and worker calls and refuses a page that does not advance', async () => {
-  const scan = vi.fn<Scan>(async ({ after }) => ({
+it('goes through every sheet, counts all matches, keeps a bounded number of links and refuses to go in circles', async () => {
+  const scan = vi.fn<Scan>(async ({ uses: { sheet, after } }) => ({
     ...page,
-    checked: after + 60,
-    total: 120,
-    hits: Array.from({ length: 60 }, (_, i) => `C${i + after + 1}`),
+    sheet: 'S' + sheet,
+    sheets: 3,
+    checked: after + 400,
+    total: 800,
+    unread: sheet === 2,
+    hits: sheet === 2 ? [] : Array.from({ length: 300 }, (_, i) => `C${i + after + 1}`),
+    next: sheet === 2 ? null : after ? { sheet: sheet + 1, after: 0 } : { sheet, after: 400 },
   }));
   const result = await dependents('A1', scan, () => true);
-  expect(result?.hits).toHaveLength(100);
-  expect(result?.limited).toBe(true);
-  expect(result?.hits.at(-1)).toBe('C100');
-  const short = await dependents(
-    'A1',
-    async ({ after }) => ({ ...page, total: 500, checked: after + 1, hits: [] }),
-    () => true,
-  );
-  expect(short).toMatchObject({ checked: 256, limited: true });
-  await expect(
-    dependents(
-      'A1',
-      async () => page,
-      () => true,
-    ),
-  ).rejects.toThrow('view changed');
+  expect(scan).toHaveBeenCalledTimes(5);
+  expect(result).toMatchObject({ count: 1200, shown: 500, checked: 2000, unread: ['S2'] });
+  expect(result?.sheets.map((s) => [s.name, s.count, s.hits.length])).toEqual([
+    ['S0', 600, 500],
+    ['S1', 600, 0],
+  ]);
+  for (const next of [
+    { sheet: 0, after: 0 },
+    { sheet: 2, after: 0 },
+  ])
+    await expect(
+      dependents(
+        'A1',
+        async () => ({ ...page, next }),
+        () => true,
+      ),
+    ).rejects.toThrow('workbook changed');
 });
