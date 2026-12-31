@@ -80,6 +80,9 @@ if (process.argv[2] === '--message') {
     if (/standard-setup|linux-x64\.deb|linux-x64-setup|\.app\.tar\.gz|full offline|standard (?:setup|installer)/i.test(text))
       wrong.push(`${f} names a file that nobody has to choose.`);
   }
+  // The README is about the newest version, so it needs no numbers. Advice for older ones is in the help and the changelog.
+  for (const [v] of read('README.md').matchAll(/\b\d+\.\d+\.\d+\b/g))
+    wrong.push(`README.md names version ${v}. Notes about one version belong in CHANGELOG.md or docs/help.md.`);
   for (const [, v] of read('docs/release-notes.md').matchAll(/^## New in (.+)$/gm))
     if (v !== version) wrong.push(`docs/release-notes.md describes version ${v}. Older versions belong in CHANGELOG.md.`);
 }
