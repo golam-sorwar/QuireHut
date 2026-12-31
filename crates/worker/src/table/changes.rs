@@ -1915,6 +1915,7 @@ impl Active {
 #[cfg(test)]
 mod tests {
     use super::*;
+    mod documents;
     #[test]
     fn sorted_edits_remain_on_their_source_rows_and_save_all_data_even_when_filtered() {
         let dir = tempfile::tempdir().unwrap();

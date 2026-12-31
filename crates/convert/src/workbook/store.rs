@@ -58,7 +58,7 @@ impl Span {
         })
     }
     #[inline]
-    fn text(self, bytes: &str) -> &str {
+    pub(super) fn text(self, bytes: &str) -> &str {
         let start = self.start as usize;
         bytes
             .get(start..start + (self.size & 0x00ff_ffff) as usize)
@@ -1097,7 +1097,8 @@ impl Store {
             },
             None => (row, col),
         };
-        self.span(r, c).text(&self.bytes)
+        let stored = self.imported.stored(r, c, &self.bytes);
+        stored.unwrap_or_else(|| self.span(r, c).text(&self.bytes))
     }
     pub fn value(&self, row: usize, col: usize) -> Cow<'_, str> {
         if let Some(cell) = self.changed(row, col) {
@@ -1170,6 +1171,15 @@ impl Store {
         }
         self.details(row, col).kind
     }
+    /// The number in a cell when the file says that it is one. Other files have only words, which can be codes.
+    pub fn exact(&self, row: usize, col: usize) -> Option<f64> {
+        let known = matches!(self.summary.kind.as_str(), "xlsx" | "xlsm" | "ods");
+        if !known || self.cell_kind(row, col) != SheetKind::Number {
+            return None;
+        }
+        let n = self.raw(row, col).trim().parse::<f64>().ok()?;
+        super::formula::fits_excel(n).then_some(n)
+    }
     fn delimited_kind(&self, row: usize, col: usize, raw: &str) -> SheetKind {
         if row <= self.heading {
             return SheetKind::Text;
@@ -1206,7 +1216,8 @@ impl Store {
             None => (row, col),
         };
         let span = self.span(r, c);
-        let raw = span.text(&self.bytes);
+        let raw = self.imported.stored(r, c, &self.bytes);
+        let raw = raw.unwrap_or_else(|| span.text(&self.bytes));
         let mut doubtful = span.kind() == MISSING || span.kind() & REVIEW != 0;
         let (kind, look, formula) = if let Some(excel) = &self.excel {
             let style = excel.style(r, c);
@@ -1246,6 +1257,7 @@ impl Store {
                 NUMBER => SheetKind::Number,
                 BOOLEAN => SheetKind::Boolean,
                 DATE => SheetKind::Date,
+                ERROR => SheetKind::Error,
                 _ => self.delimited_kind(r, c, raw),
             };
             let formula = self.imported.formula(r, c).map(|expr| {

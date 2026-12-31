@@ -13,6 +13,7 @@ pub mod ink;
 pub mod lines;
 pub mod numbers;
 pub mod ods;
+mod ods_values;
 pub mod odt;
 pub mod pack;
 pub mod pptx;

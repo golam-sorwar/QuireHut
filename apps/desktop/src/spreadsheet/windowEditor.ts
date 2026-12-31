@@ -59,7 +59,14 @@ export interface State {
   waiting?: number;
 }
 type Draft = { edits: Edit[]; steps?: unknown[] };
-type Field = { cell: SheetCell; style?: Style; source: number; open?: boolean };
+type Field = {
+  cell: SheetCell;
+  style?: Style;
+  source: number;
+  open?: boolean;
+  /** What editing starts with when that is not the stored value. */
+  typed?: string | null;
+};
 type Request = <T>(name: string, params?: Record<string, unknown>, grant?: string, others?: string[]) => Promise<T | undefined>;
 interface Options {
   id?: string;
@@ -321,7 +328,7 @@ export function windowEditor(o: Options) {
         return;
       if (data.open === false) return refuse();
       const c = data.cell,
-        raw = showCell(c.raw ?? c.text, c.kind, o.numbers());
+        raw = showCell(data.typed ?? c.raw ?? c.text, c.kind, o.numbers());
       const initial = c.formula ? '=' + c.formula.replace(/^=/, '') : c.kind === 'text' && /^[=']/.test(raw) ? "'" + raw : raw;
       draft.value = { row, column, initial, text: initial };
       focusLine();

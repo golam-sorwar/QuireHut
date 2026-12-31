@@ -409,6 +409,7 @@ impl Active {
             }
         }
         let words: HashSet<_> = f.values.iter().map(|v| word(v)).collect();
+        let words_only = s.summary().kind == "ods";
         if !matches!(
             f.op.as_str(),
             "any"
@@ -435,6 +436,8 @@ impl Active {
                 return true;
             }
             let text = s.raw(row, c);
+            // An ODS file has its own words for days, amounts and a yes or no.
+            let said = if words_only { s.value(row, c) } else { text.into() };
             match f.op.as_str() {
                 "any" => {
                     words.contains(&word(&s.value(row, c)))
@@ -442,8 +445,8 @@ impl Active {
                             && s.day(row, c)
                                 .is_some_and(|day| f.days.iter().any(|d| day.starts_with(d.as_str())))
                 }
-                "equals" => text == val,
-                "contains" => val.is_empty() || contains(text, &needle),
+                "equals" => said == val || words_only && test.is_some() && s.exact(row, c) == test,
+                "contains" => val.is_empty() || contains(&said, &needle),
                 "empty" => text.is_empty(),
                 "filled" => !text.is_empty(),
                 "greater" => number(text).zip(test).is_some_and(|(x, y)| x > y),
@@ -458,6 +461,13 @@ impl Active {
             }
         });
         Ok(())
+    }
+    /// What editing starts with when that is not the stored value: the day, or the words with the time.
+    fn typed(&self, row: usize, col: usize) -> Option<String> {
+        let s = &self.store;
+        let day = s.day(row, col).filter(|_| s.summary().kind == "ods")?;
+        let whole = s.raw(row, col).parse::<f64>().is_ok_and(|n| n.fract() == 0.);
+        Some(if whole { day } else { s.value(row, col).into_owned() })
     }
     fn answer(&self, kind: &str, p: &Value, out: Option<&Path>, book: &changes::Book) -> Result<Value> {
         let s = &self.store;
@@ -714,7 +724,7 @@ impl Active {
                         "comment":book.attached(s,"note",r,c).or(s.comment(r,c)),
                         "link":book.attached(s,"link",r,c).or(s.link(r,c)),
                         "check":s.check_shown(r,c,&book.moves(s)),"loose":s.unlocked(r,c),
-                        "open":!s.protected()||s.unlocked(r,c)}),
+                        "open":!s.protected()||s.unlocked(r,c),"typed":self.typed(r,c)}),
                 )
             }
             "table.position" if !p["direction"].is_null() => {

@@ -81,6 +81,23 @@ pub fn cell_name(row: usize, col: usize) -> String {
     letters.reverse();
     format!("{}{}", String::from_utf8_lossy(&letters), row + 1)
 }
+/// The value behind the words of a cell, for sources that store both.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Stored {
+    Number(f64),
+    /// Days since the start of the calendar that Excel uses.
+    Date(f64),
+    Boolean(bool),
+    Error(String),
+}
+/// A stored value and the Excel format that shows it the same way.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Kept {
+    pub value: Stored,
+    pub code: String,
+    /// Whether this is the usual format, because Excel has none like that of the cell.
+    pub usual: bool,
+}
 #[derive(Debug, Clone, Default)]
 pub struct Cell {
     pub format: Rc<Format>,
@@ -92,6 +109,7 @@ pub struct Cell {
     /// Share of the cell that a bar behind the number covers.
     pub bar: Option<(f64, Fill)>,
     pub link: Option<Rc<Target>>,
+    pub kept: Option<Rc<Kept>>,
 }
 #[derive(Debug, Clone)]
 pub struct Sheet {

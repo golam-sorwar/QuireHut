@@ -276,7 +276,7 @@ impl Slice<'_> {
                 write!(buf, "<c r=\"{name}{n}\"")?;
                 if !raw.is_empty()
                     && self.store.cell_kind(row, c) == ff_core::SheetKind::Number
-                    && super::formula::number(raw).is_ok()
+                    && (super::formula::number(raw).is_ok() || self.store.exact(row, c).is_some())
                 {
                     write!(buf, "><v>{}</v></c>", raw.trim_ascii())?
                 } else {

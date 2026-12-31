@@ -79,7 +79,7 @@ pub(super) fn function(name: &str, count: usize) -> Result<Action> {
     Ok(action)
 }
 
-fn fits_excel(n: f64) -> bool {
+pub(super) fn fits_excel(n: f64) -> bool {
     n == 0. || (n.is_normal() && n.abs() < 1e308)
 }
 
@@ -207,12 +207,15 @@ impl Formula {
         let mut top = 0;
         for step in &self.program {
             let value = match *step {
-                Step::Cell(col) => number(store.raw(row, col)).map_err(|_| {
-                    let address = format!("{}{}", crate::ooxml::column(col), store.source_row(row));
-                    FfError::invalid(format!(
-                        "{address} needs a decimal number with up to 15 significant digits."
-                    ))
-                })?,
+                Step::Cell(col) => store
+                    .exact(row, col)
+                    .map_or_else(|| number(store.raw(row, col)), Ok)
+                    .map_err(|_| {
+                        let address = format!("{}{}", crate::ooxml::column(col), store.source_row(row));
+                        FfError::invalid(format!(
+                            "{address} needs a decimal number with up to 15 significant digits."
+                        ))
+                    })?,
                 Step::Constant(n) => n,
                 Step::Apply(action, count) => {
                     let end = top;

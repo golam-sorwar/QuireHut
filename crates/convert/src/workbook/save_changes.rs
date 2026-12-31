@@ -10,6 +10,8 @@ pub(super) struct Changes {
     pub(super) formulas: HashMap<(usize, usize), String>,
     xml: Option<String>,
     ticks: Option<[String; 3]>,
+    /// The source says of each cell what its value is.
+    typed: bool,
 }
 impl Changes {
     pub(super) fn write(
@@ -44,8 +46,18 @@ impl Changes {
         if formula.is_none() && (text.is_empty() || kind == "str") {
             return literal(buf, text);
         }
-        if kind == "n" && number(text).is_err() && formula.is_none() {
+        if kind == "n" && formula.is_none() && !self.typed && number(text).is_err() {
             return literal(buf, text);
+        }
+        // The value of a file that says what its cells are, with a new look only.
+        if formula.is_none() && self.typed && !(kind == "d" && text.parse::<f64>().is_err()) {
+            let Some((kind, value)) = value_of(cell) else {
+                return literal(buf, text);
+            };
+            write!(buf, r#" t="{kind}"><v>"#)?;
+            escape(buf, &value)?;
+            buf.extend_from_slice(b"</v></c>");
+            return Ok(());
         }
         write!(buf, r#" t="{kind}">"#)?;
         if let Some((attrs, formula)) = formula {
@@ -90,8 +102,11 @@ impl Changes {
 /// Write in source order. A filtered or sorted view never determines which rows
 /// of the source survive a workbook save. Rebuild and compare every XML chunk.
 pub fn edited(path: &Path, store: &Store, edits: &Value) -> Result<()> {
-    let mut changes = Changes::default();
-    let files = parts();
+    let mut changes = Changes {
+        typed: typed(store),
+        ..Default::default()
+    };
+    let files = parts_of(store);
     let mut styles = Styles::new(Some(&files[4].1))?;
     for e in edits.as_array().ok_or_else(mismatch)? {
         let r = e["row"]
@@ -117,9 +132,12 @@ pub fn edited(path: &Path, store: &Store, edits: &Value) -> Result<()> {
             };
             changes.formulas.insert((r, c), attrs);
         }
+        let base = format_for(store, r, c, &e["kind"]);
         if let Some(raw) = e.get("style") {
             let style: Style = serde_json::from_value(raw.clone()).map_err(|_| mismatch())?;
-            changes.styles.insert((r, c), styles.add(0, &style)?);
+            changes.styles.insert((r, c), styles.add(base, &style)?);
+        } else if base != 0 {
+            changes.styles.insert((r, c), base);
         }
     }
     if let Some(text) = styles.additions() {
@@ -131,5 +149,49 @@ pub fn edited(path: &Path, store: &Store, edits: &Value) -> Result<()> {
     let heading = store.heading() + 1;
     let out = std::io::BufWriter::new(File::create(path)?);
     export_inner(out, store, &order, heading, None, Some(&changes))?;
-    verify_inner(File::open(path)?, store, &order, heading, None, Some(&changes))
+    verify_inner(File::open(path)?, store, &order, heading, None, Some(&changes))?;
+    if changes.typed {
+        same_kinds(path, store)?;
+    }
+    Ok(())
+}
+/// The format that the file gives a cell. A new number keeps the one of an amount. A percentage or a date would show
+/// another number than the one that was typed.
+fn format_for(store: &Store, row: usize, col: usize, kind: &Value) -> usize {
+    let code = store.imported.code(row, col);
+    let amount = || {
+        let text = store.imported.codes.get(code).map_or("", String::as_str);
+        // Every second part stands in quotes.
+        let mut signs = text.split('"').step_by(2);
+        !signs.any(|part| part.contains(['%', 'd', 'm', 'y', 'h', 's']))
+    };
+    match kind.as_str() {
+        None => code,
+        Some("number") if amount() => code,
+        _ => 0,
+    }
+}
+/// Reads the copy again and compares what each untouched cell is, and its value.
+fn same_kinds(path: &Path, store: &Store) -> Result<()> {
+    let copy = Store::open(File::open(path)?, "copy.xlsx", "", &Default::default())?;
+    for row in 0..store.rows() {
+        for col in 0..store.columns() {
+            if store.changed(row, col).is_some() || store.filled(row, col).is_some() {
+                continue;
+            }
+            let (old, new) = (store.details(row, col), copy.details(row, col));
+            let same = match value_of(&old) {
+                None => new.kind == SheetKind::Text || old.raw.is_empty() && new.raw.is_empty(),
+                Some(("n", value)) => {
+                    matches!(new.kind, SheetKind::Number | SheetKind::Date)
+                        && new.raw.parse::<f64>().ok() == value.parse::<f64>().ok()
+                }
+                Some((_, value)) => new.kind == old.kind && new.raw == value,
+            };
+            if !same {
+                return Err(mismatch());
+            }
+        }
+    }
+    Ok(())
 }

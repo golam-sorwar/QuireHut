@@ -3,6 +3,7 @@ use super::{
     css::{colour, length},
     ink::{Fill, Ink, Look, Op, Rule, Target},
     lines::{Align, Edge},
+    ods_values::{self, Code},
     odt::{points, Styles},
     pack::{tree, El, Pack, Step},
     sheet::{cell_name, Cell, Format, Sheet, Side, Value},
@@ -25,6 +26,7 @@ struct Reader<'a, 'b> {
     formats: HashMap<String, Rc<Format>>,
     /// Colours that number formats give, each under conditions that lead to another format.
     numbers: HashMap<String, Number>,
+    codes: HashMap<String, Code>,
     cells: usize,
 }
 pub fn read(b: &[u8], ink: &mut Ink) -> Result<Vec<Sheet>> {
@@ -41,12 +43,14 @@ pub fn read(b: &[u8], ink: &mut Ink) -> Result<Vec<Sheet>> {
         .collect();
     roots.iter().for_each(|r| styles.add(*r));
     let body = content.root_element().path("body/spreadsheet").ok_or_else(none)?;
+    let (numbers, codes) = numbers(&roots);
     let mut r = Reader {
         pack,
         ink,
         styles,
         formats: HashMap::new(),
-        numbers: numbers(&roots),
+        numbers,
+        codes,
         cells: 0,
     };
     let (mut out, mut hidden) = (vec![], vec![]);
@@ -79,7 +83,7 @@ pub fn read(b: &[u8], ink: &mut Ink) -> Result<Vec<Sheet>> {
     }
     Ok(out)
 }
-fn numbers(roots: &[El]) -> HashMap<String, Number> {
+fn numbers(roots: &[El]) -> (HashMap<String, Number>, HashMap<String, Code>) {
     let parts = roots
         .iter()
         .flat_map(|r| r.children())
@@ -94,10 +98,12 @@ fn numbers(roots: &[El]) -> HashMap<String, Number> {
                 .and_then(|p| colour(p.at("color")?))
                 .map(|c| c.0);
             let map = |m: El| Some((m.at("condition")?.to_owned(), m.at("apply-style-name")?.to_owned()));
-            let other = s.kids("map").filter_map(map).collect();
-            Some((s.at("name")?.to_owned(), Number { colour, other }))
+            let other: Vec<_> = s.kids("map").filter_map(map).collect();
+            let name = s.at("name")?.to_owned();
+            let code = ods_values::code(s, &other);
+            Some(((name.clone(), Number { colour, other }), (name, code)))
         })
-        .collect()
+        .unzip()
 }
 /// Whether a number meets a condition such as `value()>=0`.
 /// Whether a cell holds an error. Its plain type says text, and only the newer one tells.
@@ -470,7 +476,8 @@ impl Reader<'_, '_> {
                 }
             }
             let data = self.styles.whole("table-cell", style.as_deref()).get("-data").cloned();
-            let data = data.and_then(|d| self.numbers.get(&d));
+            let format = data.as_deref();
+            let data = format.and_then(|d| self.numbers.get(d));
             let usual_number =
                 data.is_none_or(|d| d.other.is_empty() && d.colour.is_none()) && x.at("value-type") == Some("float");
             // Counts can be larger than any measure on a page.
@@ -508,10 +515,16 @@ impl Reader<'_, '_> {
                 Some("boolean") => Value::Other,
                 _ => Value::Text,
             };
+            let words: String = text.iter().map(|t| t.0.as_str()).collect();
+            // A value under a merged cell is not shown, and Excel has no such values.
+            let seen = x.is("table-cell");
+            let kept = seen.then(|| ods_values::kept(x, format, &self.codes, &words, errs(x)));
+            let kept = kept.flatten().map(Rc::new);
             // Cells that only repeat a look to the edge of the sheet are not all of them there.
-            let (most_r, most_c) = if text.is_empty() { (1_000, 256) } else { (times, n) };
-            let endless = text.is_empty() && (times > 1_000 || n > 1_000);
-            if !text.is_empty() || shown && !endless {
+            let filled = !text.is_empty() || kept.is_some();
+            let (most_r, most_c) = if filled { (times, n) } else { (1_000, 256) };
+            let endless = !filled && (times > 1_000 || n > 1_000);
+            if filled || shown && !endless {
                 self.cells += times.min(most_r) * n.min(most_c);
                 if self.cells > MOST_CELLS {
                     return Err(FfError::invalid("the workbook has more cells than fit in one document"));
@@ -523,6 +536,7 @@ impl Reader<'_, '_> {
                             text: text.clone(),
                             value: value.clone(),
                             link: link.clone(),
+                            kept: kept.clone(),
                             ..Default::default()
                         };
                         s.cells.insert((r + i, c + k), cell);
