@@ -7,7 +7,19 @@ import { reason } from './read';
 import type { windowEditor } from './windowEditor';
 
 /** Why a cell can't get its earlier value. */
-export type Stop = 'moved' | 'sheet' | 'closed' | 'protected' | 'long' | 'dates' | 'hidden' | 'merged' | 'formula';
+export type Stop =
+  | 'moved'
+  | 'sheet'
+  | 'closed'
+  | 'protected'
+  | 'long'
+  | 'dates'
+  | 'hidden'
+  | 'merged'
+  | 'formula'
+  | 'value'
+  | 'unread'
+  | 'refused';
 export interface Content {
   text: string;
   formula: string | null;
@@ -64,6 +76,9 @@ export const stops: Record<Stop, string> = {
   hidden: 'It is in a hidden row or column. Show it first.',
   merged: 'It lies under merged cells.',
   formula: 'It belongs to a formula for several cells.',
+  value: 'Its earlier value can’t be written into a cell here.',
+  unread: 'Its earlier formula can’t be calculated in this kind of file.',
+  refused: 'The rule for what may be typed into it refuses the earlier value.',
 };
 
 interface Options {
