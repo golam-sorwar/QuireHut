@@ -3,6 +3,7 @@
 //! The document itself is never copied. Anything that holds a password, and any change to a
 //! protected document, stays out of these files.
 mod quick;
+pub(crate) mod work;
 use crate::settings::{read_up_to, write, write_with};
 use ff_core::{
     protocol::{Edit, Input},
@@ -130,6 +131,10 @@ pub struct Review {
 pub struct Unsaved {
     pub id: String,
     pub name: String,
+    /// Set for settings of a page, such as the edits of a picture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub kind: Option<work::WorkKind>,
     pub changes: usize,
     /// Milliseconds since 1970.
     #[ts(type = "number")]
@@ -413,6 +418,7 @@ impl Recovery {
         Some(Unsaved {
             id,
             name: d.name,
+            kind: None,
             changes: f.split(b'\n').count(),
             when: d.when * 1000,
         })
@@ -577,6 +583,7 @@ impl Recovery {
     fn remove(dir: &Path, s: &str) {
         let _ = fs::remove_file(dir.join(format!("{s}.json")));
         let _ = fs::remove_file(dir.join(format!("{s}.review")));
+        let _ = fs::remove_file(dir.join(format!("{s}.draft")));
         for e in fs::read_dir(dir).into_iter().flatten().flatten() {
             if e.file_name().to_string_lossy().starts_with(&format!("{s}-")) {
                 let _ = fs::remove_file(e.path());
@@ -602,6 +609,7 @@ impl Recovery {
                             out.push(Unsaved {
                                 id: format!("{name}/{key}"),
                                 name: title.to_owned(),
+                                kind: None,
                                 changes: 0,
                                 when: meta
                                     .modified()
@@ -626,19 +634,29 @@ impl Recovery {
                             } else {
                                 r.name
                             },
+                            kind: None,
                             changes: r.decisions.len() + r.transforms.as_ref().map_or(0, Transforms::changes),
                             when: r.when * 1000,
                         });
                     }
                     continue;
                 }
+                if let Some(s) = file.strip_suffix(".draft").filter(|s| plain(s)) {
+                    out.extend(Self::work_shown(&f.path(), format!("{name}/{s}")));
+                    continue;
+                }
                 let Some(s) = file.strip_suffix(".json").filter(|s| plain(s)) else {
                     continue;
                 };
+                // Text recognised while a form is laid out only helps to place its fields.
+                if self.has_work(&format!("{name}/{s}")) {
+                    continue;
+                }
                 if let Some(k) = read_up_to::<Kept>(&f.path(), LIMIT) {
                     out.push(Unsaved {
                         id: format!("{name}/{s}"),
                         name: k.name,
+                        kind: None,
                         changes: k.edits.len(),
                         when: k.when * 1000,
                     });

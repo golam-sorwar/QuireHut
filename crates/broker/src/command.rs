@@ -84,6 +84,15 @@ pub enum Command {
         #[ts(optional, type = "Record<string, unknown>")]
         from: Option<Box<Compared>>,
     },
+    /// Notes settings of a page that are no file yet, so they survive if the application ends unexpectedly.
+    /// None takes them away. `from` is a recovered entry, which goes once this one took its place.
+    KeepWork {
+        session: String,
+        #[serde(default)]
+        work: Option<crate::PageWork>,
+        #[serde(default)]
+        from: Option<String>,
+    },
     Edit {
         session: String,
         op: Operation,

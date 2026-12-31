@@ -185,6 +185,24 @@ export function explain(e: FfError): { title: string; next: string; stays?: bool
         };
       if (e.detail.startsWith('a compared file has changed'))
         return { title: capital(e.detail), next: 'Compare the two files again, or remove this entry on Home.' };
+      {
+        const [, how, name] = /^an original (has changed|is missing): (.+)$/s.exec(e.detail) ?? [];
+        if (how === 'has changed')
+          return {
+            title: `${name} has changed since`,
+            next: 'The unsaved changes belong to the earlier version, so nothing was applied. They stay on Home until you discard them.',
+          };
+        if (how)
+          return {
+            title: `${name} isn’t where it was`,
+            next: 'Put it back in its folder, or connect its drive, and try again. The changes stay on Home until you discard them.',
+          };
+      }
+      if (e.detail === "the kept changes can't be read")
+        return {
+          title: 'The unsaved changes can’t be read',
+          next: 'Nothing was applied, and your file is unchanged. Discard the entry on Home and make the changes again.',
+        };
       return renaming(e.detail) ?? { title: capital(e.detail), next: 'Check what you chose and try again.' };
     case 'workerCrashed':
       return { title: 'Processing stopped unexpectedly', next: 'Your original is unchanged. Try again.' };

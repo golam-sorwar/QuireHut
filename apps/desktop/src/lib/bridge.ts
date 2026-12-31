@@ -1,5 +1,7 @@
 /** The only door to the native side. It carries typed commands and opaque handles, never paths. */
 import { recordChange } from './system-care/timeline';
+import type { WorkKept } from '@/bindings/WorkKept';
+import type { WorkKind } from '@/bindings/WorkKind';
 import type { RecoveredReview } from './data';
 import type { AddedModel } from '@/bindings/AddedModel';
 import type { Area } from '@/bindings/Area';
@@ -91,6 +93,15 @@ import type { MailServiceStatus } from '@/bindings/MailServiceStatus';
 import type { MailTestResult } from '@/bindings/MailTestResult';
 import type { MailWorkspace } from '@/bindings/MailWorkspace';
 
+/** Settings of a page that came back, with the files they belong to. The page checks `data` before it uses it. */
+export interface RecoveredWork {
+  id: string;
+  kind: WorkKind;
+  file: OpenedFile;
+  session: Session | null;
+  extras: OpenedFile[];
+  data: string;
+}
 interface Results {
   capabilities: Capabilities;
   pickFiles: OpenedFile[];
@@ -104,9 +115,14 @@ interface Results {
   close: null;
   unsaved: Unsaved[];
   recover:
-    { media: OpenedFile } | { file: OpenedFile; session: Session } | { markdown: MarkdownOpened } | { review: RecoveredReview };
+    | { media: OpenedFile }
+    | { file: OpenedFile; session: Session }
+    | { markdown: MarkdownOpened }
+    | { review: RecoveredReview }
+    | { work: RecoveredWork };
   forgetUnsaved: null;
   keepReview: boolean;
+  keepWork: WorkKept;
   edit: Session;
   undo: Session;
   redo: Session;

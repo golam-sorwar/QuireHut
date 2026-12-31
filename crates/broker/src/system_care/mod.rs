@@ -642,6 +642,7 @@ fn records(root: &Path, recovery: bool, budget: &mut Budget<'_>) -> Option<usize
             if m.is_file()
                 && (n.ends_with(".json")
                     || n.ends_with(".review")
+                    || n.ends_with(".draft")
                     || n.ends_with("-log")
                     || n.split_once('-')
                         .is_some_and(|(_, name)| crate::recovery::media_name(name)))
