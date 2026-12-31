@@ -1,10 +1,5 @@
 # Changelog
 
-## Unreleased
-
-- Get unsaved picture edits and the fields of an unfinished form back after a crash. Home lists them under **Changes that weren’t saved**. If the original has changed, nothing is applied.
-- Keep attached files when PDFs are merged, inserted or rebuilt as pictures, including the data file of an electronic invoice. When an attached file can’t stay, the result names it.
-
 ## 1.5.0 · Safer hand-offs between the studios
 
 - Save letters as one file per person in a folder, see the result for each, and go on after a stop. Continue an earlier ZIP without doubles.
@@ -27,6 +22,9 @@
 - Use Browser Reader Mode again on Linux, Mac and Windows. It starts off for new users. Turn it on or off in **Settings → Manage Features**; your choice and saved data stay when you update.
 - Move tabs, API requests and missed words in a scan without dragging. Menus have icons and show their shortcuts. Studios use less height in a small window or at 200 %.
 - The README, website, privacy page, help and Settings now describe QuireHut the same way: one free app for everyday files, with three promises. Each tool has one connection label: **On this computer**, **Connects when you ask** or **Optional connection**. The privacy page lists in one table what connects, when, where to and how to turn it off.
+- Get unsaved picture edits and the fields of an unfinished form back after a crash. Home lists them under **Changes that weren’t saved**. If the original has changed, nothing is applied.
+- Keep attached files when PDFs are merged, inserted or rebuilt as pictures, including the data file of an electronic invoice. When an attached file can’t stay, the result names it.
+- PDF to Word, Excel and text: years in a table heading are no longer added to the column, chapter headings at the top of pages stay in the text, and text above and below a table stays out of it. Scans that lay slightly tilted are read line by line.
 
 ## 1.4.0 · Screen pictures, studios and Computer Care
 

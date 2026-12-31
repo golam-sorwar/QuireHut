@@ -467,6 +467,8 @@ Choose a **Preset**, such as a draft, a booklet or a poster, or save your own se
 
 [Make a scanned PDF searchable](guides/images-scans.md#make-a-scan-searchable) with optical character recognition (OCR). A typed cover page can hide the need for OCR later in a document. Search for **Recognise text** even if it is missing from the suggestions.
 
+Scans that lay up to about 3° askew are read line by line. This also works for files that were recognised earlier or by other programs. After PDF to Word, a note names the lines that became the header and footer.
+
 60 languages are included. To add a rarer one, open **Settings**, **Text recognition**, choose **Add or remove a language**, then **Add files** or **Add a folder**. The application never downloads languages. [Preparing languages for a computer without internet](recognition.md#making-an-offline-bundle) is explained for IT.
 
 To correct uncertain words, use **Check recognised text**. Enter confirms a word, and Shift+Enter goes back. If a word is missing, choose **Add a missed word** and drag over it, or choose **Place a word box**. The arrow keys move the box and **Alt** with the arrow keys changes its size. Press **Enter** to use it or **Escape** to remove it.
