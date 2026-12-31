@@ -45,9 +45,7 @@ One file for each system. Check it against the checksum on this page before you 
 
 Not sure which Mac you have? Open **Apple menu → About This Mac**. "Chip: Apple" means Apple silicon.
 
-## Supporting files
-
-You need only one of the files above. The list of files at the end of this page also has `SHA256SUMS.txt` to check your file, the files that **Settings → Updates** and older installations use, and the source of the bundled media engines. You don't need to download those yourself.
+The other files in the list below are for updates and for checking. You don't need them.
 
 ## The first start
 
@@ -63,66 +61,6 @@ Continue only if the checksum matches, you trust the source and your device poli
 - **Mac (disk image):** drag **QuireHut** into *Applications* and open it once. At *"QuireHut" Not Opened*, choose **Done** (not *Move to Trash*). Then open **System Settings → Privacy & Security**, scroll down and choose **Open Anyway**.
 
 **When to stop:** do not open the file if its SHA-256 does not match `SHA256SUMS.txt`, if you downloaded it from an unfamiliar source, or if your system reports a different warning such as malware. See the [download safety guide](https://github.com/golam-sorwar/QuireHut/blob/main/docs/download-safety.md) and the [install guide](https://github.com/golam-sorwar/QuireHut#install).
-
-## New in 1.3.2
-
-**Before upgrading from 1.3.0 or 1.3.1:** Copy the addresses you need from Browser. Save important drafts and any articles you sent to Markdown Studio as files. Then close Browser before installing the update.
-
-Versions 1.3.0 and 1.3.1 enabled Reader Mode by default. Public releases after 1.3.1 disable Browser, including Reader Mode, on every system. Your bookmarks, saved tab addresses and preferences stay on this device. You can’t manage them in Browser after the update, and they won’t transfer to another browser automatically.
-
-- Browser drafts in 1.3.0 and 1.3.1 are temporary. This update cannot recover them. Writing Assistant remains available for offline edits in Markdown Studio.
-- Choosing Quit a second time does not confirm **Close anyway**. With **Keep unfinished work** on, QuireHut offers retained recovery copies after an unexpected shutdown. If it cannot clear recovery copies, it tells you and keeps the previous setting.
-- The webhook inbox requires a new token each time you start it. Use **Copy token** and send it in the **X-QuireHut-Token** header from your local test client. Local mail and mock services reject requests carrying browser information.
-
-## New in 1.3.1
-
-Repairs after a careful second look at 1.3.0. There are no new tools. If you have 1.3.0, this update is worth installing.
-
-- **Your work:** text you are still typing in a cell stays in its own row. An open quick note is saved before an update or a Quit from a menu. If it can't be saved, QuireHut stays open and says so. Closing asks about unsaved work again after a note could not be saved.
-- **Document Studio:** page numbers keep headers and footers on even pages, and keep how later sections count. A section break after a cover page can be saved. Editing a header keeps its content controls around words.
-- **Spreadsheet Studio:** a new table in a sheet with buttons or tick boxes from Excel is written where the file format wants it. Making ordinary cells of a table also takes away its slicers and its link to a source. In a sheet with more than 20,000 groups, grouping rows keeps the later ones.
-- **Notes & Reminders:** picture and link tools work from the keyboard. An import says when a long footnote was shortened or a moving picture stands still.
-- **Email Sandbox:** a message with comments that never close no longer takes half a minute to open.
-- **History:** **Clear history** says that saved spreadsheet views go too, and **Clear private notes** leaves them alone.
-
-The repaired files were checked with LibreOffice and other readers, not with Word or Excel.
-
-## New in 1.3.0
-
-Write documents, work in spreadsheets and keep notes in the same offline app as your PDFs. This version has everything since 1.1.0. Version 1.2.0 was never published.
-
-**Studios**
-
-- **Document Studio:** write in Word files with page breaks, headers and footers in view. The first change makes a copy, and the original stays as it is. Start from a letter, report, minutes, CV or invoice.
-- **Spreadsheet Studio:** edit Excel files with formulas, charts, tables, pictures, colour rules and filters. Check the pages before you print. CSV and ODS files open too.
-- **Notes & Reminders:** keep Markdown notes in a folder you choose, with tasks, reminders, pictures and links. Import Word, Excel, PowerPoint, PDF, web and text files.
-- **Send to** and **Add to note** move work between the tools.
-
-**Browser and Writing Assistant**
-
-- Read public web pages in **Reader Mode**, without site scripts or cookies. Use private tabs, bookmarks and two tabs side by side. Reading pages on Windows still needs a check on a real computer. Open sign-ins and interactive sites in your usual browser.
-- Rephrase selected text with simple offline edits, or choose a local Ollama model you installed. You check every suggestion first.
-
-**PDFs, pictures and batches**
-
-- Read long and scanned PDFs more smoothly with less memory. Continue where you stopped and keep private notes that leave the PDF unchanged.
-- Compare a compressed PDF with the original before you save it. Choose and reorder pages while merging.
-- Press **Space** to preview a file. Try a batch on one file first and retry only the files that failed.
-- Export large AVIF pictures faster.
-
-**Developer Tools**
-
-- **API Studio:** build, test and compare requests, run a mock server and catch webhooks on this computer. Requests to other servers stay off until you allow them.
-- **Email Sandbox** queues large messages from several senders and reads more international names. Each tool loads when you choose it, so Developer Tools opens faster.
-
-**Reliability and privacy**
-
-- Unfinished documents and spreadsheet edits can be recovered. Saving waits for an edit that is still finishing.
-- Previews of mail and designs can no longer lead away from the app.
-
-To update, open **Settings → Updates** or install over your existing version.
-
-[Every change](https://github.com/golam-sorwar/QuireHut/blob/main/CHANGELOG.md)
 
 ## What it does
 

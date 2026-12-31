@@ -204,7 +204,7 @@ Every page tells one story. Use these texts exactly, so that adding a tool never
 | “except Browser”, “apart from API Studio” in general text | “Tools that connect say so before they do.” |
 | “secure”, “private” or “safe” as praise | The fact behind it |
 
-Keep “offline” where it is an exact fact a person needs: the **Full offline** Windows installer, set-up without internet, language packs, printer status and warnings about cached files. Describe only what the public download contains. While `packaging/browser.json` says `off`, do not offer Browser as a feature, and keep the upgrade notes about it. Do not promise a tool that is not released.
+Keep “offline” where it is an exact fact a person needs: set-up without internet, language packs, printer status and warnings about cached files. Describe only what the public download contains. While `packaging/browser.json` says `off`, do not offer Browser as a feature, and keep the upgrade notes about it. Do not promise a tool that is not released.
 
 ### When you add a tool
 
@@ -223,6 +223,7 @@ The catalogue is `apps/desktop/src/lib/tools.ts` for the app and `docs/.vitepres
    Push nothing to `main` until the version is public. If `main` moved, the draft can't be published this way. Make a new one for the new commit.
 4. Never replace the files of a published version. Fix the problem and publish a new one.
 5. Installer names stay the same in every version, because the download links in the README depend on them.
+6. **One download for each system.** The README, the website and the release page offer one file for Windows (`QuireHut-windows-x64-setup.exe`), one for Linux (`QuireHut-linux-x64.AppImage`) and one for each kind of Mac. They do not name the smaller Windows installer, the `.deb` or the setup archive. Those stay in the release, because installed copies update with them. The release page describes only its own version. `scripts/rules.mjs` and the website build check this on every change.
 
 ## Ask the owner first
 
