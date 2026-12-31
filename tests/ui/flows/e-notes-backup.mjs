@@ -12,7 +12,11 @@ export default async function notesBackup({ page, view, home, answer, drop, cras
   writeFileSync(join(folder, 'Garden.md'), note('1', 'Garden', 'Beans by the wall'));
   writeFileSync(join(home, 'Seeds.csv'), 'a,b\n1,2\n');
   const button = (name, within = view()) => within.getByRole('button', { name, exact: true }).filter({ visible: true }).first();
-  const enter = (name, within) => button(name, within).press('Enter');
+  // A key press does not wait for a button that is switched off while the notes are read. A trial click does.
+  const enter = async (name, within) => {
+    await button(name, within).click({ trial: true });
+    await button(name, within).press('Enter');
+  };
   const read = (name) => readFileSync(join(folder, name), 'utf8');
   const until = async (test, words) => {
     for (let i = 0; i < 80 && !test(); i++) await page.waitForTimeout(100);
@@ -67,8 +71,8 @@ export default async function notesBackup({ page, view, home, answer, drop, cras
   await enter('Undo restore', restore);
   const undo = page.getByRole('dialog', { name: 'Undo restore' });
   await enter('Take back the restore', undo);
-  await undo.getByText(/as it was before/).waitFor();
-  await enter('Close', undo);
+  await restore.getByText(/as it was before/).waitFor();
+  await enter('Close', restore);
   assert.equal(read('Garden.md'), changed);
   assert.ok(!readdirSync(folder).includes('Garden (backup).md'));
 

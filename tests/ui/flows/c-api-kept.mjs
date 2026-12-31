@@ -46,7 +46,8 @@ export default async function apiKept({ page, view, tool, answer, press, home, o
   assert.equal(copies.length, 1);
   assert.equal(readFileSync(join(out, copies[0]), 'utf8'), older, 'The copy holds the former bytes');
 
-  await press('Try an example');
+  await press('File');
+  await page.getByRole('button', { name: 'Try an example' }).click();
   await view().getByText('Press Send to try it.', { exact: false }).waitFor();
   await press('Send request');
   await view().getByText('2 of 2 checks passed').waitFor();
