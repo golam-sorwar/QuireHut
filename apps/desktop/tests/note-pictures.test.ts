@@ -195,7 +195,8 @@ describe('the tools of a picture', () => {
     expect(notice).not.toContain('AsIs.webp');
     expect(bitmap).toHaveBeenCalledTimes(2);
     expect(send).toHaveBeenCalledWith('notebook', { ask: { act: 'asset', data: 'data:image/webp;base64,Yw==' } });
-    expect((await words())?.match(/!\[Picture\]\(assets\/copy.png\)/g)).toHaveLength(2);
+    // A save that began before the paste ends first, and it holds the note without the pictures.
+    await vi.waitFor(async () => expect((await words())?.match(/!\[Picture\]\(assets\/copy.png\)/g)).toHaveLength(2));
   });
   it('keeps an ordinary dropped WebP byte for byte without a conversion notice', async () => {
     draw.mockClear();

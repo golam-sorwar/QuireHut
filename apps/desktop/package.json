@@ -6,7 +6,7 @@
   "license": "Apache-2.0",
   "scripts": {
     "dev": "vite",
-    "build": "vue-tsc --noEmit && vite build",
+    "build": "node --max-old-space-size=4096 node_modules/vue-tsc/bin/vue-tsc.js --noEmit && vite build",
     "test": "vitest run",
     "format": "prettier --write src tests",
     "format:check": "prettier --check src tests",

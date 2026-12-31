@@ -2277,6 +2277,7 @@ mod tests {
         let ask = serde_json::from_value(ask).map_err(|_| FfError::InputChanged)?;
         app.notebook(ask).map(super::super::moves::tests::json)
     }
+    #[cfg(unix)]
     fn titles(list: &serde_json::Value, group: &str) -> Vec<String> {
         let mut all: Vec<_> = list[group]
             .as_array()
