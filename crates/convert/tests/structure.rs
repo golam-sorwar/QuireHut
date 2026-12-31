@@ -785,3 +785,99 @@ fn lines_printed_on_every_page_still_become_the_header() {
     let got = head(&two).join(" ");
     assert_eq!(got, "River School Year book");
 }
+
+#[test]
+fn text_near_a_ruled_table_does_not_become_its_rows() {
+    // A painted heading and lines around every cell, the text 6 to 20 points away.
+    for gap in [6.0f32, 12.0, 20.0] {
+        let mut page = "0.1 0.2 0.4 rg 60 738 340 22 re f\n".to_owned() + &order_row(0, 745.0, "1 g", false);
+        for r in 0..4 {
+            let y = 760.0 - 22.0 * r as f32;
+            if r > 0 {
+                page += &order_row(r, y - 15.0, "0 g", false);
+            }
+            page += &(level(y) + &level(y - 22.0));
+            for x in EDGES {
+                page += &format!("0.7 G {x} {y} m {x} {} l S\n", y - 22.0);
+            }
+        }
+        let low = 672.0 - gap - 8.0;
+        let around = [
+            ("B", 12.0, 60.0, 763.0 + gap, "Section 1.1 Costs of the office"),
+            (
+                "F",
+                10.0,
+                60.0,
+                low,
+                "First a remark that runs along under the whole table.",
+            ),
+            ("F", 10.0, 60.0, low - 16.0, "1"),
+            ("F", 10.0, 80.0, low - 16.0, "Buy new microscopes"),
+        ];
+        for (font, size, x, y, t) in around {
+            page += &format!("BT 0 g /{font} {size} Tf {x} {y} Td ({t}) Tj ET\n");
+        }
+        order_read(&page);
+        let said = text::plain(&layout::pages(&drawn_page(&page)).unwrap());
+        let place = |t: &str| said.find(t).unwrap_or_else(|| panic!("{gap} {t}: {said}"));
+        assert!(place("Section 1.1") < place("Quantity") && place("122.00") < place("First a remark"));
+        assert!(place("First a remark") < place("Buy new microscopes"));
+    }
+}
+
+#[test]
+fn a_sentence_under_a_table_without_lines_ends_it() {
+    let rows = [
+        ["Department", "2024", "2025", "Change"],
+        ["Science", "12,400.50", "13,100.00", "5.6%"],
+        ["Languages", "8,200.00", "7,900.25", "3.7%"],
+        ["Sports", "3,150.75", "3,150.75", "0.0%"],
+    ];
+    let mut lines = vec![];
+    for (r, row) in rows.iter().enumerate() {
+        for (c, t) in row.iter().enumerate() {
+            lines.push(("F", 10.0, [60.0, 180.0, 270.0, 360.0][c], 700.0 - 15.0 * r as f32, *t));
+        }
+    }
+    let table = |lines: &[_]| {
+        let p = set_page(lines);
+        let found = tables::collect(std::slice::from_ref(&p), &TableOptions::default());
+        (tables::rows(&found[0]), text::plain(&[p]))
+    };
+    // The last word of the first sentence stands a little apart, as in justified or recognised text.
+    let mut under = lines.clone();
+    under.push((
+        "F",
+        10.0,
+        60.0,
+        638.0,
+        "First a remark that runs along under the table with a",
+    ));
+    under.push(("F", 10.0, 360.0, 638.0, "link."));
+    under.push(("F", 10.0, 60.0, 623.0, "Buy new microscopes"));
+    under.push(("F", 10.0, 180.0, 623.0, "soon"));
+    let (read, said) = table(&under);
+    assert_eq!(read, rows.map(|r| r.map(str::to_owned).to_vec()));
+    assert!(said.contains("microscopes") && said.contains("link."), "{said}");
+    // A last row whose name is long, or that has no figures, belongs to the table.
+    let mut long = lines.clone();
+    long.push(("F", 10.0, 60.0, 640.0, "All the departments of the school"));
+    long.push(("F", 10.0, 270.0, 640.0, "24,151.00"));
+    assert_eq!(table(&long).0.len(), 5);
+    lines.push(("F", 10.0, 60.0, 640.0, "Music"));
+    lines.push(("F", 10.0, 180.0, 640.0, "none"));
+    assert_eq!(table(&lines).0.len(), 5);
+}
+
+#[test]
+fn lines_beside_a_column_that_stands_lower_keep_their_words_apart() {
+    let page = set_page(&[
+        ("F", 7.0, 60.0, 700.0, "agreed that the office should"),
+        ("F", 7.0, 330.0, 696.2, "The other column"),
+        ("F", 7.0, 60.0, 691.5, "remain open for longer hours"),
+    ]);
+    let said = text::plain(&[page]);
+    for t in ["should", "remain", "column", "agreed"] {
+        assert!(said.split_whitespace().any(|w| w == t), "{t}: {said}");
+    }
+}

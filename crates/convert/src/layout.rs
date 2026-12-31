@@ -495,7 +495,7 @@ fn rows(mut segs: Vec<Seg>) -> Vec<Row> {
         for s in r.segs.drain(..) {
             match j.last_mut() {
                 Some(l) if between(&l.area, &s.area) < s.size.max(l.size) * 0.45 && alike(l, &s) => {
-                    if between(&l.area, &s.area) > s.size * 0.12 && !l.text.ends_with(' ') && !s.text.starts_with(' ') {
+                    if parted(&l.area, &s) && !l.text.ends_with(' ') && !s.text.starts_with(' ') {
                         l.text.push(' ');
                     }
                     l.text += &s.text;
@@ -512,6 +512,12 @@ fn rows(mut segs: Vec<Seg>) -> Vec<Row> {
 /// Room between two pieces of one line, whichever of them is read first.
 fn between(a: &Area, b: &Area) -> f32 {
     (b.x - a.right()).max(a.x - b.right())
+}
+/// Whether a piece begins a new word. Pieces that lie over each other for more than a letter are from two lines
+/// that were taken for one.
+fn parted(a: &Area, s: &Seg) -> bool {
+    let gap = between(a, &s.area);
+    gap > s.size * 0.12 || gap < -s.size
 }
 /// Pieces given from the left, in the order they are read.
 fn in_reading_order(segs: &mut Vec<Seg>) {
@@ -591,7 +597,7 @@ fn append(spans: &mut Vec<Span>, r: &Row, tabs: &mut Vec<f32>) {
                         s.area.x
                     });
                 }
-                gap > s.size * 0.12 && !l.text.ends_with([' ', '\t']) && !t.starts_with(' ')
+                parted(&p.area, s) && !l.text.ends_with([' ', '\t']) && !t.starts_with(' ')
             }
             _ => false,
         };
@@ -1059,6 +1065,8 @@ fn table(rows: &[Row]) -> Option<(usize, Grid, Vec<Row>)> {
             || lead[0].thing.is_some()
             || bullet(lead[0].text.trim(), &lead[0]).is_some()
             || !starts(&next)
+            // The heading of the table is larger than its rows.
+            || lead[0].size > next[0].size + 0.6
             || gap > rows[1].area.h.max(rows[0].area.h) * 2.0
             || !align
         {
@@ -1195,6 +1203,22 @@ fn table(rows: &[Row]) -> Option<(usize, Grid, Vec<Row>)> {
         }
         found.pop();
         accepted.pop();
+    }
+    // Sentences under the table: from one that runs across its columns on, no line fills them or has a figure there.
+    cols.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let sentence = |l: &Vec<Seg>| {
+        let of = |s: &Seg| cols.iter().filter(|c| s.area.x < c.1 && s.area.right() > c.0).count();
+        let figure = |s: &Seg| s.area.x > cols[0].1 && s.text.contains(|c: char| c.is_numeric());
+        (l.len() < cols.len() && !l.iter().any(figure)).then(|| l.iter().any(|s| of(s) > 1))
+    };
+    let plain = found.iter().rev().map_while(&sentence).count();
+    let full = found[..found.len() - plain].iter().filter(|l| l.len() == cols.len());
+    if cols.len() > 2 && full.count() > 2 {
+        let from = found.len() - plain;
+        if let Some(k) = found[from..].iter().position(|l| sentence(l) == Some(true)) {
+            found.truncate(from + k);
+            accepted.truncate(from + k);
+        }
     }
     if found.len() < 2 + wide.min(1) {
         return None;
