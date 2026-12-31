@@ -294,6 +294,13 @@ fn paragraph(n: &Node<'_, '_>) -> bool {
 }
 
 pub fn read(source: Option<&[u8]>) -> Result<Review> {
+    open(source, true)
+}
+/// Which state of the file this is, once it was checked that it can be read. Its pictures are not drawn for that.
+pub fn revision(source: Option<&[u8]>) -> Result<String> {
+    open(source, false).map(|r| r.revision)
+}
+fn open(source: Option<&[u8]>, pictures: bool) -> Result<Review> {
     let parts = source.map(unpack).transpose()?.unwrap_or_else(blank);
     let src = xml(&parts, MAIN)?;
     if src.len() > 12 << 20 {
@@ -328,18 +335,22 @@ pub fn read(source: Option<&[u8]>) -> Result<Review> {
     }
     let root_body = body(&doc)?;
     // A picture that cannot be shown stays a protected part, which the saved copy keeps as it is.
-    let mut room = 6usize << 20;
-    for (b, n) in blocks.iter_mut().zip(root_body.children().filter(paragraph)) {
-        let Some(picture) = &mut b.picture else { continue };
-        let copy = (room > 0).then(|| picture::copy(&parts, n)).flatten();
-        match copy.filter(|data| data.len() <= room) {
-            Some(data) => {
-                room -= data.len();
-                picture.data = data;
-            }
-            None => {
+    let mut gallery = pictures.then(|| picture::Gallery::open(&parts));
+    let mut unseen = vec![];
+    for (i, (b, n)) in blocks
+        .iter_mut()
+        .zip(root_body.children().filter(paragraph))
+        .enumerate()
+    {
+        let Some((picture, gallery)) = b.picture.as_mut().zip(gallery.as_mut()) else {
+            continue;
+        };
+        match gallery.copy(n) {
+            Ok(data) => picture.data = data,
+            Err(why) => {
                 b.picture = None;
                 b.locked = true;
+                unseen.push((i, why));
             }
         }
     }
@@ -348,6 +359,11 @@ pub fn read(source: Option<&[u8]>) -> Result<Review> {
         // The page of a new document comes from its own settings.
         visuals.page = None;
         visuals.blocks.clear();
+    }
+    for (i, why) in unseen {
+        if let Some(look) = visuals.blocks.get_mut(i) {
+            look.get_or_insert_default().unseen = Some(why);
+        }
     }
     let comments = comments::open(&parts)?;
     let root = comments.as_ref().map(|doc| doc.root_element());
@@ -820,7 +836,7 @@ fn compose(source: Option<&[u8]>, review: &Review, track: bool, pages: Option<&[
         styles.for_pdf(&mut parts)?;
     }
     let copy = package(&parts)?;
-    let reopened = read(Some(&copy))?;
+    let reopened = open(Some(&copy), false)?;
     if !comments.is_empty() && !reopened.comments
         || reopened.blocks.len() != review.blocks.len()
         || reopened.blocks.iter().zip(&review.blocks).any(|(a, b)| {

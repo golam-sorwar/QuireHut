@@ -2,6 +2,7 @@
 use super::{append, bad, format, large, rels, set, tree, x, xml, Node, Parts, Result, REL, RELS, TYPES, W};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 /// English units in a pixel.
 const EMU: u64 = 9525;
@@ -271,24 +272,87 @@ pub(super) fn recognise(p: Node<'_, '_>, src: &str) -> Option<Picture> {
     }
     Some(found)
 }
-/// The small copy that is shown while writing. Nothing when this cannot draw the picture.
-pub(super) fn copy(parts: &Parts, p: Node<'_, '_>) -> Option<String> {
-    let blip = only(p)?.descendants().find(|n| n.has_tag_name((A, "blip")))?;
-    let id = blip.attribute((REL, "embed"))?;
-    let names = tree(xml(parts, RELS).ok()?).ok()?;
-    let rel = names
-        .root_element()
-        .children()
-        .find(|r| r.attribute("Id") == Some(id))?;
-    let target = rel
-        .attribute("Target")
-        .filter(|_| rel.attribute("TargetMode").is_none())?;
-    let name = target.trim_start_matches("/word/");
-    if !name.starts_with("media/") || name.contains("..") {
-        return None;
+/// Why a picture of the file is not shown while writing.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Unseen {
+    /// Its file, or all pictures together, are too large.
+    Room,
+    /// This cannot draw it.
+    Kind,
+}
+/// The small copies that are shown while writing. The same part can stand in thousands of places, so it is decoded
+/// once, and all of them together stay within a fixed room.
+pub(super) struct Gallery<'a> {
+    parts: HashMap<&'a str, &'a [u8]>,
+    /// The parts by the names that the text has for them.
+    names: HashMap<String, String>,
+    done: HashMap<String, std::result::Result<String, Unseen>>,
+    pixels: u64,
+    room: usize,
+    /// One did not fit any more.
+    full: bool,
+}
+impl<'a> Gallery<'a> {
+    const ROOM: usize = 6 << 20;
+    const PIXELS: u64 = 160_000_000;
+    const MOST: usize = 500;
+
+    pub(super) fn open(parts: &'a Parts) -> Self {
+        let mut names = HashMap::new();
+        if let Ok(doc) = xml(parts, RELS).and_then(tree) {
+            for r in doc.root_element().children() {
+                let target = r.attribute("Target").filter(|_| r.attribute("TargetMode").is_none());
+                let name = target.map(|t| t.trim_start_matches("/word/"));
+                let name = name.filter(|n| n.starts_with("media/") && !n.contains(".."));
+                if let Some((id, name)) = r.attribute("Id").zip(name) {
+                    names.entry(id.to_owned()).or_insert_with(|| format!("word/{name}"));
+                }
+            }
+        }
+        Self {
+            parts: parts.iter().map(|p| (p.0.as_str(), p.1.as_slice())).collect(),
+            names,
+            done: HashMap::new(),
+            pixels: Self::PIXELS,
+            room: Self::ROOM,
+            full: false,
+        }
     }
-    let bytes = &parts.iter().find(|part| part.0 == format!("word/{name}"))?.1;
-    Some(reduced(bytes, 640)?.data)
+    pub(super) fn copy(&mut self, p: Node<'_, '_>) -> std::result::Result<String, Unseen> {
+        let blip = only(p).and_then(|n| n.descendants().find(|n| n.has_tag_name((A, "blip"))));
+        let id = blip.and_then(|n| n.attribute((REL, "embed")));
+        let name = id.and_then(|id| self.names.get(id)).ok_or(Unseen::Kind)?.clone();
+        if !self.done.contains_key(&name) {
+            let made = self.draw(&name);
+            self.done.insert(name.clone(), made);
+        }
+        let data = self.done.get(&name).ok_or(Unseen::Kind)?.as_ref().map_err(|why| *why)?;
+        match self.room.checked_sub(data.len()) {
+            Some(left) => {
+                self.room = left;
+                Ok(data.clone())
+            }
+            None => {
+                self.full = true;
+                Err(Unseen::Room)
+            }
+        }
+    }
+    fn draw(&mut self, name: &str) -> std::result::Result<String, Unseen> {
+        let data = *self.parts.get(name).ok_or(Unseen::Kind)?;
+        // Once one did not fit, only a file that is small itself is worth the work.
+        if data.len() > LARGEST || self.done.len() >= Self::MOST || self.full && data.len() > self.room {
+            return Err(Unseen::Room);
+        }
+        let pixels = pixels(data).ok_or(Unseen::Kind)?;
+        self.pixels = self
+            .pixels
+            .checked_sub(pixels)
+            .filter(|_| pixels <= DENSEST)
+            .ok_or(Unseen::Room)?;
+        Ok(reduced(data, 640).ok_or(Unseen::Kind)?.data)
+    }
 }
 /// Changes only what the person changed. Everything else about the picture keeps its words in the file.
 pub(super) fn patch(p: Node<'_, '_>, src: &str, old: &Picture, new: &Picture) -> Result<String> {
@@ -489,20 +553,45 @@ pub(super) fn small(data: &[u8], width: Option<u64>, description: &str) -> Optio
         ..picture
     })
 }
-fn reduced(data: &[u8], side: u32) -> Option<Picture> {
-    if data.len() > 4 << 20 {
+/// The largest file and the most pixels of one picture that is only shown.
+const LARGEST: usize = 4 << 20;
+const DENSEST: u64 = 50_000_000;
+/// How many pixels a picture has, from its first bytes. Nothing when it is not of a kind that is shown.
+fn pixels(data: &[u8]) -> Option<u64> {
+    let kind = image::guess_format(data).ok()?;
+    if !matches!(kind, image::ImageFormat::Jpeg | image::ImageFormat::Png) {
         return None;
     }
-    let picture = prepare(data).ok()?;
-    let bytes = STANDARD.decode(&picture.data).ok()?;
-    let image = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png).ok()?;
+    let reader = image::ImageReader::with_format(std::io::Cursor::new(data), kind);
+    let (w, h) = reader.into_dimensions().ok()?;
+    Some(u64::from(w) * u64::from(h)).filter(|n| *n > 0)
+}
+fn reduced(data: &[u8], side: u32) -> Option<Picture> {
+    if data.len() > LARGEST || pixels(data)? > DENSEST {
+        return None;
+    }
+    let mut decoded = ff_imaging::decode::decode(data, None).ok()?;
+    let [frame] = &mut decoded.frames[..] else { return None };
+    let (w, h) = (frame.image.width(), frame.image.height());
+    // Made small first, so that turning it and its colours take little time.
+    frame.image = frame.image.thumbnail(w.min(side), h.min(side));
+    finish(&mut decoded).ok()?;
+    let (across, down) = decoded.size();
+    let turned = (across > down) != (w > h) && across != down;
     let mut clean = std::io::Cursor::new(Vec::new());
-    let shown = image.thumbnail(image.width().min(side), image.height().min(side));
-    shown.write_to(&mut clean, image::ImageFormat::Png).ok()?;
+    decoded.image().write_to(&mut clean, image::ImageFormat::Png).ok()?;
     Some(Picture {
         data: STANDARD.encode(clean.into_inner()),
-        ..picture
+        width: if turned { usual(h, w) } else { usual(w, h) },
+        ..Default::default()
     })
+}
+/// The width a picture gets before anybody chooses one.
+fn usual(w: u32, h: u32) -> u32 {
+    (900u64 * u64::from(w) / u64::from(h))
+        .min(480)
+        .min(u64::from(w))
+        .max(48) as u32
 }
 
 fn still(data: &[u8]) -> Result<ff_imaging::Picture> {
@@ -510,9 +599,12 @@ fn still(data: &[u8]) -> Result<ff_imaging::Picture> {
     if decoded.frames.len() != 1 {
         return Err(super::FfError::invalid("Choose a still picture."));
     }
-    ff_imaging::geometry::orient(&mut decoded)?;
-    ff_imaging::metadata::to_srgb(&mut decoded)?;
+    finish(&mut decoded)?;
     Ok(decoded)
+}
+fn finish(decoded: &mut ff_imaging::Picture) -> Result<()> {
+    ff_imaging::geometry::orient(decoded)?;
+    ff_imaging::metadata::to_srgb(decoded)
 }
 
 /// Embed a static, oriented PNG without camera metadata. The page tells the
@@ -537,12 +629,8 @@ pub fn prepare(data: &[u8]) -> Result<Picture> {
         let img = decoded.image().thumbnail(max.min(w), max.min(h));
         img.write_to(&mut bytes, image::ImageFormat::Png).map_err(|_| bad())?;
         if bytes.position() <= 1 << 20 {
-            let width = (900u64 * u64::from(w) / u64::from(h))
-                .min(480)
-                .min(u64::from(w))
-                .max(48) as u32;
             return Ok(Picture {
-                width,
+                width: usual(w, h),
                 description: String::new(),
                 data: STANDARD.encode(bytes.into_inner()),
                 wrap: None,

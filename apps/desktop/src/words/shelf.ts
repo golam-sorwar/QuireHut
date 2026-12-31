@@ -3,7 +3,7 @@ import { asError, call } from '@/lib/bridge';
 import { explain } from '@/lib/format';
 import { fields, numberFormats, sides } from './edges';
 import { directToLook, tableBlock, type Appearance, type Picture } from './layout';
-import { stylingOf, toAppearance } from './restyle';
+import { exact, stylingOf, toAppearance } from './restyle';
 import type { styleLooks } from './looks';
 import type { Block, Edge, Edges, Line, Look, Paper, Review } from './review';
 import type { Piece } from './runs';
@@ -156,13 +156,15 @@ export function portable(
     if (b.list) for (const key of ['indent', 'first'] as const) delete format[key];
     if (!b.runs?.length) {
       const own = b.origin === undefined ? undefined : look?.runs?.[b.origin];
-      next.format = own ? { ...format, ...beyond(own, { ...base(level), ...directToLook(format) }), ...given(b.format) } : format;
+      next.format = own
+        ? { ...format, ...beyond(own, { ...base(level), ...directToLook(format) }), ...given(exact(b.format, own)) }
+        : format;
       return next;
     }
     next.format = format;
     next.runs = b.runs.map((r) => {
       const own = r.origin === undefined ? undefined : look?.runs?.[r.origin];
-      const words = { ...(own ? beyond(own, { ...base(level), ...look?.para }) : {}), ...given(r.format) };
+      const words = { ...(own ? beyond(own, { ...base(level), ...look?.para }) : {}), ...given(exact(r.format, own)) };
       return {
         text: r.text,
         format: words,

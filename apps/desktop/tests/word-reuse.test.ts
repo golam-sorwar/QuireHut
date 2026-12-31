@@ -5,7 +5,7 @@ import { copyReport } from '@/words/copied';
 import { beside } from '@/words/fields';
 import { LOOKS, refill } from '@/words/older';
 import { emptyEdge, emptyLine, plainPaper } from '@/words/paper';
-import { restyled, styleNow } from '@/words/restyle';
+import { restyled, styleNow, toAppearance } from '@/words/restyle';
 import { portable } from '@/words/shelf';
 import WordReview from '@/words/WordReview.vue';
 import type { Block, Edge, Review } from '@/words/review';
@@ -114,6 +114,31 @@ it('finds nothing missing when the copy is the same', () => {
   const doc = { blocks, revision: '', comments: true };
   expect(copyReport(blocks, doc, doc)).toMatchObject({ left: [], changed: [] });
   expect(copyReport(blocks, { ...doc, blocks: blocks.slice(1) }).left).toHaveLength(2);
+});
+
+it('keeps a size with half a point in a template and in a style', () => {
+  expect(toAppearance({ sizePt: 10.5 })).toEqual({ size: 10.5 });
+  const blocks = [line('Body', { source: 0, runs: [{ text: 'Body', origin: 5, format: { size: 10 } }] })];
+  const looks = { of: (b: Block) => ({ para: { sizePt: 11 }, ...(b.source === 0 ? { runs: { 5: { sizePt: 10.5 } } } : {}) }) };
+  const saved = portable(blocks, 'text', undefined, looks, false);
+  expect(saved.blocks[0]!.runs![0]!.format).toEqual({ size: 10.5 });
+});
+
+it('says why a style cannot be changed and why a picture is not shown', async () => {
+  const styles = {
+    normal: { sizePt: 11 },
+    fixed: [1],
+    blocks: [null, { unseen: 'room' as const }, { unseen: 'kind' as const }],
+  };
+  const blocks = [line('Text', { source: 0 }), line('', { source: 1, locked: true }), line('', { source: 2, locked: true })];
+  const { ui, menu } = await open({ blocks, styles });
+  expect(ui.text()).toContain('all pictures together are too large');
+  expect(ui.text()).toContain('of a kind that cannot be shown here');
+  const dialog = await menu('Format', 'Change styles');
+  const options = dialog.get('[aria-label="Style to change"]').findAll('option');
+  expect(options.map((o) => (o.element as HTMLOptionElement).disabled)).toEqual([false, true, ...Array(5).fill(false)]);
+  expect(dialog.text()).toContain('Some styles of this document cannot be changed here');
+  ui.unmount();
 });
 
 it('saves a template without anything of its file and says what could not go along', async () => {

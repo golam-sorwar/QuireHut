@@ -519,6 +519,10 @@ const drawnBy = (b: Block, i: number, inFlow: number) => [
 ];
 function reason(b: Block, i: number) {
   if (b.before !== undefined) return 'Tracked paragraph · Accept or refuse in Review';
+  const unseen = looks.of(b)?.unseen;
+  if (unseen === 'room')
+    return 'This picture is not shown here, because it or all pictures together are too large. The copy keeps it as it is.';
+  if (unseen) return 'This picture is of a kind that cannot be shown here. The copy keeps it as it is.';
   return loaded.value?.blocks[b.source ?? i]?.before !== undefined ? 'Resolved · Read only' : 'Kept as it is';
 }
 /** The dialog begins with the picture whose button was pressed. */

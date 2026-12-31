@@ -175,6 +175,8 @@ export interface BlockLook {
   apart?: boolean;
   /** Something of the block before it, such as a bookmark, goes on here. */
   tied?: boolean;
+  /** It holds a picture that is not shown: the pictures are too large together, or this cannot draw it. */
+  unseen?: 'room' | 'kind';
 }
 export interface PageLook {
   widthPt: number;
@@ -187,6 +189,8 @@ export interface Visuals {
   normal?: Look;
   /** The headings that have a style in this document. */
   headings?: Record<number, Look>;
+  /** The levels whose style cannot be changed here. 0 is the usual text. */
+  fixed?: number[];
   blocks?: (BlockLook | null)[];
   /** The rooms below and above two paragraphs are added. Usually only the larger one counts. */
   added?: boolean;

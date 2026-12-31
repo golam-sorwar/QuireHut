@@ -159,6 +159,7 @@ A **Largest file allowed** that you set is never exceeded. If a picture can't be
 | Tables in a Word copy | Up to 100 rows, 16 columns, 1,000 cells and 524,288 bytes of text | Divide a long table |
 | Word page settings | Paper from 13 to 558 mm wide and high, with at least 20 mm of room for text. 12 lines and 2,000 letters for a header or footer | Choose smaller margins, or shorten the header |
 | Word pictures | Up to eight added pictures in one copy | Save the copy and open it to add more |
+| Pictures of a Word file on the screen | Files up to 4 MB with up to 50 megapixels each. Together 160 megapixels, about six large photos, or fewer with much detail | A line says which ones are not shown. The copy keeps them |
 | Recovery for Word and spreadsheets | Up to 64 drafts together for seven days. A Word draft can use 8,388,608 bytes and a sheet draft 1,048,576 bytes | Save a copy before closing |
 | Notebook backup | Up to 20,000 notes and 20,000 pictures, 134,217,728 bytes of each. Each picture can use up to 8,388,608 bytes | Check which files were left out |
 | Differences sent to a note | Up to 100 exceptions, 1,000 row references, identifiers and differences combined, and 131,072 bytes of text | Filter the list or save CSV exceptions |

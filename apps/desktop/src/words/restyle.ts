@@ -14,7 +14,7 @@ export function toAppearance(look: Look = {}): Appearance {
     underline: look.underline,
     strike: look.strike,
     font: look.font && look.font.length <= 96 && /^[\p{L}\p{N} _-]+$/u.test(look.font) ? look.font : undefined,
-    size: look.sizePt === undefined ? undefined : within(Math.round(look.sizePt), 6, 96),
+    size: look.sizePt === undefined ? undefined : within(Math.round(look.sizePt * 2) / 2, 6, 96),
     color: /^#?[0-9a-f]{6}$/i.test(look.color ?? '') ? look.color!.replace('#', '').toUpperCase() : undefined,
     align: (['left', 'right', 'center', 'both'] as const).find((a) => a === look.align),
     spacing: within(line, 120, 960),
@@ -25,6 +25,11 @@ export function toAppearance(look: Look = {}): Appearance {
     after: twips(look.spaceAfterPt, 0, 1440),
   };
   return Object.fromEntries(Object.entries(all).filter(([, v]) => v !== undefined));
+}
+/** What a paragraph or its words say themselves. A size there has whole points only, and `look` knows the half of 10.5. */
+export function exact(format: Appearance = {}, look?: Look): Appearance {
+  const size = toAppearance(look).size;
+  return size !== undefined && format.size === Math.floor(size) ? { ...format, size } : format;
 }
 /** The styles that can be changed here, by heading level. */
 export const levels = [0, 1, 2, 3, 4, 5, 6] as const;

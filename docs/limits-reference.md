@@ -96,6 +96,7 @@ The reviewed scan table uses `apps/desktop/src/lib/review.ts` and the shared tra
 | 8,000 letters per picture and 5,000 pictures for the search in notes | safety measure | `crates/broker/src/notebook/seen.rs` `LETTERS`, `PICTURES` | The oldest pictures are forgotten first. Open the note again to have them read |
 | 12 lines and 2,000 letters in a header or footer | safety measure | `crates/convert/src/words/edges.rs` `LINES`, `LETTERS` | Shorten the text. A longer one in a file is kept as it is |
 | 7 cm height for a new picture in a header or footer, and 12 pictures of the file shown while writing | safety measure | `crates/convert/src/words/edges.rs` `TALL`, `SHOWN` | Choose a smaller size. Pictures that are not shown stay in the file |
+| Pictures of a Word file shown while writing: 4 MiB and 50 megapixels each, 500 files and 160 megapixels together, and 6 MiB of small copies | safety measure | `crates/convert/src/words/picture.rs` `LARGEST`, `DENSEST`, `MOST`, `PIXELS`, `ROOM` | Pictures that are not shown stay in the file and in the copy |
 | Eight pictures added per Word copy | safety measure | `crates/convert/src/words.rs` `pictures > 8` | Open the saved copy to add more |
 | 200 undo steps in the Word editor | display | `apps/desktop/src/words/editor.ts` `back.value.slice(-199)` | Save intermediate copies |
 | Pasted text up to 2,000,000 UTF-16 units and 10,000 rows | safety measure | `apps/desktop/src/words/clean.ts` `text.length > 2_000_000` and `rows.length <= 10_000` | Paste in parts |
