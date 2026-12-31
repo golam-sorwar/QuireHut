@@ -63,6 +63,62 @@ impl SavedSize {
     }
 }
 
+/// A photo look kept under a name.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SavedLook {
+    pub name: String,
+    pub adjust: ff_core::Adjust,
+}
+impl SavedLook {
+    fn fits(&self) -> bool {
+        let named =
+            !self.name.trim().is_empty() && self.name.chars().count() <= 80 && !self.name.chars().any(char::is_control);
+        named && adjust_fits(&self.adjust)
+    }
+}
+
+fn adjust_fits(a: &ff_core::Adjust) -> bool {
+    [
+        a.exposure,
+        a.brightness,
+        a.contrast,
+        a.saturation,
+        a.vibrance,
+        a.temperature,
+        a.tint,
+        a.black,
+        a.gamma.unwrap_or(1.0),
+        a.blur,
+        a.sharpen,
+        a.denoise,
+        a.highlights,
+        a.shadows,
+        a.whites,
+        a.blacks,
+        a.clarity,
+        a.vignette,
+        a.fade,
+        a.grain,
+    ]
+    .into_iter()
+    .all(f32::is_finite)
+        && a.white.unwrap_or(255.0).is_finite()
+        && [
+            a.curve.as_slice(),
+            a.curve_red.as_slice(),
+            a.curve_green.as_slice(),
+            a.curve_blue.as_slice(),
+        ]
+        .into_iter()
+        .all(|c| {
+            c.len() <= 64
+                && c.iter().all(|p| {
+                    p.x.is_finite() && p.y.is_finite() && (0.0..=1.0).contains(&p.x) && (0.0..=1.0).contains(&p.y)
+                })
+        })
+}
+
 /// A way of printing kept under a name. Pages, copies and the printer are chosen each time.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export)]
@@ -196,6 +252,9 @@ pub struct Settings {
     pub ocr_languages: Vec<String>,
     /// Picture sizes kept under a name.
     pub sizes: Vec<SavedSize>,
+    /// Photo looks kept under a name.
+    #[serde(default)]
+    pub looks: Vec<SavedLook>,
     /// Ways of printing kept under a name.
     pub prints: Vec<SavedPrint>,
     pub ocr_favourites: Vec<String>,
@@ -272,6 +331,7 @@ impl Default for Settings {
             sidebar_collapsed: false,
             ocr_languages: vec!["eng".into()],
             sizes: vec![],
+            looks: vec![],
             prints: vec![],
             ocr_favourites: vec![],
             ocr_recent: vec![],
@@ -368,6 +428,8 @@ impl Settings {
             && self.shortcuts.len() <= 100
             && self.sizes.len() <= 100
             && self.sizes.iter().all(SavedSize::fits)
+            && self.looks.len() <= 100
+            && self.looks.iter().all(SavedLook::fits)
             && self.clip_email.fits()
             && self.clip_messaging.fits()
             && self.markdown.fits()
@@ -685,4 +747,26 @@ fn saved_webp_sizes_keep_lossless_separate_from_a_byte_limit() {
     mixed["maxBytes"] = 40000.into();
     assert!(!serde_json::from_value::<SavedSize>(mixed).unwrap().fits());
     assert!(serde_json::from_value::<SavedSize>(old).unwrap().fits());
+}
+
+#[test]
+fn saved_looks_round_trip_after_restart() {
+    let mut s = Settings::default();
+    s.looks.push(SavedLook {
+        name: "My warm look".into(),
+        adjust: ff_core::Adjust {
+            temperature: 22.0,
+            contrast: 8.0,
+            ..Default::default()
+        },
+    });
+    assert!(s.check().is_ok());
+    let json = serde_json::to_string(&s).unwrap();
+    let back: Settings = serde_json::from_str(&json).unwrap();
+    assert_eq!(back.looks.len(), 1);
+    assert_eq!(back.looks[0].name, "My warm look");
+    assert_eq!(back.looks[0].adjust.temperature, 22.0);
+
+    let old: Settings = serde_json::from_str(r#"{"language":"en"}"#).unwrap();
+    assert!(old.looks.is_empty());
 }

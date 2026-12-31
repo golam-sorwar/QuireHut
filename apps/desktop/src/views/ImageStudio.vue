@@ -44,11 +44,14 @@ import { hint, useShortcuts, useVisible } from '@/lib/shortcuts';
 import { handoff, identify, imageEdits, notify, report, saveSettings, settings, showBatch, type Tab } from '@/lib/store';
 import * as studio from '@/lib/studio';
 import type { Panel, SizeUnit, Studio } from '@/lib/studio';
+import { builtInLooks, mixAdjust, previewFilter, type PhotoLook } from '@/lib/looks';
+import type { Adjust } from '@/bindings/Adjust';
 const props = defineProps<{ tab: Extract<Tab, { kind: 'document' }> }>();
 const info = props.tab.session.info as ImageInfo & { type: 'image' },
   session = props.tab.session.session;
 const panels: { id: Panel; label: string; icon: IconName }[] = [
   { id: 'adjust', label: 'Adjust', icon: 'sliders' },
+  { id: 'looks', label: 'Looks', icon: 'contrast' },
   { id: 'crop', label: 'Crop', icon: 'crop' },
   { id: 'rotate', label: 'Rotate', icon: 'rotate' },
   { id: 'cutout', label: 'Background', icon: 'cutout' },
@@ -328,6 +331,13 @@ async function preview() {
         c.getContext('2d')?.putImageData(new ImageData(p.data, p.width, p.height), 0, 0);
         shown.value = peek ? [p.width, p.height] : size;
         previewFault.value = '';
+        if (!lookThumb.value && !peek) {
+          try {
+            lookThumb.value = c.toDataURL('image/jpeg', 0.72);
+          } catch {
+            /* ignore */
+          }
+        }
       }
     } catch (e) {
       if (peeking.value === peek) {
@@ -708,6 +718,118 @@ async function toggleAuto() {
   } finally {
     autoBusy.value = false;
   }
+}
+
+// Looks
+const lookThumb = ref('');
+const lookId = ref<string | null>(null);
+const lookStrength = ref(100);
+const lookBase = ref<Required<Adjust> | null>(null);
+const lookName = ref('');
+const renamingLook = ref<string | null>(null);
+const renameLookName = ref('');
+function cloneAdjust(a: Required<Adjust>): Required<Adjust> {
+  return {
+    ...a,
+    curve: a.curve.map((p) => ({ ...p })),
+    curveRed: a.curveRed.map((p) => ({ ...p })),
+    curveGreen: a.curveGreen.map((p) => ({ ...p })),
+    curveBlue: a.curveBlue.map((p) => ({ ...p })),
+  };
+}
+const ownLooks = computed<PhotoLook[]>(() =>
+  (settings.looks ?? []).map((l) => ({
+    id: `own:${l.name}`,
+    name: l.name,
+    adjust: {
+      ...studio.neutral,
+      ...l.adjust,
+      curve: (l.adjust.curve ?? []).map((p) => ({ ...p })),
+      curveRed: (l.adjust.curveRed ?? []).map((p) => ({ ...p })),
+      curveGreen: (l.adjust.curveGreen ?? []).map((p) => ({ ...p })),
+      curveBlue: (l.adjust.curveBlue ?? []).map((p) => ({ ...p })),
+    } as Required<Adjust>,
+  })),
+);
+function lookById(id: string | null): PhotoLook | undefined {
+  if (!id) return undefined;
+  return builtInLooks.find((l) => l.id === id) ?? ownLooks.value.find((l) => l.id === id);
+}
+function applyLook(id: string) {
+  const look = lookById(id);
+  if (!look) return;
+  if (lookId.value === id) {
+    clearLook();
+    return;
+  }
+  if (!lookBase.value) lookBase.value = cloneAdjust(s.adjust);
+  lookId.value = id;
+  lookStrength.value = 100;
+  s.adjust = mixAdjust(lookBase.value, look.adjust, lookStrength.value);
+}
+function setLookStrength(v: number) {
+  lookStrength.value = v;
+  const look = lookById(lookId.value);
+  if (!look || !lookBase.value) return;
+  s.adjust = mixAdjust(lookBase.value, look.adjust, v);
+}
+function clearLook() {
+  if (lookBase.value) s.adjust = cloneAdjust(lookBase.value);
+  lookId.value = null;
+  lookBase.value = null;
+  lookStrength.value = 100;
+}
+function resetAdjust() {
+  s.adjust = { ...studio.neutral };
+  autoBefore.value = null;
+  lookId.value = null;
+  lookBase.value = null;
+  lookStrength.value = 100;
+}
+async function saveLook() {
+  const name = lookName.value.trim().slice(0, 80);
+  if (!name) return;
+  const looks = [...(settings.looks ?? [])];
+  const next = { name, adjust: cloneAdjust(s.adjust) as unknown as Adjust };
+  const at = looks.findIndex((l) => l.name.toLowerCase() === name.toLowerCase());
+  if (at >= 0) looks[at] = next;
+  else looks.push(next);
+  if (looks.length > 100) looks.splice(0, looks.length - 100);
+  settings.looks = looks;
+  lookName.value = '';
+  await saveSettings({ looks: settings.looks });
+}
+async function deleteLook(name: string) {
+  settings.looks = (settings.looks ?? []).filter((l) => l.name !== name);
+  if (lookId.value === `own:${name}`) {
+    lookId.value = null;
+    lookBase.value = null;
+    lookStrength.value = 100;
+  }
+  await saveSettings({ looks: settings.looks });
+}
+function startRenameLook(name: string) {
+  renamingLook.value = name;
+  renameLookName.value = name;
+}
+async function renameLook(oldName: string) {
+  const name = renameLookName.value.trim().slice(0, 80);
+  if (!name) {
+    renamingLook.value = null;
+    return;
+  }
+  const looks = [...(settings.looks ?? [])];
+  const conflict = looks.find((l) => l.name.toLowerCase() === name.toLowerCase() && l.name !== oldName);
+  if (conflict) {
+    renamingLook.value = null;
+    renameLookName.value = '';
+    return;
+  }
+  settings.looks = looks.map((l) => (l.name === oldName ? { ...l, name } : l));
+  if (lookId.value === `own:${oldName}`) lookId.value = `own:${name}`;
+  renamingLook.value = null;
+  renameLookName.value = '';
+  await saveSettings({ looks: settings.looks });
 }
 
 // Tone curves
@@ -1623,16 +1745,7 @@ useShortcuts({
               <button type="button" class="btn" :disabled="autoBusy" @click="toggleAuto">
                 {{ autoBefore ? 'Undo Auto' : autoBusy ? 'Working…' : 'Auto' }}
               </button>
-              <button
-                type="button"
-                class="link"
-                @click="
-                  s.adjust = { ...studio.neutral };
-                  autoBefore = null;
-                "
-              >
-                Reset
-              </button>
+              <button type="button" class="link" @click="resetAdjust">Reset</button>
             </div>
           </div>
 
@@ -1699,6 +1812,103 @@ useShortcuts({
               </div>
             </div>
           </details>
+        </template>
+        <template v-else-if="panel === 'looks'">
+          <h2>Looks</h2>
+          <p class="muted">Pick a look, then set how strong it is.</p>
+          <div class="looks" role="listbox" aria-label="Looks">
+            <button
+              v-for="l in builtInLooks"
+              :key="l.id"
+              type="button"
+              role="option"
+              class="look-card"
+              :aria-selected="lookId === l.id"
+              :class="{ active: lookId === l.id }"
+              @click="applyLook(l.id)"
+            >
+              <span class="look-thumb">
+                <img v-if="lookThumb" :src="lookThumb" alt="" loading="lazy" :style="{ filter: previewFilter(l.adjust) }" />
+                <span v-else class="look-empty" aria-hidden="true"></span>
+              </span>
+              <span class="look-name">{{ l.name }}</span>
+            </button>
+          </div>
+          <SliderField
+            v-if="lookId && lookBase"
+            :model-value="lookStrength"
+            label="Strength"
+            :min="0"
+            :max="100"
+            :step="1"
+            unit="%"
+            :rest="100"
+            @update:model-value="setLookStrength"
+          />
+          <button v-if="lookId" type="button" class="link start" @click="clearLook">No look</button>
+
+          <div class="field own-looks">
+            <span class="label">Your looks</span>
+            <div v-if="ownLooks.length" class="looks" role="listbox" aria-label="Your looks">
+              <div v-for="l in ownLooks" :key="l.id" class="look-own">
+                <button
+                  type="button"
+                  role="option"
+                  class="look-card"
+                  :aria-selected="lookId === l.id"
+                  :class="{ active: lookId === l.id }"
+                  @click="applyLook(l.id)"
+                >
+                  <span class="look-thumb">
+                    <img v-if="lookThumb" :src="lookThumb" alt="" loading="lazy" :style="{ filter: previewFilter(l.adjust) }" />
+                    <span v-else class="look-empty" aria-hidden="true"></span>
+                  </span>
+                  <span class="look-name">{{ l.name }}</span>
+                </button>
+                <div class="look-actions">
+                  <button
+                    type="button"
+                    class="icon-btn"
+                    :aria-label="`Rename ${l.name}`"
+                    title="Rename"
+                    @click="startRenameLook(l.name)"
+                  >
+                    <AppIcon name="pen" :size="14" />
+                  </button>
+                  <button
+                    type="button"
+                    class="icon-btn"
+                    :aria-label="`Delete ${l.name}`"
+                    title="Delete"
+                    @click="deleteLook(l.name).catch(report)"
+                  >
+                    <AppIcon name="trash" :size="14" />
+                  </button>
+                </div>
+              </div>
+            </div>
+            <p v-else class="muted">No saved looks yet.</p>
+            <form v-if="renamingLook" class="row" @submit.prevent="renameLook(renamingLook).catch(report)">
+              <input
+                v-model="renameLookName"
+                class="input grow"
+                aria-label="New name for this look"
+                placeholder="Name"
+                maxlength="80"
+              />
+              <button class="btn" :disabled="!renameLookName.trim()">Save</button>
+            </form>
+            <form class="row" @submit.prevent="saveLook().catch(report)">
+              <input
+                v-model="lookName"
+                class="input grow"
+                aria-label="Name for this look"
+                placeholder="Name this look"
+                maxlength="80"
+              />
+              <button class="btn" :disabled="!lookName.trim()">Save as my look</button>
+            </form>
+          </div>
         </template>
         <template v-else-if="panel === 'mark'">
           <h2>Mark up</h2>
@@ -2405,6 +2615,76 @@ footer {
 }
 .gap {
   gap: 8px;
+}
+
+.looks {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.look-card {
+  display: grid;
+  gap: 4px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--paper);
+  cursor: pointer;
+  text-align: left;
+  overflow: hidden;
+  min-width: 0;
+}
+.look-card:hover {
+  border-color: var(--ink-muted);
+}
+.look-card:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 1px;
+}
+.look-card.active {
+  border-color: var(--accent, #2f6fde);
+  box-shadow: 0 0 0 1px var(--accent, #2f6fde);
+}
+.look-thumb {
+  display: block;
+  aspect-ratio: 4 / 3;
+  background: var(--bg, #e9e9e9);
+  overflow: hidden;
+}
+.look-thumb img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.look-empty {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.look-name {
+  padding: 0 6px 6px;
+  font-size: 11px;
+  color: var(--ink);
+  line-height: 1.2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.look-own {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.look-actions {
+  display: flex;
+  gap: 2px;
+  justify-content: flex-end;
+}
+.own-looks {
+  margin-top: 8px;
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
 }
 
 @media (max-height: 480px) {

@@ -7,6 +7,7 @@ import type { MarkdownView } from "./MarkdownView";
 import type { Motion } from "./Motion";
 import type { OcrProfile } from "./OcrProfile";
 import type { Resource } from "./Resource";
+import type { SavedLook } from "./SavedLook";
 import type { SavedPrint } from "./SavedPrint";
 import type { SavedSize } from "./SavedSize";
 import type { SavedSpaceReading } from "./SavedSpaceReading";
@@ -37,6 +38,10 @@ ocrLanguages: Array<string>,
  * Picture sizes kept under a name.
  */
 sizes: Array<SavedSize>, 
+/**
+ * Photo looks kept under a name.
+ */
+looks: Array<SavedLook>, 
 /**
  * Ways of printing kept under a name.
  */

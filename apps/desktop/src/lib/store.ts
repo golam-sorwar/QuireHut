@@ -51,6 +51,7 @@ const defaults: Settings = {
   sidebarCollapsed: false,
   ocrLanguages: ['eng'],
   sizes: [],
+  looks: [],
   prints: [],
   ocrFavourites: [],
   ocrRecent: [],

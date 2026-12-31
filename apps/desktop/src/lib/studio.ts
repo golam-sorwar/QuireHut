@@ -14,7 +14,7 @@ import type { ResizeMode } from '@/bindings/ResizeMode';
 import type { ScanLook } from '@/bindings/ScanLook';
 import type { ShapeKind } from '@/bindings/ShapeKind';
 
-export type Panel = 'page' | 'resize' | 'crop' | 'cutout' | 'rotate' | 'adjust' | 'mark' | 'export';
+export type Panel = 'page' | 'resize' | 'crop' | 'cutout' | 'rotate' | 'adjust' | 'looks' | 'mark' | 'export';
 export type SizeUnit = 'px' | '%' | 'mm' | 'cm' | 'in';
 export interface Label {
   text: string;
