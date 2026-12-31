@@ -3,6 +3,7 @@ use crate::{
     command::{Command, Compared, ComparedSide, Event, Grant, RecipeList, Reply, Saved, ScratchPlace},
     history::{self, History, Visit},
     markdown::{self, Papers},
+    notebook_watch::{self, Watched},
     places::ReadingStore,
     recovery::{self, Recovery, Review, Side},
     settings::{self, read, write, Settings},
@@ -17,7 +18,7 @@ use ff_export::{files, is_one_of, publish, Identity, Outcome};
 use ff_jobs::{
     id, profile,
     transfer::{self, From as Origin},
-    viewer::{reads_whole_files, Doc},
+    viewer::{reads_whole_files, Doc, Tasks},
     Item, Notes, Program, Queue, Scanning, Target, Transfers, Viewer,
 };
 use serde_json::{json, Value};
@@ -119,6 +120,9 @@ pub struct Broker {
     // A cancelled sheet must not interrupt a document preview or comparison.
     samples: Viewer,
     sample_job: Mutex<Option<(String, bool)>>,
+    /// Work that a page can give up while it runs.
+    tasks: Tasks,
+    pub(crate) notebook_watch: Watched,
     sheets: Viewer,
     /// Held while the reminders are written. Knows the ids that notes had before they got one of their own.
     pub(crate) reminder_write: Mutex<HashMap<String, String>>,
@@ -368,6 +372,8 @@ impl Broker {
             comparisons: Mutex::default(),
             samples: viewer(&scratch),
             sample_job: Mutex::new(None),
+            tasks: Tasks::new(program.clone(), scratch.clone()),
+            notebook_watch: Watched::default(),
             sheets: viewer(&scratch),
             reminder_write: Mutex::default(),
             notebook: Default::default(),
@@ -413,6 +419,8 @@ impl Broker {
         let w = Arc::downgrade(&b);
         std::thread::spawn(move || watch::run(w));
         let w = Arc::downgrade(&b);
+        std::thread::spawn(move || notebook_watch::run(w));
+        let w = Arc::downgrade(&b);
         std::thread::spawn(move || markdown::watch(w));
         let w = Arc::downgrade(&b);
         std::thread::spawn(move || loop {
@@ -435,6 +443,7 @@ impl Broker {
                     for w in b.comparisons.lock().unwrap_or_else(|e| e.into_inner()).running.values() {
                         w.tend(Duration::MAX);
                     }
+                    b.tasks.tend(if empty { rest } else { idle });
                     for v in [&b.thumbs, &b.checks, &b.compares, &b.sheets, &b.samples, &b.reader] {
                         v.tend(if empty { rest } else { idle });
                     }
@@ -2081,7 +2090,10 @@ impl Broker {
             self.check_ending(kind, params, grant)?;
         }
         match c {
-            Command::Notebook { ask } => self.notebook(*ask),
+            Command::Notebook { ask } => {
+                self.notebook_watch.begin();
+                self.notebook(*ask)
+            }
             Command::Reminders { ask } => self.reminders(*ask),
             Command::LinkedData { ask } => self.linked_data(*ask),
             Command::LastTabs { ask } => self.last_tabs(ask),
@@ -2233,6 +2245,10 @@ impl Broker {
                         jobs.cancelled.push_back(key.to_owned());
                     }
                     return done();
+                }
+                if kind == "devtools.cancel" {
+                    let task = params["task"].as_str().unwrap_or_default();
+                    return Ok(Reply::Json(json!(self.tasks.cancel(task))));
                 }
                 if kind == "sheet.new" {
                     if !handles.is_empty() || save_grant.is_some() {
@@ -2457,13 +2473,20 @@ impl Broker {
                 };
                 let whole = kind != "table.preview" && params["preview"] != true;
                 let comparison = matches!(kind.as_str(), "data.reconcile" | "data.page" | "data.export");
+                // Each of these has a worker of its own while it runs, so that giving it up stops nothing else.
+                let task = matches!(kind.as_str(), "devtools.convert" | "devtools.logPage")
+                    .then(|| params.as_object_mut().and_then(|v| v.remove("task")))
+                    .flatten()
+                    .and_then(|v| v.as_str().map(str::to_owned));
                 let ask = Ask::RunTool {
                     kind,
                     inputs,
                     params,
                     out: staged.clone(),
                 };
-                let mut result = if comparison {
+                let mut result = if let Some(task) = &task {
+                    self.tasks.ask(task, ask)
+                } else if comparison {
                     self.comparison(ask)
                 } else {
                     worker.ask(None, ask)
@@ -2525,6 +2548,9 @@ impl Broker {
                                 .into();
                         } else {
                             publish(tmp, dir, &name, conflict, &guards)?;
+                        }
+                        if new_workbook {
+                            val["copy"] = json!(self.add(vec![to.clone()]).pop());
                         }
                         self.history.add(&[to], Visit::Saved);
                         Ok(())
@@ -4362,6 +4388,7 @@ impl Broker {
                 self.compares.release();
                 self.sheets.release();
                 self.samples.release();
+                self.tasks.release();
                 self.reader.release();
                 let edited = {
                     let tables = self.tables.lock().unwrap_or_else(|e| e.into_inner());
@@ -4407,6 +4434,7 @@ impl Broker {
                 self.compares.release();
                 self.sheets.release();
                 self.samples.release();
+                self.tasks.release();
                 self.reader.release();
                 for w in self.tables.lock().unwrap_or_else(|e| e.into_inner()).values() {
                     w.tend(Duration::ZERO);
@@ -4458,6 +4486,7 @@ impl Broker {
         }
         self.sheets.end();
         self.samples.end();
+        self.tasks.end();
         self.reader.end();
         for d in self.scratches() {
             let _ = fs::remove_dir_all(&d);

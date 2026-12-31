@@ -7,6 +7,7 @@ mod last_tabs;
 mod linked_data;
 mod local;
 mod markdown;
+mod notebook_watch;
 mod places;
 mod print;
 mod publish;

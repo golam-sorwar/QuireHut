@@ -8,8 +8,56 @@ const mappings = {
   'C#': ['string', 'bool', 'long', 'double', 'object[]', 'object', 'object'],
   Java: ['String', 'Boolean', 'Long', 'Double', 'Object[]', 'Object', 'Object'],
   Kotlin: ['String', 'Boolean', 'Long', 'Double', 'List<Any?>', 'Map<String, Any?>', 'Any'],
-  Swift: ['String', 'Bool', 'Int64', 'Double', '', '', ''],
+  Swift: ['String', 'Bool', 'Int64', 'Double', '[JSONValue]', '[String: JSONValue]', 'JSONValue'],
 };
+/** Untyped values that keep the digits of a number as they were written. */
+const asWritten: Record<string, string> = {
+  Go: 'json.RawMessage',
+  Rust: 'Box<serde_json::value::RawValue>',
+  Kotlin: 'com.google.gson.JsonElement',
+};
+/** Swift has no type of its own for any JSON value. Whole numbers stay whole, and a Decimal holds 38 digits. */
+const swiftValue = `enum JSONValue: Codable {
+    case null
+    case bool(Bool)
+    case integer(Int64)
+    case number(Decimal)
+    case string(String)
+    case array([JSONValue])
+    case object([String: JSONValue])
+
+    init(from decoder: Decoder) throws {
+        let value = try decoder.singleValueContainer()
+        if value.decodeNil() {
+            self = .null
+        } else if let item = try? value.decode(Bool.self) {
+            self = .bool(item)
+        } else if let item = try? value.decode(Int64.self) {
+            self = .integer(item)
+        } else if let item = try? value.decode(Decimal.self) {
+            self = .number(item)
+        } else if let item = try? value.decode(String.self) {
+            self = .string(item)
+        } else if let item = try? value.decode([JSONValue].self) {
+            self = .array(item)
+        } else {
+            self = .object(try value.decode([String: JSONValue].self))
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var value = encoder.singleValueContainer()
+        switch self {
+        case .null: try value.encodeNil()
+        case .bool(let item): try value.encode(item)
+        case .integer(let item): try value.encode(item)
+        case .number(let item): try value.encode(item)
+        case .string(let item): try value.encode(item)
+        case .array(let item): try value.encode(item)
+        case .object(let item): try value.encode(item)
+        }
+    }
+}`;
 export const languages = ['TypeScript', 'Dart', 'PHP', 'SQL INSERT', 'JSON Schema', ...Object.keys(mappings)];
 
 // Only integer tokens take this path. Avoid constructing a BigInt from an unbounded input.
@@ -32,7 +80,7 @@ export function model(root: JsonNode, o: Options) {
   if (
     !/^[A-Z][A-Za-z0-9_]{0,80}$/.test(name) ||
     (t === 'Python' && /^(None|True|False)$/.test(name)) ||
-    (t === 'Swift' && name === 'CodingKey') ||
+    (t === 'Swift' && /^(CodingKey|JSONValue|Decimal|Decoder|Encoder)$/.test(name)) ||
     /^(String|Int|Int64|Bool|Boolean|Double|Long|Object|List|Map|Any|Self|Type|Codable|Optional|CodingKeys|Vec|Option|Serialize|Deserialize|System)$/.test(
       name,
     )
@@ -40,15 +88,30 @@ export function model(root: JsonNode, o: Options) {
     throw Error('Choose a distinct model name starting with a capital letter.');
   const types = mappings[t as keyof typeof mappings];
   // Go and Gson decode untyped numbers as doubles. serde_json can also fall back to a double beyond 64 bits.
-  function checkUntyped(value: JsonNode) {
-    if (t !== 'Rust' && t !== 'Go' && t !== 'Kotlin') return;
-    if (value.kind === 'array') value.items.forEach(checkUntyped);
-    else if (value.kind === 'object') value.entries.forEach(([, child]) => checkUntyped(child));
-    else if (value.kind === 'number' && /^-?\d{16,}$/.test(value.text)) {
-      const range = integerRange(value.text);
-      if (range === 'large' || (t !== 'Rust' && range === 'int64'))
-        throw Error('An untyped value could round a large integer. Use nested models or choose a narrower sample.');
+  function rounds(value: JsonNode): boolean {
+    if (value.kind === 'array') return value.items.some(rounds);
+    if (value.kind === 'object') return value.entries.some(([, child]) => rounds(child));
+    if (value.kind !== 'number' || !/^-?\d{16,}$/.test(value.text)) return false;
+    const range = integerRange(value.text);
+    return range === 'large' || (t !== 'Rust' && range === 'int64');
+  }
+  const tooLong = (value: JsonNode): boolean => {
+    if (value.kind === 'array') return value.items.some(tooLong);
+    if (value.kind === 'object') return value.entries.some(([, child]) => tooLong(child));
+    return value.kind === 'number' && /^-?\d{39,}$/.test(value.text);
+  };
+  let helper = false;
+  /** The usual untyped name, or one that keeps the digits as written where the usual one would round them. */
+  function untyped(values: JsonNode[], usual: string) {
+    if (t === 'Swift') {
+      if (values.some(tooLong)) throw Error('An integer has more than 38 digits. Choose Python or Java.');
+      helper = true;
+      return usual;
     }
+    const exact = asWritten[t];
+    if (!exact || !values.some(rounds)) return usual;
+    helper = true;
+    return exact;
   }
   let budget = 250000;
   function record(nodes: JsonNode[], name: string, depth: number): string {
@@ -68,10 +131,7 @@ export function model(root: JsonNode, o: Options) {
       if (level > 16 || child.length > 160) throw Error('Shorten the model name or select a smaller subtree.');
       const values = samples.filter((v) => v.kind !== 'null');
       const first = values[0];
-      if (!first || values.some((v) => v.kind !== first.kind)) {
-        values.forEach(checkUntyped);
-        return types[6]!;
-      }
+      if (!first || values.some((v) => v.kind !== first.kind)) return untyped(values, types[6]!);
       if (first.kind === 'string') return types[0]!;
       if (first.kind === 'boolean') return types[1]!;
       if (first.kind === 'number') {
@@ -95,16 +155,12 @@ export function model(root: JsonNode, o: Options) {
         return types[decimal ? 3 : 2]!;
       }
       if (first.kind === 'object') {
-        if (!o.nested || !values.some((v) => v.kind === 'object' && v.entries.length)) {
-          values.forEach(checkUntyped);
-          return types[5]!;
-        }
+        if (!o.nested || !values.some((v) => v.kind === 'object' && v.entries.length)) return untyped(values, types[5]!);
         children.push(record(values, child, level));
         return child;
       }
       const items = values.flatMap((v) => (v.kind === 'array' ? v.items : []));
       let item = infer(items, child, level + 1);
-      if (!item) return '';
       if (items.some((v) => v.kind === 'null')) item = optional(item, t);
       if (t === 'Go') return '[]' + item;
       if (t === 'Rust') return `Vec<${item}>`;
@@ -113,12 +169,15 @@ export function model(root: JsonNode, o: Options) {
       if (t === 'Kotlin') return `List<${item}>`;
       return item + '[]';
     }
-    const used = new Set([name, 'field', 'CodingKeys']);
+    // Kotlin makes one getter name from a field name, whatever the case of its first letter. Every object has getClass.
+    const taken = (id: string) => (t === 'Kotlin' ? id[0]!.toUpperCase() + id.slice(1) : id);
+    const used = new Set([name, 'field', 'CodingKeys', 'Class'].map(taken));
+    let slots = 2 + Math.ceil(fields.length / 32);
     const keys: string[] = [];
     const lines = fields.map(([key, samples], i) => {
-      if (key.length > 256 || /[\x00-\x1f\u2028\u2029]/.test(key)) throw Error('Use short keys without control characters.');
+      if (key.length > 256 || /[\x00-\x1f\u2028\u2029]|\p{Cs}/u.test(key))
+        throw Error('Use short keys without control characters.');
       let type = infer(samples, childName(name, key, i), depth + 1);
-      if (!type) throw Error('Swift needs a known type for every field and array item. Check nested models and mixed values.');
       if (samples.length < nodes.length || samples.some((v) => v.kind === 'null')) type = optional(type, t);
       let id = key.replace(/[^a-zA-Z0-9_]/g, '_');
       if (
@@ -127,7 +186,7 @@ export function model(root: JsonNode, o: Options) {
         (t === 'Java' && /^(goto|instanceof|native|strictfp|synchronized|transient|volatile)$/.test(id)) ||
         (t === 'Kotlin' && /^(fun|typealias|typeof|when)$/.test(id)) ||
         (t === 'Swift' &&
-          /^(associatedtype|deinit|fallthrough|fileprivate|guard|internal|nil|precedencegroup|repeat|rethrows|subscript|typealias)$/.test(
+          /^(Protocol|Type|associatedtype|deinit|fallthrough|fileprivate|guard|internal|nil|precedencegroup|repeat|rethrows|subscript|typealias)$/.test(
             id,
           )) ||
         /^(field|None|True|False|Self|Any|str|bool|float|list|dict|try|except|raise|lambda|yield|finally|and|or|not|then|while|elif|pass|assert|global|del|break|continue|with|nonlocal|do|defer|switch|where|inout|init|throws|throw|catch|protocol|extension|operator|mut|mod|use|crate|dyn|impl|pub|const|loop|move|unsafe|extern|fn|override|interface|extends|implements|abstract|protected|long|double|byte|short|char|void|boolean|class|type|from|object|private|var|self|int|return|is|func|let|struct|static|def|in|for|as|new|import|true|false|null|public|final|if|else|this|case|default|package|switch|enum|trait|ref|super|val|async|await)$/.test(
@@ -136,13 +195,18 @@ export function model(root: JsonNode, o: Options) {
       )
         id = 'field_' + id;
       if (t === 'Go' || t === 'C#') id = id[0]!.toUpperCase() + id.slice(1);
-      if (used.has(id)) id += '_' + i;
-      while (used.has(id)) id += '_';
-      used.add(id);
+      // A property of this name would hide the method that every C# object has.
+      if (t === 'C#' && /^(Equals|Finalize|GetHashCode|GetType|MemberwiseClone|ReferenceEquals|ToString)$/.test(id))
+        id = 'Field_' + id;
+      if (used.has(taken(id))) id += '_' + i;
+      while (used.has(taken(id))) id += '_';
+      used.add(taken(id));
+      slots += type === 'Long' || type === 'Double' ? 2 : 1;
       const raw = JSON.stringify(key);
       if (t === 'Python') return '    ' + id + ': ' + type + ' = field(metadata={"json": ' + raw + '})';
       if (t === 'Go') {
-        if (!/^[a-zA-Z0-9_ .-]+$/.test(key) || key === '-') throw Error('This key cannot be represented in a Go JSON tag.');
+        if (!/^[\p{L}\p{Nd}!#$%&()*+\-./:;<=>?@[\]^_{|}~ ]+$/u.test(key) || key === '-')
+          throw Error('This key cannot be represented in a Go JSON tag.');
         return '    ' + id + ' ' + type + ' \x60json:' + raw + '\x60';
       }
       if (t === 'Rust') return '    #[serde(rename = ' + raw + ')]\n    pub ' + id + ': ' + type + ',';
@@ -169,6 +233,9 @@ export function model(root: JsonNode, o: Options) {
           ':\n' +
           body,
       );
+    // A constructor of the Java virtual machine has 255 places. A long or a double takes two.
+    if (t === 'Kotlin' && slots > 255)
+      throw Error('A Kotlin data class cannot hold this many fields. Choose Java or a smaller subtree.');
     if (t === 'Kotlin') return append('data class ' + name + '(\n' + lines.join(',\n') + '\n)');
     if (t === 'Java') {
       const inner = children.map((code) => code.replace(/^/gm, '    '));
@@ -188,7 +255,9 @@ export function model(root: JsonNode, o: Options) {
         '\n}',
     );
   }
-  return record(nodes, name, 0);
+  const code = record(nodes, name, 0);
+  if (helper && t === 'Go') return 'import "encoding/json"\n\n' + code;
+  return helper && t === 'Swift' ? 'import Foundation\n\n' + code + '\n\n' + swiftValue : code;
 }
 
 function optional(type: string, target: string) {
