@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Get unsaved picture edits and the fields of an unfinished form back after a crash. Home lists them under **Changes that weren’t saved**. If the original has changed, nothing is applied.
+- Keep attached files when PDFs are merged, inserted or rebuilt as pictures, including the data file of an electronic invoice. When an attached file can’t stay, the result names it.
+
 ## 1.5.0 · Safer hand-offs between the studios
 
 - Save letters as one file per person in a folder, see the result for each, and go on after a stop. Continue an earlier ZIP without doubles.

@@ -353,6 +353,8 @@ Choose a mode such as **Edit**, **Comment**, **Fill & Sign** or **Pages** on the
 
 To combine pages from several PDFs, open **Merge PDF**. Show the pages for a file and untick any to leave out. Move pages earlier or later with the arrow buttons or Alt and the left or right arrow. Hiding the pages keeps your choices. **Reset** restores the order and selection for that file.
 
+Files attached to the PDFs come along. If two have the same name, the second gets a number. When you split a PDF, every part keeps the files attached to the whole document. The result lists them, so check them before you send a part to someone.
+
 Open the PDF and select a mode. For an application form, follow [Fill and sign a PDF](guides/pdfs.md#fill-and-sign-a-pdf). To combine files, start with [Merge](guides/pdfs.md#merge-pdfs).
 
 | Mode | Use it to |
@@ -850,6 +852,8 @@ When **Keep unfinished work** is on, Home offers individual scanned pages from a
 If QuireHut cannot clear all the copies, it tries to restore your previous setting. It cannot bring back copies already removed. Save open work before trying again.
 
 An unexpected shutdown leaves retained recovery copies for the next start when **Keep unfinished work** is on. Recovery is not a saved file and may not include the latest change. Save important work yourself.
+
+With **Keep unfinished work** on, Home also offers unsaved picture edits and the fields of a form you were building. Choose **Open with changes** or **Discard**. The original has to be where it was and unchanged. **Undo** right after opening returns to the original.
 
 A mirror checks that it can read the source and makes copies before deleting files. Review any skipped files or conflicts. If the folders changed, compare them again. For archives, clearing the selection means **Extract all**.
 

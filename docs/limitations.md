@@ -30,7 +30,7 @@ Letter previews show just the words. Check a saved letter before sharing. Tables
 - **Target file size.** QuireHut shrinks PDFs and pictures toward the size you enter, not as a guarantee for every file. If a PDF can't reach a tiny limit while keeping selectable text, it shows the smallest tested result and optional page-image rebuild.
 - **Scanned text.** Rebuilt text uses a similar font, not the exact letters of the scan. Text over a photograph can't be rebuilt.
 - **Tables from a scan.** Words are grouped into cells by the gaps between them. A wide gap inside a name can split it. Check the cells beside the page before sending them. Use text instead if the columns do not line up.
-- **Redaction.** Every page of a redacted copy becomes a picture, not just the marked ones, so nothing stays hidden underneath. The copy can be much larger and loses its links and bookmarks. You can make the words searchable again.
+- **Redaction.** Every page of a redacted copy becomes a picture, not just the marked ones, so nothing stays hidden underneath. The copy can be much larger and loses its links, bookmarks and attached files. You can make the words searchable again.
 - **Forms.** Some older forms made with special software (XFA forms) can't be filled.
 - **PDF to Word, Excel or PowerPoint.** The layout is close, not identical. Check totals and doubtful cells, which are listed for you.
 - **Signatures.** QuireHut checks a signature without going online. It may answer “unknown” if it needs information from the internet.
@@ -47,6 +47,7 @@ Letter previews show just the words. Check a saved letter before sharing. Tables
 - **Reading text in pictures** works for printed text, not handwriting. Small, blurred or shaded text loses letters.
 - **Photoshop files** open as one finished picture, without layers.
 - **Icons** open at one size. An icon containing a PNG without transparency opens only when one picture matches the selected size.
+- **Unsaved edits.** Edits of a protected file, or of a picture that isn’t saved anywhere yet, can’t come back after a crash. The page tells you when that is so.
 - **Hidden details.** Picture exports keep out personal details such as where a photo was taken, unless you choose to keep everything, and a video or sound conversion can remove its original details. The cleaning tool under Computer Care strips a photo or PDF fully. Other outputs, such as an edited PDF or a converted document, keep the names, dates and tool details already in the file.
 
 ## Spreadsheets {#spreadsheets}

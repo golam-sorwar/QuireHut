@@ -269,6 +269,7 @@ The reviewed scan table uses `apps/desktop/src/lib/review.ts` and the shared tra
 | --- | --- | --- | --- |
 | Up to 500 reading places per PDF | safety measure | `crates/broker/src/places.rs` `const MAX_PLACES: usize = 500` | Remove a place before adding another |
 | Up to 300 characters per reading note | safety measure | `crates/broker/src/places.rs` `const MAX_NOTE_CHARS: usize = 300` | Shorten the note |
+| Kept settings of one unsaved picture or form: 2 MB | safety measure | `crates/broker/src/recovery/work.rs` `const MOST: usize = 2 << 20` | Save a copy sooner |
 | Up to 2,000 reading records | safety measure | `crates/broker/src/places.rs` `const MAX_REFS: usize = 2_000` | Drop older positions without notes first |
 | Up to 20 pinned pictures | safety measure | `apps/desktop/src-tauri/src/capture/pins.rs` `pub const MAX_PINS: usize = 20` | Close one before pinning another |
 | Up to 3 capture cards | display | `apps/desktop/src-tauri/src/capture/card.rs` `pub const MAX_CARDS: usize = 3` | The oldest card closes. Its picture stays in the library |
@@ -322,6 +323,7 @@ The reviewed scan table uses `apps/desktop/src/lib/review.ts` and the shared tra
 | New pages in one step: 1,000,000 | safety measure | `crates/pdf/src/pages.rs` `const NEW_PAGES: usize = 1_000_000` | About 1 GB of memory. Repeat the step for more |
 | Page width and height: 3 to 14,400 points | format limit | `crates/pdf/src/pages.rs` `(3.0..=14_400.0).contains(&w)` | Readers refuse larger pages |
 | Pages of a document: 2,000,000 | safety measure | `crates/pdf/src/doc.rs` `seen.len() > 2_000_000` | A page tree that refers to itself never ends |
+| Files attached to one PDF when merging: 10,000 | safety measure | `crates/pdf/src/attachments.rs` `pub const MOST: usize = 10_000` | A damaged list never ends. Remove the files first |
 | One stream after unpacking: 512 MB | safety measure | `crates/pdf/src/doc.rs` `STREAM_LIMIT: usize = 512 << 20` | A small file can unpack to a huge one |
 | Steps to read one page: 5,000,000 | safety measure | `crates/pdf/src/walk.rs` `budget: 5_000_000` | Forms can contain each other |
 | Shapes looked at for tables: 1,500 | safety measure | `crates/pdf/src/block.rs` `const MOST_SHAPES: usize = 1500` | Maps have more, and no tables. Their text stays editable |
