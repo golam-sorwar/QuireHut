@@ -268,6 +268,7 @@ function schedule(id: string, backlog = false) {
     backlog ? 4 : document.hidden ? 1500 : 400,
   );
 }
+/** Answers whether there was a connection. A person can stop it before that. */
 async function connect() {
   if (!native || operation.value || busy.value) return;
   const input = ready.value,
@@ -373,6 +374,7 @@ async function connect() {
       inboxToken = result.inboxToken;
     }
     schedule(id, receive(id, result));
+    return true;
   } catch (e) {
     if (operation.value === id) {
       disconnect();
@@ -503,7 +505,7 @@ async function repeat() {
   if (!saved || repeating.value || busy.value || operation.value) return;
   repeating.value = true;
   try {
-    await connect();
+    if (!(await connect())) return;
     const mine = turn;
     if (problem.value) return;
     const until = async (count: number) => {
