@@ -97,6 +97,17 @@ it('writes long integers so that SQLite and MySQL keep every digit', () => {
   expect(sql('SQLite')).toMatch(/"id" TEXT[\s\S]*VALUES \('1234567890123456789012345', 1\.5\)/);
   expect(sql('MySQL')).toMatch(/\x60id\x60 DECIMAL\(65, 0\),\s+\x60n\x60 DOUBLE/);
   expect(made('MySQL', '[{"id":9007199254740993},{"id":1.5}]').output).toContain('`id` DECIMAL(65, 30)');
+  // MySQL holds 65 digits, of which 30 can come after the point. Above that the digits are kept as text.
+  const long = '1'.repeat(70);
+  expect(made('MySQL', `{"id":${long}}`).output).toMatch(new RegExp(`\x60id\x60 TEXT[\\s\\S]*VALUES \\('${long}'\\)`));
+  const forty = '2'.repeat(40);
+  expect(made('MySQL', `[{"id":${forty}},{"id":1.5}]`).output).toMatch(
+    new RegExp(`\x60id\x60 DECIMAL\\(65, 25\\)[\\s\\S]*VALUES \\(${forty}\\)`),
+  );
+  const deep = '0.' + '3'.repeat(28);
+  expect(made('MySQL', `[{"id":${forty}},{"id":${deep}},{"id":2e-3}]`).output).toMatch(
+    new RegExp(`\x60id\x60 TEXT[\\s\\S]*\\('${deep}'\\)[\\s\\S]*\\('2e-3'\\)`),
+  );
   expect(sql('PostgreSQL')).toMatch(/"id" NUMERIC[\s\S]*VALUES \(1234567890123456789012345, 1\.5\)/);
 });
 
