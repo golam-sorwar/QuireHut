@@ -25,6 +25,7 @@ pub type Held = BTreeMap<ObjectId, String>;
 #[derive(Default)]
 struct Look {
     first: HashMap<(ObjectId, u8), Option<ObjectId>>,
+    known: HashMap<ObjectId, Option<ObjectId>>,
 }
 impl Look {
     /// The first packed content behind an entry. Related files stand in an array of names and contents.
@@ -54,10 +55,16 @@ impl Look {
     fn packed(&mut self, doc: &Doc, spec: &Dictionary) -> Option<ObjectId> {
         for part in PARTS_OF {
             let Ok(list) = spec.get(part) else { continue };
-            let known = dict_of(doc.get(list)).and_then(|l| {
-                let mut of = KEYS.iter().filter_map(|k| l.get(k.as_bytes()).ok());
-                of.find_map(|o| self.first(doc, o, 1))
+            let shared = list.as_reference().ok();
+            let known = shared.and_then(|r| self.known.get(&r).copied()).unwrap_or_else(|| {
+                dict_of(doc.get(list)).and_then(|l| {
+                    let mut of = KEYS.iter().filter_map(|k| l.get(k.as_bytes()).ok());
+                    of.find_map(|o| self.first(doc, o, 1))
+                })
             });
+            if let Some(r) = shared {
+                self.known.insert(r, known);
+            }
             let found = known.or_else(|| named(doc, spec).then(|| self.first(doc, list, 0)).flatten());
             if found.is_some() {
                 return found;
@@ -86,6 +93,8 @@ fn contents(doc: &Doc, spec: &Dictionary, seen: &mut HashSet<(ObjectId, u8)>) ->
     for list in PARTS_OF.iter().filter_map(|p| spec.get(p).ok()) {
         if all {
             todo.push((list, 0));
+        } else if list.as_reference().is_ok_and(|r| !seen.insert((r, u8::MAX))) {
+            // Read before, for another description with the same list.
         } else if let Some(l) = dict_of(doc.get(list)) {
             todo.extend(KEYS.iter().filter_map(|k| Some((l.get(k.as_bytes()).ok()?, 1))));
         }
@@ -549,19 +558,13 @@ impl Naming {
         let target = doc.get(o);
         // Other programs read a description only as a plain dictionary.
         let odd = target.as_stream().is_ok();
-        let mut spec = dict_of(target).cloned().unwrap_or_default();
-        if odd {
-            for k in ["Length", "Filter", "DecodeParms"] {
-                spec.remove(k.as_bytes());
-            }
-        }
-        let own = title(doc, &spec);
-        let wanted = own
-            .clone()
+        let none = Dictionary::new();
+        let spec = dict_of(target).unwrap_or(&none);
+        let wanted = title(doc, spec)
             .or_else(|| brief(&Object::String(key.to_vec(), lopdf::StringFormat::Literal)))
             .filter(|n| !n.is_empty())
             .unwrap_or_else(|| "attachment".into());
-        let Some(content) = self.look.packed(doc, &spec) else {
+        let Some(content) = self.look.packed(doc, spec) else {
             if !self.empty.contains(&wanted) {
                 self.empty.push(wanted);
             }
@@ -572,12 +575,26 @@ impl Naming {
             Some(k) => k.0.clone(),
             None => self.taken.name(&wanted),
         };
+        // One long description can stand in the list many times, so it is copied only when it changes.
+        let copy = || {
+            let mut spec = spec.clone();
+            if odd {
+                for k in ["Length", "Filter", "DecodeParms"] {
+                    spec.remove(k.as_bytes());
+                }
+            }
+            spec
+        };
+        let changed = (name != wanted).then(copy);
         let id = match (o, &known) {
             (Object::Reference(r), _) if !odd => *r,
             (_, Some(k)) => return Ok(Some((k.1, name))),
-            _ => doc.d.add_object(spec.clone()),
+            _ => {
+                let spec = copy();
+                doc.d.add_object(spec)
+            }
         };
-        if name != wanted {
+        if let Some(mut spec) = changed {
             if known.is_none() {
                 self.renamed.push(name.clone());
             }
@@ -751,12 +768,73 @@ pub(crate) fn alone(mut doc: Doc) -> Result<Option<Doc>> {
     Ok(Some(doc))
 }
 
+/// Places on the pages that play a file inside the document.
+pub(crate) fn players(doc: &Doc) -> Result<HashSet<ObjectId>> {
+    /// Each one is followed on its own. A sound document has a few.
+    const FOLLOWED: usize = 500;
+    let mut all = vec![];
+    for p in doc.page_ids() {
+        let list = doc.key(doc.dict(p)?, "Annots").and_then(|a| a.as_array().ok());
+        all.extend(list.into_iter().flatten().filter(|o| {
+            let kind = dict_of(doc.get(o)).and_then(|d| d.get(b"Subtype").ok()?.as_name().ok());
+            matches!(kind, Some(b"Screen" | b"RichMedia"))
+        }));
+    }
+    let many = all.len() > FOLLOWED;
+    let holds = |o: &&Object| many || !reach(doc, vec![o], &[]).is_empty();
+    Ok(all
+        .into_iter()
+        .filter(holds)
+        .filter_map(|o| o.as_reference().ok())
+        .collect())
+}
+
+/// Comments that were taken away can still be reached from their window with the text and from replies to them, which
+/// would keep their words and the names of their files.
+pub(crate) fn forget(doc: &mut Doc, gone: &HashSet<ObjectId>) -> Result<()> {
+    if gone.is_empty() {
+        return Ok(());
+    }
+    let leads = |d: &Dictionary, k: &[u8]| d.get(k).and_then(Object::as_reference).is_ok_and(|r| gone.contains(&r));
+    for p in doc.page_ids() {
+        let Some(mut list) = doc.key(doc.dict(p)?, "Annots").and_then(|a| a.as_array().ok()).cloned() else {
+            continue;
+        };
+        list.retain(|o| {
+            let window = |d: &Dictionary| d.get(b"Subtype").and_then(Object::as_name).is_ok_and(|n| n == b"Popup");
+            !doc.get(o).as_dict().is_ok_and(|d| window(d) && leads(d, b"Parent"))
+        });
+        for o in &mut list {
+            if !doc.get(o).as_dict().is_ok_and(|d| leads(d, b"IRT")) {
+                continue;
+            }
+            let d = match o {
+                Object::Reference(id) => doc.dict_mut(*id)?,
+                Object::Dictionary(d) => d,
+                _ => continue,
+            };
+            d.remove(b"IRT");
+            d.remove(b"RT");
+        }
+        doc.dict_mut(p)?.set("Annots", Object::Array(list));
+    }
+    Ok(())
+}
+
 /// Keys that only a description of a file has. `F` and the like can mean something else in other places.
 const OWN: [&str; 4] = ["EF", "RF", "Desc", "AFRelationship"];
 
+/// Whether a warning is about files that stay. It is no longer true once they are taken away.
+pub fn stays(w: &Warning) -> bool {
+    matches!(
+        w.code.as_str(),
+        "attachments-moved" | "attachments-found" | "attachments-renamed" | "attachments-in-every-part"
+    )
+}
 /// Takes away every description of an attached file with its content, wherever it stands, and the list of the
 /// document. Nothing is given out when one is left.
 pub fn remove(doc: &mut Doc) -> Result<()> {
+    doc.warnings.retain(|w| !stays(w));
     let (mut look, mut holders) = (Look::default(), vec![]);
     let (mut seen, mut emptied) = (HashSet::new(), HashSet::new());
     for (id, o) in &doc.d.objects {

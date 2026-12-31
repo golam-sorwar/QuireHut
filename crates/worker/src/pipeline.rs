@@ -1038,6 +1038,14 @@ fn ff_convert_stem(n: &str) -> String {
     n.rsplit_once('.').map_or(n, |x| x.0).to_owned()
 }
 
+/// Whether an operation is meant to take the attached files away. It says so itself.
+fn takes_files(op: &Operation) -> bool {
+    match op {
+        Operation::Sanitise { parts } => parts.as_ref().is_none_or(|p| p.contains(&CleanPart::Attachments)),
+        Operation::ArchivePdf { .. } => true,
+        _ => false,
+    }
+}
 /// Whether a note says all that an earlier one did. A later step can add names of attached files to it.
 fn says(later: &Warning, earlier: &Warning) -> bool {
     let more = later.code == earlier.code && later.code.starts_with("attachments-");
@@ -1058,6 +1066,9 @@ fn pdf_step(c: &mut Context, mut d: Box<Doc>, op: &Operation) -> Result<Value> {
         unprotect(&mut d);
     }
     c.notes = d.warnings.clone();
+    if takes_files(op) {
+        c.notes.retain(|w| !attachments::stays(w));
+    }
     match op {
         // Save the exact measured candidate. Serialising it again can invalidate the size limit.
         CompressPdf {
@@ -2333,9 +2344,7 @@ pub fn edit_doc(c: &Context, mut d: Doc, op: &Operation) -> Result<Doc> {
             )))
         }
     }
-    // Cleaning that takes files away says so itself.
-    let meant = matches!(op, Sanitise { parts } if parts.as_ref().is_none_or(|p| p.contains(&CleanPart::Attachments)));
-    if !meant {
+    if !takes_files(op) {
         attachments::missed(&mut d, files, matches!(op, Redact { .. } | CompressPdf { .. }));
     }
     Ok(d)

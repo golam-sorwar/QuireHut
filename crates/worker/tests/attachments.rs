@@ -616,6 +616,138 @@ fn no_way_to_describe_a_file_survives_cleaning() {
     }
 }
 
+/// The names of files and folders can say as much as the files.
+#[test]
+fn no_name_of_a_removed_file_stays() {
+    let t = tempfile::tempdir().unwrap();
+    let mut d = sample();
+    let c = d.catalog_mut().unwrap();
+    let folder = dict([("Type", doc::name("Folder")), ("Name", doc::text("Dismissals"))]);
+    c.set(
+        "Collection",
+        dict([("D", doc::text("list.csv")), ("Folders", folder.into())]),
+    );
+    let p = d.page(1).unwrap();
+    let pin = d.dict(p).unwrap().get(b"Annots").unwrap().as_array().unwrap()[0].clone();
+    d.dict_mut(pin.as_reference().unwrap())
+        .unwrap()
+        .set("Contents", doc::text("the pinned one"));
+    let square = doc::rect([50.0, 50.0, 90.0, 90.0]);
+    let window = dict([
+        ("Type", doc::name("Annot")),
+        ("Subtype", doc::name("Popup")),
+        ("Rect", square.clone()),
+        ("Parent", pin.clone()),
+    ]);
+    let window = d.d.add_object(window);
+    annot::attach(&mut d, p, window).unwrap();
+    let look = d.add_stream(dict([("Subtype", doc::name("Form")), ("BBox", square.clone())]), vec![]);
+    let answer = dict([
+        ("Type", doc::name("Annot")),
+        ("Subtype", doc::name("Square")),
+        ("Rect", square),
+        ("Contents", doc::text("an answer")),
+        ("AP", dict([("N", look.into())]).into()),
+        ("IRT", pin),
+    ]);
+    let answer = d.d.add_object(answer);
+    annot::attach(&mut d, p, answer).unwrap();
+    let a = input(t.path(), "a.pdf", &d.save().unwrap());
+    for steps in [
+        json!([{"op": "archive-pdf"}]),
+        json!([{"op": "sanitise", "parts": ["attachments"]}]),
+    ] {
+        let made = job(t.path(), vec![a.clone()], steps.clone()).unwrap().remove(0);
+        let plain = String::from_utf8_lossy(&qpdf(&made, &["--json"])).into_owned();
+        for word in ["list.csv", "pinned", "Dismissals"] {
+            assert!(!plain.contains(word), "{steps}: {word}");
+        }
+        assert!(plain.contains("an answer"), "{steps}: other comments stay");
+    }
+}
+
+/// Media are files inside the document too. An empty player would be a riddle.
+#[test]
+fn players_go_together_with_their_media_and_that_is_said() {
+    let t = tempfile::tempdir().unwrap();
+    let mut d = blank(1);
+    let clip = spec(&mut d, "clip.mp4", b"moving pictures");
+    let names = dict([("Names", Object::Array(vec![doc::text("clip.mp4"), clip.into()]))]);
+    let player = dict([
+        ("Type", doc::name("Annot")),
+        ("Subtype", doc::name("RichMedia")),
+        ("Rect", doc::rect([20.0, 20.0, 90.0, 90.0])),
+        ("RichMediaContent", dict([("Assets", names.into())]).into()),
+    ]);
+    let player = d.d.add_object(player);
+    let p = d.page(0).unwrap();
+    annot::attach(&mut d, p, player).unwrap();
+    let from_the_web = dict([
+        ("Type", doc::name("Annot")),
+        ("Subtype", doc::name("Screen")),
+        ("Rect", doc::rect([120.0, 20.0, 190.0, 90.0])),
+        ("P", p.into()),
+    ]);
+    let other = d.d.add_object(from_the_web);
+    annot::attach(&mut d, p, other).unwrap();
+    let a = input(t.path(), "a.pdf", &d.save().unwrap());
+    let step = json!([{"op": "sanitise", "parts": ["attachments"]}]);
+    let made = job(t.path(), vec![a], step).unwrap().remove(0);
+    assert!(told(&made, "sanitised").unwrap().contains("video and sound"));
+    let plain = String::from_utf8_lossy(&qpdf(&made, &["--json"])).into_owned();
+    assert!(!plain.contains("RichMedia") && !plain.contains("clip.mp4"));
+    assert!(plain.contains("/Screen"), "a player without a file inside stays");
+}
+
+#[test]
+fn a_file_that_goes_in_a_later_step_is_not_said_to_have_moved() {
+    let t = tempfile::tempdir().unwrap();
+    let a = input(t.path(), "a.pdf", &sample().save().unwrap());
+    let steps =
+        json!([{"op": "flatten", "annotations": true, "forms": true}, {"op": "sanitise", "parts": ["attachments"]}]);
+    let made = job(t.path(), vec![a], steps).unwrap().remove(0);
+    assert!(told(&made, "sanitised").unwrap().contains("attachments"));
+    assert_eq!(told(&made, "attachments-moved"), None);
+}
+
+/// The pages would have to be blurred for nothing, and the advice about their quality would not help.
+#[test]
+fn a_size_that_the_attached_files_exceed_alone_is_refused_with_the_reason() {
+    let mut d = blank(1);
+    // Numbers without a pattern, so that packing doesn't make them smaller.
+    let mut n = 1u32;
+    let noise: Vec<u8> = (0..60_000)
+        .map(|_| {
+            n = n.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (n >> 24) as u8
+        })
+        .collect();
+    let a = spec(&mut d, "big.bin", &noise);
+    list(&mut d, vec![("big.bin", a)]);
+    let source = d.save().unwrap();
+    let t = tempfile::tempdir().unwrap();
+    let step = json!([{"op": "compress-pdf", "preset": "reconstruct", "maxBytes": 20_000}]);
+    let e = job(t.path(), vec![input(t.path(), "a.pdf", &source)], step).unwrap_err();
+    assert!(e.to_string().contains("attached files alone"), "{e}");
+}
+
+/// Many descriptions can share one list with a long array in it, which is read once.
+#[test]
+fn a_long_list_shared_by_many_descriptions_is_read_once() {
+    let mut d = blank(1);
+    let long = Object::Array(vec![Object::Null; 200_000]);
+    let shared = d.d.add_object(dict([("F", long)]));
+    let all: Vec<Object> = (0..20_000)
+        .map(|_| dict([("F", doc::text("a.txt")), ("EF", shared.into())]).into())
+        .collect();
+    let all = d.d.add_object(Object::Array(all));
+    d.catalog_mut().unwrap().set("AF", all);
+    let from = std::time::Instant::now();
+    assert!(ff_pdf::attachments::held(&d).is_empty());
+    ff_pdf::attachments::remove(&mut d).unwrap();
+    assert!(from.elapsed().as_secs() < 15, "{:?}", from.elapsed());
+}
+
 /// Fonts and pictures can have the name that descriptions use for their content.
 #[test]
 fn cleaning_leaves_fonts_and_pictures_with_odd_names_alone() {

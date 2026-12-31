@@ -1159,6 +1159,12 @@ pub fn clean(doc: &mut Doc, parts: &[CleanPart]) -> Result<()> {
     if has(Comments) && !has(Attachments) {
         crate::attachments::unpin(doc, false)?;
     }
+    let players = if has(Attachments) {
+        crate::attachments::players(doc)?
+    } else {
+        Default::default()
+    };
+    let mut gone = std::collections::HashSet::new();
     for p in doc.page_ids() {
         let a = annotations(doc, p);
         let n = a.len();
@@ -1173,11 +1179,16 @@ pub fn clean(doc: &mut Doc, parts: &[CleanPart]) -> Result<()> {
                 let why = match kind {
                     b"Link" if web && has(Links) => "web addresses",
                     b"FileAttachment" if has(Attachments) => "attachments",
+                    // Their content is an attached file, so nothing would be left to play.
+                    b"Screen" | b"RichMedia" if o.as_reference().is_ok_and(|r| players.contains(&r)) => {
+                        "video and sound"
+                    }
                     b"Link" | b"Widget" if !hidden => return true,
                     _ if has(Comments) => "comments and hidden annotations",
                     _ => return true,
                 };
                 lost.push(why);
+                gone.extend(o.as_reference());
                 false
             })
             .collect();
@@ -1198,6 +1209,7 @@ pub fn clean(doc: &mut Doc, parts: &[CleanPart]) -> Result<()> {
             note(parts.contains(&p) && d.remove(k.as_bytes()).is_some(), w);
         }
     }
+    crate::attachments::forget(doc, &gone)?;
     // Files can also belong to a page, a picture or a part of the text.
     if has(Attachments) {
         note(!crate::attachments::held(doc).is_empty(), "attachments");

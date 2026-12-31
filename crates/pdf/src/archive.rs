@@ -10,6 +10,7 @@ use crate::{
 };
 use ff_core::{FfError, Result};
 use lopdf::{Dictionary, Object, ObjectId};
+use std::collections::HashSet;
 
 fn is(d: &Dictionary, k: &[u8], v: &[u8]) -> bool {
     d.get(k).and_then(Object::as_name).is_ok_and(|n| n == v)
@@ -235,7 +236,8 @@ fn catalogue(doc: &mut Doc, removed: &mut Vec<&str>) -> Result<()> {
     if c.remove(b"AF").is_some() && !removed.contains(&"attachments") {
         removed.push("attachments");
     }
-    for k in ["Perms", "Requirements", "Version", "NeedsRendering"] {
+    // The layout of a portfolio names its files and folders.
+    for k in ["Perms", "Requirements", "Version", "NeedsRendering", "Collection"] {
         c.remove(k.as_bytes());
     }
     if let Some(l) = layers {
@@ -250,6 +252,7 @@ fn catalogue(doc: &mut Doc, removed: &mut Vec<&str>) -> Result<()> {
 
 fn annotations(doc: &mut Doc, removed: &mut Vec<&str>) -> Result<()> {
     let mut hidden = false;
+    let mut gone = HashSet::new();
     for p in doc.page_ids() {
         let Some(list) = doc.key(doc.dict(p)?, "Annots").and_then(|a| a.as_array().ok()).cloned() else {
             continue;
@@ -265,6 +268,7 @@ fn annotations(doc: &mut Doc, removed: &mut Vec<&str>) -> Result<()> {
                 b"Movie" | b"Sound" | b"Screen" | b"3D" | b"RichMedia" | b"FileAttachment"
             ) {
                 removed.push("media and attachments");
+                gone.extend(o.as_reference());
                 continue;
             }
             // Every remaining annotation must be shown, so concealed ones can't stay.
@@ -272,6 +276,7 @@ fn annotations(doc: &mut Doc, removed: &mut Vec<&str>) -> Result<()> {
             if kind != b"Popup" && flags & (2 | 32) != 0 {
                 removed.push("hidden comments and fields");
                 hidden = true;
+                gone.extend(o.as_reference());
                 continue;
             }
             let flat = doc
@@ -284,6 +289,7 @@ fn annotations(doc: &mut Doc, removed: &mut Vec<&str>) -> Result<()> {
                     Some(n) => d.set("AP", Dictionary::from_iter([("N", n)])),
                     None => {
                         removed.push("comments without a visible form");
+                        gone.extend(o.as_reference());
                         continue;
                     }
                 }
@@ -305,6 +311,7 @@ fn annotations(doc: &mut Doc, removed: &mut Vec<&str>) -> Result<()> {
         }
         doc.dict_mut(p)?.set("Annots", Object::Array(kept));
     }
+    attachments::forget(doc, &gone)?;
     if hidden {
         forms::drop_orphans(doc)?;
     }
