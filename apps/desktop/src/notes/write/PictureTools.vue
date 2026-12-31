@@ -5,6 +5,7 @@ import ModalDialog from '@/components/ModalDialog.vue';
 import PictureEdit from '@/components/PictureEdit.vue';
 import type { MdChange } from '@/bindings/MdChange';
 import { put, type Span } from '@/lib/markdown/text';
+import { modals } from '@/lib/shortcuts';
 import type { Linked } from '@/lib/markdown/links';
 import type { PictureCopy } from '@/lib/pictureEdit';
 import { forEditing, local, store } from '../pictures';
@@ -50,6 +51,8 @@ const on = computed(
   () =>
     !!picture.value &&
     !editing.value &&
+    // A question of the notes stands in front. The full size is a window of these tools, which get the keyboard back.
+    (!modals.open || !!full.value) &&
     !props.off &&
     !gone.value &&
     !!props.field.spot &&
