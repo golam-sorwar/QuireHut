@@ -502,13 +502,13 @@ export function openReview(review: RecoveredReview): void {
 }
 /** Edits of a picture and fields of a form that came back from a crash and wait for their tab. */
 export const recoveredPictures = new Map<string, { id: string; settings: Studio }>();
-export const recoveredForms = new Map<string, { id: string; data: string }>();
+export const recoveredForms = new Map<string, { id: string; file: string; data: string }>();
 /** Said when nothing of a kept entry could be used. It stays on Home until it is discarded. */
 export const unreadable = { code: 'invalidRequest', detail: "the kept changes can't be read" } as const;
 async function openWork(w: RecoveredWork): Promise<void> {
   if (w.kind === 'form') {
     const id = `tool-${++next}`;
-    recoveredForms.set(id, { id: w.id, data: w.data });
+    recoveredForms.set(id, { id: w.id, file: w.file.handle, data: w.data });
     tabs.push({ id, kind: 'tool', title: 'Build a form', tool: 'build-form', files: [w.file] });
     activeId.value = id;
     return;

@@ -14,6 +14,7 @@ use ts_rs::TS;
 pub(crate) const MOST: usize = 2 << 20;
 /// Quotation marks take twice the room inside a record. The rest is for the places of the files.
 const RECORD: u64 = 2 * MOST as u64 + (64 << 10);
+type Fields = serde_json::Map<String, serde_json::Value>;
 /// Pictures that are laid over or behind another one.
 pub(crate) const FILES: usize = 8;
 
@@ -137,8 +138,11 @@ impl Recovery {
             for f in fs::read_dir(run.path()).into_iter().flatten().flatten() {
                 let file = f.file_name().to_string_lossy().into_owned();
                 let half = file.starts_with('.') && file.ends_with(".tmp");
-                // A record that is whole but unknown may come from a newer version.
-                let broken = || read_up_to::<serde_json::Map<String, serde_json::Value>>(&f.path(), RECORD).is_none();
+                // A record that is whole but unknown may come from a newer version, and one that can't be read just
+                // now may be fine at the next start.
+                let large = fs::metadata(f.path()).is_ok_and(|m| m.len() > RECORD);
+                let cut = || fs::read(f.path()).is_ok_and(|b| serde_json::from_slice::<Fields>(&b).is_err());
+                let broken = || large || cut();
                 if half || (file.ends_with(".draft") && broken()) {
                     let _ = fs::remove_file(f.path());
                 }

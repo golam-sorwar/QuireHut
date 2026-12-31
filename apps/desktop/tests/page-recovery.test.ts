@@ -185,3 +185,18 @@ it('says when work would not come back, and asks nothing while the setting is of
   w.unmount();
   await flushPromises();
 });
+
+it('does not offer recovered work again that was closed before it was kept', async () => {
+  const early = host();
+  text.value = 'a';
+  early.api.cameFrom('old/one');
+  early.w.unmount();
+  expect(bridge.calls).toEqual([['forgetUnsaved', { id: 'old/one' }]]);
+  await vi.advanceTimersByTimeAsync(500);
+  bridge.calls.length = 0;
+  const late = host();
+  late.api.cameFrom('old/two');
+  await vi.advanceTimersByTimeAsync(500);
+  late.w.unmount();
+  expect(bridge.calls.map((c) => c[0])).toEqual(['keepWork']);
+});

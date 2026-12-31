@@ -127,6 +127,8 @@ export function useRecovery(state: () => { session: string; work: (() => PageWor
   onUnmounted(() => {
     alive = false;
     clearTimeout(timer);
+    // Closed before the work was kept again, so the entry it came from would be offered once more.
+    if (from && !sending) void call('forgetUnsaved', { id: from }).catch(() => undefined);
   });
   return {
     unkept,

@@ -429,6 +429,10 @@ watch(
     again();
     close();
     if (!f) return;
+    // What came back belongs to one file, also when another one is chosen before this one is read.
+    let back = recoveredForms.get(props.id);
+    recoveredForms.delete(props.id);
+    if (back?.file !== f.handle) back = undefined;
     busy.value = true;
     try {
       const s = await call('open', { handle: f.handle });
@@ -470,9 +474,7 @@ watch(
         }
       }
       asRead.value = layout();
-      const back = recoveredForms.get(props.id);
       if (back) {
-        recoveredForms.delete(props.id);
         const kept = unpackForm(back.data, items.value, sheets.value.length);
         if (kept) {
           remember();
@@ -480,15 +482,15 @@ watch(
           gone.value = kept.gone;
           keys = Math.max(keys, ...kept.items.map((i) => i.key + 1));
           cameFrom(back.id);
-        } else {
-          report(unreadable);
-          await refreshLeftovers();
-        }
+          back = undefined;
+        } else report(unreadable);
       }
     } catch (e) {
       if (mine === turn) report(e);
     } finally {
       if (mine === turn) busy.value = false;
+      // It wasn't used, so Home offers it again.
+      if (back) await refreshLeftovers();
     }
   },
   { immediate: true },
