@@ -1,5 +1,6 @@
 //! Reading order, paragraphs, headings, lists and tables from positioned text.
 use crate::{
+    level::{self, Tilt},
     scene::{centre, inside, shared, Book, Look, Placed, Scene, Seg, Want},
     tables::{self, Grid},
 };
@@ -130,6 +131,8 @@ pub struct PageLayout {
     /// Rectangles and lines, and areas that are only decoration.
     pub shapes: Vec<crate::scene::Drawn>,
     pub skipped: usize,
+    /// The page was made level. Everything here has its place after that.
+    pub tilt: Tilt,
 }
 
 #[derive(Clone)]
@@ -165,8 +168,17 @@ pub fn rank(p: &mut [PageLayout]) {
     }
 }
 
-/// Puts what stands on a page into reading order.
+/// Puts what stands on a page into reading order. A scan that lay at a slight angle is made level first.
 pub fn arrange(mut s: Scene) -> PageLayout {
+    let tilt = level::straighten(&mut s.segs, s.width, s.read, &level::of_layer);
+    s.segs.retain(|s| !s.text.is_empty());
+    PageLayout {
+        tilt,
+        ..arrange_as_seen(s)
+    }
+}
+/// The same with everything where it is on the page.
+pub fn arrange_as_seen(mut s: Scene) -> PageLayout {
     // Colour behind the whole page says nothing about a single paragraph.
     s.fills.retain(|f| f.0.w * f.0.h < s.width * s.height * 0.7);
     let (mut turned, mut flat): (Vec<Seg>, Vec<Seg>) = s.segs.iter().cloned().partition(|x| x.turn != 0);
@@ -214,6 +226,7 @@ pub fn arrange(mut s: Scene) -> PageLayout {
             look: Rc::new(Look::default()),
             words: vec![],
             turn: 0,
+            lean: 0.0,
             shift: 0,
             thing: Some(i),
             hidden: false,
@@ -263,10 +276,31 @@ pub fn arrange(mut s: Scene) -> PageLayout {
 
 /// Paragraphs, lists and tables of a recognised page.
 pub fn recognised(p: &OcrPage) -> PageLayout {
+    let look = Rc::new(Look::default());
+    let mut read: Vec<Seg> = p
+        .words
+        .iter()
+        .map(|w| Seg {
+            text: w.text.clone(),
+            area: w.area,
+            size: (w.area.h * 0.72).round().max(4.0),
+            look: look.clone(),
+            words: vec![(w.text.clone(), w.area)],
+            turn: 0,
+            // Words that stand on their side keep their place.
+            lean: w.turn.unwrap_or(0) as f32,
+            shift: 0,
+            thing: None,
+            hidden: true,
+        })
+        .collect();
+    if !p.vertical {
+        level::straighten(&mut read, p.width, true, &|s| Some(s.area));
+    }
     let mut segs: Vec<Seg> = vec![];
     let mut last = None;
-    for w in &p.words {
-        let a = w.area;
+    for (w, one) in p.words.iter().zip(read).filter(|w| !w.1.text.is_empty()) {
+        let a = one.area;
         // Lines that run from right to left stay whole, because pieces are put in order from the left.
         let whole = w.text.chars().any(|c| matches!(c, '\u{590}'..='\u{8FF}'));
         match segs.last_mut() {
@@ -286,21 +320,11 @@ pub fn recognised(p: &OcrPage) -> PageLayout {
                 s.text += &w.text;
                 s.area = union(&s.area, &a);
             }
-            _ => segs.push(Seg {
-                text: w.text.clone(),
-                area: a,
-                size: (a.h * 0.72).round().max(4.0),
-                look: Rc::new(Look::default()),
-                words: vec![(w.text.clone(), a)],
-                turn: 0,
-                shift: 0,
-                thing: None,
-                hidden: false,
-            }),
+            _ => segs.push(one),
         }
         last = Some((w.line, w.space, whole));
     }
-    arrange(Scene {
+    arrange_as_seen(Scene {
         width: p.width,
         height: p.height,
         segs,

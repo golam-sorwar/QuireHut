@@ -1506,10 +1506,17 @@ fn convert(c: &mut Context, d: &mut Doc, op: &Operation) -> Result<()> {
         Operation::PdfToPptx { .. } => scene::Want::PICTURES,
         _ => scene::Want::TEXT,
     };
+    // Text that is laid over a picture of the page keeps its place there.
+    let over = exact || matches!(op, Operation::PdfToPptx { background: true });
     let mut l = Vec::with_capacity(n);
     for i in 0..n {
         c.say("reading-text", i, Some(n));
-        l.push(layout::arrange(book.scene(i, want)?));
+        let s = book.scene(i, want)?;
+        l.push(if over {
+            layout::arrange_as_seen(s)
+        } else {
+            layout::arrange(s)
+        });
     }
     layout::rank(&mut l);
     let empty: Vec<String> = l
@@ -1534,14 +1541,13 @@ fn convert(c: &mut Context, d: &mut Doc, op: &Operation) -> Result<()> {
             "Arabic, Hebrew, Indic and South-East Asian text can't always be read back exactly from a PDF",
         ));
     }
-    let pictured = exact || matches!(op, Operation::PdfToPptx { background: true });
     let mut ticked: Vec<String> = ff_pdf::forms::fields(d)
         .into_iter()
         .filter(|f| matches!(f.type_name.as_str(), "checkbox" | "radio") && !matches!(f.value.as_str(), "" | "Off"))
         .map(|f| f.name)
         .collect();
     ticked.dedup();
-    if !pictured && !ticked.is_empty() {
+    if !over && !ticked.is_empty() {
         w.push(Warning::new("ticks-not-written", ticked.join(", ")));
     }
     let facts = |w: Vec<Warning>| OutputFacts {

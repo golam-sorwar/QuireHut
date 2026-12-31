@@ -1253,6 +1253,19 @@ struct Source {
 
 /// The tables of a document as they will be written, each cell with its meaning.
 pub fn collect(pages: &[PageLayout], o: &TableOptions) -> Vec<FoundTable> {
+    // Areas are those of the page as it is seen, which may lie at a slight angle.
+    let tilt = |t: &TableArea| pages.get(t.page).map(|p| p.tilt).unwrap_or_default();
+    let o = &TableOptions {
+        areas: o.areas.iter().map(|t| tilt(t).level(t)).collect(),
+        ..o.clone()
+    };
+    let mut found = collect_level(pages, o);
+    for t in found.iter_mut().flat_map(|t| &mut t.parts) {
+        *t = tilt(t).seen(t);
+    }
+    found
+}
+fn collect_level(pages: &[PageLayout], o: &TableOptions) -> Vec<FoundTable> {
     let mut list: Vec<Source> = vec![];
     let (mut books, taken) = if o.areas.is_empty() {
         (crate::statements::collect(pages, o), vec![])
