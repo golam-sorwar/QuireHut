@@ -14,6 +14,7 @@ import SavedSettings from '@/components/SavedSettings.vue';
 import SizeReport from '@/components/SizeReport.vue';
 import TrackPlan from '@/components/TrackPlan.vue';
 import SplitPreview from '@/components/SplitPreview.vue';
+import ContactSheetPreview from '@/components/ContactSheetPreview.vue';
 import ResultPanel from '@/components/ResultPanel.vue';
 import ToolField from '@/components/ToolField.vue';
 import { call } from '@/lib/bridge';
@@ -426,6 +427,9 @@ function again() {
   stale.value = false;
   left.value = false;
 }
+function setPlacements(p: Record<string, { zoom: number; x: number; y: number }>) {
+  values.value = { ...values.value, placements: JSON.stringify(p) };
+}
 /** A closer look at finished files, once somebody asks for it. */
 const left = ref(false);
 const results = ref<{ handle: string; name: string }[]>([]);
@@ -518,6 +522,12 @@ onUnmounted(() => {
         />
       </template>
       <SplitPreview v-if="splitting && !job" v-model="kept" :file="usable[0]!" :rule="splitting" :single="usable.length === 1" />
+      <ContactSheetPreview
+        v-if="tool.id === 'contact-sheet' && !job && usable.length"
+        :files="usable"
+        :values="values"
+        @update:placements="setPlacements"
+      />
       <SizeReport
         v-if="weighing && !outputs.length"
         v-model:ready="seen"

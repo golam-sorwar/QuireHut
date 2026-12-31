@@ -656,6 +656,45 @@ pub struct OutlineItem {
     pub url: Option<String>,
 }
 
+/// One place on a contact sheet, in points from the bottom-left of the sheet.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct PageSlot {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+/// How one picture sits inside its place.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct PagePlacement {
+    #[serde(default = "one")]
+    #[ts(as = "Option<_>")]
+    pub zoom: f32,
+    /// Horizontal offset of the picture centre, as a share of the spare space (-1..1).
+    #[serde(default)]
+    #[ts(as = "Option<_>")]
+    pub x: f32,
+    /// Vertical offset of the picture centre, as a share of the spare space (-1..1).
+    #[serde(default)]
+    #[ts(as = "Option<_>")]
+    pub y: f32,
+}
+
+impl Default for PagePlacement {
+    fn default() -> Self {
+        Self {
+            zoom: 1.0,
+            x: 0.0,
+            y: 0.0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct FieldValue {
@@ -861,6 +900,16 @@ pub enum Operation {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         wall: Option<Screen>,
+    },
+    /// Fills a marked part from its surroundings.
+    RemoveObject {
+        #[serde(default)]
+        #[ts(as = "Option<_>")]
+        strokes: Vec<MaskStroke>,
+        /// 0..100
+        #[serde(default)]
+        #[ts(as = "Option<_>")]
+        soft: f32,
     },
     /// Lays another picture over this one, or behind it. Position and width are fractions of this picture.
     PictureOverlay {
@@ -1070,6 +1119,22 @@ pub enum Operation {
         width: f32,
         height: f32,
         gap: f32,
+        /// Paper colour behind the pictures.
+        #[serde(default)]
+        #[ts(as = "Option<_>")]
+        background: Option<String>,
+        /// Rounded corners on each picture, in points.
+        #[serde(default)]
+        #[ts(as = "Option<_>")]
+        radius: f32,
+        /// Fixed places for the pictures. When empty, a grid is used.
+        #[serde(default)]
+        #[ts(as = "Option<_>")]
+        slots: Vec<PageSlot>,
+        /// How each picture sits in its place, in the same order as the pictures.
+        #[serde(default)]
+        #[ts(as = "Option<_>")]
+        placements: Vec<PagePlacement>,
     },
     Booklet {
         width: f32,
@@ -1806,6 +1871,7 @@ impl Operation {
             | TidyPage { .. }
             | Density { .. }
             | RemoveBackground { .. }
+            | RemoveObject { .. }
             | PictureOverlay { .. }
             | PickPage { .. }
             | Restore { .. }

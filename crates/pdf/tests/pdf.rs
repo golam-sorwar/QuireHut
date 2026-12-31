@@ -569,7 +569,7 @@ fn imposition_and_stamps() {
     draw::stamp(&mut bates, &[0, 1], &both).unwrap();
     assert!(text(&bates.save().unwrap(), 1).contains("Page 2 as 000002"));
     let mut x = Doc::open(&b, None).unwrap();
-    impose::n_up(&mut x, 2, 1, 842.0, 595.0, 10.0).unwrap();
+    impose::n_up(&mut x, 2, 1, 842.0, 595.0, 10.0, None, 0.0, &[], &[]).unwrap();
     let o = x.save().unwrap();
     assert_eq!(view(&o).pages, 3);
     assert!(text(&o, 0).contains("Sheet 1") && text(&o, 0).contains("Sheet 2"));
@@ -584,6 +584,62 @@ fn imposition_and_stamps() {
     impose::poster(&mut x, 2, 2, 595.0, 842.0, 20.0, true).unwrap();
     let o = x.save().unwrap();
     assert_eq!(view(&o).pages, 4);
+    external(&o, "");
+}
+
+#[test]
+fn contact_sheet_arrangements() {
+    let mut d = sample(5);
+    let mut x = Doc::open(&d.save().unwrap(), None).unwrap();
+    let placements = vec![
+        ff_core::PagePlacement {
+            zoom: 1.4,
+            x: 0.2,
+            y: -0.1,
+        },
+        ff_core::PagePlacement::default(),
+    ];
+    impose::n_up(
+        &mut x,
+        2,
+        2,
+        600.0,
+        600.0,
+        12.0,
+        Some("#ffeecc"),
+        18.0,
+        &[],
+        &placements,
+    )
+    .unwrap();
+    let o = x.save().unwrap();
+    assert_eq!(view(&o).pages, 2);
+    external(&o, "");
+
+    let mut x = Doc::open(&d.save().unwrap(), None).unwrap();
+    let slots = vec![
+        ff_core::PageSlot {
+            x: 10.0,
+            y: 10.0,
+            w: 180.0,
+            h: 580.0,
+        },
+        ff_core::PageSlot {
+            x: 210.0,
+            y: 10.0,
+            w: 180.0,
+            h: 580.0,
+        },
+        ff_core::PageSlot {
+            x: 410.0,
+            y: 10.0,
+            w: 180.0,
+            h: 580.0,
+        },
+    ];
+    impose::n_up(&mut x, 1, 1, 600.0, 600.0, 0.0, Some("#ffffff"), 0.0, &slots, &[]).unwrap();
+    let o = x.save().unwrap();
+    assert_eq!(view(&o).pages, 2);
     external(&o, "");
 }
 

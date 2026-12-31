@@ -2015,22 +2015,122 @@ export const tools: Tool[] = [
     ordered: true,
     button: 'Create contact sheet',
     fields: [
-      paper(),
+      {
+        key: 'paper',
+        label: 'Shape',
+        type: 'select',
+        value: 'a4',
+        options: [
+          ['a4', 'A4'],
+          ['square', 'Square'],
+          ['4:5', '4 : 5'],
+          ['9:16', '9 : 16'],
+          ['16:9', '16 : 9'],
+          ['letter', 'US Letter'],
+          ['legal', 'US Legal'],
+          ['a3', 'A3'],
+          ['a5', 'A5'],
+        ],
+      },
       turned,
-      { key: 'columns', label: 'Columns', type: 'number', value: 3, min: 1 },
-      { key: 'rows', label: 'Rows', type: 'number', value: 4, min: 1 },
+      {
+        key: 'arrangement',
+        label: 'Arrangement',
+        type: 'select',
+        value: 'grid',
+        options: [
+          ['grid', 'Grid'],
+          ['2-side', '2 side by side'],
+          ['2-stack', '2 stacked'],
+          ['3-row', '3 in a row'],
+          ['3-stack', '3 stacked'],
+          ['4-grid', '4 (2 × 2)'],
+          ['5-grid', '5 (3 × 2)'],
+          ['6-grid', '6 (3 × 2)'],
+          ['7-grid', '7 (4 × 2)'],
+          ['8-grid', '8 (4 × 2)'],
+          ['9-grid', '9 (3 × 3)'],
+        ],
+      },
+      { key: 'columns', label: 'Columns', type: 'number', value: 3, min: 1, when: (v) => s(v, 'arrangement') === 'grid' },
+      { key: 'rows', label: 'Rows', type: 'number', value: 4, min: 1, when: (v) => s(v, 'arrangement') === 'grid' },
       { key: 'gap', label: 'Space between', type: 'length', value: 12, min: 0 },
+      { key: 'radius', label: 'Round corners', type: 'length', value: 0, min: 0 },
+      { key: 'background', label: 'Background', type: 'colour', value: '#ffffff' },
+      { key: 'placements', label: 'Placements', type: 'text', value: '', optional: true, when: () => false },
     ],
     build: (v, f) => {
-      const [width, height] = sheet(v),
-        c = n(v, 'columns'),
-        r = n(v, 'rows'),
-        g = n(v, 'gap'),
-        cell: [number, number] = [Math.max(36, (width - g * (c + 1)) / c), Math.max(36, (height - g * (r + 1)) / r)];
+      const shapes: Record<string, [number, number]> = {
+        ...papers,
+        '4:5': [480, 600],
+        '9:16': [540, 960],
+        '16:9': [960, 540],
+      };
+      const name = s(v, 'paper') || 'a4';
+      const [aw, ah] = shapes[name] ?? papers.a4 ?? [595.28, 841.89];
+      const landscape = v.landscape === 'landscape';
+      const [width, height] = landscape && aw !== ah ? [ah, aw] : [aw, ah];
+      const preset: Record<string, [number, number]> = {
+        grid: [Math.max(1, n(v, 'columns')), Math.max(1, n(v, 'rows'))],
+        '2-side': [2, 1],
+        '2-stack': [1, 2],
+        '3-row': [3, 1],
+        '3-stack': [1, 3],
+        '4-grid': [2, 2],
+        '5-grid': [3, 2],
+        '6-grid': [3, 2],
+        '7-grid': [4, 2],
+        '8-grid': [4, 2],
+        '9-grid': [3, 3],
+      };
+      const pick = preset[s(v, 'arrangement')] ?? preset.grid ?? [3, 4];
+      const c = pick[0]!;
+      const r = pick[1]!;
+      const g = Math.max(0, n(v, 'gap'));
+      const radius = Math.max(0, n(v, 'radius'));
+      const background = s(v, 'background') || '#ffffff';
+      const cell: [number, number] = [Math.max(36, (width - g * (c + 1)) / c), Math.max(36, (height - g * (r + 1)) / r)];
+      let placements: { zoom: number; x: number; y: number }[] = [];
+      try {
+        const raw = JSON.parse(String(v.placements || '{}'));
+        if (Array.isArray(raw)) {
+          placements = f.map((_file, i) => {
+            const p = (raw as any)[i] ?? (raw as any);
+            const q = p && typeof p === 'object' ? p : {};
+            return {
+              zoom: typeof q.zoom === 'number' ? q.zoom : 1,
+              x: typeof q.x === 'number' ? q.x : 0,
+              y: typeof q.y === 'number' ? q.y : 0,
+            };
+          });
+        } else if (raw && typeof raw === 'object') {
+          placements = f.map((file) => {
+            const p = (raw as Record<string, any>)[file.handle];
+            return {
+              zoom: typeof p?.zoom === 'number' ? p.zoom : 1,
+              x: typeof p?.x === 'number' ? p.x : 0,
+              y: typeof p?.y === 'number' ? p.y : 0,
+            };
+          });
+        }
+      } catch {
+        placements = [];
+      }
       return {
         steps: [
           { ...assemble(f, v), imagePage: cell, imageMargin: 0 } as Operation,
-          { op: 'n-up', columns: c, rows: r, width, height, gap: g },
+          {
+            op: 'n-up',
+            columns: c,
+            rows: r,
+            width,
+            height,
+            gap: g,
+            background,
+            radius,
+            slots: [],
+            placements,
+          } as Operation,
         ],
         combine: true,
         pattern: '{stem}-contact-sheet.pdf',

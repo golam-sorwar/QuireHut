@@ -41,6 +41,8 @@ import type { OrientMode } from "./OrientMode";
 import type { OutlineItem } from "./OutlineItem";
 import type { PageFit } from "./PageFit";
 import type { PageLook } from "./PageLook";
+import type { PagePlacement } from "./PagePlacement";
+import type { PageSlot } from "./PageSlot";
 import type { PartMask } from "./PartMask";
 import type { Permissions } from "./Permissions";
 import type { Point } from "./Point";
@@ -96,7 +98,11 @@ backdrop?: Backdrop,
 /**
  * Tells the subject from a wall of one colour instead of using the model. Works on animations too.
  */
-wall?: Screen, } | { "op": "picture-overlay", 
+wall?: Screen, } | { "op": "remove-object", strokes?: Array<MaskStroke>, 
+/**
+ * 0..100
+ */
+soft?: number, } | { "op": "picture-overlay", 
 /**
  * Which of the files of this job to use; the first one is the picture itself.
  */
@@ -128,7 +134,23 @@ reverseFirst?: boolean, } | { "op": "blank-document", width: number, height: num
 /**
  * Makes the content smaller instead of the paper larger.
  */
-keepPaper?: boolean, } | { "op": "print-sheets", setup?: PrintSetup, } | { "op": "split", rule: SplitBy, } | { "op": "n-up", columns: number, rows: number, width: number, height: number, gap: number, } | { "op": "booklet", width: number, height: number, rightToLeft?: boolean, } | { "op": "poster", columns: number, rows: number, width: number, height: number, overlap: number, cutMarks: boolean, } | { "op": "stamp", pages?: string, text: string, position: Anchor, size: number, margin: number, colour: string, opacity?: number, angle?: number, tile?: boolean, start?: number, style?: NumberStyle, digits?: number, 
+keepPaper?: boolean, } | { "op": "print-sheets", setup?: PrintSetup, } | { "op": "split", rule: SplitBy, } | { "op": "n-up", columns: number, rows: number, width: number, height: number, gap: number, 
+/**
+ * Paper colour behind the pictures.
+ */
+background?: string | null, 
+/**
+ * Rounded corners on each picture, in points.
+ */
+radius?: number, 
+/**
+ * Fixed places for the pictures. When empty, a grid is used.
+ */
+slots?: Array<PageSlot>, 
+/**
+ * How each picture sits in its place, in the same order as the pictures.
+ */
+placements?: Array<PagePlacement>, } | { "op": "booklet", width: number, height: number, rightToLeft?: boolean, } | { "op": "poster", columns: number, rows: number, width: number, height: number, overlap: number, cutMarks: boolean, } | { "op": "stamp", pages?: string, text: string, position: Anchor, size: number, margin: number, colour: string, opacity?: number, angle?: number, tile?: boolean, start?: number, style?: NumberStyle, digits?: number, 
 /**
  * Carries the numbers on from one file of a batch to the next.
  */

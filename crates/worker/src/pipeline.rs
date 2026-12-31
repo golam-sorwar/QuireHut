@@ -461,6 +461,10 @@ fn step(c: &mut Context, v: Value, op: &Operation) -> Result<Value> {
                 crate::cutout::adjust_part(&mut p, op, None)?;
                 Ok(Value::Image(p, b))
             }
+            Operation::RemoveObject { .. } => {
+                ff_imaging::remove_object::apply(&mut p, op)?;
+                Ok(Value::Image(p, b))
+            }
             Operation::TidyPage {
                 upright: true,
                 level,
@@ -2020,7 +2024,22 @@ pub fn edit_doc(c: &Context, mut d: Doc, op: &Operation) -> Result<Doc> {
             width,
             height,
             gap,
-        } => impose::n_up(&mut d, *columns, *rows, *width as f64, *height as f64, *gap as f64)?,
+            background,
+            radius,
+            slots,
+            placements,
+        } => impose::n_up(
+            &mut d,
+            *columns,
+            *rows,
+            *width as f64,
+            *height as f64,
+            *gap as f64,
+            background.as_deref(),
+            *radius as f64,
+            slots,
+            placements,
+        )?,
         Booklet {
             width,
             height,
