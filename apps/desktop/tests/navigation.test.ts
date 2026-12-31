@@ -101,8 +101,22 @@ describe('where a tool opens', () => {
   it('keeps the old Home order unless the profile is new, without repeating a favourite', () => {
     expect(KEPT_HOME[0]).toBe('edit-pdf');
     expect(homeTools(['edit-pdf'], 'kept').popular.map((t) => t.id)).not.toContain('edit-pdf');
-    expect(homeTools([], 'fresh').popular.map((t) => t.id)).toEqual([...FRESH_HOME]);
+    expect(homeTools([], 'fresh').popular.map((t) => t.id)).toEqual([
+      'edit-pdf',
+      'merge',
+      'compress-pdf',
+      'pdf-to-word',
+      'adjust-image',
+      'remove-background',
+      'compress-image',
+      'convert-video',
+      'merge-video',
+      'capture',
+      'data-studio',
+      'notes',
+    ]);
     expect(homeTools([], 'kept').popular.map((t) => t.id)).toEqual([...KEPT_HOME]);
+    expect(new Set(FRESH_HOME).size).toBe(FRESH_HOME.length);
   });
 
   it('gives every tool one place on All tools without taking it out of its group', () => {

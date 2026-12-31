@@ -22,14 +22,17 @@ export const KEPT_HOME = [
 /** Home shortcuts for a profile created after this navigation change. */
 export const FRESH_HOME = [
   'edit-pdf',
-  'fill-form',
-  'compress-pdf',
-  'convert',
   'merge',
-  'scan',
-  'resize-image',
+  'compress-pdf',
+  'pdf-to-word',
+  'adjust-image',
+  'remove-background',
+  'compress-image',
+  'convert-video',
+  'merge-video',
+  'capture',
   'data-studio',
-  'markdown-studio',
+  'notes',
 ] as const;
 
 /** The places on All tools, in the order they are shown. */
