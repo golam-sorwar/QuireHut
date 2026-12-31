@@ -15,12 +15,13 @@ const FORMULAS: usize = 5_000_000;
 const CELLS: usize = 100_000_000;
 /// Cells that one formula may read to be explained.
 const INPUTS: usize = 500;
+/// The change they belong to, the sheet, the places of its formulas, and whether these are all.
+type Formulas = (u64, String, Vec<(u32, u32)>, bool);
 
 #[derive(Default)]
 pub(super) struct Whole {
     beside: Option<(u64, String, Store)>,
-    /// The formulas of one sheet, and whether these are all.
-    formulas: Option<(u64, String, Vec<(u32, u32)>, bool)>,
+    formulas: Option<Formulas>,
     column: Option<Column>,
     /// The last row of a sheet with something in it.
     extent: Option<(u64, String, usize)>,
@@ -149,7 +150,7 @@ impl Column {
         json!({"column":c + 1,"name":name[..end],"hidden":s.hidden_columns().contains(&(c + 1)),
             "filled":all + self.found.get("errors").map_or(0, |f| f.1),"distinct":distinct,"formulas":formulas,"numbers":numbers,
             "text":self.of("text"),"dates":self.of("dates"),"booleans":self.of("booleans"),
-            "min":self.low,"max":self.high,"average":(numbers > 0).then(|| self.sum / numbers as f64),"found":found})
+            "min":self.low,"max":self.high,"average":(numbers > 0).then_some(self.sum / numbers as f64),"found":found})
     }
 }
 
@@ -180,7 +181,7 @@ impl Whole {
         let tab = tabs.get(index).ok_or_else(bad)?;
         let target = a.store.source_name().to_lowercase();
         let goes_on = (index + 1 < tabs.len()).then(|| json!({"sheet":index + 1,"after":0}));
-        let known = |f: &(u64, String, Vec<_>, bool)| f.0 == book.revision() && f.1 == tab.source;
+        let known = |f: &Formulas| f.0 == book.revision() && f.1 == tab.source;
         let (at, cells, whole) = match self.formulas.take().filter(known) {
             Some((_, _, cells, whole)) => (book.revision(), cells, whole),
             // A place in a list that is gone says nothing.
