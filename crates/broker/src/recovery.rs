@@ -788,7 +788,15 @@ mod tests {
         let keep = || r.keep("s1", &input, "x".into(), std::slice::from_ref(&turn), &work);
         let full = keep();
         fs::remove_file(drive.join("fill")).unwrap();
-        let roomy = keep().and_then(|()| r.settle("s1"));
+        // A program that another test is just starting can hold the removed files open for a moment,
+        // and until then their room is not free.
+        let start = std::time::Instant::now();
+        let mut roomy = keep();
+        while roomy == Err(FfError::DiskFull) && start.elapsed().as_secs() < 5 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            roomy = keep();
+        }
+        let roomy = roomy.and_then(|()| r.settle("s1"));
         let copied = fs::metadata(r.own().join("s1-pasted")).map(|m| m.len()).ok();
         let _ = Command::new("umount").arg(&drive).status();
         assert!(full.is_err(), "{full:?}");
