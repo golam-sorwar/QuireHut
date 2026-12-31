@@ -1,6 +1,27 @@
 use crate::{geometry, Picture};
 use ff_core::{Adjust, Area, FfError, ObscureMode, Point, Result};
 use image::{DynamicImage, GenericImage, GenericImageView, Rgba};
+use std::sync::OnceLock;
+
+const PARALLEL_PIXELS: usize = 500_000;
+
+fn thread_limit() -> usize {
+    let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
+    // ff-jobs/profile.rs bounds(): Auto allows at most (cores/2).clamp(1, 4) tasks.
+    let running_tasks = (cores / 2).clamp(1usize, 4);
+    (cores / running_tasks).clamp(1, 4)
+}
+
+fn thread_pool() -> &'static rayon::ThreadPool {
+    static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
+    POOL.get_or_init(|| {
+        let n = thread_limit();
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(n)
+            .build()
+            .unwrap_or_else(|_| rayon::ThreadPoolBuilder::new().build().expect("rayon pool"))
+    })
+}
 
 /// A smooth line through the points that never overshoots them. Points must run from dark to light.
 fn curve(points: &[Point]) -> Result<impl Fn(f32) -> f32> {
@@ -140,15 +161,28 @@ fn adjust_impl(pic: &mut Picture, a: &Adjust, run_denoise: bool) -> Result<()> {
                     .iter()
                     .map(|f| (0..=$max as u32).map(|v| f(v as f32 / $max as f32)).collect())
                     .collect();
-                for p in $i.pixels_mut() {
-                    let o = mix([
-                        lut[0][p[0] as usize],
-                        lut[1][p[1] as usize],
-                        lut[2][p[2] as usize],
-                    ]);
-                    for c in 0..3 {
-                        p[c] = (o[c] * $max as f32).round() as $t;
+                let pixels = ($i.width() as usize) * ($i.height() as usize);
+                let row = ($i.width() as usize) * 4;
+                let buf: &mut [$t] = $i.as_mut();
+                let apply = |chunk: &mut [$t]| {
+                    for px in chunk.chunks_exact_mut(4) {
+                        let o = mix([
+                            lut[0][px[0] as usize],
+                            lut[1][px[1] as usize],
+                            lut[2][px[2] as usize],
+                        ]);
+                        for c in 0..3 {
+                            px[c] = (o[c] * $max as f32).round() as $t;
+                        }
                     }
+                };
+                if pixels < PARALLEL_PIXELS || thread_limit() <= 1 {
+                    apply(buf);
+                } else {
+                    thread_pool().install(|| {
+                        use rayon::prelude::*;
+                        buf.par_chunks_mut(row).for_each(apply);
+                    });
                 }
             }};
         }
@@ -168,18 +202,30 @@ fn adjust_impl(pic: &mut Picture, a: &Adjust, run_denoise: bool) -> Result<()> {
     })
 }
 
-fn zip(img: &DynamicImage, other: &DynamicImage, f: impl Fn(f32, f32) -> f32) -> DynamicImage {
+fn zip(img: &DynamicImage, other: &DynamicImage, f: impl Fn(f32, f32) -> f32 + Sync + Send) -> DynamicImage {
     let mut out = img.clone();
+    let pixels = (img.width() as usize) * (img.height() as usize);
     macro_rules! go {
-        ($o:expr, $b:expr, $t:ty, $m:expr) => {
-            for (p, q) in $o.pixels_mut().zip($b.pixels()) {
-                for c in 0..3 {
-                    p[c] = f(p[c] as f32 / $m, q[c] as f32 / $m)
-                        .clamp(0.0, 1.0)
-                        .mul_add($m, 0.5) as $t;
+        ($o:expr, $b:expr, $t:ty, $m:expr) => {{
+            let row = ($o.width() as usize) * 4;
+            let ob: &mut [$t] = $o.as_mut();
+            let bb: &[$t] = $b.as_ref();
+            let apply = |(o_chunk, b_chunk): (&mut [$t], &[$t])| {
+                for (p, q) in o_chunk.chunks_exact_mut(4).zip(b_chunk.chunks_exact(4)) {
+                    for c in 0..3 {
+                        p[c] = f(p[c] as f32 / $m, q[c] as f32 / $m).clamp(0.0, 1.0).mul_add($m, 0.5) as $t;
+                    }
                 }
+            };
+            if pixels < PARALLEL_PIXELS || thread_limit() <= 1 {
+                apply((ob, bb));
+            } else {
+                thread_pool().install(|| {
+                    use rayon::prelude::*;
+                    ob.par_chunks_mut(row).zip(bb.par_chunks(row)).for_each(apply);
+                });
             }
-        };
+        }};
     }
     match (&mut out, other) {
         (DynamicImage::ImageRgba8(o), DynamicImage::ImageRgba8(b)) => go!(o, b, u8, 255.0),
