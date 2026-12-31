@@ -1,5 +1,5 @@
 use crate::{geometry, Picture};
-use ff_core::{Adjust, Area, FfError, ObscureMode, Point, Result};
+use ff_core::{Adjust, Area, ColourBand, ColourRange, FfError, ObscureMode, Point, Result};
 use image::{DynamicImage, GenericImage, GenericImageView, Rgba};
 use std::sync::OnceLock;
 
@@ -300,6 +300,15 @@ fn adjust_impl(pic: &mut Picture, a: &Adjust, run_denoise: bool) -> Result<()> {
         || a.denoise < 0.0
         || a.fade < 0.0
         || a.grain < 0.0
+        || a.colours.len() > 8
+        || a.colours.iter().any(|c| {
+            !c.hue.is_finite()
+                || c.hue.abs() > 100.0
+                || !c.saturation.is_finite()
+                || c.saturation.abs() > 100.0
+                || !c.brightness.is_finite()
+                || c.brightness.abs() > 100.0
+        })
     {
         return Err(FfError::invalid("an adjustment is outside its range"));
     }
@@ -316,6 +325,8 @@ fn adjust_impl(pic: &mut Picture, a: &Adjust, run_denoise: bool) -> Result<()> {
     }
     let f = [channel(a, 0)?, channel(a, 1)?, channel(a, 2)?];
     let (sat, vib) = (1.0 + a.saturation / 100.0, a.vibrance / 100.0);
+    let colours = &a.colours;
+    let has_colours = !colours.is_empty();
     let mix = |p: [f32; 3]| {
         let l = 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2];
         if a.grayscale {
@@ -323,7 +334,12 @@ fn adjust_impl(pic: &mut Picture, a: &Adjust, run_denoise: bool) -> Result<()> {
         }
         let spread = p[0].max(p[1]).max(p[2]) - p[0].min(p[1]).min(p[2]);
         let s = sat * (1.0 + vib * (1.0 - spread));
-        p.map(|v| (l + (v - l) * s).clamp(0.0, 1.0))
+        let o = p.map(|v| (l + (v - l) * s).clamp(0.0, 1.0));
+        if has_colours {
+            apply_colour_ranges(o, colours)
+        } else {
+            o
+        }
     };
     let run_denoise = run_denoise && a.denoise > 0.0;
     let has_local = a.highlights != 0.0
@@ -436,6 +452,118 @@ fn grain_noise(x: u32, y: u32, size: f32) -> f32 {
     n = n.wrapping_mul(1274126177);
     n ^= n >> 16;
     (n as f32 / u32::MAX as f32) * 2.0 - 1.0
+}
+
+fn rgb_to_hsl(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let l = (max + min) * 0.5;
+    let d = max - min;
+    if d < 1e-6 {
+        return (0.0, 0.0, l);
+    }
+    let s = if l > 0.5 {
+        d / (2.0 - max - min)
+    } else {
+        d / (max + min)
+    };
+    let h = if (max - r).abs() < 1e-6 {
+        (g - b) / d + if g < b { 6.0 } else { 0.0 }
+    } else if (max - g).abs() < 1e-6 {
+        (b - r) / d + 2.0
+    } else {
+        (r - g) / d + 4.0
+    };
+    (h * 60.0, s.clamp(0.0, 1.0), l.clamp(0.0, 1.0))
+}
+
+fn hue_to_rgb(p: f32, q: f32, mut t: f32) -> f32 {
+    if t < 0.0 {
+        t += 1.0;
+    }
+    if t > 1.0 {
+        t -= 1.0;
+    }
+    if t < 1.0 / 6.0 {
+        return p + (q - p) * 6.0 * t;
+    }
+    if t < 1.0 / 2.0 {
+        return q;
+    }
+    if t < 2.0 / 3.0 {
+        return p + (q - p) * (2.0 / 3.0 - t) * 6.0;
+    }
+    p
+}
+
+fn hsl_to_rgb(h: f32, s: f32, l: f32) -> (f32, f32, f32) {
+    if s <= 1e-6 {
+        return (l, l, l);
+    }
+    let q = if l < 0.5 { l * (1.0 + s) } else { l + s - l * s };
+    let p = 2.0 * l - q;
+    let hk = h / 360.0;
+    (
+        hue_to_rgb(p, q, hk + 1.0 / 3.0).clamp(0.0, 1.0),
+        hue_to_rgb(p, q, hk).clamp(0.0, 1.0),
+        hue_to_rgb(p, q, hk - 1.0 / 3.0).clamp(0.0, 1.0),
+    )
+}
+
+fn band_center(b: ColourBand) -> f32 {
+    match b {
+        ColourBand::Red => 0.0,
+        ColourBand::Orange => 30.0,
+        ColourBand::Yellow => 60.0,
+        ColourBand::Green => 120.0,
+        ColourBand::Aqua => 180.0,
+        ColourBand::Blue => 240.0,
+        ColourBand::Purple => 285.0,
+        ColourBand::Magenta => 330.0,
+    }
+}
+
+fn hue_dist(a: f32, b: f32) -> f32 {
+    let d = (a - b).abs() % 360.0;
+    d.min(360.0 - d)
+}
+
+fn band_weight(hue: f32, center: f32) -> f32 {
+    let d = hue_dist(hue, center);
+    let width = 90.0;
+    if d >= width {
+        return 0.0;
+    }
+    let t = d / width;
+    0.5 * (1.0 + (std::f32::consts::PI * t).cos())
+}
+
+fn apply_colour_ranges(rgb: [f32; 3], ranges: &[ColourRange]) -> [f32; 3] {
+    let (h, s, l) = rgb_to_hsl(rgb[0], rgb[1], rgb[2]);
+    // Grey stays grey: fade the effect out for low-saturation colours.
+    let grey = (s / 0.10).clamp(0.0, 1.0);
+    if grey <= 0.0 {
+        return rgb;
+    }
+    let mut dh = 0.0f32;
+    let mut ds = 0.0f32;
+    let mut dl = 0.0f32;
+    for r in ranges {
+        let w = band_weight(h, band_center(r.colour)) * grey;
+        if w > 0.0 {
+            dh += w * r.hue * 0.5;
+            ds += w * r.saturation / 100.0;
+            dl += w * r.brightness / 100.0;
+        }
+    }
+    if dh == 0.0 && ds == 0.0 && dl == 0.0 {
+        return rgb;
+    }
+    let h = (h + dh).rem_euclid(360.0);
+    let s = (s + s * ds).clamp(0.0, 1.0);
+    let l = if dl >= 0.0 { l + (1.0 - l) * dl } else { l + l * dl }.clamp(0.0, 1.0);
+    let (r, g, b) = hsl_to_rgb(h, s, l);
+    [r, g, b]
 }
 
 fn local_effects(img: &DynamicImage, a: &Adjust, unit: f32) -> DynamicImage {
@@ -740,5 +868,132 @@ mod tests {
         assert_eq!(a.fade, 0.0);
         assert_eq!(a.grain, 0.0);
         assert!(a.curve.is_empty());
+    }
+
+    fn picture(img: RgbaImage) -> crate::Picture {
+        crate::Picture {
+            frames: vec![crate::Frame {
+                image: DynamicImage::ImageRgba8(img),
+                delay_ms: 0,
+            }],
+            icc: None,
+            hdr: None,
+            exif: None,
+            ppi: None,
+            source_format: "png".into(),
+            orientation: 1,
+            plays: 0,
+            touched: false,
+            policy: ff_core::MetadataPolicy::default(),
+            warnings: vec![],
+        }
+    }
+
+    fn bytes(pic: &crate::Picture) -> Vec<u8> {
+        pic.image().clone().into_rgba8().into_raw()
+    }
+
+    #[test]
+    fn colour_ranges_change_the_chosen_colour_and_leave_grey() {
+        use ff_core::{Adjust, ColourBand, ColourRange};
+        // A simple colour wheel: red, orange, yellow, green, aqua, blue, purple, magenta, grey.
+        let mut img = RgbaImage::new(9, 1);
+        let px = [
+            Rgba([220, 40, 40, 255]),   // red
+            Rgba([230, 140, 40, 255]),  // orange
+            Rgba([230, 220, 50, 255]),  // yellow
+            Rgba([60, 190, 70, 255]),   // green
+            Rgba([60, 200, 200, 255]),  // aqua
+            Rgba([50, 90, 220, 255]),   // blue
+            Rgba([140, 70, 210, 255]),  // purple
+            Rgba([220, 70, 180, 255]),  // magenta
+            Rgba([140, 140, 140, 255]), // grey
+        ];
+        for (x, p) in px.iter().enumerate() {
+            img.put_pixel(x as u32, 0, *p);
+        }
+        let mut pic = picture(img.clone());
+        let a = Adjust {
+            colours: vec![ColourRange {
+                colour: ColourBand::Red,
+                hue: 40.0,
+                saturation: 0.0,
+                brightness: 0.0,
+            }],
+            ..Adjust::default()
+        };
+        super::adjust(&mut pic, &a).unwrap();
+        let out = pic.image().clone().into_rgba8();
+        // Red changed.
+        assert_ne!(out.get_pixel(0, 0), &px[0]);
+        // Green and blue stayed the same (far from red).
+        assert_eq!(out.get_pixel(3, 0), &px[3]);
+        assert_eq!(out.get_pixel(5, 0), &px[5]);
+        // Grey stays grey.
+        assert_eq!(out.get_pixel(8, 0), &px[8]);
+    }
+
+    #[test]
+    fn orange_change_keeps_skin_tones_sensible() {
+        use ff_core::{Adjust, ColourBand, ColourRange};
+        // A skin-like tone (warm, mid saturation) and a blue patch for contrast.
+        let mut img = RgbaImage::new(2, 1);
+        let skin = Rgba([210, 160, 130, 255]);
+        let blue = Rgba([60, 90, 210, 255]);
+        img.put_pixel(0, 0, skin);
+        img.put_pixel(1, 0, blue);
+        let mut pic = picture(img.clone());
+        let a = Adjust {
+            colours: vec![ColourRange {
+                colour: ColourBand::Orange,
+                hue: -30.0,
+                saturation: -20.0,
+                brightness: 10.0,
+            }],
+            ..Adjust::default()
+        };
+        super::adjust(&mut pic, &a).unwrap();
+        let out = pic.image().clone().into_rgba8();
+        let s = out.get_pixel(0, 0);
+        // Skin tone stays a warm, readable colour (not broken/inverted).
+        assert!(s[0] > s[2], "skin should stay warmer than blue: {:?}", s);
+        assert!(s[0] > 120 && s[1] > 80, "skin should not go dark or weird: {:?}", s);
+        // Blue is unaffected by an orange change.
+        assert_eq!(out.get_pixel(1, 0), &blue);
+    }
+
+    #[test]
+    fn empty_colour_list_is_byte_identical() {
+        use ff_core::{Adjust, ColourBand, ColourRange};
+        let mut img = RgbaImage::new(16, 16);
+        for y in 0..16u32 {
+            for x in 0..16u32 {
+                img.put_pixel(x, y, Rgba([(x * 16) as u8, (y * 16) as u8, ((x + y) * 8) as u8, 255]));
+            }
+        }
+        let base_settings = Adjust {
+            contrast: 20.0,
+            saturation: 10.0,
+            temperature: 5.0,
+            ..Adjust::default()
+        };
+        let mut a = picture(img.clone());
+        let mut b = picture(img.clone());
+        super::adjust(&mut a, &base_settings).unwrap();
+        let mut with_empty = base_settings.clone();
+        with_empty.colours = vec![];
+        super::adjust(&mut b, &with_empty).unwrap();
+        assert_eq!(bytes(&a), bytes(&b));
+        // A zeroed entry must not drift bytes.
+        let mut c = picture(img);
+        let mut with_zero = base_settings;
+        with_zero.colours = vec![ColourRange {
+            colour: ColourBand::Green,
+            hue: 0.0,
+            saturation: 0.0,
+            brightness: 0.0,
+        }];
+        super::adjust(&mut c, &with_zero).unwrap();
+        assert_eq!(bytes(&a), bytes(&c));
     }
 }

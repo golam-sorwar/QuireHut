@@ -118,6 +118,7 @@ export const neutral: Required<Adjust> = {
   curveRed: [],
   curveGreen: [],
   curveBlue: [],
+  colours: [],
 };
 export const separate = (wall = false): Cutout => ({
   strokes: [],

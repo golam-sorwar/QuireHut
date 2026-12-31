@@ -679,6 +679,12 @@ function take() {
   const c = seen.value?.hex;
   if (!c?.startsWith('#')) return;
   picking.value = false;
+  if (panel.value === 'adjust') {
+    colourBand.value = bandFromHex(c);
+    void navigator.clipboard?.writeText(c).catch(() => null);
+    notify(`Colour ${c}`, `Selected ${BANDS.find((b) => b.id === colourBand.value)?.name ?? 'colour'}.`);
+    return;
+  }
   if (panel.value === 'mark' && label.value) label.value.colour = c;
   else if (panel.value === 'mark') restyle({ colour: c });
   else if (panel.value === 'cutout' && s.cutout?.wall && aimWall.value) {
@@ -694,6 +700,63 @@ function take() {
 const autoBefore = ref<typeof s.adjust | null>(null);
 const autoBusy = ref(false);
 const moreLight = ref(false);
+
+type ColourBandName = 'red' | 'orange' | 'yellow' | 'green' | 'aqua' | 'blue' | 'purple' | 'magenta';
+const BANDS: { id: ColourBandName; name: string; tone: string; center: number }[] = [
+  { id: 'red', name: 'Red', tone: '#e35d5b', center: 0 },
+  { id: 'orange', name: 'Orange', tone: '#e89a3c', center: 30 },
+  { id: 'yellow', name: 'Yellow', tone: '#e6c84c', center: 60 },
+  { id: 'green', name: 'Green', tone: '#7fbf6a', center: 120 },
+  { id: 'aqua', name: 'Aqua', tone: '#6bc7c7', center: 180 },
+  { id: 'blue', name: 'Blue', tone: '#5b8fd9', center: 240 },
+  { id: 'purple', name: 'Purple', tone: '#8a6fd6', center: 285 },
+  { id: 'magenta', name: 'Magenta', tone: '#d46fae', center: 330 },
+];
+const colourBand = ref<ColourBandName>('red');
+function bandValue(field: 'hue' | 'saturation' | 'brightness') {
+  return (s.adjust.colours ?? []).find((c: any) => c.colour === colourBand.value)?.[field] ?? 0;
+}
+function setBand(field: 'hue' | 'saturation' | 'brightness', value: number) {
+  const list = ((s.adjust.colours ?? []) as any[]).map((c) => ({ ...c }));
+  let entry = list.find((c) => c.colour === colourBand.value);
+  if (!entry) {
+    entry = { colour: colourBand.value, hue: 0, saturation: 0, brightness: 0 };
+    list.push(entry);
+  }
+  entry[field] = value;
+  s.adjust.colours = list.filter((c) => c.hue !== 0 || c.saturation !== 0 || c.brightness !== 0) as any;
+}
+function hexToHue(hex: string): number | null {
+  const m = /^#([0-9a-f]{6})$/i.exec(hex);
+  if (!m) return null;
+  const n = parseInt(m[1] ?? '000000', 16);
+  const r = ((n >> 16) & 255) / 255;
+  const g = ((n >> 8) & 255) / 255;
+  const b = (n & 255) / 255;
+  const max = Math.max(r, g, b),
+    min = Math.min(r, g, b),
+    d = max - min;
+  if (d < 0.0001) return null;
+  let h = 0;
+  if (max === r) h = ((g - b) / d + (g < b ? 6 : 0)) * 60;
+  else if (max === g) h = ((b - r) / d + 2) * 60;
+  else h = ((r - g) / d + 4) * 60;
+  return h;
+}
+function bandFromHex(hex: string): ColourBandName {
+  const h = hexToHue(hex);
+  if (h == null) return colourBand.value;
+  let best: ColourBandName = 'red';
+  let bestD = 999;
+  for (const b of BANDS) {
+    const d = Math.abs(((h - b.center + 540) % 360) - 180);
+    if (d < bestD) {
+      bestD = d;
+      best = b.id;
+    }
+  }
+  return best;
+}
 async function toggleAuto() {
   if (autoBefore.value) {
     s.adjust = { ...autoBefore.value };
@@ -735,6 +798,7 @@ function cloneAdjust(a: Required<Adjust>): Required<Adjust> {
     curveRed: a.curveRed.map((p) => ({ ...p })),
     curveGreen: a.curveGreen.map((p) => ({ ...p })),
     curveBlue: a.curveBlue.map((p) => ({ ...p })),
+    colours: (a.colours ?? []).map((c) => ({ ...c })),
   };
 }
 const ownLooks = computed<PhotoLook[]>(() =>
@@ -748,6 +812,7 @@ const ownLooks = computed<PhotoLook[]>(() =>
       curveRed: (l.adjust.curveRed ?? []).map((p) => ({ ...p })),
       curveGreen: (l.adjust.curveGreen ?? []).map((p) => ({ ...p })),
       curveBlue: (l.adjust.curveBlue ?? []).map((p) => ({ ...p })),
+      colours: (((l.adjust as any).colours ?? []) as any[]).map((c: any) => ({ ...c })),
     } as Required<Adjust>,
   })),
 );
@@ -1776,6 +1841,57 @@ useShortcuts({
               <SliderField v-model="s.adjust.vibrance" label="Vibrance" :min="-100" :rest="0" />
               <SliderField v-model="s.adjust.saturation" label="Saturation" :min="-100" :rest="0" />
               <ToggleSwitch v-model="s.adjust.grayscale" label="Black and white" />
+              <div class="field colour-mix">
+                <span class="label">Change one colour</span>
+                <div class="band-row" role="radiogroup" aria-label="Colour to change">
+                  <button
+                    v-for="b in BANDS"
+                    :key="b.id"
+                    type="button"
+                    role="radio"
+                    class="band"
+                    :class="{ on: colourBand === b.id }"
+                    :aria-checked="colourBand === b.id"
+                    :aria-label="b.name"
+                    :title="b.name"
+                    :style="{ '--tone': b.tone }"
+                    @click="colourBand = b.id"
+                  >
+                    <span class="band-dot"></span>
+                  </button>
+                  <button
+                    type="button"
+                    class="icon-btn band-pick"
+                    :aria-pressed="picking"
+                    :title="picking ? 'Picking a colour' : 'Pick a colour from the picture'"
+                    :aria-label="picking ? 'Picking a colour' : 'Pick a colour from the picture'"
+                    @click="picking = !picking"
+                  >
+                    <AppIcon name="brush" />
+                  </button>
+                </div>
+                <SliderField
+                  :model-value="bandValue('hue')"
+                  label="Hue"
+                  :min="-100"
+                  :rest="0"
+                  @update:model-value="setBand('hue', $event)"
+                />
+                <SliderField
+                  :model-value="bandValue('saturation')"
+                  label="Colour saturation"
+                  :min="-100"
+                  :rest="0"
+                  @update:model-value="setBand('saturation', $event)"
+                />
+                <SliderField
+                  :model-value="bandValue('brightness')"
+                  label="Colour brightness"
+                  :min="-100"
+                  :rest="0"
+                  @update:model-value="setBand('brightness', $event)"
+                />
+              </div>
             </div>
           </details>
 
@@ -2615,6 +2731,43 @@ footer {
 }
 .gap {
   gap: 8px;
+}
+
+.colour-mix {
+  margin-top: 10px;
+}
+.band-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.band {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  cursor: pointer;
+}
+.band-dot {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--tone);
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.18);
+}
+.band:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+.band.on {
+  border-color: var(--ink);
+}
+.band-pick {
+  margin-left: 2px;
 }
 
 .looks {

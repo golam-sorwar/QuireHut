@@ -159,8 +159,34 @@ function mixCurve(base: Point[], look: Point[], t: number): Point[] {
   return xs.map((x) => ({ x, y: lerp(sampleCurve(a, x), sampleCurve(b, x), t) }));
 }
 
+type ColourRange = Required<Adjust>['colours'][number];
+const BANDS = ['red', 'orange', 'yellow', 'green', 'aqua', 'blue', 'purple', 'magenta'] as const;
+
+function mixColours(base: ColourRange[], look: ColourRange[], t: number): ColourRange[] {
+  const A = new Map(base.map((c) => [c.colour, c]));
+  const B = new Map(look.map((c) => [c.colour, c]));
+  const out: ColourRange[] = [];
+  for (const colour of BANDS) {
+    const a = A.get(colour);
+    const b = B.get(colour);
+    if (!a && !b) continue;
+    const hue = lerp(a?.hue ?? 0, b?.hue ?? 0, t);
+    const saturation = lerp(a?.saturation ?? 0, b?.saturation ?? 0, t);
+    const brightness = lerp(a?.brightness ?? 0, b?.brightness ?? 0, t);
+    if (Math.abs(hue) < 0.001 && Math.abs(saturation) < 0.001 && Math.abs(brightness) < 0.001) continue;
+    out.push({ colour, hue, saturation, brightness });
+  }
+  return out;
+}
+
 export function mixAdjust(base: Required<Adjust>, look: Required<Adjust>, strength: number): Required<Adjust> {
   const t = Math.min(1, Math.max(0, strength / 100));
+  const colours =
+    t <= 0
+      ? (base.colours ?? []).map((c) => ({ ...c }))
+      : t >= 1
+        ? (look.colours ?? []).map((c) => ({ ...c }))
+        : mixColours(base.colours ?? [], look.colours ?? [], t);
   if (t === 0) {
     return {
       ...base,
@@ -168,6 +194,7 @@ export function mixAdjust(base: Required<Adjust>, look: Required<Adjust>, streng
       curveRed: base.curveRed.map((p) => ({ ...p })),
       curveGreen: base.curveGreen.map((p) => ({ ...p })),
       curveBlue: base.curveBlue.map((p) => ({ ...p })),
+      colours,
     };
   }
   if (t >= 1) {
@@ -177,6 +204,7 @@ export function mixAdjust(base: Required<Adjust>, look: Required<Adjust>, streng
       curveRed: look.curveRed.map((p) => ({ ...p })),
       curveGreen: look.curveGreen.map((p) => ({ ...p })),
       curveBlue: look.curveBlue.map((p) => ({ ...p })),
+      colours,
     };
   }
   return {
@@ -206,6 +234,7 @@ export function mixAdjust(base: Required<Adjust>, look: Required<Adjust>, streng
     curveRed: mixCurve(base.curveRed, look.curveRed, t),
     curveGreen: mixCurve(base.curveGreen, look.curveGreen, t),
     curveBlue: mixCurve(base.curveBlue, look.curveBlue, t),
+    colours,
   };
 }
 

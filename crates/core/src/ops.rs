@@ -370,6 +370,36 @@ impl Area {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum ColourBand {
+    Red,
+    Orange,
+    Yellow,
+    Green,
+    Aqua,
+    Blue,
+    Purple,
+    Magenta,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export)]
+pub struct ColourRange {
+    pub colour: ColourBand,
+    /// -100..100
+    #[serde(default)]
+    pub hue: f32,
+    /// -100..100
+    #[serde(default)]
+    pub saturation: f32,
+    /// -100..100
+    #[serde(default)]
+    pub brightness: f32,
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 #[ts(export, optional_fields)]
@@ -431,6 +461,9 @@ pub struct Adjust {
     /// 0..100
     #[ts(as = "Option<_>")]
     pub grain: f32,
+    /// Per-colour hue, saturation and brightness shifts. Up to 8 entries.
+    #[ts(as = "Option<_>")]
+    pub colours: Vec<ColourRange>,
 }
 
 /// One stroke of the brush that corrects what belongs to the subject.
