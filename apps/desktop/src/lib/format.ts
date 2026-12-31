@@ -327,6 +327,7 @@ const notes: Record<string, string> = {
   'text-did-not-fit': 'Some translated text did not fit on the page even at a smaller size',
   'translation-not-placed': 'Some translated text could not be placed and was left as before',
   'detail-invented': 'Fine detail was made up by a local model. Not for evidence or identity photos',
+  'invented-detail': 'The filled part is made up from its surroundings.',
   'check-edges': 'Look closely at hair, glass and fine edges',
   'no-scanned-pages': 'Every page already contains text',
   'av1-instead':
