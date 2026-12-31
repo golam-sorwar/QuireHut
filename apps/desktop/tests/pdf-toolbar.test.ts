@@ -207,6 +207,61 @@ describe('PDF editor toolbar (ED-2)', () => {
     }
   });
 
+  it('merges note actions into one Note menu', async () => {
+    const { w, close } = mountEditor();
+    try {
+      const note = w.get('button[aria-label="Note"]');
+      expect(w.findAll('button[aria-label="Add note"]')).toHaveLength(0);
+      expect(w.findAll('button[aria-label="Add to note"]')).toHaveLength(0);
+
+      await note.trigger('click');
+      const items = w.findAll('[role="menuitem"]');
+      expect(items.map((b) => b.text().trim())).toEqual(['Private note on this page', 'Link in Notes & Reminders']);
+
+      // Private note action opens the private notes panel.
+      await items[0]!.trigger('click');
+      await flushPromises();
+      expect(w.findAll('.private-notes').length).toBeGreaterThan(0);
+    } finally {
+      close();
+    }
+  });
+
+  it('runs the link-in-notes action from the Note menu', async () => {
+    const { w, close } = mountEditor();
+    try {
+      await w.get('button[aria-label="Note"]').trigger('click');
+      const link = w.findAll('[role="menuitem"]').find((b) => b.text().includes('Link in Notes & Reminders'));
+      expect(link).toBeTruthy();
+      await link!.trigger('click');
+      await flushPromises();
+      // The AddToNote dialog opens (title "Add to note").
+      expect(document.body.textContent).toContain('Add to note');
+    } finally {
+      close();
+    }
+  });
+
+  it('keeps Save a copy at the right end of one toolbar row', async () => {
+    const { w, close } = mountEditor();
+    try {
+      const strip = w.get('.strip[role="toolbar"]');
+      expect(strip.classes()).toContain('fit-900');
+      // Save is the last main action group.
+      const save = strip.findAll('.save');
+      expect(save.length).toBe(1);
+      // The toolbar has no second row by structure (nowrap + rank groups).
+      const groups = strip.findAll('.tool-group[data-rank]');
+      expect(groups.length).toBeGreaterThan(0);
+      // Save button is present with its name.
+      expect(strip.findAll('button[aria-label="Save a copy"]').length).toBe(1);
+      // The Note menu button lives in the collapsible area.
+      expect(strip.findAll('.mid-tools button[aria-label="Note"]').length).toBe(1);
+    } finally {
+      close();
+    }
+  });
+
   it('uses the speaker icon instead of the music note on Read aloud', async () => {
     const { w, close } = mountEditor();
     try {

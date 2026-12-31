@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import StudioHeader from '@/components/work/StudioHeader.vue';
+import { fitting } from '@/components/work/tools';
 import SendTo from '@/components/work/SendTo.vue';
 import {
   computed,
@@ -7,6 +8,7 @@ import {
   onBeforeUnmount,
   onMounted,
   onUnmounted,
+  onUpdated,
   provide,
   reactive,
   ref,
@@ -660,24 +662,92 @@ function pair() {
 const menu = ref(false),
   more = ref(false),
   modeMenu = ref(false),
+  noteMenu = ref(false),
   replacing = ref(false),
   gate = ed.pending;
+const midTools = useTemplateRef<HTMLElement>('midTools');
+const allTools = ref(false);
+const hiddenRanks = ref<Set<number>>(new Set());
+function showRank(rank: number) {
+  return allTools.value || !hiddenRanks.value.has(rank);
+}
+function measureMidTools() {
+  const host = midTools.value;
+  if (!host) return;
+  const room = host.clientWidth;
+  if (!room) return;
+  const groups = [...host.querySelectorAll<HTMLElement>('.tool-group[data-rank]')].map((el) => {
+    const rank = Number(el.dataset.rank ?? 0);
+    // When hidden we use the last measured width; offsetWidth is 0 when hidden.
+    const w = el.offsetWidth || Number(el.dataset.width ?? 0);
+    if (el.offsetWidth) el.dataset.width = String(el.offsetWidth);
+    return { rank, width: w + 1, el };
+  });
+  // Fixed controls (grow spacer and overflow button area).
+  let fixed = 0;
+  for (const el of host.children) {
+    if (!(el instanceof HTMLElement)) continue;
+    if (el.classList.contains('tool-group') || el.classList.contains('more-tools')) continue;
+    fixed += el.offsetWidth + 1;
+  }
+  const sizes = groups.map((g) => ({ rank: g.rank, width: g.width }));
+  let gone = fitting(sizes, room - fixed);
+  if (gone.size) gone = fitting(sizes, room - fixed - 31);
+  hiddenRanks.value = gone;
+}
+let midFrame = 0;
+function scheduleMeasure() {
+  midFrame ||= requestAnimationFrame(() => {
+    midFrame = 0;
+    measureMidTools();
+  });
+}
+let midWatcher: ResizeObserver | undefined;
+onMounted(() => {
+  scheduleMeasure();
+  if (typeof ResizeObserver !== 'undefined' && midTools.value) {
+    midWatcher = new ResizeObserver(scheduleMeasure);
+    midWatcher.observe(midTools.value);
+  }
+});
+onUpdated(scheduleMeasure);
+onBeforeUnmount(() => {
+  midWatcher?.disconnect();
+  cancelAnimationFrame(midFrame);
+});
 const modeMenuButton = useTemplateRef<HTMLButtonElement>('modeMenuButton'),
   moreButton = useTemplateRef<HTMLButtonElement>('moreButton'),
-  saveButton = useTemplateRef<HTMLButtonElement>('saveButton');
+  saveButton = useTemplateRef<HTMLButtonElement>('saveButton'),
+  noteButton = useTemplateRef<HTMLButtonElement>('noteButton');
+const sendToRef = ref<InstanceType<typeof SendTo>>();
 function closeMenus() {
-  const button = modeMenu.value ? modeMenuButton.value : more.value ? moreButton.value : menu.value ? saveButton.value : null;
-  modeMenu.value = more.value = menu.value = false;
+  const button = modeMenu.value
+    ? modeMenuButton.value
+    : more.value
+      ? moreButton.value
+      : menu.value
+        ? saveButton.value
+        : noteMenu.value
+          ? noteButton.value
+          : null;
+  modeMenu.value = more.value = menu.value = noteMenu.value = false;
   button?.focus();
 }
-async function toggleMenu(which: 'mode' | 'more' | 'save') {
-  const show = which === 'mode' ? modeMenu : which === 'more' ? more : menu;
+async function toggleMenu(which: 'mode' | 'more' | 'save' | 'note') {
+  const show = which === 'mode' ? modeMenu : which === 'more' ? more : which === 'note' ? noteMenu : menu;
   const opening = !show.value;
-  modeMenu.value = more.value = menu.value = false;
+  modeMenu.value = more.value = menu.value = noteMenu.value = false;
   show.value = opening;
   if (!opening) return;
   await nextTick();
-  const button = which === 'mode' ? modeMenuButton.value : which === 'more' ? moreButton.value : saveButton.value;
+  const button =
+    which === 'mode'
+      ? modeMenuButton.value
+      : which === 'more'
+        ? moreButton.value
+        : which === 'note'
+          ? noteButton.value
+          : saveButton.value;
   const host = button?.parentElement;
   const selected =
     which === 'mode' ? host?.querySelector<HTMLButtonElement>('[role="menuitemradio"][aria-checked="true"]') : null;
@@ -685,8 +755,8 @@ async function toggleMenu(which: 'mode' | 'more' | 'save') {
     selected ?? host?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled), [role="menuitemradio"]:not(:disabled)')
   )?.focus();
 }
-async function openMenu(which: 'mode' | 'more' | 'save') {
-  const show = which === 'mode' ? modeMenu : which === 'more' ? more : menu;
+async function openMenu(which: 'mode' | 'more' | 'save' | 'note') {
+  const show = which === 'mode' ? modeMenu : which === 'more' ? more : which === 'note' ? noteMenu : menu;
   if (!show.value) await toggleMenu(which);
 }
 function leaveMenu(event: FocusEvent) {
@@ -694,7 +764,8 @@ function leaveMenu(event: FocusEvent) {
   if (!host.contains(event.relatedTarget as Node | null)) {
     if (host.contains(modeMenuButton.value)) modeMenu.value = false;
     else if (host.contains(moreButton.value)) more.value = false;
-    else menu.value = false;
+    else if (host.contains(saveButton.value)) menu.value = false;
+    else noteMenu.value = false;
   }
 }
 function moveFocus(event: KeyboardEvent) {
@@ -737,7 +808,7 @@ function useMore(id: string) {
 }
 function keys(e: KeyboardEvent) {
   if (e.key === 'Escape') {
-    if (modeMenu.value || more.value || menu.value) return closeMenus();
+    if (modeMenu.value || more.value || menu.value || noteMenu.value) return closeMenus();
     if (panel.value?.playing()) panel.value.stop();
     if (auto.value) stopAuto();
     if (reflow.value) toggleReflow();
@@ -840,18 +911,56 @@ useShortcuts({
         >
           <AppIcon name="audio" :size="16" />Read aloud
         </button>
-        <button
-          class="btn quiet"
-          type="button"
-          v-if="tab.session.info.type === 'pdf'"
-          aria-label="Add note"
-          :aria-expanded="privateOpen"
-          @click="privateNotes?.open()"
-        >
-          <AppIcon name="book" :size="16" />Add note
-        </button>
+        <div v-if="tab.session.info.type === 'pdf'" class="more" @focusout="leaveMenu">
+          <button
+            type="button"
+            class="btn quiet"
+            ref="noteButton"
+            aria-label="Note"
+            aria-haspopup="menu"
+            :aria-expanded="noteMenu"
+            @click="toggleMenu('note')"
+            @keydown.down.prevent="openMenu('note')"
+          >
+            <AppIcon name="book" :size="16" />Note<AppIcon name="chevron-down" :size="14" />
+          </button>
+          <div
+            v-if="noteMenu"
+            class="menu"
+            role="menu"
+            @mousedown.prevent
+            aria-label="Note"
+            @keydown="moveFocus"
+            @keydown.esc.stop="closeMenus"
+          >
+            <button
+              type="button"
+              role="menuitem"
+              tabindex="-1"
+              @click="
+                closeMenus();
+                privateNotes?.open();
+              "
+            >
+              Private note on this page
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              tabindex="-1"
+              :disabled="privateOpen"
+              @click="
+                closeMenus();
+                sendToRef?.addLink();
+              "
+            >
+              Link in Notes &amp; Reminders
+            </button>
+          </div>
+        </div>
         <button v-if="linked" type="button" class="btn quiet" @click="backToNote(tab.file.handle)">Back to note</button>
         <SendTo
+          ref="sendToRef"
           v-if="!privateOpen && tab.session.info.type === 'pdf'"
           :file="tab.file"
           :session="tab.session"
@@ -975,81 +1084,136 @@ useShortcuts({
           </button>
         </div>
       </div>
-      <span class="grow" />
-      <button
-        v-if="ed.mode.value === 'view' && tab.session.info.type === 'pdf'"
-        type="button"
-        class="btn quiet private-toggle"
-        aria-label="Add note"
-        title="Add note"
-        :aria-expanded="privateOpen"
-        @click="privateNotes?.open()"
-      >
-        <AppIcon name="book" :size="16" /><span class="bar-word">Add note</span>
-      </button>
-      <button v-if="linked" type="button" class="btn quiet" @click="backToNote(tab.file.handle)">Back to note</button>
-      <SendTo
-        note-shortcut
-        v-if="!privateOpen && ed.mode.value === 'view' && tab.session.info.type === 'pdf'"
-        :file="tab.file"
-        :session="tab.session"
-        :page="(ed.selected.value?.page ?? ed.current.value) + 1"
-        :quote="ed.selected.value?.text"
-      />
-      <button type="button" class="icon-btn" aria-label="Find" :title="hint('find')" @click="openSearch">
-        <AppIcon name="search" />
-      </button>
-      <button
-        type="button"
-        class="icon-btn"
-        :aria-pressed="reader"
-        aria-label="Read aloud and reading tools"
-        title="Read aloud and reading tools"
-        @click="reader = !reader"
-      >
-        <AppIcon name="speaker" />
-      </button>
-      <button
-        v-if="!preview"
-        type="button"
-        class="icon-btn"
-        aria-label="Undo"
-        :disabled="!props.tab.session.undo || ed.busy.value"
-        :title="hint('undo')"
-        @click="ed.step('undo')"
-      >
-        <AppIcon name="undo" />
-      </button>
-      <button
-        v-if="!preview"
-        type="button"
-        class="icon-btn"
-        aria-label="Redo"
-        :disabled="!props.tab.session.redo || ed.busy.value"
-        :title="hint('redo')"
-        @click="ed.step('redo')"
-      >
-        <AppIcon name="redo" />
-      </button>
-      <button
-        v-if="!preview"
-        type="button"
-        class="icon-btn"
-        aria-label="Compare with the original"
-        :aria-pressed="ed.comparing.value !== null"
-        :disabled="!props.tab.session.undo || !props.tab.session.samePages"
-        :title="
-          props.tab.session.samePages
-            ? 'Compare with the original'
-            : 'Pages were moved, added or removed, so they can’t be laid over the original'
-        "
-        @click="ed.comparing.value = ed.comparing.value === null ? 0.5 : null"
-      >
-        <AppIcon name="compare" />
-      </button>
-      <button type="button" class="icon-btn" aria-label="Print" :title="hint('print')" @click="printing = true">
-        <AppIcon name="print" />
-      </button>
+      <div ref="midTools" class="mid-tools">
+        <span class="grow" />
+        <div v-show="showRank(2)" class="tool-group" data-rank="2">
+          <div v-if="ed.mode.value === 'view' && tab.session.info.type === 'pdf'" class="more note-menu" @focusout="leaveMenu">
+            <button
+              type="button"
+              class="btn quiet private-toggle"
+              ref="noteButton"
+              aria-label="Note"
+              title="Note"
+              aria-haspopup="menu"
+              :aria-expanded="noteMenu"
+              @click="toggleMenu('note')"
+              @keydown.down.prevent="openMenu('note')"
+            >
+              <AppIcon name="book" :size="16" /><span class="bar-word">Note</span
+              ><AppIcon class="bar-word" name="chevron-down" :size="14" />
+            </button>
+            <div
+              v-if="noteMenu"
+              class="menu"
+              role="menu"
+              @mousedown.prevent
+              aria-label="Note"
+              @keydown="moveFocus"
+              @keydown.esc.stop="closeMenus"
+            >
+              <button
+                type="button"
+                role="menuitem"
+                tabindex="-1"
+                @click="
+                  closeMenus();
+                  privateNotes?.open();
+                "
+              >
+                Private note on this page
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                tabindex="-1"
+                :disabled="privateOpen"
+                @click="
+                  closeMenus();
+                  sendToRef?.addLink();
+                "
+              >
+                Link in Notes &amp; Reminders
+              </button>
+            </div>
+          </div>
+          <button v-if="linked" type="button" class="btn quiet" @click="backToNote(tab.file.handle)">Back to note</button>
+          <SendTo
+            ref="sendToRef"
+            v-if="!privateOpen && ed.mode.value === 'view' && tab.session.info.type === 'pdf'"
+            :file="tab.file"
+            :session="tab.session"
+            :page="(ed.selected.value?.page ?? ed.current.value) + 1"
+            :quote="ed.selected.value?.text"
+          />
+        </div>
+        <div v-show="showRank(1)" class="tool-group" data-rank="1">
+          <button type="button" class="icon-btn" aria-label="Find" :title="hint('find')" @click="openSearch">
+            <AppIcon name="search" />
+          </button>
+          <button
+            type="button"
+            class="icon-btn"
+            :aria-pressed="reader"
+            aria-label="Read aloud and reading tools"
+            title="Read aloud and reading tools"
+            @click="reader = !reader"
+          >
+            <AppIcon name="speaker" />
+          </button>
+          <button
+            v-if="!preview"
+            type="button"
+            class="icon-btn"
+            aria-label="Undo"
+            :disabled="!props.tab.session.undo || ed.busy.value"
+            :title="hint('undo')"
+            @click="ed.step('undo')"
+          >
+            <AppIcon name="undo" />
+          </button>
+          <button
+            v-if="!preview"
+            type="button"
+            class="icon-btn"
+            aria-label="Redo"
+            :disabled="!props.tab.session.redo || ed.busy.value"
+            :title="hint('redo')"
+            @click="ed.step('redo')"
+          >
+            <AppIcon name="redo" />
+          </button>
+          <button
+            v-if="!preview"
+            type="button"
+            class="icon-btn"
+            aria-label="Compare with the original"
+            :aria-pressed="ed.comparing.value !== null"
+            :disabled="!props.tab.session.undo || !props.tab.session.samePages"
+            :title="
+              props.tab.session.samePages
+                ? 'Compare with the original'
+                : 'Pages were moved, added or removed, so they can’t be laid over the original'
+            "
+            @click="ed.comparing.value = ed.comparing.value === null ? 0.5 : null"
+          >
+            <AppIcon name="compare" />
+          </button>
+          <button type="button" class="icon-btn" aria-label="Print" :title="hint('print')" @click="printing = true">
+            <AppIcon name="print" />
+          </button>
+        </div>
+        <button
+          v-if="hiddenRanks.size"
+          type="button"
+          class="btn quiet more-tools"
+          :title="allTools ? 'Show fewer tools' : 'Show all tools'"
+          :aria-label="allTools ? 'Show fewer tools' : 'Show all tools'"
+          :aria-expanded="allTools"
+          @click="allTools = !allTools"
+        >
+          <AppIcon :name="allTools ? 'up' : 'more'" :size="18" />
+        </button>
+      </div>
       <div class="save" @focusout="leaveMenu">
         <button type="button" class="btn primary" aria-label="Save a copy" :title="hint('save')" @click="save">
           <AppIcon name="save" :size="18" /><span class="bar-word">Save a copy</span></button
@@ -1454,7 +1618,7 @@ useShortcuts({
   grid-column: 1 / -1;
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 4px;
   min-height: 48px;
   padding: 0 10px 0 8px;
@@ -1584,7 +1748,25 @@ useShortcuts({
 .save {
   position: relative;
   display: flex;
+  flex: 0 0 auto;
   margin-left: 8px;
+}
+.mid-tools {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.mid-tools .tool-group {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+}
+.mid-tools .more-tools {
+  flex: none;
+  margin-left: auto;
 }
 .save .btn:first-child {
   border-radius: var(--r) 0 0 var(--r);

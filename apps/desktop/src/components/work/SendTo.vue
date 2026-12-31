@@ -95,7 +95,7 @@ function remindMe() {
 }
 // The toolbar shortcut links to the source without copying the selected cells into the note.
 function addLink() {
-  if (!props.noteShortcut || !props.file || busy.value) return;
+  if (!props.file || busy.value) return;
   owner = activeId.value;
   return run('note', true);
 }
