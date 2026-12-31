@@ -67,6 +67,8 @@ pub struct Clip {
     #[serde(default)]
     pub muted: bool,
     #[serde(default)]
+    pub deshake: bool,
+    #[serde(default)]
     pub look: Adjust,
     #[serde(default)]
     pub crop: Option<FilmCrop>,
@@ -87,6 +89,7 @@ impl Default for Clip {
             speed: 1.0,
             volume: 1.0,
             muted: false,
+            deshake: false,
             look: Adjust::default(),
             crop: None,
             fit: Fit::Contain,

@@ -1116,6 +1116,14 @@ function onKey(event: KeyboardEvent) {
             </select>
             <span class="hint">Shown as a preview in the page.</span>
           </label>
+          <label class="field field-check">
+            <span class="label">Steady shaky video</span>
+            <input
+              type="checkbox"
+              :checked="selected.deshake === true"
+              @change="patch({ deshake: ($event.target as HTMLInputElement).checked })"
+            />
+          </label>
           <div class="row-gap">
             <button type="button" class="btn" @click="move(-1)" :disabled="clips.indexOf(selected) <= 0">Move left</button>
             <button type="button" class="btn" @click="move(1)" :disabled="clips.indexOf(selected) >= clips.length - 1">

@@ -8,4 +8,4 @@ export type Clip = {
 /**
  * The number of a file of the job.
  */
-input: number, from: number, to: number, speed?: number, volume?: number, muted: boolean, look: Adjust, crop?: FilmCrop, fit: Fit, turn: number, into: Transition, };
+input: number, from: number, to: number, speed?: number, volume?: number, muted: boolean, deshake: boolean, look: Adjust, crop?: FilmCrop, fit: Fit, turn: number, into: Transition, };

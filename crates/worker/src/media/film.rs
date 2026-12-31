@@ -588,6 +588,9 @@ pub fn make(
             vf.push(format!("scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1"));
         } else {
             vf.push("scale=trunc(iw*sar/2)*2:trunc(ih/2)*2,setsar=1".into());
+            if c.deshake {
+                vf.push("deshake".into());
+            }
             match c.fit {
                 film::Fit::Fill => vf.push(format!("scale={width}:{height},setsar=1")),
                 film::Fit::Cover => vf.push(format!("scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},setsar=1")),

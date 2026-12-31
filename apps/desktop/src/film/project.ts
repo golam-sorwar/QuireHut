@@ -17,6 +17,7 @@ export type Clip = {
   title: string;
   transition: Transition;
   tint: Tint;
+  deshake?: boolean;
   missing?: boolean;
 };
 

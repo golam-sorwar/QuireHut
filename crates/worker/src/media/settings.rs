@@ -24,6 +24,8 @@ pub struct Settings {
     pub rotation: String,
     pub flip_horizontal: bool,
     pub flip_vertical: bool,
+    /// Reduce camera shake.
+    pub deshake: bool,
     pub crop: String,
     /// What happens to a picture of another shape: "crop", "blur" or "bars".
     pub fit: String,
@@ -150,6 +152,7 @@ fn changes_picture(raw: &Value) -> bool {
         || !matches!(text("rotation"), "" | "none")
         || flag("flipHorizontal")
         || flag("flipVertical")
+        || flag("deshake")
         || !matches!(text("crop"), "" | "none")
         || text("hdr") == "standard"
         || o.get("cuts").and_then(Value::as_array).is_some_and(|a| !a.is_empty())

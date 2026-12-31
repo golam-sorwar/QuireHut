@@ -590,6 +590,9 @@ impl Plan<'_> {
         if self.standard() {
             steps.push(standard_filter()?.into());
         }
+        if s.deshake {
+            steps.push("deshake".into());
+        }
         if !self.key.is_empty() {
             // Pictures with oblong pixels are made square first, so a new background fits.
             steps.push("scale=trunc(iw*sar/2)*2:trunc(ih/2)*2,setsar=1".into());

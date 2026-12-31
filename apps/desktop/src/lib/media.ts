@@ -108,6 +108,7 @@ const videoEdits: Field[] = [
   },
   { ...flag('flipHorizontal', 'Flip horizontally'), when: encoding },
   { ...flag('flipVertical', 'Flip vertically'), when: encoding },
+  { ...flag('deshake', 'Steady shaky video'), advanced: false, when: encoding },
   {
     key: 'crop',
     label: 'Shape',
