@@ -52,8 +52,6 @@ struct ImageDoc {
     page: u32,
     /// What belongs to the subject, found once for the page.
     guess: Option<image::GrayImage>,
-    /// Pictures laid over this one.
-    tops: Vec<(std::path::PathBuf, Vec<u8>)>,
     full: Option<DynamicImage>,
     cache: PreviewCache,
 }
@@ -215,7 +213,6 @@ fn small(b: Vec<u8>, max: u32) -> Result<(Answer, Vec<u8>)> {
         proxy: None,
         page: 0,
         guess: None,
-        tops: vec![],
         full: None,
         cache: PreviewCache::default(),
     };
@@ -472,9 +469,18 @@ impl ImageDoc {
         };
         let (mut p, mut k, mut full, mut moved) = (p.clone(), *k, *size, false);
 
+        let extras_key: Vec<Vec<u8>> = extras
+            .iter()
+            .map(|e| {
+                let mut v = e.path.to_string_lossy().into_owned().into_bytes();
+                v.extend_from_slice(b"\0");
+                v.extend_from_slice(e.password.0.as_bytes());
+                v
+            })
+            .collect();
         let adjust_at = steps.iter().position(|s| matches!(s, Operation::Adjust { .. }));
         if let Some(ai) = adjust_at {
-            let pre_key = step_key(&(page, p.size().0, p.size().1, k.to_bits(), &steps[..ai]));
+            let pre_key = step_key(&(page, p.size().0, p.size().1, k.to_bits(), &steps[..ai], &extras_key));
             if self.cache.before.as_ref().is_some_and(|c| c.key == pre_key) {
                 let c = self.cache.before.as_ref().unwrap();
                 p = c.picture.clone();
@@ -508,6 +514,7 @@ impl ImageDoc {
                         k.to_bits(),
                         &steps[..ai],
                         denoise.to_bits(),
+                        &extras_key,
                     ));
                     if self.cache.denoised.as_ref().is_some_and(|c| c.key == denoise_key) {
                         p = self.cache.denoised.as_ref().unwrap().picture.clone();
@@ -538,11 +545,25 @@ impl ImageDoc {
                 self.apply_preview_step(&mut p, &mut k, &mut full, &mut moved, s, extras, max)?;
             }
         } else {
-            for s in steps {
-                self.apply_preview_step(&mut p, &mut k, &mut full, &mut moved, s, extras, max)?;
+            let flat_key = step_key(&(page, p.size().0, p.size().1, k.to_bits(), steps, &extras_key));
+            if self.cache.before.as_ref().is_some_and(|c| c.key == flat_key) {
+                let c = self.cache.before.as_ref().unwrap();
+                p = c.picture.clone();
+                full = c.full;
+            } else {
+                for s in steps {
+                    self.apply_preview_step(&mut p, &mut k, &mut full, &mut moved, s, extras, max)?;
+                }
+                self.cache.before = Some(CachedStep {
+                    key: flat_key,
+                    picture: p.clone(),
+                    k,
+                    full,
+                    moved,
+                    bytes: pic_bytes(&p),
+                });
+                self.cache.denoised = None;
             }
-            self.cache.before = None;
-            self.cache.denoised = None;
         }
         self.cache.trim();
         metadata::to_srgb(&mut p)?;
@@ -571,12 +592,8 @@ impl ImageDoc {
                     .checked_sub(1)
                     .and_then(|i| extras.get(i))
                     .ok_or_else(|| FfError::invalid("a file this step needs is missing"))?;
-                if self.tops.iter().all(|t| t.0 != i.path) {
-                    self.tops.truncate(3);
-                    self.tops.insert(0, (i.path.clone(), pipeline::read(i)?));
-                }
-                let b = self.tops.iter().find(|t| t.0 == i.path).map_or(&[][..], |t| &t.1);
-                let top = pipeline::overlay_picture(b, p)?;
+                let b = pipeline::read(i)?;
+                let top = pipeline::overlay_picture(&b, p)?;
                 ff_imaging::overlay::picture(p, &top, &s)?;
                 return Ok(());
             }
@@ -903,7 +920,6 @@ impl Viewer {
                             proxy: None,
                             page: 0,
                             guess: None,
-                            tops: vec![],
                             full: None,
                             cache: PreviewCache::default(),
                         })),

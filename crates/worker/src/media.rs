@@ -2243,6 +2243,7 @@ mod tests {
             fps: 24.0,
             variable: false,
             hdr: false,
+            deep: false,
             alpha: false,
             exact: false,
             tracks: vec![
