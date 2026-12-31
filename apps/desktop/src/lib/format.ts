@@ -85,6 +85,11 @@ export function explain(e: FfError): { title: string; next: string; stays?: bool
           title: 'Camera raw files can’t be opened',
           next: 'Export the photo as TIFF, JPG or PNG from the camera’s software first.',
         };
+      if (e.what?.startsWith('a picture is not'))
+        return {
+          title: 'A picture is not a video',
+          next: 'Choose a video or sound file. To change photos, use the picture tools.',
+        };
       if (e.what?.includes('save the file as'))
         return {
           title: 'This older or rarer format can’t be read',

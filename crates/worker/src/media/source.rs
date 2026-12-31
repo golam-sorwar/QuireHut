@@ -2,7 +2,10 @@
 use super::{engine, local_input, readable};
 use ff_core::{FfError, Result};
 use serde_json::{json, Value};
-use std::path::{Path, PathBuf};
+use std::{
+    io::Read,
+    path::{Path, PathBuf},
+};
 
 const MOST_TRACKS: usize = 64;
 const MOST_CHAPTERS: usize = 500;
@@ -74,7 +77,19 @@ impl Source {
             "stream=index,codec_type,codec_name,profile,pix_fmt,width,height,sample_aspect_ratio,avg_frame_rate,r_frame_rate,color_transfer,duration,channels,sample_rate,bits_per_raw_sample,bits_per_sample,time_base,extradata_hash:stream_disposition=attached_pic:stream_tags=language,alpha_mode:stream_side_data=rotation:format=duration,format_name:chapter=start_time,end_time:chapter_tags=title"]);
         local_input(&mut cmd, path)?;
         let output = cmd.output()?;
-        let damage = || FfError::damaged("FFprobe could not inspect the local media");
+        // A photo is a good file in the wrong tool, so it must not be called damaged.
+        let damage = || {
+            let mut head = [0; 32];
+            let n = std::fs::File::open(path)
+                .and_then(|mut f| f.read(&mut head))
+                .unwrap_or(0);
+            match image::guess_format(&head[..n]) {
+                Ok(kind) if kind != image::ImageFormat::Gif => {
+                    FfError::unsupported("a picture is not a video or a sound file")
+                }
+                _ => FfError::damaged("FFprobe could not inspect the local media"),
+            }
+        };
         if !output.status.success() {
             return Err(damage());
         }
