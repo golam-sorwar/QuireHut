@@ -1,6 +1,19 @@
 import { describe, expect, it, beforeEach } from 'vitest';
 import type { OpenedFile } from '@/bindings/OpenedFile';
-import { addFiles, clearSaved, emptyProject, loadProject, moveClipBy, removeClip, saveDraft, updateClip } from '@/film/project';
+import {
+  addFiles,
+  applyLookAll,
+  applyTransitionAll,
+  clearSaved,
+  commit,
+  emptyProject,
+  historyOf,
+  loadProject,
+  moveClipBy,
+  removeClip,
+  saveDraft,
+  updateClip,
+} from '@/film/project';
 
 function file(name: string, handle: string): OpenedFile {
   return {
@@ -43,5 +56,44 @@ describe('film project', () => {
 
     clearSaved();
     expect(loadProject()).toBeNull();
+  });
+
+  it('changes only the chosen clip values', () => {
+    let project = emptyProject();
+    project = addFiles(project, [file('a.mp4', 'h1'), file('b.mp4', 'h2')]);
+    const [a, b] = project.clips;
+    project = updateClip(project, a!.id, { volume: 0.2, speed: 1.5, brightness: 10, contrast: -5, crop: 'square', fit: 'bars' });
+    const nextA = project.clips.find((c) => c.id === a!.id)!;
+    const nextB = project.clips.find((c) => c.id === b!.id)!;
+    expect(nextA.volume).toBe(0.2);
+    expect(nextA.speed).toBe(1.5);
+    expect(nextA.brightness).toBe(10);
+    expect(nextA.contrast).toBe(-5);
+    expect(nextA.crop).toBe('square');
+    expect(nextA.fit).toBe('bars');
+    expect(nextA.tint).toBe('none');
+    expect(nextA.transition).toBe('none');
+    expect(nextB.volume).toBe(1);
+    expect(nextB.speed).toBe(1);
+    expect(nextB.brightness).toBe(0);
+    expect(nextB.crop).toBe('none');
+  });
+
+  it('applies a transition or look to all clips as one history step', () => {
+    let project = emptyProject();
+    project = addFiles(project, [file('a.mp4', 'h1'), file('b.mp4', 'h2'), file('c.mp4', 'h3')]);
+    const h0 = historyOf(project);
+
+    const withTransition = applyTransitionAll(project, 'fade', 1.2);
+    const h1 = commit(h0, withTransition);
+    expect(h1.past).toHaveLength(1);
+    expect(h1.present.clips.every((c) => c.transition === 'fade' && c.transitionLength === 1.2)).toBe(true);
+
+    const withLook = applyLookAll(h1.present, 'warm', 15, -10);
+    const h2 = commit(h1, withLook);
+    expect(h2.past).toHaveLength(2);
+    expect(h2.present.clips.every((c) => c.tint === 'warm' && c.brightness === 15 && c.contrast === -10)).toBe(true);
+    expect(h2.present.clips[0]?.volume).toBe(1);
+    expect(h2.present.clips[1]?.speed).toBe(1);
   });
 });

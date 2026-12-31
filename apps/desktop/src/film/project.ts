@@ -4,6 +4,10 @@ import type { OpenedFile } from '@/bindings/OpenedFile';
 export type Transition = 'none' | 'fade' | 'slide';
 export type Tint = 'none' | 'warm' | 'cool' | 'mono' | 'sepia';
 export type ClipKind = 'video' | 'audio' | 'picture' | 'title';
+export type TitleStyle = 'plain' | 'bold' | 'card';
+export type TitlePlace = 'center' | 'bottom' | 'top';
+export type CropShape = 'none' | 'portrait' | 'square' | 'landscape';
+export type FitMode = 'crop' | 'blur' | 'bars';
 
 export type Clip = {
   id: string;
@@ -19,6 +23,19 @@ export type Clip = {
   tint: Tint;
   deshake?: boolean;
   missing?: boolean;
+  speed?: number;
+  fadeIn?: number;
+  fadeOut?: number;
+  duck?: boolean;
+  transitionLength?: number;
+  brightness?: number;
+  contrast?: number;
+  crop?: CropShape;
+  fit?: FitMode;
+  titleStyle?: TitleStyle;
+  titlePlace?: TitlePlace;
+  titleX?: number;
+  titleY?: number;
 };
 
 export type FilmProject = {
@@ -27,6 +44,7 @@ export type FilmProject = {
   name: string;
   clips: Clip[];
   selected: string | null;
+  transitionFor?: string | null;
 };
 
 export type FilmHistory = { past: FilmProject[]; present: FilmProject; future: FilmProject[] };
@@ -65,6 +83,19 @@ export function clipFromFile(file: OpenedFile): Clip {
     title: '',
     transition: 'none',
     tint: 'none',
+    speed: 1,
+    fadeIn: 0,
+    fadeOut: 0,
+    duck: false,
+    transitionLength: 0.5,
+    brightness: 0,
+    contrast: 0,
+    crop: 'none',
+    fit: 'crop',
+    titleStyle: 'plain',
+    titlePlace: 'bottom',
+    titleX: 50,
+    titleY: 82,
   };
 }
 
@@ -102,6 +133,37 @@ export function addFiles(project: FilmProject, files: OpenedFile[]): FilmProject
   return { ...project, clips: all, selected: project.selected ?? all[0]?.id ?? null };
 }
 
+export function addTitle(project: FilmProject): FilmProject {
+  const clip: Clip = {
+    id: makeId(),
+    handle: '',
+    name: 'Title',
+    kind: 'title',
+    start: 0,
+    end: 3,
+    duration: 3,
+    volume: 1,
+    title: 'Title',
+    transition: 'none',
+    tint: 'none',
+    speed: 1,
+    fadeIn: 0,
+    fadeOut: 0,
+    duck: false,
+    transitionLength: 0.5,
+    brightness: 0,
+    contrast: 0,
+    crop: 'none',
+    fit: 'crop',
+    titleStyle: 'plain',
+    titlePlace: 'center',
+    titleX: 50,
+    titleY: 50,
+  };
+  const clips = [...project.clips, clip];
+  return { ...project, clips, selected: clip.id, transitionFor: null };
+}
+
 export function removeClip(project: FilmProject, id: string): FilmProject {
   const clips = project.clips.filter((c) => c.id !== id);
   const selected = project.selected === id ? (clips[0]?.id ?? null) : project.selected;
@@ -125,8 +187,13 @@ export function moveClipBy(project: FilmProject, id: string, step: number): Film
 }
 
 export function selectClip(project: FilmProject, id: string | null): FilmProject {
-  if (project.selected === id) return project;
-  return { ...project, selected: id };
+  if (project.selected === id && !project.transitionFor) return project;
+  return { ...project, selected: id, transitionFor: null };
+}
+
+export function selectTransition(project: FilmProject, clipId: string): FilmProject {
+  if (project.transitionFor === clipId) return { ...project, transitionFor: null };
+  return { ...project, selected: clipId, transitionFor: clipId };
 }
 
 export function updateClip(project: FilmProject, id: string, patch: Partial<Clip>): FilmProject {
@@ -225,17 +292,49 @@ function readKind(v: unknown): ClipKind {
   return v === 'audio' || v === 'picture' || v === 'title' || v === 'video' ? v : 'video';
 }
 
+function normClip(c: Clip): Clip {
+  return {
+    ...c,
+    kind: readKind((c as { kind?: unknown }).kind),
+    speed: typeof c.speed === 'number' && c.speed > 0 ? c.speed : 1,
+    fadeIn: typeof c.fadeIn === 'number' && c.fadeIn >= 0 ? c.fadeIn : 0,
+    fadeOut: typeof c.fadeOut === 'number' && c.fadeOut >= 0 ? c.fadeOut : 0,
+    duck: c.duck === true,
+    transitionLength: typeof c.transitionLength === 'number' && c.transitionLength >= 0 ? c.transitionLength : 0.5,
+    brightness: typeof c.brightness === 'number' ? c.brightness : 0,
+    contrast: typeof c.contrast === 'number' ? c.contrast : 0,
+    crop: c.crop === 'portrait' || c.crop === 'square' || c.crop === 'landscape' ? c.crop : 'none',
+    fit: c.fit === 'blur' || c.fit === 'bars' ? c.fit : 'crop',
+    titleStyle: c.titleStyle === 'bold' || c.titleStyle === 'card' ? c.titleStyle : 'plain',
+    titlePlace: c.titlePlace === 'bottom' || c.titlePlace === 'top' ? c.titlePlace : c.title ? 'bottom' : 'center',
+    titleX: typeof c.titleX === 'number' ? c.titleX : 50,
+    titleY: typeof c.titleY === 'number' ? c.titleY : c.title ? 82 : 50,
+  };
+}
+
 export function loadProject(): FilmProject | null {
   try {
     const raw = localStorage.getItem(DRAFT) ?? localStorage.getItem(KEY);
     if (!raw) return null;
     const v = JSON.parse(raw) as FilmProject;
     if (!v || v.version !== 1 || !Array.isArray(v.clips)) return null;
-    v.clips = v.clips.map((c) => ({ ...c, kind: readKind((c as { kind?: unknown }).kind) }));
+    v.clips = v.clips.map((c) => normClip(c));
+    v.transitionFor = typeof v.transitionFor === 'string' ? v.transitionFor : null;
     return v;
   } catch {
     return null;
   }
+}
+
+export function applyTransitionAll(project: FilmProject, transition: Transition, length: number): FilmProject {
+  return { ...project, clips: project.clips.map((c) => ({ ...c, transition, transitionLength: length })) };
+}
+
+export function applyLookAll(project: FilmProject, tint: Tint, brightness: number, contrast: number): FilmProject {
+  return {
+    ...project,
+    clips: project.clips.map((c) => ({ ...c, tint, brightness, contrast })),
+  };
 }
 
 export function hasDraft(): boolean {

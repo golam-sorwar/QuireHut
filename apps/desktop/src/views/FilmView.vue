@@ -16,6 +16,9 @@ import { writeTime } from '@/lib/media';
 import { identify, notify, report } from '@/lib/store';
 import {
   addFiles,
+  addTitle,
+  applyLookAll,
+  applyTransitionAll,
   clipEnd,
   clipLength,
   commit,
@@ -30,6 +33,7 @@ import {
   removeClip,
   saveDraft,
   selectClip,
+  selectTransition,
   splitClip,
   trimClipEnd,
   trimClipStart,
@@ -39,7 +43,6 @@ import {
   type ClipKind,
   type FilmHistory,
   type Tint,
-  type Transition,
 } from '@/film/project';
 import { clipStarts, keyAction, pxFromTime, snapTargets, snapTime, timeFromPx, totalLength } from '@/film/timeline';
 
@@ -49,6 +52,24 @@ const history = ref<FilmHistory>(historyOf(emptyProject()));
 const project = computed(() => history.value.present);
 const clips = computed(() => project.value.clips);
 const selected = computed(() => clips.value.find((c) => c.id === project.value.selected) ?? clips.value[0] ?? null);
+const transitionFor = computed(() => {
+  const id = project.value.transitionFor;
+  if (!id) return null;
+  const clip = clips.value.find((c) => c.id === id);
+  if (!clip) return null;
+  const index = clips.value.indexOf(clip);
+  if (index <= 0) return null;
+  return { clip, index };
+});
+const panelKind = computed<'transition' | 'title' | 'sound' | 'clip' | 'none'>(() => {
+  if (transitionFor.value) return 'transition';
+  const c = selected.value;
+  if (!c) return 'none';
+  if (c.kind === 'title') return 'title';
+  if (c.kind === 'audio') return 'sound';
+  return 'clip';
+});
+const hasAudio = computed(() => clips.value.some((c) => c.kind === 'audio'));
 const player = ref<HTMLVideoElement | null>(null);
 const playing = ref(false);
 const currentId = ref<string | null>(null);
@@ -79,6 +100,7 @@ const dragging = ref<{
   endOrigin: number;
   moved: boolean;
 } | null>(null);
+const titleDrag = ref<{ startX: number; startY: number; x: number; y: number } | null>(null);
 let dragStart: typeof project.value | null = null;
 const contextMenu = ref<InstanceType<typeof ContextMenu> | null>(null);
 const scrub = ref(false);
@@ -132,6 +154,10 @@ async function addClips() {
   }
 }
 
+function addTitleClip() {
+  apply(addTitle(project.value));
+}
+
 function removeSelected() {
   const c = selected.value;
   if (!c) return;
@@ -182,6 +208,7 @@ async function playFromClip(clip: Clip, at: number) {
   const el = player.value;
   if (!el) return;
   el.volume = Math.max(0, Math.min(1, clip.volume));
+  el.playbackRate = Math.max(0.25, Math.min(4, clip.speed ?? 1));
   const seek = Math.max(0, clip.start + at - playerOffset.value);
   try {
     if (el.readyState >= 1) el.currentTime = seek;
@@ -371,7 +398,13 @@ function tintFilter(tint: Tint): string {
 const overlayStyle = computed(() => {
   const c = current.value;
   if (!c) return {};
-  return { filter: tintFilter(c.tint) };
+  const parts = [tintFilter(c.tint)];
+  const b = typeof c.brightness === 'number' ? c.brightness : 0;
+  const k = typeof c.contrast === 'number' ? c.contrast : 0;
+  if (b) parts.push(`brightness(${1 + b / 200})`);
+  if (k) parts.push(`contrast(${1 + k / 200})`);
+  const filter = parts.filter((p) => p !== 'none').join(' ') || 'none';
+  return { filter };
 });
 
 function onLoaded() {
@@ -379,6 +412,7 @@ function onLoaded() {
   const el = player.value;
   if (!c || !el) return;
   el.volume = Math.max(0, Math.min(1, c.volume));
+  el.playbackRate = Math.max(0.25, Math.min(4, c.speed ?? 1));
   if (!light.value && c.duration <= 0 && Number.isFinite(el.duration) && el.duration > 0) {
     set(updateClip(project.value, c.id, { duration: el.duration }));
   }
@@ -450,6 +484,20 @@ watch(currentId, () => {
   releaseLight();
 });
 
+watch(
+  () => {
+    const c = current.value;
+    return c ? `${c.id}:${c.volume}:${c.speed ?? 1}` : '';
+  },
+  () => {
+    const el = player.value;
+    const c = current.value;
+    if (!el || !c) return;
+    el.volume = Math.max(0, Math.min(1, c.volume));
+    el.playbackRate = Math.max(0.25, Math.min(4, c.speed ?? 1));
+  },
+);
+
 onMounted(() => {
   const saved = loadProject();
   if (saved && saved.clips.length) {
@@ -512,6 +560,48 @@ function setEnd(v: string) {
 function setVolume(v: string) {
   const n = Number(v);
   if (Number.isFinite(n)) patch({ volume: Math.max(0, Math.min(1, n)) });
+}
+function setSpeed(v: string) {
+  const n = Number(v);
+  if (Number.isFinite(n)) patch({ speed: Math.max(0.25, Math.min(4, n)) });
+}
+function setFadeIn(v: string) {
+  const n = Number(v);
+  if (Number.isFinite(n)) patch({ fadeIn: Math.max(0, Math.min(60, n)) });
+}
+function setFadeOut(v: string) {
+  const n = Number(v);
+  if (Number.isFinite(n)) patch({ fadeOut: Math.max(0, Math.min(60, n)) });
+}
+function setBrightness(v: string) {
+  const n = Number(v);
+  if (Number.isFinite(n)) patch({ brightness: Math.max(-100, Math.min(100, n)) });
+}
+function setContrast(v: string) {
+  const n = Number(v);
+  if (Number.isFinite(n)) patch({ contrast: Math.max(-100, Math.min(100, n)) });
+}
+function setTransitionLength(v: string) {
+  const n = Number(v);
+  if (Number.isFinite(n)) patch({ transitionLength: Math.max(0, Math.min(5, n)) });
+}
+function setTitlePlace(v: string) {
+  const place = v === 'top' || v === 'bottom' ? v : 'center';
+  const y = place === 'top' ? 18 : place === 'bottom' ? 82 : 50;
+  patch({ titlePlace: place, titleX: 50, titleY: y });
+}
+function pickTransition(clipId: string) {
+  history.value = { ...history.value, present: selectTransition(project.value, clipId) };
+}
+function applyTransitionToAll() {
+  const c = transitionFor.value?.clip ?? selected.value;
+  if (!c) return;
+  apply(applyTransitionAll(project.value, c.transition, c.transitionLength ?? 0.5));
+}
+function applyLookToAll() {
+  const c = selected.value;
+  if (!c) return;
+  apply(applyLookAll(project.value, c.tint, c.brightness ?? 0, c.contrast ?? 0));
 }
 
 function selectAndLoad(id: string) {
@@ -633,6 +723,16 @@ function clipX(at: number) {
   return pxFromTime(at, pxPerSecond.value);
 }
 
+function onTitleDown(event: PointerEvent) {
+  const c = selected.value;
+  if (!c) return;
+  event.preventDefault();
+  event.stopPropagation();
+  (event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId);
+  dragStart = project.value;
+  titleDrag.value = { startX: event.clientX, startY: event.clientY, x: c.titleX ?? 50, y: c.titleY ?? 50 };
+}
+
 function onBlockDown(event: PointerEvent, id: string, mode: 'move' | 'trim-start' | 'trim-end') {
   if (event.button !== 0) return;
   const c = clips.value.find((x) => x.id === id);
@@ -652,6 +752,18 @@ function onBlockDown(event: PointerEvent, id: string, mode: 'move' | 'trim-start
 }
 
 function onPointerMove(event: PointerEvent) {
+  const td = titleDrag.value;
+  if (td && player.value && selected.value) {
+    const rect = player.value.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      const dx = ((event.clientX - td.startX) / rect.width) * 100;
+      const dy = ((event.clientY - td.startY) / rect.height) * 100;
+      const x = Math.max(5, Math.min(95, td.x + dx));
+      const y = Math.max(5, Math.min(95, td.y + dy));
+      set(updateClip(project.value, selected.value.id, { titleX: Math.round(x), titleY: Math.round(y) }));
+    }
+    return;
+  }
   if (scrub.value) {
     const el = timelineRef.value;
     if (!el) return;
@@ -712,6 +824,18 @@ function onPointerMove(event: PointerEvent) {
 }
 
 function onPointerUp() {
+  if (titleDrag.value) {
+    const before = dragStart;
+    titleDrag.value = null;
+    dragStart = null;
+    if (before) {
+      const after = project.value;
+      if (JSON.stringify(before) !== JSON.stringify(after)) {
+        history.value = commit({ ...history.value, present: before }, after);
+      }
+    }
+    return;
+  }
   if (scrub.value) scrub.value = false;
   const d = dragging.value;
   if (!d) return;
@@ -842,6 +966,8 @@ function onKey(event: KeyboardEvent) {
     <div class="row-tools" role="toolbar" aria-label="Video editor tools">
       <ToolRow>
         <ToolButton name="Add clips" icon="open" @click="void addClips()" />
+        <ToolButton name="Add title" icon="text" @click="addTitleClip()" />
+        <ToolButton name="Add music" icon="audio" @click="void addClips()" />
         <ToolButton name="Split" icon="split" :disabled="!selected" @click="splitSelected" />
         <ToolButton name="Duplicate" icon="copy" :disabled="!selected" @click="duplicateSelected" />
         <ToolButton name="Remove" icon="trash" :disabled="!selected" @click="removeSelected" />
@@ -900,7 +1026,17 @@ function onKey(event: KeyboardEvent) {
                 @ended="void nextClip()"
                 @error="onError"
               />
-              <div v-if="current.title" class="title-overlay" aria-hidden="true">
+              <div
+                v-if="current.title"
+                class="title-overlay"
+                :class="[
+                  `place-${current.titlePlace ?? 'center'}`,
+                  `style-${current.titleStyle ?? 'plain'}`,
+                  { draggable: selected?.id === current.id },
+                ]"
+                :style="{ left: (current.titleX ?? 50) + '%', top: (current.titleY ?? 50) + '%' }"
+                @pointerdown="onTitleDown"
+              >
                 <span>{{ current.title }}</span>
               </div>
             </div>
@@ -965,12 +1101,27 @@ function onKey(event: KeyboardEvent) {
                   </div>
                   <div class="track-lane" :data-kind="row.kind">
                     <div class="playhead-line" :style="{ left: clipX(playhead) + 'px' }" aria-hidden="true"></div>
+                    <span v-if="row.kind === 'audio' && !(rowItems.get(row.kind) ?? []).length" class="track-empty"
+                      >Add your own music.</span
+                    >
                     <template v-for="item in rowItems.get(row.kind) ?? []" :key="item.clip.id">
+                      <button
+                        v-if="isVisible(item.at, item.len) && clips.indexOf(item.clip) > 0"
+                        type="button"
+                        class="trans-mark"
+                        :class="{ selected: project.transitionFor === item.clip.id, on: item.clip.transition !== 'none' }"
+                        :style="{ left: clipX(item.at) - 8 + 'px' }"
+                        :aria-label="`Transition before ${item.clip.name}`"
+                        :aria-pressed="project.transitionFor === item.clip.id"
+                        @click.stop="pickTransition(item.clip.id)"
+                      >
+                        <span aria-hidden="true">◇</span>
+                      </button>
                       <div
                         v-if="isVisible(item.at, item.len)"
                         class="clip-block"
                         :class="{
-                          selected: item.clip.id === selected?.id,
+                          selected: item.clip.id === selected?.id && !project.transitionFor,
                           missing: item.clip.missing,
                           dragging: dragging?.id === item.clip.id,
                         }"
@@ -978,7 +1129,7 @@ function onKey(event: KeyboardEvent) {
                         role="button"
                         tabindex="0"
                         :aria-label="`${item.clip.name}, ${row.label.toLowerCase()}, starts at ${writeTime(item.at)}, length ${writeTime(item.len)}`"
-                        :aria-pressed="item.clip.id === selected?.id"
+                        :aria-pressed="item.clip.id === selected?.id && !project.transitionFor"
                         @click="pick(item.clip.id)"
                         @dblclick="selectAndLoad(item.clip.id)"
                         @keydown.enter.prevent="selectAndLoad(item.clip.id)"
@@ -1038,18 +1189,79 @@ function onKey(event: KeyboardEvent) {
         </section>
       </div>
 
-      <SidePanel title="Clip" size="film">
-        <div v-if="selected" class="panel-body">
+      <SidePanel
+        :title="
+          panelKind === 'transition' ? 'Transition' : panelKind === 'title' ? 'Title' : panelKind === 'sound' ? 'Sound' : 'Clip'
+        "
+        size="film"
+      >
+        <div v-if="panelKind === 'transition' && transitionFor" class="panel-body">
+          <p class="muted clip-file">Between “{{ clips[transitionFor.index - 1]?.name }}” and “{{ transitionFor.clip.name }}”</p>
+          <label class="field">
+            <span class="label">Transition</span>
+            <select
+              class="select"
+              :value="transitionFor.clip.transition"
+              @change="patch({ transition: ($event.target as HTMLSelectElement).value as Clip['transition'] })"
+            >
+              <option value="none">None</option>
+              <option value="fade">Fade</option>
+              <option value="slide">Slide</option>
+            </select>
+          </label>
+          <label class="field">
+            <span class="label">Length</span>
+            <input
+              class="input"
+              type="number"
+              min="0"
+              max="5"
+              step="0.1"
+              :value="transitionFor.clip.transitionLength ?? 0.5"
+              @change="setTransitionLength(($event.target as HTMLInputElement).value)"
+            />
+            <span class="hint">Seconds.</span>
+          </label>
+          <button type="button" class="btn" @click="applyTransitionToAll">Use this transition for all clips</button>
+          <p class="hint">Shown as a preview in the page.</p>
+        </div>
+
+        <div v-else-if="panelKind === 'title' && selected" class="panel-body">
           <p class="muted clip-file">{{ selected.name }}</p>
           <label class="field">
-            <span class="label">Title</span>
+            <span class="label">Words</span>
             <input
               class="input"
               type="text"
               :value="selected.title"
-              placeholder="Optional title"
+              placeholder="Title words"
               @input="patch({ title: ($event.target as HTMLInputElement).value })"
             />
+          </label>
+          <label class="field">
+            <span class="label">Style</span>
+            <select
+              class="select"
+              :value="selected.titleStyle ?? 'plain'"
+              @change="patch({ titleStyle: ($event.target as HTMLSelectElement).value as Clip['titleStyle'] })"
+            >
+              <option value="plain">Plain</option>
+              <option value="bold">Bold</option>
+              <option value="card">Card</option>
+            </select>
+          </label>
+          <label class="field">
+            <span class="label">Place</span>
+            <select
+              class="select"
+              :value="selected.titlePlace ?? 'center'"
+              @change="setTitlePlace(($event.target as HTMLSelectElement).value)"
+            >
+              <option value="top">Top</option>
+              <option value="center">Middle</option>
+              <option value="bottom">Bottom</option>
+            </select>
+            <span class="hint">Drag the title on the player to place it.</span>
           </label>
           <div class="two">
             <label class="field">
@@ -1076,6 +1288,69 @@ function onKey(event: KeyboardEvent) {
               />
             </label>
           </div>
+          <button type="button" class="btn danger-lite" @click="removeSelected">Remove title</button>
+        </div>
+
+        <div v-else-if="panelKind === 'sound' && selected" class="panel-body">
+          <p class="muted clip-file">{{ selected.name }}</p>
+          <label class="field">
+            <span class="label">Volume</span>
+            <input
+              type="range"
+              min="0"
+              max="1"
+              step="0.05"
+              :value="selected.volume"
+              @input="setVolume(($event.target as HTMLInputElement).value)"
+            />
+            <span class="muted num">{{ Math.round(selected.volume * 100) }}%</span>
+          </label>
+          <div class="two">
+            <label class="field">
+              <span class="label">Fade in (s)</span>
+              <input
+                class="input"
+                type="number"
+                min="0"
+                max="60"
+                step="0.1"
+                :value="selected.fadeIn ?? 0"
+                @change="setFadeIn(($event.target as HTMLInputElement).value)"
+              />
+            </label>
+            <label class="field">
+              <span class="label">Fade out (s)</span>
+              <input
+                class="input"
+                type="number"
+                min="0"
+                max="60"
+                step="0.1"
+                :value="selected.fadeOut ?? 0"
+                @change="setFadeOut(($event.target as HTMLInputElement).value)"
+              />
+            </label>
+          </div>
+          <label class="field field-check">
+            <span class="label">Quieter while someone speaks</span>
+            <input
+              type="checkbox"
+              :checked="selected.duck === true"
+              @change="patch({ duck: ($event.target as HTMLInputElement).checked })"
+            />
+          </label>
+          <div class="row-gap">
+            <button type="button" class="btn" @click="move(-1)" :disabled="clips.indexOf(selected) <= 0">Move left</button>
+            <button type="button" class="btn" @click="move(1)" :disabled="clips.indexOf(selected) >= clips.length - 1">
+              Move right
+            </button>
+          </div>
+          <button type="button" class="btn danger-lite" @click="removeSelected">Remove sound</button>
+          <p v-if="!hasAudio" class="hint">Add your own music.</p>
+        </div>
+
+        <div v-else-if="panelKind === 'clip' && selected" class="panel-body">
+          <p class="muted clip-file">{{ selected.name }}</p>
           <label class="field">
             <span class="label">Volume</span>
             <input
@@ -1089,24 +1364,24 @@ function onKey(event: KeyboardEvent) {
             <span class="muted num">{{ Math.round(selected.volume * 100) }}%</span>
           </label>
           <label class="field">
-            <span class="label">Transition</span>
-            <select
-              class="select"
-              :value="selected.transition"
-              @change="patch({ transition: ($event.target as HTMLSelectElement).value as Transition })"
-            >
-              <option value="none">None</option>
-              <option value="fade">Fade</option>
-              <option value="slide">Slide</option>
-            </select>
-            <span class="hint">Shown as a preview in the page.</span>
+            <span class="label">Speed</span>
+            <input
+              class="input"
+              type="number"
+              min="0.25"
+              max="4"
+              step="0.05"
+              :value="selected.speed ?? 1"
+              @change="setSpeed(($event.target as HTMLInputElement).value)"
+            />
+            <span class="hint">1 is normal speed.</span>
           </label>
           <label class="field">
-            <span class="label">Colour</span>
+            <span class="label">Look</span>
             <select
               class="select"
               :value="selected.tint"
-              @change="patch({ tint: ($event.target as HTMLSelectElement).value as Tint })"
+              @change="patch({ tint: ($event.target as HTMLSelectElement).value as Clip['tint'] })"
             >
               <option value="none">Normal</option>
               <option value="warm">Warm</option>
@@ -1114,8 +1389,82 @@ function onKey(event: KeyboardEvent) {
               <option value="mono">Black and white</option>
               <option value="sepia">Sepia</option>
             </select>
-            <span class="hint">Shown as a preview in the page.</span>
           </label>
+          <label class="field">
+            <span class="label">Brightness</span>
+            <input
+              type="range"
+              min="-100"
+              max="100"
+              step="1"
+              :value="selected.brightness ?? 0"
+              @input="setBrightness(($event.target as HTMLInputElement).value)"
+            />
+            <span class="muted num">{{ selected.brightness ?? 0 }}</span>
+          </label>
+          <label class="field">
+            <span class="label">Contrast</span>
+            <input
+              type="range"
+              min="-100"
+              max="100"
+              step="1"
+              :value="selected.contrast ?? 0"
+              @input="setContrast(($event.target as HTMLInputElement).value)"
+            />
+            <span class="muted num">{{ selected.contrast ?? 0 }}</span>
+          </label>
+          <button type="button" class="btn" @click="applyLookToAll">Use this look for all clips</button>
+          <label class="field">
+            <span class="label">Crop</span>
+            <select
+              class="select"
+              :value="selected.crop ?? 'none'"
+              @change="patch({ crop: ($event.target as HTMLSelectElement).value as Clip['crop'] })"
+            >
+              <option value="none">Keep the shape</option>
+              <option value="portrait">Portrait</option>
+              <option value="square">Square</option>
+              <option value="landscape">Landscape</option>
+            </select>
+          </label>
+          <label class="field">
+            <span class="label">Fit</span>
+            <select
+              class="select"
+              :value="selected.fit ?? 'crop'"
+              @change="patch({ fit: ($event.target as HTMLSelectElement).value as Clip['fit'] })"
+            >
+              <option value="crop">Cut off the sides</option>
+              <option value="blur">Whole picture on a blurred background</option>
+              <option value="bars">Whole picture with black bars</option>
+            </select>
+          </label>
+          <div class="two">
+            <label class="field">
+              <span class="label">Start (s)</span>
+              <input
+                class="input"
+                type="number"
+                min="0"
+                step="0.1"
+                :value="selected.start"
+                @change="setStart(($event.target as HTMLInputElement).value)"
+              />
+            </label>
+            <label class="field">
+              <span class="label">End (s)</span>
+              <input
+                class="input"
+                type="number"
+                min="0"
+                step="0.1"
+                :value="selected.end ?? ''"
+                placeholder="End"
+                @change="setEnd(($event.target as HTMLInputElement).value)"
+              />
+            </label>
+          </div>
           <label class="field field-check">
             <span class="label">Steady shaky video</span>
             <input
@@ -1133,7 +1482,11 @@ function onKey(event: KeyboardEvent) {
           <button type="button" class="btn danger-lite" @click="removeSelected">Remove clip</button>
           <p class="hint">The project is saved by itself on this computer.</p>
         </div>
-        <p v-else class="muted">Select a clip to change it.</p>
+
+        <div v-else class="panel-body">
+          <p class="muted">Select a clip to change it.</p>
+          <p class="hint">Add your own music.</p>
+        </div>
       </SidePanel>
     </div>
 
@@ -1197,12 +1550,16 @@ function onKey(event: KeyboardEvent) {
 }
 .title-overlay {
   position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 14%;
+  transform: translate(-50%, -50%);
   display: flex;
   justify-content: center;
   pointer-events: none;
+  max-width: 80%;
+}
+.title-overlay.draggable {
+  pointer-events: auto;
+  cursor: grab;
+  touch-action: none;
 }
 .title-overlay span {
   background: rgba(0, 0, 0, 0.55);
@@ -1210,6 +1567,16 @@ function onKey(event: KeyboardEvent) {
   padding: 8px 14px;
   border-radius: 6px;
   font-size: 20px;
+  text-align: center;
+}
+.title-overlay.style-bold span {
+  font-weight: 700;
+  font-size: 24px;
+}
+.title-overlay.style-card span {
+  background: rgba(255, 255, 255, 0.92);
+  color: #111;
+  border: 1px solid rgba(0, 0, 0, 0.12);
 }
 .empty {
   padding: 24px;
@@ -1366,6 +1733,42 @@ function onKey(event: KeyboardEvent) {
   border-left: 2px solid var(--accent);
   z-index: 2;
   pointer-events: none;
+}
+.track-empty {
+  position: absolute;
+  left: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: 12px;
+  color: var(--ink-muted);
+  pointer-events: none;
+}
+.trans-mark {
+  position: absolute;
+  top: 2px;
+  width: 16px;
+  height: 16px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: var(--paper, #fff);
+  color: var(--ink-muted);
+  font-size: 9px;
+  line-height: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  cursor: pointer;
+  z-index: 3;
+}
+.trans-mark.on {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--line));
+}
+.trans-mark.selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+  color: var(--accent);
 }
 .clip-block {
   position: absolute;
