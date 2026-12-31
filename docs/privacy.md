@@ -94,8 +94,6 @@ The [table at the top](#at-a-glance-what-connects-and-when) lists what connects.
 
 Browser Reader Mode is available on Linux, Mac and Windows. New profiles start with Browser off; enable it in **Settings → Manage Features**. Your saved choice carries over across updates. Versions 1.3.2 and 1.4.0 turned Browser off, so you may need to turn it on again. After an update straight from 1.3.0 or 1.3.1, where it was on by default, it stays on. Disabling removes Browser from **All tools** while keeping saved data. Writing Assistant remains available for edits in Markdown Studio on this computer.
 
-**[Before upgrading from 1.3.0 or 1.3.1](help.md#browser-and-writing-assistant)**, save important drafts and articles sent to Markdown Studio as files, then close Browser. In both versions, Reader Mode was on by default and Browser drafts were temporary. Recovery can’t bring those drafts back.
-
 Public websites must not reach services on your computer or private network. Only you can start a separate local project session by entering and approving its address. A page cannot use QuireHut’s own services or reach the writing model.
 
 Browser checks searches on your device. It refuses some computer names, file paths and sign-in details, but cannot recognise every secret. Check the words and search engine before sending.
