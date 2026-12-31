@@ -1,6 +1,7 @@
 //! End-to-end reliability tests for Q01 (recover lost watched-folder submissions),
 //! Q02 (check folder results with real source inspection, needs verification, reconnect & loop detection),
 //! and Q03 (recipe export/import with versioned parameters).
+mod built;
 use ff_broker::*;
 use ff_core::*;
 use serde_json::{json, Value};
@@ -59,10 +60,7 @@ fn photo(w: u32, h: u32) -> Vec<u8> {
 fn setup() -> (Arc<Broker>, Arc<Fake>, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let shell = Arc::new(Fake::default());
-    let worker = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/debug")
-        .join(format!("quirehut-worker{}", std::env::consts::EXE_SUFFIX));
-    assert!(worker.is_file(), "build ff-worker first");
+    let worker = built::worker();
     let b = Broker::new(
         shell.clone(),
         Places {
