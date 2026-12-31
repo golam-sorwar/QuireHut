@@ -83,20 +83,40 @@ class Chosen {
     if (!this.units.has(flag)) this.units.set(flag, new Set());
     this.units.get(flag).add(filter);
   }
-  commands(name, threads) {
-    const cargo = ['cargo', 'test', '--locked', '-p', name];
-    if (this.all) return [[...cargo, ...(threads ? ['--', threads] : [])]];
+  commands(name, threads, { nextest = false } = {}) {
+    // Only ff-worker defines the heif feature; Cargo refuses it on other packages.
+    const features = name === 'ff-worker' ? ['--features', 'ff-worker/heif'] : [];
+    const cargoTest = ['cargo', 'test', '--locked', '-p', name, ...features];
+    const run = nextest
+      ? ['cargo', 'nextest', 'run', '--config-file', '.github/nextest.toml', '--locked', '-p', name, ...features]
+      : cargoTest;
+    const threadFlag = nextest && threads ? [threads] : [];
+    const cargoThread = !nextest && threads ? [threads] : [];
+    if (this.all) {
+      const rest = cargoThread;
+      const list = [[...run, ...threadFlag, ...(rest.length ? ['--', ...rest] : [])]];
+      if (nextest) list.push([...cargoTest, '--doc']);
+      return list;
+    }
     const list = [];
     for (const [flag, filters] of this.units) {
       // A filter that is part of another one adds nothing.
       const kept = filters.has('')
         ? []
         : [...filters].filter((f) => ![...filters].some((g) => g !== f && f.startsWith(g))).sort();
-      const rest = [...kept, ...(threads ? [threads] : [])];
-      list.push([...cargo, ...flag.split(' '), ...(rest.length ? ['--', ...rest] : [])]);
+      const rest = [...kept, ...cargoThread];
+      list.push([...run, ...flag.split(' '), ...threadFlag, ...(rest.length ? ['--', ...rest] : [])]);
+      if (nextest && flag === '--lib') list.push([...cargoTest, '--doc']);
     }
-    if (this.suites.size)
-      list.push([...cargo, ...[...this.suites].sort().flatMap((s) => ['--test', s]), ...(threads ? ['--', threads] : [])]);
+    if (this.suites.size) {
+      const rest = cargoThread;
+      list.push([
+        ...run,
+        ...[...this.suites].sort().flatMap((s) => ['--test', s]),
+        ...threadFlag,
+        ...(rest.length ? ['--', ...rest] : []),
+      ]);
+    }
     return list;
   }
 }
@@ -183,7 +203,7 @@ export function nearestTests(file, links) {
   return { tests, further };
 }
 
-export function affected(root, files, { small = totalmem() < 16 * 2 ** 30 } = {}) {
+export function affected(root, files, { small = totalmem() < 16 * 2 ** 30, nextest = false, flows: runFlows = false } = {}) {
   const cache = new Map();
   const read = (file) => {
     if (!cache.has(file)) cache.set(file, existsSync(join(root, file)) ? readFileSync(join(root, file), 'utf8') : '');
@@ -242,7 +262,7 @@ export function affected(root, files, { small = totalmem() < 16 * 2 ** 30 } = {}
       heavy.push(
         ...rust
           .get(p)
-          .commands(p.name, threads)
+          .commands(p.name, threads, { nextest })
           .map((run) => ({ run })),
       );
   if (bindings)
@@ -276,8 +296,13 @@ export function affected(root, files, { small = totalmem() < 16 * 2 ** 30 } = {}
   if (styled.length) light.push({ run: ['pnpm', 'exec', 'prettier', '--check', ...styled], cwd: page });
   if (node.size) light.push({ run: ['node', '--test', ...[...node].sort()] });
   if (files.length) light.push({ run: ['node', 'scripts/rules.mjs'] });
-  // A workflow starts the programs that were built last, so it is only named.
-  for (const flow of [...flows].sort()) notes.push(`After cargo all and pnpm build: node tests/ui/run.mjs ${flow}`);
+  // A workflow starts the programs that were built last; --flows opts into running them directly.
+  if (flows.size && runFlows) {
+    for (const flow of [...flows].sort()) heavy.push({ run: ['node', 'tests/ui/run.mjs', flow] });
+    notes.push('Browser workflows start the last built programs. Run cargo all and pnpm build first if they changed.');
+  } else {
+    for (const flow of [...flows].sort()) notes.push(`After cargo all and pnpm build: node tests/ui/run.mjs ${flow}`);
+  }
   if ([...rust.values()].some((c) => c.all || c.units.size))
     notes.push('Packages that use this code are tested at the end of the job: scripts/test.sh.');
   return { light, heavy, notes: [...new Set(notes)] };
@@ -306,10 +331,17 @@ const shown = ({ run, cwd }, heavy) => {
 function main() {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
-    options: { run: { type: 'boolean' }, base: { type: 'string' }, help: { type: 'boolean' } },
+    options: {
+      run: { type: 'boolean' },
+      flows: { type: 'boolean' },
+      base: { type: 'string' },
+      help: { type: 'boolean' },
+    },
   });
   if (values.help) {
-    console.log('node scripts/affected.mjs [--run] [--base main] [file …]\nWithout files it takes what Git says you changed.');
+    console.log(
+      'node scripts/affected.mjs [--run] [--flows] [--base main] [file …]\nWithout files it takes what Git says you changed.',
+    );
     return 0;
   }
   const root = resolve(dirname(process.argv[1]), '..');
@@ -320,7 +352,8 @@ function main() {
     console.log('Nothing changed.');
     return 0;
   }
-  const { light, heavy, notes } = affected(root, files);
+  const nextest = spawnSync('cargo', ['nextest', '--version'], { stdio: 'ignore' }).status === 0;
+  const { light, heavy, notes } = affected(root, files, { nextest, flows: Boolean(values.flows) });
   // Quick checks go first, so a slip in the layout does not wait for a build.
   const steps = [...light.map((s) => [s, false]), ...heavy.map((s) => [s, process.platform !== 'win32'])];
   console.log(`${files.length} changed ${files.length === 1 ? 'file' : 'files'}. Checks for them:\n`);

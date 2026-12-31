@@ -62,3 +62,35 @@ test('a page file runs its nearest tests, and a script the tests that name its p
   deepEqual(tests('scripts/tool'), ['node --test tests/fixtures/tool.test.mjs']);
   ok(!tests('tests/fixtures/plain.test.mjs').join().includes('tool.test'));
 });
+
+test('ff-worker gets the heif feature only, nextest keeps doctests, and --flows runs browser workflows', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'affected-opts-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const files = {
+    'Cargo.toml': '[workspace]\nmembers = ["crates/a", "crates/worker"]\n',
+    'crates/a/Cargo.toml': '[package]\nname = "ff-a"\n',
+    'crates/a/src/lib.rs': '#[test]\nfn a() {}\n',
+    'crates/worker/Cargo.toml': '[package]\nname = "ff-worker"\n',
+    'crates/worker/src/lib.rs': '#[test]\nfn w() {}\n',
+    'tests/ui/flows/sample.mjs': 'export default async function sample() {}\n',
+  };
+  for (const [file, text] of Object.entries(files)) {
+    mkdirSync(join(root, dirname(file)), { recursive: true });
+    writeFileSync(join(root, file), text);
+  }
+  const cmds = (changed, opts) => affected(root, changed, { small: false, ...opts }).heavy.map((s) => s.run.join(' '));
+  deepEqual(cmds(['crates/a/src/lib.rs'], { nextest: false }), ['cargo test --locked -p ff-a --lib']);
+  deepEqual(cmds(['crates/worker/src/lib.rs'], { nextest: false }), [
+    'cargo test --locked -p ff-worker --features ff-worker/heif --lib',
+  ]);
+  deepEqual(cmds(['crates/worker/src/lib.rs'], { nextest: true }), [
+    'cargo nextest run --config-file .github/nextest.toml --locked -p ff-worker --features ff-worker/heif --lib',
+    'cargo test --locked -p ff-worker --features ff-worker/heif --doc',
+  ]);
+  deepEqual(cmds(['crates/a/src/lib.rs'], { nextest: true }), [
+    'cargo nextest run --config-file .github/nextest.toml --locked -p ff-a --lib',
+    'cargo test --locked -p ff-a --doc',
+  ]);
+  deepEqual(cmds(['tests/ui/flows/sample.mjs'], { flows: false }), []);
+  deepEqual(cmds(['tests/ui/flows/sample.mjs'], { flows: true }), ['node tests/ui/run.mjs sample']);
+});

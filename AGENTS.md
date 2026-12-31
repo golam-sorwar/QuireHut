@@ -27,7 +27,7 @@ QuireHut is one free app for everyday files. Three promises decide every design 
 - Add agents only when that helps, never to repeat an investigation. When several people or agents work at once, divide by files. One of them joins shared types, generated bindings and documents, and compares every claim with the change itself.
 - One builder for each target folder, with the same toolchain, profile and features throughout. Never hard-link target folders, remove locks or run `cargo clean` to get past waiting. Look at processor, memory and logs before trying a slow build again.
 - On a computer with less than 16 GB of memory, set `CARGO_BUILD_JOBS=1`, run tests with one worker and run one heavyweight job at a time — `cargo`, Clippy, `vue-tsc`, Vitest, a Vite build or packaging — through `bash scripts/heavy …`. On other computers use the normal number of jobs; the queue is optional there. `scripts/heavy` keeps one queue for every agent, subagent and session on this computer through a lock outside the repository, on Linux and macOS. It releases the lock by itself when a job ends, fails or is killed, and warns when disk is short. On Linux it also pauses a new job while memory passes about 85 % and starts it when memory recovers. It replaces no other rule: batch checks instead of repeating them, and keep coding, research and reviews parallel. Never delete caches or force a paid upgrade.
-- Collect changes to `ff-core` before building; everything depends on it. Use `cargo check --locked -p <crate>` for types, or one `cargo test --locked -p <crate> --test <suite> <filter>`, not both. `node scripts/test-cli.mjs` builds the real worker and tests the command line. A filtered run is no evidence for a release; [ci.yml](.github/workflows/ci.yml) (`.github/workflows/ci.yml`) shows the complete set.
+- Collect changes to `ff-core` before building; everything depends on it. While working, run `node scripts/affected.mjs --run` (add `--flows` to run changed browser workflows after building) instead of the full suite. Use `cargo check --locked -p <crate>` for types, or one `cargo test --locked -p <crate> --test <suite> <filter>`, not both. `node scripts/test-cli.mjs` builds the real worker and tests the command line. A filtered run is no evidence for a release; [ci.yml](.github/workflows/ci.yml) (`.github/workflows/ci.yml`) shows the complete set.
 - The full workflow belongs to a release. Do not start it for a branch, a pull request or a merge. See [From a change to a release](#from-a-change-to-a-release).
 
 ## Choose skills by need
@@ -121,7 +121,7 @@ This is the most delicate part. An edit may change only what the person chose.
 
 ### Before a commit
 
-Check only what you changed: `cargo fmt --check` and one filtered `cargo test` for Rust, `pnpm exec vue-tsc --noEmit` and one test file for the page, and `node scripts/rules.mjs`. A change to documents needs only the last one. Do not run the complete set after each step or commit.
+Check only what you changed with `node scripts/affected.mjs --run` (which formats, checks rules, and runs the narrowest tests for your files; add `--flows` for changed browser workflows after building). A change to documents needs only `node scripts/rules.mjs`. Do not run the complete set after each step or commit.
 
 ### Once, at the end of the whole job
 
@@ -159,7 +159,7 @@ One job is one branch and one pull request, never one for each small task. Push 
 
 This is the owner's standing way of working. It needs no new question for each step, except those under [Ask the owner first](#ask-the-owner-first).
 
-1. **Divide.** A job gets one `work/` branch. Several agents share it only when their parts change different files. One person or agent joins the parts, solves conflicts, and alone pushes, merges and tidies up.
+1. **Divide.** A job gets one `work/` branch and one git worktree for each agent so concurrent edits do not share a working copy or build state. One person or agent joins the parts, solves conflicts, and alone pushes, merges and tidies up.
 2. **Check locally.** Run the complete checks once, when the whole job is finished, on the systems it touches where they are available. Say what was not run.
 3. **Review.** Someone who did not write the change reviews the finished pull request once. High-risk parts get their own review. After a repair, review only what changed.
 4. **Merge in batches.** A pull request needs **Pull request checks** on its exact commit and current `main`. It covers the title, rules, scripts, formatting, page tests and website on one Linux machine. It is not proof that the engine works. Merge with **Merge a designated owner PR**. Never go around a rule of `main`, even when an account could.

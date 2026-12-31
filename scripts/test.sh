@@ -241,16 +241,44 @@ window.test.ts|are not dropped with the tab without asking
 window.test.ts|says which files to look at and stays on screen
 window.test.ts|says when an earlier one was undone
 "
+# `--names` only looks whether the tests are still there, without running them.
+python_ready() {
+  "$1" -I -c "import docx, pptx, openpyxl, PIL, numpy" >/dev/null 2>&1
+}
+
+check_python() {
+  if [ -x vendor/test-python/bin/python3 ] && python_ready vendor/test-python/bin/python3; then
+    PATH="$PWD/vendor/test-python/bin:$PATH"
+    export PATH
+  elif [ -x vendor/test-python/Scripts/python3 ] && python_ready vendor/test-python/Scripts/python3; then
+    PATH="$PWD/vendor/test-python/Scripts:$PATH"
+    export PATH
+  elif ! (command -v python3 >/dev/null 2>&1 && python_ready python3); then
+    cat >&2 <<'EOF'
+Python test packages are missing (python-docx, python-pptx, openpyxl, pillow, numpy).
+Install them into vendor/test-python and run this script again:
+
+  python3 -m venv vendor/test-python
+  vendor/test-python/bin/python3 -m pip install python-docx python-pptx openpyxl pillow numpy
+EOF
+    exit 1
+  fi
+}
+
+if [ "$1" != --names ]; then
+  check_python
+fi
+
 found=$(find crates apps/desktop/src-tauri/src -name '*.rs' -exec awk '
   /^[ \t]*#\[/ { if ($0 ~ /#\[(tokio::)?test/) test = 1; if ($0 ~ /#\[ignore/) off = 1; next }
   /^[ \t]*\/\// { next }
   { if (test && !off && match($0, /fn [a-z0-9_]+/)) print substr($0, RSTART + 3, RLENGTH - 3); test = off = 0 }
 ' {} +)
 # Read the list once. Early exits from grep can break the writer's pipe.
-printf '%s\n' "$found" | awk -v expected="$rust_tests" '
+printf '%s\n' "$found" | EXPECTED_RUST_TESTS="$rust_tests" awk '
   { found[$1] = 1 }
   END {
-    n = split(expected, names)
+    n = split(ENVIRON["EXPECTED_RUST_TESTS"], names)
     for (i = 1; i <= n; i++)
       if (!(names[i] in found)) { print "expected test is missing: " names[i]; missing = 1 }
     exit missing
@@ -274,14 +302,18 @@ page_names() (
   rm -f "${TMPDIR:-/tmp}/page-tests.$$"
 )
 
-# `--names` only looks whether the tests are still there, without running them.
 if [ "$1" = --names ]; then
   page_names
   exit
 fi
 
 cargo all
-cargo test-all "$@"
+if cargo nextest --version >/dev/null 2>&1; then
+  cargo nextest run --config-file .github/nextest.toml --locked --workspace --features ff-worker/heif "$@"
+  cargo test --locked --workspace --features ff-worker/heif --doc
+else
+  cargo test-all "$@"
+fi
 page_names
 cd apps/desktop
 pnpm test

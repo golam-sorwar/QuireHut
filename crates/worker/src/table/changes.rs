@@ -3146,10 +3146,15 @@ mod tests {
                     .map_or_else(|| t.parse().ok(), |hex| u64::from_str_radix(hex, 16).ok())
             })
             .unwrap_or(0x5EED_0001_u64);
+        // Full 500 sequences in CI; lighter default locally unless P1_SEQS overrides it.
+        let in_ci = std::env::var("CI")
+            .ok()
+            .is_some_and(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "" | "0" | "false"));
+        let default_seqs = if in_ci { 500 } else { 50 };
         let total_seqs: usize = std::env::var("P1_SEQS")
             .ok()
             .and_then(|s| s.parse().ok())
-            .unwrap_or(500);
+            .unwrap_or(default_seqs);
         let mut master = Rng(master_seed);
         let mut ok_sequences = 0usize;
         let mut saved_checks = 0usize;
