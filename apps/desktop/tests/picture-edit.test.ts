@@ -14,7 +14,8 @@ const open = async () => {
   });
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage: vi.fn() } as never);
   expect(app.get('figure').attributes('tabindex')).toBe('0');
-  await app.get('details button').trigger('click');
+  const crop = app.findAll('details button').find((b) => b.text() === 'Crop and compress')!;
+  await crop.trigger('click');
   await flushPromises();
   return app;
 };

@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { apiFrame } from '@/components/devtools/api/frame';
 import BackToSource from '@/components/work/BackToSource.vue';
+import ContextMenu from '@/components/work/ContextMenu.vue';
 import DropMenu from '@/components/work/DropMenu.vue';
-import type { WorkAction } from '@/components/work/action';
+import type { MenuEntry, WorkAction } from '@/components/work/action';
 import ReminderClock from '@/notes/reminders/ReminderClock.vue';
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, useTemplateRef, watch } from 'vue';
 import { batchPane, history, openTool, showRunning, working as busy } from '@/lib/store';
@@ -17,7 +18,7 @@ import { updates, openUpdates } from '@/lib/updates';
 import { native, onCaptureAction, onCardAction, onOverlayRefused, windowDo } from '@/lib/bridge';
 import { dispatchCaptureAction, overlayProblem } from '@/lib/capture';
 import { carried, editors, send } from '@/lib/carry';
-import { hint, label, modals, useShortcuts } from '@/lib/shortcuts';
+import { combo, hint, label, modals, useShortcuts } from '@/lib/shortcuts';
 import {
   active,
   activeId,
@@ -101,6 +102,7 @@ const query = matchMedia('(max-width: 1100px)'),
     compact.value = single.matches;
   };
 const files = computed(() => tabs.filter((t) => t.kind === 'document' || t.kind === 'tool'));
+type Work = (typeof files.value)[number];
 // A third tab, a dialog or a narrow window only suspends the pair. Closing either member ends it.
 const pair = ref<[string, string]>();
 watch(files, (open) => {
@@ -183,6 +185,8 @@ function moveWork(index: number, by: number) {
 }
 function workKey(e: KeyboardEvent, index: number) {
   if (e.defaultPrevented || e.isComposing || e.altKey || modals.open) return;
+  // Not every web view turns these keys into a request for the menu.
+  if (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey)) return tabContext(e, files.value[index]!);
   const by = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
   if (e.ctrlKey || e.metaKey || e.shiftKey) {
     if (!by || !e.shiftKey || e.ctrlKey === e.metaKey) return;
@@ -197,7 +201,7 @@ function workKey(e: KeyboardEvent, index: number) {
   workButtons()?.[next]?.focus();
 }
 const tabMenu = computed(() => {
-  const items: (WorkAction & { key?: string })[] = files.value.map((t, index) => ({
+  const items: (MenuEntry & { key?: string })[] = files.value.map((t, index) => ({
     key: t.id,
     label:
       t.title + (ordinals.value.get(t.id) ?? '') + (hasUnsaved(t) ? ', unsaved changes' : '') + (isRunning(t) ? ', working' : ''),
@@ -208,37 +212,99 @@ const tabMenu = computed(() => {
       workButtons()?.[index]?.focus();
     },
   }));
-  const index = files.value.findIndex((t) => t.id === activeId.value);
-  if (index >= 0)
-    items.push(
-      { label: 'Move tab left', keys: label('Mod+Shift+←'), divide: true, disabled: index === 0, run: () => moveWork(index, -1) },
-      {
-        label: 'Move tab right',
-        keys: label('Mod+Shift+→'),
-        disabled: index === files.value.length - 1,
-        run: () => moveWork(index, 1),
-      },
-    );
-  const current = active.value;
-  if (pair.value?.includes(current.id))
-    items.push({ label: 'End split view', icon: 'compare', divide: true, run: () => (pair.value = undefined) });
-  const partner = current.kind === 'tool' && { 'data-studio': 'document-studio', 'document-studio': 'data-studio' }[current.tool];
-  if (partner && !compact.value) {
-    for (const t of files.value) {
-      if (t.kind !== 'tool' || t.tool !== partner || split.value?.includes(t.id)) continue;
-      items.push({
-        key: 'beside:' + t.id,
-        label: `Show beside ${t.title}${ordinals.value.get(t.id) ?? ''}`,
-        icon: 'compare',
-        run: () => {
-          if (activeId.value !== current.id || modals.open || !files.value.includes(t)) return;
-          pair.value = [current.id, t.id];
-        },
-      });
-    }
-  }
-  return items;
+  const current = files.value.find((t) => t.id === activeId.value);
+  return current ? [...items, ...tabActions(current)] : items;
 });
+const pairKind = (t: Tab) =>
+  t.kind === 'tool' ? { 'data-studio': 'spreadsheet', 'document-studio': 'document' }[t.tool] : undefined;
+/** Why two tabs can't share the window: a few words for the menu, and what to do instead. Undefined when they can. */
+function refusal(a: Tab, b: Tab): { short: string; next: string } | undefined {
+  const [one, other] = [pairKind(a), pairKind(b)];
+  if (!one || !other)
+    return {
+      short: `${one ? 'It needs' : 'This tab needs'} the whole window`,
+      next: `${(one ? b : a).title} needs the whole window. A document from Document Studio and a spreadsheet can be side by side.`,
+    };
+  if (one === other)
+    return {
+      short: `Both are ${one}s`,
+      next: 'One document and one spreadsheet can be side by side. Two of the same kind take turns.',
+    };
+  if (!compact.value) return;
+  return pair.value?.includes(a.id) && pair.value.includes(b.id)
+    ? {
+        short: 'Back when the window is wider',
+        next: 'Both tabs are still open. Make the window wider to see them together again.',
+      }
+    : { short: 'The window is too narrow', next: 'Make the window wider, then choose this again.' };
+}
+/** What can be done with a tab, for the list of tabs and for the menu on the tab itself. */
+function tabActions(t: Work): (MenuEntry & { key?: string })[] {
+  const index = files.value.indexOf(t);
+  const items: (MenuEntry & { key?: string })[] = [
+    {
+      label: 'Move tab left',
+      icon: 'left',
+      keys: label('Mod+Shift+←'),
+      divide: true,
+      disabled: index === 0,
+      run: () => moveWork(index, -1),
+    },
+    {
+      label: 'Move tab right',
+      icon: 'chevron',
+      keys: label('Mod+Shift+→'),
+      disabled: index === files.value.length - 1,
+      run: () => moveWork(index, 1),
+    },
+  ];
+  const paired = !!pair.value?.includes(t.id);
+  if (paired) items.push({ label: 'End split view', icon: 'compare', divide: true, run: () => (pair.value = undefined) });
+  const refused: (WorkAction & { path: string })[] = [];
+  let first = !paired;
+  for (const other of files.value) {
+    if (other.id === t.id || (split.value?.includes(t.id) && split.value.includes(other.id))) continue;
+    const name = other.title + (ordinals.value.get(other.id) ?? '');
+    const why = refusal(t, other);
+    if (why) {
+      refused.push({
+        label: name,
+        icon: icon(other),
+        path: why.short,
+        run: () => notify('These tabs stay in one pane', why.next),
+      });
+      continue;
+    }
+    items.push({
+      key: 'beside:' + other.id,
+      label: `Show beside ${name}`,
+      icon: 'compare',
+      divide: first,
+      run: () => {
+        if (modals.open || !files.value.includes(t) || !files.value.includes(other)) return;
+        pair.value = [t.id, other.id];
+        switchWork(t.id);
+      },
+    });
+    first = false;
+  }
+  if (refused.length) items.push({ label: 'Can’t be side by side', icon: 'info', divide: first, items: refused });
+  items.push({
+    label: 'Close tab',
+    icon: 'close',
+    keys: t.id === activeId.value ? label(combo('close')) : undefined,
+    divide: true,
+    run: () => closeWork(t.id),
+  });
+  return items;
+}
+const context = useTemplateRef<InstanceType<typeof ContextMenu>>('context');
+function tabContext(event: MouseEvent | KeyboardEvent, t: Work) {
+  if (modals.open) return;
+  const go: WorkAction = { label: 'Switch to this tab', icon: icon(t), run: () => switchWork(t.id) };
+  const own = tabActions(t);
+  void context.value?.show(event, t.id === activeId.value ? own : [go, ...own]);
+}
 function focusDestination() {
   const container = main.value?.querySelector<HTMLElement>('.pane-active') ?? main.value;
   if (!container) return;
@@ -469,6 +535,7 @@ const pinOpen = (id: string) =>
       <nav v-if="files.length" ref="row" class="tabs" aria-label="Open work">
         <BackToSource />
         <DropMenu v-if="files.length > 1" label="All tabs" icon="chevron-down" plain :items="tabMenu" />
+        <ContextMenu ref="context" label="Tab" />
         <span class="sr" role="status">{{ moved }}</span>
         <div class="tab-list scroll">
           <div
@@ -480,6 +547,7 @@ const pinOpen = (id: string) =>
             @dragover="hover($event, t)"
             @dragleave="away"
             @drop="drop(t)"
+            @contextmenu="tabContext($event, t)"
           >
             <button
               type="button"

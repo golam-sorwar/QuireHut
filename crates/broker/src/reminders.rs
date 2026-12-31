@@ -48,8 +48,10 @@ fn list(path: &Path) -> Result<Vec<Reminder>> {
         Err(e) => Err(e.into()),
     }
 }
-fn save(path: &Path, r: &Reminder, alert: bool) -> Result<bool> {
-    if r.id.is_empty()
+const MOST: usize = 10_000;
+/// Whether the fields of a reminder can be kept. A backup can hold anything.
+fn fits(r: &Reminder) -> bool {
+    !(r.id.is_empty()
         || r.id.len() > 128
         || r.title.trim().is_empty()
         || r.title.chars().count() > 240
@@ -62,8 +64,10 @@ fn save(path: &Path, r: &Reminder, alert: bool) -> Result<bool> {
             r.note.is_none() || s.len() != 36 || !s.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-')
         })
         || r.shown.len() > 400
-        || r.shown.iter().any(|d| d.len() != 10)
-    {
+        || r.shown.iter().any(|d| d.len() != 10))
+}
+fn save(path: &Path, r: &Reminder, alert: bool) -> Result<bool> {
+    if !fits(r) {
         return Err(FfError::invalid("Check the reminder title, date and time."));
     }
     let mut reminders = list(path)?;
@@ -96,7 +100,7 @@ fn save(path: &Path, r: &Reminder, alert: bool) -> Result<bool> {
         *old = r.clone();
     } else if alert {
         return Ok(false);
-    } else if reminders.len() >= 10000 {
+    } else if reminders.len() >= MOST {
         return Err(FfError::invalid("The reminder list is full."));
     } else {
         reminders.push(r.clone())
@@ -108,6 +112,89 @@ fn save(path: &Path, r: &Reminder, alert: bool) -> Result<bool> {
 pub(crate) fn reminded(config: &Path) -> Result<HashSet<String>> {
     let all = list(&config.join("reminders.json"))?;
     Ok(all.into_iter().filter_map(|r| r.note).collect())
+}
+/// Reminders from a backup that can be kept, each id once.
+pub(crate) fn usable(all: Vec<Reminder>) -> Vec<Reminder> {
+    let mut ids = HashSet::new();
+    all.into_iter()
+        .filter(|r| fits(r) && ids.insert(r.id.clone()))
+        .take(MOST)
+        .collect()
+}
+/// What a restore does to the reminders. It is written down before, so that it can be finished after a stop, and it is
+/// what an undo takes back.
+#[derive(Default, Clone, Serialize, Deserialize)]
+pub(crate) struct Merged(Vec<Change>);
+#[derive(Clone, Serialize, Deserialize)]
+struct Change {
+    before: Option<Reminder>,
+    after: Reminder,
+}
+impl Merged {
+    pub(crate) fn count(&self) -> usize {
+        self.0.len()
+    }
+}
+fn plan(now: &[Reminder], incoming: Vec<Reminder>, replace: bool) -> Result<Merged> {
+    let mut changes = vec![];
+    for after in incoming {
+        let before = now.iter().find(|old| old.id == after.id).cloned();
+        if before.as_ref().is_none_or(|old| replace && *old != after) {
+            changes.push(Change { before, after });
+        }
+    }
+    if now.len() + changes.iter().filter(|c| c.before.is_none()).count() > MOST {
+        return Err(FfError::invalid("The reminder list is full."));
+    }
+    Ok(Merged(changes))
+}
+/// Does the changes, or takes them `back`. A reminder that is neither as it was before nor as it should become was
+/// changed by somebody, so it stays. Gives how many of those there are.
+fn change(path: &Path, ids: &HashMap<String, String>, done: &Merged, back: bool) -> Result<usize> {
+    if done.0.is_empty() {
+        return Ok(0);
+    }
+    let mut now = list(path)?;
+    let mut at: HashMap<String, usize> = now.iter().enumerate().map(|(i, r)| (r.id.clone(), i)).collect();
+    let own = |r: &Reminder| {
+        let mut r = r.clone();
+        own_id(ids, &mut r);
+        r
+    };
+    let (mut left, mut any, mut gone) = (0, false, HashSet::new());
+    for Change { before, after } in &done.0 {
+        let (before, after) = (before.as_ref().map(own), Some(own(after)));
+        let (from, to) = if back { (after, before) } else { (before, after) };
+        let place = at
+            .get(to.as_ref().or(from.as_ref()).map_or("", |r| r.id.as_str()))
+            .copied();
+        let here = place.map(|i| own(&now[i]));
+        if here == to {
+            continue;
+        }
+        if here != from {
+            // One that is gone altogether needs nothing taken back.
+            left += usize::from(here.is_some() || !back);
+            continue;
+        }
+        any = true;
+        match (place, to) {
+            (Some(i), Some(to)) => now[i] = to,
+            (Some(_), None) => {
+                gone.extend(from.map(|r| r.id));
+            }
+            (None, Some(to)) => {
+                at.insert(to.id.clone(), now.len());
+                now.push(to);
+            }
+            (None, None) => {}
+        }
+    }
+    if any {
+        now.retain(|r| !gone.contains(&r.id));
+        settings::write(path, &now)?;
+    }
+    Ok(left)
 }
 /// Gives a reminder the id that its note has now. The page can still know the first one.
 fn own_id(ids: &HashMap<String, String>, r: &mut Reminder) -> bool {
@@ -122,6 +209,10 @@ impl Broker {
     pub(crate) fn follow_notes(&self, moved: &HashMap<String, String>) -> Result<()> {
         let path = self.config().join("reminders.json");
         let mut ids = self.reminder_write.lock().unwrap_or_else(|e| e.into_inner());
+        for to in moved.values() {
+            // The disk can give an id from before to a note again, which goes by it now.
+            ids.remove(to);
+        }
         ids.extend(moved.iter().map(|(from, to)| (from.clone(), to.clone())));
         let mut reminders = list(&path)?;
         let mut any = false;
@@ -136,6 +227,30 @@ impl Broker {
     /// The ids that notes had in this session before they got one of their own, each with that one.
     pub(crate) fn note_ids(&self) -> HashMap<String, String> {
         self.reminder_write.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub(crate) fn all_reminders(&self) -> Result<Vec<Reminder>> {
+        let _turn = self.reminder_write.lock().unwrap_or_else(|e| e.into_inner());
+        list(&self.config().join("reminders.json"))
+    }
+    /// What reminders of a backup add. One that is here already stays, unless the person chose the one of the backup.
+    /// `known` has the ids that notes got since the list was written.
+    pub(crate) fn plan_reminders(
+        &self,
+        known: &HashMap<String, String>,
+        incoming: Vec<Reminder>,
+        replace: bool,
+    ) -> Result<Merged> {
+        let mut now = self.all_reminders()?;
+        for r in &mut now {
+            own_id(known, r);
+        }
+        plan(&now, incoming, replace)
+    }
+    /// Does what was planned, or takes it back. Gives how many reminders somebody changed since, which stay.
+    pub(crate) fn change_reminders(&self, done: &Merged, back: bool) -> Result<usize> {
+        let ids = self.reminder_write.lock().unwrap_or_else(|e| e.into_inner());
+        change(&self.config().join("reminders.json"), &ids, done, back)
     }
 
     pub(crate) fn reminders(&self, ask: RemindersAsk) -> Result<Reply> {
@@ -219,6 +334,78 @@ mod tests {
         r.note = Some("note".into());
         save(&file, &r, false).unwrap();
         assert_eq!(list(&file).unwrap(), vec![r]);
+    }
+
+    #[test]
+    fn a_restore_adds_what_is_missing_and_its_undo_keeps_every_other_reminder() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("reminders.json");
+        let make = |id: &str, title: &str| -> Reminder {
+            serde_json::from_value(serde_json::json!({
+                "id":id, "note":null, "title":title, "date":"2026-04-04", "time":null, "laterUntil":null,
+                "zone":"UTC", "repeat":"once", "state":"waiting", "shown":[]
+            }))
+            .unwrap()
+        };
+        save(&path, &make("a", "Mine"), false).unwrap();
+        let incoming = usable(vec![
+            make("a", "Old"),
+            make("b", "Back"),
+            make("b", "Twice"),
+            make("", "No id"),
+        ]);
+        assert_eq!(incoming.len(), 2);
+        let titles = || list(&path).unwrap().into_iter().map(|r| r.title).collect::<Vec<_>>();
+        let merge = |incoming, replace| {
+            let done = plan(&list(&path).unwrap(), incoming, replace).unwrap();
+            assert_eq!(change(&path, &HashMap::new(), &done, false).unwrap(), 0);
+            done
+        };
+        let unmerge = |done: &Merged| change(&path, &HashMap::new(), done, true).unwrap();
+        let done = merge(incoming.clone(), false);
+        assert_eq!((done.count(), titles()), (1, vec!["Mine".into(), "Back".into()]));
+        assert_eq!(merge(incoming.clone(), false).count(), 0);
+        assert_eq!(unmerge(&done), 0);
+        assert_eq!(titles(), ["Mine"]);
+        let done = merge(incoming.clone(), true);
+        assert_eq!(titles(), ["Old", "Back"]);
+        save(&path, &make("c", "Later"), false).unwrap();
+        assert_eq!(unmerge(&done), 0);
+        assert_eq!(titles(), ["Mine", "Later"]);
+
+        // What a person changed since the restore stays, both of one that was there before and of one that was added.
+        let done = merge(incoming, true);
+        save(&path, &make("b", "Edited"), false).unwrap();
+        assert_eq!(
+            (unmerge(&done), titles()),
+            (1, vec!["Mine".into(), "Later".into(), "Edited".into()])
+        );
+        save(&path, &make("a", "Edited too"), false).unwrap();
+        assert_eq!((unmerge(&done), titles().len()), (2, 3));
+        assert_eq!(titles()[0], "Edited too");
+        // Finishing a restore after a stop keeps such a change too, and doing it twice changes nothing.
+        assert_eq!(change(&path, &HashMap::new(), &done, false).unwrap(), 2);
+        assert_eq!(titles()[0], "Edited too");
+    }
+
+    #[test]
+    fn a_change_of_a_restore_finds_its_reminder_after_the_note_got_another_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("reminders.json");
+        let make = |title: &str, note: &str| -> Reminder {
+            serde_json::from_value(serde_json::json!({
+                "id":"a", "note":note, "title":title, "date":"2026-04-04", "time":null, "laterUntil":null,
+                "zone":"UTC", "repeat":"once", "state":"waiting", "shown":[]
+            }))
+            .unwrap()
+        };
+        save(&path, &make("Mine", "place"), false).unwrap();
+        let done = plan(&list(&path).unwrap(), vec![make("Old", "place")], true).unwrap();
+        let ids = HashMap::from([("place".to_owned(), "own".to_owned())]);
+        assert_eq!(change(&path, &ids, &done, false).unwrap(), 0);
+        assert_eq!(list(&path).unwrap(), [make("Old", "own")]);
+        assert_eq!(change(&path, &ids, &done, true).unwrap(), 0);
+        assert_eq!(list(&path).unwrap(), [make("Mine", "own")]);
     }
 
     #[test]

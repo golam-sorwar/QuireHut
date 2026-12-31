@@ -54,13 +54,24 @@ function overlappingSeries(ids: Set<string>) {
   return conflicts;
 }
 export function writeCalendar(tasks: Task[], zoneOf: (task: Task) => string = localZone) {
-  const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//QuireHut//Tasks//EN', 'CALSCALE:GREGORIAN'];
+  const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Tasks//EN', 'CALSCALE:GREGORIAN'];
   const stamp = compress(new Date().toISOString().slice(0, 19)) + 'Z';
   const seen = new Set<string>();
+  const written = new Map<string, { what: string; notes: Set<string> }>();
   for (const task of tasks) {
     if (!task.date || task.column === 'Done') continue;
     if (extraCalendarIds(task).length) throw new Error('A task has more than one calendar id. Review it before exporting.');
     const id = uid(task);
+    // An action that was carried into another note is the same event, as long as both lines say the same. Two copies in
+    // one note are a mistake that a person has to look at.
+    const when = [task.date, task.time, task.time && zoneOf(task), task.repeat, task.anchor];
+    const what = JSON.stringify([task.title, task.priority, ...when]);
+    const twin = written.get(id);
+    if (twin?.what === what && !twin.notes.has(task.note)) {
+      twin.notes.add(task.note);
+      continue;
+    }
+    written.set(id, { what, notes: new Set([task.note]) });
     if (seen.has(id)) throw new Error('Two tasks have the same calendar id. Review the copies before exporting.');
     seen.add(id);
     const zone = task.time ? new Intl.DateTimeFormat('en', { timeZone: zoneOf(task) }).resolvedOptions().timeZone : '';

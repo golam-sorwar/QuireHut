@@ -125,6 +125,9 @@ export function processDocument({ source, secondary, mode, options: o }: Request
                 } as Record<string, string>
               )[o.target] || ''),
           );
+          // The type keeps the digits, but the standard features of the crate leave it out.
+          if (r.output.includes('serde_json::value::RawValue'))
+            r.issues.push('Turn on the raw_value feature of serde_json. It keeps long numbers as written.');
         }
         if (target === 'typescript' && data.tokens.some((t) => /^-?\d{16,}$/.test(t) && integerRange(t) !== 'safe'))
           r.issues.push('Use a lossless decoder for bigint fields. JSON.parse can round large integers.');

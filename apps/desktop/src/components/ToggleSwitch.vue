@@ -28,10 +28,10 @@ label {
 }
 button {
   flex: none;
-  width: 38px;
-  height: 22px;
+  width: 40px;
+  height: 24px;
   padding: 2px;
-  border-radius: 22px;
+  border-radius: 24px;
   background: var(--line-strong);
   transition: background var(--fast);
 }
@@ -40,8 +40,8 @@ button[aria-checked='true'] {
 }
 i {
   display: block;
-  width: 18px;
-  height: 18px;
+  width: 20px;
+  height: 20px;
   border-radius: 50%;
   background: var(--panel);
   box-shadow: var(--shadow-1);
@@ -49,5 +49,26 @@ i {
 }
 button[aria-checked='true'] i {
   translate: 16px 0;
+}
+/* High contrast takes backgrounds away, and with them the switch and which way it stands. */
+@media (forced-colors: active) {
+  button {
+    padding: 1px;
+    border: 1px solid ButtonText;
+    forced-color-adjust: none;
+    background: ButtonFace;
+  }
+  i {
+    background: ButtonText;
+  }
+  button[aria-checked='true'] {
+    background: Highlight;
+  }
+  button[aria-checked='true'] i {
+    background: HighlightText;
+  }
+  button:disabled {
+    border-color: GrayText;
+  }
 }
 </style>

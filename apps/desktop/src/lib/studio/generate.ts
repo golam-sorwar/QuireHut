@@ -36,6 +36,15 @@ function fieldOf(name: string, values: (JsonNode | undefined)[]): RecordField {
   return field;
 }
 
+/** A column for numbers that are not all 64-bit integers. A plain NUMERIC holds only ten whole digits in MySQL. */
+function sqlNumeric(field: RecordField, dialect: string): string {
+  if (dialect === 'SQLite' && field.long) return 'TEXT';
+  if (dialect !== 'MySQL') return 'NUMERIC';
+  // A DOUBLE rounds whole numbers over 53 bits.
+  if (!field.wide) return 'DOUBLE';
+  return field.kinds.has('float') ? 'DECIMAL(65, 30)' : 'DECIMAL(65, 0)';
+}
+
 /** A name that may be used as it is, once, in the generated language. */
 function identifier(name: string, unwanted: RegExp, reserved: ReadonlySet<string>, used: Set<string>): string {
   let plain = name.replace(unwanted, '_').replace(/^_+/, '') || 'field';
@@ -129,9 +138,13 @@ function phpType(field: RecordField): string {
 
 const sqlText = (text: string) => `'${text.replace(/'/g, "''")}'`;
 
-function sqlValue(value: JsonNode | undefined): string {
+function sqlValue(value: JsonNode | undefined, dialect: string): string {
   if (!value || value.kind === 'null') return 'NULL';
-  if (value.kind === 'number') return value.text;
+  // SQLite reads a longer integer as a floating point number, so its digits go in as text.
+  if (value.kind === 'number')
+    return dialect === 'SQLite' && /^-?\d+$/.test(value.text) && integerRange(value.text) === 'large'
+      ? sqlText(value.text)
+      : value.text;
   if (value.kind === 'boolean') return value.value ? 'TRUE' : 'FALSE';
   return sqlText(value.kind === 'string' ? value.value : compactJson(value));
 }
@@ -328,7 +341,7 @@ export function generateCodeFromJson(
     const used = new Set<string>();
     const props = fields.map((f) => ({ f, name: identifier(casing(f.name), /[^A-Za-z0-9_]/g, PHP_RESERVED, used) }));
     const key = (s: string) => "'" + s.replaceAll('\\', '\\\\').replaceAll("'", "\\'") + "'";
-    if (fields.some((f) => f.name.includes('\0'))) return refuse('PHP property keys cannot contain a null byte here.');
+    if (fields.some((f) => /\0|\p{Cs}/u.test(f.name))) return refuse('PHP property keys cannot contain a null byte here.');
     const args = props.map(({ name, f }) => {
       const child = models.get(f.name);
       const type = child && !child.array ? (f.empty || f.missing ? '?' : '') + child.name : phpType(f);
@@ -372,6 +385,8 @@ export function generateCodeFromJson(
   // SQL INSERT, with the quoting of the SQL standard.
   if (fields.some((f) => !f.name || f.name.includes('\0'))) return refuse('A field name can’t be used as an SQL column.');
   if (typeName.includes('\0')) return refuse('An SQL table name cannot contain a null character.');
+  if (options.dialect !== 'PostgreSQL' && new Set(fields.map((f) => f.name.toLowerCase())).size < fields.length)
+    return refuse(`Two fields differ only in upper and lower case. ${options.dialect} cannot hold both.`);
   // Keep the existing lowercase convention for ordinary names. Preserve quoted identifiers verbatim.
   const table = sqlName(/^[A-Za-z_][A-Za-z0-9_]*$/.test(typeName) ? typeName.toLowerCase() : typeName || 'recorditem');
   const columns = fields.map((f) => sqlName(f.name)).join(', ');
@@ -384,7 +399,7 @@ export function generateCodeFromJson(
       const type =
         all.length && all.every((k) => k === 'int' || k === 'float')
           ? f.kinds.has('float') || f.long
-            ? 'NUMERIC'
+            ? sqlNumeric(f, options.dialect)
             : 'BIGINT'
           : all.length === 1 && all[0] === 'bool'
             ? 'BOOLEAN'
@@ -395,7 +410,7 @@ export function generateCodeFromJson(
   }
   if (options.sql !== 'Create')
     for (const record of records) {
-      const values = fields.map((f) => sqlValue(record.get(f.name)));
+      const values = fields.map((f) => sqlValue(record.get(f.name), options.dialect));
       if (values.some((v) => v.includes('\0'))) return refuse('A value holds a null character, which SQL text can’t carry.');
       statements.push(`INSERT INTO ${table} (${columns}) VALUES (${values.join(', ')});`);
     }

@@ -375,7 +375,7 @@ onUnmounted(() => {
 });
 </script>
 <template>
-  <div v-if="!session" class="pick">
+  <div v-if="!session" class="pick split">
     <div class="work">
       <header>
         <h1>Choose tables in a PDF</h1>

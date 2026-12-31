@@ -37,7 +37,7 @@ it('checks dependencies locally in run order without displaying values, even bef
   ];
   p.requests[0]!.address = '{{base}}/{{book}}/{{unknown}}';
   p.requests.push(blankRequest(), { ...blankRequest(), address: '{{base}}/{{book}}', body: '{{session}}' });
-  p.checks = [[], [{ kind: 'capture', field: 'response.id', value: 'book' }]];
+  p.requests[1]!.checks = [{ kind: 'capture', field: 'response.id', value: 'book' }];
   const secrets = new Map([[p.environments[0]!.variables[2]!, 'private-key']]);
   const w = mount(FolderRun, { props: { ...props(p), secrets } });
   try {
@@ -112,7 +112,7 @@ it('sends only reviewed attempts to Word and Markdown, keeping failed checks and
     headers: [{ kind: 'secret', name: 'Authorization' }],
     body: 'private-body',
   };
-  p.checks = [[{ kind: 'equals', field: 'id', value: 'private-expected' }]];
+  p.requests[0]!.checks = [{ kind: 'equals', field: 'id', value: 'private-expected' }];
   const secrets = new Map([[p.requests[0]!.headers[0]!, 'Bearer private-credential']]);
   vi.mocked(sendApi)
     .mockResolvedValueOnce({ ...reply, status: 202, body: '{"id":"private-expected"}' })
@@ -235,12 +235,12 @@ it('keeps captures separately from editable checks, focuses additions and never 
     await w.get('[aria-label="Check 1"]').setValue('kind');
     await w.get('[aria-label="Check field 1"]').setValue('items');
     await w.get('[aria-label="Check value 1"]').setValue('array');
-    expect(p.checks?.[0]).toEqual([
+    expect(p.requests[0]!.checks).toEqual([
       { kind: 'capture', field: 'data.id', value: 'student' },
       { kind: 'kind', field: 'items', value: 'array' },
     ]);
     await press(w, 'Remove step 1');
-    expect(p.checks?.[0]).toHaveLength(1);
+    expect(p.requests[0]!.checks).toHaveLength(1);
   } finally {
     w.unmount();
   }
@@ -254,7 +254,8 @@ it('reviews CSV targets without sending, confirms protected changes, opens failu
     { ...blankRequest(), name: 'Detail', address: 'http://localhost:8084/{{id}}' },
     blankRequest(),
   ];
-  p.checks = [[{ kind: 'capture', field: 'id', value: 'id' }], [{ kind: 'status', field: '', value: '201' }]];
+  p.requests[0]!.checks = [{ kind: 'capture', field: 'id', value: 'id' }];
+  p.requests[1]!.checks = [{ kind: 'status', field: '', value: '201' }];
   const calls: string[] = [];
   vi.spyOn(bridge, 'call').mockImplementation((async (name: string, args: any) => {
     calls.push(name);
@@ -503,7 +504,7 @@ it('does not silently report successful work for cancelled rows', async () => {
 it('keeps the observed write status if reading the rest of the body fails', async () => {
   const p = project();
   p.requests[0]!.method = 'POST';
-  p.checks = [[{ kind: 'equals', field: 'id', value: '2' }]];
+  p.requests[0]!.checks = [{ kind: 'equals', field: 'id', value: '2' }];
   vi.mocked(sendApi).mockResolvedValue({ ...reply, id: 'answer', status: 201, more: true, body: '{', next: 1 });
   vi.spyOn(bridge, 'call').mockRejectedValue(Error('synthetic-private'));
   const w = mount(FolderRun, { props: props(p) });

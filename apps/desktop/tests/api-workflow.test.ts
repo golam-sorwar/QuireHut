@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { blankProject, blankRequest, projectProblem, serializable } from '@/components/devtools/api/request';
-import { checksFor, evaluate, withCaptured, type Reply } from '@/components/devtools/api/checks';
+import { checksOf, evaluate, withCaptured, type Reply } from '@/components/devtools/api/checks';
 import { rearrange, runRows } from '@/components/devtools/api/runner';
 
 const response: Reply = {
@@ -64,13 +64,13 @@ describe('API checks and local chains', () => {
     const p = blankProject();
     p.requests.push({ ...blankRequest(), name: 'Create' });
     p.folders = [[], ['Users', 'New']];
-    checksFor(p, 1).push(check('status', '', '201'));
+    checksOf(p.requests[1]!).push(check('status', '', '201'));
     rearrange(p, 1, 0);
     expect(p.requests[0]?.name).toBe('Create');
     expect(p.folders[0]).toEqual(['Users', 'New']);
     rearrange(p, 1);
     expect(serializable(p)).toEqual(p);
-    expect(serializable(p).checks).toEqual([[check('status', '', '201')]]);
+    expect(serializable(p).requests[0]!.checks).toEqual([check('status', '', '201')]);
   });
   it('rejects credentials in metadata, even in checks on a different request', () => {
     const p = blankProject();
@@ -83,10 +83,10 @@ describe('API checks and local chains', () => {
       check('equals', 'name', 'Bearer ' + marker),
       check('contains', 'data', 'password=' + marker),
     ]) {
-      p.checks = [[c]];
+      p.requests[0]!.checks = [c];
       expect(projectProblem(p), JSON.stringify(c)).toBeTruthy();
     }
-    p.checks = [[check('capture', 'id', 'customer')]];
+    p.requests[0]!.checks = [check('capture', 'id', 'customer')];
     expect(projectProblem(p)).toBe('');
     p.folders = [[marker]];
     expect(projectProblem(p, new Map([[{ kind: 'secret', name: 'x' }, marker]]))).toBeTruthy();
@@ -97,7 +97,8 @@ describe('API checks and local chains', () => {
       { ...blankRequest(), address: 'http://localhost/add/{{name}}' },
       { ...blankRequest(), address: 'http://localhost/{{id}}' },
     ];
-    p.checks = [[check('capture', 'data.0.id', 'id')], [check('status', '', '201')]];
+    p.requests[0]!.checks = [check('capture', 'data.0.id', 'id')];
+    p.requests[1]!.checks = [check('status', '', '201')];
     const send = vi.fn(async () => response);
     const rows = await runRows(p, 0, [0, 1], [{ name: 'Ada' }, { name: 'Bee' }], new Map(), 1, send, () => false);
     expect(rows.map((r) => r.ok)).toEqual([true, true, true, true]);
@@ -176,7 +177,7 @@ describe('run review, scheduling and reports', () => {
       { ...blankRequest(), address: 'http://localhost:{{port}}/users?x=hidden', method: 'POST' },
       { ...blankRequest(), address: 'https://example.test/people/{{student}}' },
     ];
-    p.checks = [[check('capture', 'id', 'student')]];
+    p.requests[0]!.checks = [check('capture', 'id', 'student')];
     const plan = reviewRun(p, 0, [0, 1], [{ port: '8001' }, { port: '8002' }], new Map());
     expect(plan.hosts).toEqual(['http://localhost:8001', 'http://localhost:8002', 'https://example.test']);
     expect(plan.changes).toEqual(['POST']);
@@ -224,7 +225,7 @@ describe('run review, scheduling and reports', () => {
   it('blocks stale captures, unexpected hosts and misreported success without exposing the failure text', async () => {
     const p = blankProject();
     p.requests = [blankRequest(), { ...blankRequest(), address: 'http://localhost/{{student}}' }];
-    p.checks = [[check('capture', 'missing', 'student')]];
+    p.requests[0]!.checks = [check('capture', 'missing', 'student')];
     const send = vi.fn(async () => response);
     const results = await runRows(p, 0, [0, 1], [{ student: 'stale' }], new Map(), 1, send, () => false);
     expect(results.every((r) => !r.ok)).toBe(true);

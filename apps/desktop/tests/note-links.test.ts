@@ -256,3 +256,29 @@ it('does not silently choose another note with the same title or retain a delete
   await flushPromises();
   expect(wrapper.emitted('links')!.at(-1)).toEqual([[raw]]);
 });
+
+it('copies a linked file into the notebook and opens the copy without looking for the original', async () => {
+  const before = send.getMockImplementation()!;
+  send.mockImplementation(async (name, args) => {
+    if (name === 'openPlace') return file;
+    if (args.ask?.act === 'keepAttachment') return 'attachments/contract.pdf';
+    return before(name, args);
+  });
+  const wrapper = show(['old format', raw]);
+  await click(wrapper, 'Copy into the notebook');
+  const [links] = wrapper.emitted('links')!.at(-1) as [string[]];
+  expect(links[0]).toBe('old format');
+  const place = decodeLink(links[1]!)!;
+  expect(place).toEqual({ ...linked, copy: 'attachments/contract.pdf' });
+  expect(send).toHaveBeenCalledWith('forget', { handles: [file.handle] });
+  await wrapper.setProps({ note: { ...note, links } });
+  send.mockClear();
+  await click(wrapper, 'contract.pdf, page 3');
+  expect(openLinked).toHaveBeenCalledWith(place, note.id);
+  expect(send).not.toHaveBeenCalledWith('placeStatus', expect.anything());
+  // A copy that is gone is named, and the link can lead to the original again.
+  openLinked.mockRejectedValueOnce(new Error('gone'));
+  await click(wrapper, 'contract.pdf, page 3');
+  await click(wrapper, 'Use the original file');
+  expect(decodeLink((wrapper.emitted('links')!.at(-1) as [string[]])[0][1]!)).toEqual(linked);
+});

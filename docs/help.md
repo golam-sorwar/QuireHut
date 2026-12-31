@@ -467,7 +467,7 @@ Choose a **Preset**, such as a draft, a booklet or a poster, or save your own se
 
 60 languages are included. To add a rarer one, open **Settings**, **Text recognition**, choose **Add or remove a language**, then **Add files** or **Add a folder**. The application never downloads languages. [Preparing languages for a computer without internet](recognition.md#making-an-offline-bundle) is explained for IT.
 
-To correct uncertain words, use **Check recognised text**. Enter confirms a word, and Shift+Enter goes back.
+To correct uncertain words, use **Check recognised text**. Enter confirms a word, and Shift+Enter goes back. If a word is missing, choose **Add a missed word** and drag over it, or choose **Place a word box**. The arrow keys move the box and **Alt** with the arrow keys changes its size. Press **Enter** to use it or **Escape** to remove it.
 
 Compare the current page with the scan before you send it. Choose **Text** or **Table**. In a table, each line is a row and each word is a cell. The first row contains the headings. Keep codes as text and choose **Numbers** only for columns you want to calculate with. Confirm the preview, then choose **Send to**. Use **Text** if the rows do not line up.
 
@@ -579,7 +579,9 @@ Choose **Insert → Footnote** for a note at the bottom of the page or **Endnote
 
 If QuireHut closed unexpectedly, reopen the same file or start a new document for an untitled draft. Check the recovery offer before discarding it.
 
-Choose **Tools → Letters from a list** in the editor. Open a CSV, TSV or XLSX file with column headings. Put the cursor where a name or number belongs and select the column. Choose **Preview letters**, check the recipients and fill any missing values. Save one document, separate letters in a ZIP file or a sheet of labels.
+Choose **Tools → Letters from a list** in the editor. Open a CSV, TSV or XLSX file with column headings. Put the cursor where a name or number belongs and select the column. Choose **Preview letters**, check the recipients and fill any missing values. Save one document, separate letters in a ZIP file, one letter per person in a folder or a sheet of labels.
+
+**One per person in a folder** lists the result for each person. If it stopped, choose **Retry** to make only the missing letters. A letter that is already in the folder stays as it is, even if you changed the text since. **Continue a ZIP** adds the missing letters to an earlier ZIP file made from the same list.
 
 The preview shows the words. Open a saved letter to check the paper size, text styles, simple headers and footers, page numbers and logos. Keep a logo in line with the text and use an uncropped picture. Tables, hidden paragraphs, protected text, links, notes and review marks are left out. Labels use plain text in two columns.
 
@@ -593,7 +595,11 @@ Choose **Edit as PDF** to work on a PDF copy. **Export text** saves the text of 
 
 ## Notes & Reminders {#notes-and-reminders}
 
-Choose **File → Back up notebook…**. Review the saved notes, pictures and omissions, then choose **Save ZIP…** and a new name outside the notebook. Resolve any conflicting edits first. The ZIP is unencrypted. It leaves out deleted notes, older versions, reminders, drafts and files linked from other folders. Unpack it in a new folder before opening the notes.
+Choose **File → Back up notebook…**. Review the saved notes, pictures, attachments, reminders and omissions. Choose **Add API Studio projects…** to include some. Then choose **Save ZIP…** and a new name outside the notebook. Resolve any conflicting edits first. The ZIP is unencrypted. It leaves out deleted notes, older versions, drafts and files linked from other folders.
+
+To restore a backup, choose **File → Restore a backup…** and open its ZIP. QuireHut shows which files are new, the same or different before it changes anything. It keeps both versions unless you choose otherwise. **File → Undo restore** takes the last restore back. Reminders you changed since then stay as they are. If a restore is stopped, QuireHut takes it back or finishes it at the next start and tells you. If it can’t, choose **Try again**, or **Keep the notebook as it is…** to go on with what is there. Nothing is deleted then.
+
+If a program that synchronises folders left two versions of a note, both stay until you choose. Your files stay on your computer unless you choose to send them.
 
 To reuse a task filter, choose a folder, tag or priority. Choose **Smart lists**, name the list and choose **Save smart list**. Open the same menu to apply or remove it. The list leaves out search words. With recent files off, it lasts only until you leave the task views or clear history.
 
@@ -607,7 +613,7 @@ Choose a folder for your notebook. Use **New note** on Home or in search and sta
 
 You write in the finished look. Click a tick, a table cell or a heading and change it. From the keyboard, **Ctrl+Enter** (**⌘Enter** on Mac) ticks the task in the current line. **View → Show source** shows the Markdown signs instead. Type **/** at the start of a line or list item to insert something, or **[[** to link another note. Choose some words to see the tools for them. To move a paragraph, drag the handle beside it.
 
-Drop pictures and other files on the open note, or choose **Insert → File**. A picture is copied into the notebook. A picture that is too large comes in as a smaller copy, and your file stays as it is. For a Word, Excel, PowerPoint, web or text file you choose: put its content in the note, or keep it as an attached file. Several files can become a note each. **Settings → General** keeps your answer. A PDF becomes a card with its first page. An attached file is linked, so keep it where it is.
+Drop pictures and other files on the open note, or choose **Insert → File**. A picture is copied into the notebook. A picture that is too large comes in as a smaller copy, and your file stays as it is. For a Word, Excel, PowerPoint, web or text file you choose: put its content in the note, or keep it as an attached file. Several files can become a note each. **Settings → General** keeps your answer. A PDF becomes a card with its first page. An attached file is linked, so keep it where it is, or choose to copy it into the notebook. The copy still opens after you move the notebook.
 
 In Notes or on a new picture in a Word copy, choose **Crop and compress**. Drag over the area to keep or use the size controls. Check the preview and choose **Use copy**. The original stays unchanged. A moving GIF added to a note becomes a still picture.
 
@@ -672,7 +678,13 @@ Dates follow the chosen date convention, so `01/02/2025` read as day/month or mo
 
 ### Edit workbooks, formulas and charts {#upcoming-spreadsheet-studio}
 
-To see which formulas refer to a cell, select it and choose **Data → Trace formula → What uses this cell**. The search checks direct references and ranges in the cells of the current sheet, also in rows and columns the view hides. Formulas on other sheets are not checked. Choose a result to go to it. A partial search cannot rule out other uses.
+To see which formulas refer to a cell, select it and choose **Data → Trace formula → What uses this cell**. The search checks direct references and ranges on every sheet, also in hidden rows and columns and in changes you have not saved. Choose a result to go to it. A partial search cannot rule out other uses.
+
+**Data → Check workbook** looks at every column of every sheet and suggests what to clean up. Nothing is changed.
+
+**Data → Put cells back from an earlier file…** compares the workbook with an older copy. Choose the cells to bring back. **Undo** takes them away again, and both files stay as they are until you save. After saving, choose **Check the copy** to see what was kept, changed and left out.
+
+**Data → Refresh data…** takes new rows from a file or from an answer you sent from API Studio. Review the difference before you apply it. The earlier values are kept, so you can go back.
 
 Search for **Spreadsheet Studio** (or **Data Studio**) to open the studio. Choose **Compare two files** for a new comparison. Your saved steps and mappings still work.
 
@@ -700,13 +712,13 @@ Copy cells and choose **Edit → Paste special** to paste only their values, for
 
 The pictures of an Excel file are shown on its sheets. To add one, select a cell and choose **Insert → Picture in this cell…**. A PNG or JPEG picture is fitted into the cell, or into the cells merged with it, and moves and resizes with them. Drag it to move it and drag its corner for another size. With the keyboard, the arrow keys move it, and **Alt** with the arrow keys changes its size. Press **Enter** or double-click it to describe what it shows, and **Delete** to remove it. The original picture is unchanged. Details such as the place and the camera are left out of the workbook, and a very large picture is made smaller.
 
-**File → Print** shows the pages before you print. Choose the paper, the direction, the margins and whether all columns should fit on one page. Fitted pages leave out the page breaks of the file in that direction, as in Excel. Print the selected cells, the whole sheet or all sheets of the file. Choose **Page breaks** and drag the lines to say where a page ends, or move them with the arrow keys. Repeat the heading row or the first column, and write a header or footer with `{page}` and `{pages}`. The first page can have its own. **Comments at the end** adds a list of the comments. In an Excel file, **Keep with the workbook** saves these choices for next time and for Excel. Charts and pictures are not printed.
+**File → Print** shows the pages before you print. Choose the paper, the direction, the margins and whether all columns should fit on one page. Fitted pages leave out the page breaks of the file in that direction, as in Excel. Print the selected cells, the whole sheet or all sheets of the file. Choose **Page breaks** and drag the lines to say where a page ends, or move them with the arrow keys. Repeat the heading row or the first column, and write a header or footer with `{page}` and `{pages}`. The first page can have its own. **Comments at the end** adds a list of the comments. In an Excel file, **Keep with the workbook** saves these choices for next time and for Excel. Charts are printed where they stand. Under **Charts**, put one on its own page or leave it out. Pictures are not printed, and the preview says how many are missing.
 
 In an Excel file, use **Insert**, **Edit** and **View** to add, delete, hide or freeze rows and columns. **View → Group** puts the selected rows or columns into a group. The small button beside it folds the group away and shows it again. **Edit → More workbook changes** has the rest, such as moving a row. Clear filters and restore the original order first. **Insert → Link** (**Ctrl+K**, **⌘K** on Mac) takes a web address, an email address or a place such as `Sheet2!A1`. **Insert → Comment** (**Shift+F2**) keeps a remark with a cell, which gets a small corner. QuireHut opens a place in the workbook, but only copies the address of a web page. Open the menu beside the name of the current sheet to rename, duplicate, move, hide or delete it, or to show a hidden sheet. **New sheet** is the plus button after the last tab. You can write in a new or duplicated sheet at once. Renaming a sheet also changes its name in formulas, named ranges and links. It is refused when a pivot table or a shape uses the sheet, when the workbook has macros, or when a formula names a sheet in text. A sheet can't be moved or deleted when something else may depend on it, such as a chart, a table, a named range or a formula that points to another sheet. The message says what it is. Some of these changes are unavailable in very large files.
 
 **Save a copy** keeps the original row order and can save changes from several sheets together. For an eligible Excel workbook, **File → Replace this file** asks you to confirm and select the original. QuireHut checks the result first and leaves a backup beside the file. Check flagged formulas before relying on them. If recovery is on, reopen the unchanged file and choose **Restore edits** to recover saved changes.
 
-Use **Send to** to choose a destination. For letters or a folder run, choose selected rows, visible rows or all saved rows. Save and open a copy first if you edited the data. Check the count and hidden columns before continuing. Choose **Back** to return to the source.
+Use **Send to** to choose a destination. For letters or a folder run, choose selected rows, visible rows or all saved rows. Save and open a copy first if you edited the data. Check the count and hidden columns before continuing. Choose **Back** to return to the source. **Undo sending** takes back what you sent, as long as you have not changed it.
 
 Choose **Document with a refreshable table** to review a spreadsheet change in Word. Choose **Refresh**, review the changed cells and choose **Update table**. **Undo** brings back the previous values. **Change source** lets you compare another file. The Word file keeps the values. With recent files on, QuireHut remembers the link privately when you reopen the unchanged copy in the same place. Clearing history removes the link. Choose **Detach and edit** to make an ordinary table.
 
@@ -827,7 +839,7 @@ Closing the main window or choosing **Quit** checks for unsaved work and running
 
 If the main window stops answering when you try to quit, choose **Wait** to give it more time or **Cancel** to stay open. **Force quit** stops running work and can lose unsaved changes. Only existing recovery copies can be restored. If the window starts responding again, quit normally.
 
-An open Browser in a trial build has its own close review for drafts, temporary sessions and downloads. **Keep open** cancels quitting. **Send to Studio** sends only the Browser draft and keeps Browser open; review and save the new document before asking to quit again. Website edits and sign-ins are not transferred.
+An open Browser has its own close review for drafts, temporary sessions and downloads. **Keep open** cancels quitting. **Send to Studio** sends only the Browser draft and keeps Browser open; review and save the new document before asking to quit again. Website edits and sign-ins are not transferred.
 
 If Browser hasn’t answered after three seconds, choose **Wait** to give it more time or **Cancel** to stop the request. **Force close Browser** stops downloads and can lose unsaved work. QuireHut stays open. Reopen Browser to check the last saved draft, if any, before trying to quit, disable Browser or reset features again.
 
@@ -847,7 +859,7 @@ For ambiguous reconciliation dates, choose the date order for each table. Check 
 
 ## Browser and Writing Assistant
 
-Browser Reader Mode is built into QuireHut on Linux, Mac and Windows. New profiles start with Browser **Off**; open **Settings → Manage Features** and choose **Enable** to add **Browser** to **All tools**. When you update QuireHut, your saved Browser choice (enabled or off) carries over automatically.
+Browser Reader Mode is built into QuireHut on Linux, Mac and Windows. New profiles start with Browser **Off**; open **Settings → Manage Features** and choose **Enable** to add **Browser** to **All tools**. When you update QuireHut, your saved Browser choice (enabled or off) carries over automatically. Versions 1.3.2 and 1.4.0 turned Browser off, so you may need to turn it on again.
 
 If you disable Browser in **Settings → Manage Features**, QuireHut removes **Browser** from **All tools** while keeping your saved bookmarks, tab addresses, site choices and any retained draft on this device. Choose **Enable** anytime to bring it back.
 
@@ -888,7 +900,7 @@ Use **Open in default browser** if no dialog appears. Redirects, generated links
 
 ### Tabs and bookmarks
 
-In trial builds, tabs sit in a flat row. An underline marks the selected tab.
+Tabs sit in a flat row. An underline marks the selected tab.
 
 Choose **+** for a new tab or **More → New private tab** for a private one. Private tabs skip bookmarks, history, recently closed addresses and Writing Assistant. The site and your network can still see your requests.
 
@@ -968,7 +980,7 @@ In **Find in page**, press Enter to search and again to move to the next match. 
 
 Use the down arrow at the end of the tab strip to search open tabs by label or site name. A check mark shows the current tab. Typing filters normal and private tabs separately. Press Enter for the first match or Escape to cancel.
 
-In a local trial, Ctrl+Tab moves to the next tab and Ctrl+Shift+Tab moves back. On Windows, focus the toolbar first. Drag a tab to move it or right-click it for more actions. With the tab focused, Shift+F10 opens the same menu. Middle-click closes a tab.
+Ctrl+Tab moves to the next tab and Ctrl+Shift+Tab moves back. On Windows, focus the toolbar first. Drag a tab to move it or right-click it for more actions. With the tab focused, Shift+F10 opens the same menu. Middle-click closes a tab.
 
 Open **More → Tabs and resources** to manage tabs and memory. Pinning keeps a tab at the front. **Keep active** protects a reader page from unloading. To release an eligible background page immediately, choose **Unload**. Review its address when you return. The content may have changed.
 
@@ -989,7 +1001,7 @@ Use fictional accounts. The project header cannot prove the identity of a local 
 
 ### Rephrase a selection
 
-To rewrite text without Browser, enable **Writing Assistant** in **Settings → Manage Features**, select plain text in Markdown Studio’s source view and choose **Rewrite**. The following steps need an enabled Browser trial build.
+To rewrite text without Browser, enable **Writing Assistant** in **Settings → Manage Features**, select plain text in Markdown Studio’s source view and choose **Rewrite**. The following steps need Browser to be enabled.
 
 1. Enable **Writing Assistant** in **Settings → Manage Features**. Open a normal new tab in Browser and choose **More → Writing Assistant** for a draft. You can pin the pen to the toolbar in **Browser settings** on wider windows.
 2. Select the words you want to change. Right-click and choose **Rephrase**, or choose **Rewrite** in the draft. Check **Original selection**.
@@ -999,6 +1011,6 @@ To rewrite text without Browser, enable **Writing Assistant** in **Settings → 
 
 The Linux preview, which is not in the installers, adds experimental right-click rewriting in supported plain website inputs and text areas, including local projects. Native replacement and Undo still need verification. Private tabs and sensitive fields are excluded. If the selection has changed or the editor is unsupported, use **Copy** or work in the Browser draft. In Markdown Studio, select plain text in the source view and choose **Rewrite** for offline edits.
 
-In a trial build only, **Keep unfinished work** lets Browser keep one local draft as you type and after a pause. It can’t recover a temporary draft from 1.3.0 or 1.3.1. Check the recovery message. If a different draft is already saved, recovery pauses to protect both copies. Copy the text you need before choosing **Replace saved copy with this draft**. **Retry saving** tries again after an error. Turning recovery off stops new Browser draft copies but leaves an earlier copy unchanged. **Discard and close** can remove the matching recovery copy, even if you restored it from a previous session. Save important text yourself; website fields and temporary sign-ins are not recovered.
+**Keep unfinished work** lets Browser keep one local draft as you type and after a pause. It can’t recover a temporary draft from 1.3.0 or 1.3.1. Check the recovery message. If a different draft is already saved, recovery pauses to protect both copies. Copy the text you need before choosing **Replace saved copy with this draft**. **Retry saving** tries again after an error. Turning recovery off stops new Browser draft copies but leaves an earlier copy unchanged. **Discard and close** can remove the matching recovery copy, even if you restored it from a previous session. Save important text yourself; website fields and temporary sign-ins are not recovered.
 
 **Manage Features** can disable either tool independently. Only the local copy of the **Browser guide** can be removed and reinstalled offline. Its original stays in the application.

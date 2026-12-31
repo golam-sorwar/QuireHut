@@ -140,6 +140,9 @@ pub struct BlockLook {
     /// It is no paragraph but a table, or a box such as a cover page. A section can only end behind it.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub apart: bool,
+    /// Something of the block before it, such as a bookmark, goes on here. The two cannot be moved apart.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub tied: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -1109,6 +1112,7 @@ fn block_look(n: Node<'_, '_>, sheet: &Sheet, theme: &Theme, hidden: &Hidden) ->
         turns: n.descendants().any(|b| turns(b) && !hidden.contains(b)),
         alone: only_turns(n),
         apart: false,
+        tied: false,
     })
 }
 
@@ -1152,7 +1156,14 @@ pub(super) fn read(parts: &Parts, body: Node<'_, '_>, doc_root: Node<'_, '_>, hi
         .children()
         .filter(super::paragraph)
         .take(10000)
-        .map(|n| block_look(n, &sheet, &theme, hidden))
+        .zip(super::order::tied(body))
+        .map(|(n, tied)| match block_look(n, &sheet, &theme, hidden) {
+            Some(look) => Some(BlockLook { tied, ..look }),
+            None => tied.then(|| BlockLook {
+                tied,
+                ..Default::default()
+            }),
+        })
         .collect();
     let headings = (1..=9)
         .filter_map(|level| {

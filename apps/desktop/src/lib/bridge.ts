@@ -304,6 +304,8 @@ interface Results {
   openPlace: OpenedFile;
   findPlace: FileRefStatus;
   notebook: unknown;
+  linkedData: unknown;
+  lastTabs: unknown;
   officePreview: unknown;
   reminders: unknown;
   apiStudio: unknown;

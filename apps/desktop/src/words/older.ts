@@ -2,7 +2,7 @@ import { type Appearance } from './layout';
 import type { Block, Visuals } from './review';
 
 /** The looks an unsaved copy can hold. An older window did not know the ones below, so its copy is silent about them. */
-export const LOOKS = 4;
+export const LOOKS = 5;
 type Name = keyof Appearance;
 /** What each number brought. */
 const added: Record<number, readonly Name[]> = { 2: ['strike', 'position', 'indent', 'before', 'after'], 3: ['right', 'first'] };
@@ -13,12 +13,15 @@ function fill(now: Appearance | undefined, first: Appearance | undefined, names:
   return missing.length ? { ...now, ...Object.fromEntries(missing.map((key) => [key, first![key]])) } : now;
 }
 const bare = (b?: Block) => !!b?.locked && !b.text && !b.table;
+/** Until now a picture of the file was a locked place without words too. */
+const pictured = (b?: Block) => !!b?.picture?.original;
 /** An older window also counted the bookmarks between paragraphs, as locked places without words. */
 function renumber(blocks: Block[], file: readonly Block[]): Block[] | undefined {
   let extra = 0;
   const next = blocks.flatMap((b) => {
     if (b.source === undefined) return [b];
-    if (bare(b) && !bare(file[b.source - extra])) {
+    const first = file[b.source - extra];
+    if (bare(b) && !bare(first) && !pictured(first)) {
       extra++;
       return [];
     }
@@ -29,6 +32,7 @@ function renumber(blocks: Block[], file: readonly Block[]): Block[] | undefined 
     const first = b.source === undefined ? undefined : file[b.source];
     return (
       b.source === undefined ||
+      (bare(b) && pictured(first)) ||
       (first && (!b.locked || first.locked) && (!first.locked || first.text === b.text || first.before === b.text))
     );
   });
@@ -45,6 +49,7 @@ export function refill(old: Block[], file: readonly Block[], looks = 1, styles?:
   );
   return blocks.map((b) => {
     const first = b.source === undefined ? undefined : paragraphs.get(b.source);
+    if (bare(b) && first && pictured(first)) return { ...b, locked: false, picture: first.picture! };
     let next = first ? { ...b, format: fill(b.format, first.format, names) } : b;
     // An old draft stored fixed heights as if they were multiples. A different number was an intentional edit.
     const source = b.source ?? b.like;

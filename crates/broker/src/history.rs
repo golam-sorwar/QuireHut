@@ -3,6 +3,7 @@ use crate::settings::{read, write};
 use ff_core::OpenedFile;
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashSet,
     fs,
     path::{Path, PathBuf},
     sync::{
@@ -81,6 +82,8 @@ pub struct History {
     scratch: PathBuf,
     on: AtomicBool,
     turn: Mutex<()>,
+    /// Files that a person took out, until they are used again.
+    gone: Mutex<HashSet<PathBuf>>,
 }
 impl History {
     pub fn new(config: &Path, scratch: &Path, on: bool) -> Self {
@@ -90,6 +93,7 @@ impl History {
             on: AtomicBool::new(on),
             turn: Mutex::default(),
             pending: Mutex::default(),
+            gone: Mutex::default(),
         };
         if !on {
             h.clear();
@@ -127,6 +131,11 @@ impl History {
         if !self.on.load(Ordering::Relaxed) || from == to {
             return;
         }
+        let mut gone = self.gone();
+        if gone.remove(from) {
+            gone.insert(to.into());
+        }
+        drop(gone);
         let mut entries = self.load();
         if entries.iter().any(|e| e.path == from) {
             entries.retain(|e| e.path != to);
@@ -155,6 +164,7 @@ impl History {
         if new.is_empty() {
             return;
         }
+        self.gone().retain(|p| !paths.contains(p));
         let mut v = self.load();
         v.retain(|e| !new.iter().any(|n| n.path == e.path));
         v.splice(0..0, new);
@@ -274,12 +284,23 @@ impl History {
         }
     }
 
-    pub fn forget(&self, id: &str) {
+    /// Takes out one file and says which it was.
+    pub fn forget(&self, id: &str) -> Option<PathBuf> {
         let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
         *self.pending.lock().unwrap_or_else(|e| e.into_inner()) = Pending::default();
         let mut v = self.load();
+        let gone = v.iter().find(|e| e.id == id).map(|e| e.path.clone());
         v.retain(|e| e.id != id);
         self.store(&v);
+        self.gone().extend(gone.clone());
+        gone
+    }
+    fn gone(&self) -> std::sync::MutexGuard<'_, HashSet<PathBuf>> {
+        self.gone.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    /// Whether a file was taken out and not used since. It can still be open in a tab.
+    pub(crate) fn forgotten(&self, path: &Path) -> bool {
+        self.gone().contains(path)
     }
     pub fn clear(&self) {
         let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());

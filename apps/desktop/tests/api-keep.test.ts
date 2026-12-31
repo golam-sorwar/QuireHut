@@ -162,7 +162,7 @@ it('brings a removed request back with its folder, checks and secret values', as
   session.request.value.name = 'Third';
   session.choose(1);
   project.value.folders = [[], ['Shop'], []];
-  project.value.checks = [[], [{ kind: 'status', field: '', value: '200' }], []];
+  project.value.requests[1]!.checks = [{ kind: 'status', field: '', value: '200' }];
   const before = session.file.value,
     tabs = [...opened.value].sort();
   session.removeRequest();

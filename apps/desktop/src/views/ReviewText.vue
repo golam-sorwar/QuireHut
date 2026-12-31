@@ -49,10 +49,14 @@ const files = ref<OpenedFile[]>(props.files.slice(0, 1)),
   busy = ref(''),
   adding = ref(false),
   drawn = ref<Area | null>(null),
+  placed = ref(false),
   job = ref(''),
   pane = ref<HTMLElement | null>(null),
   crop = useTemplateRef<HTMLCanvasElement>('crop'),
-  field = useTemplateRef<HTMLInputElement>('field');
+  field = useTemplateRef<HTMLInputElement>('field'),
+  layer = useTemplateRef<HTMLElement>('layer'),
+  holder = useTemplateRef<HTMLElement>('holder'),
+  adder = useTemplateRef<HTMLButtonElement>('adder');
 const file = computed(() => files.value.find((f) => f.handle && !f.error)),
   pages = computed(() => (session.value?.info as PdfInfo | undefined)?.pages ?? []),
   now = computed(() => read.get(page.value)),
@@ -110,7 +114,7 @@ async function go(n: number, again = false) {
   }
   const mine = ++turn;
   word.value = -1;
-  adding.value = false;
+  stopAdding();
   if (!read.has(n)) {
     const c = choice.value;
     busy.value = `Reading page ${n + 1}`;
@@ -162,12 +166,68 @@ function draw(e: PointerEvent) {
   const p = place(e);
   if (e.type === 'pointerdown') {
     from = p;
+    placed.value = false;
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
   }
   if (from)
     drawn.value = { x: Math.min(from.x, p.x), y: Math.min(from.y, p.y), w: Math.abs(p.x - from.x), h: Math.abs(p.y - from.y) };
 }
-const giveUp = () => (from = drawn.value = null);
+function giveUp() {
+  from = drawn.value = null;
+  placed.value = false;
+}
+function stopAdding(refocus = false) {
+  giveUp();
+  adding.value = false;
+  if (refocus) adder.value?.focus();
+}
+/** A box for the keyboard, in the middle of what can be seen of the page. */
+async function placeBox() {
+  const p = pages.value[page.value];
+  if (!p || !pane.value || !layer.value) return;
+  const seen = pane.value.getBoundingClientRect(),
+    sheet = layer.value.getBoundingClientRect(),
+    side = (now.value?.turn ?? 0) % 180 !== 0,
+    [w, h] = side ? [14, 60] : [60, 14];
+  placed.value = true;
+  drawn.value = within({
+    x: (seen.left + seen.width / 2 - sheet.left) / zoom.value - w / 2,
+    y: (seen.top + seen.height / 2 - sheet.top) / zoom.value - h / 2,
+    w,
+    h,
+  });
+  await nextTick();
+  holder.value?.focus();
+}
+/** The same box on the page, and never too small to be used. */
+function within(a: Area): Area {
+  const { width, height } = pages.value[page.value]!;
+  const w = Math.min(width, Math.max(4, a.w)),
+    h = Math.min(height, Math.max(4, a.h));
+  return { x: Math.min(width - w, Math.max(0, a.x)), y: Math.min(height - h, Math.max(0, a.y)), w, h };
+}
+async function boxKey(e: KeyboardEvent) {
+  const a = drawn.value;
+  if (!a) return;
+  const by = e.shiftKey ? 1 : 5;
+  const [dx, dy] = { ArrowLeft: [-by, 0], ArrowRight: [by, 0], ArrowUp: [0, -by], ArrowDown: [0, by] }[e.key] ?? [0, 0];
+  if (dx || dy) {
+    drawn.value = within(e.altKey ? { ...a, w: a.w + dx!, h: a.h + dy! } : { ...a, x: a.x + dx!, y: a.y + dy! });
+    await nextTick();
+    holder.value?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+  } else if (e.key === 'Escape') stopAdding(true);
+  else return;
+  e.preventDefault();
+  e.stopPropagation();
+}
+/** Where the box is, for a person who cannot see it. */
+const boxPlace = computed(() => {
+  const a = drawn.value,
+    p = pages.value[page.value];
+  if (!placed.value || !a || !p) return '';
+  const part = (n: number, of: number) => Math.round((n / of) * 100) + '%';
+  return `${part(a.x, p.width)} from the left, ${part(a.y, p.height)} from the top, ${Math.round(a.w)} wide, ${Math.round(a.h)} high`;
+});
 function drawnNow() {
   const a = drawn.value,
     p = now.value;
@@ -285,7 +345,7 @@ onUnmounted(() => {
 });
 </script>
 <template>
-  <div v-if="!session" class="pick">
+  <div v-if="!session" class="pick split">
     <div class="work">
       <header>
         <h1>Check recognised text</h1>
@@ -350,20 +410,29 @@ onUnmounted(() => {
         />
         <div
           v-if="adding"
+          ref="layer"
           class="draw"
           @pointerdown.prevent="draw"
           @pointermove="draw"
           @pointerup="drawnNow"
           @pointercancel="giveUp"
         >
-          <span
+          <component
+            :is="placed ? 'button' : 'span'"
             v-if="drawn"
+            ref="holder"
+            class="box"
+            v-bind="placed ? { type: 'button', 'aria-label': 'Box for the missed word', 'aria-describedby': id + '-box' } : {}"
             :style="{
               left: `${drawn.x * zoom}px`,
               top: `${drawn.y * zoom}px`,
               width: `${drawn.w * zoom}px`,
               height: `${drawn.h * zoom}px`,
             }"
+            @pointerdown="placed && $event.stopPropagation()"
+            @pointerup="placed && $event.stopPropagation()"
+            @keydown="placed && boxKey($event)"
+            @click="placed && drawnNow()"
           />
         </div>
       </TileSurface>
@@ -435,9 +504,30 @@ onUnmounted(() => {
         >
           Next unchecked word
         </button>
-        <button v-if="now" type="button" class="btn quiet" :aria-pressed="adding" @click="adding = !adding">
-          {{ adding ? 'Drag over the missed word…' : 'Add a missed word' }}
+        <button
+          v-if="now"
+          ref="adder"
+          type="button"
+          class="btn quiet"
+          :aria-pressed="adding"
+          @click="adding ? stopAdding() : (adding = true)"
+        >
+          {{ adding && !placed ? 'Drag over the missed word…' : 'Add a missed word' }}
         </button>
+        <template v-if="adding">
+          <button v-if="!placed" type="button" class="btn" @click="placeBox">Place a word box</button>
+          <template v-else>
+            <p :id="id + '-box'" class="hint">
+              Arrow keys move the box, and with Alt they change its size. Hold Shift for small steps. Enter uses it, Escape
+              removes it.
+            </p>
+            <p class="sr" role="status">{{ boxPlace }}</p>
+            <div class="row">
+              <button type="button" class="btn" @click="stopAdding(true)">Cancel</button
+              ><button type="button" class="btn primary grow" @click="drawnNow">Use this box</button>
+            </div>
+          </template>
+        </template>
         <OcrTransfer
           v-if="now && file && !busy"
           :key="page"
@@ -540,7 +630,7 @@ header {
   cursor: crosshair;
   touch-action: none;
 }
-.draw span {
+.draw .box {
   position: absolute;
   outline: 2px solid #1a7fd4;
   background: rgb(26 127 212 / 0.16);
@@ -563,6 +653,10 @@ summary {
 details[open] > .stack {
   margin-top: 12px;
 }
+.draw .box:focus-visible {
+  outline-width: 3px;
+  outline-offset: 1px;
+}
 @media (max-width: 1100px) {
   .pick,
   .review {
@@ -570,6 +664,18 @@ details[open] > .stack {
   }
   .work {
     padding: 20px;
+  }
+}
+/* In a small window, such as at 200% zoom, the words stand below the page. */
+@media (max-width: 760px) {
+  .review {
+    grid-template: minmax(200px, 70%) auto / minmax(0, 1fr);
+    overflow-y: auto;
+  }
+  .review > .inspector {
+    overflow: visible;
+    border-left: 0;
+    border-top: 1px solid var(--line);
   }
 }
 </style>

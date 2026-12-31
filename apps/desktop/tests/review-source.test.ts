@@ -116,3 +116,55 @@ it('rechecks the reviewed document after planning requirements', async () => {
     w.unmount();
   }
 });
+it('places, moves and sizes the box of a missed word with the keyboard alone', async () => {
+  const w = shallowMount(ReviewText, {
+    attachTo: document.body,
+    props: props(),
+    global: { stubs: { TileSurface: { template: '<div><slot /></div>' } } },
+  });
+  try {
+    await w.get('form').trigger('submit');
+    await flushPromises();
+    const press = async (name: string) => {
+      await w
+        .findAll('button')
+        .find((b) => b.text() === name)!
+        .trigger('click');
+      await flushPromises();
+    };
+    const style = () => (w.get('.box').element as HTMLElement).style;
+    const size = () => [style().left, style().top, style().width, style().height].map(parseFloat);
+    const key = (key: string, more = {}) => w.get('.box').trigger('keydown', { key, ...more });
+
+    await press('Add a missed word');
+    await press('Place a word box');
+    expect(document.activeElement).toBe(w.get('.box').element);
+    const [x, y, wide, high] = size();
+    await key('ArrowRight');
+    await key('ArrowDown');
+    await key('ArrowRight', { altKey: true });
+    await key('ArrowUp', { altKey: true, shiftKey: true });
+    const moved = size();
+    expect(moved[0]).toBeGreaterThan(x!);
+    expect(moved[1]).toBeGreaterThan(y!);
+    expect(moved[2]).toBeGreaterThan(wide!);
+    expect(moved[3]).toBeLessThan(high!);
+    // It cannot leave the page.
+    for (let i = 0; i < 300; i++) await key('ArrowLeft');
+    expect(size()[0]).toBe(0);
+
+    await key('Escape');
+    expect(w.find('.box').exists()).toBe(false);
+    expect(document.activeElement?.textContent?.trim()).toBe('Add a missed word');
+
+    await press('Add a missed word');
+    await press('Place a word box');
+    // Enter presses the focused box.
+    await w.get('.box').trigger('click');
+    await flushPromises();
+    expect(w.findAll('.word')).toHaveLength(1);
+    expect(document.activeElement).toBe(w.get('input.input').element);
+  } finally {
+    w.unmount();
+  }
+});

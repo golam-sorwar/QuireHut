@@ -23,7 +23,10 @@ const next = { name: 'June.csv', handle: 'chosen', revision: 'revision' };
 let rows: string[][];
 let pendingLink: Promise<string> | undefined;
 let ui: VueWrapper;
+/** Earlier values as this computer keeps them, or nothing when they can't be kept. */
+let earlier: { id: string; rows: string[][] }[] | undefined;
 beforeEach(() => {
+  earlier = [];
   rows = [['0004', '42']];
   pendingLink = undefined;
   call.mockReset().mockImplementation(async (name, args) => {
@@ -33,6 +36,12 @@ beforeEach(() => {
     if (name === 'pickFiles') return [next];
     if (name === 'openPlace') return { ...next, name: old.name };
     if (args?.kind === 'table.link') return { rows: rows.map((r) => [...r]) };
+    if (name === 'linkedData') {
+      if (!earlier) throw { code: 'damaged', detail: '' };
+      if (args.ask.act !== 'keep') return [...earlier];
+      earlier.unshift(args.ask.snapshot);
+      return true;
+    }
     if (name === 'linkFile') return pendingLink ?? 'b'.repeat(32);
     return { warnings: [] };
   });
@@ -196,4 +205,35 @@ it('preserves the table on cancel or when the reviewed source changes before con
   expect(linkOf(grid())).toEqual(old);
   expect(call).not.toHaveBeenCalledWith('linkFile', expect.anything());
   expect(ui.get('.snapshot [role="status"]').text()).toContain('changed');
+});
+
+it('keeps the values from before a refresh and goes back to them after showing the difference', async () => {
+  await open();
+  await click('Refresh');
+  expect(earlier).toEqual([]);
+  await click('Update table');
+  expect(grid().rows).toEqual([['0004', '42']]);
+  expect(earlier).toMatchObject([{ rows: old.table, source: { name: 'May.csv', cells: 'B3:C3' } }]);
+  await click('Compare and go back');
+  const review = ui.get('[role="dialog"]');
+  expect(review.text()).toContain('1 cell differs');
+  expect(review.text()).toContain('C3');
+  expect(grid().rows).toEqual([['0004', '42']]);
+  await click('Go back');
+  expect(grid().rows).toEqual(old.table);
+  expect(linkOf(grid())).toEqual(old);
+  expect(earlier!.map((s) => s.rows)).toEqual([[['0004', '42']], old.table]);
+  await click('Undo');
+  expect(grid().rows).toEqual([['0004', '42']]);
+});
+
+it('changes nothing when the earlier values cannot be kept, until the person decides to go on', async () => {
+  earlier = undefined;
+  await open();
+  await click('Refresh');
+  await click('Update table');
+  expect(ui.get('[role="dialog"]').text()).toContain('Nothing has changed yet');
+  expect(grid().rows).toEqual(old.table);
+  await click('Update without keeping them');
+  expect(grid().rows).toEqual([['0004', '42']]);
 });

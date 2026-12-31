@@ -3,8 +3,8 @@ import { expect, it, vi } from 'vitest';
 import LargeWorkbook from '@/spreadsheet/LargeWorkbook.vue';
 import WorkbookScreen from '@/spreadsheet/WorkbookScreen.vue';
 import TracePanel from '@/spreadsheet/TracePanel.vue';
-import { audit, type InspectionRow } from '@/spreadsheet/audit';
-import { precedents, steps, traceInputs } from '@/spreadsheet/trace';
+import { audit, type AskAudit, type AuditPage, type ColumnReport } from '@/spreadsheet/audit';
+import { precedents, type ReadInputs, steps, traceInputs } from '@/spreadsheet/trace';
 import { sheetView } from '@/spreadsheet/view';
 import { book, sheet } from './workspace-examples';
 
@@ -38,6 +38,14 @@ it('keeps workbook warnings visible behind other sheet notices and while editing
     w.unmount();
   }
 });
+
+function column(at: number, name: string, more: Partial<ColumnReport> = {}): ColumnReport {
+  const none = { filled: 2, distinct: 0, formulas: 0, numbers: 0, text: 0, dates: 0, booleans: 0 };
+  return { column: at, name, hidden: false, ...none, min: null, max: null, average: null, found: {}, ...more };
+}
+function sheetPage(index: number, name: string, done: ColumnReport[], next: AuditPage['next']): AuditPage {
+  return { sheet: name, name, hidden: false, index, sheets: 2, rows: 2, columns: 3, checkedColumns: 3, heading: 1, done, next };
+}
 
 function openWithNotices(name: string, notices: string[]) {
   const state = { revision: 1, rows: 1, heading: 1, changes: 1, dirty: true, changedSheets: ['List'] };
@@ -142,7 +150,7 @@ it('distinguishes a values copy from an edited workbook in the save panel, expor
   }
 });
 
-it('checks the visible rows and traces a formula using source addresses without changing the workbook', async () => {
+it('checks every sheet and traces a formula using source addresses without changing the workbook', async () => {
   const source = [1, 8, 4];
   const cells = [
     [
@@ -179,6 +187,30 @@ it('checks the visible rows and traces a formula using source addresses without 
       const [type, raw, formula] = cells[params.row - 1]![params.column - 1]!;
       return { version, source: source[params.row - 1], cell: { kind: type, raw, text: raw, formula, doubtful: false } };
     }
+    if (kind === 'table.view' && params.audit)
+      return params.audit.sheet
+        ? { version, ...sheetPage(1, 'Old', [], null), hidden: true, unread: true }
+        : {
+            version,
+            ...sheetPage(
+              0,
+              'List',
+              [
+                column(1, 'Order', {
+                  text: 2,
+                  distinct: 1,
+                  found: { spaces: { row: 8, count: 2 }, repeats: { row: 4, count: 1 } },
+                }),
+                column(3, 'Price', { numbers: 2, distinct: 2, min: 2, max: 3, average: 2.5 }),
+              ],
+              { sheet: 1, column: 0, row: 0 },
+            ),
+          };
+    if (kind === 'table.find' && params.inputs)
+      return {
+        version,
+        values: params.inputs.map(({ area: [row] }: { area: number[] }) => [['number', row === 4 ? '3' : '2', false]]),
+      };
     if (kind === 'table.window')
       return {
         version,
@@ -214,8 +246,13 @@ it('checks the visible rows and traces a formula using source addresses without 
     expect(audit.text()).toContain('1 repeat');
     expect(audit.text()).toContain('2 with extra spaces');
     expect(audit.text()).toContain('A8');
+    // A column without a finding is counted, and shown when asked for.
+    expect(audit.text()).not.toContain('C · Price');
+    await audit.get('input[type=checkbox]').setValue(true);
     expect(audit.text()).toContain('C · Price');
-    expect(audit.text()).toContain('2 to 3');
+    expect(audit.text()).toContain('2 to 3 · average 2.5');
+    expect(audit.text()).toContain('Old · Hidden');
+    expect(audit.text()).toContain('could not be read');
     await click('Open Clean for column A');
     expect(w.get('aside').text()).toContain('Preview changes');
     expect(call.mock.calls.some(([, p]) => p.kind === 'table.change')).toBe(false);
@@ -236,66 +273,37 @@ it('checks the visible rows and traces a formula using source addresses without 
   }
 });
 
-function line(row: number, kind: string, raw: string, formula: string | null = null, doubtful = false): InspectionRow {
-  return { row, source: row, cells: [[kind, raw, formula]], styles: [[kind, 0, doubtful]] };
-}
-
-it('keeps text codes, typed numbers, errors, blanks and unconfirmed formulas distinct', async () => {
-  const view = { heading: 2, rows: 11, sourceColumns: [3] };
-  const result = await audit(
-    view,
-    1,
-    async () => [
-      line(3, 'number', '1'),
-      line(4, 'text', '1'),
-      line(5, 'text', '001'),
-      line(6, 'number', '1', '1+0'),
-      line(7, 'error', '#REF!', '#REF!'),
-      line(8, 'number', '900', 'FORECAST()', true),
-      line(9, 'number', '', 'UNKNOWN()', true),
-      line(10, 'text', ''),
-      line(11, 'text', '', 'IF(1,"","OK")'),
-    ],
-    () => true,
+it('stops between steps, starts no sheet twice and says when the workbook changed', async () => {
+  const ask = vi.fn<AskAudit>(async ({ sheet, column: at }) =>
+    sheetPage(
+      sheet,
+      'S' + sheet,
+      [column(at + 1, 'x')],
+      at < 2 ? { sheet, column: at + 1, row: 0 } : sheet ? null : { sheet: 1, column: 0, row: 0 },
+    ),
   );
-  expect(result?.report[0]).toMatchObject({
-    letter: 'C',
-    distinct: 3,
-    min: 1,
-    max: 1,
-    numbers: 2,
-    text: 2,
-    formulas: 5,
-    examples: {
-      codes: { row: 5 },
-      repeats: { row: 6, count: 1 },
-      errors: { row: 7 },
-      doubtful: { row: 8, count: 2 },
-      empty: { row: 10, count: 1 },
-      blankResult: { row: 11, count: 1 },
-    },
-  });
-});
-
-it('bounds a wide audit to the selected column and stops between windows without reporting partial results', async () => {
-  const view = { heading: 1, rows: 1_000_001, sourceColumns: Array.from({ length: 100 }, (_, i) => i + 1) };
-  const read = vi.fn(async (rows: number[], columns: number[]) => {
-    expect(columns).toEqual([99]);
-    expect(rows.length).toBeLessThanOrEqual(256);
-    return rows.map((r) => line(r, 'number', String(r)));
-  });
-  expect(await audit(view, 99, read, () => false)).toBeUndefined();
-  expect(read).toHaveBeenCalledOnce();
-  const result = await audit(view, 99, read, () => true);
-  expect(result).toMatchObject({ total: 1_000_000, count: 50_000, report: [{ min: 2, max: 50_001 }] });
+  const all = await audit(ask, () => true);
+  expect(ask).toHaveBeenCalledTimes(6);
+  expect(all?.map((s) => [s.name, s.done.map((c) => c.column)])).toEqual([
+    ['S0', [1, 2, 3]],
+    ['S1', [1, 2, 3]],
+  ]);
+  ask.mockClear();
+  expect(await audit(ask, () => false)).toBeUndefined();
+  expect(ask).toHaveBeenCalledOnce();
   await expect(
     audit(
-      view,
-      99,
-      async () => [],
+      async () => undefined,
       () => true,
     ),
-  ).rejects.toThrow('view changed');
+  ).rejects.toThrow('workbook changed');
+  const circle = { sheet: 0, column: 0, row: 0 };
+  await expect(
+    audit(
+      async () => sheetPage(0, 'S', [], circle),
+      () => true,
+    ),
+  ).rejects.toThrow('workbook changed');
 });
 
 const tabs = [
@@ -309,7 +317,8 @@ it('links direct references only and does not turn other workbooks or quoted tex
   expect(trace(`=IF(A1="B3",'Sue''s sales'!$B$4:C8,Old!A9)`).inputs).toMatchObject([
     { text: 'A1', target: "'List'!A1", local: true },
     { text: "'Sue''s sales'!$B$4:C8", target: "'Sue''s sales'!B4", local: false },
-    { text: 'Old!A9', target: undefined, local: false },
+    // A hidden sheet opens like any other from its tab, so its cells can be visited too.
+    { text: 'Old!A9', target: "'Old'!A9", local: false },
   ]);
   for (const formula of ['=[Sales.xlsx]List!C8', '=Table1[A2]', '=List:Old!A1', '=XFE1', '=' + '1'.repeat(1024)])
     expect(trace(formula)).toBeUndefined();
@@ -337,25 +346,27 @@ it('explains numeric operations in order only if they reproduce the workbook res
   expect(() => steps(trace('=' + '-'.repeat(128) + '8'), new Map(), 8)).toThrow('too many parts');
 });
 
-it('does not expand a whole column or use missing, stale or hidden input cells', async () => {
-  const position = vi.fn(async () => 3);
-  const read = vi.fn(async () => [line(3, 'number', '10', 'UNKNOWN()', true)]);
-  const check = (source: string) => traceInputs(trace(source).inputs, [1, 3], position, read, () => true);
-  await expect(check('=SUM(A1:A1048576)')).rejects.toThrow('64');
-  await expect(check('=Old!A3')).rejects.toThrow('visible inputs');
-  expect(position).not.toHaveBeenCalled();
-  await expect(check('=B3')).rejects.toThrow('hidden');
-  expect(read).not.toHaveBeenCalled();
-  await expect(check('=C3')).rejects.toThrow('confirmed number');
-  await expect(check('=C4')).rejects.toThrow('view changed');
+it('reads inputs of any sheet, leaves empty cells of a range out and refuses what is unconfirmed or too much', async () => {
+  const answer = (...cells: [string, string, boolean][]) => vi.fn<ReadInputs>(async () => ({ values: [cells] }));
+  const none = answer();
+  await expect(traceInputs(trace('=SUM(A1:A1048576)').inputs, none)).rejects.toThrow('500');
+  await expect(traceInputs(trace('=Gone!A3').inputs, none)).rejects.toThrow('not in this workbook');
+  expect(none).not.toHaveBeenCalled();
+  const read = answer(['number', '4', false], ['text', '', false], ['number', '6', false]);
+  const f = trace('=AVERAGE(Old!A1:A3)');
+  const values = await traceInputs(f.inputs, read);
+  expect(read).toHaveBeenCalledWith([{ sheet: 'Old', area: [1, 1, 3, 1] }]);
+  expect(steps(f, values, 5)).toEqual(['Old!A1:A3 = 4, 6', 'AVERAGE(4, 6) = 5']);
+  await expect(traceInputs(trace('=Old!C3').inputs, answer(['number', '10', true]))).rejects.toThrow('Old!C3 needs a confirmed');
+  await expect(traceInputs(trace('=C3').inputs, answer(['text', '', false]))).rejects.toThrow('C3 needs a confirmed');
+  await expect(traceInputs(trace('=C4').inputs, none)).rejects.toThrow('workbook changed');
 });
 
 it('drops a late input after another cell is selected and never recalculates an unconfirmed formula', async () => {
-  let finish!: (n: number) => void;
-  const pending = new Promise<number>((resolve) => {
-    finish = resolve;
-  });
-  const read = vi.fn(async () => [line(1, 'number', '4')]);
+  let finish!: () => void;
+  const inputs = vi.fn<ReadInputs>(
+    () => new Promise((resolve) => (finish = () => resolve({ values: [[['number', '4', false]]] }))),
+  );
   const cell = { column: 2, raw: '8', kind: 'number' as const, text: '8', look: 0, formula: 'A1*2', doubtful: false };
   const w = mount(TracePanel, {
     props: {
@@ -363,17 +374,17 @@ it('drops a late input after another cell is selected and never recalculates an 
       cell,
       trace: trace('=A1*2'),
       sheet: 'List',
-      scope: { sourceColumns: [1, 2] },
-      read,
-      position: () => pending,
+      tabs,
+      scope: {},
+      inputs,
       busy: false,
     },
   });
   try {
     await w.setProps({ address: 'B2', trace: trace('=A2+7'), cell: { ...cell, formula: 'A2+7', doubtful: true } });
-    finish(1);
+    finish();
     await flushPromises();
-    expect(read).not.toHaveBeenCalled();
+    expect(inputs).toHaveBeenCalledOnce();
     expect(w.text()).toContain('=A2+7');
     expect(w.text()).toContain('unconfirmed');
     expect(w.text()).not.toContain('Matches');
@@ -381,7 +392,7 @@ it('drops a late input after another cell is selected and never recalculates an 
     expect(w.text()).toContain('divides by zero');
     await w.setProps({ trace: trace('=SUM(B1:B3)'), cell: { ...cell, formula: 'SUM(B1:B3)' } });
     expect(w.text()).toContain('its own cell');
-    expect(read).not.toHaveBeenCalled();
+    expect(inputs).toHaveBeenCalledOnce();
   } finally {
     w.unmount();
   }

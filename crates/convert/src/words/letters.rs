@@ -170,7 +170,7 @@ pub fn prepare(bytes: &[u8], name: &str, options: &Options, doc: &Review) -> Res
         return Err(FfError::InputChanged);
     }
     if !matches!(options.format.as_str(), "docx" | "pdf")
-        || !matches!(options.layout.as_str(), "combined" | "separate" | "labels")
+        || !matches!(options.layout.as_str(), "combined" | "separate" | "single" | "labels")
     {
         return Err(invalid());
     }
@@ -179,6 +179,7 @@ pub fn prepare(bytes: &[u8], name: &str, options: &Options, doc: &Review) -> Res
     if options.sheet != input.sheet_name
         || options.source_rows.is_empty()
         || options.source_rows.len() > input.rows.len()
+        || options.layout == "single" && options.source_rows.len() != 1
     {
         return Err(mismatch());
     }
@@ -364,19 +365,90 @@ fn labels(drafts: &[Draft]) -> Result<Vec<u8>> {
     set(&mut parts, MAIN, body);
     package(&parts)
 }
+/// What became of one letter.
+#[derive(Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Outcome {
+    pub source_row: usize,
+    pub name: String,
+    /// `saved` now, `kept` from the earlier ZIP, or `failed`.
+    pub state: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+}
+const ROOM: usize = 128 << 20;
+
+/// The letters of an earlier ZIP of the same list. It is only read.
+fn earlier(bytes: &[u8], drafts: &[Draft]) -> Result<Vec<(String, Vec<u8>)>> {
+    let other = || {
+        FfError::invalid(
+            "This ZIP does not hold letters of this list. Choose the ZIP that was saved from the same list.",
+        )
+    };
+    if bytes.len() > ROOM {
+        return Err(large());
+    }
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| other())?;
+    if archive.is_empty() || archive.len() > 1000 {
+        return Err(other());
+    }
+    let mut files: Vec<(String, Vec<u8>)> = vec![];
+    let mut names = BTreeSet::new();
+    let mut remaining = ROOM;
+    for i in 0..archive.len() {
+        let entry = archive.by_index(i).map_err(|_| other())?;
+        let name = entry.name().map_err(|_| other())?.into_owned();
+        let number = name.split_once('-').map(|(n, _)| n).filter(|n| n.len() >= 4);
+        let known = number.is_some_and(|n| n.bytes().all(|c| c.is_ascii_digit()))
+            && [".docx", ".pdf"].iter().any(|end| name.ends_with(end))
+            && !name.contains(['/', '\\', ':']);
+        if !known || !names.insert(name.to_lowercase()) {
+            return Err(other());
+        }
+        let mut data = vec![];
+        entry
+            .take(remaining as u64 + 1)
+            .read_to_end(&mut data)
+            .map_err(|_| FfError::damaged("A letter in this ZIP is damaged. Create the letters again."))?;
+        remaining = remaining.checked_sub(data.len()).ok_or_else(large)?;
+        files.push((name, data));
+    }
+    // Each row keeps its number. The same number with another name would become a second letter for one person.
+    for draft in drafts {
+        let number = draft.name.split_once('-').map_or("", |(n, _)| n);
+        if let Some((name, _)) = files
+            .iter()
+            .find(|(name, _)| name != &draft.name && name.split_once('-').is_some_and(|(n, _)| n == number))
+        {
+            return Err(FfError::invalid(format!(
+                "Row {} is in this ZIP as “{name}”. Use the same list, order, format and file names, or create a new ZIP.",
+                draft.source_row
+            )));
+        }
+    }
+    Ok(files)
+}
+
+/// One file for all letters, or one for each in a ZIP. A letter that fails does not take the others with it.
+/// `before` is an earlier ZIP. Its letters stay as they are, and only the missing ones are made.
 pub fn produce(
     opts: &Options,
     drafts: &[Draft],
     doc: &Review,
     source: Option<&[u8]>,
-) -> Result<(Vec<u8>, Vec<Warning>)> {
+    before: Option<&[u8]>,
+) -> Result<(Vec<u8>, Vec<Warning>, Vec<Outcome>)> {
     if drafts.iter().map(|d| d.source_row).ne(opts.source_rows.iter().copied()) {
         return Err(FfError::invalid("Preview the chosen recipients again."));
     }
-    if drafts.is_empty() || drafts.iter().any(|d| d.lines.iter().all(|l| l.trim().is_empty())) {
-        return Err(FfError::invalid(
-            "A letter is empty. Add text or fill the missing fields.",
-        ));
+    let empty = |d: &Draft| d.lines.iter().all(|l| l.trim().is_empty());
+    let separate = opts.layout == "separate";
+    if before.is_some() && !separate {
+        return Err(invalid());
+    }
+    let nothing = || FfError::invalid("A letter is empty. Add text or fill the missing fields.");
+    if drafts.is_empty() || !separate && drafts.iter().any(empty) {
+        return Err(nothing());
     }
     let mut warnings = vec![];
     let mut design = (opts.layout != "labels")
@@ -399,13 +471,59 @@ pub fn produce(
         }
         Ok(pdf)
     };
-    let output = if opts.layout == "separate" {
-        let mut files = vec![];
-        let mut remaining = 128usize << 20;
+    let mut outcomes = vec![];
+    let mut note = |draft: &Draft, state, problem| {
+        outcomes.push(Outcome {
+            source_row: draft.source_row,
+            name: draft.name.clone(),
+            state,
+            problem,
+        });
+    };
+    let output = if separate {
+        let mut files = before.map(|b| earlier(b, drafts)).transpose()?.unwrap_or_default();
+        let mut remaining = files
+            .iter()
+            .try_fold(ROOM, |n, f| n.checked_sub(f.1.len()))
+            .ok_or_else(large)?;
+        let mut first = None;
+        let mut added = 0;
         for draft in drafts {
-            let data = render(std::slice::from_ref(draft))?;
-            remaining = remaining.checked_sub(data.len()).ok_or_else(large)?;
-            files.push((draft.name.clone(), data));
+            if files.iter().any(|(name, _)| *name == draft.name) {
+                note(draft, "kept", None);
+                continue;
+            }
+            let made = if empty(draft) {
+                Err(nothing())
+            } else {
+                render(std::slice::from_ref(draft)).and_then(|data| {
+                    remaining = remaining.checked_sub(data.len()).ok_or_else(large)?;
+                    Ok(data)
+                })
+            };
+            match made {
+                Ok(data) => {
+                    files.push((draft.name.clone(), data));
+                    added += 1;
+                    note(draft, "saved", None);
+                }
+                Err(e) => {
+                    let problem = match &e {
+                        FfError::InvalidRequest { detail } => detail.clone(),
+                        _ => "This letter could not be created.".to_owned(),
+                    };
+                    note(draft, "failed", Some(problem));
+                    first.get_or_insert(e);
+                }
+            }
+        }
+        if added == 0 {
+            return Err(first.unwrap_or_else(|| {
+                FfError::invalid("Every chosen letter is already in this ZIP. Nothing was saved again.")
+            }));
+        }
+        if before.is_some() {
+            files.sort_by(|a, b| a.0.cmp(&b.0));
         }
         let bytes = package(&files)?;
         // The worker checks the staged bytes. First check the named letters inside those bytes.
@@ -433,7 +551,11 @@ pub fn produce(
         drop(archive);
         bytes
     } else {
-        render(drafts)?
+        let bytes = render(drafts)?;
+        for draft in drafts {
+            note(draft, "saved", None);
+        }
+        bytes
     };
-    Ok((output, warnings))
+    Ok((output, warnings, outcomes))
 }

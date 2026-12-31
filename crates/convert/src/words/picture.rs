@@ -1,16 +1,46 @@
 //! A requested PNG becomes a local image part. Never follow an external URI.
-use super::{append, bad, large, rels, set, tree, x, xml, Parts, Result, REL, RELS, TYPES};
+use super::{append, bad, format, large, rels, set, tree, x, xml, Node, Parts, Result, REL, RELS, TYPES, W};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::{Deserialize, Serialize};
 
 /// English units in a pixel.
 const EMU: u64 = 9525;
+const WP: &str = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
+const A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
+const PIC: &str = "http://schemas.openxmlformats.org/drawingml/2006/picture";
+/// The most a picture can take of the height of a page, in English units.
+const TALL: u64 = 9_500_000;
+/// A setting of the file that has no name here. It stays until the person chooses another one.
+const KEPT: &str = "kept";
+/// A picture beside the words hangs on a paragraph of its own, which must not take a line.
+const TIGHT: &str = r#"<w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact"/>"#;
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Picture {
     pub data: String,
     pub width: u32,
     pub description: String,
+    /// How the words go around it: `square`, `topBottom`, `behind` or `front`. Without it the picture stands in the line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrap: Option<String>,
+    /// `left`, `center` or `right`, between the margins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub align: Option<String>,
+    /// `top` or `bottom` of the text on the page. Without it the picture stays beside its paragraph.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vertical: Option<String>,
+    /// It is a picture of the file. Its bytes stay there, and `data` is only a small copy to look at.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub original: bool,
+}
+impl Picture {
+    fn placed(&self) -> bool {
+        let one = |v: &Option<String>, known: &[&str]| v.as_deref().is_none_or(|v| known.contains(&v));
+        one(&self.wrap, &["square", "topBottom", "behind", "front"])
+            && one(&self.align, &["left", "center", "right"])
+            && one(&self.vertical, &["top", "bottom"])
+            && (self.wrap.is_some() || self.vertical.is_none())
+    }
 }
 /// The picture itself, written again so that nothing else travels with it, and its size.
 fn checked(picture: &Picture) -> Result<(Vec<u8>, u32, u32)> {
@@ -39,7 +69,11 @@ pub(super) fn text(out: &mut String, picture: &Picture, format: &str) -> Result<
     let said = picture.description.trim();
     match format {
         "html" => {
-            let (clean, ..) = checked(picture)?;
+            let (clean, ..) = checked(&Picture {
+                width: picture.width.clamp(48, 600),
+                description: String::new(),
+                ..picture.clone()
+            })?;
             out.push_str(&format!(
                 "<p><img src=\"data:image/png;base64,{}\" width=\"{}\" alt=\"{}\"></p>\n",
                 STANDARD.encode(clean),
@@ -56,8 +90,34 @@ pub(super) fn text(out: &mut String, picture: &Picture, format: &str) -> Result<
     }
     Ok(())
 }
+/// Everything that says where a picture stands, for one that hangs beside the words.
+fn hanging(picture: &Picture) -> (String, String, &'static str, bool) {
+    let across = format!(
+        r#"<wp:positionH relativeFrom="margin"><wp:align>{}</wp:align></wp:positionH>"#,
+        picture.align.as_deref().unwrap_or("left")
+    );
+    let down = match picture.vertical.as_deref() {
+        Some(at) => format!(r#"<wp:positionV relativeFrom="margin"><wp:align>{at}</wp:align></wp:positionV>"#),
+        None => r#"<wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV>"#.to_owned(),
+    };
+    let wrap = match picture.wrap.as_deref() {
+        Some("square") => r#"<wp:wrapSquare wrapText="bothSides"/>"#,
+        Some("topBottom") => "<wp:wrapTopAndBottom/>",
+        _ => "<wp:wrapNone/>",
+    };
+    (across, down, wrap, picture.wrap.as_deref() == Some("behind"))
+}
+fn anchor(names: &str, id: u64, behind: bool, inside: &str) -> String {
+    format!(
+        r#"<wp:anchor{names} distT="0" distB="0" distL="114300" distR="114300" simplePos="0" relativeHeight="{id}" behindDoc="{}" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/>{inside}</wp:anchor>"#,
+        u8::from(behind)
+    )
+}
 /// The run that shows a picture, and its clean bytes. `tall` is the most it can take of the page, in English units.
 pub(super) fn drawn(picture: &Picture, id: u64, rid: &str, tall: u64) -> Result<(String, Vec<u8>)> {
+    if !picture.placed() {
+        return Err(bad());
+    }
     let (clean, width, height) = checked(picture)?;
     let cx = u64::from(picture.width) * EMU;
     let cy = cx * u64::from(height) / u64::from(width);
@@ -65,10 +125,326 @@ pub(super) fn drawn(picture: &Picture, id: u64, rid: &str, tall: u64) -> Result<
         return Err(super::FfError::invalid("Reduce the picture width to fit on a page."));
     }
     let desc = x(&picture.description);
-    let run = format!(
-        r#"<w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" xmlns:r="{REL}"><wp:extent cx="{cx}" cy="{cy}"/><wp:docPr id="{id}" name="Picture {id}" descr="{desc}"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="{id}" name="Picture {id}" descr="{desc}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="{rid}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"#
+    let names = format!(r#" xmlns:wp="{WP}" xmlns:a="{A}" xmlns:pic="{PIC}" xmlns:r="{REL}""#);
+    let size = format!(r#"<wp:extent cx="{cx}" cy="{cy}"/>"#);
+    let about = format!(r#"<wp:docPr id="{id}" name="Picture {id}" descr="{desc}"/>"#);
+    let graphic = format!(
+        r#"<a:graphic><a:graphicData uri="{PIC}"><pic:pic><pic:nvPicPr><pic:cNvPr id="{id}" name="Picture {id}" descr="{desc}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="{rid}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic>"#
     );
-    Ok((run, clean))
+    let object = if picture.wrap.is_some() {
+        let (across, down, wrap, behind) = hanging(picture);
+        anchor(
+            &names,
+            id,
+            behind,
+            &format!("{across}{down}{size}{wrap}{about}{graphic}"),
+        )
+    } else {
+        format!("<wp:inline{names}>{size}{about}{graphic}</wp:inline>")
+    };
+    Ok((format!("<w:r><w:drawing>{object}</w:drawing></w:r>"), clean))
+}
+/// The settings of the paragraph that holds a new picture.
+fn seat(picture: &Picture) -> String {
+    match (&picture.wrap, &picture.align) {
+        (Some(_), _) => format!("<w:pPr>{TIGHT}</w:pPr>"),
+        (None, Some(align)) => format!(r#"<w:pPr><w:jc w:val="{align}"/></w:pPr>"#),
+        _ => String::new(),
+    }
+}
+
+fn child<'a, 'b>(n: Node<'a, 'b>, name: &str) -> Option<Node<'a, 'b>> {
+    n.children().find(|c| c.is_element() && c.tag_name().name() == name)
+}
+fn number(n: Node<'_, '_>, name: &str) -> Option<u64> {
+    n.attribute(name)?.parse().ok()
+}
+/// What can be said about one drawing. Nothing when it is not one plain picture that this writes back exactly.
+pub(super) fn facts(draw: Node<'_, '_>, src: &str) -> Option<Picture> {
+    let inline = draw.has_tag_name((WP, "inline"));
+    if !(inline || draw.has_tag_name((WP, "anchor"))) || !src.get(draw.range())?.starts_with("<wp:") {
+        return None;
+    }
+    let about = child(draw, "docPr")?;
+    let on = |v: Option<&str>| matches!(v, Some("1" | "true" | "on"));
+    if on(about.attribute("hidden")) || about.attributes().any(|a| a.namespace().is_some()) {
+        return None;
+    }
+    let data = child(child(draw, "graphic")?, "graphicData")?;
+    let mut inside = data.children().filter(Node::is_element);
+    let picture = inside.next().filter(|n| n.has_tag_name((PIC, "pic")))?;
+    // A cropped, turned or linked picture shows something else than its bytes.
+    if inside.next().is_some()
+        || picture.descendants().any(|n| match n.tag_name().name() {
+            "srcRect" => n.attributes().any(|a| a.value() != "0"),
+            "xfrm" => n.attributes().any(|a| a.value() != "0"),
+            "blip" => n.attribute((REL, "link")).is_some(),
+            _ => false,
+        })
+        || picture.descendants().filter(|n| n.has_tag_name((A, "blip"))).count() != 1
+    {
+        return None;
+    }
+    let size = child(draw, "extent")?;
+    number(size, "cy").filter(|n| *n > 0)?;
+    let mut found = Picture {
+        data: String::new(),
+        width: u32::try_from(number(size, "cx")? / EMU)
+            .ok()
+            .filter(|n| (1..=4096).contains(n))?,
+        description: about.attribute("descr").unwrap_or_default().to_owned(),
+        wrap: None,
+        align: None,
+        vertical: None,
+        original: true,
+    };
+    if inline {
+        return Some(found);
+    }
+    // Without its places in the usual form it could not be written again.
+    child(draw, "positionH").and(child(draw, "positionV"))?;
+    let kept = || Some(KEPT.to_owned());
+    found.wrap = if child(draw, "wrapSquare").is_some() {
+        Some("square".into())
+    } else if child(draw, "wrapTopAndBottom").is_some() {
+        Some("topBottom".into())
+    } else if child(draw, "wrapNone").is_some() {
+        Some(
+            if on(draw.attribute("behindDoc")) {
+                "behind"
+            } else {
+                "front"
+            }
+            .into(),
+        )
+    } else {
+        kept()
+    };
+    let spot = |name: &str| {
+        let n = child(draw, name)?;
+        let at = child(n, "align").and_then(|a| a.text()).map(|t| t.trim().to_owned());
+        let still = child(n, "posOffset")
+            .and_then(|a| a.text())
+            .is_some_and(|t| t.trim() == "0");
+        Some((n.attribute("relativeFrom").unwrap_or_default().to_owned(), at, still))
+    };
+    found.align = match spot("positionH") {
+        Some((from, Some(at), _)) if from == "margin" && matches!(at.as_str(), "left" | "center" | "right") => Some(at),
+        _ => kept(),
+    };
+    found.vertical = match spot("positionV") {
+        Some((from, Some(at), _)) if from == "margin" && matches!(at.as_str(), "top" | "bottom") => Some(at),
+        Some((from, None, true)) if from == "paragraph" => None,
+        _ => kept(),
+    };
+    Some(found)
+}
+/// The drawing of a paragraph that holds one picture and nothing else.
+fn only<'a, 'b>(p: Node<'a, 'b>) -> Option<Node<'a, 'b>> {
+    if !p.has_tag_name((W, "p")) {
+        return None;
+    }
+    let mut runs = None;
+    for n in p.children().filter(Node::is_element) {
+        if n.has_tag_name((W, "r")) && runs.is_none() {
+            runs = Some(n);
+        } else if !["pPr", "proofErr", "bookmarkStart", "bookmarkEnd"]
+            .iter()
+            .any(|name| n.has_tag_name((W, *name)))
+        {
+            return None;
+        }
+    }
+    let mut inside = runs?
+        .children()
+        .filter(|n| n.is_element() && !n.has_tag_name((W, "rPr")));
+    let drawing = inside.next().filter(|n| n.has_tag_name((W, "drawing")))?;
+    let mut draws = drawing.children().filter(Node::is_element);
+    let draw = draws.next()?;
+    (inside.next().is_none() && draws.next().is_none()).then_some(draw)
+}
+/// A paragraph of the file whose picture can get another size, place or description.
+pub(super) fn recognise(p: Node<'_, '_>, src: &str) -> Option<Picture> {
+    let mut found = facts(only(p)?, src)?;
+    if found.wrap.is_none() {
+        found.align = format::read(p).and_then(|f| f.align).filter(|a| a != "both");
+    }
+    Some(found)
+}
+/// The small copy that is shown while writing. Nothing when this cannot draw the picture.
+pub(super) fn copy(parts: &Parts, p: Node<'_, '_>) -> Option<String> {
+    let blip = only(p)?.descendants().find(|n| n.has_tag_name((A, "blip")))?;
+    let id = blip.attribute((REL, "embed"))?;
+    let names = tree(xml(parts, RELS).ok()?).ok()?;
+    let rel = names
+        .root_element()
+        .children()
+        .find(|r| r.attribute("Id") == Some(id))?;
+    let target = rel
+        .attribute("Target")
+        .filter(|_| rel.attribute("TargetMode").is_none())?;
+    let name = target.trim_start_matches("/word/");
+    if !name.starts_with("media/") || name.contains("..") {
+        return None;
+    }
+    let bytes = &parts.iter().find(|part| part.0 == format!("word/{name}"))?.1;
+    Some(reduced(bytes, 640)?.data)
+}
+/// Changes only what the person changed. Everything else about the picture keeps its words in the file.
+pub(super) fn patch(p: Node<'_, '_>, src: &str, old: &Picture, new: &Picture) -> Result<String> {
+    let draw = only(p).ok_or_else(bad)?;
+    let same_place = (&old.wrap, &old.align, &old.vertical) == (&new.wrap, &new.align, &new.vertical);
+    // A setting without a name here can stay, but nothing else can become one.
+    let mut wanted = new.clone();
+    for (now, was) in [
+        (&mut wanted.wrap, &old.wrap),
+        (&mut wanted.align, &old.align),
+        (&mut wanted.vertical, &old.vertical),
+    ] {
+        if now.as_deref() == Some(KEPT) {
+            if now != was {
+                return Err(bad());
+            }
+            *now = None;
+        }
+    }
+    if new.wrap.as_deref() == Some(KEPT) {
+        wanted.wrap = Some("square".into());
+    }
+    // A longer description of the file can stay as it is.
+    let long = new.description.len() > 1024 && new.description != old.description;
+    if !new.data.is_empty() || !new.original || long || !wanted.placed() {
+        return Err(bad());
+    }
+    let size = child(draw, "extent").ok_or_else(bad)?;
+    let (mut cx, mut cy) = number(size, "cx").zip(number(size, "cy")).ok_or_else(bad)?;
+    let mut edits = vec![];
+    if old.width != new.width {
+        if !(8..=1600).contains(&new.width) {
+            return Err(large());
+        }
+        let wide = u64::from(new.width) * EMU;
+        (cx, cy) = (wide, (u128::from(cy) * u128::from(wide) / u128::from(cx)) as u64);
+        if cy == 0 || cy > TALL {
+            return Err(super::FfError::invalid("Reduce the picture width to fit on a page."));
+        }
+        for n in draw
+            .descendants()
+            .filter(|n| n.has_tag_name((A, "ext")) && n.attribute("cx").is_some())
+        {
+            edits.push((n.range(), format!(r#"<a:ext xmlns:a="{A}" cx="{cx}" cy="{cy}"/>"#)));
+        }
+    }
+    let raw = |n: Node<'_, '_>| {
+        let (from, mut out) = (n.range().start, src[n.range()].to_owned());
+        let inside = edits
+            .iter()
+            .filter(|(r, _)| n.range().start <= r.start && r.end <= n.range().end);
+        for (range, text) in inside.rev() {
+            out.replace_range(range.start - from..range.end - from, text);
+        }
+        out
+    };
+    let part = |name: &str| child(draw, name).map(raw).unwrap_or_default();
+    let mut about = part("docPr");
+    if old.description != new.description {
+        let n = child(draw, "docPr").ok_or_else(bad)?;
+        let tag = about[1..]
+            .split([' ', '/', '>', '\n', '\t', '\r'])
+            .next()
+            .ok_or_else(bad)?
+            .to_owned();
+        let mut out = format!("<{tag}");
+        for a in n.attributes().filter(|a| a.name() != "descr") {
+            out.push_str(&format!(" {}=\"{}\"", a.name(), x(a.value())));
+        }
+        out.push_str(&format!(" descr=\"{}\">", x(&new.description)));
+        out.extend(n.children().map(|c| &src[c.range()]));
+        about = format!("{out}</{tag}>");
+    }
+    let measure = format!(r#"<wp:extent cx="{cx}" cy="{cy}"/>"#);
+    let mut names = String::new();
+    for ns in draw.namespaces() {
+        if let Some(name) = ns.name().filter(|n| *n != "xml") {
+            names.push_str(&format!(" xmlns:{name}=\"{}\"", x(ns.uri())));
+        }
+    }
+    let tail = format!("{about}{}{}", part("cNvGraphicFramePr"), part("graphic"));
+    let object = if same_place {
+        // The container keeps its own settings, and only the size and the description are written again.
+        let own = &src[draw.range()];
+        let open = draw.first_element_child().ok_or_else(bad)?.range().start - draw.range().start;
+        let mut out = own[..open].to_owned();
+        for n in draw.children() {
+            match n.tag_name().name() {
+                "extent" => out.push_str(&measure),
+                "docPr" => out.push_str(&about),
+                // A size in percent of the page would win over the new one.
+                "sizeRelH" | "sizeRelV" if old.width != new.width => {}
+                "AlternateContent"
+                    if old.width != new.width
+                        && n.descendants().any(|c| c.tag_name().name().starts_with("sizeRel")) => {}
+                _ => out.push_str(&raw(n)),
+            }
+        }
+        out.push_str(&own[own.rfind("</").ok_or_else(bad)?..]);
+        out
+    } else if wanted.wrap.is_some() {
+        let id = number(draw, "relativeHeight").unwrap_or(251_658_240).min(2_000_000_000);
+        let (mut across, mut down, wrap, behind) = hanging(&wanted);
+        let mut wrap = wrap.to_owned();
+        if new.align.as_deref() == Some(KEPT) {
+            across = part("positionH");
+        }
+        if new.vertical.as_deref() == Some(KEPT) {
+            down = part("positionV");
+        }
+        if old.wrap == new.wrap {
+            let is_wrap = |n: &Node<'_, '_>| n.tag_name().name().starts_with("wrap");
+            wrap = draw.children().find(is_wrap).map(raw).ok_or_else(bad)?;
+        }
+        anchor(&names, id, behind, &format!("{across}{down}{measure}{wrap}{tail}"))
+    } else {
+        format!(r#"<wp:inline{names} distT="0" distB="0" distL="0" distR="0">{measure}{tail}</wp:inline>"#)
+    };
+    let props = child(p, "pPr");
+    let mut changes = vec![];
+    if new.wrap.is_none() {
+        if props
+            .and_then(|n| child(n, "spacing"))
+            .is_some_and(|n| n.attribute((W, "lineRule")) == Some("exact"))
+        {
+            // A fixed line would cut the picture off.
+            changes.push(("spacing", String::new()));
+        }
+        if old.align != new.align || old.wrap.is_some() {
+            changes.push((
+                "jc",
+                wanted
+                    .align
+                    .map(|a| format!(r#"<w:jc w:val="{a}"/>"#))
+                    .unwrap_or_default(),
+            ));
+        }
+    } else if old.wrap.is_none() {
+        changes.push(("spacing", TIGHT.to_owned()));
+    }
+    let own = &src[p.range()];
+    let base = p.range().start;
+    let mut out = own.to_owned();
+    out.replace_range(draw.range().start - base..draw.range().end - base, &object);
+    if !changes.is_empty() {
+        let text = format::rewrite(src, props, "pPr", changes);
+        let at = match props {
+            Some(n) => n.range().start - base..n.range().end - base,
+            None => {
+                let at = p.first_element_child().ok_or_else(bad)?.range().start - base;
+                at..at
+            }
+        };
+        out.replace_range(at, &text);
+    }
+    Ok(out)
 }
 /// Puts the bytes into the package. `beside` lists what the part with the picture uses.
 pub(super) fn keep(parts: &mut Parts, beside: &str, rid: &str, target: &str, clean: Vec<u8>) -> Result<()> {
@@ -100,12 +476,20 @@ pub(super) fn keep(parts: &mut Parts, beside: &str, rid: &str, target: &str, cle
 }
 pub(super) fn add(parts: &mut Parts, picture: &Picture, id: u64) -> Result<String> {
     let rid = format!("rPicture{id}");
-    let (run, clean) = drawn(picture, id, &rid, 9_500_000)?;
+    let (run, clean) = drawn(picture, id, &rid, TALL)?;
     keep(parts, RELS, &rid, &format!("media/picture{id}.png"), clean)?;
-    Ok(format!("<w:p>{run}</w:p>"))
+    Ok(format!("<w:p>{}{run}</w:p>", seat(picture)))
 }
 /// A picture of the file as it is shown while writing, small and without anything else that is in it.
 pub(super) fn small(data: &[u8], width: Option<u64>, description: &str) -> Option<Picture> {
+    let picture = reduced(data, 320)?;
+    Some(Picture {
+        width: width.map_or(picture.width, |w| (w / EMU).clamp(8, 600) as u32),
+        description: description.chars().take(300).collect(),
+        ..picture
+    })
+}
+fn reduced(data: &[u8], side: u32) -> Option<Picture> {
     if data.len() > 4 << 20 {
         return None;
     }
@@ -113,12 +497,11 @@ pub(super) fn small(data: &[u8], width: Option<u64>, description: &str) -> Optio
     let bytes = STANDARD.decode(&picture.data).ok()?;
     let image = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png).ok()?;
     let mut clean = std::io::Cursor::new(Vec::new());
-    let shown = image.thumbnail(image.width().min(320), image.height().min(320));
+    let shown = image.thumbnail(image.width().min(side), image.height().min(side));
     shown.write_to(&mut clean, image::ImageFormat::Png).ok()?;
     Some(Picture {
         data: STANDARD.encode(clean.into_inner()),
-        width: width.map_or(picture.width, |w| (w / EMU).clamp(8, 600) as u32),
-        description: description.chars().take(300).collect(),
+        ..picture
     })
 }
 
@@ -162,6 +545,10 @@ pub fn prepare(data: &[u8]) -> Result<Picture> {
                 width,
                 description: String::new(),
                 data: STANDARD.encode(bytes.into_inner()),
+                wrap: None,
+                align: None,
+                vertical: None,
+                original: false,
             });
         }
     }

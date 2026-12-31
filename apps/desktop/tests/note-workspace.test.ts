@@ -87,6 +87,11 @@ it('carries only unfinished actions into a new meeting without editing the earli
   expect(notes[0]!.text).toContain('## Actions\n\n- [ ] Write');
   expect(notes[0]!.text).not.toMatch(/Not an action|Done|Code|Later/);
   expect(notes[1]!.text).toBe(original);
+  // Asked a second time, the note from before is there already.
+  const many = notes.length;
+  await press('Insert');
+  await press('New meeting with open actions');
+  expect(notes).toHaveLength(many);
 });
 it('inserts a table, adds a checklist row, then links a file without dropping the draft', async () => {
   await setup();

@@ -5,12 +5,15 @@ import { settingsAt } from './components';
 import { isDocument } from '@/documents/kinds';
 import { acceptMonitor, background, loadMonitor } from '@/lib/system-care/maintenance/background';
 import type { Capabilities } from '@/bindings/Capabilities';
+import type { EarlierTab } from '@/bindings/EarlierTab';
 import type { FfError } from '@/bindings/FfError';
 import type { HistoryItem } from '@/bindings/HistoryItem';
 import type { JobSnapshot } from '@/bindings/JobSnapshot';
 import type { MarkdownChange } from '@/bindings/MarkdownChange';
 import type { MarkdownOpened } from '@/bindings/MarkdownOpened';
 import type { OpenedFile } from '@/bindings/OpenedFile';
+import type { LastTabsAsk } from '@/bindings/LastTabsAsk';
+import type { OpenTab } from '@/bindings/OpenTab';
 import type { Operation } from '@/bindings/Operation';
 import type { PlaceReview } from '@/bindings/PlaceReview';
 import type { Session } from '@/bindings/Session';
@@ -755,6 +758,7 @@ export function closeTab(id: string, sure = false): void {
   }
   // The tab goes first, so a second click can't reach its neighbour while the engine closes the file.
   tabs.splice(i, 1);
+  unlisted.delete(id);
   unsaved.delete(id);
   running.delete(id);
   savers.delete(id);
@@ -864,6 +868,110 @@ export async function reopen(h: HistoryItem): Promise<void> {
       else report(e);
     }
   }
+}
+
+/** Tabs of the last day that QuireHut was used, until they are brought back or forgotten. */
+export const earlierTabs = ref<EarlierTab[]>([]);
+/** The local date, as the person sees it. */
+function today(): string {
+  const now = new Date();
+  return [now.getFullYear(), now.getMonth() + 1, now.getDate()].map((n) => String(n).padStart(2, '0')).join('-');
+}
+let asked: Promise<unknown> = Promise.resolve();
+/** One request after the other, so an older list never replaces a newer one. */
+function lastTabs(ask: LastTabsAsk): Promise<unknown> {
+  // A list that can't be read or written must not stop anybody's work.
+  const answer = asked.then(() => call('lastTabs', { ask })).catch(() => null);
+  asked = answer;
+  return answer;
+}
+/** Tabs that were open when the history was cleared. They stay out, like the files in them. */
+const unlisted = new Set<string>();
+/** What is open now: the tool, and the file it was opened with. Typed text and unsaved work are never named. */
+function openNow(): OpenTab[] {
+  return tabs.flatMap((t): OpenTab[] => {
+    if (unlisted.has(t.id)) return [];
+    if (t.kind === 'document') return [{ kind: 'document', title: t.file.name, handle: t.file.handle }];
+    const tool = t.kind === 'tool' && t.tool !== 'command' ? toolById(t.tool) : undefined;
+    if (t.kind !== 'tool' || !tool) return [];
+    // Several files can't be found again through one place.
+    if (t.files.length > 1) return [];
+    const file = t.files[0];
+    // A studio with a name and no file holds something that was only written here.
+    if (!file)
+      return startPages.includes(t.tool) && t.title !== tool.name ? [] : [{ kind: 'tool', tool: t.tool, title: tool.name }];
+    const handle = sourceOf(file)?.file.handle ?? file.handle;
+    return handle ? [{ kind: 'tool', tool: t.tool, title: file.name, handle }] : [];
+  });
+}
+let keeping: ReturnType<typeof setTimeout> | undefined;
+function keepTabs(): void {
+  clearTimeout(keeping);
+  keeping = undefined;
+  if (settings.keepRecents) void lastTabs({ act: 'keep', day: today(), tabs: openNow() });
+}
+/** Notes which tabs are open, and offers those of an earlier day. Nothing opens by itself. */
+function rememberTabs(): void {
+  watch(
+    () => JSON.stringify(openNow()),
+    () => {
+      clearTimeout(keeping);
+      keeping = setTimeout(keepTabs, 400);
+    },
+  );
+  watch(
+    clearedHistory,
+    () => {
+      clearTimeout(keeping);
+      earlierTabs.value = [];
+      for (const t of tabs) unlisted.add(t.id);
+      // A list on its way when the history was cleared would otherwise stay.
+      void lastTabs({ act: 'forget' });
+    },
+    { flush: 'sync' },
+  );
+  const generation = clearedHistory.value;
+  if (settings.keepRecents)
+    void lastTabs({ act: 'list', day: today() }).then((list) => {
+      if (Array.isArray(list) && generation === clearedHistory.value) earlierTabs.value = list as EarlierTab[];
+    });
+}
+/** Takes the offer away. What is open now is noted again, because one list holds both days. */
+export async function forgetEarlierTabs(): Promise<void> {
+  earlierTabs.value = [];
+  await lastTabs({ act: 'forget' });
+  keepTabs();
+}
+/** Opens tabs of an earlier day again. A file that is gone is named and does not stop the others. */
+export async function openEarlierTabs(chosen: EarlierTab[]): Promise<void> {
+  const ids = new Set(chosen.map((t) => t.id));
+  const gone = chosen.filter((t) => t.missing).map((t) => t.title);
+  earlierTabs.value = earlierTabs.value.filter((t) => !ids.has(t.id));
+  for (const t of chosen) {
+    if (t.missing) continue;
+    while (dialogPending()) await waitForDialog();
+    try {
+      if (t.file && (t.kind === 'document' || !t.tool || startPages.includes(t.tool))) await openFiles([t.file]);
+      else if (t.tool && toolById(t.tool)) {
+        const file = t.file && (await identify(t.file));
+        if (file?.error) {
+          const x = explain(file.error);
+          if (file.error.code !== 'passwordRequired') notify(`${file.name}: ${x.title}`, x.next, 'error');
+        } else openTool(t.tool, file ? [file] : []);
+      }
+    } catch (e) {
+      report(e);
+    }
+  }
+  if (gone.length)
+    notify(
+      gone.length === 1 ? 'One file wasn’t found' : `${gone.length} files weren’t found`,
+      `${gone.slice(0, 5).join(', ')}${gone.length > 5 ? ` and ${gone.length - 5} more` : ''}. Moved, renamed or deleted since. Use Open files to choose ${gone.length === 1 ? 'it' : 'them'} again.`,
+      'error',
+      undefined,
+      true,
+    );
+  if (!earlierTabs.value.length) await forgetEarlierTabs();
 }
 
 /** Live state of every job started in this window, updated from events. */
@@ -1053,6 +1161,7 @@ export async function start(): Promise<void> {
     else if (e.type === 'careProgress') careProgress.value = e.data;
     else if (e.type === 'quickNote') openTool('notes', [], { action: 'quick', routeSerial: ++routeSerial });
     else if (e.type === 'openReminders') openTool('notes');
+    else if (e.type === 'notebookChanged') window.dispatchEvent(new CustomEvent('notebook-changed'));
     else if (e.type === 'careOpen') {
       if (['overview', 'monitor', 'cleanup', 'maintenance', 'storage', 'performance'].includes(e.data)) openCare(e.data);
     } else if (e.type === 'careMonitor') {
@@ -1121,6 +1230,7 @@ export async function start(): Promise<void> {
       ),
   );
   void refreshHistory();
+  rememberTabs();
   await refreshLeftovers().catch(report);
   await tellRestoredNames();
   await refreshTransfers().catch(report);

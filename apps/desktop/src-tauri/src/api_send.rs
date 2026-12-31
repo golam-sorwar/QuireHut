@@ -8,11 +8,13 @@ use serde::Deserialize;
 use std::{sync::Mutex, time::Duration};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 
+mod graphql;
 #[path = "api_live.rs"]
 pub(crate) mod live;
 pub(crate) mod oauth;
 #[cfg(test)]
 mod tests;
+mod webhook;
 
 fn invalid() -> FfError {
     FfError::invalid("Check the server address and remove any embedded credentials.")
@@ -749,6 +751,22 @@ async fn perform(
         return Ok(result);
     }
 }
+/// Asks for a WebSocket. The key comes back changed in the answer of a server that knows them.
+fn upgrade(request: reqwest::RequestBuilder, graphql: bool) -> Result<(reqwest::RequestBuilder, String)> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let mut nonce = [0; 16];
+    getrandom::fill(&mut nonce).map_err(|_| invalid())?;
+    let key = STANDARD.encode(nonce);
+    let mut request = request
+        .header("connection", "Upgrade")
+        .header("upgrade", "websocket")
+        .header("sec-websocket-version", "13")
+        .header("sec-websocket-key", &key);
+    if graphql {
+        request = request.header("sec-websocket-protocol", graphql::PROTOCOL);
+    }
+    Ok((request, key))
+}
 async fn open_live(
     window: &tauri::WebviewWindow,
     state: &Session,
@@ -756,9 +774,8 @@ async fn open_live(
     headers: Vec<ApiField>,
     mut secrets: Vec<String>,
     protected: bool,
-    socket: bool,
+    protocol: &str,
 ) -> Result<(reqwest::Response, String, u64)> {
-    use base64::{engine::general_purpose::STANDARD, Engine};
     if secrets.iter().any(|s| !s.is_empty() && origin(&address).contains(s)) {
         return Err(invalid());
     }
@@ -766,6 +783,12 @@ async fn open_live(
     let mut key = String::new();
     let initial = state.lock().epoch;
     loop {
+        // The subscription and its variables were written for the first server.
+        if protocol == "graphql" && !chain.trusted {
+            return Err(FfError::invalid(
+                "Stopped a redirect to a different server. Review the address before subscribing there.",
+            ));
+        }
         let action = Action {
             intent: Intent::Connect,
             target: origin(&chain.url),
@@ -785,17 +808,10 @@ async fn open_live(
         let mut send = client
             .get(chain.url.clone())
             .headers(outgoing(&headers, "", chain.trusted)?);
-        if socket {
-            let mut nonce = [0; 16];
-            getrandom::fill(&mut nonce).map_err(|_| invalid())?;
-            key = STANDARD.encode(nonce);
-            send = send
-                .header("connection", "Upgrade")
-                .header("upgrade", "websocket")
-                .header("sec-websocket-version", "13")
-                .header("sec-websocket-key", &key);
-        } else {
+        if protocol == "sse" {
             send = send.header("accept", "text/event-stream")
+        } else {
+            (send, key) = upgrade(send, protocol == "graphql")?;
         }
         let answer = tokio::time::timeout(Duration::from_secs(30), send.send())
             .await

@@ -73,7 +73,7 @@ fn write(config: &Path, kept: &[Kept]) -> Result<()> {
     }
     settings::write_with(&at(config), |f| Ok(f.write_all(&bytes)?))
 }
-fn remove(path: &Path) -> Result<()> {
+pub(crate) fn remove(path: &Path) -> Result<()> {
     match fs::remove_file(path) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
         _ => Ok(()),
@@ -81,8 +81,8 @@ fn remove(path: &Path) -> Result<()> {
 }
 pub(crate) fn clear(config: &Path) -> Result<()> {
     let _turn = VIEWS.lock().unwrap_or_else(|e| e.into_inner());
-    remove(&damaged(config))?;
-    remove(&at(config))
+    let others = remove(&damaged(config));
+    remove(&at(config)).and(others)
 }
 fn read(config: &Path, path: &Path) -> Value {
     let found = list(config, false)

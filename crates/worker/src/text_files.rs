@@ -176,6 +176,23 @@ fn boundary(raw: &[u8], enc: Enc, eof: bool) -> Result<Option<(usize, usize)>> {
     Ok(eof.then_some((raw.len(), lines)))
 }
 
+/// The length without a last UTF-8 letter that is cut off.
+fn whole_letters(raw: &[u8]) -> usize {
+    let tail = raw.len().saturating_sub(3);
+    for at in (tail..raw.len()).rev() {
+        let size = match raw[at] {
+            0xC0..=0xDF => 2,
+            0xE0..=0xEF => 3,
+            0xF0..=0xF7 => 4,
+            0x80..=0xBF => continue,
+            _ => 1,
+        };
+        return if at + size > raw.len() { at } else { raw.len() };
+    }
+    raw.len()
+}
+
+/// One section of a text file. With `raw` it holds up to 1 MiB wherever the lines end, for data on a single line.
 pub fn page(path: &Path, params: &Value) -> Result<Value> {
     let mut file = File::open(path)?;
     let total = file.metadata()?.len();
@@ -193,6 +210,18 @@ pub fn page(path: &Path, params: &Value) -> Result<Value> {
         return Err(FfError::invalid("Invalid log position. Reopen this file."));
     }
     file.seek(SeekFrom::Start(start))?;
+    if params["raw"] == true {
+        if enc != Enc::Utf8 {
+            return Err(FfError::invalid("Choose a UTF-8 file."));
+        }
+        let mut raw = Vec::new();
+        file.take(MAX_RECORD as u64).read_to_end(&mut raw)?;
+        let end = start + raw.len() as u64;
+        // A section can end inside a letter. The next one then begins with it.
+        let cut = if end < total { whole_letters(&raw) } else { raw.len() };
+        let text = decode(&raw[..cut], enc)?;
+        return Ok(json!({"text":text,"encoding":name,"total":total,"next":start+cut as u64,"lines":0}));
+    }
     let mut raw = Vec::new();
     let mut want = PAGE + 4096;
     let (end, lines) = loop {
@@ -362,6 +391,27 @@ mod tests {
         let text = format!("ERROR start\n{}", frame.repeat(count));
         std::fs::write(&file, text).unwrap();
         assert!(page(&file, &json!({})).is_err());
+    }
+    #[test]
+    fn raw_sections_of_one_long_line_join_to_the_same_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("one.json");
+        for lead in 0..4 {
+            let text = format!("\"{}{}\"", "a".repeat(lead), "é語🌳".repeat(300_000));
+            std::fs::write(&file, [b"\xef\xbb\xbf", text.as_bytes()].concat()).unwrap();
+            let (mut offset, mut read) = (0, String::new());
+            loop {
+                let part = page(&file, &json!({"offset":offset,"encoding":"utf-8","raw":true})).unwrap();
+                read += part["text"].as_str().unwrap();
+                offset = part["next"].as_u64().unwrap();
+                if part["next"] == part["total"] {
+                    break;
+                }
+            }
+            assert!(read == text, "{lead}");
+        }
+        std::fs::write(&file, b"\"\xf0\x9f\x8c\"").unwrap();
+        assert!(page(&file, &json!({"raw":true})).is_err());
     }
     #[test]
     fn a_long_run_of_blank_lines_is_paged_through() {

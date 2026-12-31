@@ -60,7 +60,9 @@ snapshot.forEach((b, at) => {
 });
 
 const choices = props.reference ? captions : objects;
-const at = ref(choices.length === 1 ? choices[0]!.at : -1);
+const at = ref(
+  choices.length === 1 ? choices[0]!.at : (objects.find((o) => !props.reference && o.at === cursor.start)?.at ?? -1),
+);
 const selected = computed(() => choices.find((item) => item.at === at.value));
 const title = ref(''),
   error = ref('');

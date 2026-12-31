@@ -87,7 +87,7 @@ In [JSON Studio](developer-tools.md#json-studio), use these keys while working i
 
 ## Browser
 
-Public releases after 1.3.1 disable Browser on every system. The table covers [Browser in 1.3.0 and 1.3.1](help.md#browser-and-writing-assistant) and compatible local trials on Linux and Windows.
+Turn on [Browser](help.md#browser-and-writing-assistant) in **Settings → Manage Features** to use these shortcuts.
 
 These shortcuts apply only while the separate **QuireHut Browser** window has focus. In the main QuireHut window, ⌘K / Ctrl+K stays reserved for **Find a tool** and ⌘H / Ctrl+H stays reserved for **Markdown: replace**. On Windows, click the Browser toolbar first when a page has the focus. On a Mac, ⌘H opens the Library here, so hide the window from the Dock instead.
 

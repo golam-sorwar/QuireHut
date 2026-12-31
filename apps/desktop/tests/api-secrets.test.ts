@@ -421,7 +421,7 @@ it.each([
   const field = secret(name);
   project.requests[0]!.headers.push(field);
   project.requests.push({ ...blankRequest(), address: 'http://127.0.0.1:9001/{{next}}' });
-  project.checks = [[{ kind: 'capture', field: '0.label', value: 'next' }]];
+  project.requests[0]!.checks = [{ kind: 'capture', field: '0.label', value: 'next' }];
   const values = new Map([[field, value]]);
   const { hosts } = reviewRun(project, 0, [0, 1], [{}], values);
   expect(hosts).toHaveLength(2);

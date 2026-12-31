@@ -31,7 +31,7 @@ it('checks only active inputs, hides missing sign-in slots and flags circular an
     { kind: 'plain', name: 'b', value: '{{a}}' },
     { kind: 'secret', name: 'private-name' },
   ];
-  p.checks = [[{ kind: 'capture', field: 'private-field', value: 'item' }]];
+  p.requests[0]!.checks = [{ kind: 'capture', field: 'private-field', value: 'item' }];
   const secrets = new Map([[p.environments[0]!.variables[2]!, 'private-marker']]);
   const steps = dependencies(p, 0, [0], secrets, []);
   expect(JSON.stringify(steps)).not.toMatch(/private-|overridden|Secret field/);
@@ -45,7 +45,7 @@ it('never promises a capture with an unusable name or one that would replace a s
   const p = blankProject();
   p.environments[0]!.variables.push({ kind: 'secret', name: 'private-slot' });
   p.requests.push({ ...blankRequest(), address: 'http://localhost/{{wrong name}}' });
-  p.checks = [['wrong name', 'private-slot'].map((value) => ({ kind: 'capture', field: 'private-field', value }))];
+  p.requests[0]!.checks = ['wrong name', 'private-slot'].map((value) => ({ kind: 'capture', field: 'private-field', value }));
   const steps = dependencies(p, 0, [0, 1], new Map(), []);
   expect(steps[0]!.gives).toEqual(['Check capture 1', 'Check capture 2']);
   expect(steps[1]!.needs).toEqual(['Hidden name · missing']);
@@ -108,7 +108,7 @@ it('shows that a skipped producer cannot supply the remaining request, even when
   p.folders = [['Other'], ['Books'], ['Books']];
   p.requests.push({ ...blankRequest(), method: 'POST' }, { ...blankRequest(), address: 'http://localhost/{{book}}' });
   p.environments[0]!.variables.push({ kind: 'plain', name: 'book', value: 'private-stale' });
-  p.checks = [[], [{ kind: 'capture', field: 'id', value: 'book' }]];
+  p.requests[1]!.checks = [{ kind: 'capture', field: 'id', value: 'book' }];
   vi.mocked(sendApi).mockRejectedValueOnce(Error());
   const w = mount(FolderRun, { props: { project: p, selected: 1, environment: 0, secrets: new Map() } });
   try {
@@ -163,9 +163,9 @@ it('refuses generated servers and collisions with environment values, columns or
   expect(() => review()).toThrow(/server address/);
   p.requests[0] = blankRequest();
   expect(() => review({ 'chain.timestamp': 'input' })).toThrow(/different name/);
-  p.checks = [[{ kind: 'capture', field: 'id', value: 'chain.uuid' }]];
+  p.requests[0]!.checks = [{ kind: 'capture', field: 'id', value: 'chain.uuid' }];
   expect(() => review()).toThrow(/different name/);
-  p.checks = [];
+  p.requests[0]!.checks = [];
   p.environments[0]!.variables.push({ kind: 'plain', name: 'chain.uuid', value: 'existing' });
   expect(() => review()).toThrow(/different name/);
   expect(reviewRun(p, 0, [0], [{}], new Map()).hosts).toEqual(['http://127.0.0.1:8080']);

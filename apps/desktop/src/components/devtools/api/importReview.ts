@@ -51,8 +51,8 @@ function differences(project: ApiProject, i: number, source: ApiProject, j: numb
   if ((a.description ?? '') !== (b.description ?? '')) changes.push('notes');
   if (a.timeout !== b.timeout) changes.push('timeout');
   if (JSON.stringify(a.signIn) !== JSON.stringify(b.signIn)) changes.push('sign-in');
-  const local = project.checks?.[i] ?? [],
-    incoming = source.checks?.[j] ?? [];
+  const local = a.checks ?? [],
+    incoming = b.checks ?? [];
   if (
     local.length !== incoming.length ||
     local.some(({ kind, field, value }, k) => {
@@ -84,7 +84,7 @@ export function compareImport(project: ApiProject, source: ApiProject) {
     else if (found.length > 1) detail = 'Repeated in this project.';
     else if (!found.length) {
       added.push(i);
-      const count = source.checks?.[i]?.length ?? 0;
+      const count = source.requests[i]!.checks?.length ?? 0;
       rows.push({ kind: 'Addition', title, path, detail: `New request · ${count} ${count === 1 ? 'check' : 'checks'}` });
       return;
     } else {
@@ -113,7 +113,6 @@ export function compareImport(project: ApiProject, source: ApiProject) {
     ...source,
     requests: added.map((i) => source.requests[i]!),
     folders: added.map((i) => source.folders?.[i] ?? []),
-    checks: added.map((i) => source.checks?.[i] ?? []),
   };
   return {
     rows,

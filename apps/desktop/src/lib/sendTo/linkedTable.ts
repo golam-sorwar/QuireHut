@@ -1,6 +1,5 @@
 import type { OpenedFile } from '@/bindings/OpenedFile';
 import { call } from '@/lib/bridge';
-import { columnName } from '@/components/grid/grid';
 import type { Place } from '@/notes/links/place';
 
 function position(value: string) {
@@ -10,16 +9,18 @@ function position(value: string) {
   const row = Number(match[2]);
   if (col <= 16384 && row <= 5000000) return { row, col };
 }
-export function bounds(cells?: string) {
+/** Where chosen cells begin and how many they are, however many. */
+export function extent(cells?: string) {
   const edges = cells?.split(':');
   if (!edges || edges.length > 2) return;
   const from = position(edges[0]!),
     to = position(edges.at(-1)!);
-  if (!from || !to) return;
-  const height = to.row - from.row + 1,
-    width = to.col - from.col + 1;
-  if (height < 1 || height > 50 || width < 1 || width > 16 || width * height > 200) return;
-  return { row: from.row, column: from.col, width, height };
+  if (!from || !to || to.row < from.row || to.col < from.col) return;
+  return { row: from.row, column: from.col, width: to.col - from.col + 1, height: to.row - from.row + 1 };
+}
+export function bounds(cells?: string) {
+  const area = extent(cells);
+  return area && area.height <= 50 && area.width <= 16 && area.width * area.height <= 200 ? area : undefined;
 }
 export function fits(cells: string | undefined, table: unknown): table is string[][] {
   const area = bounds(cells);
@@ -31,17 +32,6 @@ export function fits(cells: string | undefined, table: unknown): table is string
     new TextEncoder().encode(JSON.stringify(table)).length <= 16384
   );
 }
-export function differences(place: Place, rows: string[][]) {
-  const area = bounds(place.cells);
-  if (!area || !fits(place.cells, rows) || !fits(place.cells, place.table)) throw new Error('Check the linked table size.');
-  return rows.flatMap((row, i) =>
-    row.flatMap((next, j) => {
-      const previous = place.table![i]![j]!;
-      return previous === next ? [] : [{ cell: columnName(area.column + j) + (area.row + i), previous, next }];
-    }),
-  );
-}
-
 // Delimited files use their own name for the sheet. A workbook must have the named sheet;
 // never substitute its first sheet or guess how to read a different text format.
 export function tableSource(place: Place, name: string) {

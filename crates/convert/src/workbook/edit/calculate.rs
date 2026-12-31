@@ -7,18 +7,26 @@ mod functions;
 mod money;
 mod parser;
 mod ranges;
+mod settle;
 mod text;
 use super::formula::{function, number, Action};
 use super::*;
 use crate::{builtin::xlsx::cell_at, workbook::store::Store};
 pub(super) use data::Data;
 use data::Input;
+pub(super) use settle::{settle, Known};
 
 #[derive(Default)]
 struct Values {
     cells: HashMap<Coord, Data>,
     formulas: HashMap<Coord, String>,
     blocked: HashSet<Coord>,
+    /// Formulas that fill several cells, with the first and the last of them.
+    arrays: Vec<(Coord, Coord, String)>,
+    /// The cells that such a formula fills besides its own. They have a value and no formula.
+    filled: HashSet<Coord>,
+    /// There are too many of these cells to know them all.
+    wide: bool,
     hidden: HashSet<usize>,
     last_row: usize,
     last_col: usize,
@@ -50,6 +58,8 @@ pub(super) fn inline_text(n: El) -> String {
 fn read(xml: &str, strings: &[String], late: bool) -> Result<Values> {
     let d = tree(xml)?;
     let mut v = Values::default();
+    let mut filled = shared::listed(d.root_element())?;
+    let mut room = 200_000usize;
     let mut row = 0;
     let mut budget = SIZE;
     let mut max_col = 0;
@@ -64,7 +74,32 @@ fn read(xml: &str, strings: &[String], late: bool) -> Result<Values> {
             max_col = max_col.max(col);
             let pos = (row, col);
             if let Some(f) = c.kid("f") {
-                if f.at("t").is_some_and(|t| t != "normal") || f.text().is_none() {
+                if let Some(text) = filled.remove(&pos) {
+                    v.formulas.insert(pos, text);
+                } else if matches!(f.at("t"), Some("array" | "dataTable")) {
+                    let [a, b, c, d] = f.at("ref").and_then(crate::builtin::xlsx::area).ok_or_else(bad)?;
+                    let text = f.words();
+                    if (a, b, c, d) == (row - 1, col - 1, row - 1, col - 1)
+                        && f.at("t") == Some("array")
+                        && !text.is_empty()
+                    {
+                        v.formulas.insert(pos, text);
+                    } else {
+                        v.blocked.insert(pos);
+                        match room.checked_sub((c - a + 1).saturating_mul(d - b + 1)) {
+                            Some(left) => {
+                                room = left;
+                                v.filled
+                                    .extend((a..=c).flat_map(|r| (b..=d).map(move |c| (r + 1, c + 1))));
+                                v.filled.remove(&pos);
+                                if f.at("t") == Some("array") && !text.is_empty() {
+                                    v.arrays.push((pos, (c + 1, d + 1), text));
+                                }
+                            }
+                            None => v.wide = true,
+                        }
+                    }
+                } else if f.at("t").is_some_and(|t| t != "normal") || f.text().is_none() {
                     v.blocked.insert(pos);
                 } else {
                     v.formulas.insert(pos, f.words());
@@ -94,6 +129,7 @@ fn read(xml: &str, strings: &[String], late: bool) -> Result<Values> {
             }
         }
     }
+    v.blocked.extend(&v.filled);
     v.last_row = row;
     v.last_col = max_col;
     Ok(v)
@@ -114,6 +150,10 @@ struct Page<'a> {
     spills: BTreeMap<Coord, Coord>,
     children: HashMap<Coord, Data>,
     rewritten: Option<&'a HashSet<Coord>>,
+    /// Every formula is checked alone, against the saved results of all other cells.
+    saved: bool,
+    /// Results of all sheets that are certain already.
+    settled: Option<&'a HashMap<String, HashMap<Coord, Data>>>,
 }
 impl<'a> Page<'a> {
     fn new(
@@ -140,6 +180,8 @@ impl<'a> Page<'a> {
             spills: BTreeMap::new(),
             children: HashMap::new(),
             rewritten: None,
+            saved: false,
+            settled: None,
         }
     }
     fn last_row(&self) -> usize {
@@ -230,14 +272,32 @@ impl<'a> Page<'a> {
     }
     fn typed_cell(&mut self, sheet: &str, at: Coord) -> Result<Data> {
         self.remaining = self.remaining.checked_sub(1).ok_or_else(large)?;
+        let certain = |name: &str| self.settled.and_then(|s| s.get(&name.to_ascii_lowercase())?.get(&at));
         if !self.local(sheet) {
             let v = self.other.get(&sheet.to_ascii_lowercase()).ok_or_else(bad)?;
-            if v.blocked.contains(&at) || v.formulas.contains_key(&at) {
+            if let Some(v) = certain(sheet) {
+                return Ok(v.clone());
+            }
+            if (v.blocked.contains(&at) || v.formulas.contains_key(&at)) && !(self.saved && v.cells.contains_key(&at)) {
                 return Err(bad());
             }
             return Ok(v.cells.get(&at).cloned().unwrap_or(Data::Empty));
         }
-        if let Some(v) = self.computed.get(&at).or_else(|| self.children.get(&at)) {
+        if self.saved && !self.visiting.is_empty() {
+            let formula = self.values.blocked.contains(&at) || self.values.formulas.contains_key(&at);
+            let saved = self.values.cells.get(&at).cloned();
+            return if formula {
+                saved.ok_or_else(bad)
+            } else {
+                Ok(saved.unwrap_or(Data::Empty))
+            };
+        }
+        if let Some(v) = self
+            .computed
+            .get(&at)
+            .or_else(|| self.children.get(&at))
+            .or_else(|| certain(self.name))
+        {
             return Ok(v.clone());
         }
         let e = self.edits.get(&at);
@@ -387,17 +447,28 @@ pub(super) struct Report {
     pub reply: Value,
 }
 fn run_page(mut page: Page<'_>) -> Result<Report> {
+    let mut kept = Vec::new();
     for (pos, e) in page.edits {
-        if e.kind.is_some() {
-            page.typed_cell("", *pos)?;
+        if e.kind.is_none() {
+            continue;
+        }
+        if let Err(err) = page.typed_cell("", *pos) {
+            let Some((kind, value)) = e.earlier.as_ref().filter(|_| e.kind.as_deref() == Some("formula")) else {
+                return Err(err);
+            };
+            let saved = match value.as_str() {
+                "" => Data::Text(String::new()),
+                value => Data::raw(kind, value, page.late)?,
+            };
+            page.computed.insert(*pos, saved);
+            kept.push(*pos);
         }
     }
     let mut total = 0;
-    let mut pending = page.values.blocked.len();
-    let mut marked: Vec<_> = page
-        .values
-        .blocked
+    let mut pending = page.values.blocked.difference(&page.values.filled).count() + kept.len();
+    let mut marked: Vec<_> = kept
         .iter()
+        .chain(page.values.blocked.difference(&page.values.filled))
         .take(1000)
         .map(|pos| json!({"row":pos.0,"column":pos.1,"reason":"Kept the saved result. Check this formula in Excel."}))
         .collect();
@@ -478,6 +549,10 @@ fn block(values: &mut Values, rejected: HashSet<Coord>) {
         values.blocked.insert(at);
     }
 }
+/// What the names stand for in the whole workbook, or on one sheet.
+pub(super) fn names(index: &str, sheet: Option<&str>) -> Result<HashMap<String, String>> {
+    Ok(super::super::excel::names_on(tree(index)?.root_element(), sheet))
+}
 pub(super) fn evaluate(
     book: &mut Book,
     name: &str,
@@ -491,20 +566,7 @@ pub(super) fn evaluate(
     let strings = import_strings(book)?;
     let mut values = read(src, &strings, book.late)?;
     let mut other = HashMap::new();
-    let mut names = HashMap::new();
-    let d = tree(index)?;
-    if let Some(defined) = d.root_element().kid("definedNames") {
-        for n in defined.kids("definedName") {
-            let Some(label) = n.at("name") else { continue };
-            if n.at("localSheetId").is_none()
-                && !matches!(n.at("hidden"), Some("1" | "true"))
-                && label.len() <= 256
-                && n.text().is_some_and(|s| s.len() <= 256)
-            {
-                names.insert(label.to_ascii_uppercase(), n.words());
-            }
-        }
-    }
+    let names = names(index, Some(name))?;
     if !names.is_empty()
         || values.formulas.values().any(|f| f.contains('!'))
         || edits
@@ -540,6 +602,8 @@ pub(super) fn evaluate(
                     if kind == "formula" {
                         target.blocked.insert(*at);
                     } else {
+                        target.formulas.remove(at);
+                        target.blocked.remove(at);
                         target.cells.insert(*at, Data::raw(kind, &e.value, book.late)?);
                     }
                 }

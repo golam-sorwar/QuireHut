@@ -2,6 +2,7 @@ import type { ApiCheck } from '@/bindings/ApiCheck';
 import type { ApiField } from '@/bindings/ApiField';
 import type { ApiEnvironment } from '@/bindings/ApiEnvironment';
 import type { ApiProject } from '@/bindings/ApiProject';
+import type { ApiRequest } from '@/bindings/ApiRequest';
 import { call } from '@/lib/bridge';
 import { isSecretEnvValue, MASKED_SECRET } from '@/lib/devtools';
 import { compactJson } from '@/lib/exact_json';
@@ -48,10 +49,18 @@ export const kinds = {
   capture: 'Use this value later',
 };
 
-export function checksFor(project: ApiProject, index: number) {
-  project.checks ??= [];
-  while (project.checks.length <= index) project.checks.push([]);
-  return project.checks[index]!;
+/** The checks of a request, to add to. They belong to the request itself, so they go wherever it goes. */
+export function checksOf(request: ApiRequest) {
+  // The value of `??=` is the bare new list, and nothing notices what is put into that. Read it back through the request.
+  request.checks ??= [];
+  return request.checks;
+}
+
+/** Checks of an older project that belong to no request. They stay in the file until a person decides. */
+export const strayChecks = (project: ApiProject) => (project.checks ?? []).flat();
+export function strayWords(project: ApiProject) {
+  const count = strayChecks(project).length;
+  return count ? `${count} ${count === 1 ? 'check belongs' : 'checks belong'} to no request` : '';
 }
 
 export function readReply(response: Reply) {

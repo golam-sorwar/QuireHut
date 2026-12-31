@@ -1,46 +1,87 @@
 import { columnName } from '@/components/grid/grid';
-import { numericValue, type ReadCells } from './audit';
 import { area } from './figure';
 import { references } from './functions';
 import type { SheetTab } from './tabs';
 
-type Input = { text: string; target?: string; local: boolean; box: NonNullable<ReturnType<typeof area>> };
+type Input = {
+  text: string;
+  /** Where a click leads. */
+  target?: string;
+  /** The name of the sheet in the file, by which its cells are read. */
+  source?: string;
+  local: boolean;
+  box: NonNullable<ReturnType<typeof area>>;
+};
 
 export const sheetTarget = (sheet: string, cell: string) => `'${sheet.replaceAll("'", "''")}'!${cell}`;
 
-export interface DependentPage {
+/** A place in the search: a sheet by its number, and how many of its formulas are done. */
+interface Place {
+  sheet: number;
+  after: number;
+}
+export interface UsesPage {
+  hits: string[];
+  /** The name of the sheet in the file. */
+  sheet: string;
   checked: number;
   total: number;
-  hits: string[];
   skipped: number;
-  limited: boolean;
+  /** The sheet has more formulas than are looked at. */
+  limited?: boolean;
+  unread?: boolean;
+  sheets: number;
+  next: Place | null;
 }
-export type Scan = (params: { dependentOf: string; after: number }) => Promise<DependentPage | undefined>;
+export type Scan = (params: { uses: Place & { address: string } }) => Promise<UsesPage | undefined>;
+/** Links that are kept. All others are counted. */
+const LINKS = 500;
 
-/** Keep just the first links. Only one short worker request can outlive a cancellation. */
-export async function dependents(dependentOf: string, scan: Scan, progress: (checked: number) => boolean) {
-  const hits: string[] = [];
-  let after = 0,
-    skipped = 0,
-    total: number | undefined;
-  for (let batch = 1; ; batch++) {
-    const page = await scan({ dependentOf, after });
-    if (!progress(page?.checked ?? after)) return;
-    if (
-      !page ||
-      !Number.isSafeInteger(page.checked) ||
-      page.checked <= after ||
-      page.checked > page.total ||
-      (total !== undefined && page.total !== total)
-    )
-      throw Error('The view changed. Check this cell again.');
-    total = page.total;
-    after = page.checked;
-    skipped += page.skipped;
-    const overflow = hits.length + page.hits.length > 100;
-    hits.push(...page.hits.slice(0, 100 - hits.length));
-    if (after === total || page.limited || hits.length === 100 || batch === 256)
-      return { hits, checked: after, total, skipped, limited: overflow || after < total };
+export interface Uses {
+  sheets: { name: string; hits: string[]; count: number }[];
+  /** Formulas looked at, matches, and formulas that could not be read. */
+  checked: number;
+  count: number;
+  shown: number;
+  skipped: number;
+  limited: string[];
+  unread: string[];
+}
+/** Asks for every sheet in short steps. Only one short request can outlive a cancellation. */
+export async function dependents(
+  address: string,
+  scan: Scan,
+  progress: (now: { checked: number; sheet: number; sheets: number }) => boolean,
+): Promise<Uses | undefined> {
+  const all: Uses = { sheets: [], checked: 0, count: 0, shown: 0, skipped: 0, limited: [], unread: [] };
+  let before = 0;
+  for (let at: Place = { sheet: 0, after: 0 }; ;) {
+    const page = await scan({ uses: { address, ...at } });
+    if (!progress({ checked: before + (page?.checked ?? at.after), sheet: at.sheet + 1, sheets: page?.sheets ?? 0 })) return;
+    const next = page?.next;
+    const same = next?.sheet === at.sheet;
+    if (!page || (next && !(same ? next.after > at.after : next.sheet === at.sheet + 1)))
+      throw Error('The workbook changed. Check this cell again.');
+    all.skipped += page.skipped;
+    all.count += page.hits.length;
+    if (page.hits.length) {
+      let own = all.sheets.find((s) => s.name === page.sheet);
+      if (!own) all.sheets.push((own = { name: page.sheet, hits: [], count: 0 }));
+      const kept = page.hits.slice(0, LINKS - all.shown);
+      own.hits.push(...kept);
+      own.count += page.hits.length;
+      all.shown += kept.length;
+    }
+    if (!same) {
+      before += page.checked;
+      if (page.limited) all.limited.push(page.sheet);
+      if (page.unread) all.unread.push(page.sheet);
+    }
+    if (!next) {
+      all.checked = before;
+      return all;
+    }
+    at = next;
   }
 }
 
@@ -61,64 +102,66 @@ export function precedents(formula: string, sheet: string, tabs: SheetTab[]) {
     if (!box) return;
     const tab = tabs.find((t) => t.name.toLowerCase() === name.toLowerCase());
     const first = columnName(box.firstColumn) + box.firstRow;
-    const target = tab?.source && !tab.removed && !tab.hidden ? sheetTarget(tab.name, first) : undefined;
-    inputs.set(text, { text, box, target, local: !!target && name.toLowerCase() === sheet.toLowerCase() });
+    const source = tab?.removed ? undefined : tab?.source;
+    const target = tab && source ? sheetTarget(tab.name, first) : undefined;
+    inputs.set(text, { text, box, target, source, local: !!target && name.toLowerCase() === sheet.toLowerCase() });
   }
   return { parts, inputs: [...inputs.values()] };
 }
 
 type Trace = NonNullable<ReturnType<typeof precedents>>;
-type Position = (source: number) => Promise<number | null | undefined>;
+/** Cells of any sheet by their addresses in the file, each with its kind, its value and whether that is unconfirmed. */
+export type ReadInputs = (
+  inputs: { sheet: string; area: [number, number, number, number] }[],
+) => Promise<{ values: [string, string, boolean][][] } | undefined>;
+const INPUTS = 500;
 
-/** Read only named cells. In a sorted or filtered view, adjacent source rows need not be adjacent here. */
-export async function traceInputs(
-  inputs: Input[],
-  columns: number[],
-  position: Position,
-  read: ReadCells,
-  current: () => boolean,
-) {
-  const needed = new Map<number, Set<number>>();
+function numericValue(kind: string, raw: string) {
+  if (kind !== 'number' || raw.length > 128 || !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(raw.trim())) return;
+  const n = Number(raw);
+  if (Number.isFinite(n)) return n;
+}
+export const numberOf = (cell: { kind: string; raw: string }) => numericValue(cell.kind, cell.raw);
+
+/** Reads the named cells as they are in the workbook, also those that are hidden or on other sheets. */
+export async function traceInputs(inputs: Input[], read: ReadInputs) {
   let count = 0;
-  for (const { box, local } of inputs) {
-    if (!local) throw Error('Steps need visible inputs on this sheet.');
+  const wanted = inputs.map(({ box, source, text }) => {
+    if (!source) throw Error(`${text} is on a sheet that is not in this workbook.`);
     count += (box.lastRow - box.firstRow + 1) * (box.lastColumn - box.firstColumn + 1);
-    if (count > 64) throw Error('Steps are available for up to 64 input cells.');
-    for (let r = box.firstRow; r <= box.lastRow; r++) {
-      const row = needed.get(r) ?? new Set<number>();
-      for (let c = box.firstColumn; c <= box.lastColumn; c++) row.add(c);
-      needed.set(r, row);
-    }
-  }
-  const numbers = new Map<string, number>();
-  for (const [source, cols] of needed) {
-    const visible = [...cols].map((c) => columns.indexOf(c) + 1);
-    const row = await position(source);
-    if (!current()) return;
-    if (!row || visible.includes(0)) throw Error('An input is hidden, filtered out or outside this view.');
-    const data = await read([row], visible);
-    if (!current()) return;
-    const line = data?.[0];
-    if (line?.row !== row || line.source !== source || line.cells?.length !== cols.size || line.styles.length !== cols.size)
-      throw Error('The view changed. Select the formula again.');
-    for (const [i, column] of [...cols].entries()) {
-      const at = columnName(column) + source;
-      const [kind, raw] = line.cells[i]!;
-      const n = numericValue(kind, raw);
-      if (line.styles[i]?.[2] || n === undefined) throw Error(`${at} needs a confirmed number to show steps.`);
-      numbers.set(at, n);
-    }
-  }
+    if (count > INPUTS) throw Error(`Steps are available for up to ${INPUTS} input cells.`);
+    return {
+      sheet: source,
+      area: [box.firstRow, box.firstColumn, box.lastRow, box.lastColumn] as [number, number, number, number],
+    };
+  });
   const values = new Map<string, number[]>();
-  for (const { text, box } of inputs) {
-    const cells: number[] = [];
-    for (let r = box.firstRow; r <= box.lastRow; r++)
-      for (let c = box.firstColumn; c <= box.lastColumn; c++) cells.push(numbers.get(columnName(c) + r)!);
-    values.set(text, cells);
+  if (!wanted.length) return values;
+  const found = await read(wanted);
+  if (found?.values.length !== inputs.length) throw Error('The workbook changed. Select the formula again.');
+  for (const [i, { text, box }] of inputs.entries()) {
+    const cells = found.values[i]!,
+      wide = box.lastColumn - box.firstColumn + 1;
+    if (cells.length !== wide * (box.lastRow - box.firstRow + 1)) throw Error('The workbook changed. Select the formula again.');
+    const numbers = cells.flatMap(([kind, raw, doubtful], j) => {
+      // Functions leave out the empty cells of a range.
+      if (!raw && !doubtful && cells.length > 1 && kind === 'text') return [];
+      const n = numericValue(kind, raw);
+      if (doubtful || n === undefined) {
+        const at = columnName(box.firstColumn + (j % wide)) + (box.firstRow + Math.floor(j / wide));
+        const bang = text.lastIndexOf('!');
+        throw Error(`${text.slice(0, bang + 1)}${at} needs a confirmed number to show steps.`);
+      }
+      return [n];
+    });
+    values.set(text, numbers);
   }
   return values;
 }
 
+/** A long list of numbers with its middle left out. */
+const listed = (ns: number[]) =>
+  ns.length > 40 ? `${ns.slice(0, 20).join(', ')}, … ${ns.length - 21} more …, ${ns.at(-1)}` : ns.join(', ');
 /** Explain a small numeric subset, never run formula text or replace the workbook's result. */
 export function steps(trace: Trace, values: Map<string, number[]>, expected: number) {
   const unsupported = Error('Steps support numbers, +, −, ×, ÷, parentheses, SUM, MIN, MAX, AVERAGE and COUNT.');
@@ -129,7 +172,7 @@ export function steps(trace: Trace, values: Map<string, number[]>, expected: num
       const ns = values.get(text);
       if (!ns) throw unsupported;
       tokens.push(ns);
-      lines.push(`${text} = ${ns.join(', ')}`);
+      lines.push(`${text} = ${ns.length ? listed(ns) : 'no numbers'}`);
     } else {
       const part = i === 0 ? text.slice(1) : text;
       tokens.push(...(part.toUpperCase().match(/(?:\d+\.?\d*|\.\d+)(?:E[+-]?\d+)?|[A-Z]+|\S/g) ?? []));
@@ -157,7 +200,7 @@ export function steps(trace: Trace, values: Map<string, number[]>, expected: num
     const args: number[] = [];
     for (;;) {
       const next = tokens[at];
-      if (Array.isArray(next) && next.length > 1) {
+      if (Array.isArray(next) && next.length !== 1) {
         args.push(...next);
         at++;
       } else args.push(expression());
@@ -176,7 +219,7 @@ export function steps(trace: Trace, values: Map<string, number[]>, expected: num
             : t === 'COUNT'
               ? args.length
               : sum / args.length;
-    return record(`${t}(${args.join(', ')})`, n);
+    return record(`${t}(${listed(args)})`, n);
   }
   function product() {
     let n = atom();

@@ -113,11 +113,11 @@ Choose the Debian package for Ubuntu 24.04 or Debian 13 and later. On other rece
 
 ### Browser and Writing Assistant
 
-Browser Reader Mode is available on Linux, Mac and Windows. New profiles start with Browser off; enable it in **Settings → Manage Features** to show it in **All tools**. Your saved enabled or off choice carries over across updates, and disabling removes it from **All tools** while keeping saved data.
+Browser Reader Mode is available on Linux, Mac and Windows. New profiles start with Browser off; enable it in **Settings → Manage Features** to show it in **All tools**. Your saved enabled or off choice carries over across updates. Versions 1.3.2 and 1.4.0 turned Browser off, so you may need to turn it on again. Disabling removes it from **All tools** while keeping saved data.
 
 Enable **Writing Assistant** in **Settings → Manage Features** to rewrite text in Markdown Studio on this computer. Browser drafts and the optional local Ollama action also require **Browser** to be enabled. Interactive sites and local projects still require the Linux preview build.
 
-In a trial build, **Keep unfinished work** can retain one Browser draft. Check its recovery message or send it to Markdown Studio and save it. Website edits and temporary sign-ins are not recovered. Browser close review also applies before quitting, disabling Browser or resetting features; **Keep open** and **Send to Studio** cancel that action.
+**Keep unfinished work** can retain one Browser draft. Check its recovery message or send it to Markdown Studio and save it. Website edits and temporary sign-ins are not recovered. Browser close review also applies before quitting, disabling Browser or resetting features; **Keep open** and **Send to Studio** cancel that action.
 
 ## First steps
 

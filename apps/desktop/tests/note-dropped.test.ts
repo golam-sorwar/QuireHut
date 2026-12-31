@@ -7,6 +7,7 @@ const call = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/bridge', async (real) => ({ ...(await real<object>()), call }));
 const { AppError } = await import('@/lib/bridge');
 const { dropped } = await import('@/lib/store');
+const { decodeLink } = await import('@/notes/links/place');
 const { useDropped, usualWay } = await import('@/notes/write/dropped');
 const file = (name: string, handle: string | null = name) => ({ name, handle, bytes: 1 }) as unknown as OpenedFile;
 afterEach(() => {
@@ -68,6 +69,21 @@ describe('a file with words', () => {
     );
   });
   afterEach(() => scope.stop());
+
+  it('copies a file into the notebook when asked, without keeping a link to the original', async () => {
+    call.mockImplementation(async (_: string, args: { ask?: { act: string } }) =>
+      args.ask?.act === 'keepAttachment' ? 'attachments/Plan.docx' : null,
+    );
+    dropped.value!([file('Plan.docx')]);
+    files.pick('copy', false);
+    await done;
+    const place = decodeLink(link.mock.calls[0]![0])!;
+    expect(place).toMatchObject({ name: 'Plan.docx', copy: 'attachments/Plan.docx' });
+    expect(call).not.toHaveBeenCalledWith('linkFile', expect.anything());
+    expect(said).not.toHaveBeenCalled();
+    for (const copy of ['attachments/../a.txt', 'attachments/.a', 'attachments/a/b', '/etc/hosts', 'attachments/a\\b'])
+      expect(decodeLink(JSON.stringify({ version: 1, ...place, copy }))).toBeUndefined();
+  });
 
   it('waits for an answer, puts its content in and says what is missing', async () => {
     dropped.value!([file('Plan.docx')]);

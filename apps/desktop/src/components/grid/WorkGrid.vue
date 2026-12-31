@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue';
 import { copyText } from '@/lib/clipboard';
-import { modals, useVisible } from '@/lib/shortcuts';
+import { label as keyLabel, mac, modals, useVisible } from '@/lib/shortcuts';
+import AppIcon from '@/components/AppIcon.vue';
+import type { WorkAction } from '@/components/work/action';
 import {
   AUTO_FIT_COLUMNS,
   AUTO_FIT_ROWS,
@@ -38,7 +40,7 @@ const props = withDefaults(
     zoom?: number;
     /** What lies on the cells. The grid scrolls far enough to reach all of it. */
     floats?: readonly (Spot & { width: number; height: number })[];
-    menu?: readonly { label: string; run: () => void }[];
+    menu?: readonly WorkAction[];
     /** Room that the heading of each row keeps for its `rail`, in pixels. */
     rail?: number;
   }>(),
@@ -482,13 +484,29 @@ function key(event: KeyboardEvent) {
 
 const menuAt = ref<{ x: number; y: number }>();
 const menuBox = ref<HTMLElement>();
-const actions = computed(() => [
+const actions = computed((): WorkAction[] => [
   ...(props.menu ?? []),
-  { label: 'Copy', run: requestCopy },
-  { label: props.nextFilled ? 'Fit column to loaded rows' : 'Fit column to content', run: () => fit(active.value.c) },
-  { label: 'Select row', run: () => select(active.value.r, 0) },
-  { label: 'Select column', run: () => select(0, active.value.c) },
-  { label: 'Select all', run: () => select(0, 0) },
+  { label: 'Copy', icon: 'copy', keys: keyLabel('Mod+C'), divide: true, run: requestCopy },
+  {
+    label: props.nextFilled ? 'Fit column to loaded rows' : 'Fit column to content',
+    icon: 'spread-x',
+    run: () => fit(active.value.c),
+  },
+  {
+    label: 'Select row',
+    icon: 'edge-middle',
+    keys: keyLabel('Shift+Space'),
+    divide: true,
+    run: () => select(active.value.r, 0),
+  },
+  // A Mac keeps Control and Space, and Command and Space, for itself.
+  {
+    label: 'Select column',
+    icon: 'edge-centre',
+    ...(mac ? {} : { keys: 'Ctrl+Space' }),
+    run: () => select(0, active.value.c),
+  },
+  { label: 'Select all', icon: 'grid', keys: keyLabel('Mod+A'), run: () => select(0, 0) },
 ]);
 async function showMenu(x: number, y: number) {
   if (!populated.value) return;
@@ -761,19 +779,24 @@ function move(e: PointerEvent) {
           :style="{ left: menuAt.x + 'px', top: menuAt.y + 'px' }"
           @keydown.stop="menuKey"
         >
-          <button
-            v-for="item in actions"
-            :key="item.label"
-            role="menuitem"
-            type="button"
-            tabindex="-1"
-            @click="
-              closeMenu();
-              item.run();
-            "
-          >
-            {{ item.label }}
-          </button>
+          <template v-for="(item, i) in actions" :key="item.label">
+            <hr v-if="item.divide && i" />
+            <button
+              role="menuitem"
+              type="button"
+              tabindex="-1"
+              :aria-label="item.label"
+              :aria-describedby="item.keys ? `${id}-key-${i}` : undefined"
+              @click="
+                closeMenu();
+                item.run();
+              "
+            >
+              <span class="mark"><AppIcon v-if="item.icon" :name="item.icon" :size="18" /></span>
+              <span class="words">{{ item.label }}</span>
+              <kbd v-if="item.keys" :id="`${id}-key-${i}`">{{ item.keys }}</kbd>
+            </button>
+          </template>
         </div>
         <span :id="id + '-help'" class="sr"
           >Arrows move. Hold Shift to select. Shift and Space selects a row, Control and Space a column. Alt and left or right
@@ -987,11 +1010,36 @@ function move(e: PointerEvent) {
   box-shadow: var(--shadow-2);
   padding: 4px;
 }
+.grid-menu hr {
+  width: 100%;
+  margin: 4px 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+}
+.grid-menu .mark {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+}
+.grid-menu .words {
+  flex: 1;
+}
+.grid-menu kbd {
+  margin-left: 16px;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+}
 .grid-menu button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
   background: transparent;
   color: var(--ink);
   text-align: left;
-  padding: 8px 12px;
+  padding: 4px 12px 4px 8px;
   border: 0;
   border-radius: var(--r-s);
   font-size: 13px;

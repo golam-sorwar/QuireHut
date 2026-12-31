@@ -16,6 +16,8 @@ import { documents, isDocument } from '@/documents/kinds';
 import { incoming } from '@/words/inbox';
 import { usePlace } from '@/notes/jump';
 import { templates, type Template } from '@/words/templates';
+import { forget as forgetKept, fresh, readShelf, shelf as kept, shelfProblem, type Kept } from '@/words/shelf';
+import ModalDialog from '@/components/ModalDialog.vue';
 import ImportText from '@/words/ImportText.vue';
 import Shown from '@/words/Shown.vue';
 import { rememberCover, covers } from '@/documents/preview';
@@ -53,6 +55,7 @@ function putAside() {
   }
   written.value = useSent.value = false;
   void refreshHistory();
+  void readShelf();
 }
 function refuse(reason: string) {
   written.value = false;
@@ -72,6 +75,13 @@ const starts: readonly Template[] = [
   { name: 'Blank page', about: 'An empty document', make: () => [{ text: '', locked: false }] },
   ...templates,
 ];
+const own = computed(() => kept.value.filter((k) => k.kind === 'template'));
+const removing = ref<Kept>();
+async function removeKept() {
+  const item = removing.value;
+  removing.value = undefined;
+  if (item) await forgetKept(item.id).catch(report);
+}
 const query = ref(''),
   saving = ref(false);
 const recent = computed(() =>
@@ -125,7 +135,11 @@ function stop() {
   problem.value = { title: 'Preview cancelled', next: 'Your file is unchanged. Open the preview again when you’re ready.' };
   void call('officePreview', { ask: { act: 'cancel', handle: source.value.handle } }).catch(report);
 }
-onMounted(() => (!source.value ? refreshHistory() : editing.value ? undefined : load()));
+onMounted(() => {
+  if (source.value) return editing.value ? undefined : load();
+  if (!editing.value) void readShelf();
+  return refreshHistory();
+});
 // A link from a note names a page, and only the reader has pages.
 usePlace(
   () => source.value?.handle,
@@ -209,6 +223,20 @@ const similar = computed(() => warnings.value.some((w) => w.code === 'fonts-miss
           <strong>{{ t.name }}</strong><small>{{ t.about }}</small>
         </button>
       </div>
+      <template v-if="own.length || shelfProblem">
+        <h2 class="own">Your templates</h2>
+        <p v-if="shelfProblem" role="alert">{{ shelfProblem }}</p>
+        <div class="cards">
+          <div v-for="k of own" :key="k.id" class="mine">
+            <button type="button" class="start" @click="begin({ name: k.name, about: '', make: () => fresh(k) })">
+              <strong class="clip" dir="auto">{{ k.name }}</strong><small>Your template</small>
+            </button>
+            <button type="button" class="icon-btn" :aria-label="'Remove template ' + k.name" title="Remove" @click="removing = k">
+              <AppIcon name="close" :size="16" />
+            </button>
+          </div>
+        </div>
+      </template>
     </div>
     <div class="shelf" ref="shelf" tabindex="-1">
       <div class="row">
@@ -255,6 +283,16 @@ const similar = computed(() => warnings.value.some((w) => w.code === 'fonts-miss
         <p v-if="!settings.keepRecents">Recent files are turned off in Settings.</p>
       </div>
     </div>
+    <ModalDialog v-if="removing" title="Remove this template?" @close="removing = undefined">
+      <p>
+        <strong>{{ removing.name }}</strong>
+      </p>
+      <p>Documents that were made from it stay as they are.</p>
+      <div class="row">
+        <button type="button" class="btn" @click="removing = undefined">Keep it</button>
+        <button type="button" class="btn danger" @click="removeKept">Remove</button>
+      </div>
+    </ModalDialog>
   </section>
   <div v-else-if="source && !reader" v-show="!editing" class="blank" role="status">
     <h1>{{ source.name }}</h1>
@@ -347,6 +385,23 @@ const similar = computed(() => warnings.value.some((w) => w.code === 'fonts-miss
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: 12px;
+}
+.own {
+  margin-top: 16px;
+}
+.mine {
+  position: relative;
+  min-width: 0;
+}
+.mine .start {
+  width: 100%;
+  height: 100%;
+  padding-right: 40px;
+}
+.mine .icon-btn {
+  position: absolute;
+  top: 4px;
+  right: 4px;
 }
 .start:hover {
   border-color: var(--accent);

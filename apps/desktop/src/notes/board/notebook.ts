@@ -1,4 +1,4 @@
-import { onBeforeUnmount, onMounted, ref, shallowRef } from 'vue';
+import { onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
 import type { NoteFile } from '@/bindings/NoteFile';
 import type { Reminder } from '@/bindings/Reminder';
 import { call } from '@/lib/bridge';
@@ -19,6 +19,9 @@ import {
   type Entry,
   type TaskEdit,
 } from './tasks';
+
+/** The broker looks at the files and tells of each change. This is only for folders that it cannot look through. */
+const SELDOM = 5 * 60_000;
 
 interface Way {
   undoing?: boolean;
@@ -105,13 +108,25 @@ export function useTasks(listed: (book: NoteList) => void) {
       if (mine === sequence) loading.value = false;
     }
   }
+  /** Something changed while these tasks could not be read again. */
+  let late = false;
   function external() {
-    if (visible.value && !document.hidden) void refresh();
+    if (!visible.value || document.hidden || busy.value || loading.value) late = true;
+    else {
+      late = false;
+      void refresh();
+    }
   }
+  function catchUp() {
+    if (late) external();
+  }
+  watch([visible, busy, loading], catchUp);
   onMounted(() => {
     void refresh();
-    refreshTimer = window.setInterval(external, 12000);
+    refreshTimer = window.setInterval(external, SELDOM);
     window.addEventListener('focus', external);
+    window.addEventListener('notebook-changed', external);
+    document.addEventListener('visibilitychange', catchUp);
   });
   onBeforeUnmount(() => {
     active = false;
@@ -119,6 +134,8 @@ export function useTasks(listed: (book: NoteList) => void) {
     window.clearInterval(refreshTimer);
     window.clearTimeout(undoTimer);
     window.removeEventListener('focus', external);
+    window.removeEventListener('notebook-changed', external);
+    document.removeEventListener('visibilitychange', catchUp);
   });
 
   /** Gives the saved note. */

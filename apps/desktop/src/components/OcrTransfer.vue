@@ -5,7 +5,7 @@ import type { OpenedFile } from '@/bindings/OpenedFile';
 import SendTo from '@/components/work/SendTo.vue';
 import { textOf } from '@/lib/capture';
 import { tableFromPdf } from '@/lib/data';
-import { reviewTable } from '@/lib/review';
+import { lineText, scanLines, scanTable, tableRange } from '@/lib/sendTo/scanTable';
 import { activeId, sourceProblem } from '@/lib/store';
 import { asWritten } from '@/spreadsheet/starting';
 import { incomingLines } from '@/words/clean';
@@ -15,7 +15,29 @@ const mode = ref<'text' | 'table'>('text'),
   numeric = ref<number[]>([]),
   approved = ref(false);
 const text = computed(() => textOf(props.page));
-const rows = computed(() => (mode.value === 'table' ? reviewTable(props.page) : undefined));
+const lines = computed(() => (mode.value === 'table' ? scanLines(props.page) : undefined) ?? []);
+const names = computed(() => lines.value.map((line, i) => `${i + 1} · ${lineText(line).slice(0, 60) || 'Empty'}`));
+const first = ref(0),
+  last = ref(0);
+// A corrected word can change its line, but the lines a person chose stay chosen as long as they are the same ones.
+watch(
+  [mode, () => lines.value.length],
+  () => {
+    ({ first: first.value, last: last.value } = tableRange(lines.value));
+  },
+  { flush: 'sync' },
+);
+const rows = computed(() => (mode.value === 'table' ? scanTable(lines.value.slice(first.value, last.value + 1)) : undefined));
+const outside = computed(() =>
+  lines.value
+    .filter((_, i) => i < first.value || i > last.value)
+    .map(lineText)
+    .filter(Boolean),
+);
+watch(
+  () => rows.value?.[0]?.length,
+  () => (numeric.value = []),
+);
 const kinds = computed(() => {
   const cells = rows.value;
   if (!cells) return [];
@@ -31,12 +53,12 @@ const problem = computed(() => {
   if (props.pending) return 'Confirm the change to this word first.';
   if (props.uncertain) return 'Confirm each uncertain word before sending.';
   if (mode.value === 'table' && !rows.value)
-    return 'Use text instead. A table needs a heading and data lines with the same number of cells. It can hold up to 100 rows, 16 columns and 1,000 short cells.';
+    return 'Choose the lines of the table, or use text instead. A table needs a heading and at least one more line. It can hold up to 100 rows, 16 columns and 1,000 short cells.';
   if (mode.value === 'text' && incomingLines(text.value, 'selection').join('\n') !== text.value)
     return 'This page can’t be copied as plain text without losing content.';
   return sourceProblem(props.file);
 });
-watch([() => props.page, mode, numeric, problem, () => props.file.revision], () => {
+watch([() => props.page, mode, numeric, first, last, problem, () => props.file.revision], () => {
   approved.value = false;
 });
 function checkCopy() {
@@ -82,9 +104,24 @@ function sheet() {
       </select>
     </label>
     <p v-if="mode === 'text'" class="preview scroll" dir="auto" tabindex="0">{{ text }}</p>
-    <template v-else-if="rows">
+    <template v-if="mode === 'table' && lines.length > 1">
+      <label class="field">
+        <span class="label">First line, with the headings</span>
+        <select v-model="first" class="select" aria-label="First line of the table">
+          <option v-for="(name, i) in names" :key="i" :value="i" :disabled="i >= last">{{ name }}</option>
+        </select>
+      </label>
+      <label class="field">
+        <span class="label">Last line</span>
+        <select v-model="last" class="select" aria-label="Last line of the table">
+          <option v-for="(name, i) in names" :key="i" :value="i" :disabled="i <= first">{{ name }}</option>
+        </select>
+      </label>
+      <p v-if="outside.length" class="hint">Not in the table: {{ outside.join(' · ').slice(0, 400) }}</p>
+    </template>
+    <template v-if="rows">
       <p class="hint">
-        One word per cell. The first line gives the headings. In a spreadsheet, cells stay text unless you choose numbers.
+        A new column starts where a gap goes down through all lines. In a spreadsheet, cells stay text unless you choose numbers.
       </p>
       <div class="preview scroll" tabindex="0" role="region" aria-label="Table preview">
         <table>
@@ -130,6 +167,10 @@ function sheet() {
 .copy {
   min-width: 0;
   gap: var(--gap-2);
+}
+/* The names of the lines are long, and WebKit counts the part that does not fit as width of the panel. */
+.select {
+  overflow: hidden;
 }
 .preview {
   max-height: 14rem;

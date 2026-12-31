@@ -29,7 +29,7 @@ const props = defineProps<{
   /** Why it can't be changed, for a paragraph that is only shown. */
   reason: string;
 }>();
-const emit = defineEmits<{ go: [i: number]; drop: [] }>();
+const emit = defineEmits<{ go: [i: number]; drop: []; caption: [] }>();
 const { typeInto, replace, input, paste, span, choose, index: at, draft, blocks } = props.editor;
 const object = computed(() => !!(props.block.table || props.block.picture || props.block.contents));
 const room = inject(roomKey, () => undefined);
@@ -90,7 +90,9 @@ function drawn(next: Block, typed?: { before: string; after: string; place: stri
           :picture="block.picture"
           :data-at="index"
           :disabled="disabled"
+          @focusin="focused"
           @change="(picture, typed) => drawn({ ...block, picture }, typed)"
+          @caption="emit('caption')"
         />
         <ContentsList
           v-else

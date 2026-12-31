@@ -217,4 +217,20 @@ onBeforeUnmount(() => {
 .tool-row :deep(:is(select, input):disabled) {
   opacity: 0.45;
 }
+/* In a low window the row scrolls sideways, and the way to the rest stays in sight. */
+@media (max-height: 420px) {
+  .tool-row:not(.all) :deep(.tool-group) {
+    flex-wrap: nowrap;
+    max-width: none;
+  }
+  .tool-row:not(.all) .more {
+    position: sticky;
+    /* Past the padding of the bar, so that no half tool shows beside it. */
+    right: calc(-1 * var(--gap-2));
+    z-index: 1;
+    min-width: 36px;
+    border-radius: 0;
+    box-shadow: -8px 0 8px var(--sunken);
+  }
+}
 </style>

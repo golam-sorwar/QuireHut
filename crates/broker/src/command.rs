@@ -1067,6 +1067,14 @@ pub enum Command {
     Notebook {
         ask: Box<crate::NotebookAsk>,
     },
+    /// Earlier values of linked data.
+    LinkedData {
+        ask: Box<crate::LinkedDataAsk>,
+    },
+    /// Tabs of the last day of use.
+    LastTabs {
+        ask: crate::LastTabsAsk,
+    },
 }
 
 /// What a comparison under review was made from.
@@ -1148,6 +1156,8 @@ pub enum Event {
         change: MarkdownChange,
     },
     Transfer(TransferStatus),
+    /// Another program changed a file of the open notebook.
+    NotebookChanged,
     /// A local Email Sandbox project changed: `message`, `attempt`, `flags`, `status` or `projects`.
     Mail {
         project: String,
@@ -1194,6 +1204,8 @@ fn workspace_commands_accept_handles_and_reject_paths() {
         ("apiStudio", json!({"act":"open", "handle":"project-id"})),
         ("notebook", json!({"act":"read", "id":"note-id"})),
         ("reminders", json!({"act":"list"})),
+        ("linkedData", json!({"act":"list", "key":"link"})),
+        ("lastTabs", json!({"act":"list", "day":"2027-01-31"})),
     ] {
         let mut command = json!({"do":name, "ask":ask});
         assert!(from_value::<Command>(command.clone()).is_ok());

@@ -2211,6 +2211,29 @@ footer {
     grid-template-columns: minmax(0, 1fr) 284px;
   }
 }
+/* The tools go on in a second row, and the history opens from the edge of the window instead of its button. */
+@media (max-width: 760px) {
+  .studio {
+    grid-template-rows: max-content minmax(0, 1fr) 28px;
+  }
+  .strip {
+    position: relative;
+    z-index: 13;
+    flex-wrap: wrap;
+    min-height: 48px;
+    padding-block: 4px;
+  }
+  .history-wrap {
+    position: static;
+  }
+  .history-menu {
+    top: calc(100% + 4px);
+    right: 8px;
+  }
+  .history-list {
+    max-height: max(96px, 100vh - 210px);
+  }
+}
 /* A very short window, such as at 200% zoom: the panel scrolls as one, or the choices are squeezed away. */
 @media (max-height: 480px) {
   .panel {

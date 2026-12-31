@@ -955,7 +955,7 @@ onUnmounted(() => {
 });
 </script>
 <template>
-  <div class="scan">
+  <div class="scan split">
     <div class="work">
       <header>
         <h1>Scan from a device</h1>

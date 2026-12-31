@@ -1884,7 +1884,7 @@ useShortcuts({
   gap: 5px;
 }
 .jump input {
-  height: 22px;
+  height: 24px;
   padding: 0 4px;
   text-align: center;
   border: 1px solid var(--line);
@@ -1933,9 +1933,13 @@ useShortcuts({
   }
 }
 @media (max-width: 760px) {
+  /* The tools take two rows here. With `auto` the row would keep only their least height, and they would lie on the page. */
   .editor:not(.quiet) {
-    grid-template-rows: auto minmax(100px, 3fr) minmax(100px, 2fr) 32px;
+    grid-template-rows: max-content minmax(100px, 3fr) minmax(100px, 2fr) 32px;
     overflow-y: auto;
+  }
+  .editor > .strip {
+    padding-block: 4px;
   }
   .editor:not(.quiet):not(.norail) {
     grid-template-columns: 148px minmax(0, 1fr);

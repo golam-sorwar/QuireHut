@@ -5,6 +5,7 @@ import { duplicateLibraries } from './size-guard.mjs';
 import { checkBrowserBuild } from './package.mjs';
 import { measureIdle } from '../tests/fixtures/mac-idle.mjs';
 import { downloadInstaller } from './installer-download.mjs';
+import { failAndRetry } from '../tests/fixtures/retry.mjs';
 import { checkBrowserFiles, checkBrowserLaunch, checkProfile, seedBrowserUpgrade } from '../tests/fixtures/upgrade.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
@@ -213,6 +214,7 @@ for (const [format, video, sound] of [
   const codecs = JSON.parse(told).streams.map((s) => s.codec_name);
   assert.deepEqual(codecs, [video, sound].filter(Boolean), `${format} holds ${codecs}`);
 }
+failAndRetry(cli, page, join(work, 'retry'));
 const made = readdirSync(work);
 assert.ok(made.some((f) => f.endsWith('.pdf')) && made.some((f) => f.endsWith('.png')), `missing results: ${made}`);
 assert.ok(readFileSync(page).equals(before), 'the original changed');

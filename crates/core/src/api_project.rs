@@ -1,5 +1,7 @@
 //! Storage checks also run on worker input and on the broker's recovery path.
-use crate::{ApiCheck, ApiField, ApiMockRule, ApiProject, ApiRequest, ApiSignIn, FfError, MockRoute, Result};
+use crate::{
+    ApiCheck, ApiConversation, ApiField, ApiMockRule, ApiProject, ApiRequest, ApiSignIn, FfError, MockRoute, Result,
+};
 
 /// The names and numbers that lead to a value in an answer: `orders.0.id`, or `["a.b"].id` for a name that a dot cannot mark.
 /// Text that is not a complete path in this form is only parted at its dots. A path that is longer than any real one leads
@@ -142,6 +144,34 @@ impl ApiRequest {
     }
 }
 
+/// The first check that holds a credential, by its number.
+fn check(list: &[ApiCheck]) -> Option<String> {
+    let at = list.iter().position(|c| {
+        c.kind != "capture"
+            && (contains_credentials(&c.value)
+                || matches!(c.kind.as_str(), "equals" | "contains" | "header")
+                    && field_steps(&c.field).last().is_some_and(|name| literal(name, &c.value)))
+    })?;
+    Some(format!("check {}", at + 1))
+}
+
+impl ApiConversation {
+    fn credential(&self) -> Option<String> {
+        if address(&self.address) {
+            return Some("address".into());
+        }
+        let has = |text: &Option<String>| text.as_deref().is_some_and(contains_credentials);
+        field("header", &self.headers)
+            .or_else(|| has(&self.query).then(|| "GraphQL query".into()))
+            .or_else(|| has(&self.variables).then(|| "GraphQL variables".into()))
+            .or_else(|| {
+                let at = self.messages.iter().position(|m| contains_credentials(&m.text))?;
+                Some(format!("message {}", at + 1))
+            })
+            .or_else(|| check(&self.checks))
+    }
+}
+
 impl MockRoute {
     fn credential(&self) -> Option<String> {
         if address(&self.path) {
@@ -193,22 +223,43 @@ impl ApiProject {
                 return Some(format!("mock route {}, {at}", i + 1));
             }
         }
-        let unsafe_check = |c: &ApiCheck| {
-            c.kind != "capture"
-                && (contains_credentials(&c.value)
-                    || matches!(c.kind.as_str(), "equals" | "contains" | "header")
-                        && field_steps(&c.field).last().is_some_and(|name| literal(name, &c.value)))
-        };
-        for (i, list) in self.checks.iter().flatten().enumerate() {
-            if let Some(at) = list.iter().position(unsafe_check) {
-                return Some(format!("request {}, check {}", i + 1, at + 1));
+        let own = self.requests.iter().map(|r| r.checks.as_deref().unwrap_or_default());
+        let listed = self.checks.iter().flatten().map(Vec::as_slice);
+        for (i, list) in own.enumerate().chain(listed.enumerate()) {
+            if let Some(at) = check(list) {
+                return Some(format!("request {}, {at}", i + 1));
+            }
+        }
+        for (i, c) in self.conversations.iter().flatten().enumerate() {
+            if let Some(at) = c.credential() {
+                return Some(format!("conversation {}, {at}", i + 1));
             }
         }
         None
     }
 
+    /// Gives each request the checks that an older format kept by its number. Lists that no request
+    /// belongs to stay in `checks`, so nothing is lost. Answers whether anything changed.
+    pub fn upgrade(&mut self) -> bool {
+        if self.format == Some(3) {
+            return false;
+        }
+        let mut lists = self.checks.take().unwrap_or_default();
+        let rest = lists.split_off(lists.len().min(self.requests.len()));
+        for (request, list) in self.requests.iter_mut().zip(lists) {
+            if !list.is_empty() {
+                request.checks.get_or_insert_default().extend(list);
+            }
+        }
+        if rest.iter().any(|list| !list.is_empty()) {
+            self.checks = Some(rest);
+        }
+        self.format = Some(3);
+        true
+    }
+
     pub fn check_storage(&self) -> Result<()> {
-        if !matches!(self.format, None | Some(1 | 2)) {
+        if !matches!(self.format, None | Some(1..=3)) {
             return Err(FfError::invalid(
                 "This project uses a different format. Open it with a compatible version of QuireHut.",
             ));
@@ -293,6 +344,32 @@ mod tests {
         let mut project = good;
         project["requests"][1]["timeout"] = json!(900);
         assert!(check(&project).unwrap_err().to_string().contains("request 2"));
+    }
+
+    #[test]
+    fn an_older_project_gives_each_request_its_own_checks_and_loses_none() {
+        let request = |name: &str| json!({"name":name,"method":"GET","address":"","query":[],"headers":[],"body":"","format":"text"});
+        let status = |value: &str| json!({"kind":"status","field":"","value":value});
+        let mut project: ApiProject = serde_json::from_value(json!({"format":2,"name":"Shop",
+            "environments":[{"name":"Local","variables":[]}],"requests":[request("One"),request("Two")],
+            "samples":{"seed":1,"tables":[]},"routes":[],
+            "checks":[[],[status("200"),status("201")],[status("404")]]}))
+        .unwrap();
+        assert!(project.upgrade());
+        let values = |list: &[ApiCheck]| list.iter().map(|c| c.value.clone()).collect::<Vec<_>>();
+        assert_eq!(project.requests[0].checks, None);
+        assert_eq!(values(project.requests[1].checks.as_ref().unwrap()), ["200", "201"]);
+        assert_eq!(values(&project.checks.as_ref().unwrap()[0]), ["404"]);
+        let once = project.clone();
+        assert!(!project.upgrade());
+        assert_eq!(project, once);
+        // The checks of a request are searched for credentials as well.
+        project.requests[1].checks.as_mut().unwrap()[1].value = "token=synthetic-only".into();
+        let text = project.check_storage().unwrap_err().to_string();
+        assert!(
+            text.contains("request 2, check 2") && !text.contains("synthetic-only"),
+            "{text}"
+        );
     }
 
     #[test]

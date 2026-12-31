@@ -109,6 +109,7 @@ impl Book {
         name: &str,
         bytes: &[u8],
         identity: &Identity,
+        staged: Option<(&Path, &Identity)>,
     ) -> Result<PathBuf> {
         let path = self.folder.join(name);
         if path.symlink_metadata()?.permissions().readonly() {
@@ -116,8 +117,12 @@ impl Book {
         }
         identity.check(&path)?;
         let old = encoded(previous)?;
+        let put = || match staged {
+            Some(staged) => settle(staged, &self.folder, name, Some(identity)),
+            None => write_file(&self.folder, name, bytes, Some(identity)),
+        };
         if old == bytes {
-            return write_file(&self.folder, name, bytes, Some(identity));
+            return put();
         }
         // Keep a durable copy before replacing the live note. A failed replacement
         // must never advance retention or displace a previously saved version.
@@ -125,8 +130,8 @@ impl Book {
         let first = is_foreign(previous) && !dir.join(format!("snapshot-{FIRST}.md")).try_exists()?;
         let key = if first { FIRST.to_owned() } else { key() };
         let snapshot = write_file(&dir, &format!("snapshot-{key}.md"), &old, None)?;
-        let staged = Identity::of_file(&open_regular(&snapshot)?)?;
-        match write_file(&self.folder, name, bytes, Some(identity)) {
+        let kept = Identity::of_file(&open_regular(&snapshot)?)?;
+        match put() {
             Ok(saved) => {
                 // Pruning also runs on the next history read. A cleanup error
                 // cannot turn a committed edit into a reported failure.
@@ -134,7 +139,7 @@ impl Book {
                 Ok(saved)
             }
             Err(error) => {
-                if check_folder(&dir).is_ok() && staged.check(&snapshot).is_ok() {
+                if check_folder(&dir).is_ok() && kept.check(&snapshot).is_ok() {
                     let _ = fs::remove_file(snapshot);
                 }
                 Err(error)

@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.5.0 · Safer hand-offs between the studios
+
+- Save letters as one file per person in a folder, see the result for each, and go on after a stop. Continue an earlier ZIP without doubles.
+- Save your own templates and reusable text. Change a paragraph style once for the whole document.
+- Place words around a picture, edit the details of a Word file, move whole sections, and check a saved copy.
+- Check a whole workbook, trace a cell across all sheets, print charts, put chosen cells back from an earlier file, and check a saved copy. Saved copies have up-to-date results on every sheet.
+- Count with the name of the sheet when a sheet and the workbook use the same name for different cells. Before, a new formula could show the result for the wrong cells until Excel counted again.
+- Refresh rows of a sheet from a file or from an API answer you sent. Review the difference first, and go back to earlier values.
+- Send work between the studios with one check of its size, and take it back with **Undo sending**.
+- Turn a scan into rows and cells, correct them beside the page, and send them as text, a table or a typed sheet.
+- Keep checks with their request, keep chosen API replies, save and repeat live conversations, listen to GraphQL subscriptions, test signed webhooks and make linked samples from an API description.
+- Keep exact 64-bit integers and unusual names in code made from JSON, in every language offered. Untyped long integers get a type that loses nothing, or a message where the language can't hold them.
+- Check JSON files above 2 MB in sections, with progress and **Cancel**. Cancel also ends a running conversion.
+- See tasks change within about two seconds after another program edits a note.
+- Copy a dropped file into the notebook, make one follow-up task per table row, and save the dated tasks of a note as a calendar file.
+- Restore a notebook backup after seeing what is new, the same or different, with one **Undo**. Backups can now include attachments, API projects and reminders. Choose between two versions left by a sync program.
+- Open the tabs of your last day again from Home. Nothing opens by itself.
+- Use Browser Reader Mode again on Linux, Mac and Windows. It starts off for new users. Turn it on or off in **Settings → Manage Features**; your choice and saved data stay when you update.
+- Move tabs, API requests and missed words in a scan without dragging. Menus have icons and show their shortcuts. Studios use less height in a small window or at 200 %.
+- The README, website, privacy page, help and Settings now describe QuireHut the same way: one free app for everyday files, with three promises. Each tool has one connection label: **On this computer**, **Connects when you ask** or **Optional connection**. The privacy page lists in one table what connects, when, where to and how to turn it off.
+
 ## 1.4.0 · Screen pictures, studios and Computer Care
 
 Everything since 1.3.2. Version 1.3.3 was never published, so its changes are here too.
@@ -27,7 +48,6 @@ Everything since 1.3.2. Version 1.3.3 was never published, so its changes are he
 - Choose which requests appear in a Markdown, HTML or PDF guide. Test, copy and move values in a pasted JSON patch.
 - Include a paragraph only for recipients who match a condition. Keep the selected recipient in view beside the letter preview.
 - Open a plain text file as a Word copy, check common English typos offline and add comments beside existing ordinary Word comments.
-- Keep Browser Reader Mode available on Linux, Mac and Windows in **Settings → Manage Features**, sync your saved enabled or off choice automatically across updates, and let you disable or re-enable it anytime while keeping saved data.
 - See which mock route replied. Check selected live messages and save a report without message text or check values.
 - Back up saved notes and their pictures in a ZIP. Review missing files first. The copy is not encrypted.
 - Keep a whole row when two lists disagree about consent. Send just the filtered differences to a note.
@@ -87,7 +107,6 @@ Everything since 1.3.2. Version 1.3.3 was never published, so its changes are he
 - Computer Care: turn on a **weekly check** for the space on your drives. It runs only while QuireHut is open and waits for jobs, daytime, a charger and the first five minutes. It sends at most one short system message, and selecting it opens the result where your system allows that. It deletes nothing. Low space that begins during the week gets one message of its own.
 - Computer Care: warnings now also cover the drive with your files, and its free space is always shown. After four weekly readings, an estimate says when that drive may be full. If you keep Care Check totals, you also see which caches grew.
 - Computer Care: the overview shows disk health, battery wear and heat, or **Not available**. The tray menu shows the free space of your home drive and has **Check now** and **Open Computer Care**.
-- The README, website, privacy page, help and Settings now describe QuireHut the same way: one free app for everyday files, with three promises. Each tool has one connection label: **On this computer**, **Connects when you ask** or **Optional connection**. The privacy page lists in one table what connects, when, where to and how to turn it off.
 
 ## 1.3.2 · Protect unfinished work and local services
 

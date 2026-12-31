@@ -2,6 +2,7 @@
 import { onMounted, ref } from 'vue';
 import ModalDialog from '@/components/ModalDialog.vue';
 import { quietStart } from '@/lib/bridge';
+import { remembered } from '@/components/work/panels';
 
 const emit = defineEmits<{ close: [] }>();
 const enabled = ref(false),
@@ -19,7 +20,11 @@ async function check(save = false) {
     const status = await quietStart(save ? enabled.value : undefined);
     available.value = status.available;
     initial.value = enabled.value = status.enabled;
-    if (save) emit('close');
+    if (save) {
+      // Who chose here has the answer already. The question after the first reminder is not asked again.
+      remembered<boolean>('notes.askedStart', false).value = true;
+      emit('close');
+    }
   } catch {
     notice.value = 'Couldn’t check or change this login item. Review your system’s startup settings.';
   } finally {

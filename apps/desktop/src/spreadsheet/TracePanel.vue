@@ -4,21 +4,33 @@ import type { SheetCell } from '@/bindings/SheetCell';
 import SidePanel from '@/components/work/SidePanel.vue';
 import { plural } from '@/lib/format';
 import { useVisible } from '@/lib/shortcuts';
-import { numericValue, type ReadCells } from './audit';
 import { area } from './figure';
 import { explained, helpFor } from './functions';
 import { reason } from './read';
-import { dependents, type DependentPage, type precedents, type Scan, sheetTarget, steps, traceInputs } from './trace';
+import type { SheetTab } from './tabs';
+import {
+  dependents,
+  numberOf,
+  type precedents,
+  type ReadInputs,
+  type Scan,
+  sheetTarget,
+  steps,
+  traceInputs,
+  type Uses,
+} from './trace';
 
 const props = defineProps<{
+  /** The selected cells by their addresses in the file. */
   address: string;
   cell?: SheetCell;
   sheet: string;
+  tabs: SheetTab[];
   trace: ReturnType<typeof precedents>;
-  scope: { sourceColumns: number[] };
-  read: ReadCells;
+  /** Another object means that the sheet or its view is another one. */
+  scope: object;
+  inputs: ReadInputs;
   scan?: Scan;
-  position: (source: number) => Promise<number | null | undefined>;
   busy: boolean;
   waiting?: number;
 }>();
@@ -27,20 +39,24 @@ const formula = computed(() => (props.cell?.formula ? '=' + props.cell.formula.r
 const help = computed(() => helpFor(/^=[a-z.]+\(/i.exec(formula.value)?.[0] ?? ''));
 const start = computed(() => props.address.split(':')[0]!);
 const visible = useVisible();
-const result = shallowRef<DependentPage>(),
+const result = shallowRef<Uses>(),
   scanning = ref(false),
-  checked = ref(0),
+  now = ref({ checked: 0, sheet: 1, sheets: 0 }),
   message = ref('');
 let run = 0;
 function reset() {
   run++;
   scanning.value = false;
-  checked.value = 0;
+  now.value = { checked: 0, sheet: 1, sheets: 0 };
   result.value = undefined;
   message.value = '';
 }
 watch([visible, () => props.address, () => props.sheet, () => props.cell, () => props.scope, () => props.busy], reset);
 onBeforeUnmount(reset);
+/** A sheet by the name it is shown with. */
+const tabOf = (source: string) => props.tabs.find((t) => t.source === source);
+const shownAs = (source: string) => tabOf(source)?.name ?? source;
+const names = (list: string[]) => list.map((s) => `“${shownAs(s)}”`).join(', ');
 async function findUses() {
   if (scanning.value) {
     reset();
@@ -52,9 +68,9 @@ async function findUses() {
   const id = run;
   scanning.value = true;
   try {
-    const found = await dependents(start.value, props.scan, (n) => {
+    const found = await dependents(start.value, props.scan, (at) => {
       if (id !== run) return false;
-      checked.value = n;
+      now.value = at;
       return true;
     });
     if (id === run) result.value = found;
@@ -68,7 +84,7 @@ const lines = ref<string[]>(),
   problem = ref('');
 watch(
   [() => props.trace, () => props.cell, () => props.scope, () => props.busy, () => props.waiting, start],
-  async ([info, cell, scope, busy, waiting], _, cleanup) => {
+  async ([info, cell, , busy, waiting], _, cleanup) => {
     let current = true;
     cleanup(() => {
       current = false;
@@ -82,7 +98,7 @@ watch(
         : 'The result is unconfirmed. Steps are unavailable.';
       return;
     }
-    const expected = numericValue(cell.kind, cell.raw);
+    const expected = numberOf(cell);
     if (expected === undefined) {
       problem.value = explained(cell.text) ?? 'Steps need a numeric result.';
       return;
@@ -103,8 +119,8 @@ watch(
       return;
     }
     try {
-      const values = await traceInputs(info.inputs, scope.sourceColumns, props.position, props.read, () => current);
-      if (current && values) lines.value = steps(info, values, expected);
+      const values = await traceInputs(info.inputs, props.inputs);
+      if (current) lines.value = steps(info, values, expected);
     } catch (e) {
       if (current) problem.value = reason(e);
     }
@@ -129,7 +145,9 @@ watch(
           <p>Direct cell references only. Names and calculated addresses are not followed. A range opens at its top left.</p>
           <p v-if="!trace.inputs.length">No direct cell references found.</p>
           <template v-for="input in trace.inputs" :key="input.text">
-            <button v-if="input.target" class="btn" @click="emit('visit', input.target)">{{ input.text }}</button>
+            <button v-if="input.target" class="btn" @click="emit('visit', input.target)">
+              {{ input.text }}{{ tabOf(input.source!)?.hidden ? ' · Hidden sheet' : '' }}
+            </button>
             <p v-else>{{ input.text }} · Sheet unavailable</p>
           </template>
           <h3>Step by step</h3>
@@ -147,24 +165,40 @@ watch(
       </template>
       <template v-if="cell && !busy && scan">
         <h3>What uses this cell</h3>
-        <p>Direct references in visible cells on this sheet only. Names and calculated addresses are not followed.</p>
+        <p>
+          Every sheet is searched, with hidden cells and names that stand for cells. Addresses that a formula calculates are not
+          followed.
+        </p>
         <p v-if="address.includes(':') || !area(address)">Select one cell to find formulas that use it.</p>
         <template v-else>
           <button class="btn" @click="findUses">{{ scanning ? 'Stop checking' : `Find formulas that use ${start}` }}</button>
-          <p v-if="scanning" role="status">Checking… {{ plural(checked, 'cell') }}</p>
+          <p v-if="scanning" role="status">
+            Checking{{ now.sheets > 1 ? ` sheet ${now.sheet} of ${now.sheets}` : '' }}… {{ plural(now.checked, 'formula') }}
+          </p>
           <p v-else-if="message" role="status">{{ message }}</p>
           <template v-else-if="result">
             <div role="status">
-              <strong v-if="result.limited || result.skipped">Partial results.</strong>
-              <p>Checked {{ result.checked.toLocaleString() }} of {{ plural(result.total, 'cell') }}.</p>
-              <p v-if="result.skipped">Skipped {{ plural(result.skipped, 'long or unsupported formula') }}.</p>
-              <p v-if="result.limited">The search reached its limit. At most 100 matches are shown.</p>
-              <p v-if="result.hits.length">Showing {{ plural(result.hits.length, 'match', 'matches') }}.</p>
+              <strong v-if="result.limited.length || result.skipped || result.unread.length">Partial results.</strong>
+              <p>Checked {{ plural(result.checked, 'formula') }} in the whole workbook.</p>
+              <p v-if="result.skipped">{{ plural(result.skipped, 'long or unsupported formula') }} could not be checked.</p>
+              <p v-if="result.limited.length">
+                Only the first 5,000,000 formulas of a sheet are checked. {{ names(result.limited) }} has more.
+              </p>
+              <p v-if="result.unread.length">Could not be read: {{ names(result.unread) }}.</p>
+              <p v-if="result.count">
+                {{ plural(result.count, 'match', 'matches')
+                }}{{ result.count > result.shown ? `. The first ${result.shown} are listed` : '' }}.
+              </p>
               <p v-else>No matches in the formulas checked.</p>
             </div>
-            <button v-for="hit in result.hits" :key="hit" class="btn" @click="emit('visit', sheetTarget(sheet, hit))">
-              Go to {{ hit }}
-            </button>
+            <section v-for="s in result.sheets" :key="s.name" class="stack">
+              <strong
+                >{{ shownAs(s.name) }}{{ tabOf(s.name)?.hidden ? ' · Hidden' : '' }} · {{ s.count.toLocaleString() }}</strong
+              >
+              <button v-for="hit in s.hits" :key="hit" class="btn" @click="emit('visit', sheetTarget(shownAs(s.name), hit))">
+                Go to {{ shownAs(s.name) === sheet ? '' : shownAs(s.name) + ' · ' }}{{ hit }}
+              </button>
+            </section>
           </template>
         </template>
       </template>

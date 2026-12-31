@@ -7,6 +7,7 @@ import EmptyScreen from '@/components/work/EmptyScreen.vue';
 import { call } from '@/lib/bridge';
 import { bytes } from '@/lib/format';
 import { clearedHistory, savingSettings, settings } from '@/lib/store';
+import { answersCleared } from './kept';
 import AreaList from './AreaList.vue';
 import { outcomes, type Outcome } from './outcome';
 import { statusWords } from './response';
@@ -64,7 +65,7 @@ const found = computed(() => {
 });
 const current = computed(() => found.value.find((item) => item.index === chosen.value) ?? found.value[0]);
 function reset() {
-  history.value = { enabled: settings.keepRecents, saved: true, entries: [] };
+  history.value = { enabled: settings.keepRecents, saved: true, answers: false, entries: [] };
   query.value = '';
   failure.value = '';
   confirm.value = false;
@@ -86,6 +87,7 @@ async function refresh(clear = false) {
   try {
     if (clear) {
       await call('apiStudio', { ask: { act: 'clearHistory' } });
+      answersCleared();
       if (generation === clearedHistory.value) reset();
       return;
     }
@@ -120,7 +122,7 @@ onMounted(() => refresh());
     >
       <template #actions>
         <button
-          v-if="history?.enabled && entries.length"
+          v-if="history?.enabled && (entries.length || history.answers)"
           type="button"
           class="btn quiet"
           title="Clear history"
@@ -134,7 +136,7 @@ onMounted(() => refresh());
       </template>
       <template v-if="confirm" #above>
         <div class="confirm" role="group" aria-label="Confirm clearing API history" @keydown.esc.stop="confirm = false">
-          <span>Delete all API history on this computer?</span>
+          <span>Delete all API history and kept replies on this computer?</span>
           <button type="button" class="btn" aria-label="Clear API history" @click="refresh(true)">Clear</button>
           <button type="button" class="btn" @click="confirm = false">Cancel</button>
         </div>
@@ -185,7 +187,8 @@ onMounted(() => refresh());
           The number is the request’s position in its project at the time. Other projects can use the same number.
         </p>
         <p class="hint">
-          The last 500 attempts stay on this computer as a summary. Names, addresses, headers and bodies are left out.
+          The last 500 attempts stay on this computer as a summary. Names, addresses, headers and bodies are left out. A reply is
+          only kept when you choose that under Expected.
         </p>
       </template>
     </div>

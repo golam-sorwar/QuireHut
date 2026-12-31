@@ -337,6 +337,7 @@ fn picture_and_caption_stay_in_the_package() {
             data: STANDARD.encode(image.into_inner()),
             width: 320,
             description: "Sample & title".into(),
+            ..Default::default()
         }),
         ..Default::default()
     });
@@ -961,8 +962,8 @@ fn rich_document_fidelity_keeps_untouched_paragraphs_header_footer_table_and_pic
         Some("https://example.org/docs")
     );
 
-    // Picture block stays locked and protected.
-    assert!(state.blocks[7].locked);
+    // The picture can be changed, and keeps its bytes until someone does.
+    assert!(state.blocks[7].picture.as_ref().unwrap().original);
 
     // Edit ONLY paragraph 8 and save a copy.
     state.blocks[8].text = "Updated paragraph text".into();

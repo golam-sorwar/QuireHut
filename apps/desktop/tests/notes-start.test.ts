@@ -18,6 +18,8 @@ it('checks the login preference without enabling it and waits for explicit confi
   await flushPromises();
   expect(quietStart).toHaveBeenLastCalledWith(true);
   expect(ui.emitted('close')).toHaveLength(1);
+  // Who decided here is not asked by the reminders any more.
+  expect(localStorage.getItem('quirehut-studio-layout')).toContain('"notes.askedStart":true');
   ui.unmount();
 });
 it('refuses quiet startup without a tray and still offers to turn an existing preference off', async () => {

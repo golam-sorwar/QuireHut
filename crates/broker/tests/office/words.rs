@@ -141,3 +141,156 @@ fn a_word_file_that_changed_since_it_was_opened_is_neither_read_nor_copied() {
     assert!(matches!(refused, Err(FfError::InputChanged)), "{refused:?}");
     assert!(!a.path("Copy.docx").exists());
 }
+
+/// Three people, and a letter of one line for each.
+fn letters(a: &App) -> (Value, Value) {
+    std::fs::write(a.path("List.csv"), "Name,Town\nAnn,Cork\nBob,Galway\nCid,Sligo\n").unwrap();
+    let list = a.pick(&[a.path("List.csv")])["handle"].clone();
+    let found = tool(a, "words.list", json!([list]), json!({"sheet":null}), Value::Null).unwrap();
+    let blank = tool(a, "words.read", json!([]), json!({}), Value::Null).unwrap();
+    let rows: Vec<_> = found["recipients"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["sourceRow"].clone())
+        .collect();
+    let params = json!({"sheet":found["sheet"],"sourceRows":rows,"listRevision":found["listRevision"],
+        "revision":blank["revision"],"blocks":[{"text":"Dear {{Name}} of {{Town}}","locked":false}],"comments":false,
+        "layout":"separate","format":"docx","field":"Name","omit":true,"allowMissing":false});
+    (json!([list]), params)
+}
+fn all_files(folder: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut files: Vec<_> = std::fs::read_dir(folder)
+        .unwrap()
+        .map(|f| f.unwrap())
+        .map(|f| {
+            (
+                f.file_name().to_string_lossy().into_owned(),
+                std::fs::read(f.path()).unwrap(),
+            )
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+#[test]
+fn letters_in_a_folder_go_on_after_a_restart_without_a_second_copy() {
+    let a = app();
+    let one = |a: &App, list: &Value, params: &Value, at: usize| {
+        let to = a.call(json!({"do":"pickFolder"})).unwrap()["grant"].clone();
+        let names = tool(a, "words.preview", list.clone(), params.clone(), Value::Null).unwrap();
+        let mut letter = params.clone();
+        letter["sourceRows"] = json!([params["sourceRows"][at]]);
+        draft(
+            a,
+            list.clone(),
+            json!({"act":"letter","grant":to,"name":names[at]["name"],"letter":letter}),
+        )
+    };
+    let (list, params) = letters(&a);
+    for at in [0, 1] {
+        assert_eq!(one(&a, &list, &params, at).unwrap()["state"], "saved");
+    }
+    let before = all_files(&a.path("out"));
+    assert_eq!(before.len(), 2);
+    let a = again(a);
+    let (list, params) = letters(&a);
+    let states: Vec<_> = (0..3)
+        .map(|at| one(&a, &list, &params, at).unwrap()["state"].clone())
+        .collect();
+    assert_eq!(states, ["kept", "kept", "saved"]);
+    let after = all_files(&a.path("out"));
+    assert_eq!((after.len(), &after[..2]), (3, &before[..]));
+    assert_eq!(after[2].0, "0003-Cid.docx");
+    let file = json!([a.pick(&[a.path("out/0003-Cid.docx")])["handle"]]);
+    let read = tool(&a, "words.read", file, json!({}), Value::Null).unwrap();
+    assert_eq!(read["blocks"][0]["text"], "Dear Cid of Sligo");
+    // The same row under another name would be a second letter for one person.
+    let mut other = params.clone();
+    other["field"] = json!("Town");
+    assert!(one(&a, &list, &other, 0).is_err());
+    // A name that the page made up is not written, and neither is a letter from a list that has changed.
+    let to = a.call(json!({"do":"pickFolder"})).unwrap()["grant"].clone();
+    let mut letter = params.clone();
+    letter["sourceRows"] = json!([params["sourceRows"][0]]);
+    let ask = |name: &str| json!({"act":"letter","grant":to,"name":name,"letter":letter});
+    assert!(draft(&a, list.clone(), ask("0009-Eve.docx")).is_err());
+    std::fs::remove_file(a.path("out/0001-Ann.docx")).unwrap();
+    std::fs::write(a.path("List.csv"), "Name,Town\nEve,Cork\n").unwrap();
+    assert!(draft(&a, list, ask("0001-Ann.docx")).is_err());
+    assert_eq!(all_files(&a.path("out")).len(), 2);
+}
+
+#[test]
+fn a_zip_of_letters_is_continued_after_a_restart_and_the_earlier_one_stays() {
+    let a = app();
+    let (list, params) = letters(&a);
+    let mut some = params.clone();
+    some["sourceRows"] = json!([params["sourceRows"][0], params["sourceRows"][2]]);
+    let place = grant(&a, "Letters.zip");
+    let first = tool(&a, "words.letters", list, some, place.clone()).unwrap();
+    assert_eq!(first["count"], 2);
+    // The page can take the file it has just saved, to go on with it at once.
+    let saved = draft(&a, json!([]), json!({"act":"saved","grant":place})).unwrap();
+    assert_eq!(saved["name"], "Letters.zip");
+    let earlier = std::fs::read(a.path("Letters.zip")).unwrap();
+    let a = again(a);
+    let (list, mut params) = letters(&a);
+    let zip = a.pick(&[a.path("Letters.zip")])["handle"].clone();
+    params["resume"] = json!(true);
+    let handles = json!([zip, list[0]]);
+    assert!(tool(
+        &a,
+        "words.letters",
+        handles.clone(),
+        params.clone(),
+        grant(&a, "Letters.zip")
+    )
+    .is_err());
+    let next = tool(&a, "words.letters", handles, params, grant(&a, "Letters 2.zip")).unwrap();
+    let states: Vec<_> = next["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["state"].clone())
+        .collect();
+    assert_eq!(
+        (next["count"].as_u64(), states),
+        (Some(1), vec![json!("kept"), json!("saved"), json!("kept")])
+    );
+    assert_eq!(std::fs::read(a.path("Letters.zip")).unwrap(), earlier);
+    let zip = zip::ZipArchive::new(std::fs::File::open(a.path("Letters 2.zip")).unwrap()).unwrap();
+    let mut names: Vec<_> = zip.file_names().map(|n| n.unwrap().into_owned()).collect();
+    names.sort();
+    assert_eq!(names, ["0001-Ann.docx", "0002-Bob.docx", "0003-Cid.docx"]);
+}
+
+/// The page writes the task first and the reminder second. The program can end between them.
+#[test]
+fn a_reminder_whose_task_was_saved_before_the_program_ended_is_finished_without_a_second_task() {
+    let a = app();
+    let id = "0c4f7a52-1d1e-4b7e-9a55-6f1f5f0c0a11";
+    let notes = |a: &App, ask: Value| a.call(json!({"do":"notebook","ask":ask})).unwrap();
+    notes(&a, json!({"act":"choose"}));
+    let text = format!("- [ ] Follow up on 2 omitted recipients 2099-02-03 @id:{id}\n");
+    let saved = notes(
+        &a,
+        json!({"act":"save","note":{"title":"Follow up","text":text,"links":[],"id":"","revision":"","tags":[],"pinned":false,"modified":0}}),
+    );
+    let a = again(a);
+    let reminders = |ask: Value| a.call(json!({"do":"reminders","ask":ask})).unwrap();
+    assert_eq!(reminders(json!({"act":"list"})), json!([]));
+    notes(&a, json!({"act":"list"}));
+    let found = notes(&a, json!({"act":"search","query":id}));
+    assert_eq!(found["notes"].as_array().unwrap().len(), 1);
+    let note = notes(&a, json!({"act":"read","id":found["notes"][0]["id"]}));
+    assert_eq!((&note["id"], &note["text"]), (&saved["id"], &json!(text)));
+    let reminder = json!({"id":format!("task-line-{id}"),"note":note["id"],"title":"Follow up","date":"2099-02-03",
+        "time":null,"zone":"UTC","repeat":"once","state":"waiting","laterUntil":null,"shown":[]});
+    reminders(json!({"act":"save","reminder":reminder}));
+    let a = again(a);
+    let all = a.call(json!({"do":"reminders","ask":{"act":"list"}})).unwrap();
+    assert_eq!(all.as_array().unwrap().len(), 1);
+    assert_eq!(all[0]["id"], format!("task-line-{id}"));
+}

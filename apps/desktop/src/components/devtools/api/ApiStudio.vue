@@ -18,7 +18,8 @@ onMounted(async () => {
   if (!landing.value) return;
   requestAnimationFrame(() => setTimeout(() => void load().catch(() => {})));
   // The workspace reads it again and offers it.
-  if (await readDraft().catch(() => null)) landing.value = false;
+  // A draft that cannot be read opens the workspace as well, because the workspace says what is wrong.
+  if (await readDraft().catch(() => true)) landing.value = false;
 });
 function begin(action: Start['action'], file?: Start['file']) {
   if (!landing.value) return;

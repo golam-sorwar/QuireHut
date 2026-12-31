@@ -9,7 +9,7 @@ import WorkbookScreen from '@/spreadsheet/WorkbookScreen.vue';
 import { sheetView } from '@/spreadsheet/view';
 import { book, sheet as sample } from './workspace-examples';
 import { mac, useShortcuts } from '@/lib/shortcuts';
-import { activeId, closeTab, tabs } from '@/lib/store';
+import { activeId, closeTab, notices, tabs } from '@/lib/store';
 
 const call = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/bridge', async (real) => ({ ...(await real<typeof import('@/lib/bridge')>()), call }));
@@ -109,7 +109,7 @@ it('routes keyboard, pointer and context commands to just one pane and keeps bot
   await w.get('#other [role=gridcell]').trigger('contextmenu');
   await flushPromises();
   expect(activeId.value).toBe('other');
-  expect(document.activeElement?.textContent).toBe('Copy');
+  expect(document.activeElement?.getAttribute('aria-label')).toBe('Copy');
   document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Escape' }));
   expect(document.activeElement).toBe(w.get('#other [role=grid]').element);
   press('z');
@@ -169,6 +169,63 @@ it('suspends the exact pair for dialogs, narrow windows and unrelated tabs, and 
   await nextTick();
   expect(w.findAll('.host[role=region]')).toHaveLength(0);
   expect(w.get('#other').isVisible()).toBe(false);
+});
+
+it('says why two tabs cannot share the window and leaves them in one pane', async () => {
+  tabs.push({ id: 'api', title: 'API Studio', kind: 'tool', tool: 'developer-tools', files: [] });
+  const w = shell();
+  const why = async (from: string, to: string) => {
+    notices.splice(0);
+    await w.get(`.tab button[title="${from}"]`).trigger('contextmenu');
+    await flushPromises();
+    document.querySelector<HTMLButtonElement>('.context-menu [aria-label="Can’t be side by side"]')!.click();
+    await flushPromises();
+    const entry = document.querySelector<HTMLButtonElement>(`.context-menu .side [aria-label="${to}"]`)!;
+    const short = document.getElementById(entry.getAttribute('aria-describedby')!)!.textContent;
+    entry.click();
+    await flushPromises();
+    expect(w.findAll('.host[role=region]')).toHaveLength(0);
+    return [short, notices.at(-1)?.text];
+  };
+  expect(await why('Orders', 'API Studio')).toEqual([
+    'It needs the whole window',
+    'API Studio needs the whole window. A document from Document Studio and a spreadsheet can be side by side.',
+  ]);
+  expect((await why('Letter', 'Letter, 2 of 2'))[0]).toBe('Both are documents');
+  await choose('Show beside Letter, 1 of 2');
+  expect(w.findAll('.host[role=region]')).toHaveLength(2);
+  compact.matches = true;
+  compact.dispatchEvent(new Event('change'));
+  await nextTick();
+  expect((await why('Orders', 'Letter, 1 of 2'))[0]).toBe('Back when the window is wider');
+  expect((await why('Orders', 'Letter, 2 of 2'))[0]).toBe('The window is too narrow');
+  compact.matches = false;
+  compact.dispatchEvent(new Event('change'));
+  await flushPromises();
+  expect(w.findAll('.host[role=region]')).toHaveLength(2);
+  notices.splice(0);
+});
+
+it('offers the actions of a tab on the tab itself, with a picture and the shortcut of each', async () => {
+  const w = shell();
+  const tab = w.get<HTMLButtonElement>('.tab button[title="Orders"]');
+  tab.element.focus();
+  await tab.trigger('keydown', { key: 'F10', shiftKey: true });
+  await flushPromises();
+  const entries = [...document.querySelectorAll('.context-menu .entries > button')];
+  expect(entries.map((e) => e.getAttribute('aria-label'))).toEqual([
+    'Move tab left',
+    'Move tab right',
+    'Show beside Letter, 1 of 2',
+    'Show beside Letter, 2 of 2',
+    'Close tab',
+  ]);
+  expect(entries.every((e) => e.querySelector('.mark svg'))).toBe(true);
+  expect(entries.at(-1)!.querySelector('kbd')?.textContent).toBe(mac ? '⌘W' : 'Ctrl+W');
+  expect(document.activeElement).toBe(entries[1]);
+  (entries[1] as HTMLButtonElement).click();
+  await flushPromises();
+  expect(tabs.slice(1).map((t) => t.id)).toEqual(['doc', 'sheet', 'other']);
 });
 
 it('keeps a late document read and grid focus from taking back command ownership', async () => {

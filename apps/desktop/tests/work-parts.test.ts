@@ -179,6 +179,45 @@ it('undocks a panel without losing the draft, keyboard focus or preferred dock w
   expect(w.emitted('close')).toHaveLength(1);
 });
 
+it('takes Home for the narrowest and End for the widest panel, and remembers the choice', async () => {
+  vi.stubGlobal(
+    'matchMedia',
+    vi.fn(() => Object.assign(new EventTarget(), { matches: false })),
+  );
+  const open = () => mount(SidePanel, { attachTo: narrow(), props: { title: 'Edit', size: 'ends' } });
+  const w = open();
+  const edge = w.get('[role=separator]');
+  await edge.trigger('keydown', { key: 'End' });
+  expect(edge.attributes('aria-valuenow')).toBe(edge.attributes('aria-valuemax'));
+  expect(edge.attributes('aria-valuenow')).toBe('520');
+  await edge.trigger('keydown', { key: 'Home' });
+  expect(edge.attributes('aria-valuenow')).toBe(edge.attributes('aria-valuemin'));
+  w.unmount();
+  expect(open().get('[role=separator]').attributes('aria-valuenow')).toBe('240');
+});
+
+it('follows a drag of its edge between the narrowest and the widest, and only while the edge is held', async () => {
+  vi.stubGlobal(
+    'matchMedia',
+    vi.fn(() => Object.assign(new EventTarget(), { matches: false })),
+  );
+  const w = mount(SidePanel, { attachTo: narrow(), props: { title: 'Summary', size: 'dragged', most: 720 } });
+  const edge = w.get<HTMLElement>('[role=separator]');
+  let held = false;
+  edge.element.setPointerCapture = () => void (held = true);
+  edge.element.hasPointerCapture = () => held;
+  w.get('aside').element.getBoundingClientRect = () => new DOMRect(500, 0, 400, 600);
+  const drag = async (clientX: number) => {
+    await edge.trigger('pointermove', { clientX });
+    return Number(edge.attributes('aria-valuenow'));
+  };
+  expect(await drag(480)).toBe(320);
+  await edge.trigger('pointerdown', { button: 0, clientX: 580 });
+  expect(await drag(480)).toBe(420);
+  expect(await drag(0)).toBe(720);
+  expect(await drag(890)).toBe(240);
+});
+
 it('keeps the file button and example in keyboard order on a narrow start screen', () => {
   const primary = action('Open spreadsheet'),
     example = action('Try an example');

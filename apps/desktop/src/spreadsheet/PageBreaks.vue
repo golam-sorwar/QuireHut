@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue';
 import { columnName } from '@/components/grid/grid';
 import type { Page } from './aside';
+import { along, chartLayer } from './printCharts';
 import { endsOf, HEAD_COLUMN, HEAD_ROW, plan, table, type PrintData } from './pages';
 /** The whole sheet in small, with lines where a page ends. They are dragged, or moved with the arrow keys. */
 const props = defineProps<{ data: PrintData; heights: number[] }>();
@@ -107,14 +108,12 @@ const several = (way: Way) =>
   !page.value.breaksOther;
 function draw() {
   const all = <T,>(list: T[]) => list.map((_, i) => i);
+  const [rows, columns] = [all(props.data.rows), all(props.data.columns)];
+  const widths = props.data.columns.map((c) => c.width);
+  const charts = chartLayer(props.data.charts ?? [], along(rows, props.heights), along(columns, widths), [HEAD_COLUMN, HEAD_ROW]);
   sheet.value?.replaceChildren(
-    table(
-      props.data,
-      { ...page.value, headings: true, grid: true },
-      all(props.data.columns),
-      all(props.data.rows),
-      props.heights,
-    ),
+    table(props.data, { ...page.value, headings: true, grid: true }, columns, rows, props.heights),
+    ...(charts ? [charts] : []),
   );
 }
 watch(() => props.data, draw);

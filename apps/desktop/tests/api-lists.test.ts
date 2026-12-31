@@ -259,3 +259,67 @@ it('reaches the list, the console and new environments through the menus', async
   expect(w.get<HTMLInputElement>('[aria-label="Environment name"]').element.value).toBe('Environment 2');
   w.unmount();
 });
+
+it('moves requests and folders into a folder and out again from the menu, but never a folder into itself', async () => {
+  const { w } = studio();
+  const setup = async (path: string) => {
+    await w.get('[aria-label="New folder"]').trigger('click');
+    await flushPromises();
+    await w.get('[aria-label="Folder name"]').setValue(path);
+    await w
+      .findAll('button')
+      .find((b) => b.text() === 'Save folder')!
+      .trigger('click');
+    await flushPromises();
+  };
+  const row = (name: string) => w.findAll('[data-tree]').find((b) => b.get('.clip').text() === name)!;
+  const level = (name: string) => parseInt((row(name).element as HTMLElement).style.paddingLeft);
+  const button = (label: string) =>
+    [...document.querySelectorAll<HTMLButtonElement>('.context-menu button')].find(
+      (b) => b.getAttribute('aria-label') === label,
+    )!;
+  const move = async (name: string) => {
+    (row(name).element as HTMLElement).focus();
+    await row(name).trigger('keydown', { key: 'F10', shiftKey: true });
+    await flushPromises();
+    button('Move to folder').click();
+    await flushPromises();
+  };
+  try {
+    await setup('People');
+    await setup('Orders');
+    const request = w.get('[data-request="0"] .clip').text();
+    const flat = level('People');
+
+    await move(request);
+    expect(button('Top level').disabled).toBe(true);
+    button('Orders').click();
+    await flushPromises();
+    expect(level(request)).toBeGreaterThan(flat);
+    expect(document.activeElement).toBe(row(request).element);
+
+    await move('Orders');
+    expect(button('Orders').disabled).toBe(true);
+    button('People').click();
+    await flushPromises();
+    expect(level('Orders')).toBeGreaterThan(flat);
+    expect(document.activeElement).toBe(row('Orders').element);
+
+    await move('People');
+    expect(button('People').disabled).toBe(true);
+    expect(button('People / Orders').disabled).toBe(true);
+    document.querySelector('.context-menu')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await flushPromises();
+
+    await move('Orders');
+    button('Top level').click();
+    await flushPromises();
+    expect(level('Orders')).toBe(flat);
+    await move(request);
+    button('Top level').click();
+    await flushPromises();
+    expect(level(request)).toBe(flat);
+  } finally {
+    w.unmount();
+  }
+});

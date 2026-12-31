@@ -514,11 +514,7 @@ impl Options {
             .into_iter()
             .map(|number| {
                 let i = number - 1;
-                let mut checks = project
-                    .checks
-                    .as_ref()
-                    .and_then(|v| v.get(i))
-                    .map_or(&[][..], Vec::as_slice);
+                let mut checks = project.requests[i].checks.as_deref().unwrap_or_default();
                 if let Some(n) = self.check {
                     checks = n.checked_sub(1).and_then(|start| checks.get(start..n)).ok_or_else(|| {
                         FfError::invalid("Choose a check number in the selected request, starting at 1.")
@@ -754,7 +750,13 @@ pub(super) fn run(options: Options) -> Result<bool> {
     else {
         return Err(FfError::WorkerCrashed);
     };
-    let project: ApiProject = serde_json::from_value(data).map_err(|_| invalid())?;
+    let mut project: ApiProject = serde_json::from_value(data).map_err(|_| invalid())?;
+    project.upgrade();
+    if project.checks.iter().flatten().any(|list| !list.is_empty()) {
+        eprintln!(
+            "note: some checks belong to no request and did not run. Open the project in API Studio to place them."
+        );
+    }
     let selected = project
         .environments
         .iter()

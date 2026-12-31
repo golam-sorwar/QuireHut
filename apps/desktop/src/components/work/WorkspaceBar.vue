@@ -98,7 +98,7 @@ function leave(event: FocusEvent) {
 .bar {
   flex: none;
   flex-wrap: wrap;
-  padding: 8px 16px;
+  padding: var(--gap-2) var(--gap-4);
   background: var(--panel);
   border-bottom: 1px solid var(--line);
 }
@@ -106,14 +106,14 @@ function leave(event: FocusEvent) {
   min-width: min(120px, 100%);
 }
 h1 {
-  font-size: 16px;
+  font-size: var(--text-l);
 }
 p {
-  font-size: 12px;
+  font-size: var(--text-s);
   overflow-wrap: anywhere;
 }
 button {
-  font-size: 13px;
+  font-size: var(--text);
   padding-inline: 12px;
   max-width: 100%;
   white-space: normal;

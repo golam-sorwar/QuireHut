@@ -99,7 +99,7 @@ it('adds reviewed requests without replacing edits or borrowing variables or sig
   first.name = 'My changes';
   project.groups = [{ path: ['Imported'], signIn: { kind: 'bearer', slot: 'key' } }];
   const source = library();
-  source.checks = [[{ kind: 'status', field: '', value: '200' }]];
+  source.requests[0]!.checks = [{ kind: 'status', field: '', value: '200' }];
   const captured = new Map([[0, new Map([['id', marker]])]]);
   const append = (incoming: typeof project) => appendRequests(project, incoming, [], captured);
   vi.spyOn(bridge, 'call').mockResolvedValueOnce({ ...preview, project: source });
@@ -115,7 +115,7 @@ it('adds reviewed requests without replacing edits or borrowing variables or sig
   expect(project.requests[0]).toBe(first);
   expect(project.requests.map((request) => request.name)).toEqual(['My changes', 'Get book', 'New book']);
   expect(project.folders?.[1]).toEqual(['Imported 2', 'Catalog', 'Books']);
-  expect(project.checks).toEqual([[], source.checks[0], []]);
+  expect(project.requests.map((request) => request.checks)).toEqual([undefined, source.requests[0]!.checks, undefined]);
   expect(project.environments).toEqual(blankProject().environments);
   expect(w.emitted('import')).toBeUndefined();
   w.unmount();
@@ -124,14 +124,14 @@ it('compares a local update by method and path and adds only new requests after 
   const project = library();
   const edited = project.requests[1]!;
   edited.body = '{"name":"My edited book"}';
-  project.checks = [[], [{ kind: 'status', field: '', value: '201' }]];
+  project.requests[1]!.checks = [{ kind: 'status', field: '', value: '201' }];
   project.requests.push({ ...blankRequest(), name: 'My lookup', address: '{{base}}/lookup' });
   const credentials = new Map([[project.requests[0]!.headers[0]!, marker]]);
   const before = structuredClone(project);
   const source = library();
   source.requests.splice(1, 0, { ...blankRequest(), name: 'List books', address: 'http://localhost:9000/books' });
   source.folders!.splice(1, 0, ['Lists']);
-  source.checks = [[], [{ kind: 'status', field: '', value: '200' }]];
+  source.requests[1]!.checks = [{ kind: 'status', field: '', value: '200' }];
   const spy = vi
     .spyOn(bridge, 'call')
     .mockResolvedValueOnce([{ handle: 'description' }])
@@ -168,7 +168,6 @@ it('compares a local update by method and path and adds only new requests after 
     expect(project.requests).toEqual([...before.requests, source.requests[1]]);
     expect(project.requests[1]).toBe(edited);
     expect(project.folders?.[3]).toEqual(['Imported', 'Lists']);
-    expect(project.checks).toEqual([...before.checks!, [], source.checks[1]]);
     expect(project.environments).toEqual(before.environments);
     expect(credentials.get(project.requests[0]!.headers[0]!)).toBe(marker);
     expect(spy).toHaveBeenCalledTimes(2);
@@ -232,7 +231,7 @@ it('keeps the comparison open when a new request could borrow a project secret',
 });
 it('updates an existing request’s address and headers only after the person confirms each change, and keeps its checks', async () => {
   const project = library();
-  project.checks = [[{ kind: 'status', field: '', value: '418' }], []];
+  project.requests[0]!.checks = [{ kind: 'status', field: '', value: '418' }];
   const before = structuredClone(project);
   const source = library();
   // The same method and path keep the operation identifiable while the address and headers differ.
@@ -257,7 +256,7 @@ it('updates an existing request’s address and headers only after the person co
     expect(project.requests[0]!.headers).toEqual(source.requests[0]!.headers);
     expect(project.requests[0]!.method).toBe('GET');
     expect(project.requests[0]!.name).toBe('Get book');
-    expect(project.checks).toEqual(before.checks);
+    expect(project.requests[0]!.checks).toEqual([{ kind: 'status', field: '', value: '418' }]);
     expect(project.requests[1]).toEqual(before.requests[1]);
     expect(w.text()).toContain('Updated 1 request from the import. Their checks and other settings stayed.');
     expect(w.emitted('import')).toBeUndefined();
@@ -291,13 +290,13 @@ it('keeps every part of a request except the address and headers an update was c
   const source = library();
   source.requests[0]!.address = 'https://api.example.test/books/{{id}}';
   source.requests[0]!.headers = [{ kind: 'plain', name: 'Accept', value: 'text/plain' }];
-  const checks = [[{ kind: 'status', field: '', value: '200' }]];
-  project.checks = checks.map((list) => list.map((check) => ({ ...check })));
+  const checks = [{ kind: 'status', field: '', value: '200' }];
+  project.requests[0]!.checks = checks.map((check) => ({ ...check }));
   const before = structuredClone(project);
   applyUpdates(project, source, compareImport(project, source).updates);
   expect(project.requests[0]!.address).toBe('https://api.example.test/books/{{id}}');
   expect(project.requests[0]!.headers).toEqual(source.requests[0]!.headers);
-  expect(project.checks).toEqual(checks);
+  expect(project.requests[0]!.checks).toEqual(checks);
   expect(project.requests[1]).toEqual(before.requests[1]);
   expect(project.environments).toEqual(before.environments);
 });

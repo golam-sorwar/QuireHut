@@ -244,7 +244,7 @@ function down(event: Event) {
   background: var(--panel);
   border-bottom: 1px solid var(--line);
   color: var(--ink);
-  font-size: 13px;
+  font-size: var(--text);
   container-type: inline-size;
 }
 .identity,
@@ -257,8 +257,8 @@ function down(event: Event) {
   gap: 8px;
 }
 .identity {
-  min-height: 62px;
-  padding: 4px 16px;
+  min-height: var(--head);
+  padding: var(--gap-1) var(--gap-4);
 }
 .tile {
   display: grid;
@@ -282,7 +282,7 @@ function down(event: Event) {
   letter-spacing: -0.3px;
 }
 .name span {
-  font-size: 12px;
+  font-size: var(--text-s);
 }
 .menu {
   gap: 1px;
@@ -410,6 +410,49 @@ function down(event: Event) {
   .main-actions {
     flex-wrap: wrap;
     max-width: 100%;
+  }
+}
+/* A low window, such as a small one at 200% zoom, keeps its height for the work: the actions sit beside the name,
+   and the tools stay in one row that scrolls until all of them are asked for. */
+@media (max-height: 420px) {
+  .identity {
+    min-height: 0;
+    padding-block: 2px;
+    row-gap: 0;
+  }
+  .tile {
+    display: none;
+  }
+  .caption {
+    display: contents;
+  }
+  .name {
+    flex: 1;
+    min-width: 0;
+  }
+  .identity {
+    flex-wrap: wrap;
+  }
+  .main-actions {
+    flex-wrap: nowrap;
+  }
+  .main-actions :deep(.btn) {
+    min-height: 28px;
+    padding-inline: 8px;
+  }
+  .menu {
+    order: 1;
+    flex: 1 0 100%;
+  }
+  .commands {
+    min-height: 0;
+    margin-bottom: 4px;
+    padding-block: 2px;
+    /* A tool that takes the focus stops short of the button at the end of the row. */
+    scroll-padding-inline-end: 52px;
+  }
+  .commands :deep(.tool-row:not(.all)) {
+    flex-wrap: nowrap;
   }
 }
 </style>

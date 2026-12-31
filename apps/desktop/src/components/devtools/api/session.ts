@@ -1,13 +1,13 @@
 import { computed, inject, nextTick, reactive, ref, shallowRef, toRaw, watch, type ComputedRef, type InjectionKey } from 'vue';
-import type { ApiCheck } from '@/bindings/ApiCheck';
 import type { ApiField } from '@/bindings/ApiField';
 import type { ApiProject } from '@/bindings/ApiProject';
 import type { ApiRequest } from '@/bindings/ApiRequest';
 import type { ApiUpload } from '@/bindings/ApiUpload';
 import { remembered } from '@/components/work/panels';
 import { native } from '@/lib/bridge';
-import { checksFor, withCaptured } from './checks';
+import { withCaptured } from './checks';
 import { createConsole } from './console';
+import type { WebhookTest } from './live';
 import { mock } from './mock';
 import {
   blankProject,
@@ -106,8 +106,7 @@ export function createSession() {
     const saved = JSON.parse(baseline.value) as ApiProject;
     return saved.requests.map((_, i) => piece(saved, i));
   });
-  const piece = (from: ApiProject, i: number) =>
-    JSON.stringify([storedRequest(from.requests[i]!), from.folders?.[i] ?? [], from.checks?.[i] ?? []]);
+  const piece = (from: ApiProject, i: number) => JSON.stringify([storedRequest(from.requests[i]!), from.folders?.[i] ?? []]);
   const unsaved = (i: number) => dirty.value && !!project.value.requests[i] && !kept.value.has(piece(project.value, i));
   const kept = computed(() => new Set(stored.value));
 
@@ -119,7 +118,7 @@ export function createSession() {
     query = ref('');
   const rename = ref<TreeRow>(),
     renamed = ref('');
-  const checks = computed(() => project.value.checks?.[selected.value] ?? []);
+  const checks = computed(() => request.value.checks ?? []);
   const folder = computed(() => project.value.folders?.[selected.value] ?? []);
   const groups = computed(() => treeRows(project.value, hidden.value, query.value));
   // The answer belongs to the request and environment it was sent from.
@@ -162,7 +161,6 @@ export function createSession() {
     request: ApiRequest;
     index: number;
     folder: string[];
-    checks: ApiCheck[];
     secrets: [ApiField, string][];
     message: string;
   };
@@ -179,7 +177,7 @@ export function createSession() {
       if (value) secrets.push([field, value]);
       credentials.delete(field);
     }
-    const kept = { request: item, index: old, folder: [...folder.value], checks: [...checks.value], secrets };
+    const kept = { request: item, index: old, folder: [...folder.value], secrets };
     opened.value = opened.value.filter((i) => i !== old).map((i) => (i > old ? i - 1 : i));
     left();
     rearrange(project.value, old);
@@ -198,7 +196,6 @@ export function createSession() {
     const last = project.value.requests.push(item.request) - 1,
       index = Math.min(item.index, last);
     if (project.value.folders || item.folder.length) assignFolder(project.value, last, item.folder);
-    if (item.checks.length) checksFor(project.value, last).push(...item.checks);
     rearrange(project.value, last, index);
     for (const [field, value] of item.secrets) credentials.set(field, value);
     left();
@@ -335,6 +332,24 @@ export function createSession() {
     tab.value = incoming.body ? 'Body' : 'Query';
     status.value = 'Review the local address, then press Send. Original headers were left out.';
   }
+  /** Puts the tests of a webhook into a folder of their own, so that they can run together. */
+  function addWebhookTests(tests: WebhookTest[]) {
+    const first = project.value.requests.length,
+      taken = new Set(project.value.folders?.map((path) => path[0]));
+    let name = 'Webhook tests';
+    for (let n = 2; taken.has(name); n++) name = 'Webhook tests ' + n;
+    for (const { request, header, value } of tests) {
+      const at = project.value.requests.push(request) - 1;
+      assignFolder(project.value, at, [name]);
+      // The map looks fields up as the project hands them out.
+      const field = header && project.value.requests[at]!.headers[0];
+      if (field && value) credentials.set(field, value);
+    }
+    choose(first);
+    status.value =
+      `Added ${tests.length} requests to ${name}. Review the local address, then run the folder. ` +
+      'The signatures stay in this session.';
+  }
   return {
     area,
     tab,
@@ -400,6 +415,7 @@ export function createSession() {
     show,
     livePage,
     replay,
+    addWebhookTests,
   };
 }
 export type Session = ReturnType<typeof createSession>;

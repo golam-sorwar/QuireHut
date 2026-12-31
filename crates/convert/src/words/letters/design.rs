@@ -141,7 +141,7 @@ fn logo(p: Node<'_, '_>, parts: &Parts) -> Option<picture::Picture> {
     {
         return None;
     }
-    embedded(r, parts, RELS)
+    embedded(r, xml(parts, MAIN).ok()?, parts, RELS)
 }
 
 /// Resolve the original image, not the small preview sent to the editor.
@@ -155,20 +155,28 @@ fn header_logo(parts: &Parts, part: &str, origin: usize) -> Option<picture::Pict
     if rel.attribute("TargetMode").is_some() || name.contains('/') {
         return None;
     }
-    let header = tree(xml(parts, &format!("word/{name}")).ok()?).ok()?;
+    let raw = xml(parts, &format!("word/{name}")).ok()?;
+    let header = tree(raw).ok()?;
     let r = header
         .descendants()
         .find(|n| n.range().start == origin && n.has_tag_name((W, "r")))?;
-    embedded(r, parts, &format!("word/_rels/{name}.rels"))
+    embedded(r, raw, parts, &format!("word/_rels/{name}.rels"))
 }
 
-fn embedded(r: Node<'_, '_>, parts: &Parts, rels: &str) -> Option<picture::Picture> {
+fn embedded(r: Node<'_, '_>, src: &str, parts: &Parts, rels: &str) -> Option<picture::Picture> {
     let mut content = r.children().filter(|n| n.is_element() && !n.has_tag_name((W, "rPr")));
     let drawing = content.next().filter(|c| c.has_tag_name((W, "drawing")))?;
     let draw = drawing.first_element_child()?;
+    // A picture beside the words is only taken along when its place can be written again.
+    let place = if draw.tag_name().name() == "anchor" {
+        let kept = |v: &Option<String>| v.as_deref() == Some("kept");
+        Some(picture::facts(draw, src).filter(|p| !kept(&p.wrap) && !kept(&p.align) && !kept(&p.vertical))?)
+    } else {
+        None
+    };
     // Redrawing a cropped or hidden picture could expose pixels that were not on the page.
     if content.next().is_some()
-        || draw.tag_name().name() != "inline"
+        || place.is_none() && draw.tag_name().name() != "inline"
         || draw.descendants().any(|n| {
             matches!(n.attribute("hidden"), Some("1" | "true" | "on"))
                 || n.tag_name().name() == "srcRect" && n.attributes().any(|a| a.value() != "0")
@@ -206,6 +214,9 @@ fn embedded(r: Node<'_, '_>, parts: &Parts, rels: &str) -> Option<picture::Pictu
         .chars()
         .take(250)
         .collect();
+    if let Some(place) = place {
+        (pic.wrap, pic.align, pic.vertical) = (place.wrap, place.align, place.vertical);
+    }
     Some(pic)
 }
 

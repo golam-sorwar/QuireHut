@@ -137,6 +137,11 @@ function input() {
 .para:focus {
   outline: none;
 }
+/* Before it is open for writing there is no cursor that shows where the keyboard is. */
+.para:focus-visible:not(.editing) {
+  outline: 2px solid #0563c1;
+  outline-offset: 2px;
+}
 /* It stands in the line, so that both go to the next page together. */
 .para[data-mark]::before {
   content: attr(data-mark);

@@ -81,6 +81,15 @@ async function open(key?: string, task?: string) {
     draft.value = { ...current.value, place };
     return;
   }
+  // The same place was sent here before. Its reminder is changed, so that it never rings twice.
+  const before =
+    task === undefined
+      ? undefined
+      : own.value.find((r) => !ofTask(r) && (key ? r.place === key : ofPlace(r) && !r.place && r.title === task.slice(0, 240)));
+  if (before) {
+    draft.value = { ...before };
+    return;
+  }
   draft.value = {
     id: (task === undefined ? '' : placeSign) + crypto.randomUUID(),
     title: (task || n.title || 'Untitled note').slice(0, 240),
@@ -178,7 +187,10 @@ defineExpose({ open });
           <li v-for="date of upcoming" :key="date">{{ date }}</li>
         </ul>
       </div>
-      <p>QuireHut reminds you while it is running. Missed reminders appear when you open it.</p>
+      <p>
+        QuireHut reminds you while it is running. Nothing appears while it is closed or the computer sleeps. A missed reminder
+        appears once when you are back.
+      </p>
       <p v-if="issue" role="alert">{{ issue }}</p>
       <div class="actions">
         <button type="button" class="btn" @click="draft = null">Cancel</button

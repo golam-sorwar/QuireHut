@@ -7,7 +7,7 @@ import HighlightCells from './HighlightCells.vue';
 import SheetToolbar from './SheetToolbar.vue';
 import TickBox from './TickBox.vue';
 import GridTools from './GridTools.vue';
-import { nameOf, sheetMenus, styleOf, useGridTools, type CommandId, type Handler, type Handlers } from './commands';
+import { gridMenu, sheetMenus, styleOf, useGridTools, type Handler, type Handlers } from './commands';
 import type { StyleOf } from './borders';
 import { drawn } from './highlight';
 import { useEditing } from './useEditing';
@@ -222,26 +222,13 @@ const menus = computed(() =>
   sheetMenus(commands.value, formatting.value, { at: props.view.zoom, set: (n) => (props.view.zoom = n) }),
 );
 const contextMenu = computed(() => {
-  const ids: CommandId[] = [
-    'rowAbove',
-    'deleteRow',
-    'columnLeft',
-    'deleteColumn',
-    'hideRow',
-    'unhideRows',
-    'hideColumn',
-    'unhideColumns',
-    'freezeHere',
-    'unfreeze',
-    'merge',
-    'unmerge',
-  ];
   return [
     ...(active.value ? [] : props.view.menu),
-    ...ids.flatMap((id) => {
-      const command = commands.value[id];
-      return command && !command.disabled ? [{ label: nameOf(id), run: command.run }] : [];
-    }),
+    ...gridMenu(commands.value, [
+      ['rowAbove', 'deleteRow', 'hideRow', 'unhideRows'],
+      ['columnLeft', 'deleteColumn', 'hideColumn', 'unhideColumns'],
+      ['freezeHere', 'unfreeze', 'merge', 'unmerge'],
+    ]),
   ];
 });
 const config = shallowRef<Config>();
@@ -869,7 +856,10 @@ function sheetKey(e: KeyboardEvent, index: number) {
 }
 .filter-heading {
   position: absolute;
-  inset: 0 4px 0 auto;
+  inset: 0 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 24px;
   color: inherit;
 }
 .entry:has(.filter-heading) {

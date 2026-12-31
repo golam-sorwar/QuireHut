@@ -98,7 +98,7 @@ The reviewed scan table uses `apps/desktop/src/lib/review.ts` and the shared tra
 | 7 cm height for a new picture in a header or footer, and 12 pictures of the file shown while writing | safety measure | `crates/convert/src/words/edges.rs` `TALL`, `SHOWN` | Choose a smaller size. Pictures that are not shown stay in the file |
 | Eight pictures added per Word copy | safety measure | `crates/convert/src/words.rs` `pictures > 8` | Open the saved copy to add more |
 | 200 undo steps in the Word editor | display | `apps/desktop/src/words/editor.ts` `back.value.slice(-199)` | Save intermediate copies |
-| Pasted text up to 2,000,000 UTF-16 units and 10,000 rows | safety measure | `apps/desktop/src/words/runs.ts` `text.length > 2_000_000` and `rows.length > 10000` | Paste in parts |
+| Pasted text up to 2,000,000 UTF-16 units and 10,000 rows | safety measure | `apps/desktop/src/words/clean.ts` `text.length > 2_000_000` and `rows.length <= 10_000` | Paste in parts |
 | Pasted formatting up to 524,288 UTF-16 units of HTML, 10,000 nodes, 48 levels and 4,096 text segments | safety measure | `apps/desktop/src/words/clipboard.ts` `html.length > 512 * 1024` | Larger fragments fall back to plain text |
 | 1,000 letters per list | safety measure | `crates/convert/src/words/letters.rs` `table.rows.len() > 1000` | Use another list |
 | 400 row groups per summary | display | `crates/convert/src/workbook/summary.rs` `convention), 400` | Filter the rows |
@@ -116,13 +116,20 @@ The reviewed scan table uses `apps/desktop/src/lib/review.ts` and the shared tra
 | 2,000 imported notes | safety measure | `crates/convert/src/notes_import.rs` `COUNT: usize = 2_000` | Import several batches |
 | 50 previous versions per note | safety measure | `crates/broker/src/notebook/versions.rs` `KEEP: usize = 50` | Keep a separate copy |
 | 50 private spreadsheet links per Word copy | safety measure | `crates/broker/src/places.rs` `tables.len() > 50` | The values remain in the copy |
-| 100 direct formula uses or 256 search batches | display | `apps/desktop/src/spreadsheet/trace.ts` `dependents` | Check for skipped formulas and an incomplete scan |
+| 500 listed uses of a cell, 5,000,000 formulas per sheet, 500 input cells for steps | display | `crates/worker/src/table/whole.rs` `FORMULAS: usize = 5_000_000` and `INPUTS: usize = 500` | All uses are counted. The screen says when a sheet has more |
+| 100,000,000 cells per sheet in Check workbook | safety measure | `crates/worker/src/table/whole.rs` `CELLS: usize = 100_000_000` | The screen says how many columns were checked |
+| 10,000 listed differences, 64 MB per file, 32 sheets and 900 KB per step when cells are put back | safety measure | `crates/worker/src/table/earlier.rs` `LISTED: usize = 10_000` and `FILE: u64 = 64 << 20` | Put some back and compare again |
+| 64 sheets and 8,000,000 cell reads when results are confirmed on saving | safety measure | `crates/convert/src/workbook/edit/calculate/settle.rs` `READS: usize = 8_000_000` and `SHEETS: usize = 64` | Other results keep their saved value and are counted |
+| 100 refreshed links, 10 earlier values each, 10,000 cells per copy and 8 MiB together | safety measure | `crates/broker/src/linked_data.rs` `LINKS: usize = 100`, `EACH: usize = 10`, `CELLS: usize = 10_000` and `ALL: usize = 8 << 20` | The oldest go first |
+| 50 tabs of the last day | display | `crates/broker/src/last_tabs.rs` `MOST: usize = 50` | Open other files from History |
+| 64 MiB per attachment, 512 MiB of attachments, 1,000 API projects of 4 MiB in a notebook backup | safety measure | `crates/broker/src/notebook/backup.rs` `ATTACHED_BYTES: u64 = 512 << 20`, `PROJECT_FILES: usize = 1_000` and `PROJECT: usize = 4 << 20` | Copy larger files yourself |
+| 1 GiB, 64 MiB per file and 100,000 entries when a backup is saved or restored | safety measure | `crates/broker/src/notebook/restore.rs` `max_total_bytes: 1 << 30` and `max_entries: 100_000` | Unpack a larger ZIP by hand |
 | 200 cells per linked table | safety measure | `crates/worker/src/table.rs` `height * width > 200` | Link a smaller selection |
 | 20,000 notes | safety measure | `crates/broker/src/notebook.rs` `NOTES: usize = 20_000` | Archive older notes |
 | Notebook up to 128 MiB | safety measure | `crates/broker/src/notebook.rs` `BOOK_BYTES: u64 = 128 << 20` | Archive older notes |
 | Note body up to 2 MiB | safety measure | `crates/broker/src/notebook.rs` `BODY: usize = 2 << 20` | Split the note |
 | Pasted or dropped picture up to 8 MiB | safety measure | `crates/broker/src/notebook.rs` `PICTURE: usize = 8 << 20` | Scale down first |
-| 10,000 reminders | safety measure | `crates/broker/src/reminders.rs` `reminders.len() >= 10000` | Edit a reminder |
+| 10,000 reminders | safety measure | `crates/broker/src/reminders.rs` `MOST: usize = 10_000` | Edit a reminder |
 | An API answer of 100,000 characters in a note | safety measure | `apps/desktop/src/components/devtools/api/answerText.ts` `most = 100_000` | Open it as a sheet or save it as a file |
 | 100,000 sample rows | safety measure | `crates/convert/src/devtools/sample.rs` `MAX_ROWS: usize = 100_000` | Work in batches |
 | Five million sample cells | safety measure | `crates/convert/src/devtools/sample.rs` `MAX_CELLS: usize = 5_000_000` | Use fewer fields |
@@ -141,6 +148,9 @@ The reviewed scan table uses `apps/desktop/src/lib/review.ts` and the shared tra
 | Up to 256 CLI data columns, 128 bytes per heading and 1 MiB per cell | safety measure | `crates/cli/src/api.rs` `names.len() > 256` and `cell.len() > 1 << 20` | Keep only needed columns and shorten large values |
 | 10,000 live messages or 32 MiB | display | `apps/desktop/src-tauri/src/api_live.rs` `b.rows.len() > 10000` | Save messages before older ones expire |
 | One live message up to 1 MiB | safety measure | `apps/desktop/src-tauri/src/api_live.rs` `MAX: usize = 1 << 20` | Send smaller messages |
+| 50 kept replies, 2 MiB each and 16 MiB together | safety measure | `crates/broker/src/api_history.rs` `ANSWERS: usize = 50`, `ANSWER: usize = 2 << 20` and `ALL_ANSWERS: usize = 16 << 20` | Delete a kept reply |
+| 50 saved conversations, each up to 100 messages and 256 KiB | safety measure | `apps/desktop/src/components/devtools/api/conversation.ts` `mostConversations = 50`, `mostMessages = 100` and `mostText = 256 * 1024` | Keep fewer messages |
+| 20 inbox answers, each waiting up to 3 seconds | safety measure | `apps/desktop/src-tauri/src/api_send/webhook.rs` `replies.len() > 20` and `reply.delay > 3000` | Use fewer answers |
 
 ## Email Sandbox
 

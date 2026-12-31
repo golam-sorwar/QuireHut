@@ -79,6 +79,8 @@ interface Options {
   /** The sheets are other ones now. Shows this one. */
   reopen: (sheet: string) => Promise<void>;
   replaced: (file: OpenedFile) => void;
+  /** A copy was saved beside the file, and can be read back. */
+  copied?: (file: OpenedFile) => void;
 }
 /** The recovery copy of the whole workbook. No sheet can have this name. */
 const BOOK = '*';
@@ -546,7 +548,7 @@ export function windowEditor(o: Options) {
       if (!chosen || !alive) return;
       // As in Excel, a copy never holds results that wait.
       if (state.value?.waiting) await update('change', { operation: 'calculate' });
-      const reply = await o.ask<{ bytes: number; file?: OpenedFile; pending?: number }>(
+      const reply = await o.ask<{ bytes: number; file?: OpenedFile; copy?: OpenedFile; pending?: number }>(
         'save',
         { replace: original },
         chosen.grant,
@@ -562,6 +564,7 @@ export function windowEditor(o: Options) {
       const status = await o.ask<State>('history', { act: 'saved' });
       if (status) state.value = status;
       saved = true;
+      if (reply.copy) o.copied?.(reply.copy);
       o.message.value = 'Saved a checked workbook copy. Your original is unchanged.';
       if (reply.pending) o.message.value += ' Some saved results may be out of date until Excel recalculates them.';
     });

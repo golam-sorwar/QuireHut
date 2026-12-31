@@ -110,11 +110,40 @@ fn entry(path: &str) -> io::Result<String> {
     }
 }
 
+/// Whether an entry was written here for a program at another place. After an update or a move the person must still be
+/// able to turn it off. Only the path inside the entry may differ.
+#[cfg(unix)]
+fn earlier(found: &str, body: &str) -> bool {
+    // The place of the program is the only part that begins with a slash after this mark.
+    #[cfg(target_os = "macos")]
+    let (mark, end) = ("<array><string>", "</string>");
+    #[cfg(not(target_os = "macos"))]
+    let (mark, end) = ("Exec=\"", "\" ");
+    let parts = |text: &str| {
+        let (before, rest) = text.split_once(mark)?;
+        let (path, after) = rest.split_once(end)?;
+        let plain = path.starts_with('/') && !path.chars().any(char::is_control);
+        plain.then(|| (before.to_owned(), after.to_owned()))
+    };
+    parts(found).is_some_and(|f| Some(f) == parts(body))
+}
+
 #[cfg(unix)]
 fn registration(path: &Path, body: &str, enabled: Option<bool>) -> io::Result<bool> {
     use std::{fs, io::Write};
     let exists = match path.symlink_metadata() {
-        Ok(meta) if meta.is_file() && meta.len() == body.len() as u64 && fs::read(path)? == body.as_bytes() => true,
+        Ok(meta) if meta.is_file() && meta.len() <= 16 << 10 => {
+            let found = fs::read(path)?;
+            if found != body.as_bytes() && !std::str::from_utf8(&found).is_ok_and(|f| earlier(f, body)) {
+                return Err(invalid());
+            }
+            if found != body.as_bytes() && enabled == Some(true) {
+                fs::remove_file(path)?;
+                false
+            } else {
+                true
+            }
+        }
         Err(e) if e.kind() == io::ErrorKind::NotFound => false,
         Err(e) => return Err(e),
         _ => return Err(invalid()),
@@ -255,6 +284,26 @@ mod tests {
         assert_eq!(std::fs::read(&file).unwrap(), b"another item");
         assert!(entry("relative").is_err());
         assert!(entry("/tmp/entry\n[Other]").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_entry_from_before_a_move_can_be_turned_off_or_renewed() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("entry");
+        let (old, new) = (entry("/opt/Quire 1/run").unwrap(), entry("/opt/Quire 2/run").unwrap());
+        for change in [Some(false), Some(true)] {
+            std::fs::write(&file, &old).unwrap();
+            assert!(registration(&file, &new, None).unwrap());
+            assert_eq!(registration(&file, &new, change).unwrap(), change == Some(true));
+        }
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), new);
+        // Another program, or an entry with something added, is not touched.
+        for other in [new.replace(FLAG, "--other"), format!("{old}Hidden=true\n")] {
+            std::fs::write(&file, &other).unwrap();
+            assert!(registration(&file, &new, Some(false)).is_err());
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), other);
+        }
     }
 
     #[cfg(unix)]

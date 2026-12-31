@@ -26,6 +26,8 @@ export function taskZones() {
   return (task: Task) => zones.get(task.note + linked + task.taskId) ?? local;
 }
 
+export const rings = (taskId: string) => alerts.value.some((r) => r.id === linked + taskId && r.state !== 'done');
+
 export function remindTask(task: Task) {
   if (!task.taskId) throw new Error('Give this task an id before setting a reminder.');
   return saveReminder({

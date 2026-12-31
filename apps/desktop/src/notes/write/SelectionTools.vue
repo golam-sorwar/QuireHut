@@ -4,7 +4,7 @@ import AppIcon from '@/components/AppIcon.vue';
 import type { Leaf, Look } from '@/lib/markdown/inline';
 import type { IconName } from '@/lib/icons';
 import type { Span } from '@/lib/markdown/text';
-import { label } from '@/lib/shortcuts';
+import { label, modals } from '@/lib/shortcuts';
 import { relative } from '../links/references';
 import { leafAt, relink } from './edits';
 import type FinishedText from './FinishedText.vue';
@@ -42,6 +42,7 @@ const linked = computed(() => leaf.value && leaf.value.kind !== 'picture');
 const on = computed(
   () =>
     !props.off &&
+    !modals.open &&
     !held.value &&
     !gone.value &&
     !!props.field.spot &&

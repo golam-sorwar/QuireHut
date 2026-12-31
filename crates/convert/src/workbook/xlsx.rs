@@ -8,7 +8,7 @@ use crate::{
     builtin::{
         ink::Ink,
         numbers,
-        pack::{on, tree, Pack, Step},
+        pack::{on, tree, El, Pack, Step},
         sheet::{Cell, Value},
         xlsx,
     },
@@ -141,6 +141,8 @@ pub(super) struct Layout {
     // Single-row patches do not see anchors on other rows. Keep only the
     // rectangles, never expand a reference to every cell it covers.
     formula_ranges: Vec<[usize; 4]>,
+    /// Cells whose formula is also that of others, which only point to it.
+    masters: HashSet<(usize, usize)>,
     kept: Kept,
     incomplete_ranges: bool,
 }
@@ -185,6 +187,11 @@ impl Layout {
             }
         }
         Ok(())
+    }
+
+    /// Whether the formula of a cell can be replaced without taking one away from another cell.
+    pub(super) fn stands_alone(&self, row: usize, col: usize) -> bool {
+        !self.masters.contains(&(row, col)) && self.check_writes([(row + 1, col + 1)]).is_ok()
     }
 
     pub fn has_formulas(&self) -> bool {
@@ -288,6 +295,58 @@ fn shift(text: &str, offset: usize) -> String {
     out
 }
 
+/// What the names stand for in the whole workbook, or on one sheet. A name that the sheet has for itself goes before
+/// the one of the workbook.
+pub(super) fn names_on(workbook: El, sheet: Option<&str>) -> HashMap<String, String> {
+    let all = || {
+        let lists = workbook.kids("definedNames");
+        lists.flat_map(|list| list.kids("definedName")).take(10_000)
+    };
+    let mut names = HashMap::new();
+    for n in all().filter(|n| n.at("localSheetId").is_none()) {
+        if let Some((label, words)) = usable_name(n) {
+            names.insert(label, words);
+        }
+    }
+    let Some(sheet) = sheet else { return names };
+    let mut sheets = workbook.kids("sheets").flat_map(|list| list.kids("sheet"));
+    let place = sheets.position(|n| n.at("name") == Some(sheet));
+    for n in all() {
+        let Some(own) = n.at("localSheetId") else { continue };
+        // Without its place among the sheets, nobody knows whose name it is.
+        if place.is_some() && own.parse().ok() != place {
+            continue;
+        }
+        if let Some(label) = n.at("name") {
+            names.remove(&label.to_ascii_uppercase());
+        }
+        if let Some((label, words)) = usable_name(n).filter(|_| place.is_some()) {
+            names.insert(label, words);
+        }
+    }
+    names
+}
+fn usable_name(n: El) -> Option<(String, String)> {
+    let label = n.at("name").filter(|l| l.len() <= 256)?;
+    let fits = !n.at("hidden").is_some_and(on) && n.text().is_some_and(|s| s.len() <= 256);
+    fits.then(|| (label.to_ascii_uppercase(), n.words()))
+        .filter(|(_, words)| !goes_along(words))
+}
+/// Whether a name stands for a place without `$`. That place goes along with the cell that uses it, so it is no fixed one.
+fn goes_along(words: &str) -> bool {
+    let place = words.rsplit('!').next().unwrap_or(words);
+    let loose = |p: &str| {
+        let mut before = ' ';
+        p.chars().any(|c| {
+            let starts = c.is_ascii_alphabetic() && !before.is_ascii_alphabetic()
+                || c.is_ascii_digit() && !before.is_ascii_digit();
+            let found = starts && before != '$';
+            before = c;
+            found
+        })
+    };
+    (words.contains('!') || xlsx::area(place).is_some()) && place.split(':').any(loose)
+}
 fn relations(part: &str) -> String {
     let (dir, file) = part.rsplit_once('/').unwrap_or(("", part));
     format!("{dir}{}_rels/{file}.rels", if dir.is_empty() { "" } else { "/" })
@@ -402,6 +461,7 @@ pub(super) fn read(mut input: impl Read + Seek, name: &str, kind: &str, sheet: &
         }
         let calc = workbook.root_element().kid("calcPr");
         layout.aside.manual = calc.and_then(|c| c.at("calcMode")) == Some("manual");
+        layout.names = names_on(workbook.root_element(), Some(&s.sheet.name));
         if let Some(names) = workbook.root_element().kid("definedNames") {
             let here = book.sheets.iter().position(|(info, _)| info.name == s.sheet.name);
             if let Some(here) = here {
@@ -410,14 +470,12 @@ pub(super) fn read(mut input: impl Read + Seek, name: &str, kind: &str, sheet: &
             for item in names.kids("definedName").take(10000) {
                 let Some(label) = item.at("name") else { continue };
                 if label.len() <= 256
+                    && !label.starts_with("_xlnm.")
                     && item.at("localSheetId").is_none()
                     && !item.at("hidden").is_some_and(on)
                     && item.text().is_some_and(|s| s.len() <= 256)
                 {
-                    layout.names.insert(label.to_ascii_uppercase(), item.words());
-                    if !label.starts_with("_xlnm.") {
-                        layout.aside.names.push((label.to_owned(), item.words()));
-                    }
+                    layout.aside.names.push((label.to_owned(), item.words()));
                 }
             }
         }
@@ -1060,8 +1118,17 @@ fn worksheet(input: impl Read, s: &mut Store, layout: &mut Layout, strings: &[Sp
                                 return Err(limit());
                             }
                             shared.insert(id, (row, col, cell.formula.clone()));
-                        } else if let Some((r, _, base)) = shared.get(&id).filter(|(r, c, _)| *c == col && *r < row) {
-                            cell.formula = shift(base, row - *r);
+                            layout.masters.insert((row - 1, col - 1));
+                        } else if let Some((r, c, base)) = shared.get(&id) {
+                            if *c == col && *r < row {
+                                cell.formula = shift(base, row - *r);
+                            } else if let Some(text) = super::edit::shared::carried(
+                                base,
+                                row as isize - *r as isize,
+                                col as isize - *c as isize,
+                            ) {
+                                cell.formula = text;
+                            }
                         }
                     }
                     layout.save_formula(row - 1, col - 1, &cell.formula);
