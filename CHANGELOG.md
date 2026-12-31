@@ -25,6 +25,9 @@
 - Get unsaved picture edits and the fields of an unfinished form back after a crash. Home lists them under **Changes that weren’t saved**. If the original has changed, nothing is applied.
 - Keep attached files when PDFs are merged, inserted or rebuilt as pictures, including the data file of an electronic invoice. When an attached file can’t stay, the result names it.
 - PDF to Word, Excel and text: years in a table heading are no longer added to the column, chapter headings at the top of pages stay in the text, and text above and below a table stays out of it. Scans that lay slightly tilted are read line by line.
+- Keep the dates of files in new ZIP files, and give them back when any ZIP or TAR file is unpacked. Before, every file in a new ZIP was dated 1 January 1980.
+- Say that a picture is not a video when one is opened in a video tool, instead of calling it damaged.
+- Command line: refuse `-` as the place for results. Before, a folder with that name was made.
 
 ## 1.4.0 · Screen pictures, studios and Computer Care
 
