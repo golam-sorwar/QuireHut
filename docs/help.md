@@ -553,6 +553,20 @@ Choose **Insert → Contents list** for a list of the headings. In page view, th
 
 ![A garden report with a table and a numbered list on a page in Document Studio](screenshots/document-studio.webp)
 
+### Styles, pictures and reusable text
+
+**Format → Change styles** changes the usual text or a heading everywhere at once. Pick the style, set its font, size, colour or spacing and choose **Apply to all**. Words with a look of their own keep it. **Take styles from a document** copies the styles of another DOCX file. Some files keep a style under a name of their own, for example files from Word in another language. Those styles are greyed out and stay as they are.
+
+Click a picture and open **Picture options** to change its width or description. **Words around it** places the words beside the picture, above and below it, or lets the picture stand behind or in front of them. Then choose the side. **PDF preview** shows the result. A picture from the file keeps its full quality, and you see a smaller copy. In a file with many large photos some are not shown. A line in their place says so, and the saved copy keeps them.
+
+**File → Save as template** keeps the whole document as a start for new ones. **Insert → Reusable text** keeps selected words for other documents. Before you save, a list says what can’t go along, such as hidden text and comments. Both stay on this computer until you remove them.
+
+### Details and a check of the copy
+
+**File → Document details** shows the title, author, company and other details that are saved in the file. Change them, or choose **Clear personal details**. The Word copy gets the new details, and the original stays as it is. Names beside comments stay.
+
+After saving a Word copy, **File → Check the saved copy** reads it from the disk again. It lists what is missing, what is different from the original and what was kept. It compares the words and their order, headers and footers, comments, footnotes, links and the size and place of pictures. It doesn’t check fonts, colours, the design of tables or where pages end. Open the copy to check how it looks.
+
 ### Writing across pages
 
 Pages appear as you type. The status line follows the page as you scroll. Use **Zoom** to fit the width or see a whole page. **View → Focus on writing** hides the tools. Press **Escape** to bring them back.
@@ -585,9 +599,9 @@ If QuireHut closed unexpectedly, reopen the same file or start a new document fo
 
 Choose **Tools → Letters from a list** in the editor. Open a CSV, TSV or XLSX file with column headings. Put the cursor where a name or number belongs and select the column. Choose **Preview letters**, check the recipients and fill any missing values. Save one document, separate letters in a ZIP file, one letter per person in a folder or a sheet of labels.
 
-**One per person in a folder** lists the result for each person. If it stopped, choose **Retry** to make only the missing letters. A letter that is already in the folder stays as it is, even if you changed the text since. **Continue a ZIP** adds the missing letters to an earlier ZIP file made from the same list.
+**One per person in a folder** lists the result for each person. If it stopped, choose **Retry** to make only the missing letters, or later choose the same list and folder again. A file that is already in the folder is never written over. It counts as the letter of a person only when it has the words that this letter gets now. If you corrected the list, changed the text or edited the letter by hand, the row says **Not saved** and the file stays as it is. Check it, then move it away or choose another folder. **Continue a ZIP** follows the same rule. It saves a new ZIP file with everything from the earlier one and the missing letters.
 
-The preview shows the words. Open a saved letter to check the paper size, text styles, simple headers and footers, page numbers and logos. Keep a logo in line with the text and use an uncropped picture. Tables, hidden paragraphs, protected text, links, notes and review marks are left out. Labels use plain text in two columns.
+The preview shows the words. Open a saved letter to check the paper size, text styles, simple headers and footers, page numbers and logos. Use an uncropped picture for a logo. Keep it in line with the text, or choose its place under **Picture options**. Tables, hidden paragraphs, protected text, links, notes and review marks are left out. Labels use plain text in two columns.
 
 To include a paragraph only for some people, choose the paragraph and **Add paragraph condition**. Choose a column, enter the exact value and select **Set condition**. For example, use a class name to include a trip reminder for one class. Check **Preview row** for someone in the class and someone outside it. The preview lists any paragraphs left out.
 
