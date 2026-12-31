@@ -74,8 +74,8 @@ struct Kept {
     title: String,
     path: Option<PathBuf>,
 }
-#[derive(Debug, Serialize, Deserialize)]
-struct Day {
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct Day {
     day: String,
     tabs: Vec<Kept>,
 }
@@ -229,6 +229,29 @@ pub(crate) fn forget(config: &Path, path: &Path) -> Result<()> {
     if count(&days) == before {
         return Ok(());
     }
+    write(&config.join(FILE), &days)
+}
+
+/// The list as it is, for a clearing that can be undone.
+pub(crate) fn days(config: &Path) -> Vec<Day> {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    load(config)
+}
+/// Brings days back after a clearing. A day that has a list again keeps the newer one.
+pub(crate) fn bring_back(config: &Path, before: &[Day]) -> Result<()> {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let mut days = load(config);
+    let now = days.len();
+    for d in before {
+        if days.iter().all(|other| other.day != d.day) {
+            days.push(d.clone());
+        }
+    }
+    if days.len() == now {
+        return Ok(());
+    }
+    days.sort_by(|a, b| b.day.cmp(&a.day));
+    days.truncate(2);
     write(&config.join(FILE), &days)
 }
 

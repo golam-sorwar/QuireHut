@@ -99,6 +99,14 @@ it('never sends typed requests, names of unsaved documents or tabs from before t
     await nextTick();
     await vi.advanceTimersByTimeAsync(500);
     expect(kept()).toMatchObject({ tabs: [{ title: 'later.pdf' }] });
+    // An undone clearing names its own tabs again, and not the ones from before an earlier one.
+    bridge.earlier = [earlier('before.pdf', null, file('before.pdf'))];
+    store.leaveTabsOut();
+    expect(store.earlierTabs.value).toEqual([]);
+    await store.listTabsAgain();
+    expect(store.earlierTabs.value.map((t) => t.title)).toEqual(['before.pdf']);
+    expect(bridge.asked.slice(-3)).toMatchObject([{ act: 'forget' }, { act: 'list' }, { act: 'keep' }]);
+    expect(kept()).toMatchObject({ tabs: [{ title: 'later.pdf' }] });
     store.settings.keepRecents = false;
     const count = bridge.asked.length;
     store.closeTab('n');

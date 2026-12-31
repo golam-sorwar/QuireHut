@@ -924,6 +924,9 @@ function lastTabs(ask: LastTabsAsk): Promise<unknown> {
 }
 /** Tabs that were open when the history was cleared. They stay out, like the files in them. */
 const unlisted = new Set<string>();
+let clearings = 0;
+/** The ones that come back when the last clearing is undone. */
+const aside = new Set<string>();
 /** What is open now: the tool, and the file it was opened with. Typed text and unsaved work are never named. */
 function openNow(): OpenTab[] {
   return tabs.flatMap((t): OpenTab[] => {
@@ -947,6 +950,35 @@ function keepTabs(): void {
   keeping = undefined;
   if (settings.keepRecents) void lastTabs({ act: 'keep', day: today(), tabs: openNow() });
 }
+/** Takes the names of tabs away after the list of files was cleared. */
+export function leaveTabsOut(): void {
+  clearings++;
+  clearTimeout(keeping);
+  earlierTabs.value = [];
+  aside.clear();
+  for (const t of tabs) {
+    if (unlisted.has(t.id)) continue;
+    unlisted.add(t.id);
+    aside.add(t.id);
+  }
+  // A list on its way when the history was cleared would otherwise stay.
+  void lastTabs({ act: 'forget' });
+}
+/** Offers tabs of an earlier day. With `only`, those that are still in the kept list. */
+export async function offerEarlierTabs(only = false): Promise<void> {
+  const generation = clearings;
+  const list = await lastTabs({ act: 'list', day: today() });
+  if (!Array.isArray(list) || generation !== clearings) return;
+  const ids = new Set((list as EarlierTab[]).map((t) => t.id));
+  earlierTabs.value = only ? earlierTabs.value.filter((t) => ids.has(t.id)) : (list as EarlierTab[]);
+}
+/** The clearing was undone, so the tabs from before it are named again. */
+export async function listTabsAgain(): Promise<void> {
+  for (const id of aside) unlisted.delete(id);
+  aside.clear();
+  await offerEarlierTabs();
+  keepTabs();
+}
 /** Notes which tabs are open, and offers those of an earlier day. Nothing opens by itself. */
 function rememberTabs(): void {
   watch(
@@ -956,22 +988,8 @@ function rememberTabs(): void {
       keeping = setTimeout(keepTabs, 400);
     },
   );
-  watch(
-    clearedHistory,
-    () => {
-      clearTimeout(keeping);
-      earlierTabs.value = [];
-      for (const t of tabs) unlisted.add(t.id);
-      // A list on its way when the history was cleared would otherwise stay.
-      void lastTabs({ act: 'forget' });
-    },
-    { flush: 'sync' },
-  );
-  const generation = clearedHistory.value;
-  if (settings.keepRecents)
-    void lastTabs({ act: 'list', day: today() }).then((list) => {
-      if (Array.isArray(list) && generation === clearedHistory.value) earlierTabs.value = list as EarlierTab[];
-    });
+  watch(clearedHistory, leaveTabsOut, { flush: 'sync' });
+  if (settings.keepRecents) void offerEarlierTabs();
 }
 /** Takes the offer away. What is open now is noted again, because one list holds both days. */
 export async function forgetEarlierTabs(): Promise<void> {
