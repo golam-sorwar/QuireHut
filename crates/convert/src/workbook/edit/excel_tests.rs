@@ -329,7 +329,9 @@ fn a_criterion_finds_a_text_with_the_same_words_or_is_uncertain() {
     assert_eq!(saved("2024-01-05", "2024-01-06"), (false, true, 0));
     // The third of April or the fourth of March, and words that may be a date.
     assert_eq!(saved("3/4/2024", "3/4/2024").2, 1);
-    assert_eq!(saved("7", "1/2").2, 1);
+    assert_eq!(saved("45658", "1/2").2, 1);
+    // A code that can be a day is never the number 7.
+    assert_eq!(saved("7", "1/2"), (false, true, 0));
     assert_eq!(typed(&file, "COUNTIF(C1:C3,C1)"), None);
 }
 #[test]
@@ -410,4 +412,36 @@ fn what_programs_order_round_or_read_in_their_own_way_is_uncertain() {
         let found = typed(&file, formula).and_then(|v| v.parse::<f64>().ok());
         assert_eq!(found, Some(wanted), "{formula}");
     }
+}
+#[test]
+fn a_large_workbook_with_formulas_of_ordinary_length_keeps_all_results() {
+    let long = format!("A1{}", "+0".repeat(100));
+    let rows: String = (1..=45_000)
+        .map(|n| match n {
+            1 => row(1, "", &["1", &format!("={long}|1"), "=SUM(B1:B45000)|45000"]),
+            _ => row(n, "", &["1", &format!("={}|1", long.replace("A1", &format!("A{n}")))]),
+        })
+        .collect();
+    let file = two_sheets(&format!("<sheetData>{rows}</sheetData>"), "<sheetData/>", "", &[]);
+    let edits = json!([{"row":7,"column":1,"kind":"number","value":"5"}]);
+    let ([data, _], pending) = saved_sheets(&file, json!({"sheet":"Data","edits":edits}));
+    assert!(data.contains("<v>45004</v>"));
+    assert_eq!(pending, 0);
+}
+#[test]
+fn many_sums_with_a_criterion_from_a_cell_are_all_brought_up_to_date() {
+    let rows: String = (1..=20_000)
+        .map(|n| match n {
+            1..=150 => row(
+                n,
+                "",
+                &["1", "1", "1", &format!("=SUMIF(A$1:A$20000,C{n},B$1:B$20000)|20000")],
+            ),
+            _ => row(n, "", &["1", "1"]),
+        })
+        .collect();
+    let file = two_sheets(&format!("<sheetData>{rows}</sheetData>"), "<sheetData/>", "", &[]);
+    let edits = json!([{"row":9,"column":2,"kind":"number","value":"3"}]);
+    let ([data, _], pending) = saved_sheets(&file, json!({"sheet":"Data","edits":edits}));
+    assert_eq!((data.matches("<v>20002</v>").count(), pending), (150, 0));
 }

@@ -161,6 +161,14 @@ fn reading(text: &str, late: bool) -> Result<Option<(f64, bool)>> {
     }
     Ok(None)
 }
+/// Whether a text such as `10-2` has nothing but a day and a month, or a day of a year in two digits.
+fn short_day(text: &str) -> bool {
+    let parts: Vec<_> = text.trim().split(['-', '/']).collect();
+    let digits = |p: &&str| (1..=2).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit());
+    (2..=3).contains(&parts.len()) && parts.iter().all(digits)
+}
+/// The numbers of the days that such a text can stand for, from 1930 to 2099.
+const SHORT_DAYS: std::ops::RangeInclusive<f64> = 9_000. ..=75_000.;
 fn parse_crit(d: &Data, late: bool) -> Result<Crit> {
     Ok(match d {
         Data::Num(n) | Data::Date(n) => Crit::Num("=", *n, false),
@@ -214,6 +222,8 @@ fn matches_crit(cell: &Data, crit: &Crit, late: bool) -> Result<bool> {
         Crit::NotBlank => !matches!(cell, Data::Empty),
         Crit::Num(op, target, dated) => match cell {
             Data::Num(n) | Data::Date(n) => compare(*n, op, *target)?,
+            // A code such as `10-2` is a day at most, so it's never a small number.
+            Data::Text(t) if !dated && short_day(t) && !SHORT_DAYS.contains(target) => *op == "<>",
             Data::Text(t) if matches!(*op, "=" | "<>") => {
                 let read = reading(t, late)?.filter(|(n, _)| n == target);
                 // Whether a text with a date is the number of that day too isn't the same in every program.

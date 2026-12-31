@@ -25,10 +25,55 @@ pub(in crate::workbook) fn has_parts(text: &str) -> bool {
     let text = text.to_ascii_uppercase();
     PARTS.iter().any(|name| text.contains(name))
 }
-/// Reading so many bytes of a formula takes as long as reading a cell.
+/// Reading so many bytes of a formula takes as long as reading a cell. A formula of ordinary length costs nothing, so a
+/// large workbook keeps all its results.
 const LETTERS: usize = 4;
+const ORDINARY: usize = 256;
 pub(super) fn effort(text: &str) -> usize {
-    text.len() / LETTERS
+    text.len().saturating_sub(ORDINARY) / LETTERS
+}
+/// The parts between the commas of a call, from the place behind its bracket.
+fn parts(text: &str) -> Vec<&str> {
+    let (mut out, mut from, mut depth, mut quote) = (vec![], 0, 0, None);
+    for (i, b) in text.bytes().enumerate() {
+        match (quote, b) {
+            (Some(q), _) => quote = Some(q).filter(|q| *q != b),
+            (None, b'"' | b'\'') => quote = Some(b),
+            (None, b'(' | b'{' | b'[') => depth += 1,
+            (None, b')' | b'}' | b']') if depth > 0 => depth -= 1,
+            (None, b')') => {
+                out.push(&text[from..i]);
+                break;
+            }
+            (None, b',') if depth == 0 => {
+                out.push(&text[from..i]);
+                from = i + 1;
+            }
+            _ => {}
+        }
+    }
+    out
+}
+type Area = (Option<String>, [usize; 4]);
+/// The cells that `SUMIF` and `AVERAGEIF` add up beyond the ones that they name.
+fn stretched(text: &str, upper: &str, named: &dyn Fn(&str) -> Option<Vec<Area>>) -> Vec<Area> {
+    let mut out = vec![];
+    for name in LIKE {
+        for (at, _) in upper.match_indices(name) {
+            let parts = parts(&text[at + name.len()..]);
+            let [first, _, sums] = parts.as_slice() else { continue };
+            let (Some(first), Some(sums)) = (named(first), named(sums)) else {
+                continue;
+            };
+            let most = |from: usize| first.iter().map(|(_, a)| a[from + 2].saturating_sub(a[from])).max();
+            let (tall, wide) = (most(0).unwrap_or(0), most(1).unwrap_or(0));
+            out.extend(sums.into_iter().filter_map(|(sheet, [a, b, c, d])| {
+                let all = [a, b, c.max(a + tall), d.max(b + wide)];
+                (all != [a, b, c, d]).then_some((sheet, all))
+            }));
+        }
+    }
+    out
 }
 
 /// The first and the last cell of an area, on the sheet with this number.
@@ -67,14 +112,7 @@ impl Formula {
         };
         let reads = areas(text, &named).filter(|_| !OPEN.iter().any(|name| upper.contains(name)));
         let reads = reads.map(|mut list| {
-            if LIKE.iter().any(|name| upper.contains(name)) {
-                let most = |from: usize| list.iter().map(|(_, a)| a[from + 2].saturating_sub(a[from])).max();
-                let (tall, wide) = (most(0).unwrap_or(0), most(1).unwrap_or(0));
-                for (_, area) in &mut list {
-                    area[2] = area[0] + tall;
-                    area[3] = area[1] + wide;
-                }
-            }
+            list.extend(stretched(text, &upper, &|part| areas(part, &named)));
             list
         });
         let reads = reads.and_then(|list| list.into_iter().map(&mut spot).collect());
