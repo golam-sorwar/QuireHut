@@ -508,6 +508,51 @@ impl Default for MaskEdge {
     }
 }
 
+/// Which part of the picture an adjustment reaches.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+#[ts(export, optional_fields)]
+pub struct PartMask {
+    pub kind: PartKind,
+    #[ts(as = "Option<_>")]
+    pub invert: bool,
+    /// 0..100
+    #[ts(as = "Option<_>")]
+    pub soft: f32,
+    /// Extra brush strokes that add to or take from the mask.
+    #[ts(as = "Option<_>")]
+    pub strokes: Vec<MaskStroke>,
+    /// Fractions of the picture.
+    #[ts(optional)]
+    pub from: Option<Point>,
+    #[ts(optional)]
+    pub to: Option<Point>,
+    #[ts(optional)]
+    pub centre: Option<Point>,
+    /// Fraction of the shorter side.
+    #[ts(optional)]
+    pub radius: Option<f32>,
+    /// 0..1
+    #[ts(optional)]
+    pub low: Option<f32>,
+    /// 0..1
+    #[ts(optional)]
+    pub high: Option<f32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "kebab-case")]
+#[ts(export)]
+pub enum PartKind {
+    #[default]
+    Subject,
+    Background,
+    Brush,
+    Linear,
+    Radial,
+    Luminance,
+}
+
 /// An evenly lit wall of a strong colour behind the subject, which is told by its colour alone.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
@@ -726,6 +771,11 @@ pub enum Operation {
     },
     Adjust {
         settings: Adjust,
+    },
+    AdjustPart {
+        #[serde(default)]
+        adjust: Adjust,
+        mask: PartMask,
     },
     Obscure {
         areas: Vec<Area>,
@@ -1745,6 +1795,7 @@ impl Operation {
             | Rotate { .. }
             | Flip { .. }
             | Adjust { .. }
+            | AdjustPart { .. }
             | Obscure { .. }
             | TextOverlay { .. }
             | ShapeOverlay { .. }

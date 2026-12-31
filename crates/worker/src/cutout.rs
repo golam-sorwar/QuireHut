@@ -99,3 +99,56 @@ pub fn remove(p: &mut Picture, op: &Operation, known: Option<&GrayImage>) -> Res
     p.warn("check-edges", "look closely at hair, glass and fine edges");
     Ok(())
 }
+
+/// Applies an adjustment to only one part of the picture. `known` is a subject
+/// guess made before for the same picture.
+pub fn adjust_part(p: &mut Picture, op: &Operation, known: Option<&GrayImage>) -> Result<Option<GrayImage>> {
+    let Operation::AdjustPart { adjust, mask: spec } = op else {
+        return Err(FfError::invalid("this step edits no part"));
+    };
+    if !(0.0..=100.0).contains(&spec.soft) {
+        return Err(FfError::invalid("the edge softness is outside its range"));
+    }
+    if p.frames.len() != 1 {
+        return Err(FfError::invalid("choose a picture without animation"));
+    }
+    geometry::orient(p)?;
+    let img = p.image().clone();
+    let mut guess_out: Option<GrayImage> = None;
+    let m = match spec.kind {
+        ff_core::PartKind::Subject | ff_core::PartKind::Background => {
+            let g: &GrayImage = match known {
+                Some(g) => g,
+                None => {
+                    guess_out = Some(guess(&img)?);
+                    guess_out.as_ref().unwrap()
+                }
+            };
+            let edge = ff_core::MaskEdge {
+                soft: spec.soft,
+                grow: 0.0,
+                fine: false,
+                clean: false,
+            };
+            let mut m = if spec.kind == ff_core::PartKind::Background {
+                let mut m = mask::settle(&img, g, &edge, &[])?;
+                for v in m.iter_mut() {
+                    *v = 255 - *v;
+                }
+                mask::paint(&mut m, &spec.strokes)?;
+                m
+            } else {
+                mask::settle(&img, g, &edge, &spec.strokes)?
+            };
+            if spec.invert {
+                for v in m.iter_mut() {
+                    *v = 255 - *v;
+                }
+            }
+            m
+        }
+        _ => mask::part_mask(&img, spec)?,
+    };
+    mask::apply_part(p, adjust, &m)?;
+    Ok(guess_out)
+}

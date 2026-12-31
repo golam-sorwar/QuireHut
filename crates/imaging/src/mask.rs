@@ -196,7 +196,7 @@ pub fn adjust(m: &mut GrayImage, edge: &MaskEdge, strokes: &[MaskStroke]) -> Res
 }
 
 /// Brush strokes have the last word, in the order they were made.
-fn paint(m: &mut GrayImage, strokes: &[MaskStroke]) -> Result<()> {
+pub fn paint(m: &mut GrayImage, strokes: &[MaskStroke]) -> Result<()> {
     let (w, h) = m.dimensions();
     let points: usize = strokes.iter().map(|s| s.points.len()).sum();
     if points > 200_000 {
@@ -235,6 +235,199 @@ fn paint(m: &mut GrayImage, strokes: &[MaskStroke]) -> Result<()> {
             *v = ((*v as u32 * (255 - a) + if run[0].keep { 255 * a } else { 0 } + 127) / 255) as u8;
         }
     }
+    Ok(())
+}
+
+fn linear_mask(w: u32, h: u32, spec: &ff_core::PartMask) -> Result<GrayImage> {
+    let (from, to) = match (&spec.from, &spec.to) {
+        (Some(a), Some(b)) => (a, b),
+        _ => return Err(FfError::invalid("a linear mask needs two points")),
+    };
+    for p in [from, to] {
+        if !p.x.is_finite() || !p.y.is_finite() || p.x.abs() > 10.0 || p.y.abs() > 10.0 {
+            return Err(FfError::invalid("a mask point is outside the picture"));
+        }
+    }
+    let (dx, dy) = ((to.x - from.x) * w as f32, (to.y - from.y) * h as f32);
+    let len2 = dx * dx + dy * dy;
+    if len2 < 1e-6 {
+        return Err(FfError::invalid("a linear mask needs two different points"));
+    }
+    Ok(GrayImage::from_fn(w, h, |x, y| {
+        let t = ((x as f32 + 0.5 - from.x * w as f32) * dx + (y as f32 + 0.5 - from.y * h as f32) * dy) / len2;
+        image::Luma([(t.clamp(0.0, 1.0) * 255.0).round() as u8])
+    }))
+}
+
+fn radial_mask(w: u32, h: u32, spec: &ff_core::PartMask) -> Result<GrayImage> {
+    let centre = spec
+        .centre
+        .as_ref()
+        .ok_or_else(|| FfError::invalid("a round mask needs a centre"))?;
+    let radius = spec
+        .radius
+        .ok_or_else(|| FfError::invalid("a round mask needs a radius"))?;
+    for (v, name) in [(centre.x, "centre"), (centre.y, "centre"), (radius, "radius")] {
+        if !v.is_finite() || v.abs() > 10.0 {
+            return Err(FfError::invalid(format!("a mask {name} is outside the picture")));
+        }
+    }
+    if !(0.0..=10.0).contains(&radius) || radius <= 0.0 {
+        return Err(FfError::invalid("a round mask needs a radius larger than zero"));
+    }
+    let (cx, cy) = (centre.x * w as f32, centre.y * h as f32);
+    let r = radius * w.min(h) as f32;
+    let soft = spec.soft.clamp(0.0, 100.0);
+    let inner = (r * (1.0 - soft / 100.0)).max(0.0);
+    Ok(GrayImage::from_fn(w, h, |x, y| {
+        let d = ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
+        let v = if d <= inner {
+            1.0
+        } else if d >= r {
+            0.0
+        } else {
+            1.0 - (d - inner) / (r - inner).max(1e-6)
+        };
+        image::Luma([(v.clamp(0.0, 1.0) * 255.0).round() as u8])
+    }))
+}
+
+fn luminance_mask(img: &DynamicImage, spec: &ff_core::PartMask) -> Result<GrayImage> {
+    let (low, high) = match (spec.low, spec.high) {
+        (Some(a), Some(b)) => (a, b),
+        _ => return Err(FfError::invalid("a brightness mask needs a range")),
+    };
+    for v in [low, high] {
+        if !v.is_finite() || !(0.0..=1.0).contains(&v) {
+            return Err(FfError::invalid("a brightness mask range must be from 0 to 1"));
+        }
+    }
+    if low > high {
+        return Err(FfError::invalid("a brightness mask range is empty"));
+    }
+    let soft = spec.soft.clamp(0.0, 100.0) / 100.0 * 0.25;
+    let luma = img.to_luma8();
+    let (w, h) = luma.dimensions();
+    Ok(GrayImage::from_fn(w, h, |x, y| {
+        let yv = luma.get_pixel(x, y)[0] as f32 / 255.0;
+        let v = if soft <= 0.0 {
+            if yv >= low && yv <= high {
+                1.0
+            } else {
+                0.0
+            }
+        } else {
+            let a = ((yv - (low - soft)) / soft).clamp(0.0, 1.0);
+            let b = ((high + soft - yv) / soft).clamp(0.0, 1.0);
+            a.min(b)
+        };
+        image::Luma([(v * 255.0).round() as u8])
+    }))
+}
+
+/// Builds a mask for one part of a picture. Subject/background are handled by the worker.
+pub fn part_mask(img: &DynamicImage, spec: &ff_core::PartMask) -> Result<GrayImage> {
+    use ff_core::PartKind;
+    let (w, h) = (img.width(), img.height());
+    check_budget(w, h, 16, 1)?;
+    let mut m = match spec.kind {
+        PartKind::Brush => GrayImage::new(w, h),
+        PartKind::Linear => linear_mask(w, h, spec)?,
+        PartKind::Radial => radial_mask(w, h, spec)?,
+        PartKind::Luminance => luminance_mask(img, spec)?,
+        PartKind::Subject | PartKind::Background => {
+            return Err(FfError::invalid("this mask needs the subject model"));
+        }
+    };
+    // Softness for non-radial/luminance kinds: blur the base mask.
+    if !matches!(spec.kind, PartKind::Radial | PartKind::Luminance) {
+        let soft = spec.soft.clamp(0.0, 100.0);
+        if soft > 0.0 {
+            let r = ((soft / 100.0) * (w.min(h) as f32 * 0.08)).round() as usize;
+            if r > 0 {
+                let v: Vec<f32> = m.iter().map(|v| *v as f32 / 255.0).collect();
+                let b = blur(&v, w as usize, h as usize, r);
+                m = GrayImage::from_fn(w, h, |x, y| {
+                    image::Luma([(b[y as usize * w as usize + x as usize].clamp(0.0, 1.0) * 255.0).round() as u8])
+                });
+            }
+        }
+    }
+    paint(&mut m, &spec.strokes)?;
+    if spec.invert {
+        for v in m.iter_mut() {
+            *v = 255 - *v;
+        }
+    }
+    Ok(m)
+}
+
+/// Blends `changed` over `original` where `mask` is not zero. Where the mask is
+/// zero the original pixel is kept exactly.
+pub fn blend(original: &DynamicImage, changed: &DynamicImage, mask: &GrayImage) -> Result<DynamicImage> {
+    let size = (original.width(), original.height());
+    if size != (changed.width(), changed.height()) || size != mask.dimensions() {
+        return Err(FfError::invalid("the mask belongs to another picture"));
+    }
+    macro_rules! go {
+        ($o:expr, $c:expr, $t:ty, $kind:path) => {{
+            let mut out = $o;
+            for (x, y, px) in out.enumerate_pixels_mut() {
+                let a = mask.get_pixel(x, y)[0];
+                if a == 0 {
+                    continue;
+                }
+                let cp = $c.get_pixel(x, y);
+                if a == 255 {
+                    *px = *cp;
+                    continue;
+                }
+                let a = a as f32 / 255.0;
+                let b = 1.0 - a;
+                for i in 0..4 {
+                    px[i] = (px[i] as f32 * b + cp[i] as f32 * a).round() as $t;
+                }
+            }
+            $kind(out)
+        }};
+    }
+    Ok(match (original, changed) {
+        (DynamicImage::ImageRgba16(o), DynamicImage::ImageRgba16(c)) => {
+            go!(o.clone(), c, u16, DynamicImage::ImageRgba16)
+        }
+        (o, c) => {
+            let o8 = o.to_rgba8();
+            let c8 = c.to_rgba8();
+            go!(o8, &c8, u8, DynamicImage::ImageRgba8)
+        }
+    })
+}
+
+/// Applies an adjustment only where the mask is not zero. Outside the mask the
+/// original pixels stay exactly as they were.
+pub fn apply_part(pic: &mut Picture, settings: &ff_core::Adjust, m: &GrayImage) -> Result<()> {
+    if pic.frames.is_empty() {
+        return Err(FfError::invalid("the picture has no image"));
+    }
+    let mut changed = pic.clone();
+    crate::adjust::adjust(&mut changed, settings)?;
+    if changed.frames.len() != pic.frames.len() {
+        return Err(FfError::invalid("the adjustment changed the picture"));
+    }
+    for (orig, adj) in pic.frames.iter_mut().zip(changed.frames.into_iter()) {
+        let mm = if m.dimensions() == (orig.image.width(), orig.image.height()) {
+            std::borrow::Cow::Borrowed(m)
+        } else {
+            std::borrow::Cow::Owned(image::imageops::resize(
+                m,
+                orig.image.width(),
+                orig.image.height(),
+                FilterType::Triangle,
+            ))
+        };
+        orig.image = blend(&orig.image, &adj.image, mm.as_ref())?;
+    }
+    pic.touched = true;
     Ok(())
 }
 
@@ -358,5 +551,155 @@ mod tests {
             refine(&img, &mut mask);
             assert_eq!(mask, old);
         }
+    }
+
+    fn test_pic(w: u32, h: u32, px: [u8; 4]) -> crate::Picture {
+        let mut p = crate::empty("png");
+        p.frames.push(crate::Frame {
+            image: DynamicImage::ImageRgba8(RgbaImage::from_pixel(w, h, Rgba(px))),
+            delay_ms: 0,
+        });
+        p
+    }
+
+    fn bright() -> ff_core::Adjust {
+        ff_core::Adjust {
+            brightness: 100.0,
+            ..Default::default()
+        }
+    }
+
+    fn part(kind: ff_core::PartKind) -> ff_core::PartMask {
+        ff_core::PartMask {
+            kind,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn brush_mask_changes_only_selected_pixels() {
+        let mut p = test_pic(20, 10, [100, 100, 100, 255]);
+        let mut spec = part(ff_core::PartKind::Brush);
+        spec.strokes = vec![ff_core::MaskStroke {
+            keep: true,
+            width: 0.3,
+            points: vec![ff_core::Point { x: 0.1, y: 0.5 }, ff_core::Point { x: 0.2, y: 0.5 }],
+        }];
+        let m = part_mask(p.image(), &spec).unwrap();
+        let before = p.image().to_rgba8();
+        apply_part(&mut p, &bright(), &m).unwrap();
+        let after = p.image().to_rgba8();
+        assert!(after.get_pixel(2, 5)[0] > before.get_pixel(2, 5)[0]);
+        assert_eq!(after.get_pixel(18, 5)[0], before.get_pixel(18, 5)[0]);
+    }
+
+    #[test]
+    fn linear_gradient_mask_changes_one_side() {
+        let mut p = test_pic(20, 10, [100, 100, 100, 255]);
+        let mut spec = part(ff_core::PartKind::Linear);
+        spec.from = Some(ff_core::Point { x: 0.3, y: 0.0 });
+        spec.to = Some(ff_core::Point { x: 0.7, y: 0.0 });
+        let m = part_mask(p.image(), &spec).unwrap();
+        let before = p.image().to_rgba8();
+        apply_part(&mut p, &bright(), &m).unwrap();
+        let after = p.image().to_rgba8();
+        assert_eq!(after.get_pixel(0, 5)[0], before.get_pixel(0, 5)[0]);
+        assert!(after.get_pixel(19, 5)[0] > before.get_pixel(19, 5)[0]);
+    }
+
+    #[test]
+    fn radial_mask_changes_centre_not_corners() {
+        let mut p = test_pic(41, 41, [100, 100, 100, 255]);
+        let mut spec = part(ff_core::PartKind::Radial);
+        spec.centre = Some(ff_core::Point { x: 0.5, y: 0.5 });
+        spec.radius = Some(0.2);
+        let m = part_mask(p.image(), &spec).unwrap();
+        let before = p.image().to_rgba8();
+        apply_part(&mut p, &bright(), &m).unwrap();
+        let after = p.image().to_rgba8();
+        assert!(after.get_pixel(20, 20)[0] > before.get_pixel(20, 20)[0]);
+        assert_eq!(after.get_pixel(0, 0)[0], before.get_pixel(0, 0)[0]);
+    }
+
+    #[test]
+    fn luminance_mask_selects_bright_range() {
+        let mut p = crate::empty("png");
+        let img = RgbaImage::from_fn(20, 10, |x, _| {
+            if x < 10 {
+                Rgba([20, 20, 20, 255])
+            } else {
+                Rgba([220, 220, 220, 255])
+            }
+        });
+        p.frames.push(crate::Frame {
+            image: DynamicImage::ImageRgba8(img),
+            delay_ms: 0,
+        });
+        let mut spec = part(ff_core::PartKind::Luminance);
+        spec.low = Some(0.7);
+        spec.high = Some(1.0);
+        let m = part_mask(p.image(), &spec).unwrap();
+        let before = p.image().to_rgba8();
+        apply_part(&mut p, &bright(), &m).unwrap();
+        let after = p.image().to_rgba8();
+        assert_eq!(after.get_pixel(2, 5)[0], before.get_pixel(2, 5)[0]);
+        assert!(after.get_pixel(18, 5)[0] > before.get_pixel(18, 5)[0]);
+    }
+
+    #[test]
+    fn invert_reverses_mask() {
+        let mut p = test_pic(20, 10, [100, 100, 100, 255]);
+        let mut spec = part(ff_core::PartKind::Brush);
+        spec.invert = true;
+        spec.strokes = vec![ff_core::MaskStroke {
+            keep: true,
+            width: 0.3,
+            points: vec![ff_core::Point { x: 0.1, y: 0.5 }, ff_core::Point { x: 0.2, y: 0.5 }],
+        }];
+        let m = part_mask(p.image(), &spec).unwrap();
+        let before = p.image().to_rgba8();
+        apply_part(&mut p, &bright(), &m).unwrap();
+        let after = p.image().to_rgba8();
+        assert_eq!(after.get_pixel(2, 5)[0], before.get_pixel(2, 5)[0]);
+        assert!(after.get_pixel(18, 5)[0] > before.get_pixel(18, 5)[0]);
+    }
+
+    #[test]
+    fn two_parts_over_each_other_apply_in_order() {
+        let mut p = test_pic(20, 10, [100, 100, 100, 255]);
+        let mut s1 = part(ff_core::PartKind::Brush);
+        s1.strokes = vec![ff_core::MaskStroke {
+            keep: true,
+            width: 1.0,
+            points: vec![ff_core::Point { x: 0.0, y: 0.5 }, ff_core::Point { x: 1.0, y: 0.5 }],
+        }];
+        let m1 = part_mask(p.image(), &s1).unwrap();
+        apply_part(&mut p, &bright(), &m1).unwrap();
+        let mid = p.image().to_rgba8().get_pixel(10, 5)[0];
+        let mut dark = ff_core::Adjust::default();
+        dark.brightness = -100.0;
+        let m2 = part_mask(p.image(), &s1).unwrap();
+        apply_part(&mut p, &dark, &m2).unwrap();
+        let end = p.image().to_rgba8().get_pixel(10, 5)[0];
+        assert!(mid > 100);
+        assert!(end < mid);
+    }
+
+    #[test]
+    fn turned_and_cropped_pictures_keep_outside_pixels() {
+        let mut p = test_pic(40, 30, [100, 100, 100, 255]);
+        crate::geometry::crop(&mut p, 5, 5, 20, 20).unwrap();
+        crate::geometry::rotate(&mut p, 90.0, None).unwrap();
+        let before = p.image().to_rgba8();
+        let mut spec = part(ff_core::PartKind::Brush);
+        spec.strokes = vec![ff_core::MaskStroke {
+            keep: true,
+            width: 0.2,
+            points: vec![ff_core::Point { x: 0.05, y: 0.05 }, ff_core::Point { x: 0.15, y: 0.15 }],
+        }];
+        let m = part_mask(p.image(), &spec).unwrap();
+        apply_part(&mut p, &bright(), &m).unwrap();
+        let after = p.image().to_rgba8();
+        assert_eq!(before.get_pixel(19, 19), after.get_pixel(19, 19));
     }
 }

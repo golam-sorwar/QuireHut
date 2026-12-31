@@ -159,6 +159,15 @@ pub fn apply(pic: &mut Picture, op: &Operation) -> Result<()> {
         Operation::RemoveBackground { .. } | Operation::PictureOverlay { .. } | Operation::PickPage { .. } => Err(
             ff_core::FfError::invalid("this step needs more than the picture itself"),
         ),
+        Operation::AdjustPart { adjust, mask: spec } => match spec.kind {
+            ff_core::PartKind::Subject | ff_core::PartKind::Background => Err(ff_core::FfError::invalid(
+                "this step needs more than the picture itself",
+            )),
+            _ => {
+                let m = mask::part_mask(pic.image(), spec)?;
+                mask::apply_part(pic, adjust, &m)
+            }
+        },
         Operation::TextOverlay { .. } => overlay::text(pic, op),
         Operation::ShapeOverlay { .. } => overlay::shape(pic, op),
         Operation::StraightenPage { corners } => scan::straighten(pic, corners.as_deref()),

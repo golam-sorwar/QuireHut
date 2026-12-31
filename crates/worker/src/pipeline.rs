@@ -155,6 +155,14 @@ pub fn run(work: &Work, progress: &(dyn Fn(&str, u32, Option<u32>) + Sync)) -> R
     if let [Operation::MakeFilm { film, format, quality }] = work.steps.as_slice() {
         return make_film(work, film, format, *quality, progress);
     }
+    let parts = work
+        .steps
+        .iter()
+        .filter(|s| matches!(s, Operation::AdjustPart { .. }))
+        .count();
+    if parts > 10 {
+        return Err(FfError::invalid("at most 10 parts can be edited for one picture"));
+    }
     let (made, mut packed) = once(work, progress)?;
     // A password adds bytes after a size limit was met, so the finished file is measured again.
     let limit = work
@@ -447,6 +455,10 @@ fn step(c: &mut Context, v: Value, op: &Operation) -> Result<Value> {
             }
             Operation::RemoveBackground { .. } => {
                 crate::cutout::remove(&mut p, op, None)?;
+                Ok(Value::Image(p, b))
+            }
+            Operation::AdjustPart { .. } => {
+                crate::cutout::adjust_part(&mut p, op, None)?;
                 Ok(Value::Image(p, b))
             }
             Operation::TidyPage {
