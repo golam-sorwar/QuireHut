@@ -936,6 +936,29 @@ const mending = (): Tool =>
     build: (v) => step(v.format, { task: 'repair' }, '{stem}-repaired.{ext}'),
   });
 
+export type VideoChoice = {
+  id: string;
+  label: string;
+  hint: string;
+  /** Values to merge into the form, or 'audio' to open the audio tool. */
+  values: Partial<Values> | 'audio';
+};
+
+/** Ready choices for the convert-video page. Each only fills fields that exist. */
+export const videoChoices: VideoChoice[] = [
+  { id: 'cut', label: 'Cut', hint: 'Keep the part you want', values: { preset: 'balanced' } },
+  { id: 'send', label: 'Smaller for sending', hint: 'A smaller file for messages or mail', values: { preset: 'messaging' } },
+  {
+    id: 'phone',
+    label: 'For a phone screen (9:16)',
+    hint: 'Tall shape for phones',
+    values: { crop: 'portrait', preset: 'balanced' },
+  },
+  { id: 'square', label: 'Square', hint: 'Square shape for feeds', values: { crop: 'square', preset: 'balanced' } },
+  { id: 'sound', label: 'Only the sound', hint: 'Save the sound as an audio file', values: 'audio' },
+  { id: 'gif', label: 'GIF', hint: 'Short silent clip that loops', values: { format: 'gif', preset: 'balanced' } },
+];
+
 export const mediaTools: Tool[] = [
   mediaTool(true),
   mediaTool(false),

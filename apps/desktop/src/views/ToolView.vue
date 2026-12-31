@@ -53,6 +53,7 @@ import {
   pageSelectionSummary,
   type MergePageSlot,
 } from '@/lib/mergePages';
+import { videoChoices } from '@/lib/media';
 import { asked as sizeAsk, largestChangePage, sourceOfOutput, ways, type Way } from '@/lib/size';
 import { problems, type Tool, type Values } from '@/lib/tools';
 const props = defineProps<{ id: string; tool: Extract<Tool, { view: 'form' }>; files: OpenedFile[]; values: Values }>();
@@ -64,6 +65,20 @@ const files = ref<OpenedFile[]>([...props.files]),
   extra = ref<OpenedFile | null>(null),
   beside = ref<OpenedFile[]>([]),
   advanced = ref(false);
+const isVideoTool = computed(() => props.tool.id === 'convert-video');
+const settingsOpen = ref(props.tool.id !== 'convert-video' || Object.keys(props.values).length > 0);
+function pickChoice(choice: (typeof videoChoices)[number]) {
+  if (choice.values === 'audio') {
+    void openTool('convert-audio', usable.value);
+    return;
+  }
+  const next: Values = { ...values.value };
+  for (const [k, v] of Object.entries(choice.values)) {
+    if (v !== undefined) next[k] = v;
+  }
+  if (choice.id !== 'gif' && next.format === 'gif') next.format = 'mp4';
+  values.value = next;
+}
 const usable = computed(() => files.value.filter((f) => f.handle && !f.error));
 const omitted = computed(() => files.value.filter((f) => !f.handle || f.error));
 const leftOut = ref<OpenedFile[]>([]);
@@ -454,7 +469,7 @@ onUnmounted(() => {
         <p class="muted">{{ tool.summary }}</p>
       </header>
       <FileList
-        v-if="!tool.blank"
+        v-if="!tool.blank && !(media && current && usable.length === 1)"
         v-model="files"
         @picked="afterPick"
         :kinds="tool.kinds"
@@ -520,6 +535,14 @@ onUnmounted(() => {
           :cuts="has('cuts')"
           :request="sampled"
         />
+        <FileList
+          v-if="usable.length === 1 && !tool.blank"
+          v-model="files"
+          @picked="afterPick"
+          :kinds="tool.kinds"
+          :many="tool.many"
+          :ordered="tool.ordered"
+        />
       </template>
       <template v-else-if="comparedPair">
         <label v-if="outputs.length > 1" class="row">
@@ -579,45 +602,67 @@ onUnmounted(() => {
         </div>
       </div>
       <form v-if="!job" class="stack form" @submit.prevent="run">
-        <div v-if="second" class="field">
-          <span class="label">{{ second.label }}</span><button type="button" class="btn wide" @click="pickExtra">
-            <AppIcon name="open" :size="18" /><span class="clip">{{ extra?.name ?? 'Choose…' }}</span></button
-          ><span class="hint">{{ second.hint }}</span>
+        <div v-if="isVideoTool" class="choices" role="group" aria-label="What do you want to do?">
+          <p class="label">What do you want to do?</p>
+          <div class="choice-grid">
+            <button v-for="choice in videoChoices" :key="choice.id" type="button" class="choice" @click="pickChoice(choice)">
+              <span class="choice-name">{{ choice.label }}</span>
+              <span class="choice-hint">{{ choice.hint }}</span>
+            </button>
+          </div>
         </div>
-        <BesideFiles v-if="tool.beside" v-model="beside" :about="tool.beside" />
-        <p v-for="x in inside" :key="x.name" class="hint">
-          <template v-if="usable.length > 1">{{ x.name }}. </template>{{ x.text }}
-        </p>
-        <template v-for="f in visible" :key="f.key"
-          ><ToolField
-            v-if="!f.advanced || advanced"
-            v-model="values[f.key]!"
-            :field="f"
-            :problem="tried ? wrong[f.key] : undefined"
-            @update:model-value="follow(f.key)"
-        /></template>
-        <SavedSettings v-if="tool.kept" v-model="values" :tool="tool" :blocked="Object.keys(wrong).length > 0" />
-        <button
-          v-if="tool.fields.some((f) => f.advanced)"
-          type="button"
-          class="link start"
-          :aria-expanded="advanced"
-          @click="advanced = !advanced"
-        >
-          {{ advanced ? 'Fewer options' : 'More options' }}
-        </button>
-        <template v-if="steps.length"
-          ><h2>Steps</h2>
-          <ol class="steps">
-            <li v-for="(s, i) in steps" :key="i">{{ s }}</li>
-          </ol></template
-        >
-        <p v-else-if="!tool.fields.length" class="muted">No settings are needed. You can check the result before saving it.</p>
-        <TrackPlan
-          v-if="media && current && !['stills', 'sheet', 'captions'].includes(String(task))"
-          :file="current"
-          :step="asked?.step ?? null"
-        />
+        <template v-if="isVideoTool">
+          <SavedSettings v-if="tool.kept" v-model="values" :tool="tool" :blocked="Object.keys(wrong).length > 0" />
+          <button type="button" class="link start" :aria-expanded="settingsOpen" @click="settingsOpen = !settingsOpen">
+            {{ settingsOpen ? 'Hide settings' : 'All settings' }}
+          </button>
+        </template>
+        <template v-if="!isVideoTool || settingsOpen">
+          <div v-if="second" class="field">
+            <span class="label">{{ second.label }}</span><button type="button" class="btn wide" @click="pickExtra">
+              <AppIcon name="open" :size="18" /><span class="clip">{{ extra?.name ?? 'Choose…' }}</span></button
+            ><span class="hint">{{ second.hint }}</span>
+          </div>
+          <BesideFiles v-if="tool.beside" v-model="beside" :about="tool.beside" />
+          <p v-for="x in inside" :key="x.name" class="hint">
+            <template v-if="usable.length > 1">{{ x.name }}. </template>{{ x.text }}
+          </p>
+          <template v-for="f in visible" :key="f.key"
+            ><ToolField
+              v-if="isVideoTool || !f.advanced || advanced"
+              v-model="values[f.key]!"
+              :field="f"
+              :problem="tried ? wrong[f.key] : undefined"
+              @update:model-value="follow(f.key)"
+          /></template>
+          <SavedSettings
+            v-if="tool.kept && !isVideoTool"
+            v-model="values"
+            :tool="tool"
+            :blocked="Object.keys(wrong).length > 0"
+          />
+          <button
+            v-if="!isVideoTool && tool.fields.some((f) => f.advanced)"
+            type="button"
+            class="link start"
+            :aria-expanded="advanced"
+            @click="advanced = !advanced"
+          >
+            {{ advanced ? 'Fewer options' : 'More options' }}
+          </button>
+          <template v-if="steps.length"
+            ><h2>Steps</h2>
+            <ol class="steps">
+              <li v-for="(s, i) in steps" :key="i">{{ s }}</li>
+            </ol></template
+          >
+          <p v-else-if="!tool.fields.length" class="muted">No settings are needed. You can check the result before saving it.</p>
+          <TrackPlan
+            v-if="media && current && !['stills', 'sheet', 'captions'].includes(String(task))"
+            :file="current"
+            :step="asked?.step ?? null"
+          />
+        </template>
         <label v-if="tool.id === 'sign'" class="field">
           <span class="label">Confirmation</span>
           <span class="row"
