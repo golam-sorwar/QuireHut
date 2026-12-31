@@ -98,6 +98,38 @@ const TOTALS: [&str; 14] = [
     "মোট",
 ];
 
+/// What stands over the names of the lines, as printed in the first cell of a heading.
+const NAMES: [&str; 28] = [
+    "item",
+    "items",
+    "name",
+    "description",
+    "details",
+    "department",
+    "category",
+    "type",
+    "region",
+    "country",
+    "product",
+    "service",
+    "position",
+    "year",
+    "month",
+    "posten",
+    "bezeichnung",
+    "abteilung",
+    "kategorie",
+    "jahr",
+    "année",
+    "désignation",
+    "año",
+    "concepto",
+    "anno",
+    "voce",
+    "jaar",
+    "বিবরণ",
+];
+
 fn space(c: char) -> bool {
     matches!(c, ' ' | '\u{A0}' | '\u{202F}' | '\u{2009}')
 }
@@ -698,8 +730,59 @@ fn shown(v: i128) -> String {
     format!("{}{a}{part}", if v < 0 { "-" } else { "" })
 }
 
-/// Compares printed totals with the numbers they should add up. Nothing is corrected.
-pub fn totals(cells: &mut [TableCell], r: &Reader, notes: &mut Vec<String>) {
+/// A whole number that can be a year.
+pub fn year(t: &str) -> Option<i64> {
+    let t = t.trim();
+    let good = t.len() == 4 && t.bytes().all(|b| b.is_ascii_digit());
+    t.parse().ok().filter(|n| good && (1900..=2100).contains(n))
+}
+/// Whether the first cell of a row says what the names under it are.
+pub fn names(t: &str) -> bool {
+    NAMES.contains(&t.trim().to_lowercase().as_str())
+}
+/// The row of headings that holds years, if there is one. Years look like amounts, and a wrong total must not
+/// hide behind that, so something besides the years has to set the row apart from a line of the list.
+/// `apart` is how many rows at the top look unlike all others.
+fn year_row(cells: &[TableCell], at: &[Vec<Option<(usize, i128)>>], label: &[bool], apart: usize) -> Option<usize> {
+    let y = at
+        .iter()
+        .position(|r| r.iter().any(Option::is_some))
+        .filter(|y| *y < 3)?;
+    let row: Vec<&TableCell> = cells.iter().filter(|c| c.row == y && !c.text.is_empty()).collect();
+    let years: Vec<i64> = row.iter().filter_map(|c| year(&c.text)).collect();
+    // Every other cell must be words.
+    let words = row.iter().filter(|c| figure(&c.text).is_none()).count();
+    if years.is_empty() || years.len() + words != row.len() {
+        return None;
+    }
+    let mut firsts = vec![""; at.len()];
+    for c in cells.iter().filter(|c| c.column == 0) {
+        firsts[c.row] = c.text.trim();
+    }
+    // The heading may come again on the next page.
+    let mut said = vec![vec![]; at.len()];
+    for c in cells.iter().filter(|c| !c.text.is_empty()) {
+        said[c.row].push((c.column, c.text.as_str()));
+    }
+    let under: Vec<usize> = (y + 1..at.len())
+        .filter(|r| !label[*r] && said[*r] != said[y])
+        .collect();
+    let nameless = firsts[y].is_empty() && !under.is_empty() && under.iter().all(|r| !firsts[*r].is_empty());
+    let named = names(firsts[y]);
+    let counted = [1, -1]
+        .iter()
+        .any(|step| years.len() > 1 && years.windows(2).all(|w| w[1] - w[0] == *step));
+    // Amounts below that all have decimals or groups of thousands are written otherwise than the years.
+    let otherwise = (0..at[y].len()).filter(|x| at[y][*x].is_some()).all(|x| {
+        let column: Vec<usize> = under.iter().filter_map(|r| at[*r][x].map(|v| v.0)).collect();
+        column.len() > 1 && column.iter().all(|i| cells[*i].text.contains(['.', ',']))
+    });
+    (y < apart || nameless || named || y == 0 && (counted || otherwise)).then_some(y)
+}
+
+/// Compares printed totals with the numbers they should add up. Nothing is corrected. `apart` is how many rows
+/// at the top are set unlike all others.
+pub fn totals(cells: &mut [TableCell], r: &Reader, apart: usize, notes: &mut Vec<String>) {
     let rows = cells.iter().map(|c| c.row + c.down).max().unwrap_or(0);
     let cols = cells.iter().map(|c| c.column + c.across).max().unwrap_or(0);
     if rows * cols > 4_000_000 {
@@ -730,6 +813,18 @@ pub fn totals(cells: &mut [TableCell], r: &Reader, notes: &mut Vec<String>) {
     let mut found = vec![];
     // A row of headings is not a total.
     label.first_mut().into_iter().for_each(|l| *l = false);
+    if let Some(y) = year_row(cells, &at, &label, apart) {
+        // The heading may be printed again where the table goes on with the next page.
+        let mut texts: Vec<Vec<(usize, &str)>> = vec![vec![]; rows];
+        for c in cells.iter().filter(|c| !c.text.is_empty()) {
+            texts[c.row].push((c.column, &c.text));
+        }
+        let again: Vec<usize> = (y..rows).filter(|r| texts[*r] == texts[y]).collect();
+        for r in again {
+            at[r].fill(None);
+            label[r] = false;
+        }
+    }
     for (y, _) in label.iter().enumerate().filter(|l| *l.1) {
         for (x, cell) in at[y].iter().enumerate() {
             let Some((i, printed)) = *cell else { continue };
@@ -870,6 +965,9 @@ mod tests {
         is(&r, "1/3/1901", "426", "d/m/yyyy");
     }
     fn sheet(rows: &[&[&str]]) -> (Vec<TableCell>, Vec<String>) {
+        set(rows, 0)
+    }
+    fn set(rows: &[&[&str]], apart: usize) -> (Vec<TableCell>, Vec<String>) {
         let r = reader(&["1.5"]);
         let mut v: Vec<TableCell> = rows
             .iter()
@@ -886,7 +984,7 @@ mod tests {
             })
             .collect();
         let mut n = vec![];
-        totals(&mut v, &r, &mut n);
+        totals(&mut v, &r, apart, &mut n);
         (v, n)
     }
     #[test]
@@ -945,5 +1043,89 @@ mod tests {
             &["Grand total", "12"],
         ]);
         assert!(n.is_empty(), "{n:?}");
+    }
+    #[test]
+    fn years_in_a_heading_are_not_added_up() {
+        let fine = |rows: &[&[&str]], apart: usize| {
+            let (v, n) = set(rows, apart);
+            assert!(n.is_empty() && v.iter().all(|c| c.doubt.is_empty()), "{rows:?}: {n:?}");
+        };
+        let lines: [&[&str]; 3] = [
+            &["Science", "12,400.50", "13,100.00", "5.6%"],
+            &["Sports", "3,150.75", "3,150.75", "0.0%"],
+            &["Total", "15,551.25", "16,250.75", "4.5%"],
+        ];
+        let headings: [&[&str]; 3] = [
+            &["Department", "2024", "2025", "Change"],
+            &["", "2025", "2024", ""],
+            &["Euro", "2024", "Plan 2025", "Change"],
+        ];
+        for head in headings {
+            fine(&[head, lines[0], lines[1], lines[2]], 0);
+        }
+        // Whole numbers without any mark, with a name over the lines or a heading in bold.
+        fine(&[&["Item", "2024"], &["A", "10"], &["B", "20"], &["Total", "30"]], 0);
+        fine(&[&["Costs", "2024"], &["A", "10"], &["B", "20"], &["Total", "30"]], 1);
+        // Two tiers, and the heading again on the next page.
+        let years: &[&str] = &["", "2024", "2025"];
+        fine(
+            &[
+                &["Team", "Plan", "Spent"],
+                years,
+                &["A", "1", "2"],
+                years,
+                &["B", "3", "4"],
+                &["Total", "4", "6"],
+            ],
+            0,
+        );
+    }
+    #[test]
+    fn a_wrong_total_is_named_whatever_its_first_figure_looks_like() {
+        let wrong = |rows: &[&[&str]], sum: &str| {
+            let (_, n) = sheet(rows);
+            assert!(n.len() == 1 && n[0].ends_with(sum), "{rows:?}: {n:?}");
+        };
+        // No heading: the first line was forgotten in the total.
+        wrong(
+            &[&["Rent", "2000"], &["Food", "300"], &["Fuel", "100"], &["Total", "400"]],
+            "2400",
+        );
+        wrong(
+            &[
+                &["Rent", "2000", "2050"],
+                &["Food", "300", "10"],
+                &["Fuel", "100", "10"],
+                &["Total", "2400", "20"],
+            ],
+            "2070",
+        );
+        wrong(
+            &[
+                &["Rent", "2000"],
+                &["Food", "300.50"],
+                &["Fuel", "100"],
+                &["Total", "400.50"],
+            ],
+            "2400.50",
+        );
+        wrong(
+            &[
+                &["Item", "Sum"],
+                &["Rent", "2000"],
+                &["Food", "300.50"],
+                &["Total", "300.50"],
+            ],
+            "2300.50",
+        );
+        // Under years as headings.
+        wrong(
+            &[&["Item", "2024"], &["A", "10"], &["B", "20"], &["Total", "31"]],
+            "add up to 30",
+        );
+        wrong(
+            &[&["Item", "2024"], &["A", "10"], &["B", "20"], &["Total", "2054"]],
+            "add up to 30",
+        );
     }
 }

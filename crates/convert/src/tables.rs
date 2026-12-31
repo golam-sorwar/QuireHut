@@ -52,6 +52,37 @@ impl Grid {
         }
         v
     }
+    /// How many rows at the top are bold or stand on a colour as no line with amounts under them does. Totals
+    /// often have the look of the heading.
+    fn banner(&self) -> usize {
+        // Bold, colour, first words and whether there is a figure.
+        let mut looks: Vec<(bool, Option<&String>, String, bool)> =
+            vec![(true, None, String::new(), false); self.rows()];
+        for c in self.cells.iter().filter(|c| !c.spans.is_empty() && c.row < self.rows()) {
+            let (l, text) = (&mut looks[c.row], c.text());
+            l.0 &= c.bold();
+            l.3 |= figure(&text);
+            if l.2.is_empty() {
+                (l.1, l.2) = (c.fill.as_ref(), text);
+            } else if l.1 != c.fill.as_ref() {
+                l.1 = None;
+            }
+        }
+        let same = |a: &(bool, Option<&String>, String, bool), b: &(bool, Option<&String>, String, bool)| {
+            (a.0, a.1) == (b.0, b.1)
+        };
+        let Some(first) = looks.first().filter(|l| !l.2.is_empty() && (l.0 || l.1.is_some())) else {
+            return 0;
+        };
+        let top = looks.iter().take_while(|l| same(l, first)).count();
+        let lines = || looks[top..].iter().filter(|l| l.3 && !crate::values::total(&l.2));
+        // A single line without the look may be the plain one of two stripes.
+        if lines().count() > 1 && !lines().any(|l| same(l, first)) {
+            top
+        } else {
+            0
+        }
+    }
     fn part(&self, page: usize) -> TableArea {
         let inner = |v: &[f32]| v.get(1..v.len().saturating_sub(1)).unwrap_or(&[]).to_vec();
         TableArea {
@@ -1253,10 +1284,16 @@ pub fn collect(pages: &[PageLayout], o: &TableOptions) -> Vec<FoundTable> {
             let known = last.as_ref().map(|l| l.2.clone()).unwrap_or_default();
             // The heading printed again on the new page.
             let mut again = 0;
+            let banner = s.grid.banner();
+            // Years in a heading are no amounts, where the look or the first word of the row makes it one.
+            let amount = |row: usize, c: &str| {
+                let heads = row < banner || known[row].first().is_some_and(|f| crate::values::names(f));
+                figure(c) && !(heads && crate::values::year(c).is_some())
+            };
             while again < known.len().min(head.len())
                 && known[again] == head[again]
                 && known[again].iter().any(|c| !c.is_empty())
-                && known[..=again].iter().flatten().all(|c| c.is_empty() || !figure(c))
+                && known[again].iter().all(|c| c.is_empty() || !amount(again, c))
             {
                 again += 1;
             }
@@ -1528,7 +1565,7 @@ pub fn collect(pages: &[PageLayout], o: &TableOptions) -> Vec<FoundTable> {
         .into_iter()
         .map(|(parts, grid, scanned, mut notes)| {
             let mut cells = typed(&grid, &reader, o.values);
-            crate::values::totals(&mut cells, &reader, &mut notes);
+            crate::values::totals(&mut cells, &reader, grid.banner(), &mut notes);
             if scanned {
                 notes.push("This was read from a scan, so compare every number with the page".into());
             }
