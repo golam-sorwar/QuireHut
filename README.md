@@ -118,18 +118,18 @@ Your files stay on your computer unless you choose to send them. Tools that conn
 
 <p><a href="https://github.com/golam-sorwar/QuireHut/releases/latest"><img src="https://raw.githubusercontent.com/golam-sorwar/QuireHut/readme-card/card.svg" alt="The latest version and its date" width="100%"></a></p>
 
-**Before upgrading from 1.3.0 or 1.3.1:** Save important [Browser](docs/help.md#browser-and-writing-assistant) drafts and any articles you sent to Markdown Studio as files, then close Browser before installing. Your Browser setting and saved bookmarks carry over across updates.
-
 [**Help me choose an installer →**](https://quirehut.golamsorwar.com/start.html) or pick your computer below to download the [latest release](https://github.com/golam-sorwar/QuireHut/releases/latest).
 
 | System | Download | Approx. size |
 | --- | --- | ---: |
-| **Windows** 10 or 11 · x64 | [Windows (.exe)](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-windows-x64-setup.exe) | 443 MB |
-| **Mac** · macOS 12+ | [Apple silicon](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-macos-apple-silicon.dmg) | 137 MB |
-| **Mac** · macOS 12+ | [Intel](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-macos-intel.dmg) | 147 MB |
-| **Linux** · recent versions · x64 | [Linux (.AppImage)](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-linux-x64.AppImage) | 235 MB |
+| **Windows** 10 or 11 · x64 | [Windows (.exe)](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-windows-x64-setup.exe) | 444 MB |
+| **Mac** · macOS 12+ | [Apple silicon](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-macos-apple-silicon.dmg) | 138 MB |
+| **Mac** · macOS 12+ | [Intel](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-macos-intel.dmg) | 149 MB |
+| **Linux** · recent versions · x64 | [Linux (.AppImage)](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-linux-x64.AppImage) | 236 MB |
 
 The Windows file has everything included and needs no internet for set-up.
+
+**Updating?** Save your open work and close QuireHut first. [What to do before an update](docs/help.md#updates).
 
 <a id="opening-it-on-a-mac"></a>
 
@@ -139,7 +139,7 @@ The Windows file has everything included and needs no internet for set-up.
 
 ## Browser and Writing Assistant
 
-Browser Reader Mode is available on Linux, Mac and Windows. New profiles start with Browser off; enable it in **Settings → Manage Features** to show it in **All tools**. Your saved enabled or off choice carries over across updates. Versions 1.3.2 and 1.4.0 turned Browser off, so you may need to turn it on again. Disabling removes it from **All tools** while keeping saved data.
+Browser Reader Mode is available on Linux, Mac and Windows. It starts off. Turn it on in **Settings → Manage Features** to show it in **All tools**. If Browser is missing after an update, turn it on there. Turning it off removes it from **All tools** and keeps your saved data.
 
 Enable **Writing Assistant** in **Settings → Manage Features** to rewrite text in Markdown Studio on this computer. Browser drafts and the optional local Ollama action also require **Browser** to be enabled. Interactive sites and local projects still require the Linux preview build.
 
