@@ -95,6 +95,9 @@ pub(super) struct Unfinished {
     /// What is still to be taken back, when that could not be written down.
     #[serde(skip)]
     rest: Option<Files>,
+    /// The reminders were added, but that could not be written down. Gives how many stayed. They are not added again.
+    #[serde(skip)]
+    added: Option<usize>,
 }
 #[derive(Clone, Copy, PartialEq, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -161,6 +164,8 @@ enum Journal {
     Reminders {
         changes: Merged,
     },
+    /// The reminders were added too. Only this folder is left to be removed.
+    RemindersDone {},
     /// The restore had ended, and its undo has begun.
     Undo {},
 }
@@ -541,6 +546,11 @@ fn forget_steps(old: &Path) -> Result<()> {
     // The name is gone. A drive that can't be asked to remember that must not undo the restore.
     let _ = sync(old);
     Ok(())
+}
+/// The reminders were added. When the steps can't be removed, they say so, or a reminder that a person deletes later
+/// would come back at the next start.
+fn end_steps(old: &Path) -> Result<()> {
+    forget_steps(old).or_else(|_| write_down(old, &Journal::RemindersDone {}))
 }
 
 impl Book {
@@ -945,6 +955,14 @@ impl Book {
                 }
                 Some(Journal::Undo {}) => self.unfinished.set(State::UndoStopped, 0),
                 Some(Journal::Reminders { changes }) => return Ok(Some(changes)),
+                Some(Journal::RemindersDone {}) => {
+                    if self.unfinished.waits() {
+                        let left = self.unfinished.added.take().unwrap_or(0);
+                        self.unfinished.set(State::Finished, left);
+                    }
+                    let _ = fs::remove_dir_all(dir);
+                    return Ok(None);
+                }
                 None => {
                     self.unfinished.set(State::Unreadable, 0);
                     return Err(FfError::invalid(
@@ -1425,11 +1443,14 @@ impl Broker {
         // The changes know the notes by the ids that they have since the restore.
         self.follow(book);
         let dir = journal(self.config(), &book.folder);
-        match self
-            .change_reminders(&changes, false)
-            .and_then(|left| forget_steps(&dir).map(|()| left))
-        {
+        let added = match book.unfinished.added {
+            Some(left) => Ok(left),
+            None => self.change_reminders(&changes, false),
+        };
+        book.unfinished.added = added.as_ref().ok().copied();
+        match added.and_then(|left| end_steps(&dir).map(|()| left)) {
             Ok(left) => {
+                book.unfinished.added = None;
                 book.unfinished.set(State::Finished, left);
                 let _ = fs::remove_dir_all(dir);
                 Ok(())
@@ -1510,11 +1531,18 @@ impl Broker {
         self.follow(book);
         // The notes are safe from here on. The reminders can fail without taking them back.
         match self.change_reminders(&changes, false) {
-            Ok(left) => count.reminders = changes.count() - left,
-            Err(_) => (failed, changes) = (true, Merged::default()),
-        }
-        if old_dir.join(STEPS).exists() {
-            let _ = forget_steps(&old_dir);
+            Ok(left) => {
+                count.reminders = changes.count() - left;
+                if old_dir.join(STEPS).exists() && end_steps(&old_dir).is_err() {
+                    book.unfinished.added = Some(left);
+                }
+            }
+            Err(_) => {
+                (failed, changes) = (true, Merged::default());
+                if old_dir.join(STEPS).exists() {
+                    let _ = forget_steps(&old_dir);
+                }
+            }
         }
         let left = back.into_iter().filter_map(|b| match b {
             Planned::Note(at) => {
@@ -1578,7 +1606,7 @@ impl Broker {
         let result = (|| {
             // Left behind when it could not be removed, it would bring the reminders back at the next start.
             if !undo.begun && undo.old.0.join(STEPS).exists() {
-                forget_steps(&undo.old.0)?;
+                end_steps(&undo.old.0)?;
             }
             book.scan()?;
             if !book.untouched(&undo.left) {
@@ -2132,6 +2160,55 @@ mod tests {
             assert_eq!(tree(&book.folder), now);
             assert!(!old.exists());
         }
+    }
+
+    /// The steps of a restore can't be removed, and a person deletes a reminder that came with it.
+    #[cfg(unix)]
+    #[test]
+    fn a_restored_reminder_that_a_person_deletes_does_not_come_back() {
+        use super::super::moves::tests::{app, json, reminders};
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap();
+        let (mut book, config, old, files) = stopped_at_the_end(&dir);
+        settings::write(&config.join("notebook.json"), &book.folder).unwrap();
+        let first = app(&dir);
+        let incoming = vec![reminder("a", &"5".repeat(32)), reminder("b", &"5".repeat(32))];
+        let changes = first.plan_reminders(&HashMap::new(), incoming, false).unwrap();
+        std::mem::forget(book.keep_restore((Private(old.clone()), files), &changes).unwrap());
+        drop(first);
+        let steps = fs::read(old.join(STEPS)).unwrap();
+        let allow = |mode| fs::set_permissions(&old, fs::Permissions::from_mode(mode)).unwrap();
+        let path = config.join("reminders.json");
+        let count = |app: &Broker| {
+            reminders(app, serde_json::json!({"act":"list"}))
+                .as_array()
+                .unwrap()
+                .len()
+        };
+        let again = app(&dir);
+        let state = || json(again.notebook(NotebookAsk::List {}).unwrap())["restore"]["state"].clone();
+        allow(0o500);
+        if fs::write(old.join("probe"), "").is_ok() {
+            // An administrator may write anywhere, so nothing can fail here.
+            return;
+        }
+        assert_eq!(state(), "remindersWaiting");
+        assert_eq!(count(&again), 2);
+        let mut all: Vec<Reminder> = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        all.pop();
+        settings::write(&path, &all).unwrap();
+        assert_eq!((state(), count(&again)), ("remindersWaiting".into(), 1));
+        allow(0o700);
+        assert_eq!((state(), count(&again)), ("finished".into(), 1));
+        assert!(!old.exists());
+        drop(again);
+        // The same after a new start, when only the word that all was done could be written.
+        fs::create_dir(&old).unwrap();
+        fs::write(old.join(STEPS), &steps).unwrap();
+        write_down(&old, &Journal::RemindersDone {}).unwrap();
+        assert_eq!(count(&app(&dir)), 1);
+        assert!(!old.exists());
     }
 
     /// Asks as the page does.

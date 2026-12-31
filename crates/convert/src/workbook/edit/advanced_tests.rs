@@ -349,6 +349,71 @@ fn a_name_that_a_sheet_has_for_itself_goes_before_the_one_of_the_workbook() {
     }
 }
 #[test]
+fn a_copied_sheet_takes_its_own_names_along() {
+    let names = r#"<definedNames><definedName name="Rate">Other!$A$1</definedName>
+        <definedName name="Rate" localSheetId="0">Data!$A$1</definedName>
+        <definedName name="Far" localSheetId="0" hidden="1">Other!$A$1</definedName></definedNames>"#;
+    let file = two_sheets(NUMBER, &NUMBER.replace("<v>1</v>", "<v>2</v>"), names, &[]);
+    let copied = steps(
+        &file,
+        "Data",
+        json!([
+            {"op":"copySheet","name":"My copy"},{"op":"renameSheet","name":"Income"}
+        ]),
+    )
+    .unwrap();
+    let index = read_text(&mut Book::open(&copied).unwrap(), "xl/workbook.xml").unwrap();
+    let doc = roxmltree::Document::parse(&index).unwrap();
+    let mut seen: Vec<_> = doc
+        .descendants()
+        .filter(|n| n.has_tag_name((NS, "definedName")))
+        .map(|n| {
+            let hidden = n.attribute("hidden").is_some();
+            (
+                n.attribute("localSheetId"),
+                n.attribute("name").unwrap(),
+                hidden,
+                n.text().unwrap(),
+            )
+        })
+        .collect();
+    seen.sort();
+    assert_eq!(
+        seen,
+        [
+            (None, "Rate", false, "Other!$A$1"),
+            (Some("0"), "Far", true, "Other!$A$1"),
+            (Some("0"), "Rate", false, "Income!$A$1"),
+            (Some("2"), "Far", true, "Other!$A$1"),
+            (Some("2"), "Rate", false, "'My copy'!$A$1"),
+        ]
+    );
+    // The copy counts with its own cell, not with the one of the sheet it came from or of the workbook.
+    let edits = json!([{"row":1,"column":1,"kind":"number","value":"7"},{"row":2,"column":1,"kind":"formula","value":"=Rate+5"}]);
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("updated.xlsx");
+    prepare(
+        &copied,
+        "a.xlsx",
+        &json!({"sheet":"My copy","edits":edits}),
+        None,
+        Some(&dest),
+    )
+    .unwrap();
+    let output = std::fs::read(dest).unwrap();
+    let mut book = Book::open(&output).unwrap();
+    let path = book.sheets[2].1.clone();
+    assert!(read_text(&mut book, &path).unwrap().contains("Rate+5</f><v>12</v>"));
+    // A name that can't be carried safely stops the copy, and says why.
+    for words in ["INDIRECT(Data!$A$1)", "SUM(Data:Other!$A$1)"] {
+        let names =
+            format!(r#"<definedNames><definedName name="Own" localSheetId="0">{words}</definedName></definedNames>"#);
+        let file = two_sheets(NUMBER, NUMBER, &names, &[]);
+        let refused = steps(&file, "Data", json!([{"op":"copySheet","name":"My copy"}])).unwrap_err();
+        assert!(format!("{refused:?}").contains("can't be duplicated"), "{refused:?}");
+    }
+}
+#[test]
 fn a_name_without_a_fixed_place_is_never_counted_as_one() {
     for (place, fixed) in [
         ("Data!$A$1", true),

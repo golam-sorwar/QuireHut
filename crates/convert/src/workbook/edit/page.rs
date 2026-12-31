@@ -454,6 +454,50 @@ pub(super) fn define(index: &str, names: &[Name]) -> Result<String> {
     }
     Ok(out)
 }
+/// Gives a copy of a sheet the names that the sheet has for itself, its print area among them. They stand for the cells
+/// of the copy. Nothing when there are none.
+pub(super) fn copy_names(index: &str, from: &str, to: &str) -> Result<Option<String>> {
+    let doc = tree(index)?;
+    let root = doc.root_element();
+    let tabs = root.kid("sheets").ok_or_else(unsupported)?;
+    let place = |name: &str| {
+        let at = tabs.kids("sheet").position(|t| t.at("name") == Some(name));
+        at.map(|i| i.to_string()).ok_or_else(unsupported)
+    };
+    let (source, copy) = (place(from)?, place(to)?);
+    let Some(list) = root.kid("definedNames") else {
+        return Ok(None);
+    };
+    let mut own = String::new();
+    for name in list
+        .kids("definedName")
+        .filter(|n| n.at("localSheetId") == Some(&source))
+    {
+        let words = name.words();
+        let refuse = |_| {
+            metadata::refused(
+                "duplicated",
+                "a name that belongs to this sheet and uses INDIRECT, SHEET or several sheets",
+            )
+        };
+        // A mark in place of the sheet shows whether the name reaches from this sheet to another one.
+        let marked = rename::formula(&words, from, "\u{1}")
+            .map_err(refuse)?
+            .unwrap_or_default();
+        if marked.contains("\u{1}:") || marked.contains(":\u{1}") {
+            return Err(refuse(unsupported()));
+        }
+        let words = rename::formula(&words, from, to).map_err(refuse)?.unwrap_or(words);
+        own.push_str(&opening(index, name, &[("localSheetId", Some(copy.clone()))])?);
+        own.push_str(&rename::text(&words));
+        own.push_str("</definedName>");
+    }
+    if own.is_empty() {
+        return Ok(None);
+    }
+    let end = index[..list.range().end].rfind("</").ok_or_else(unsupported)?;
+    patch(index, vec![(end..end, own)]).map(Some)
+}
 /// Refuses to take a name away while something in the workbook still says it.
 pub(super) fn unused(book: &mut Book, changed: &HashMap<String, String>, name: &str) -> Result<()> {
     let name = name.to_lowercase();

@@ -16,6 +16,8 @@
 - See tasks change within about two seconds after another program edits a note.
 - Copy a dropped file into the notebook, make one follow-up task per table row, and save the dated tasks of a note as a calendar file.
 - Restore a notebook backup after seeing what is new, the same or different, with one **Undo**. Backups can now include attachments, API projects and reminders. Choose between two versions left by a sync program.
+- Keep the recent files list right after renaming many files at once, also when files swap their names.
+- Duplicate a sheet together with the names, print area and repeated titles that belong to it. Before, a formula of the copy could lose its name or use the wrong cells.
 - Open the tabs of your last day again from Home. Nothing opens by itself.
 - Use Browser Reader Mode again on Linux, Mac and Windows. It starts off for new users. Turn it on or off in **Settings → Manage Features**; your choice and saved data stay when you update.
 - Move tabs, API requests and missed words in a scan without dragging. Menus have icons and show their shortcuts. Studios use less height in a small window or at 200 %.
