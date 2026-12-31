@@ -7,8 +7,8 @@ use ff_core::protocol::{Input, Produced, Work};
 use ff_core::{pages::parse_set, *};
 use ff_imaging::{decode, solve, Frame, Picture};
 use ff_pdf::{
-    annot, archive, clean, compare, compress, draw, edit, facts, fields, forms, images, impose, inspect, object,
-    outline, pages, protect, redact, reflow, salvage, sign, split, Doc, Pdfium,
+    annot, archive, block, clean, compare, compress, draw, edit, facts, fields, forms, images, impose, inspect, object,
+    outline, pages, protect, redact, reflow, salvage, sign, split, walk, Doc, Pdfium,
 };
 use std::path::Path;
 
@@ -547,6 +547,17 @@ fn step(c: &mut Context, v: Value, op: &Operation) -> Result<Value> {
                     ));
                 }
                 let s = String::from_utf8_lossy(&b);
+                if matches!(
+                    op,
+                    Operation::Translate {
+                        format: TranslationFormat::LayoutPdf,
+                        ..
+                    }
+                ) {
+                    return Err(FfError::invalid(
+                        "keeping the page layout is available for PDF documents",
+                    ));
+                }
                 let page = translate::plain_blocks(s.trim_start_matches('\u{FEFF}'), kind == "md");
                 translated(c, &[page], &ff_convert_stem(&name), false, op, vec![])?;
                 return Ok(Value::Nothing);
@@ -1441,6 +1452,125 @@ pub fn preview_data(
     Ok(p.preview)
 }
 
+/// Translates a PDF in place, keeping the page layout.
+fn translated_layout_pdf(c: &mut Context, d: &mut Doc, op: &Operation) -> Result<()> {
+    let Operation::Translate { from, to, .. } = op else {
+        return Err(FfError::invalid("not a translation"));
+    };
+    let plan = translate::Plan::new(components::root().as_deref(), from, to)?;
+    let progress = c.progress;
+    let mut warnings: Vec<Warning> = vec![];
+    let n = d.page_ids().len();
+    struct Item {
+        page: usize,
+        index: usize,
+        linked: Vec<usize>,
+        old: String,
+    }
+    let mut items: Vec<Item> = vec![];
+    let mut empty: Vec<String> = vec![];
+    for page in 0..n {
+        c.say("reading-text", page, Some(n));
+        let id = d.page(page)?;
+        let geo = d.geo(id)?;
+        let content = walk::walk(d, id)?;
+        let blocks = block::describe(&content, &geo);
+        let mut page_has = false;
+        for b in &blocks {
+            if b.blocked.is_empty() && !b.text.trim().is_empty() && b.text.chars().count() >= 2 {
+                page_has = true;
+                items.push(Item {
+                    page,
+                    index: b.index,
+                    linked: b.linked.clone(),
+                    old: b.text.clone(),
+                });
+            }
+        }
+        if !page_has {
+            empty.push((page + 1).to_string());
+        }
+    }
+    if !empty.is_empty() {
+        warnings.push(Warning::new(
+            "pages-without-text",
+            format!(
+                "page {} has no text; run text recognition first if it is a scan",
+                empty.join(", ")
+            ),
+        ));
+    }
+    if items.is_empty() {
+        return Err(FfError::invalid(
+            "this document has no text layer; run text recognition first",
+        ));
+    }
+    let texts: Vec<String> = items.iter().map(|i| i.old.clone()).collect();
+    let (translated_texts, mut tw) =
+        plan.translate_plain(&texts, &|k, all| progress("translating", k as u32, Some(all as u32)))?;
+    warnings.append(&mut tw);
+
+    let mut by_page: std::collections::BTreeMap<usize, Vec<usize>> = std::collections::BTreeMap::new();
+    for (i, it) in items.iter().enumerate() {
+        by_page.entry(it.page).or_default().push(i);
+    }
+    let mut not_fit: Vec<String> = vec![];
+    let mut failed: Vec<String> = vec![];
+    for (page, mut idxs) in by_page {
+        idxs.sort_by(|a, b| items[*b].index.cmp(&items[*a].index));
+        for i in idxs {
+            let it = &items[i];
+            let new_text = &translated_texts[i];
+            if new_text.trim().is_empty() || new_text == &it.old {
+                continue;
+            }
+            let q = reflow::Request {
+                page: it.page,
+                block: it.index,
+                linked: &it.linked,
+                old: &it.old,
+                text: new_text,
+                styles: &[],
+                align: None,
+                leading: None,
+                area: None,
+                substitute: false,
+                push: false,
+                fit: TextFit::Shrink80,
+                next: None,
+            };
+            match reflow::edit_text(d, &q) {
+                Ok(draft) => {
+                    if draft.over > 0 || draft.carried.is_some() {
+                        not_fit.push(format!("{}", page + 1));
+                    }
+                }
+                Err(e) => {
+                    failed.push(format!("page {}: {e}", page + 1));
+                }
+            }
+        }
+    }
+    if !not_fit.is_empty() {
+        not_fit.dedup();
+        warnings.push(Warning::new(
+            "text-did-not-fit",
+            format!("some translated text did not fit on page {}", not_fit.join(", ")),
+        ));
+    }
+    if !failed.is_empty() {
+        failed.truncate(8);
+        warnings.push(Warning::new("translation-not-placed", failed.join("; ")));
+    }
+    let bytes = d.save()?;
+    let facts = OutputFacts {
+        pages: Some(n as u32),
+        warnings,
+        ..Default::default()
+    };
+    c.emit("", "pdf", None, &bytes, facts)
+}
+
 /// Translates blocks of text and writes the result with everything that needs a look.
 fn translated(
     c: &mut Context,
@@ -1472,6 +1602,13 @@ fn convert(c: &mut Context, d: &mut Doc, op: &Operation) -> Result<()> {
     // A missing component is named before a long document is read.
     if let Operation::Translate { from, to, .. } = op {
         translate::Plan::new(components::root().as_deref(), from, to)?;
+    }
+    if let Operation::Translate {
+        format: TranslationFormat::LayoutPdf,
+        ..
+    } = op
+    {
+        return translated_layout_pdf(c, d, op);
     }
     let title = inspect::info(d)?
         .title

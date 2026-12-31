@@ -324,6 +324,8 @@ const notes: Record<string, string> = {
   'layers-merged': 'The finished picture stored in the file was used, not its layers',
   'machine-translation': 'Made by a small local model. Have somebody who reads both languages check it',
   'translated-twice': 'Translated by way of English, which loses more than a direct model',
+  'text-did-not-fit': 'Some translated text did not fit on the page even at a smaller size',
+  'translation-not-placed': 'Some translated text could not be placed and was left as before',
   'detail-invented': 'Fine detail was made up by a local model. Not for evidence or identity photos',
   'check-edges': 'Look closely at hair, glass and fine edges',
   'no-scanned-pages': 'Every page already contains text',

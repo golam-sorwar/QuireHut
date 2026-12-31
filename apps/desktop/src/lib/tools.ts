@@ -1504,6 +1504,7 @@ export const tools: Tool[] = [
         options: [
           ['bilingual', 'Side by side, web page'],
           ['bilingual-docx', 'Side by side, Word document'],
+          ['layout-pdf', 'Keep the page layout (PDF)'],
           ['markdown', 'Markdown'],
           ['text', 'Plain text'],
         ],

@@ -131,6 +131,7 @@ pub fn result_ending(name: &str, steps: &[Operation]) -> (String, bool) {
                 TranslationFormat::Markdown => "md".into(),
                 TranslationFormat::Bilingual => "html".into(),
                 TranslationFormat::BilingualDocx => "docx".into(),
+                TranslationFormat::LayoutPdf => "pdf".into(),
             },
             PdfToHtml { .. } => "html".into(),
             PdfToDocx { .. } => "docx".into(),

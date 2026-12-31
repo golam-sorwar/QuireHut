@@ -2067,13 +2067,17 @@ fn rewrite(doc: &mut Doc, q: &Request, strict: bool) -> Result<TextDraft> {
             r += 1;
         }
     }
-    if matches!(q.fit, TextFit::Tighten | TextFit::Shrink) && lines.len() > b.rows.len() {
+    if matches!(q.fit, TextFit::Tighten | TextFit::Shrink | TextFit::Shrink80) && lines.len() > b.rows.len() {
         // The least change that brings the text back to the lines it had.
-        let most = if q.fit == TextFit::Shrink { 0.5 } else { 0.05 };
+        let most = match q.fit {
+            TextFit::Shrink => 0.5,
+            TextFit::Shrink80 => 0.2,
+            _ => 0.05,
+        };
         let (mut lo, mut hi) = (0.0, most);
         for step in 0..9 {
             let by = if step == 0 { most } else { (lo + hi) / 2.0 };
-            (ed.shrink, ed.tighten) = if q.fit == TextFit::Shrink {
+            (ed.shrink, ed.tighten) = if matches!(q.fit, TextFit::Shrink | TextFit::Shrink80) {
                 (1.0 - by, 0.0)
             } else {
                 (1.0, by)
@@ -2093,7 +2097,7 @@ fn rewrite(doc: &mut Doc, q: &Request, strict: bool) -> Result<TextDraft> {
             }
         }
         let by = if lines.len() <= b.rows.len() { hi } else { most };
-        (ed.shrink, ed.tighten) = if q.fit == TextFit::Shrink {
+        (ed.shrink, ed.tighten) = if matches!(q.fit, TextFit::Shrink | TextFit::Shrink80) {
             (1.0 - by, 0.0)
         } else {
             (1.0, by)

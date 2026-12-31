@@ -119,7 +119,8 @@ choice!(TranslationFormat {
     Text,
     Markdown,
     Bilingual,
-    BilingualDocx
+    BilingualDocx,
+    LayoutPdf
 });
 choice!(AnnotKind {
     Highlight,
@@ -173,7 +174,8 @@ choice!(TextFit {
     Hyphenate,
     Extend,
     Tighten,
-    Shrink
+    Shrink,
+    Shrink80
 });
 /// Something on a page. The area is where it was when it was chosen, which guards against stale choices.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
