@@ -23,6 +23,13 @@ Move work between the studios, check it before it changes and take it back after
 - Browser Reader Mode is back on Linux, Mac and Windows. It starts off for new users. After an update straight from 1.3.0 or 1.3.1, where it was on by default, it stays on. Reading pages on Windows and Mac still needs a check on a real computer.
 - Menus show their shortcuts, and more can be done without dragging.
 
+**Results you can rely on**
+
+- **PDFs:** attached files stay when documents are joined, or the result names what is missing. PDF to Word, Excel and text reads tables, chapter headings and slightly tilted scans better.
+- **Spreadsheets:** type below and beside the data. Formulas without saved results are calculated. Numbers of ODS files stay numbers.
+- **After a crash:** picture edits and unfinished forms come back too.
+- **ZIP files:** files keep their dates.
+
 **Before upgrading from 1.3.0 or 1.3.1:** Save important Browser drafts and any articles you sent to Markdown Studio as files, then close Browser before installing the update. Your Browser setting and saved bookmarks carry over across updates, and you can disable or re-enable Browser anytime in **Settings → Manage Features**.
 
 ## Download
