@@ -28,6 +28,8 @@ export default async function jsonStream({ page, tool, view, press, answer, out,
   const long = join(out, 'long.jsonl');
   for (let i = 0; i < 40; i++) appendFileSync(long, (row + '\n').repeat(30000));
   await answer(long);
+  let parts = 0;
+  page.on('request', (request) => (parts += Number((request.postData() ?? '').includes('devtools.logPage'))));
   await press('Open');
   const lines = studio.getByLabel('JSON Lines inspection');
   await page.waitForFunction(() => document.querySelector('[aria-label="JSON Lines checked"]')?.value > 0);
@@ -38,5 +40,9 @@ export default async function jsonStream({ page, tool, view, press, answer, out,
     return performance.now() - began;
   });
   assert.ok(took < 150, `Cancel is said within 150 ms, not ${took}`);
+  const asked = parts;
+  assert.ok(asked > 0);
+  await page.waitForTimeout(1000);
+  assert.equal(parts, asked, 'no part is read after the cancel');
   assert.equal(await input.inputValue(), '{"keep":1}');
 }

@@ -89,8 +89,9 @@ export default async function earlierWorkbook({ page, home, out, post, view, pre
   await giving.getByRole('button', { name: 'Save export', exact: true }).click();
   await giving.waitFor({ state: 'detached' });
   await menu('File', 'Check the saved copy…');
-  await dialog.getByText('1 chart', { exact: true }).waitFor();
-  await dialog.getByText('The sheet “Notes”', { exact: true }).waitFor();
+  const lost = dialog.locator('section').filter({ has: page.getByRole('heading', { name: 'Left out' }) });
+  await lost.getByText('1 chart', { exact: true }).waitFor();
+  await lost.getByText('The sheet “Notes”', { exact: true }).waitFor();
   await dialog.getByText('1 formula. Only the results are in the copy.', { exact: false }).waitFor();
   await shot('b-values-copy');
   await dialog.getByRole('button', { name: 'Close', exact: true }).last().click();
