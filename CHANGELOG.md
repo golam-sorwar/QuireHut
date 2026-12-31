@@ -28,6 +28,12 @@
 - Keep the dates of files in new ZIP files, and give them back when any ZIP or TAR file is unpacked. Before, every file in a new ZIP was dated 1 January 1980.
 - Say that a picture is not a video when one is opened in a video tool, instead of calling it damaged.
 - Command line: refuse `-` as the place for results. Before, a folder with that name was made.
+- Refreshing linked rows and going back keep days as days and numbers as numbers. Going back stops when rows were moved, instead of writing into other rows.
+- Putting cells back from an earlier file marks the cells that can’t come back and brings back the rest.
+- API Studio no longer saves a sign-in token as plain text in a project, draft or kept conversation. An older project that holds one still opens; move the token into a secret before you save it.
+- SQL for MySQL writes numbers as text when they are too long for a number column.
+- Copied files with long names open and are backed up. One unusual file in the notebook no longer stops a restore.
+- Clearing the recent list in Computer Care also clears the tabs of your last day, and **Undo clear** brings back both. A file removed from History disappears from Home at once.
 
 ## 1.4.0 · Screen pictures, studios and Computer Care
 
