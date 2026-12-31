@@ -30,7 +30,7 @@ onBeforeUnmount(() => clearTimeout(copyTimer))
     <div class="q-wrap">
       <div class="q-footer-cta">
         <div>
-          <p class="q-footer-title">Keep your files at home.</p>
+          <p class="q-footer-title">One free app for everyday files</p>
           <p>Free and open source for Windows, macOS and Linux.</p>
         </div>
         <a class="q-button q-button-mint" :href="withBase('/start.html')"><Icon name="download" :size="18" />Get QuireHut</a>
@@ -39,7 +39,7 @@ onBeforeUnmount(() => clearTimeout(copyTimer))
         <div class="q-footer-brand">
           <img :src="withBase('/quirehut.png')" alt="" width="44" height="44" loading="lazy" decoding="async">
           <strong>QuireHut</strong>
-          <p>Desktop tools for PDFs, pictures, data and media that work offline.</p>
+          <p>Works offline by default · Originals stay safe · Honest about limits</p>
         </div>
         <div v-for="section in sections" :key="section.id">
           <strong>{{ section.text }}</strong>

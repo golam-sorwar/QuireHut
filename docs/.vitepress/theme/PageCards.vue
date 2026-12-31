@@ -22,7 +22,7 @@ const pages = {
   privacy: [
     ['lock', 'No account', 'Nothing to sign up for', '/privacy#before-opening-sensitive-material'],
     ['disk', 'On your disk', 'Know what is kept, and clear it', '/privacy#what-can-remain-on-disk'],
-    ['globe', 'Network off by default', 'Update checks are your choice', '/privacy#network-access'],
+    ['globe', 'Works offline by default', 'Nothing connects until you ask', '/privacy#network-access'],
     ['share', 'Share safely', 'Redact, save, then verify', '/privacy#share-a-file-safely']
   ]
 }

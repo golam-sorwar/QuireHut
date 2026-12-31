@@ -162,7 +162,7 @@ describe('Settings', () => {
     await tab!.trigger('click');
     await flushPromises();
     expect(w.text()).toContain('Enable or disable built-in optional features');
-    expect(w.text()).toContain('offline Browser guide');
+    expect(w.text()).toContain('built-in Browser guide');
     w.unmount();
   });
 });

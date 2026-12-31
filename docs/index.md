@@ -3,7 +3,7 @@ layout: Welcome
 sidebar: false
 aside: false
 outline: false
-title: QuireHut – Free offline PDF editor and desktop file tools
+title: QuireHut – One free app for everyday files
 titleTemplate: false
 ---
 
@@ -18,17 +18,17 @@ Yes. The [Apache 2.0 licence](https://github.com/golam-sorwar/QuireHut/blob/main
 :::
 
 ::: details What is in the download?
-The installer includes the PDF editor with forms, signing and redaction, text recognition for scans, picture tools, Spreadsheet Studio, Document Studio, Notes & Reminders, Markdown Studio, video and sound tools, screen capture, Computer Care, file and batch tools, and nine Developer Tools. [See what’s new](whats-new.md) in each version.
+One installer holds every tool. You can edit a PDF, shrink a photo, compare two spreadsheets or trim a video with it. [See all tools](tools.md) and [what’s new](whats-new.md) in each version.
 
-Public releases after 1.3.1 disable Browser, including Reader Mode, on every system. [Save your Browser work before upgrading from 1.3.0 or 1.3.1](help.md#browser-and-writing-assistant). Writing Assistant still works offline in Markdown Studio.
+Public releases after 1.3.1 disable Browser, including Reader Mode, on every system. [Save your Browser work before upgrading from 1.3.0 or 1.3.1](help.md#browser-and-writing-assistant). Writing Assistant still works in Markdown Studio, on this computer.
 :::
 
 ::: details Will my original file change?
-No — results save as a new copy unless you explicitly choose **Replace** after a confirmation prompt. Signed originals are never replaced. Always reopen and check your saved copy before sharing, especially when [converting formats](formats.md) or working with [passwords and signatures](help.md#passwords-and-signatures).
+No. Results are saved as a copy unless you choose **Replace**, and Replace asks you to confirm first. Signed originals are never replaced. A few tools exist to change files where they are. Renaming, syncing and tidying show a preview and ask before they change anything. Markdown Studio and Notes save the text you write to its own file. Always reopen and check your saved copy before sharing, especially when [converting formats](formats.md) or working with [passwords and signatures](help.md#passwords-and-signatures).
 :::
 
 ::: details Does QuireHut upload my files or require the internet?
-File, PDF, picture, spreadsheet, Markdown, video and audio tools run locally on your computer without an internet connection or account. Checking for updates starts off and contacts GitHub Releases only if you ask or turn it on. See [Privacy and local storage](privacy.md) for what stays on disk and how optional connections work.
+Tools work without the internet unless connecting is their purpose. Nothing connects until you ask or turn it on. Your files stay on your computer unless you choose to send them. Tools that connect say so before they do. There is no account. See [what connects and when](privacy.md) for each connection and how to turn it off.
 :::
 
 ::: details What if an installer warning appears or a tool does not work?

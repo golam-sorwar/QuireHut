@@ -28,7 +28,7 @@ export const LOCAL_OPS_TABS: readonly LocalOpsTabMeta[] = [
     id: 'compare-folders',
     label: 'Compare Folders',
     icon: 'compare',
-    summary: 'Compare two folders offline with content verification and duplicate checks.',
+    summary: 'Compare two folders with content verification and duplicate checks.',
   },
   {
     id: 'sync',

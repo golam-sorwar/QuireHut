@@ -1,6 +1,6 @@
 # What QuireHut can't do yet {#what-quirehut-cant-do-yet}
 
-Check this page before an important task. Keep your original and look over the saved copy. These notes can be ahead of your version, so compare them with the [release notes](https://github.com/golam-sorwar/QuireHut/releases).
+QuireHut promises to be honest about limits: it tells you what it can’t do and what a result could not keep. This page lists what it can’t do yet. Check it before an important task. Keep your original and look over the saved copy. These notes can be ahead of your version, so compare them with the [release notes](https://github.com/golam-sorwar/QuireHut/releases).
 
 Notebook backups keep saved notes with their pictures, attachments and reminders, and the API projects you add. The ZIP is not encrypted. It leaves out linked files, drafts, deleted notes and older versions.
 
@@ -30,7 +30,7 @@ Letter previews show just the words. Check a saved letter before sharing. Tables
 - **Target file size.** QuireHut shrinks PDFs and pictures toward the size you enter, not as a guarantee for every file. If a PDF can't reach a tiny limit while keeping selectable text, it shows the smallest tested result and optional page-image rebuild.
 - **Scanned text.** Rebuilt text uses a similar font, not the exact letters of the scan. Text over a photograph can't be rebuilt.
 - **Tables from a scan.** Words are grouped into cells by the gaps between them. A wide gap inside a name can split it. Check the cells beside the page before sending them. Use text instead if the columns do not line up.
-- **Redaction.** Redacted pages become pictures, so nothing stays hidden underneath. You can make the words searchable again.
+- **Redaction.** Every page of a redacted copy becomes a picture, not just the marked ones, so nothing stays hidden underneath. The copy can be much larger and loses its links and bookmarks. You can make the words searchable again.
 - **Forms.** Some older forms made with special software (XFA forms) can't be filled.
 - **PDF to Word, Excel or PowerPoint.** The layout is close, not identical. Check totals and doubtful cells, which are listed for you.
 - **Signatures.** QuireHut checks a signature without going online. It may answer “unknown” if it needs information from the internet.
@@ -169,7 +169,7 @@ Versions 1.3.0 and 1.3.1 enabled Reader Mode by default. Public releases after 1
 
 **[Before upgrading from 1.3.0 or 1.3.1](help.md#browser-and-writing-assistant)**, copy the addresses you need, save important drafts and articles sent to Markdown Studio as files, then close Browser. Drafts in both versions are temporary. Bookmarks, saved tab addresses and preferences stay on this device, but you can’t manage them in Browser after the update. They won’t transfer to another browser automatically.
 
-The following Browser limits apply only to compatible local trials on Linux and Windows. There is no Mac trial. Browser starts disabled. Turn it on in **Settings → Manage Features**. Disabling it or resetting feature settings keeps saved Browser data. Reset leaves Browser off. Writing Assistant remains available independently for offline edits in Markdown Studio.
+The following Browser limits apply only to compatible local trials on Linux and Windows. There is no Mac trial. Browser starts disabled. Turn it on in **Settings → Manage Features**. Disabling it or resetting feature settings keeps saved Browser data. Reset leaves Browser off. Writing Assistant remains available independently. Its edits in Markdown Studio use rules on this computer.
 
 If Library hides older bookmarks for privacy, the list is read-only. The original bookmarks stay on this device. Turn off **Offer open tabs next time** to stop saving open tabs after clearing history. Browser leaves damaged lists of tabs and site choices untouched.
 

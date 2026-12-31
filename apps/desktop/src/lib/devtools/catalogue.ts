@@ -219,7 +219,7 @@ export const DEV_TOOLS: readonly DevToolSpec[] = [
       'eml',
       'u09',
     ],
-    privacyBadge: 'Local only — never delivers',
+    privacyBadge: 'On this computer — never delivers',
     example: {
       label: 'Local Email Sandbox',
       mode: 'inbox',
@@ -253,7 +253,7 @@ export const DEV_TOOLS: readonly DevToolSpec[] = [
       'jpeg',
       'u08',
     ],
-    privacyBadge: 'Local only — links and Wi-Fi codes stay inactive',
+    privacyBadge: 'On this computer — links and Wi-Fi codes stay inactive',
     example: {
       label: 'Sample EAN-13',
       mode: 'ean13',

@@ -31,7 +31,7 @@ These safeguards depend on the platform and cannot guarantee safe handling of ev
 | Files beside a Markdown document | Pictures and linked documents are read only from files and folders a person allowed. A screenshot is written to `assets` beside the document only after a question, and never over another file. |
 | Screen, microphone and computer sound | Used only after a button press; the system asks what to share (on Linux the app lets WebKit pass the request to it). Nothing is sent anywhere. |
 | Leaked secrets | Passwords reach workers through a pipe. They are never logged, saved, put in recipes or placed on a command line. |
-| Weak redaction | Redacted pages are rebuilt as pictures, and the result is searched for the removed text before it is offered. |
+| Weak redaction | Every page of a redacted copy is rebuilt as a picture, and the result is searched for the removed text before it is offered. |
 | Hidden text in a PDF | Check reports invisible, white, tiny, clipped, covered and transparent text, and marks text-recognition layers apart. A finding calls for review; it is not a guarantee that every covered or malformed word was found. |
 
 ## Differences between systems

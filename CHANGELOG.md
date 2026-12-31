@@ -104,6 +104,7 @@ Everything since 1.3.2. Version 1.3.3 was never published, so its changes are he
 - Computer Care: turn on a **weekly check** for the space on your drives. It runs only while QuireHut is open and waits for jobs, daytime, a charger and the first five minutes. It sends at most one short system message, and selecting it opens the result where your system allows that. It deletes nothing. Low space that begins during the week gets one message of its own.
 - Computer Care: warnings now also cover the drive with your files, and its free space is always shown. After four weekly readings, an estimate says when that drive may be full. If you keep Care Check totals, you also see which caches grew.
 - Computer Care: the overview shows disk health, battery wear and heat, or **Not available**. The tray menu shows the free space of your home drive and has **Check now** and **Open Computer Care**.
+- The README, website, privacy page, help and Settings now describe QuireHut the same way: one free app for everyday files, with three promises. Each tool has one connection label: **On this computer**, **Connects when you ask** or **Optional connection**. The privacy page lists in one table what connects, when, where to and how to turn it off.
 
 ## 1.3.2 · Protect unfinished work and local services
 

@@ -41,7 +41,7 @@ export const categories = [
   { id: 'images', label: 'Pictures & scans' },
   { id: 'media', label: 'Video, audio & capture' },
   { id: 'care', label: 'Computer Care' },
-  { id: 'files', label: 'Files & browser' },
+  { id: 'files', label: 'Files & batch jobs' },
   { id: 'dev', label: 'Developer tools' }
 ]
 
@@ -68,7 +68,7 @@ export const capabilities = [
     appTools: ['Compress PDF'],
     summary: 'Shrink a PDF toward a custom target size such as 500 KB and compare small print at 200% zoom.',
     inputsOutputs: 'PDF → smaller PDF copy',
-    offlineNote: '100% offline',
+    offlineNote: 'On this computer',
     limitation: 'If selectable text cannot fit a tiny limit, rebuilding pages as images removes links and form fields.',
     keywords: ['compress pdf', 'make pdf smaller', 'reduce pdf', '500 kb', '500kb', '200 kb', '2 mb', 'shrink pdf', 'smaller pdf', 'upload limit', 'target size', 'reduce pdf size'],
     link: '/guides/pdfs#compress-a-pdf-to-500-kb'
@@ -94,7 +94,7 @@ export const capabilities = [
     ],
     summary: 'Read and search PDFs, rewrite paragraphs in place keeping embedded fonts, add text or pictures, highlight and comment, find and replace text, or add page numbers, labels and watermarks.',
     inputsOutputs: 'PDF → edited PDF copy',
-    offlineNote: '100% offline',
+    offlineNote: 'On this computer',
     limitation: 'Vertical text cannot be edited; tables are edited one cell at a time.',
     keywords: ['edit pdf', 'read and search', 'rewrite paragraph', 'change pdf text', 'add text and pictures', 'highlight and comment', 'find and replace text', 'watermark', 'picture watermark', 'page numbers', 'page labels', 'annotate', 'pdf editor'],
     link: '/guides/pdfs#edit-a-pdf'
@@ -108,10 +108,10 @@ export const capabilities = [
     icon: 'shield',
     path: 'Open PDF → Redact / All tools → Find and redact',
     appTools: ['Redact', 'Find and redact'],
-    summary: 'Permanently remove sensitive words or areas by rebuilding marked pages as images and verifying text is gone.',
+    summary: 'Permanently remove sensitive words or areas by rebuilding every page as a picture and checking that the text is gone.',
     inputsOutputs: 'PDF → permanently redacted PDF copy',
-    offlineNote: '100% offline',
-    limitation: 'Redacted pages become images (you can run text recognition again afterwards).',
+    offlineNote: 'On this computer',
+    limitation: 'Every page of the copy becomes a picture. You can run text recognition again afterwards.',
     keywords: ['redact', 'redact pdf', 'redaction', 'find and redact', 'black out', 'remove sensitive text', 'censor pdf'],
     link: '/guides/pdfs#redact-a-pdf'
   },
@@ -132,7 +132,7 @@ export const capabilities = [
     ],
     summary: 'Fill in form fields, build new ones, fill many copies from CSV, export form data, place a visual signature or sign with a .p12/.pfx certificate.',
     inputsOutputs: 'PDF (+ optional CSV) → signed PDF copy or form data (CSV, JSON, XFDF)',
-    offlineNote: '100% offline',
+    offlineNote: 'On this computer',
     limitation: 'Older XFA forms cannot be filled. Digital signing uses certificate files rather than system keychains.',
     keywords: ['add signature', 'add my signature', 'fill form', 'fill or build a form', 'build a form', 'fill many copies of a form', 'form data to a file', 'sign pdf', 'signature', 'fill and sign', 'sign with a certificate', 'certificate', 'p12', 'pfx', 'xfdf'],
     link: '/guides/pdfs#fill-and-sign-a-pdf'
@@ -160,7 +160,7 @@ export const capabilities = [
     ],
     summary: 'Combine PDFs or front-and-back scans, split, extract, remove, rotate, crop or reorder pages, change page size, lay out several pages per sheet or start a blank PDF.',
     inputsOutputs: 'One or more PDFs → new PDF copy',
-    offlineNote: '100% offline',
+    offlineNote: 'On this computer',
     limitation: 'Digital signatures on originals do not authenticate a newly combined file.',
     keywords: ['join pdf', 'combine files', 'delete pages', 'remove a page', 'merge', 'merge pdf', 'combine pdf', 'combine front and back scans', 'split', 'split pdf', 'extract pages', 'remove pages', 'rotate pages', 'crop pages', 'reorder pages', 'organise pages', 'change page size', 'several pages per sheet', 'n-up', 'new pdf'],
     link: '/guides/pdfs#merge-pdfs'
@@ -176,7 +176,7 @@ export const capabilities = [
     appTools: ['PDF to Excel', 'Choose tables in a PDF', 'PDF to CSV'],
     summary: 'Extract structured tables and bank statements from PDFs into Excel or CSV while keeping leading zeros and flagging uncertain cells in a To check sheet.',
     inputsOutputs: 'PDF → XLSX or CSV',
-    offlineNote: '100% offline',
+    offlineNote: 'On this computer',
     limitation: 'Needs selectable text (run Recognise text first on scanned statements). Always verify totals in the To check sheet.',
     keywords: ['pdf to excel', 'pdf to csv', 'choose tables in a pdf', 'choose tables', 'bank statement', 'extract table'],
     link: '/guides/pdfs#convert-a-pdf-table-to-excel'
@@ -209,7 +209,7 @@ export const capabilities = [
     ],
     summary: 'Convert PDFs to Word, PowerPoint, Markdown, text, HTML or page images, turn Office files, web pages, text or photos into PDF, extract embedded pictures, convert to greyscale or archive as PDF/A-2b.',
     inputsOutputs: 'PDF ↔ DOCX, PPTX, XLSX, ODT, RTF, HTML, TXT, Markdown, JPG/PNG/WebP, PDF/A-2b',
-    offlineNote: 'Built in (LibreOffice optional for older .doc/.xls/.ppt/.odp)',
+    offlineNote: 'On this computer. LibreOffice is optional for older .doc/.xls/.ppt/.odp files.',
     limitation: 'PDF-to-Word/PowerPoint layouts are approximate; older .doc/.xls/.ppt files require LibreOffice.',
     keywords: ['pdf to word', 'word to pdf', 'documents to pdf', 'spreadsheet to pdf', 'excel to pdf', 'slides to pdf', 'powerpoint to pdf', 'office to pdf', 'web page or text to pdf', 'html to pdf', 'images to pdf', 'pdf to powerpoint', 'pdf to markdown', 'pdf to text', 'pdf to web page', 'pdf to jpg', 'pdf to png', 'pdf to webp', 'extract pictures', 'pdf for archiving', 'pdfa', 'pdf/a', 'pdf to greyscale', 'grayscale'],
     link: '/guides/pdfs#convert-pdfs-and-office'
@@ -225,7 +225,7 @@ export const capabilities = [
     appTools: ['Protect PDF', 'Remove password', 'Clean before sharing', 'Title and details', 'Flatten', 'Repair PDF'],
     summary: 'Encrypt a PDF with an open password, unlock a password-protected copy, strip metadata and hidden details, edit document title/author properties, flatten forms or repair damaged PDFs.',
     inputsOutputs: 'PDF → protected, unlocked, flattened, repaired or cleaned PDF copy',
-    offlineNote: '100% offline (passwords are never saved or logged)',
+    offlineNote: 'On this computer. Passwords are never saved or logged.',
     limitation: 'A forgotten open password cannot be recovered.',
     keywords: ['protect pdf', 'password', 'encrypt pdf', 'lock pdf', 'remove password', 'unlock pdf', 'decrypt pdf', 'clean before sharing', 'sanitise', 'metadata', 'title and details', 'flatten', 'repair pdf'],
     link: '/guides/pdfs#check-and-protect'
@@ -241,7 +241,7 @@ export const capabilities = [
     appTools: ['Check document', 'Compare documents', 'List comments'],
     summary: 'Inspect PDFs for hidden text, signatures and scans, export a list of comments, or compare two PDF versions side by side.',
     inputsOutputs: 'Two PDFs or a PDF/image → inspection, comment list or PDF diff report',
-    offlineNote: '100% offline',
+    offlineNote: 'On this computer',
     limitation: 'Compare documents works with PDFs. To compare two Word files, use Document Studio. Checking a signature never goes online, so a revoked certificate is not noticed.',
     keywords: ['check document', 'compare documents', 'compare pdf', 'diff pdf', 'hidden text', 'list comments', 'export comments'],
     link: '/guides/pdfs#check-and-protect'
@@ -257,7 +257,7 @@ export const capabilities = [
     appTools: ['Print'],
     summary: 'Print documents with booklet, poster or manual two-sided presets, optional hidden form values and multi-file queues.',
     inputsOutputs: 'PDF → local printer queue',
-    offlineNote: '100% offline',
+    offlineNote: 'On this computer',
     limitation: 'Windows and system dialogs print pages as pictures; physical printer testing is still limited.',
     keywords: ['print', 'printer', 'booklet', 'poster', 'two-sided', 'duplex', 'print pdf'],
     link: '/guides/pdfs#print-documents'
@@ -271,9 +271,9 @@ export const capabilities = [
     icon: 'book',
     path: 'All tools → Translate / Ask a document / Key sentences',
     appTools: ['Translate', 'Ask a document', 'Key sentences'],
-    summary: 'Quote matching document passages with page numbers without any model, or translate locally after adding optional offline language models.',
+    summary: 'Quote matching document passages with page numbers without any model, or translate after adding optional language models from files.',
     inputsOutputs: 'PDF, Markdown or text → quoted passages or translated copy',
-    offlineNote: 'Ask/Key sentences built in; translation needs optional offline models',
+    offlineNote: 'On this computer. Ask and Key sentences are built in. Translation needs language models that you add from files.',
     limitation: 'Translations are for understanding text, not contracts or medical advice.',
     keywords: ['translate', 'translation', 'key sentences', 'ask a document', 'language models', 'offline models'],
     link: '/models'
@@ -291,7 +291,7 @@ export const capabilities = [
     appTools: ['Recognise text', 'Check recognised text', 'Text and positions from scans'],
     summary: 'Make scanned PDFs and photographed pages searchable with 60 bundled languages, review uncertain words or export recognised text with coordinates.',
     inputsOutputs: 'Scanned PDF or images → searchable PDF, text, Word or TSV with positions',
-    offlineNote: '60 languages bundled; rarer languages added offline in Settings',
+    offlineNote: 'On this computer. 60 languages are included. Rarer languages are added from files in Settings.',
     limitation: 'Works for typed/typeset pages, not handwriting. Always check names and amounts.',
     keywords: ['ocr', 'recognise text', 'recognize text', 'searchable pdf', 'scan text', 'check recognised text', 'text and positions from scans', 'tesseract', 'languages'],
     link: '/guides/images-scans#make-a-scan-searchable'
@@ -307,7 +307,7 @@ export const capabilities = [
     appTools: ['Scan from a device'],
     summary: 'Scan documents, two-sided ID cards, receipts and books straight from local scanner hardware.',
     inputsOutputs: 'Local scanner → PDF, searchable PDF, PDF/A, JPG, PNG or WebP',
-    offlineNote: 'Needs the free SANE scanner software on macOS and Linux',
+    offlineNote: 'On this computer. Needs the free SANE scanner software on macOS and Linux.',
     platformNotes: {
       windows: 'Direct hardware scanning is not available on Windows yet. Scan with your scanner app or take a photo, then open the file in QuireHut.',
       macos: 'Needs the free SANE scanner software, which you install yourself. Scanners on a network are not searched.',
@@ -328,7 +328,7 @@ export const capabilities = [
     appTools: ['Resize image'],
     summary: 'Resize photos to exact pixels, cm or inches, or pick ready-made presets such as 600 × 600 px JPG under 200 KB.',
     inputsOutputs: 'JPG, PNG, WebP, AVIF, TIFF, GIF, BMP → resized copy',
-    offlineNote: '100% offline',
+    offlineNote: 'On this computer',
     limitation: 'Camera RAW is unsupported; Opening HEIC photos depends on your system.',
     keywords: ['resize photo', 'resize', 'resize image', 'id photo', 'passport photo', '600x600', '600 x 600', '200 kb', '200kb', 'banner'],
     link: '/guides/images-scans#resize-an-image'
@@ -355,7 +355,7 @@ export const capabilities = [
     ],
     summary: 'Shrink pictures to a size limit with side-by-side difference previews, convert formats, crop, rotate and flip, adjust light and colour, add text/shapes/blur, straighten phone photos, clean up scans, build contact sheets and strip GPS metadata.',
     inputsOutputs: 'JPG, PNG, WebP, AVIF, TIFF, GIF, BMP, ICO, SVG → edited or converted copy',
-    offlineNote: '100% offline',
+    offlineNote: 'On this computer',
     limitation: 'SVG and PSD are read-only (PSD composite preview only); HEIC cannot be written.',
     keywords: ['blur face', 'blur a photo', 'hide a face', 'compress image', 'shrink photo', 'convert', 'convert image', 'crop image', 'rotate and flip', 'light and colour', 'brightness', 'contrast', 'text shapes and blur', 'straighten a page photo', 'clean up scans', 'contact sheet', 'remove photo details', 'jpg', 'png', 'webp', 'avif', 'heic', 'exif', 'gps', 'blur'],
     link: '/guides/images-scans#compress-and-clean-photos'
@@ -371,7 +371,7 @@ export const capabilities = [
     appTools: ['Remove background', 'Enlarge and restore'],
     summary: 'Cut out subjects locally with the built-in background model and touch-up brush, or enlarge photos.',
     inputsOutputs: 'Image → transparent PNG/WebP or enlarged copy',
-    offlineNote: '100% offline',
+    offlineNote: 'On this computer',
     limitation: 'Enlarging invents fine detail (not for ID photos or evidence) and can take several minutes.',
     keywords: ['remove background', 'cutout', 'transparent background', 'enlarge', 'enlarge and restore', 'upscale', 'restore photo'],
     link: '/guides/images-scans#remove-background-and-enlarge'
@@ -391,7 +391,7 @@ export const capabilities = [
     legacyAliases: ['Data Studio'],
     summary: 'Edit Excel workbooks with formulas, charts, slicers, saved views and print layout, or compare two tables to find missing and changed rows.',
     inputsOutputs: 'CSV, TSV, XLSX, XLSM, ODS, JSON, XML, HTML, Markdown → XLSX, CSV, JSON, PDF',
-    offlineNote: '100% offline',
+    offlineNote: 'On this computer',
     limitation: 'Comparing never changes either file. Macros in .xlsm files are kept but never run.',
     keywords: ['spreadsheet studio', 'data studio', 'compare spreadsheets', 'reconcile', 'orders', 'payments', 'edit excel', 'formulas', 'excel charts', 'slicers', 'saved views', 'csv', 'excel', 'xlsx', 'xlsm', 'ods', 'tsv', 'diff tables', 'clean table', 'join tables'],
     link: '/guides/spreadsheets#compare-spreadsheets-offline'
@@ -411,7 +411,7 @@ export const capabilities = [
     legacyAliases: ['Word Studio'],
     summary: 'Edit Word (.docx) copies in page view with a margin ruler, headers and footers, live contents lists, tracked suggestions, mail-merge letters, DOCX comparison and PDF preview.',
     inputsOutputs: 'DOCX (+ CSV/XLSX for letters) → DOCX copy, PDF, Markdown or text. PPTX, ODT, RTF, HTML and text open for reading',
-    offlineNote: '100% offline (LibreOffice optional for older .doc/.odp)',
+    offlineNote: 'On this computer. LibreOffice is optional for older .doc/.odp files.',
     limitation: 'Complex Word objects and protected sections stay read-only. Check columns and final page breaks in PDF preview.',
     keywords: ['document studio', 'word studio', 'edit docx', 'edit word', 'word processor', 'mail merge', 'letters from a list', 'compare docx', 'page view', 'ruler'],
     link: '/guides/documents#edit-word-document'
@@ -428,7 +428,7 @@ export const capabilities = [
     appTools: ['Notes & Reminders'],
     summary: 'Keep local Markdown notes in your chosen folder with checklists, Today/Board/Calendar views, version history, links to PDF pages or cells, and desktop reminders.',
     inputsOutputs: 'Markdown folder, Word/PDF/Excel/Evernote/Keep/Notion imports → local notes, PDF, DOCX, HTML or .ics',
-    offlineNote: '100% offline',
+    offlineNote: 'On this computer',
     limitation: 'Reminders alert while QuireHut is running; missed alerts appear when you reopen the app.',
     keywords: ['notes', 'reminders', 'notes and reminders', 'notebook', 'tasks', 'checklist', 'calendar', 'quick note', 'new note', 'evernote', 'notion', 'google keep'],
     link: '/guides/notes#local-notes'
@@ -444,7 +444,7 @@ export const capabilities = [
     appTools: ['Markdown Studio', 'Markdown to PDF'],
     summary: 'Write Markdown beside a live preview with tables, formulas and Mermaid diagrams, then publish to tagged PDF, Word, HTML or page images.',
     inputsOutputs: '.md, .markdown, .mdown → PDF, DOCX, HTML, PNG/JPG or SVG drawings',
-    offlineNote: '100% offline (remote images are never fetched)',
+    offlineNote: 'On this computer. Remote images are never fetched.',
     limitation: 'Only local pictures and data files you explicitly allow are included in exports.',
     keywords: ['markdown', 'markdown studio', 'markdown to pdf', 'md to pdf', 'mermaid', 'diagrams', 'charts', 'report', 'table of contents'],
     link: '/guides/markdown#markdown-studio'
@@ -462,7 +462,7 @@ export const capabilities = [
     appTools: ['Capture and record'],
     summary: 'Take area, window, display or guided scrolling screenshots, inspect colours and pixels, and record your screen with microphone audio.',
     inputsOutputs: 'Screen / microphone → PNG, JPG, WebP or video recording',
-    offlineNote: '100% offline; Linux recording needs GStreamer “bad” & “libav” plug-ins',
+    offlineNote: 'On this computer. Linux recording needs GStreamer “bad” & “libav” plug-ins.',
     platformNotes: {
       linux: 'Requires GStreamer “bad” and “libav” plug-ins plus desktop screen sharing. Run Repair video or audio before editing a Linux recording.',
       macos: 'Grant Screen & System Audio Recording and Microphone in System Settings → Privacy & Security.'
@@ -482,7 +482,7 @@ export const capabilities = [
     appTools: [],
     summary: 'Record system playback audio or draw a specific screen region to record on Windows.',
     inputsOutputs: 'Windows screen / system audio → video recording',
-    offlineNote: 'Windows only; untested on real Windows hardware',
+    offlineNote: 'On this computer. Windows only; untested on real Windows hardware.',
     platformNotes: {
       macos: 'Recording computer sound or only part of the screen is not available on macOS. You can record your screen with microphone audio on macOS.',
       linux: 'Recording computer sound or only part of the screen is not available on Linux. You can record your screen with microphone audio after installing GStreamer bad and libav plug-ins.',
@@ -516,7 +516,7 @@ export const capabilities = [
     ],
     summary: 'Convert, compress, cut, split and join videos or songs, extract MP3/WAV/FLAC audio, add sound, save stills, manage subtitles, watermark, replace a green screen and repair clips.',
     inputsOutputs: 'MP4, MOV, MKV, WebM, AVI, GIF, MP3, WAV, FLAC, AAC, OGG, Opus',
-    offlineNote: '100% offline',
+    offlineNote: 'On this computer',
     limitation: 'HEVC phone videos can be copied with Original or have audio extracted, but cannot be converted or trimmed yet.',
     keywords: ['crop video', 'm4a', 'mp3', 'cut video', 'video', 'audio', 'convert and compress video', 'convert and extract audio', 'convert video', 'compress video', 'cut video', 'trim video', 'split video', 'split audio', 'join videos', 'join audio', 'extract audio', 'add sound to a video', 'pictures from a video', 'mp4', 'mp3', 'webm', 'wav', 'subtitles', 'watermark video', 'replace a green screen', 'green screen', 'repair video or audio'],
     link: '/guides/media-capture#convert-video-or-extract-audio'
@@ -534,7 +534,7 @@ export const capabilities = [
     appTools: ['Computer Care'],
     summary: 'Visualise disk usage and hidden storage, find exact duplicate files or similar photos and tidy your Downloads folder by kind.',
     inputsOutputs: 'Local folders → storage map, exact-copy review and reversible moves',
-    offlineNote: '100% offline; personal folder access is opt-in',
+    offlineNote: 'On this computer. Personal folder access is opt-in.',
     limitation: 'Similar photos are for visual comparison only and never auto-selected for removal.',
     keywords: ['free up disk space', 'free up space', 'disk full', 'computer care', 'system care', 'disk space', 'space map', 'hidden space', 'duplicates', 'exact copies', 'similar photos', 'tidy downloads', 'large files'],
     link: '/guides/computer-care#space-map-and-duplicates'
@@ -550,7 +550,7 @@ export const capabilities = [
     appTools: [],
     summary: 'Review old caches, installed apps, startup items and browser caches, and undo eligible moves through Safety Net Recovery.',
     inputsOutputs: 'Caches & leftovers → Recovery on the same drive',
-    offlineNote: '100% offline',
+    offlineNote: 'On this computer',
     limitation: 'Moving items to Recovery frees no space until you confirm permanent deletion on eligible cache batches.',
     keywords: ['clean caches', 'browser cache', 'uninstall app', 'startup items', 'login items', 'recovery', 'safety net', 'care check', 'device info', 'battery', 'cpu', 'background checks'],
     link: '/guides/computer-care#cleanup-apps-and-recovery'
@@ -568,7 +568,7 @@ export const capabilities = [
     appTools: ['Files'],
     summary: 'Preview bulk renames with one-click undo, compare and sync two folders safely, and pack or extract ZIP, TAR and TAR.GZ archives.',
     inputsOutputs: 'Folders, ZIP, TAR, TAR.GZ → renamed, synced or packed files',
-    offlineNote: '100% offline',
+    offlineNote: 'On this computer',
     limitation: '7z archives are not supported. Deletions during sync require explicit review and confirmation.',
     keywords: ['files', 'rename', 'bulk rename', 'compare folders', 'sync folders', 'zip', 'tar', 'tar.gz', 'archive', 'offline transfer'],
     link: '/guides/files-automation#files-rename-and-sync'
@@ -584,7 +584,7 @@ export const capabilities = [
     appTools: ['Copy files safely', 'Batch and recipes', 'Prepare for upload'],
     summary: 'Copy SD cards or drives with read-back verification, test a batch on one sample file, save reusable recipes and verify upload rules.',
     inputsOutputs: 'Many files or drives → verified copies and batch results',
-    offlineNote: '100% offline',
+    offlineNote: 'On this computer',
     limitation: 'Folder rules run only while QuireHut is open. Mac tags and empty folders are not copied.',
     keywords: ['copy files safely', 'sd card', 'usb', 'batch', 'batch and recipes', 'recipes', 'folder rules', 'prepare for upload', 'automate', 'multiple files'],
     link: '/guides/files-automation#batch-and-safe-copy'
@@ -602,7 +602,7 @@ export const capabilities = [
     appTools: ['Developer Tools', 'JSON Studio'],
     summary: 'Beautify, validate with JSON Schema, explore Tree/Graph/Table views, diff two versions, convert YAML/TOML/XML/CSV and generate typed models.',
     inputsOutputs: 'JSON, YAML, TOML, simple XML, CSV, JSONL → formatted data or code',
-    offlineNote: '100% offline',
+    offlineNote: 'On this computer',
     limitation: 'Opens UTF-8 files up to 2 MB; simple XML only (no namespaces or mixed content).',
     keywords: ['developer tools', 'json', 'json studio', 'format json', 'validate json', 'compare json', 'json schema', 'yaml', 'toml', 'xml', 'generate code', 'typescript', 'structured data'],
     link: '/developer-tools#json-studio'
@@ -618,7 +618,7 @@ export const capabilities = [
     appTools: ['Email Sandbox'],
     summary: 'Catch test emails locally on your machine, compare desktop and mobile previews, extract sign-in codes and test SMTP retries safely.',
     inputsOutputs: 'Local SMTP capture, EML / MBOX → sandbox inbox & previews',
-    offlineNote: 'This computer only (never delivers real mail or opens outside links)',
+    offlineNote: 'On this computer. It listens on this computer only, and never delivers real mail or opens outside links.',
     limitation: 'Plain local SMTP without TLS; HTML preview checks use a local support table.',
     keywords: ['email sandbox', 'test email', 'smtp', 'local mail', 'eml', 'mbox', 'otp', 'sign-in code', 'mailhog', 'mailpit'],
     link: '/developer-tools#email-sandbox'
@@ -634,7 +634,7 @@ export const capabilities = [
     appTools: ['Text & Encoding'],
     summary: 'Encode/decode Base64, URL and HTML entities, inspect Unicode, convert UTF-16/Windows-1252/ISO-8859-1 files, sort lines and chain saved pipelines.',
     inputsOutputs: 'UTF-8, UTF-16, Windows-1252, ISO-8859-1 text → transformed text',
-    offlineNote: '100% offline',
+    offlineNote: 'On this computer',
     limitation: 'Text imports are limited to 2 MB; lossy encoding conversions stop with a warning.',
     keywords: ['text encoding', 'base64', 'url encode', 'html entities', 'unicode', 'utf-16', 'windows-1252', 'iso-8859-1', 'pipeline', 'sort lines', 'deduplicate'],
     link: '/developer-tools#text-encoding'
@@ -650,7 +650,7 @@ export const capabilities = [
     appTools: ['Logs & .env Compare'],
     summary: 'Filter large log files in sections and compare two .env or configuration files with automatic secret masking on copies and exports.',
     inputsOutputs: 'Log files, .env files → filtered masked reports',
-    offlineNote: '100% offline',
+    offlineNote: 'On this computer',
     limitation: 'Secret masking covers recognised patterns; always review paths and custom fields before sharing.',
     keywords: ['logs', 'log filter', 'env', '.env', 'compare settings', 'mask secrets', 'large logs'],
     link: '/developer-tools#logs-env-compare'
@@ -664,9 +664,9 @@ export const capabilities = [
     icon: 'shield',
     path: 'All tools → Developer Tools → HAR & JWT Inspector',
     appTools: ['HAR & JWT Inspector'],
-    summary: 'Inspect browser HAR traffic recordings with sensitive headers masked by default, and decode JWT headers and claims offline.',
+    summary: 'Inspect browser HAR traffic recordings with sensitive headers masked by default, and decode JWT headers and claims without sending them anywhere.',
     inputsOutputs: 'HAR files, JWT tokens → masked traffic report or decoded claims',
-    offlineNote: '100% offline',
+    offlineNote: 'On this computer',
     limitation: 'Decoded JWT claims are inspected without verifying signatures against remote keys.',
     keywords: ['har', 'har inspector', 'jwt', 'jwt decoder', 'token', 'http traffic'],
     link: '/developer-tools#har-jwt-inspector'
@@ -682,7 +682,7 @@ export const capabilities = [
     appTools: ['QR & Barcodes'],
     summary: 'Generate QR codes, EAN-13 and Code 128 barcodes as SVG or PNG, scan saved code images and export printable PDF label sheets from CSV/JSON.',
     inputsOutputs: 'Text, CSV/JSON or PNG/JPEG → SVG, PNG or printable PDF label sheets',
-    offlineNote: '100% offline',
+    offlineNote: 'On this computer',
     limitation: 'Code 128 holds up to 80 ASCII characters; batch label sheets support up to 500 records per run.',
     keywords: ['qr', 'qr code', 'barcode', 'ean-13', 'code 128', 'check image', 'labels', 'pdf labels', 'print labels'],
     link: '/developer-tools#qr-barcodes'
@@ -698,7 +698,7 @@ export const capabilities = [
     appTools: ['Design & Web Helpers'],
     summary: 'Convert HEX/RGB/HSL/OKLCH colours, check WCAG contrast, build CSS gradients, convert rem/em units and preview sanitized HTML at mobile/desktop widths.',
     inputsOutputs: 'Colours, CSS, HTML snippets → sanitized previews and CSS code',
-    offlineNote: '100% offline (HTML preview blocks scripts and remote resources)',
+    offlineNote: 'On this computer. The HTML preview blocks scripts and remote resources.',
     limitation: 'External styles and remote images stay blocked inside HTML Preview.',
     keywords: ['color', 'colour', 'oklch', 'wcag contrast', 'gradient', 'css units', 'rem', 'html preview'],
     link: '/developer-tools#design-web-helpers'
@@ -714,7 +714,7 @@ export const capabilities = [
     appTools: ['Dev Utilities'],
     summary: 'Test regular expressions with replacements, generate v4/v7 UUID lists, convert Unix timestamps across time zones and preview cron schedules.',
     inputsOutputs: 'Patterns, counts, timestamps, cron expressions → text, CSV or JSON',
-    offlineNote: '100% offline',
+    offlineNote: 'On this computer',
     limitation: 'Cron preview never schedules a real system job.',
     keywords: ['regex', 'regular expression', 'uuid', 'uuid v7', 'unix time', 'timestamp', 'cron', 'dev utilities'],
     link: '/developer-tools#dev-utilities'
@@ -730,7 +730,7 @@ export const capabilities = [
     appTools: [],
     summary: 'Script PDF compression, image resizing, OCR, Markdown export, table comparisons, safe copies, recipes and temporary Email Sandbox instances.',
     inputsOutputs: 'Local files & recipes → processed files, CSV or JSON output',
-    offlineNote: 'Local only',
+    offlineNote: 'On this computer',
     limitation: 'API project runs only reach servers on this computer.',
     keywords: ['cli', 'quirehut-cli', 'command line', 'terminal', 'script', 'headless'],
     link: '/cli'
@@ -749,7 +749,7 @@ export const capabilities = [
     legacyAliases: ['request editor'],
     summary: 'Test local servers, run mock servers and webhook inboxes, import Postman/Insomnia/OpenAPI/cURL/HAR collections, run data-driven suites and opt in to external server requests.',
     inputsOutputs: 'API project JSON, Postman/Insomnia/OpenAPI/cURL/HAR → responses, JUnit XML & spreadsheets',
-    offlineNote: 'Starts local-only; external server access is opt-in per project',
+    offlineNote: 'Connects when you ask. It shows the destination and asks before each request. Requests to other servers stay off until you allow them for a project.',
     limitation: 'Remote requests stay off by default and verify HTTPS certificates; imported scripts never run.',
     keywords: ['api studio', 'api', 'rest client', 'request editor', 'postman', 'insomnia', 'curl', 'openapi', 'mock server', 'webhook', 'graphql', 'websocket'],
     link: '/developer-tools#api-studio'
@@ -764,9 +764,9 @@ export const capabilities = [
     icon: 'globe',
     path: 'Settings → Manage Features → Writing Assistant',
     appTools: ['Browser'],
-    summary: 'Rewrite selected text offline in Markdown Studio. Public releases after 1.3.1 disable Browser and Reader Mode on every system.',
+    summary: 'Rewrite selected text in Markdown Studio with rules on this computer. Public releases after 1.3.1 disable Browser and Reader Mode on every system.',
     inputsOutputs: 'Selected text → suggested edits',
-    offlineNote: 'Only compatible local trials on Linux and Windows offer Browser and local Ollama after 1.3.1.',
+    offlineNote: 'On this computer. Only compatible local trials on Linux and Windows offer Browser and local Ollama after 1.3.1.',
     limitation: 'Before upgrading from 1.3.0 or 1.3.1, copy important addresses, save drafts and articles as files, then close Browser.',
     keywords: ['browser', 'reader mode', 'writing assistant', 'ollama', 'rephrase', 'web browser'],
     link: '/help#browser-and-writing-assistant'

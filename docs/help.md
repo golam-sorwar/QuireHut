@@ -1,6 +1,12 @@
 # QuireHut help
 
-Document processing happens on this computer. See [Privacy and local storage](privacy.md) for optional connections. Results are new files unless you choose Replace.
+QuireHut is one free app for everyday files. It keeps three promises:
+
+1. **Works offline by default.** Tools work without the internet unless connecting is their purpose. Nothing connects until you ask or turn it on.
+2. **Originals stay safe.** Results are saved as a copy unless you choose Replace.
+3. **Honest about limits.** QuireHut tells you what it can’t do and what a result could not keep.
+
+See [what connects and when](privacy.md) and [what QuireHut can’t do yet](limitations.md).
 
 This manual can be ahead of your version. If a tool is missing, compare your version with [What’s new](whats-new.md).
 
@@ -58,7 +64,7 @@ Choosing **Lossless** for WebP clears any size limit. A saved size with format s
 
 **Use these settings on many images** starts from the originals. Covered, blurred and pixelated areas are visible again in the batch. Cancel and save each picture separately if those areas must stay hidden.
 
-For offline image compression without cropping, start with a JPG, PNG or WebP picture.
+To compress a picture without cropping, start with a JPG, PNG or WebP picture.
 
 1. Open **Compress image**, add the picture and choose a **Format** the recipient accepts.
 2. Select **Size limit** and enter the **Largest file allowed**. For a limit below 200 KB, choose **Under** and enter 200 KB. The result then stays just below 200 KB.
@@ -94,7 +100,7 @@ Search for **Capture and record**. Try *screenshot*, *screen recorder*, *scrolli
 - **Mark, frame and cover:** Choose a picture in the library, then **Mark**, **Frame** or **Cover private data**. Covering opens **Mark**, where you choose **Hide** and draw over each detail. QuireHut does not look for private details. The original stays in your library until you choose **Remove hidden parts for good**.
 - **Find a capture:** Add a title, tags or a star, then use the search field. **View → Search text in pictures** also searches the words in pictures. It is off until you turn it on.
 - **Record video:** Pick a preset (**Everyday**, **Tutorial**, **Smooth demo**, **Vertical** or **Square**), turn on the microphone or computer sound where your system supports it, and optionally set a countdown or timed stop. While recording, use the persistent status bar, the floating always-on-top recording bar or the **Capture** menu to **Pause**, **Resume**, **Mute mic**, **Add bookmark** or **Stop**. Choose Stop to keep the take, then check playback and save a copy.
-- **Inspect & annotate:** Open or paste any picture to **Copy image**, **Save**, **Annotate or redact** (irreversible redaction in Picture Studio), **Crop**, sample **Colour** values (HEX, RGB, HSL), **Measure** distances in pixels, cut or copy an **Area**, or **Read the text** with offline OCR.
+- **Inspect & annotate:** Open or paste any picture to **Copy image**, **Save**, **Annotate or redact** (irreversible redaction in Picture Studio), **Crop**, sample **Colour** values (HEX, RGB, HSL), **Measure** distances in pixels, cut or copy an **Area**, or **Read the text** with text recognition on this computer.
 - **Recent captures & recovery:** Repeated screenshots and recordings stay independent in the **Recent captures** tray with their own status (**Unsaved**, **Saved**, **Recoverable** or **Incomplete**). When **Keep unfinished work** is on, reopen unsaved takes here after a restart. When it is off, new takes use the temporary working folder and cannot be recovered after closing. Changing the setting leaves earlier takes where they started. Use **Discard** to remove a local capture without deleting an exported file.
 
 ![Captures of a made-up garden shop with one picture chosen](screenshots/capture.webp)
@@ -366,7 +372,7 @@ Saving or printing adds what you have typed or drawn but not yet added. If areas
 
 ### Redact a PDF {#redact-a-pdf}
 
-**Covering is not removing.** A black box or a highlight leaves the text in the file. Open the PDF, switch to **Redact**, mark every sensitive area and choose **Remove marked content**. QuireHut rebuilds redacted pages as images and searches the result before saving so removed text cannot be copied or found. Save a copy and verify it by searching for a redacted word. See also the [focused PDF redaction guide](guides/pdfs.md#redact-a-pdf).
+**Covering is not removing.** A black box or a highlight leaves the text in the file. Open the PDF, switch to **Redact**, mark every sensitive area and choose **Remove marked content**. QuireHut rebuilds every page of the copy as a picture, not just the marked ones, and searches the result before saving so removed text cannot be copied or found. Save a copy and verify it by searching for a redacted word. See also the [focused PDF redaction guide](guides/pdfs.md#redact-a-pdf).
 
 ### Change what is already on the page
 
@@ -531,7 +537,7 @@ Open a document to read or change it. Press **Ctrl+F** (**⌘F** on Mac) to find
 
 For a plain text file, choose **Edit as Word**. Check the changes to spacing and page breaks before opening the copy. Each line becomes a paragraph.
 
-Choose **Tools → Check spelling** to review common English typing mistakes one at a time. The short list works offline. It skips tables, links and paragraphs with pending changes. Use **Undo** to reverse a correction.
+Choose **Tools → Check spelling** to review common English typing mistakes one at a time. The short list is built in. It skips tables, links and paragraphs with pending changes. Use **Undo** to reverse a correction.
 
 Comments from Word stay read-only. For a document with ordinary comments, select another editable paragraph to add a separate comment. For a conversation with replies, add comments in Word instead.
 
@@ -649,7 +655,7 @@ Check the warning when you open an Excel workbook with macros, external links or
 
 ### Compare, clean and transform tables {#data-studio-released}
 
-Compare two tables (such as a bank export and your own list), filter, clean or join rows offline. A table can be CSV, TSV, Excel, JSON, XML, HTML, Markdown, or cells you paste. Your original files are never changed.
+Compare two tables (such as a bank export and your own list), filter, clean or join rows. A table can be CSV, TSV, Excel, JSON, XML, HTML, Markdown, or cells you paste. Your original files are never changed.
 
 1. Under **1. Open**, choose the first and second tables. HTML and Markdown use the first table. If a JSON or XML file has several levels, choose **Records are under** after it opens.
 2. Under **2. Match columns**, tick **Identifies a row** for at least one matching pair of columns. Rows are compared exactly unless you open the rules for dates, amounts and phone numbers.
@@ -773,7 +779,7 @@ To copy a card or a drive, use [Copy files safely](#copy-a-card-stick-or-folder-
 
 ## Developer Tools
 
-Open **All tools → Developer Tools** to use nine local utilities: **JSON Studio**, **Text & Encoding**, **Logs & .env Compare**, **HAR & JWT Inspector**, **Email Sandbox**, **QR & Barcodes**, **Design & Web Helpers**, **Dev Utilities** and [**API Studio**](developer-tools.md#api-studio).
+Open **All tools → Developer Tools** to use tools such as **JSON Studio**, **Text & Encoding**, **Logs & .env Compare**, **HAR & JWT Inspector**, **Email Sandbox**, **QR & Barcodes**, **Design & Web Helpers**, **Dev Utilities** and [**API Studio**](developer-tools.md#api-studio).
 
 Choose **Pin tools** to put your most useful shortcuts first until you close QuireHut. In any Developer Tool, including **Email Sandbox**, choose **Expand workspace** at the top right for more room. Choose **Restore workspace** or press Escape to return.
 
@@ -863,9 +869,9 @@ Versions 1.3.0 and 1.3.1 enabled Reader Mode by default. Public releases after 1
 
 Your bookmarks, saved tab addresses and preferences stay on this device. You can’t manage them in the disabled Browser. QuireHut doesn’t transfer them to another browser automatically.
 
-Writing Assistant remains available independently. Enable **Writing Assistant** in **Settings → Manage Features**, select plain text in Markdown Studio’s source view and choose **Rewrite** for offline edits.
+Writing Assistant remains available independently. Enable **Writing Assistant** in **Settings → Manage Features**, select plain text in Markdown Studio’s source view and choose **Rewrite**. The edits use rules on this computer.
 
-### Try Browser on Linux or Windows
+### Browser in trial builds on Linux or Windows {#try-browser-on-linux-or-windows}
 
 The Browser instructions below apply only to compatible local trials. These trials are unavailable on Mac. Browser starts **Off**. Choose **Enable** in **Settings → Manage Features**. When the card says **Enabled**, choose **Open** to start Browser. An earlier automatic enablement does not count as your choice.
 
@@ -998,7 +1004,7 @@ Use fictional accounts. The project header cannot prove the identity of a local 
 
 ### Rephrase a selection
 
-For offline writing without Browser, enable **Writing Assistant** in **Settings → Manage Features**, select plain text in Markdown Studio’s source view and choose **Rewrite**. The following steps need an enabled Browser trial build.
+To rewrite text without Browser, enable **Writing Assistant** in **Settings → Manage Features**, select plain text in Markdown Studio’s source view and choose **Rewrite**. The following steps need an enabled Browser trial build.
 
 1. Enable **Writing Assistant** in **Settings → Manage Features**. Open a normal new tab in Browser and choose **More → Writing Assistant** for a draft. You can pin the pen to the toolbar in **Browser settings** on wider windows.
 2. Select the words you want to change. Right-click and choose **Rephrase**, or choose **Rewrite** in the draft. Check **Original selection**.

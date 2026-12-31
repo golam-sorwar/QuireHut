@@ -1581,7 +1581,7 @@ defineExpose({
     <footer class="dt-bar dt-status" role="status" aria-live="polite" data-testid="devtools-status">
       <span v-if="status">{{ status }}</span>
       <span v-else-if="activeMode === 'jwt'" class="dt-chip invalid">{{ UNVERIFIED_JWT_BADGE }}</span>
-      <span v-else class="dt-chip valid">Local only</span>
+      <span v-else class="dt-chip valid">On this computer</span>
       <span class="dt-grow" />
       <span v-if="activeMode === 'logs'">{{ filteredLogs.matched.length }} events{{ logFile ? ' in section' : '' }}</span>
       <span v-else-if="activeMode === 'env-compare'"

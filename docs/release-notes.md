@@ -1,4 +1,4 @@
-Free PDF, picture and video tools that work on your computer. Your files stay local, no account or usage tracking is required, optional update checks start off, and the local Email Sandbox never delivers mail.
+One free app for everyday files. Tools work without the internet unless connecting is their purpose, and nothing connects until you ask or turn it on. Your files stay on your computer unless you choose to send them. Results are saved as a copy unless you choose Replace. No account or usage tracking is required.
 
 ## New in 1.5.0
 
@@ -129,7 +129,7 @@ To update, open **Settings → Updates** or install over your existing version.
 
 - **Edit PDFs:** rewrite paragraphs in their own fonts when available (or a similar font with a warning), and move, resize, restyle or delete text, pictures and shapes
 - **Work with PDFs:** compress toward a target size, comment, fill forms, redact, merge, split, protect, sign, compare and extract tables to Excel
-- **Scans and OCR:** straighten phone photos, clean scans and recognise text in 60 languages offline
+- **Scans and OCR:** straighten phone photos, clean scans and recognise text in 60 languages
 - **Pictures:** resize, compress toward a target size, crop, adjust, remove backgrounds and convert
 - **Documents, spreadsheets and notes:** write in Word copies, edit Excel files and keep Markdown notes with reminders
 - **Conversion:** Office, web and Markdown files to PDF, and PDF to Office formats
@@ -137,7 +137,7 @@ To update, open **Settings → Updates** or install over your existing version.
 - **Video and sound:** convert, trim, crop, compress, or save the sound of a video
 - **Tables, folders and capture:** compare data and folders, and take pictures or recordings of the screen
 - [Developer Tools](https://quirehut.golamsorwar.com/developer-tools.html) includes JSON Studio, text and web utilities, log and traffic inspection, local email testing and barcode creation.
-- **Writing Assistant:** rephrase selected text offline in Markdown Studio
+- **Writing Assistant:** rephrase selected text in Markdown Studio with rules on this computer
 - **Many files at once:** batches, recipes and a command line
 
 ## Good to know

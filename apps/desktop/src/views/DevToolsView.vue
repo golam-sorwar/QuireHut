@@ -413,8 +413,8 @@ defineExpose({
     <header :inert="expanded" class="devtools-header">
       <div class="row wrap">
         <h1>Developer Tools</h1>
-        <span class="chip">Offline</span>
-        <span class="muted header-note">Local only — clipboard never read or written automatically</span>
+        <span class="chip">On this computer</span>
+        <span class="muted header-note">Clipboard never read or written automatically</span>
       </div>
     </header>
 
@@ -522,7 +522,7 @@ defineExpose({
               <div class="row wrap">
                 <h2 id="devtool-title">{{ activeTool.title }}</h2>
                 <span v-if="emailActive" class="privacy-badge warn" data-testid="email-privacy-badge"
-                  >Local only — never delivers</span
+                  >On this computer — never delivers</span
                 >
               </div>
               <p class="hint">{{ activeTool.summary }}</p>

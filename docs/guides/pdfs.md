@@ -1,8 +1,8 @@
 # PDFs, forms, redaction and tables
 
-[Features](../tools.md) / **PDFs & forms** · Windows, macOS & Linux · 100% offline
+[Features](../tools.md) / **PDFs & forms** · Windows, macOS & Linux · On this computer
 
-Edit text directly on the page, shrink PDFs to exact upload limits, permanently remove sensitive information, fill and sign forms, merge pages, extract tables to Excel and print booklets — all without uploading your documents.
+Edit text directly on the page, shrink PDFs to exact upload limits, permanently remove sensitive information, fill and sign forms, merge pages, extract tables to Excel and print booklets.
 
 ![QuireHut PDF editor showing page thumbnails, inline paragraph editing and font settings](../screenshots/show-pdf.webp)
 
@@ -40,10 +40,10 @@ Remove names, account numbers or private sections so nothing remains hidden unde
 - **Tool:** Open PDF → **Redact** (or **All tools → Find and redact** to mark matching words across pages)
 
 1. Open the PDF and select **Redact**. Drag over each area you want to remove (or use **Find and redact** to locate matching terms).
-2. Choose **Remove marked content**. QuireHut rebuilds redacted pages as images and searches the result to verify the marked words are gone.
+2. Choose **Remove marked content**. QuireHut rebuilds every page of the copy as a picture, not just the marked ones, and searches the result to verify the marked words are gone.
 3. Choose **Save a copy** (signed or original files are never overwritten). Reopen the copy and try searching for a removed word to confirm it is gone.
 
-Because redacted pages become images, text is no longer selectable unless you run [text recognition](images-scans.md#make-a-scan-searchable) afterwards. [Check hidden text and privacy](../privacy.md#share-a-file-safely)
+Because every page becomes a picture, text is no longer selectable anywhere in the copy unless you run [text recognition](images-scans.md#make-a-scan-searchable) afterwards. [Check hidden text and privacy](../privacy.md#share-a-file-safely)
 
 ## Fill and sign a PDF {#fill-and-sign-a-pdf}
 
@@ -75,7 +75,7 @@ Keep digitally signed originals separately — their signatures do not authentic
 
 ## Convert PDFs, Word, Excel, slides and web pages {#convert-pdfs-and-office}
 
-Turn Office documents, web pages, plain text or pictures into PDFs, or convert an existing PDF into Word, PowerPoint, Markdown, plain text, HTML, images or archival PDF/A-2b — all locally on your computer.
+Turn Office documents, web pages, plain text or pictures into PDFs, or convert an existing PDF into Word, PowerPoint, Markdown, plain text, HTML, images or archival PDF/A-2b.
 
 - **To PDF:** **Documents to PDF** (Word `.docx`, `.odt`, `.rtf`), **Spreadsheet to PDF** (`.xlsx`, `.ods`, `.csv`), **Slides to PDF** (`.pptx`), **Web page or text to PDF**, **Images to PDF**, **PDF for archiving** (PDF/A-2b) and **PDF to greyscale**.
 - **From PDF:** **PDF to Word**, **PDF to PowerPoint**, **PDF to Markdown**, **PDF to text**, **PDF to web page**, **PDF to JPG / PNG / WebP** and **Extract pictures**.

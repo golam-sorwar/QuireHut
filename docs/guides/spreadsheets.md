@@ -1,8 +1,8 @@
 # Spreadsheet Studio
 
-[Features](../tools.md) / **Spreadsheet Studio** · Windows, macOS & Linux · 100% offline
+[Features](../tools.md) / **Spreadsheet Studio** · Windows, macOS & Linux · On this computer
 
-Spreadsheet Studio was called Data Studio in earlier versions. Edit multi-sheet Excel workbooks with formulas, dropdowns, tick boxes, colour rules, charts, slicers and saved views — or compare two spreadsheets to catch missing payments and changed amounts offline.
+Spreadsheet Studio was called Data Studio in earlier versions. Edit multi-sheet Excel workbooks with formulas, dropdowns, tick boxes, colour rules, charts, slicers and saved views — or compare two spreadsheets to catch missing payments and changed amounts.
 
 ![A garden budget with totals and a chart in Spreadsheet Studio](../screenshots/spreadsheet-studio.webp)
 
@@ -26,7 +26,7 @@ To see your figures alongside a document, open both tabs. In a wide window, choo
 
 **Check an import:** when reading a CSV or TSV, choose the number convention, then check individual columns. Keep identifiers as text. Check the before and after values before applying changes. When joining files, review repeated records and differences for the same key. Removing exact repeats leaves conflicting records for you to resolve.
 
-## Compare two spreadsheets offline {#compare-spreadsheets-offline}
+## Compare two spreadsheets {#compare-spreadsheets-offline}
 
 Match an orders export (`orders.csv`) against a payments export (`payments.csv`) to spot unpaid orders, changed totals or unexpected payments.
 

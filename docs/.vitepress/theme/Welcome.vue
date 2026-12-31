@@ -73,9 +73,9 @@ const outputs = [
 ]
 
 const promises = [
-  ['globe', 'Works offline', 'Your files are opened and saved on your computer. There is no account.'],
-  ['shield', 'Originals stay safe', 'Results are saved as new copies unless you choose Replace.'],
-  ['help', 'Honest warnings', 'QuireHut tells you when a format can’t keep everything.'],
+  ['globe', 'Works offline by default', 'Tools work without the internet unless connecting is their purpose. Nothing connects until you ask or turn it on.'],
+  ['shield', 'Originals stay safe', 'Results are saved as a copy unless you choose Replace.'],
+  ['help', 'Honest about limits', 'QuireHut tells you what it can’t do and what a result could not keep.'],
   ['code', 'Free & open source', 'No subscription and no limit on use. Anyone can read the code.']
 ]
 
@@ -96,8 +96,8 @@ const journey = [
 const contacts = [
   ['Documents, spreadsheets & notes', 'On your computer'],
   ['Account or sign-in', 'Not needed'],
-  ['Update checks', 'Off until you turn them on'],
-  ['Optional network features', 'Off until you allow them']
+  ['Update checks', 'Only when you ask or turn them on'],
+  ['Tools that connect', 'Say so before they do']
 ]
 const devLinks = [
   ['layers', 'Developer Tools', 'JSON Studio, Email Sandbox, API Studio, QR labels & more', '/developer-tools.html'],
@@ -126,8 +126,8 @@ const help = [
           <span>Windows, macOS &amp; Linux</span>
           <Icon name="arrow" :size="14" />
         </a>
-        <h1 id="welcome">Your documents,<br><em>on your computer</em></h1>
-        <p class="q-lead">Edit PDFs, spreadsheets, Word files, photos and video without uploading them. QuireHut is free, works offline and needs no account.</p>
+        <h1 id="welcome">One free app<br><em>for everyday files</em></h1>
+        <p class="q-lead">Edit PDFs, shrink photos, compare spreadsheets and trim videos in one free app for Windows, Mac and Linux.</p>
         <div class="q-actions">
           <a class="q-button q-button-main" :href="withBase('/start.html')"><Icon name="download" :size="18" />Download QuireHut</a>
           <a class="q-button q-button-ghost" :href="withBase('/tools.html')">Explore features<Icon name="arrow" :size="18" /></a>
@@ -168,7 +168,7 @@ const help = [
             <a class="q-window" :href="spreadsheet" target="_blank" rel="noopener" aria-label="Enlarge the Spreadsheet Studio screenshot">
               <img :src="spreadsheet" alt="A garden budget workbook with totals, formulas and a chart in Spreadsheet Studio" width="2560" height="1600" loading="lazy" decoding="async">
             </a>
-            <p class="q-note q-note-a"><strong>Formulas &amp; charts</strong>Edit multi-sheet Excel workbooks offline</p>
+            <p class="q-note q-note-a"><strong>Formulas &amp; charts</strong>Edit multi-sheet Excel workbooks</p>
             <p class="q-note q-note-b"><strong>Compare tables</strong>Spot missing payments and changed rows</p>
           </div>
 
@@ -218,9 +218,9 @@ const help = [
 
           <div id="scene-dev" class="q-scene q-scene-pdf" :class="{ on: current === 'dev' }" :inert="current !== 'dev' ? '' : undefined" role="tabpanel" aria-labelledby="tab-dev">
             <a class="q-window" :href="jsonShot" target="_blank" rel="noopener" aria-label="Enlarge the Developer Tools screenshot">
-              <img :src="jsonShot" alt="Developer Tools showing JSON Studio formatting an order beside the nine local developer utilities" width="2560" height="1600" loading="lazy" decoding="async">
+              <img :src="jsonShot" alt="Developer Tools showing JSON Studio formatting an order beside the list of developer tools" width="2560" height="1600" loading="lazy" decoding="async">
             </a>
-            <p class="q-note q-note-a"><strong>Nine local utilities</strong>JSON Studio, Email Sandbox, API Studio, QR labels &amp; more</p>
+            <p class="q-note q-note-a"><strong>Tools for developers</strong>JSON Studio, Email Sandbox, API Studio, QR labels &amp; more</p>
             <p class="q-note q-note-b"><strong>Masked by default</strong>Secrets stay hidden in copied logs, HAR and .env diffs</p>
           </div>
         </div>
@@ -260,8 +260,8 @@ const help = [
     <section class="q-wrap q-private-wrap" aria-labelledby="your-files-stay-on-your-computer">
       <div class="q-private">
         <div>
-          <h2 id="your-files-stay-on-your-computer">Your files stay on your computer</h2>
-          <p>Open a file, change it and save a copy. Nothing is uploaded, and there is nothing to sign up for.</p>
+          <h2 id="your-files-stay-on-your-computer">What happens to your files</h2>
+          <p>Open a file, change it and save a copy. Your files stay on your computer unless you choose to send them. Tools that connect say so before they do.</p>
           <div class="q-actions">
             <a class="q-button" :href="withBase('/start.html')"><Icon name="download" />Download and install</a>
             <a class="q-button q-button-plain" :href="withBase('/privacy.html')">Privacy and storage</a>
@@ -297,7 +297,7 @@ const help = [
         <div class="q-section-bar">
           <div>
             <h2 id="for-developers">For developers and IT</h2>
-            <p class="q-sub">Nine tools on your computer, a command line and open source code.</p>
+            <p class="q-sub">Developer Tools, a command line and open source code.</p>
           </div>
           <a class="q-more" :href="withBase('/developers.html')">Developer overview <span aria-hidden="true">→</span></a>
         </div>
