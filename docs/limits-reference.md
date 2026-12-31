@@ -123,7 +123,7 @@ The reviewed scan table uses `apps/desktop/src/lib/review.ts` and the shared tra
 | 100 refreshed links, 10 earlier values each, 10,000 cells per copy and 8 MiB together | safety measure | `crates/broker/src/linked_data.rs` `LINKS: usize = 100`, `EACH: usize = 10`, `CELLS: usize = 10_000` and `ALL: usize = 8 << 20` | The oldest go first |
 | 50 tabs of the last day | display | `crates/broker/src/last_tabs.rs` `MOST: usize = 50` | Open other files from History |
 | 64 MiB per attachment, 512 MiB of attachments, 1,000 API projects of 4 MiB in a notebook backup | safety measure | `crates/broker/src/notebook/backup.rs` `ATTACHED_BYTES: u64 = 512 << 20`, `PROJECT_FILES: usize = 1_000` and `PROJECT: usize = 4 << 20` | Copy larger files yourself |
-| 1 GiB, 64 MiB per file and 100,000 entries when a backup is restored | safety measure | `crates/broker/src/notebook/restore.rs` `max_total_bytes: 1 << 30` and `max_entries: 100_000` | Unpack a larger ZIP by hand |
+| 1 GiB, 64 MiB per file and 100,000 entries when a backup is saved or restored | safety measure | `crates/broker/src/notebook/restore.rs` `max_total_bytes: 1 << 30` and `max_entries: 100_000` | Unpack a larger ZIP by hand |
 | 200 cells per linked table | safety measure | `crates/worker/src/table.rs` `height * width > 200` | Link a smaller selection |
 | 20,000 notes | safety measure | `crates/broker/src/notebook.rs` `NOTES: usize = 20_000` | Archive older notes |
 | Notebook up to 128 MiB | safety measure | `crates/broker/src/notebook.rs` `BOOK_BYTES: u64 = 128 << 20` | Archive older notes |

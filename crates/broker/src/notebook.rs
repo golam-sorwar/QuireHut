@@ -221,6 +221,7 @@ struct Book {
     undo: Option<import::Undo>,
     restore: Option<restore::Plan>,
     restored: Option<restore::Undo>,
+    unfinished: restore::Unfinished,
     folder: PathBuf,
     index: Index,
     unread: usize,
@@ -251,6 +252,9 @@ struct Listing {
     /// Files that cannot be shown, for example because they are no text or a copy with the same id.
     #[serde(skip_serializing_if = "none")]
     unread: usize,
+    /// What a restore that was stopped left for a person to know.
+    #[serde(skip_serializing_if = "restore::Unfinished::nothing")]
+    restore: restore::Unfinished,
 }
 fn none(n: &usize) -> bool {
     *n == 0
@@ -563,6 +567,15 @@ fn write_at(
         "tmp"
     };
     let temp = folder.join(format!("{PREFIX}{}-{}.{ext}", ff_jobs::id(), bytes.len()));
+    let staged = stage(&temp, bytes, modified)?;
+    let result = settle((&temp, &staged), folder, name, previous);
+    if result.is_err() {
+        let _ = fs::remove_file(temp);
+    }
+    result
+}
+/// Writes the bytes to a new file, checks them there and says which file it is. It keeps that when it gets its name.
+fn stage(temp: &Path, bytes: &[u8], modified: Option<std::time::SystemTime>) -> Result<Identity> {
     let mut opts = OpenOptions::new();
     opts.create_new(true).write(true);
     #[cfg(unix)]
@@ -570,7 +583,7 @@ fn write_at(
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    let mut file = opts.open(&temp)?;
+    let mut file = opts.open(temp)?;
     let result = (|| {
         file.write_all(bytes)?;
         if let Some(time) = modified {
@@ -579,29 +592,36 @@ fn write_at(
         file.sync_all()?;
         let staged = Identity::of_file(&file)?;
         drop(file);
-        let (on_disk, verified) = read_bytes(&temp, bytes.len())?;
+        let (on_disk, verified) = read_bytes(temp, bytes.len())?;
         if on_disk != staged || verified != bytes {
             return Err(FfError::verify("The saved bytes differ. Try again."));
         }
-        check_folder(folder)?;
-        let conflict = if let Some(before) = previous {
-            let path = folder.join(name);
-            let meta = path.symlink_metadata()?;
-            if !meta.is_file() || meta.permissions().readonly() {
-                return Err(FfError::PermissionDenied);
-            }
-            fs::set_permissions(&temp, meta.permissions())?;
-            before.check(&path)?;
-            Conflict::Replace
-        } else {
-            Conflict::Number
-        };
-        place_file(&temp, folder, name, conflict)
+        Ok(staged)
     })();
     if result.is_err() {
         let _ = fs::remove_file(temp);
     }
     result
+}
+
+/// Gives a staged file its name, or the place of the file that was read before.
+fn settle(staged: (&Path, &Identity), folder: &Path, name: &str, previous: Option<&Identity>) -> Result<PathBuf> {
+    let (temp, identity) = staged;
+    check_folder(folder)?;
+    identity.check(temp)?;
+    let conflict = if let Some(before) = previous {
+        let path = folder.join(name);
+        let meta = path.symlink_metadata()?;
+        if !meta.is_file() || meta.permissions().readonly() {
+            return Err(FfError::PermissionDenied);
+        }
+        fs::set_permissions(temp, meta.permissions())?;
+        before.check(&path)?;
+        Conflict::Replace
+    } else {
+        Conflict::Number
+    };
+    place_file(temp, folder, name, conflict)
 }
 
 fn note_name(title: &str) -> String {
@@ -620,6 +640,7 @@ impl Book {
             undo: None,
             restore: None,
             restored: None,
+            unfinished: Default::default(),
             index: HashMap::new(),
             unread: 0,
             moved: vec![],
@@ -658,6 +679,7 @@ impl Book {
             results.add(entry);
         }
         results.unread = self.unread;
+        results.restore = self.unfinished.clone();
         results.sort();
         if query.is_empty() {
             for note in &results.notes {
@@ -922,7 +944,7 @@ impl Book {
             .and_then(|f| f.to_str())
             .ok_or_else(|| FfError::invalid("Use a Unicode file name."))?;
         let title = old.title.clone();
-        let mut saved = self.commit((&path, &identity), old, &note.id, &bytes)?;
+        let mut saved = self.commit((&path, &identity), old, &note.id, &bytes, None)?;
         if (note.title != title || recovery_id(&path, identity.len).is_some()) && name != prior {
             saved = place_file(&saved, &self.folder, &name, Conflict::Number)?;
         }
@@ -930,8 +952,15 @@ impl Book {
     }
 
     /// Puts new bytes in the place of a note and keeps the ones from before in its history. The note gets the id `id`
-    /// with that, if it had none of its own. Its file keeps its name.
-    fn commit(&mut self, at: (&Path, &Identity), mut old: NoteFile, id: &str, bytes: &[u8]) -> Result<PathBuf> {
+    /// with that, if it had none of its own. Its file keeps its name. The bytes can wait in a staged file already.
+    fn commit(
+        &mut self,
+        at: (&Path, &Identity),
+        mut old: NoteFile,
+        id: &str,
+        bytes: &[u8],
+        staged: Option<(&Path, &Identity)>,
+    ) -> Result<PathBuf> {
         let (path, identity) = at;
         let prior = path
             .file_name()
@@ -948,7 +977,7 @@ impl Book {
             self.moves.announce(&self.folder, &before, id);
         }
         // Commit the typed text first. If renaming is interrupted the old name still holds every edit.
-        let saved = match self.replace_note(&old, prior, bytes, identity) {
+        let saved = match self.replace_note(&old, prior, bytes, identity, staged) {
             Ok(saved) => saved,
             Err(e) => {
                 if first {
@@ -1083,6 +1112,10 @@ impl Broker {
         }
         let book = active.as_mut().ok_or(FfError::InputChanged)?;
         check_folder(&book.folder)?;
+        if matches!(ask, NotebookAsk::List {}) && book.unfinished.waits() {
+            // What stood in the way can be gone. The list says what is still left.
+            let _ = self.end_restore(book);
+        }
         let mut session = None;
         let reply = match ask {
             NotebookAsk::Choose {} => unreachable!(),

@@ -597,7 +597,7 @@ Choose **Edit as PDF** to work on a PDF copy. **Export text** saves the text of 
 
 Choose **File → Back up notebook…**. Review the saved notes, pictures, attachments, reminders and omissions. Choose **Add API Studio projects…** to include some. Then choose **Save ZIP…** and a new name outside the notebook. Resolve any conflicting edits first. The ZIP is unencrypted. It leaves out deleted notes, older versions, drafts and files linked from other folders.
 
-To restore a backup, choose **File → Restore a backup…** and open its ZIP. QuireHut shows which files are new, the same or different before it changes anything. It keeps both versions unless you choose otherwise. **File → Undo restore** takes the last restore back.
+To restore a backup, choose **File → Restore a backup…** and open its ZIP. QuireHut shows which files are new, the same or different before it changes anything. It keeps both versions unless you choose otherwise. **File → Undo restore** takes the last restore back. Reminders you changed since then stay as they are. If a restore is stopped, QuireHut takes it back or finishes it at the next start and tells you.
 
 If a program that synchronises folders left two versions of a note, both stay until you choose. Your files stay on your computer unless you choose to send them.
 

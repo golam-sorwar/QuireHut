@@ -60,6 +60,19 @@ impl Moves {
         }
     }
 
+    /// Writes a step down in any case and has it on the drive, for one that nothing else remembers.
+    pub(super) fn note(&mut self, folder: &Path, from: &str, to: &str) -> Result<()> {
+        let Some(config) = &self.config else { return Ok(()) };
+        let step = Step {
+            folder: folder.to_owned(),
+            from: from.to_owned(),
+            to: to.to_owned(),
+        };
+        add(&config.join(FILE), &step)?;
+        self.noted.push(to.to_owned());
+        restore::sync(config)
+    }
+
     fn clear(&mut self) {
         let Some(config) = &self.config else { return };
         let mut steps = self.steps();
@@ -111,6 +124,7 @@ impl Book {
             for Step { from, to, .. } in steps {
                 if self.index.contains_key(&to) {
                     self.known.insert(from.clone(), to.clone());
+                    self.known.remove(&to);
                     self.moved.push((from, to.clone()));
                 }
                 self.moves.noted.push(to);
@@ -130,8 +144,9 @@ impl Broker {
         book.seen = super::seen::Seen::open(self.config(), &book.folder);
         // An id from before means the same note as long as the app runs, also in another folder.
         book.known = self.note_ids();
-        // A restore that was stopped is taken back before anybody sees the notes. One that can't be yet is tried again.
-        let _ = book.end_restore(self.config());
+        // A restore that was stopped is ended before anybody sees the notes. The list of notes says what could not be
+        // done yet, and tries that again.
+        let _ = self.end_restore(&mut book);
         self.follow(&mut book);
         book
     }
@@ -159,18 +174,17 @@ impl Broker {
     /// Whether a stop left something to do before the reminders are read. Once the notebook was looked at, the steps that
     /// are left belong to another folder and wait until that one is opened.
     pub(crate) fn unfinished_moves(&self) -> bool {
-        let file = self.config().join(FILE);
-        file.exists() && {
-            let active = self.notebook.0.lock().unwrap_or_else(|e| e.into_inner());
-            active
-                .as_ref()
-                .is_none_or(|b| !b.moves.resumed || !b.moves.noted.is_empty())
+        let moves = self.config().join(FILE).exists();
+        let active = self.notebook.0.lock().unwrap_or_else(|e| e.into_inner());
+        match active.as_ref() {
+            Some(b) => moves && (!b.moves.resumed || !b.moves.noted.is_empty()),
+            None => moves || restore::stopped(self.config()),
         }
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::{Places, Shell};
     use std::sync::Arc;
@@ -200,7 +214,7 @@ mod tests {
         }
         fn emit(&self, _: crate::Event) {}
     }
-    fn app(dir: &Path) -> Arc<Broker> {
+    pub fn app(dir: &Path) -> Arc<Broker> {
         let places = Places {
             worker: dir.join("unused"),
             config: dir.join("settings"),
@@ -209,13 +223,13 @@ mod tests {
         };
         Broker::new(Arc::new(Quiet), places).unwrap()
     }
-    fn json(reply: Reply) -> serde_json::Value {
+    pub fn json(reply: Reply) -> serde_json::Value {
         match reply {
             Reply::Json(v) => v,
             _ => unreachable!(),
         }
     }
-    fn reminders(app: &Broker, ask: serde_json::Value) -> serde_json::Value {
+    pub fn reminders(app: &Broker, ask: serde_json::Value) -> serde_json::Value {
         json(app.reminders(serde_json::from_value(ask).unwrap()).unwrap())
     }
     /// Saves the only note as the app does, up to the moment before the reminders hear of it.

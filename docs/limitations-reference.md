@@ -8,7 +8,7 @@ Letters rebuild the supported design in a fresh package. The writer keeps the pa
 
 Word comment insertion supports conventional comments with unambiguous relationships and anchors. The writer leaves existing comments read-only and refuses new comments in threaded or unfamiliar structures. Offline spelling uses a short English correction list. The text import reads UTF-8 sections and refuses characters it cannot retain.
 
-Notebook backup covers saved, readable Markdown files in the chosen folder and referenced notebook pictures. The ZIP omits hidden files, other subfolders, drafts, reminders, history and linked attachments. A change to the reviewed file set requires a fresh preview. There is no automatic restore or merge.
+Notebook backup covers saved, readable Markdown files in the chosen folder, referenced notebook pictures and copied attachments, reminders and the API projects a person adds. The ZIP omits hidden files, other subfolders, drafts, history and files that are only linked. A change to the reviewed file set requires a fresh preview. Restore compares by name and content and never merges the words of two notes. A restore that was stopped is taken back or finished at the next start. On a drive that renumbers its files, it may not recognise the files it wrote. They stay, and the notice counts them. A stop during **Undo restore** ends that undo; replaced words are then in the version history and other files in Deleted.
 
 Scan handoff groups words by block and line, not by visual table borders. Rectangular rows still require human review. Confirmation does not increase recognition confidence. PDF page selection uses physical preview positions and retains existing page labels in the content. It does not rebuild the table of contents.
 

@@ -6,6 +6,7 @@ import TwoVersions from '@/notes/share/TwoVersions.vue';
 const call = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/bridge', async (real) => ({ ...(await real<typeof import('@/lib/bridge')>()), call }));
 const { AppError } = await import('@/lib/bridge');
+const { default: NotesView } = await import('@/views/NotesView.vue');
 enableAutoUnmount(afterEach);
 
 const entry = (name: string, state: string, kind = 'note') => ({ name, kind, bytes: 1, digest: 'd', state });
@@ -37,6 +38,8 @@ beforeEach(() => {
       case 'restoreBackup':
         if (stale) throw new AppError({ code: 'inputChanged' });
         return { token: 'done', count: { notes: 3, files: 0, both: 1, reminders: 1 }, remindersFailed: false };
+      case 'undoRestore':
+        return { remindersLeft: 2 };
       default:
         return null;
     }
@@ -75,6 +78,26 @@ it('shows what a backup changes, keeps both unless told otherwise, and offers on
   await press('Take back the restore');
   expect(asked.at(-1)).toEqual({ act: 'undoRestore', token: 'done' });
   expect(app.vm.batch).toBeUndefined();
+  expect(page().textContent).toContain('as it was before, except for 2 reminders that changed since the restore and stayed.');
+});
+
+it('says what became of a restore that was stopped, and lets a person try again', async () => {
+  let restore: object | undefined = { state: 'waiting', count: 2 };
+  call.mockImplementation(async (name: string, { ask }: { ask?: Record<string, unknown> } = {}) => {
+    if (name === 'reminders') return [];
+    if (name !== 'notebook') return null;
+    asked.push(ask!);
+    if (ask!.act === 'list') return { notes: [], deleted: [], restore };
+    return ask!.act === 'preferences' ? { book: 'k', searches: [] } : null;
+  });
+  const app = mount(NotesView, { props: { id: 'notes' }, attachTo: document.body });
+  await flushPromises();
+  expect(app.text()).toContain('2 files could not be put back yet');
+  restore = { state: 'ended', count: 1 };
+  await press('Try again');
+  expect(app.text()).toContain('1 file changed in the meantime and stayed');
+  await press('Dismiss');
+  expect(app.text()).not.toContain('A restore was stopped');
 });
 
 it('writes nothing while a draft is unsaved and asks for a new look after the notebook changed', async () => {
@@ -92,6 +115,8 @@ it('writes nothing while a draft is unsaved and asks for a new look after the no
   expect(page().textContent).toContain('Review the backup again');
   await press('Review again');
   expect(acts()).toEqual(['previewRestore', 'restoreBackup', 'previewRestore']);
+  // A restore that failed can have left something to say, so the list is read again.
+  expect(app.emitted('changed')).toHaveLength(1);
   await press('Cancel');
   expect(acts().at(-1)).toBe('closeRestore');
 });

@@ -37,7 +37,7 @@ import { byFile, plain, relative } from '@/notes/links/references';
 import { useNotes } from '@/notes/list/notes';
 import { useSeveral } from '@/notes/list/several';
 import { noteMenus, taskMenus, type Studio } from '@/notes/menus';
-import { nameOf, notebook, problem, touched, useDraft, type NoteList } from '@/notes/notebook';
+import { nameOf, notebook, problem, stoppedRestore, touched, useDraft, type NoteList } from '@/notes/notebook';
 import OtherVersion from '@/notes/OtherVersion.vue';
 import OrganizeNote from '@/notes/OrganizeNote.vue';
 import { folderOf } from '@/notes/organize';
@@ -549,6 +549,10 @@ const pairs = computed(() => {
     return found && list?.notes.some((n) => n.id === second) ? [{ first, second, title: nameOf(found) }] : [];
   });
 });
+/** A restore that was stopped is said until a person has seen it. */
+const stopped = computed(() => books.value?.restore);
+const stoppedKey = computed(() => JSON.stringify(stopped.value));
+const seenRestore = ref<string>();
 const pair = shallowRef<{ first: string; second: string }>();
 function chosenVersion(id: string) {
   pair.value = undefined;
@@ -713,6 +717,16 @@ onBeforeUnmount(() => window.removeEventListener('focus', lookAgain));
       tone="check"
       message="This note was changed in another program. Your words here are not saved yet."
       :action="{ label: 'Compare', run: () => (comparing = true) }"
+    />
+    <NoticeLine
+      v-if="stopped && stoppedKey !== seenRestore"
+      :tone="stopped.state === 'finished' ? 'info' : 'check'"
+      :message="stoppedRestore(stopped)"
+      :action="
+        /waiting|unreadable/i.test(stopped.state)
+          ? { label: 'Try again', run: refreshed, disabled: busy }
+          : { label: 'Dismiss', run: () => (seenRestore = stoppedKey) }
+      "
     />
     <NoticeLine
       v-if="pairs[0] && !pair"

@@ -413,6 +413,7 @@ impl Book {
             entries.push(part.entry(&place));
             added.push((place, path, part));
         }
+        restore::fits(&entries, 0)?;
         let kept_count = kept.reminders.len();
         let token = ff_jobs::id();
         let reply = to_json(serde_json::json!({
@@ -525,6 +526,7 @@ impl Preview {
             });
         }
         let list = serde_json::to_vec_pretty(&contents).map_err(|_| FfError::invalid("Check the note names."))?;
+        restore::fits(&contents.entries, list.len() as u64)?;
         put(&mut parts, CONTENTS, &list)?;
         let staged = work.join("backup.zip");
         ff_export::pack::pack(&parts, &staged)?;
@@ -604,6 +606,22 @@ mod tests {
         assert_eq!(checked(&mut book, Some("Nowhere"))["notes"], 0);
         let key = preferences::owner(&book);
         assert!(book.preview_backup(&key, Some("/Work"), vec![], Ok(vec![])).is_err());
+    }
+
+    #[test]
+    fn a_backup_that_could_not_be_restored_is_not_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut book = Book::new(fs::canonicalize(dir.path()).unwrap());
+        note(&mut book, "Plan", &[], "First");
+        let preview = checked(&mut book, None);
+        // Stands for projects of up to 4 GiB, which the limits of the parts allow.
+        book.backup.as_mut().unwrap().contents.entries[0].bytes = 2 << 30;
+        let out = tempfile::tempdir().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let to = out.path().join("a.zip");
+        let saved = book.backup(preview["token"].as_str().unwrap(), &to, scratch.path());
+        assert!(matches!(saved, Err(FfError::InvalidRequest { detail }) if detail.contains("1 GiB")));
+        assert!(!to.exists());
     }
 
     #[test]

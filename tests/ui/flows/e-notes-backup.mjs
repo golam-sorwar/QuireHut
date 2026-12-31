@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const note = (id, title, text) =>
@@ -68,6 +69,9 @@ export default async function notesBackup({ page, view, home, answer, drop, cras
   await restore.getByText(/Kept both versions of 1/).waitFor();
   assert.equal(read('Garden.md'), changed);
   assert.match(read('Garden (backup).md'), /Beans by the wall/);
+  const config = join(home, 'state/config');
+  const journal = readdirSync(config).find((name) => name.startsWith('note-restore-'));
+  assert.ok(journal, 'the words from before wait for the undo');
   await enter('Undo restore', restore);
   const undo = page.getByRole('dialog', { name: 'Undo restore' });
   await enter('Take back the restore', undo);
@@ -89,4 +93,23 @@ export default async function notesBackup({ page, view, home, answer, drop, cras
   await until(() => read('Garden.md').includes('Roses by the wall'), 'the chosen words are in the note');
   assert.ok(!readdirSync(folder).includes('Garden (conflicted copy).md'));
   await button('Compare versions').waitFor({ state: 'detached' });
+
+  // A restore that stopped is taken back at the next start. A file with the same words that it did not make stays.
+  const mine = 'Written elsewhere\n';
+  writeFileSync(join(folder, 'Elsewhere.md'), mine);
+  mkdirSync(join(config, journal), { recursive: true });
+  const digest = createHash('sha256').update(mine).digest('hex');
+  const step = { step: 'new', at: 'Elsewhere.md', digest, own: null };
+  const steps = { phase: 'files', stage: '.note-restore-' + 'a'.repeat(32), steps: [step] };
+  writeFileSync(join(config, journal, 'steps.json'), JSON.stringify(steps));
+  await crash();
+  await open();
+  const said = view().getByText('A restore was stopped before it was complete.', { exact: false });
+  await said.first().waitFor();
+  assert.match(await said.first().innerText(), /1 file changed in the meantime and stayed/);
+  await shot('notes stopped restore');
+  assert.equal(readFileSync(join(folder, 'Elsewhere.md'), 'utf8'), mine);
+  assert.ok(!existsSync(join(config, journal, 'steps.json')));
+  await enter('Dismiss');
+  await said.first().waitFor({ state: 'detached' });
 }

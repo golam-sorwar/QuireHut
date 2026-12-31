@@ -25,9 +25,38 @@ export interface NoteList {
   doubles?: Record<string, string>;
   /** Files that cannot be shown. */
   unread?: number;
+  /** A restore that was stopped, and how far it could be ended. */
+  restore?: { state: 'waiting' | 'unreadable' | 'ended' | 'remindersWaiting' | 'finished'; count: number };
   folderName?: string;
   notes: NoteFile[];
   deleted: NoteFile[];
+}
+
+const some = (n: number, noun: string) => n + ' ' + noun + (n === 1 ? '' : 's');
+/** What a person has to know about a restore that was stopped. */
+export function stoppedRestore({ state, count }: NonNullable<NoteList['restore']>): string {
+  switch (state) {
+    case 'waiting':
+      return (
+        'A restore was stopped, and ' +
+        (count ? some(count, 'file') : 'the notebook') +
+        ' could not be put back yet. Check that the notebook folder can be changed, then try again.'
+      );
+    case 'unreadable':
+      return 'A restore was stopped, and what it did can’t be read. Keep a copy of your notes before you go on.';
+    case 'ended':
+      return (
+        'A restore was stopped before it was complete. The notebook is as it was before.' +
+        (count ? ' ' + some(count, 'file') + ' changed in the meantime and stayed. Look through your notes.' : '')
+      );
+    case 'remindersWaiting':
+      return 'A restore was stopped. Its notes are here, but its reminders could not be added yet.';
+    case 'finished':
+      return (
+        'A restore was stopped before its reminders were added. They were added now.' +
+        (count ? ' ' + some(count, 'reminder') + ' changed in the meantime and stayed.' : '')
+      );
+  }
 }
 
 export const notebook = <T>(ask: NotebookAsk) => call('notebook', { ask }) as Promise<T>;

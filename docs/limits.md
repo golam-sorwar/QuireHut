@@ -29,7 +29,7 @@ Large batches wait their turn. **Settings → General → Speed** decides how ma
 - **Check workbook** reads up to 100 million cells per sheet and says how many columns it checked.
 - **Put cells back from an earlier file** lists up to 10,000 differences and accepts files up to 64 MB.
 - When you refresh rows, QuireHut keeps the last 10 earlier versions of up to 100 links, each with up to 10,000 cells.
-- A notebook backup takes attachments up to 64 MB each and 512 MB together. **Restore** accepts a ZIP with up to 1 GB of files.
+- A notebook backup takes attachments up to 64 MB each and 512 MB together. **Restore** accepts a ZIP with up to 1 GB of files, and QuireHut doesn’t save a larger backup.
 - QuireHut can remember up to 50 spreadsheet links per Word file. If the links cannot be saved, the Word copy still contains the displayed values.
 - A linked table in a note can contain up to 200 cells, 50 rows, 16 columns and 16 KB of values.
 - The answer to a request of up to 100,000 characters can go to a note. Open a longer one as a sheet, or save it as a file.

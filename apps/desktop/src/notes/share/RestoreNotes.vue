@@ -116,7 +116,15 @@ const apply = () =>
     const picked = Object.fromEntries(differ.value.map((e) => [e.name, chosen(e)]));
     // The plan is used up, whatever comes of it.
     preview.value = undefined;
-    const done = await notebook<Restored>({ act: 'restoreBackup', token: plan.token, choices: picked });
+    let done: Restored;
+    try {
+      done = await notebook<Restored>({ act: 'restoreBackup', token: plan.token, choices: picked });
+    } catch (e) {
+      // The list of notes says when something could not be put back.
+      batch.value = undefined;
+      await changed();
+      throw e;
+    }
     batch.value = done;
     const { notes, files, both, reminders } = done.count;
     status.value =
@@ -135,9 +143,12 @@ const undo = () =>
       error.value = 'Save the current note before continuing.';
       return;
     }
-    await notebook({ act: 'undoRestore', token: batch.value.token });
+    const { remindersLeft: left } = await notebook<{ remindersLeft: number }>({ act: 'undoRestore', token: batch.value.token });
     batch.value = undefined;
-    status.value = 'The notebook is as it was before. Restored notes are in Deleted.';
+    status.value =
+      'The notebook is as it was before' +
+      (left ? ', except for ' + amount(left, 'reminder') + ' that changed since the restore and stayed' : '') +
+      '. Restored notes are in Deleted.';
     step.value = 'result';
     await changed();
   });
@@ -216,7 +227,8 @@ defineExpose({ open, batch });
       </template>
       <p v-else-if="step === 'undo' && batch">
         Take back your last restore? Notes that were added move to Deleted. Notes that were replaced get their earlier words back.
-        Pictures and attached files stay. If a restored note changed since, undo is unavailable.
+        Pictures and attached files stay. If a restored note changed since, undo is unavailable. Reminders that changed since stay
+        as they are.
       </p>
       <p v-else-if="step === 'result'" role="status">{{ status }}</p>
       <p v-if="busy" role="status">{{ busy }}</p>
