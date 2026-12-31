@@ -1,7 +1,7 @@
 {
   "targets": {
     "linux-x64": {
-      "reason": "Version 1.4.0 adds screen pictures, Computer Care tools and studio features. Each of the three Linux files grew by about 1 MiB since 1.3.1 (AppImage 1.13, setup archive 1.12, deb 0.97), and the page they all contain by 1.92 MiB before compression. Remove this reason when the sizes of 1.4.0 become the baseline."
+      "reason": "Version 1.5.0 adds features and corrects results in every studio. Each of the three Linux files grew by 1.2 to 1.5 MB since 1.4.0 (AppImage 1.50, setup archive 1.51, deb 1.23), and the limit counts them together. Remove this reason when the sizes of 1.5.0 become the baseline."
     }
   }
 }
