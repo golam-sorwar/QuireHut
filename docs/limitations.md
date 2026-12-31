@@ -174,7 +174,7 @@ Browser Reader Mode is available on Linux, Mac and Windows. New profiles start w
 
 Interactive **Browse** (live websites and local projects) is not in the installers on any system; it runs only in the Linux preview build. Use your usual browser for sites that need scripts, sign-ins or file downloads.
 
-**[Before upgrading from 1.3.0 or 1.3.1](help.md#browser-and-writing-assistant)**, save important drafts and articles sent to Markdown Studio as files, then close Browser. Drafts in both versions are temporary. Writing Assistant remains available independently. Its edits in Markdown Studio use rules on this computer.
+Writing Assistant remains available independently. Its edits in Markdown Studio use rules on this computer.
 
 If Library hides older bookmarks for privacy, the list is read-only. The original bookmarks stay on this device. Turn off **Offer open tabs next time** to stop saving open tabs after clearing history. Browser leaves damaged lists of tabs and site choices untouched.
 
