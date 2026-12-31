@@ -18,6 +18,7 @@ const CleanView = defineAsyncComponent(() => import('./CleanView.vue')),
   FormBuilder = defineAsyncComponent(() => import('./FormBuilder.vue')),
   RedactMany = defineAsyncComponent(() => import('./RedactMany.vue'));
 const CaptureView = defineAsyncComponent(() => import('./CaptureView.vue'));
+const FilmView = defineAsyncComponent(() => import('./FilmView.vue'));
 const SpreadsheetStudio = defineAsyncComponent(() => import('./SpreadsheetStudio.vue'));
 const FilesView = defineAsyncComponent(() => import('./FilesView.vue'));
 const SystemCareView = defineAsyncComponent(() => import('./SystemCareView.vue'));
@@ -119,7 +120,7 @@ const form = computed(() => {
         :initial-left="reviewedTables.get(tab.id) ?? null" /><CaptureView
         v-else-if="tab.tool === 'capture'"
         :id="tab.id"
-        :files="tab.files" /><FilesView
+        :files="tab.files" /><FilmView v-else-if="tab.tool === 'film'" :id="tab.id" :files="tab.files" /><FilesView
         v-else-if="tab.tool === 'files'"
         :id="tab.id"
         :route-serial="Number(tab.values?.routeSerial ?? 0)"

@@ -960,6 +960,17 @@ export const videoChoices: VideoChoice[] = [
 ];
 
 export const mediaTools: Tool[] = [
+  {
+    id: 'film',
+    view: 'page',
+    name: 'Video editor',
+    summary: 'Put clips together, trim them and save one video',
+    icon: 'video',
+    group: 'Video Tools',
+    aliases: 'video editor edit film timeline join clips trim cut sequence movie',
+    kinds: ['media'],
+    many: true,
+  },
   mediaTool(true),
   mediaTool(false),
   splitting(true),

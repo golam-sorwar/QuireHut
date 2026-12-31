@@ -465,8 +465,21 @@ onUnmounted(() => {
       }"
     >
       <header>
-        <h1>{{ tool.name }}</h1>
-        <p class="muted">{{ tool.summary }}</p>
+        <div style="display: flex; align-items: flex-start; justify-content: space-between; gap: 12px">
+          <div>
+            <h1>{{ tool.name }}</h1>
+            <p class="muted">{{ tool.summary }}</p>
+          </div>
+          <button
+            v-if="tool.group === 'Video Tools' && tool.id !== 'film' && usable.length"
+            type="button"
+            class="btn quiet"
+            style="flex: none; margin-top: 4px"
+            @click="openTool('film', usable)"
+          >
+            Send to → Video editor
+          </button>
+        </div>
       </header>
       <FileList
         v-if="!tool.blank && !(media && current && usable.length === 1)"
