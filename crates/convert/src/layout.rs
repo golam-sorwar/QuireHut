@@ -1268,6 +1268,8 @@ pub struct Running {
     pub skip: HashSet<(usize, usize)>,
     /// Lines that are on every page too but may be headings, so they stay in the text.
     pub kept: HashSet<(usize, usize)>,
+    /// Those of them with a number that is not plainly that of the page, as `Class 2`.
+    pub apart: HashSet<(usize, usize)>,
     /// The first page has none.
     pub title: bool,
     /// Place of the page number in the text of each block, and how much it differs from the page count.
@@ -1309,6 +1311,17 @@ fn page_number(t: &str, at: (usize, usize), pages: usize) -> bool {
     let (front, back) = (words(before), words(after));
     let of = counts(after).first().is_some_and(|n| n.2 == pages as i64) && back.len() < 2;
     front.last().is_some_and(|w| named(w)) || back.len() == 1 && named(&back[0]) || front.is_empty() && of
+}
+/// Whether a number in a title counts the pages, as in `Stock list 1 / 3` or `Sheet 1`.
+fn of_all(t: &str, at: (usize, usize), pages: usize) -> bool {
+    let sheet = |w: &str| {
+        matches!(
+            w.to_lowercase().as_str(),
+            "sheet" | "blatt" | "feuille" | "hoja" | "foglio"
+        )
+    };
+    let before = t[..at.0].split(|c: char| !c.is_alphabetic()).rfind(|w| !w.is_empty());
+    before.is_some_and(sheet) || counts(&t[at.1..]).first().is_some_and(|n| n.2 == pages as i64)
 }
 /// Size of most letters, and whether they are bold.
 fn usual(p: &[PageLayout]) -> (f32, bool) {
@@ -1419,6 +1432,9 @@ pub fn running(p: &[PageLayout]) -> Running {
                 let led = at.iter().filter(leads).count();
                 if led * 2 >= at.len() {
                     out.kept.extend(at.iter().copied());
+                    if number.is_some_and(|n| !of_all(&one.text(), (n.0, n.1), p.len())) {
+                        out.apart.extend(at.iter().copied());
+                    }
                     continue;
                 }
             }

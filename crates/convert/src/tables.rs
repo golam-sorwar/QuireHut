@@ -1248,7 +1248,7 @@ struct Source {
     /// Nothing but running text above or below it on its page.
     top: bool,
     bottom: bool,
-    /// A line that may be a heading stands above it, though every page has that line.
+    /// A line that may be a heading of its own stands above it, though every page has that line.
     led: bool,
     scanned: bool,
 }
@@ -1299,7 +1299,7 @@ fn collect_level(pages: &[PageLayout], o: &TableOptions) -> Vec<FoundTable> {
                     if books.iter().flat_map(|b| &b.parts).any(taken) {
                         continue;
                     }
-                    let led = |k: usize| running.kept.contains(&(p, k)) && l.blocks[k].area().y < grid.area.y;
+                    let led = |k: usize| running.apart.contains(&(p, k)) && l.blocks[k].area().y < grid.area.y;
                     list.push(Source {
                         page: p,
                         grid: grid.clone(),
@@ -1412,7 +1412,7 @@ fn collect_level(pages: &[PageLayout], o: &TableOptions) -> Vec<FoundTable> {
             continue;
         }
         let Some(&first) = own(next).first() else { continue };
-        let led = |k: usize| running.kept.contains(&(next, k)) && k < first;
+        let led = |k: usize| running.apart.contains(&(next, k)) && k < first;
         if (0..first).any(led) && !unfinished(grid, &last.area, pages[p].height) {
             continue;
         }

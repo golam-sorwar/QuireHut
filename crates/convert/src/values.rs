@@ -771,20 +771,21 @@ fn year_row(cells: &[TableCell], at: &[Vec<Option<(usize, i128)>>], label: &[boo
     let first = firsts[y].to_lowercase();
     // These can be the name of a line too.
     let line = matches!(first.as_str(), "product" | "service" | "position");
-    // More totals that are right with these figures than without them show that they are amounts, unless the first
-    // word can only be that of a heading.
-    let (with, without) = (agree(at, label, y, true), agree(at, label, y, false));
-    if (!names(&first) || line) && with > without {
-        return None;
-    }
     // Words right above the figures and above the names are the heading already. One word over several columns
     // names a group, and years in the second line of a heading have totals that are right without them.
     let headed = cells.iter().any(|c| {
         let over = (c.column..c.column + c.across).filter(|x| at[y].get(*x).is_some_and(Option::is_some));
         c.row < y && c.across < 2 && !c.text.trim().is_empty() && over.count() > 0
     });
-    let proved = y > 0 && with == 0 && without > 1;
     let headed = headed && firsts[..y].iter().any(|f| !f.is_empty());
+    // More totals that are right with these figures than without them show that they are amounts. Where the first
+    // word is that of a heading, they are only amounts under another heading, or when they are round.
+    let round = years.iter().all(|n| n % 100 == 0);
+    let (with, without) = (agree(at, label, y, true), agree(at, label, y, false));
+    if (!names(&first) || line || headed || round) && with > without {
+        return None;
+    }
+    let proved = y > 0 && with == 0 && without > 1;
     let named = names(&first) && !(line && headed);
     let counted = [1, -1]
         .iter()
@@ -1208,6 +1209,21 @@ mod tests {
             &["Total", "30.75"],
         ];
         assert_eq!(set(&rows, 0).1, [""; 0]);
+    }
+    #[test]
+    fn an_amount_of_2000_beside_a_word_that_often_heads_a_list_is_added_up() {
+        for first in ["Items", "Details", "Type"] {
+            let rows: [&[&str]; 5] = [
+                &["Order", "Amount"],
+                &[first, "2000"],
+                &["Shipping", "30"],
+                &["Packing", "10"],
+                &["Total", "2040"],
+            ];
+            for from in [0, 1] {
+                assert_eq!(set(&rows[from..], 0).1, [""; 0], "{first} {from}");
+            }
+        }
     }
     #[test]
     fn a_total_that_has_the_year_in_it_is_named_beside_a_right_one() {

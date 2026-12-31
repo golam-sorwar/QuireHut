@@ -955,6 +955,45 @@ fn letters_drawn_upside_down_in_the_file_are_not_turned_text() {
 }
 
 #[test]
+fn a_table_whose_title_counts_the_pages_goes_on_however_its_pages_end() {
+    // Pages that end above their foot, and pages with a total of their own.
+    for (rows, own) in [(40, false), (47, true)] {
+        let mut sum = 0;
+        let pages: Vec<_> = (1..=3)
+            .map(|n| {
+                let mut lines = vec![("B", 12.0, 60.0, 790.0, format!("Stock list {n} / 3"))];
+                let mut row = |r: usize, cells: [String; 3]| {
+                    for (x, t) in [60.0, 240.0, 360.0].into_iter().zip(cells) {
+                        lines.push(("F", 10.0, x, 772.0 - 14.0 * r as f32, t));
+                    }
+                };
+                row(0, ["Article", "Shelf", "Pieces"].map(str::to_owned));
+                let mut page = 0;
+                for r in 1..=rows {
+                    let count = 11 + (n * 37 + r * 13) % 80;
+                    page += count;
+                    let place = ["north", "south", "west"][(n + r) % 3];
+                    row(r, [format!("Part no {n}x{r}"), place.into(), count.to_string()]);
+                }
+                sum += page;
+                if own {
+                    row(rows + 1, ["Page total".into(), "all".into(), page.to_string()]);
+                } else if n == 3 {
+                    row(rows + 1, ["Total".into(), "all".into(), sum.to_string()]);
+                }
+                let lines: Vec<_> = lines.iter().map(|l| (l.0, l.1, l.2, l.3, l.4.as_str())).collect();
+                set_page(&lines)
+            })
+            .collect();
+        let found = tables::collect(&pages, &TableOptions::default());
+        let parts: Vec<usize> = found.iter().map(|t| t.parts.len()).collect();
+        assert_eq!(parts, [3], "{rows}");
+        let notes = &found[0].notes;
+        assert!(!notes.iter().any(|n| n.contains("add up")), "{notes:?}");
+    }
+}
+
+#[test]
 fn tables_of_their_own_under_numbered_lines_stay_apart() {
     // Short tables, and long ones that end with their own total.
     for (name, rows, total) in [
