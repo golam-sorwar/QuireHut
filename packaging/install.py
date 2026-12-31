@@ -85,7 +85,7 @@ class Setup(Gtk.Window):
         panel.pack_start(self.heading, False, False, 0)
         self.info = Gtk.Label(xalign=0, yalign=0, selectable=True, wrap=True,
                               max_width_chars=42, width_chars=34)
-        self.info.set_text("Edit PDFs and pictures offline. Setup adds QuireHut "
+        self.info.set_text("One free app for everyday files. Setup adds QuireHut "
                            "to your applications menu for this account only.\n\n" + str(APP.parent))
         panel.pack_start(self.info, True, True, 0)
         buttons = Gtk.Box(spacing=10, halign=Gtk.Align.END)

@@ -49,7 +49,7 @@ async function shareDownloadPageLink() {
   try {
     await navigator.share({
       title: 'Download QuireHut for Windows, macOS or Linux',
-      text: 'Free, open-source offline desktop tools for PDFs, images, spreadsheets and media.',
+      text: 'Edit PDFs, shrink photos, compare spreadsheets and trim videos in one free app for Windows, Mac and Linux.',
       url
     })
   } catch (err) {
@@ -84,7 +84,7 @@ const platforms = computed(() => [
       {
         label: 'Windows Full offline',
         file: 'QuireHut-windows-x64-setup.exe',
-        steps: 'Run the installer and follow the steps. Works offline without downloading extra components.'
+        steps: 'Run the installer and follow the steps. Set-up needs no internet: everything is included.'
       }
     ]
   },

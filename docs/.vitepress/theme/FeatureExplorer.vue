@@ -270,7 +270,7 @@ onUnmounted(() => {
         <dl v-show="opened.has(item.id)" :id="`about-${item.id}`" class="q-feature-details">
           <div><dt>In the app</dt><dd>{{ item.path }}</dd></div>
           <div><dt>Files</dt><dd>{{ item.inputsOutputs }}</dd></div>
-          <div v-if="item.offlineNote !== '100% offline'"><dt>Offline</dt><dd>{{ item.offlineNote }}</dd></div>
+          <div><dt>Connection</dt><dd>{{ item.offlineNote }}</dd></div>
           <div><dt>Good to know</dt><dd>{{ item.limitation }}</dd></div>
           <div>
             <dt>Systems</dt>

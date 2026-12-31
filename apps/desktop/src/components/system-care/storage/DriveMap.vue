@@ -357,7 +357,7 @@ const icons: Record<string, 'folder' | 'photo' | 'package' | 'speed' | 'space'> 
           To explain hidden space, Computer Care checks names and sizes in your home folder and looks for apps on connected
           drives.
         </p>
-        <p>It does not read file contents. Nothing leaves this computer or changes without you.</p>
+        <p>It does not read file contents. It changes nothing without you.</p>
         <div class="scope-buttons">
           <button
             type="button"

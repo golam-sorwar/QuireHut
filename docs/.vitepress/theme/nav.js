@@ -50,12 +50,12 @@ export const sections = [
     id: 'privacy',
     text: 'Privacy',
     link: '/privacy',
-    summary: 'What stays local, what can connect, and how to control it.',
+    summary: 'What stays on your computer, what connects, and how to turn it off.',
     pages: ['privacy', 'download-safety'],
     items: [
-      ['lock', 'Privacy and storage', 'What stays local and what is saved', '/privacy'],
+      ['lock', 'Privacy and storage', 'What stays on your computer and what is saved', '/privacy'],
       ['disk', 'What remains on disk', 'History, recovery and exports', '/privacy#what-can-remain-on-disk'],
-      ['globe', 'Network access', 'The only times you connect', '/privacy#network-access'],
+      ['globe', 'Network access', 'What connects, when and where to', '/privacy#network-access'],
       ['share', 'Share safely', 'Remove private details first', '/privacy#share-a-file-safely'],
       ['shield', 'Download safety', 'Verify checksums and warnings', '/download-safety']
     ]

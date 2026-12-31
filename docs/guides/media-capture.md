@@ -1,8 +1,8 @@
 # Video, audio and screen capture
 
-[Features](../tools.md) / **Video, audio & capture** · Windows, macOS & Linux · 100% offline
+[Features](../tools.md) / **Video, audio & capture** · Windows, macOS & Linux · On this computer
 
-Take screenshots or guided scrolling captures, record walkthrough videos, trim unwanted parts from clips, convert video formats, manage subtitles and extract soundtracks locally without installing extra media tools.
+Take screenshots or guided scrolling captures, record walkthrough videos, trim unwanted parts from clips, convert video formats, manage subtitles and extract soundtracks without installing extra media tools.
 
 ![Captures of a made-up garden shop with one picture chosen](../screenshots/capture.webp)
 

@@ -971,7 +971,7 @@ function replaceAll() {
             busy ? 'Processing…' : stale ? 'Preview paused' : r.error ? 'Check the input' : 'Ready for your data'
           }}</b>
           <template v-if="!source">
-            <span>Drop a UTF-8 file or paste text. Nothing leaves this computer.</span>
+            <span>Drop a UTF-8 file or paste text. It stays on this computer.</span>
             <span class="starts">
               <button class="accent" @click="open"><AppIcon name="open" :size="15" />Choose a file…</button>
               <button class="framed" @click="example"><AppIcon name="doc" :size="15" />Try an example</button>

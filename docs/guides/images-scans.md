@@ -1,8 +1,8 @@
 # Pictures, scans and text recognition (OCR)
 
-[Features](../tools.md) / **Pictures & scans** · Windows, macOS & Linux · 100% offline
+[Features](../tools.md) / **Pictures & scans** · Windows, macOS & Linux · On this computer
 
-Make scanned PDFs searchable in 60 bundled languages, straighten phone photos of paper, resize photos to exact upload rules, remove backgrounds locally and scan from hardware on macOS and Linux.
+Make scanned PDFs searchable in 60 bundled languages, straighten phone photos of paper, resize photos to exact upload rules, remove backgrounds and scan from hardware on macOS and Linux.
 
 ![Four corner handles around a photographed page before straightening](../screenshots/scan.webp)
 
@@ -32,7 +32,7 @@ Use **Test connection** to check scanner options without feeding a sheet, and ch
 
 ## Resize an image or prepare an ID photo {#resize-an-image}
 
-Save photos at exact pixel dimensions — such as a 1200 × 630 web banner or a 600 × 600 px ID portrait under 200 KB — without uploading personal photos.
+Save photos at exact pixel dimensions — such as a 1200 × 630 web banner or a 600 × 600 px ID portrait under 200 KB.
 
 - **Tool:** **All tools → Resize image**
 - **Input / output:** JPG, PNG, WebP, AVIF, TIFF, GIF, BMP → resized copy (Camera RAW is not supported; opening HEIC photos depends on your system)
@@ -54,8 +54,8 @@ Save photos at exact pixel dimensions — such as a 1200 × 630 web banner or a 
 
 ## Remove background and enlarge pictures {#remove-background-and-enlarge}
 
-- **Remove background:** Uses a bundled local model (or green/blue wall removal) plus a manual brush and **Clean soft edges** to cut out subjects offline. Hair, glass and smoke may need brush touch-ups.
-- **Enlarge and restore:** Included, and works offline. A large picture can take several minutes. Fine detail is invented — never rely on enlarged images for faces, small print, ID photos or evidence.
+- **Remove background:** Uses a model that comes with the app (or green/blue wall removal) plus a manual brush and **Clean soft edges** to cut out subjects. Hair, glass and smoke may need brush touch-ups.
+- **Enlarge and restore:** Included, with nothing to download. A large picture can take several minutes. Fine detail is invented — never rely on enlarged images for faces, small print, ID photos or evidence.
 
 ---
 

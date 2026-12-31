@@ -32,7 +32,7 @@ const cards = [
     summary:
       'Select text and right-click in the Browser draft, supported website fields or Markdown Studio’s source view. Review suggestions before replacing text.',
     runtime:
-      'Basic edits use offline English rules. For AI in Browser, choose Local Ollama and enter an installed model name. Generate and Regenerate send your selection and instructions to that service.',
+      'Basic edits use English rules on this computer. For AI in Browser, choose Local Ollama and enter an installed model name. Generate and Regenerate send your selection and instructions to that service.',
   },
   {
     id: 'sample-guide',
@@ -104,7 +104,7 @@ function confirm() {
           You can still use Writing Assistant in Markdown Studio.
         </p>
         <p v-else-if="card.id === 'writing-assistant' && features.browser === 'unavailable'" class="meta">
-          Edits use offline English rules. Built in · Disabling frees no storage.
+          Edits use English rules on this computer. Built in · Disabling frees no storage.
         </p>
         <p v-else class="meta">{{ card.runtime }} Built in · Disabling frees no storage.</p>
         <div class="row wrap">

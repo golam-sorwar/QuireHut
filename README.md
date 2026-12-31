@@ -1,8 +1,8 @@
-<h1 align="center"><img src="docs/screenshots/quirehut.svg" alt="QuireHut — Offline tools for everyday files" width="100%"></h1>
+<h1 align="center"><img src="docs/screenshots/quirehut.svg" alt="QuireHut — One free app for everyday files" width="100%"></h1>
 
 <p align="center">
   <strong>Edit PDFs, shrink photos, compare spreadsheets and trim videos.</strong><br>
-  Free and open source · No account · No file uploads · No usage tracking
+  Free and open source · No account · No usage tracking
 </p>
 
 <p align="center">
@@ -15,7 +15,13 @@
 
 <a id="install"></a>
 
-Work on PDFs, scans, pictures, video and sound. Edit workbooks in [Spreadsheet Studio](docs/help.md#data-studio), Word copies in [Document Studio](docs/help.md#document-studio) and your own notes in [Notes & Reminders](docs/help.md#notes-and-reminders). Test requests in [API Studio](docs/developer-tools.md#api-studio). [See what’s new](https://quirehut.golamsorwar.com/whats-new.html) in each version.
+QuireHut is one free app for everyday files on Windows, Mac and Linux. [See all tools](docs/tools.md) or [what’s new](https://quirehut.golamsorwar.com/whats-new.html) in each version.
+
+1. **Works offline by default.** Tools work without the internet unless connecting is their purpose. Nothing connects until you ask or turn it on.
+2. **Originals stay safe.** Results are saved as a copy unless you choose Replace.
+3. **Honest about limits.** QuireHut tells you what it can’t do and what a result could not keep.
+
+Your files stay on your computer unless you choose to send them. Tools that connect say so before they do. [What connects and when](docs/privacy.md) · [What it can’t do yet](docs/limitations.md)
 
 ## Download
 
@@ -96,7 +102,7 @@ Choose the Debian package for Ubuntu 24.04 or Debian 13 and later. On other rece
     <td width="50%" valign="top">
       <strong><a href="docs/developer-tools.md">Inspect JSON and test email</a></strong><br>
       <img src="docs/screenshots/json-studio.png" alt="Developer Tools showing JSON Studio formatting an order"><br>
-      Nine Developer Tools, including JSON Studio, Email Sandbox and API Studio.
+      Developer Tools include JSON Studio, Email Sandbox and API Studio.
     </td>
   </tr>
 </table>
@@ -109,7 +115,7 @@ Choose the Debian package for Ubuntu 24.04 or Debian 13 and later. On other rece
 
 Versions 1.3.0 and 1.3.1 enabled Reader Mode by default. In both versions, Browser drafts last only until you close the window. After upgrading past 1.3.1, bookmarks, saved tab addresses and preferences stay on this device. You can’t manage them in Browser, and QuireHut won’t transfer them to your usual browser automatically.
 
-Enable **Writing Assistant** in **Settings → Manage Features** for offline edits in Markdown Studio. Browser drafts and the optional local Ollama action also require **Browser** to be enabled in a compatible local trial on Linux or Windows. These trials are unavailable on Mac.
+Enable **Writing Assistant** in **Settings → Manage Features** to rewrite text in Markdown Studio on this computer. Browser drafts and the optional local Ollama action also require **Browser** to be enabled in a compatible local trial on Linux or Windows. These trials are unavailable on Mac.
 
 In a trial build, **Keep unfinished work** can retain one Browser draft. Check its recovery message or send it to Markdown Studio and save it. Website edits and temporary sign-ins are not recovered. Browser close review also applies before quitting, disabling Browser or resetting features; **Keep open** and **Send to Studio** cancel that action.
 
@@ -127,7 +133,7 @@ Some PDFs can’t reach that size. [See your options](docs/tools.md#compress-a-p
 
 ## For developers and IT
 
-**Try the built-in tools.** Open **All tools → Developer Tools**. Choose **Load example** in [JSON Studio](https://quirehut.golamsorwar.com/developer-tools.html#json-studio) to explore two orders, or [test email locally](https://quirehut.golamsorwar.com/developer-tools.html#test-emails-locally) in Email Sandbox without delivering it. [Explore all Developer Tools](docs/developer-tools.md).
+**Try the built-in tools.** Open **All tools → Developer Tools**. Choose **Load example** in [JSON Studio](https://quirehut.golamsorwar.com/developer-tools.html#json-studio) to explore two orders, or [test email on this computer](https://quirehut.golamsorwar.com/developer-tools.html#test-emails-locally) in Email Sandbox without delivering it. [Explore all Developer Tools](docs/developer-tools.md).
 
 ### Command line
 
