@@ -260,6 +260,20 @@ To repeat the older three-run helper workload, build with the `browser-fixtures`
 
 An earlier prototype completed 30 cycles, including checks at 5, 30 and 60 seconds after final close with no helper descendants left. The later writing build needs the full packaged test on every platform before a release comparison. No competitor or hardware savings are inferred.
 
+### Websites on macOS
+
+A release build and Safari opened the same ten public pages one after another on a virtual Mac with Apple silicon and macOS 27.3: a news site, an encyclopedia article, a code repository, a question site, a newspaper, a shop, a standards body, developer documentation and two product sites. Nobody signed in. Sixty seconds after the last page, `footprint` gave the memory of the application and of all its web processes.
+
+| One run each | Browser | Safari |
+| --- | ---: | ---: |
+| Empty window | 88 MB, 4 processes | 156 MB, 10 processes |
+| One page | 484 MB, 5 processes | Not measured |
+| Ten pages | 3,659 MB, 15 processes | 4,034 MB, 19 processes |
+
+The Browser process itself used 51 MB. Websites change, so the totals cannot be repeated exactly. With one still page in view, the process used between 0 and 2.4% of one core in samples of five seconds. The goal is below 1%.
+
+Without signatures, the program grew from 42,819,848 to 43,894,848 bytes on macOS against version 1.5.0, and from 53,557,496 to 54,301,032 bytes on Linux. Later repairs added a little more.
+
 ### Linux project sessions
 
 Build with `cargo build --locked -p quirehut-desktop --features tauri/custom-protocol,project-preview` after the desktop frontend build. On an isolated X11 display at 100% scale with xdotool and loopback available, run `python3 scripts/measure-browser.py target/debug/QuireHut --project --cycles 3`. This starts the packaged-code helper entry point from the debug binary and a temporary synthetic server. It verifies the initial guest, two separate sign-ins, each reload and independent logout. The server stops before sampling the two loaded pages.

@@ -2,7 +2,23 @@
 
 <ReleaseSummary />
 
-## New in 1.6.0 {#new-in-1-6-0}
+## New in 1.7.0 {#new-in-1-7-0}
+
+<AvailabilityNotice min="1.7.0" />
+
+Browser now opens websites as they are. It is a **Preview**, and it starts off. Turn it on in **Settings → Manage Features**. [Read about Browser](help.md#browser-and-writing-assistant)
+
+- **Where it works:** On Linux, and on a Mac with macOS 14 or later. On Windows and older Macs, Browser opens websites in your default browser.
+- **Websites:** Press Enter and the page opens. Links, sign-in windows, questions from a page, film and sound work as in other browsers.
+- **Profiles:** Keep work and personal sign-ins apart. Private tabs keep nothing after you close them.
+- **Downloads:** Files go to your Downloads folder. A file there is never replaced.
+- **Your own network stays closed:** No website can reach your computer or the devices at your home or office.
+- **Markdown Studio:** Send the text of the page you see to a new document.
+- **Not yet:** Video calls, passkeys on a Mac and films with copy protection. Signing in to Google has not been tried. [See what is missing](limitations.md#browser-preview)
+
+Reader Mode is gone. Your bookmarks, saved tabs and drafts stay.
+
+## Changes in 1.6.0 {#new-in-1-6-0}
 
 <AvailabilityNotice min="1.6.0" />
 

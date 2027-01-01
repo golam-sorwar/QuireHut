@@ -1,7 +1,12 @@
 //! Native webview construction, local document protocols and pane layout.
-use super::{actions::command, editor, reader, tabs::PAGES, Action, Page, Request, Result, Tabs};
 #[cfg(target_os = "linux")]
-use super::{keys_gtk, readers};
+use super::readers;
+use super::{actions::command, editor, tabs::PAGES, Action, Page, Result, Tabs};
+#[cfg(feature = "project-preview")]
+use super::{
+    profile_id::{spell, Id},
+    project::{Membership, Shared},
+};
 use std::borrow::Cow;
 #[cfg(not(target_os = "linux"))]
 use tao::dpi::LogicalSize;
@@ -9,6 +14,20 @@ use tao::{event_loop::EventLoopProxy, window::Window};
 use wry::{http, NewWindowResponse, PermissionResponse, WebView, WebViewBuilder};
 
 pub(super) const BAR: u32 = 82;
+/// Whether the toolbar can lie over a page, so that the page stays in view under a menu.
+/// Child windows on Windows cannot show what is below them.
+pub(super) const OVER_PAGE: bool = cfg!(any(target_os = "linux", target_os = "macos"));
+
+/// The menu or dialog of the toolbar that lies over a page, in logical pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Panel {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+    /// Everything around a dialog is dimmed.
+    pub dialog: bool,
+}
 /// Upper bound for toolbar chrome reported by the trusted controls.
 pub(super) const MAX_CHROME: u32 = 480;
 
@@ -77,56 +96,6 @@ fn denied() -> http::Response<Cow<'static, [u8]>> {
     denied
 }
 
-/// The rebuilt text of a page. A document that is handed over as a string
-/// arrives under a data address on Windows, which the navigation check refuses,
-/// and may not pass 2 MiB there.
-const ARTICLE: &str = "qharticle://localhost/page";
-
-fn article(html: &str, request: &http::Request<Vec<u8>>) -> http::Response<Cow<'static, [u8]>> {
-    if request.method() != http::Method::GET || request.uri() != ARTICLE {
-        return denied();
-    }
-    respond(Cow::Owned(html.as_bytes().to_vec()), reader::POLICY)
-}
-
-// WebKitGTK ignores script evaluation in a script-free Reader view. Each
-// article has its own content manager, so changing one pane cannot tint another.
-#[cfg(target_os = "linux")]
-pub(super) fn article_palette(view: &WebView, theme: ff_broker::Theme, spacing: u8, width: u8) -> bool {
-    use ff_broker::Theme;
-    use webkit2gtk::{UserContentInjectedFrames, UserContentManagerExt, UserStyleLevel, UserStyleSheet, WebViewExt};
-    use wry::WebViewExtUnix;
-    let Some(manager) = view.webview().user_content_manager() else {
-        return false;
-    };
-    manager.remove_all_style_sheets();
-    manager.add_style_sheet(&UserStyleSheet::new(
-        &format!(
-            "body{{line-height:{}!important;max-width:{width}ch!important}}",
-            f32::from(spacing) / 100.0
-        ),
-        UserContentInjectedFrames::TopFrame,
-        UserStyleLevel::User,
-        &[],
-        &[],
-    ));
-    let (scheme, ink, link, paper, soft) = match theme {
-        Theme::System => return true,
-        Theme::Light => ("light", "#1b263b", "#0d5c36", "#fcfdfc", "#ecf4ef"),
-        Theme::Dark => ("dark", "#e0eae5", "#65e8a4", "#151e22", "#233334"),
-        Theme::Contrast => ("light", "#000", "#00452f", "#fff", "#eee"),
-    };
-    let css = format!(":root{{color-scheme:{scheme}!important;--ink:{ink}!important;--link:{link}!important;--paper:{paper}!important;--soft:{soft}!important}}");
-    manager.add_style_sheet(&UserStyleSheet::new(
-        &css,
-        UserContentInjectedFrames::TopFrame,
-        UserStyleLevel::User,
-        &[],
-        &[],
-    ));
-    true
-}
-
 #[derive(Clone, Copy)]
 pub(super) enum Document {
     Toolbar,
@@ -152,7 +121,21 @@ impl Document {
         }
         let content: Cow<'static, [u8]> = match self {
             Self::Toolbar => Cow::Owned(
-                include_str!("controls.html")
+                include_str!("controls/page.html")
+                    .replace("<!--STYLE-->\n", include_str!("controls/style.css"))
+                    .replace(
+                        "<!--SCRIPT-->\n",
+                        concat!(
+                            include_str!("controls/base.js"),
+                            include_str!("controls/tabs.js"),
+                            include_str!("controls/address.js"),
+                            include_str!("controls/menus.js"),
+                            include_str!("controls/panels.js"),
+                            include_str!("controls/questions.js"),
+                            include_str!("controls/start.js"),
+                            include_str!("controls/main.js"),
+                        ),
+                    )
                     .replace("<!--WRITING-->", include_str!("writing.html"))
                     .into_bytes(),
             ),
@@ -179,6 +162,14 @@ pub(super) struct Host {
     pub window: Window,
     #[cfg(target_os = "linux")]
     header: gtk::Box,
+    /// Keeps the page below the toolbar, which lies over both.
+    #[cfg(target_os = "linux")]
+    spacer: gtk::Box,
+    #[cfg(target_os = "linux")]
+    pub fullscreen: std::cell::Cell<Option<u64>>,
+    /// The part of the toolbar that is drawn over a page: its height, and the open menu or dialog.
+    #[cfg(target_os = "linux")]
+    cut: std::rc::Rc<std::cell::Cell<Option<(u32, Panel)>>>,
     #[cfg(target_os = "linux")]
     pub body: gtk::Box,
     #[cfg(windows)]
@@ -186,10 +177,25 @@ pub(super) struct Host {
     /// Height the trusted toolbar needs, reported by the controls.
     pub chrome: std::cell::Cell<u32>,
     pub overlay: std::cell::Cell<bool>,
+    /// Where the menu or dialog of the overlay is.
+    pub panel: std::cell::Cell<Option<Panel>>,
+    #[cfg(feature = "project-preview")]
+    members: std::cell::RefCell<super::profiles::Profiles>,
+    /// Where the engines keep the data of kept profiles.
+    #[cfg(feature = "project-preview")]
+    pub data: std::path::PathBuf,
 }
 
 impl Host {
-    pub fn new(window: Window) -> Result<Self> {
+    pub fn new(window: Window, root: Option<&std::path::Path>) -> Result<Self> {
+        #[cfg(not(feature = "project-preview"))]
+        let _ = root;
+        #[cfg(feature = "project-preview")]
+        let members = std::cell::RefCell::new(super::profiles::Profiles::new(root.map(Into::into)));
+        #[cfg(feature = "project-preview")]
+        let data = root.map(|root| root.join("profiles")).unwrap_or_default();
+        #[cfg(all(any(target_os = "macos", windows), feature = "project-preview"))]
+        super::backend::prepare(&data);
         #[cfg(target_os = "linux")]
         {
             use gtk::prelude::*;
@@ -197,37 +203,133 @@ impl Host {
             let root = window.default_vbox().ok_or("Missing window container")?;
             let header = gtk::Box::new(gtk::Orientation::Vertical, 0);
             let body = gtk::Box::new(gtk::Orientation::Vertical, 0);
-            root.pack_start(&header, true, true, 0);
-            root.pack_start(&body, true, true, 0);
-            header.show();
+            let spacer = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            column.pack_start(&spacer, false, false, 0);
+            column.pack_start(&body, true, true, 0);
+            let layers = gtk::Overlay::new();
+            layers.add(&column);
+            layers.add_overlay(&header);
+            let cut = std::rc::Rc::new(std::cell::Cell::new(None));
+            let part = cut.clone();
+            header.connect_draw(move |header, paper| {
+                let Some((bar, panel)) = part.get() else {
+                    return gtk::glib::Propagation::Proceed;
+                };
+                cut_out(paper, f64::from(header.allocated_width()), f64::from(bar), panel);
+                // GTK forgets the cut after this handler, so the toolbar is drawn here.
+                for view in header.children() {
+                    header.propagate_draw(&view, paper);
+                }
+                gtk::glib::Propagation::Stop
+            });
+            root.pack_start(&layers, true, true, 0);
+            for part in [
+                layers.upcast_ref::<gtk::Widget>(),
+                column.upcast_ref(),
+                spacer.upcast_ref(),
+                header.upcast_ref(),
+            ] {
+                part.show();
+            }
             Ok(Self {
                 window,
                 header,
+                spacer,
+                fullscreen: std::cell::Cell::default(),
+                cut,
                 body,
                 chrome: std::cell::Cell::new(BAR),
                 overlay: std::cell::Cell::new(false),
+                panel: std::cell::Cell::default(),
+                #[cfg(feature = "project-preview")]
+                members,
+                #[cfg(feature = "project-preview")]
+                data,
             })
         }
         #[cfg(not(target_os = "linux"))]
         Ok(Self {
             chrome: std::cell::Cell::new(BAR),
             overlay: std::cell::Cell::new(false),
+            panel: std::cell::Cell::default(),
+            #[cfg(feature = "project-preview")]
+            members,
+            #[cfg(feature = "project-preview")]
+            data,
             window,
             #[cfg(windows)]
             profiles: tempfile::tempdir()?,
         })
     }
 
-    pub fn view(&self, document: Document, proxy: Option<EventLoopProxy<Action>>) -> Result<WebView> {
-        self.build(document, proxy, None)
+    /// The session that a website needs. Tabs of one profile, and all private tabs, share it.
+    #[cfg(feature = "project-preview")]
+    pub fn join(&self, member: Membership) -> std::result::Result<Shared, &'static str> {
+        let mut members = self.members.borrow_mut();
+        match member {
+            Membership::Private(Some(session)) => Ok(session),
+            Membership::Private(None) => members.enter_private(),
+            Membership::Kept(id) => match id.or(members.list().first().map(|entry| entry.id)) {
+                Some(id) => members.enter(web_engine::Profile::Kept(id)),
+                None => Err(members.problem().unwrap_or_default()),
+            },
+        }
     }
 
-    pub fn build(
-        &self,
-        document: Document,
-        proxy: Option<EventLoopProxy<Action>>,
-        page: Option<(String, u64, u64)>,
-    ) -> Result<WebView> {
+    #[cfg(feature = "project-preview")]
+    pub fn add_profile(&self, name: &str, colour: super::profiles::Colour) -> std::result::Result<Id, &'static str> {
+        self.members.borrow_mut().add(name, colour)
+    }
+
+    #[cfg(feature = "project-preview")]
+    pub fn site_data(&self, id: Id, host: String, done: Box<dyn FnOnce(Option<String>)>) {
+        let session = self.members.borrow_mut().enter(web_engine::Profile::Kept(id));
+        match session {
+            Ok(session) => super::backend::active().site_data(session, &self.data, host, done),
+            Err(_) => done(None),
+        }
+    }
+
+    /// Erases what websites kept in a profile. `done` comes later.
+    #[cfg(feature = "project-preview")]
+    pub fn erase_profile(&self, id: Id, scope: web_engine::Erase, done: Box<dyn FnOnce(bool)>) {
+        let session = self.members.borrow_mut().enter(web_engine::Profile::Kept(id));
+        match session {
+            Ok(session) => super::backend::active().erase(session, &self.data, scope, done),
+            Err(_) => done(false),
+        }
+    }
+
+    /// Whether this is the profile of tabs that name none.
+    #[cfg(feature = "project-preview")]
+    pub fn first_profile(&self, id: Id) -> bool {
+        self.profile_id(None) == Some(id)
+    }
+
+    #[cfg(feature = "project-preview")]
+    pub fn profile_id(&self, current: Option<Id>) -> Option<Id> {
+        current.or_else(|| self.members.borrow().list().first().map(|entry| entry.id))
+    }
+
+    #[cfg(feature = "project-preview")]
+    pub fn keep_profiles(&self) -> std::result::Result<(), &'static str> {
+        self.members.borrow_mut().keep_ids()
+    }
+
+    /// Every profile, and the one that a new tab gets.
+    #[cfg(feature = "project-preview")]
+    pub fn describe_profiles(&self, current: Option<Id>, snapshot: &mut serde_json::Value) {
+        let members = self.members.borrow();
+        let list = members.list();
+        snapshot["profiles"] = serde_json::json!(list);
+        snapshot["profile"] = current.or(list.first().map(|entry| entry.id)).map(spell).into();
+        if let Some(problem) = members.problem() {
+            snapshot["profileNotice"] = problem.into();
+        }
+    }
+
+    pub fn view(&self, document: Document, proxy: Option<EventLoopProxy<Action>>) -> Result<WebView> {
         #[cfg(windows)]
         let mut context = {
             let id = match document {
@@ -257,6 +359,10 @@ impl Host {
             .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
             .with_permission_handler(|_| PermissionResponse::Deny)
             .with_download_started_handler(|_, _| false);
+        // WebKitGTK loses parts of a transparent view when it draws only what changed. Linux cuts the toolbar out instead.
+        if cfg!(target_os = "macos") && matches!(document, Document::Toolbar) {
+            builder = builder.with_transparent(true);
+        }
         let navigation = proxy.clone();
         let permits = move |url: String| {
             if let Document::Fixture(role @ (Page::Admin | Page::Student)) = document {
@@ -293,65 +399,55 @@ impl Host {
             campus(&view, role);
             return Ok(view);
         }
-        #[cfg(target_os = "linux")]
-        let watched = page.as_ref().map(|(.., tab)| *tab).zip(proxy.clone());
-        if let Some((html, id, _)) = page {
-            let channel = proxy.ok_or("Missing navigation channel")?;
-            builder = builder
-                .with_javascript_disabled()
-                .with_navigation_handler(move |url| {
-                    if url.starts_with("qh-reader://open/?url=") && url.len() <= 16384 {
-                        let _ = channel.send_event(Action::Navigate(Request::Follow(id, url.clone())));
+        builder = builder
+            .with_navigation_handler(permits)
+            .with_custom_protocol(scheme.into(), move |_, request| document.serve(&request))
+            .with_url(document.uri());
+        if let (Document::Toolbar, Some(proxy)) = (document, proxy) {
+            builder = builder.with_ipc_handler(move |request| {
+                if document.permits(&request.uri().to_string()) {
+                    if let Some(action) = command(request.body()) {
+                        let _ = proxy.send_event(action);
                     }
-                    local(ARTICLE, &url)
-                })
-                .with_custom_protocol("qharticle".into(), move |_, request| article(&html, &request))
-                .with_url(ARTICLE);
-        } else {
-            builder = builder
-                .with_navigation_handler(permits)
-                .with_custom_protocol(scheme.into(), move |_, request| document.serve(&request))
-                .with_url(document.uri());
-            if let (Document::Toolbar, Some(proxy)) = (document, proxy) {
-                builder = builder.with_ipc_handler(move |request| {
-                    if document.permits(&request.uri().to_string()) {
-                        if let Some(action) = command(request.body()) {
-                            let _ = proxy.send_event(action);
-                        }
-                    }
-                });
-            }
+                }
+            });
         }
         #[cfg(target_os = "linux")]
         {
-            use wry::{WebViewBuilderExtUnix, WebViewExtUnix};
-            let view = builder.build_gtk(match document {
+            use wry::WebViewBuilderExtUnix;
+            Ok(builder.build_gtk(match document {
                 Document::Toolbar => &self.header,
                 Document::Fixture(_) => &self.body,
-            })?;
-            if let Some((tab, events)) = watched {
-                keys_gtk::watch(&view.webview(), tab, events);
-            }
-            Ok(view)
+            })?)
         }
         #[cfg(not(target_os = "linux"))]
         Ok(builder.build_as_child(&self.window)?)
     }
 
     pub fn layout(&self, toolbar: &WebView, tabs: &Tabs<WebView>) -> Result<()> {
+        // A menu or a question of the toolbar takes the whole window.
+        let covered = tabs.dialog || self.overlay.get();
         let current = tabs
             .selected
-            .filter(|_| !tabs.resources && !tabs.library_open && !tabs.dialog && !self.overlay.get());
+            .filter(|_| !tabs.resources && !tabs.library_open && (OVER_PAGE || !covered));
         let foreground = tabs.readers.active().id;
         let secondary = tabs.readers.split_tab().map(|t| t.id);
+        #[cfg(target_os = "linux")]
+        let secondary = {
+            use gtk::prelude::WidgetExt;
+            let video = self.fullscreen.get() == Some(foreground) && current == Some(Page::Web) && !covered;
+            if !video {
+                self.fullscreen.set(None);
+            }
+            self.header.set_visible(!video);
+            self.spacer.set_visible(!video);
+            secondary.filter(|_| !video)
+        };
         let split_active = current == Some(Page::Web) && secondary.is_some();
         for tab in &tabs.readers.slots {
             let show_tab = current == Some(Page::Web) && (tab.id == foreground || Some(tab.id) == secondary);
             if let Some(project) = &tab.project {
                 project.show(show_tab);
-            }
-            if let Some(view) = &tab.view {
-                view.set_visible(show_tab)?;
             }
         }
         for page in PAGES {
@@ -362,9 +458,6 @@ impl Host {
         #[cfg(target_os = "linux")]
         {
             use gtk::prelude::*;
-            use tao::platform::unix::WindowExtUnix;
-            let root = self.window.default_vbox().ok_or("Missing window container")?;
-            root.set_child_expand(&self.header, current.is_none());
             // Use the real window height so the toolbar can grow past `BAR`; an unknown
             // (zero) height falls back to the largest chrome instead of clamping to `BAR`.
             let height = self
@@ -374,9 +467,19 @@ impl Host {
                 .height;
             let window_height = if height == 0 { MAX_CHROME } else { height.max(BAR) };
             let (toolbar_height, _, _) = chrome_geometry(window_height, current.is_some(), self.chrome.get());
-            // GTK treats a request as a minimum. The expanding new tab must be able to shrink again.
+            // GTK treats a request as a minimum, so a toolbar that fills the window asks for nothing.
+            let full = current.is_none() || covered;
             self.header
-                .set_height_request(if current.is_some() { toolbar_height as i32 } else { -1 });
+                .set_valign(if full { gtk::Align::Fill } else { gtk::Align::Start });
+            self.header
+                .set_height_request(if full { -1 } else { toolbar_height as i32 });
+            self.spacer.set_height_request(toolbar_height as i32);
+            let panel = self
+                .panel
+                .get()
+                .filter(|_| covered && !tabs.dialog && current.is_some());
+            self.cut.set(panel.map(|panel| (toolbar_height, panel)));
+            self.header.queue_draw();
             self.body.set_orientation(if split_active {
                 gtk::Orientation::Horizontal
             } else {
@@ -384,23 +487,9 @@ impl Host {
             });
             self.body.set_homogeneous(split_active);
             if split_active {
-                use wry::WebViewExtUnix;
-                let reorder = |widget: &gtk::Widget, pos: i32| {
-                    let mut child = widget.clone();
-                    while let Some(parent) = child.parent() {
-                        if parent.upcast_ref::<gtk::Widget>() == self.body.upcast_ref::<gtk::Widget>() {
-                            self.body.reorder_child(&child, pos);
-                            return;
-                        }
-                        child = parent;
-                    }
-                };
-                let place = |tab: &readers::Tab<WebView>, pos: i32| {
+                let place = |tab: &readers::Tab, pos: i32| {
                     if let Some(project) = &tab.project {
                         project.reorder_in(&self.body, pos);
-                    }
-                    if let Some(view) = &tab.view {
-                        reorder(view.webview().upcast_ref::<gtk::Widget>(), pos);
                     }
                 };
                 if let Some((left, right)) = tabs.readers.panes() {
@@ -419,7 +508,8 @@ impl Host {
                 size: LogicalSize::new(size.width.max(1), height).into(),
             };
             let (toolbar_height, top, body_height) = chrome_geometry(size.height, current.is_some(), self.chrome.get());
-            toolbar.set_bounds(bounds(0, toolbar_height))?;
+            let full = if covered { size.height.max(1) } else { toolbar_height };
+            toolbar.set_bounds(bounds(0, full))?;
             let rect = |(x, y, w, h)| wry::Rect {
                 position: tao::dpi::LogicalPosition::new(x, y).into(),
                 size: LogicalSize::new(w, h).into(),
@@ -431,9 +521,6 @@ impl Host {
                     for (tab, bounds) in [(first, rect(left)), (second, rect(right))] {
                         if let Some(project) = &tab.project {
                             project.set_bounds(bounds)?;
-                        }
-                        if let Some(view) = &tab.view {
-                            view.set_bounds(bounds)?;
                         }
                     }
                 }
@@ -452,12 +539,51 @@ impl Host {
     }
 }
 
+/// Leaves only the bar and the open menu or dialog of the toolbar, so that the page shows around them.
+#[cfg(target_os = "linux")]
+fn cut_out(paper: &gtk::cairo::Context, width: f64, bar: f64, panel: Panel) {
+    use std::f64::consts::{FRAC_PI_2, PI};
+    let Panel {
+        x,
+        y,
+        width: wide,
+        height: tall,
+        dialog,
+    } = panel;
+    let (x, y, wide, tall) = (f64::from(x), f64::from(y), f64::from(wide), f64::from(tall));
+    if dialog {
+        paper.set_source_rgba(0.0, 0.0, 0.0, 0.35);
+        let _ = paper.paint();
+    }
+    // The corners of `.popup` and of the dialogs in the style sheet.
+    let round = match (dialog, x) {
+        // The settings fill the window.
+        (true, 0.0) => 0.0,
+        (true, _) => 16.0,
+        (false, _) => 13.0,
+    };
+    paper.new_path();
+    paper.rectangle(0.0, 0.0, width, bar);
+    paper.new_sub_path();
+    for (x, y, turn) in [
+        (x + wide - round, y + round, -FRAC_PI_2),
+        (x + wide - round, y + tall - round, 0.0),
+        (x + round, y + tall - round, FRAC_PI_2),
+        (x + round, y + round, PI),
+    ] {
+        paper.arc(x, y, round, turn, turn + FRAC_PI_2);
+    }
+    paper.close_path();
+    paper.clip();
+}
+
 /// Gives the toolbar a key that the window received. Keys that lead to one of
 /// its fields take the keyboard along, so the next words arrive there.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "macos", feature = "project-preview"))]
 pub(super) fn press(toolbar: &WebView, tabs: &Tabs<WebView>, key: &str, shift: bool) {
     let finds = tabs.library_open || tabs.resources || tabs.readers.active().project.is_some();
-    if matches!(key, "F6" | "l" | "t" | "n" | "p" | "h" | "y" | "a") || key == "f" && finds {
+    let fields = matches!(key, "F6" | "l" | "t" | "n" | "h" | "y" | "a" | "j") || key == "p" && shift;
+    if fields || key == "f" && finds {
         let _ = toolbar.focus();
     }
     let _ = toolbar.evaluate_script(&format!("window.pressKey?.({},{shift})", serde_json::json!(key)));
@@ -502,26 +628,9 @@ mod tests {
             .contains("connect-src 'none'"));
         assert!(!Document::Toolbar.permits(path));
 
-        let page = http::Request::get(ARTICLE).body(vec![]).unwrap();
-        let response = article("<p>Text</p>", &page);
-        assert_eq!(&response.body()[..], b"<p>Text</p>");
-        assert!(response.headers()[http::header::CONTENT_SECURITY_POLICY]
-            .to_str()
-            .unwrap()
-            .starts_with("default-src 'none'; style-src"));
-        assert!(local(ARTICLE, ARTICLE));
-        for url in [
-            "about:blank",
-            "data:text/html,x",
-            "qharticle://localhost/other",
-            Document::Toolbar.uri(),
-        ] {
-            assert!(!local(ARTICLE, url));
+        for url in ["about:blank", "data:text/html,x", "qhcontrols://localhost/other"] {
+            assert!(!Document::Toolbar.permits(url));
         }
-        let other = http::Request::get("qharticle://localhost/other").body(vec![]).unwrap();
-        assert_eq!(article("", &other).status(), http::StatusCode::FORBIDDEN);
-        #[cfg(windows)]
-        assert!(local(ARTICLE, "http://qharticle.localhost/page"));
         assert!(!String::from_utf8_lossy(response.body()).contains("ipc"));
         for invalid in ["exit", "open", "focus", "Admin\n", "Admin 2", path, "launch", "file"] {
             assert!(command(invalid).is_none());

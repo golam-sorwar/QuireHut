@@ -36,6 +36,15 @@ The owner also requested connected AI for an explicit Rephrase or Regenerate ins
 
 This exception does not authorise remote writing services, online component installation, telemetry or any new network access in the main window, file broker or workers. The other rules above remain in force.
 
+### Live browsing approved by the owner on 1 January 2027
+
+- Enter opens a public website at once, and so does a link on a page. The review stays for handing an address to another program, for local projects and for words that look like a secret.
+- Kept profiles hold sign-ins, cookies and site data after closing. **Personal** is there from the start, and a person can add others. Private keeps nothing.
+- A site may ask for location or notifications. The person answers for each site, and No is the default. Camera and microphone stay refused until calls are proven.
+- Browser adds `QuireHut/<version>` to the engine’s identity for every public site. It never changes its name for one website.
+- History starts off in each profile. Recording for this session does not allow writing to disk. Keeping history on this device requires a separate opt-in.
+- Live browsing is a Preview with one maintainer. It is offered only on a system where rule A1 was shown on a release build of the published commit, and a later version can turn it off.
+
 ### A1. Isolate private services
 
 Public pages must never connect to this computer or a private network, even through redirects, changes in name resolution, embedded requests or sockets. A public page cannot enter Local mode. Only a person who types and approves a permitted local project address can start a separate temporary session for that one origin. Never let page content reach QuireHut services or Ollama. Protect the services independently of the browser engine. If isolation cannot be enforced, leave the affected mode unavailable.
@@ -46,4 +55,4 @@ Permission to open an address does not grant permission to save or transfer it. 
 
 For a sign-in handoff, offer only the last ordinary public site in the same tab and profile. If it is unknown, open nothing. Show the cleaned destination and require confirmation every time.
 
-Only separately approved Personal and Work profiles may retain engine data such as cookies and site storage between sessions. Isolate each profile's data and permissions. Private and Local sessions are temporary and must not inherit or leave sign-ins, history or saved addresses. Browsing history stays in memory unless the owner separately approves disk history and the person opts in. These rules do not enable a new browsing mode.
+Only kept profiles may retain engine data such as cookies and site storage between sessions. Isolate each profile's data and permissions. Private and Local sessions are temporary and must not inherit or leave sign-ins, history or saved addresses. Browsing history stays in memory unless the owner separately approves disk history and the person opts in.

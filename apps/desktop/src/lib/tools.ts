@@ -2272,7 +2272,7 @@ const optional: Tool[] = [
     id: 'browser',
     name: 'Browser',
     summary: 'Search the web, open tabs and save bookmarks',
-    aliases: 'web search website address tabs bookmarks history reader mode private browsing',
+    aliases: 'web search website address tabs bookmarks history downloads profiles private browsing',
     view: 'page',
     icon: 'browser',
     group: 'Automate',

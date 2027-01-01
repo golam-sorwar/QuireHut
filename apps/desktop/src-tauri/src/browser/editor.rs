@@ -9,8 +9,22 @@ pub(super) enum Event {
     Enable(bool, Option<u64>),
     Loaded(Page),
     #[cfg(feature = "project-preview")]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(
+            dead_code,
+            reason = "Only on Linux can the words that are marked on a website be read"
+        )
+    )]
     Site(u64),
     #[cfg(feature = "project-preview")]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(
+            dead_code,
+            reason = "Only on Linux can the words that are marked on a website be read"
+        )
+    )]
     Applied(u64, bool),
     Review(Page),
     Selected(Page, u64, String),
@@ -119,7 +133,7 @@ impl Editor {
                     return false;
                 };
                 let status = project.status();
-                if status.loading || status.failed || status.url.is_none() {
+                if status.loading || status.failure.is_some() || status.url.is_none() {
                     return false;
                 }
                 self.cancel();
@@ -206,7 +220,10 @@ impl Editor {
                     let applying = replacement.is_some();
                     let status = project.status();
                     if applying
-                        && (status.loading || status.failed || self.source.is_none() || status.url != self.source)
+                        && (status.loading
+                            || status.failure.is_some()
+                            || self.source.is_none()
+                            || status.url != self.source)
                     {
                         let _ = toolbar.evaluate_script("window.rewriteStale()");
                         return false;

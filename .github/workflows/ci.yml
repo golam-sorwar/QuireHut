@@ -383,13 +383,14 @@ jobs:
             target/debug/build/*
             !target/debug/build/ff-*
             !target/debug/build/quirehut-desktop
+            !target/debug/build/web-engine
           save-if: ${{ github.job == 'test' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
       - name: Look for restored Rust libraries
         id: found
         run: |
           # The list above leaves our own packages out by name. Should one be stored all the same,
           # move it outside Cargo's search path before compiling or running tests.
-          for package in target/debug/build/ff-* target/debug/build/quirehut-desktop; do
+          for package in target/debug/build/ff-* target/debug/build/quirehut-desktop target/debug/build/web-engine; do
             if [ -d "$package" ]; then
               mkdir -p "$RUNNER_TEMP/previous-workspace"
               mv "$package" "$RUNNER_TEMP/previous-workspace/"
@@ -557,13 +558,14 @@ jobs:
             target/debug/build/*
             !target/debug/build/ff-*
             !target/debug/build/quirehut-desktop
+            !target/debug/build/web-engine
           save-if: ${{ github.job == 'test' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
       - name: Look for restored Rust libraries
         id: found
         run: |
           # The list above leaves our own packages out by name. Should one be stored all the same,
           # move it outside Cargo's search path before compiling or running tests.
-          for package in target/debug/build/ff-* target/debug/build/quirehut-desktop; do
+          for package in target/debug/build/ff-* target/debug/build/quirehut-desktop target/debug/build/web-engine; do
             if [ -d "$package" ]; then
               mkdir -p "$RUNNER_TEMP/previous-workspace"
               mv "$package" "$RUNNER_TEMP/previous-workspace/"
@@ -752,6 +754,7 @@ jobs:
             target/debug/build/*
             !target/debug/build/ff-*
             !target/debug/build/quirehut-desktop
+            !target/debug/build/web-engine
           save-if: ${{ github.job == 'test' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
       - &found
         name: Look for restored Rust libraries
@@ -759,7 +762,7 @@ jobs:
         run: |
           # The list above leaves our own packages out by name. Should one be stored all the same,
           # move it outside Cargo's search path before compiling or running tests.
-          for package in target/debug/build/ff-* target/debug/build/quirehut-desktop; do
+          for package in target/debug/build/ff-* target/debug/build/quirehut-desktop target/debug/build/web-engine; do
             if [ -d "$package" ]; then
               mkdir -p "$RUNNER_TEMP/previous-workspace"
               mv "$package" "$RUNNER_TEMP/previous-workspace/"
@@ -1084,6 +1087,7 @@ jobs:
             target/debug/build/*
             !target/debug/build/ff-*
             !target/debug/build/quirehut-desktop
+            !target/debug/build/web-engine
           save-if: ${{ github.job == 'test' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
       - *found
       # The same list as the Linux tests, so the same stored packages serve both. The tests save them.

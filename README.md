@@ -139,11 +139,13 @@ The Windows file has everything included and needs no internet for set-up.
 
 ## Browser and Writing Assistant
 
-Browser Reader Mode is available on Linux, Mac and Windows. It starts off. Turn it on in **Settings → Manage Features** to show it in **All tools**. If Browser is missing after an update, turn it on there. Turning it off removes it from **All tools** and keeps your saved data.
+**Browser (Preview)** opens websites in a window of its own, with tabs, bookmarks, downloads and separate profiles. It works on Linux and on a Mac with macOS 14 or later. On Windows and on older Macs it keeps your bookmarks and opens websites in your default browser. Video calls, passkeys on a Mac and films with copy protection do not work in it. [What Browser can do](docs/help.md#browser-and-writing-assistant)
 
-Enable **Writing Assistant** in **Settings → Manage Features** to rewrite text in Markdown Studio on this computer. Browser drafts and the optional local Ollama action also require **Browser** to be enabled. Interactive sites and local projects still require the Linux preview build.
+Browser starts off. Turn it on in **Settings → Manage Features** to show it in **All tools**. Turning it off again keeps your saved data. It connects only when you open an address, follow a link or search.
 
-**Keep unfinished work** can retain one Browser draft. Check its recovery message or send it to Markdown Studio and save it. Website edits and temporary sign-ins are not recovered. Browser close review also applies before quitting, disabling Browser or resetting features; **Keep open** and **Send to Studio** cancel that action.
+Enable **Writing Assistant** in **Settings → Manage Features** to rewrite text in Markdown Studio on this computer. Browser drafts and the optional local Ollama action also need **Browser** to be enabled.
+
+**Keep unfinished work** can retain one Browser draft. Check its recovery message, or send it to Markdown Studio and save it. Text you typed on a website is not recovered. Browser asks about unsaved work before it closes, and **Keep open** cancels that.
 
 ## First steps
 

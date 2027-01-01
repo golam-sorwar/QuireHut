@@ -14,8 +14,8 @@ fn main() {
         // ScreenCaptureKit starts in macOS 12.3; the app must still start on 12.0 to 12.2.
         println!("cargo:rustc-link-arg=-Wl,-weak_framework,ScreenCaptureKit");
     }
+    // A release may open websites only where the manifest says live; see the comparison below.
     let mode = if cfg!(feature = "project-preview") {
-        assert_eq!(target, "linux", "The interactive preview requires Linux");
         "live"
     } else if cfg!(feature = "browser-reader") {
         "reader"
@@ -28,12 +28,12 @@ fn main() {
         "windows" => manifest.windows.as_str(),
         _ => "off",
     };
-    // Public releases may only ship off or Reader Mode; live preview stays local.
+    // Live is set for a system only after it has passed the safety checks.
     assert!(
-        matches!(manifest.linux.as_str(), "off" | "reader")
-            && matches!(manifest.macos.as_str(), "off" | "reader")
-            && matches!(manifest.windows.as_str(), "off" | "reader"),
-        "Browser release manifest only allows off or reader"
+        matches!(manifest.linux.as_str(), "off" | "reader" | "live")
+            && matches!(manifest.macos.as_str(), "off" | "reader" | "live")
+            && matches!(manifest.windows.as_str(), "off" | "reader" | "live"),
+        "Browser release manifest only allows off, reader or live"
     );
     if std::env::var("PROFILE").as_deref() == Ok("release") {
         assert_eq!(mode, expected, "Browser features differ from the release manifest");
