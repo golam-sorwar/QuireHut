@@ -10,7 +10,7 @@ See [what connects and when](privacy.md) and [what QuireHut can’t do yet](limi
 
 This manual can be ahead of your version. If a tool is missing, compare your version with [What’s new](whats-new.md).
 
-**Looking for a shorter guide?** Start with a focused module guide: [PDFs & forms](guides/pdfs.md) · [Spreadsheet Studio](guides/spreadsheets.md) · [Document Studio](guides/documents.md) · [Notes & Reminders](guides/notes.md) · [Pictures, scans & OCR](guides/images-scans.md) · [Markdown Studio](guides/markdown.md) · [Video, audio & capture](guides/media-capture.md) · [Computer Care](guides/computer-care.md) · [Files & batches](guides/files-automation.md)
+**Looking for a shorter guide?** Start with a focused module guide: [PDF Studio](guides/pdfs.md) · [Spreadsheet Studio](guides/spreadsheets.md) · [Document Studio](guides/documents.md) · [Notes & Reminders](guides/notes.md) · [Pictures, scans & OCR](guides/images-scans.md) · [Markdown Studio](guides/markdown.md) · [Video, audio & capture](guides/media-capture.md) · [Computer Care](guides/computer-care.md) · [Files & batches](guides/files-automation.md)
 
 **Jump inside this manual:** [Edit a PDF](#edit-a-pdf) · [Redact a PDF](#redact-a-pdf) · [Compress a PDF](#compress-a-pdf) · [Scans](#recognise-text-in-scans) · [Bank statements](#bank-statements-to-excel) · [Markdown](#markdown-studio) · [Pictures](#compress-a-picture) · [Video and sound](#convert-video-or-extract-audio) · [Print](#print) · [Many files](#many-files) · [Problems](#when-something-is-missing)
 
@@ -20,7 +20,7 @@ On **Home**, choose **Open files…**, drop a file on the window or press **Ctrl
 
 Right-click a supported file in your file manager and choose **Open with → QuireHut**. On Mac, you can also Control-click in Finder. If QuireHut is already your default for that kind of file, double-click it. If QuireHut is missing from the menu, use **Open files…**.
 
-PDFs and pictures open in separate tabs. Markdown files open in **Markdown Studio** (drop a picture on the open note or Markdown source to insert it). CSV, TSV, XLSX, XLSM and ODS files open in [Spreadsheet Studio](#data-studio). Word files, presentations, web pages and plain text open in [Document Studio](#document-studio). Search for **Word to PDF** or **Excel to PDF** to convert directly. Video and audio files go to their conversion tools so you can review settings before starting. Opening more than five files offers **Batch** or opening all.
+PDFs open in **PDF Studio**. Pictures open in separate tabs. Markdown files open in **Markdown Studio** (drop a picture on the open note or Markdown source to insert it). CSV, TSV, XLSX, XLSM and ODS files open in [Spreadsheet Studio](#data-studio). Word files, presentations, web pages and plain text open in [Document Studio](#document-studio). Search for **Word to PDF** or **Excel to PDF** to convert directly. Video and audio files go to their conversion tools so you can review settings before starting. Opening more than five files offers **Batch** or opening all.
 
 Check the suggested tool, file, format and size before running. If a word was missed or the results are unexpected, search by tool name or browse **All tools**. For a visible signature, search for “add my signature”. For a digital signature with a certificate, choose **Sign with a certificate**. You can fill existing fields in **Fill & Sign**.
 
@@ -36,7 +36,7 @@ Try **bank statement** in search to reach **PDF to Excel**. For **remove duplica
 
 ### Save and find a copy
 
-- **PDF and picture editors** offer **Save a copy**. Pick a folder and a new filename. **Undo** changes the open work. It leaves copies already saved on disk alone.
+- In **PDF Studio**, choose **Save copy**. For a picture, choose **Save a copy**. Pick a folder and a new filename. **Undo** changes the open work. It leaves copies already saved on disk alone.
 - **Conversion tools** show a result before you save it. Read warnings and choose **Save as…** for a single result or the button showing the number of files for several. Keep the tab open until saving finishes.
 - **After saving**, use the folder icon (**Show in folder**) beside a saved result when available. Otherwise, check the folder you chose or look in **History** if enabled.
 
@@ -46,11 +46,11 @@ See [keyboard shortcuts](shortcuts.md) and [what stays on disk](privacy.md#what-
 
 ## Compress a PDF
 
-Choose **Compress PDF** and open a file. **What makes it large** lists pictures, scans, fonts and other parts with their size. A part used on several pages counts once. Each large part says whether it gets smaller, or which setting would change that.
+Choose **Compress** above an open PDF, or search for **Compress PDF** and open a file. **What makes it large** lists pictures, scans, fonts and other parts with their size. A part used on several pages counts once. Each large part says whether it gets smaller, or which setting would change that.
 
 After compression, move the divider or choose **Side by side**. Choose **200%** to inspect small print and pictures on the same page. The preview starts on the page with the largest estimated saving when that information is available. Check other pages too.
 
-For a size limit, choose **Custom target size**, pick a common size or type your own, then choose **At most** or **Under**. See [how to compress a PDF to 500 KB](guides/pdfs.md#compress-a-pdf-to-500-kb). The clearest result that fits is kept. If none fits, **What you can do** offers the smallest size that was tested and other ways.
+Choose **Smaller file** for a smaller copy. For a set size, choose **Size limit**, pick a common size or type your own, then choose **At most** or **Under**. See [how to compress a PDF to 500 KB](guides/pdfs.md#compress-a-pdf-to-500-kb). The clearest result that fits is kept. If none fits, **What you can do** offers the smallest size that was tested and other ways.
 
 **Rebuild as page images** turns every page into a picture. It lists what your document would lose and starts only after you agree. **Recognise text in the new pages** makes them searchable again.
 
@@ -344,15 +344,21 @@ Press **Ctrl+K** (**⌘K**) and type a request, such as "compress below 2 MB" or
 
 ## Edit a PDF
 
+Choose **All tools → Studios → PDF Studio**, then **Open PDF** or **Create PDF**. To start with a task, choose [Compress](#compress-a-pdf), [Merge](guides/pdfs.md#merge-pdfs), [Split](guides/pdfs.md#split-pdf) or [Convert](guides/pdfs.md#convert-pdfs-and-office). These also appear above an open PDF. Use **Find a tool** for actions and **Find in document** for text on the pages.
+
+While a task is open, **Save draft copy** above the page saves the PDF with your edits. To keep the result of the task, wait for **Ready to save** and choose **Save as…** or the button showing the number of files.
+
+Choose **Split → One PDF** to save selected pages together. **Separate files** creates several copies. Review the names and count before saving. To delete pages from the draft, choose **Pages → Organise pages → Delete**.
+
 In Read, a scanned page may look soft for a moment while the detail appears. A preview never changes your PDF or the quality of a saved copy. Automatic scrolling pauses when you switch tabs or hide the window.
 
 Pages keep loading while you scroll. Use **Page Up** and **Page Down** to move through a PDF or type a number in **Go to page** and press **Enter**.
 
-For a signed PDF, choose **Check signatures** in **Read** to inspect the signatures. You can start editing straight away. QuireHut saves your changes in a new copy. The digital signature stays with the original.
+For a signed PDF, choose **Review & protect → Check document → Check every page** to inspect the signatures. You can start editing straight away. QuireHut saves your changes in a new copy. The digital signature stays with the original.
 
-Choose a mode such as **Edit**, **Comment**, **Fill & Sign** or **Pages** on the toolbar. In a narrow window, open the current mode to see the list. Look under **More** for less common actions.
+Choose **Edit**, **Comment**, **Fill & Sign** or **Organise pages** on the toolbar. In a narrow window, choose **Show all tools**.
 
-To combine pages from several PDFs, open **Merge PDF**. Show the pages for a file and untick any to leave out. Move pages earlier or later with the arrow buttons or Alt and the left or right arrow. Hiding the pages keeps your choices. **Reset** restores the order and selection for that file.
+To combine pages from several PDFs, choose **Pages → Merge**. Show the pages for a file and untick any to leave out. Move pages earlier or later with the arrow buttons or Alt and the left or right arrow. Hiding the pages keeps your choices. **Reset** restores the order and selection for that file.
 
 Files attached to the PDFs come along. If two have the same name, the second gets a number. When you split a PDF, every part keeps the files attached to the whole document. The result lists them, so check them before you send a part to someone.
 
@@ -365,9 +371,9 @@ Open the PDF and select a mode. For an application form, follow [Fill and sign a
 | Comment | Highlight, underline or write notes |
 | Fill & Sign | Fill in fields, add new ones, put your signature on the page or sign with a certificate |
 | Redact | Mark what must disappear, then **Remove marked content** |
-| Pages | Drag to reorder, rotate, delete or insert |
+| Organise pages | Drag to reorder, rotate, delete or insert |
 
-**Protect** and **More** beside the modes hold passwords, compression and the other tools for the open document. They work on the document as you see it, also before you save it.
+Choose **Review & protect → Password** to add or remove a PDF password. **Export → Compress** works on the current draft. Under **Pages → Page numbering**, **On the page** adds printed numbers. **In the page list** changes the navigation labels.
 
 Text that can't be changed safely says why.
 
@@ -476,21 +482,21 @@ Scans that lay up to about 3° askew are read line by line. This also works for 
 
 60 languages are included. To add a rarer one, open **Settings**, **Text recognition**, choose **Add or remove a language**, then **Add files** or **Add a folder**. The application never downloads languages. [Preparing languages for a computer without internet](recognition.md#making-an-offline-bundle) is explained for IT.
 
-To correct uncertain words, use **Check recognised text**. Enter confirms a word, and Shift+Enter goes back. If a word is missing, choose **Add a missed word** and drag over it, or choose **Place a word box**. The arrow keys move the box and **Alt** with the arrow keys changes its size. Press **Enter** to use it or **Escape** to remove it.
+To correct uncertain words, use **Review recognised text**. Enter confirms a word, and Shift+Enter goes back. If a word is missing, choose **Add a missed word** and drag over it, or choose **Place a word box**. The arrow keys move the box and **Alt** with the arrow keys changes its size. Press **Enter** to use it or **Escape** to remove it.
 
 Compare the current page with the scan before you send it. Choose **Text** or **Table**. In a table, each line is a row and each word is a cell. The first row contains the headings. Keep codes as text and choose **Numbers** only for columns you want to calculate with. Confirm the preview, then choose **Send to**. Use **Text** if the rows do not line up.
 
 ## Fill many forms from a spreadsheet
 
-1. Open **Form data to a file** with your form to get a CSV with the right headings.
+1. Open **Export form answers** with your form to get a CSV with the right headings.
 2. Add one row per copy and save it as **CSV UTF-8**.
-3. Open **Fill many copies of a form**, choose the form and the CSV, and pick the column that names each file.
+3. Open **Fill forms from a spreadsheet**, choose the form and the CSV, and pick the column that names each file.
 
 As you fill in a form, the panel lists required fields, values that may not fit, script fields and XFA limits. Password fields are masked and left out of copies and data exports. **Apply** keeps the fields editable. **Make entries permanent** shows what the copy will lose, including any digital signature, and asks you to confirm.
 
 ## Passwords and signatures
 
-- **Protect PDF** encrypts the file. A forgotten password cannot be recovered.
+- **Add a PDF password** encrypts a new copy. A forgotten password cannot be recovered.
 - Limits on printing, copying or editing depend on the reader respecting them. Files that open without a password (or once opened with their open password) can still be edited, merged or unlocked in QuireHut even when the author flagged changes as restricted; saving or unlocking writes a copy with those restrictions removed.
 - A **visual mark** adds a picture of a signature or initials. **Sign with a certificate** allows others to check the signed document for changes. Their ability to verify who signed depends on the certificate and the trust information available. Sign last.
 - **Check document** reports whether a file changed after signing. It reads revocation evidence already in the file and never looks online; missing evidence stays unknown.

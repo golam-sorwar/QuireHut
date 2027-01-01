@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import StudioHeader from '@/components/work/StudioHeader.vue';
+import StatusBar from '@/components/work/StatusBar.vue';
+import { oneOnly, remembered } from '@/components/work/panels';
+import PdfHeader from '@/editor/PdfHeader.vue';
 import SendTo from '@/components/work/SendTo.vue';
 import {
   computed,
@@ -41,6 +44,7 @@ import {
   editorKey,
   groupSearchHits,
   openPdfTool,
+  pdfScope,
   textInArea,
   toDisplayPoint,
   trailPush,
@@ -48,38 +52,12 @@ import {
   type Trail,
 } from '@/lib/editor';
 import { plural } from '@/lib/format';
-import type { IconName } from '@/lib/icons';
 import { hint, typing, useShortcuts, useVisible } from '@/lib/shortcuts';
 import { handovers, modeSetters, notify, openFiles, settings, unsaved, type Tab } from '@/lib/store';
 import { paint } from '@/lib/tiles';
-import { toolById, type Mode } from '@/lib/tools';
-const emit = defineEmits<{ savePreview: [] }>();
-const props = defineProps<{ preview?: boolean; tab: Extract<Tab, { kind: 'document' }> }>();
-const modes: { id: Mode; label: string; icon: IconName }[] = [
-  { id: 'view', label: 'Read', icon: 'book' },
-  { id: 'edit', label: 'Edit', icon: 'pen' },
-  { id: 'annotate', label: 'Comment', icon: 'highlight' },
-  { id: 'form', label: 'Fill & Sign', icon: 'form' },
-  { id: 'redact', label: 'Redact', icon: 'redact' },
-  { id: 'pages', label: 'Pages', icon: 'grid' },
-];
-const editModes: { id: 'edit' | 'add'; label: string; icon: IconName }[] = [
-  { id: 'edit', label: 'Edit text', icon: 'edit-text' },
-  { id: 'add', label: 'Add', icon: 'text' },
-];
-const moreTools = (
-  [
-    ['compress-pdf', 'Compress PDF'],
-    ['protect', 'Protect PDF'],
-    ['ocr', 'Recognise text'],
-    ['pdf-details', 'Inspect'],
-    ['sign', 'Sign with a certificate'],
-    ['check', 'Check signatures'],
-    ['sanitise', 'Remove hidden data'],
-    ['build-form', 'Design form'],
-  ] as const
-).flatMap(([id, label]) => (toolById(id) ? [{ id, label }] : []));
-/** The bar lists main controls only. A document opened on Add still starts there. */
+import type { Mode } from '@/lib/tools';
+const emit = defineEmits<{ savePreview: []; closeTask: [] }>();
+const props = defineProps<{ preview?: boolean; task?: boolean; tab: Extract<Tab, { kind: 'document' }> }>();
 const openedMode = (mode: string): Mode =>
   mode === 'view' ||
   mode === 'edit' ||
@@ -95,8 +73,6 @@ provide(editorKey, ed);
 const privateNotes = useTemplateRef<InstanceType<typeof PrivateNotes>>('privateNotes');
 const privateOpen = ref(false);
 const prefix = useId();
-const modeTab = computed(() => (ed.mode.value === 'add' ? 'edit' : ed.mode.value));
-const activeMode = computed(() => modes.find((m) => m.id === modeTab.value) ?? modes[0]!);
 watch(
   () => props.tab.visualSignature,
   (requested) => {
@@ -209,7 +185,7 @@ function jumpTo(i: number, y = 0): Promise<boolean> {
     void nextTick(() => root.value?.scrollTo({ top: (tops.value[i] ?? 0) - 12 + y * zoom.value }));
     return true;
   };
-  if (ed.mode.value !== 'pages') return Promise.resolve(scroll());
+  if (ed.mode.value !== 'pages' || props.task) return Promise.resolve(scroll());
   const set = modeSetters.get(props.tab.id);
   if (!set) return Promise.resolve(false);
   return Promise.resolve(set('view')).then((ok) => (ok ? scroll() : false));
@@ -257,11 +233,12 @@ function setZoom(z: number) {
   const r = root.value,
     next = Math.min(8, Math.max(0.1, z));
   if (!r) return;
+  const top = r.scrollTop === 0;
   const i = find(r.scrollTop + r.clientHeight / 2),
     k = (r.scrollTop + r.clientHeight / 2 - tops.value[i]!) / zoom.value;
   zoom.value = next;
   void nextTick(() => {
-    r.scrollTop = tops.value[i]! + k * next - r.clientHeight / 2;
+    r.scrollTop = top ? 0 : tops.value[i]! + k * next - r.clientHeight / 2;
   });
 }
 /** Fills the window with a part of a page. */
@@ -534,6 +511,7 @@ const lastPlace = createLastPlaceTracker({
 });
 if (!props.preview)
   handovers.set(props.tab.id, {
+    scope: () => pdfScope(ed),
     unfinished: ed.unfinished,
     ready: ed.ready,
     markedOnly: ed.markedOnly,
@@ -570,12 +548,79 @@ function copy(e: ClipboardEvent) {
 }
 
 // Rail
-const railOpen = ref(true),
+const railOpen = props.preview ? ref(true) : remembered<boolean>('pdf.pages', true),
   side = ref<'pages' | 'outline'>('pages');
 watch(ed.current, (i) => {
   const el = rail.value?.children[i] as HTMLElement | undefined;
   el?.scrollIntoView({ block: 'nearest' });
 });
+
+// The inspector stays mounted to keep unplaced text, marks and form entries.
+const narrow = ref(window.innerWidth < oneOnly);
+const details = remembered<boolean>('pdf.inspector', false);
+const collapsed = ref(false);
+const inspector = computed(
+  () => !props.preview && !props.task && !collapsed.value && (ed.mode.value !== 'view' || details.value || !!ed.failure.value),
+);
+const showRail = computed(
+  () =>
+    railOpen.value &&
+    ed.mode.value !== 'pages' &&
+    (!narrow.value || (!props.task && !inspector.value && !reader.value && !privateOpen.value)),
+);
+function toggleRail() {
+  if (props.task && (narrow.value || ed.mode.value === 'pages')) return emit('closeTask');
+  if (ed.mode.value === 'pages') {
+    void modeSetters.get(props.tab.id)?.('view');
+    railOpen.value = true;
+    return;
+  }
+  if (narrow.value && !showRail.value) {
+    collapsed.value = true;
+    reader.value = false;
+    privateNotes.value?.close();
+    railOpen.value = true;
+  } else railOpen.value = !railOpen.value;
+}
+function toggleInspector() {
+  if (props.task) return emit('closeTask');
+  if (ed.mode.value === 'view') {
+    details.value = !inspector.value;
+    collapsed.value = false;
+  } else collapsed.value = !collapsed.value;
+}
+function resized() {
+  narrow.value = window.innerWidth < oneOnly;
+}
+onMounted(() => window.addEventListener('resize', resized));
+onBeforeUnmount(() => window.removeEventListener('resize', resized));
+watch(ed.failure, (failure) => {
+  if (failure) collapsed.value = false;
+});
+
+const taskPanel = useTemplateRef<HTMLElement>('taskPanel');
+let previous: HTMLElement | undefined;
+watch(
+  () => props.tab.task?.serial,
+  (on, last) => {
+    if (on) {
+      quiet.value = false;
+      reader.value = false;
+      privateNotes.value?.close();
+      if (!last) previous = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
+      void nextTick(() => {
+        if (visible.value) taskPanel.value?.focus({ preventScroll: true });
+      });
+    } else if (previous) {
+      const owner = previous;
+      previous = undefined;
+      void nextTick(() => {
+        if (visible.value) (owner.isConnected && owner !== document.body ? owner : root.value)?.focus({ preventScroll: true });
+      });
+    }
+  },
+  { immediate: true },
+);
 
 // Search
 const searching = ref(false),
@@ -657,50 +702,21 @@ function pair() {
     goTo(head(at));
   });
 }
-const menu = ref(false),
-  more = ref(false),
-  modeMenu = ref(false),
-  replacing = ref(false),
-  gate = ed.pending;
-const modeMenuButton = useTemplateRef<HTMLButtonElement>('modeMenuButton'),
-  moreButton = useTemplateRef<HTMLButtonElement>('moreButton'),
-  saveButton = useTemplateRef<HTMLButtonElement>('saveButton');
-function closeMenus() {
-  const button = modeMenu.value ? modeMenuButton.value : more.value ? moreButton.value : menu.value ? saveButton.value : null;
-  modeMenu.value = more.value = menu.value = false;
-  button?.focus();
-}
-async function toggleMenu(which: 'mode' | 'more' | 'save') {
-  const show = which === 'mode' ? modeMenu : which === 'more' ? more : menu;
-  const opening = !show.value;
-  modeMenu.value = more.value = menu.value = false;
-  show.value = opening;
-  if (!opening) return;
-  await nextTick();
-  const button = which === 'mode' ? modeMenuButton.value : which === 'more' ? moreButton.value : saveButton.value;
-  const host = button?.parentElement;
-  const selected =
-    which === 'mode' ? host?.querySelector<HTMLButtonElement>('[role="menuitemradio"][aria-checked="true"]') : null;
-  (
-    selected ?? host?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled), [role="menuitemradio"]:not(:disabled)')
-  )?.focus();
-}
-async function openMenu(which: 'mode' | 'more' | 'save') {
-  const show = which === 'mode' ? modeMenu : which === 'more' ? more : menu;
-  if (!show.value) await toggleMenu(which);
-}
-function leaveMenu(event: FocusEvent) {
-  const host = event.currentTarget as HTMLElement;
-  if (!host.contains(event.relatedTarget as Node | null)) {
-    if (host.contains(modeMenuButton.value)) modeMenu.value = false;
-    else if (host.contains(moreButton.value)) more.value = false;
-    else menu.value = false;
-  }
+const replacing = ref(false);
+if (!props.preview) {
+  const change = modeSetters.get(props.tab.id)!;
+  modeSetters.set(props.tab.id, async (id) => {
+    const ok = await change(id === 'find' ? 'view' : id);
+    if (!ok) return false;
+    collapsed.value = false;
+    if (id === 'find') openSearch();
+    return true;
+  });
+  if (props.tab.mode === 'find') onMounted(() => openSearch());
 }
 function moveFocus(event: KeyboardEvent) {
   if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
   const group = event.currentTarget as HTMLElement;
-  const menu = group.getAttribute('role') === 'menu';
   const items = [...group.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')];
   const index = items.indexOf(event.target as HTMLButtonElement);
   if (index < 0) return;
@@ -710,9 +726,9 @@ function moveFocus(event: KeyboardEvent) {
       ? 0
       : key === 'End'
         ? items.length - 1
-        : key === (menu ? 'ArrowDown' : 'ArrowRight')
+        : key === 'ArrowRight'
           ? (index + 1) % items.length
-          : key === (menu ? 'ArrowUp' : 'ArrowLeft')
+          : key === 'ArrowLeft'
             ? (index + items.length - 1) % items.length
             : -1;
   if (next < 0) return;
@@ -720,24 +736,14 @@ function moveFocus(event: KeyboardEvent) {
   items[next]?.focus();
 }
 async function save() {
-  closeMenus();
   if (props.preview) return emit('savePreview');
   await ed.save();
 }
-function chooseMode(id: string) {
-  modeSetters.get(props.tab.id)?.(id);
-}
-function pickMode(id: Mode) {
-  closeMenus();
-  chooseMode(id);
-}
-function useMore(id: string) {
-  closeMenus();
-  void openPdfTool(ed, id);
-}
 function keys(e: KeyboardEvent) {
   if (e.key === 'Escape') {
-    if (modeMenu.value || more.value || menu.value) return closeMenus();
+    if (searching.value) return closeSearch();
+    if (privateOpen.value) return privateNotes.value?.close();
+    if (props.task && !reader.value) return emit('closeTask');
     if (panel.value?.playing()) panel.value.stop();
     if (auto.value) stopAuto();
     if (reflow.value) toggleReflow();
@@ -750,7 +756,7 @@ function keys(e: KeyboardEvent) {
     ed.zooming.value = false;
     ed.draft.value = ed.selection.value = ed.picked.value = ed.things.value = null;
   }
-  if (reflow.value || compareId.value) return;
+  if (props.task || reflow.value || compareId.value) return;
   if (ed.things.value && !typing(e.target) && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd') {
     e.preventDefault();
     void duplicate(ed);
@@ -794,7 +800,7 @@ useShortcuts({
     if (!props.preview) void ed.step('redo');
   },
   delete: () => {
-    if (!props.preview) remove();
+    if (!props.preview && !props.task) remove();
   },
   'zoom-in': () => manual(zoom.value * 1.2),
   'zoom-out': () => manual(zoom.value / 1.2),
@@ -803,8 +809,13 @@ useShortcuts({
 });
 </script>
 <template>
-  <div class="editor" :class="{ preview, norail: !railOpen || ed.mode.value === 'pages', quiet }" @keydown="keys">
-    <h1 class="sr">{{ preview ? 'Document Studio' : 'PDF editor' }} · {{ props.tab.title }}</h1>
+  <div
+    class="editor"
+    :data-studio="preview ? 'document' : 'pdf'"
+    :class="{ preview, norail: !showRail, inspectorOpen: inspector, taskOpen: task, quiet }"
+    @keydown="keys"
+  >
+    <h1 v-if="preview" class="sr">Document Studio · {{ props.tab.title }}</h1>
     <StudioHeader
       v-if="preview"
       v-show="!quiet"
@@ -863,234 +874,27 @@ useShortcuts({
         </button>
       </template>
     </StudioHeader>
-    <div v-else class="strip fit-900" role="toolbar" aria-label="PDF tools">
-      <button
-        type="button"
-        class="icon-btn"
-        :aria-pressed="railOpen"
-        aria-label="Show pages and bookmarks"
-        title="Pages and bookmarks"
-        @click="railOpen = !railOpen"
-      >
-        <AppIcon name="sidebar" />
-      </button>
-      <div class="seg mode-tabs" role="tablist" aria-label="Mode" @keydown="moveFocus">
-        <button
-          v-for="m in modes"
-          :key="m.id"
-          type="button"
-          role="tab"
-          :class="`m-${m.id}`"
-          :id="prefix + m.id"
-          :aria-controls="prefix + 'canvas'"
-          :tabindex="modeTab === m.id ? 0 : -1"
-          :aria-selected="modeTab === m.id"
-          :aria-label="m.label"
-          :title="m.label"
-          @click="chooseMode(m.id)"
-        >
-          <AppIcon :name="m.icon" :size="18" /><span class="bar-word">{{ m.label }}</span>
-        </button>
-      </div>
-      <div class="mode-picker" @focusout="leaveMenu">
-        <button
-          type="button"
-          class="btn mode-trigger"
-          :class="{ redact: modeTab === 'redact' }"
-          ref="modeMenuButton"
-          :aria-label="`Mode: ${activeMode.label}`"
-          :title="`Mode: ${activeMode.label}`"
-          aria-haspopup="menu"
-          :aria-expanded="modeMenu"
-          @click="toggleMenu('mode')"
-          @keydown.down.prevent="openMenu('mode')"
-          @keydown.up.prevent="openMenu('mode')"
-        >
-          <AppIcon :name="activeMode.icon" :size="18" /><span class="mode-word">{{ activeMode.label }}</span
-          ><AppIcon name="chevron-down" :size="16" />
-        </button>
-        <div
-          v-if="modeMenu"
-          class="menu mode-menu"
-          role="menu"
-          @mousedown.prevent
-          aria-label="Mode"
-          @keydown="moveFocus"
-          @keydown.esc.stop="closeMenus"
-        >
-          <button
-            v-for="m in modes"
-            :key="m.id"
-            type="button"
-            role="menuitemradio"
-            :aria-checked="modeTab === m.id"
-            :class="{ on: modeTab === m.id }"
-            tabindex="-1"
-            @click="pickMode(m.id)"
-          >
-            <AppIcon :name="m.icon" :size="17" /><span class="grow">{{ m.label }}</span
-            ><AppIcon v-if="modeTab === m.id" name="check" :size="15" />
-          </button>
-        </div>
-      </div>
-      <div v-if="ed.mode.value === 'edit' || ed.mode.value === 'add'" class="seg edit-modes" role="group" aria-label="Editing">
-        <button
-          v-for="m in editModes"
-          :key="m.id"
-          type="button"
-          :aria-pressed="ed.mode.value === m.id"
-          :aria-label="m.label"
-          :title="m.label"
-          @click="chooseMode(m.id)"
-        >
-          <AppIcon :name="m.icon" :size="18" /><span class="sub-word">{{ m.label }}</span>
-        </button>
-      </div>
-      <div v-if="!preview" class="more" @focusout="leaveMenu">
-        <button
-          type="button"
-          class="btn"
-          ref="moreButton"
-          aria-label="More"
-          title="More"
-          aria-haspopup="menu"
-          :aria-expanded="more"
-          @click="toggleMenu('more')"
-          @keydown.down.prevent="openMenu('more')"
-        >
-          <AppIcon class="dots" name="more" :size="18" /><span class="bar-word">More</span
-          ><AppIcon class="bar-word" name="chevron-down" :size="16" />
-        </button>
-        <div
-          v-if="more"
-          class="menu"
-          role="menu"
-          @mousedown.prevent
-          aria-label="More"
-          @keydown="moveFocus"
-          @keydown.esc.stop="closeMenus"
-        >
-          <button v-for="item in moreTools" :key="item.id" type="button" role="menuitem" tabindex="-1" @click="useMore(item.id)">
-            {{ item.label }}
-          </button>
-        </div>
-      </div>
-      <span class="grow" />
-      <button
-        v-if="ed.mode.value === 'view' && tab.session.info.type === 'pdf'"
-        type="button"
-        class="btn quiet private-toggle"
-        aria-label="Add note"
-        title="Add note"
-        :aria-expanded="privateOpen"
-        @click="privateNotes?.open()"
-      >
-        <AppIcon name="book" :size="16" /><span class="bar-word">Add note</span>
-      </button>
+    <PdfHeader
+      v-else
+      v-show="!quiet"
+      class="reader-head"
+      :rail="showRail"
+      :task="task"
+      :inspector="inspector"
+      :private-open="privateOpen"
+      :reader="reader"
+      @toggle-rail="toggleRail"
+      @toggle-inspector="toggleInspector"
+      @toggle-reader="reader = !reader"
+      @notes="privateNotes?.open()"
+      @find="openSearch"
+      @save="save"
+      @replace="replacing = true"
+      @print="printing = true"
+    >
       <button v-if="linked" type="button" class="btn quiet" @click="backToNote(tab.file.handle)">Back to note</button>
-      <SendTo
-        note-shortcut
-        v-if="!privateOpen && ed.mode.value === 'view' && tab.session.info.type === 'pdf'"
-        :file="tab.file"
-        :session="tab.session"
-        :page="(ed.selected.value?.page ?? ed.current.value) + 1"
-        :quote="ed.selected.value?.text"
-      />
-      <button type="button" class="icon-btn" aria-label="Find" :title="hint('find')" @click="openSearch">
-        <AppIcon name="search" />
-      </button>
-      <button
-        type="button"
-        class="icon-btn"
-        :aria-pressed="reader"
-        aria-label="Read aloud and reading tools"
-        title="Read aloud and reading tools"
-        @click="reader = !reader"
-      >
-        <AppIcon name="speaker" />
-      </button>
-      <button
-        v-if="!preview"
-        type="button"
-        class="icon-btn"
-        aria-label="Undo"
-        :disabled="!props.tab.session.undo || ed.busy.value"
-        :title="hint('undo')"
-        @click="ed.step('undo')"
-      >
-        <AppIcon name="undo" />
-      </button>
-      <button
-        v-if="!preview"
-        type="button"
-        class="icon-btn"
-        aria-label="Redo"
-        :disabled="!props.tab.session.redo || ed.busy.value"
-        :title="hint('redo')"
-        @click="ed.step('redo')"
-      >
-        <AppIcon name="redo" />
-      </button>
-      <button
-        v-if="!preview"
-        type="button"
-        class="icon-btn"
-        aria-label="Compare with the original"
-        :aria-pressed="ed.comparing.value !== null"
-        :disabled="!props.tab.session.undo || !props.tab.session.samePages"
-        :title="
-          props.tab.session.samePages
-            ? 'Compare with the original'
-            : 'Pages were moved, added or removed, so they can’t be laid over the original'
-        "
-        @click="ed.comparing.value = ed.comparing.value === null ? 0.5 : null"
-      >
-        <AppIcon name="compare" />
-      </button>
-      <button type="button" class="icon-btn" aria-label="Print" :title="hint('print')" @click="printing = true">
-        <AppIcon name="print" />
-      </button>
-      <div class="save" @focusout="leaveMenu">
-        <button type="button" class="btn primary" aria-label="Save a copy" :title="hint('save')" @click="save">
-          <AppIcon name="save" :size="18" /><span class="bar-word">Save a copy</span></button
-        ><button
-          type="button"
-          class="btn primary arrow"
-          ref="saveButton"
-          aria-haspopup="menu"
-          aria-label="More save options"
-          title="More save options"
-          :aria-expanded="menu"
-          @click="toggleMenu('save')"
-        >
-          <AppIcon name="chevron-down" :size="16" />
-        </button>
-        <div
-          v-if="menu"
-          class="menu"
-          role="menu"
-          @mousedown.prevent
-          aria-label="Save options"
-          @keydown="moveFocus"
-          @keydown.esc.stop="closeMenus"
-        >
-          <button type="button" role="menuitem" tabindex="-1" @click="save">Save a copy…</button
-          ><button
-            type="button"
-            role="menuitem"
-            tabindex="-1"
-            :disabled="!gate || ed.info.value.signed"
-            @click="
-              closeMenus();
-              replacing = true;
-            "
-          >
-            Replace original…
-          </button>
-        </div>
-      </div>
-    </div>
-    <nav v-if="railOpen && ed.mode.value !== 'pages'" class="rail" aria-label="Pages and bookmarks">
+    </PdfHeader>
+    <nav v-if="showRail" class="rail" aria-label="Pages and bookmarks">
       <div class="seg" role="tablist" aria-label="Navigation" @keydown="moveFocus">
         <button
           type="button"
@@ -1164,12 +968,13 @@ useShortcuts({
         <BookmarkPanel v-if="side === 'outline'" :read-only="preview" />
       </div>
     </nav>
-    <div class="centre" :id="prefix + 'canvas'" role="tabpanel" :aria-labelledby="prefix + modeTab">
-      <PagesGrid v-if="ed.mode.value === 'pages'" />
+    <div class="centre">
+      <!-- A task owns its page selection. Keep the grid and its scroll position for the return. -->
+      <PagesGrid v-if="ed.mode.value === 'pages'" v-show="!task" />
       <ReflowView v-if="reflow" :start-page="reflowFrom.page" :start-y="reflowFrom.y" @leave="leaveReflow" />
       <LinkedCompare v-if="compareId" :other-id="compareId" @close="compareId = null" />
       <div
-        v-show="ed.mode.value !== 'pages' && !reflow && !compareId"
+        v-show="(ed.mode.value !== 'pages' || task) && !reflow && !compareId"
         ref="root"
         class="pages scroll"
         tabindex="0"
@@ -1281,7 +1086,19 @@ useShortcuts({
         <div class="progress unknown"><i /></div>
       </div>
     </div>
-    <PdfInspector v-if="!preview" :inert="privateOpen" />
+    <PdfInspector v-if="!preview" v-show="inspector" :inert="privateOpen" />
+    <aside v-if="task" ref="taskPanel" class="pdf-task scroll" tabindex="-1" aria-label="PDF task">
+      <button
+        type="button"
+        class="icon-btn close-task"
+        aria-label="Close panel"
+        title="Close panel (Escape)"
+        @click="emit('closeTask')"
+      >
+        <AppIcon name="close" :size="18" />
+      </button>
+      <slot name="task" :ed="ed" />
+    </aside>
     <PrivateNotes v-if="tab.session.info.type === 'pdf'" ref="privateNotes" @visible="privateOpen = $event">
       <template #link="{ page }"
         ><AddToNote
@@ -1291,7 +1108,7 @@ useShortcuts({
           :quote="ed.selected.value?.page === page ? ed.selected.value.text : undefined"
       /></template>
     </PrivateNotes>
-    <div class="status num">
+    <StatusBar class="status num">
       <form class="jump" @submit.prevent="leap">
         <label
           >Page
@@ -1324,31 +1141,32 @@ useShortcuts({
       ><span v-if="ed.review.value" role="status">{{ reviewHint }}</span
       ><span v-if="ed.selected.value">{{ plural(ed.selected.value.text.split(/\s+/).length, 'word') }} selected</span
       ><button v-if="ed.speechMark.value" type="button" class="link" @click="panel?.stop()">Stop reading aloud</button
-      ><span v-if="auto" role="status">Auto-scrolling</span><span class="grow" /><span role="status">{{
-        gate ? 'Unsaved changes' : 'No changes'
-      }}</span>
-      <div class="zoom">
-        <button type="button" aria-label="Zoom out" title="Zoom out" @click="manual(zoom / 1.2)">
-          <AppIcon name="minus" :size="14" /></button
-        ><button type="button" title="Actual size" @click="manual(PX)">{{ Math.round((zoom / PX) * 100) }}%</button
-        ><button type="button" aria-label="Zoom in" title="Zoom in" @click="manual(zoom * 1.2)">
-          <AppIcon name="plus" :size="14" /></button
-        ><button
-          type="button"
-          title="Drag over a part of the page to enlarge it"
-          :aria-pressed="ed.zooming.value"
-          :disabled="ed.mode.value === 'pages'"
-          @click="ed.zooming.value = !ed.zooming.value"
-        >
-          Area</button
-        ><button type="button" :aria-pressed="fitted === 'width'" @click="fit('width')">Width</button
-        ><button type="button" :aria-pressed="fitted === 'page'" @click="fit('page')">Page</button
-        ><button type="button" :aria-pressed="facing" title="Two pages side by side, cover alone" @click="pair">Two pages</button
-        ><button type="button" :aria-pressed="quiet" title="Hide panels for reading" @click="quiet = !quiet">
-          {{ quiet ? 'Leave focus' : 'Focus' }}</button
-        ><button type="button" :title="hint('present')" @click="present">Full screen</button>
-      </div>
-    </div>
+      ><span v-if="auto" role="status">Auto-scrolling</span>
+      <template #right>
+        <div class="zoom">
+          <button type="button" aria-label="Zoom out" title="Zoom out" @click="manual(zoom / 1.2)">
+            <AppIcon name="minus" :size="14" /></button
+          ><button type="button" title="Actual size" @click="manual(PX)">{{ Math.round((zoom / PX) * 100) }}%</button
+          ><button type="button" aria-label="Zoom in" title="Zoom in" @click="manual(zoom * 1.2)">
+            <AppIcon name="plus" :size="14" /></button
+          ><button
+            type="button"
+            title="Drag over a part of the page to enlarge it"
+            :aria-pressed="ed.zooming.value"
+            :disabled="ed.mode.value === 'pages'"
+            @click="ed.zooming.value = !ed.zooming.value"
+          >
+            Area</button
+          ><button type="button" :aria-pressed="fitted === 'width'" @click="fit('width')">Width</button
+          ><button type="button" :aria-pressed="fitted === 'page'" @click="fit('page')">Page</button
+          ><button type="button" :aria-pressed="facing" title="Two pages side by side, cover alone" @click="pair">
+            Two pages</button
+          ><button type="button" :aria-pressed="quiet" title="Hide panels for reading" @click="quiet = !quiet">
+            {{ quiet ? 'Leave focus' : 'Focus' }}</button
+          ><button type="button" :title="hint('present')" @click="present">Full screen</button>
+        </div>
+      </template>
+    </StatusBar>
     <ReaderPanel
       v-if="panelMounted"
       v-show="reader"
@@ -1382,7 +1200,15 @@ useShortcuts({
         goTo($event);
       "
     />
-    <PrintDialog v-if="printing" @close="printing = false" />
+    <PrintDialog
+      v-if="printing"
+      :offer-imposition="!preview"
+      @close="printing = false"
+      @impose="
+        printing = false;
+        openPdfTool(ed, 'imposition');
+      "
+    />
     <ModalDialog v-if="ed.askRedaction.value" title="Marked content is not removed yet" @close="ed.askRedaction.value?.('cancel')"
       ><p class="muted">
         {{ plural(ed.marks.value.length, 'area is', 'areas are') }} marked for redaction. What lies under a mark can still be read
@@ -1429,195 +1255,59 @@ useShortcuts({
   position: relative;
   height: 100%;
   display: grid;
-  grid-template: auto minmax(0, 1fr) 30px / 176px minmax(0, 1fr) 296px;
+  --left-pane: 176px;
+  --right-pane: 0px;
+  grid-template: auto minmax(0, 1fr) auto / var(--left-pane) minmax(0, 1fr) var(--right-pane);
+}
+.editor.inspectorOpen {
+  --right-pane: 296px;
+}
+.editor.taskOpen {
+  --right-pane: clamp(340px, 31vw, 440px);
 }
 .norail {
-  grid-template-columns: minmax(0, 1fr) 296px;
+  --left-pane: 0px;
 }
-.quiet {
-  grid-template: minmax(0, 1fr) 30px / minmax(0, 1fr);
-}
-.quiet .strip,
-.quiet .rail,
-.quiet :deep(.inspector) {
-  display: none;
-}
-.quiet .centre {
-  grid-column: 1;
-  grid-row: 1;
-}
-.quiet .status {
+.rail {
   grid-column: 1;
   grid-row: 2;
 }
-.strip {
-  grid-column: 1 / -1;
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px;
-  min-height: 48px;
-  padding: 0 10px 0 8px;
+.centre {
+  grid-column: 2;
+  grid-row: 2;
+}
+.editor > :deep(.inspector),
+.pdf-task {
+  grid-column: 3;
+  grid-row: 2;
+  min-width: 0;
+}
+.pdf-task {
+  position: relative;
+  border-left: 1px solid var(--line);
   background: var(--panel);
-  border-bottom: 1px solid var(--line);
-  position: relative;
-  /* The save menu must open above the reading panel. */
-  z-index: 13;
 }
-.strip .seg button {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  padding: 0 7px;
+.close-task {
+  position: absolute;
+  right: var(--gap-2);
+  top: var(--gap-2);
+  z-index: 1;
 }
-.strip .btn:not(.arrow) {
-  padding: 0 9px;
+.editor.quiet {
+  grid-template: minmax(0, 1fr) auto / minmax(0, 1fr);
 }
-.strip .dots {
-  stroke-width: 2.6;
-}
-.mode-picker {
-  position: relative;
+.editor.quiet .rail,
+.editor.quiet > :deep(.inspector),
+.editor.quiet .pdf-task {
   display: none;
 }
-.mode-trigger {
-  gap: 6px;
+.editor.quiet .centre {
+  grid-column: 1;
+  grid-row: 1;
 }
-.mode-trigger.redact {
-  background: var(--redact);
-  border-color: var(--line-strong);
-  color: #fff;
-}
-.mode-menu {
-  left: 0;
-  right: auto;
-  width: max-content;
-  min-width: 180px;
-}
-.mode-menu button {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-}
-.mode-menu button.on {
-  background: var(--tint);
-  color: var(--tint-ink);
-  font-weight: 550;
-}
-[data-theme='contrast'] .mode-menu button.on,
-[data-theme='contrast'] .mode-trigger.redact {
-  background: #000;
-  border-color: #000;
-  color: #fff;
-}
-@container fit-900 (min-width: 900px) {
-  .strip .btn:not(.arrow) {
-    gap: 5px;
-    padding: 0 10px;
-  }
-}
-@container fit-900 (min-width: 1020px) {
-  .strip .dots {
-    display: none;
-  }
-}
-/* Leave room for mode names beside the sidebar before switching to a menu. */
-@container fit-900 (min-width: 1020px) and (max-width: 1179px) {
-  .strip .mode-tabs button {
-    gap: 4px;
-    padding: 0 5px;
-    font-size: 13px;
-  }
-  .strip .mode-tabs svg {
-    width: 16px;
-    height: 16px;
-  }
-  .strip .btn:not(.arrow) {
-    gap: 4px;
-    padding: 0 8px;
-    font-size: 13px;
-  }
-  .strip .icon-btn {
-    width: 30px;
-  }
-  .strip .save {
-    margin-left: 4px;
-  }
-  .strip .edit-modes .sub-word {
-    display: none;
-  }
-}
-@container fit-900 not (min-width: 1020px) {
-  .strip .mode-tabs,
-  .strip .bar-word,
-  .strip .sub-word {
-    display: none;
-  }
-  .strip .mode-picker {
-    display: block;
-  }
-}
-
-.strip .seg button[aria-pressed='true'] {
-  background: var(--raised);
-  color: var(--ink);
-  box-shadow: var(--shadow-1);
-}
-[data-theme='contrast'] .strip .seg button[aria-pressed='true'] {
-  background: #000;
-  color: #fff;
-}
-.strip .seg .m-redact[aria-selected='true'] {
-  background: var(--redact);
-  color: #fff;
-}
-.more {
-  position: relative;
-}
-.more .menu {
-  left: 0;
-  right: auto;
-  width: max-content;
-  min-width: 220px;
-}
-.save {
-  position: relative;
-  display: flex;
-  margin-left: 8px;
-}
-.save .btn:first-child {
-  border-radius: var(--r) 0 0 var(--r);
-}
-.arrow {
-  padding: 0 7px;
-  border-radius: 0 var(--r) var(--r) 0;
-  border-left: 1px solid color-mix(in srgb, var(--on-action) 25%, transparent);
-}
-.menu {
-  position: absolute;
-  right: 0;
-  top: 40px;
-  z-index: 20;
-  display: grid;
-  width: 190px;
-  padding: 5px;
-  border-radius: 12px;
-  background: var(--raised);
-  box-shadow: var(--shadow-3);
-  border: 1px solid var(--line);
-}
-.menu button {
-  text-align: left;
-  min-height: 34px;
-  padding: 0 10px;
-  border-radius: 8px;
-}
-.menu button:hover:not(:disabled) {
-  background: var(--sunken);
-}
-.menu button:disabled {
-  opacity: 0.5;
+.editor.quiet .status {
+  grid-column: 1;
+  grid-row: 2;
 }
 .rail {
   display: flex;
@@ -1848,17 +1538,15 @@ useShortcuts({
   border-radius: 0;
 }
 .status {
-  grid-column: 1 / -1;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 0 8px 0 14px;
-  background: var(--panel);
-  border-top: 1px solid var(--line);
-  color: var(--muted);
-  font-size: 12.5px;
-  white-space: nowrap;
+  grid-column: 1/-1;
+  min-width: 0;
+}
+.status :deep(.right) {
   overflow-x: auto;
+}
+.status :deep(.facts) {
+  overflow-x: auto;
+  gap: var(--gap-2);
 }
 .trail {
   display: flex;
@@ -1912,15 +1600,12 @@ useShortcuts({
   color: var(--tint-ink);
   background: var(--tint);
 }
-.strip .seg {
-  flex-wrap: wrap;
-}
 @media (max-width: 1100px) {
-  .editor {
-    grid-template-columns: 148px minmax(0, 1fr) 264px;
+  .editor:not(.norail) {
+    --left-pane: 148px;
   }
-  .norail {
-    grid-template-columns: minmax(0, 1fr) 264px;
+  .editor.inspectorOpen {
+    --right-pane: 264px;
   }
   .rail .seg svg {
     display: block;
@@ -1928,31 +1613,17 @@ useShortcuts({
   .rail-word {
     display: none;
   }
-  .quiet {
-    grid-template-columns: minmax(0, 1fr);
-  }
 }
 @media (max-width: 760px) {
-  /* The tools take two rows here. With `auto` the row would keep only their least height, and they would lie on the page. */
-  .editor:not(.quiet) {
-    grid-template-rows: max-content minmax(100px, 3fr) minmax(100px, 2fr) 32px;
+  .editor:not(.quiet):is(.taskOpen, .inspectorOpen) {
+    grid-template-rows: max-content minmax(100px, 2fr) minmax(160px, 3fr) auto;
+    --right-pane: 0px;
     overflow-y: auto;
   }
-  .editor > .strip {
-    padding-block: 4px;
-  }
-  .editor:not(.quiet):not(.norail) {
-    grid-template-columns: 148px minmax(0, 1fr);
-  }
-  .editor.norail:not(.quiet) {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .editor :deep(.inspector) {
-    grid-column: 1 / -1;
-  }
-  .more .menu {
-    left: auto;
-    right: 0;
+  .editor > :deep(.inspector),
+  .editor .pdf-task {
+    grid-column: 1/-1;
+    grid-row: 3;
   }
 }
 .reader-head {
@@ -1962,15 +1633,9 @@ useShortcuts({
 .reader-head strong {
   font-size: 17px;
 }
-.editor.preview:not(.quiet) {
-  grid-template: auto minmax(0, 1fr) 36px / 176px minmax(0, 1fr);
-}
 @media (min-width: 1100px) {
   .editor.preview:has(> .private-notes) .centre {
     margin-right: 296px;
   }
-}
-.editor.preview.norail:not(.quiet) {
-  grid-template-columns: minmax(0, 1fr);
 }
 </style>

@@ -33,7 +33,7 @@ export function isInRelease(minVersion, version = CURRENT_VERSION) {
 
 export const categories = [
   { id: 'all', label: 'All features' },
-  { id: 'pdf', label: 'PDFs & forms' },
+  { id: 'pdf', label: 'PDF Studio' },
   { id: 'data', label: 'Spreadsheets' },
   { id: 'documents', label: 'Documents & notes' },
   { id: 'images', label: 'Pictures & scans' },
@@ -52,6 +52,16 @@ export const platformFilters = [
 
 const ALL_OS = { windows: 'supported', macos: 'supported', linux: 'supported' }
 
+// Group older names with the label a person will see when they open the tool.
+function namedTools(...tools) {
+  const aliases = tools.filter(Array.isArray).flatMap(([name, ...older]) => older.map(old => [old, name]))
+  return {
+    appTools: tools.map(tool => Array.isArray(tool) ? tool[0] : tool),
+    legacyAliases: aliases.map(([old]) => old),
+    renamed: Object.fromEntries(aliases)
+  }
+}
+
 // IMPORTANT: `keywords` must contain ONLY positive capability terms — never limitation prose.
 export const capabilities = [
   // --- PDFs & forms ---
@@ -62,72 +72,92 @@ export const capabilities = [
     status: 'released',
     platforms: ALL_OS,
     icon: 'pdf',
-    path: 'All tools → Compress PDF',
+    path: 'PDF Studio → Export → Compress',
     appTools: ['Compress PDF'],
     summary: 'Shrink a PDF toward a custom target size such as 500 KB and compare small print at 200% zoom.',
     inputsOutputs: 'PDF → smaller PDF copy',
     offlineNote: 'On this computer',
     limitation: 'If selectable text cannot fit a tiny limit, rebuilding pages as images removes links and form fields.',
-    keywords: ['compress pdf', 'make pdf smaller', 'reduce pdf', '500 kb', '500kb', '200 kb', '2 mb', 'shrink pdf', 'smaller pdf', 'upload limit', 'target size', 'reduce pdf size'],
+    keywords: ['compress pdf under', 'make a pdf smaller', 'compress pdf', 'make pdf smaller', 'reduce pdf', '500 kb', '500kb', '200 kb', '2 mb', 'shrink pdf', 'smaller pdf', 'upload limit', 'target size', 'reduce pdf size'],
     link: '/guides/pdfs#compress-a-pdf-to-500-kb'
   },
   {
+    id: 'pdf-studio',
+    name: 'PDF Studio',
+    category: 'pdf',
+    status: 'released',
+    minVersion: '1.8.0',
+    platforms: ALL_OS,
+    icon: 'pdf',
+    path: 'All tools → Studios → PDF Studio',
+    appTools: ['PDF Studio'],
+    summary: 'Open a PDF to edit it or start with a task. Compress, merge, split or convert files in the desktop app.',
+    inputsOutputs: 'PDF, document or pictures → a new copy',
+    offlineNote: 'On this computer',
+    limitation: 'Check the result and any warnings before you save a copy.',
+    keywords: ['pdf', 'pdf studio', 'pdf tools', 'all pdf actions'],
+    link: '/guides/pdfs#pdf-studio'
+  },
+  {
     id: 'edit-pdf',
-    name: 'Edit a PDF',
+    name: 'Edit PDF text or pictures',
     category: 'pdf',
     status: 'released',
     platforms: ALL_OS,
     icon: 'pdf',
-    path: 'Open PDF → Edit / Read / Comment',
-    appTools: [
-      'Edit PDF',
-      'Read and search',
-      'Add text and pictures',
+    path: 'PDF Studio → Edit → Edit text or pictures',
+    ...namedTools(
+      ['Edit PDF text or pictures', 'Edit PDF', 'PDF editor'],
+      ['Read and search a PDF', 'Read and search', 'Open PDF', 'Find text in PDF'],
+      ['Add text or pictures to PDF', 'Add text and pictures', 'Type on PDF', 'Write on PDF', 'Add my name'],
       'Highlight and comment',
       'Find and replace text',
-      'Watermark PDF',
-      'Picture watermark for PDF',
-      'Page numbers',
-      'Page labels'
-    ],
+      ['Add text watermark', 'Watermark PDF', 'Add watermark'],
+      ['Add image watermark', 'Picture watermark for PDF'],
+      ['Add printed page numbers', 'Page numbers'],
+      ['Change page labels', 'Page labels']
+    ),
     summary: 'Read and search PDFs, rewrite paragraphs in place keeping embedded fonts, add text or pictures, highlight and comment, find and replace text, or add page numbers, labels and watermarks.',
     inputsOutputs: 'PDF → edited PDF copy',
     offlineNote: 'On this computer',
     limitation: 'Vertical text cannot be edited; tables are edited one cell at a time.',
-    keywords: ['edit pdf', 'read and search', 'rewrite paragraph', 'change pdf text', 'add text and pictures', 'highlight and comment', 'find and replace text', 'watermark', 'picture watermark', 'page numbers', 'page labels', 'annotate', 'pdf editor'],
+    keywords: ['add page numbers', 'edit pdf', 'read and search', 'rewrite paragraph', 'change pdf text', 'add text and pictures', 'highlight and comment', 'find and replace text', 'watermark', 'picture watermark', 'page numbers', 'page labels', 'annotate', 'pdf editor'],
     link: '/guides/pdfs#edit-a-pdf'
   },
   {
     id: 'redact-pdf',
-    name: 'Redact PDF permanently',
+    name: 'Redact PDF',
     category: 'pdf',
     status: 'released',
     platforms: ALL_OS,
     icon: 'shield',
-    path: 'Open PDF → Redact / All tools → Find and redact',
-    appTools: ['Redact', 'Find and redact'],
+    path: 'PDF Studio → Review & protect → Redact',
+    ...namedTools(
+      ['Redact PDF', 'Redact'],
+      'Find and redact'
+    ),
     summary: 'Permanently remove sensitive words or areas by rebuilding every page as a picture and checking that the text is gone.',
     inputsOutputs: 'PDF → permanently redacted PDF copy',
     offlineNote: 'On this computer',
     limitation: 'Every page of the copy becomes a picture. You can run text recognition again afterwards.',
-    keywords: ['redact', 'redact pdf', 'redaction', 'find and redact', 'black out', 'remove sensitive text', 'censor pdf'],
+    keywords: ['redact text', 'redact', 'redact pdf', 'redaction', 'find and redact', 'black out', 'remove sensitive text', 'censor pdf'],
     link: '/guides/pdfs#redact-a-pdf'
   },
   {
     id: 'fill-sign-pdf',
-    name: 'Fill and sign PDF forms',
+    name: 'Fill & Sign',
     category: 'pdf',
     status: 'released',
     platforms: ALL_OS,
     icon: 'sign',
-    path: 'Open PDF → Fill & Sign / All tools → Build a form',
-    appTools: [
-      'Fill or build a form',
-      'Build a form',
-      'Fill many copies of a form',
-      'Form data to a file',
-      'Sign with a certificate'
-    ],
+    path: 'PDF Studio → Forms → Fill & Sign / Sign with a certificate',
+    ...namedTools(
+      ['Fill & Sign', 'Fill or build a form', 'Fill in PDF'],
+      ['Create form fields', 'Build a form'],
+      ['Fill forms from a spreadsheet', 'Fill many copies of a form'],
+      ['Export form answers', 'Form data to a file'],
+      ['Sign with a certificate', 'Digital signature']
+    ),
     summary: 'Fill in form fields, build new ones, fill many copies from CSV, export form data, place a visual signature or sign with a .p12/.pfx certificate.',
     inputsOutputs: 'PDF (+ optional CSV) → signed PDF copy or form data (CSV, JSON, XFDF)',
     offlineNote: 'On this computer',
@@ -137,31 +167,46 @@ export const capabilities = [
   },
   {
     id: 'merge-split-pdf',
-    name: 'Merge, split and organise PDFs',
+    name: 'Merge PDFs',
     category: 'pdf',
     status: 'released',
     platforms: ALL_OS,
     icon: 'layers',
-    path: 'All tools → Merge / Split / Organise pages',
-    appTools: [
-      'Merge',
-      'Combine front and back scans',
-      'Split',
-      'Extract pages',
-      'Remove pages',
-      'Rotate pages',
-      'Crop pages',
+    path: 'PDF Studio → Pages → Merge / Organise pages',
+    ...namedTools(
+      ['Merge PDFs', 'Merge', 'Combine PDFs'],
+      ['Alternate front and back scans', 'Combine front and back scans'],
+      ['Delete PDF pages', 'Remove pages', 'Delete page'],
+      ['Rotate PDF pages', 'Rotate pages'],
+      ['Crop PDF pages', 'Crop pages'],
       'Organise pages',
-      'Change page size',
-      'Several pages per sheet',
-      'New PDF'
-    ],
-    summary: 'Combine PDFs or front-and-back scans, split, extract, remove, rotate, crop or reorder pages, change page size, lay out several pages per sheet or start a blank PDF.',
-    inputsOutputs: 'One or more PDFs → new PDF copy',
+      ['Change PDF paper size', 'Change page size']
+    ),
+    summary: 'Combine PDFs and pictures, alternate scans or choose the pages to include. Reorder, delete, rotate, crop or resize pages.',
+    inputsOutputs: 'PDFs or pictures → one PDF copy',
     offlineNote: 'On this computer',
     limitation: 'Digital signatures on originals do not authenticate a newly combined file.',
-    keywords: ['join pdf', 'combine files', 'delete pages', 'remove a page', 'merge', 'merge pdf', 'combine pdf', 'combine front and back scans', 'split', 'split pdf', 'extract pages', 'remove pages', 'rotate pages', 'crop pages', 'reorder pages', 'organise pages', 'change page size', 'several pages per sheet', 'n-up', 'new pdf'],
+    keywords: ['join pdf', 'combine files', 'delete pages', 'remove a page', 'merge pdf', 'combine pdf', 'reorder pages', 'organise pages'],
     link: '/guides/pdfs#merge-pdfs'
+  },
+  {
+    id: 'split-pdf',
+    name: 'Split PDF',
+    category: 'pdf',
+    status: 'released',
+    platforms: ALL_OS,
+    icon: 'copy',
+    path: 'PDF Studio → Pages → Split → One PDF / Separate files',
+    ...namedTools(
+      ['Split PDF', 'Split'],
+      ['Save selected pages as PDF', 'Extract pages', 'Save selected pages', 'Save page', 'Save just page']
+    ),
+    summary: 'Save selected pages together or make separate files. Check the order, number of copies and names before saving.',
+    inputsOutputs: 'PDF → one or more PDF copies',
+    offlineNote: 'On this computer',
+    limitation: 'Splitting keeps the original pages. Use Organise pages to delete pages from a draft.',
+    keywords: ['one pdf', 'separate files', 'several files', 'split pdf', 'extract pdf pages'],
+    link: '/guides/pdfs#split-pdf'
   },
   {
     id: 'pdf-to-excel',
@@ -170,7 +215,7 @@ export const capabilities = [
     status: 'released',
     platforms: ALL_OS,
     icon: 'table',
-    path: 'All tools → Choose tables in a PDF / PDF to Excel / PDF to CSV',
+    path: 'PDF Studio → Export → Convert → Excel / Choose tables / CSV',
     appTools: ['PDF to Excel', 'Choose tables in a PDF', 'PDF to CSV'],
     summary: 'Extract structured tables and bank statements from PDFs into Excel or CSV while keeping leading zeros and flagging uncertain cells in a To check sheet.',
     inputsOutputs: 'PDF → XLSX or CSV',
@@ -181,16 +226,18 @@ export const capabilities = [
   },
   {
     id: 'pdf-office-convert',
-    name: 'Convert PDFs and Office files',
+    name: 'Convert PDF',
     category: 'pdf',
     status: 'released',
     platforms: ALL_OS,
     icon: 'layers',
-    path: 'All tools → PDF to Word / Documents to PDF / PDF for archiving',
-    appTools: [
-      'Documents to PDF',
-      'Spreadsheet to PDF',
-      'Slides to PDF',
+    path: 'PDF Studio → File → Create PDF / Export → Convert',
+    ...namedTools(
+      'Convert PDF',
+      ['Create PDF', 'Make a PDF'],
+      ['Documents to PDF', 'Word to PDF'],
+      ['Spreadsheet to PDF', 'Excel to PDF'],
+      ['Slides to PDF', 'PowerPoint to PDF'],
       'Web page or text to PDF',
       'Images to PDF',
       'PDF to Word',
@@ -201,15 +248,16 @@ export const capabilities = [
       'PDF to JPG',
       'PDF to PNG',
       'PDF to WebP',
-      'Extract pictures',
-      'PDF for archiving',
-      'PDF to greyscale'
-    ],
+      ['Extract original pictures from PDF', 'Extract pictures', 'Extract images', 'Extract images from PDF'],
+      ['Create archive PDF (PDF/A)', 'PDF for archiving'],
+      'PDF to greyscale',
+      'New PDF'
+    ),
     summary: 'Convert PDFs to Word, PowerPoint, Markdown, text, HTML or page images, turn Office files, web pages, text or photos into PDF, extract embedded pictures, convert to greyscale or archive as PDF/A-2b.',
-    inputsOutputs: 'PDF ↔ DOCX, PPTX, XLSX, ODT, RTF, HTML, TXT, Markdown, JPG/PNG/WebP, PDF/A-2b',
-    offlineNote: 'On this computer. LibreOffice is optional for older .doc/.xls/.ppt/.odp files.',
-    limitation: 'PDF-to-Word/PowerPoint layouts are approximate; older .doc/.xls/.ppt files require LibreOffice.',
-    keywords: ['pdf to word', 'word to pdf', 'documents to pdf', 'spreadsheet to pdf', 'excel to pdf', 'slides to pdf', 'powerpoint to pdf', 'office to pdf', 'web page or text to pdf', 'html to pdf', 'images to pdf', 'pdf to powerpoint', 'pdf to markdown', 'pdf to text', 'pdf to web page', 'pdf to jpg', 'pdf to png', 'pdf to webp', 'extract pictures', 'pdf for archiving', 'pdfa', 'pdf/a', 'pdf to greyscale', 'grayscale'],
+    inputsOutputs: 'DOCX, PPTX, XLSX, ODT, RTF, HTML, text, Markdown or pictures → PDF. PDF → Word, PowerPoint, HTML, text, Markdown, JPG, PNG, WebP or PDF/A-2b',
+    offlineNote: 'On this computer. Older .doc, .xls, .ppt and .odp files need LibreOffice.',
+    limitation: 'Word and PowerPoint copies may have a different layout.',
+    keywords: ['convert to pdf', 'convert from pdf', 'pdf to word', 'word to pdf', 'documents to pdf', 'spreadsheet to pdf', 'excel to pdf', 'slides to pdf', 'powerpoint to pdf', 'office to pdf', 'web page or text to pdf', 'html to pdf', 'images to pdf', 'pdf to powerpoint', 'pdf to markdown', 'pdf to text', 'pdf to web page', 'pdf to jpg', 'pdf to png', 'pdf to webp', 'extract pictures', 'pdf for archiving', 'pdfa', 'pdf/a', 'pdf to greyscale', 'grayscale'],
     link: '/guides/pdfs#convert-pdfs-and-office'
   },
   {
@@ -219,13 +267,20 @@ export const capabilities = [
     status: 'released',
     platforms: ALL_OS,
     icon: 'lock',
-    path: 'All tools → Protect PDF / Remove password / Clean before sharing',
-    appTools: ['Protect PDF', 'Remove password', 'Clean before sharing', 'Title and details', 'Flatten', 'Repair PDF'],
+    path: 'PDF Studio → Review & protect → Password / Clean before sharing',
+    ...namedTools(
+      ['Add a PDF password', 'Protect PDF'],
+      ['Remove a PDF password', 'Remove password', 'Unlock PDF'],
+      'Clean before sharing',
+      ['PDF title and details', 'Title and details'],
+      ['Make fields and comments permanent', 'Flatten', 'Make form read only'],
+      'Repair PDF'
+    ),
     summary: 'Encrypt a PDF with an open password, unlock a password-protected copy, strip metadata and hidden details, edit document title/author properties, flatten forms or repair damaged PDFs.',
     inputsOutputs: 'PDF → protected, unlocked, flattened, repaired or cleaned PDF copy',
     offlineNote: 'On this computer. Passwords are never saved or logged.',
     limitation: 'A forgotten open password cannot be recovered.',
-    keywords: ['protect pdf', 'password', 'encrypt pdf', 'lock pdf', 'remove password', 'unlock pdf', 'decrypt pdf', 'clean before sharing', 'sanitise', 'metadata', 'title and details', 'flatten', 'repair pdf'],
+    keywords: ['protect and review', 'protect pdf', 'password', 'encrypt pdf', 'lock pdf', 'remove password', 'unlock pdf', 'decrypt pdf', 'clean before sharing', 'sanitise', 'metadata', 'title and details', 'flatten', 'repair pdf'],
     link: '/guides/pdfs#check-and-protect'
   },
   {
@@ -235,12 +290,16 @@ export const capabilities = [
     status: 'released',
     platforms: ALL_OS,
     icon: 'search',
-    path: 'All tools → Check document / Compare documents / List comments',
-    appTools: ['Check document', 'Compare documents', 'List comments'],
+    path: 'PDF Studio → Review & protect → Check document / Compare PDFs / Export comments',
+    ...namedTools(
+      ['Check document', 'Inspect PDF', 'Check signatures'],
+      ['Compare PDFs', 'Compare documents'],
+      ['Export comments', 'List comments']
+    ),
     summary: 'Inspect PDFs for hidden text, signatures and scans, export a list of comments, or compare two PDF versions side by side.',
     inputsOutputs: 'Two PDFs or a PDF/image → inspection, comment list or PDF diff report',
     offlineNote: 'On this computer',
-    limitation: 'Compare documents works with PDFs. To compare two Word files, use Document Studio. Checking a signature never goes online, so a revoked certificate is not noticed.',
+    limitation: 'Use Document Studio to compare Word files. Evidence in a PDF may show that a certificate was withdrawn. If the evidence is missing or out of date, the status stays unknown.',
     keywords: ['check document', 'compare documents', 'compare pdf', 'diff pdf', 'hidden text', 'list comments', 'export comments'],
     link: '/guides/pdfs#check-and-protect'
   },
@@ -251,27 +310,34 @@ export const capabilities = [
     status: 'released',
     platforms: ALL_OS,
     icon: 'layers',
-    path: 'Open PDF → Print',
-    appTools: ['Print'],
+    path: 'PDF Studio → File → Print',
+    ...namedTools(
+      'Print',
+      ['Pages per sheet', 'Several pages per sheet']
+    ),
     summary: 'Print documents with booklet, poster or manual two-sided presets, optional hidden form values and multi-file queues.',
     inputsOutputs: 'PDF → local printer queue',
     offlineNote: 'On this computer',
     limitation: 'Windows and system dialogs print pages as pictures; physical printer testing is still limited.',
-    keywords: ['print', 'printer', 'booklet', 'poster', 'two-sided', 'duplex', 'print pdf'],
+    keywords: ['n-up', 'print', 'printer', 'booklet', 'poster', 'two-sided', 'duplex', 'print pdf'],
     link: '/guides/pdfs#print-documents'
   },
   {
     id: 'translate-ask-pdf',
-    name: 'Ask or translate a document',
+    name: 'Find related passages or translate',
     category: 'pdf',
     status: 'optional',
     platforms: ALL_OS,
     icon: 'book',
-    path: 'All tools → Translate / Ask a document / Key sentences',
-    appTools: ['Translate', 'Ask a document', 'Key sentences'],
+    path: 'PDF Studio → Scan & read → Find related passages / Translate / Key sentences',
+    ...namedTools(
+      'Translate',
+      ['Find related passages', 'Ask a document'],
+      'Key sentences'
+    ),
     summary: 'Quote matching document passages with page numbers without any model, or translate after adding optional language models from files.',
     inputsOutputs: 'PDF, Markdown or text → quoted passages or translated copy',
-    offlineNote: 'On this computer. Ask and Key sentences are built in. Translation needs language models that you add from files.',
+    offlineNote: 'On this computer. Find related passages and Key sentences are built in. Translation needs language models that you add from files.',
     limitation: 'Translations are for understanding text, not contracts or medical advice.',
     keywords: ['translate', 'translation', 'key sentences', 'ask a document', 'language models', 'offline models'],
     link: '/models'
@@ -285,13 +351,17 @@ export const capabilities = [
     status: 'released',
     platforms: ALL_OS,
     icon: 'scan',
-    path: 'All tools → Recognise text / Check recognised text / Text and positions from scans',
-    appTools: ['Recognise text', 'Check recognised text', 'Text and positions from scans'],
+    path: 'PDF Studio → Scan & read → Recognise text / Review recognised text / Export text and positions',
+    ...namedTools(
+      ['Recognise text', 'Make PDF searchable'],
+      ['Review recognised text', 'Check recognised text'],
+      ['Export text and positions', 'Text and positions from scans']
+    ),
     summary: 'Make scanned PDFs and photographed pages searchable with 60 bundled languages, review uncertain words or export recognised text with coordinates.',
     inputsOutputs: 'Scanned PDF or images → searchable PDF, text, Word or TSV with positions',
     offlineNote: 'On this computer. 60 languages are included. Rarer languages are added from files in Settings.',
     limitation: 'Works for typed/typeset pages, not handwriting. Always check names and amounts.',
-    keywords: ['ocr', 'recognise text', 'recognize text', 'searchable pdf', 'scan text', 'check recognised text', 'text and positions from scans', 'tesseract', 'languages'],
+    keywords: ['scan pdf', 'scan and read', 'ocr', 'recognise text', 'recognize text', 'searchable pdf', 'scan text', 'check recognised text', 'text and positions from scans', 'tesseract', 'languages'],
     link: '/guides/images-scans#make-a-scan-searchable'
   },
   {
@@ -301,7 +371,7 @@ export const capabilities = [
     status: 'optional',
     platforms: { windows: 'unavailable', macos: 'optional', linux: 'optional' },
     icon: 'scan',
-    path: 'All tools → Scan from a device',
+    path: 'PDF Studio → Scan & read → Scan from a device',
     appTools: ['Scan from a device'],
     summary: 'Scan documents, two-sided ID cards, receipts and books straight from local scanner hardware.',
     inputsOutputs: 'Local scanner → PDF, searchable PDF, PDF/A, JPG, PNG or WebP',
@@ -312,7 +382,7 @@ export const capabilities = [
       linux: 'Needs the free SANE scanner software, which you install yourself. Scanners on a network are not searched.'
     },
     limitation: 'Not available on Windows yet; elsewhere it needs the free SANE scanner software. Only tried with simulated scanners so far.',
-    keywords: ['scan', 'scanner', 'scan from a device', 'scan document', 'scan a document', 'scan paper', 'sane', 'id card scan', 'receipt scan', 'book scan', 'feeder'],
+    keywords: ['scan pdf', 'scan', 'scanner', 'scan from a device', 'scan document', 'scan a document', 'scan paper', 'sane', 'id card scan', 'receipt scan', 'book scan', 'feeder'],
     link: '/guides/images-scans#scan-from-a-device'
   },
   {
@@ -338,10 +408,10 @@ export const capabilities = [
     status: 'released',
     platforms: ALL_OS,
     icon: 'image',
-    path: 'All tools → Compress image / Convert / Picture editor',
-    appTools: [
+    path: 'All tools → Compress image / Convert image / Picture editor',
+    ...namedTools(
       'Compress image',
-      'Convert',
+      ['Convert image', 'Convert'],
       'Crop image',
       'Straighten a page photo',
       'Clean up scans',
@@ -350,7 +420,7 @@ export const capabilities = [
       'Text, shapes and blur',
       'Contact sheet',
       'Remove photo details'
-    ],
+    ),
     summary: 'Shrink pictures to a size limit with side-by-side difference previews, convert formats, crop, rotate and flip, adjust light and colour, add text/shapes/blur, straighten phone photos, clean up scans, build contact sheets and strip GPS metadata.',
     inputsOutputs: 'JPG, PNG, WebP, AVIF, TIFF, GIF, BMP, ICO, SVG → edited or converted copy',
     offlineNote: 'On this computer',
@@ -743,8 +813,9 @@ export const capabilities = [
     platforms: ALL_OS,
     icon: 'code',
     path: 'All tools → Developer Tools → API Studio',
-    appTools: ['API Studio'],
-    legacyAliases: ['request editor'],
+    ...namedTools(
+      'API Studio'
+    ),
     summary: 'Test local servers, run mock servers and webhook inboxes, import Postman/Insomnia/OpenAPI/cURL/HAR collections, run data-driven suites and opt in to external server requests.',
     inputsOutputs: 'API project JSON, Postman/Insomnia/OpenAPI/cURL/HAR → responses, JUnit XML & spreadsheets',
     offlineNote: 'Connects when you ask. It shows the destination and asks before each request. Requests to other servers stay off until you allow them for a project.',
@@ -817,9 +888,9 @@ export const unsupportedTopics = [
     id: 'ai-summary',
     title: 'No generative AI document summaries',
     keywords: ['ai summary', 'auto summary', 'document summary', 'summarize', 'summarise', 'llm'],
-    message: 'QuireHut does not invent summaries. Instead, Ask a document and Key sentences quote exact matching passages with page numbers locally.',
+    message: 'QuireHut does not invent summaries. Find related passages and Key sentences quote exact matching passages with page numbers locally.',
     link: '/limitations#not-available',
-    linkLabel: 'See how Ask a document works'
+    linkLabel: 'See how Find related passages works'
   }
 ]
 

@@ -1427,7 +1427,7 @@ onUnmounted(() => {
                 Use all original scans
               </button>
               <button type="button" class="btn wide" :disabled="!idle || reviewing" @click="reviewText">
-                <AppIcon name="checklist" :size="16" />{{ reviewing ? 'Preparing pages…' : 'Check recognised text…' }}
+                <AppIcon name="checklist" :size="16" />{{ reviewing ? 'Preparing pages…' : 'Review recognised text…' }}
               </button>
               <p class="hint">The scans are kept, so you can compare each page and go back.</p>
             </div>

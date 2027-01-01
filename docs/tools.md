@@ -4,20 +4,24 @@ aside: false
 
 # Features {#tool-guides}
 
-Find a tool by what you want to do, or by file type.
+Search by task or file type.
 
 <FeatureExplorer />
 
 ## Guides by subject {#focused-module-guides}
 
-### PDFs and forms {#pdfs-and-forms}
+### PDF Studio {#pdfs-and-forms}
 
-#### [Compress a PDF to 500 KB](guides/pdfs.md#compress-a-pdf-to-500-kb) {#compress-a-pdf-to-500-kb}
-#### [Fill and sign a PDF](guides/pdfs.md#fill-and-sign-a-pdf) {#fill-and-sign-a-pdf}
-#### [Merge, split and organise PDFs](guides/pdfs.md#merge-pdfs) {#merge-pdfs}
+In the desktop app, choose **All tools → Studios → PDF Studio**. [Find a task in the seven menus](guides/pdfs.md#find-another-pdf-task).
+
+#### [Compress PDF](guides/pdfs.md#compress-a-pdf-to-500-kb) {#compress-a-pdf-to-500-kb}
+#### [Merge PDFs](guides/pdfs.md#merge-pdfs) {#merge-pdfs}
+#### [Split PDF](guides/pdfs.md#split-pdf) {#split-pdf}
+#### [Convert PDF](guides/pdfs.md#convert-pdfs-and-office) {#convert-pdfs-and-office}
+#### [Fill & Sign](guides/pdfs.md#fill-and-sign-a-pdf) {#fill-and-sign-a-pdf}
 #### [Convert a PDF table or statement to Excel](guides/pdfs.md#convert-a-pdf-table-to-excel) {#convert-a-pdf-table-to-excel}
 
-Also in this guide: [Edit text and pages](guides/pdfs.md#edit-a-pdf) · [Redact a PDF permanently](guides/pdfs.md#redact-a-pdf) · [Convert PDF, Word, Excel & slides](guides/pdfs.md#convert-pdfs-and-office) · [Protect, check & compare PDFs](guides/pdfs.md#check-and-protect) · [Print and booklet presets](guides/pdfs.md#print-documents)
+Also in this guide: [Edit text and pages](guides/pdfs.md#edit-a-pdf) · [Redact a PDF permanently](guides/pdfs.md#redact-a-pdf) · [Protect, check & compare PDFs](guides/pdfs.md#check-and-protect) · [Print and booklet presets](guides/pdfs.md#print-documents)
 
 ### Spreadsheet Studio {#data-studio}
 

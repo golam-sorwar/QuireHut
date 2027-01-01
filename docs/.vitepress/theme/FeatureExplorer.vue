@@ -268,7 +268,11 @@ onUnmounted(() => {
         ><Icon name="chevron" :size="18" /></button>
 
         <dl v-show="opened.has(item.id)" :id="`about-${item.id}`" class="q-feature-details">
-          <div><dt>In the app</dt><dd>{{ item.path }}</dd></div>
+          <div>
+            <dt>In the app</dt>
+            <dd v-if="item.renamed && item.matchedTool && item.matchedTool !== item.name">In All tools, search for <strong>{{ item.matchedTool }}</strong>.</dd>
+            <dd v-else>{{ item.path }}</dd>
+          </div>
           <div><dt>Files</dt><dd>{{ item.inputsOutputs }}</dd></div>
           <div><dt>Connection</dt><dd>{{ item.offlineNote }}</dd></div>
           <div><dt>Good to know</dt><dd>{{ item.limitation }}</dd></div>

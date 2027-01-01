@@ -48,7 +48,7 @@ The command line depends on the broker for read-only QuireHut Computer Care quer
 
 ## Studio design
 
-Spreadsheet Studio, Document Studio, Notes & Reminders and API Studio look and work alike. Their shared parts are in `apps/desktop/src/components/work`, and a studio adds content, not a second version of a part.
+PDF Studio, Spreadsheet Studio, Document Studio, Notes & Reminders and API Studio look and work alike. Their shared parts are in `apps/desktop/src/components/work`, and a studio adds content, not a second version of a part.
 
 While the desktop is running, one Rust timer signals the main window every 30 seconds. `ReminderClock` also checks on focus and visibility changes. Only the browser harness uses a page timer. All signals enter the same serialised due-date check, which records an occurrence before requesting a notification.
 

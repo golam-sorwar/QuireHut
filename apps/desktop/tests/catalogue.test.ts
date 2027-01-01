@@ -1,4 +1,4 @@
-import { findAnything, searchTools } from '@/lib/search';
+import { findAnything, searchTools, visualRequest } from '@/lib/search';
 import { flushPromises, mount } from '@vue/test-utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -36,8 +36,14 @@ async function searched(query: string) {
 
 describe('asking for a tool by what it does to a PDF', () => {
   for (const [query, name] of [
+    ['pdf', 'PDF Studio'],
+    ['pdf editor', 'Edit PDF text or pictures'],
+    ['type on PDF', 'Add text or pictures to PDF'],
+    ['fill in PDF', 'Fill & Sign'],
+    ['extract images', 'Extract original pictures from PDF'],
+    ['inspect pdf', 'Check document'],
     ['sign pdf', 'Sign with a certificate'],
-    ['rotate pdf', 'Rotate pages'],
+    ['rotate pdf', 'Rotate PDF pages'],
   ] as const)
     it(`finds “${name}” for “${query}” in every search box`, async () => {
       for (const where of await searched(query)) {
@@ -45,6 +51,28 @@ describe('asking for a tool by what it does to a PDF', () => {
         expect(where.text()).not.toContain('isn’t something this box understands');
       }
     });
+
+  it('waits for a choice between a visible signature and a certificate', async () => {
+    const home = mount(HomeView),
+      all = mount(ToolsView),
+      quick = palette();
+    try {
+      for (const w of [home, all, quick]) {
+        const input = w.get('input');
+        await input.setValue('sign pdf');
+        expect(w.text()).toContain('Draw or type a visible signature');
+        expect(w.text()).toContain('Sign with a certificate');
+        await input.trigger('keydown', { key: 'Enter' });
+        expect(store.tabs).toHaveLength(1);
+      }
+      expect(visualRequest('sign pdf')).toBe(true);
+      expect(visualRequest('digital signature')).toBe(false);
+    } finally {
+      home.unmount();
+      all.unmount();
+      quick.unmount();
+    }
+  });
 
   it('keeps the plain word “sign” for certificate signing', () => {
     expect(findTools('sign')[0]?.id).toBe('sign');

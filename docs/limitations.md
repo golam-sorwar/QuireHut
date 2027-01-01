@@ -16,7 +16,7 @@ Letter previews show just the words. Check a saved letter before sharing. Tables
 
 | You may be looking for | What you can do today |
 | --- | --- |
-| Written answers or summaries of a document | **Ask a document** and **Key sentences** quote the document itself, with page numbers |
+| Written answers or summaries of a document | **Find related passages** and **Key sentences** quote the document itself, with page numbers |
 | Scanning directly on Windows | Scan with your scanner's own program, or take a photo, then open the file |
 | Camera RAW photos | Save the photo as JPG or TIFF in another program first |
 | Converting a web page from its address | Open the page in Browser and choose **More → Send to Markdown Studio**, or save it in your usual browser and open the file in QuireHut |

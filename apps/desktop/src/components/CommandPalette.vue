@@ -3,7 +3,7 @@ import { computed, nextTick, ref, shallowRef, watch } from 'vue';
 import type { HistoryItem } from '@/bindings/HistoryItem';
 import { noun, type Command } from '@/lib/commands';
 import { settingsAt } from '@/lib/components';
-import { featuredStudios, findAnything, type SearchRow } from '@/lib/search';
+import { featuredStudios, findAnything, needsChoice, searchLabel, type SearchRow } from '@/lib/search';
 import { combo, label } from '@/lib/shortcuts';
 import {
   actions,
@@ -166,7 +166,7 @@ watch([query, found], ([q, list], [last, previous]) => {
   // A provider can finish while someone is moving through the list with the keyboard.
   const key = previous[at.value]?.key;
   const index = q === last ? list.findIndex((r) => r.key === key) : 0;
-  at.value = Math.max(0, index);
+  at.value = needsChoice(q) && (q !== last || !key) ? -1 : Math.max(0, index);
 });
 watch([at, query], async ([i]) => {
   await nextTick();
@@ -177,6 +177,7 @@ function key(e: KeyboardEvent) {
   if (e.isComposing || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
   if (e.key === 'ArrowDown') at.value = Math.max(0, Math.min(found.value.length - 1, at.value + 1));
   else if (e.key === 'ArrowUp') at.value = Math.max(0, at.value - 1);
+  else if (e.key === 'Enter' && at.value < 0) at.value = 0;
   else if (e.key === 'Enter') go(found.value[at.value]);
   else return;
   e.preventDefault();
@@ -227,7 +228,7 @@ function go(r?: Row) {
       aria-controls="palette-list"
       aria-describedby="palette-keys"
       aria-label="Search tools"
-      :aria-activedescendant="found.length ? `pal-${at}` : undefined"
+      :aria-activedescendant="found.length && at >= 0 ? `pal-${at}` : undefined"
       @keydown="key"
     />
     <div class="row options">
@@ -270,7 +271,7 @@ function go(r?: Row) {
               ></template
             ><template v-else-if="'tool' in r"
               ><AppIcon :name="r.tool.icon" /><span class="grow"
-                ><strong>{{ r.phrase ?? r.tool.name }}</strong
+                ><strong>{{ r.phrase ?? searchLabel(query, r.tool) }}</strong
                 ><span class="muted clip">{{ r.summary ?? r.tool.summary }}</span></span
               ></template
             ><template v-else-if="'action' in r"

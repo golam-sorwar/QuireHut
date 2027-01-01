@@ -56,7 +56,7 @@ const part = computed(() => {
   const run = items.value.filter((x) => x.state === 'running').reduce((n, x) => n + (x.total ? x.done / x.total : 0), 0);
   return Math.min(1, (done.value + run) / items.value.length);
 });
-const saving = ref(false);
+const saving = defineModel<boolean>('saving', { default: false });
 
 /** Names already in the chosen folder, shown before anything is written. */
 const clash = ref<{ names: string[]; folder: string; done: (c: Conflict | null) => void } | null>(null);
@@ -282,9 +282,9 @@ async function retry() {
       <p v-if="failures.length > 4" class="muted">{{ plural(failures.length - 4, 'more file') }} failed.</p>
       <p v-if="s.state === 'cancelled'" class="muted">Cancelled. Nothing else was saved.</p>
       <div class="row">
-        <button v-if="failures.length && items.length > 1" type="button" class="btn grow" @click="retry">
+        <button v-if="failures.length && items.length > 1" type="button" class="btn grow" :disabled="saving" @click="retry">
           Try failed files again</button
-        ><button type="button" class="btn quiet grow" @click="emit('again')">
+        ><button type="button" class="btn quiet grow" :disabled="saving" @click="emit('again')">
           {{ outputs.length ? 'Change settings' : 'Back to settings' }}
         </button>
       </div>

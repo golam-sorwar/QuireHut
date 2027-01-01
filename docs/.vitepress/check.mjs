@@ -129,6 +129,10 @@ for (const [query, expectedId] of everydayQueries) {
 // What people come for. Both searches must open the same section, and the section must be about it.
 // [what someone types, the entry in the list of features, the section, words that must be there]
 const journeys = [
+  ['PDF Studio', 'pdf-studio', '/guides/pdfs.html#pdf-studio', ['All tools', 'Studios']],
+  ['Merge PDFs', 'merge-split-pdf', '/guides/pdfs.html#merge-pdfs', ['order', 'page count']],
+  ['Extract pages', 'split-pdf', '/guides/pdfs.html#split-pdf', ['One PDF', 'Separate files']],
+  ['Convert PDF', 'pdf-office-convert', '/guides/pdfs.html#convert-pdfs-and-office', ['Create PDF', 'Word']],
   ['Compress PDF to 500KB', 'compress-pdf', '/guides/pdfs.html#compress-a-pdf-to-500-kb', ['500 KB', 'Compress PDF']],
   ['Edit PDF text', 'edit-pdf', '/guides/pdfs.html#edit-a-pdf', ['Edit']],
   ['Protect PDF', 'protect-pdf', '/guides/pdfs.html#check-and-protect', ['Protect PDF', 'password']],
@@ -231,8 +235,8 @@ const toolsBody = toolsSrc.slice(toolsSrc.indexOf('export const tools: Tool[] = 
 const mediaSrc = readFileSync('../apps/desktop/src/lib/media.ts', 'utf8')
 const appToolNames = new Set([
   ...[...toolsBody.matchAll(/^\s+name:\s*['"]([^'"]+)['"]/gm)].map(m => m[1]),
-  ...[...toolsBody.matchAll(/^  (?:simple|office)\(\s*\n?\s*['"][^'"]+['"],\s*\n?\s*['"]([^'"]+)['"]/gm)].map(m => m[1]),
-  ...[...toolsBody.matchAll(/^  images\(\s*['"][^'"]+['"],\s*['"][^'"]+['"],\s*['"]([^'"]+)['"]/gm)].map(m => 'PDF to ' + m[1]),
+  ...[...toolsBody.matchAll(/^  (?:simple|office)\(\s*['"][^'"]+['"],\s*(?:(?:\[[^\]]+\]|\d+),\s*)?['"]([^'"]+)['"]/gm)].map(m => m[1]),
+  ...[...toolsBody.matchAll(/^  images\(\s*['"][^'"]+['"],\s*(?:\d+,\s*)?['"][^'"]+['"],\s*['"]([^'"]+)['"]/gm)].map(m => 'PDF to ' + m[1]),
   'Convert and compress video', 'Convert and extract audio',
   'Split video', 'Split audio', 'Join videos', 'Join audio',
   ...[...mediaSrc.matchAll(/^\s+name:\s*['"]([^'"]+)['"]/gm)].map(m => m[1]),
@@ -245,6 +249,14 @@ for (const toolName of appToolNames) {
 }
 if (missingTools.length) {
   throw new Error(`Feature Explorer is missing ${missingTools.length} implemented app tools: ${missingTools.join(', ')}`)
+}
+
+// The old name should still find the same tool and show the label used in the app.
+for (const item of capabilities) {
+  for (const [query, name] of Object.entries(item.renamed ?? {})) {
+    const first = searchCatalog({ query }).supported[0]
+    if (first?.id !== item.id || first.matchedTool !== name) throw new Error(`Searching "${query}" should show "${name}" in ${item.id}`)
+  }
 }
 
 // The letters of a format inside other words are no question about it: comb-ine f-iles, enro-llm-ent.
@@ -288,6 +300,8 @@ const availability = [
   // [version of the download, what is looked for, in the download, version it needs]
   ['1.1.0', 'API Studio', false, '1.3.0'],
   ['1.1.0', 'Compress PDF', true, null],
+  ['1.7.0', 'PDF Studio', false, '1.8.0'],
+  ['1.8.0', 'PDF Studio', true, null],
   ['1.2.9', 'Document Studio', false, '1.3.0'],
   ['1.3.0', 'API Studio', true, null],
   ['1.3.0', 'Document Studio', true, null],

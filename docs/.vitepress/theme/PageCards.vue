@@ -6,8 +6,14 @@ import { developerTools, href } from './nav.js'
 
 // Shortcuts under each heading lead to the corresponding instructions.
 const pages = {
+  'guides/pdfs': [
+    ['compress', 'Compress PDF', 'Make a PDF smaller for email or an upload.', '#compress-a-pdf-to-500-kb'],
+    ['layers', 'Merge PDFs', 'Combine PDFs or pictures in the order you choose.', '#merge-pdfs'],
+    ['split', 'Split PDF', 'Save selected pages together or make separate files.', '#split-pdf'],
+    ['convert', 'Convert PDF', 'Make a PDF from another file or export a PDF to another format.', '#convert-pdfs-and-office']
+  ],
   help: [
-    ['pdf', 'Edit a PDF', 'Change text, pages and pictures', '/help#edit-a-pdf'],
+    ['pdf', 'PDF Studio', 'Change text, pages and pictures', '/help#edit-a-pdf'],
     ['image', 'Compress a picture', 'Smaller files with a preview', '/help#compress-a-picture'],
     ['text', 'Markdown Studio', 'Write, preview and export', '/help#markdown-studio'],
     ['table', 'Spreadsheet Studio', 'Compare and clean spreadsheets', '/help#data-studio']
@@ -29,10 +35,11 @@ const pages = {
 const { page } = useData()
 const name = computed(() => page.value.relativePath.replace(/\.md$/, ''))
 const cards = computed(() => pages[name.value])
+const anchors = { 'developer-tools': 'other-tools', 'guides/pdfs': 'pdfs-forms-redaction-and-tables' }
 </script>
 
 <template>
-  <ul v-if="cards" :id="name === 'developer-tools' ? 'other-tools' : undefined" class="q-cards">
+  <ul v-if="cards" :id="anchors[name]" class="q-cards">
     <li v-for="[icon, title, detail, link] in cards" :key="link">
       <a :href="link.startsWith('#') ? link : withBase(href(link))">
         <span class="q-chip"><Icon :name="icon" /></span>

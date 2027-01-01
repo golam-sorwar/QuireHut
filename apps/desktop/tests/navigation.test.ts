@@ -11,7 +11,8 @@ import {
   signAllowed,
 } from '@/lib/navigate';
 import { previewMatches } from '@/lib/local_ops';
-import { findTools, groups, homeTools, tools } from '@/lib/tools';
+import { findAnything, pdfSearch, searchTools } from '@/lib/search';
+import { findTools, groups, homeTools, tools, pdfActions, pdfSections } from '@/lib/tools';
 import { describe, expect, it } from 'vitest';
 
 const pdf = { id: 'doc-1', handle: 'h1', type: 'pdf' };
@@ -19,24 +20,52 @@ const other = { id: 'doc-2', handle: 'h2', type: 'pdf' };
 const image = { id: 'img-1', handle: 'h3', type: 'image' };
 
 describe('tool inventory', () => {
-  it('keeps every tool, group, name and mode from the baseline', () => {
+  it('keeps every tool, group, former name and mode from the baseline', () => {
     expect(groups).toEqual(inventory.groups);
-    expect(tools.map((t) => t.id).sort()).toEqual(inventory.tools.map((t) => t.id).sort());
+    expect(tools.map((t) => t.id).sort()).toEqual(
+      [...inventory.tools.map((t) => t.id), 'pdf-studio', 'create-pdf', 'convert-pdf'].sort(),
+    );
     const byId = new Map(tools.map((t) => [t.id, t]));
     for (const old of inventory.tools) {
       const now = byId.get(old.id);
-      expect(now?.name, old.id).toBe(old.name);
+      expect(now?.formerName ?? now?.name, old.id).toBe(old.name);
       expect(now?.group, old.id).toBe(old.group);
       expect(now?.view, old.id).toBe(old.view);
       expect(now?.aliases.includes(old.aliases), old.id).toBe(true);
       const mode = now?.view === 'document' ? now.mode : now?.view === 'image' ? now.panel : '';
       expect(mode, old.id).toBe(old.mode);
       expect(findTools(old.name)[0]?.id, old.id).toBe(old.id);
+      if (now?.pdf) {
+        for (const q of [old.name, now.name]) {
+          expect(pdfSearch(q)[0]?.id, q).toBe(old.id);
+          expect(searchTools(q)[0]?.id, q).toBe(old.id);
+          expect(findAnything(q).rows[0]?.key, q).toBe(old.id);
+        }
+      }
     }
   });
 });
 
 describe('where a tool opens', () => {
+  it('carries explicit pages and strict byte limits into the same PDF task', () => {
+    for (const [query, tool, values] of [
+      ['save just page 2', 'extract', { pages: '2' }],
+      ['save pages 5, 2 and 3', 'extract', { pages: '5, 2, 3' }],
+      ['delete page 3', 'remove-pages', { pages: '3' }],
+      ['compress PDF under 500 KB', 'compress-pdf', { preset: 'target', limit: 499999 }],
+      ['compress PDF at most 500 KB', 'compress-pdf', { preset: 'target', limit: 500000 }],
+    ] as const) {
+      expect(directAction(query)).toEqual({ tool, values });
+      expect(findAnything(query).rows.map((r) => r.key)).toEqual([tool]);
+      expect(pdfSearch(query)[0]?.id).toBe(tool);
+    }
+    expect(directAction('delete page 0')).toBeNull();
+    expect(directAction('delete first 0 pages')).toBeNull();
+    expect(directAction('save pages 3–5')?.values.pages).toBe('3-5');
+    expect(directAction('save page 2 then delete page 3')).toBeNull();
+    expect(directAction('compress PDF under 500 KB then rotate')).toBeNull();
+  });
+
   const edit = { view: 'document', mode: 'edit', kinds: ['pdf'] };
   const base = {
     active: { kind: 'home', id: 'home' },
@@ -107,12 +136,19 @@ describe('where a tool opens', () => {
 
   it('gives every tool one place on All tools without taking it out of its group', () => {
     expect(shelfOf('files', 'Automate')).toBe('Studios');
-    expect(shelfOf('edit-pdf', 'Edit PDF')).toBe('Edit PDF');
-    expect(shelfOf('images-to-pdf', 'Convert')).toBe('Convert to PDF');
-    expect(shelfOf('tables', 'Convert')).toBe('Convert from PDF');
-    expect(shelfOf('ocr', 'Convert')).toBe('Scan and read');
+    expect(shelfOf('pdf-studio', 'Automate')).toBe('Studios');
+    const pdf = tools.filter((t) => shelfOf(t.id, t.group) === 'PDF');
+    expect(pdfActions).toHaveLength(64);
+    expect(
+      pdfSections()
+        .flatMap((g) => g.list.map((t) => t.id))
+        .sort(),
+    ).toEqual(pdf.map((t) => t.id).sort());
+    expect(pdfSections().map((g) => g.list.length)).toEqual([11, 5, 11, 5, 8, 9, 17]);
     expect(tools.find((t) => t.id === 'files')?.group).toBe('Automate');
-    const sizes = shelves.map((name) => tools.filter((t) => shelfOf(t.id, t.group) === name).length);
+    const sizes = shelves.flatMap((name) =>
+      name === 'PDF' ? pdfSections().map((g) => g.list.length) : tools.filter((t) => shelfOf(t.id, t.group) === name).length,
+    );
     expect(Math.min(...sizes)).toBeGreaterThan(0);
     // A place that grows past this is too long to take in at a glance.
     expect(Math.max(...sizes)).toBeLessThanOrEqual(20);

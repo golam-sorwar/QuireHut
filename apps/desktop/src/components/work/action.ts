@@ -3,6 +3,8 @@ import type { IconName } from '@/lib/icons';
 export interface WorkAction {
   label: string;
   run: () => void;
+  /** Already supplied by the tool catalogue in search and the command palette. */
+  catalogue?: boolean;
   disabled?: boolean;
   icon?: IconName;
   /** The shortcut as people read it, such as ⌘Z. */
