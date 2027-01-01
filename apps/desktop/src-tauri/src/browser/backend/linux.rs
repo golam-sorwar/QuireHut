@@ -509,10 +509,15 @@ impl Session {
         let links = live.then(|| Links::install(&view, id, channel.clone()));
         let writing = super::super::selection::install(&view, channel.clone(), id, links.clone());
         let questions = Rc::new(Questions::default());
-        if let Some(profile) = &maker.profile {
+        if maker.profile.is_some() {
             let asked = questions.clone();
             let events = channel.clone();
-            profile.proxy.install_auth(&view, move |page, request| {
+            view.connect_authenticate(move |page, request| {
+                // The guard never asks. A website that asks as if it were a proxy gets no answer.
+                if request.is_for_proxy() {
+                    request.cancel();
+                    return true;
+                }
                 let realm = request.realm().unwrap_or_default().to_string();
                 asked.ask(
                     page,
@@ -521,6 +526,7 @@ impl Session {
                     Question::Password { realm },
                     Waiting::Password(request.clone()),
                 );
+                true
             });
         } else if let Some(relay) = &maker.local {
             relay.install_auth(&view);
