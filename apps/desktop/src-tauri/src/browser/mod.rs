@@ -26,6 +26,9 @@ mod local_proxy;
 #[cfg(any(test, target_os = "macos"))]
 mod menu;
 mod navigation;
+#[cfg(feature = "project-preview")]
+#[expect(dead_code, reason = "Tabs take their profile from here once they open websites")]
+mod profiles;
 mod project;
 mod public_proxy;
 mod reader;
