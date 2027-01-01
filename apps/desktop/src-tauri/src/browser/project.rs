@@ -215,7 +215,7 @@ fn route(start: &Url, current: &Url) -> Option<Url> {
     if start.scheme() == "https" {
         return library::clean(&address);
     }
-    #[cfg(feature = "project-preview")]
+    #[cfg(all(target_os = "linux", feature = "project-preview"))]
     if address.origin() == start.origin() && super::local_proxy::permitted(&address) {
         return Some(address);
     }
@@ -365,8 +365,7 @@ impl Project {
         id: u64,
         member: Membership,
     ) -> super::Result<Self> {
-        // Only the Linux preview backend tags its native session with the tab id.
-        #[cfg(not(all(target_os = "linux", feature = "project-preview")))]
+        #[cfg(not(feature = "project-preview"))]
         let _ = id;
         let mode = if url.scheme() == "https" {
             SessionMode::PublicBrowse
@@ -384,7 +383,7 @@ impl Project {
             }),
         };
         let spec = SessionSpec {
-            #[cfg(all(target_os = "linux", feature = "project-preview"))]
+            #[cfg(feature = "project-preview")]
             tab_id: id,
             url: url.clone(),
             mode,
@@ -633,7 +632,7 @@ mod route_tests {
         assert!(route(&start, &local).is_none());
         assert!(route(&local, &now).is_none());
         assert!(route(&local, &Url::parse("http://localhost:8090/").unwrap()).is_none());
-        #[cfg(feature = "project-preview")]
+        #[cfg(all(target_os = "linux", feature = "project-preview"))]
         {
             let next = local.join("/two?role=1#x").unwrap();
             assert_eq!(route(&local, &next).unwrap().as_str(), "http://localhost:8089/two");

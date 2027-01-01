@@ -159,6 +159,7 @@ mod guard {
         out
     }
 
+    #[cfg(target_os = "linux")]
     pub fn base64_decode(input: &str) -> Option<Vec<u8>> {
         let bytes = input.as_bytes();
         if !bytes.len().is_multiple_of(4) {
@@ -318,6 +319,7 @@ mod guard {
             })
         }
 
+        #[cfg(target_os = "linux")]
         pub fn address(&self) -> String {
             format!("http://{}", self.address)
         }

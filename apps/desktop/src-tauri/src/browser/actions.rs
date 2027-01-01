@@ -29,7 +29,7 @@ pub(super) enum Action {
     DownloadChanged(u64),
     #[cfg(feature = "project-preview")]
     Transfer(u64, bool),
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", all(windows, feature = "project-preview")))]
     Shortcut(u64, String, bool),
     #[cfg(target_os = "linux")]
     Pane(u64),
@@ -37,8 +37,9 @@ pub(super) enum Action {
     Menu(&'static str, bool),
     #[cfg(feature = "project-preview")]
     Find(String),
+    /// How often the words occur. Without a number the engine only knows that they do.
     #[cfg(feature = "project-preview")]
-    Matches(u64, u32),
+    Matches(u64, Option<u32>),
     Memory(Option<u64>),
     ResourceTick,
     Writing(editor::Event),

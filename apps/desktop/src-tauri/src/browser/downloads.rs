@@ -1,8 +1,8 @@
 //! One download at a time for each tab. The person always chooses the place, never the page. WebKit writes to a
 //! private folder beside it, and the file gets its name when it is complete.
 use super::{
-    backend::public_destination,
-    download_file::{suggested, Numbering, Staging},
+    download_file::{Numbering, Staging},
+    download_item::{source, suggested, Phase, Status, INCOMPLETE, WRITE_ERROR},
     Action,
 };
 use gtk::prelude::*;
@@ -17,36 +17,12 @@ use std::{
     time::{Duration, Instant},
 };
 use tao::event_loop::EventLoopProxy;
-use tauri::Url;
 use webkit2gtk::{
     Download, DownloadExt, PolicyDecisionExt, ResponsePolicyDecision, ResponsePolicyDecisionExt, URIResponseExt,
     WebContext, WebContextExt, WebView, WebViewExt,
 };
 
-const WRITE_ERROR: &str = "Could not save this file. Choose a new name in a writable local folder.";
 const ONE: &str = "This tab saves one file at a time. Start the next one when this one is done.";
-const INCOMPLETE: &str = "The download was interrupted or could not be verified. No copy was saved.";
-
-#[derive(Clone, Copy, PartialEq, serde::Serialize)]
-#[serde(rename_all = "lowercase")]
-enum Phase {
-    Choosing,
-    Receiving,
-    Verifying,
-    Done,
-    Failed,
-    Cancelled,
-}
-
-#[derive(serde::Serialize)]
-struct Status {
-    phase: Phase,
-    origin: String,
-    name: String,
-    bytes: u64,
-    total: Option<u64>,
-    message: &'static str,
-}
 
 struct Work {
     status: Status,
@@ -62,17 +38,6 @@ pub(super) struct Downloads {
     events: EventLoopProxy<Action>,
     work: RefCell<Option<Work>>,
     pending: Cell<bool>,
-}
-
-/// The site that a file comes from. A page can also make a file itself, which then belongs to the site of the page.
-fn source(uri: &str, page: &str) -> Option<String> {
-    let url = Url::parse(uri).ok()?;
-    let site = if matches!(url.scheme(), "blob" | "data") {
-        Url::parse(page).ok()?
-    } else {
-        url
-    };
-    public_destination(&site).then(|| site.origin().ascii_serialization())
 }
 
 fn attachment(value: &str) -> bool {

@@ -1,6 +1,6 @@
 //! A chooser-approved download is staged next to its destination. WebKit never
 //! gets the final name. A numbered suggestion still needs the chooser's approval.
-use super::backend::public_destination;
+use super::{backend::public_destination, download_item::safe};
 use gtk::gio::{self, prelude::FileExt};
 use std::ffi::CString;
 use std::fs::{self, File, Metadata, OpenOptions, Permissions};
@@ -15,37 +15,6 @@ const BODY: &str = "payload";
 const PARTIAL: &str = "payload.wkdownload";
 const BAD: ErrorKind = ErrorKind::InvalidInput;
 const CHANGED: ErrorKind = ErrorKind::InvalidData;
-
-fn safe(name: &str) -> bool {
-    if name.is_empty()
-        || name.len() > 255 // NAME_MAX on Linux file systems
-        || name.trim() != name
-        || name.starts_with(['.', '-'])
-        || name.ends_with('.')
-        || name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
-        || name.chars().any(|c| c.is_control() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'))
-    {
-        return false;
-    }
-    let lower = name.to_ascii_lowercase();
-    let stem = lower.split('.').next().unwrap_or_default().trim_end();
-    !matches!(stem, "con" | "nul" | "aux" | "prn")
-        && !matches!(
-            stem.as_bytes(),
-            [b'c', b'o', b'm', b'1'..=b'9'] | [b'l', b'p', b't', b'1'..=b'9']
-        )
-        && ![".desktop", ".directory", ".lnk", ".url"]
-            .iter()
-            .any(|suffix| lower.ends_with(suffix))
-}
-
-pub(super) fn suggested(raw: &str) -> String {
-    if safe(raw) {
-        raw.to_owned()
-    } else {
-        "download.bin".into()
-    }
-}
 
 fn fd_path(file: &File) -> PathBuf {
     PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()))
@@ -474,6 +443,7 @@ impl Verified {
 
 #[cfg(test)]
 mod tests {
+    use super::super::download_item::suggested;
     use super::*;
     use std::os::unix::fs::symlink;
 

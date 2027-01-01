@@ -215,6 +215,8 @@ impl Host {
         let members = std::cell::RefCell::new(super::profiles::Profiles::new(root.map(Into::into)));
         #[cfg(feature = "project-preview")]
         let data = root.map(|root| root.join("profiles")).unwrap_or_default();
+        #[cfg(all(any(target_os = "macos", windows), feature = "project-preview"))]
+        super::backend::prepare(&data);
         #[cfg(target_os = "linux")]
         {
             use gtk::prelude::*;
@@ -501,7 +503,7 @@ impl Host {
 
 /// Gives the toolbar a key that the window received. Keys that lead to one of
 /// its fields take the keyboard along, so the next words arrive there.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", feature = "project-preview"))]
 pub(super) fn press(toolbar: &WebView, tabs: &Tabs<WebView>, key: &str, shift: bool) {
     let finds = tabs.library_open || tabs.resources || tabs.readers.active().project.is_some();
     if matches!(key, "F6" | "l" | "t" | "n" | "p" | "h" | "y" | "a") || key == "f" && finds {

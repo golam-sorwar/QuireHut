@@ -1,6 +1,6 @@
 use super::{
-    public_destination, BackendCapabilities, BackendError, NativeSession, NativeSessionBackend, ProbeResult,
-    SessionMode, SessionSpec, UnsupportedReason, MIN_WEBKITGTK_VERSION,
+    public_destination, BackendError, NativeSession, NativeSessionBackend, ProbeResult, SessionMode, SessionSpec,
+    UnsupportedReason, MIN_WEBKITGTK_VERSION,
 };
 use crate::browser::project::{Movement, Status};
 use crate::browser::{
@@ -44,20 +44,6 @@ img,video{filter:invert(1) hue-rotate(180deg)!important}}";
 
 pub(super) struct LinuxBackend;
 
-impl LinuxBackend {
-    const CAPABILITIES: BackendCapabilities = BackendCapabilities {
-        ephemeral: true,
-        isolated_persistent: false,
-        local_project: true,
-        public_browse: true,
-        downloads: true,
-        find_in_page: true,
-        site_writing: true,
-        mute: true,
-        denies_media_permissions: true,
-    };
-}
-
 fn sandbox_helper(path: &std::path::Path) -> bool {
     // Absolute paths make GLib check execute access without searching PATH.
     path.is_absolute() && path.is_file() && gtk::glib::find_program_in_path(path).is_some()
@@ -98,7 +84,7 @@ impl NativeSessionBackend for LinuxBackend {
         if !permitted(url) && !public_destination(url) {
             return ProbeResult::Unsupported(UnsupportedReason::UrlNotPermitted);
         }
-        ProbeResult::Supported(Self::CAPABILITIES)
+        ProbeResult::Supported
     }
 
     fn open(
@@ -603,11 +589,11 @@ impl Session {
         if let Some(find) = view.find_controller() {
             let tx = channel.clone();
             find.connect_found_text(move |_, count| {
-                let _ = tx.send_event(Action::Matches(id, count));
+                let _ = tx.send_event(Action::Matches(id, Some(count)));
             });
             let tx = channel.clone();
             find.connect_failed_to_find_text(move |_| {
-                let _ = tx.send_event(Action::Matches(id, 0));
+                let _ = tx.send_event(Action::Matches(id, Some(0)));
             });
         }
         let error = failed.clone();

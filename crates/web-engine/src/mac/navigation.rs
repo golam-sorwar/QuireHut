@@ -114,6 +114,7 @@ impl Page {
         this.upgrades.set(0);
         self.send(Event::Failed {
             view: self.id(),
+            url: Some(url.clone()),
             reason,
         });
         self.touch();
@@ -127,6 +128,7 @@ impl Page {
             let reason = if upgraded { Failure::NoSecureConnection } else { reason };
             self.send(Event::Failed {
                 view: self.id(),
+                url: this.aim.borrow().clone(),
                 reason,
             });
         }
@@ -150,6 +152,7 @@ impl Page {
             if frame == Some(true) {
                 self.send(Event::Failed {
                     view: self.id(),
+                    url: None,
                     reason: Failure::Unsupported,
                 });
             }

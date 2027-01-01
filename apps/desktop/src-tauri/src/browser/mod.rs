@@ -8,6 +8,8 @@ mod backend;
 pub(crate) use backend::reader_available;
 #[cfg(all(target_os = "linux", feature = "project-preview"))]
 mod download_file;
+#[cfg(feature = "project-preview")]
+mod download_item;
 #[cfg(all(target_os = "linux", feature = "project-preview"))]
 mod downloads;
 mod draft;
@@ -17,11 +19,11 @@ mod keys_gtk;
 #[cfg(all(target_os = "linux", feature = "project-preview"))]
 mod leave;
 mod library;
-#[cfg(any(test, feature = "project-preview"))]
+#[cfg(any(test, all(target_os = "linux", feature = "project-preview")))]
 mod link;
 #[cfg(all(target_os = "linux", feature = "project-preview"))]
 mod link_gtk;
-#[cfg(feature = "project-preview")]
+#[cfg(all(target_os = "linux", feature = "project-preview"))]
 mod local_proxy;
 #[cfg(any(test, target_os = "macos"))]
 mod menu;
@@ -51,7 +53,7 @@ use tao::{
 };
 #[cfg(target_os = "linux")]
 use window::campus;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", feature = "project-preview"))]
 use window::press;
 use window::{Document, Host};
 
@@ -242,7 +244,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                 }
                 Action::Reader(readers::Command::Tab("select-tab", id))
             }
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", all(windows, feature = "project-preview")))]
             Event::UserEvent(Action::Shortcut(id, key, shift)) => {
                 if tabs.selected == Some(Page::Web)
                     && tabs.readers.active().id == id
@@ -593,8 +595,10 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
             | Action::PageChanged(_)
             | Action::Matches(..)
             | Action::Find(_) => return,
+            #[cfg(any(target_os = "linux", all(windows, feature = "project-preview")))]
+            Action::Shortcut(..) => return,
             #[cfg(target_os = "linux")]
-            Action::Shortcut(..) | Action::Pane(_) => return,
+            Action::Pane(_) => return,
             #[cfg(target_os = "macos")]
             Action::Menu(..) => return,
             Action::Writing(editor::Event::Generate(_))

@@ -9,8 +9,22 @@ pub(super) enum Event {
     Enable(bool, Option<u64>),
     Loaded(Page),
     #[cfg(feature = "project-preview")]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(
+            dead_code,
+            reason = "Only on Linux can the words that are marked on a website be read"
+        )
+    )]
     Site(u64),
     #[cfg(feature = "project-preview")]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(
+            dead_code,
+            reason = "Only on Linux can the words that are marked on a website be read"
+        )
+    )]
     Applied(u64, bool),
     Review(Page),
     Selected(Page, u64, String),

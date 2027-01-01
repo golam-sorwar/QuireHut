@@ -153,6 +153,8 @@ pub enum Event {
     },
     Failed {
         view: ViewId,
+        /// The address that did not open, when the engine knows it.
+        url: Option<Url>,
         reason: Failure,
     },
     /// The process of the page ended.

@@ -16,9 +16,13 @@ use std::fmt;
 use tao::event_loop::EventLoopProxy;
 use tauri::Url;
 
+#[cfg(all(any(target_os = "macos", windows), feature = "project-preview"))]
+mod engine;
+#[cfg(all(any(target_os = "macos", windows), feature = "project-preview"))]
+pub(super) use engine::prepare;
 #[cfg(all(target_os = "linux", feature = "project-preview"))]
 mod linux;
-#[cfg(any(test, not(all(target_os = "linux", feature = "project-preview"))))]
+#[cfg(any(test, not(feature = "project-preview")))]
 mod stub;
 
 /// Minimum WebView2 runtime version required for fail-closed per-tab isolation on Windows.
@@ -86,47 +90,35 @@ pub enum SessionMode {
     PublicBrowse,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[cfg(all(target_os = "linux", feature = "project-preview"))]
-pub struct BackendCapabilities {
-    pub ephemeral: bool,
-    pub isolated_persistent: bool,
-    pub local_project: bool,
-    pub public_browse: bool,
-    pub downloads: bool,
-    pub find_in_page: bool,
-    pub site_writing: bool,
-    pub mute: bool,
-    /// Contract invariant (wry #1918): every view installs an explicit media/permission deny handler.
-    pub denies_media_permissions: bool,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UnsupportedReason {
-    #[cfg(any(test, not(all(target_os = "linux", feature = "project-preview"))))]
+    #[cfg(any(test, not(feature = "project-preview")))]
     PlatformUnsupported,
     #[cfg(all(target_os = "linux", feature = "project-preview"))]
     EngineTooOld { found: String, minimum: &'static str },
     #[cfg(all(target_os = "linux", feature = "project-preview"))]
     SandboxUnavailable(&'static str),
-    #[cfg(all(target_os = "linux", feature = "project-preview"))]
+    #[cfg(feature = "project-preview")]
     UrlNotPermitted,
+    /// The reason of the engine, as a sentence for the person.
+    #[cfg(all(any(target_os = "macos", windows), feature = "project-preview"))]
+    Engine(&'static str),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProbeResult {
-    #[cfg(all(target_os = "linux", feature = "project-preview"))]
-    Supported(BackendCapabilities),
+    #[cfg(feature = "project-preview")]
+    Supported,
     Unsupported(UnsupportedReason),
 }
 
 impl ProbeResult {
     pub fn is_supported(&self) -> bool {
-        #[cfg(all(target_os = "linux", feature = "project-preview"))]
+        #[cfg(feature = "project-preview")]
         {
-            matches!(self, Self::Supported(_))
+            matches!(self, Self::Supported)
         }
-        #[cfg(not(all(target_os = "linux", feature = "project-preview")))]
+        #[cfg(not(feature = "project-preview"))]
         {
             false
         }
@@ -163,7 +155,7 @@ impl From<Box<dyn std::error::Error>> for BackendError {
 }
 
 pub struct SessionSpec {
-    #[cfg(all(target_os = "linux", feature = "project-preview"))]
+    #[cfg(feature = "project-preview")]
     pub tab_id: u64,
     pub url: Url,
     pub mode: SessionMode,
@@ -308,7 +300,12 @@ pub(crate) fn active() -> &'static dyn NativeSessionBackend {
         static BACKEND: linux::LinuxBackend = linux::LinuxBackend;
         &BACKEND
     }
-    #[cfg(not(all(target_os = "linux", feature = "project-preview")))]
+    #[cfg(all(any(target_os = "macos", windows), feature = "project-preview"))]
+    {
+        static BACKEND: engine::EngineBackend = engine::EngineBackend;
+        &BACKEND
+    }
+    #[cfg(not(feature = "project-preview"))]
     {
         static BACKEND: stub::StubBackend = stub::StubBackend;
         &BACKEND
@@ -365,7 +362,7 @@ mod tests {
     #[test]
     fn session_spec_validate_enforces_mode_and_url_invariants() {
         let valid_local = SessionSpec {
-            #[cfg(all(target_os = "linux", feature = "project-preview"))]
+            #[cfg(feature = "project-preview")]
             tab_id: 1,
             url: Url::parse("http://localhost:3000/app").unwrap(),
             mode: SessionMode::LocalProject,
@@ -377,7 +374,7 @@ mod tests {
         assert!(valid_local.validate().is_ok());
 
         let valid_public = SessionSpec {
-            #[cfg(all(target_os = "linux", feature = "project-preview"))]
+            #[cfg(feature = "project-preview")]
             tab_id: 2,
             url: Url::parse("https://example.org/docs").unwrap(),
             mode: SessionMode::PublicBrowse,
@@ -405,7 +402,6 @@ mod tests {
         // A website without a profile would have no guard of its own.
         #[cfg(feature = "project-preview")]
         assert!(SessionSpec {
-            #[cfg(target_os = "linux")]
             tab_id: 5,
             url: Url::parse("https://example.org/docs").unwrap(),
             mode: SessionMode::PublicBrowse,
@@ -426,7 +422,7 @@ mod tests {
             ("file:///etc/passwd", SessionMode::PublicBrowse),
         ] {
             let spec = SessionSpec {
-                #[cfg(all(target_os = "linux", feature = "project-preview"))]
+                #[cfg(feature = "project-preview")]
                 tab_id: 3,
                 url: Url::parse(bad.0).unwrap(),
                 mode: bad.1,
@@ -447,7 +443,7 @@ mod tests {
             ProbeResult::Unsupported(UnsupportedReason::PlatformUnsupported)
         );
         let valid = SessionSpec {
-            #[cfg(all(target_os = "linux", feature = "project-preview"))]
+            #[cfg(feature = "project-preview")]
             tab_id: 1,
             url,
             mode: SessionMode::PublicBrowse,
@@ -460,7 +456,7 @@ mod tests {
         assert!(err.to_string().contains("unavailable"));
 
         let invalid = SessionSpec {
-            #[cfg(all(target_os = "linux", feature = "project-preview"))]
+            #[cfg(feature = "project-preview")]
             tab_id: 2,
             url: Url::parse("http://localhost:3000/").unwrap(),
             mode: SessionMode::PublicBrowse,
