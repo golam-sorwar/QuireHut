@@ -1,10 +1,10 @@
 //! A single, explicitly approved HTTPS read. The engine receives a new inert
 //! document. It never navigates to the source or sees its response headers.
+use super::public_proxy::destinations;
 use dom_query::{Document, NodeRef};
 use reqwest::{header, Client, StatusCode};
 use std::error::Error;
 use std::io::{self, ErrorKind};
-use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 use tauri::Url;
 
@@ -83,48 +83,6 @@ pub fn allowed(url: &Url) -> bool {
         })
 }
 
-// Conservatively exclude special-use ranges, including translation, tunnel
-// and documentation space, even if a particular address might be reachable.
-fn public(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => !matches!(
-            v4.octets(),
-            [0 | 10 | 127 | 224..=255, ..]
-                | [100, 64..=127, ..]
-                | [169, 254, ..]
-                | [172, 16..=31, ..]
-                | [192, 168, ..]
-                | [192, 0, 0 | 2, _]
-                | [192, 31, 196, _]
-                | [192, 52, 193, _]
-                | [192, 88, 99, _]
-                | [192, 175, 48, _]
-                | [198, 18 | 19, ..]
-                | [198, 51, 100, _]
-                | [203, 0, 113, _]
-        ),
-        IpAddr::V6(v6) => {
-            let [a, b, c, ..] = v6.segments();
-            (0x2000..=0x3fff).contains(&a)
-                && !matches!(
-                    (a, b, c),
-                    (0x2001, 0..=0x1ff | 0xdb8, _) | (0x2002, _, _) | (0x2620, 0x4f, 0x8000) | (0x3fff, 0..=0xfff, _)
-                )
-        }
-    }
-}
-
-pub(super) fn destinations(addresses: impl Iterator<Item = SocketAddr>) -> Result<Vec<SocketAddr>, &'static str> {
-    let found: Vec<_> = addresses.take(65).collect();
-    if found.is_empty() {
-        return Err(DNS_FAILED);
-    }
-    if found.len() > 64 || found.iter().any(|a| a.port() != 443 || !public(a.ip())) {
-        return Err(BLOCKED);
-    }
-    Ok(found)
-}
-
 // Even a name mismatch in the HTTP stack must not trigger a second DNS lookup.
 struct NoFallback;
 impl reqwest::dns::Resolve for NoFallback {
@@ -199,7 +157,7 @@ pub async fn read(mut url: Url) -> Result<String, &'static str> {
         .await
         .map_err(|_| TIMEOUT)?
         .map_err(lookup_error)?;
-    let addresses = destinations(answers)?;
+    let addresses = destinations(answers).map_err(|kind| lookup_error(kind.into()))?;
     let client = Client::builder()
         .https_only(true)
         .no_proxy()
@@ -1076,39 +1034,6 @@ mod tests {
             "https://8.8.8.8",
         ] {
             assert!(!allowed(&Url::parse(value).unwrap()), "{value}");
-        }
-    }
-
-    #[test]
-    fn even_one_private_dns_answer_blocks_the_entire_request() {
-        let good = "1.1.1.1:443".parse::<SocketAddr>().unwrap();
-        assert_eq!(destinations([good].into_iter()).unwrap(), [good]);
-        assert!(public("2606:4700:4700::1111".parse().unwrap()));
-        assert_eq!(destinations(std::iter::empty()), Err(DNS_FAILED));
-        assert_eq!(destinations([good; 65].into_iter()), Err(BLOCKED));
-        for address in [
-            "0.0.0.0",
-            "127.0.0.1",
-            "10.0.0.1",
-            "169.254.169.254",
-            "172.20.1.1",
-            "192.168.1.1",
-            "100.64.1.1",
-            "198.18.0.1",
-            "203.0.113.1",
-            "224.0.0.1",
-            "255.255.255.255",
-            "::",
-            "::1",
-            "fe80::1",
-            "fd00::1",
-            "::ffff:7f00:1",
-            "64:ff9b::a00:1",
-            "2001:db8::1",
-            "2002::1",
-        ] {
-            let other = SocketAddr::new(address.parse().unwrap(), 443);
-            assert_eq!(destinations([good, other].into_iter()), Err(BLOCKED), "{address}");
         }
     }
 

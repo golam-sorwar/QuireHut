@@ -27,7 +27,6 @@ mod local_proxy;
 mod menu;
 mod navigation;
 mod project;
-#[cfg(feature = "project-preview")]
 mod public_proxy;
 mod reader;
 mod readers;
